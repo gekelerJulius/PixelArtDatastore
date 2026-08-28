@@ -1,0 +1,904 @@
+  measured 500
+  measured 1000
+  measured 1500
+  measured 2000
+  measured 2500
+  measured 3000
+  measured 3500
+  measured 4000
+  measured 4500
+  measured 5000
+  measured 5500
+  measured 6000
+  measured 6500
+  measured 7000
+  measured 7500
+  measured 8000
+  measured 8500
+  measured 9000
+  measured 9500
+  measured 10000
+  measured 10500
+  measured 11000
+  measured 11500
+  measured 12000
+  measured 12500
+  measured 13000
+  measured 13500
+  measured 14000
+  measured 14500
+  measured 15000
+  measured 15500
+  measured 16000
+  measured 16500
+  measured 17000
+  measured 17500
+  measured 18000
+  measured 18500
+  measured 19000
+  measured 19500
+  measured 20000
+  measured 20500
+  measured 21000
+  measured 21500
+  measured 22000
+  measured 22500
+  measured 23000
+  measured 23500
+  measured 24000
+  measured 24500
+  measured 25000
+  measured 25500
+  measured 26000
+  measured 26500
+  measured 27000
+  measured 27500
+  measured 28000
+  measured 28500
+  measured 29000
+  measured 29500
+  measured 30000
+  measured 30500
+  measured 31000
+  measured 31500
+  measured 32000
+  measured 32500
+  measured 33000
+  measured 33500
+  measured 34000
+  measured 34500
+  measured 35000
+  measured 35500
+  measured 36000
+  measured 36500
+  measured 37000
+  measured 37500
+  measured 38000
+  measured 38500
+  measured 39000
+  measured 39500
+  measured 40000
+  measured 40500
+  measured 41000
+  measured 41500
+  measured 42000
+  measured 42500
+  measured 43000
+  measured 43500
+  measured 44000
+  measured 44500
+  measured 45000
+  measured 45500
+  measured 46000
+  measured 46500
+  measured 47000
+  measured 47500
+  measured 48000
+  measured 48500
+  measured 49000
+  measured 49500
+  measured 50000
+  measured 50500
+  measured 51000
+  measured 51500
+  measured 52000
+  measured 52500
+  measured 53000
+  measured 53500
+  measured 54000
+  measured 54500
+  measured 55000
+  measured 55500
+  measured 56000
+  measured 56500
+  measured 57000
+  measured 57500
+  measured 58000
+  measured 58500
+  measured 59000
+  measured 59500
+  measured 60000
+  measured 60500
+  measured 61000
+  measured 61500
+  measured 62000
+  measured 62500
+  measured 63000
+  measured 63500
+  measured 64000
+  measured 64500
+  measured 65000
+  measured 65500
+  measured 66000
+  measured 66500
+  measured 67000
+  measured 67500
+  measured 68000
+  measured 68500
+  measured 69000
+  measured 69500
+  measured 70000
+  measured 70500
+  measured 71000
+  measured 71500
+  measured 72000
+  measured 72500
+  measured 73000
+  measured 73500
+  measured 74000
+  measured 74500
+  measured 75000
+  measured 75500
+  measured 76000
+  measured 76500
+  measured 77000
+  measured 77500
+  measured 78000
+  measured 78500
+  measured 79000
+  measured 79500
+  measured 80000
+  measured 80500
+  measured 81000
+  measured 81500
+  measured 82000
+  measured 82500
+  measured 83000
+  measured 83500
+  measured 84000
+  measured 84500
+  measured 85000
+  measured 85500
+  measured 86000
+  measured 86500
+  measured 87000
+  measured 87500
+  measured 88000
+  measured 88500
+  measured 89000
+  measured 89500
+  measured 90000
+  measured 90500
+  measured 91000
+  measured 91500
+  measured 92000
+  measured 92500
+  measured 93000
+  measured 93500
+  measured 94000
+  measured 94500
+  measured 95000
+  measured 95500
+  measured 96000
+  measured 96500
+  measured 97000
+  measured 97500
+  measured 98000
+  measured 98500
+  measured 99000
+  measured 99500
+  measured 100000
+  measured 100500
+  measured 101000
+  measured 101500
+  measured 102000
+  measured 102500
+  measured 103000
+  measured 103500
+  measured 104000
+  measured 104500
+  measured 105000
+  measured 105500
+  measured 106000
+  measured 106500
+  measured 107000
+  measured 107500
+  measured 108000
+  measured 108500
+  measured 109000
+  measured 109500
+  measured 110000
+  measured 110500
+  measured 111000
+  measured 111500
+  measured 112000
+  measured 112500
+  measured 113000
+  measured 113500
+  measured 114000
+  measured 114500
+  measured 115000
+  measured 115500
+  measured 116000
+  measured 116500
+  measured 117000
+  measured 117500
+  measured 118000
+  measured 118500
+  measured 119000
+  measured 119500
+  measured 120000
+  measured 120500
+  measured 121000
+  measured 121500
+  measured 122000
+  measured 122500
+  measured 123000
+  measured 123500
+  measured 124000
+  measured 124500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (39554112 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 125000
+  measured 125500
+  measured 126000
+  measured 126500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (43560000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 127000
+  measured 127500
+  measured 128000
+  measured 128500
+  measured 129000
+  measured 129500
+  measured 130000
+  measured 130500
+  measured 131000
+  measured 131500
+  measured 132000
+  measured 132500
+  measured 133000
+  measured 133500
+  measured 134000
+  measured 134500
+  measured 135000
+  measured 135500
+  measured 136000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (35389440 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 136500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49766400 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (35389440 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 137000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (34560000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 137500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (41489280 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (48771072 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 138000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (34403872 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (34416800 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 138500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (48000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49766400 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (50566321 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 139000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (50566321 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 139500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (48000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (45441024 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 140000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (48000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (47106200 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 140500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 141000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (35389440 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 141500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (61440000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (38321400 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (45441024 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 142000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (35389440 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 142500
+  measured 143000
+  measured 143500
+  measured 144000
+  measured 144500
+  measured 145000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (66690000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 145500
+  measured 146000
+  measured 146500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (34615000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 147000
+  measured 147500
+  measured 148000
+  measured 148500
+  measured 149000
+  measured 149500
+  measured 150000
+  measured 150500
+  measured 151000
+  measured 151500
+  measured 152000
+  measured 152500
+  measured 153000
+  measured 153500
+  measured 154000
+  measured 154500
+  measured 155000
+  measured 155500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (66670000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 156000
+  measured 156500
+  measured 157000
+  measured 157500
+  measured 158000
+  measured 158500
+  measured 159000
+  measured 159500
+  measured 160000
+  measured 160500
+  measured 161000
+  measured 161500
+  measured 162000
+  measured 162500
+  measured 163000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (38400000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 163500
+  measured 164000
+  measured 164500
+  measured 165000
+  measured 165500
+  measured 166000
+  measured 166500
+  measured 167000
+  measured 167500
+  measured 168000
+  measured 168500
+  measured 169000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (45815000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 169500
+  measured 170000
+  measured 170500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 171000
+  measured 171500
+  measured 172000
+  measured 172500
+  measured 173000
+  measured 173500
+  measured 174000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 174500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 175000
+  measured 175500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (42250000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 176000
+  measured 176500
+  measured 177000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (37225182 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 177500
+  measured 178000
+  measured 178500
+  measured 179000
+  measured 179500
+  measured 180000
+  measured 180500
+  measured 181000
+  measured 181500
+  measured 182000
+  measured 182500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (56070144 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (64000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 183000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (54881743 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 183500
+  measured 184000
+  measured 184500
+  measured 185000
+  measured 185500
+  measured 186000
+  measured 186500
+  measured 187000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (58982400 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 187500
+  measured 188000
+  measured 188500
+  measured 189000
+  measured 189500
+  measured 190000
+  measured 190500
+  measured 191000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (45353127 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 191500
+  measured 192000
+  measured 192500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36064000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 193000
+  measured 193500
+  measured 194000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (37440000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 194500
+  measured 195000
+  measured 195500
+  measured 196000
+  measured 196500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 197000
+  measured 197500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (41580000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 198000
+  measured 198500
+  measured 199000
+  measured 199500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (41519998 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 200000
+  measured 200500
+  measured 201000
+  measured 201500
+  measured 202000
+  measured 202500
+  measured 203000
+  measured 203500
+  measured 204000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (66784432 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 204500
+  measured 205000
+  measured 205500
+  measured 206000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (50000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 206500
+  measured 207000
+  measured 207500
+  measured 208000
+  measured 208500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 209000
+  measured 209500
+  measured 210000
+  measured 210500
+  measured 211000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 211500
+  measured 212000
+  measured 212500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 213000
+  measured 213500
+  measured 214000
+  measured 214500
+  measured 215000
+  measured 215500
+  measured 216000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49455360 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49455360 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 216500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49455360 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 217000
+  measured 217500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (35271600 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 218000
+  measured 218500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49455360 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 219000
+  measured 219500
+  measured 220000
+  measured 220500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 221000
+  measured 221500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (49000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 222000
+  measured 222500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (67108864 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 223000
+  measured 223500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (36000000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 224000
+  measured 224500
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (51840000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 225000
+  measured 225500
+  measured 226000
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (40960000 pixels) exceeds limit of 33554432 pixels, could be decompression bomb DOS attack.
+  warnings.warn(
+  measured 226500
+  measured 227000
+  measured 227500
+  measured 228000
+  measured 228500
+  measured 229000
+  measured 229500
+  measured 230000
+  measured 230500
+  measured 231000
+  measured 231500
+  measured 232000
+  measured 232500
+  measured 233000
+  measured 233500
+  measured 234000
+  measured 234500
+  measured 235000
+  measured 235500
+  measured 236000
+  measured 236500
+  measured 237000
+  measured 237500
+  measured 238000
+  measured 238500
+  measured 239000
+  measured 239500
+  measured 240000
+  measured 240500
+  measured 241000
+  measured 241500
+  measured 242000
+  measured 242500
+  measured 243000
+  measured 243500
+  measured 244000
+  measured 244500
+  measured 245000
+  measured 245500
+  measured 246000
+  measured 246500
+  measured 247000
+  measured 247500
+  measured 248000
+  measured 248500
+  measured 249000
+  measured 249500
+  measured 250000
+  measured 250500
+  measured 251000
+  measured 251500
+  measured 252000
+  measured 252500
+  measured 253000
+  measured 253500
+  measured 254000
+  measured 254500
+  measured 255000
+  measured 255500
+  measured 256000
+  measured 256500
+  measured 257000
+  measured 257500
+  measured 258000
+  measured 258500
+  measured 259000
+  measured 259500
+  measured 260000
+  measured 260500
+  measured 261000
+  measured 261500
+  measured 262000
+  measured 262500
+  measured 263000
+  measured 263500
+  measured 264000
+  measured 264500
+  measured 265000
+  measured 265500
+  measured 266000
+  measured 266500
+  measured 267000
+  measured 267500
+  measured 268000
+  measured 268500
+  measured 269000
+  measured 269500
+  measured 270000
+  measured 270500
+  measured 271000
+  measured 271500
+  measured 272000
+  measured 272500
+  measured 273000
+  measured 273500
+  measured 274000
+  measured 274500
+  measured 275000
+  measured 275500
+  measured 276000
+  measured 276500
+  measured 277000
+  measured 277500
+  measured 278000
+  measured 278500
+  measured 279000
+  measured 279500
+  measured 280000
+  measured 280500
+  measured 281000
+  measured 281500
+  measured 282000
+  measured 282500
+  measured 283000
+  measured 283500
+  measured 284000
+  measured 284500
+  measured 285000
+  measured 285500
+  measured 286000
+  measured 286500
+  measured 287000
+  measured 287500
+  measured 288000
+  measured 288500
+  measured 289000
+  measured 289500
+  measured 290000
+  measured 290500
+  measured 291000
+  measured 291500
+  measured 292000
+  measured 292500
+  measured 293000
+  measured 293500
+  measured 294000
+  measured 294500
+  measured 295000
+  measured 295500
+  measured 296000
+  measured 296500
+  measured 297000
+  measured 297500
+  measured 298000
+  measured 298500
+  measured 299000
+  measured 299500
+  measured 300000
+  measured 300500
+  measured 301000
+  measured 301500
+  measured 302000
+  measured 302500
+  measured 303000
+  measured 303500
+  measured 304000
+  measured 304500
+  measured 305000
+  measured 305500
+  measured 306000
+  measured 306500
+  measured 307000
+  measured 307500
+  measured 308000
+  measured 308500
+  measured 309000
+  measured 309500
+  measured 310000
+  measured 310500
+  measured 311000
+  measured 311500
+  measured 312000
+  measured 312500
+  measured 313000
+  measured 313500
+  measured 314000
+  measured 314500
+  measured 315000
+  measured 315500
+  measured 316000
+  measured 316500
+  measured 317000
+  measured 317500
+  measured 318000
+  measured 318500
+  measured 319000
+  measured 319500
+  measured 320000
+  measured 320500
+  measured 321000
+  measured 321500
+  measured 322000
+  measured 322500
+  measured 323000
+  measured 323500
+  measured 324000
+  measured 324500
+  measured 325000
+  measured 325500
+  measured 326000
+  measured 326500
+  measured 327000
+  measured 327500
+  measured 328000
+  measured 328500
+  measured 329000
+  measured 329500
+  measured 330000
+  measured 330500
+  measured 331000
+  measured 331500
+  measured 332000
+  measured 332500
+  measured 333000
+  measured 333500
+  measured 334000
+  measured 334500
+  measured 335000
+  measured 335500
+  measured 336000
+  measured 336500
+  measured 337000
+  measured 337500
+  measured 338000
+  measured 338500
+  measured 339000
+  measured 339500
+  measured 340000
+  measured 340500
+  measured 341000
+  measured 341500
+  measured 342000
+  measured 342500
+  measured 343000
+  measured 343500
+  measured 344000
+  measured 344500
+  measured 345000
+  measured 345500
+  measured 346000
+  measured 346500
+  measured 347000
+  measured 347500
+  measured 348000
+  measured 348500
+  measured 349000
+  measured 349500
+  measured 350000
+  measured 350500
+  measured 351000
+  measured 351500
+  measured 352000
+  measured 352500
+  measured 353000
+  measured 353500
+  measured 354000
+  measured 354500
+  measured 355000
+  measured 355500
+  measured 356000
+  measured 356500
+  measured 357000
+  measured 357500
+  measured 358000
+  measured 358500
+  measured 359000
+  measured 359500
+  measured 360000
+  measured 360500
+  measured 361000
+  measured 361500
+  measured 362000
+  measured 362500
+  measured 363000
+  measured 363500
+  measured 364000
+  measured 364500
+  measured 365000
+  measured 365500
+  measured 366000
+  measured 366500
+  measured 367000
+  measured 367500
+  measured 368000
+  measured 368500
+  measured 369000
+  measured 369500
+  measured 370000
+  measured 370500
+  measured 371000
+  measured 371500
+  measured 372000
+  measured 372500
+  measured 373000
+  measured 373500
+  measured 374000
+  measured 374500
+  measured 375000
+  measured 375500
+  measured 376000
+  measured 376500
+  measured 377000
+  measured 377500
+  measured 378000
+  measured 378500
+  measured 379000
+  measured 379500
+  measured 380000
+  measured 380500
+  measured 381000
+  measured 381500
+  measured 382000
+  measured 382500
+  measured 383000
+  measured 383500
+  measured 384000
+  measured 384500
+  measured 385000
+  measured 385500
+  measured 386000
+  measured 386500
+  measured 387000
+  measured 387500
+  measured 388000
+  measured 388500
+measured 388575, 615 unreadable

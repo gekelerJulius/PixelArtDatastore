@@ -1,0 +1,141 @@
+"""Walk directories, extract features, insert. Idempotent on path."""
+import contextlib
+import os
+import re
+import time
+from pathlib import Path
+
+from . import features
+
+# One list, used by the directory walker, the zip walker and the url matcher in
+# scrape.py - they had drifted apart, so avif files were downloaded by one path
+# and ignored by another. Anything Pillow can open is fair game; the extension
+# is only a cheap prefilter, features.extract is what actually decides.
+EXTS = {".png", ".gif", ".bmp", ".jpg", ".jpeg", ".jfif", ".webp", ".avif",
+        ".tif", ".tiff"}
+EXT_RE = re.compile(r"\.(" + "|".join(e[1:] for e in sorted(EXTS)) + r")\b", re.I)
+COLS = ("path sha256 source license added_at width height pixel_scale n_colors "
+        "palette has_alpha alpha_ratio format bytes phash dhash meta").split()
+
+
+def _reject(db, path, reason, source, meta, sha=None):
+    db.execute("INSERT OR REPLACE INTO rejects VALUES (?,?,?,?,?,?)",
+               (path, sha, source, reason, meta, time.time()))
+    return None
+
+
+def retire(db, row, reason):
+    """Move an images row into `rejects`, with every reference it owns.
+
+    The one place a kept image becomes a rejected one: `pad filter` and the
+    viewer's reject button both go through here, so they cannot drift. Nothing
+    is destroyed - the file stays on disk and the rejects row holds the source
+    and meta needed to put it back.
+    """
+    from .db import vec_table
+
+    vec_table(db, "emb_image", 1152)   # may not exist yet; the deletes need it
+    vec_table(db, "emb_text", 1024)
+    _reject(db, row["path"], reason, row["source"], row["meta"], row["sha256"])
+    # no FK cascade is enabled and vec0 tables have none anyway, so every
+    # reference goes explicitly.
+    for sql in ("DELETE FROM captions WHERE image_id=?",
+                "DELETE FROM stats WHERE image_id=?",
+                "DELETE FROM emb_image WHERE image_id=?",
+                "DELETE FROM emb_text WHERE image_id=?",
+                "DELETE FROM dupes WHERE a=? OR b=?",
+                "DELETE FROM images WHERE id=?"):
+        db.execute(sql, (row["id"],) * sql.count("?"))
+    db.commit()
+
+
+def unusable(db, id_, why):
+    """A stage could not read this image. Heal it or retire it - but never
+    leave it pending.
+
+    The pipeline runs the cheapest stage that has work, so a row that fails
+    forever does not just fail: it starves every stage below it. One truncated
+    derived PNG stalled the whole pipeline for nine hours this way.
+
+    A broken derived file is repairable (drop it and the clean stage rebuilds
+    it from the original); a broken original is not, so the row goes to
+    `rejects`, where `pad restore` can bring it back. Clean points a row at its
+    own original when it fails, so the two rounds terminate.
+    """
+    row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
+    if row is None:
+        return None
+    if row["clean_path"] and row["clean_path"] != row["path"]:
+        with contextlib.suppress(OSError):
+            os.unlink(row["clean_path"])
+        db.execute("UPDATE images SET clean_path=NULL WHERE id=?", (id_,))
+        db.commit()
+        return "recleaning"
+    retire(db, row, f"unreadable: {why}")
+    return "retired"
+
+
+def restore(db, like="unreadable:%"):
+    """Put rejected paths back through `add`. Yields (path, id_or_None).
+
+    The inverse of `retire`, for when a rule was wrong: the rejects row is
+    dropped first, so an image the current rules still dislike simply lands
+    back in `rejects` with the reason it earns today.
+    """
+    for r in db.execute("SELECT * FROM rejects WHERE reason LIKE ?", (like,)).fetchall():
+        db.execute("DELETE FROM rejects WHERE path=?", (r["path"],))
+        id_ = add(db, r["path"], r["source"] or "local", meta=r["meta"])
+        db.commit()
+        yield r["path"], id_
+
+
+def add(db, path, source="local", license=None, meta=None, feats=None) -> int | None:
+    """Returns the new image id, or None if the path is known or was filtered out.
+
+    Filtering happens here rather than in a later stage because here is where
+    every ingest path meets: a broken file that never becomes an images row
+    costs no clean, no embed and no VLM time, and every stage downstream
+    inherits the guarantee for free.
+    """
+    path = str(Path(path).resolve())
+    if db.execute("SELECT 1 FROM images WHERE path=?", (path,)).fetchone():
+        return None
+    try:
+        # `feats` is for callers that already extracted on a worker thread, where
+        # this belongs: it is ~108ms of decode, phash and colour counting, and on
+        # the scraper's one ingest thread it capped the whole crawl at 9 images/s.
+        # A caller whose extract failed passes None and it is retried here, which
+        # is cheap - a file that cannot be decoded fails on the first few bytes.
+        feats = feats or features.extract(path)
+    except Exception as e:
+        # corrupt, truncated, oversize, or not an image at all (scrapers get
+        # served html often enough). Recorded, not raised: the run continues and
+        # the file is still there to look at.
+        return _reject(db, path, f"unreadable: {e.__class__.__name__}: {e}"[:200],
+                       source, meta)
+    why = features.reject(feats)
+    if why:
+        return _reject(db, path, why, source, meta, feats["sha256"])
+    row = feats | {
+        "path": path, "source": source, "license": license, "meta": meta,
+        "added_at": time.time(),
+    }
+    cur = db.execute(
+        f"INSERT INTO images ({','.join(COLS)}) VALUES ({','.join('?' * len(COLS))})",
+        [row[c] for c in COLS],
+    )
+    return cur.lastrowid
+
+
+def add_dir(db, root, source="local", license=None):
+    """Yields (path, id_or_None, error_or_None) as it goes."""
+    for n, p in enumerate(sorted(Path(root).rglob("*"))):
+        if p.suffix.lower() not in EXTS or not p.is_file():
+            continue
+        try:
+            yield str(p), add(db, p, source, license), None
+        except Exception as e:  # a corrupt download must not kill the run
+            yield str(p), None, e
+        if n % 500 == 0:  # don't hold 100k rows in one transaction
+            db.commit()
+    db.commit()

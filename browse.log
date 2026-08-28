@@ -1,0 +1,2 @@
+/home/juli/PycharmProjects/PixelArtDatastore/.venv/lib/python3.12/site-packages/PIL/Image.py:3578: DecompressionBombWarning: Image size (163840000 pixels) exceeds limit of 134217728 pixels, could be decompression bomb DOS attack.
+  warnings.warn(

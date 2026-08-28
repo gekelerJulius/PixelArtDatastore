@@ -1,0 +1,166 @@
+"""Restoration tests.
+
+restore() only ever reads the image file. PixelGPT's manifest is used purely as
+a yardstick here — it is never an input — so the blind section below exercises
+exactly the same code path that runs on a scraped JPEG with no metadata.
+"""
+import json
+import os
+
+import numpy as np
+from PIL import Image
+
+from pad import clean
+from pad.db import connect
+
+TMP = "/tmp/claude-1000/clean"
+
+
+def regions(a):
+    """Map each pixel to a colour id. Two images with the same region map are
+    the same artwork, whatever the exact RGB values drifted to."""
+    flat = a.reshape(-1, a.shape[-1])
+    _, inv = np.unique(flat, axis=0, return_inverse=True)
+    return inv.reshape(a.shape[:2])
+
+
+def jpeg(src, scale, quality, name):
+    os.makedirs(TMP, exist_ok=True)
+    im = Image.open(src).convert("RGB")
+    p = f"{TMP}/{name}.jpg"
+    im.resize((im.width * scale, im.height * scale), Image.NEAREST).save(p, quality=quality)
+    return p, np.asarray(im)
+
+
+def test_against_known_palettes(rows):
+    """Ground truth: does the recovered palette match the one it was drawn with?"""
+    for quality, need in ((95, 1.0), (80, 0.85)):
+        exact = 0
+        for i, row in enumerate(rows):
+            truth = int(json.loads(row["meta"])["max_colors"])
+            path, orig = jpeg(row["path"], 8, quality, f"t{i}_q{quality}")
+            img, info = clean.restore(path)
+            got = np.asarray(img.convert("RGB"))
+            assert info["scale"] == 8 and got.shape == orig.shape, info
+            exact += info["true_colors"] == truth and np.array_equal(
+                regions(got), regions(orig))
+        assert exact >= need * len(rows), f"q{quality}: only {exact}/{len(rows)}"
+        print(f"  q{quality}: {exact}/{len(rows)} exact palette and structure")
+
+
+def test_blind(rows):
+    """Invariants that hold with no ground truth available at all."""
+    path, _ = jpeg(rows[0]["path"], 8, 75, "blind")
+    img, info = clean.restore(path)
+    a = np.asarray(Image.open(path).convert("RGB")).astype(int)
+
+    # cleaning must reduce colours and must not visibly alter the image
+    assert info["true_colors"] < len(np.unique(a.reshape(-1, 3), axis=0))
+    up = img.convert("RGB").resize((a.shape[1], a.shape[0]), Image.NEAREST)
+    assert np.abs(np.asarray(up).astype(int) - a).mean() < 8, "cleaned image drifted"
+
+    # idempotent: re-cleaning a cleaned image changes nothing
+    img.save(f"{TMP}/again.png")
+    again, info2 = clean.restore(f"{TMP}/again.png")
+    assert np.array_equal(np.asarray(again), np.asarray(img)), "not idempotent"
+    assert info2["scale"] == 1 and info2["was_lossy"] == 0
+
+    # a lossless PNG keeps every colour; a noisy photo is not flattened into art
+    _, info3 = clean.restore(rows[0]["path"])
+    assert info3["was_lossy"] == 0
+    noise = (np.random.default_rng(0).random((64, 64, 3)) * 255).astype(np.uint8)
+    Image.fromarray(noise).save(f"{TMP}/noise.png")
+    ninfo = clean.restore(f"{TMP}/noise.png")[1]
+    assert ninfo["scale"] == 1 and ninfo["true_colors"] > 1000, ninfo
+
+    # severity drives the merge width, monotonically
+    mds = [clean.restore(jpeg(rows[0]["path"], 8, q, f"m{q}")[0])[1]["merge_dist"]
+           for q in (95, 80, 65, 50)]
+    assert mds == sorted(mds) and mds[0] < mds[-1], mds
+    print(f"  blind invariants hold; merge_dist tracks severity {mds}")
+
+
+def test_lossless_untouched(db):
+    """A lossless file must never be "cleaned" into something different.
+
+    Both halves of this caught real bugs: tolerant grid detection applied to a
+    PNG invented a 2x grid and the block median then mixed neighbouring colours
+    into new ones, inflating a 311-colour sheet to 497.
+    """
+    from pad import features
+
+    rows = db.execute(
+        "SELECT path, n_colors, pixel_scale FROM images "
+        "WHERE source IN ('pxart', 'pixelgpt', 'pixelgpt-contactsheet') "
+        "ORDER BY id LIMIT 20").fetchall()
+    for row in rows:
+        img, info = clean.restore(row["path"])
+        assert info["was_lossy"] == 0
+        assert info["true_colors"] <= row["n_colors"], (row["path"], info)
+        # on lossless input the grid must match the exact detector exactly
+        assert info["scale"] == row["pixel_scale"], (row["path"], info)
+    print(f"  {len(rows)} lossless images pass through without invention")
+
+
+def test_oversize(tmp):
+    """An oversized canvas must be refused, not decoded into 90 GB of float32.
+
+    The ceiling is lowered for the test rather than writing a 67-megapixel png:
+    what matters is that the guard fires from the header, before the decode.
+    (This asserted on a 5000x5000 image, which stopped being oversize when
+    MAX_PIXELS was raised from 4096^2 to 8192^2 to keep large sprite sheets.)
+    """
+    big = os.path.join(tmp, "big.png")
+    Image.new("RGB", (200, 200), (30, 30, 30)).save(big)
+    real, clean.MAX_PIXELS = clean.MAX_PIXELS, 100 * 100
+    try:
+        clean.restore(big)
+    except ValueError as e:
+        assert "too big to clean" in str(e), e
+    else:
+        raise AssertionError("oversize image was cleaned instead of refused")
+    finally:
+        clean.MAX_PIXELS = real
+    print("  oversize images refused before allocation")
+
+
+def test_pool_run(tmp):
+    """run() must write every row through the pool, bad files included."""
+    import sqlite3
+    from PIL import Image as I
+    d = sqlite3.connect(os.path.join(tmp, "t.db"))
+    d.row_factory = sqlite3.Row
+    d.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, clean_path TEXT,"
+              " native_w INT, native_h INT, true_colors INT, true_palette TEXT, was_lossy INT)")
+    d.execute("CREATE TABLE emb_image (image_id INT)")
+    for i in range(5):
+        p = os.path.join(tmp, f"{i}.png")
+        I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)
+                    .reshape(64, 64, 3)).resize((256, 256), I.NEAREST).save(p)
+        d.execute("INSERT INTO images (id, path) VALUES (?,?)", (i, p))
+    bad = os.path.join(tmp, "bad.png")
+    open(bad, "w").write("not an image")
+    d.execute("INSERT INTO images (id, path) VALUES (?,?)", (99, bad))
+    out = list(clean.run(d, root=os.path.join(tmp, "derived")))
+    assert len(out) == 6, out
+    assert sum(e is not None for _, _, e in out) == 1, out
+    assert d.execute("SELECT count(*) FROM images WHERE clean_path IS NULL")\
+            .fetchone()[0] == 0
+    assert d.execute("SELECT clean_path FROM images WHERE id=99").fetchone()[0] == bad
+    assert not list(clean.run(d, root=os.path.join(tmp, "derived")))  # resumable
+    print(f"  pool run: 5 cleaned + 1 unreadable, {clean.WORKERS} workers")
+
+
+if __name__ == "__main__":
+    db = connect()
+    rows = db.execute(
+        "SELECT path, meta FROM images WHERE source='pixelgpt' AND meta IS NOT NULL "
+        "ORDER BY id LIMIT 40").fetchall()
+    test_against_known_palettes(rows)
+    test_blind(rows)
+    test_lossless_untouched(db)
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        test_oversize(t)
+        test_pool_run(t)
+    print("ok")

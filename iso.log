@@ -1,0 +1,15 @@
+measured 122, 0 unreadable
+emb_iso: 230318 images
+cap_iso: 0 images
+   8.2  id 184209   emb_iso z=+7.5, entropy z=+7.2, n_colors z=+5.3
+   8.1  id 188941   emb_iso z=+8.0, entropy z=+6.4, n_colors z=+5.1
+   8.1  id 373877   pixel_scale z=+8.0, cast_rg z=-6.5, hue_conc z=+4.2
+   7.9  id 390921   pixel_scale z=+8.0, cast_yb z=+6.4, hue_conc z=+3.8
+   7.8  id 188590   emb_iso z=+8.0, entropy z=+6.0, n_colors z=+5.0
+   7.7  id 167585   entropy z=+7.4, emb_iso z=+6.1, n_colors z=+5.7
+   7.7  id 204122   emb_iso z=+8.0, cast_rg z=+6.0, hue_conc z=+4.3
+   7.6  id 383161   pixel_scale z=+8.0, cast_yb z=+6.1, hue_conc z=+3.8
+   7.6  id 167602   emb_iso z=+8.0, cast_rg z=+5.6, hue_conc z=+4.4
+   7.6  id 188607   emb_iso z=+8.0, entropy z=+5.4, colorfulness z=+4.4
+   7.6  id 173355   emb_iso z=+8.0, entropy z=+5.6, n_colors z=+4.9
+   7.5  id 174800   emb_iso z=+8.0, entropy z=+5.3, n_colors z=+5.2

@@ -1,0 +1,656 @@
+"""Scrapers. CPU and network only — runs alongside the GPU pipeline.
+
+Every source is a generator of dicts:
+    {"url": image url, "title", "description", "alt", "license", "page"}
+`harvest` does the downloading, de-duplication and ingest for all of them, so a
+new source is just a generator that yields those dicts.
+
+Sites that answer a plain request get one (with a browser's headers and a
+per-host delay). Sites behind Cloudflare go through the flaresolverr container
+that is already running on this machine. Set PAD_PROXY=http://host:port to send
+everything through gluetun/mullvad when an IP gets rate limited.
+
+See SOURCES.md for what each source covers and its licence situation.
+"""
+import hashlib
+import html.parser
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from . import db, features, ingest
+from .util import tmap
+
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/140.0.0.0 Safari/537.36")
+HEADERS = {
+    "User-Agent": UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,"
+              "image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+FLARESOLVERR = os.environ.get("PAD_FLARESOLVERR", "http://127.0.0.1:8191/v1")
+SEARX = os.environ.get("PAD_SEARX", "http://127.0.0.1:8081")
+PROXY = os.environ.get("PAD_PROXY")
+DATA = db.STORE / "data"
+DELAY = 1.5                    # seconds between requests to the same host
+# dumb static CDNs, no anti-bot and no rate limit worth respecting at this size
+FAST_HOSTS = {"i.redd.it": 0.15, "preview.redd.it": 0.15, "external-preview.redd.it": 0.15,
+              "img.itch.zone": 0.3, "freepixel.art": 0.3,
+              "art.pixilart.com": 0.3, "artr2.pixilart.com": 0.3}
+_last = {}
+_throttle_lock = threading.Lock()
+
+
+def _opener():
+    if PROXY:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}))
+    return urllib.request.build_opener()
+
+
+def throttle(host, delay=DELAY):
+    """Per-host rate limit. Locked: parallel workers exist so that several
+    hosts run at once, so per-host politeness still has to hold."""
+    delay = FAST_HOSTS.get(host, delay)
+    with _throttle_lock:
+        wait = _last.get(host, 0) + delay - time.time()
+        _last[host] = time.time() + max(wait, 0)
+    if wait > 0:
+        time.sleep(wait)
+
+
+IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+
+# A 2012 reddit post links to hosts that died a decade ago. Retrying each dead
+# url three times with backoff costs ~20s and buys nothing, and the archive has
+# thousands of them. Once a host has failed this often without ever answering,
+# stop paying the retry and the throttle for it.
+DEAD_AFTER = 5
+_fails, _oks = {}, {}
+
+
+def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
+    """Raw bytes, polite and with exponential backoff on 429/5xx."""
+    host = urllib.parse.urlparse(url).netloc
+    # a reddit permalink can contain non-ascii; http headers are latin-1 only
+    headers = HEADERS | ({"Referer": urllib.parse.quote(referer, safe=":/?#[]@!$&'()*+,;=%")}
+                         if referer else {})
+    if accept:                # i.redd.it content-negotiates: ask for text/html
+        headers["Accept"] = accept   # and it hands back the post page, not the png
+    if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
+        raise urllib.error.URLError(f"{host}: dead host, skipped")
+    for attempt in range(retries):
+        throttle(host, delay)
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with _opener().open(req, timeout=timeout) as r:
+                blob = r.read()
+            _oks[host] = _oks.get(host, 0) + 1
+            return blob
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404, 410) or attempt == retries - 1:
+                _fails[host] = _fails.get(host, 0) + 1
+                raise
+        except Exception:
+            if attempt == retries - 1:
+                _fails[host] = _fails.get(host, 0) + 1
+                raise
+        time.sleep(2 ** attempt * 3)   # backoff: 3s, 6s
+
+
+def get_text(url, cf=False, **kw):
+    """HTML for a page. cf=True goes through flaresolverr (Cloudflare)."""
+    if not cf:
+        return get(url, **kw).decode("utf-8", "replace")
+    throttle("flaresolverr", 2.0)
+    body = json.dumps({"cmd": "request.get", "url": url,
+                       "maxTimeout": 60000}).encode()
+    req = urllib.request.Request(FLARESOLVERR, body,
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:  # local container, no proxy
+        return json.loads(r.read())["solution"]["response"]
+
+
+class _Imgs(html.parser.HTMLParser):
+    """<img> tags, plus <a href> — enough for every listing page here."""
+
+    def __init__(self):
+        super().__init__()
+        self.imgs, self.hrefs = [], []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "img":
+            src = a.get("src") or a.get("data-src") or a.get("data-lazy_src")
+            if src:
+                self.imgs.append({"url": src, "alt": a.get("alt") or "",
+                                  "title": a.get("title") or ""})
+        elif tag == "a" and a.get("href"):
+            self.hrefs.append(a["href"])
+
+
+def parse(page_html, base=""):
+    p = _Imgs()
+    p.feed(page_html)
+    for i in p.imgs:
+        i["url"] = urllib.parse.urljoin(base, i["url"])
+    return p.imgs, [urllib.parse.urljoin(base, h) for h in p.hrefs]
+
+
+# --- storage ----------------------------------------------------------------
+
+SEEN = """CREATE TABLE IF NOT EXISTS seen (
+    url TEXT PRIMARY KEY, source TEXT, image_id INTEGER, at REAL)"""
+EXT = ingest.EXT_RE   # one extension list, defined in ingest
+
+
+def _fetch(it):
+    """Download one item and extract its features. Errors come back as values: a
+    dead url in a 250k-url archive must not stop the crawl, and must not stop its
+    worker either.
+
+    The feature extraction rides along here, on the worker, because it is 108ms
+    of decode and hashing per image and on harvest()'s single ingest thread it
+    was the ceiling on the whole crawl - 9 images/s, whatever the worker count.
+    PIL, numpy and hashlib all drop the GIL, so it parallelises like the
+    downloads do. Failure is not fatal: feats=None makes ingest.add retry it and
+    record the real reason.
+    """
+    try:
+        # a dead host must fail fast: the archive is full of them and the
+        # default timeout is sized for slow-but-alive servers
+        blob = get(it["url"], referer=it.get("page") or None,
+                   accept=IMAGE_ACCEPT, timeout=15, retries=2)
+    except Exception as e:
+        return it, None, None, e
+    try:
+        return it, blob, features.extract(None, blob), None
+    except Exception:
+        return it, blob, None, None
+
+
+def harvest(db, items, source, license=None, limit=None, dest=None, workers=1):
+    """Download, ingest and remember. Yields (url, image_id_or_None, error).
+
+    workers > 1 overlaps the downloads and the feature extraction; every db
+    write stays on this thread. Worth it when the url list spans many hosts (a
+    reddit archive links to a decade of hosts that no longer resolve, and each
+    dead one costs a timeout) — and, since the extraction moved onto the workers
+    too, worth it even against one host, where throttle() used to be the limit.
+    """
+    db.execute(SEEN)
+    dest = Path(dest or DATA / source.replace(":", "_"))
+    dest.mkdir(parents=True, exist_ok=True)
+
+    def fresh():
+        for it in items:
+            m = EXT.search(urllib.parse.urlparse(it["url"]).path)
+            if m and not db.execute("SELECT 1 FROM seen WHERE url=?",
+                                    (it["url"],)).fetchone():
+                yield it | {"_ext": m.group(1).lower()}
+
+    n = 0
+    for it, blob, feats, err in tmap(_fetch, fresh(), workers, ahead=4) if workers > 1 \
+            else map(_fetch, fresh()):
+        url, id_ = it["url"], None
+        if blob is not None:
+            try:
+                p = dest / (hashlib.sha1(url.encode()).hexdigest() + "." + it["_ext"])
+                if not p.exists():   # a re-run must never clobber a live file
+                    p.write_bytes(blob)
+                meta = {k: v for k, v in it.items()
+                        if k not in ("url", "_ext") and v}
+                id_ = ingest.add(db, p, source, it.get("license") or license,
+                                 meta=json.dumps(meta) if meta else None, feats=feats)
+                # id_ is None => this path is already an images row, so the file
+                # is the one that row points at. Deleting it here is how a re-run
+                # wiped data/lpc; never unlink a path the db references.
+            except Exception as e:
+                err = e
+        db.execute("INSERT OR REPLACE INTO seen VALUES (?,?,?,?)",
+                   (url, source, id_, time.time()))
+        db.commit()   # short transactions: the pipeline writes to this db too
+        n += 1
+        yield url, id_, err
+        if limit and n >= limit:
+            break
+    db.commit()
+
+
+
+# --- sources ----------------------------------------------------------------
+
+# fallback query expansion for image search: once "pixel art" repeats itself,
+# "<thing> pixel art" pulls a fresh slice of the same index
+THINGS = """sword shield potion coin chest knight wizard dragon slime goblin
+skeleton zombie ghost robot spaceship alien planet star tree bush flower grass
+rock mountain cave castle tower house cottage shop tavern church bridge fence
+door window stairs table chair bed barrel crate lantern torch campfire well
+fountain statue tombstone book scroll map key gem crystal ore pickaxe axe bow
+arrow staff wand armour helmet boots ring amulet cat dog horse cow pig chicken
+sheep wolf bear fox rabbit deer bird owl fish shark crab octopus snake spider
+bat butterfly bee frog turtle dinosaur car truck train boat ship plane bicycle
+apple bread cheese cake pie coffee tea mushroom carrot pumpkin sushi burger
+pizza egg fire water ice lightning explosion smoke cloud rain snow sun moon
+heart skull crown flag banner sign arrow button cursor healthbar inventory
+portal teleporter elevator conveyor pipe gear machine computer terminal
+forest desert beach ocean swamp jungle tundra volcano dungeon ruins temple
+village town city street market farm windmill lighthouse train-station""".split()
+
+
+def searx(query="pixel art", pages=10):
+    """The SearXNG container already running on this machine.
+
+    It aggregates Google/Bing/DuckDuckGo images behind one JSON endpoint, so we
+    get general web image search without touching any of them directly.
+    """
+    for page in range(1, pages + 1):
+        q = urllib.parse.urlencode(
+            {"q": query, "categories": "images", "format": "json", "pageno": page})
+        try:
+            data = json.loads(get(f"{SEARX}/search?{q}", delay=0.5))
+        except Exception:
+            return
+        if not data.get("results"):
+            return
+        for r in data["results"]:
+            if not r.get("img_src"):
+                continue
+            yield {"url": r["img_src"], "title": r.get("title", ""),
+                   "description": r.get("content", ""), "page": r.get("url", ""),
+                   "query": query, "engine": r.get("engine", "")}
+
+
+def searx_things(pages=3, things=THINGS):
+    """"<thing> pixel art" over a noun list, for when one query is exhausted."""
+    for t in things:
+        yield from searx(f"{t} pixel art", pages=pages)
+
+
+def freepixel(base="https://freepixel.art"):
+    """freepixel.art — CC0 asset packs, server-rendered, alt text = pack name."""
+    _, hrefs = parse(get_text(f"{base}/browse"), base)
+    cats = sorted({h for h in hrefs if "/browse/" in h})
+    for cat in [f"{base}/browse"] + cats:
+        imgs, _ = parse(get_text(cat), base)
+        for i in imgs:
+            if "/cdn/" not in i["url"]:
+                continue
+            yield i | {"page": cat, "license": "CC0",
+                       "title": i["alt"], "category": cat.rsplit("/", 1)[-1]}
+
+
+PIXILART_ART = re.compile(r"https://art(?:r\d)?\.pixilart\.com/(?:original/)?([a-z0-9]+)\.(png|gif)")
+PIXILART_SLUG = re.compile(r"/art/([a-z0-9-]+?)-([a-z0-9]+)(?:\?|\")")
+
+
+def pixilart(sorts=("popular", "rising", "new"), pages=10):
+    """pixilart.com galleries. Cloudflare, so everything goes via flaresolverr.
+
+    The listing already carries the full-size art url, so one hop per page.
+    """
+    for sort in sorts:
+        for page in range(1, pages + 1):
+            url = f"https://www.pixilart.com/gallery?sort={sort}&page={page}"
+            try:
+                doc = get_text(url, cf=True)
+            except Exception:
+                break
+            titles = {h: s.replace("-", " ") for s, h in PIXILART_SLUG.findall(doc)}
+            hits = {m.group(0): m.group(1) for m in PIXILART_ART.finditer(doc)
+                    if "/thumb/" not in m.group(0) and "/sizes/" not in m.group(0)}
+            if not hits:
+                break
+            for art_url, h in hits.items():
+                yield {"url": art_url, "title": titles.get(h, ""), "page": url,
+                       "license": "unknown (pixilart user upload)"}
+
+
+def itch(listing="https://itch.io/game-assets/free/tag-pixel-art", pages=10):
+    """itch.io free pixel-art asset packs: listing -> project page -> images.
+
+    The listing only has 110px thumbnails; the project page has the full-size
+    screenshots plus a real title and description.
+    """
+    for page in range(1, pages + 1):
+        try:
+            doc = get_text(f"{listing}?page={page}", cf=True)
+        except Exception:
+            break
+        _, hrefs = parse(doc, listing)
+        projects = sorted({h.split("?")[0] for h in hrefs
+                           if re.match(r"https://[a-z0-9-]+\.itch\.io/[a-z0-9-]+$", h)})
+        if not projects:
+            break
+        for proj in projects:
+            try:
+                p = get_text(proj, cf=True)
+            except Exception:
+                continue
+            desc = re.search(r'<meta name="description" content="([^"]*)"', p)
+            title = re.search(r"<title>([^<]*)</title>", p)
+            imgs, _ = parse(p, proj)
+            for i in imgs:
+                if "img.itch.zone" not in i["url"] or "/original/" not in i["url"]:
+                    continue
+                yield i | {"page": proj, "license": "free (see project page)",
+                           "title": (title.group(1) if title else "").strip(),
+                           "description": desc.group(1) if desc else ""}
+
+
+class _Posts(html.parser.HTMLParser):
+    """<shreddit-post> carries the whole post as attributes: the direct image
+    url, title, author, score, flair and timestamp. No JSON API needed."""
+
+    def __init__(self):
+        super().__init__()
+        self.posts, self.next = [], None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "shreddit-post":
+            self.posts.append(a)
+        elif tag == "faceplate-partial" and "community-more-posts" in (a.get("src") or ""):
+            self.next = a["src"]
+
+
+# Subreddits that turn out to be mostly not pixel art: r/godot is engine
+# screenshots, 3D scenes and editor captures. Skipped by dump_subs(), and
+# checked per record too, so an explicit --sub godot yields nothing either.
+SKIP_SUBS = {"godot"}
+
+REDDIT_SUBS = ("PixelArt", "pixelart", "PixelArtTutorials", "spriteart",
+               "PixelDailies", "Aseprite", "gamedevscreens", "IndieDev")
+REDDIT_SORTS = ("new", "top", "hot")
+
+
+def _reddit_posts(doc, sub):
+    p = _Posts()
+    p.feed(doc)
+    out = []
+    for a in p.posts:
+        href = a.get("content-href") or ""
+        meta = {"title": a.get("post-title", ""), "author": a.get("author", ""),
+                "score": a.get("score"), "created": a.get("created-timestamp", ""),
+                "flair": a.get("post-title-meta") or "", "sub": sub,
+                "post_id": a.get("id", ""), "post_type": a.get("post-type", ""),
+                "page": "https://www.reddit.com" + (a.get("permalink") or ""),
+                "license": "unknown (reddit user post)"}
+        out.append((href, meta))
+    return out, p.next
+
+
+def reddit(sub="PixelArt", sorts=REDDIT_SORTS, proxy=None, headless=True,
+           pause=1.2):
+    """Every image post in a subreddit, via a real browser.
+
+    Reddit serves logged-out traffic only to browsers now — the .json endpoints
+    and old.reddit both answer 403 — so this drives Chromium through playwright.
+    The initial page load hands us the same cursor the infinite scroll uses
+    (`community-more-posts?after=<base64 t3_id>`), and from there we page with
+    the context's own fetch: same cookies, same TLS fingerprint, no scrolling.
+
+    proxy: e.g. "http://127.0.0.1:8889" for gluetun/mullvad. Off by default —
+    Reddit 403s Mullvad exit IPs outright, see SOURCES.md.
+    """
+    from playwright.sync_api import sync_playwright
+
+    if sub in SKIP_SUBS:
+        return
+    proxy = proxy or os.environ.get("PAD_REDDIT_PROXY")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            headless=headless, proxy={"server": proxy} if proxy else None)
+        ctx = browser.new_context(user_agent=UA, locale="en-US",
+                                  viewport={"width": 1400, "height": 1200})
+        page = ctx.new_page()
+        try:
+            for sort in sorts:
+                url = f"https://www.reddit.com/r/{sub}/{sort}/"
+                r = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                if not r or r.status >= 400:
+                    print(f"reddit: {url} -> {r.status if r else 'no response'}")
+                    continue
+                page.wait_for_timeout(2500)
+                posts, nxt = _reddit_posts(page.content(), sub)
+                while True:
+                    for href, meta in posts:
+                        yield from _reddit_images(ctx, href, meta)
+                    if not nxt:
+                        break        # reddit stopped handing out cursors
+                    time.sleep(pause)
+                    try:
+                        resp = ctx.request.get("https://www.reddit.com" + nxt,
+                                               timeout=45000)
+                        posts, nxt = _reddit_posts(resp.text(), sub)
+                    except Exception as e:
+                        print(f"reddit: {sort} paging stopped: {e}")
+                        break
+                    if not posts:
+                        break
+        finally:
+            browser.close()
+
+
+# preview.redd.it only serves a url that still carries its signature (&s=...),
+# so the query string is part of the match, not something to trim off
+GALLERY = re.compile(
+    r"https://(?:i|preview)\.redd\.it/[\w.-]+\.(?:png|jpe?g|gif|webp)(?:\?[^\"'\s\\<>]*)?")
+
+
+def _reddit_images(ctx, href, meta):
+    """One post can be a direct image, a reddit gallery, or an off-site link."""
+    if EXT.search(urllib.parse.urlparse(href).path or ""):
+        yield {"url": href} | meta
+        return
+    if meta["post_type"] == "gallery" or "/gallery/" in href:
+        try:                       # the gallery page lists every image inline
+            doc = ctx.request.get(meta["page"], timeout=45000).text()
+        except Exception:
+            return
+        for u in dict.fromkeys(GALLERY.findall(doc)):
+            yield {"url": html.unescape(u)} | meta
+
+
+# --- Hugging Face datasets --------------------------------------------------
+# These arrive as zips on disk rather than one url at a time, so they get their
+# own path into ingest instead of going through `harvest`.
+
+def _zip_images(zf, prefix="", depth=1):
+    """(member name, bytes) for images, recursing one level into nested zips.
+
+    OpenGameArt submissions are often a zip of a zip; the inner files still
+    belong to the outer submission's metadata.
+    """
+    import io
+    import zipfile
+    for name in zf.namelist():
+        low = name.lower()
+        if "__macosx/" in low or Path(name).name.startswith("._"):
+            continue      # macOS resource forks: named .png, not images
+        if any(low.endswith(e) for e in ingest.EXTS):
+            yield prefix + name, zf.read(name)
+        elif low.endswith(".zip") and depth:
+            try:
+                with zipfile.ZipFile(io.BytesIO(zf.read(name))) as inner:
+                    yield from _zip_images(inner, f"{prefix}{name}!", depth - 1)
+            except Exception:
+                continue
+
+
+def _ingest_bytes(db, dest, name, blob, source, license, meta):
+    p = dest / re.sub(r"[^\w.!-]+", "_", name)[-120:]
+    if p.exists():       # already ingested on an earlier run; leave it alone
+        return None
+    p.write_bytes(blob)
+    return ingest.add(db, p, source, license,
+                      meta=json.dumps(meta) if meta else None)
+
+
+def hf_oga(db, patterns=("2D_Art*",), limit=None, token=None):
+    """nyuuzyou/OpenGameArt-Mixed-Licenses — OpenGameArt with full metadata.
+
+    Zip members are flat original filenames, which is exactly the `files[].name`
+    in the sidecar jsonl, so every image gets its submission's title,
+    description, tags, author and licence.
+    """
+    import zipfile
+    from huggingface_hub import hf_hub_download, list_repo_files
+
+    repo = "nyuuzyou/OpenGameArt-Mixed-Licenses"
+    kind = patterns[0].split("*")[0].rstrip("_")
+    dest = DATA / "oga"
+    dest.mkdir(parents=True, exist_ok=True)
+
+    jsonl = hf_hub_download(repo, f"{kind}.jsonl.zst", repo_type="dataset", token=token)
+    by_name = {}
+    raw = subprocess.run(["unzstd", "-c", os.path.realpath(jsonl)],
+                         capture_output=True, check=True).stdout
+    for line in raw.decode("utf-8", "replace").splitlines():
+        rec = json.loads(line)
+        meta = {k: rec.get(k) for k in
+                ("url", "title", "author", "tags", "collections", "description")}
+        meta["license"] = ", ".join(rec.get("licenses") or []) or None
+        for f in rec.get("files") or []:
+            by_name[f["name"]] = meta
+
+    files = [f for f in list_repo_files(repo, repo_type="dataset", token=token)
+             if f.endswith(".zip") and f.startswith(kind)]
+    n = 0
+    for f in sorted(files):
+        path = hf_hub_download(repo, f, repo_type="dataset", token=token)
+        with zipfile.ZipFile(path) as zf:
+            for name, blob in _zip_images(zf):
+                outer = name.split("!")[0]
+                meta = dict(by_name.get(outer) or {"file": outer})
+                try:
+                    id_ = _ingest_bytes(db, dest, name, blob, "hf:opengameart",
+                                        meta.pop("license", None), meta)
+                    err = None
+                except Exception as e:
+                    id_, err = None, e
+                db.commit()
+                n += 1
+                yield name, id_, err
+                if limit and n >= limit:
+                    db.commit()
+                    return
+    db.commit()
+
+
+def hf_lpc(db, limit=None, token=None):
+    """carlosuperb/lpc-4view-pixel-art-diffusion — LPC sprites with captions."""
+    import csv
+    import zipfile
+    from huggingface_hub import hf_hub_download
+
+    repo = "carlosuperb/lpc-4view-pixel-art-diffusion"
+    dest = DATA / "lpc"
+    dest.mkdir(parents=True, exist_ok=True)
+    caps = {}
+    for f in ("captions/captions.csv", "captions/captions_optimized.csv"):
+        try:
+            path = hf_hub_download(repo, f, repo_type="dataset", token=token)
+        except Exception:
+            continue
+        with open(os.path.realpath(path), newline="") as fh:
+            for row in csv.DictReader(fh):
+                key = next((row[k] for k in row if "file" in k.lower() or "image" in k.lower()), None)
+                if key:
+                    caps.setdefault(Path(key).name, {}).update(row)
+
+    path = hf_hub_download(repo, "images/train.zip", repo_type="dataset", token=token)
+    n = 0
+    with zipfile.ZipFile(path) as zf:
+        for name, blob in _zip_images(zf):
+            meta = caps.get(Path(name).name, {"file": name}) | {"dataset": repo}
+            try:
+                id_, err = _ingest_bytes(db, dest, name, blob, "hf:lpc-4view",
+                                         "OGA-BY 3.0 / CC-BY-SA 3.0 (LPC)", meta), None
+            except Exception as e:
+                id_, err = None, e
+            db.commit()
+            n += 1
+            yield name, id_, err
+            if limit and n >= limit:
+                break
+    db.commit()
+
+
+# --- reddit archive dumps ---------------------------------------------------
+
+DUMP_DIR = "/srv/downloads/reddit-dump/reddit/subreddits25"
+# a signed preview.redd.it url from 2015 is long expired, but the media id in
+# it is permanent: i.redd.it/<id>.<ext> still serves the original.
+MIME_EXT = {"image/png": "png", "image/jpg": "jpg", "image/jpeg": "jpg",
+            "image/gif": "gif", "image/webp": "webp", "image/avif": "avif"}
+
+
+def _dump_images(post):
+    """Every image url a submission record points at."""
+    url = post.get("url") or post.get("url_overridden_by_dest") or ""
+    try:                            # 20 years of user input: some urls are junk
+        if EXT.search(urllib.parse.urlparse(url).path or ""):
+            yield url
+    except ValueError:
+        pass
+    for mid, m in (post.get("media_metadata") or {}).items():
+        ext = MIME_EXT.get(m.get("m", ""))
+        if ext:                     # gallery item: rebuild the unexpiring url
+            yield f"https://i.redd.it/{mid}.{ext}"
+
+
+def dump_subs(d=None):
+    """Every subreddit with a submissions dump on disk.
+
+    The caller runs one harvest per sub rather than concatenating them, so each
+    keeps its own `source` and its own directory under data/ - which is what
+    `pad search --where source=...` and the licence audit both go on.
+    """
+    return sorted(n for p in Path(d or DUMP_DIR).glob("*_submissions.zst")
+                  if (n := p.name.split("_")[0]) not in SKIP_SUBS)
+
+
+def reddit_dump(path=None, sub="PixelArt"):
+    """Stream a pushshift/Academic-Torrents `<sub>_submissions.zst` dump.
+
+    The listing scraper can only reach ~1000 posts per sort; this reaches every
+    submission the sub ever had. Records are ndjson, one per line, and carry
+    title, selftext, author, score and flair, so the metadata is richer than
+    the html scrape. Link rot is real on the older years — dead urls just fail
+    in harvest() and get recorded as such.
+    """
+    path = path or f"{DUMP_DIR}/{sub}_submissions.zst"
+    # ponytail: shelling out to zstd keeps the dependency list where it is;
+    # `pip install zstandard` only pays off if we ever need random access.
+    proc = subprocess.Popen(["zstd", "-dcq", path], stdout=subprocess.PIPE)
+    try:
+        for line in proc.stdout:
+            try:
+                p = json.loads(line)
+            except Exception:
+                continue            # a truncated tail must not lose the file
+            if p.get("removed_by_category"):
+                continue
+            if p.get("subreddit", sub) in SKIP_SUBS:
+                continue
+            meta = {"title": p.get("title", ""), "author": p.get("author", ""),
+                    "score": p.get("score"), "created": p.get("created_utc"),
+                    "flair": p.get("link_flair_text") or "",
+                    "description": (p.get("selftext") or "")[:2000],
+                    "sub": p.get("subreddit", sub), "post_id": p.get("id", ""),
+                    "page": "https://www.reddit.com" + (p.get("permalink") or ""),
+                    "license": "unknown (reddit user post)"}
+            for u in dict.fromkeys(_dump_images(p)):
+                yield {"url": u} | meta
+    finally:
+        proc.stdout.close()
+        proc.terminate()

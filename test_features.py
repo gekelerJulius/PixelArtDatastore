@@ -1,0 +1,55 @@
+import json
+
+import numpy as np
+from PIL import Image
+
+from pad.features import BAD_SHA, MAX_PIXELS, extract, pixel_scale, reject
+
+
+def test():
+    rng = np.random.default_rng(0)
+    art = rng.integers(0, 255, (8, 8, 4), dtype=np.uint8)
+    art[..., 3] = 255
+
+    assert pixel_scale(art) == 1
+    assert pixel_scale(np.kron(art, np.ones((16, 16, 1), np.uint8))) == 16
+
+    p = "/tmp/claude-1000/t.png"
+    Image.fromarray(np.kron(art, np.ones((4, 4, 1), np.uint8))).save(p)
+    f = extract(p)
+    assert (f["width"], f["height"]) == (32, 32), f
+    assert f["pixel_scale"] == 4, f
+    assert f["n_colors"] == len(np.unique(art.reshape(-1, 4), axis=0)), f
+    assert f["has_alpha"] == 0 and f["alpha_ratio"] == 0.0, f
+    assert len(json.loads(f["palette"])) == 16 and f["format"] == "PNG"
+    assert -(1 << 63) <= f["phash"] < 1 << 63
+
+    # transparency + a flat 1-colour image (gcd edge case: scale caps at 64)
+    art[0, 0, 3] = 0
+    Image.fromarray(art).save(p)
+    assert extract(p)["alpha_ratio"] == 1 / 64
+    Image.fromarray(np.zeros((128, 128, 4), np.uint8)).save(p)
+    assert extract(p)["pixel_scale"] == 64 and extract(p)["n_colors"] == 1
+    # an oversize file must be refused, not decoded: this is what peaked the
+    # scraper at 6.4 GB. Written 1-bit so the file on disk stays tiny.
+    big = "/tmp/claude-1000/big.png"
+    Image.new("1", (MAX_PIXELS // 4096 + 8, 4096)).save(big)
+    try:
+        extract(big)
+        raise AssertionError("oversize image was not refused")
+    except Exception as e:
+        assert "too big" in str(e) or "decompression bomb" in str(e), e
+    # the ingest filter: fires on empty images, never on small-but-real ones
+    assert reject(extract(p)) == "blank"                      # 128x128 all zero
+    Image.fromarray(np.zeros((64, 64, 4), np.uint8)).save(p)  # fully transparent
+    assert reject(extract(p)) == "blank"
+    for wh in [(1, 32), (6, 3), (2, 8)]:                      # palette strips, tiny sprites
+        Image.fromarray(rng.integers(0, 255, (*wh, 4), dtype=np.uint8)).save(p)
+        assert reject(extract(p)) is None, wh
+    assert reject({"sha256": next(iter(BAD_SHA)), "width": 161, "height": 81,
+                   "alpha_ratio": 0.0, "n_colors": 2}) == "placeholder"
+
+    print("ok")
+
+
+test()

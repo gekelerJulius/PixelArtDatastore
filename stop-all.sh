@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stop both jobs from run-all.sh and wait until their cgroups are really gone,
+# so the shutdown after this isn't racing a torch process still flushing.
+#
+# `systemctl stop` on a scope SIGTERMs every member (the bash until-loop in
+# pad-scrape included, so it doesn't restart) and SIGKILLs stragglers after
+# TimeoutStopSec. Neither job installs a signal handler, but both are
+# resumable: harvest() commits per url and the pipeline tracks its state in
+# the db, so a hard stop costs at most the in-flight item.
+set -eu
+
+for unit in pad-pipeline pad-scrape; do
+  if systemctl --user is-active --quiet "$unit.scope"; then
+    echo "stopping $unit..."
+    systemctl --user stop "$unit.scope" || true
+  else
+    echo "$unit not running"
+  fi
+done
+
+# --collect units vanish on stop; poll rather than trust the return.
+for _ in $(seq 30); do
+  systemctl --user is-active --quiet pad-pipeline.scope pad-scrape.scope || break
+  sleep 1
+done
+
+pgrep -u "$USER" -f 'pad (run|scrape)' >/dev/null &&
+  { echo "WARNING: pad processes still alive:"; pgrep -au "$USER" -f 'pad (run|scrape)'; exit 1; }
+
+echo "all stopped - safe to shut down"

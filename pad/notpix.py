@@ -1,0 +1,65 @@
+"""Is this actually pixel art? Zero-shot, over the SigLIP2 vectors we already have.
+
+No new model and no second pass over the files: `emb_image` already holds a
+normalised SigLIP2 vector per image, and SigLIP2's text tower puts phrases in
+the same space. Scoring an image is then one dot product against a handful of
+prompt vectors, so the whole corpus scores in a couple of minutes on the CPU.
+
+The score is `max(cos to a not-pixel-art phrase) - max(cos to a pixel-art
+phrase)`: positive means the image looks more like a photo, a 3D screenshot or
+a smooth digital painting than like a sprite. It is a ranking, not a verdict —
+review the top of it and pick the cutoff, then `pad reject` on the column.
+
+Deliberately not a classifier: labelled data would beat this, and we have none.
+"""
+import numpy as np
+
+from . import embed
+
+PIXEL = [
+    "pixel art", "a pixel art sprite", "a low resolution pixel art character",
+    "a pixel art game tile set", "8-bit video game graphics",
+    "a pixel art landscape scene", "a sprite sheet of pixel art animation frames",
+    "a pixel art user interface", "a colour palette of flat squares",
+]
+NOT_PIXEL = [
+    "a photograph", "a screenshot of a 3D video game",
+    "a screenshot of a game engine editor with menus and panels",
+    "a screenshot of source code in a text editor", "a smooth digital painting",
+    "an anime drawing", "a pencil sketch", "a 3D render", "a photo of a person",
+    "a chart or diagram", "a page of text", "a comic page", "a company logo",
+    "a screenshot of a website", "a blurry photo of a computer screen",
+]
+
+
+def score_vectors(vecs, pos=None, neg=None):
+    """(n, 1152) normalised image vectors -> (n,) not-pixel-art score."""
+    return (vecs @ neg.T).max(1) - (vecs @ pos.T).max(1)
+
+
+def run(db, limit=None, where="1", batch=8192, redo=False):
+    """Score every embedded image that has no score yet. Yields (done, total)."""
+    pos, neg = embed.query_text(PIXEL), embed.query_text(NOT_PIXEL)
+    rows = db.execute(
+        "SELECT image_id FROM emb_image WHERE image_id IN"
+        f" (SELECT id FROM images WHERE {where})"
+        + ("" if redo else " AND image_id NOT IN"
+                          " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)")
+        + (f" LIMIT {int(limit)}" if limit else "")
+    ).fetchall()
+    ids = [r[0] for r in rows]
+    for i in range(0, len(ids), batch):
+        chunk = ids[i:i + batch]
+        # read the blobs back by id: vec0 has no way to hand out a filtered scan
+        q = ",".join("?" * len(chunk))
+        got = db.execute(
+            f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})",
+            chunk).fetchall()
+        vecs = np.stack([np.frombuffer(b, np.float32) for _, b in got])
+        s = score_vectors(vecs, pos, neg)
+        db.executemany(
+            "INSERT INTO stats (image_id, notpix) VALUES (?, ?)"
+            " ON CONFLICT(image_id) DO UPDATE SET notpix=excluded.notpix",
+            [(int(i_), float(v)) for (i_, _), v in zip(got, s)])
+        db.commit()
+        yield min(i + batch, len(ids)), len(ids)
