@@ -32,16 +32,16 @@ def retire(db, row, reason):
     is destroyed - the file stays on disk and the rejects row holds the source
     and meta needed to put it back.
     """
+    from . import embed
     from .db import vec_table
 
-    vec_table(db, "emb_image", 1152)   # may not exist yet; the deletes need it
-    vec_table(db, "emb_text", 1024)
+    vec_table(db, "emb_text", 1024)    # may not exist yet; the deletes need it
+    embed.forget(db, row["id"])        # every image-vector table there is
     _reject(db, row["path"], reason, row["source"], row["meta"], row["sha256"])
     # no FK cascade is enabled and vec0 tables have none anyway, so every
     # reference goes explicitly.
     for sql in ("DELETE FROM captions WHERE image_id=?",
                 "DELETE FROM stats WHERE image_id=?",
-                "DELETE FROM emb_image WHERE image_id=?",
                 "DELETE FROM emb_text WHERE image_id=?",
                 "DELETE FROM dupes WHERE a=? OR b=?",
                 "DELETE FROM images WHERE id=?"):
@@ -124,6 +124,11 @@ def add(db, path, source="local", license=None, meta=None, feats=None) -> int | 
         f"INSERT INTO images ({','.join(COLS)}) VALUES ({','.join('?' * len(COLS))})",
         [row[c] for c in COLS],
     )
+    # a path cannot be both an image and a reject. It happens when a sheet is
+    # unsplit and then split again by a later detector: the cells come back on
+    # the same paths, and the rejects rows they left behind would make `pad
+    # restore` walk over live images.
+    db.execute("DELETE FROM rejects WHERE path=?", (path,))
     return cur.lastrowid
 
 

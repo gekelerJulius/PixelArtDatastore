@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS images (
     group_id    INTEGER REFERENCES groups(id),
 
     -- filled by the clean stage: the artwork as opposed to the file
+    sheet       INTEGER,           -- NULL unexamined, 0 not a sheet, -1 suspected
+                                  -- (a grid, but not trusted), n cells cut
     clean_path  TEXT,
     native_w    INTEGER,
     native_h    INTEGER,
@@ -51,6 +53,9 @@ CREATE TABLE IF NOT EXISTS images (
 );
 CREATE INDEX IF NOT EXISTS idx_sha ON images(sha256);
 CREATE INDEX IF NOT EXISTS idx_dims ON images(width, height);
+-- a sheet's cells, found by the parentage in their meta: `pad split --redo`
+-- looks this up once per image it decides not to split
+CREATE INDEX IF NOT EXISTS idx_sheet_of ON images(json_extract(meta,'$.sheet_of'));
 -- partial indexes over exactly the pipeline's pending sets. They cost nothing
 -- to maintain (a row leaves the index when the stage fills its column in) and
 -- they shrink towards empty as the backlog clears, so "is there work left"
@@ -142,9 +147,12 @@ def connect(path=DB_PATH):
         # CREATE IF NOT EXISTS never adds a column to a table that already
         # exists, so columns added after a store was built need this. One line
         # per column, forever; it is cheaper than a migration framework.
-        for col in ("notpix REAL",):
+        for table, col in (("stats", "notpix REAL"), ("images", "sheet INTEGER")):
             with contextlib.suppress(sqlite3.OperationalError):
-                db.execute(f"ALTER TABLE stats ADD COLUMN {col}")
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+        # after the ALTERs: an index over a column the store may not have had
+        db.execute("CREATE INDEX IF NOT EXISTS idx_unsplit ON images(id)"
+                   " WHERE sheet IS NULL")
         _schema_done.add(path)
     return db
 

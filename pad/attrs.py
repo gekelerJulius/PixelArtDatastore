@@ -5,6 +5,7 @@ writes free text and one text model reconciles them here, with the
 deterministic features (size, colour count, palette) supplied as ground truth
 it is not allowed to contradict.
 """
+import contextlib
 import json
 import os
 import time
@@ -39,12 +40,19 @@ disagree. Resolve every disagreement by trusting them in this order:
    ARTIST IS RIGHT AND THE MODEL IS WRONG: describe the artist's subject, in
    the artist's words, and drop the model's. It is often terse or jokey and
    sometimes says nothing about the image at all - only then ignore it.
-2. qwen3-vl - a strong vision model.
-3. florence2 - {florence}
+{sources}
 
 Describe only what the sources support: never invent a detail of your own, and
-never state what the image does *not* contain. Name the subject the artist
-named; if no source names one, describe the shapes and colours instead.
+never state what the image does *not* contain.
+
+Commit to a subject. The sources will disagree about what the image depicts -
+that is why they are ranked. Take the subject named by the artist; if the
+artist said nothing, take the subject named by the highest-ranked source that
+names one, and write it as a plain statement. Do NOT retreat to "two shapes",
+"an abstract arrangement" or "several objects" merely because the sources
+disagree: a named subject that turns out wrong is more useful than a
+description of coloured rectangles, which is true of every image here. Only if
+no source names any subject at all should you describe shapes and colours.
 
 Measured facts (authoritative, never contradict these):
 {facts}
@@ -66,24 +74,41 @@ values), and `objects` (lowercase singular nouns for what is depicted, most
 important first, at most six - things in the picture, never the medium itself:
 not "pixel art", "sprite" or "background")."""
 
-# Florence-2 is not uniformly bad, it is bad below ~32 drawn pixels: measured
-# against the pixelgpt prompts (24x24) it names the wrong subject roughly two
-# times in three, while on 64px-and-up sprites its subject is usually right.
-# Its other failure is a sheet: it describes one frame as the whole image.
-FLORENCE_SMALL = ("a small, fast vision model. At this sprite size it invents"
-                  " subjects: take its style, colours and composition, and"
-                  " ignore what it says the image depicts unless a source above"
-                  " agrees.")
-FLORENCE_BIG = ("a small, fast vision model, reasonably reliable at this size."
-                " Take from it only what nothing above contradicts. If the"
-                " image is a sheet of several sprites it will describe one of"
-                " them as if it were the whole image.")
+# What each captioner is, and how far to trust it. The order is measured, not
+# assumed - `pad bench caption` scores every one of these against sprites whose
+# subject is known, and on this corpus the 0.77B specialist beats the quantised
+# 8B generalist at naming what a sprite is. Every model here still invents a
+# subject for a small enough sprite; the artist's words above them are the only
+# source that does not.
+DESCRIBERS = {
+    "dataset": "the caption the source dataset shipped with the image.",
+    "florence2": ("a small, fast captioner. It is the most accurate of these at"
+                  " naming a sprite's subject, but it describes a sheet of"
+                  " several sprites as if it were one of them."),
+    "joycaption": ("a captioner trained on digital art and illustration. Good on"
+                   " style, materials and composition; as likely as any to name"
+                   " the wrong subject outright."),
+    "qwen3-vl:8b": ("a general vision-language model. Fluent and detailed, and"
+                    " the least reliable here about what the image depicts: it"
+                    " reads abstract shapes as characters."),
+    "wd-tagger": ("an illustration tagger, not a describer: a list of tags with"
+                  " nothing joining them. It only names what it recognises, so"
+                  " what it does say is worth more than how little it says."),
+}
+# The order flips with size, and that is measured, not assumed: on 16-32px game
+# sprites florence2 names the subject right more often than joycaption (0.435 vs
+# 0.442 family, 0.221 vs 0.175 exact), and on the 128x128 LPC characters
+# joycaption wins (0.313 vs 0.287). A small model reads a small sprite; a big
+# one has something to look at once there is detail to see.
+SMALL_FIRST = ["dataset", "florence2", "wd-tagger", "joycaption", "qwen3-vl:8b"]
+BIG_FIRST = ["dataset", "joycaption", "florence2", "qwen3-vl:8b", "wd-tagger"]
 
 # what a source dataset calls the artist's own words, across the sources here
 SOURCE_FIELDS = ("title", "description", "selftext", "alt", "caption",
                  "caption_normalized", "tags", "flair")
-# most trusted last-word first; anything unlisted sorts after these
-TRUST = ["dataset", "qwen3-vl:8b", "internvl3.5-8b", "joycaption", "florence2"]
+def rank(drawn_px):
+    """The captioners in descending trust for a sprite this many pixels across."""
+    return SMALL_FIRST if drawn_px < 32 else BIG_FIRST
 
 
 def source_text(meta):
@@ -98,6 +123,17 @@ def source_text(meta):
 # (Qwen3.8-27B) is also served there and is deliberately not the default.
 LLM = os.environ.get("PAD_LLM", "http://127.0.0.1:8090/v1")
 MODEL = os.environ.get("PAD_LLM_MODEL", "qwen-daily")
+
+
+def unload(host=LLM):
+    """Ask llama-swap to evict the merge model.
+
+    It holds ~9GB until its own idle timeout, and the stage after this one
+    wants the card. The pipeline survives that by waiting (pipeline.gpu_busy),
+    which is five minutes of nothing per attrs chunk.
+    """
+    with contextlib.suppress(Exception):
+        urllib.request.urlopen(host.removesuffix("/v1") + "/unload", timeout=30).read()
 
 
 def ask(prompt, model=MODEL, host=LLM):
@@ -116,7 +152,7 @@ def ask(prompt, model=MODEL, host=LLM):
         return json.loads(json.loads(r.read())["choices"][0]["message"]["content"])
 
 
-def run(db, limit=None, model=MODEL, where="1", redo=False):
+def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False):
     """Reconcile every source for an image into one caption plus facets.
 
     Writes the reconciled description back as the `merged` caption, which is
@@ -125,6 +161,11 @@ def run(db, limit=None, model=MODEL, where="1", redo=False):
 
     redo=True re-runs images that already have facets: use it after a heavier
     captioner (or a scrape that carried titles) has caught up with them.
+
+    blind=True hides the artist's words and the source dataset's own caption.
+    Only bench uses it: the labelled slice keeps its ground-truth caption in
+    exactly the two places this function trusts most, so a scored ensemble
+    would otherwise be scoring its ability to copy the answer.
     """
     vec_table(db, "emb_text", 1024)   # may not exist yet; the delete needs it
     rows = db.execute(
@@ -134,9 +175,18 @@ def run(db, limit=None, model=MODEL, where="1", redo=False):
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     for row in rows:
-        caps = db.execute("SELECT model, text FROM captions WHERE image_id=?"
-                          " AND model != 'merged'", (row["id"],)).fetchall()
-        caps.sort(key=lambda c: TRUST.index(c[0]) if c[0] in TRUST else len(TRUST))
+        caps = db.execute(
+            "SELECT model, text FROM captions WHERE image_id=? AND model NOT IN"
+            " ('merged'" + (", 'dataset'" if blind else "") + ")",
+            (row["id"],)).fetchall()
+        drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
+        order = rank(drawn)
+        caps.sort(key=lambda c: order.index(c[0]) if c[0] in order else len(order))
+        # only the captioners that actually spoke for this image are described,
+        # numbered from 2: the artist's words are always item 1.
+        sources = "\n".join(
+            f"{i}. {m} - {DESCRIBERS.get(m, 'a vision model.')}"
+            for i, (m, _) in enumerate(caps, 2))
         facts = (f"- {row['width']}x{row['height']} pixels"
                  + (f" (drawn at {row['width'] // row['pixel_scale']}x"
                     f"{row['height'] // row['pixel_scale']}, upscaled "
@@ -145,11 +195,9 @@ def run(db, limit=None, model=MODEL, where="1", redo=False):
                  + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}")
         text = "\n".join(f"[{m}] {t}" for m, t in caps)
         try:
-            drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
-            a = ask(PROMPT.format(facts=facts, captions=text,
-                                  source=source_text(row["meta"]),
-                                  florence=FLORENCE_SMALL if drawn < 32
-                                  else FLORENCE_BIG), model)
+            a = ask(PROMPT.format(facts=facts, captions=text, sources=sources,
+                                  source=source_text(None if blind else row["meta"])),
+                    model)
         except Exception as e:
             yield row["id"], None, e
             continue
@@ -161,3 +209,4 @@ def run(db, limit=None, model=MODEL, where="1", redo=False):
         db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
         db.commit()
         yield row["id"], a, None
+    unload()

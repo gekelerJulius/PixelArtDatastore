@@ -11,7 +11,20 @@ from . import ingest
 from .db import vec_table
 from .util import tmap
 
-IMAGE_MODEL = "google/siglip2-so400m-patch14-384"
+# name -> (repo, dim). The key is also the vector table's suffix, so adding a
+# model here is all it takes to store a second opinion alongside the first.
+# `siglip2` is the corpus's 680k stored vectors: changing its repo invalidates
+# them silently, so benchmark a challenger under a new name instead.
+# dtype is per-model on purpose: DINOv3-L overflows in float16 and returns a
+# tensor of NaN, silently - it is fp32-trained with activations outside fp16's
+# range. bfloat16 has fp32's exponent, so it costs nothing and does not.
+IMAGE_MODELS = {
+    "siglip2":  ("google/siglip2-so400m-patch14-384", 1152, torch.float16),
+    "naflex":   ("google/siglip2-so400m-patch16-naflex", 1152, torch.float16),
+    "dinov3":   ("facebook/dinov3-vitl16-pretrain-lvd1689m", 1024, torch.bfloat16),
+    "dinov2":   ("facebook/dinov2-large", 1024, torch.bfloat16),
+}
+IMAGE_MODEL = IMAGE_MODELS["siglip2"][0]
 TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 _loaded = {}
@@ -24,9 +37,10 @@ def _load(kind):
         return _loaded[kind]
     _loaded.clear()  # only one model in VRAM at a time
     torch.cuda.empty_cache()
-    if kind == "image":
-        m = AutoModel.from_pretrained(IMAGE_MODEL, dtype=torch.float16).to(DEVICE).eval()
-        _loaded[kind] = (m, AutoProcessor.from_pretrained(IMAGE_MODEL))
+    if kind in IMAGE_MODELS:
+        repo, _, dtype = IMAGE_MODELS[kind]
+        m = AutoModel.from_pretrained(repo, dtype=dtype).to(DEVICE).eval()
+        _loaded[kind] = (m, AutoProcessor.from_pretrained(repo))
     else:
         m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16).to(DEVICE).eval()
         _loaded[kind] = (m, AutoTokenizer.from_pretrained(TEXT_MODEL, padding_side="left"))
@@ -39,15 +53,19 @@ def _norm(x):
 
 
 def _open(p):
-    try:
-        with Image.open(p) as im:
-            return im.convert("RGB")
-    except Exception:
-        return None
+    """A sprite is upscaled nearest-neighbour before the processor ever sees it.
+
+    Handing a 16x16 sprite straight to a 384px encoder means a 24x bicubic
+    upsample: every hard edge - the whole drawing, at this size - becomes a
+    gradient. caption.prepare already solves this for the VLMs; the embedders
+    had been reading the blurred version all along.
+    """
+    from .caption import prepare
+    return prepare(p)
 
 
 @torch.inference_mode()
-def image_batches(paths, batch=32, workers=4):
+def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
     """Yields (paths, L2-normalised vectors) a batch at a time.
 
     Decoding and preprocessing are two thirds of this stage - measured at 0.71s
@@ -56,7 +74,7 @@ def image_batches(paths, batch=32, workers=4):
     Threads prepare the next batches while the GPU works on this one; PIL and
     the processor's numpy both release the GIL, so they actually overlap.
     """
-    model, proc = _load("image")
+    model, proc = _load(model_name)
 
     def prep(chunk):
         # errors come back as a missing path, not an exception: this stage gates
@@ -72,12 +90,17 @@ def image_batches(paths, batch=32, workers=4):
     for chunk, px in tmap(prep, chunks, workers):
         if px is None:
             continue
-        yield chunk, _norm(model.get_image_features(**px.to(DEVICE, torch.float16)))
+        px = px.to(DEVICE, model.dtype)
+        # CLIP-family models expose a projection head; DINO has none, and its
+        # pooled CLS token is the feature everyone uses.
+        out = (model.get_image_features(**px) if hasattr(model, "get_image_features")
+               else model(**px).pooler_output)
+        yield chunk, _norm(out)
 
 
-def images(paths, batch=32):
+def images(paths, batch=32, model_name="siglip2"):
     """L2-normalised image vectors, so cosine similarity is a plain dot product."""
-    out = [v for _, v in image_batches(paths, batch)]
+    out = [v for _, v in image_batches(paths, batch, model_name=model_name)]
     return np.vstack(out) if out else np.empty((0, 0), np.float32)
 
 
@@ -112,24 +135,47 @@ def store(db, table, ids, vecs):
     db.commit()
 
 
-def run_images(db, batch=32, limit=None, where="1"):
+def table_of(model_name):
+    # the corpus's first vector set predates the registry and is still named
+    # emb_image; every later model gets emb_<name>.
+    return "emb_image" if model_name == "siglip2" else f"emb_{model_name}"
+
+
+def forget(db, image_id):
+    """Drop every image vector for one image, whichever models have seen it.
+
+    Listed rather than discovered: a vec0 table brings shadow tables along
+    (emb_image_chunks and friends) and `LIKE 'emb_%'` would delete into them.
+    A table that does not exist is skipped rather than created - creating one
+    needs the sqlite-vec extension loaded, and there is nothing to delete.
+    """
+    want = {table_of(name) for name in IMAGE_MODELS}
+    for (tbl,) in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        if tbl in want:
+            db.execute(f"DELETE FROM {tbl} WHERE image_id=?", (image_id,))
+
+
+def run_images(db, batch=32, limit=None, where="1", model_name="siglip2"):
     """Embed every image without a vector yet. Resumable; yields progress counts."""
-    vec_table(db, "emb_image", 1152)
+    tbl = table_of(model_name)
+    vec_table(db, tbl, IMAGE_MODELS[model_name][1])
     # NOT IN, not NOT EXISTS: the correlated form asks the vec0 virtual table one
     # question per image, and sqlite-vec answers each by walking its chunks -
     # 10.0s to find 256 pending rows out of 673k. As a list subquery it reads the
     # id column once into a transient index: same answer, 0.57s.
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images WHERE ({where}) AND"
-        " id NOT IN (SELECT image_id FROM emb_image) ORDER BY id"
+        f" id NOT IN (SELECT image_id FROM {tbl}) ORDER BY id"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     # one prefetching pass over the whole chunk, not a fresh one per batch:
     # restarting it every 32 images gave the prefetch nothing to run ahead of
     by_path = {r["path"]: r["id"] for r in rows}
     got, done = set(), 0
-    for paths, vecs in image_batches([r["path"] for r in rows], batch):
-        store(db, "emb_image", [by_path[p] for p in paths], vecs)
+    for paths, vecs in image_batches([r["path"] for r in rows], batch,
+                                     model_name=model_name):
+        store(db, tbl, [by_path[p] for p in paths], vecs)
         got.update(paths)
         done += len(paths)
         yield done, len(rows)
@@ -160,20 +206,23 @@ def run_texts(db, batch=16, limit=None):
 
 
 @torch.inference_mode()
-def query_text(strings):
-    """Encode text with SigLIP2's *text* tower — same space as the image vectors,
-    so a phrase can be matched against images that were never captioned."""
+def query_text(strings, model_name="siglip2"):
+    """Encode text with the image model's *text* tower — same space as its image
+    vectors, so a phrase can be matched against images that were never
+    captioned."""
     from transformers import AutoTokenizer
 
-    model, _ = _load("image")
-    tok = AutoTokenizer.from_pretrained(IMAGE_MODEL)
+    model, _ = _load(model_name)
+    tok = AutoTokenizer.from_pretrained(IMAGE_MODELS[model_name][0])
     b = tok(strings, padding="max_length", max_length=64, truncation=True,
             return_tensors="pt").to(DEVICE)
     return _norm(model.get_text_features(**b))
 
 
 def search(db, query, k=10, table="emb_image"):
-    vecs = query_text([query]) if table == "emb_image" else texts([query])
+    name = table.removeprefix("emb_")
+    name = "siglip2" if name == "image" else name
+    vecs = texts([query]) if table == "emb_text" else query_text([query], name)
     return db.execute(
         f"SELECT image_id, distance FROM {table} WHERE embedding MATCH ? AND k=? "
         "ORDER BY distance", (vecs[0].tobytes(), k)

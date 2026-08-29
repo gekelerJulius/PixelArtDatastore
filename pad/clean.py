@@ -230,7 +230,8 @@ def run(db, limit=None, where="1", root=None):
             (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
              info["true_colors"], info["true_palette"], info["was_lossy"], id_))
         if info["was_lossy"] or info["scale"] > 1:
-            db.execute("DELETE FROM emb_image WHERE image_id=?", (id_,))
+            from . import embed
+            embed.forget(db, id_)   # the file it was embedded from is gone
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout
         yield id_, info, None

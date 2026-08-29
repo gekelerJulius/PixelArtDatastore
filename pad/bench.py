@@ -1,0 +1,217 @@
+"""Score embedders and captioners against sprites whose labels we already have.
+
+The corpus contains 20k pixelgpt sprites carrying a human caption, a family
+(19) and a category (133), with the dataset's own train/test split. That is a
+ground truth for both halves of the pipeline at once, and it needs no judge:
+
+  embeddings  leave-one-out retrieval over the eval set. A model that puts the
+              same kind of sprite next to itself scores; one that clusters by
+              background colour does not. Reported as top-1 accuracy and mAP@10
+              on the *category*, the harder of the two labels.
+
+  captions    both the candidate caption and the ground-truth caption are put
+              through one fixed text embedder, and every candidate is matched
+              against every ground truth. R@1 is "the caption describes this
+              sprite better than it describes the other 499" - a paraphrase
+              still wins, a confident hallucination does not. `fam` is the same
+              match scored leniently: the nearest ground truth only has to be
+              from the same family.
+
+Three eval sets, all local:
+
+  pixelgpt  20k 24x24 sprites, ground-truth caption + 19 families + 133
+            categories, with the dataset's own test split. Its caption is the
+            prompt the sprite was generated *from*, so it is a ceiling of maybe
+            0.6, not 1.0 - fine for ranking models against each other.
+  a directory  every subdirectory is a class and every filename is the subject
+            (`--set ~/Projects/TheKnownWorld/assets`: 154 game sprites,
+            16-32px, 8 folders). The cleanest labels of the three.
+  lpc       50k 128x128 four-view characters whose generated caption names
+            body, skin, clothing, hair and weapon. The only set that is not a
+            tiny sprite.
+
+What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
+
+  embedders, cat@1 on pixelgpt / class@1 on the asset set
+    siglip2-naflex      0.210 / 0.922    <- best, and now a pipeline stage
+    siglip2-384         0.188 / 0.870    <- the corpus's existing vectors
+    dinov3-vitl16       0.168 / 0.857
+    dinov2-large        0.128 / 0.797
+    siglip2+naflex      0.210 / 0.903    concatenated: better on one set, worse
+                                         on the other, i.e. not worth a stage
+  captioners, R@1 / family, asset set (pixelgpt) [lpc, 128px]
+    florence2   0.221 / 0.435  (0.125 / 0.250)  [0.073 / 0.287]  ~0.1s an image
+    joycaption  0.175 / 0.442  (0.075 / 0.190)  [0.080 / 0.313]  ~5s, 8B at NF4
+    qwen3-vl:8b 0.130 / 0.351  (0.090 / 0.190)                   ~10s, Q4_K_M
+    wd-tagger   0.071 / 0.286                            anime tagger, wrong domain
+    merged                     (0.110 / 0.250)   the ensemble, artist's words hidden
+
+  The captioner ranking flips with sprite size - florence2 wins at 16-32px,
+  joycaption at 128px - which is why attrs.rank() is size-conditional. The
+  merge was *below* its best member (0.075 / 0.190) until the prompt told it to
+  commit to a subject instead of retreating to "two shapes" when its sources
+  disagreed; that one paragraph is worth more than the choice of second model.
+
+Two of the research document's headline recommendations did not survive this:
+DINOv3 loses to SigLIP2 on both sets, and the big art-domain captioners lose to
+the 0.77B generalist on pixel art. The nearest-neighbour upscale it insists on
+made no measurable difference to either encoder (top-1 identical at 16x, 24x
+and 48x on the asset set) - it is kept because it is free and cannot hurt, not
+because it was the win.
+
+ponytail: retrieval on labelled slices only. It says nothing about style or
+duplicate-detection quality, which is the one thing DINO is supposed to be for.
+"""
+import glob
+import itertools
+import json
+import os
+import re
+
+import numpy as np
+
+from . import embed
+
+EVAL_N = 500
+
+
+def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
+    """(ids, paths, captions, family, category) for the held-out labelled slice.
+
+    A `source` that is a directory is a second eval set: every immediate
+    subdirectory is a class (TheKnownWorld's 154 game sprites, 8 folders). No
+    ground-truth captions there, so it scores embedders only.
+    """
+    if os.path.isdir(source):
+        paths = sorted(glob.glob(os.path.join(source, "*", "*.png")))
+        # a fixed shuffle before the cap: sorted order is grouped by folder, so
+        # a small -n would otherwise be one or two classes and score nothing.
+        rng = np.random.default_rng(0)
+        paths = [paths[i] for i in rng.permutation(len(paths))[:n]]
+        lab = np.array([p.split(os.sep)[-2] for p in paths])
+        # the filename is the ground-truth subject, minus the variant suffix a
+        # set of sprites carries: rider_b, face_13, archer_d -> rider, face,
+        # archer. Cleaner than pixelgpt's, whose caption is the prompt the
+        # sprite was generated *from* rather than a description of the result.
+        stem = [re.sub(r"_(\d+|[a-z])$", "", os.path.basename(p)[:-4]) for p in paths]
+        return None, paths, [s.replace("-", " ").replace("_", " ") for s in stem], lab, lab
+    if source == "lpc":
+        # 50k 128x128 four-view characters, each with a unique generated caption
+        # naming body, skin, clothing, hair and weapon. The third eval set, and
+        # the only one that is not a tiny sprite: a captioner that is good at
+        # 24x24 icons and bad at 128px characters shows up as the gap between
+        # this and pixelgpt.
+        rows = db.execute(
+            "SELECT id, COALESCE(clean_path, path) p, meta FROM images"
+            " WHERE source='hf:lpc-4view' AND clean_path IS NOT NULL"
+            " ORDER BY id LIMIT ?", (n,)).fetchall()
+        truth = [json.loads(r["meta"])["text"] for r in rows]
+        # the body phrase is the class: "male dark-elf", "female human"
+        lab = np.array([(re.search(r"with (\S+ \S+) body", t) or [None, "?"])[1]
+                        for t in truth])
+        return [r["id"] for r in rows], [r["p"] for r in rows], truth, lab, lab
+    rows = db.execute(
+        "SELECT i.id, COALESCE(i.clean_path, i.path) p, i.meta, c.text FROM images i"
+        " JOIN captions c ON c.image_id = i.id AND c.model = 'dataset'"
+        " WHERE i.source = ? ORDER BY i.id", (source,)).fetchall()
+    rows = [r for r in rows if json.loads(r["meta"]).get("split") == split][:n]
+    meta = [json.loads(r["meta"]) for r in rows]
+    return ([r["id"] for r in rows], [r["p"] for r in rows], [r["text"] for r in rows],
+            np.array([m["family"] for m in meta]), np.array([m["category"] for m in meta]))
+
+
+def retrieval(v, labels, k=10):
+    """(top-1 accuracy, mAP@k) of each vector's neighbours, itself excluded."""
+    # a model that overflows its dtype returns NaN, and NaN sorts *after* the
+    # -inf that excludes an item from its own neighbours - so every item
+    # retrieves itself and a broken model scores a perfect 1.000. Say so
+    # instead.
+    assert np.isfinite(v).all(), "embedder returned NaN/inf - wrong dtype?"
+    sim = v @ v.T
+    np.fill_diagonal(sim, -np.inf)
+    nn = np.argsort(-sim, axis=1)[:, :k]
+    hit = labels[nn] == labels[:, None]
+    prec = np.cumsum(hit, 1) / np.arange(1, k + 1)
+    # mAP over the k retrieved, not over every relevant item in the set: with
+    # 133 categories the class sizes here are small and wildly uneven, and
+    # normalising by them would score the rare categories as noise.
+    ap = (prec * hit).sum(1) / np.maximum(hit.sum(1), 1)
+    return float(hit[:, 0].mean()), float(ap.mean())
+
+
+def score_captions(cands, truth, family):
+    """(R@1, family accuracy) of candidate captions against the ground truth."""
+    n = len(cands)
+    truth = np.asarray(truth)
+    v = embed.texts([c or "" for c in cands] + list(truth))
+    sim = v[:n] @ v[n:].T
+    best = sim.argmax(1)
+    # matched on the ground-truth *text*, not its index: eighteen sprites in the
+    # asset set are all truthfully captioned "face", and picking the wrong one
+    # of them is not a mistake.
+    return float((truth[best] == truth).mean()), float((family[best] == family).mean())
+
+
+def embedders(db, names, n=EVAL_N, k=10, source="pixelgpt"):
+    _, paths, _, fam, cat = evalset(db, n, source=source)
+    vs = {}
+    for name in names:
+        vs[name] = embed.images(paths, model_name=name)
+        yield name, retrieval(vs[name], cat, k) + retrieval(vs[name], fam, k)
+    # every combination, not just the full stack: on this corpus the best pair
+    # beat the triple, and a model that helps one partner can hurt another.
+    for r in range(2, len(names) + 1):
+        for combo in itertools.combinations(names, r):
+            # concatenated unit vectors scaled by 1/sqrt(n): the cosine of the
+            # stack is then the plain mean of the models' cosines.
+            v = np.hstack([vs[c] for c in combo]) / np.sqrt(r)
+            yield "+".join(combo), retrieval(v, cat, k) + retrieval(v, fam, k)
+
+
+def captioners(db, models, n=EVAL_N, source="pixelgpt"):
+    """Caption the eval set with each model (resumable: reuses stored captions).
+
+    A directory eval set has no rows in the db, so its images are captioned in
+    memory and nothing is stored - it is small on purpose.
+    """
+    from . import caption
+    ids, paths, truth, fam, _ = evalset(db, n, source=source)
+    if ids is None:
+        for m in models:
+            got = list(caption.BACKENDS[m](
+                x for x in map(caption.prepare, paths) if x is not None))
+            yield m, score_captions(got, truth, fam) + (1.0,)
+        return
+    where = f"id IN ({','.join(map(str, ids))})"
+    for m in models:
+        if m in caption.BACKENDS:
+            for _ in caption.run(db, m, where=where):
+                pass
+        elif m == "merged":   # the whole ensemble, scored end to end
+            from . import attrs
+            for _ in attrs.run(db, where=where, redo=True, blind=True):
+                pass
+        got = dict(db.execute(
+            "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
+            f" ({','.join(map(str, ids))})", (m,)))
+        cands = [got.get(i, "") for i in ids]
+        yield m, score_captions(cands, truth, fam) + (sum(map(bool, cands)) / len(ids),)
+
+
+def demo():
+    """A perfect embedding beats a random one; identical captions score 1.0."""
+    lab = np.array(list("aabb"))
+    good = np.eye(4, dtype=np.float32)[[0, 0, 1, 1]]
+    assert retrieval(good, lab, k=2) == (1.0, 1.0)
+    try:
+        retrieval(good * np.nan, lab, k=2)
+        raise SystemExit("NaN vectors must not score")
+    except AssertionError:
+        pass
+    bad = np.eye(4, dtype=np.float32)[[0, 1, 0, 1]]
+    assert retrieval(bad, lab, k=2)[0] == 0.0
+    print("ok:", retrieval(good, lab, 2), retrieval(bad, lab, 2))
+
+
+if __name__ == "__main__":
+    demo()

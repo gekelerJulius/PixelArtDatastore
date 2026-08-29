@@ -2638,3 +2638,38 @@ reddit-dump:IndieDev: 0 new images, 0 failed
 reddit-dump:PixelArt: 0 new images, 0 failed
 reddit-dump:PixelArtNSFW: 0 new images, 0 failed
 reddit-dump:gamedevscreens: 0 new images, 0 failed
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: pad-scrape.scope; invocation ID: a528a7fe350e41ffae6cb94b66a86745
+reddit-dump:AnimatedPixelArt: 0 new images, 0 failed
+reddit-dump:IndieDev: 0 new images, 0 failed
+reddit-dump:PixelArt: 0 new images, 0 failed
+reddit-dump:PixelArtNSFW: 0 new images, 0 failed
+reddit-dump:gamedevscreens: 0 new images, 0 failed
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: pad-scrape.scope; invocation ID: 4680226098944657a7fa838f462177e9
+reddit-dump:AnimatedPixelArt: 0 new images, 0 failed
+reddit-dump:IndieDev: 0 new images, 0 failed
+reddit-dump:PixelArt: 0 new images, 0 failed
+reddit-dump:PixelArtNSFW: 0 new images, 0 failed
+reddit-dump:gamedevscreens: 0 new images, 0 failed
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: pad-scrape.scope; invocation ID: 4eb0fc35f8a042d0af3af716b4ad7cd5
+reddit-dump:AnimatedPixelArt: 0 new images, 0 failed
+reddit-dump:IndieDev: 0 new images, 0 failed
+reddit-dump:PixelArt: 0 new images, 0 failed
+reddit-dump:PixelArtNSFW: 0 new images, 0 failed
+reddit-dump:gamedevscreens: 0 new images, 0 failed
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: pad-scrape.scope; invocation ID: f6fd0b5486f64420b8df8394c21ee5fd
+reddit-dump:AnimatedPixelArt: 0 new images, 0 failed
+reddit-dump:IndieDev: 0 new images, 0 failed
+reddit-dump:PixelArt: 0 new images, 0 failed
+reddit-dump:PixelArtNSFW: 0 new images, 0 failed
+reddit-dump:gamedevscreens: 0 new images, 0 failed
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: pad-scrape.scope; invocation ID: 1413116f41134282b4b114b15d59f4bb
+reddit-dump:AnimatedPixelArt: 0 new images, 0 failed
+reddit-dump:IndieDev: 0 new images, 0 failed
+reddit-dump:PixelArt: 0 new images, 0 failed
+reddit-dump:PixelArtNSFW: 0 new images, 0 failed
+reddit-dump:gamedevscreens: 0 new images, 0 failed

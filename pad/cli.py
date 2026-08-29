@@ -6,6 +6,11 @@ from . import dupes, ingest
 from .db import DB_PATH, connect
 
 
+def _embed_models():
+    from .embed import IMAGE_MODELS
+    return list(IMAGE_MODELS)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="pad")
     ap.add_argument("--db", default=DB_PATH)
@@ -36,8 +41,17 @@ def main():
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="1", help="SQL filter over the images table")
 
+    p = sub.add_parser("bench", help="score embedders/captioners on labelled sprites")
+    p.add_argument("kind", choices=["embed", "caption"])
+    p.add_argument("models", help="comma-separated model names")
+    p.add_argument("-n", type=int, default=500)
+    p.add_argument("--set", dest="evalset", default="pixelgpt",
+                   help="'pixelgpt', or a directory whose subdirs are classes")
+
     p = sub.add_parser("embed", help="compute image and/or description vectors")
-    p.add_argument("kind", choices=["image", "text", "both"], default="both", nargs="?")
+    p.add_argument("kind", default="both", nargs="?",
+                   help="text, both, or an image model: "
+                        + ", ".join(_embed_models()))
     p.add_argument("--limit", type=int)
 
     p = sub.add_parser("attrs", help="reconcile captions + title into one caption and facets")
@@ -63,7 +77,8 @@ def main():
     p = sub.add_parser("search")
     p.add_argument("query")
     p.add_argument("-k", type=int, default=10)
-    p.add_argument("--on", choices=["emb_image", "emb_text"], default="emb_image",
+    p.add_argument("--on", choices=["emb_image", "emb_naflex", "emb_text"],
+                   default="emb_image",
                    help="match the phrase against pixels (SigLIP2) or descriptions")
 
     p = sub.add_parser("run", help="run the priority pipeline: cheap stages first")
@@ -78,6 +93,12 @@ def main():
     p = sub.add_parser("clean", help="restore native resolution and palette")
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="1")
+
+    p = sub.add_parser("split", help="cut sprite sheets and tilesets into their cells")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--where", default="1")
+    p.add_argument("--redo", action="store_true",
+                   help="re-examine images already checked (after a detector change)")
 
     p = sub.add_parser("group", help="find animations, sprite sheets and variants")
     p.add_argument("--lo", type=float, default=0.80)
@@ -166,10 +187,22 @@ def main():
                 print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
         print("done")
 
+    elif args.cmd == "bench":
+        from . import bench
+        names = args.models.split(",")
+        fn = bench.embedders if args.kind == "embed" else bench.captioners
+        print(f"{'model':32} " + ("cat@1  cat-mAP  fam@1  fam-mAP"
+                                  if args.kind == "embed" else "R@1    fam    coverage"))
+        for name, sc in fn(db, names, args.n, source=args.evalset):
+            print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
+
     elif args.cmd == "embed":
         from . import embed
-        for kind in (["image", "text"] if args.kind == "both" else [args.kind]):
-            fn = embed.run_images if kind == "image" else embed.run_texts
+        for kind in (["siglip2", "naflex", "text"] if args.kind == "both"
+                     else [args.kind]):
+            fn = (embed.run_texts if kind == "text"
+                  else lambda db, limit, k=kind: embed.run_images(
+                      db, limit=limit, model_name=k))
             for done, total in fn(db, limit=args.limit):
                 if done % 512 < 32:
                     print(f"{kind}: {done}/{total}", flush=True)
@@ -248,11 +281,20 @@ def main():
             changed += err is None and (info["was_lossy"] or info["scale"] > 1)
         print(f"cleaned, {changed} images restored to native form, {failed} failed")
 
-    elif args.cmd == "group":
-        import numpy as np
-        from PIL import Image
+    elif args.cmd == "split":
         from . import groups
-        sheets = anims = 0
+        sheets = cells = seen = suspect = 0
+        for _, n in groups.run(db, args.limit, args.where, redo=args.redo):
+            seen += 1
+            sheets += n > 0
+            cells += max(n, 0)
+            suspect += n == groups.SUSPECT
+        print(f"{seen} examined, {sheets} sheets cut into {cells} sprites,"
+              f" {suspect} suspected sheets left whole")
+
+    elif args.cmd == "group":
+        from . import groups
+        anims = 0   # sheets are `pad split`'s job, and it groups what it cuts
         for row in db.execute("SELECT id, path FROM images WHERE group_id IS NULL"):
             frames = groups.frames(row["path"])
             if len(frames) > 1:
@@ -260,17 +302,10 @@ def main():
                                  (len(frames),))
                 db.execute("UPDATE images SET group_id=? WHERE id=?", (cur.lastrowid, row["id"]))
                 anims += 1
-                continue
-            grid = groups.detect_sheet(np.asarray(frames[0]))
-            if grid:
-                cells = len(grid[0]) * len(grid[1])
-                cur = db.execute("INSERT INTO groups (kind, size) VALUES ('sheet', ?)", (cells,))
-                db.execute("UPDATE images SET group_id=? WHERE id=?", (cur.lastrowid, row["id"]))
-                sheets += 1
         db.commit()
         clusters = groups.cluster_variants(db, args.lo, args.hi)
         n = groups.record(db, clusters, "variant")
-        print(f"{anims} animations, {sheets} sprite sheets, {n} variant groups "
+        print(f"{anims} animations, {n} variant groups "
               f"({sum(len(v) for v in clusters.values())} images)")
 
     elif args.cmd == "scrape":

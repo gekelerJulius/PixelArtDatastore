@@ -61,6 +61,11 @@ def _clean(db, n):
     return sum(1 for _ in clean.run(db, limit=n))
 
 
+def _split(db, n):
+    from . import groups
+    return sum(1 for _ in groups.run(db, limit=n))
+
+
 def _stats(db, n):
     from . import outliers
     return sum(1 for _ in outliers.run(db, limit=n))
@@ -77,10 +82,10 @@ CLEANED = "clean_path IS NOT NULL"
 def _embed(kind):
     def run(db, n):
         from . import embed
-        if kind == "image":
-            return max((done for done, _ in
-                        embed.run_images(db, limit=n, where=CLEANED)), default=0)
-        return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
+        if kind == "text":
+            return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
+        return max((done for done, _ in embed.run_images(
+            db, limit=n, where=CLEANED, model_name=kind)), default=0)
     return run
 
 
@@ -89,10 +94,17 @@ def _notpix(db, n):
     return max((done for done, _ in notpix.run(db, limit=n)), default=0)
 
 
-def _caption(backend):
+# an image whose source gave it a title already has the one description that
+# outranks every model (see attrs.PROMPT). Spend the slow captioner on the rest.
+UNTITLED_FIRST = ("COALESCE(json_extract(i.meta,'$.title'),"
+                  " json_extract(i.meta,'$.text')) IS NOT NULL, i.id")
+
+
+def _caption(backend, order="i.id", where=CLEANED):
     def run(db, n):
         from . import caption
-        return sum(1 for _ in caption.run(db, backend, limit=n, where=CLEANED))
+        return sum(1 for _ in caption.run(db, backend, limit=n, where=where,
+                                          order=order))
     return run
 
 
@@ -114,7 +126,25 @@ STAGES = [
     ("embed-image", GPU,
      "SELECT id FROM images WHERE clean_path IS NOT NULL"
      " AND id NOT IN (SELECT image_id FROM emb_image)",
-     _embed("image")),
+     _embed("siglip2")),
+    # behind embed-image, not ahead of it as it used to be: deciding whether a
+    # lattice of gutters is a sheet or a banner needs the image's own vector
+    # (groups.sheetness), and geometry alone split one artwork in twenty. Still
+    # far ahead of caption, which is the expensive stage a sheet's cells must be
+    # cut before. An image the embed stage could not do never reaches this
+    # query, so nothing can pend here forever.
+    ("split", CPU,
+     "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
+     " AND id IN (SELECT image_id FROM emb_image)", _split),
+    # a second image vector, behind the first: SigLIP2-NaFlex reads the sprite
+    # at its own aspect ratio and retrieves the right thing measurably more
+    # often (see pad/bench.py). It is the vector `pad search` matches on;
+    # emb_image stays because notpix, dupes and the outlier scores are built
+    # on it and it is already computed for the whole corpus.
+    ("embed-naflex", GPU,
+     "SELECT id FROM images WHERE clean_path IS NOT NULL"
+     " AND id NOT IN (SELECT image_id FROM emb_naflex)",
+     _embed("naflex")),
     # cheap: one text-tower load, then a dot product per image against vectors
     # embed-image has already computed. Sits right behind it so a fresh scrape
     # is ranked for not-pixel-art review as soon as it is embedded.
@@ -134,10 +164,16 @@ STAGES = [
      "SELECT id FROM images i WHERE style IS NULL AND EXISTS"
      " (SELECT 1 FROM captions c WHERE c.image_id = i.id)",
      _attrs),
-    ("caption-qwen3-vl", GPU,
+    # the ensemble's second opinion, and the last thing the pipeline does. At
+    # ~5s an image it will not finish a corpus of this size and is not meant to:
+    # it is a sampled second opinion over whatever the cheap stages have already
+    # covered, taken untitled-first. `pad bench caption` picked it over
+    # qwen3-vl:8b, which was twice the cost and scored worse on every eval set.
+    ("caption-joycaption", GPU,
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'qwen3-vl:8b')",
-     _caption("qwen3-vl:8b")),
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model ="
+     " 'joycaption')",
+     _caption("joycaption", UNTITLED_FIRST)),
 ]
 LANES = (CPU, GPU)
 
@@ -148,6 +184,7 @@ def pending(db):
     from .db import vec_table
 
     vec_table(db, "emb_image", 1152)   # the queries reference these
+    vec_table(db, "emb_naflex", 1152)
     vec_table(db, "emb_text", 1024)
     return [(name, _count(db, sql)) for name, _, sql, _ in STAGES]
 
