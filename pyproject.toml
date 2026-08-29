@@ -1,15 +1,18 @@
 [project]
 name = "pixelartdatastore"
 version = "0.1.0"
+description = "Scrape, clean, embed and caption a pixel art corpus into one SQLite store."
 requires-python = ">=3.12"
 dependencies = [
     "accelerate>=1.14.0",
     "bitsandbytes>=0.50.1",
     "einops>=0.8.2",
+    "huggingface-hub>=1.28.0",  # scrape.hf_oga/hf_lpc, caption.tagger
     "imagehash>=4.3.2",
     "numpy>=2.5.2",
     "pillow>=12.3.0",
     "playwright>=1.62.0",
+    "scipy>=1.18.1",            # clean's KD-tree, groups' union-find
     "sqlite-vec>=0.1.9",
     "timm>=1.0.28",
     "torch>=2.13.0",
@@ -17,7 +20,17 @@ dependencies = [
     "transformers>=5.15.1",
 ]
 
+[project.scripts]
+pad = "pad.cli:main"
+
 [dependency-groups]
 dev = [
     "py-spy>=0.4.2",
+    "pytest>=8.4.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests that need the real image store are marked `store` and skipped without
+# one, so `pytest` passes on a clean checkout: `pytest -m store` runs those.
+markers = ["store: needs the live image store (PAD_STORE)"]

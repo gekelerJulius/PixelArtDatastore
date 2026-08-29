@@ -1,3 +1,4 @@
+"""Deterministic feature extraction and the ingest filter it feeds."""
 import json
 
 import numpy as np
@@ -6,7 +7,7 @@ from PIL import Image
 from pad.features import BAD_SHA, MAX_PIXELS, extract, pixel_scale, reject
 
 
-def test():
+def test_extract_and_reject(tmp):
     rng = np.random.default_rng(0)
     art = rng.integers(0, 255, (8, 8, 4), dtype=np.uint8)
     art[..., 3] = 255
@@ -14,7 +15,7 @@ def test():
     assert pixel_scale(art) == 1
     assert pixel_scale(np.kron(art, np.ones((16, 16, 1), np.uint8))) == 16
 
-    p = "/tmp/claude-1000/t.png"
+    p = tmp / "t.png"
     Image.fromarray(np.kron(art, np.ones((4, 4, 1), np.uint8))).save(p)
     f = extract(p)
     assert (f["width"], f["height"]) == (32, 32), f
@@ -32,7 +33,7 @@ def test():
     assert extract(p)["pixel_scale"] == 64 and extract(p)["n_colors"] == 1
     # an oversize file must be refused, not decoded: this is what peaked the
     # scraper at 6.4 GB. Written 1-bit so the file on disk stays tiny.
-    big = "/tmp/claude-1000/big.png"
+    big = tmp / "big.png"
     Image.new("1", (MAX_PIXELS // 4096 + 8, 4096)).save(big)
     try:
         extract(big)
@@ -51,5 +52,3 @@ def test():
 
     print("ok")
 
-
-test()

@@ -197,21 +197,3 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt"):
         cands = [got.get(i, "") for i in ids]
         yield m, score_captions(cands, truth, fam) + (sum(map(bool, cands)) / len(ids),)
 
-
-def demo():
-    """A perfect embedding beats a random one; identical captions score 1.0."""
-    lab = np.array(list("aabb"))
-    good = np.eye(4, dtype=np.float32)[[0, 0, 1, 1]]
-    assert retrieval(good, lab, k=2) == (1.0, 1.0)
-    try:
-        retrieval(good * np.nan, lab, k=2)
-        raise SystemExit("NaN vectors must not score")
-    except AssertionError:
-        pass
-    bad = np.eye(4, dtype=np.float32)[[0, 1, 0, 1]]
-    assert retrieval(bad, lab, k=2)[0] == 0.0
-    print("ok:", retrieval(good, lab, 2), retrieval(bad, lab, 2))
-
-
-if __name__ == "__main__":
-    demo()

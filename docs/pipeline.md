@@ -26,18 +26,24 @@ Three rules govern the order:
 
 ## The stages
 
+In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
+
 | # | Stage | Lane | Pending when | Runner |
 |---|-------|------|--------------|--------|
 | 1 | `clean` | CPU | `clean_path IS NULL` | `clean.run` |
-| 2 | `split` | CPU | `sheet IS NULL` and cleaned | `groups.run` |
-| 3 | `stats` | CPU | no `stats` row | `outliers.run` |
-| 4 | `embed-image` | GPU | no `emb_image` vector | `embed.run_images("siglip2")` |
-| 5 | `embed-naflex` | GPU | no `emb_naflex` vector | `embed.run_images("naflex")` |
+| 2 | `stats` | CPU | cleaned, no `stats` row | `outliers.run` |
+| 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
+| 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
+| 5 | `embed-naflex` | GPU | cleaned, no `emb_naflex` vector | `embed.run_images("naflex")` |
 | 6 | `notpix` | GPU | embedded but `stats.notpix IS NULL` | `notpix.run` |
-| 7 | `caption-florence2` | GPU | no florence2 caption | `caption.run` |
+| 7 | `caption-florence2` | GPU | cleaned, no florence2 caption | `caption.run` |
 | 8 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
 | 9 | `attrs` | GPU | captioned but `style IS NULL` | `attrs.run` |
-| 10 | `caption-joycaption` | GPU | no joycaption caption | `caption.run` |
+| 10 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
+
+The two lanes interleave, so the numbers are priority *within* a lane, not a
+global sequence: the CPU lane works 1, 2, 4 and the GPU lane 3, 5–10, at the
+same time.
 
 ### 1. `clean` — undo lossy damage, recover the native grid
 
@@ -60,20 +66,7 @@ would otherwise measure, embed and caption the damage instead of the artwork.
 Unreadable files get `clean_path = path` rather than being retried: a
 permanent failure in the cheapest stage would starve everything below it.
 
-### 2. `split` — cut sprite sheets into cells
-
-Right behind `clean` and ahead of everything expensive, because a sheet cut
-into 30 sprites is 30 new images to embed and caption — and doing it *here*
-means they exist before the GPU spends a caption on a grid of unrelated cells.
-
-Finds the background lines, keeps the bands whose size matches the modal one
-(sheets are often annotated; demanding every band be uniform finds no grid at
-all), and extrapolates the pitch to recover cells the mask never revealed.
-Resumable on `images.sheet`: NULL unexamined, 0 not a sheet, n cells cut. The
-sheet itself stays in the corpus — "sixteen character portraits in a grid" is a
-true caption for it.
-
-### 3. `stats` — colour and structure measurements
+### 2. `stats` — colour and structure measurements
 
 Records plain per-image statistics (brightness, contrast, saturation spread,
 colour cast, colourfulness, hue concentration, edge density, entropy, …). These
@@ -82,9 +75,7 @@ feed the outlier view, which turns each axis into a robust z-score
 until nothing looks odd) and sums the deviation past `MILD`. Deliberately not a
 max: mildly weird on eight axes deserves review as much as extreme on one.
 
-Last of the CPU stages, so the GPU lane's dependencies get satisfied first.
-
-### 4. `embed-image` — SigLIP2 vectors
+### 3. `embed-image` — SigLIP2 vectors
 
 The corpus's primary image vector, 1152-d, ~680k of them stored. Sprites are
 upscaled nearest-neighbour before the processor sees them: handing a 16×16
@@ -94,6 +85,27 @@ every hard edge — i.e. the entire drawing at that size — into a gradient.
 First GPU stage because three later stages are built on it: `notpix`, `dupes`
 and the outlier scores. Changing the `siglip2` repo would silently invalidate
 every stored vector, so challengers are benchmarked under a new name instead.
+
+### 4. `split` — cut sprite sheets into cells
+
+Finds the background lines, keeps the bands whose size matches the modal one
+(sheets are often annotated; demanding every band be uniform finds no grid at
+all), and extrapolates the pitch to recover cells the mask never revealed. A
+sheet cut into 30 sprites is 30 new images to embed and caption, so this has to
+happen well before the expensive captioners — and it does.
+
+**Behind `embed-image`, not ahead of it as it used to be.** Deciding whether a
+lattice of gutters is a sheet or a banner needs the image's own vector
+(`groups.sheetness`): geometry alone split one artwork in twenty, and the
+failures are all the same shapes — a nameplate banner, a comic strip, a font
+specimen, a poster collage. Geometry now handles anything with a big grid on
+its own, and `_weak` hands the 1×N and 2×2 cases to the embedding.
+
+Resumable on `images.sheet`: NULL unexamined, 0 not a sheet (or is a cell of
+one), −1 a grid was found but not trusted, n cells cut. The sheet itself stays
+in the corpus — "sixteen character portraits in a grid" is a true caption for
+it. `pad split --redo` re-examines everything after a detector change, and
+`unsplit` takes the cells of a since-rejected sheet back out.
 
 ### 5. `embed-naflex` — the second image vector
 
@@ -185,10 +197,11 @@ pad run                 # both lanes, skips work while the GPU is busy elsewhere
 pad run --serial        # one thread, strict cheapest-first across all stages
 pad run --once          # a single chunk, then exit
 pad run --ignore-busy   # take the GPU even if something else is on it
-python -m pad.pipeline  # the scheduler self-check
+pad status 60           # what it is doing, and at what rate
 ```
 
-The self-check (`pipeline.demo()`) asserts the one rule that matters: a trickle
-into a cheap stage must not preempt a large backlog in an expensive one, the
-`_has_work` memo must not outlive the work, and a lane must only ever pick up
-its own stages.
+`tests/test_pipeline.py` asserts the rules that matter: a trickle into a cheap
+stage must not preempt a large backlog in an expensive one, the `_has_work`
+memo must not outlive the work, a lane must only ever pick up its own stages,
+and every stage's pending-work query must be valid SQL — a typo in one would
+otherwise only surface hours in, when that stage's turn came.

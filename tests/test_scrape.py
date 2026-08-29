@@ -153,14 +153,3 @@ def test_parallel_harvest(tmp):
     assert len(hits) == 9
     print("  parallel: order kept, failures isolated, every url fetched once")
 
-
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
-        test_parse()
-        test_reddit_parse()
-        test_harvest(Path(d))
-        test_reddit_dump(Path(d))
-        test_parallel_harvest(Path(d))
-    print("ok")
-
-

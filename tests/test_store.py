@@ -1,36 +1,37 @@
+"""The store's front door: ingest filters what it cannot use, and duplicate
+detection agrees across bytes, perceptual hash and embedding."""
+import os
+
 import numpy as np
 from PIL import Image
 
 from pad import dupes, ingest
 from pad.db import connect
 
-TMP = "/tmp/claude-1000/lib"
+
+def make(tmp, name, arr):
+    Image.fromarray(arr).save(f"{tmp}/{name}")
 
 
-def make(name, arr):
-    import os
-    os.makedirs(TMP, exist_ok=True)
-    Image.fromarray(arr).save(f"{TMP}/{name}")
-
-
-def test():
+def test_ingest_and_dupes(tmp):
     rng = np.random.default_rng(1)
     a = rng.integers(0, 255, (16, 16, 4), dtype=np.uint8); a[..., 3] = 255
     b = a.copy(); b[0, 0] = [0, 0, 0, 255]              # near-dupe: one pixel off
     c = rng.integers(0, 255, (16, 16, 4), dtype=np.uint8); c[..., 3] = 255
 
-    make("a.png", a); make("a_copy.png", a); make("b.png", b); make("c.png", c)
-    open(f"{TMP}/junk.png", "wb").write(b"not an image")
+    for name, arr in (("a.png", a), ("a_copy.png", a), ("b.png", b), ("c.png", c)):
+        make(tmp, name, arr)
+    open(f"{tmp}/junk.png", "wb").write(b"not an image")
 
     db = connect(":memory:")
-    results = dict((p.split("/")[-1], (i, e)) for p, i, e in ingest.add_dir(db, TMP))
+    results = dict((p.split("/")[-1], (i, e)) for p, i, e in ingest.add_dir(db, tmp))
     # a corrupt file is filtered, not raised and not an images row: it goes to
     # `rejects` with the reason, so a bad filter stays visible and reversible.
     assert results["junk.png"] == (None, None), results
     assert all(v[0] for k, v in results.items() if k != "junk.png"), results
     why = db.execute("SELECT reason FROM rejects WHERE path LIKE '%junk.png'").fetchone()
     assert why and why[0].startswith("unreadable:"), why
-    assert ingest.add(db, f"{TMP}/a.png") is None, "re-ingest must be a no-op"
+    assert ingest.add(db, f"{tmp}/a.png") is None, "re-ingest must be a no-op"
 
     ex = list(dupes.exact(db))
     assert len(ex) == 1 and ex[0][2] == 0.0, ex           # a.png == a_copy.png
@@ -59,7 +60,7 @@ def test():
     print("ok")
 
 
-def test_unusable():
+def test_unusable(tmp):
     """A file a stage cannot read must leave the pending set, one way or another.
 
     Both directions matter: a truncated derived PNG is repairable and must come
@@ -67,13 +68,12 @@ def test_unusable():
     `rejects`. Either way the row stops being pending - leaving it is what
     stalled the whole pipeline on one 0-byte file.
     """
-    import os
     a = np.zeros((8, 8, 4), np.uint8); a[..., 3] = 255; a[0, 0] = [255, 0, 0, 255]
-    make("u.png", a)
+    make(tmp, "u.png", a)
     db = connect(":memory:")
-    id_ = ingest.add(db, f"{TMP}/u.png")
+    id_ = ingest.add(db, f"{tmp}/u.png")
 
-    derived = f"{TMP}/u-derived.png"
+    derived = f"{tmp}/u-derived.png"
     open(derived, "wb").close()                      # the 0-byte crash artefact
     db.execute("UPDATE images SET clean_path=? WHERE id=?", (derived, id_))
     db.commit()
@@ -93,6 +93,3 @@ def test_unusable():
     assert ingest.unusable(db, id_, "gone") is None, "a missing row is a no-op"
     print("ok: unusable heals a bad derived file and retires a bad original")
 
-
-test()
-test_unusable()

@@ -162,3 +162,14 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+
+# --- project ---------------------------------------------------------------
+# Run logs. run-all.sh writes <unit>.log next to the repo; they reach hundreds
+# of MB and say nothing a fresh run would not say again.
+*.log
+*.log.*
+
+# The image store itself lives outside the repo (see pad/db.py:STORE), but a
+# PAD_STORE override could land here.
+/data/
+/derived/

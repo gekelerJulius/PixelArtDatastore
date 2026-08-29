@@ -1,0 +1,126 @@
+# PixelArtDatastore
+
+Build a large, labelled pixel-art corpus: scrape it, repair it, embed it,
+caption it, and keep every judgement reversible.
+
+One SQLite file is the whole database (`~/Datasets/PixelArtDatastore/library.db`,
+override with `PAD_STORE`). Image files live beside it, never in this repo — a
+million files inside a PyCharm project root makes the IDE fall over.
+
+```bash
+uv sync
+python -m pad stats          # what's in the store
+python -m pad run            # do whatever work is pending
+python -m pad browse         # look at it: localhost:8800
+```
+
+## What this actually does
+
+Images arrive from ~10 sources (reddit archives, OpenGameArt, itch.io,
+pixilart, image search — see [docs/sources.md](docs/sources.md)). Each one then
+walks a fixed sequence of stages, cheapest first:
+
+```
+scrape → ingest → clean → stats → embed → split → notpix → caption → attrs
+         ↑        ↑                                          ↑
+         filter   repair JPEG damage,                        reconcile every
+         the junk restore the native grid                    caption into facets
+```
+
+Two ideas carry most of the design:
+
+**Nothing is a queue.** "What needs doing" is a SQL query over the same columns
+each stage writes (`clean_path IS NULL`, `id NOT IN (SELECT image_id FROM
+emb_image)`, …). So the pipeline has no daemon and no state of its own: kill it
+mid-chunk and the next start resumes exactly where it was.
+
+**Nothing is deleted.** An image the filter rejects moves to the `rejects`
+table, which holds everything needed to put it back; the file stays on disk.
+`pad restore` is the inverse of every rejection, because a rule that turns out
+to be too aggressive is otherwise unrecoverable.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `pad/cli.py` | Every command: one `cmd_<name>` function each, dispatched by `COMMANDS` |
+| `pad/db.py` | The schema, in full, with a comment per non-obvious column |
+| `pad/pipeline.py` | The scheduler: stage list, priorities, the two lanes |
+| `pad/ingest.py` | The only way a row enters or leaves `images` |
+| `pad/features.py` | Deterministic features — everything knowable without a model |
+| `pad/clean.py` | Undo lossy compression, recover the native pixel grid |
+| `pad/groups.py` | Sprite-sheet detection and cutting; animation and variant groups |
+| `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors |
+| `pad/caption.py` | The captioner ensemble (Florence-2, JoyCaption, taggers, ollama) |
+| `pad/attrs.py` | Reconciles every caption + the artist's title into one description |
+| `pad/notpix.py` | "Is this even pixel art?", zero-shot over vectors we already have |
+| `pad/outliers.py` | Per-image statistics and robust z-scores for review |
+| `pad/dupes.py` | Exact, perceptual-hash and embedding duplicates |
+| `pad/scrape.py` | Every source; a new one is a generator of dicts |
+| `pad/bench.py` | Scores embedders and captioners on labelled sprites |
+| `pad/browse.py` | The review UI (stdlib `http.server`) |
+| `pad/status.py` | Are the background jobs alive, bounded and moving? |
+| `pad/util.py` | The one shared worker pool |
+
+Further reading, all short:
+
+* **[docs/pipeline.md](docs/pipeline.md)** — every stage, why it sits where it
+  does, and the scheduling details worth knowing. Read this before changing
+  stage order.
+* **[docs/sources.md](docs/sources.md)** — what each scraper covers, its licence
+  situation, and the anti-blocking setup.
+* **[docs/model-research.md](docs/model-research.md)** — the survey the model
+  choices came from. Note that `pad/bench.py` contradicts two of its headline
+  recommendations, and the measurements win.
+
+## Common tasks
+
+```bash
+# run the pipeline in the background, with memory ceilings
+./run-all.sh && ./status.py 60      # rates sampled over a minute
+./stop-all.sh
+
+# ingest, review, curate
+python -m pad ingest ~/some/sprites --source local
+python -m pad notpix --top 40       # rank the least pixel-art-looking images
+python -m pad reject "id IN (SELECT image_id FROM stats WHERE notpix > 0.05)" \
+    --reason 'not pixel art' --apply
+python -m pad restore --reason 'not pixel art'      # ...undo that
+
+# search, once things are embedded
+python -m pad search "a knight holding a shield" --on emb_naflex
+
+# measure a model instead of guessing
+python -m pad bench embed siglip2,naflex,dinov3 --set ~/Projects/assets
+```
+
+## Testing
+
+```bash
+pytest                  # everything
+pytest -m 'not store'   # only the tests that build their own data
+```
+
+Most tests construct their own images and an in-memory db, so they run on a
+fresh checkout. A few need the real corpus (palette recovery is only meaningful
+against sprites whose true palette is known); those take the `db` or `rows`
+fixture, are marked `store` automatically, and skip when there is no store.
+
+If pytest dies during collection importing `launch_testing` or `lark`, a ROS
+install is on your `PYTHONPATH`; run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest`.
+This project uses no pytest plugins.
+
+## Conventions
+
+Both of these are load-bearing; see [CLAUDE.md](CLAUDE.md) for the full set.
+
+**Prefer a well-used, documented dependency over our own code.** Writing it
+ourselves needs a real reason — a measured problem with the library, or a
+dependency out of proportion to a few lines. `scipy` does the KD-tree and the
+union-find here; `imagehash` does the perceptual hashes; `sqlite-vec` does
+vector search. None of those should ever be reimplemented.
+
+**Comments say why, not what.** The code says what it does. A comment earns its
+place by recording the measurement, the failure, or the alternative that was
+tried and rejected — most of the comments here name a specific bug or a
+specific number, and that is the standard to match.

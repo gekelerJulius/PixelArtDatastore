@@ -10,7 +10,7 @@ per-host delay). Sites behind Cloudflare go through the flaresolverr container
 that is already running on this machine. Set PAD_PROXY=http://host:port to send
 everything through gluetun/mullvad when an IP gets rate limited.
 
-See SOURCES.md for what each source covers and its licence situation.
+See docs/sources.md for what each source covers and its licence situation.
 """
 import hashlib
 import html.parser
@@ -399,7 +399,7 @@ def reddit(sub="PixelArt", sorts=REDDIT_SORTS, proxy=None, headless=True,
     the context's own fetch: same cookies, same TLS fingerprint, no scrolling.
 
     proxy: e.g. "http://127.0.0.1:8889" for gluetun/mullvad. Off by default —
-    Reddit 403s Mullvad exit IPs outright, see SOURCES.md.
+    Reddit 403s Mullvad exit IPs outright, see docs/sources.md.
     """
     from playwright.sync_api import sync_playwright
 

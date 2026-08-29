@@ -11,7 +11,7 @@ import os
 import sqlite3
 
 import numpy as np
-from PIL import Image, ImageSequence
+from PIL import Image
 
 from . import db as _db
 
@@ -34,6 +34,20 @@ SUSPECT = -1           # images.sheet: a grid was found, but not trusted enough
 MIN_SPAN = 0.05        # the grid has to be most of the picture, not a corner of
                        # it: two bands off a dashed border "found" a 2x2 grid in
                        # an 8x8 patch of a deer skull and cut the drawing up
+
+
+def frames(path):
+    """The frames inside an animated container (GIF, APNG, animated WebP).
+
+    One element for a still image, so `len(frames(p)) > 1` is the whole test for
+    "this file is an animation". Counted, never decoded into memory: a long GIF
+    is thousands of full-size frames and the caller only wants how many.
+    """
+    try:
+        with Image.open(path) as im:
+            return list(range(getattr(im, "n_frames", 1)))
+    except Exception:
+        return [0]     # unreadable here is not this stage's problem to report
 
 
 def _bands(mask):
@@ -501,121 +515,3 @@ def record(db, clusters, kind):
     db.commit()
     return n
 
-
-def demo():
-    """A gutter grid is found, the pitch survives a missing and a merged cell,
-    a picture of unevenly spaced blobs is not a sheet, and a split round-trips
-    through the db into one group of cells.
-    """
-    import tempfile
-
-    def sheet(rows, cols, cell=8, pitch=16, skip=()):
-        a = np.zeros((rows * pitch, cols * pitch, 4), np.uint8)
-        a[..., 3] = 255
-        for r in range(rows):
-            for c in range(cols):
-                if (r, c) in skip:
-                    continue
-                y, x = r * pitch + 4, c * pitch + 4
-                a[y:y + cell, x:x + cell] = [200, 30, 30, 255]
-                a[y, x] = [10, 20 * r + 5 * c, 90, 255]   # two-tone and unique:
-                # a one-colour cell is "blank" to features.reject, and two
-                # identical cells are deduped away before they are written
-        return a
-
-    from .features import _as_uint32
-    flat = sheet(4, 4).reshape(-1, 4)
-    colors, counts = np.unique(flat, axis=0, return_counts=True)
-    packed, pcounts = np.unique(_as_uint32(flat), return_counts=True)
-    assert ((sheet(4, 4) == colors[counts.argmax()]).all(-1)
-            == (_as_uint32(flat) == packed[pcounts.argmax()]).reshape(64, 64)).all()
-
-    rows, cols = detect_sheet(sheet(4, 4))
-    assert len(rows) == len(cols) == 4, (rows, cols)
-    # 8px of ink on a 16px pitch: the cut is the whole frame, gutter included
-    assert all(e - s == 16 for s, e in rows + cols), (rows, cols)
-    assert [s for s, _ in rows] == [e for e, _ in zip([0, 16, 32, 48], rows)], rows
-    # an empty frame and a whole empty row leave no band behind; the pitch that
-    # the other cells agree on has to put them back
-    rows, cols = detect_sheet(sheet(4, 4, skip=[(1, 1)] + [(2, c) for c in range(4)]))
-    assert len(rows) == len(cols) == 4, (rows, cols)
-
-    assert detect_sheet(np.dstack([np.zeros((32, 32, 3), np.uint8),
-                                   np.full((32, 32), 255, np.uint8)])) is None
-    assert detect_sheet(sheet(2, 2, cell=2, pitch=8)) is None, "cells below MIN_CELL_PX"
-    # the three ways a picture used to pass for a sheet
-    strip = np.zeros((64, 256, 4), np.uint8)          # 8px columns of one colour:
-    strip[..., 3] = 255                               # cells would be 8x64 strips
-    strip[:, ::16] = [7, 7, 7, 255]
-    assert detect_sheet(strip) is None, "a cut-up gradient is not a sheet"
-    uneven = sheet(4, 4)                    # half the frames drawn full, half of
-    for r in range(2):                      # them a speck in the corner: the
-        for c in range(4):                  # shape a banner, a font sheet or a
-            y, x = r * 16 + 4, c * 16 + 4   # portrait leaves behind
-            uneven[y:y + 8, x:x + 8] = [0, 0, 0, 255]
-            uneven[y:y + 2, x:x + 8] = [10, 20 * r + 5 * c, 90, 255]
-    assert detect_sheet(uneven) is None, "cells must carry comparable ink"
-    corner = np.zeros((256, 256, 4), np.uint8)        # a 2x2 grid of specks in
-    corner[..., 3] = 255                              # one corner of a drawing
-    for y in (4, 12):
-        for x in (4, 12):
-            corner[y:y + 8, x:x + 8] = [1, 2, y + x, 255]
-    assert detect_sheet(corner) is None, "a grid must span the picture"
-    # thin evidence is exactly the 1xN and 2x2 shapes, and only those, get the
-    # embedding asked about them
-    assert _weak(([(0, 8)], [(0, 8)] * 9)) and _weak(([(0, 8)] * 2, [(0, 8)] * 2))
-    assert not _weak(([(0, 8)] * 4, [(0, 8)] * 4))
-    # four blobs of the same size at four different spacings: a picture, not a grid
-    scene = np.zeros((80, 80, 4), np.uint8)
-    scene[..., 3] = 255
-    for y in (2, 20, 50, 74):
-        scene[y:y + 4, 10:14] = [9, 9, 9, 255]
-    assert detect_sheet(scene) is None, "irregular pitch must not read as a sheet"
-
-    with tempfile.TemporaryDirectory() as tmp:
-        d = _db.connect(":memory:")
-        a = sheet(2, 2, skip=[(1, 1)])
-        p = os.path.join(tmp, "s.png")
-        Image.fromarray(a).save(p)
-        from . import ingest
-        pid = ingest.add(d, p, "test")
-        d.execute("UPDATE images SET clean_path=path WHERE id=?", (pid,))
-        row = d.execute("SELECT * FROM images WHERE id=?", (pid,)).fetchone()
-        ids = split(d, row, a, detect_sheet(a), root=tmp)
-        # three drawn cells, each a different colour, and the empty one dropped
-        assert len(ids) == 3, ids
-        gid = d.execute("SELECT group_id FROM images WHERE id=?", (pid,)).fetchone()[0]
-        assert [r[0] for r in d.execute("SELECT group_id FROM images WHERE id IN"
-                                        f" ({','.join('?' * 3)})", ids)] == [gid] * 3
-        assert d.execute("SELECT kind, size FROM groups WHERE id=?",
-                         (gid,)).fetchone()[:] == ("sheet", 3)
-        assert split(d, row, a, detect_sheet(a), root=tmp) == ids, "redo is idempotent"
-        cell = d.execute("SELECT meta FROM images WHERE id=?", (ids[0],)).fetchone()[0]
-        assert json.loads(cell)["sheet_of"] == pid
-
-        # a tightened detector must take its old cells back out of the corpus
-        assert unsplit(d, pid) == 3
-        assert d.execute("SELECT count(*) FROM images WHERE group_id=?",
-                         (gid,)).fetchone()[0] == 0
-        assert d.execute("SELECT count(*) FROM groups WHERE id=?", (gid,)).fetchone()[0] == 0
-        assert d.execute("SELECT count(*) FROM rejects").fetchone()[0] == 3
-        assert unsplit(d, pid) == 0, "nothing left to unsplit"
-
-        # ...and a 2x2 that the embedding says is a banner is not cut at all
-        if PROMPTS.exists():
-            pos, _ = _prompt_vectors()
-            _db.vec_table(d, "emb_image", pos.shape[1])
-            d.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?, ?)",
-                      (pid, (-pos[0]).astype(np.float32).tobytes()))   # as unlike a
-            d.execute("UPDATE images SET sheet=NULL WHERE id=?", (pid,))  # sheet as
-            assert list(run(d, where=f"id={pid}")) == [(pid, SUSPECT)]    # it gets
-            assert d.execute("SELECT count(*) FROM images WHERE"
-                             " json_extract(meta,'$.sheet_of')=?", (pid,)).fetchone()[0] == 0
-
-    print("ok: 4x4 grid with holes recovered, strip/uneven/corner rejected,"
-          " 3 cells split into 1 group, unsplit again, and a 2x2 the embedding"
-          " calls a banner left whole")
-
-
-if __name__ == "__main__":
-    demo()

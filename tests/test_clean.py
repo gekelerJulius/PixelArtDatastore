@@ -11,9 +11,6 @@ import numpy as np
 from PIL import Image
 
 from pad import clean
-from pad.db import connect
-
-TMP = "/tmp/claude-1000/clean"
 
 
 def regions(a):
@@ -24,21 +21,20 @@ def regions(a):
     return inv.reshape(a.shape[:2])
 
 
-def jpeg(src, scale, quality, name):
-    os.makedirs(TMP, exist_ok=True)
+def jpeg(tmp, src, scale, quality, name):
     im = Image.open(src).convert("RGB")
-    p = f"{TMP}/{name}.jpg"
+    p = f"{tmp}/{name}.jpg"
     im.resize((im.width * scale, im.height * scale), Image.NEAREST).save(p, quality=quality)
     return p, np.asarray(im)
 
 
-def test_against_known_palettes(rows):
+def test_against_known_palettes(rows, tmp):
     """Ground truth: does the recovered palette match the one it was drawn with?"""
     for quality, need in ((95, 1.0), (80, 0.85)):
         exact = 0
         for i, row in enumerate(rows):
             truth = int(json.loads(row["meta"])["max_colors"])
-            path, orig = jpeg(row["path"], 8, quality, f"t{i}_q{quality}")
+            path, orig = jpeg(tmp, row["path"], 8, quality, f"t{i}_q{quality}")
             img, info = clean.restore(path)
             got = np.asarray(img.convert("RGB"))
             assert info["scale"] == 8 and got.shape == orig.shape, info
@@ -48,9 +44,9 @@ def test_against_known_palettes(rows):
         print(f"  q{quality}: {exact}/{len(rows)} exact palette and structure")
 
 
-def test_blind(rows):
+def test_blind(rows, tmp):
     """Invariants that hold with no ground truth available at all."""
-    path, _ = jpeg(rows[0]["path"], 8, 75, "blind")
+    path, _ = jpeg(tmp, rows[0]["path"], 8, 75, "blind")
     img, info = clean.restore(path)
     a = np.asarray(Image.open(path).convert("RGB")).astype(int)
 
@@ -60,8 +56,8 @@ def test_blind(rows):
     assert np.abs(np.asarray(up).astype(int) - a).mean() < 8, "cleaned image drifted"
 
     # idempotent: re-cleaning a cleaned image changes nothing
-    img.save(f"{TMP}/again.png")
-    again, info2 = clean.restore(f"{TMP}/again.png")
+    img.save(f"{tmp}/again.png")
+    again, info2 = clean.restore(f"{tmp}/again.png")
     assert np.array_equal(np.asarray(again), np.asarray(img)), "not idempotent"
     assert info2["scale"] == 1 and info2["was_lossy"] == 0
 
@@ -69,12 +65,12 @@ def test_blind(rows):
     _, info3 = clean.restore(rows[0]["path"])
     assert info3["was_lossy"] == 0
     noise = (np.random.default_rng(0).random((64, 64, 3)) * 255).astype(np.uint8)
-    Image.fromarray(noise).save(f"{TMP}/noise.png")
-    ninfo = clean.restore(f"{TMP}/noise.png")[1]
+    Image.fromarray(noise).save(f"{tmp}/noise.png")
+    ninfo = clean.restore(f"{tmp}/noise.png")[1]
     assert ninfo["scale"] == 1 and ninfo["true_colors"] > 1000, ninfo
 
     # severity drives the merge width, monotonically
-    mds = [clean.restore(jpeg(rows[0]["path"], 8, q, f"m{q}")[0])[1]["merge_dist"]
+    mds = [clean.restore(jpeg(tmp, rows[0]["path"], 8, q, f"m{q}")[0])[1]["merge_dist"]
            for q in (95, 80, 65, 50)]
     assert mds == sorted(mds) and mds[0] < mds[-1], mds
     print(f"  blind invariants hold; merge_dist tracks severity {mds}")
@@ -150,17 +146,3 @@ def test_pool_run(tmp):
     assert not list(clean.run(d, root=os.path.join(tmp, "derived")))  # resumable
     print(f"  pool run: 5 cleaned + 1 unreadable, {clean.WORKERS} workers")
 
-
-if __name__ == "__main__":
-    db = connect()
-    rows = db.execute(
-        "SELECT path, meta FROM images WHERE source='pixelgpt' AND meta IS NOT NULL "
-        "ORDER BY id LIMIT 40").fetchall()
-    test_against_known_palettes(rows)
-    test_blind(rows)
-    test_lossless_untouched(db)
-    import tempfile
-    with tempfile.TemporaryDirectory() as t:
-        test_oversize(t)
-        test_pool_run(t)
-    print("ok")

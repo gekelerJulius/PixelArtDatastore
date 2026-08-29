@@ -5,13 +5,13 @@ from pad import notpix
 from pad.db import connect, vec_table
 
 
-def test():
+def test_scores_stores_and_resumes(monkeypatch):
     dim = 1152
     pixel = np.zeros(dim, np.float32); pixel[0] = 1.0     # the "pixel art" direction
     photo = np.zeros(dim, np.float32); photo[1] = 1.0     # the "not pixel art" one
     # one prompt vector per side, so the score is just cos(photo) - cos(pixel)
-    notpix.embed = type("E", (), {"query_text": staticmethod(
-        lambda s: np.stack([photo if s is notpix.NOT_PIXEL else pixel]))})
+    monkeypatch.setattr(notpix, "embed", type("E", (), {"query_text": staticmethod(
+        lambda s: np.stack([photo if s is notpix.NOT_PIXEL else pixel]))}))
 
     db = connect(":memory:")
     vec_table(db, "emb_image", dim)
@@ -32,5 +32,3 @@ def test():
     assert list(notpix.run(db, redo=True)) == [(3, 3)]
     print("ok: notpix scores, stores, and skips what it already scored")
 
-
-test()
