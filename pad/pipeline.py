@@ -41,6 +41,10 @@ def _count(db, sql, *args):
 # loading, and both again on the way back, ~8s a time against 24s of actual
 # work. Only the first pass honours this; the tail still drains on the second,
 # or the stage would never reach zero.
+# Stages that never touch the card themselves: one http request per row to
+# llama-swap, which is the process holding it.
+LLM_ONLY = {"artist-focus", "attrs"}
+
 BATCH_FLOOR = {"align": 2048}
 
 # Stages known to have had a full chunk of work left. The probe below is not
@@ -357,7 +361,16 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
         # loaded weights stay resident here on purpose: this branch expects to
         # get the card back shortly. The LLM stages, which do not, call
         # _free_vram() instead.
-        return ("waiting-for-gpu", 0)
+        #
+        # ...but those same stages must not be *blocked* here, because what is
+        # holding the card is llama-swap holding the 9GB model they are about to
+        # talk to. Gating them on it deadlocks against ourselves: focus finishes
+        # a chunk, the card reads as busy, the lane sleeps 60s waiting for the
+        # model it needs to be unloaded, and then pays to load it again.
+        # `neighbours` is not on this list - its kNN matmul does want the card.
+        stages = [st for st in stages if st[0] in LLM_ONLY]
+        if not stages:
+            return ("waiting-for-gpu", 0)
     # first pass: the cheapest stage with a batch worth starting. Second pass:
     # nothing has a full batch, so the cheapest stage with anything at all -
     # which is what drains the last few rows and reaches `idle`.

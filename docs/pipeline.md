@@ -335,7 +335,12 @@ and scored worse on every eval set.
 **`gpu_busy()`** — the pipeline yields the card rather than fighting for it, so
 it can run in the background while the machine is in use. Our own caching
 allocator is added back to the free figure; otherwise the pipeline would see its
-own reserved VRAM as a third party and wait forever for itself.
+own reserved VRAM as a third party and wait forever for itself. `LLM_ONLY`
+(`artist-focus`, `attrs`) is exempt from the check for the same reason one step
+further out: what is holding the card is llama-swap holding the 9 GB model
+those two are about to talk to, so gating them on it sleeps 60s waiting for the
+model they need to be unloaded, then pays to load it again. `neighbours` is not
+exempt — its kNN matmul does want the card.
 
 **`_has_work`** — the pending-work probe is not free: `id NOT IN (SELECT
 image_id FROM emb_image)` materialises 400k ids before answering one row (0.6s),

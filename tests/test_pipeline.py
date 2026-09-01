@@ -124,3 +124,23 @@ def test_a_swap_heavy_stage_waits_for_a_real_batch(monkeypatch):
     pending["align"] = 4000
     pipeline.step(None, chunk=256, skip_if_busy=False)
     assert ran == ["focus", "align"]
+
+
+def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
+    """llama-swap holding 9GB is what makes the card look busy, and focus/attrs
+    are the stages talking to it. Gating them on gpu_busy() sleeps 60s waiting
+    for the model they are about to ask for again."""
+    ran = []
+    stages = [("embed-image", pipeline.GPU, "SELECT 1",
+               lambda db, n: (ran.append("embed"), 0)[1]),
+              ("artist-focus", pipeline.GPU, "SELECT 1",
+               lambda db, n: (ran.append("focus"), 0)[1])]
+    monkeypatch.setattr(pipeline, "STAGES", stages)
+    monkeypatch.setattr(pipeline, "_has_work", set())
+    monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
+    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
+    assert pipeline.step(None, chunk=256)[0] == "artist-focus"
+    assert ran == ["focus"]
+    # and with nothing but card-hungry stages left, it still waits
+    monkeypatch.setattr(pipeline, "STAGES", stages[:1])
+    assert pipeline.step(None, chunk=256) == ("waiting-for-gpu", 0)
