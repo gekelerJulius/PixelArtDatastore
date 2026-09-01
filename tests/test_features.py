@@ -31,22 +31,24 @@ def test_extract_and_reject(tmp):
     assert extract(p)["alpha_ratio"] == 1 / 64
     Image.fromarray(np.zeros((128, 128, 4), np.uint8)).save(p)
     assert extract(p)["pixel_scale"] == 64 and extract(p)["n_colors"] == 1
-    # an oversize file must be refused, not decoded: this is what peaked the
-    # scraper at 6.4 GB. Written 1-bit so the file on disk stays tiny.
+    # an oversize file is downscaled, not refused - but it must never be decoded
+    # at full size, which is what peaked the scraper at 6.4 GB. Written 1-bit so
+    # the file on disk stays tiny.
     big = tmp / "big.png"
     Image.new("1", (MAX_PIXELS // 4096 + 8, 4096)).save(big)
-    try:
-        extract(big)
-        raise AssertionError("oversize image was not refused")
-    except Exception as e:
-        assert "too big" in str(e) or "decompression bomb" in str(e), e
+    f = extract(big)
+    assert f["width"] * f["height"] <= MAX_PIXELS, (f["width"], f["height"])
+    assert f["width"] > f["height"], f   # aspect kept
     # the ingest filter: fires on empty images, never on small-but-real ones
     assert reject(extract(p)) == "blank"                      # 128x128 all zero
     Image.fromarray(np.zeros((64, 64, 4), np.uint8)).save(p)  # fully transparent
     assert reject(extract(p)) == "blank"
-    for wh in [(1, 32), (6, 3), (2, 8)]:                      # palette strips, tiny sprites
+    # below MIN_SIDE nothing is legible at any zoom, palette strips included
+    for wh in [(1, 32), (6, 3), (2, 8), (15, 64)]:
         Image.fromarray(rng.integers(0, 255, (*wh, 4), dtype=np.uint8)).save(p)
-        assert reject(extract(p)) is None, wh
+        assert reject(extract(p)) == "too small", wh
+    Image.fromarray(rng.integers(0, 255, (16, 16, 4), dtype=np.uint8)).save(p)
+    assert reject(extract(p)) is None
     assert reject({"sha256": next(iter(BAD_SHA)), "width": 161, "height": 81,
                    "alpha_ratio": 0.0, "n_colors": 2}) == "placeholder"
 

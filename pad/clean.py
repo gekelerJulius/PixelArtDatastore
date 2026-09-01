@@ -29,10 +29,9 @@ MERGE_BASE, MERGE_SLOPE = 8.5, 0.37   # merge distance as a function of JPEG sev
 WEBP_MERGE = 18.0     # lossy webp carries no quantization table to read
 MAX_PALETTE = 256
 # detect_scale keeps several float32 copies of the whole array live at once, so
-# cost is ~40 bytes/pixel. A scraped archive contains 20000x20000 canvases, and
-# one of those asked for 90 GB and got the pipeline oom-killed. Nothing this
-# large is pixel art at native scale; run() points the row at the original.
-MAX_PIXELS = features.MAX_PIXELS   # one ceiling, shared with ingest
+# cost is ~40 bytes/pixel: a 20000x20000 canvas from a scraped archive asked for
+# 90 GB and got the pipeline oom-killed. features.fit caps the decode at the one
+# ceiling ingest uses, so nothing that big reaches detect_scale any more.
 
 
 def _blocks(a, k):
@@ -143,12 +142,12 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     their native grid; lossy ones additionally get their palette rebuilt.
     """
     with Image.open(path) as im:
-        if im.width * im.height > MAX_PIXELS:
-            raise ValueError(f"{im.width}x{im.height} > MAX_PIXELS: too big to clean")
         lossy = im.format in ("JPEG", "MPO", "WEBP")
         if merge_dist is None:
-            merge_dist = merge_distance(im)
-        a = np.asarray(im.convert("RGBA"))
+            merge_dist = merge_distance(im)   # reads the table, before any resize
+        # same cap and same downscale as ingest, so the derived PNG matches the
+        # width/height the row already carries
+        a = np.asarray(features.fit(im).convert("RGBA"))
 
     # tolerance exists only to survive compression noise. Applied to a lossless
     # file it invents a grid that isn't there, and the block median then mixes
@@ -191,7 +190,12 @@ def _restore_to(args):
         img.save(out + ".tmp", "PNG")   # named, not inferred: ".tmp" is not a format
         os.replace(out + ".tmp", out)
     except (Exception, MemoryError) as e:   # RLIMIT_AS hit -> keep the original
-        return id_, None, e
+        # with_traceback(None), or the returned exception keeps restore()'s frames
+        # alive - and their locals are the several float32 copies of the image
+        # that just hit the limit. loky then pickles that to send it home and
+        # dies of a second MemoryError inside _sendback_result, losing a warm
+        # worker (and the rest of its chunk) instead of one image.
+        return id_, None, e.with_traceback(None)
     return id_, info, None
 
 
@@ -206,6 +210,12 @@ def run(db, limit=None, where="1", root=None):
     The cleaning runs in a process pool; every db write stays here in the
     parent, so sqlite still sees exactly one writer.
     """
+    # Hoisted out of the loop: this pulls torch in, and down there the first
+    # lossy row paid that 4-second import between its UPDATE and its commit -
+    # with the write lock held the whole time. Function-local still, per the
+    # module rule; `pad clean` now pays it up front instead of mid-row, and in
+    # the pipeline the GPU lane has already imported embed anyway.
+    from . import embed
     root = root or DERIVED
     os.makedirs(root, exist_ok=True)
     rows = db.execute(
@@ -230,7 +240,6 @@ def run(db, limit=None, where="1", root=None):
             (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
              info["true_colors"], info["true_palette"], info["was_lossy"], id_))
         if info["was_lossy"] or info["scale"] > 1:
-            from . import embed
             embed.forget(db, id_)   # the file it was embedded from is gone
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout

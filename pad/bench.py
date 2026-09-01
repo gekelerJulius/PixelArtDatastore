@@ -17,7 +17,7 @@ ground truth for both halves of the pipeline at once, and it needs no judge:
               match scored leniently: the nearest ground truth only has to be
               from the same family.
 
-Three eval sets, all local:
+Four eval sets, all local:
 
   pixelgpt  20k 24x24 sprites, ground-truth caption + 19 families + 133
             categories, with the dataset's own test split. Its caption is the
@@ -25,10 +25,16 @@ Three eval sets, all local:
             0.6, not 1.0 - fine for ranking models against each other.
   a directory  every subdirectory is a class and every filename is the subject
             (`--set ~/Projects/TheKnownWorld/assets`: 154 game sprites,
-            16-32px, 8 folders). The cleanest labels of the three.
+            16-32px, 8 folders). The cleanest labels here.
   lpc       50k 128x128 four-view characters whose generated caption names
             body, skin, clothing, hair and weapon. The only set that is not a
             tiny sprite.
+  gt        every image in the store carrying a ground-truth caption, whichever
+            source supplied it (`gt:knownworld` for one of them). The same
+            images as the first two, but read from the store: the captions are
+            stored, so re-scoring a captioner costs no GPU at all, and align
+            and attrs can be scored on the same rows. `pad ingest --gt <dir>`
+            is how a labelled tree joins it.
 
 What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
 
@@ -45,6 +51,12 @@ What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
     qwen3-vl:8b 0.130 / 0.351  (0.090 / 0.190)                   ~10s, Q4_K_M
     wd-tagger   0.071 / 0.286                            anime tagger, wrong domain
     merged                     (0.110 / 0.250)   the ensemble, artist's words hidden
+
+  Read from the store rather than the directory, the asset set scores
+  0.875 class@1 for siglip2 (0.870 as files) and 0.229/0.472 for florence2
+  (0.221/0.435): the same numbers, so `gt:knownworld` is the cheaper way to ask.
+  Ten of its 154 files are not in it - eight below MIN_SIDE, and grass.png and
+  water.png are single-colour tiles that `blank` catches.
 
   The captioner ranking flips with sprite size - florence2 wins at 16-32px,
   joycaption at 128px - which is why attrs.rank() is size-conditional. The
@@ -70,7 +82,7 @@ import re
 
 import numpy as np
 
-from . import embed
+from . import embed, ingest
 
 EVAL_N = 500
 
@@ -83,7 +95,12 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
     ground-truth captions there, so it scores embedders only.
     """
     if os.path.isdir(source):
-        paths = sorted(glob.glob(os.path.join(source, "*", "*.png")))
+        # any extension ingest would take, not just .png: a directory of jpegs
+        # matched nothing and fell over inside retrieval() with an empty array
+        # rather than saying so.
+        paths = sorted(p for p in glob.glob(os.path.join(source, "*", "*"))
+                       if os.path.splitext(p)[1].lower() in ingest.EXTS)
+        assert paths, f"no images under {source}/*/"
         # a fixed shuffle before the cap: sorted order is grouped by folder, so
         # a small -n would otherwise be one or two classes and score nothing.
         rng = np.random.default_rng(0)
@@ -95,6 +112,25 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # sprite was generated *from* rather than a description of the result.
         stem = [re.sub(r"_(\d+|[a-z])$", "", os.path.basename(p)[:-4]) for p in paths]
         return None, paths, [s.replace("-", " ").replace("_", " ") for s in stem], lab, lab
+    if source.startswith("gt"):
+        # every image carrying a ground-truth caption, whatever put it there:
+        # `pad ingest --gt` writes the same 'dataset' caption the pixelgpt
+        # sprites already had, so the eval set grows with each labelled source
+        # instead of bench needing a branch per corpus. The sample is uniform,
+        # so it is dominated by whichever source is largest: `gt:<source>`
+        # scores one of them on its own (`gt:knownworld`).
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path, i.path) p, c.text,"
+            " COALESCE(json_extract(i.meta,'$.gt_class'),"
+            "          json_extract(i.meta,'$.family'), '?') cls"
+            " FROM images i JOIN captions c ON c.image_id=i.id"
+            " AND c.model='dataset' WHERE i.source LIKE ? ORDER BY i.id",
+            (source[3:] or "%",)).fetchall()
+        rng = np.random.default_rng(0)
+        rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
+        lab = np.array([r["cls"] for r in rows])
+        return ([r["id"] for r in rows], [r["p"] for r in rows],
+                [r["text"] for r in rows], lab, lab)
     if source == "lpc":
         # 50k 128x128 four-view characters, each with a unique generated caption
         # naming body, skin, clothing, hair and weapon. The third eval set, and

@@ -12,7 +12,7 @@ Only deviation past MILD counts, so ordinary variation contributes nothing.
 import numpy as np
 from PIL import Image
 
-from .features import MAX_PIXELS, _as_uint32
+from .features import _as_uint32, fit
 from .util import imap
 
 MILD = 2.0          # |z| below this is not evidence of anything
@@ -95,9 +95,7 @@ AXES = {
 def measure(path) -> dict:
     """Colour and structure statistics for one image. Pure function of the file."""
     with Image.open(path) as im:
-        if im.width * im.height > MAX_PIXELS:
-            raise ValueError(f"{im.width}x{im.height} > MAX_PIXELS")
-        a = np.asarray(im.convert("RGBA"))
+        a = np.asarray(fit(im).convert("RGBA"))   # capped, not refused: see features.fit
 
     rgb = a[..., :3].astype(np.float32) / 255.0
     # colour statistics over the artwork, not the empty space around it: a
@@ -151,7 +149,7 @@ def _measure_job(args):
     try:
         return id_, measure(path), None
     except Exception as e:
-        return id_, None, e
+        return id_, None, e.with_traceback(None)   # see clean._restore_to
 
 
 def run(db, limit=None, where="1", commit_every=64):
@@ -168,20 +166,32 @@ def run(db, limit=None, where="1", commit_every=64):
     sql = (f"INSERT INTO stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})"
            " ON CONFLICT(image_id) DO UPDATE SET "
            + ", ".join(f"{c}=excluded.{c}" for c in COLS))
-    for n, (id_, st, err) in enumerate(
-            imap(_measure_job, [(r["id"], r["p"]) for r in rows], chunksize=16), 1):
-        if st is None:
-            # a row that cannot be measured must not be retried forever, or it
-            # starves every later pipeline stage: park it with NULL columns.
-            db.execute("INSERT OR REPLACE INTO stats (image_id) VALUES (?)", (id_,))
-        else:
-            db.execute(sql, [id_] + [st[c] for c in COLS])
-        # measuring is milliseconds, so a commit per row was mostly transaction
-        # overhead. Still short enough that the scraper is never locked out.
-        if n % commit_every == 0:
-            db.commit()
+    def flush(batch):
+        for id_, st in batch:
+            if st is None:
+                # a row that cannot be measured must not be retried forever, or
+                # it starves every later pipeline stage: park it with NULL
+                # columns.
+                db.execute("INSERT OR REPLACE INTO stats (image_id) VALUES (?)", (id_,))
+            else:
+                db.execute(sql, [id_] + [st[c] for c in COLS])
+        db.commit()
+        batch.clear()
+
+    # Buffer, then write: measuring is milliseconds, so a commit per row was
+    # mostly transaction overhead - but writing each result as it arrived held
+    # the write lock open across imap's wait for the next worker, i.e. for as
+    # long as the slowest image in the batch took. From the other lane and from
+    # the scraper that is `error stats: database is locked`, which is what the
+    # 19:34 one was. The waiting now happens with no transaction open.
+    batch = []
+    for id_, st, err in imap(_measure_job, [(r["id"], r["p"]) for r in rows],
+                             chunksize=16):
+        batch.append((id_, st))
+        if len(batch) >= commit_every:
+            flush(batch)
         yield id_, err
-    db.commit()
+    flush(batch)
 
 
 def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):

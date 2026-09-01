@@ -33,6 +33,16 @@ def _count(db, sql, *args):
     return db.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
 
 
+# A stage whose fixed cost is not the pool or the weights but a *model swap*,
+# and how much work it has to have before that is worth paying. align is fed by
+# the stage below it now that its pending set is per source: artist-focus writes
+# artist_text to ~30% of a chunk, which is over MIN_BATCH, so align preempted
+# every single focus chunk - llama-swap dropping 9GB of qwen-daily, SigLIP2
+# loading, and both again on the way back, ~8s a time against 24s of actual
+# work. Only the first pass honours this; the tail still drains on the second,
+# or the stage would never reach zero.
+BATCH_FLOOR = {"align": 2048}
+
 # Stages known to have had a full chunk of work left. The probe below is not
 # free: `id NOT IN (SELECT image_id FROM emb_image)` has to materialise 400k ids
 # before it can answer even one row (0.6s), and the runner then pays the same
@@ -108,9 +118,87 @@ def _caption(backend, order="i.id", where=CLEANED):
     return run
 
 
+def neighbours_pending():
+    """neighbors.PENDING, imported lazily (the module pulls numpy)."""
+    from .neighbors import PENDING
+    return PENDING
+
+
+def align_unscored():
+    """align.UNSCORED, imported lazily so this module stays cheap to import."""
+    from .align import UNSCORED
+    return UNSCORED
+
+
+def _align(db, n):
+    from . import align
+    return max((done for done, _ in align.run(db, limit=n)), default=0)
+
+
+def _free_vram():
+    """Drop our own torch weights before handing the card to llama.cpp.
+
+    The caching allocator returns to the pool on empty_cache(), but the loaded
+    model itself does not: embed-text left 3.9GB of Qwen3-Embedding resident,
+    llama-server needs the whole 12GB card for qwen-daily at -ngl 99, and every
+    focus row came back 500 "upstream command exited prematurely" for two hours.
+    """
+    from . import caption, embed
+    caption._loaded.clear()
+    embed._loaded.clear()
+    import gc, torch
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+def _focus(db, n):
+    from . import attrs
+    _free_vram()
+    done = errs = 0
+    for _, text, err in attrs.focus(db, limit=n):
+        done += err is None
+        errs += err is not None
+    # same guard as _attrs below, and for the same reason: focus swallowed a
+    # dead llama-swap into a chunk of 0, which kept it the cheapest stage with
+    # work and starved attrs and joycaption behind it.
+    if errs and not done:
+        raise RuntimeError(f"{errs} rows failed, none written")
+    return done
+
+
+def _neighbours(db, n):
+    from . import neighbors
+    done = errs = 0
+    # 8 chunks' worth at a time. Reading 694k stored vectors out of sqlite to
+    # build the kNN matrix costs 23s however many images are then compared
+    # against it, so at the scheduler's chunk of 256 that fixed cost is 6% of
+    # the stage and at 2048 it is under 1%.
+    n *= 8
+    # the kNN matmul wants 1.6GB of the card and the LLM behind it wants all of
+    # it, so the matrix is built and dropped inside run() before the first ask.
+    for _, kw, err in neighbors.run(db, limit=n):
+        done += err is None
+        errs += err is not None
+    if errs and not done:
+        raise RuntimeError(f"{errs} rows failed, none written")
+    return done
+
+
 def _attrs(db, n):
     from . import attrs
-    return sum(1 for _ in attrs.run(db, limit=n))
+    _free_vram()
+    done = errs = 0
+    for _, facets, err in attrs.run(db, limit=n):
+        done += facets is not None
+        errs += err is not None
+    # attrs.run yields a failed row exactly like a written one, so counting
+    # yields reported a full chunk retired while `style` stayed NULL. When the
+    # merge LLM could not load, that made attrs the cheapest stage with work
+    # forever and nothing below it ran for thirteen hours. Raising hands step()
+    # down to the next stage, which is what it already does for a bad chunk.
+    if errs and not done:
+        raise RuntimeError(f"{errs} rows failed, none written")
+    return done
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -156,10 +244,43 @@ STAGES = [
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'florence2')",
      _caption("florence2")),
+    # 16ms an image (60/s, compiled), so by cost this belongs ahead of
+    # florence2's 145ms - it is behind it because of a dependency, not a price.
+    # `attrs` and `artist-focus` pend on "has any caption", and a row holding
+    # nothing but a comma list of tags is not a row either of them should read.
+    # Listing the tagger second means no row ever reaches that state.
+    ("caption-wd-tagger", GPU,
+     "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model ="
+     " 'wd-tagger')",
+     _caption("wd-tagger")),
+    # grounding: every source's subject against the image, in the space
+    # embed-image already filled. Same cost profile as notpix - one text
+    # forward per distinct phrase, then a dot product - and it is what decides
+    # which rows are worth an expensive model. Behind both captioners because
+    # it scores whatever it finds and does not come back for a source that
+    # arrived later.
+    ("align", GPU,
+     "SELECT id FROM images i WHERE id IN (SELECT image_id FROM emb_image)"
+     " AND " + align_unscored(),
+     _align),
     ("embed-text", GPU,
      "SELECT image_id FROM captions WHERE image_id NOT IN "
      "(SELECT image_id FROM emb_text) GROUP BY image_id",
      _embed("text")),
+    # ahead of attrs and gated the same way, so it is only ever run on rows
+    # attrs is about to read: it writes the one prompt slot attrs trusts above
+    # every captioner, and a row focus has not reached would put the raw devlog
+    # back into it. Same model on the same llama-swap, so no swap between them.
+    ("artist-focus", GPU,
+     "SELECT id FROM images i WHERE artist_text IS NULL AND meta IS NOT NULL"
+     " AND style IS NULL AND EXISTS"
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id)",
+     _focus),
+    # only the images align says nothing describes - 1.7% of the corpus. It is
+    # ahead of attrs for the same reason artist-focus is: it writes a source
+    # attrs reads, and a row attrs has already merged would need redoing.
+    ("neighbours", GPU, neighbours_pending(), _neighbours),
     ("attrs", GPU,
      "SELECT id FROM images i WHERE style IS NULL AND EXISTS"
      " (SELECT 1 FROM captions c WHERE c.image_id = i.id)",
@@ -179,14 +300,24 @@ LANES = (CPU, GPU)
 
 
 
-def pending(db):
-    """(stage, count) for every stage with work left, in priority order."""
+def pending_iter(db):
+    """(stage, count) per stage, yielded as each count lands.
+
+    ~1s a stage over this corpus, so `pad status` prints them one at a time
+    rather than making the whole dashboard wait ten seconds for the last one.
+    """
     from .db import vec_table
 
     vec_table(db, "emb_image", 1152)   # the queries reference these
     vec_table(db, "emb_naflex", 1152)
     vec_table(db, "emb_text", 1024)
-    return [(name, _count(db, sql)) for name, _, sql, _ in STAGES]
+    for name, _, sql, _ in STAGES:
+        yield name, _count(db, sql)
+
+
+def pending(db):
+    """(stage, count) for every stage with work left, in priority order."""
+    return list(pending_iter(db))
 
 
 def gpu_busy(reserve_mb=2500):
@@ -223,8 +354,9 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
             import torch; torch.cuda.empty_cache()
         except Exception:
             pass
-        # ponytail: loaded model weights stay resident; unload them here too if
-        # yielding the whole card to another process ever actually matters.
+        # loaded weights stay resident here on purpose: this branch expects to
+        # get the card back shortly. The LLM stages, which do not, call
+        # _free_vram() instead.
         return ("waiting-for-gpu", 0)
     # first pass: the cheapest stage with a batch worth starting. Second pass:
     # nothing has a full batch, so the cheapest stage with anything at all -
@@ -232,7 +364,9 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     err = None
     for threshold in (min(min_batch, chunk), 1):
         for (name, _, sql, runner) in stages:
-            if _at_least(db, sql, threshold, name):
+            want = max(threshold, BATCH_FLOOR.get(name, 0)) if threshold > 1 \
+                else threshold
+            if _at_least(db, sql, want, name):
                 try:
                     done = runner(db, chunk)
                     # a full chunk proves the backlog outlives this one; anything

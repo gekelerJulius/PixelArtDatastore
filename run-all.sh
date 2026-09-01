@@ -15,17 +15,41 @@ set -eu
 cd "$(dirname "$0")"
 PY=.venv/bin/python
 
+# The until-loop is OUTSIDE the scope, and that is the whole point: an
+# oom-kill is a scope-level event ("Failed with result 'oom-kill'"), so systemd
+# SIGKILLs every remaining member. A restart wrapper running as `bash -c` inside
+# the scope dies with the job it was meant to restart - which is exactly what
+# happened on the 00:06 kill. Out here the loop survives and re-runs
+# systemd-run, which exits nonzero when the scope is killed. Both jobs are
+# resumable (pipeline state is columns in the db, harvest() commits per url),
+# so a restart costs the in-flight item.
 start() {  # name, MemoryMax, cmd...
   local unit=$1 max=$2; shift 2
   systemctl --user is-active --quiet "$unit.scope" && { echo "$unit already up"; return; }
-  setsid systemd-run --user --scope -u "$unit" --collect \
-    -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
-    "$@" >> "$unit.log" 2>&1 < /dev/null &
+  setsid bash -c '
+    unit=$1 max=$2; shift 2
+    until systemd-run --user --scope -u "$unit" --collect \
+        -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
+        "$@"; do
+      rc=$?
+      # 128+SIGTERM: stop-all.sh (or a plain systemctl stop) asked for this, so
+      # the loop has to end too - otherwise the wrapper cheerfully restarts the
+      # job the operator just stopped. An oom-kill is SIGKILL/137 and restarts.
+      [ "$rc" = 143 ] && { echo "$unit stopped"; break; }
+      echo "$unit exited $rc; restarting in 60s"; sleep 60
+    done' bash "$unit" "$max" "$@" >> "$unit.log" 2>&1 < /dev/null &
   disown
   echo "$unit started"
 }
 
-# 6 workers x 4 GB cap each (RLIMIT_AS inside), plus the parent: 24G is slack.
+# 6 workers x 4 GB cap each (RLIMIT_AS inside), plus the parent: 32G, not 24G.
+# The run of oom-kills that made this look too small was caption.prepare
+# decoding uncleaned 200-megapixel originals without a ceiling - the parent
+# reached 44 GB of anon, and no cap on this line was ever going to be the fix.
+# With that capped the parent peaks at 4.4 GB for the same chunk, but 24G was
+# still tight enough that four consecutive runs reported exactly "24.0G memory
+# peak": that is page cache being reclaimed at the wall, on a 93G box with 83G
+# available. 32G is headroom for both lanes at once and still a bound.
 # `pad run` now works its CPU and GPU stages in two concurrent lanes, so the
 # clean workers and the resident torch models are live at the same time rather
 # than taking turns. MemoryCurrent reads ~18G and MemoryPeak ~20G against this
@@ -33,20 +57,19 @@ start() {  # name, MemoryMax, cmd...
 # inactive_file, i.e. page cache from two lanes reading and writing images at
 # once. Hitting MemoryMax reclaims that cache long before it kills anything, and
 # ManagedOOMPreference=omit already keeps oomd from acting on the PSI. 8G of
-# real footprint is what to compare against 24G.
+# real footprint is what to compare against the cap.
 export PAD_CLEAN_WORKERS=6 PAD_CLEAN_WORKER_GB=4
 # expandable segments keep the caching allocator from fragmenting VRAM across
 # the embed/caption stages; gpu_busy() already yields the card to anyone else.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
-start pad-pipeline 24G $PY -m pad run
-# `until ...; do sleep; done`, not a bare command: the scrape has died on a
-# transient `database is locked` before, and harvest() commits per url, so a
-# restart resumes from the `seen` table rather than starting over. The loop
-# ends on its own when the last dump is exhausted (exit 0).
+start pad-pipeline 32G $PY -m pad run
+# The restart loop this used to carry inline now lives in start(), where it is
+# outside the scope and therefore survives an oom-kill. The scrape needs it for
+# the same reason it always did: it has died on a transient `database is
+# locked`, and harvest() commits per url, so a restart resumes from the `seen`
+# table rather than starting over. It exits 0 when the last dump is exhausted,
+# which ends the loop.
 # --sub all walks every *_submissions.zst in the dump directory; the previous
 # run finished PixelArt alone and then correctly exited, which read as "DOWN".
-start pad-scrape    8G /bin/bash -c \
-  'until "$1" -m pad scrape reddit-dump --sub all --workers 8; do
-     echo "scrape exited $?; resuming in 60s"; sleep 60
-   done' bash "$PY"
+start pad-scrape 8G $PY -m pad scrape reddit-dump --sub all --workers 8

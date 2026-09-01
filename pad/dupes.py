@@ -1,7 +1,13 @@
 """Deterministic duplicate detection: exact bytes, then perceptual-hash distance."""
-from itertools import combinations
-
 import numpy as np
+
+# The SigLIP2 cosine a pair has to clear to count as a duplicate. Calibrated
+# against sha256, which is a duplicate by definition: 99.4% of those pairs sit
+# at 0.995 and above, while pairs 7-8 bits apart in phash average the cosine of
+# two images drawn at random. Reviewed by eye at 0.9/0.99/0.995/0.999 - 0.99 is
+# where the weakest surviving pairs are recolours of one drawing, which is a
+# duplicate for our purposes. Both the review tab and `dupes.dedupe` read it here.
+VETO = 0.99
 
 
 def exact(db):
@@ -15,43 +21,229 @@ def exact(db):
             yield keep, d, 0.0
 
 
-def near(db, column="phash", threshold=8):
+def near(db, column="phash", threshold=8, k=32, block=20000):
     """Near-identical images by Hamming distance on a 64-bit perceptual hash.
 
-    Banded blocking: with threshold+1 bands, any pair within `threshold` bits
-    must match on at least one whole band, so we only score real candidates.
+    faiss does the search. The banded blocking this replaces was both slower
+    and unbounded: 20k rows took 29.7s and built 24.9M candidate pairs as
+    python tuples before scoring any of them, because on a corpus this
+    repetitive a 7-bit band is not selective. faiss answers the same query -
+    a bit-identical pair set - in 0.06s out of SIMD popcounts.
+
+    k-nearest, not a radius: on 1.2M rows a phash radius of 8 is 2.6e9 pairs
+    (dhash 2.1e10, and even radius 4 is 8.3e8), which is not the search cost -
+    faiss answers in a second - but a billion python yields downstream. That
+    is why this table only ever held sha256. Capping at k bounds the stream to
+    n*k, and costs nothing that matters: a group larger than k stays whole
+    because `components` still reaches its far side through the chain of
+    mutual neighbours.
     """
+    import faiss
+
     rows = db.execute(f"SELECT id, {column} FROM images").fetchall()
     if len(rows) < 2:
         return
     ids = np.array([r[0] for r in rows])
-    # reinterpret, not convert: XOR-distance and band equality are
-    # unaffected by the sign-bit offset used to fit sqlite's INTEGER
-    h = np.array([r[1] for r in rows], np.int64).view(np.uint64)
+    # reinterpret, not convert: XOR-distance is unaffected by the sign-bit
+    # offset used to fit sqlite's INTEGER, and faiss wants the raw bytes
+    codes = np.ascontiguousarray(
+        np.array([r[1] for r in rows], np.int64).view(np.uint8).reshape(-1, 8))
 
-    bands = threshold + 1
-    width = 64 // bands
-    candidates = set()
-    for b in range(bands):
-        key = (h >> np.uint64(b * width)) & np.uint64((1 << width) - 1)
-        order = np.argsort(key, kind="stable")
-        splits = np.flatnonzero(np.diff(key[order])) + 1
-        for grp in np.split(order, splits):
-            if len(grp) > 1:
-                candidates.update(combinations(sorted(grp.tolist()), 2))
+    index = faiss.IndexBinaryFlat(64)
+    index.add(codes)
+    for i in range(0, len(codes), block):
+        dist, nbr = index.search(codes[i:i + block], k + 1)   # +1: it finds itself
+        r, j = np.nonzero(dist <= threshold)
+        a, b = r + i, nbr[r, j]
+        # ordered, not filtered to the upper triangle: kNN is asymmetric, so
+        # `a < b` would drop the edge whenever the near one is the lower id and
+        # is itself crowded - which stranded rows that had a duplicate. A pair
+        # seen twice is free; `components` and `record` are both idempotent.
+        keep = a != b
+        for x, y, s in zip(ids[a[keep]], ids[b[keep]], dist[r, j][keep]):
+            yield (int(x), int(y), float(s)) if x < y else (int(y), int(x), float(s))
 
-    for i, j in candidates:
-        d = int(np.bitwise_count(h[i] ^ h[j]))
-        if d <= threshold:
-            yield int(ids[i]), int(ids[j]), float(d)
+
+def components(pairs):
+    """{keeper: [ids]} for every connected group of more than one id, the keeper
+    being the lowest id in the group.
+
+    Union-find as the pairs stream past: one label per image, never an edge.
+    scipy's connected_components is the usual answer and was used here, but it
+    wants the whole edge list up front - which is precisely the thing that does
+    not fit. At threshold 8 this corpus yields 40.7M phash pairs at 200k rows
+    and about 1.6B at 1.25M; the search has been cheap since faiss, the pair
+    list is what runs the machine out of memory.
+    """
+    parent = {}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]        # path halving
+            x = parent[x]
+        return x
+
+    for a, b, *_ in pairs:
+        parent.setdefault(a, a)
+        parent.setdefault(b, b)
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)    # the lowest id keeps the group
+    out = {}
+    for x in parent:
+        out.setdefault(find(x), []).append(x)
+    return {k: sorted(v) for k, v in out.items() if len(v) > 1}
 
 
 def record(db, pairs, method):
+    """Store duplicates as one row per duplicate image, not one per pair.
+
+    A set of n identical images has n(n-1)/2 pairs of which n-1 carry the
+    answer, and every consumer of this table only ever asks "which images are
+    the same thing" - so the transitive group is the answer and the pairs are
+    scaffolding. Storing the pairs put both the list and the table beyond what
+    fits; see `components`. Returns rows written.
+    """
+    score = {}
+
+    def tap(ps):
+        # the score kept for an image is that of the first edge that joined it
+        # to its group: a representative distance, not a per-pair record
+        for a, b, s in ps:
+            score.setdefault(a, s)
+            score.setdefault(b, s)
+            yield a, b
+
+    rows = [(keep, m, method, score[m])
+            for keep, members in components(tap(pairs)).items()
+            for m in members if m != keep]
     db.executemany(
-        "INSERT OR REPLACE INTO dupes (a, b, method, score) VALUES (?,?,?,?)",
-        [(min(a, b), max(a, b), method, s) for a, b, s in pairs],
-    )
+        "INSERT OR REPLACE INTO dupes (a, b, method, score) VALUES (?,?,?,?)", rows)
     db.commit()
+    return len(rows)
+
+
+def record_pairs(db, pairs, method, batch=50_000):
+    """Store every pair as its own row, without the transitive collapse.
+
+    `record` groups because the pair list was what did not fit; the k cap in
+    `near` bounds it to n*k, so it now does. Closure has to come off for the
+    hash methods because it is the wrong answer for them, not merely a costly
+    one: at phash radius 8 a path of near-identical 24px sprites runs the
+    length of the corpus, and 736,580 images - 61% of it - collapsed into one
+    group of #160, a 4-colour tile. A pair is the reviewable unit; a keeper
+    and a member forty hops away are not the same image and reviewing them as
+    one tells you nothing about the threshold.
+
+    Committed per batch, not once at the end: four writers share this file.
+    Returns rows now stored for the method.
+    """
+    # the method is recomputed whole, so its old rows are stale, not history -
+    # leaving them would mix the groups of an earlier run in with the pairs
+    db.execute("DELETE FROM dupes WHERE method=?", (method,))
+    db.commit()
+    sql = "INSERT OR REPLACE INTO dupes (a, b, method, score) VALUES (?,?,?,?)"
+    buf = []
+    for a, b, s in pairs:
+        buf.append((a, b, method, s))
+        if len(buf) >= batch:
+            db.executemany(sql, buf)
+            db.commit()
+            buf = []
+    db.executemany(sql, buf)
+    db.commit()
+    # counted, not accumulated: `near` emits each pair from both endpoints and
+    # the primary key folds them together, so the insert count is roughly twice
+    return db.execute(
+        "SELECT count(*) FROM dupes WHERE method=?", (method,)).fetchone()[0]
+
+
+def veto(db, table="emb_image", batch=200_000, progress=None):
+    """Fill `dupes.cos`: the embedding's opinion of a pair the hash proposed.
+
+    On this corpus a hash distance is a candidate generator, not an answer.
+    1.2M images carry only 542k distinct phashes, so phash distance 0 is
+    already 12.9M pairs, and by the 7-8 bit band the median cosine is 0.725
+    against 0.666 for two images drawn at random - the band is noise, which is
+    what the review tab showed. The embedding separates them: sha256 pairs,
+    duplicates by definition, sit at 0.999 and above.
+
+    Resumable, and it has to be: the pending set is `cos IS NULL`, walked in
+    rowid order so a kill costs one batch. No index for it - one ordered pass
+    over the table beats maintaining a partial index over 42M rows that is
+    read exactly once.
+    """
+    import torch
+
+    ids, v = vectors(db, table)
+    if v is None:
+        return 0
+    done, last = 0, -1
+    while True:
+        rows = db.execute("SELECT rowid, a, b FROM dupes WHERE rowid > ? AND cos IS NULL"
+                          " ORDER BY rowid LIMIT ?", (last, batch)).fetchall()
+        if not rows:
+            return done
+        ab = np.array([(r[1], r[2]) for r in rows], np.int64)
+        # searchsorted, not a dict: 84M python-level lookups per pass otherwise.
+        # `vectors` returns ids sorted, which is what makes this legal
+        ia, ib = (np.searchsorted(ids, ab[:, c]) for c in (0, 1))
+        ok = ((ia < len(ids)) & (ib < len(ids)))
+        ok &= (ids[np.minimum(ia, len(ids) - 1)] == ab[:, 0])
+        ok &= (ids[np.minimum(ib, len(ids) - 1)] == ab[:, 1])
+        # -2 for "no embedding to compare", which is outside the range of a
+        # cosine, so every `cos >= cut` filter excludes it. Not NULL: the pending
+        # set is `cos IS NULL`, and a row that can never be scored has to leave
+        # it or it is re-read on every pass forever. `pad dupes` rebuilds the
+        # table from scratch, so these are rescored when the embedding lands.
+        cos = np.full(len(rows), -2.0, np.float32)
+        if ok.any():
+            a = torch.as_tensor(ia[ok], device=v.device)
+            b = torch.as_tensor(ib[ok], device=v.device)
+            # .float() before the product, not after: the vectors are fp16 and a
+            # 1152-term fp16 accumulation is worth ~1e-3, which is the whole
+            # distance between the 0.98 and 0.99 cut-offs
+            cos[ok] = (v[a].float() * v[b].float()).sum(1).cpu().numpy()
+        db.executemany("UPDATE dupes SET cos=? WHERE rowid=?",
+                       [(float(c), r[0]) for c, r in zip(cos, rows)])
+        db.commit()
+        done, last = done + len(rows), rows[-1][0]
+        if progress:
+            progress(done)
+
+
+def dedupe(db, cos=VETO, apply=False, progress=None):
+    """Retire the higher id of every pair the embedding still calls a duplicate.
+
+    Greedy over pairs, not over `components`: closure ran 61% of the corpus into
+    one group, and the cosine does not stop that drift, because "a duplicates b"
+    and "b duplicates c" does not make a a duplicate of c. Skipping a pair whose
+    partner has already gone leaves exactly one survivor per pair without ever
+    emptying a chain.
+
+    The keeper is the lower id, i.e. the one ingested first - same rule as
+    `record`, and the reason lands in `rejects` as "duplicate of <id>", so
+    `pad restore --like 'duplicate%'` reverses the whole pass.
+    """
+    from . import ingest
+
+    cur = db.execute("SELECT DISTINCT a, b FROM dupes WHERE cos >= ? ORDER BY a, b",
+                     (cos,))
+    # numpy, not a list of tuples: 7M pairs is 112MB this way and 800MB as
+    # python objects, and the cursor cannot stay open while retire deletes rows.
+    ab = np.fromiter((x for r in cur for x in r), np.int64).reshape(-1, 2)
+    gone = set()
+    for a, b in ab.tolist():
+        if a in gone or b in gone:
+            continue
+        gone.add(b)
+        if apply:
+            row = db.execute("SELECT * FROM images WHERE id=?", (b,)).fetchone()
+            if row:                                  # already retired by hand
+                ingest.retire(db, row, f"duplicate of {a}")
+        if progress and len(gone) % 1000 == 0:
+            progress(len(gone))
+    return len(gone)
 
 
 def vectors(db, table="emb_image"):
@@ -71,12 +263,17 @@ def vectors(db, table="emb_image"):
     return ids, v.to("cuda" if torch.cuda.is_available() else "cpu", torch.float16)
 
 
-def semantic(db, table="emb_image", threshold=0.95, chunk=2048):
+def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     """Cosine-similarity pairs from stored embeddings.
 
     An all-pairs matmul on the GPU beats 100k per-row KNN queries by orders of
     magnitude, and the vectors are already L2-normalised, so a dot product is
     the cosine. sqlite-vec stays for interactive single-image lookups.
+
+    Capped at k neighbours per row for the reason `near` is: a blank-ish tile
+    has 35k images inside cosine 0.995 of it, so the mean row has 859
+    neighbours where the median has 1, and thresholding alone yields 5e8 pairs
+    of which the degenerate cluster is nearly all.
     """
     import torch
 
@@ -85,11 +282,15 @@ def semantic(db, table="emb_image", threshold=0.95, chunk=2048):
         return
     for i in range(0, len(ids), chunk):
         sim = v[i:i + chunk] @ v.T
-        # keep the upper triangle only: each pair reported once, never self-paired
-        r, c = torch.nonzero(sim >= threshold, as_tuple=True)
-        keep = (r + i) < c
+        # +1: every row is its own nearest neighbour
+        top, col = sim.topk(min(k + 1, len(ids)), dim=1)
+        r, j = torch.nonzero(top >= threshold, as_tuple=True)
+        c = col[r, j]
+        # ordered, not filtered to the upper triangle - see `near`: with a k cap
+        # the upper-triangle filter loses asymmetric edges and strands rows
+        keep = (r + i) != c
         # .numpy() matters: a 1-element torch tensor used as a numpy index is
         # coerced through __index__ to a scalar, silently un-vectorising this
         for a, b, s in zip(ids[(r[keep] + i).cpu().numpy()], ids[c[keep].cpu().numpy()],
-                           sim[r[keep], c[keep]].float().cpu().numpy()):
-            yield int(a), int(b), float(s)
+                           top[r[keep], j[keep]].float().cpu().numpy()):
+            yield (int(a), int(b), float(s)) if a < b else (int(b), int(a), float(s))

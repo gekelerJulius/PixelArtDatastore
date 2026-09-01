@@ -6,6 +6,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from pad import scrape
@@ -13,10 +14,10 @@ from pad.db import connect
 
 
 def png():
-    # two colours, not one: a single flat colour is what features.reject calls
-    # "blank", so a solid fixture never reaches the images table at all
+    # two colours and 16x16: a flat colour is "blank" to features.reject and
+    # anything smaller "too small", so neither ever reaches the images table
     buf = io.BytesIO()
-    im = Image.new("RGB", (8, 8), (255, 0, 0))
+    im = Image.new("RGB", (16, 16), (255, 0, 0))
     im.putpixel((0, 0), (0, 255, 0))
     im.save(buf, "PNG")
     return buf.getvalue()
@@ -153,3 +154,46 @@ def test_parallel_harvest(tmp):
     assert len(hits) == 9
     print("  parallel: order kept, failures isolated, every url fetched once")
 
+
+
+def test_get_retry_and_status_rules(monkeypatch):
+    """The rules `get` keeps around httpx: which statuses are retried, which are
+    an answer, and which hosts stop being asked at all.
+
+    A MockTransport rather than the network, so this stays in the offline suite.
+    """
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(int(request.url.path.strip("/")), content=b"x")
+
+    monkeypatch.setattr(scrape, "_client",
+                        httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(scrape.time, "sleep", lambda *_: None)   # skip the backoff
+    monkeypatch.setattr(scrape, "_fails", {})
+    monkeypatch.setattr(scrape, "_oks", {})
+
+    assert scrape.get("https://h.test/200", delay=0) == b"x"
+
+    for code in (403, 404, 410):
+        seen.clear()
+        with pytest.raises(httpx.HTTPStatusError):
+            scrape.get(f"https://h.test/{code}", delay=0, retries=3)
+        assert len(seen) == 1, f"{code} is an answer, not a hiccup: must not retry"
+
+    seen.clear()
+    with pytest.raises(httpx.HTTPStatusError):
+        scrape.get("https://h.test/503", delay=0, retries=3)
+    assert len(seen) == 3, "5xx must exhaust its retries"
+
+    # a host that has failed DEAD_AFTER times and never answered is skipped
+    scrape._fails["h.test"] = scrape.DEAD_AFTER
+    scrape._oks.pop("h.test", None)
+    seen.clear()
+    with pytest.raises(httpx.ConnectError):
+        scrape.get("https://h.test/200", delay=0)
+    assert seen == [], "dead host must not be contacted at all"
+    print("  get: 403/404/410 final, 5xx retried, dead hosts skipped")

@@ -4,12 +4,14 @@ Both CPU stages built a fresh `ProcessPoolExecutor` per chunk. Spawning six
 interpreters (which re-import numpy, scipy and PIL) costs ~0.4s, and the
 pipeline runs whatever is pending: with the scraper trickling images in, that
 was routinely a chunk of four images — 0.4s of startup for 0.4s of work, ~400
-times an hour. The pool is a module global instead.
+times an hour. loky's reusable executor is the pool instead.
 """
-import multiprocessing
 import os
+import resource
 from collections import deque
-from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
+
+from loky import get_reusable_executor
 
 # Workers are processes and each holds a whole image, so the machine-wide cost
 # is WORKERS x WORKER_RSS_GB. Both are hard ceilings, not hopes: RLIMIT_DATA
@@ -17,11 +19,13 @@ from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolEx
 # swapping the desktop to death.
 WORKERS = min(int(os.environ.get("PAD_CLEAN_WORKERS", 6)), os.cpu_count() or 2)
 WORKER_RSS_GB = float(os.environ.get("PAD_CLEAN_WORKER_GB", 4))
-_pool = None
+# Long enough that the pool outlives a slow GPU stage between two CPU chunks -
+# which is the whole reason this module exists - but not forever, so a run that
+# has moved on to hours of captioning gives the six interpreters back.
+IDLE_TIMEOUT = 900
 
 
 def _limit_worker():
-    import resource
     cap = int(WORKER_RSS_GB * 2 ** 30)
     # DATA, not AS: by the time clean runs again the parent has had CUDA up for
     # the embed/caption stages, and a fork inherits its tens of GB of *virtual*
@@ -31,37 +35,28 @@ def _limit_worker():
 
 
 def pool():
-    """The shared pool, spawned on first use.
+    """The shared pool. loky spawns it once and hands the same one back.
 
-    spawn, not fork: by the time these stages run the parent has torch (and its
-    thread pools) loaded from the embed/caption stages, and forking that
-    deadlocked the workers before they ran a line.
-    ponytail: no max_tasks_per_child - it deadlocks this CPython (3.12.11)
-    before a single worker starts. RLIMIT_DATA is what actually bounds a worker,
-    and a worker that trips it takes the pool down and gets replaced below.
+    loky, not ProcessPoolExecutor: it never forks (forking a parent that has
+    torch loaded from the embed stage deadlocked the workers before they ran a
+    line), and it heals itself. A worker killed by the cgroup - or one that
+    trips RLIMIT_DATA - used to break a persistent executor permanently, so
+    this module carried its own detect-and-recreate; loky replaces the dead
+    worker and the next call just works. Measured identical to the hand-rolled
+    pool on reuse: 6 pids across 4 chunks either way, same overhead.
     """
-    global _pool
-    if _pool is None:
-        _pool = ProcessPoolExecutor(
-            WORKERS, mp_context=multiprocessing.get_context("spawn"),
-            initializer=_limit_worker)
-    return _pool
+    return get_reusable_executor(max_workers=WORKERS, initializer=_limit_worker,
+                                 timeout=IDLE_TIMEOUT)
 
 
 def imap(fn, jobs, chunksize=1):
     """map(fn, jobs) across the shared pool, in order.
 
-    A worker killed by the cgroup takes the whole executor with it, and a
-    persistent pool would then stay broken forever - where the old
-    pool-per-chunk healed by accident. Drop it and re-raise: the pipeline
-    already treats a failed chunk as retryable, and the retry gets a fresh pool.
+    A worker that dies still raises (TerminatedWorkerError), which the pipeline
+    already treats as a retryable chunk - and the retry gets a working pool
+    without this module doing anything about it.
     """
-    try:
-        yield from pool().map(fn, jobs, chunksize=chunksize)
-    except BrokenExecutor:
-        global _pool
-        _pool = None
-        raise
+    yield from pool().map(fn, jobs, chunksize=chunksize)
 
 
 def tmap(fn, items, workers=4, ahead=2):

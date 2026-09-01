@@ -12,6 +12,7 @@ import json
 import time
 import urllib.request
 
+import numpy as np
 import torch
 from PIL import Image
 
@@ -34,6 +35,7 @@ PROMPT = (
     "icon or a symbol, say so."
 )
 MIN_PX = 384          # VLM vision encoders see mush below this
+MAX_PX = 2048         # ...and nothing above this survives the 384px resize
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 _loaded = {}
 
@@ -45,7 +47,20 @@ def prepare(path):
     must lose only itself, not the chunk and every stage below this one.
     """
     try:
-        im = Image.open(path).convert("RGB")
+        im = Image.open(path)
+        # Ceiling first, before convert() ever allocates: every caller reads
+        # COALESCE(clean_path, path), so a file the clean stage could not
+        # restore arrives here as the scraped original - and those go up to
+        # 12000x17300, which is 622 MB per RGB copy. image_batches keeps eight
+        # in flight, and the pipeline parent reached 44 GB of anon and was
+        # oom-killed inside a minute of starting. clean.restore has gone
+        # through features.fit for exactly this reason since a 20000x20000
+        # canvas asked for 90 GB; this path had no ceiling at all. NEAREST for
+        # the same reason fit() uses it (an averaging filter invents
+        # in-between colours), and thumbnail() rather than resize() because it
+        # drafts an oversize JPEG down during the decode itself.
+        im.thumbnail((MAX_PX, MAX_PX), Image.NEAREST)
+        im = im.convert("RGB")
     except Exception:
         return None
     k = max(1, -(-MIN_PX // max(im.size)))  # ceil
@@ -161,28 +176,54 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh
 
     def load():
         m = timm.create_model(f"hf-hub:{repo}", pretrained=True).eval().to(DEVICE).half()
+        # 45 -> 58 img/s measured (batch 32, fp16), for a one-off ~32s compile:
+        # 4.3 hours over the corpus instead of 5.5. channels_last was tried in
+        # the same sweep and gave nothing - this is a ViT, there is no conv for
+        # it to help. Batch size is irrelevant above 16 (45 img/s at 16, 32, 64
+        # and 128 alike): the card is saturated by one image's worth of work.
+        # resolve the transform off the real module first: timm reads the
+        # pretrained_cfg through it, and OptimizedModule forwards neither that
+        # nor len() ("Eva does not support len()").
         tf = timm.data.create_transform(**timm.data.resolve_data_config({}, model=m))
+        m = torch.compile(m)
         with open(hf_hub_download(repo, "selected_tags.csv")) as f:
             names = [r["name"].replace("_", " ") for r in csv.DictReader(f)]
         return m, tf, names
 
     model, tf, names = _load(repo, load)
 
-    def prep(im):
+    def prep(chunk):
         # the tagger is trained on illustrations padded to square on white, and
-        # a sprite on a black RGB background reads as a silhouette to it
-        side = max(im.size)
-        bg = Image.new("RGB", (side, side), (255, 255, 255))
-        bg.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
-        return tf(bg)
+        # a sprite on a black RGB background reads as a silhouette to it.
+        # 18.4ms an image against the forward pass's 17, and it ran on the
+        # thread that was about to sit in model() - so it is hoisted onto
+        # tmap's threads and disappears behind the card, exactly as
+        # florence()'s processor and embed.image_batches' decode already are.
+        # Deliberately *not* made faster: folding the two resamples into one
+        # nearest resize to 448 is 3.4x quicker and changes the tags (mean
+        # Jaccard 0.84 over 64 images), and there is no labelled set here to
+        # say which set is better. Hidden cost is not worth a silent change.
+        def one(im):
+            side = max(im.size)
+            bg = Image.new("RGB", (side, side), (255, 255, 255))
+            bg.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+            return tf(bg)
+        x = torch.stack([one(im) for im in chunk])
+        # the last batch of a chunk is short, and a compiled graph is keyed on
+        # its input shape: letting it through recompiles (~30s) at the end of
+        # every pipeline chunk, forever. Pad it up and drop the extras below.
+        return x, len(chunk)
 
-    for chunk in _chunks(images, batch):
-        x = torch.stack([prep(im) for im in chunk]).to(DEVICE, torch.half)
+    for x, n in tmap(prep, _chunks(images, batch), workers=3):
+        if len(x) < batch:
+            x = torch.cat([x, x[-1:].expand(batch - len(x), -1, -1, -1)])
         with torch.inference_mode():
-            p = torch.sigmoid(model(x)).float().cpu().numpy()
-        for row in p:
-            hit = row.argsort()[::-1]
-            yield ", ".join(names[i] for i in hit if row[i] >= thresh) or "no confident tags"
+            p = torch.sigmoid(model(x.to(DEVICE, torch.half))).float().cpu().numpy()
+        for row in p[:n]:
+            # threshold first, then sort the survivors: a full argsort of
+            # ~10k tag scores per image to read the dozen above 0.35
+            hit = sorted(np.flatnonzero(row >= thresh), key=lambda i: -row[i])
+            yield ", ".join(names[i] for i in hit) or "no confident tags"
 
 
 def internvl(images, prompt=PROMPT):

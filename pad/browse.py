@@ -1,16 +1,25 @@
 """The review UI: look at what is actually in the library.
 
-`pad browse`, then open localhost:8800. Three views — the corpus, the outlier
-ranking, and what the ingest filter threw away — plus a per-image detail page
+`pad browse`, then open localhost:8800. An overview dashboard (what is in the
+store, what the pipeline has done to it, what it looks like statistically), the
+corpus grid, the labels the models produced, the sprite sheets, the recorded
+duplicates, the outlier ranking, and what the ingest filter threw away — plus a per-image detail page
 that explains its outlier score axis by axis.
 
 stdlib http.server on purpose: this is a debug tool for one person on one
 machine, and a web framework would be a dependency and a deploy story for a
 page that is two SQL queries and an <img> grid.
+
+The one thing it does not draw itself is charts: Chart.js comes from a CDN
+<script> tag, because a plotting library is exactly the kind of thing not to
+reimplement and a server-side one (matplotlib) would mean rendering, caching
+and serving PNGs of things that want a tooltip. Offline, every panel still
+renders its numbers and only the canvases stay blank.
 """
 import html
 import io
 import json
+import time
 import urllib.parse
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +30,8 @@ from PIL import Image
 from . import db as dbmod
 from . import ingest
 from . import outliers as out
+from .align import GATE
+from .dupes import VETO
 
 PAGE = 60
 THUMB = 160
@@ -58,6 +69,9 @@ td:first-child{color:#888;white-space:nowrap} .sw{display:inline-block;width:15p
 .tabs a{background:#22242b;border:1px solid #3a3d47;border-radius:4px;padding:5px 11px}
 .tabs a.on{background:#7ab7ff;border-color:#7ab7ff;color:#15161a;font-weight:bold}
 .tabs a:hover{text-decoration:none;background:#2e313a} .tabs a.on:hover{background:#7ab7ff}
+.chip{display:inline-block;background:#22242b;border:1px solid #3a3d47;
+  border-radius:12px;padding:3px 9px;margin-left:6px;font-size:12px}
+.cell.pair{width:340px} .cell.pair img{max-width:160px}
 .cols{display:flex;gap:24px;flex-wrap:wrap} pre{white-space:pre-wrap;max-width:52em;margin:2px 0}
 """
 
@@ -81,7 +95,8 @@ def nav(here=""):
     """The top-level views, as tabs. One definition, so they cannot drift."""
     return '<span class="tabs">' + "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
-        for u, n in (("/", "images"), ("/outliers", "outliers"),
+        for u, n in (("/", "overview"), ("/images", "images"), ("/labels", "labels"),
+                     ("/groups", "sheets"), ("/dupes", "dupes"), ("/outliers", "outliers"),
                      ("/rejects", "rejects"))) + "</span>"
 
 
@@ -171,8 +186,6 @@ def hot_axes(z_row, names, limit=99):
 
 
 def outlier_view(args):
-    if args.get("refresh"):
-        scoring.cache_clear()
     ids, score, z, names, raw, med, _ = scoring()
     if not len(ids):
         return (f"<style>{CSS}</style><p>no stats yet — run "
@@ -211,7 +224,7 @@ def outlier_view(args):
         f"<tr><td>{e(n)}</td><td>{e(out.AXES[n][2])}</td>"
         f"<td>{e(out.AXES[n][3])}</td><td>{e(out.AXES[n][4])}</td>"
         f"<td>{med[names.index(n)]:.4g}</td></tr>" for n in names)
-    return f"""<style>{CSS}</style><title>pad outliers</title>
+    return f"""{head("pad outliers")}
 <form>{nav("/outliers")}
 <select name="axis"><option value="">combined score</option>{axopts}</select>
 <select name="src"><option value="">all sources</option>{srcopts}</select>
@@ -229,6 +242,54 @@ to the top. The number under each thumbnail is that score
 <td>corpus median</td></tr>{legend}</table>"""
 
 
+# Exact, field-scoped filters. Free text over the meta blob conflates facets
+# that mean different things: "robot" matched an author called pixelrobot and
+# a URL containing it, so a tag cloud that linked into the free-text search
+# showed images with nothing robotic in them. Provenance (who made it) and
+# content (what is in it) never share a filter here. The content ones go
+# through db's `image_tags` view, which is the same surface downstream users
+# get, so the viewer cannot mean something different by "tag" than they do.
+SCOPES = {
+    "tag":    ("tag", "id IN (SELECT image_id FROM image_tags"
+                      " WHERE kind = 'source' AND tag = ?)"),
+    "obj":    ("object", "id IN (SELECT image_id FROM image_tags"
+                         " WHERE kind = 'object' AND tag = ?)"),
+    "st":     ("style", "style = ?"),
+    "fam":    ("family", "json_extract(meta,'$.family') = ?"),
+    "author": ("author", "json_extract(meta,'$.author') = ?"),
+}
+
+
+# `caption-joycaption` is left out on purpose: it is the sampled second opinion
+# that is not meant to finish (see pipeline.STAGES), so requiring it would make
+# "complete" empty forever. Every other stage is taken from the pipeline itself
+# rather than restated here - a stage added there must not silently stop
+# counting towards done.
+SAMPLED = {"caption-joycaption"}
+
+
+@lru_cache(maxsize=1)
+def complete_ids():
+    """Images no stage has work left on: through the pipeline and finished.
+
+    8 seconds, because it is every stage's pending query ANDed together over
+    1.2M rows - a corpus-wide question like scoring(), so it is computed once
+    and `?refresh=1` drops it. Returned as ids rather than a predicate because
+    there are a few hundred of them and an id list is what the filter can then
+    apply for free.
+    """
+    from . import pipeline
+
+    db = dbmod.connect()
+    for name, dim in (("emb_image", 1152), ("emb_naflex", 1152), ("emb_text", 1024)):
+        dbmod.vec_table(db, name, dim)
+    where = " AND ".join(f"id NOT IN ({sql})" for name, _, sql, _ in pipeline.STAGES
+                         if name not in SAMPLED)
+    # ponytail: an id list in the query. Fine at a few hundred; if the corpus
+    # ever finishes, hand `where` to search() as a predicate instead.
+    return tuple(r[0] for r in db.execute(f"SELECT id FROM images WHERE {where}"))
+
+
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
@@ -239,16 +300,45 @@ def search(args):
         where.append("style IS NOT NULL")
     if args.get("clean"):
         where.append("clean_path IS NOT NULL AND clean_path <> path")
+    if args.get("done"):
+        ids = complete_ids()
+        where.append(f"id IN ({','.join(map(str, ids)) or 'NULL'})")
+    for key, (_, sql) in SCOPES.items():
+        if args.get(key):
+            where.append(sql)
+            p.append(args[key][0])
+    # the review path for the align stage: worst-grounded first, so the
+    # captions that describe some other image are the first page rather than
+    # something you have to go looking for. Ordered by the *best* score any
+    # source managed - an image where even the best source is far from the
+    # picture is one nothing described correctly.
+    # ...and only the ones actually below the calibrated gate, so the queue is
+    # finite: unfiltered it was every scored image in the corpus, ordered.
+    ungrounded = bool(args.get("ungrounded"))
+    if ungrounded:
+        where.append("id IN (SELECT image_id FROM align WHERE cos IS NOT NULL)"
+                     " AND id NOT IN (SELECT image_id FROM align"
+                     f" WHERE cos >= {GATE})")
     term = (args.get("q") or [""])[0].strip()
     if term:
-        where.append("(meta LIKE ?1 OR style LIKE ?1 OR objects LIKE ?1 OR path LIKE ?1"
-                     " OR id IN (SELECT image_id FROM captions WHERE text LIKE ?1))")
+        # the text fields of meta, never the whole blob: see SCOPES above. The
+        # blob LIKE stays as an AND-prefilter (it can only ever be wider than
+        # the three extracts), so json_extract runs on the few thousand rows
+        # that could match instead of all 1.2M — 21s down to 2s.
+        a = f"?{len(p) + 1}"
+        where.append(f"(style LIKE {a} OR objects LIKE {a} OR path LIKE {a}"
+                     f" OR (meta LIKE {a} AND (json_extract(meta,'$.title') LIKE {a}"
+                     f" OR json_extract(meta,'$.description') LIKE {a}"
+                     f" OR json_extract(meta,'$.caption_normalized') LIKE {a}))"
+                     f" OR id IN (SELECT image_id FROM captions WHERE text LIKE {a}))")
         p.append(f"%{term}%")
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
+    order = ("(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
+             if ungrounded else "id DESC")
     rows = q(f"SELECT id, width, height, n_colors, source FROM images WHERE {w}"
-             f" ORDER BY id DESC LIMIT {PAGE} OFFSET {page * PAGE}", p)
+             f" ORDER BY {order} LIMIT {PAGE} OFFSET {page * PAGE}", p)
     return rows, n, page, term
 
 
@@ -263,12 +353,22 @@ def index(args):
 
     more = (page + 1) * PAGE < n
     chk = lambda k: "checked" if args.get(k) else ""      # noqa: E731
-    return f"""<style>{CSS}</style><title>pad browse</title>
-<form>{nav("/")} <input name="q" value="{e(term)}" placeholder="search captions, meta, objects" size=40>
+    # active scoped filters ride along as hidden inputs, or the free-text box
+    # would drop them on submit; the chip's link is how you take one off again
+    def chip(k, label):
+        rest = urllib.parse.urlencode({a: v[0] for a, v in args.items() if a not in (k, "p")})
+        return (f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
+                f'<a class="chip" href="/images?{rest}">{label}: {e(args[k][0])} &times;</a>')
+
+    chips = "".join(chip(k, lab) for k, (lab, _) in SCOPES.items() if args.get(k))
+    return f"""{head("pad browse")}
+<form>{nav("/images")} <input name="q" value="{e(term)}" placeholder="search captions, titles, objects" size=40>{chips}
 <select name="src"><option value="">all sources</option>{opts}</select>
 <label><input type=checkbox name="style" value=1 {chk('style')}> has facets</label>
 <label><input type=checkbox name="clean" value=1 {chk('clean')}> was cleaned</label>
-<button>go</button> &nbsp;<b>{n:,}</b> images &nbsp; {pager("/", args, page, more, -1)} {pager("/", args, page, more, 1)}
+<label title="every pipeline stage done, except the sampled joycaption pass"><input type=checkbox name="done" value=1 {chk('done')}> fully processed</label>
+<label title="worst-grounded first: the captions least like the image they describe"><input type=checkbox name="ungrounded" value=1 {chk('ungrounded')}> worst grounded</label>
+<button>go</button> &nbsp;<b>{n:,}</b> images &nbsp; {pager("/images", args, page, more, -1)} {pager("/images", args, page, more, 1)}
 </form>
 <div class="grid">{cells}</div>{SCRIPT}"""
 
@@ -293,8 +393,8 @@ def rejects(args):
         f'<div title="{e(r["path"])}">{e(r["reason"])[:28]}</div></div>' for r in rows)
     nxt = (f'<a href="/rejects?reason={urllib.parse.quote(reason)}&p={page + 1}">next</a>'
            if (page + 1) * PAGE < n else "")
-    return (f"<style>{CSS}</style><title>pad rejects</title>"
-            f'<form>{nav("/rejects")} all: {tabs} &nbsp; '
+    return (head("pad rejects")
+            + f'<form>{nav("/rejects")} all: {tabs} &nbsp; '
             f"<b>{n:,}</b> rejected &nbsp; {nxt}</form>"
             f'<div class="grid">{cells}</div>')
 
@@ -318,13 +418,31 @@ def detail(id_):
                                             if r["true_colors"] else "")),
         ("palette", swatches(r["true_palette"] or r["palette"])),
         ("alpha", f'{"yes" if r["has_alpha"] else "no"} ({r["alpha_ratio"]:.0%} clear)'),
-        ("style", e(r["style"] or "-")),
+        # next to the raw meta.title/selftext below it, because the only way to
+        # judge the focus pass is to read what it was given beside what it kept
+        ("artist text", "<i>not distilled yet</i>" if r["artist_text"] is None else
+                        (f'<pre>{e(r["artist_text"])}</pre>' if r["artist_text"] else
+                         "<i>the post said nothing about the image</i>")),
+        ("style", f'{e(r["style"] or "-")} &middot; {e(r["medium"] or "-")}'),
         ("perspective", e(r["perspective"] or "-")),
+        ("scene", f'{e(r["time_of_day"] or "-")} &middot; {e(r["setting"] or "-")}'
+                  f' &middot; {e(r["mood"] or "-")}'),
         ("objects", e(", ".join(json.loads(r["objects"] or "[]")) or "-")),
+    ] + [
+        (k, e(", ".join(json.loads(r[k] or "[]")) or "-"))
+        for k in ("characters", "items", "scenery")
+    ] + [
         ("lossy", "recompressed, repaired" if r["was_lossy"] else "-"),
         ("group", e(r["group_id"] or "-")),
     ]
-    rows += [(c["model"], f'<pre>{e(c["text"])}</pre>') for c in caps] or \
+    # the grounding score sits on the caption it scores, not in a row of its
+    # own: "florence2 0.054" next to "a red flower" is the whole finding, and
+    # separating them makes the reader join two tables by eye.
+    cos = {a["source"]: a["cos"] for a in q(
+        "SELECT source, cos FROM align WHERE image_id=?", (id_,))}
+    rows += [(f'{c["model"]}' + (f' <b>{cos[c["model"]]:+.3f}</b>'
+                                 if cos.get(c["model"]) is not None else ""),
+              f'<pre>{e(c["text"])}</pre>') for c in caps] or \
             [("captions", "<i>none yet</i>")]
     for k in keys:
         v = meta[k]
@@ -339,11 +457,16 @@ def detail(id_):
     imgs = f'<div><img src="/f/{id_}"><br>original</div>'
     if r["clean_path"] and r["clean_path"] != r["path"]:
         imgs += f'<div><img src="/f/{id_}?clean=1"><br>cleaned</div>'
-    return (f"<style>{CSS}</style><title>image {id_}</title>{nav()}"
+    return (f"{head(f'image {id_}')}{nav()}"
             f'<div class="cols" id="big">{imgs}<table>{table}'
             f'<tr><td>verdict</td><td>{rej_button(id_)} &mdash; moves this row to '
             f'<a href="/rejects?reason={MANUAL}">{MANUAL}</a>; the file stays on disk'
-            f"</td></tr></table></div>{SCRIPT}")
+            f"</td></tr></table></div>"
+            f'<h3>visually similar</h3><div class="strip" id="sim">'
+            f'<a href="#" onclick="fetch(\'/similar/{id_}\').then(r=>r.text())'
+            f'.then(t=>sim.innerHTML=t);sim.textContent=\'searching 1.2M vectors…\';'
+            f'return false">find nearest neighbours</a></div>'
+            f"{SCRIPT}")
 
 
 def outlier_panel(id_):
@@ -370,6 +493,21 @@ class H(BaseHTTPRequestHandler):
         args = urllib.parse.parse_qs(u.query)
         parts = u.path.strip("/").split("/")
         try:
+            # every id-taking route validates its id here: /i, /t and /i/abc
+            # used to raise out of the handler and be reported as a 500
+            if parts[0] in ("t", "f", "i", "similar") and not (
+                    len(parts) > 1 and parts[1].isdigit()):
+                return self.send_error(404)
+            if args.get("refresh"):
+                clear_caches()
+            if parts[0] == "avg.png":
+                return self._send(avg_png(), "image/png")
+            if parts[0] == "pending.json":
+                return self._send(json.dumps(pending_counts()).encode(),
+                                  "application/json")
+            if parts[0] == "similar":
+                return self._send(similar(int(parts[1])).encode(),
+                                  "text/html; charset=utf-8")
             if parts[0] in ("t", "f"):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
                 row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
@@ -386,9 +524,18 @@ class H(BaseHTTPRequestHandler):
                     return self.send_error(404)
                 blob = thumb(path, THUMB)
                 return self._send(blob, "image/png") if blob else self.send_error(404)
+            # an unknown path is a 404, not the index: /nope/x used to render
+            # the image grid, so a mistyped or renamed url looked like it worked
+            if parts[0] not in ("", "images", "labels", "groups", "outliers",
+                                "rejects", "dupes", "i"):
+                return self.send_error(404)
             body = (outlier_view(args) if parts[0] == "outliers" else
+                    dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
-                    detail(int(parts[1])) if parts[0] == "i" else index(args))
+                    labels_view(args) if parts[0] == "labels" else
+                    groups_view(args) if parts[0] == "groups" else
+                    index(args) if parts[0] == "images" else
+                    detail(int(parts[1])) if parts[0] == "i" else dash(args))
             self._send(body.encode(), "text/html; charset=utf-8")
         except Exception as ex:
             self.send_error(500, str(ex))
@@ -415,7 +562,608 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
-def serve(port=8800):
-    """Bound to localhost: this serves files named by the db and has no auth."""
-    print(f"http://localhost:{port}")
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+def serve(port=8800, host="127.0.0.1"):
+    """Localhost by default: this serves files named by the db and has no auth,
+    so `--host 0.0.0.0` hands file-by-path to anyone on the LAN."""
+    print(f"http://{'localhost' if host == '127.0.0.1' else host}:{port}")
+    ThreadingHTTPServer((host, port), H).serve_forever()
+
+
+# ---------------------------------------------------------------- dashboards
+#
+# Everything below is aggregate views: the corpus as numbers rather than as a
+# grid of sprites. Two rules keep them usable on a 1.2M-row store:
+#
+# * every panel is one SQL aggregate, sampled with `id % N` where a full scan
+#   would be seconds. A histogram of 62k images has the same shape as one of
+#   1.2M and costs 2% of the read.
+# * results are cached per process behind `?refresh=1`, like scoring().
+
+CHARTJS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+PAL = ["#7ab7ff", "#ffb454", "#8fd47b", "#ff8fa3", "#c39bff", "#5ad0c4", "#e0d060",
+       "#ff9a76", "#9aa7ff", "#6fbf8f"]
+SAMPLE = 20            # every 20th id: 62k rows, the shape of 1.2M
+
+DASH_CSS = """
+h3{margin:22px 0 8px;font-size:15px} h4{margin:0 0 8px;font-size:12px;color:#aab}
+.cards{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.card{background:#1d1f25;border:1px solid #262932;border-radius:8px;padding:12px 14px;
+  flex:1 1 340px;min-width:300px;max-width:100%}
+.card.wide{flex:1 1 100%} .card.half{flex:1 1 480px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;
+  margin-top:12px}
+.kpi{background:#1d1f25;border:1px solid #262932;border-radius:8px;padding:10px 14px}
+.kpi b{display:block;font-size:20px;color:#eef;font-weight:600;line-height:1.3}
+.kpi span{font-size:11px;color:#888}
+.note{color:#7d818e;font-size:11px;margin:6px 0 0}
+.bar{background:#24262c;border-radius:3px;height:7px;overflow:hidden;min-width:80px}
+.bar i{display:block;height:100%;background:#7ab7ff}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl td,.tbl th{padding:3px 8px 3px 0;text-align:left;border-bottom:1px solid #24262c}
+.tbl th{color:#888;font-weight:normal} .tbl td.n{text-align:right;color:#cfd3dd}
+.cloud a{display:inline-block;margin:0 7px 4px 0;color:#9fb6d0}
+.strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.strip img{height:88px;image-rendering:pixelated;background:#24262c;border-radius:4px}
+.swbig{display:inline-block;height:26px;border:0} .avg{display:flex;gap:16px;flex-wrap:wrap}
+.avg img{width:192px;height:192px;image-rendering:pixelated;border-radius:6px}
+"""
+
+_cid = iter(range(1, 10**6))
+
+
+def head(title):
+    return (f"<title>{e(title)}</title><style>{CSS}{DASH_CSS}</style>"
+            f'<script src="{CHARTJS}"></script><script>if(window.Chart){{'
+            "Chart.defaults.color='#8b90a0';Chart.defaults.borderColor='#262932';"
+            "Chart.defaults.font.family='system-ui,sans-serif';"
+            "Chart.defaults.plugins.tooltip.displayColors=false;}</script>")
+
+
+def chart(title, cfg, note="", h=190, cls="card"):
+    """One Chart.js canvas in a card. Renders the title and note even when the
+    CDN is unreachable, so an offline dashboard degrades to its numbers."""
+    i = next(_cid)
+    return (f'<div class="{cls}"><h4>{e(title)}</h4>'
+            f'<div style="height:{h}px;position:relative"><canvas id="k{i}"></canvas></div>'
+            + (f'<p class="note">{note}</p>' if note else "")
+            + f"<script>if(window.Chart)new Chart(k{i},{json.dumps(cfg)});</script></div>")
+
+
+def cfg(kind, labels, datasets, **opts):
+    o = {"maintainAspectRatio": False,
+         "plugins": {"legend": {"display": len(datasets) > 1,
+                                "labels": {"boxWidth": 10, "font": {"size": 10}}}},
+         "elements": {"point": {"radius": 0}, "bar": {"borderRadius": 2}}}
+    if kind != "doughnut":
+        o["scales"] = {"x": {"grid": {"display": False},
+                             "ticks": {"font": {"size": 10}, "maxRotation": 0,
+                                       "autoSkipPadding": 12}},
+                       "y": {"grid": {"color": "#24262c"}, "ticks": {"font": {"size": 10}},
+                             "beginAtZero": True}}
+    o.update(opts)
+    return {"type": kind, "data": {"labels": labels, "datasets": datasets}, "options": o}
+
+
+def bars(labels, values, color=PAL[0], horizontal=False, **opts):
+    if horizontal:
+        opts["indexAxis"] = "y"
+    return cfg("bar", list(labels), [{"data": list(values), "backgroundColor": color}], **opts)
+
+
+def donut(labels, values, **opts):
+    return cfg("doughnut", list(labels),
+               [{"data": list(values), "backgroundColor": PAL, "borderWidth": 0}],
+               plugins={"legend": {"display": True, "position": "right",
+                                   "labels": {"boxWidth": 10, "font": {"size": 10}}}},
+               cutout="55%", **opts)
+
+
+def lines(labels, series, **opts):
+    return cfg("line", list(labels),
+               [{"label": n, "data": list(v), "borderColor": PAL[i % len(PAL)],
+                 "backgroundColor": PAL[i % len(PAL)] + "33", "borderWidth": 1.6,
+                 "fill": True, "tension": 0.25} for i, (n, v) in enumerate(series)],
+               **opts)
+
+
+def kpi(label, value, sub=""):
+    return (f'<div class="kpi"><b>{value}</b><span>{e(label)}'
+            + (f' &middot; {sub}' if sub else "") + "</span></div>")
+
+
+def pct_bar(done, total):
+    f = (done / total * 100) if total else 0
+    return f'<div class="bar"><i style="width:{f:.1f}%"></i></div>'
+
+
+def hist(values, bins=28, log=False):
+    """(labels, counts) for a numpy histogram, formatted for a bar chart."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return [], []
+    if log:
+        v = np.log10(np.maximum(v, 1e-9))
+    # 1-99th percentile, not min-max: one 20000x20000 atlas otherwise puts the
+    # whole corpus in the first bin.
+    lo, hi = np.percentile(v, [1, 99])
+    if hi <= lo:
+        lo, hi = v.min(), max(v.max(), v.min() + 1e-9)
+    n, edges = np.histogram(np.clip(v, lo, hi), bins=bins, range=(lo, hi))
+    mids = (edges[:-1] + edges[1:]) / 2
+    fmt = (lambda x: f"{10**x:.4g}") if log else (lambda x: f"{x:.3g}")
+    return [fmt(m) for m in mids], n.tolist()
+
+
+@lru_cache(maxsize=1)
+def sample():
+    """The outlier score matrix over every SAMPLEth image — the distributions.
+
+    out.scores() again rather than a second set of SQL: it already knows how
+    each axis is derived, and on a 5% sample it costs 1.5s instead of 12.
+    """
+    return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0")
+
+
+@lru_cache(maxsize=1)
+def totals():
+    # one scan of `images` for the six columns it needs: as separate subqueries
+    # this was six full scans of a 1.2M-row table, most of a cold dashboard.
+    d = dict(q("SELECT count(*) img, count(DISTINCT source) srcs, sum(bytes) bytes,"
+               " sum(clean_path IS NOT NULL) cleaned,"
+               " sum(clean_path IS NOT NULL AND clean_path <> path) repaired,"
+               " sum(style IS NOT NULL) faceted FROM images")[0])
+    d.update(dict(q("SELECT (SELECT count(*) FROM stats) measured,"
+                    " (SELECT count(*) FROM captions) caps,"
+                    " (SELECT count(DISTINCT image_id) FROM captions) capped,"
+                    " (SELECT count(*) FROM groups) groups,"
+                    " (SELECT count(*) FROM rejects) rejects")[0]))
+    for t in ("emb_image", "emb_naflex", "emb_text"):
+        d[t] = q(f"SELECT count(*) FROM {t}")[0][0]
+    return d
+
+
+@lru_cache(maxsize=1)
+def timeline(hours=96):
+    """Rows added, rejected and captioned per hour. What the pipeline did lately."""
+    cut = f"strftime('%s','now') - {hours * 3600}"
+    def series(sql):
+        return dict(q(sql))
+    a = series(f"SELECT cast(added_at/3600 AS int), count(*) FROM images"
+               f" WHERE added_at > {cut} GROUP BY 1")
+    r = series(f"SELECT cast(at/3600 AS int), count(*) FROM rejects"
+               f" WHERE at > {cut} GROUP BY 1")
+    c = series(f"SELECT cast(created_at/3600 AS int), count(*) FROM captions"
+               f" WHERE created_at > {cut} GROUP BY 1")
+    keys = sorted(set(a) | set(r) | set(c))
+    labels = [time.strftime("%d %b %H:%M", time.localtime(k * 3600)) for k in keys]
+    return labels, [("ingested", [a.get(k, 0) for k in keys]),
+                    ("rejected", [r.get(k, 0) for k in keys]),
+                    ("captioned", [c.get(k, 0) for k in keys])]
+
+
+def clear_caches():
+    for f in (scoring, sample, totals, timeline, pending_counts, palette_top,
+              dash_rows, label_rows, complete_ids):
+        f.cache_clear()
+    thumb.cache_clear()
+
+
+@lru_cache(maxsize=1)
+def pending_counts():
+    """pipeline.pending(), so the dashboard can never disagree with `pad run`.
+
+    ~11s over this corpus (each stage is a NOT IN over a vec0 table), which is
+    why the dashboard fetches it after render instead of blocking on it.
+    """
+    from . import pipeline
+    return pipeline.pending(dbmod.connect())
+
+
+@lru_cache(maxsize=1)
+def palette_top(n=48):
+    """The corpus palette: the colours that appear in most images' top-colour lists."""
+    rows = q(f"SELECT j.value, count(*) c FROM images i,"
+             f" json_each(coalesce(i.true_palette, i.palette)) j"
+             f" WHERE i.id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT {n}")
+    return [(r[0], r[1]) for r in rows]
+
+
+@lru_cache(maxsize=1)
+def dash_rows():
+    """The dashboard's plain SQL, in one cache: every panel is an aggregate over
+    the whole table, so a warm reload should cost nothing."""
+    return {
+        "srcs": q("SELECT source, count(*) n, avg(width*height) area,"
+                  " avg(n_colors) col FROM images GROUP BY 1 ORDER BY 2 DESC"),
+        "caps": dict(q("SELECT i.source, count(DISTINCT c.image_id) FROM captions c"
+                       " JOIN images i ON i.id = c.image_id GROUP BY 1")),
+        "sizes": q("SELECT width || 'x' || height, count(*) c FROM images"
+                   " GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        "fmts": q("SELECT format, count(*) FROM images GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
+        "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8' ELSE pixel_scale END,"
+                    " count(*) FROM images GROUP BY 1 ORDER BY 2 DESC"),
+        "reasons": q("SELECT substr(reason, 1, instr(reason || ':', ':') - 1), count(*)"
+                     " FROM rejects GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
+    }
+
+
+@lru_cache(maxsize=1)
+def label_rows():
+    return {
+        "styles": q("SELECT style, count(*) c FROM images WHERE style IS NOT NULL"
+                    " GROUP BY 1 ORDER BY 2 DESC LIMIT 25"),
+        "persp": q("SELECT perspective, count(*) FROM images WHERE perspective IS NOT NULL"
+                   " GROUP BY 1 ORDER BY 2 DESC"),
+        "objs": q("SELECT j.value, count(*) c FROM images i, json_each(i.objects) j"
+                  " WHERE i.objects IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
+        "tags": q(f"SELECT j.value, count(*) c FROM images i, json_each(i.meta,'$.tags') j"
+                  f" WHERE i.id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 60"),
+        # sampled like the tags: json_extract over 1.2M meta blobs is 4s, and
+        # the ranking of 20 taxonomy families does not move on a 5% sample.
+        "fam": q(f"SELECT json_extract(meta,'$.family'), count(*) c FROM images"
+                 f" WHERE id % {SAMPLE} = 0 AND json_extract(meta,'$.family')"
+                 f" IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        # provenance, deliberately not part of any content query: an author
+        # called "pixelrobot" is not a robot. See SCOPES in search().
+        "authors": q(f"SELECT json_extract(meta,'$.author') a, count(*) c FROM images"
+                     f" WHERE id % {SAMPLE} = 0 AND a IS NOT NULL AND a <> '[deleted]'"
+                     f" GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
+        "models": q("SELECT model, count(*) n, avg(length(text)) len, min(length(text)),"
+                    " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),
+        "lens": [r[0] for r in q("SELECT length(text) FROM captions WHERE image_id % 7 = 0")],
+    }
+
+
+def dash(args):
+    t = totals()
+    img = max(t["img"], 1)
+    ids, score, z, names, raw = sample()
+    # per column and guarded, as in scoring(): an axis nothing has been measured
+    # on yet (cap_iso before any captions) is all-NaN and warns otherwise.
+    med = {n: (np.nanmedian(raw[:, i])
+               if len(ids) and not np.isnan(raw[:, i]).all() else np.nan)
+           for i, n in enumerate(names)}
+
+    tiles = "".join([
+        kpi("images", f'{t["img"]:,}'),
+        kpi("sources", t["srcs"]),
+        kpi("on disk", f'{(t["bytes"] or 0) / 2**30:,.1f} GB'),
+        kpi("cleaned", f'{t["cleaned"] / img:.0%}', f'{t["repaired"]:,} repaired'),
+        kpi("measured", f'{t["measured"] / img:.0%}'),
+        kpi("embedded", f'{t["emb_naflex"] / img:.0%}', "naflex"),
+        kpi("captioned", f'{t["capped"] / img:.0%}', f'{t["caps"]:,} captions'),
+        kpi("faceted", f'{t["faceted"] / img:.0%}'),
+        kpi("sheets cut", f'{t["groups"]:,}'),
+        kpi("rejected", f'{t["rejects"]:,}',
+            f'{t["rejects"] / (t["rejects"] + img):.0%} of everything seen'),
+    ])
+
+    d = dash_rows()
+    srcs, caps_by_src = d["srcs"], d["caps"]
+    srctab = "".join(
+        f'<tr><td><a href="/images?src={urllib.parse.quote(r["source"])}">{e(r["source"])}'
+        f'</a></td><td class="n">{r["n"]:,}</td>'
+        f'<td class="n">{r["area"]**0.5:.0f}px</td><td class="n">{r["col"]:.0f}</td>'
+        f'<td class="n">{caps_by_src.get(r["source"], 0) / r["n"]:.0%}</td>'
+        f'<td width="90">{pct_bar(caps_by_src.get(r["source"], 0), r["n"])}</td></tr>'
+        for r in srcs)
+
+    recent = q("SELECT id FROM images ORDER BY id DESC LIMIT 30")
+    strip = "".join(f'<a href="/i/{r[0]}" target="_blank">'
+                    f'<img loading="lazy" src="/t/{r[0]}"></a>' for r in recent)
+    tl_labels, tl_series = timeline()
+
+    sizes, fmts, scales, reasons = d["sizes"], d["fmts"], d["scales"], d["reasons"]
+
+    def axis_hist(name, log=False, h=110):
+        i = names.index(name)
+        lab, cnt = hist(raw[:, i], 22, log)
+        return chart(f"{name} — median {med[name]:.4g}",
+                     bars(lab, cnt, PAL[i % len(PAL)]),
+                     e(out.AXES[name][2]), h=h, cls="card half")
+
+    stat_charts = "".join(axis_hist(n, out.AXES[n][1]) for n in names
+                          if not np.isnan(med[n]))
+
+    sw = "".join(f'<span class="sw swbig" style="background:{e(c[:7])};'
+                 f'width:{max(6, w // 400)}px"'
+                 f' title="{e(c)} in {w:,} sampled images"></span>'
+                 for c, w in palette_top())
+
+    avg_axes = "".join(
+        f"<tr><td>{e(n)}</td><td class=n>{med[n]:.4g}</td><td>{e(out.AXES[n][2])}</td></tr>"
+        for n in names if not np.isnan(med[n]))
+
+    return f"""{head("pad overview")}{nav("/")}
+<a href="/?refresh=1">recompute</a>
+<div class="kpis">{tiles}</div>
+
+<h3>pipeline</h3>
+<div class="cards"><div class="card wide" id="pend">
+<p class="note">counting pending work…</p></div></div>
+<script>
+fetch('/pending.json').then(r => r.json()).then(d => {{
+  const max = Math.max(1, ...d.map(s => s[1]));
+  document.getElementById('pend').innerHTML =
+    '<table class="tbl"><tr><th>stage</th><th>images pending</th><th></th></tr>' +
+    d.map(s => `<tr><td>${{s[0]}}</td><td class="n">${{s[1].toLocaleString()}}</td>` +
+      `<td width="60%"><div class="bar"><i style="width:${{100 * s[1] / max}}%;` +
+      `background:${{s[1] ? '#ffb454' : '#8fd47b'}}"></i></div></td></tr>`).join('') +
+    '</table><p class="note">Priority order, cheapest first, exactly as ' +
+    '<code>pad run</code> sees it: each row is a SQL query over the columns that ' +
+    'stage writes, so a stage at zero has genuinely no work left. Bars are ' +
+    'relative to the largest backlog.</p>';
+}});
+</script>
+
+<h3>recent activity</h3>
+<div class="cards">
+{chart("per hour, last 4 days", lines(tl_labels, tl_series), cls="card wide", h=210)}
+<div class="card wide"><h4>latest arrivals</h4><div class="strip">{strip}</div></div>
+</div>
+
+<h3>where it came from</h3>
+<div class="cards">
+{chart("images per source", bars([r["source"] for r in srcs][:12],
+                                [r["n"] for r in srcs][:12], horizontal=True), h=260)}
+<div class="card"><h4>sources</h4><table class="tbl">
+<tr><th>source</th><th>images</th><th>mean side</th><th>colours</th>
+<th colspan=2>captioned</th></tr>
+{srctab}</table></div>
+</div>
+
+<h3>what the files look like</h3>
+<div class="cards">
+{chart("canvas size (px², log)", bars(*hist(raw[:, names.index("area")], 26, True), PAL[1]),
+       "sampled 1 in " + str(SAMPLE))}
+{chart("colours per image (log)",
+       bars(*hist(raw[:, names.index("n_colors")], 26, True), PAL[2]),
+       "after cleaning, where cleaning ran")}
+{chart("commonest exact sizes", bars([r[0] for r in sizes], [r[1] for r in sizes], PAL[3]))}
+{chart("upscale factor", donut([str(r[0]) for r in scales], [r[1] for r in scales]))}
+{chart("file format", donut([str(r[0]) for r in fmts], [r[1] for r in fmts]))}
+{chart("rejected, by reason", donut([str(r[0]) for r in reasons], [r[1] for r in reasons]),
+       '<a href="/rejects">browse them</a> — nothing is deleted')}
+</div>
+
+<h3>the average image</h3>
+<div class="cards"><div class="card wide"><div class="avg">
+<div><img src="/avg.png"><p class="note">mean of 400 random sprites,<br>at 128x128</p></div>
+<div><h4>corpus palette</h4>{sw}
+<p class="note">the colours appearing in most images' palettes, width by share.</p>
+<h4 style="margin-top:14px">median on every axis</h4>
+<table class="tbl">{avg_axes}</table></div>
+</div></div></div>
+
+<h3>distributions</h3>
+<p class="hint">Each histogram is the whole corpus sampled 1 in {SAMPLE}, clipped to its
+1st-99th percentile. These are the axes <a href="/outliers">outlier review</a> scores
+against, so a long tail here is where the odd images live.</p>
+<div class="cards">{stat_charts}</div>
+"""
+
+
+def labels_view(args):
+    """Everything the models and the sources say *about* the images."""
+    t = totals()
+    d = label_rows()
+    styles, persp, objs = d["styles"], d["persp"], d["objs"]
+    tags, fam, models, lens = d["tags"], d["fam"], d["models"], d["lens"]
+    authors = d["authors"]
+
+    def cloud(rows, href):
+        big = max([r[1] for r in rows], default=1)
+        return "".join(
+            f'<a href="{href}{urllib.parse.quote(str(r[0]))}" title="{r[1]:,}"'
+            f' style="font-size:{10 + 14 * (r[1] / big) ** 0.4:.0f}px">{e(r[0])}</a>'
+            for r in rows) or "<i>nothing yet</i>"
+
+    modeltab = "".join(
+        f'<tr><td>{e(r["model"])}</td><td class="n">{r["n"]:,}</td>'
+        f'<td class="n">{r["n"] / max(t["img"], 1):.1%}</td>'
+        f'<td class="n">{r["len"]:.0f}</td><td class="n">{r[3]}-{r[4]}</td></tr>'
+        for r in models)
+
+    return f"""{head("pad labels")}{nav("/labels")}
+<a href="/?refresh=1">recompute</a>
+<p class="hint">What the ensemble and the source metadata claim about the corpus.
+Every label links into the image search as an <em>exact</em> filter on its own
+field, so a tag search returns images tagged that way and nothing else. Author is
+a separate axis on purpose: matching it against content is how "robot" used to
+return the work of an artist called pixelrobot. Facets exist only where <code>attrs</code> has run
+({t["faceted"]:,} of {t["img"]:,}).</p>
+<div class="cards">
+<div class="card"><h4>captioners</h4><table class="tbl">
+<tr><th>model</th><th>captions</th><th>coverage</th><th>avg chars</th><th>range</th></tr>
+{modeltab}</table></div>
+{chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]), "sampled 1 in 7")}
+{chart("perspective", donut([str(r[0]) for r in persp], [r[1] for r in persp]))
+ if persp else '<div class="card"><h4>perspective</h4><p class="note">none yet</p></div>'}
+{chart("styles", bars([str(r[0]) for r in styles][:14], [r[1] for r in styles][:14],
+                      PAL[5], horizontal=True), h=260) if styles else ""}
+<div class="card wide"><h4>content: objects named by attrs</h4>
+<div class="cloud">{cloud(objs, "/images?obj=")}</div></div>
+<div class="card wide"><h4>content: source tags (sampled 1 in {SAMPLE})</h4>
+<div class="cloud">{cloud(tags, "/images?tag=")}</div></div>
+<div class="card wide"><h4>provenance: authors (sampled 1 in {SAMPLE})</h4>
+<div class="cloud">{cloud(authors, "/images?author=")}</div></div>
+{chart(f"pixelgpt taxonomy families (1 in {SAMPLE})", bars([str(r[0])[3:] for r in fam],
+       [r[1] for r in fam], PAL[6], horizontal=True), h=240) if fam else ""}
+</div>"""
+
+
+# a Hamming distance is a duplicate when it is small, a cosine when it is
+# large, so "closest to the threshold" flips direction with the method.
+COSINE = ("clip", "text")
+# The cut-off lives in dupes because `pad dupes --apply` retires against it: the
+# tab and the retirement have to agree, or the page shows pairs that are already
+# gone. Overridable per request with ?cos=; the rows stay in the table either way.
+
+
+def dupes_view(args):
+    """Recorded duplicates as pairs, borderline first.
+
+    Ordered by how close the score sits to the cut-off rather than by how
+    duplicate the pair is: the first page is where a wrong `--threshold` or
+    `--similarity` shows up, since everything past it is obvious and
+    everything short of it was never recorded.
+
+    The hash methods are filtered by the embedding veto (`dupes.cos`), not by
+    the hash distance: 1.2M images share 542k distinct phashes, so phash
+    distance 0 is 12.9M pairs and the 7-8 bit band has the cosine of two
+    images picked at random - which is why every pair on the first page was a
+    false positive. sha256 is exempt; byte-identical needs no second opinion.
+
+    Ordered by that cosine ascending, so the top of page one is the weakest
+    pair the veto still admits - the borderline of the cut-off actually in
+    force. `?cos=` moves it, `?cut=` still tightens the hash distance, and
+    neither recomputes anything: the table holds every pair with its score.
+
+    `?sheets=no` drops pairs where either side is a sprite sheet. A sheet's
+    phash describes its grid, not its art, so two unrelated sheets land within
+    a few bits of each other however tight the threshold is - that class of
+    false positive does not respond to `cut` and has to be looked at apart
+    from the ones that do.
+    """
+    by = q("SELECT method, count(*) FROM dupes GROUP BY 1 ORDER BY 2 DESC")
+    if not by:
+        return (f"{head('pad dupes')}{nav('/dupes')}<p class=\"hint\">nothing recorded yet "
+                "&mdash; run <code>python -m pad dupes</code>.")
+    method = (args.get("method") or [by[0][0]])[0]
+    page = int((args.get("p") or ["0"])[0])
+    cut = (args.get("cut") or [""])[0]
+    sheets = (args.get("sheets") or [""])[0]
+    # sha256 is exempt: identical bytes are the ground truth the veto was
+    # calibrated against, and 0.6% of those pairs score below it anyway
+    # because the embedding sees the cleaned image and a sheet cut can differ.
+    cos = (args.get("cos") or ["" if method == "sha256" else str(VETO)])[0]
+    w, p = ["method=?"], [method]
+    if cos:
+        w.append("cos >= ?")
+        p.append(float(cos))
+    # weakest surviving pair first once the veto is on: that is the borderline
+    order = "ASC" if (cos or method in COSINE) else "DESC"
+    by_col = "cos" if cos else "score"
+    if cut:
+        w.append("score >= ?" if method in COSINE else "score <= ?")
+        p.append(float(cut))
+    if sheets == "no":
+        # nonzero and non-null: 0 is "examined, not a sheet", -1 "suspected",
+        # n "cut into n cells" - only the first is safe to keep here
+        w.append("NOT EXISTS (SELECT 1 FROM images i WHERE i.id IN (d.a, d.b)"
+                 " AND ifnull(i.sheet, 0) <> 0)")
+    where = " AND ".join(w)
+    # PAGE+1 rows instead of a count(*): the filtered count is the only thing on
+    # this page that has to touch all 20M rows of the method (57s for sheets=no,
+    # 7.6s for a cut), and it buys nothing a "next" link does not.
+    n = dict(by).get(method, 0)
+    # the ORDER BY/LIMIT is its own subquery so that idx_dupes_rank drives it and
+    # the sheet labels are 120 lookups. Joined flat, the planner led with `images`
+    # and the first page went from 0.5s to 2.9s.
+    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0), ifnull(ib.sheet, 0) FROM"
+             f" (SELECT a, b, score, cos FROM dupes d WHERE {where}"
+             f"  ORDER BY {by_col} {order}, a LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
+             f" JOIN images ia ON ia.id = d.a JOIN images ib ON ib.id = d.b"
+             f" ORDER BY d.{by_col} {order}, d.a", p)
+    more, rows = len(rows) > PAGE, rows[:PAGE]
+    fmt = (lambda s: f"{s:.4f}") if method in COSINE else (lambda s: f"{s:.0f} bits")
+    cells = "".join(
+        f'<div class="cell pair"><a href="/i/{a}" target="_blank">'
+        f'<img loading="lazy" src="/t/{a}"></a>'
+        f'<a href="/i/{b}" target="_blank"><img loading="lazy" src="/t/{b}"></a>'
+        f'<div class="z">{fmt(score)}{"" if c is None else f" &nbsp; cos {c:.3f}"}'
+        f' &nbsp; #{a} vs #{b}{" &nbsp; sheet" if (sa or sb) else ""}'
+        f' {rej_button(b)}</div></div>'
+        for a, b, score, c, sa, sb in rows if a not in HIDDEN and b not in HIDDEN)
+    shown = "" if len(w) == 1 else " (before filtering)"
+    keep = {"method": [method], **({"cut": [cut]} if cut else {}),
+            **({"cos": [cos]} if cos else {}), **({"sheets": [sheets]} if sheets else {})}
+    tabs = " &middot; ".join(
+        f'<a href="/dupes?{urllib.parse.urlencode({**keep, "method": r[0]}, doseq=True)}">'
+        f'{e(r[0])} ({r[1]:,})</a>' for r in by)
+    prev, nxt = (pager("/dupes", keep, page, more, d) for d in (-1, 1))
+    # only sha256 still groups; the rest are pairs, and calling one side the
+    # keeper was what made a 736k-member phash group look like a review queue
+    lead = ("Left is the keeper, right the duplicate" if method == "sha256"
+            else "One pair, both sides equal")
+    sh = urllib.parse.urlencode({**keep, "sheets": "" if sheets else "no"}, doseq=True)
+    return (f'{head("pad dupes")}{nav("/dupes")} {tabs} &nbsp; <b>{n:,}</b> '
+            f"{e(method)} duplicates{shown} &nbsp; {prev} {nxt}"
+            f' &nbsp; <a href="/dupes?{sh}">{"show" if sheets else "hide"} sheet pairs</a>'
+            f'<p class="hint">{lead}; '
+            f"{'least similar' if method in COSINE else 'most distant'} pairs first, so the "
+            "top of this page is the borderline the threshold drew. If these are not "
+            "duplicates the cut-off is too loose; if you have to page far to find a wrong "
+            "one it is too tight &mdash; add <code>&amp;cos=0.995</code> (or "
+            "<code>&amp;cut=4</code> for the hash distance) to try a tighter one against "
+            "the pairs already recorded. Rejecting moves the duplicate to "
+            "<code>rejects</code>.</p>"
+            f'<div class="grid">{cells}</div>{SCRIPT}')
+
+
+def groups_view(args):
+    """Sprite sheets, as sheets: the cut cells next to each other, which is the
+    only way to see that a cut was wrong."""
+    page = int((args.get("p") or ["0"])[0])
+    kind = (args.get("kind") or [""])[0]
+    w, p = ("kind = ?", [kind]) if kind else ("1", [])
+    n = q(f"SELECT count(*) FROM groups WHERE {w}", p)[0][0]
+    gs = q(f"SELECT id, kind, size FROM groups WHERE {w} ORDER BY id DESC"
+           f" LIMIT 12 OFFSET {page * 12}", p)
+    kinds = q("SELECT kind, count(*) FROM groups GROUP BY 1 ORDER BY 2 DESC")
+    blocks = []
+    for g in gs:
+        cells = q("SELECT id FROM images WHERE group_id = ? ORDER BY id LIMIT 24", (g["id"],))
+        strip = "".join(f'<a href="/i/{c[0]}" target="_blank">'
+                        f'<img loading="lazy" src="/t/{c[0]}"></a>' for c in cells)
+        blocks.append(f'<div class="card wide"><h4>{e(g["kind"])} #{g["id"]} &middot; '
+                      f'{g["size"]} cells</h4><div class="strip">{strip}</div></div>')
+    tabs = " &middot; ".join(f'<a href="/groups?kind={urllib.parse.quote(r[0])}">'
+                            f"{e(r[0])} ({r[1]:,})</a>" for r in kinds)
+    nxt = (f'<a href="/groups?kind={urllib.parse.quote(kind)}&p={page + 1}">next</a>'
+           if (page + 1) * 12 < n else "")
+    prev = (f'<a href="/groups?kind={urllib.parse.quote(kind)}&p={page - 1}">prev</a>'
+            if page else "")
+    return (f'{head("pad groups")}{nav("/groups")} {tabs} &nbsp; <b>{n:,}</b> groups'
+            f" &nbsp; {prev} {nxt}"
+            f'<div class="cards" style="margin-top:12px">{"".join(blocks)}</div>')
+
+
+def avg_png(n=400, size=128):
+    """The mean of n random sprites — the corpus's centre of mass, literally.
+
+    Composited over nothing: transparent pixels are excluded per-pixel so a
+    sprite on an empty canvas does not just darken the average.
+    """
+    rows = q("SELECT coalesce(clean_path, path) FROM images"
+             f" WHERE id IN (SELECT id FROM images ORDER BY random() LIMIT {n})")
+    acc = np.zeros((size, size, 3), np.float64)
+    wt = np.zeros((size, size, 1), np.float64)
+    for (path,) in rows:
+        try:
+            with Image.open(path) as im:
+                a = np.asarray(im.convert("RGBA").resize((size, size), Image.NEAREST),
+                               np.float64)
+        except Exception:
+            continue
+        alpha = a[..., 3:] / 255.0
+        acc += a[..., :3] * alpha
+        wt += alpha
+    out_im = Image.fromarray((acc / np.maximum(wt, 1e-6)).astype(np.uint8))
+    buf = io.BytesIO()
+    out_im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def similar(id_, k=13):
+    """Nearest neighbours in NaFlex space. A brute-force vec0 scan over 1.2M
+    vectors is ~14s, so it is a separate fetch the detail page makes on demand
+    rather than part of rendering it."""
+    rows = q("SELECT image_id, distance FROM emb_naflex WHERE embedding MATCH"
+             " (SELECT embedding FROM emb_naflex WHERE image_id = ?) AND k = ?",
+             (id_, k))
+    return "".join(
+        f'<a href="/i/{r[0]}" target="_blank" title="cosine distance {r[1]:.3f}">'
+        f'<img loading="lazy" src="/t/{r[0]}"></a>' for r in rows if r[0] != id_) \
+        or "<i>not embedded yet</i>"

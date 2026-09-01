@@ -1,0 +1,135 @@
+"""The focus pass: what it sends to the LLM, and what it does with the answer.
+
+No live model — `ask` is the seam. What is worth pinning here is the three
+things that are not the happy path: a short title must not cost a call, NONE
+must become "" rather than the word NONE, and "" must not read as "not done".
+"""
+import json
+
+import pytest
+
+from pad import attrs
+from pad.db import connect
+
+LONG = ("Been grinding on my roguelike for eight months, solo dev, and the combat"
+        " finally feels right. Wishlist it on Steam! Also here is a goblin.")
+
+
+def store(meta):
+    db = connect(":memory:")
+    db.execute(
+        "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
+        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash, meta)"
+        " VALUES (1,'/a.png','x',0,16,16,1,4,'[]',0,0,'PNG',10,0,0,?)",
+        (json.dumps(meta),))
+    return db
+
+
+@pytest.fixture(autouse=True)
+def _no_memo():
+    """focus() memoises per process, so one test's answer would otherwise be
+    handed to the next test that reuses LONG."""
+    attrs._focus_memo.clear()
+
+
+def run(db, monkeypatch, answer="A goblin."):
+    seen = []
+    monkeypatch.setattr(attrs, "ask", lambda p, *a, **k: seen.append(p) or answer)
+    out = [text for _, text, err in attrs.focus(db) if err is None]
+    return seen, out
+
+
+def test_short_title_is_kept_verbatim_and_costs_no_call(monkeypatch):
+    db = store({"title": "Goblin warrior sprite"})
+    seen, out = run(db, monkeypatch)
+    assert seen == []
+    assert out == ["title: Goblin warrior sprite"]
+
+
+def test_long_text_is_distilled(monkeypatch):
+    db = store({"title": LONG})
+    seen, out = run(db, monkeypatch)
+    assert LONG in seen[0]
+    assert out == ["A goblin."]
+
+
+def test_none_becomes_empty_and_the_row_still_leaves_the_pending_set(monkeypatch):
+    db = store({"title": LONG})
+    _, out = run(db, monkeypatch, answer="NONE")
+    assert out == [""]
+    # "" is an answer, NULL is "not looked at yet" - the stage's pending query
+    # is artist_text IS NULL, so confusing the two would loop this row forever.
+    row = db.execute("SELECT artist_text FROM images WHERE id=1").fetchone()
+    assert row["artist_text"] == ""
+    assert list(attrs.focus(db)) == []
+
+
+def test_source_text_prefers_the_focused_words(monkeypatch):
+    db = store({"title": LONG})
+    run(db, monkeypatch)
+    row = db.execute("SELECT meta, artist_text FROM images WHERE id=1").fetchone()
+    assert attrs.source_text(row) == "A goblin."
+    # and an empty one reads as "the artist said nothing", not as the raw text
+    db.execute("UPDATE images SET artist_text=''")
+    row = db.execute("SELECT meta, artist_text FROM images WHERE id=1").fetchone()
+    assert attrs.source_text(row) == attrs.NOTHING
+    assert attrs.source_text(None) == attrs.NOTHING
+
+
+def test_run_writes_every_facet_it_declares(monkeypatch):
+    """The JSON schema and the UPDATE must not drift apart.
+
+    They are edited in different places for the same reason (a new conditioning
+    field), and a mismatch is a KeyError that only shows up once a live model
+    has answered - hours into a pass, on a stage that costs 4.6s an image.
+    """
+    db = store({"title": "A goblin"})
+    db.execute("INSERT INTO captions VALUES (1,'florence2','A green goblin.',0)")
+    db.commit()
+    answer = {k: ([] if v.get("type") == "array" else
+                  (v["enum"][-1] if "enum" in v else "x"))
+              for k, v in attrs.SCHEMA["properties"].items()}
+    monkeypatch.setattr(attrs, "ask", lambda *a, **k: answer)
+    monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
+    out = [f for _, f, err in attrs.run(db) if err is None]
+    assert len(out) == 1
+    row = db.execute("SELECT style, medium, perspective, time_of_day, setting,"
+                     " mood, objects, characters, items, scenery FROM images"
+                     " WHERE id=1").fetchone()
+    assert all(v is not None for v in row)
+    assert db.execute("SELECT text FROM captions WHERE model='merged'"
+                      ).fetchone()[0] == "x"
+
+
+def test_every_enum_can_say_nothing():
+    """Constrained decoding forces a value, so each list needs an escape hatch.
+
+    Without one a sword sprite on a black background acquires a time of day.
+    """
+    for field in ("medium", "perspective", "time_of_day", "setting"):
+        vals = attrs.SCHEMA["properties"][field]["enum"]
+        assert any(v in ("unclear", "not applicable",
+                         "no setting - isolated subject", "flat/no perspective")
+                   for v in vals), field
+
+
+def test_focus_asks_once_per_distinct_text(monkeypatch, tmp_path):
+    """The pack post that names 58k assets must cost one call, not 58k."""
+    import sqlite3
+    from pad import attrs
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, meta TEXT,"
+               " artist_text TEXT)")
+    long = "A pack of goblin sprites for my roguelike. " * 4
+    db.executemany("INSERT INTO images (id, meta) VALUES (?,?)",
+                   [(i, json.dumps({"title": long})) for i in range(5)])
+
+    calls = []
+    monkeypatch.setattr(attrs, "ask",
+                        lambda p, *a, **k: calls.append(p) or "Goblin sprites.")
+    out = [t for _, t, _ in attrs.focus(db)]
+
+    assert out == ["Goblin sprites."] * 5
+    assert len(calls) == 1

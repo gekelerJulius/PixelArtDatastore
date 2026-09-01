@@ -1,5 +1,6 @@
 """Walk directories, extract features, insert. Idempotent on path."""
 import contextlib
+import json
 import os
 import re
 import time
@@ -142,5 +143,64 @@ def add_dir(db, root, source="local", license=None):
         except Exception as e:  # a corrupt download must not kill the run
             yield str(p), None, e
         if n % 500 == 0:  # don't hold 100k rows in one transaction
+            db.commit()
+    db.commit()
+
+
+# A tree whose directory names *are* the label: face/face_03.png is class
+# "face", subject "face"; unit/goblin_archer.png is "unit", "goblin archer".
+# The trailing _b / _03 marks a variant of one subject, not a different one -
+# the same rule bench.evalset applies to this set as a directory.
+GT_VARIANT = re.compile(r"_(\d+|[a-z])$")
+
+
+def path_label(path, root):
+    """(class, subject) for one file of such a tree."""
+    rel = Path(path).relative_to(root)
+    subject = GT_VARIANT.sub("", rel.stem).replace("-", " ").replace("_", " ")
+    return " ".join(rel.parts[:-1]), subject
+
+
+def add_gt(db, root, source="local", license=None):
+    """Ingest a labelled tree. Yields (path, id_or_None, error_or_None).
+
+    The subject goes in as a `dataset` caption, which is the slot the pixelgpt
+    sprites already use: bench scores against it, align grounds it against the
+    image, and attrs' blind mode knows to hide it. So one query -
+    `captions WHERE model='dataset'` - is the ground-truth set, and it grows
+    when a new labelled source is added rather than needing a column.
+
+    An image whose bytes are already in the corpus keeps its existing row and
+    only gains the caption. These sets overlap the scraped sources (the same
+    OpenGameArt sprite arrives twice), and a second row would be a duplicate
+    that the dupes stage has to find again - with the better label on the copy.
+    """
+    root = Path(root).resolve()
+    n = 0
+    for p in sorted(root.rglob("*")):
+        if p.suffix.lower() not in EXTS or not p.is_file():
+            continue
+        cls, subject = path_label(p, root)
+        try:
+            feats = features.extract(p)
+            row = db.execute("SELECT id FROM images WHERE sha256=? ORDER BY id",
+                             (feats["sha256"],)).fetchone()
+            id_ = row[0] if row else add(db, p, source, license, feats=feats)
+            if id_ is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO captions VALUES (?,'dataset',?,?)",
+                    (id_, subject, time.time()))
+                # json_patch, not a meta= on add(): the row may be an existing
+                # one with a reddit title in it that must survive. gt_class is
+                # deliberately not `tags`, which attrs.raw_text feeds to the
+                # merge model as the artist's own words - the label must not
+                # leak into the captions it is there to score.
+                db.execute("UPDATE images SET meta=json_patch(COALESCE(meta,'{}'),?)"
+                           " WHERE id=?",
+                           (json.dumps({"gt_class": cls, "gt": subject}), id_))
+            yield str(p), id_, None
+        except Exception as e:
+            yield str(p), None, e
+        if (n := n + 1) % 200 == 0:
             db.commit()
     db.commit()

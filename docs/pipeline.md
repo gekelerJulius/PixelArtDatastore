@@ -17,7 +17,11 @@ Three rules govern the order:
   chunks — while 289k images waited to be embedded. A stage below threshold
   never blocks anything: once everything above it is also below threshold, a
   second pass runs whatever has any work at all, which is what drains the tail
-  to `idle`.
+  to `idle`. `BATCH_FLOOR` raises that bar for a stage whose real fixed cost is
+  a *model swap*: `artist-focus` writes `artist_text` to ~30% of a chunk, which
+  puts those rows back into align's per-source pending set, which is over
+  `MIN_BATCH` — so align preempted every focus chunk, and each alternation cost
+  llama-swap dropping 9 GB and SigLIP2 loading, ~8s against 24s of work.
 * **Two lanes.** CPU stages and GPU stages never contend for the same
   resource, so they run in parallel threads (`lanes()`), each with its own
   sqlite connection. Serially, half the machine sat idle either way: `clean`
@@ -37,12 +41,16 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 5 | `embed-naflex` | GPU | cleaned, no `emb_naflex` vector | `embed.run_images("naflex")` |
 | 6 | `notpix` | GPU | embedded but `stats.notpix IS NULL` | `notpix.run` |
 | 7 | `caption-florence2` | GPU | cleaned, no florence2 caption | `caption.run` |
-| 8 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
-| 9 | `attrs` | GPU | captioned but `style IS NULL` | `attrs.run` |
-| 10 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
+| 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption | `caption.run` |
+| 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
+| 10 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
+| 11 | `artist-focus` | GPU | captioned, `style IS NULL`, `artist_text IS NULL` | `attrs.focus` |
+| 12 | `neighbours` | GPU | every source below align's `GATE`, no `neighbours` caption | `neighbors.run` |
+| 13 | `attrs` | GPU | captioned but `style IS NULL` | `attrs.run` |
+| 14 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 4 and the GPU lane 3, 5–10, at the
+global sequence: the CPU lane works 1, 2, 4 and the GPU lane 3, 5–14, at the
 same time.
 
 ### 1. `clean` — undo lossy damage, recover the native grid
@@ -135,12 +143,149 @@ everywhere — seed pods read as two humanoids, a clock gear train as a face.
 Subject accuracy 0.32 → 0.40 on the game-asset eval set, same model, same
 images.
 
-### 8. `embed-text` — description vectors
+### 8. `caption-wd-tagger` — the opinion that can say nothing
+
+A 315M illustration tagger, not a describer: a comma list of what it
+recognises and silence otherwise, which is the opposite failure mode to a
+VLM's confident invention. 60 images/s compiled, so it is the only second
+opinion cheap enough to cover the corpus — ~3 hours against joycaption's 11
+days.
+
+By cost it belongs ahead of florence2 (16ms against 145ms). It is listed
+behind it because `attrs` and `artist-focus` pend on "has any caption", and a
+row holding nothing but a comma list of tags is not a row either of them
+should read; listing the tagger second means no row is ever in that state.
+
+Two things it needs and gets: images are padded to square on **white** (a
+sprite on black reads as a silhouette to it), and the preprocessing runs on
+`tmap`'s threads. That preprocessing is 18.4ms an image against a 17ms forward
+pass — on the calling thread it doubled the stage. Folding its two resamples
+into one is another 3.4x and is deliberately *not* done: it changes the tags
+(mean Jaccard 0.84 over 64 images) and there is no labelled set here to say
+which set is better. The cost is already hidden behind the card.
+
+### 9. `align` — does the caption describe the image at all?
+
+The ensemble's failure is not disagreement, it is confident invention: a giant
+red eye captioned "a red flower", a 24x24 candle flame captioned "a white hand
+with a yellow star". Comparing the captioners' text to each other cannot catch
+either — 96% of the corpus has exactly one captioner, and on the candle the
+two that existed were wrong together. The only referee is the image.
+
+Pending is **per source, not per image**. The stage used to ask "does this
+image have any `align` row", which made it one-shot: it scored whatever existed
+the moment it first ran and never came back. `wd-tagger` was added after it and
+went unscored on 5,962 images, and `artist` — written by `attrs.focus`, three
+stages *later* — had 15 rows in the whole table against 21,175 images that have
+`artist_text`. The one source `attrs` trusts above every model was structurally
+the one source this stage could never see. `align.UNSCORED` is now the test,
+and the pipeline's own pending query is built from it, so the two cannot drift.
+
+So each source's subject phrase is scored against the image itself:
+`cos(emb_image, siglip2_text_tower(phrase))`. One dot product against a vector
+`embed-image` already stored, plus one 64-token text forward per distinct
+phrase — the same shape and the same cost as `notpix`. 248 images/s, ~47
+minutes corpus-wide.
+
+Measured against a hand-written correct subject on the four images that
+prompted the stage, the wrong subject scores lower by 0.063 (the candle), 0.136
+(the eye) and 0.093 (a caterpillar concept sheet). It does **not** separate
+"standing upright" from "on all fours": SigLIP2 grounds subjects, not poses.
+That is the right trade — a wrong subject poisons a generator's conditioning,
+a wrong pose is noise in one caption.
+
+Like `notpix` it is a ranking, not a verdict. It decides which rows are worth
+an expensive model, and nothing else.
+
+Only the first sentence of a caption is scored: every captioner here names the
+subject first (`caption.PROMPT` asks it to) and then spends three sentences on
+colour and composition, which at 64 tokens would push the subject out
+entirely. The tagger is exempt — it has no sentences and its whole list is
+subject. An image with nothing scoreable still gets a row (`source = 'none'`,
+`cos` NULL), because a row that can never be scored must still leave the
+pending set.
+
+### 10. `embed-text` — description vectors
 
 Qwen3-Embedding over the captions, for text-side search. Immediately after the
 first captioner because it is cheap and only needs captions to exist.
 
-### 9. `attrs` — reconcile the ensemble into facets
+### 11. `artist-focus` — what the artist said *about the picture*
+
+The next stage trusts the artist's words above all four vision models, and on
+the reddit sources those words are mostly not about the picture: a devlog, a
+release date, a wishlist link, and the subject somewhere in the middle or not
+at all. This pass distils `meta` down to the part that describes the artwork
+and writes it to `images.artist_text`. `meta` itself is never touched.
+
+Three things it is worth knowing:
+
+* **`""` is an answer.** It means the post said nothing about the image, which
+  on r/gamedevscreens is common and correct. `NULL` means the stage has not
+  reached the row — the pending query is `artist_text IS NULL`, so conflating
+  the two would leave the row pending forever.
+* **One call per distinct text, not per row.** A pack post covers every asset
+  it announced: 618k pending rows carry 55k distinct texts, and one
+  (`[LPC Expanded] Sit, Run, Jump, & More`) is shared by 58k images. `focus()`
+  groups rows by text before it asks anything, and memoises for the life of the
+  process. 13 days to about one.
+* **Short text is passed through without a call.** Below `FOCUS_MIN` (120
+  chars) the text is a title and already is what it says; distilling it costs a
+  call to be told the same thing and risks drifting off the artist's own nouns,
+  which is the whole reason this slot outranks four models.
+* **It extracts, it never describes.** Asked to describe the artwork from a
+  devlog that never mentions it, the model invents a subject out of the only
+  nouns it has ("a roguelike combat scene") — and that fabrication then lands
+  in the slot `attrs` trusts most. Told the opposite, it discards any text that
+  mentions a game at all: 26 of a 30-row sample came back `NONE`, including
+  "Nissan HardBody Trophy Truck" and "the test greenhouse scene". The few-shot
+  examples in `FOCUS_PROMPT` are what holds both ends; prose rules alone got
+  one failure or the other.
+
+It runs immediately ahead of `attrs`, gated the same way, on the same model on
+the same llama-swap — so the two run back to back without a model swap, and
+`attrs` never reads a row this stage has not seen.
+
+### 12. `neighbours` — what the artists of the *nearest* images called them
+
+For 11,496 images (1.7%) align scores **every** source below `GATE`: florence2
+invented a subject, the tagger reached for its nearest anime prior, the post
+said nothing. `attrs` has nothing left to reconcile — every opinion is wrong.
+
+SigLIP2 still places those images correctly. The tree-human hybrid florence2
+called "a woman with long, flowing hair" has as its nearest neighbours images
+their own artists titled *Tree Golem animations*, *PixelDailies Day 132: Ent*,
+*The Dendron* and *Leshy*. Four artists, one subject, and free — the vectors
+are already stored.
+
+Three rules keep it from becoming a second florence2:
+
+* **Quorum, not radius.** A keyword needs `QUORUM` (3) of the 16 neighbours
+  behind it, and identical texts collapse to one vote first, or a split sheet
+  hands the quorum to a single post. No radius works: the tree hybrid's nearest
+  usable neighbour is at distance 0.77 and the toilet-paper sprite's at 0.37.
+* **Keywords, not a caption.** Neighbours describe *different* pictures, so the
+  output names a kind of thing and nothing about this image's own colours or
+  layout. `attrs.DESCRIBERS` says so, and ranks it under the dataset's own
+  caption and over every model.
+* **Grounded before it counts.** On 28 flagged images about half the answers
+  were right (`alien xenomorph` for a pixel Aliens poster, `mantis insect
+  amber`, `world map` for Westeros) and half were not (`pixel art cherries` for
+  boxing gloves, `kirby` for a pig, `steam wishlist`). The model answered NONE
+  once in 24, so the quorum alone is not enough: `attrs` admits the keywords
+  only once `align` has scored them against the image and they cleared `GATE`.
+  Free, and it is the referee that flagged the row in the first place.
+
+That last measurement was taken before `artist-focus` had distilled the pool —
+`steam wishlist` is a devlog leaking out of a raw title — which is why the
+stage sits behind it.
+
+Not sqlite-vec: `emb_image MATCH … AND k = 16` costs 1.1s an image warm, 8.8
+days corpus-wide. The whole 694k x 1152 matrix is 1.6 GB in fp16, so it is one
+matmul per batch — dropped (`pipeline._free_vram`) before the first LLM call,
+or llama-server cannot get the card and every row comes back 500.
+
+### 13. `attrs` — reconcile the ensemble into facets
 
 One text model reads every caption for an image plus the deterministic features
 (size, colour count, palette, supplied as ground truth it may not contradict)
@@ -148,13 +293,35 @@ and emits `caption`, `style`, `perspective`, `objects` as JSON. Rather than
 forcing four VLMs to agree on a schema, each writes free text and this stage
 resolves them.
 
-Sources are ranked, and the ranking is not arbitrary: **what the artist titled
-the piece outranks every model** at saying what the image is. Below that, the
+It emits more than a caption now: `medium`, `time_of_day`, `setting`, `mood`
+and `objects` split by visual role into `characters`, `items` and `scenery` —
+the conditioning prefix [generation.md](generation.md) trains on. Two rules
+hold that schema together:
+
+* **Every enum has an escape hatch** (`unclear`, `not applicable`, `no setting
+  - isolated subject`) and every list may be empty. Constrained decoding
+  returns one of the allowed values whatever the model thinks, so without a way
+  to say "none" it must pick a real one — and a sword sprite on a black
+  background would acquire a time of day. That is the same invention this
+  stage exists to remove.
+* **`medium` is allowed to say the image is not pixel art**, and must. A
+  7016x4961 hand-drawn concept sheet was being written up as "pixel art sprite
+  sheet"; generation.md's `notpix` curriculum *wants* digital painting in
+  phase 1, honestly tagged. A wrong style is not a bad caption, it is a
+  poisoned training condition.
+
+Deliberately absent: hero and enemy. Nothing in an image says whether a goblin
+is an ally, so that stays a prompt-time slot the game state fills, mapped onto
+`characters`.
+
+Sources are ranked, and the ranking is not arbitrary: **what the artist said
+outranks every model** — `artist_text` where stage 9 has written one, the raw
+`meta` fields otherwise at saying what the image is. Below that, the
 order flips with sprite size — florence2 names small sprites correctly more
 often (0.435 vs 0.313), joycaption wins on large ones (0.313 vs 0.287). A small
 model reads a small sprite; a big one reads a big one.
 
-### 10. `caption-joycaption` — the sampled second opinion
+### 14. `caption-joycaption` — the sampled second opinion
 
 Last, at ~5s an image. **It will not finish a corpus this size and is not meant
 to** — it is a sampled second opinion over whatever the cheap stages have
@@ -197,7 +364,8 @@ pad run                 # both lanes, skips work while the GPU is busy elsewhere
 pad run --serial        # one thread, strict cheapest-first across all stages
 pad run --once          # a single chunk, then exit
 pad run --ignore-busy   # take the GPU even if something else is on it
-pad status 60           # what it is doing, and at what rate
+pad status              # counts, then pending per stage with a rate and ETA
+pad status 60           # ...with the rates sampled over a minute instead
 ```
 
 `tests/test_pipeline.py` asserts the rules that matter: a trickle into a cheap

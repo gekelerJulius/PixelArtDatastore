@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image
 
 from pad import dupes, ingest
+from pad import db
 from pad.db import connect
 
 
@@ -68,7 +69,7 @@ def test_unusable(tmp):
     `rejects`. Either way the row stops being pending - leaving it is what
     stalled the whole pipeline on one 0-byte file.
     """
-    a = np.zeros((8, 8, 4), np.uint8); a[..., 3] = 255; a[0, 0] = [255, 0, 0, 255]
+    a = np.zeros((16, 16, 4), np.uint8); a[..., 3] = 255; a[0, 0] = [255, 0, 0, 255]
     make(tmp, "u.png", a)
     db = connect(":memory:")
     id_ = ingest.add(db, f"{tmp}/u.png")
@@ -93,3 +94,51 @@ def test_unusable(tmp):
     assert ingest.unusable(db, id_, "gone") is None, "a missing row is a no-op"
     print("ok: unusable heals a bad derived file and retires a bad original")
 
+
+
+def test_image_tags_view_separates_content_from_provenance():
+    """The view a downstream query is meant to use must not match an author."""
+    con = db.connect(":memory:")
+    con.execute(
+        "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
+        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
+        " style, objects, meta) VALUES"
+        " (1,'a.png','x',0,16,16,1,4,'[]',0,0,'png',1,0,0,'flat','[\"robot\"]',"
+        "  '{\"tags\":[\"space\"],\"author\":\"nobody\"}'),"
+        " (2,'b.png','y',0,16,16,1,4,'[]',0,0,'png',1,0,0,'flat','[\"tree\"]',"
+        "  '{\"tags\":[\"robot\"],\"author\":\"pixelrobot\",\"title\":\"robot\"}'),"
+        " (3,'c.png','z',0,16,16,1,4,'[]',0,0,'png',1,0,0,'flat',NULL,NULL)")
+    con.commit()
+    rows = con.execute("SELECT image_id, kind FROM image_tags WHERE tag='robot'"
+                       " ORDER BY 1").fetchall()
+    assert [tuple(r) for r in rows] == [(1, "object"), (2, "source")]
+    # the row with no objects and no meta must not break the json_each joins
+    assert con.execute("SELECT count(*) FROM image_tags WHERE image_id=3"
+                       " AND kind='style'").fetchone()[0] == 1
+
+
+def test_ingest_gt(tmp):
+    """A labelled tree becomes `dataset` captions, and merges onto what exists."""
+    rng = np.random.default_rng(2)
+    a = rng.integers(0, 255, (24, 24, 4), dtype=np.uint8); a[..., 3] = 255
+    b = rng.integers(0, 255, (24, 24, 4), dtype=np.uint8); b[..., 3] = 255
+    os.makedirs(f"{tmp}/gt/unit", exist_ok=True)
+    os.makedirs(f"{tmp}/gt/icon", exist_ok=True)
+    make(tmp, "gt/unit/goblin_archer.png", a)
+    make(tmp, "gt/unit/knight_b.png", b)          # _b is a variant, not a subject
+    make(tmp, "plain.png", a)                     # the same bytes, already ingested
+
+    db = connect(":memory:")
+    known = ingest.add(db, f"{tmp}/plain.png", source="scraped")
+    got = {p.split("/")[-1]: i for p, i, e in ingest.add_gt(db, f"{tmp}/gt", "kw")}
+
+    # the duplicate keeps its existing row rather than adding a second one: the
+    # label lands on the image the rest of the pipeline already processed.
+    assert got["goblin_archer.png"] == known, got
+    assert db.execute("SELECT count(*) FROM images").fetchone()[0] == 2
+
+    caps = dict(db.execute("SELECT image_id, text FROM captions WHERE model='dataset'"))
+    assert caps[known] == "goblin archer"
+    assert caps[got["knight_b.png"]] == "knight"
+    cls = dict(db.execute("SELECT id, json_extract(meta,'$.gt_class') FROM images"))
+    assert cls[known] == "unit" and cls[got["knight_b.png"]] == "unit"

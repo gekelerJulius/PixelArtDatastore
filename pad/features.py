@@ -13,11 +13,16 @@ from PIL import Image
 # np.unique's sort + a copy per imagehash, all at 4 bytes/px. Cap it here, where
 # every ingest path routes through, not at the callers. Same ceiling clean.py
 # uses - above it nothing downstream would touch the image anyway.
-# This is a memory guard, not a judgement: at 4096^2 it was throwing away
-# perfectly good 5000x5000 sheets, so it sits where ~40 bytes/px still fits a
-# worker (~2.8 GB peak, 10 of them on a 93 GB box) and only real bombs trip it.
+# This is a memory guard, not a judgement, and nothing is rejected for tripping
+# it: `fit` downscales instead. At 4096^2 it threw away perfectly good 5000x5000
+# sheets, so it sits where ~40 bytes/px still fits a worker (~2.8 GB peak, 10 of
+# them on a 93 GB box).
 MAX_PIXELS = 8192 * 8192
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS * 2   # PIL's own bomb guard, one step above
+# PIL's own bomb guard is off: it refuses to decode at all, and a file we can
+# decode we want, downscaled. The ceiling that remains is RLIMIT_DATA per worker
+# (util._limit_worker), which turns a real bomb into a MemoryError the caller
+# already handles, after `fit` has capped everything downstream of the decode.
+Image.MAX_IMAGE_PIXELS = None
 PALETTE_SAMPLE = 16  # top-N colours stored
 
 # Files that decode fine and contain nothing. Scrapers hit these constantly:
@@ -32,18 +37,27 @@ BAD_SHA = {
 }
 
 
+# A minimum-size rule was tried and removed once, for eating 1px palette strips
+# and 6x3 sprites. Reinstated at 16 because that is not what it catches here: of
+# 1.25M rows, 47k fall below it and 46.5k of those are 8x8 cells cut off sheets,
+# showing nothing legible at any zoom. 3.8% of the corpus, and
+# `pad restore --reason "too small"` reverses it if the judgement was wrong.
+MIN_SIDE = 16
+
+
 def reject(row) -> str | None:
     """Why this image is not worth keeping, or None to keep it.
 
     Judged from the extracted features alone, so it costs nothing on top of
     ingest and the same rule can re-scan rows already in the db. Deliberately
     conservative: every rule here fires only on images with no content at all,
-    because a wrongly dropped sprite is unrecoverable and a kept dud is not.
-    A minimum-size rule was tried and removed - it ate 1px-tall palette strips
-    and 6x3 sprites, and a 1x1 tracking pixel is already caught as blank.
+    because a wrongly dropped sprite is unrecoverable and a kept dud is not -
+    with one exception, MIN_SIDE, judged worth it on the numbers above it.
     """
     if row["sha256"] in BAD_SHA:
         return "placeholder"
+    if min(row["width"], row["height"]) < MIN_SIDE:
+        return "too small"
     if row["alpha_ratio"] == 1.0:
         return "blank"      # fully transparent
     if row["n_colors"] <= 1:
@@ -77,6 +91,22 @@ def pixel_scale(a: np.ndarray) -> int:
     return 1
 
 
+def fit(im: Image.Image) -> Image.Image:
+    """Downscale in place until the image fits MAX_PIXELS. Returns it.
+
+    NEAREST, not the usual box filter: every other stage reads this as pixel
+    art, and an averaging filter invents thousands of in-between colours that
+    wreck n_colors, the palette and clean.py's palette recovery. `thumbnail`
+    rather than `resize` because it drafts JPEGs down during the decode, so an
+    oversize JPEG never holds its full size in memory at all.
+    """
+    if im.width * im.height > MAX_PIXELS:
+        f = (MAX_PIXELS / (im.width * im.height)) ** 0.5
+        im.thumbnail((max(1, int(im.width * f)), max(1, int(im.height * f))),
+                     Image.NEAREST)
+    return im
+
+
 def _as_uint32(a: np.ndarray) -> np.ndarray:
     """RGBA pixels -> one uint32 each, so np.unique stays fast on big images."""
     return a.astype(np.uint32).dot(np.array([1 << 24, 1 << 16, 1 << 8, 1], np.uint32))
@@ -90,10 +120,12 @@ def extract(path, data=None) -> dict:
     # decode from the bytes already in hand: opening the path again read every
     # file twice, and ingest is the one stage that touches every scraped file
     with Image.open(io.BytesIO(data)) as im:
-        if im.width * im.height > MAX_PIXELS:
-            raise ValueError(f"{im.width}x{im.height} > MAX_PIXELS: too big to ingest")
         fmt = im.format
-        im = im.convert("RGBA")
+        # capped before the convert, so the RGBA copy is already small. Every
+        # feature below - width and height included - describes the image at
+        # this size, so the row stays internally consistent; the original file
+        # is untouched on disk.
+        im = fit(im).convert("RGBA")
         a = np.asarray(im)
         # hash the converted image, not a fromarray() copy of it: two copies of
         # a large array were a third of the peak

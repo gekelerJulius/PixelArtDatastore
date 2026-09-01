@@ -35,10 +35,29 @@ CREATE TABLE IF NOT EXISTS images (
     dhash       INTEGER NOT NULL,
 
     -- model-extracted, filled in later passes
-    style       TEXT,
+    -- facets, written by attrs.run. Every one of them is nullable and every
+    -- enum carries an explicit escape hatch ('unclear', 'not applicable'):
+    -- a sprite of a sword has no time of day and no terrain, and a model made
+    -- to pick one anyway invents it. See docs/generation.md - these are the
+    -- conditioning prefix a generator trains on, so a confident wrong value
+    -- is worse here than a missing one.
+    style       TEXT,              -- free text, e.g. '8-bit RPG sprite'
+    medium      TEXT,              -- coarse class: is this even pixel art?
     perspective TEXT,
-    objects     TEXT,              -- json list
+    time_of_day TEXT,
+    setting     TEXT,              -- terrain / environment
+    mood        TEXT,              -- short free-text vibe
+    objects     TEXT,              -- json list: everything depicted
+    -- the same things split by visual role. Deliberately NOT hero/enemy:
+    -- nothing in an image says whether a goblin is an ally, so that stays a
+    -- prompt-time slot the game state fills, mapped onto `characters`.
+    characters  TEXT,              -- json list: living beings
+    items       TEXT,              -- json list: portable objects, equipment
+    scenery     TEXT,              -- json list: terrain, architecture, props
     meta        TEXT,              -- json: whatever the source dataset supplied
+    artist_text TEXT,              -- meta's text with everything that is not about
+                                  -- the artwork removed (attrs.focus). "" = asked,
+                                  -- the post said nothing about the image.
     group_id    INTEGER REFERENCES groups(id),
 
     -- filled by the clean stage: the artwork as opposed to the file
@@ -110,8 +129,78 @@ CREATE TABLE IF NOT EXISTS dupes (
     a INTEGER NOT NULL, b INTEGER NOT NULL,
     method TEXT NOT NULL,   -- 'sha256' | 'phash' | 'clip' | 'text'
     score REAL NOT NULL,
+    -- SigLIP2 cosine for the same pair, filled by `pad dupes --veto`. A hash
+    -- distance alone does not survive this corpus: 1.2M images share 542k
+    -- distinct phashes, so even distance 0 is 12.9M pairs and the 7-8 bit band
+    -- has the cosine of two images picked at random. NULL = not scored yet, -2 = one
+    -- side had no embedding.
+    cos REAL,
     PRIMARY KEY (a, b, method)
 );
+-- the browser pages one method ordered by score, which the (a, b, method) key
+-- cannot serve: it sorted every row of the method to show twenty of them, and
+-- the hash methods store one row per pair now rather than one per group.
+CREATE INDEX IF NOT EXISTS idx_dupes_rank ON dupes(method, score, a);
+-- the review page filters on the veto and orders by it, so the borderline of
+-- the cosine cut-off is the first page. Without this it sorted 20M rows.
+CREATE INDEX IF NOT EXISTS idx_dupes_cos ON dupes(method, cos);
+-- `ingest.retire` clears both sides of every pair the image owns. `a` rides the
+-- primary key, `b` had nothing: one scan of 42M rows per retired image, which is
+-- days for a `pad dupes --apply` pass over half a million of them.
+CREATE INDEX IF NOT EXISTS idx_dupes_b ON dupes(b);
+"""
+
+
+# Not in SCHEMA: it selects facet columns that the ALTER list below may be
+# about to add, and a view is rebuilt rather than kept because CREATE IF NOT
+# EXISTS never updates one - image_tags silently kept its original columns on
+# every store built before a facet existed.
+VIEWS = """
+-- The content axes as one (image_id, kind, tag) surface, so "give me every
+-- robot" is one query that cannot accidentally match provenance. `author`,
+-- `title` and `url` are deliberately absent: a LIKE over the meta blob returns
+-- the work of an artist called pixelrobot for the query "robot", which is how
+-- this started. Ask for those by name (json_extract(meta,'$.author')) when you
+-- actually want provenance.
+CREATE VIEW image_tags AS
+    SELECT i.id AS image_id, 'object' AS kind, j.value AS tag
+      FROM images i, json_each(i.objects) j WHERE i.objects IS NOT NULL
+    UNION ALL
+    SELECT i.id, 'source', j.value FROM images i, json_each(i.meta,'$.tags') j
+    UNION ALL
+    SELECT id, 'style', style FROM images WHERE style IS NOT NULL
+    UNION ALL
+    SELECT id, 'perspective', perspective FROM images WHERE perspective IS NOT NULL
+    UNION ALL
+    SELECT id, 'medium', medium FROM images WHERE medium IS NOT NULL
+    UNION ALL
+    SELECT id, 'setting', setting FROM images WHERE setting IS NOT NULL
+    UNION ALL
+    SELECT id, 'time_of_day', time_of_day FROM images WHERE time_of_day IS NOT NULL
+    UNION ALL
+    SELECT i.id, 'character', j.value FROM images i, json_each(i.characters) j
+      WHERE i.characters IS NOT NULL
+    UNION ALL
+    SELECT i.id, 'item', j.value FROM images i, json_each(i.items) j
+      WHERE i.items IS NOT NULL
+    UNION ALL
+    SELECT i.id, 'scenery', j.value FROM images i, json_each(i.scenery) j
+      WHERE i.scenery IS NOT NULL;
+
+-- How well each source's subject phrase matches the image itself, as a
+-- SigLIP2 cosine (pad/align.py). A table rather than columns on `stats` so a
+-- new captioner needs no migration, exactly like `captions`: the sources are
+-- data. cos IS NULL with source 'none' means "scored, and this image had no
+-- phrase to score" - the row exists so the image leaves the pending set.
+CREATE TABLE IF NOT EXISTS align (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    source   TEXT NOT NULL,      -- 'artist' | a captioner name | 'none'
+    cos      REAL,
+    PRIMARY KEY (image_id, source)
+);
+-- "which images are badly grounded" orders by cos across every image, which
+-- the (image_id, source) key cannot serve at all.
+CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 """
 
 
@@ -147,12 +236,21 @@ def connect(path=DB_PATH):
         # CREATE IF NOT EXISTS never adds a column to a table that already
         # exists, so columns added after a store was built need this. One line
         # per column, forever; it is cheaper than a migration framework.
-        for table, col in (("stats", "notpix REAL"), ("images", "sheet INTEGER")):
+        for table, col in (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
+                           ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
+                           ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
+                           ("images", "setting TEXT"), ("images", "mood TEXT"),
+                           ("images", "characters TEXT"), ("images", "items TEXT"),
+                           ("images", "scenery TEXT")):
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+        db.execute("DROP VIEW IF EXISTS image_tags")
+        db.executescript(VIEWS)
         # after the ALTERs: an index over a column the store may not have had
         db.execute("CREATE INDEX IF NOT EXISTS idx_unsplit ON images(id)"
                    " WHERE sheet IS NULL")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_unfocused ON images(id)"
+                   " WHERE artist_text IS NULL")
         _schema_done.add(path)
     return db
 

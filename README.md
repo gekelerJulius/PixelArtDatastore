@@ -21,11 +21,17 @@ pixilart, image search — see [docs/sources.md](docs/sources.md)). Each one the
 walks a fixed sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → embed → split → notpix → caption → attrs
-         ↑        ↑                                          ↑
-         filter   repair JPEG damage,                        reconcile every
-         the junk restore the native grid                    caption into facets
+scrape → ingest → clean → stats → embed → split → notpix
+       → caption → align → focus → neighbours → attrs
 ```
+
+`ingest` filters the junk, `clean` repairs JPEG damage and restores the native
+grid, `caption` runs two models and a tagger, `align` scores every caption
+against the image itself, `focus` keeps only the part of the artist's post that
+is about the picture, `neighbours` asks the nearest images' artists when no
+caption is grounded, and `attrs` reconciles the lot into the conditioning facets
+a generator trains on. Full table, with what makes each stage pending:
+[docs/pipeline.md](docs/pipeline.md).
 
 Two ideas carry most of the design:
 
@@ -52,13 +58,15 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/groups.py` | Sprite-sheet detection and cutting; animation and variant groups |
 | `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors |
 | `pad/caption.py` | The captioner ensemble (Florence-2, JoyCaption, taggers, ollama) |
-| `pad/attrs.py` | Reconciles every caption + the artist's title into one description |
+| `pad/attrs.py` | Distils the artist's words down to the artwork (`focus`), then reconciles them with every caption into one description plus the conditioning facets |
+| `pad/align.py` | Does the caption describe the image? SigLIP2 cosine over vectors we already have, so the wrong ones are rankable |
+| `pad/neighbors.py` | For images no caption describes: the keywords a quorum of their nearest neighbours' artists agree on |
 | `pad/notpix.py` | "Is this even pixel art?", zero-shot over vectors we already have |
 | `pad/outliers.py` | Per-image statistics and robust z-scores for review |
 | `pad/dupes.py` | Exact, perceptual-hash and embedding duplicates |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
-| `pad/browse.py` | The review UI (stdlib `http.server`) |
+| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers (stdlib `http.server`) |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The one shared worker pool |
 
@@ -77,7 +85,8 @@ Further reading, all short:
 
 ```bash
 # run the pipeline in the background, with memory ceilings
-./run-all.sh && ./status.py 60      # rates sampled over a minute
+./run-all.sh && ./status.py         # per-stage rate and ETA from the log
+./status.py 60                      # ...sampled over a minute instead
 ./stop-all.sh
 
 # ingest, review, curate
@@ -92,6 +101,8 @@ python -m pad search "a knight holding a shield" --on emb_naflex
 
 # measure a model instead of guessing
 python -m pad bench embed siglip2,naflex,dinov3 --set ~/Projects/assets
+python -m pad ingest ~/Projects/TheKnownWorld/assets --source kw --gt  # folders
+python -m pad bench caption florence2 --set gt:kw                      # are labels
 ```
 
 ## Testing

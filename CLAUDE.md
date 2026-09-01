@@ -18,6 +18,14 @@ derived PNG stalled the whole pipeline for nine hours"). A comment that
 restates the code is worse than none. When you change behaviour that a comment
 justifies, update the comment in the same edit.
 
+**Throughput is a requirement, not a nice-to-have.** The corpus is ~700k
+images on one 4070, so a stage's per-image cost decides whether it can run at
+all: 0.145s/image is 28 hours, 4.65s/image is 37 days. Before adding or
+changing a stage, measure its rate and say what it implies corpus-wide. Never
+let decode or preprocessing sit on the thread that is about to wait on the GPU
+(`util.tmap` exists for this), and prefer a pass that reuses vectors already
+stored over one that re-reads the files.
+
 **Never delete an image, a row, or a file.** Rejection means moving the row to
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
 too-aggressive rule is otherwise unrecoverable, and several have been.
@@ -67,6 +75,11 @@ embedding veto), not to retune the detector until an old line passed.
 * `NOT IN (SELECT ...)` rather than `NOT EXISTS` against the vec0 tables. The
   correlated form asks the virtual table one question per image: 10.0s versus
   0.57s for the same answer.
+* The LLM stages send one request at a time (`attrs.PARALLEL` is 1). Not an
+  oversight: with `-np 8` the server does batch them, and gains 32 -> 38
+  calls/min because `--n-cpu-moe` puts the experts on 8 P-cores, and then that
+  build aborts with a CUDA illegal access two requests in. `focus()` gets its
+  speed from asking once per distinct text instead.
 * `emb_image` is SigLIP2's table and the name predates the model registry.
   Changing the `siglip2` repo silently invalidates 680k stored vectors —
   benchmark a challenger under a new name instead.

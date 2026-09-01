@@ -4,16 +4,31 @@
 drift from what `pad run` actually does; pass a window to sample rates over
 that many seconds instead of showing a standing count.
 """
+import collections
+import contextlib
+import datetime
+import re
 import subprocess
 import time
+
+import psutil
 
 from . import db as dbmod
 from . import pipeline
 
-# [p]ad, not pad: pgrep -f matches its own caller's command line otherwise,
-# which has bitten a pkill here before.
-JOBS = {"pad-pipeline": "bin/python -m [p]ad run",
-        "pad-scrape": "bin/python -m [p]ad scrape"}
+# Matched as a plain substring of the process's argv, not a pgrep regex: the
+# `[p]ad` spelling this used to need (so pgrep would not match its own caller)
+# is a trap that has bitten a pkill here before, and psutil never sees a shell.
+JOBS = {"pad-pipeline": "-m pad run",
+        "pad-scrape": "-m pad scrape"}
+
+LOG = "pad-pipeline.log"
+# One chunk as `pad run` logs it: "16:34:09  [gpu] artist-focus: 256".
+CHUNK_LINE = re.compile(r"^(\d\d):(\d\d):(\d\d)\s+\[\w+\] (\S+): (\d+)$")
+# Long enough to contain a chunk of the slow stages (artist-focus lands one
+# every ~5 min, joycaption less often), short enough that a stage which stopped
+# an hour ago reads as stopped.
+PROGRESS_WINDOW = 900
 
 
 def sh(cmd):
@@ -34,71 +49,183 @@ def prop(unit, name):
 
 
 def procs():
-    """(unit, pid, elapsed, cgroup MB now, peak RSS MB, limit) for each job.
+    """(unit, pid, elapsed, cgroup MB now, peak RSS MB, limit, scoped) per process.
 
     Both numbers, because they answer different questions: cgroup-now includes
     the clean stage's worker children (and reclaimable page cache), while VmHWM
     is the parent's all-time peak and never falls - reading the peak as "now" is
     how a spike that ended hours ago looked like a live leak.
     """
+    live = []
+    # the interpreter only, not every process whose argv mentions the pattern:
+    # run-all.sh starts each job under an out-of-scope `bash -c ... "$@"`
+    # restart wrapper that carries the whole command line in its own argv, so
+    # the substring match finds the wrapper too - and reports it as a
+    # DUPLICATE, which is the one flag here that has to mean something real.
+    for proc in psutil.process_iter(["name", "cmdline", "create_time"]):
+        with contextlib.suppress(psutil.Error):
+            if (proc.info["name"] or "").startswith("python"):
+                live.append((" ".join(proc.info["cmdline"] or ()), proc))
     for unit, pat in JOBS.items():
-        pid = sh(f"pgrep -f '{pat}' | head -1")
-        if not pid:
-            yield unit, None, "", None, 0, None
+        found = [p for cmd, p in live if pat in cmd]
+        if not found:
+            yield unit, None, "", None, 0, None, True
             continue
-        hwm = int(sh(f"awk '/VmHWM/{{print $2}}' /proc/{pid}/status") or 0) / 1024
-        cur = prop(unit, "MemoryCurrent")
-        yield (unit, pid, sh(f"ps -o etime= -p {pid}").strip(),
-               None if cur is None else cur / 2**20, hwm, prop(unit, "MemoryMax"))
+        # every match, not the first: a second `pad run` started by hand held
+        # 7.8 GB of VRAM for thirteen hours while this printed one healthy line,
+        # because next() found the stray and then read MemoryCurrent off the
+        # scope the *other* process was in. A duplicate has to be visible, and
+        # the cgroup numbers only belong to the process actually in the scope.
+        for proc in found:
+            age = datetime.timedelta(seconds=int(time.time() - proc.info["create_time"]))
+            scoped = f"{unit}.scope" in cgroup_of(proc.pid)
+            cur = prop(unit, "MemoryCurrent") if scoped else None
+            yield (unit, proc.pid, str(age),
+                   None if cur is None else cur / 2**20, peak_rss_mb(proc.pid),
+                   prop(unit, "MemoryMax") if scoped else None, scoped)
+
+
+def cgroup_of(pid):
+    try:
+        with open(f"/proc/{pid}/cgroup") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def peak_rss_mb(pid):
+    """All-time peak RSS. Not psutil: its memory_info() exposes rss but no
+    high-water mark, and VmHWM is the only place Linux keeps one."""
+    try:
+        with open(f"/proc/{pid}/status") as fh:
+            for line in fh:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return 0
+
+
+def recent_rates(path=LOG, window=PROGRESS_WINDOW, now=None):
+    """{stage: items/min} from the chunks logged in the last `window` seconds.
+
+    The runner's own log is the only per-stage throughput record that costs
+    nothing to read. Sampling instead (what `pad status <seconds>` does) means
+    holding the command open for longer than the slowest stage's chunk takes,
+    which for joycaption is minutes.
+
+    The rate is over the whole window rather than the span between the chunks
+    inside it, so one chunk in fifteen minutes reads as slow instead of as
+    infinitely fast.
+    """
+    if now is None:
+        t = time.localtime()
+        now = t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec
+    try:
+        with open(path) as fh:
+            lines = collections.deque(fh, 3000)
+    except OSError:
+        return {}
+    done = collections.Counter()
+    for ln in reversed(lines):
+        m = CHUNK_LINE.match(ln.strip())
+        if not m:
+            continue
+        h, mi, sec, name, n = m.groups()
+        # the timestamps carry no date, so age wraps at midnight; walking
+        # backwards and stopping at the first line outside the window keeps a
+        # line from ~24h ago (whose modulo would look current) out of the sum.
+        if (now - (int(h) * 3600 + int(mi) * 60 + int(sec))) % 86400 > window:
+            break
+        done[name] += int(n)
+    return {k: v * 60 / window for k, v in done.items() if v}
+
+
+def human(minutes):
+    """A duration a human can compare at a glance. 700k images at 3/min is a
+    number of minutes nobody can read."""
+    if minutes < 90:
+        return f"{minutes:.0f}m"
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.0f}h"
+    return f"{minutes / 1440:.0f}d"
 
 
 def report(con, window=0):
     """Print the whole dashboard. `window` > 0 samples throughput over it."""
-    for unit, pid, age, cur, hwm, cap in procs():
+    seen_units = set()
+    for unit, pid, age, cur, hwm, cap, scoped in procs():
         if not pid:
-            print(f"{unit:14} DOWN")
+            print(f"{unit:14} DOWN", flush=True)
             continue
         # "no accounting" is a normal state (a scope started outside
         # run-all.sh), not an error: say so and keep printing.
         used = "n/a" if cur is None else f"{cur:.0f} MB"
         cap = "none" if cap is None else f"{cap / 2**30:.0f}G"
+        flag = ("" if scoped else "  UNSCOPED (no memory cap)") + (
+            "  DUPLICATE" if unit in seen_units else "")
+        seen_units.add(unit)
         print(f"{unit:14} pid {pid}  up {age}  cgroup {used} / {cap}"
-              f"  (peak rss {hwm:.0f} MB)")
+              f"  (peak rss {hwm:.0f} MB){flag}", flush=True)
 
     # An OOM inside a scope kills only the job; CONSTRAINT_NONE took the machine
     # (and PyCharm) down with it. Distinguishing the two is the whole point.
     # systemd-oomd is a third killer that leaves no kernel oom-kill line at all:
     # it killed the pipeline once while this said "oom (24h) 0", so count it too.
     oom = sh("journalctl -k --since '24 hours ago' | grep oom-kill || true")
-    oomd = sh("journalctl --user-unit '*.scope' --since '24 hours ago' "
-              "| grep -c 'systemd-oomd killed' || true")
+    # `--user`, not `--user-unit '*.scope'`: the glob makes journalctl match
+    # every unit name in the journal against it and took 82s of this command's
+    # 92s. Plain --user with journalctl's own -g is 0.6s over a strictly larger
+    # set of records, so nothing an oomd kill could hide in is lost.
+    oomd = sh("journalctl --user --since '24 hours ago' -q --no-pager "
+              "-g 'systemd-oomd killed' | wc -l")
     print(f"oom (24h)      {oom.count('oom-kill:')} "
           f"({oom.count('CONSTRAINT_MEMCG')} contained, "
-          f"{oom.count('CONSTRAINT_NONE')} machine-wide, {oomd} oomd)")
+          f"{oom.count('CONSTRAINT_NONE')} machine-wide, {oomd} oomd)",
+          flush=True)
 
-    before = pipeline.pending(con)
+    def line(name, n, delta=None, eta=""):
+        d = f"  ({delta:+.0f}/min)" if delta is not None else ""
+        print(f"  {name:18} {n:>9}{d}{eta}", flush=True)
+
     total = con.execute("SELECT count(*) FROM images").fetchone()[0]
     seen = con.execute("SELECT count(*) FROM seen").fetchone()[0]
-    if window:
-        time.sleep(window)
-        con = dbmod.connect()   # WAL: a fresh connection to see the writers' commits
-        after = pipeline.pending(con)
-        rate = {n: (c - dict(before)[n]) * 60 / window for n, c in after}
-        total2 = con.execute("SELECT count(*) FROM images").fetchone()[0]
-        seen2 = con.execute("SELECT count(*) FROM seen").fetchone()[0]
-    else:
-        after, rate = before, {}
 
-    def line(name, n, delta=None):
-        d = f"  ({delta:+.0f}/min)" if delta is not None else ""
-        print(f"  {name:18} {n:>9}{d}")
+    # Everything above is milliseconds; the pending counts are ~1s a stage over
+    # this corpus. So print the cheap answers first and stream the stage lines
+    # as they land - the dashboard used to show nothing for ten seconds and
+    # then all of it at once, which read as "hung" rather than "counting".
+    if not window:
+        print("counts")
+        line("images", total)
+        line("urls seen", seen)
+        print("last chunks")
+        print(sh(f"grep -E ': [0-9]+$' {LOG} | tail -5"), flush=True)
+        # only the stages that actually moved recently: a rate of 0 over the
+        # window is "not running", not "will never finish", and printing an
+        # infinite ETA against every idle stage buries the two that are live.
+        rates = recent_rates()
+        print("pending", flush=True)
+        for name, n in pipeline.pending_iter(con):
+            rate = rates.get(name, 0)
+            line(name, n, rate or None,
+                 f"  eta {human(n / rate)}" if n and rate else "")
+        return
+
+    before = pipeline.pending(con)
+    time.sleep(window)
+    con = dbmod.connect()   # WAL: a fresh connection to see the writers' commits
+    after = pipeline.pending(con)
+    rate = {n: (c - dict(before)[n]) * 60 / window for n, c in after}
+    total2 = con.execute("SELECT count(*) FROM images").fetchone()[0]
+    seen2 = con.execute("SELECT count(*) FROM seen").fetchone()[0]
 
     print("counts")
-    line("images", total, (total2 - total) * 60 / window if window else None)
-    line("urls seen", seen, (seen2 - seen) * 60 / window if window else None)
+    line("images", total, (total2 - total) * 60 / window)
+    line("urls seen", seen, (seen2 - seen) * 60 / window)
     print("pending")
     for name, n in after:
         line(name, n, rate.get(name))
 
     print("last chunks")
-    print(sh("grep -E ': [0-9]+$' pad-pipeline.log | tail -5"))
+    print(sh(f"grep -E ': [0-9]+$' {LOG} | tail -5"))

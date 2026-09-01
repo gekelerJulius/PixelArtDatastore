@@ -34,3 +34,55 @@ def test_outlier_views_render(db):
     assert '<div class="cell"' in browse.outlier_view({"axis": ["brightness"]})
     worst = browse.detail(int(ids[score.argmax()]))
     assert "outlier score" in worst, "no panel on the worst image"
+
+
+def test_hist_is_robust_to_outliers():
+    """The histogram must clip, not let one 20000x20000 atlas own every bin."""
+    values = [1.0] * 1000 + [1e9]
+    labels, counts = browse.hist(values, bins=10)
+    assert sum(counts) == 1001 and len(labels) == 10
+    assert browse.hist([], bins=4) == ([], [])
+    assert browse.hist([float("nan")] * 5) == ([], [])
+    # log bins label in the original units, not in decades
+    labels, _ = browse.hist([10, 100, 1000, 10000], bins=4, log=True)
+    assert float(labels[0]) > 1
+
+
+def test_chart_config_is_valid_json():
+    import json
+    html = browse.chart("t", browse.bars(["a", "b"], [1, 2]), "note")
+    cfgs = html.split("new Chart(", 1)[1].rsplit(");", 1)[0].split(",", 1)[1]
+    assert json.loads(cfgs)["data"]["datasets"][0]["data"] == [1, 2]
+
+
+def test_dashboards_render(db):
+    for page in (browse.dash({}), browse.labels_view({}), browse.groups_view({})):
+        assert 'class="tabs"' in page
+    assert "new Chart" in browse.dash({}) and "new Chart" in browse.labels_view({})
+    assert "images" in browse.dash({}) and "captioners" in browse.labels_view({})
+    assert browse.avg_png(n=8, size=16)[:4] == b"\x89PNG"
+
+
+def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
+    """A tag filter must not match an author, a URL or a caption."""
+    con = browse.dbmod.connect(":memory:")
+    con.execute(
+        "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
+        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
+        " source, style, objects, meta) VALUES"
+        " (1,'a.png','x',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
+        "  '[\"robot\"]', '{\"tags\":[\"space\"],\"author\":\"nobody\"}'),"
+        " (2,'b.png','y',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
+        "  '[\"tree\"]', '{\"tags\":[\"robot\"],\"author\":\"pixelrobot\"}'),"
+        " (3,'c.png','z',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
+        "  '[\"tree\"]', '{\"tags\":[\"tree\"],\"author\":\"pixelrobot\","
+        "   \"title\":\"a robot\"}')")
+    con.commit()
+    monkeypatch.setattr(browse, "q",
+                        lambda sql, p=(): con.execute(sql, p).fetchall())
+
+    ids = lambda a: {r["id"] for r in browse.search(a)[0]}   # noqa: E731
+    assert ids({"obj": ["robot"]}) == {1}
+    assert ids({"tag": ["robot"]}) == {2}
+    assert ids({"author": ["pixelrobot"]}) == {2, 3}
+    assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author

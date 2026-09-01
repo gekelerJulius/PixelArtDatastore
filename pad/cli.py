@@ -22,6 +22,9 @@ def add_ingest(p):
     p.add_argument("path")
     p.add_argument("--source", default="local")
     p.add_argument("--license")
+    p.add_argument("--gt", action="store_true",
+                   help="the directory tree is the label: store it as a"
+                        " ground-truth 'dataset' caption (see ingest.add_gt)")
 
 
 def cmd_ingest(db, args):
@@ -29,7 +32,8 @@ def cmd_ingest(db, args):
     from . import ingest
 
     added = skipped = failed = 0
-    for path, id_, err in ingest.add_dir(db, args.path, args.source, args.license):
+    walk = ingest.add_gt if args.gt else ingest.add_dir
+    for path, id_, err in walk(db, args.path, args.source, args.license):
         if err:
             failed += 1
             print(f"  !! {path}: {err}")
@@ -101,24 +105,61 @@ def cmd_restore(db, args):
 
 
 def add_dupes(p):
+    from . import dupes
+
     p.add_argument("--threshold", type=int, default=8, help="max phash Hamming distance")
     p.add_argument("--similarity", type=float, default=0.95, help="min embedding cosine")
+    p.add_argument("--k", type=int, default=32, help="max neighbours kept per image")
+    p.add_argument("--veto", action="store_true",
+                   help="only score recorded pairs with the embedding cosine")
+    p.add_argument("--dedupe", action="store_true",
+                   help="only retire duplicates from the pairs already recorded")
+    p.add_argument("--cos", type=float, default=dupes.VETO,
+                   help="cosine at which a pair counts as a duplicate")
+    p.add_argument("--apply", action="store_true",
+                   help="actually retire the higher id of every pair at or above"
+                        " --cos (default: count them)")
 
 
 def cmd_dupes(db, args):
     """Find and record duplicates by bytes, perceptual hash and embedding."""
     from . import dupes
 
-    methods = [("sha256", dupes.exact(db)),
-               ("phash", dupes.near(db, "phash", args.threshold)),
-               ("dhash", dupes.near(db, "dhash", args.threshold))]
+    if args.veto:
+        n = dupes.veto(db, progress=lambda k: print(f"\r  scored {k:,}", end="", flush=True))
+        return print(f"\r{n} pairs scored")
+
+    if args.dedupe:
+        return _dedupe(db, dupes, args)
+
+    # byte-identical is transitive, so a group is the honest answer and n-1
+    # rows the cheap one. A hash or cosine radius is not: closure over it ran
+    # 61% of the corpus into a single group. Those store pairs. See record_pairs
+    methods = [("sha256", dupes.exact(db), dupes.record)]
+    for col in ("phash", "dhash"):
+        methods.append((col, dupes.near(db, col, args.threshold, args.k),
+                        dupes.record_pairs))
     for table, name in [("emb_image", "clip"), ("emb_text", "text")]:
         if _has_table(db, table):
-            methods.append((name, dupes.semantic(db, table, args.similarity)))
-    for method, pairs in methods:
-        pairs = list(pairs)
-        dupes.record(db, pairs, method)
-        print(f"{method}: {len(pairs)} pairs")
+            methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
+                            dupes.record_pairs))
+    for method, pairs, store in methods:
+        # streamed, never listed: the pair count is the thing that does not fit
+        print(f"{method}: {store(db, pairs, method)} duplicates")
+    # a hash distance alone does not survive this corpus - see dupes.veto. The
+    # browser will not show a pair until the embedding has agreed with it.
+    print(f"veto: {dupes.veto(db)} pairs scored")
+    _dedupe(db, dupes, args)
+
+
+def _dedupe(db, dupes, args):
+    """Report, or apply, the retirement of one image per surviving pair."""
+    n = dupes.dedupe(db, args.cos, args.apply,
+                     progress=lambda k: print(f"\r  retired {k:,}", end="", flush=True))
+    if args.apply:
+        print(f"\r{n} duplicates moved to `rejects` (files untouched)")
+    else:
+        print(f"{n} images duplicate another at cos >= {args.cos}; --apply to retire them")
 
 
 # --- the model stages -------------------------------------------------------
@@ -216,6 +257,23 @@ def cmd_attrs(db, args):
         print(f"{id_}: {err or a}", flush=True)
 
 
+def add_focus(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
+    p.add_argument("--where", default="1")
+    p.add_argument("--redo", action="store_true",
+                   help="re-distil images that already have artist_text")
+
+
+def cmd_focus(db, args):
+    """Distil the artist's words down to the part about the artwork."""
+    from . import attrs
+
+    for id_, text, err in attrs.focus(db, args.limit, args.model or attrs.MODEL,
+                                      args.where, args.redo):
+        print(f"{id_}: {err or (text or '(nothing about the image)')}", flush=True)
+
+
 def add_group(p):
     p.add_argument("--lo", type=float, default=0.80)
     p.add_argument("--hi", type=float, default=0.97)
@@ -264,8 +322,59 @@ def cmd_notpix(db, args):
             " JOIN images i ON i.id = s.image_id WHERE s.notpix IS NOT NULL"
             " ORDER BY s.notpix DESC LIMIT ?", (args.top,)):
         print(f"  {r[0]:+.4f}  {r[1]:<24} {r[2]}")
-    print("reject with: pad reject \"id IN (SELECT image_id FROM stats"
-          " WHERE notpix > <cutoff>)\" --reason 'not pixel art' --apply")
+    print(f"reject with: pad reject \"id IN (SELECT image_id FROM stats"
+          f" WHERE notpix > <cutoff>)\" --reason 'not pixel art' --apply\n"
+          f"  keep the cutoff above notpix.FLOOR ({notpix.FLOOR:+.3f}); below it"
+          " the rule retires images known to be pixel art")
+
+
+def add_align(p):
+    p.add_argument("--limit", type=int)
+    # 2048 phrases x 64 tokens is a 2.6 GiB activation: fine when align has the
+    # card to itself, OOM while a captioner holds a few GB of it.
+    p.add_argument("--batch", type=int, default=2048)
+    p.add_argument("--where", default="1")
+    p.add_argument("--redo", action="store_true", help="rescore images already scored")
+    p.add_argument("--top", type=int, default=0,
+                   help="print the N worst-grounded captions")
+
+
+def cmd_align(db, args):
+    """Score every caption source against the image it describes."""
+    from . import align
+
+    for done, total in align.run(db, args.limit, args.where, args.batch, redo=args.redo):
+        print(f"  scored {done}/{total}", flush=True)
+    for r in db.execute(
+            "SELECT a.cos, a.source, i.id, COALESCE(i.clean_path, i.path) p"
+            " FROM align a JOIN images i ON i.id = a.image_id"
+            " WHERE a.cos IS NOT NULL ORDER BY a.cos LIMIT ?", (args.top,)):
+        print(f"  {r[0]:+.4f}  {r[1]:<12} {r[2]:<8} {r[3]}")
+    n, = db.execute("SELECT count(*) FROM (SELECT image_id FROM align"
+                    " WHERE cos IS NOT NULL GROUP BY image_id"
+                    " HAVING max(cos) < ?)", (align.GATE,)).fetchone()
+    print(f"  {n} images below the gate (cos < {align.GATE}: no source describes"
+          " them) - review at /?ungrounded=1")
+
+
+def add_neighbours(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--k", type=int, default=16, help="neighbours to look at")
+    p.add_argument("--quorum", type=int, default=3,
+                   help="how many must independently agree before a keyword is kept")
+
+
+def cmd_neighbours(db, args):
+    """Keywords a quorum of an image's nearest neighbours agree on."""
+    from . import neighbors
+
+    kept = n = 0
+    for id_, kw, err in neighbors.run(db, args.limit, args.k, args.quorum):
+        n += 1
+        kept += bool(kw) and err is None
+        print(f"  {id_:<9} {kw if err is None else f'ERR {err}'}", flush=True)
+    print(f"  {kept}/{n} reached quorum; the rest had no agreement, which is an"
+          " answer and is stored as \"\"")
 
 
 def add_outliers(p):
@@ -306,7 +415,10 @@ def add_bench(p):
     p.add_argument("models", help="comma-separated model names")
     p.add_argument("-n", type=int, default=500)
     p.add_argument("--set", dest="evalset", default="pixelgpt",
-                   help="'pixelgpt', 'lpc', or a directory whose subdirs are classes")
+                   help="'gt' (every image with a ground-truth caption,"
+                        " 'gt:<source>' for one of them),"
+                        " 'pixelgpt', 'lpc', or a directory whose subdirs are"
+                        " classes")
 
 
 def cmd_bench(db, args):
@@ -441,13 +553,14 @@ def cmd_run(db, args):
 
 def add_browse(p):
     p.add_argument("port", type=int, nargs="?", default=8800)
+    p.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to expose on the LAN")
 
 
 def cmd_browse(db, args):
     """Serve the review UI on localhost."""
     from . import browse
 
-    browse.serve(args.port)
+    browse.serve(args.port, args.host)
 
 
 def cmd_status(db, args):
@@ -497,8 +610,11 @@ COMMANDS = {
     "embed":    (cmd_embed, add_embed),
     "caption":  (cmd_caption, add_caption),
     "attrs":    (cmd_attrs, add_attrs),
+    "focus":    (cmd_focus, add_focus),
     "group":    (cmd_group, add_group),
     "notpix":   (cmd_notpix, add_notpix),
+    "align":    (cmd_align, add_align),
+    "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
     "bench":    (cmd_bench, add_bench),
     "search":   (cmd_search, add_search),

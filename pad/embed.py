@@ -3,6 +3,8 @@
 Models load lazily and one at a time — 12GB of VRAM is not enough to keep a
 VLM and both embedders resident.
 """
+import functools
+
 import numpy as np
 import torch
 from PIL import Image
@@ -186,7 +188,7 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2"):
             ingest.unusable(db, id_, "cannot decode")
 
 
-def run_texts(db, batch=16, limit=None):
+def run_texts(db, batch=16, limit=None, where="1"):
     """Embed one description per image: the reconciled caption if attrs has
     written one, otherwise every captioner's text concatenated."""
     vec_table(db, "emb_text", 1024)
@@ -196,7 +198,8 @@ def run_texts(db, batch=16, limit=None):
     rows = db.execute(
         "SELECT image_id, COALESCE(max(CASE WHEN model='merged' THEN text END),"
         " group_concat(text, ' ')) FROM captions "
-        "WHERE image_id NOT IN (SELECT image_id FROM emb_text) GROUP BY image_id"
+        f"WHERE image_id NOT IN (SELECT image_id FROM emb_text) AND ({where})"
+        " GROUP BY image_id"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     for i in range(0, len(rows), batch):
@@ -205,15 +208,21 @@ def run_texts(db, batch=16, limit=None):
         yield i + len(chunk), len(rows)
 
 
+@functools.lru_cache(maxsize=4)
+def _text_tokenizer(model_name):
+    # from_pretrained is ~120ms and align.run calls query_text once per batch
+    # of 2048 images, forever. It cannot change under a live process.
+    from transformers import AutoTokenizer
+    return AutoTokenizer.from_pretrained(IMAGE_MODELS[model_name][0])
+
+
 @torch.inference_mode()
 def query_text(strings, model_name="siglip2"):
     """Encode text with the image model's *text* tower — same space as its image
     vectors, so a phrase can be matched against images that were never
     captioned."""
-    from transformers import AutoTokenizer
-
     model, _ = _load(model_name)
-    tok = AutoTokenizer.from_pretrained(IMAGE_MODELS[model_name][0])
+    tok = _text_tokenizer(model_name)
     b = tok(strings, padding="max_length", max_length=64, truncation=True,
             return_tensors="pt").to(DEVICE)
     return _norm(model.get_text_features(**b))

@@ -1,0 +1,55 @@
+"""The quorum rule: what several artists agree on, never what one of them said."""
+import numpy as np
+import pytest
+
+from pad import neighbors
+from pad.db import connect, vec_table
+
+
+@pytest.fixture
+def mem():
+    db = connect(":memory:")
+    vec_table(db, "emb_image", 4)
+    # 1 and 2 point the same way, 3 nearly so, 4 the other way entirely
+    vecs = {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [.9, .44, 0, 0], 4: [0, 0, 0, 1]}
+    for i, v in vecs.items():
+        v = np.array(v, np.float32)
+        db.execute(
+            "INSERT INTO images (id, path, sha256, added_at, width, height,"
+            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+            " bytes, phash, dhash, meta) VALUES"
+            " (?,?,'x',0,8,8,1,2,'[]',0,0,'png',1,0,0,?)",
+            (i, f"/{i}.png", '{"title": "a tree golem"}'))
+        db.execute("INSERT INTO emb_image VALUES (?,?)",
+                   (i, (v / np.linalg.norm(v)).tobytes()))
+    db.commit()
+    return db
+
+
+def test_topk_drops_self_and_anything_under_the_floor(mem):
+    near = neighbors.topk(mem, [1], k=3, device="cpu")
+    got = {n for n, _ in near[1]}
+    assert 1 not in got                  # the self-match is not a neighbour
+    assert got == {2, 3}                 # 4 is orthogonal, so below FLOOR
+
+
+def test_one_artist_is_one_vote(mem):
+    """A sheet's cells give 16 neighbours carrying one post's words. Counting
+    that as 16 votes would hand the quorum to a single artist."""
+    near = neighbors.topk(mem, [1], k=3, device="cpu")
+    assert neighbors.texts(mem, near) == {1: ["a tree golem"]}
+
+
+def test_below_quorum_never_asks(monkeypatch):
+    calls = []
+    monkeypatch.setattr(neighbors, "keywords", neighbors.keywords)
+    monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: calls.append(a) or "tree")
+    assert neighbors.keywords(["ent", "groot"], quorum=3) == ""
+    assert calls == []
+    assert neighbors.keywords(["ent", "groot", "tree golem"], quorum=3) == "tree"
+    assert len(calls) == 1
+
+
+def test_none_is_an_answer_and_is_stored_as_empty(monkeypatch):
+    monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: "NONE")
+    assert neighbors.keywords(["a", "b", "c"], quorum=3) == ""

@@ -22,7 +22,8 @@ MAX_CELLS = 400        # above this it is a texture or a pattern, not an asset s
                        # Not lower, however tempting: an LPC character sheet is
                        # 13x21 = 273 frames, and 150 threw the whole LPC corpus
                        # out to win a handful of dungeon-map screenshots
-MIN_CELL_PX = 8        # below this a 'cell' is a detail, not a sprite
+MIN_CELL_PX = 16       # below this a 'cell' is a detail, not a sprite; also
+                       # features.MIN_SIDE, which would reject every cut cell
 MIN_SHEET_PX = 32      # a sheet has to be bigger than one sprite
 MAX_CELL_ASPECT = 4    # a cell is a sprite, not a strip: 8x240 is a cut picture
 MAX_COV_SPREAD = 0.10  # spread of per-cell ink coverage; see _uniform_cells
@@ -470,27 +471,10 @@ def run(db, limit=None, where="1", redo=False):
 
 
 def _components(pairs):
-    """{root: [ids]} for every connected group of more than one id.
+    """{root: [ids]} for every connected group of more than one id."""
+    from .dupes import components      # streaming union-find, see its docstring
 
-    scipy (already a dependency, via clean.py) does the union-find in C; the
-    only work here is mapping arbitrary image ids onto 0..n-1 and back.
-    """
-    from scipy.sparse import coo_array
-    from scipy.sparse.csgraph import connected_components
-
-    ids = sorted({x for p in pairs for x in p})
-    if not ids:
-        return {}
-    at = {v: i for i, v in enumerate(ids)}
-    r = [at[a] for a, b in pairs]
-    c = [at[b] for a, b in pairs]
-    n = len(ids)
-    g = coo_array((np.ones(len(r), np.int8), (r, c)), shape=(n, n))
-    _, label = connected_components(g, directed=False)
-    out = {}
-    for i, lab in enumerate(label):
-        out.setdefault(int(lab), []).append(ids[i])
-    return {min(v): sorted(v) for v in out.values() if len(v) > 1}
+    return components(pairs)
 
 
 def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):
@@ -499,8 +483,9 @@ def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):
     another palette."""
     from . import dupes
 
-    return _components([(a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
-                        if s < hi])
+    # a generator, not a list: at lo=0.80 the pair count is far past what fits
+    return _components((a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
+                       if s < hi)
 
 
 def record(db, clusters, kind):

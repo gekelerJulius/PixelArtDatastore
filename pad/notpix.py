@@ -16,6 +16,13 @@ import numpy as np
 
 from . import embed
 
+# The highest score reached by an image that is certainly pixel art: the whole
+# ground-truth slice (19,969 pixelgpt sprites) spans -0.092 to +0.049, against a
+# corpus mean of -0.043. A cutoff at or below this retires known-good sprites,
+# so it is a floor under any rule written on this column, not a cutoff itself -
+# where the real cutoff goes is still a judgement made by looking at the top.
+FLOOR = 0.049
+
 PIXEL = [
     "pixel art", "a pixel art sprite", "a low resolution pixel art character",
     "a pixel art game tile set", "8-bit video game graphics",

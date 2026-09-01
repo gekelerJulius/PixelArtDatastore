@@ -104,3 +104,23 @@ def test_every_stage_query_is_valid_sql():
     for name, lane, sql, _ in pipeline.STAGES:
         assert lane in (CPU, GPU), name
         d.execute(f"SELECT count(*) FROM ({sql})")   # raises on a bad query
+
+
+def test_a_swap_heavy_stage_waits_for_a_real_batch(monkeypatch):
+    """align is fed by the stage below it, and each alternation costs a model
+    swap. A trickle over MIN_BATCH must not preempt; a real backlog must."""
+    ran = []
+    stages = [("align", pipeline.GPU, "SELECT 1", lambda db, n: (ran.append("align"), 0)[1]),
+              ("artist-focus", pipeline.GPU, "SELECT 1",
+               lambda db, n: (ran.append("focus"), 0)[1])]
+    monkeypatch.setattr(pipeline, "STAGES", stages)
+    monkeypatch.setattr(pipeline, "_has_work", set())
+    pending = {"align": 100, "artist-focus": 5000}
+    # _at_least is what the floor is applied to; stub the counting under it
+    monkeypatch.setattr(pipeline, "_at_least",
+                        lambda db, sql, n, name=None: pending[name] >= n)
+    pipeline.step(None, chunk=256, skip_if_busy=False)
+    assert ran == ["focus"], "100 unscored rows must not buy a model swap"
+    pending["align"] = 4000
+    pipeline.step(None, chunk=256, skip_if_busy=False)
+    assert ran == ["focus", "align"]

@@ -99,25 +99,24 @@ def test_lossless_untouched(db):
 
 
 def test_oversize(tmp):
-    """An oversized canvas must be refused, not decoded into 90 GB of float32.
+    """An oversized canvas is cleaned downscaled, never decoded into 90 GB.
 
     The ceiling is lowered for the test rather than writing a 67-megapixel png:
-    what matters is that the guard fires from the header, before the decode.
-    (This asserted on a 5000x5000 image, which stopped being oversize when
-    MAX_PIXELS was raised from 4096^2 to 8192^2 to keep large sprite sheets.)
+    what matters is that the result is capped, not that the file is refused.
+    (This asserted a refusal, and before that on a 5000x5000 image; both are
+    now wrong - oversize sheets are kept, at MAX_PIXELS.)
     """
+    from pad import features
     big = os.path.join(tmp, "big.png")
     Image.new("RGB", (200, 200), (30, 30, 30)).save(big)
-    real, clean.MAX_PIXELS = clean.MAX_PIXELS, 100 * 100
+    real, features.MAX_PIXELS = features.MAX_PIXELS, 100 * 100
     try:
-        clean.restore(big)
-    except ValueError as e:
-        assert "too big to clean" in str(e), e
-    else:
-        raise AssertionError("oversize image was cleaned instead of refused")
+        img, info = clean.restore(big)
     finally:
-        clean.MAX_PIXELS = real
-    print("  oversize images refused before allocation")
+        features.MAX_PIXELS = real
+    assert img.width * img.height <= 100 * 100, img.size
+    assert info["native_w"] <= 100, info
+    print(f"  200x200 cleaned down to {img.size} instead of refused")
 
 
 def test_pool_run(tmp):
