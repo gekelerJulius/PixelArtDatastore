@@ -374,6 +374,13 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
 
     val = valset(db) if val_every else None
     best, bad, done = None, 0, 0
+    if val:
+        # Step 0, before any gradient: without it a run reports capAUC 0.9611
+        # and nothing to compare it against, and the numbers in the docs came
+        # from a valset that has since changed (wd-tagger tags -> human caption
+        # content words), so they are not the baseline either. One validate()
+        # call, and every run explains itself.
+        yield 0, steps, float("nan"), validate(model, proc, tok, val)
     CKPT.mkdir(parents=True, exist_ok=True)
 
     def checkpoint(step, tag):

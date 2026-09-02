@@ -442,7 +442,9 @@ def cmd_finetune(db, args):
             db, args.epochs, args.batch, args.lr, limit=args.limit or None,
             freeze_image=args.freeze_image, val_every=args.val_every):
         if metrics:
-            print(f"  step {done}/{total}  loss {loss:.4f}"
+            where = "baseline    " if done == 0 else f"step {done}/{total}"
+            loss = "" if done == 0 else f"  loss {loss:.4f}"
+            print(f"  {where}{loss}"
                   f"  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}",
                   flush=True)
         elif done % 20 == 0 or done == total:
