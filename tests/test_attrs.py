@@ -189,3 +189,17 @@ def test_the_subject_rule_does_not_contradict_the_demotion():
                                source="", captions="")
     assert "subject named by the artist" not in body
     assert "highest-ranked\nsource above that names one" in body
+
+
+def test_raw_text_keeps_each_value_once():
+    """A repeated field is dropped, and it has to be: two near-identical long
+    lines in one prompt abort llama.cpp with an illegal memory access, and 68%
+    of the focus queue had `description` stamped with `title` verbatim."""
+    from pad import attrs
+    meta = json.dumps({"title": "Nature deer stag antlered animal",
+                       "description": "nature deer stag antlered ANIMAL"})
+    out = attrs.raw_text(meta)
+    assert out.count("deer") == 1, out
+    # a genuinely different description still survives
+    meta2 = json.dumps({"title": "Nature deer", "description": "A stag in a forest"})
+    assert attrs.raw_text(meta2).count("\n") == 1

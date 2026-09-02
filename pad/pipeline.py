@@ -163,9 +163,16 @@ def _drain(gen, tolerate=8):
     retries before it raises, so a chunk of 256 rows against a down llama-swap
     costs nine hours during which the GPU lane runs nothing else. The
     end-of-chunk `errs and not done` test was the guard, and reaching the end of
-    the chunk was the problem. Eight consecutive failures with nothing written
-    is already an outage; raising hands step() down to the next stage, which is
-    what it already does for a bad chunk.
+    the chunk was the problem. Eight consecutive failures is already an outage;
+    raising hands step() down to the next stage, which is what it already does
+    for a bad chunk.
+
+    Consecutive failures alone, deliberately - the first version also required
+    that nothing had been written yet, copying the end-of-chunk test, and it
+    never fired: `focus` answers a text shorter than FOCUS_MIN without calling
+    the model at all, so one short row early in the chunk set done>0 and
+    disabled the escape for the next eight hours. Measured 2026-09-02: eleven
+    consecutive 2-minute failures, lane still held.
     """
     done = errs = 0
     for _, _value, err in gen:
@@ -173,8 +180,8 @@ def _drain(gen, tolerate=8):
             done, errs = done + 1, 0
         else:
             errs += 1
-            if errs >= tolerate and not done:
-                raise RuntimeError(f"{errs} rows failed in a row, none written")
+            if errs >= tolerate:
+                raise RuntimeError(f"{errs} rows failed in a row, {done} written")
     if errs and not done:
         raise RuntimeError(f"{errs} rows failed, none written")
     return done

@@ -783,7 +783,7 @@ Nothing is retired on this, and the bar for doing so is higher than it looks:
 `id`** — so retiring an image drops its row in `emb_image` and a reversal costs
 a re-ingest and a re-embed, not a row move.
 
-## 7. A dead LLM endpoint costs the whole GPU lane, not one stage (2026-09-02)
+## 7. A repeated line in the prompt crashed the LLM, and the lane hid it (2026-09-02)
 
 The pipeline was restarted at 11:31 and its GPU lane logged **nothing at all**
 for the next 90 minutes — no `[gpu]` line, not even `waiting-for-gpu` — while
@@ -793,7 +793,8 @@ three in 70 seconds.
 
 **Where the time went.** `qwen-daily` was crashing on the first request after
 every load (`upstream process exited unexpectedly`, ~3.7s in, then a 2-minute
-llama-swap reload), and the two halves of our own error handling multiply:
+llama-swap reload — cause below), and the two halves of our own error handling
+multiply:
 
 * `attrs.ask` treats 502 as llama-swap's model-load window, sleeps **120s** and
   retries once before raising — correct for a load, ruinous for an outage;
@@ -804,32 +805,68 @@ llama-swap reload), and the two halves of our own error handling multiply:
   once the chunk is over.
 
 The guard was not missing. Reaching it was the problem. `pipeline._drain` now
-raises after **8 consecutive failures with nothing written**, which `step()`
+raises after **8 consecutive failures**, which `step()`
 already handles by moving down the stage list — the lane gives up in ~16
 minutes instead of nine hours, and a single bad row still costs nothing because
 one success resets the count. The three runners collapsed into it, so there is
 one copy of the rule rather than three.
 
-**The crash itself is not ours and is not yet explained.** It is not the
-prompt: `FOCUS_PROMPT` at full length, at 3/4, 1/2 and 1/4, and 1,725
-characters of filler all answer normally (1.0–4.1s). It is not concurrency in
-our code — `PARALLEL` is 1. What correlates is `pad-pipeline` being up. The
-crash log is metronomic while it runs and empty while it does not: one crash
-every ~2 minutes from 11:32:17 to 12:08:18 (18 of them, the interval being
-llama-swap's reload plus `ask`'s retry, not a period of its own), nothing at
-all between 12:08:18 and the 12:10:23 restart — the window in which five
-hand-driven prompts of every length answered fine — and 12:12:57 within three
-minutes of it coming back.
+Consecutive failures *alone* — the first version of the guard also required
+that nothing had been written yet, copying the end-of-chunk test, and it never
+fired once: `focus` answers a text shorter than `FOCUS_MIN` without calling the
+model at all, so one short row early in the chunk set `done > 0` and disabled
+the escape. Watched live, it sat through eleven consecutive 2-minute failures
+still holding the lane.
 
-The lane calls `_free_vram()` before every LLM chunk, but that returns the
-caching allocator's pool and drops the loaded weights; it cannot return the
-**CUDA context**, which only dies with the process. Measured immediately after
-the lane finished `embed-text`: 238 MiB still held. `qwen-daily` is `-ngl 99`
-on a 12GB card, so that is a plausible mechanism and the next thing to test —
-but it is a correlation with one clean gap, not a diagnosis. Entry 9.
+**The crash is a repeated line in the prompt.** Two near-identical long lines
+in one prompt abort llama.cpp during prompt processing:
 
-**Yardstick for the fix:** crashes per hour with `attrs` running and nothing
-else on the card, against the 9-in-6-hours that opened entry 9.
+```
+ggml-cuda.cu:106: CUDA error: an illegal memory access was encountered
+  current device: 0, in function ggml_backend_cuda_synchronize at ggml-cuda.cu:2530
+  cudaStreamSynchronize(cuda_ctx->stream())
+```
+
+Isolated on a hand-run `llama-server` with the same `cmd` llama-swap uses,
+because llama-swap forwards upstream stderr neither to the journal nor to
+`/logs`, which is why this entry went so long without an error message:
+
+| prompt | |
+|---|---|
+| `title: <68 chars>` + `description: <same 68 chars>` | **abort** |
+| either line alone | ok |
+| `title` + `title`, or `description` + `description` | **abort** |
+| the pair with one word cut from the second copy | ok |
+| the pair swapped, or with a blank line between | **abort** |
+
+Not the length: filler grown to exactly 445 tokens — the crashing prompt's own
+length — answers fine, and so does 475. Not the config either: it aborts
+identically with flash-attn on and off, `-c 8192` and `-c 131072`, with and
+without the mmproj, at `--n-cpu-moe` 36 and 44, and at `-np 1`. So the config
+comment blaming `-np` and `-c 8192` was reading a coincidence; those runs will
+have carried a duplicated prompt too.
+
+**Which is 68% of the focus queue.** Most scrapers stamp `description` with the
+`title` verbatim, so `raw_text` was building exactly the crashing shape for two
+rows in three — the stall was not a flaky endpoint, it was the stage feeding
+the endpoint a poisoned prompt on most of its rows. `raw_text` now keeps each
+value once. Measured immediately after: **60 rows written, 0 failed, 14s, no
+crash**, against 0 rows in the preceding 90 minutes.
+
+**The earlier CUDA-context reading here was wrong**, and wrong in the way § 5
+warns about: the arm that "passed with the pipeline stopped" was probed with a
+synthetic text I wrote, while every failing arm used real corpus text. The
+variable I thought I was testing was not the one that differed. Re-run with
+real text and the card completely free, it fails 3 for 3.
+
+**Still upstream, and still worth reporting.** De-duplicating is right on its
+own terms and it is what unblocked the lane, but a repeated line is a legal
+prompt and aborting on it is a llama.cpp bug. `pipeline._drain` is the
+belt-and-braces half: an outage now costs the lane ~16 minutes, not nine hours.
+
+**Yardstick, met:** crashes per hour with `focus` running and nothing else on
+the card. 9 in six hours when entry 9 was written, one every ~2 minutes on the
+morning of 2026-09-02, and 0 in the verification run.
 
 ## 5. How to measure this stuff
 

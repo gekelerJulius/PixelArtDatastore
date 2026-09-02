@@ -172,3 +172,11 @@ def test_a_dead_endpoint_gives_the_lane_back_after_eight_rows():
     seen.clear()
     assert pipeline._drain(rows([True] * 7 + [False] + [True] * 7 + [False])) == 2
     assert len(seen) == 16
+
+    # ...but an earlier success must not buy the outage a whole chunk. focus
+    # answers a text under FOCUS_MIN without calling the model, so requiring
+    # "nothing written yet" here meant the guard never fired at all.
+    seen.clear()
+    with pytest.raises(RuntimeError):
+        pipeline._drain(rows([False] + [True] * 256))
+    assert len(seen) == 9, seen

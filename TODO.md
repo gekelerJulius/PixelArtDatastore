@@ -25,57 +25,25 @@ re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
 thesis — one model improved is eleven stages improved — was the right bet and
 is now collected. What is left of entry 1 is a second epoch, not a decision.
 
-**The binding constraint is no longer accuracy, it is the LLM lane.** `attrs`
-694k, `caption-joycaption` 693k and `artist-focus` 540k are all pending, all
-behind one 9GB model at ~35 calls/min, and on 2026-09-02 that lane ran at zero
-for 90 minutes without anything noticing (entry 9). Entries 0, 3, 4 and 8 all
-want the same card, so throughput and reliability rank above the next point of
-accuracy — hence the order below.
+**The binding constraint is no longer accuracy, it is LLM throughput.**
+`attrs` 694k, `caption-joycaption` 693k and `artist-focus` 540k are all
+pending, all behind one 9GB model at ~35 calls/min. The *reliability* half of
+that is now fixed — the lane was running at zero for 90 minutes because
+`focus` was feeding llama.cpp a prompt shape that aborts it, on 68% of its
+rows (entry 9) — but the arithmetic is unchanged: entries 0, 3, 4 and 8 all
+want the same card, and entry 3 is the only one that makes it cheaper rather
+than spending it. Hence the order below.
 
-**Three experiments in a row were wrong about their labels, not their models**
+**Four experiments in a row were wrong about their inputs, not their models**
 (docs/measured.md § 2b, § 4d, § 4e): a judge that was a different model than
 documented, negatives that were themselves pixel art, and an AUC of 1.0000 that
-measured JPEG-vs-PNG provenance. Every one was caught by asking where the
-negatives came from. Those three rules now live in § 5, and no number on this
-list should be trusted before they have been asked of it.
+measured JPEG-vs-PNG provenance — and then § 7's first reading, where the arm
+that "passed" was probed with a synthetic prompt while every failing arm used
+real corpus text, so the variable under test was not the one that differed.
+Every one was caught by asking where the inputs came from. The rules are in
+§ 5, and no number on this list should be trusted before they have been asked
+of it.
 
-
-## 9. The LLM lane: a crash upstream, and the starvation it caused here
-
-Two problems. The half that is ours is fixed; the half that is not is now
-reproducible. Everything else on this list that needs the card queues behind
-this one, which is why it is first.
-
-**What it cost.** On 2026-09-02 the GPU lane logged nothing for 90 minutes
-after a restart — no stage ran, on a 94%-free card, with 351 rows pending in
-three cheap stages. `attrs.ask` waits out llama-swap's load window (120s) before
-raising, and the LLM stages report a failed row as data and carry on, so a
-256-row chunk against a down endpoint costs ~8.8 hours before the
-`errs and not done` guard is even asked. **Fixed**: `pipeline._drain` gives the
-lane back after 8 consecutive failures with nothing written, and the three
-runners now share that one rule instead of three copies of it
-(docs/measured.md § 7, `tests/test_pipeline.py`).
-
-**The crash is upstream and is not yet explained.** `qwen-daily` was dying on
-the first request after every load — 9 in six hours when this entry was
-written, one every ~2 minutes on 2026-09-02. Ruled out today: it is not the
-prompt (`FOCUS_PROMPT` full, 3/4, 1/2, 1/4 and 1,725 characters of filler all
-answer in 1.0-4.1s) and it is not our concurrency (`PARALLEL` is 1). What
-correlates is `pad-pipeline` being up: every crash observed fell inside a
-window where it was running, and none in the 20 minutes after it was stopped.
-
-**The hypothesis to test next.** `_free_vram()` returns the caching allocator's
-pool and drops the loaded weights, but the **CUDA context** only dies with the
-process — a couple of hundred MB the lane cannot give back, against a
-`-ngl 99` model sized for the whole 12GB card. If that is it, no further
-`empty_cache()` fixes it and the shape of the fix is to run the LLM stages in a
-process that never imported torch, or to size `qwen-daily` to leave room.
-Measure it the cheap way first: `nvidia-smi` the lane's residual immediately
-before a focus chunk, and compare crash rate with the same chunk driven from a
-torch-free process.
-
-**Yardstick:** crashes per hour with `attrs` running and nothing else on the
-card, against 9-in-6-hours. **Cost:** hours.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
@@ -295,6 +263,37 @@ retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
 `source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
 `emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
 `rejects` may be the cheaper prerequisite.
+
+## 9. Report the llama.cpp abort upstream (the lane itself is fixed)
+
+**Diagnosed and unblocked on 2026-09-02** (docs/measured.md § 7). This entry
+was "why does `qwen-daily` keep dying under `attrs`"; the answer is that it
+dies on **two near-identical long lines in one prompt**, reproducibly:
+`ggml-cuda.cu:106: CUDA error: an illegal memory access was encountered` during
+prompt processing. Not the length (filler at the same 445 tokens is fine), not
+flash-attn, KV quantisation, the mmproj, the MoE split, context size or `-np` —
+it aborts identically under all of them, so the config comment blaming `-np`
+and `-c 8192` was reading a coincidence.
+
+**68% of the focus queue had that shape**: most scrapers stamp `description`
+with the `title` verbatim. `attrs.raw_text` now keeps each value once — right
+on its own terms, since the second copy adds nothing and costs tokens — and
+`focus` went from 0 rows in 90 minutes to **60 written, 0 failed, in 14s**.
+`pipeline._drain` is the second half: an outage now costs the lane ~16 minutes
+instead of nine hours.
+
+**What is left is one report.** A repeated line is a legal prompt and aborting
+on it is an upstream bug; we are only routing around it. Minimal repro: the
+`FOCUS_PROMPT` with any long line duplicated, against
+`Qwen3.6-35B-A3B-UD-Q5_K_M` on build `b1-dc72703`. Worth ten minutes to file,
+and worth re-testing on the next llama.cpp bump before anyone trusts the
+`-np` note again.
+
+**Also worth fixing while here:** llama-swap forwards upstream stderr neither
+to the journal nor to `/logs`, which is why this entry sat undiagnosed for a
+day — every symptom was visible and the one error message was not. A
+`logLevel`/capture change in the locag config would have paid for itself.
+**Cost:** an hour, most of it writing the report.
 
 ## 2. Which Florence-2 task token?
 

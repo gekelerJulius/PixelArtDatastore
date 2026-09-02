@@ -236,10 +236,29 @@ FIELD_LABEL = {"caption_normalized": "caption", "selftext": "description",
 
 
 def raw_text(meta):
-    """Everything the source dataset kept of the artist's own words."""
+    """Everything the source dataset kept of the artist's own words, once each.
+
+    A field whose value repeats one already taken is dropped. Most scrapers
+    stamp `description` with the `title` verbatim - 68% of the focus queue on
+    2026-09-02 - and the second copy carries nothing the first did not.
+
+    It also crashes the server. Two near-identical long lines in one prompt
+    abort llama.cpp with `CUDA error: an illegal memory access` during prompt
+    processing, reproducibly and regardless of flash-attn, KV quantisation, the
+    mmproj, the MoE split, context size or `-np`; cutting one word from the
+    second copy is enough to make the same prompt answer normally. That is an
+    upstream bug (docs/measured.md § 7) and this is not the fix for it, but the
+    de-duplication is right on its own terms and it is what took `focus` from
+    crashing on two rows in three to running.
+    """
     d = json.loads(meta or "{}")
-    out = [f"{FIELD_LABEL.get(k, k)}: {v}" for k in SOURCE_FIELDS
-           if (v := str(d.get(k) or "").strip()) and v not in ("[]", "None")]
+    out, seen = [], set()
+    for k in SOURCE_FIELDS:
+        v = str(d.get(k) or "").strip()
+        if not v or v in ("[]", "None") or v.casefold() in seen:
+            continue
+        seen.add(v.casefold())
+        out.append(f"{FIELD_LABEL.get(k, k)}: {v}")
     return "\n".join(out)
 
 
