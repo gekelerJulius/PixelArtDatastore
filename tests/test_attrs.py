@@ -142,3 +142,26 @@ def test_raw_text_labels_a_field_with_a_word_not_a_schema_key():
     assert "caption: seed pod line up" in out
     # the key itself never reaches the prompt, and never reached artist_text
     assert "caption_normalized" not in out
+
+
+def test_a_low_align_artist_is_demoted_below_the_models(monkeypatch):
+    """Trusting the artist unconditionally is measurably wrong.
+
+    The artist's own words name the subject 0.233 of the time overall, against
+    qwen3-vl's 0.368 - but 0.379 where align scores them at or above
+    ARTIST_GATE. So the rule the prompt states has to follow that score.
+    """
+    seen = []
+    monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
+    answer = {k: ([] if v.get("type") == "array" else
+                  (v["enum"][-1] if "enum" in v else "x"))
+              for k, v in attrs.SCHEMA["properties"].items()}
+    monkeypatch.setattr(attrs, "ask", lambda p, *a, **k: (seen.append(p), answer)[1])
+    for cos, wanted in ((0.30, attrs.ARTIST_FIRST), (0.01, attrs.ARTIST_LAST)):
+        db = store({"title": "Candle in the clouds"})
+        db.execute("INSERT INTO captions VALUES (1,'florence2','A white hand.',0)")
+        db.execute("INSERT INTO align VALUES (1,'artist',?)", (cos,))
+        db.commit()
+        seen.clear()
+        list(attrs.run(db))
+        assert wanted.splitlines()[0] in seen[0]

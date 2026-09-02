@@ -56,14 +56,25 @@ SCHEMA = {
 }
 
 # The sources are listed most-trustworthy first and the model is told to
-# resolve disagreements in that order. It is not arbitrary: what the artist
-# titled the piece is right about *what it is* far more often than a VLM is,
-# and Florence-2 in particular hallucinates subjects for small sprites - it was
-# the only captioner most of this corpus had, and it is the least reliable one.
-PROMPT = """Several sources describe the same pixel art image and they
-disagree. Resolve every disagreement by trusting them in this order:
+# resolve disagreements in that order. Which order depends on the artist's
+# align score, because "the artist is right" turns out to be false on average:
+# on the hand-labelled subjects the artist's own words name the subject 0.233
+# of the time, against qwen3-vl's 0.368 and florence2's 0.302 on the same rows.
+# It is only true of the artist text that matches the image - hence
+# ARTIST_GATE below - and it remains true that Florence-2 hallucinates subjects
+# for small sprites, which is why the captioners are ranked among themselves.
+# Below this align score the artist's own words are no better than a coin
+# toss about the subject, and the models beat them. Measured on the
+# hand-labelled subjects (docs/measured.md § 2f): the artist names the subject
+# 0.379 [0.276, 0.483] at or above 0.10 and 0.132 [0.057, 0.226] below, a
+# difference of +0.247 [+0.107, +0.377]. Deliberately not align.GATE (0.068),
+# which does not separate this question at all - 0.132 against 0.133 across it.
+# The artist is demoted, never dropped: a 64-token text tower cannot tell a
+# terse-but-correct title from a misleading one, and *Candle in the Clouds* is
+# the failure in both directions.
+ARTIST_GATE = 0.10
 
-1. What the artist said (title/description). It names what the image actually
+ARTIST_FIRST = """1. What the artist said (title/description). It names what the image actually
    depicts. If it names a subject and a model names a different one, THE
    ARTIST IS RIGHT AND THE MODEL IS WRONG: describe the artist's subject, in
    the artist's words, and drop the model's. It is often terse or jokey and
@@ -73,7 +84,17 @@ disagree. Resolve every disagreement by trusting them in this order:
    source called it "candle flame flicker" was written up as "a white hand
    with a yellow star" because two captioners said so and the artist's three
    words looked thin beside their fluent paragraphs. Three words from the
-   artist beat three paragraphs from the models.
+   artist beat three paragraphs from the models."""
+
+ARTIST_LAST = """1. The models below. What the artist said has been scored against this image
+   and does not match it: it is a devlog line, a pack name, a joke, or it is
+   about a different picture. Use it only for a detail no model mentions, and
+   never let it override a subject a model names."""
+
+PROMPT = """Several sources describe the same pixel art image and they
+disagree. Resolve every disagreement by trusting them in this order:
+
+{artist_rule}
 {sources}
 
 Describe only what the sources support: never invent a detail of your own, and
@@ -464,9 +485,15 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
                     f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
                  + f"\n- {row['n_colors']} distinct colours"
                  + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}")
+        # align has scored the artist's words against the image on every row
+        # that has any (67,907 of 67,907), so this costs a lookup, not a model.
+        acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",
+                          (row["id"],)).fetchone()
+        trusted = blind or acos is None or acos[0] >= ARTIST_GATE
         return PROMPT.format(
             facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
-            sources=sources, source=source_text(None if blind else row))
+            sources=sources, source=source_text(None if blind else row),
+            artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
 
     # every prompt is built here, on this thread, because the sqlite connection
     # belongs to it; only the http call is handed to the pool.

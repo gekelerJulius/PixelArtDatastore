@@ -214,16 +214,6 @@ against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
 0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
 entry 1, which raises the AUC this stage inherits.
 
-## 6. Read the artist's own align score
-
-`attrs` trusts `artist_text` above all four models unconditionally. `align`
-scores source `artist` (23,787 rows) and nobody reads it — *Candle in the
-Clouds* is the failure the docstring already names. Below `GATE`, demote the
-artist below the models rather than dropping it: the measurement that put it on
-top is real, and a 64-token text tower cannot tell a terse-but-correct title
-from a misleading one. One condition in `prompt_for`, mirroring the
-`neighbours` gate three lines above it. Needs its own eval on the GT slice.
-
 ## 7. CapFilt round two: fine-tune the captioner
 
 Once `emb_pixel` sharpens the filter, mine (image, caption) pairs at scale and
