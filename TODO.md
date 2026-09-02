@@ -314,7 +314,19 @@ them as corroboration.
 ---
 
 
-**Ruled out, with numbers:** multi-hypothesis re-rolls (beams, sampling, other
-task tokens), `<OD>` as a candidate proposer, retry loops with exclusion lists,
-adding a fourth captioner, and wd-tagger or joycaption as label sources. See
-[docs/measured.md](docs/measured.md).
+**Ruled out, with numbers** — all in [docs/measured.md](docs/measured.md):
+
+* multi-hypothesis re-rolls (beams, sampling, other task tokens), `<OD>` as a
+  candidate proposer, retry loops with exclusion lists, adding a fourth
+  captioner, wd-tagger or joycaption as label sources (§ 1, § 2).
+* `bench.score_captions` as the fine-grained ruler: it judges with the
+  component it is ranking, resolves nothing below 0.057, and inverts the
+  human read (§ 2b, § 2c). It is now behind `--cosine`.
+* one LLM pass emitting the whole facet schema from the image: 11.2 img/min
+  against 42-97 for a caption, and no better on subject (entry 0).
+* `align.cos` as an arbitrator between captioners, and agreement as a
+  selector: 0.290 and 0.320 against the fixed order's 0.397 (§ 2h).
+* captioning `hf:opengameart` at all: 0.08, and 40% of it has no subject a
+  human can name (§ 2c, entry 11).
+* a model-free vote over neighbour texts: 0.412 precision on a third of
+  images at best, worse than captioning them (§ 2g).
