@@ -38,8 +38,8 @@ def mem(monkeypatch):
     d.commit()
     # every phrase maps to the same unit vector, so cos is a known 1.0
     monkeypatch.setattr(embed, "query_text",
-                        lambda ps: np.tile(np.array([1, 0, 0, 0], np.float32),
-                                           (len(ps), 1)))
+                        lambda ps, model=None: np.tile(
+                            np.array([1, 0, 0, 0], np.float32), (len(ps), 1)))
     return d
 
 

@@ -76,6 +76,36 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
+## 1b. Migrate `align` to `emb_pixel` — every number is measured, nothing is switched
+
+Split out of entry 1 because it is now a defined piece of work rather than a
+question. `emb_pixel`'s text tower is a better verifier on every split measured
+(docs/measured.md § 4b, § 4c), and because `--freeze-image` left the vision
+tower bit-identical it lands in the same space as the 694k stored vectors — no
+re-embed, no invalidated `dupes`/`outliers`/`sheetness` thresholds.
+
+| | base siglip2 | `emb_pixel` |
+|---|---|---|
+| right-vs-wrong caption, pixelgpt | AUC 0.9732 | **0.9950** |
+| right-vs-wrong caption, knownworld | AUC 0.9014 | **0.9238** |
+| does the caption name the subject (florence2) | AUC 0.6469 | **0.7054** |
+| `align.GATE` optimum | 0.068 | **0.109** |
+| `attrs.ARTIST_GATE` optimum | 0.0968 | **0.148** |
+
+**It is one commit and it has four parts, all or none.** `align.MODEL` →
+`"pixel"`; `align.GATE` → 0.109; `attrs.ARTIST_GATE` → 0.148; and `pad align
+--redo` over the corpus, because every stored cosine was computed with the
+other tower and `neighbours`, `attrs` and entry 8 all read them. Half of this
+is worse than none of it.
+
+**The one thing still missing** is `notpix`'s cutoff, calibrated the same way
+against the same right-vs-wrong split. Measure it before the switch, not after.
+
+**Cost:** the `--redo` is the only real one; align is a text forward per
+distinct phrase against stored image vectors, so it is on the order of an hour,
+not a day. **Yardstick:** § 1's overlap-vs-null bands stay monotone on the new
+cosines, and `GATE` still lands where the curve leaves the floor.
+
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot

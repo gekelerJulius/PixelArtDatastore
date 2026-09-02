@@ -58,6 +58,21 @@ import numpy as np
 # curve leaves the floor here.
 GATE = 0.068
 
+# Which text tower turns a phrase into a vector. `emb_image` holds base
+# SigLIP2's *image* vectors and `pad finetune --freeze-image` leaves the vision
+# tower bit-identical, so "pixel" produces text vectors in the same space and
+# needs no re-embed - but every cosine moves, and so does GATE.
+#
+#   tower     pixelgpt AUC / optimum   knownworld AUC / optimum   GATE
+#   siglip2   0.9732 / 0.0583          0.9014 / 0.0732            0.068 (live)
+#   pixel     0.9950 / 0.1183          0.9238 / 0.1089            0.109
+#
+# Switching MODEL means, in one commit: GATE -> 0.109, attrs.ARTIST_GATE ->
+# 0.148 (measured, see there), a `pad align --redo` over the corpus because
+# every stored cos was computed with the other tower, and notpix's cutoff
+# recalibrated the same way - which has NOT been done. docs/measured.md § 4c.
+MODEL = "siglip2"
+
 BOILERPLATE = re.compile(
     r"^\s*(the image (is|shows|depicts|features)|this is|it is)\b[^.]*?\bof\b\s*",
     re.I)
@@ -139,7 +154,7 @@ def run(db, limit=None, where="1", batch=2048, redo=False):
         # one text forward for the whole batch's phrases, and the identical
         # ones (a tagger that found nothing, a repeated title) encoded once
         uniq = sorted({p for _, _, p in want})
-        vecs = dict(zip(uniq, embed.query_text(uniq))) if uniq else {}
+        vecs = dict(zip(uniq, embed.query_text(uniq, MODEL))) if uniq else {}
         q = ",".join("?" * len(chunk))
         img = {r[0]: np.frombuffer(r[1], np.float32) for r in db.execute(
             f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})",

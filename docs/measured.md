@@ -623,6 +623,28 @@ Balanced-accuracy optimum of the same right-vs-wrong split:
 set from the align-score bands in § 2f by a completely different route. On
 `emb_pixel` it becomes ~0.148, and the gate gets much sharper (0.578 → 0.659).
 
+**`align.GATE` recalibrated, on its own question.** § 1's split is right-vs-wrong
+— the image's own ground-truth caption against another image's from the same
+source — not "does it name the subject", and the two optima are not
+interchangeable. Re-running that split reproduces § 1 on the base tower, which
+is the check that the method is the same one:
+
+| eval set | tower | AUC | balanced-accuracy optimum |
+|---|---|---|---|
+| pixelgpt | siglip2 | 0.9732 (§ 1: 0.978) | 0.0583 (§ 1: 0.068) |
+| pixelgpt | `emb_pixel` | **0.9950** | 0.1183 |
+| knownworld | siglip2 | 0.9014 (§ 1: 0.925) | 0.0732 (§ 1: 0.077) |
+| knownworld | `emb_pixel` | **0.9238** | 0.1089 |
+| hf:lpc-4view | siglip2 | 0.9023 | 0.1849 |
+| hf:lpc-4view | `emb_pixel` | **0.9236** | 0.1493 |
+
+Taking the lower of the two original sets, as `GATE` already does, **`GATE` on
+`emb_pixel` is 0.109** against 0.068 today. `align.MODEL` now names the tower so
+the switch is one line — but it is one line plus `GATE` → 0.109,
+`ARTIST_GATE` → 0.148, a `pad align --redo` over the corpus because every
+stored cosine was computed with the other tower, and `notpix`'s cutoff, which
+is still uncalibrated. Half a migration is worse than none.
+
 **These numbers do not recalibrate `align.GATE`.** That constant answers "is
 this caption about this image at all", where AUC is 0.978; the table above
 answers "does it name the subject", which is the hard question and a different
