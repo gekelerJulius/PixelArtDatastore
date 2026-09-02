@@ -190,10 +190,24 @@ facet schema before switching `attrs.MODEL`; the 97 is for a short caption.
 
 It is the only source that works where the vision models cannot read the image
 — human words propagated by embedding proximity — and it runs on 1.7% of the
-corpus, only where everything else has already failed. With 551k human texts in
-the store, kNN label propagation deserves a much larger share. Do it after
-entry 1: its whole mechanism *is* the embedding, so it gains the most from an
-in-domain one. Keep `QUORUM`; it is what stops it inventing subjects.
+corpus, only where everything else has already failed.
+
+**The material is there and it is better than any captioner** (docs/measured.md
+§ 2g): at k=16, 44.9% of images have a neighbour whose own human text names
+their subject, against qwen3-vl's 38.9%, and 89% have a neighbour who wrote
+anything at all. 22.2% have `QUORUM`=3 neighbours naming it.
+
+**The extraction is what is hard.** A vote over shared content words, no model,
+tops out at 0.412 precision on 31.5% of images (quorum 5) and 0.315 on 60%
+(quorum 3) — nowhere better than captioning the image. So the LLM call is doing
+the work, not adding overhead, and a cheaper `keywords()` has to be measured
+against 0.449 rather than against nothing.
+
+**Yardstick:** subject accuracy on the `opus` set for the images the stage
+fires on, against 0.389 for captioning them instead, at a stated cost per
+image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
+above is a property of `emb_image`, and a `--freeze-image` run does not move
+it. Keep `QUORUM`; it is what stops it inventing subjects.
 
 ## 5. `verify-tags`: score the facets, not just the captions
 

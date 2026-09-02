@@ -233,6 +233,25 @@ def raw_text(meta):
     return "\n".join(out)
 
 
+LABELS = set(FIELD_LABEL.values()) | set(SOURCE_FIELDS)
+
+
+def unlabel(text):
+    """Strip raw_text()'s field labels back off.
+
+    The labels exist so the merge prompt can tell a title from a tag list.
+    `artist_text` is supposed to be the artist's words and nothing else, and
+    focus() returns short text verbatim - so 5,782 rows read `title: Pixel Art
+    - Sky TV` and 201 carried two or three labels at once. Entry 10 fixed the
+    label pixelgpt used; this is the same bug for every other source.
+    """
+    out = []
+    for line in text.splitlines():
+        k, _, v = line.partition(": ")
+        out.append(v if k in LABELS and v.strip() else line)
+    return "\n".join(out)
+
+
 def source_text(row):
     """What to put in the prompt's highest-trust slot.
 
@@ -409,7 +428,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
 
     def distil(text):
         if len(text) < FOCUS_MIN:
-            return text
+            return unlabel(text)
         if text not in _focus_memo:
             out = ask(FOCUS_PROMPT.format(text=text), model, schema=None,
                       max_tokens=200).strip()

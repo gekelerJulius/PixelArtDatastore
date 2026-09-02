@@ -43,7 +43,9 @@ def test_short_title_is_kept_verbatim_and_costs_no_call(monkeypatch):
     db = store({"title": "Goblin warrior sprite"})
     seen, out = run(db, monkeypatch)
     assert seen == []
-    assert out == ["title: Goblin warrior sprite"]
+    # verbatim means the artist's words, not raw_text()'s field label: this
+    # used to assert "title: Goblin warrior sprite", which was the bug.
+    assert out == ["Goblin warrior sprite"]
 
 
 def test_long_text_is_distilled(monkeypatch):
@@ -165,3 +167,11 @@ def test_a_low_align_artist_is_demoted_below_the_models(monkeypatch):
         seen.clear()
         list(attrs.run(db))
         assert wanted.splitlines()[0] in seen[0]
+
+
+def test_focus_does_not_store_the_field_label():
+    from pad import attrs
+    assert attrs.unlabel("title: Pixel Art - Sky TV") == "Pixel Art - Sky TV"
+    assert attrs.unlabel("title: Miaku\ndescription: Made in Gimp") == "Miaku\nMade in Gimp"
+    # a colon that is not a label is left alone
+    assert attrs.unlabel("Devlog: week four") == "Devlog: week four"
