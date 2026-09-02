@@ -276,6 +276,30 @@ where the absolute level should not be quoted to three digits. The labels are
 one person's reading, taken from a 128px montage cell, and the abstention rate
 is that person's threshold rather than an objective one.
 
+## 2d. The size-conditional captioner order survives, at one end (2026-09-02)
+
+§ 2b flagged `attrs.rank()` as resting on margins of 0.007 and 0.026 that the
+old eval set could not resolve. Re-asked on the hand-labelled set, split by
+drawn size (native pixels, `max(width,height) / pixel_scale`):
+
+| | <32px, n=86 | ≥32px, n=427 |
+|---|---|---|
+| qwen3-vl | 0.279 | **0.487** |
+| florence2 | 0.279 | 0.330 |
+| joycaption | 0.233 | 0.398 |
+| wd-tagger | 0.070 | 0.185 |
+
+joycaption − florence2 is **+0.068, CI [+0.021, +0.117]** at ≥32px and −0.045,
+CI [−0.140, +0.058] below it. So the flip is real at the big end — `BIG_FIRST`
+putting joycaption above florence2 is now measured, where before it was a
+0.026 margin on a set that could resolve 0.057. The small end is still
+unresolved and `SMALL_FIRST` keeps florence2 first for want of a reason to
+move it, not because the reason was found.
+
+qwen3-vl leads both bands and goes to the top of both lists. Below 32px it only
+ties florence2 (n=86, and every 16-24px sprite in this corpus is hard for
+everything); above, it leads by 0.157.
+
 ## 3. How much of the corpus is training data (2026-09-01)
 
 Counting pairs overstates them badly. Scored against 32 random images each, so

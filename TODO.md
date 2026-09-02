@@ -57,10 +57,12 @@ and the schema-constrained decode is the slow part; 694k rows at 11.2/min is 43
 days. Measured 2026-09-02, `max_tokens` 1500 - at 600 the JSON is truncated
 mid-string and every row fails to parse.
 
-**Then re-ask the questions that were decided with the old ruler.**
-`attrs.rank()`'s size-conditional order and `pipeline.py`'s rejection of
-`qwen3-vl:8b` both rest on margins the old set could not resolve; the new one
-can, and `pad bench caption --set opus` is now the way to ask.
+**`attrs.rank()` has been re-asked and updated** (docs/measured.md § 2d):
+qwen3-vl goes to the top of both lists, and the size condition survives at the
+big end (joycaption over florence2 by +0.068, CI [+0.021, +0.117]) while the
+small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
+untested against the new ruler, but it measured the ollama Q4 path, so it says
+nothing about the deployment we have.
 
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 

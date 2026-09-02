@@ -166,9 +166,22 @@ DESCRIBERS = {
 # human-written, but written about other pictures. neighbors.py only ever
 # writes one where align says no source of this image is grounded, so where
 # it appears at all the models below it have already been caught inventing.
-SMALL_FIRST = ["dataset", "neighbours", "florence2", "wd-tagger",
+# Trust order for the merge, re-measured 2026-09-02 on the 513 hand-labelled
+# subjects (docs/measured.md § 2c), subj@12 with a bootstrap over images:
+#
+#             <32px drawn        >=32px drawn
+#   qwen3-vl  0.279              0.487
+#   florence2 0.279              0.330
+#   joycaption 0.233             0.398
+#   wd-tagger 0.070              0.185
+#
+# The size condition survives its re-measurement, but only at the big end:
+# joycaption - florence2 is +0.068 [+0.021, +0.117] there and -0.045
+# [-0.140, +0.058] below 32px, so small sprites keep florence2 first on a
+# margin that is still not resolved rather than on evidence.
+SMALL_FIRST = ["dataset", "neighbours", "qwen3-vl", "florence2", "wd-tagger",
                "joycaption", "qwen3-vl:8b"]
-BIG_FIRST = ["dataset", "neighbours", "joycaption", "florence2",
+BIG_FIRST = ["dataset", "neighbours", "qwen3-vl", "joycaption", "florence2",
              "qwen3-vl:8b", "wd-tagger"]
 
 # what a source dataset calls the artist's own words, across the sources here
