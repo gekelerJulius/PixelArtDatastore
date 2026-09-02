@@ -258,6 +258,19 @@ def score_captions(cands, truth, family):
     return float((truth[best] == truth).mean()), float((family[best] == family).mean())
 
 
+def _score(cands, truth, fam, coverage, cosine):
+    """The subject metric always; the cosine one only when asked for.
+
+    score_captions() loads SigLIP2's text tower, which is ~1GB of VRAM on a card
+    that one captioner already fills - so the default `pad bench caption` used
+    to OOM against any running caption job. It is also the ruler § 2c replaced,
+    so paying for it by default is paying for the wrong answer.
+    """
+    return ((score_captions(cands, truth, fam) if cosine else ()) +
+            (coverage, score_subjects(cands, truth),
+             score_subjects(cands, truth, BUDGET)))
+
+
 def embedders(db, names, n=EVAL_N, k=10, source="pixelgpt"):
     _, paths, _, fam, cat = evalset(db, n, source=source)
     vs = {}
@@ -274,7 +287,7 @@ def embedders(db, names, n=EVAL_N, k=10, source="pixelgpt"):
             yield "+".join(combo), retrieval(v, cat, k) + retrieval(v, fam, k)
 
 
-def captioners(db, models, n=EVAL_N, source="pixelgpt"):
+def captioners(db, models, n=EVAL_N, source="pixelgpt", cosine=False):
     """Caption the eval set with each model (resumable: reuses stored captions).
 
     A directory eval set has no rows in the db, so its images are captioned in
@@ -286,8 +299,7 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt"):
         for m in models:
             got = list(caption.BACKENDS[m](
                 x for x in map(caption.prepare, paths) if x is not None))
-            yield m, score_captions(got, truth, fam) + (1.0,
-                score_subjects(got, truth), score_subjects(got, truth, BUDGET))
+            yield m, _score(got, truth, fam, 1.0, cosine)
         return
     where = f"id IN ({','.join(map(str, ids))})"
     for m in models:
@@ -302,7 +314,5 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt"):
             "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
             f" ({','.join(map(str, ids))})", (m,)))
         cands = [got.get(i, "") for i in ids]
-        yield m, score_captions(cands, truth, fam) + (
-            sum(map(bool, cands)) / len(ids),
-            score_subjects(cands, truth), score_subjects(cands, truth, BUDGET))
+        yield m, _score(cands, truth, fam, sum(map(bool, cands)) / len(ids), cosine)
 

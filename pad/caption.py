@@ -334,6 +334,12 @@ def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id"):
         f" ORDER BY {order}" + (f" LIMIT {int(limit)}" if limit else ""),
         (backend,),
     ).fetchall()
+    if not rows:
+        return          # nothing pending: don't pay for loading the model to
+                        # find that out. `pad bench` re-runs every captioner
+                        # over a set they have all already seen, and Florence-2
+                        # loading into a card a running caption job already
+                        # fills is an OOM, not a no-op.
     fn = BACKENDS[backend]
     # prepare() is a decode plus a nearest-neighbour upscale per image, and it
     # ran on the thread that was about to sit in model.generate(). Read ahead.

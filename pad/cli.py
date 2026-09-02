@@ -464,17 +464,23 @@ def add_bench(p):
                         " labelled in a captioner's own vocabulary),"
                         " 'pixelgpt', 'lpc', or a directory whose subdirs are"
                         " classes")
+    p.add_argument("--cosine", action="store_true",
+                   help="also report R@1/family judged by SigLIP2's text tower."
+                        " Off by default: it costs ~1GB of VRAM, so it OOMs"
+                        " against a running caption job, and docs/measured.md"
+                        " § 2c is why it is no longer the ruler")
 
 
 def cmd_bench(db, args):
     """Score embedders/captioners on labelled sprites."""
     from . import bench
 
+    kw = {} if args.kind == "embed" else {"cosine": args.cosine}
     fn = bench.embedders if args.kind == "embed" else bench.captioners
     header = ("cat@1  cat-mAP  fam@1  fam-mAP" if args.kind == "embed"
-              else "R@1    fam    coverage  subj   subj@12")
+              else ("R@1    fam    " if args.cosine else "") + "coverage  subj   subj@12")
     print(f"{'model':32} {header}")
-    for name, sc in fn(db, args.models.split(","), args.n, source=args.evalset):
+    for name, sc in fn(db, args.models.split(","), args.n, source=args.evalset, **kw):
         print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
 
 
