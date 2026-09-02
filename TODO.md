@@ -147,12 +147,20 @@ it was the image tower drifting. The vision tensors are bit-identical to the
 base (max abs diff 0.000e+00, verified rather than assumed), so the 694k stored
 `emb_image` vectors are valid and no re-embed is owed.
 
-**What is left before it is deployed, and it is the real work:** every
-threshold on the text side was calibrated against the base tower — `align.GATE`
-(0.068), `attrs.ARTIST_GATE` (0.10), `notpix`'s cutoff, `pad search`. Adopting
-`emb_pixel` for `align` means re-running § 1's band measurement on the new
-tower and re-reading each constant off it. Yardstick: the overlap-vs-null
-curve stays monotone and `GATE` lands where the curve leaves the floor.
+**It is also a better verifier, measured** (§ 4c): separating a caption that
+names the subject from one that does not, AUC 0.6469 → 0.7054 on florence2 and
+0.6525 → 0.6828 on qwen3-vl. That is the fine-grained job `align`, `notpix` and
+entry 5 all do, and raising it is this entry's whole purpose.
+
+**What is left before it is deployed:** every text-side threshold moves with
+the tower. `ARTIST_GATE` is done — 0.0968 on the base tower (an independent
+confirmation of the 0.10 set in § 2f) and 0.1484 on `emb_pixel`, noted in the
+constant's comment. Still owed: `align.GATE`, which answers a different
+question (is this caption about this image at all, AUC 0.978) and needs § 1's
+own right-vs-wrong measurement re-run on the new tower rather than the
+subject-naming split; then `notpix`'s cutoff and `pad search`. Yardstick: the
+overlap-vs-null curve stays monotone and `GATE` lands where it leaves the
+floor.
 
 **Then the pairs it has not seen.** `hf:lpc-4view`'s 56,581 per-image captions
 were added to the store after this run trained (entry 11), so a second

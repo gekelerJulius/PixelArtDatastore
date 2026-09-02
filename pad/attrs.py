@@ -72,6 +72,13 @@ SCHEMA = {
 # The artist is demoted, never dropped: a 64-token text tower cannot tell a
 # terse-but-correct title from a misleading one, and *Candle in the Clouds* is
 # the failure in both directions.
+# 0.10 is for the base SigLIP2 text tower, which is what `align` writes today.
+# A balanced-accuracy sweep on the same split puts its optimum at 0.0968, from
+# a different route than § 2f's bands - so the constant is confirmed twice. On
+# `emb_pixel`'s text tower the same optimum is 0.1484 and the gate separates
+# much better (balanced accuracy 0.578 -> 0.659, docs/measured.md § 4c): change
+# this to 0.148 in the same commit that points `align` at `emb_pixel`, never
+# before.
 ARTIST_GATE = 0.10
 
 ARTIST_FIRST = """1. What the artist said (title/description). It names what the image actually
