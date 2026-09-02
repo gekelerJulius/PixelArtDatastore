@@ -101,9 +101,8 @@ Describe only what the sources support: never invent a detail of your own, and
 never state what the image does *not* contain.
 
 Commit to a subject. The sources will disagree about what the image depicts -
-that is why they are ranked. Take the subject named by the artist; if the
-artist said nothing, take the subject named by the highest-ranked source that
-names one, and write it as a plain statement. Do NOT retreat to "two shapes",
+that is why they are ranked. Take the subject named by the highest-ranked
+source above that names one, and write it as a plain statement. Do NOT retreat to "two shapes",
 "an abstract arrangement" or "several objects" merely because the sources
 disagree: a named subject that turns out wrong is more useful than a
 description of coloured rectangles, which is true of every image here. Only if
@@ -158,9 +157,14 @@ Return JSON:
 # source that does not.
 DESCRIBERS = {
     "dataset": "the caption the source dataset shipped with the image.",
-    "florence2": ("a small, fast captioner. It is the most accurate of these at"
-                  " naming a sprite's subject, but it describes a sheet of"
-                  " several sprites as if it were one of them."),
+    "qwen3-vl": ("a vision-language model run locally on the whole image. The"
+                 " most accurate of these at naming a subject - it names it"
+                 " 0.389 of the time against florence2's 0.299 on hand-labelled"
+                 " sprites - and it says so in few words."),
+    "florence2": ("a small, fast captioner, and the one nearly every image here"
+                  " has. Fluent, and it invents: it describes a sheet of"
+                  " several sprites as if it were one of them, and it will"
+                  " write a confident paragraph about a shape it cannot read."),
     "joycaption": ("a captioner trained on digital art and illustration. Good on"
                    " style, materials and composition; as likely as any to name"
                    " the wrong subject outright."),

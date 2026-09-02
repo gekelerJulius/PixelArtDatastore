@@ -175,3 +175,17 @@ def test_focus_does_not_store_the_field_label():
     assert attrs.unlabel("title: Miaku\ndescription: Made in Gimp") == "Miaku\nMade in Gimp"
     # a colon that is not a label is left alone
     assert attrs.unlabel("Devlog: week four") == "Devlog: week four"
+
+
+def test_the_subject_rule_does_not_contradict_the_demotion():
+    """Both halves of the prompt have to agree about who outranks whom.
+
+    "Take the subject named by the artist" survived the demotion for one
+    commit, so a low-align artist was demoted in the ranking and reinstated
+    two paragraphs later.
+    """
+    from pad import attrs
+    body = attrs.PROMPT.format(artist_rule=attrs.ARTIST_LAST, sources="", facts="",
+                               source="", captions="")
+    assert "subject named by the artist" not in body
+    assert "highest-ranked\nsource above that names one" in body
