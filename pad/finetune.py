@@ -401,10 +401,13 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
             if got is None:
                 continue
             px, ids = got
-            out = model(input_ids=ids["input_ids"].cuda(),
+            # not `out`: that name holds the output directory this function
+            # returns, and shadowing it turned save_pretrained(out) into
+            # save_pretrained(SiglipOutput) after four hours of training.
+            fwd = model(input_ids=ids["input_ids"].cuda(),
                         pixel_values=px["pixel_values"].to("cuda", torch.bfloat16),
                         return_loss=True)
-            out.loss.backward()
+            fwd.loss.backward()
             opt.step()
             sched.step()
             opt.zero_grad(set_to_none=True)
@@ -422,9 +425,9 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
                 else:
                     bad += 1
                     if bad >= patience:
-                        yield done, steps, out.loss.item(), metrics
+                        yield done, steps, fwd.loss.item(), metrics
                         break
-            yield done, steps, out.loss.item(), metrics
+            yield done, steps, fwd.loss.item(), metrics
         else:
             continue
         break

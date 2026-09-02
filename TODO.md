@@ -139,15 +139,23 @@ tower** scores 0.6226 on tags (CI [-0.0055, +0.0012] - indistinguishable from
 base) and still lifts caption AUC to 0.9885 / 0.9880. Tables and the mechanism
 in [docs/measured.md](docs/measured.md) § 4.
 
-**Next run is `pad finetune --freeze-image`, and it is nearly free of risk.**
-The image tower is the only one `emb_image` stores, so freezing it means no
-re-embed of 694k, no invalidated vectors, and no image-to-image threshold to
-recalibrate (`dupes`, `outliers`, `groups.sheetness` never see the change).
-Only align, notpix and search move, and only through the text side. Same 4.5h.
-`train()` now validates on held-out caption AUC *and* tag AUC every 250 steps,
-checkpoints the adapter (32MB, not the 2.2GB merge), early-stops on patience
-and merges the best step by fine grain rather than the last - the first run had
-none of that and cannot say at which step it went wrong.
+**`--freeze-image` is done and it worked** (docs/measured.md § 4b). Caption AUC
+0.9612 → 0.9926 and **fine grain 0.8761 → 0.9156** on the same held-out set —
+the regression is not avoided but reversed, which confirms § 4's reading that
+it was the image tower drifting. The vision tensors are bit-identical to the
+base (max abs diff 0.000e+00, verified rather than assumed), so the 694k stored
+`emb_image` vectors are valid and no re-embed is owed.
+
+**What is left before it is deployed, and it is the real work:** every
+threshold on the text side was calibrated against the base tower — `align.GATE`
+(0.068), `attrs.ARTIST_GATE` (0.10), `notpix`'s cutoff, `pad search`. Adopting
+`emb_pixel` for `align` means re-running § 1's band measurement on the new
+tower and re-reading each constant off it. Yardstick: the overlap-vs-null
+curve stays monotone and `GATE` lands where the curve leaves the floor.
+
+**Then the pairs it has not seen.** `hf:lpc-4view`'s 56,581 per-image captions
+were added to the store after this run trained (entry 11), so a second
+`--freeze-image` epoch has 29% more data on the slice that had none.
 
 **Then, and only then, the image tower.** It needs supervision as fine as the
 detail it must keep (wd-tagger's per-image tags, 694k images at ~12 each), a
