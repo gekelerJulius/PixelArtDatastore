@@ -166,25 +166,25 @@ beat `<MORE_DETAILED_CAPTION>` at half the cost (74ms vs 145ms, lift over null
 accuracy for free — but measured on failures only, so measure it on a random
 sample scored by `align` before changing anything. Hours.
 
-## 3. Let `align` arbitrate, and demote the LLM to phrasing
+## 3. Demote the LLM to phrasing (the arbitration half is ruled out)
 
 `attrs` is the pipeline's bottleneck: one 9GB-model call per image at
-`PARALLEL=1`, ~694k rows pending, on the order of two weeks. It spends that
-budget asking a text model to decide *which source to trust* — a question there
-is already a measured answer to (`align.cos` per source), asked of a model that
-cannot see the image.
+`PARALLEL=1`, ~694k rows pending, on the order of two weeks.
 
-Invert it: `align` picks the winning source, and the LLM only writes the winner
-up into the facet schema. That is a job a 0.6–4B model does, several times
-faster, and it is more correct because trust becomes evidence rather than a
-hunch. Yardstick: facets from the routed version against the current merge on
-the ground-truth slice, `blind=True` as `bench` already does it.
+**The original plan does not work.** It was to have `align` pick the winning
+source and leave the LLM to write it up. Measured (docs/measured.md § 2h),
+picking by `align.cos` scores 0.290 against 0.397 for the fixed order, and
+head-to-head on the pair align actually scores it loses by −0.026, CI [−0.042,
+−0.009]. Picking the most-corroborated caption instead scores 0.320. `align` is
+a good absolute filter and a poor comparator, which is § 1's AUC 0.68-0.76
+showing up as a ranking failure.
 
-There is now a second, independent lever on the same bottleneck: `qwen3-vl`
-(Qwen3-VL-8B) captions at 97 img/min against `qwen-daily`'s 56, scores better
-blind (11/20 vs 8/20) and — unlike `qwen-daily`, which returned `high` on all
-20 — has confidence that tracks its accuracy. Measure it emitting the real
-facet schema before switching `attrs.MODEL`; the 97 is for a short caption.
+**What is left is the real question:** the order is now fixed and measured
+(§ 2d), the artist is gated (§ 2f), so the model is not deciding anything a
+table could not. Does it need to be 35B to write two sentences and fill eleven
+enum fields? Measure a 0.6-4B model against the current merge on the `opus`
+set, `blind=True` as `bench` already does it. Yardstick: subject accuracy no
+worse, at a stated calls/min. That is the whole two weeks.
 
 ## 4. Promote `neighbours` from last resort to a primary source
 
