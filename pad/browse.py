@@ -6,6 +6,11 @@ corpus grid, the labels the models produced, the sprite sheets, the recorded
 duplicates, the outlier ranking, and what the ingest filter threw away — plus a per-image detail page
 that explains its outlier score axis by axis.
 
+`/label` is the one view that writes rather than reads: one image at a time
+against every caption anyone wrote about it, keystrokes on the wrong ones, and
+the result is the hand-labelled ruler entry 14 is about (`verdicts`, and typed
+subjects as `captions.model='gt-human'`).
+
 stdlib http.server on purpose: this is a debug tool for one person on one
 machine, and a web framework would be a dependency and a deploy story for a
 page that is two SQL queries and an <img> grid.
@@ -95,7 +100,8 @@ def nav(here=""):
     """The top-level views, as tabs. One definition, so they cannot drift."""
     return '<span class="tabs">' + "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
-        for u, n in (("/", "overview"), ("/images", "images"), ("/labels", "labels"),
+        for u, n in (("/", "overview"), ("/images", "images"), ("/label", "label"),
+                     ("/labels", "labels"),
                      ("/groups", "sheets"), ("/dupes", "dupes"), ("/outliers", "outliers"),
                      ("/rejects", "rejects"))) + "</span>"
 
@@ -502,6 +508,13 @@ class H(BaseHTTPRequestHandler):
                 clear_caches()
             if parts[0] == "avg.png":
                 return self._send(avg_png(), "image/png")
+            if parts[0] == "label" and len(parts) > 1:
+                only = (args.get("only") or [""])[0]
+                skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                items = (label_details([int(only)]) if only.isdigit() else
+                         label_items(int((args.get("n") or ["10"])[0]), skip)
+                         if parts[1] == "queue.json" else label_stats())
+                return self._send(json.dumps(items).encode(), "application/json")
             if parts[0] == "pending.json":
                 return self._send(json.dumps(pending_counts()).encode(),
                                   "application/json")
@@ -526,10 +539,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(blob, "image/png") if blob else self.send_error(404)
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
-            if parts[0] not in ("", "images", "labels", "groups", "outliers",
+            if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
                                 "rejects", "dupes", "i"):
                 return self.send_error(404)
-            body = (outlier_view(args) if parts[0] == "outliers" else
+            body = (label_view() if parts[0] == "label" else
+                    outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
                     labels_view(args) if parts[0] == "labels" else
@@ -543,6 +557,14 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         args = urllib.parse.parse_qs(u.query)
+        if u.path in ("/label/save", "/label/undo"):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            try:
+                (label_save(body) if u.path.endswith("save")
+                 else label_undo(int(body["id"])))
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok", "text/plain")
         if u.path != "/reject" or not (args.get("id") or [""])[0].isdigit():
             return self.send_error(404)
         try:
@@ -612,7 +634,11 @@ _cid = iter(range(1, 10**6))
 
 
 def head(title):
-    return (f"<title>{e(title)}</title><style>{CSS}{DASH_CSS}</style>"
+    # the viewport tag is for /label, which is used from a phone; every other
+    # view is a wide table and only gains from not being scaled to 980px either
+    return (f"<title>{e(title)}</title>"
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<style>{CSS}{DASH_CSS}</style>"
             f'<script src="{CHARTJS}"></script><script>if(window.Chart){{'
             "Chart.defaults.color='#8b90a0';Chart.defaults.borderColor='#262932';"
             "Chart.defaults.font.family='system-ui,sans-serif';"
@@ -991,6 +1017,464 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 {chart(f"pixelgpt taxonomy families (1 in {SAMPLE})", bars([str(r[0])[3:] for r in fam],
        [r[1] for r in fam], PAL[6], horizontal=True), h=240) if fam else ""}
 </div>"""
+
+
+# --------------------------------------------------------------- labelling
+
+# The proposals, in the order they are shown. Short first, so the eye lands on
+# something readable: this is not a ranking of the models, it is how long each
+# one takes to read. 'title' is the author's own words (artist_text, or the raw
+# meta title when the focus pass has not run).
+PROPOSERS = ["title", "dataset", "qwen3-vl", "merged", "joycaption",
+             "wd-tagger", "florence2"]
+QUEUE_N = 400
+# ids verdicted in this process. label_queue() is one 1.5M-row scan, so it is
+# cached for the process and this is what keeps the cached list honest.
+JUDGED = set()
+
+
+@lru_cache(maxsize=1)
+def label_queue():
+    """Unjudged image ids, in the § 2c draw order, round-robin over sources.
+
+    The same deterministic hash the montage sampling used
+    (docs/measured.md, "Growing the hand-labelled set"), so labels written here
+    extend the existing 826 instead of forming a second sample with its own
+    weighting.
+
+    Restricted to images carrying a third caption beyond the two every image
+    has: a verdict on a row whose only proposals are florence2 and wd-tagger
+    scores nothing anyone is arguing about, and the qwen3-vl pass is filling
+    that in as it runs. That is a bias towards the slices entry 0 has reached,
+    and it is the point.
+    """
+    return [r[0] for r in q(
+        "WITH multi AS (SELECT image_id FROM captions WHERE model NOT LIKE 'gt-%'"
+        "                GROUP BY image_id HAVING count(*) >= 3),"
+        "     cand AS (SELECT i.id, ROW_NUMBER() OVER (PARTITION BY i.source"
+        "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
+        "                FROM images i JOIN multi m ON m.image_id = i.id"
+        "               WHERE i.clean_path IS NOT NULL AND NOT EXISTS"
+        "                     (SELECT 1 FROM verdicts v WHERE v.image_id = i.id))"
+        " SELECT id FROM cand ORDER BY rn, id LIMIT ?", (QUEUE_N,))]
+
+
+def label_items(n=10, skip=()):
+    """The next `n` images to judge, with every proposal about each."""
+    def take():
+        return [i for i in label_queue()
+                if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
+    ids = take()
+    if len(ids) < n:                      # the cached list is spent
+        label_queue.cache_clear()
+        ids = take()
+    return label_details(ids)
+
+
+def label_details(ids):
+    """Everything the /label view shows about `ids`, in that order."""
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    caps = {}
+    for c in q(f"SELECT image_id, model, text FROM captions"
+               f" WHERE image_id IN ({ph}) AND model NOT LIKE 'gt-%'", ids):
+        caps.setdefault(c[0], []).append((c[1], c[2]))
+    items = []
+    for r in q(f"SELECT id, source, width, height, native_w, native_h, meta,"
+               f" artist_text FROM images WHERE id IN ({ph})", ids):
+        meta = json.loads(r["meta"] or "{}")
+        title = r["artist_text"] or meta.get("title") or ""
+        props = caps.get(r["id"], []) + ([("title", title)] if title.strip() else [])
+        props.sort(key=lambda p: (PROPOSERS.index(p[0]) if p[0] in PROPOSERS
+                                  else len(PROPOSERS), p[0]))
+        # two sources that wrote the same words are one thing to read and one
+        # decision: most scrapers stamp `description` with the title verbatim
+        # (§ 7), and `dataset` is often that same string again. The verdict
+        # still lands on every model behind the line.
+        seen = {}
+        for m, t in props:
+            seen.setdefault(" ".join(t.lower().split()), []).append((m, t))
+        items.append({
+            "id": r["id"], "source": r["source"],
+            "size": f'{r["native_w"] or r["width"]}x{r["native_h"] or r["height"]}',
+            "props": [{"models": [m for m, _ in g], "text": g[0][1]}
+                      for g in seen.values()],
+        })
+    # the id order of the IN clause is not the queue order, and the queue order
+    # is the sample
+    items.sort(key=lambda it: ids.index(it["id"]))
+    return items
+
+
+def label_save(d):
+    """Write one image's verdicts (and the typed subject, when there is one)."""
+    db = dbmod.connect()
+    id_, now = int(d["id"]), time.time()
+    wrong = set(d.get("wrong") or [])
+    rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
+    if d.get("notpix"):
+        rows.append((id_, "is_pixel_art", 0, now))
+    db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                   " VALUES (?,?,?,?)", rows)
+    text = (d.get("text") or "").strip()
+    if text:
+        db.execute("INSERT OR REPLACE INTO captions(image_id, model, text, created_at)"
+                   " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
+    db.commit()
+    JUDGED.add(id_)
+    return True
+
+
+def label_undo(id_):
+    db = dbmod.connect()
+    db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
+    db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'", (id_,))
+    db.commit()
+    JUDGED.discard(int(id_))
+    return True
+
+
+def label_stats():
+    """The live tally: per-model human accuracy, and how much ruler exists."""
+    from . import bench
+    db = dbmod.connect()
+    n = db.execute("SELECT count(DISTINCT image_id) FROM verdicts").fetchone()[0]
+    gt = db.execute("SELECT count(*) FROM captions WHERE model IN"
+                    " ('gt-opus','gt-human')").fetchone()[0]
+    return {"images": n, "gt": gt,
+            "models": [{"model": m, "acc": a, "ci": c, "n": k}
+                       for m, a, c, k in bench.verdicts(db)]}
+
+
+LABEL_CSS = """
+.lab{display:flex;gap:22px;align-items:flex-start;margin-top:10px}
+.pane{flex:0 0 auto;text-align:center;position:relative;touch-action:pan-y}
+/* width/height, not max-*: the subject is a 24px sprite as often as a 512px
+   one, and constraining only the maximum showed the small ones at 24 physical
+   pixels - unreadable, and the whole job is reading them. object-fit keeps the
+   aspect, image-rendering keeps the pixels. */
+#shot{width:min(52vw,760px);height:76vh;object-fit:contain;image-rendering:pixelated;
+  background:repeating-conic-gradient(#2c2f36 0 25%,#24262c 0 50%) 0 0/24px 24px;
+  border-radius:6px}
+#ghost{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font:bold 84px system-ui;opacity:0;pointer-events:none;text-shadow:0 2px 14px #000}
+.side{flex:1 1 380px;min-width:340px;max-width:44em}
+.p{position:relative;display:flex;gap:9px;background:#1d1f25;border:1px solid #2a2d35;border-left:3px solid
+  #3ecf8e;border-radius:6px;padding:7px 9px;margin-bottom:7px;cursor:pointer;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.p.bad{border-left-color:#e05561;background:#241b1d;color:#7d7f88}
+.p.bad .t{text-decoration:line-through}
+.p .k{flex:0 0 auto;width:18px;height:18px;line-height:18px;text-align:center;
+  border-radius:4px;background:#2c2f39;color:#9aa;font:11px monospace}
+.p.bad .k{background:#5a2c33;color:#ffb} .p b{color:#8b90a0;font-weight:normal;font-size:11px}
+/* 44em is about 30 lines at phone width, and the 99.9th percentile caption in
+   the store is 982 characters - roughly 25. So the cut is for the genuine
+   monster only (the longest is 1,275) and everything else reads in full;
+   a caption you have to expand to read is a caption judged on half of itself.
+   Sampled 1 in 97 over the non-gt captions, 2026-09-02. */
+/* a caption is not always words: 8.7k florence2 rows carry a 121-character
+   <pad> run, and any url in a post title is unbreakable too. Without this one
+   of them widens the card past the viewport and the whole page scrolls
+   sideways. */
+.p .t{display:block;max-height:44em;overflow:hidden;overflow-wrap:anywhere}
+/* A cut with no mark reads as a caption that simply ended there. */
+.p.clip .t{-webkit-mask-image:linear-gradient(#000 62%,transparent);
+  mask-image:linear-gradient(#000 62%,transparent)}
+.p.open .t{max-height:none;-webkit-mask-image:none;mask-image:none}
+/* the cut needs a way past it that is not the tap that marks the caption
+   wrong - on a phone those are the same pixel, so the opener is its own
+   target, sized for a thumb. */
+.more{display:none;position:absolute;right:4px;bottom:2px;padding:5px 10px;
+  border-radius:6px;background:#262932;color:#9aa;font-size:11px;
+  touch-action:manipulation}
+.p.clip .more,.p.open .more{display:block}
+.more::after{content:'more ⌄'} .p.open .more::after{content:'less ⌃'}
+.w{border-radius:3px} body.compose .w:hover,body.compose .w:active{background:#3a5f7a;cursor:pointer}
+#subj{width:100%;font-size:16px;padding:9px;margin-top:4px}
+#hint{color:#888;font-size:12px;margin:4px 0 10px}
+#hint b{color:#ffb454}
+.keys{color:#777;font-size:12px;margin-top:14px;line-height:1.9}
+kbd{background:#22242b;border:1px solid #3a3d47;border-bottom-width:2px;
+  border-radius:4px;padding:1px 5px;font:11px monospace;color:#bbb}
+#tally td{padding:1px 10px 1px 0;font-size:12px}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#2a2d35;
+  border:1px solid #3a3d47;border-radius:6px;padding:7px 14px;opacity:0;
+  transition:opacity .2s;pointer-events:none;z-index:9}
+#toast.on{opacity:1}
+.sub{color:#8b90a0;font-size:12px}
+
+/* the touch bar: hidden on a desktop, where the keys are faster and the
+   buttons would only be a second way to say the same thing. */
+.actbar{display:none}
+.actbar button{flex:1;font:15px system-ui;color:#ddd;background:#22242b;
+  border:1px solid #3a3d47;border-radius:9px;padding:13px 6px;touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent}
+.actbar button:active{background:#31343d}
+.actbar .big{font-size:17px;font-weight:600;padding:16px 6px}
+.actbar .yes{background:#1e4634;border-color:#2c6b4f;color:#8ff0c0}
+.actbar .no{background:#43222a;border-color:#6b3340;color:#ffb3bb}
+.actbar .row{display:flex;gap:8px}
+
+@media (max-width: 900px) {
+  body{padding:8px 8px calc(150px + env(safe-area-inset-bottom))}
+  .lab{flex-direction:column;gap:8px}
+  /* the deck stays put while the captions scroll under it: on a phone the
+     list is taller than the screen, and judging a caption you cannot see the
+     image for is how a bad label gets written. */
+  .pane{width:100%;position:sticky;top:0;z-index:4;background:#15161a;
+    padding-bottom:6px}
+  #meta{margin-bottom:6px}
+  #shot{width:100%;height:34vh}
+  .side{min-width:0;width:100%;max-width:none}
+  .p{padding:11px 12px;font-size:14px} .p .k{width:22px;height:22px;line-height:22px}
+  .keys{display:none}
+  .actbar{display:flex;flex-direction:column;gap:8px;position:fixed;left:0;right:0;
+    bottom:0;z-index:6;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+    background:#15161af2;border-top:1px solid #2a2d35}
+}
+"""
+
+LABEL_JS = r"""
+let Q = [], cur = null, wrong = new Set(), skipped = [], last = null,
+    sess = 0, t0 = 0, pre = new Image();
+
+const $ = s => document.querySelector(s);
+const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
+                     clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
+
+async function fill() {
+  if (Q.length > 3) return;
+  const r = await fetch('/label/queue.json?n=12&skip=' + skipped.join(','));
+  const got = await r.json();
+  const have = new Set(Q.map(i => i.id));
+  Q.push(...got.filter(i => !have.has(i.id)));
+}
+
+function render() {
+  cur = Q[0];
+  if (!cur) { $('#side').innerHTML = '<h3>queue empty</h3><p>Nothing left that has a '
+      + 'third caption to judge. Let the captioner pass run, then reload.'; return; }
+  wrong.clear();
+  $('#shot').src = '/f/' + cur.id + '?clean=1';
+  $('#meta').innerHTML = '<a href="/i/' + cur.id + '" target="_blank">#' + cur.id
+    + '</a> &middot; ' + cur.source + ' &middot; ' + cur.size;
+  $('#props').innerHTML = cur.props.map((p, i) =>
+    '<div class="p" data-i="' + i + '"><span class="k">' + (i + 1) + '</span><span>'
+    + '<b>' + p.models.join(' &middot; ') + '</b><span class="t">'
+    + esc(p.text).replace(/[A-Za-z][A-Za-z0-9\-\']*/g, w => '<span class="w">' + w + '</span>')
+    + '</span></span><span class="more"></span></div>').join('');
+  $('#subj').value = '';
+  requestAnimationFrame(reclip);
+  compose(false);
+  hint();
+  if (Q[1]) pre.src = '/f/' + Q[1].id + '?clean=1';   // the next image, decoded already
+}
+
+// Which cards are cut, and so need their opener. Measured rather than
+// guessed, and measured again on every event that rewraps the text: reading it
+// once inside render() reported three-line cards that later wrapped to five,
+// so the longest captions were the only ones that ever got the chip.
+function reclip() {
+  document.querySelectorAll('.p .t').forEach(
+    t => t.closest('.p').classList.toggle('clip', t.scrollHeight > t.clientHeight + 2));
+}
+addEventListener('resize', reclip);
+addEventListener('load', reclip);
+
+// Tapping a caption means "this one is wrong"; tapping a *word* means "that is
+// the subject". Both are the same pixel, so the second only exists while a
+// subject is being written - which on a phone is the only way to have both.
+function compose(on) {
+  document.body.classList.toggle('compose', on);
+  if (on) $('#subj').focus();
+}
+
+function hint() {
+  const all = cur && wrong.size === cur.props.length;
+  $('#hint').innerHTML = all
+    ? '<b>every proposal wrong</b> — type the subject, or tap the right words above.'
+    : (wrong.size ? wrong.size + ' marked wrong — ' : '')
+      + 'swipe right (or <kbd>enter</kbd>) to accept the rest.';
+  if (all) compose(true);
+}
+
+function mark(i) {
+  wrong.has(i) ? wrong.delete(i) : wrong.add(i);
+  $('.p[data-i="' + i + '"]').classList.toggle('bad', wrong.has(i));
+  hint();
+}
+const models = ps => ps.reduce((a, p) => a.concat(p.models), []);
+
+async function commit(extra) {
+  if (!cur) return;
+  const text = $('#subj').value.trim();
+  // every proposal wrong and nothing typed is not a verdict, it is an image
+  // with no label at all - which is the one thing this queue must not produce.
+  if (!text && !extra && wrong.size === cur.props.length) { hint(); return; }
+  const body = Object.assign(
+    { id: cur.id, shown: models(cur.props), text,
+      wrong: models([...wrong].map(i => cur.props[i])) }, extra || {});
+  last = cur.id; Q.shift(); sess++; t0 = t0 || Date.now();
+  render();
+  // fill() only *after* the verdict is written: the queue is "images with no
+  // verdict row", so topping up first hands back the image just judged and it
+  // comes round again a few cards later. render() is already done, so the wait
+  // is invisible - there are ~11 cards left to work through.
+  await fetch('/label/save', { method: 'POST', body: JSON.stringify(body) });
+  fill();
+  tally();
+}
+
+async function tally() {
+  const s = await (await fetch('/label/stats.json')).json();
+  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
+    + s.images.toLocaleString() + ' judged · ' + s.gt.toLocaleString() + ' subjects';
+  $('#tally').innerHTML = s.models.map(m =>
+    '<tr><td>' + m.model + '</td><td>' + m.acc.toFixed(3) + ' &plusmn; '
+    + m.ci.toFixed(3) + '</td><td>n=' + m.n + '</td></tr>').join('');
+}
+
+// One table, two input methods: every key and every button names an action
+// here, so the phone cannot drift from the keyboard.
+const ACT = {
+  accept: () => commit(),
+  allwrong: () => {                          // twice takes it back
+    const all = wrong.size === cur.props.length;
+    cur.props.forEach((p, i) => { if (all === wrong.has(i)) mark(i); });
+  },
+  edit: () => compose(true),
+  skip: () => { skipped.push(cur.id); Q.shift(); render(); fill(); },
+  notpix: () => { toast('marked: not pixel art'); commit({ notpix: true }); },
+  // the one action here that takes a row out of the corpus, and on a phone it
+  // sits a thumb-width from `skip` - hence the confirm the keyboard also gets.
+  retire: () => {
+    if (!cur || !confirm('Reject #' + cur.id + ' as manual_review?')) return;
+    fetch('/reject?id=' + cur.id, { method: 'POST' })      // same ordering as commit()
+      .then(() => { toast('rejected: manual_review — `pad restore` reverses it');
+                    fill(); });
+    Q.shift(); render();
+  },
+  undo: () => {
+    if (!last) return toast('nothing to undo');
+    fetch('/label/undo', { method: 'POST', body: JSON.stringify({ id: last }) })
+      .then(() => { toast('undone'); sess = Math.max(0, sess - 1); tally(); });
+    fetch('/label/queue.json?n=1&only=' + last).then(r => r.json())
+      .then(it => { Q.unshift(...it); last = null; render(); });
+  },
+};
+const KEYS = { a: 'allwrong', e: 'edit', '/': 'edit', s: 'skip', n: 'notpix',
+               u: 'undo', X: 'retire' };
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
+  const w = document.body.classList.contains('compose') && e.target.closest('.w');
+  if (w) { const s = $('#subj'); s.value = (s.value + ' ' + w.textContent).trim();
+           return s.focus(); }
+  const p = e.target.closest('.p');
+  if (!p) return;
+  if (e.target.closest('.more')) return p.classList.toggle('open');
+  mark(+p.dataset.i);
+});
+$('#subj').addEventListener('focus', () => compose(true));
+
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const typing = document.activeElement === $('#subj');
+  if (e.key === 'Enter') { e.preventDefault(); $('#subj').blur(); return commit(); }
+  if (typing) { if (e.key === 'Escape') $('#subj').blur(); return; }
+  if (!cur) return;
+  if (e.key >= '1' && e.key <= '9' && cur.props[+e.key - 1]) return mark(+e.key - 1);
+  if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
+});
+
+// The deck: a swipe on the image decides, a tap on the list below marks. Only
+// the image drags, so the captions still scroll - which is why the gesture is
+// not on the document, and why a mostly-vertical move hands control straight
+// back to the browser.
+const pane = $('#pane'), ghost = $('#ghost');
+let sx = 0, sy = 0, live = false;
+const THROW = 65;
+
+function slide(dx) {
+  pane.style.transition = dx ? 'none' : 'transform .18s';
+  pane.style.transform = dx ? 'translateX(' + dx + 'px) rotate(' + dx / 45 + 'deg)' : '';
+  ghost.textContent = dx > 0 ? '✓' : '✕';
+  ghost.style.color = dx > 0 ? '#8ff0c0' : '#ffb3bb';
+  ghost.style.opacity = Math.min(1, Math.abs(dx) / 90);
+}
+
+pane.addEventListener('touchstart', e => {
+  sx = e.touches[0].clientX; sy = e.touches[0].clientY; live = true;
+}, { passive: true });
+
+pane.addEventListener('touchmove', e => {
+  if (!live) return;
+  const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+  if (Math.abs(dy) > Math.abs(dx)) { live = false; slide(0); return; }  // a scroll
+  e.preventDefault();
+  slide(dx);
+}, { passive: false });
+
+pane.addEventListener('touchend', e => {
+  if (!live) return;
+  live = false;
+  const dx = e.changedTouches[0].clientX - sx;
+  slide(0);
+  if (dx > THROW) ACT.accept();
+  else if (dx < -THROW) ACT.allwrong();
+}, { passive: true });
+
+fill().then(() => { render(); tally(); });
+"""
+
+
+def label_view():
+    return f"""{head("pad label")}<style>{LABEL_CSS}</style>{nav("/label")}
+<span id="bar" class="sub">loading…</span>
+<div class="lab">
+  <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>
+  <div class="side" id="side">
+    <div class="sub" id="meta"></div>
+    <div id="props"></div>
+    <div id="hint"></div>
+    <input id="subj" placeholder="subject — only needed when every proposal is wrong"
+           autocomplete="off" autocapitalize="off" spellcheck="false"
+           enterkeyhint="done" inputmode="text">
+    <div class="keys">
+      <kbd>1</kbd>…<kbd>9</kbd> mark that one <em>wrong</em> &middot;
+      <kbd>a</kbd> all wrong &middot; <kbd>enter</kbd> accept the rest &middot;
+      <kbd>e</kbd> type a subject, then click a word to add it<br>
+      <kbd>n</kbd> not pixel art &middot; <kbd>s</kbd> skip &middot;
+      <kbd>u</kbd> undo &middot; <kbd>shift</kbd>+<kbd>X</kbd> reject as
+      <code>manual_review</code> &mdash; ambiguous or bad, judge nothing about it
+      <table id="tally"></table>
+      <p class="hint" style="font-size:12px">Verdicts are per caption, so a
+      captioner's accuracy here is measured directly instead of through
+      <code>subject_hit</code>'s word match, and caption length cannot buy it a
+      point. A typed subject is what a <em>future</em> captioner gets scored
+      against, which is why the all-wrong case insists on one.</p>
+    </div>
+  </div>
+</div>
+<div class="actbar">
+  <div class="row">
+    <button data-act="edit">write subject</button>
+    <button data-act="notpix">not pixel art</button>
+    <button data-act="skip">skip</button>
+    <button data-act="retire">reject</button>
+    <button data-act="undo">undo</button>
+  </div>
+  <div class="row">
+    <button class="big no" data-act="allwrong">&#10005;&nbsp; all wrong</button>
+    <button class="big yes" data-act="accept">&#10003;&nbsp; accept</button>
+  </div>
+</div>
+<div id="toast"></div>
+<script>{LABEL_JS}</script>"""
 
 
 # a Hamming distance is a duplicate when it is small, a cosine when it is

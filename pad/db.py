@@ -2,6 +2,7 @@
 import contextlib
 import os
 import sqlite3
+import zlib
 from pathlib import Path
 
 import sqlite_vec
@@ -94,6 +95,22 @@ CREATE TABLE IF NOT EXISTS captions (
 -- had no index to use and scanned every caption in the table
 CREATE INDEX IF NOT EXISTS idx_cap_model ON captions(model, image_id);
 
+-- One human verdict per (image, proposal): did this captioner name the
+-- subject of this image? The direct form of what `bench.subject_hit` estimates
+-- through a word-match against a written label - one keystroke per *wrong*
+-- caption instead of a phrase per image, and immune to the length effect that
+-- forced BUDGET. `model` is a captioner, 'title' for the author's own words,
+-- or 'is_pixel_art' (ok=0: a human says this is not pixel art - entry 13 wants
+-- a few hundred of those, and retiring them instead would cost the id and the
+-- embedding that a precision measurement needs).
+CREATE TABLE IF NOT EXISTS verdicts (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    model    TEXT NOT NULL,
+    ok       INTEGER NOT NULL,
+    at       REAL NOT NULL,
+    PRIMARY KEY (image_id, model)
+);
+
 CREATE TABLE IF NOT EXISTS groups (
     id   INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,        -- 'animation' | 'sheet' | 'variant'
@@ -111,6 +128,13 @@ CREATE TABLE IF NOT EXISTS rejects (
     meta    TEXT,
     at      REAL NOT NULL
 );
+
+-- every url the scraper has already considered, so a re-run resumes instead of
+-- re-downloading. Here rather than in scrape.py, where it was created on the
+-- first harvest() call: `pad status` counts it on a store that has never
+-- scraped, and a dashboard must not fall over on an empty corpus.
+CREATE TABLE IF NOT EXISTS seen (
+    url TEXT PRIMARY KEY, source TEXT, image_id INTEGER, at REAL);
 
 -- per-image colour/structure statistics, for outlier review. One nullable row
 -- per image: a row with NULLs means "measured and failed", so it is not retried.
@@ -204,6 +228,21 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 """
 
 
+# Columns added after the first store was built. See the ALTER loop below.
+ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
+                 ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
+                 ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
+                 ("images", "setting TEXT"), ("images", "mood TEXT"),
+                 ("images", "characters TEXT"), ("images", "items TEXT"),
+                 ("images", "scenery TEXT"))
+
+# Whatever the DDL in this file currently says, as one number. Editing SCHEMA,
+# VIEWS or ADDED_COLUMNS changes it, which is what makes the migration run
+# again; nothing has to be bumped by hand. Masked to fit sqlite's signed 32-bit
+# user_version.
+SCHEMA_VERSION = zlib.crc32(
+    (SCHEMA + VIEWS + repr(ADDED_COLUMNS)).encode()) & 0x7FFFFFFF
+
 _schema_done = set()
 
 
@@ -231,17 +270,21 @@ def connect(path=DB_PATH):
     # viewer opens one per query. The schema cannot change under a live process.
     # ...but every ":memory:" connection is its own empty database, so caching
     # on that name hands the second one a db with no tables in it.
-    if path == ":memory:" or path not in _schema_done:
+    #
+    # user_version, not just the per-process set: DROP VIEW and the ALTERs are
+    # *writes*, so every new process took the write lock on a file four writers
+    # share, and the test suite caught it doing so - "database is locked" out of
+    # connect() itself, before the caller had asked for anything. The version is
+    # a fingerprint of the DDL below, so it re-runs exactly when this file
+    # changes and never on the strength of someone remembering to bump it.
+    if path == ":memory:" or (path not in _schema_done
+                              and db.execute("PRAGMA user_version").fetchone()[0]
+                              != SCHEMA_VERSION):
         db.executescript(SCHEMA)
         # CREATE IF NOT EXISTS never adds a column to a table that already
         # exists, so columns added after a store was built need this. One line
         # per column, forever; it is cheaper than a migration framework.
-        for table, col in (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
-                           ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
-                           ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
-                           ("images", "setting TEXT"), ("images", "mood TEXT"),
-                           ("images", "characters TEXT"), ("images", "items TEXT"),
-                           ("images", "scenery TEXT")):
+        for table, col in ADDED_COLUMNS:
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         db.execute("DROP VIEW IF EXISTS image_tags")
@@ -251,7 +294,9 @@ def connect(path=DB_PATH):
                    " WHERE sheet IS NULL")
         db.execute("CREATE INDEX IF NOT EXISTS idx_unfocused ON images(id)"
                    " WHERE artist_text IS NULL")
-        _schema_done.add(path)
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        db.commit()
+    _schema_done.add(path)
     return db
 
 

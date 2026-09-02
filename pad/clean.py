@@ -240,7 +240,12 @@ def run(db, limit=None, where="1", root=None):
             (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
              info["true_colors"], info["true_palette"], info["was_lossy"], id_))
         if info["was_lossy"] or info["scale"] > 1:
-            embed.forget(db, id_)   # the file it was embedded from is gone
+            # the file it was embedded from is gone - and so is everything
+            # else measured off those pixels: `stats` was computed from them
+            # and the `align` cosines were scored against the vector this drops.
+            embed.forget(db, id_)
+            db.execute("DELETE FROM stats WHERE image_id=?", (id_,))
+            db.execute("DELETE FROM align WHERE image_id=?", (id_,))
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout
         yield id_, info, None

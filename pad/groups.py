@@ -470,22 +470,15 @@ def run(db, limit=None, where="1", redo=False):
         yield row["id"], len(split(db, row, a, grid))
 
 
-def _components(pairs):
-    """{root: [ids]} for every connected group of more than one id."""
-    from .dupes import components      # streaming union-find, see its docstring
-
-    return components(pairs)
-
-
 def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):
     """Group images similar enough to be related but not similar enough to be
     duplicates — the same character from another angle, another frame, or in
     another palette."""
-    from . import dupes
+    from . import dupes      # streaming union-find, see components' docstring
 
     # a generator, not a list: at lo=0.80 the pair count is far past what fits
-    return _components((a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
-                       if s < hi)
+    return dupes.components((a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
+                            if s < hi)
 
 
 def record(db, clusters, kind):

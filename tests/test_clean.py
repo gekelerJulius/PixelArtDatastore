@@ -128,6 +128,10 @@ def test_pool_run(tmp):
     d.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, clean_path TEXT,"
               " native_w INT, native_h INT, true_colors INT, true_palette TEXT, was_lossy INT)")
     d.execute("CREATE TABLE emb_image (image_id INT)")
+    # a re-clean invalidates what was measured off the old pixels, so run()
+    # touches these two as well as the vector tables
+    d.execute("CREATE TABLE stats (image_id INT)")
+    d.execute("CREATE TABLE align (image_id INT)")
     for i in range(5):
         p = os.path.join(tmp, f"{i}.png")
         I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)

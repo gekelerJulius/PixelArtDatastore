@@ -343,20 +343,7 @@ def ask(prompt, model=MODEL, host=LLM, schema=SCHEMA, max_tokens=600):
     }).encode()
     req = urllib.request.Request(f"{host}/chat/completions", body,
                                  {"Content-Type": "application/json"})
-    # llama-swap answers 502 for the whole time it takes to load a model rather
-    # than holding the request, and attrs unloads at the end of every chunk - so
-    # the first call of each chunk lands in that window and a whole chunk of 30
-    # came back 502. 60s was not enough to cover the load; a real outage still
-    # raises, and the row then stays pending like any other failure.
-    for wait in (120, 0):
-        try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                out = json.loads(r.read())["choices"][0]["message"]["content"]
-            break
-        except urllib.error.HTTPError as e:
-            if e.code != 502 or not wait:
-                raise
-            time.sleep(wait)
+    out = json.loads(util.urlopen_retry(req))["choices"][0]["message"]["content"]
     return json.loads(out) if schema else out
 
 
@@ -453,7 +440,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
     covers 256 sprites in this chunk costs one call and one executemany.
     """
     rows = db.execute(
-        f"SELECT id, meta FROM images WHERE ({where}) AND meta IS NOT NULL"
+        f"SELECT id, meta FROM images i WHERE ({where}) AND meta IS NOT NULL"
         + ("" if redo else " AND artist_text IS NULL")
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
@@ -553,22 +540,28 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
     # belongs to it; only the http call is handed to the pool.
     prompts = [prompt_for(row) for row in rows]
     asker = _attempt(lambda p: ask(p, model))
-    for row, (a, err) in zip(rows, util.tmap(asker, prompts, workers)):
-        if err is not None:
-            yield row["id"], None, err
-            continue
-        db.execute(
-            "UPDATE images SET style=?, medium=?, perspective=?, time_of_day=?,"
-            " setting=?, mood=?, objects=?, characters=?, items=?, scenery=?"
-            " WHERE id=?",
-            (a["style"], a["medium"], a["perspective"], a["time_of_day"],
-             a["setting"], a["mood"], json.dumps(a["objects"][:6]),
-             json.dumps(a["characters"][:6]), json.dumps(a["items"][:6]),
-             json.dumps(a["scenery"][:6]), row["id"]))
-        db.execute("INSERT OR REPLACE INTO captions VALUES (?,'merged',?,?)",
-                   (row["id"], a["caption"], time.time()))
-        # the old text vector was built from the raw captions this just replaced
-        db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
-        db.commit()
-        yield row["id"], a, None
-    unload()
+    # try/finally, because the caller does not always reach the end: the
+    # pipeline's _drain raises out of this loop after eight consecutive
+    # failures, and leaving the merge model resident then means 9GB of card the
+    # next stage waits on (gpu_busy) rather than uses.
+    try:
+        for row, (a, err) in zip(rows, util.tmap(asker, prompts, workers)):
+            if err is not None:
+                yield row["id"], None, err
+                continue
+            db.execute(
+                "UPDATE images SET style=?, medium=?, perspective=?, time_of_day=?,"
+                " setting=?, mood=?, objects=?, characters=?, items=?, scenery=?"
+                " WHERE id=?",
+                (a["style"], a["medium"], a["perspective"], a["time_of_day"],
+                 a["setting"], a["mood"], json.dumps(a["objects"][:6]),
+                 json.dumps(a["characters"][:6]), json.dumps(a["items"][:6]),
+                 json.dumps(a["scenery"][:6]), row["id"]))
+            db.execute("INSERT OR REPLACE INTO captions VALUES (?,'merged',?,?)",
+                       (row["id"], a["caption"], time.time()))
+            # the old text vector was built from the raw captions just replaced
+            db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
+            db.commit()
+            yield row["id"], a, None
+    finally:
+        unload()

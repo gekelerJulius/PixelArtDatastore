@@ -75,9 +75,17 @@ def _clean(db, n):
     return sum(1 for _ in clean.run(db, limit=n))
 
 
+# split's own precondition, and the one the runner is handed: `groups.run`
+# picks its own rows, so a predicate stated only in STAGES below is not a
+# precondition at all - the stage would count 64 embedded rows as pending and
+# then cut 256 unembedded ones on geometry alone, which is exactly the split
+# `sheetness` was added to stop. One string, used in both places.
+SPLIT_READY = "id IN (SELECT image_id FROM emb_image)"
+
+
 def _split(db, n):
     from . import groups
-    return sum(1 for _ in groups.run(db, limit=n))
+    return sum(1 for _ in groups.run(db, limit=n, where=SPLIT_READY))
 
 
 def _stats(db, n):
@@ -123,20 +131,27 @@ def _caption(backend, order="i.id", where=CLEANED):
 
 
 def neighbours_pending():
-    """neighbors.PENDING, imported lazily (the module pulls numpy)."""
+    """neighbors.PENDING. Each stage's pending set is defined in the module that
+    writes it, so the two cannot drift; STAGES below reads them through these."""
     from .neighbors import PENDING
     return PENDING
 
 
 def align_unscored():
-    """align.UNSCORED, imported lazily so this module stays cheap to import."""
+    """align.UNSCORED - see neighbours_pending() above."""
     from .align import UNSCORED
     return UNSCORED
 
 
 def _align(db, n):
     from . import align
-    return max((done for done, _ in align.run(db, limit=n)), default=0)
+    # 8 chunks at a time, as _neighbours does: 26% of this stage was its own
+    # pending query at the scheduler's chunk of 256 (0.37s against ~1.03s of
+    # work), and 4% at 2048. `batch` moves with `limit` because align.run's
+    # 2048 default is the 2.6GiB activation cli.add_align warns about, and
+    # limit=256 was the only reason it never materialised.
+    return max((done for done, _ in align.run(db, limit=n * 8, batch=512)),
+               default=0)
 
 
 def _free_vram():
@@ -187,10 +202,18 @@ def _drain(gen, tolerate=8):
     return done
 
 
+# Same for focus, and here the drift had teeth: `attrs.focus` selects on
+# `artist_text IS NULL` alone, so once the backlog thins it would spend LLM
+# calls distilling rows that have no caption yet - rows `attrs` will not read -
+# while the pending count this stage is scheduled on stayed where it was.
+FOCUS_READY = ("style IS NULL AND EXISTS"
+               " (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
+
+
 def _focus(db, n):
     from . import attrs
     _free_vram()
-    return _drain(attrs.focus(db, limit=n))
+    return _drain(attrs.focus(db, limit=n, where=FOCUS_READY))
 
 
 def _neighbours(db, n):
@@ -233,7 +256,7 @@ STAGES = [
     # query, so nothing can pend here forever.
     ("split", CPU,
      "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
-     " AND id IN (SELECT image_id FROM emb_image)", _split),
+     " AND " + SPLIT_READY, _split),
     # a second image vector, behind the first: SigLIP2-NaFlex reads the sprite
     # at its own aspect ratio and retrieves the right thing measurably more
     # often (see pad/bench.py). It is the vector `pad search` matches on;
@@ -284,8 +307,7 @@ STAGES = [
     # back into it. Same model on the same llama-swap, so no swap between them.
     ("artist-focus", GPU,
      "SELECT id FROM images i WHERE artist_text IS NULL AND meta IS NOT NULL"
-     " AND style IS NULL AND EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id)",
+     " AND " + FOCUS_READY,
      _focus),
     # only the images align says nothing describes - 1.7% of the corpus. It is
     # ahead of attrs for the same reason artist-focus is: it writes a source

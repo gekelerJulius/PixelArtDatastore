@@ -66,7 +66,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/dupes.py` | Exact, perceptual-hash and embedding duplicates |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
-| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers (stdlib `http.server`) |
+| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`) |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The one shared worker pool |
 
@@ -96,6 +96,10 @@ Further reading, all short:
 ./run-all.sh && ./status.py         # per-stage rate and ETA from the log
 ./status.py 60                      # ...sampled over a minute instead
 ./stop-all.sh
+
+# the db is snapshotted nightly (pad-backup.timer, 04:30); one on demand:
+./backup-db.sh                      # VACUUM INTO + zstd, prunes oldest past 72G
+ls -1 ~/Datasets/PixelArtDatastore/backups/
 
 # ingest, review, curate
 python -m pad ingest ~/some/sprites --source local

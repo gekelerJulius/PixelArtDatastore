@@ -8,6 +8,9 @@ times an hour. loky's reusable executor is the pool instead.
 """
 import os
 import resource
+import time
+import urllib.error
+import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -78,3 +81,28 @@ def tmap(fn, items, workers=4, ahead=2):
                 yield futs.popleft().result()
         while futs:
             yield futs.popleft().result()
+
+
+def urlopen_retry(req, timeout=300, waits=(120, 120, 0)):
+    """urlopen, but a 502 waits and is retried; the response body is returned.
+
+    llama-swap answers 502 for two different pauses, and both are recoverable.
+    It 502s for the whole time it takes to load a model rather than holding the
+    request, and attrs unloads at the end of every chunk - so the first call of
+    each chunk lands in that window and a whole chunk of 30 came back 502 (60s
+    was not enough to cover the load; 120s is). It also 502s when the upstream
+    llama.cpp dies, which it restarts on the next request: on 2026-09-02
+    `<qwen3-vl> upstream process exited unexpectedly` took a 37h caption pass
+    down 10,334 images in, because this retry lived in attrs and caption called
+    urlopen directly. Two waits, not one, because an unattended corpus pass is
+    worth four minutes of insurance. A real outage still raises on the last
+    wait, and the row then stays pending like any other failure.
+    """
+    for wait in waits:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code != 502 or not wait:
+                raise
+            time.sleep(wait)

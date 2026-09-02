@@ -142,3 +142,36 @@ def test_ingest_gt(tmp):
     assert caps[got["knight_b.png"]] == "knight"
     cls = dict(db.execute("SELECT id, json_extract(meta,'$.gt_class') FROM images"))
     assert cls[known] == "unit" and cls[got["knight_b.png"]] == "unit"
+
+
+def test_retire_leaves_no_row_that_keeps_a_stage_pending(tmp):
+    """`align` rows outlive their image, and neighbours pends on `align`.
+
+    Every other stage's pending set is a query over `images`, so a retired row
+    simply disappears from it. neighbours' is a query over `align`, so an align
+    row left behind is an image that stage can never caption and never stops
+    asking about - a GPU stage with a permanently non-empty pending set.
+    """
+    a = np.zeros((16, 16, 4), np.uint8); a[..., 3] = 255; a[0, 0] = [9, 9, 9, 255]
+    make(tmp, "ret.png", a)
+    con = connect(":memory:")
+    id_ = ingest.add(con, f"{tmp}/ret.png")
+    con.execute("INSERT INTO align VALUES (?,'florence2',0.01)", (id_,))
+    con.execute("INSERT INTO verdicts VALUES (?,'florence2',0,0)", (id_,))
+    con.execute("INSERT INTO captions VALUES (?,'florence2','a thing',0)", (id_,))
+    con.execute("INSERT INTO captions VALUES (?,'gt-human','a knight',0)", (id_,))
+    con.commit()
+
+    row = con.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
+    ingest.retire(con, row, "manual")
+    for table, keep in (("images", 0), ("captions", 1), ("align", 0)):
+        n = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        assert n == keep, f"{table} still holds a row for a retired image"
+    # ...but what a human typed survives it: the /label view writes a verdict
+    # and a `gt-human` subject and then retires the image, and that judgement is
+    # the scarcest data here - 868 rows against a caption table any pass rebuilds.
+    assert con.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 1
+    assert con.execute("SELECT model FROM captions").fetchone()[0] == "gt-human"
+
+    from pad import neighbors
+    assert not con.execute(neighbors.PENDING).fetchall(), "still pending forever"

@@ -41,8 +41,29 @@ def retire(db, row, reason):
     _reject(db, row["path"], reason, row["source"], row["meta"], row["sha256"])
     # no FK cascade is enabled and vec0 tables have none anyway, so every
     # reference goes explicitly.
-    for sql in ("DELETE FROM captions WHERE image_id=?",
+    # `align` was missing from this list, and its row is not merely litter:
+    # neighbors.PENDING is a query over `align`, so an orphaned row is an image
+    # that stage can never write a caption for and never stops asking about - a
+    # permanently non-empty pending set on a GPU stage, which is the one thing
+    # every stage here is built not to have. It is also pure derived data: one
+    # dot product rebuilds it.
+    #
+    # `verdicts` is deliberately NOT cleared, and that is not an oversight of
+    # the same kind. It is hand-typed human judgement - 119 rows over 19 images
+    # against a corpus of 1.2M - and the /label view's own flow writes one and
+    # then retires the image ("a human says this is not pixel art"), so deleting
+    # it here would delete the ruler as it is being written. An orphan verdict
+    # costs nothing: nothing pends on this table, and `pad restore` can bring
+    # the image back to meet its verdict again.
+    # `gt-%` captions are exempt for that same reason - they are the subjects
+    # typed by hand in /label, and that view's flow is type-then-reject, so
+    # using the tool as designed was the cheapest way to lose one. The rule is
+    # clear what is derived, keep what a human typed. It costs an `emb_text`
+    # row under an id with no image: litter, not a stall, since that row leaves
+    # the pending set the moment it is written.
+    for sql in ("DELETE FROM captions WHERE image_id=? AND model NOT LIKE 'gt-%'",
                 "DELETE FROM stats WHERE image_id=?",
+                "DELETE FROM align WHERE image_id=?",
                 "DELETE FROM emb_text WHERE image_id=?",
                 "DELETE FROM dupes WHERE a=? OR b=?",
                 "DELETE FROM images WHERE id=?"):

@@ -33,9 +33,13 @@ too-aggressive rule is otherwise unrecoverable, and several have been.
 **Keep [TODO.md](TODO.md) current, best entry first.** It is the backlog and
 the record of what was already tried: finish something and delete its entry,
 learn something that changes an entry's worth and move it, rule something out
-and replace it with a measurement in `docs/measured.md`. "Best" is
-expected value, not effort - a change that lifts every stage outranks one that
-polishes a single one, and an entry with no yardstick is not ready to work on.
+and replace it with a measurement in `docs/measured.md`. "Best" is expected
+value **per hour of work** - a change that lifts every stage outranks one that
+polishes a single one, and a half-hour fix outranks a bigger question that
+costs days of card. Every entry opens with the same four lines - **Status
+quo**, **Improvement** (with its yardstick), **Code ready**, **Time** - so two
+entries can be compared without reading either in full; an entry with no
+yardstick is not ready to work on.
 
 **Every stage must be resumable and must never starve the ones below it.** A
 stage is "pending" purely by SQL over columns it writes. A row that fails

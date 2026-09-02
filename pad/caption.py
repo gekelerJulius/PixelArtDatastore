@@ -17,7 +17,7 @@ import torch
 from PIL import Image
 
 from . import ingest
-from .util import tmap
+from .util import tmap, urlopen_retry
 
 # Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
 # and florence() below sends <MORE_DETAILED_CAPTION> instead, so the captioner
@@ -167,8 +167,8 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
         }).encode()
         req = urllib.request.Request(f"{host}/chat/completions", body,
                                      {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+        resp = urlopen_retry(req)
+        return json.loads(resp)["choices"][0]["message"]["content"].strip()
 
     yield from tmap(one, images, workers=PARALLEL)
 
@@ -213,6 +213,24 @@ def _hf_chat(repo, images, prompt=PROMPT, four_bit=True, max_new=160):
             out = model.generate(**batch, max_new_tokens=max_new, do_sample=False)
         yield proc.decode(out[0][batch["input_ids"].shape[1]:],
                           skip_special_tokens=True).strip()
+
+
+# Tags this model emits about our domain rather than about the picture, dropped
+# at the source rather than filtered by every reader (align and the merge both
+# read this text as subject words).
+#
+# "pokemon (creature)" is on 196,494 of 694,688 tagged images (28.3%) and 830
+# of those (0.4%) have any other captioner or the artist's own title saying
+# "pokemon": it is what a Danbooru tagger calls a small round non-human sprite,
+# which is most of the corpus. Median rank 4, so it outscores real tags.
+#
+# The four ratings are category 9 in selected_tags.csv - not content at all,
+# and "general" alone is on 96.3% of rows. "censored"/"mosaic censoring"
+# (9.3%/7.2%) is the tagger reading pixelation itself as censoring, which is
+# the one thing every image here has.
+DROP_TAGS = {"pokemon (creature)",
+             "general", "sensitive", "questionable", "explicit",
+             "censored", "mosaic censoring"}
 
 
 def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh=0.35):
@@ -276,7 +294,8 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh
             # threshold first, then sort the survivors: a full argsort of
             # ~10k tag scores per image to read the dozen above 0.35
             hit = sorted(np.flatnonzero(row >= thresh), key=lambda i: -row[i])
-            yield ", ".join(names[i] for i in hit) or "no confident tags"
+            yield ", ".join(n for n in (names[i] for i in hit)
+                            if n not in DROP_TAGS) or "no confident tags"
 
 
 def internvl(images, prompt=PROMPT):

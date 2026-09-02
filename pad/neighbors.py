@@ -24,7 +24,6 @@ Two things this must not become:
   The whole matrix is 694k x 1152, which is 1.6 GB in fp16 and fits on the card
   with room to spare, so it is one matmul per batch of queries instead.
 """
-import json
 from difflib import SequenceMatcher
 
 import numpy as np
@@ -109,7 +108,9 @@ def topk(db, want, k=K, batch=512, device="cuda"):
         rows = torch.tensor([pos[i] for i in chunk], device=device)
         sim = m[rows] @ m.T
         sim[torch.arange(len(chunk), device=device), rows] = -1
-        cos, idx = sim.topk(k, dim=1)
+        # never more neighbours than there are images, the way dupes.semantic
+        # caps it: 16 is right for a corpus and raises on a store of four.
+        cos, idx = sim.topk(min(k, sim.shape[1]), dim=1)
         for i, (cs, ix) in enumerate(zip(cos.tolist(), idx.tolist())):
             out[chunk[i]] = [(int(ids[j]), c) for j, c in zip(ix, cs) if c >= FLOOR]
     return out
@@ -205,8 +206,14 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device="cuda"):
     # every row comes back 500 "upstream command exited prematurely" if it is not.
     from .pipeline import _free_vram
     _free_vram()
-    ids = [i for i in want if i in per]
-    ask = _attempt(lambda i: keywords(per[i], quorum))
+    # every flagged image, not only the ones that got neighbour texts: an image
+    # whose neighbours are all untitled (or which has no vector left, because it
+    # was retired out from under its align rows) yields no text, and skipping it
+    # leaves it in this stage's pending set forever. "no neighbour said
+    # anything" is the same answer as "they did not agree", and is stored the
+    # same way. keywords() returns "" below quorum without asking the model.
+    ids = list(want)
+    ask = _attempt(lambda i: keywords(per.get(i, ()), quorum))
     for i, (kw, err) in zip(ids, util.tmap(ask, ids, workers or PARALLEL)):
         if err is not None:
             yield i, None, err

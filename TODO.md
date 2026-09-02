@@ -1,23 +1,35 @@
 # TODO
 
-What to do next, best first. "Best" is expected value, not effort: an entry
-that lifts every stage outranks one that polishes a single one.
+What to do next, best first. "Best" is **expected value per hour of work**: an
+entry that lifts every stage outranks one that polishes a single one, and a
+half-hour fix that stops the corpus losing data outranks a research question
+worth more and costing three days of card. The four lines under each heading
+are what makes that ratio comparable across entries without reading either in
+full:
+
+* **Status quo** — what happens today, in numbers wherever there are numbers.
+* **Improvement** — what changes, and the yardstick that decides whether it
+  did. An entry with no yardstick is not ready to be worked on.
+* **Code ready** — yes / partial / no / n/a, and specifically what exists and
+  what does not. This is half the denominator: an entry whose code is written
+  and whose cost is a measurement is cheap however big its question.
+* **Time** — in the unit that actually binds, which is human hours for some
+  entries and hours of card for others. They do not compete for the same
+  resource, which is why entry 14 sits high with an open-ended cost.
 
 Keep this file current. Finish something, delete its entry; learn something
-that changes an entry's worth, move it. A rejected idea leaves the list and
-becomes a measurement in [docs/measured.md](docs/measured.md), so
-nothing is re-litigated from memory.
+that changes an entry's worth, move it — including up or down the order when
+its cost changes, not only when its value does. A rejected idea leaves the list
+and becomes a measurement in [docs/measured.md](docs/measured.md), so nothing is
+re-litigated from memory.
 
-Each entry says why it is worth doing, what decides whether it worked, and what
-it costs. An entry with no yardstick is not ready to be worked on.
-
-Numbers are stable identifiers, not positions — the file is ordered best-first
-and entries are cited by number from `docs/` and the code, so a promoted entry
-moves up the file and keeps its number.
+Numbers are stable identifiers, not positions — the file is ordered by value
+per hour and entries are cited by number from `docs/` and the code, so a
+promoted entry moves up the file and keeps its number.
 
 ---
 
-## Where this stands (2026-09-02)
+## Where this stands (2026-09-03)
 
 **The verifier is done and deployed.** `emb_pixel` (`--freeze-image`) beat base
 SigLIP2 on every in-domain test, left the image tower bit-identical so no
@@ -53,8 +65,135 @@ Every one was caught by asking where the inputs came from. The rules are in
 § 5, and no number on this list should be trusted before they have been asked
 of it.
 
+**The bookkeeping was audited on 2026-09-03, and four ways a row could never
+leave a pending set came out of it** (docs/measured.md § 10): an `align` row
+orphaned by `retire` that `neighbours` could never answer, `neighbours`
+skipping those same rows from the other side, two stages scheduled on one row
+set while their runner worked another, and `connect()` taking the write lock in
+every process. All
+fixed and tested. Three tempting optimisations died on the numbers in the same
+pass - `stats` is already 0 pending, `emb_text` is already built, and a stage
+reorder buys one model load - which is the § 5 rule biting again: the question
+was never which change is cleverest, it was which one has any rows waiting on
+it.
+
+**Both of the audit's leftovers are now closed** (docs/measured.md § 11). The
+hand-labelled set no longer leaks: `retire` keeps `gt-%` captions for the same
+reason it already kept `verdicts`, so the /label view's own type-then-reject
+flow cannot destroy the ruler entry 14 is built on. The 22 orphan `align` rows
+are deleted. `align`'s chunk is 8x, worth **15 minutes per corpus pass**, from a
+pending query that costs a fixed 0.36s however many rows it returns. A re-clean
+now invalidates `stats` and `align` beside the vectors. And `dhash` is
+**kept**: regenerating both candidate sets says it proposes 374,391 pairs at
+cosine >= 0.95 that phash never offers, which is not the "near zero" that would
+have retired the method.
+
+What is left of the audit is entry 9, and it moved the wrong way: the abort's
+repro no longer fires.
+
+## 9. The abort has no repro any more, and the report waits on one
+
+* **Status quo** — the crash is routed around (`raw_text` de-duplicates,
+  `pipeline._drain` gives the lane back after 8 failures) and, re-tested on
+  2026-09-03, **it no longer fires**: 65 requests of real corpus text in the
+  shape that crashed it, same build, same model, 0 aborts (docs/measured.md
+  § 11). The stderr capture is done, and it was not the `logLevel` change this
+  entry assumed: llama-swap logs no upstream output at any level, so it is a
+  wrapper script the `llama` macro points at, verified carrying stderr.
+* **Improvement** — an upstream bug report, once there is a repro that fires.
+  **Yardstick:** the report's own repro aborts on demand before it is filed.
+* **Code ready** — n/a. What is missing is not code, it is a crashing prompt:
+  the texts that crashed it on 2026-09-02 were never recorded, and today's
+  corpus no longer produces the shape often enough to find one by sampling.
+* **Time** — ten minutes to file, once something crashes again. Zero until then.
+
+**Do not file it as it stands.** A bug report whose repro does not reproduce is
+worse than none, and this crash has now had its conditions written down wrong
+twice: first `-np` and `-c 8192`, which were a coincidence, then "two
+near-identical long lines", which 65 prompts could not make fire. The de-
+duplication and `_drain` are right on their own terms and stay either way.
+
+**What to do instead is cheap and passive.** The capture is in place, so the
+next upstream death arrives with the stderr attached; keep the prompt that
+caused it. `attrs._ask` and `caption.llamaswap` both go through
+`util.urlopen_retry` now, so a death is survivable while it is being recorded.
+That is the only thing standing between this entry and a filable report.
+
+## 14. The ruler is now the limiting instrument, not the models
+
+* **Status quo** — 826 hand-labelled subjects (809 scorable) give a 95% CI of
+  about +/-0.035, which is exactly the size of every difference this list
+  argues about. Two of the last five experiments were re-run for that reason.
+* **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
+  and settle entry 2, entry 4 and the small-sprite half of § 2d, none of which
+  is resolvable today. **Yardstick:** CI width on a paired difference, read
+  from `verdicts` directly rather than estimated by a word match.
+* **Code ready** — yes. `/label` is built, works from a phone, and writes to
+  the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
+* **Time** — human hours, in parallel with everything else here: it is the one
+  task on this list that needs no card, so it costs nothing that any other
+  entry wants.
+
+Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
+every one is measured on the same 826 hand-labelled subjects (809 scorable).
+That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
+difference — which is exactly the size of the effects being argued about. § 9
+is the illustration: at n=200 the small merge model looked indistinguishable
+(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
+five experiments were re-run for this reason.
+
+Labelling scales with a person, not the card, so it is the one improvement that
+costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
+halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
+half of § 2d, none of which is resolvable today.
+
+**The tool is built: `pad browse` → `/label`.** One image at a time, every
+caption anyone wrote about it on the right, and the keystroke is on the
+*wrong* ones — digits mark, `enter` accepts the rest — because most proposals
+are right and the cheap direction should be the common one. Marking all of
+them wrong is the only case that asks for typing, and it insists on it, so no
+image leaves the queue unlabelled.
+
+**It works from a phone**, which is the point: labelling is the one task on
+this list that does not need the machine, so it should be doable from the sofa
+while the card is busy. Swipe right to accept, swipe left for all-wrong, thumb
+buttons for the rest, the image sticky at the top while the captions scroll.
+`./browse.py 8800 0.0.0.0` for the LAN — read `serve()`'s warning first, it
+serves files by path and has no auth.
+
+**That changes the ruler as well as its length.** A verdict is per (image,
+caption) and stored in `verdicts`, so a captioner's subject accuracy is now
+read *directly* from a human rather than estimated by `subject_hit`'s word
+match against a written label — which also removes the length effect that
+`BUDGET` exists to control, since a person reading 89 words is not fooled by
+them. `bench.verdicts()` reports it with a CI. Typed subjects go to
+`captions.model='gt-human'` and pool with `gt-opus` in `evalset`, because a
+*future* captioner cannot be scored against verdicts on today's ones.
+
+The queue is the § 2c hash draw, round-robin over sources, restricted to
+images with a third caption beyond the two everything has — 89k rows today,
+growing with entry 0's pass. `n` records "not pixel art" as a verdict rather
+than retiring the row, which is the labelled sample entry 13 needs and keeps
+the id and the embedding a precision measurement is computed from.
+
+**Yardstick:** CI width on a paired difference — now from `verdicts` directly,
+and from subj@12 for anything that was not on screen. **Cost:** human hours,
+in parallel with everything else on this list.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
+
+* **Status quo** — 96% of the corpus carries florence2 and nothing else.
+  `pxart` and `sprites-5class` are recaptioned; `reddit:PixelArt` (252,867
+  images) is running at ~113 img/min, eta 36h.
+* **Improvement** — the largest measured gain anywhere on this list: qwen3-vl
+  beats florence2 by **+0.131, CI [+0.086, +0.177]** against a 2-sigma floor of
+  0.041, concentrated in known slices. It is also what unblocks entry 8, taking
+  the corpus from 1% second opinions to 37%. **Yardstick:** subj@12 on the
+  `opus` set, per source, before and after.
+* **Code ready** — yes, and running. Backend written, model configured,
+  `caption.run` resumable, slices chosen and two of them collected.
+* **Time** — ~36h of card for the slice in flight, days for the rest, spent a
+  slice at a time and interruptible by construction.
 
 The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
 that matches the subject word instead of asking a text embedder, and a 12-word
@@ -107,9 +246,19 @@ instead of `prepare()`'s 2048 — 87.3 → 132.1 img/min on the labelled
 `reddit:PixelArt` rows for the same subject accuracy (0.444 either way; 512
 loses it, at 0.389).
 
-What is left is `reddit:PixelArt` (252,867, 0.39 → 0.61), **running since
-17:57 at a measured 111 img/min, eta 38h** rather than 108 — those rows at least have titles, so they are the least
-starved. It is still the largest block of card time on this list after `attrs`,
+What is left is `reddit:PixelArt` (252,867, 0.39 → 0.61), **running at a
+measured 113 img/min, eta 36h** rather than 108 — those rows at least have
+titles, so they are the least starved.
+
+**It died once at 10,334 images and the cause was ours, not the model's.** The
+upstream llama.cpp under llama-swap exited (19:21:58, `<qwen3-vl> upstream
+process exited unexpectedly`); llama-swap 502s the in-flight requests and
+restarts the model on the next one, so this was recoverable — but the 502 retry
+lived in `attrs._ask` and `caption.llamaswap` called `urlopen` directly, so one
+transient error threw through `tmap` and took 91 minutes of unattended pass with
+it. It is now `util.urlopen_retry`, used by both, with two waits instead of
+one. **Why the upstream died is still unknown, and entry 9's stderr-capture
+note is the reason** — nothing on this machine recorded it. It is still the largest block of card time on this list after `attrs`,
 which is why entry 3 is measured before it starts.
 
 **Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
@@ -132,6 +281,21 @@ untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
 ## 8. Tier the corpus by evidence, and let it abstain on subject
+
+* **Status quo** — `attrs` forces a subject onto all 693,498 pending rows at
+  8.4s each: 68 days. 40% of the `hf:opengameart` sample has no subject a human
+  can name, and that slice is 38% of the corpus.
+* **Improvement** — abstain instead of inventing: drops 264,378 rows from the
+  subject question, 38% of the 68-day bill, and stops a quarter of a million
+  rows of invented conditioning. The rule is found and free - agreement between
+  captioners separates 0.544 from 0.226 around an overall 0.389.
+  **Yardstick:** subject accuracy inside each tier on the `opus` set, and the
+  row count `attrs` still has to answer for.
+* **Code ready** — partial. `bench.agreement` is written and tested; the
+  `subject_agreement` column, the tier boundary and the `attrs` branch are not.
+  Waits on entry 0 for the second opinions to corroborate against.
+* **Time** — a column, a rule and one CPU pass: about a day, once entry 0's
+  slice lands.
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
 be determined is still useful — size, palette, colour count, medium and
@@ -172,6 +336,20 @@ signal worth anything (≤19 colours abstains at 9% against 1% above).
 
 ## 15. Re-ask what a merge call has to cost, once entry 8 has cut the rows
 
+* **Status quo** — `qwen-daily` takes 8.4s a row and nothing has separated
+  what that pays for. Entry 0 found the analogous answer on the vision side:
+  the schema-constrained decode, not the model, was the slow part (11.2 img/min
+  for eleven JSON fields against 42-97 for a sentence).
+* **Improvement** — decides whether the rows entry 8 leaves behind are days or
+  weeks of card. **Yardstick:** subj@12 on the `opus` set, paired against
+  0.414, at a stated calls/min - the § 9 design, `attrs.run` per arm over the
+  same ids with `blind=True`, bootstrapped.
+* **Code ready** — partial. The harness is `attrs.run(blind=True)` plus § 9's
+  paired bootstrap, and `qwen3:14b` is already pulled; the schema-split arm
+  needs the prompt cutting in two.
+* **Time** — ~2h of card per arm, three arms. Do it on entry 8's row set, not
+  on all 694k.
+
 Entry 3 asked whether a *smaller model* could write the merge and the answer is
 no (§ 9). It never asked the other half: **what the call is actually paying
 for**. `qwen-daily` takes 8.4s per row, and entry 0 already found the analogous
@@ -191,6 +369,21 @@ over the same ids with `blind=True`, bootstrap the difference). **Cost:** ~2h of
 the remaining rows are days or weeks.
 
 ## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
+
+* **Status quo** — `emb_pixel` is trained, evaluated and deployed:
+  `--freeze-image` lifted caption AUC 0.9612 -> 0.9926 and fine grain 0.8761 ->
+  0.9156, the image tower is bit-identical so no re-embed was owed, and `align`
+  runs on it corpus-wide at `GATE` 0.109.
+* **Improvement** — what is left is a second epoch (29% more data since
+  `hf:lpc-4view`'s 56,581 per-image captions landed), and then the image tower,
+  which needs per-image supervision plus a drift penalty. **Yardstick:** tag
+  AUC no worse than 0.6247 with the caption gain intact; `pad bench embed
+  siglip2,pixel` first, because it embeds its own 500 images.
+* **Code ready** — yes. `pad finetune`, the `TEXTCACHE` resume, the validation
+  curve and the bench all exist and have been run end to end.
+* **Time** — ~5h of card per epoch, plus the build. The wider cutover (notpix,
+  dupes, outliers, sheetness are calibrated on siglip2 cosines) is a separate
+  decision, not part of this.
 
 **Why it is first.** Every judgement here is a dot product against
 `emb_image`: `notpix`, `dupes`, `outliers`, `groups.sheetness`, `align`,
@@ -257,26 +450,20 @@ stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
 outliers and sheetness all have thresholds calibrated against siglip2 cosines)
 is a separate decision, to be taken on the numbers.
 
-## 14. The ruler is now the limiting instrument, not the models
-
-Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
-every one is measured on the same 826 hand-labelled subjects (809 scorable).
-That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
-difference — which is exactly the size of the effects being argued about. § 9
-is the illustration: at n=200 the small merge model looked indistinguishable
-(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
-five experiments were re-run for this reason.
-
-Labelling scales with a person, not the card, so it is the one improvement that
-costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
-halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
-half of § 2d, none of which is resolvable today.
-
-**Yardstick:** CI width on a paired subj@12 difference. **Cost:** human hours,
-in parallel with everything else on this list, and `browse.py` already has the
-labelling view.
-
 ## 13. `notpix`'s cutoff is an order of magnitude too high
+
+* **Status quo** — `FLOOR` (+0.049) catches 17% of real negatives and nothing
+  ever built the cutoff above it, so photographs, 3D screenshots and UI grabs
+  sit in the corpus - about 15,000 of them in `reddit:PixelArt` alone.
+* **Improvement** — a queue at ~0.000 catches 77% of negatives while flagging
+  6% of that source. **Yardstick:** precision on a few hundred labelled rows
+  from that queue, before any retirement rule is written.
+* **Code ready** — partial. Scoring, the honest-negative scrape and the AUC
+  test guard exist; the review queue, the extended `NOT_PIXEL` list and the
+  rule do not. Note the prerequisite: `rejects` carries no `id`, so a retired
+  image loses its `emb_image` row and a reversal costs a re-ingest and re-embed.
+* **Time** — hours of work plus a few hundred labels, which entry 14 is
+  already producing.
 
 Measured, not suspected (docs/measured.md § 4e). Three subreddits were scraped
 as honest negatives — `reddit:itookapicture`, `reddit:DigitalArt`,
@@ -308,44 +495,19 @@ retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
 `emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
 `rejects` may be the cheaper prerequisite.
 
-## 9. Report the llama.cpp abort upstream (the lane itself is fixed)
-
-**Diagnosed and unblocked on 2026-09-02** (docs/measured.md § 7). This entry
-was "why does `qwen-daily` keep dying under `attrs`"; the answer is that it
-dies on **two near-identical long lines in one prompt**, reproducibly:
-`ggml-cuda.cu:106: CUDA error: an illegal memory access was encountered` during
-prompt processing. Not the length (filler at the same 445 tokens is fine), not
-flash-attn, KV quantisation, the mmproj, the MoE split, context size or `-np` —
-it aborts identically under all of them, so the config comment blaming `-np`
-and `-c 8192` was reading a coincidence.
-
-**68% of the focus queue had that shape**: most scrapers stamp `description`
-with the `title` verbatim. `attrs.raw_text` now keeps each value once — right
-on its own terms, since the second copy adds nothing and costs tokens — and
-`focus` went from 0 rows in 90 minutes to **60 written, 0 failed, in 14s**.
-`pipeline._drain` is the second half: an outage now costs the lane ~16 minutes
-instead of nine hours.
-
-**The margin is erratic, so the routing-around is not airtight.** A single
-digit of difference (`095` / `096`) still aborts, while an appended character
-or a replaced word does not - so exact de-duplication is not a proof, and
-`pipeline._drain` is load-bearing rather than a nicety. `neighbours` collapses
-above a 0.9 similarity ratio for the same reason.
-
-**What is left is one report.** A repeated line is a legal prompt and aborting
-on it is an upstream bug; we are only routing around it. Minimal repro: the
-`FOCUS_PROMPT` with any long line duplicated, against
-`Qwen3.6-35B-A3B-UD-Q5_K_M` on build `b1-dc72703`. Worth ten minutes to file,
-and worth re-testing on the next llama.cpp bump before anyone trusts the
-`-np` note again.
-
-**Also worth fixing while here:** llama-swap forwards upstream stderr neither
-to the journal nor to `/logs`, which is why this entry sat undiagnosed for a
-day — every symptom was visible and the one error message was not. A
-`logLevel`/capture change in the locag config would have paid for itself.
-**Cost:** an hour, most of it writing the report.
-
 ## 2. Which Florence-2 task token?
+
+* **Status quo** — `florence()` sends `<MORE_DETAILED_CAPTION>` and
+  `caption.PROMPT` never reaches it, so the prompt tuning credited elsewhere
+  (0.32 -> 0.40) does not apply to the captioner 96% of the corpus has.
+* **Improvement** — possibly throughput *and* accuracy for free: on the 150
+  hardest images `<CAPTION>` won at half the cost (74ms vs 145ms). But that was
+  measured on failures only. **Yardstick:** a random sample scored by `align`,
+  not another failure set. Note the value shrinks as entry 0 replaces these
+  captions where it runs.
+* **Code ready** — yes: one argument to `caption.florence`, and `pad bench
+  caption` is the harness.
+* **Time** — hours.
 
 `caption.PROMPT` never reaches Florence-2 — it is task-token driven and
 `florence()` sends `<MORE_DETAILED_CAPTION>` and nothing else, so the prompt
@@ -358,57 +520,21 @@ beat `<MORE_DETAILED_CAPTION>` at half the cost (74ms vs 145ms, lift over null
 accuracy for free — but measured on failures only, so measure it on a random
 sample scored by `align` before changing anything. Hours.
 
-## 4. Promote `neighbours` from last resort to a primary source
-
-It is the only source that works where the vision models cannot read the image
-— human words propagated by embedding proximity — and it runs on 1.7% of the
-corpus, only where everything else has already failed.
-
-**The material is there and it is better than any captioner** (docs/measured.md
-§ 2g): at k=16, 44.9% of images have a neighbour whose own human text names
-their subject, against qwen3-vl's 38.9%, and 89% have a neighbour who wrote
-anything at all. 22.2% have `QUORUM`=3 neighbours naming it.
-
-**The extraction is what is hard.** A vote over shared content words, no model,
-tops out at 0.412 precision on 31.5% of images (quorum 5) and 0.315 on 60%
-(quorum 3) — nowhere better than captioning the image. So the LLM call is doing
-the work, not adding overhead, and a cheaper `keywords()` has to be measured
-against 0.449 rather than against nothing.
-
-**One number moved under it on 2026-09-02.** Neighbour texts are now collapsed
-above a 0.9 similarity ratio rather than exact-matched, because near-duplicate
-images from one sprite pack were voting once per sprite - and because two
-near-identical long lines in a prompt abort llama.cpp (entry 9). `QUORUM`
-counts *independent* agreement, so this is a correction, not a regression, but
-the 44.9%/22.2% coverage figures above were measured before it and want
-re-measuring on the collapsed sets.
-
-**Yardstick:** subject accuracy on the `opus` set for the images the stage
-fires on, against 0.389 for captioning them instead, at a stated cost per
-image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
-above is a property of `emb_image`, and a `--freeze-image` run does not move
-it. Keep `QUORUM`; it is what stops it inventing subjects.
-
-## 5. `verify-tags`: score the facets, not just the captions
-
-`align` runs at stage 9 and scores the captioners' *input*. `attrs` emits
-`objects`, `characters`, `items`, `scenery` at stage 13 and nothing ever scores
-those against the image — a tag can reach the training conditioning because one
-LLM inferred it from a sentence that scored 0.05.
-
-Same trick one stage later: a `tag_align` row per (image, tag), one dot product
-against a stored vector plus one text forward per *distinct* tag. Minutes
-corpus-wide.
-
-It is a **ranking, not a gate**. Measured tag-level AUC is 0.68–0.76, and at a
-1%-false-positive cutoff only 25% of true tags survive — the proposal's
-98–99% precision target is not reachable with this verifier. Two soft cutoffs
-over a stored z: loose for browse, strict for the export. Per-tag calibration
-against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
-0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
-entry 1, which raises the AUC this stage inherits.
-
 ## 12. wd-tagger is not usable as labels, and two things leaned on it
+
+* **Status quo** — the tagger runs over 694,338 images at `thresh=0.35` and
+  stores tag *names* only, so nothing downstream can filter by confidence. It
+  names the subject 0.129 of the time and roughly half a hand-checked sample
+  carries at least one wrong tag.
+* **Improvement** — re-run storing confidences and state a usable threshold
+  with a number behind it, or say there isn't one. Already settled: `image_tags`
+  must not surface these as subject evidence, while `bench.agreement` may keep
+  counting them, because its corroboration is worth as much as florence2's.
+  **Yardstick:** precision against the hand-labelled subjects, per confidence
+  band.
+* **Code ready** — partial. The stage runs and is fast; the confidence column
+  and the re-run are not written.
+* **Time** — a column, ~3h of card to re-tag, and a measurement.
 
 `caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
 images and stores the surviving tag *names* only - the confidences are dropped,
@@ -436,14 +562,103 @@ number. What is settled is (c): `image_tags` must not surface these as
 evidence about the subject - 0.129 - while `bench.agreement` may keep counting
 them as corroboration.
 
-## 7. CapFilt round two: fine-tune the captioner
+## 4. Promote `neighbours` from last resort to a primary source
 
-Once `emb_pixel` sharpens the filter, mine (image, caption) pairs at scale and
-fine-tune Florence-2 on them. Deliberately second: filtering with an
-out-of-domain judge would bake today's errors into the next model. Each round
-is measurable on a held-out GT slice.
+* **Status quo** — the stage fires on 1.7% of the corpus, only where every
+  other source has already failed, and 9,324 rows are pending.
+* **Improvement** — the material is better than any captioner: at k=16, 44.9%
+  of images have a neighbour whose own human text names their subject, against
+  qwen3-vl's 38.9%. The extraction is the hard half - a model-free vote tops out
+  at 0.412 precision. **Yardstick:** subject accuracy on the `opus` set for the
+  images it fires on, against 0.389 for captioning them instead, at a stated
+  cost per image.
+* **Code ready** — partial. The stage exists, is resumable and now reaches
+  zero; the coverage figures want re-measuring on the collapsed texts, and
+  promoting it means moving a threshold, not writing a pass.
+* **Time** — a measurement plus a threshold change. Do it after entry 1 *if*
+  that reaches the image tower - the ceiling is a property of `emb_image`.
+
+It is the only source that works where the vision models cannot read the image
+— human words propagated by embedding proximity — and it runs on 1.7% of the
+corpus, only where everything else has already failed.
+
+**The material is there and it is better than any captioner** (docs/measured.md
+§ 2g): at k=16, 44.9% of images have a neighbour whose own human text names
+their subject, against qwen3-vl's 38.9%, and 89% have a neighbour who wrote
+anything at all. 22.2% have `QUORUM`=3 neighbours naming it.
+
+**The extraction is what is hard.** A vote over shared content words, no model,
+tops out at 0.412 precision on 31.5% of images (quorum 5) and 0.315 on 60%
+(quorum 3) — nowhere better than captioning the image. So the LLM call is doing
+the work, not adding overhead, and a cheaper `keywords()` has to be measured
+against 0.449 rather than against nothing.
+
+**One number moved under it on 2026-09-02.** Neighbour texts are now collapsed
+above a 0.9 similarity ratio rather than exact-matched, because near-duplicate
+images from one sprite pack were voting once per sprite - and because two
+near-identical long lines in a prompt abort llama.cpp (entry 9). `QUORUM`
+counts *independent* agreement, so this is a correction, not a regression, but
+the 44.9%/22.2% coverage figures above were measured before it and want
+re-measuring on the collapsed sets.
+
+Since 2026-09-03 the stage also answers the flagged images it cannot look up
+at all (no vector, no neighbour text) with `""` rather than skipping them, so
+its 9,324 pending rows are now a set that reaches zero. That changes the
+denominator of any coverage number measured from the pending count.
+
+**Yardstick:** subject accuracy on the `opus` set for the images the stage
+fires on, against 0.389 for captioning them instead, at a stated cost per
+image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
+above is a property of `emb_image`, and a `--freeze-image` run does not move
+it. Keep `QUORUM`; it is what stops it inventing subjects.
+
+## 5. `verify-tags`: score the facets, not just the captions
+
+* **Status quo** — `align` scores the captioners' input at stage 9; `attrs`
+  emits `objects`, `characters`, `items` and `scenery` at stage 13 and nothing
+  scores those against the image, so a tag can reach the training conditioning
+  because one LLM inferred it from a sentence that scored 0.05.
+* **Improvement** — a `tag_align` row per (image, tag): one dot product against
+  a stored vector plus one text forward per distinct tag, minutes corpus-wide.
+  A ranking, not a gate - tag-level AUC is 0.68-0.76, and at a 1% false-positive
+  cutoff only 25% of true tags survive. **Yardstick:** that AUC, and what a
+  loose and a strict cutoff each keep.
+* **Code ready** — no. `align` is the template - same shape, same cost - but
+  the table and the pass are unwritten.
+* **Time** — about a day. Revisit after entry 1, which raises the AUC this
+  stage inherits.
+
+`align` runs at stage 9 and scores the captioners' *input*. `attrs` emits
+`objects`, `characters`, `items`, `scenery` at stage 13 and nothing ever scores
+those against the image — a tag can reach the training conditioning because one
+LLM inferred it from a sentence that scored 0.05.
+
+Same trick one stage later: a `tag_align` row per (image, tag), one dot product
+against a stored vector plus one text forward per *distinct* tag. Minutes
+corpus-wide.
+
+It is a **ranking, not a gate**. Measured tag-level AUC is 0.68–0.76, and at a
+1%-false-positive cutoff only 25% of true tags survive — the proposal's
+98–99% precision target is not reachable with this verifier. Two soft cutoffs
+over a stored z: loose for browse, strict for the export. Per-tag calibration
+against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
+0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
+entry 1, which raises the AUC this stage inherits.
 
 ## 11. The biggest slice of the corpus is the one with no usable text
+
+* **Status quo** — `hf:opengameart` is 264,378 images, 38% of the corpus, and
+  contributes 2.8% of the fine-tune pairs. There is no per-image text on those
+  rows - 1,089 distinct tag strings and 1,143 distinct descriptions across all
+  of them - and generating it scores 0.08, with 40% having no determinable
+  subject at all.
+* **Improvement** — none to build: this entry is the constraint the others have
+  to respect. It says entry 7 must not be pointed at these rows, entry 8 is
+  where the slice is dealt with, and entry 1's eval wants a per-source
+  breakdown before `emb_pixel` replaces `emb_image` anywhere.
+  **Yardstick:** that per-source breakdown.
+* **Code ready** — n/a. A finding, plus one query.
+* **Time** — an hour for the breakdown; the rest belongs to entry 8.
 
 `hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
 of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on
@@ -481,7 +696,38 @@ What is left is entry 8: let this slice abstain on subject and contribute the
 facets that *are* reliable. That is most of the corpus's 38%, so the decision
 is worth more than any captioner change.
 
+## 7. CapFilt round two: fine-tune the captioner
+
+* **Status quo** — the captioner 96% of the corpus has is an out-of-domain
+  model nobody trained here, and entry 0 is buying its way around that one
+  slice at a time.
+* **Improvement** — mine (image, caption) pairs at scale with the sharpened
+  filter and fine-tune Florence-2 on them; each round measurable on a held-out
+  GT slice. **Yardstick:** subj@12 on `opus` against the model it replaces.
+* **Code ready** — no. There is no training script for the captioner, and it is
+  deliberately second: filtering with an out-of-domain judge would bake today's
+  errors into the next model.
+* **Time** — days of card per round, which is why it is last of the live
+  entries.
+
+Once `emb_pixel` sharpens the filter, mine (image, caption) pairs at scale and
+fine-tune Florence-2 on them. Deliberately second: filtering with an
+out-of-domain judge would bake today's errors into the next model. Each round
+is measurable on a held-out GT slice.
+
 ## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
+
+* **Status quo** — ruled out. Over all 809 scorable `opus` subjects
+  `qwen3:1.7b` scores 0.375 against `qwen-daily`'s 0.414 (paired **-0.040, CI
+  [-0.074, -0.006]**) at 58.6 calls/min against 7.1, with 2.0% of answers
+  truncated JSON that would sit pending forever. `qwen3:4b` is worse *and*
+  slower. Agreement-based routing finds no safe stratum.
+* **Improvement** — none. Kept as a number so it is not re-proposed; what is
+  left of it is arithmetic that belongs to entry 8 (which rows deserve the
+  call) and the one untested arm, an intermediate size, which belongs to
+  entry 15.
+* **Code ready** — n/a.
+* **Time** — none. Do not re-run this.
 
 Kept as a number, not a plan (docs/measured.md § 9). The arbitration half died
 first (§ 2h: `align.cos` picks worse than the fixed order). The phrasing half

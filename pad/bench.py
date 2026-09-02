@@ -124,10 +124,14 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # is asked to produce - `stall` and `crop` are correct filenames and no
         # captioner will ever say them. 47 images had no determinable subject
         # and carry the label '?', which subject_words() drops from scoring.
+        # 'gt-human' is the same measurement written a second way: subjects
+        # typed one image at a time in `pad browse`'s /label view rather than
+        # 25 to a montage sheet. Pooled because they are the same thing; kept
+        # under two names so a difference in character stays visible.
         rows = db.execute(
             "SELECT i.id, COALESCE(i.clean_path,i.path) p, c.text, i.source"
             " FROM images i JOIN captions c ON c.image_id=i.id"
-            " AND c.model='gt-opus' ORDER BY i.id").fetchall()
+            " AND c.model IN ('gt-opus','gt-human') ORDER BY i.id").fetchall()
         rng = np.random.default_rng(0)
         rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
         lab = np.array([r["source"] for r in rows])
@@ -268,6 +272,32 @@ def score_subjects(cands, truth, budget=None):
     hits = [subject_hit(c, t, budget) for c, t in zip(cands, truth)
             if subject_words(t)]
     return float(np.mean(hits)) if hits else float("nan")
+
+
+def verdicts(db, source=None):
+    """Per-model human accuracy from the `verdicts` table, with a Wald CI.
+
+    The direct reading of what score_subjects() estimates: a person looked at
+    the image and said whether that caption names its subject. No proxy label,
+    no word matching, and no length effect - the 12-word BUDGET exists only
+    because an 89-word caption names the subject by accident, and a human
+    reading it is not fooled that way.
+
+    It scores only the models that were on screen, so a new captioner still
+    needs the written subjects (`evalset(..., 'opus')`). Both grow from the
+    same clicks in `pad browse`'s /label view.
+    """
+    rows = db.execute(
+        "SELECT v.model, count(*) n, sum(v.ok) k FROM verdicts v"
+        + (" JOIN images i ON i.id=v.image_id AND i.source=?" if source else "")
+        + " WHERE v.model NOT IN ('is_pixel_art') GROUP BY 1 ORDER BY 3 DESC",
+        (source,) if source else ()).fetchall()
+    out = []
+    for r in rows:
+        n, k = r["n"], r["k"] or 0
+        acc = k / n
+        out.append((r["model"], acc, 1.96 * (acc * (1 - acc) / n) ** 0.5, n))
+    return out
 
 
 def score_captions(cands, truth, family):

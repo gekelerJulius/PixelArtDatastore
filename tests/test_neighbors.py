@@ -75,3 +75,24 @@ def test_one_pack_does_not_vote_five_times():
     # genuinely different texts all survive
     texts = ["a red dragon", "a blue castle tileset", "an isometric town"]
     assert _independent(texts) == texts
+
+
+def test_a_flagged_image_with_no_vector_still_leaves_the_pending_set(mem, monkeypatch):
+    """PENDING is a query over `align`, and an align row outlives the vector.
+
+    `clean` drops the stored vector whenever it rewrites the file (and `retire`
+    used to leave the align row behind entirely), so a flagged image can reach
+    this stage with nothing for the kNN to match. Skipping it left it pending
+    for ever, which starves every stage below it.
+    """
+    monkeypatch.setattr("pad.pipeline._free_vram", lambda: None)
+    monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: "tree golem")
+    for i in (1, 4):                      # 4 has no neighbour above FLOOR
+        mem.execute("INSERT INTO align VALUES (?,'florence2',0.01)", (i,))
+    mem.execute("DELETE FROM emb_image WHERE image_id=4")   # cleaned since
+    mem.commit()
+
+    got = dict((i, kw) for i, kw, err in neighbors.run(mem, device="cpu"))
+    assert set(got) == {1, 4}, got
+    assert got[4] == "", "no neighbours to quote is an answer, and is stored"
+    assert not mem.execute(neighbors.PENDING).fetchall()

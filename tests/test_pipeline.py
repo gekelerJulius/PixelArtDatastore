@@ -180,3 +180,24 @@ def test_a_dead_endpoint_gives_the_lane_back_after_eight_rows():
     with pytest.raises(RuntimeError):
         pipeline._drain(rows([False] + [True] * 256))
     assert len(seen) == 9, seen
+
+
+def test_every_stage_runs_on_the_rows_it_says_are_pending():
+    """A stage's pending query and the rows its runner picks are one set.
+
+    They are written twice - once in STAGES, once in the module that does the
+    work - and they had drifted: `attrs.focus` selected on `artist_text IS NULL`
+    alone while the stage was scheduled on "...and it has a caption and no
+    facets yet", and `groups.run` cut sheets with no embedding while the stage
+    claimed to wait for one. A stage scheduled on one set and working another is
+    not resumable, it is just busy.
+    """
+    d = dbmod.connect(":memory:")
+    dbmod.vec_table(d, "emb_image", 4)
+    sql = dict((name, s) for name, _, s, _ in pipeline.STAGES)
+    assert pipeline.SPLIT_READY in sql["split"]
+    assert pipeline.FOCUS_READY in sql["artist-focus"]
+    # and the runners' own queries accept them: sqlite parses what it is given
+    for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
+                         (pipeline.FOCUS_READY, "artist_text IS NULL")):
+        d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()

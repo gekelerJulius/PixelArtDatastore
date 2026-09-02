@@ -166,8 +166,6 @@ def parse(page_html, base=""):
 
 # --- storage ----------------------------------------------------------------
 
-SEEN = """CREATE TABLE IF NOT EXISTS seen (
-    url TEXT PRIMARY KEY, source TEXT, image_id INTEGER, at REAL)"""
 EXT = ingest.EXT_RE   # one extension list, defined in ingest
 
 
@@ -205,7 +203,6 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1):
     dead one costs a timeout) — and, since the extraction moved onto the workers
     too, worth it even against one host, where throttle() used to be the limit.
     """
-    db.execute(SEEN)
     dest = Path(dest or DATA / source.replace(":", "_"))
     dest.mkdir(parents=True, exist_ok=True)
 

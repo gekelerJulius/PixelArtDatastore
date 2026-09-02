@@ -51,7 +51,7 @@ NOT_PIXEL = [
 ]
 
 
-def score_vectors(vecs, pos=None, neg=None):
+def score_vectors(vecs, pos, neg):
     """(n, 1152) normalised image vectors -> (n,) not-pixel-art score."""
     return (vecs @ neg.T).max(1) - (vecs @ pos.T).max(1)
 

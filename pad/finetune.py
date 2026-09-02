@@ -32,7 +32,6 @@ stamped across every sprite in the pack, each describing a sheet of 58 things
 while the pair points at one of them. Uncapped they are the gradient.
 """
 import json
-import os
 import re
 
 import numpy as np
@@ -101,7 +100,6 @@ CKPT = STORE / "emb_pixel-ckpt"
 
 def candidates(db):
     """(image_id, kind, text) for every human-written text in the store."""
-    import re
     held = {r[0] for r in db.execute(HELD_OUT)}
     out = []
     for kind, sql in SOURCES.items():

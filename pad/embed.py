@@ -7,7 +7,6 @@ import functools
 
 import numpy as np
 import torch
-from PIL import Image
 
 from . import ingest
 from .db import STORE, vec_table
