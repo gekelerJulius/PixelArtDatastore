@@ -24,3 +24,16 @@ def test_nan_vectors_are_refused_not_scored():
     lab = np.array(list("aabb"))
     with pytest.raises(AssertionError, match="NaN"):
         retrieval(np.full((4, 4), np.nan, np.float32), lab, k=2)
+
+
+def test_subject_hit():
+    from pad.bench import subject_hit
+    # colour and "pixel art" are filler, so the subject still has to be named
+    assert subject_hit("A pixel art red sword on grey", "sword")
+    assert subject_hit("Pixelated knight riding a horse", "mounted knight")
+    assert not subject_hit("Pixelated coffee mug", "priest")
+    # a caption long enough names the subject by accident; the budget is what
+    # stops florence2's 89 words beating qwen3-vl's five on that alone.
+    long = "a grey background " * 8 + "with a sword"
+    assert subject_hit(long, "sword")
+    assert not subject_hit(long, "sword", budget=12)

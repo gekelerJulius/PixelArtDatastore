@@ -460,6 +460,8 @@ def add_bench(p):
     p.add_argument("--set", dest="evalset", default="pixelgpt",
                    help="'gt' (every image with a ground-truth caption,"
                         " 'gt:<source>' for one of them),"
+                        " 'opus' (529 hand-labelled subjects, the only set"
+                        " labelled in a captioner's own vocabulary),"
                         " 'pixelgpt', 'lpc', or a directory whose subdirs are"
                         " classes")
 
@@ -470,7 +472,7 @@ def cmd_bench(db, args):
 
     fn = bench.embedders if args.kind == "embed" else bench.captioners
     header = ("cat@1  cat-mAP  fam@1  fam-mAP" if args.kind == "embed"
-              else "R@1    fam    coverage")
+              else "R@1    fam    coverage  subj   subj@12")
     print(f"{'model':32} {header}")
     for name, sc in fn(db, args.models.split(","), args.n, source=args.evalset):
         print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)

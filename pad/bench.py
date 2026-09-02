@@ -85,6 +85,9 @@ import numpy as np
 from . import embed, ingest
 
 EVAL_N = 500
+# first-N-words the subject metric is allowed to see, so a 89-word caption
+# and a 5-word one are asked the same question.
+BUDGET = 12
 
 
 def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
@@ -112,6 +115,22 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # sprite was generated *from* rather than a description of the result.
         stem = [re.sub(r"_(\d+|[a-z])$", "", os.path.basename(p)[:-4]) for p in paths]
         return None, paths, [s.replace("-", " ").replace("_", " ") for s in stem], lab, lab
+    if source == "opus":
+        # the hand-labelled set: 529 subjects written by looking at the image,
+        # stratified 40 per source over the 14 sources with >200 images. The
+        # other GT sets label with a filename or a generation prompt, which is
+        # not what a captioner is asked to produce - `stall` and `crop` are
+        # correct filenames and no captioner will ever say them. 31 of the 560
+        # sampled had no determinable subject and carry no row at all.
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path,i.path) p, c.text, i.source"
+            " FROM images i JOIN captions c ON c.image_id=i.id"
+            " AND c.model='gt-opus' ORDER BY i.id").fetchall()
+        rng = np.random.default_rng(0)
+        rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
+        lab = np.array([r["source"] for r in rows])
+        return ([r["id"] for r in rows], [r["p"] for r in rows],
+                [r["text"] for r in rows], lab, lab)
     if source.startswith("gt"):
         # every image carrying a ground-truth caption, whatever put it there:
         # `pad ingest --gt` writes the same 'dataset' caption the pixelgpt
@@ -175,6 +194,57 @@ def retrieval(v, labels, k=10):
     return float(hit[:, 0].mean()), float(ap.mean())
 
 
+# words that never carry the subject, so a caption naming a "red sword" still
+# scores against the label "sword": colour and the domain's own filler.
+# Words that never carry the subject, so a caption naming a "red sword" still
+# scores against the label "sword". Two groups: colour and the domain's own
+# filler, plus the meta nouns a label falls back on when the image is a
+# picture of a thing rather than the thing ("sword icon", "forest scene").
+# Spot-checking the judge against a human read, `game` and `icon` were where it
+# over-credited: "a game scene with two characters" was scored a hit on the
+# label "pong game".
+FILLER = set("of and with a an the in on at is are two three four small large "
+             "dark light red blue green yellow purple orange white black brown "
+             "grey gray pink gold golden silver pixel art pixelated sprite "
+             "icon icons scene screenshot screenshots photo texture artwork "
+             "banner advertisement game style view".split())
+
+
+def subject_words(label):
+    """Content words of `label`, or [] when it is all filler.
+
+    A label that reduces to nothing ("game screenshot") does not name a
+    subject, and scoring against it would credit any caption containing the
+    word `game`. score_subjects() drops those rows instead of guessing."""
+    return [w for w in re.findall(r"[a-z]+", label.lower())
+            if w not in FILLER and len(w) > 2]
+
+
+def subject_hit(cand, label, budget=None):
+    """Does `cand` name the subject `label`? Any content word counts.
+
+    Deliberately not a cosine. score_captions() judges with SigLIP2's text
+    tower, the component measured at fine-grain AUC 0.68-0.76 - so the ruler
+    was the thing being ranked, and it put florence2 above qwen3-vl where a
+    blind human read had 7-right/12-wrong against 11/4.
+
+    `budget` truncates the candidate to its first N words. Without it the
+    metric rewards length: florence2 averages 89 words against qwen3-vl's 5,
+    and a long enough caption names the subject by accident.
+    """
+    ws = re.findall(r"[a-z0-9]+", (cand or "").lower())
+    c = " " + " ".join(ws[:budget] if budget else ws) + " "
+    return any(f" {f} " in c for w in subject_words(label)
+               for f in (w, w + "s", w.rstrip("s"), w + "es"))
+
+
+def score_subjects(cands, truth, budget=None):
+    """Fraction of captions naming their subject, over the labels that have one."""
+    hits = [subject_hit(c, t, budget) for c, t in zip(cands, truth)
+            if subject_words(t)]
+    return float(np.mean(hits)) if hits else float("nan")
+
+
 def score_captions(cands, truth, family):
     """(R@1, family accuracy) of candidate captions against the ground truth."""
     n = len(cands)
@@ -216,7 +286,8 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt"):
         for m in models:
             got = list(caption.BACKENDS[m](
                 x for x in map(caption.prepare, paths) if x is not None))
-            yield m, score_captions(got, truth, fam) + (1.0,)
+            yield m, score_captions(got, truth, fam) + (1.0,
+                score_subjects(got, truth), score_subjects(got, truth, BUDGET))
         return
     where = f"id IN ({','.join(map(str, ids))})"
     for m in models:
@@ -231,5 +302,7 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt"):
             "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
             f" ({','.join(map(str, ids))})", (m,)))
         cands = [got.get(i, "") for i in ids]
-        yield m, score_captions(cands, truth, fam) + (sum(map(bool, cands)) / len(ids),)
+        yield m, score_captions(cands, truth, fam) + (
+            sum(map(bool, cands)) / len(ids),
+            score_subjects(cands, truth), score_subjects(cands, truth, BUDGET))
 

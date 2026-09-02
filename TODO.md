@@ -11,44 +11,68 @@ nothing is re-litigated from memory.
 Each entry says why it is worth doing, what decides whether it worked, and what
 it costs. An entry with no yardstick is not ready to be worked on.
 
+Numbers are stable identifiers, not positions — the file is ordered best-first
+and entries are cited by number from `docs/` and the code, so a promoted entry
+moves up the file and keeps its number.
+
 ---
 
-## 0. Fix the ruler: a ground-truth set the evals can actually see with
+## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
-Everything below is decided by a measurement, and the fine-grained measurement
-is `bench.score_captions` over 144 knownworld sprites, judged by SigLIP2's text
-tower. Bootstrapped, that set cannot call a difference smaller than **0.057**,
-and it disagrees with a human read on 5 of 20 — while the decisions it feeds
-turn on margins of 0.007 and 0.026 (`attrs.rank()`'s size-conditional order,
-and the rejection of qwen3-vl:8b). It also ranks florence2 *above* qwen3-vl,
-which the blind protocol puts at 7-right/12-wrong against 11/4.
+The ruler is fixed (docs/measured.md § 2c: 529 hand-labelled subjects, a judge
+that matches the subject word instead of asking SigLIP2, and a 12-word budget
+so an 89-word caption cannot name the subject by accident). Measured on it,
+**qwen3-vl beats the captioner 96% of the corpus has by 0.131, CI [+0.086,
++0.177]**, against a 2σ floor of 0.041. joycaption sits between them at 0.370.
 
-It is first because it is the multiplier on every other entry: entry 1's next
-training run, entry 2's task token, entry 3's routing, entry 5's tag scores and
-entry 7's CapFilt filter are all scored with this ruler, and none of them can
-be believed at the margins they will actually move.
+That is the largest measured gain available anywhere in this file, and it needs
+no training run — the model is configured, the backend is written, and
+`caption.run` is already resumable.
 
-**Two independent faults, two separate fixes.**
+**Not uniformly, though.** The per-source table says the gain is concentrated:
 
-*The judge.* Score subject correctness against the ground-truth noun directly —
-string plus a synonym list — instead of through a SigLIP2 cosine. The current
-design asks a model we already measured at fine-grain AUC 0.68-0.76 to grade
-its own replacements, and worse, to grade the captions that would be mined to
-fine-tune it. Keep the cosine score alongside; it is the right metric for
-coarse grain, where it reads 0.978.
+| slice | images | qwen3-vl | florence2 |
+|---|---|---|---|
+| `hf:lpc-4view` | 56,581 | 0.80 | 0.38 |
+| `pxart` | — | 0.45 | 0.17 |
+| `reddit:PixelArt` | — | 0.61 | 0.39 |
+| `searx:pixel art` | — | 0.40 | 0.23 |
+| `pixelgpt`, `sprites-5class`, NSFW | — | tie | tie |
+| `hf:opengameart` | 264,378 | 0.08 | 0.04 |
 
-*The size.* 144 images is too few for anything. `qwen3-vl` proposes subjects at
-239 img/min with the bare-noun prompt, so a few thousand candidates cost
-minutes of GPU; the cost is human confirmation, which is why it should be a
-stratified sample across source and sprite size rather than a random one, and
-why it should be reviewed subject-only rather than as prose.
+So: run it over the slices where it wins, in that order, and **do not run it
+over opengameart at all** (entry 8). At 42 img/min on full-size images
+`hf:lpc-4view` is 22 hours and is the single best hour-for-hour buy — it is
+also the slice that contributes nothing to the fine-tune pairs today.
 
-**Yardstick:** a 0.03 difference is 2σ, i.e. n ≈ 1000 confirmed subjects, and
-the new judge agrees with a human read on ≥19 of 20 spot-checks.
+**Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
+**Cost:** GPU days, spent a slice at a time, interruptible by construction.
 
-**Cost:** GPU minutes, plus the human pass. Nothing else in this file needs to
-wait for it *except* being believed — entry 1's `--freeze-image` run can start
-now, since it is scored after it finishes, not during.
+**Then re-ask the questions that were decided with the old ruler.**
+`attrs.rank()`'s size-conditional order and `pipeline.py`'s rejection of
+`qwen3-vl:8b` both rest on margins the old set could not resolve; the new one
+can, and `pad bench caption --set opus` is now the way to ask.
+
+## 8. Tier the corpus by evidence, and let it abstain on subject
+
+Coverage is not the goal; honest conditioning is. An image whose subject cannot
+be determined is still useful — size, palette, colour count, medium and
+perspective are reliable — and forcing a subject onto it poisons the training
+condition, while abstaining costs one facet. `attrs` already has escape hatches
+on every enum; extend the principle to the subject itself, and stop captioning
+all 694k images to one standard. This also dissolves most of entry 4's cost.
+
+**Now measured, which is why it moved up.** Hand-labelling a stratified 560
+(docs/measured.md § 2c), **40% of the `hf:opengameart` sample had no
+determinable subject** — for a human, on a 128px upscale, with no time limit —
+against 0-5% on every other source but `itch` (15%). That slice is 38% of the
+corpus. Forcing a subject onto it is not a small error rate, it is a quarter of
+a million rows of invented conditioning, and § 2c shows every captioner we have
+scores under 0.10 there.
+
+**Yardstick:** an abstention rule (a `subject_confidence` or a null subject)
+whose kept set scores at least as well on the `opus` eval as the whole set does
+now, on materially fewer images. **Cost:** a column, a rule, and one pass.
 
 ## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
 
@@ -181,15 +205,6 @@ fine-tune Florence-2 on them. Deliberately second: filtering with an
 out-of-domain judge would bake today's errors into the next model. Each round
 is measurable on a held-out GT slice.
 
-## 8. Tier the corpus by evidence, and let it abstain on subject
-
-Coverage is not the goal; honest conditioning is. An image whose subject cannot
-be determined is still useful — size, palette, colour count, medium and
-perspective are reliable — and forcing a subject onto it poisons the training
-condition, while abstaining costs one facet. `attrs` already has escape hatches
-on every enum; extend the principle to the subject itself, and stop captioning
-all 694k images to one standard. This also dissolves most of entry 4's cost.
-
 ## 9. Why does llama-swap's `qwen-daily` keep dying under `attrs`?
 
 9 `upstream process exited unexpectedly` in six hours, and recovery is a flat
@@ -234,12 +249,18 @@ of ~9k pairs from each field, and uncapped it is the artist_text failure again
 in a bigger form: one string describing a sheet of 240 things, pointed at one.
 No field on these rows is per-image, so no scraper change reaches them either.
 
-What would: the per-image text these rows lack has to be *generated*, which is
-entry 7 (CapFilt on the captioner) pointed at this slice rather than a new
-source. That cost is now measured, not hypothetical: `qwen3-vl` at 97 img/min
-is 45 hours over the 264k, 5 days over the whole corpus, at roughly Sonnet's
-blind accuracy. Still wants entry 1's verdict first, because the filter that
-decides which generated captions survive is the embedding.
+**Generating the text will not work either, and that is now measured.** On the
+hand-labelled set (docs/measured.md § 2c) `hf:opengameart` scores 0.08 for
+qwen3-vl and 0.04 for florence2 — the worst of fourteen sources by a factor of
+three — and **40% of the sampled images had no determinable subject at all**,
+for a human looking at a 128px upscale. They are fragments, near-empty tiles
+and sheets of 240 tiny things. The text on this slice is not missing because
+nobody wrote it; there is nothing to write. Pointing entry 7 at these 264k rows
+would generate 264k wrong captions and feed them to the fine-tune.
+
+What is left is entry 8: let this slice abstain on subject and contribute the
+facets that *are* reliable. That is most of the corpus's 38%, so the decision
+is worth more than any captioner change.
 
 ## 12. wd-tagger is not usable as labels, and two things leaned on it
 
