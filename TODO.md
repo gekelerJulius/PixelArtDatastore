@@ -228,15 +228,6 @@ properly before theorising: run `attrs` alone with nothing else touching the
 card and count crashes per hour. If it is zero, this is only a
 stop-the-pipeline discipline problem and the entry dies.
 
-## 10. `artist_text` on pixelgpt carries a meta key, not the artist's words
-
-`attrs.focus` wrote `caption_normalized: seed pod line up` into `artist_text`
-on 19,969 rows: `raw_text` labels each field with its own key, and for this
-source the key is not a word a human wrote. Harmless to the LLM prompt, wrong
-for anything reading `artist_text` as text — it is also a duplicate of the
-`dataset` caption that is already stored properly, which is why
-`finetune.SOURCES` excludes it by name. Fix the label, then heal the rows.
-
 ## 11. The biggest slice of the corpus is the one with no usable text
 
 `hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426

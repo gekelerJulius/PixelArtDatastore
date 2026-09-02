@@ -182,10 +182,19 @@ def rank(drawn_px):
 NOTHING = "(nothing - this source carried no title or description)"
 
 
+# The prompt labels each field with its key so the model can tell a title from
+# a tag list. `caption_normalized` is pixelgpt's schema, not a word a human
+# wrote, and focus() stored the label along with the text - 19,969 rows read
+# `caption_normalized: seed pod line up`. Harmless in the prompt, wrong for
+# anything that reads artist_text as text.
+FIELD_LABEL = {"caption_normalized": "caption", "selftext": "description",
+               "alt": "description", "flair": "tags"}
+
+
 def raw_text(meta):
     """Everything the source dataset kept of the artist's own words."""
     d = json.loads(meta or "{}")
-    out = [f"{k}: {v}" for k in SOURCE_FIELDS
+    out = [f"{FIELD_LABEL.get(k, k)}: {v}" for k in SOURCE_FIELDS
            if (v := str(d.get(k) or "").strip()) and v not in ("[]", "None")]
     return "\n".join(out)
 

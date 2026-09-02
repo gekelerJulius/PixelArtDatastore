@@ -133,3 +133,12 @@ def test_focus_asks_once_per_distinct_text(monkeypatch, tmp_path):
 
     assert out == ["Goblin sprites."] * 5
     assert len(calls) == 1
+
+
+def test_raw_text_labels_a_field_with_a_word_not_a_schema_key():
+    from pad import attrs
+    meta = '{"caption_normalized": "seed pod line up", "title": "Seeds"}'
+    out = attrs.raw_text(meta)
+    assert "caption: seed pod line up" in out
+    # the key itself never reaches the prompt, and never reached artist_text
+    assert "caption_normalized" not in out

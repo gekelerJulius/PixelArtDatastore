@@ -52,14 +52,17 @@ NEGATIVES = 32
 HELD_OUT = """SELECT id FROM images WHERE source='knownworld'
     OR (source='pixelgpt' AND json_extract(meta,'$.split') IN ('test','validation'))"""
 
-# pixelgpt's artist_text is its own dataset caption with the meta key still
-# attached ('caption_normalized: seed pod line up') - attrs.focus passed the
-# field name through on 19,969 rows. It is already here as `dataset`, so taking
-# it again would train on the same pair twice under two names.
+# pixelgpt's artist_text is a copy of its own dataset caption - attrs.focus
+# distils whatever raw_text() hands it, and for that source the only field is
+# the caption. It is already here as `dataset`, so taking it again would train
+# on the same pair twice under two names. Excluded by source, not by the
+# 'caption_normalized: ' prefix those rows used to carry: the prefix was a
+# labelling bug and the rows have been healed, which would have silently let
+# 19,969 duplicates back in.
 SOURCES = {
     "dataset": "SELECT image_id, text FROM captions WHERE model='dataset'",
     "artist": "SELECT id, artist_text FROM images WHERE artist_text <> ''"
-              " AND artist_text NOT LIKE 'caption_normalized%'",
+              " AND source <> 'pixelgpt'",
     "title": "SELECT id, json_extract(meta,'$.title') FROM images"
              " WHERE NULLIF(json_extract(meta,'$.title'),'') IS NOT NULL",
     "alt": "SELECT id, json_extract(meta,'$.alt') FROM images"
