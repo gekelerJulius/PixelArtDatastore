@@ -378,6 +378,14 @@ printed by `pad run` are for humans.
 down the list rather than returning. Returning is what let one unreadable file in
 `embed-image` stall every stage below it for nine hours.
 
+**...but a failing stage has to fail promptly.** The LLM stages report a bad row
+as data and carry on, which is right for one row and wrong for a dead endpoint:
+`attrs.ask` waits out llama-swap's 120s load window before raising, so 256 rows
+of an outage is nine hours during which the lane runs nothing else.
+`_drain` gives the lane back after 8 consecutive failures — consecutive alone,
+because `focus` answers short texts without calling the model and an earlier
+success must not buy the outage a whole chunk. docs/measured.md § 7.
+
 **Per-row commits.** The scraper writes to the same db; a chunk-long write
 transaction locks it out past its `busy_timeout`. Both lanes and the scraper
 coexist under WAL only because every stage keeps its transactions short.

@@ -25,6 +25,7 @@ Two things this must not become:
   with room to spare, so it is one matmul per batch of queries instead.
 """
 import json
+from difflib import SequenceMatcher
 
 import numpy as np
 
@@ -131,9 +132,29 @@ def texts(db, neighbours):
         part = ids[s:s + 900]
         have.update({r[0]: r[1] for r in db.execute(
             NEIGHBOUR_TEXT.format(q=",".join("?" * len(part))), part) if r[1]})
-    return {i: list(dict.fromkeys(
-                have[n] for n, _ in ns if n in have and have[n].strip()))
+    return {i: _independent(have[n] for n, _ in ns
+                            if n in have and have[n].strip())
             for i, ns in neighbours.items()}
+
+
+# Two neighbour texts this similar are one pack, not two witnesses. Dropping the
+# repeat is what QUORUM already means - it counts sources that agree
+# independently, and five sprites from one sheet titled "... animal 095",
+# "... animal 096" were voting five times. It also keeps the prompt out of the
+# shape that aborts llama.cpp: two near-identical long lines in one prompt
+# crash it outright, and a single digit of difference is not enough to save it
+# (docs/measured.md § 7).
+SAME = 0.9
+
+
+def _independent(texts):
+    """Neighbour texts with the near-duplicates of earlier ones dropped."""
+    kept = []
+    for t in texts:
+        t = t.strip()
+        if not any(SequenceMatcher(None, t, k).ratio() > SAME for k in kept):
+            kept.append(t)
+    return kept
 
 
 PROMPT = """Below are the titles and descriptions their own artists gave to

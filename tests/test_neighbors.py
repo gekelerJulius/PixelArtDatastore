@@ -53,3 +53,25 @@ def test_below_quorum_never_asks(monkeypatch):
 def test_none_is_an_answer_and_is_stored_as_empty(monkeypatch):
     monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: "NONE")
     assert neighbors.keywords(["a", "b", "c"], quorum=3) == ""
+
+
+def test_one_pack_does_not_vote_five_times():
+    """Near-identical neighbour texts are one witness, not several.
+
+    QUORUM counts sources that agree independently, and a sprite sheet whose
+    titles differ by an index number was voting once per sprite. It also keeps
+    the prompt out of the shape that aborts llama.cpp - two near-identical long
+    lines crash it, and one digit of difference is not enough to save it
+    (docs/measured.md § 7).
+    """
+    from pad.neighbors import _independent
+
+    pack = "nature deer stag antlered animal {} v10 2026 03 25T19 14 54"
+    got = _independent([pack.format(i) for i in ("095", "096", "097")]
+                       + ["a knight with a red shield"])
+    assert len(got) == 2, got
+    assert got[1] == "a knight with a red shield"
+
+    # genuinely different texts all survive
+    texts = ["a red dragon", "a blue castle tileset", "an isometric town"]
+    assert _independent(texts) == texts

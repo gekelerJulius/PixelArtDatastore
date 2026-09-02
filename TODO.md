@@ -282,6 +282,12 @@ on its own terms, since the second copy adds nothing and costs tokens — and
 `pipeline._drain` is the second half: an outage now costs the lane ~16 minutes
 instead of nine hours.
 
+**The margin is erratic, so the routing-around is not airtight.** A single
+digit of difference (`095` / `096`) still aborts, while an appended character
+or a replaced word does not - so exact de-duplication is not a proof, and
+`pipeline._drain` is load-bearing rather than a nicety. `neighbours` collapses
+above a 0.9 similarity ratio for the same reason.
+
 **What is left is one report.** A repeated line is a legal prompt and aborting
 on it is an upstream bug; we are only routing around it. Minimal repro: the
 `FOCUS_PROMPT` with any long line duplicated, against
@@ -324,6 +330,14 @@ tops out at 0.412 precision on 31.5% of images (quorum 5) and 0.315 on 60%
 (quorum 3) — nowhere better than captioning the image. So the LLM call is doing
 the work, not adding overhead, and a cheaper `keywords()` has to be measured
 against 0.449 rather than against nothing.
+
+**One number moved under it on 2026-09-02.** Neighbour texts are now collapsed
+above a 0.9 similarity ratio rather than exact-matched, because near-duplicate
+images from one sprite pack were voting once per sprite - and because two
+near-identical long lines in a prompt abort llama.cpp (entry 9). `QUORUM`
+counts *independent* agreement, so this is a correction, not a regression, but
+the 44.9%/22.2% coverage figures above were measured before it and want
+re-measuring on the collapsed sets.
 
 **Yardstick:** subject accuracy on the `opus` set for the images the stage
 fires on, against 0.389 for captioning them instead, at a stated cost per

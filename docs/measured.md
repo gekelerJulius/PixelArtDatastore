@@ -838,6 +838,9 @@ because llama-swap forwards upstream stderr neither to the journal nor to
 | `title` + `title`, or `description` + `description` | **abort** |
 | the pair with one word cut from the second copy | ok |
 | the pair swapped, or with a blank line between | **abort** |
+| the pair differing by one digit (`095` / `096`) | **abort** |
+| the pair with one character appended to the second | ok |
+| the pair with one word replaced in the second | ok |
 
 Not the length: filler grown to exactly 445 tokens — the crashing prompt's own
 length — answers fine, and so does 475. Not the config either: it aborts
@@ -845,6 +848,17 @@ identically with flash-attn on and off, `-c 8192` and `-c 131072`, with and
 without the mmproj, at `--n-cpu-moe` 36 and 44, and at `-np 1`. So the config
 comment blaming `-np` and `-c 8192` was reading a coincidence; those runs will
 have carried a duplicated prompt too.
+
+So exact de-duplication is not sufficient and the margin is erratic — a
+single digit still aborts while an appended character does not, which is what
+an out-of-bounds keyed on token ids rather than on a clean rule looks like.
+That makes `pipeline._drain` load-bearing rather than belt-and-braces, and it
+is why `neighbours` collapses texts above a 0.9 `SequenceMatcher` ratio instead
+of exact-matching: its neighbours are near-duplicate images, so a sprite sheet
+titled `... animal 095`, `... animal 096` produced the crashing shape directly.
+That collapse is right on its own terms too — `QUORUM` counts sources that
+agree *independently*, and one pack was voting once per sprite. Expect the
+stage to fire on somewhat fewer images and to mean more when it does.
 
 **Which is 68% of the focus queue.** Most scrapers stamp `description` with the
 `title` verbatim, so `raw_text` was building exactly the crashing shape for two

@@ -74,7 +74,9 @@ GATE = 0.109
 # computed with the other tower and a half-migrated table cannot be compared
 # against one threshold. notpix is deliberately *not* part of this: its
 # question is "is this pixel art at all", and a tower trained only on pixel-art
-# pairs is below chance on it (AUC 0.6519 -> 0.4820). docs/measured.md § 4c-d.
+# pairs loses on it (AUC 0.6519 -> 0.4820 - a comparison between towers, not a
+# score: § 4e showed those negatives are largely pixel art). docs/measured.md
+# § 4c-e.
 MODEL = "pixel"
 
 BOILERPLATE = re.compile(

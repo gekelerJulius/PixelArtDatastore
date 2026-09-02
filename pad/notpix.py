@@ -10,7 +10,11 @@ phrase)`: positive means the image looks more like a photo, a 3D screenshot or
 a smooth digital painting than like a sprite. It is a ranking, not a verdict —
 review the top of it and pick the cutoff, then `pad reject` on the column.
 
-Deliberately not a classifier: labelled data would beat this, and we have none.
+Deliberately not a classifier, and now measured rather than assumed: three
+subreddits were scraped as honest negatives and a logistic probe over the same
+vectors *loses* to this prompt list on half of them when the whole class is
+held out (docs/measured.md § 4e). Fifteen enumerated negatives stay open-set;
+a probe trained on three sources knows three. Zero-shot AUC 0.92-0.95 per class.
 """
 import numpy as np
 
@@ -26,8 +30,10 @@ FLOOR = 0.049
 # This stage stays on base SigLIP2 and `emb_pixel` is not a candidate for it,
 # unlike align (see align.MODEL). Every pair the fine-tune trained on was pixel
 # art, so its text tower stopped separating "a photograph" from "a pixel art
-# sprite": screenshot-vs-sprite AUC 0.6519 -> 0.4820, below chance, and the
-# certainly-pixel-art slice drifts positive. docs/measured.md § 4d.
+# sprite": screenshot-vs-sprite AUC 0.6519 -> 0.4820, and the certainly-pixel-art
+# slice drifts positive. Read those two as a comparison and not as scores: § 4e
+# showed the negatives behind them are largely pixel art themselves, so the
+# ordering survives and the absolute numbers do not. docs/measured.md § 4d-e.
 
 PIXEL = [
     "pixel art", "a pixel art sprite", "a low resolution pixel art character",
