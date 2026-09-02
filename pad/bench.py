@@ -238,6 +238,29 @@ def subject_hit(cand, label, budget=None):
                for f in (w, w + "s", w.rstrip("s"), w + "es"))
 
 
+def content_words(text, budget=None):
+    ws = re.findall(r"[a-z]+", (text or "").lower())
+    return {w for w in (ws[:budget] if budget else ws)
+            if w not in FILLER and len(w) > 2}
+
+
+def agreement(cand, others, budget=BUDGET):
+    """How many of `others` name something `cand` also names.
+
+    A free trust signal, and the strongest one measured here: on the
+    hand-labelled subjects qwen3-vl is right 0.544 of the time when both
+    florence2 and joycaption share a content word with it, 0.389 overall, and
+    0.226 when florence2 does not (docs/measured.md § 2e). Independence is what
+    buys it - wd-tagger agreement is worth as much as florence2's despite
+    wd-tagger scoring 0.129 on its own.
+
+    `cand` is read to `budget` words because that is where its subject is;
+    `others` are read whole, since the question is only whether they mention it.
+    """
+    c = content_words(cand, budget)
+    return sum(bool(c & content_words(o)) for o in others)
+
+
 def score_subjects(cands, truth, budget=None):
     """Fraction of captions naming their subject, over the labels that have one."""
     hits = [subject_hit(c, t, budget) for c, t in zip(cands, truth)

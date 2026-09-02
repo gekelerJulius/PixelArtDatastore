@@ -81,9 +81,24 @@ corpus. Forcing a subject onto it is not a small error rate, it is a quarter of
 a million rows of invented conditioning, and § 2c shows every captioner we have
 scores under 0.10 there.
 
-**Yardstick:** an abstention rule (a `subject_confidence` or a null subject)
-whose kept set scores at least as well on the `opus` eval as the whole set does
-now, on materially fewer images. **Cost:** a column, a rule, and one pass.
+**The rule is found and the yardstick is met** (docs/measured.md § 2e).
+Agreement between captioners — do two of them share a content word — separates
+0.544 from 0.226 around an overall 0.389, and costs nothing: the captions are
+stored and the test is a set intersection. Independence is what buys it, not
+quality; wd-tagger's agreement is worth as much as florence2's while scoring
+0.129 alone. `bench.agreement` is written and tested.
+
+What is left is the stage that stores it, and it **waits on entry 0**: only 3%
+of images have a second opinion from qwen3-vl, so today the rule has nothing to
+corroborate against on 97% of the corpus.
+
+**Then:** a `subject_agreement` column written by a pass that costs no GPU, a
+tier boundary at ≥2 corroborating sources, and `attrs` dropping the subject
+rather than inventing one below it. **Cost:** a column, a rule, and one CPU
+pass. Predicting *unlabelability* from stored columns is the weaker half and
+mostly reduces to the source: 40% for `hf:opengameart`, 21% for
+`searx:pixel art`, ≤7% everywhere else, with colour count the only continuous
+signal worth anything (≤19 colours abstains at 9% against 1% above).
 
 ## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
 

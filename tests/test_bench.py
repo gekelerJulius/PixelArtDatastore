@@ -37,3 +37,13 @@ def test_subject_hit():
     long = "a grey background " * 8 + "with a sword"
     assert subject_hit(long, "sword")
     assert not subject_hit(long, "sword", budget=12)
+
+
+def test_agreement_counts_sources_that_name_the_same_thing():
+    from pad.bench import agreement
+    cand = "A pixelated red sword on a grey background"
+    assert agreement(cand, ["a sword held by a knight", "sword, weapon, red"]) == 2
+    # colour alone is not agreement about the subject
+    assert agreement(cand, ["a red pixelated blob"]) == 0
+    # the candidate is read to its budget, the others whole
+    assert agreement("a sword " + "filler " * 30 + "dragon", ["a dragon"]) == 0
