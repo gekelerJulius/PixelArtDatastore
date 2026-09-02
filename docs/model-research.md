@@ -1,5 +1,9 @@
 # Local Image Embedding & Captioning Models for Pixel Art on a 12GB RTX 4070 (August 2026)
 
+> Survey of the outside literature (August 2026).
+> Numbers measured on this corpus are in [measured.md](measured.md)
+> and win where they disagree.
+
 ## TL;DR
 - **Embedding:** Run a dual (ideally triple) stack — **DINOv2/DINOv3 ViT-L/16** (vision-only; best for style/texture/near-duplicate similarity of art) plus **SigLIP 2** (best open text-aligned model for search-by-phrase and zero-shot). Both fit easily in 12GB fp16. For anime/illustration specifically, add **WD EVA02-Large Tagger v3** (315M), whose penultimate features double as domain embeddings.
 - **Captioning:** **JoyCaption Beta One** (SigLIP2 + Llama 3.1 8B; ~17GB bf16 but NF4/GGUF quants fit 6–12GB) is the best art/anime/pixel-friendly dataset captioner; **ToriiGate 0.5 / v0.4** (Qwen2-VL based) and **Qwen3-VL-4B/8B** are the strongest fallbacks that fit natively at 4-bit/8-bit.
@@ -103,3 +107,14 @@
 - **The patch-alignment trick for tiny sprites is an informed inference**, not a documented, benchmarked technique — validate on your own data before relying on it. Nearest-neighbor and integer scaling individually are well-established.
 - **No single embedding model wins all tasks** (MIEB's central finding) — the dual/triple-vector approach is deliberate.
 - Some cited VRAM/benchmark numbers come from vendor blogs and community guides (Unsloth, Ollama, Codersera, Eden AI) rather than peer-reviewed sources; treat throughput/VRAM claims as indicative and benchmark on your own hardware.
+## What we measured instead
+
+This file is external reading, and the corpus has since contradicted parts of
+it. Every number from the store itself lives in
+**[measured.md](measured.md)** — the captioner blind test, the training-pair
+inventory, the fine-tuning run and the evaluation rules. Where the two
+disagree, that file wins.
+
+Two headline recommendations above are already superseded: `pad/bench.py`
+contradicts the embedding stack, and JoyCaption/wd-tagger are not usable as
+label sources here (measured.md §2).

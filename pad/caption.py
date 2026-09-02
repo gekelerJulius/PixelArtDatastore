@@ -19,6 +19,9 @@ from PIL import Image
 from . import ingest
 from .util import tmap
 
+# Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
+# and florence() below sends <MORE_DETAILED_CAPTION> instead, so the captioner
+# most of this corpus has never sees a word of this.
 # Subject first, and no mention of a "sprite" or a "character" anywhere in the
 # instruction. The previous wording ("what object or character it depicts")
 # primed every VLM to find a character: it read seed pods as two humanoids and
@@ -118,6 +121,34 @@ def _ollama(images, model, prompt, host):
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as r:
             yield json.loads(r.read())["response"].strip()
+
+
+def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
+              host="http://127.0.0.1:8090/v1", max_new=160):
+    """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
+
+    Same weights as the ollama backend above and 25x its rate: 0.4s an image
+    against ~10s, because llama-swap keeps the model resident with the vision
+    tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
+    the ollama path at Q4_K_M and is not evidence about this one.
+    `enable_thinking` off, or Qwen spends the whole budget thinking and returns
+    an empty string with no error - which looks exactly like a working run.
+    """
+    for im in images:
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        body = json.dumps({
+            "model": model, "max_tokens": max_new, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,"
+                 + base64.b64encode(buf.getvalue()).decode()}}]}],
+        }).encode()
+        req = urllib.request.Request(f"{host}/chat/completions", body,
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            yield json.loads(r.read())["choices"][0]["message"]["content"].strip()
 
 
 # --- transformers backends --------------------------------------------------
@@ -259,7 +290,15 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
     for chunk, b in tmap(prep, _chunks(images, batch), workers=2):
         b = b.to(DEVICE, torch.float16)
         with torch.inference_mode():
-            # greedy, not beams: 3x the speed and the captions are indistinguishable
+            # greedy, not beams: 3x the speed and the captions are
+            # indistinguishable - and so are the beams from each other, which
+            # kills the obvious use for them. Asked for five, Florence-2
+            # returns one hypothesis in five costumes: on 150 images it had
+            # already failed, re-ranking five beams by align lifted 0.009 over
+            # a null where the single greedy caption lifts 0.014. Sampling and
+            # the other task tokens do differ, and are still wrong; wd-tagger
+            # is wrong on the same images. docs/model-research.md has the
+            # table. The answer for those rows is neighbours, not more beams.
             out = model.generate(**b, max_new_tokens=200, num_beams=1, do_sample=False)
         for im, text in zip(chunk, proc.batch_decode(out, skip_special_tokens=False)):
             out_text = proc.post_process_generation(
@@ -271,6 +310,7 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
 
 BACKENDS = {
     "qwen3-vl:8b": ollama,
+    "qwen3-vl": llamaswap,
     "qwen3.5-hybrid": lambda ims, **kw: ollama(ims, model="qwen3.5-hybrid:latest", **kw),
     "wd-tagger": tagger,
     "florence2": florence,

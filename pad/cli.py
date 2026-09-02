@@ -410,6 +410,49 @@ def cmd_outliers(db, args):
             print(f"{score[i]:6.1f}  id {ids[i]:<8} {', '.join(hot)}")
 
 
+def add_finetune(p):
+    p.add_argument("--build", action="store_true",
+                   help="score the candidate pairs and cache them, then stop")
+    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--batch", type=int, default=48)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--limit", type=int, default=0,
+                   help="train on the first N pairs (a smoke test)")
+    p.add_argument("--freeze-image", action="store_true",
+                   help="adapt the text tower only, leaving emb_image valid")
+    p.add_argument("--val-every", type=int, default=250,
+                   help="steps between held-out validations; 0 disables")
+
+
+def cmd_finetune(db, args):
+    """Adapt SigLIP2 to this corpus with a LoRA over both towers."""
+    from . import finetune
+
+    if args.build:
+        rows = finetune.candidates(db)
+        print(f"  {len(rows)} candidate pairs")
+        for done, total in finetune.score(db, rows):
+            print(f"  scored {done}/{total}", flush=True)
+        pairs = finetune.dataset(db)
+        print(f"  {len(pairs)} pairs survive rank>={finetune.RANK_MIN}"
+              f" and the cap of {finetune.TEXT_CAP}")
+        return
+    out = finetune.outdir(args.limit or None)
+    for done, total, loss, metrics in finetune.train(
+            db, args.epochs, args.batch, args.lr, limit=args.limit or None,
+            freeze_image=args.freeze_image, val_every=args.val_every):
+        if metrics:
+            print(f"  step {done}/{total}  loss {loss:.4f}"
+                  f"  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}",
+                  flush=True)
+        elif done % 20 == 0 or done == total:
+            print(f"  step {done}/{total}  loss {loss:.4f}", flush=True)
+    print(f"  merged model written to {out}")
+    print("  now: pad bench embed siglip2,pixel — the cheap verdict, which"
+          " embeds its own 500 images. A corpus-wide `pad embed pixel` is ~5h"
+          " and is only worth it once that verdict is good.")
+
+
 def add_bench(p):
     p.add_argument("kind", choices=["embed", "caption"])
     p.add_argument("models", help="comma-separated model names")
@@ -617,6 +660,7 @@ COMMANDS = {
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
     "bench":    (cmd_bench, add_bench),
+    "finetune": (cmd_finetune, add_finetune),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),

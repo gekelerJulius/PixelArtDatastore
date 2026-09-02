@@ -13,6 +13,7 @@ dependencies = [
     "imagehash>=4.3.2",
     "loky>=3.5.6",              # util.pool: a reusable pool that heals itself
     "numpy>=2.5.2",
+    "peft>=0.20.0",             # finetune: LoRA over both SigLIP2 towers
     "pillow>=12.3.0",
     "playwright>=1.62.0",
     "psutil>=7.2.2",            # status: pid/uptime without shelling out

@@ -1,0 +1,363 @@
+# Measured on this corpus
+
+Numbers from the store itself. [model-research.md](model-research.md) is
+outside reading; where the two disagree, this file wins. Everything here was
+measured with the pipeline stopped so the card was free (CLAUDE.md, "Taking the
+GPU"), and every date is when the measurement was taken, not when it was
+written up.
+
+## 1. Where the pipeline loses information (2026-09-01)
+
+**`align` works and `GATE` is in the right place.** Content-word overlap
+between Florence-2's subject phrase and what a human said about the same image
+(its `dataset` caption, or an `artist_text` that itself cleared the gate), 200
+images per band, null = the same measure against another image's caption:
+
+| `align.cos` | overlap | null |
+|---|---|---|
+| ≥ 0.15 | 0.224 | 0.008 |
+| 0.10–0.15 | 0.116 | 0.002 |
+| 0.068–0.10 | 0.019 | 0.000 |
+| below `GATE` | 0.008 | 0.000 |
+
+Monotone across four bands, and 0.068 sits where the curve leaves the floor.
+
+**Where the ensemble fails it fails for lack of information, not hypotheses.**
+150 images below `GATE` with a known reference; asking Florence-2 for more
+candidates recovers about a tenth of the gap. Lift is over a per-set null,
+which is what exposes `<OD>` as short labels matching short references:
+
+| candidates | ms/img | lift over null | word overlap |
+|---|---|---|---|
+| greedy `<MORE_DETAILED_CAPTION>` (stored) | 145 | 0.014 | 0.011 |
+| beams ×5 | 259 | 0.009 | 0.011 |
+| sampled ×5 | 217 | 0.037 | 0.024 |
+| `<CAPTION>` | 74 | 0.026 | 0.024 |
+| `<DETAILED_CAPTION>` | 93 | 0.039 | 0.020 |
+| `<OD>` labels | 91 | 0.016 | 0.002 |
+
+Beams are one hypothesis in five costumes — they lift *less* than the single
+greedy caption. On the same population wd-tagger scores 0.013 against
+Florence-2's 0.011, with only 6.2% of images sharing any content word with the
+truth from either. Independent models do not fail identically unless the answer
+is not in the pixels. So: no retry loops, no exclusion lists, no fourth
+captioner, and `<OD>` is not a proposer. What works on this population is the
+artist's own words and the neighbours' artists' words.
+
+**A single tag is a much weaker query than a sentence.** SigLIP2 scoring one
+noun against an image: AUC 0.756 over 1,146 attrs facet tags, 0.676 over 31,890
+wd-tagger tags, against 0.978 for a whole caption. Per-tag calibration against
+a random corpus sample beats the raw cosine only on the long tail (0.767 vs
+0.743 for tags on ≤2 images; 0.681 vs 0.676 overall).
+
+**The proposers are not the binding constraint. The verifier is**, and it is
+the one model here never adapted to the domain. That is TODO entry 1.
+
+## 2. The captioners, blind-tested (2026-09-02)
+
+Protocol: select images by id and path only, never touching the caption
+column; upscale nearest-neighbour onto mid-grey; each model sees only the PNGs
+and commits captions *and* a confidence before any ground truth is read.
+Subagents were given the files and forbidden from opening the store.
+
+20 knownworld sprites, whose GT is a single known subject word. ✓ = names the
+subject, ~ = right class wrong subject, ✗ = wrong:
+
+| model | ✓ | ~ | ✗ | img/min | calibrated? |
+|---|---|---|---|---|---|
+| Claude Opus 5 | 14 | 4 | 2 | — | yes |
+| Claude Sonnet | 11 | 4 | 5 | — | — |
+| **Qwen3-VL-8B-Instruct Q8_0** | **11** | **5** | **4** | **97** | **yes** |
+| Qwen3.6-35B-A3B (`qwen-daily`) | 8 | 7 | 5 | 56 | no |
+| joycaption (8B NF4) | 7 | 5 | 8 | 39 | narrow |
+| florence2 (stored) | 7 | 1 | 12 | ~410 | n/a |
+| Claude Haiku | 4 | 2 | 14 | — | no |
+
+img/min is wall-clock over the 20, including model load, for a ~15-token
+caption — *not* the full `attrs` facet schema, so it is an upper bound on what
+that stage would see. `attrs` today runs at 32-38 calls/min. 694k images at 97
+img/min is 5 days; at 56 it is 8.6.
+
+**Qwen3-VL-8B matches Sonnet at 97 img/min on our own card.** It is the first
+local model in this table that could plausibly label the corpus. Confidence
+varied (11 high / 5 medium / 4 low) and only one of the four outright errors
+was marked high, which is the property that makes a labeller filterable.
+
+**`qwen-daily` is not the model for this**, despite already being configured
+and already being a VLM: 8/20, and it returned `high` on all 20. Uncalibrated
+confidence is Haiku's failure mode, and a 35B MoE is the wrong shape for it —
+Qwen3-VL is smaller, twice as fast and better. Its errors are also the fluent
+kind: `paintbrush` for a greatsword, `donut with chocolate glaze` for a book,
+`lime` for a slime.
+
+**joycaption's failure mode is the opposite of florence2's**: where florence2
+invents a specific wrong thing, joycaption retreats to `abstract geometric
+pattern` (three times, for a face, a book and a stone) or reads an
+anthropomorphic character into an object — `anthropomorphic figure with a
+yellow torso` for a greatsword, `two characters embracing` for a priest. Eight
+outright errors against florence2's twelve, but only seven right at 10x the
+cost, and its confidence is compressed into `medium` on 16 of 20. The three it
+marked `high` were all correct, which is honest but too rare to filter on.
+This is the retreat the `attrs` merge prompt was written to stop, appearing one
+stage earlier.
+
+Both Qwen models were asked with `chat_template_kwargs: {enable_thinking:
+False}`, as `attrs.ask` does. Without it `qwen-daily` spends the whole token budget
+thinking and returns an empty string with no error — 20 blank captions at 4s
+each, which looks exactly like a working run.
+
+An earlier round on 20 pixelgpt sprites put Opus at 9/17 scorable against
+florence2's 5/17. Read the Opus numbers as an upper bound: by then it had seen
+this corpus all session, and it built the preprocessing the others consumed.
+
+**Calibration is the axis that matters, not accuracy.** Opus's 12
+high-confidence answers contained no outright error and both its wrong answers
+were marked low. Haiku was confidently wrong — "emerald gem", "NPCs in robes",
+"pink heart icon", all at high confidence. A labeller whose confidence tracks
+its accuracy can be filtered; one whose doesn't cannot, and that single
+property decides whether a model can supply supervision at all.
+
+**Haiku also misattributed captions across ids** — the right set of shapes
+bound to the wrong files. For a stage that writes rows keyed by `image_id` this
+is the worst failure available: plausible text silently attached to the wrong
+image, invisible to any check that only reads the text.
+
+**florence2's failure mode is fluent invention**, unchanged from what prompted
+`align`: "a long, pointed blade with a sharp point and a curved handle" for an
+obsidian shard, "a person wearing a red dress" for a potion bottle, in the same
+register as the flame it got right.
+
+**wd-tagger is not usable as labels.** `caption.tagger` runs
+`wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338 images and stores the
+tag *names* only — confidences are dropped, so nothing downstream can filter by
+them. It is a booru/anime tagger out of domain: one sprite is labelled `frog,
+lizard, bulbasaur, lapras, elephant`, and roughly half of a hand-checked sample
+carries at least one wrong tag. joycaption invents too and has only 350 rows,
+so it was not in this test.
+
+**Consequence.** No trustworthy fine-grained per-image text exists at corpus
+scale *today*: `dataset` captions are 21,835, attrs facets cover 319 images,
+florence2 and wd-tagger are model output, opengameart tags are pack-level. But
+Qwen3-VL-8B changes the arithmetic — Sonnet-level accuracy at 5 days for the
+whole corpus makes generated per-image text a real option rather than an open
+problem, which is what TODO entries 11 and 12 were waiting on. Next step is to
+score it against `align` on a random sample rather than the 20 hardest, and to
+measure it emitting the actual `attrs` facet schema instead of a short caption.
+
+## 2b. The captioner bench cannot resolve the differences it is used for (2026-09-02)
+
+`bench.score_captions` embeds each caption with **SigLIP2's text tower** and
+counts a hit when the nearest ground-truth string is the right one. That is the
+same tower measured at fine-grain AUC 0.68-0.76 in § 1 — the bench is a
+propose-then-verify loop whose verifier is the weak component, which is TODO
+entry 1's own thesis pointed at the evaluation instead of the pipeline.
+
+144 knownworld sprites, bootstrapped over images, 4000 resamples:
+
+| captioner | R@1 | 95% CI | fam |
+|---|---|---|---|
+| florence2 | 0.229 | [0.167, 0.299] | 0.472 |
+| qwen3-vl (pipeline PROMPT) | 0.222 | [0.160, 0.292] | 0.375 |
+| qwen3-vl (bare-noun prompt) | 0.201 | [0.139, 0.271] | 0.479 |
+| joycaption | 0.188 | [0.125, 0.250] | 0.472 |
+
+qwen3-vl − florence2 = **−0.007, CI [−0.062, +0.049]**. The smallest difference
+this eval set can call at 2σ is **0.057**.
+
+**Two live decisions rest on margins below that floor.** `attrs.rank()` is
+size-conditional because florence2 beat joycaption 0.435 to 0.442 family at
+16-32px and lost 0.287 to 0.313 at 128px — margins of 0.007 and 0.026. And
+`pipeline.py` records that `pad bench caption` "picked joycaption over
+qwen3-vl:8b, which scored worse on every eval set". Neither is established.
+Nothing needs ripping out, but neither should be cited as measured.
+
+**The metric disagrees with a human read on 5 of 20**, in both directions:
+`Pixel sword` for a *greatsword* and `knight in armor` for a *darkknight*
+scored as misses, while `Green apple` for a *tree* and `humanoid figure` for a
+*face* scored as hits. A 25% disagreement rate cannot adjudicate a 0.007 gap.
+
+**And the blind read orders the models opposite to the bench.** florence2 wins
+the bench by 0.007 and loses the blind test 7-right/12-wrong against
+qwen3-vl's 11/4. Both cannot describe caption quality; § 2's protocol is the
+one with a human in it.
+
+**A cautionary result from this same session.** On the 20 blind sprites the
+prompt looked like the dominant variable — the short blind prompt scored 0.600
+against the pipeline `PROMPT`'s 0.350, larger than any model swap in the table.
+Repeated at n=144 the effect is *zero*: 0.201 vs 0.222, CI overlapping. Twenty
+images has a standard error near 0.11. Nothing measured on 20 is a result;
+§ 2's blind scores are a signal to follow, not a number to optimise.
+
+Scoring only the caption's first sentence lifts *family* (qwen3-vl 0.375 →
+0.507, florence2 0.472 → 0.500) and leaves R@1 untouched: the style-and-colour
+sentence `PROMPT` asks for does dilute the embedding, but only at the coarse
+grain that was already fine.
+
+**Consequence: fix the ruler before believing any captioner decision.** 144
+images is the whole fine-grained yardstick, and it cannot see a 0.03 change.
+Score subject correctness against a ground-truth noun directly rather than
+through SigLIP2 cosine, and grow the set until 0.03 is 2σ (n ≈ 1000).
+
+## 3. How much of the corpus is training data (2026-09-01)
+
+Counting pairs overstates them badly. Scored against 32 random images each, so
+a text has to beat other images for *its own* image:
+
+| source | pairs | true cos | null cos | lift | beats random | top 1 of 32 |
+|---|---|---|---|---|---|---|
+| `dataset` | 21,835 | 0.110 | 0.012 | 0.099 | 0.983 | 86% |
+| `alt` | 16,809 | 0.124 | 0.017 | 0.107 | 0.933 | 79% |
+| `artist` | 41,800 | 0.099 | 0.059 | 0.040 | 0.798 | 27% |
+| `title` | 529,844 | 0.092 | 0.069 | 0.023 | 0.696 | 24% |
+
+**A randomly-paired title scores 0.069, above `align.GATE` (0.068).** An
+absolute cosine over titles filters on phrasing, not content: it admits
+"Beginner pixel artist looking for an indie dev to work with" (0.145) and drops
+"platinum band ring vintage antique" (0.003). The null is source-dependent,
+which is why `align.py` refuses to compare its sources to each other — the same
+conclusion reached from the opposite direction.
+
+So the filter is a rank, not a cosine, and one text may supervise at most 8
+images: `artist_text` above the gate is 33,890 pairs made of 1,647 distinct
+strings, pack blurbs stamped across every sprite in the pack.
+
+At rank ≥ 0.90 with that cap, held-out excluded: **194,937 pairs over 146,711
+distinct texts** — title 157,532, dataset 17,469, alt 14,307, artist 3,845.
+`alt` is the surprise: 16.8k pairs nothing was using, at the highest lift in the
+corpus.
+
+By corpus source the training set is **72% reddit** (PixelArt 52.3%, IndieDev
+12.2%, gamedevscreens 6.7%), and `hf:opengameart` — 264,378 images, 38% of the
+corpus — supplies 2.8%. Not a filter bug: those rows hold 1,089 distinct tag
+strings and 1,143 distinct descriptions for 264k images, ~240 images per pack,
+so the cap truncates them by design. Nothing per-image exists on them to scrape.
+
+## 4. Fine-tuning the verifier: it moved the wrong number (2026-09-02)
+
+One LoRA epoch over the 194,937 pairs (r=16, both towers' attention, 8.0M of
+1.14B params, SigLIP's own sigmoid loss, batch 48 at 6.5 GiB, 4,061 steps,
+~4s/step, 4.5h on the 4070). Held out: pixelgpt's own test and validation
+splits plus all of knownworld (`finetune.HELD_OUT`), 2,142 images.
+
+Coarse grain improved a lot. Fine grain regressed. Crossing the two runs'
+towers says which side moved — off-manifold, so a diagnostic and not a
+deployable configuration. Tag AUC over 9,557 held-out wd-tagger pairs banded to
+0.5–20% document frequency, cluster-bootstrapped by image:
+
+| img tower | txt tower | tag AUC | Δ vs base (95% CI) | cap AUC pgpt / kw |
+|---|---|---|---|---|
+| siglip2 | siglip2 | 0.6247 | — | 0.9609 / 0.9739 |
+| siglip2 | **pixel** | 0.6226 | −0.0021 [−0.0055, +0.0012] | 0.9885 / 0.9880 |
+| pixel | siglip2 | 0.6110 | −0.0136 [−0.0193, −0.0080] | 0.9965 / 0.9810 |
+| pixel | pixel | 0.6065 | −0.0180 [−0.0244, −0.0115] | 0.9984 / 0.9915 |
+
+Retrieval (`pad bench embed`) also improved: cat@1 0.188 → 0.230, cat-mAP 0.250
+→ 0.291, fam@1 0.314 → 0.358, fam-mAP 0.398 → 0.417. The concatenation
+`siglip2+pixel` beat both on every retrieval metric (fam-mAP 0.429).
+
+**The whole regression is the image tower.** The adapted text tower is
+indistinguishable from base on fine grain while carrying most of the caption
+gain; the adapted image tower loses fine grain with or without it. The same
+crossing on the smaller attrs-facet set agrees and is larger there: 0.7970
+base, 0.8076 adapted-text, 0.7174 adapted-image. Sizes disagree (−0.018 vs
+−0.070) because wd-tagger's labels are bad and label noise pulls every AUC
+toward 0.5 — **read the wd-tagger figures as floors.**
+
+**Why the image tower.** The loss says: make images whose texts are similar
+have similar embeddings. 80% of the pairs are titles, lift 0.023, and a title
+names the pack or the post rather than the object — so the image tower
+reorganised toward pack-and-genre identity, which is exactly what `cat@1`
+rewards and what single-tag AUC punishes. The text tower had an easy win
+available (map this corpus's phrasing into an already-rich image space); the
+image tower had none, because any movement destroys detail nothing in the loss
+pays it to keep. General form: **when the supervision is coarser and noisier
+than the representation you already have, adapting the encoder you depend on
+can only cost you.** The null table in §3 predicted this before the run.
+
+**So the next run is `pad finetune --freeze-image`**, which adapts the text
+tower only. `emb_image` stores image vectors, so freezing that tower means no
+re-embed of 694k, no invalidated vectors, and no image-to-image threshold to
+recalibrate (`dupes`, `outliers`, `groups.sheetness` never see it). Measured
+ceiling: caption AUC ~0.989 with tag AUC flat. Unfreezing the image tower needs
+fine-grained supervision that does not exist yet (§2).
+
+**Note the score scale shifts even where the fine-tune wins** — right-caption
+cos 0.111 → 0.205, wrong 0.010 → 0.033. `align.GATE` and every threshold
+calibrated against siglip2 must be recalibrated, never inherited.
+
+## 5. How to measure this stuff
+
+Rules that cost a wrong conclusion each.
+
+**Draw negatives from the same kind.** Scoring a style tag against a random
+*object* tag measures genericness, not style: stock SigLIP2 "scores" 0.9647 on
+style tags whose whole vocabulary is `pixel art`, `pixel art sprite`,
+`24x24 pixel art sprite`. Same-kind negatives put both models near chance.
+
+**Band tags by document frequency (0.5–20%).** `general` is on 2,140 of 2,142
+held-out images and `solo` on 2,111 — a negative drawn from the head is usually
+true of the image too.
+
+**Cluster-bootstrap by image.** An image's twelve tags are not twelve
+independent trials, and the entire read of run 1 turned on whether a delta's CI
+crossed zero.
+
+**Label noise attenuates, it does not flip.** Two evals of the same quantity
+gave −0.018 and −0.070; the direction was the finding, the magnitude was the
+label quality. Prefer the clean small set for size, the noisy large one for
+direction, and never quote one alone.
+
+**pixelgpt's GT is a generation prompt, not a description.** `meta` carries
+`caption_normalized` plus a taxonomy family/category, so a mismatch may be the
+generator failing to render the prompt: `7569` is `"juice box home"`, family
+`05_food_and_drink`, and reads as a carrot to two independent captioners.
+knownworld's 144 known-subject sprites are the cleaner anchor.
+
+**Composite transparency onto mid-grey, never white.** Four of 20 knownworld
+sprites are pure white on alpha; composited onto white they are invisible, and
+three models independently reported "blank image". Check anywhere the pipeline
+flattens alpha.
+
+**`bench.embedders` embeds its own images**, so `pad bench embed` and a
+held-out AUC cost minutes and need no `emb_*` table. The corpus-wide `pad embed
+<model>` pass (~5h) is only worth paying once a verdict is good.
+
+## 6. Running experiments
+
+**Detach every long job** with `./gpu-job.sh <name> <cmd>` — a plain background
+child dies with the session's process group and `nohup` does not help. See
+CLAUDE.md.
+
+**Validate in-loop, checkpoint, early-stop.** `finetune.train` now scores
+held-out caption AUC and single-word AUC every `--val-every` steps, saves the
+adapter (32MB, not the 2.2GB merge), early-stops on patience and merges the
+best step *by fine grain* — selection on loss or on caption AUC would have
+picked the worst model in run 1, since both agreed with each other and with
+nothing that mattered. Run 1 had none of this and cannot say at which step it
+went wrong.
+
+Fine grain in validation uses content words from the human `dataset` captions,
+not wd-tagger: 800 held-out images, ~119 words after banding and a stopword
+list, ~692 pairs. Fewer pairs, trustworthy labels.
+
+**A `--limit` run writes to `emb_pixel-smoke`** (`finetune.outdir`). One did
+not, and merged 50 smoke steps over the 4,061-step model — with no copy,
+because checkpointing was the feature being smoke-tested.
+
+**Local VLMs already on this machine.** `qwen-daily`
+(Qwen3.6-35B-A3B-UD-Q5_K_M) and `qwen-heavy` (Qwen3.8-27B-UD-Q4_K_M) both load
+an `--mmproj`, so the endpoint `attrs` already calls is multimodal. It was
+tested first for that reason and lost on both axes (§2). `qwen3-vl`
+(Qwen3-VL-8B-Instruct, Q8_0 + F16 mmproj, ~10GB in
+`/home/juli/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
+third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — no `-ngl`,
+same reason as `qwen-heavy`: 9.9GB of weights on a 12GB card leaves nothing for
+KV cache and vision activations, so llama.cpp auto-fits the split. Restart that
+service with `systemctl --user restart llama-swap.service`, never `pkill`.
+`hf download <repo> <fileA> <fileB>` fetches only the last filename — one file
+per invocation, and the skipped one fails silently.
+
+Public VLM leaderboards do not settle this: MMMU is college-level reasoning
+over charts, and nothing public covers low-resolution pixel art. The blind
+protocol in §2 is the benchmark, and the scores there are what a challenger has
+to beat.

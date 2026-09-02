@@ -52,6 +52,10 @@ import numpy as np
 # pixelgpt and 0.077 on knownworld (AUC 0.978 / 0.925). The lower of the two,
 # because this only decides what is worth a human's or a heavier model's time
 # and the cost of looking at a correct caption is a glance.
+# Confirmed a second way, without the ground-truth slice: content-word overlap
+# with what a human said about the image is 0.008 below this, then 0.019, 0.116
+# and 0.224 over the bands above it, against a null of 0.008. Monotone, and the
+# curve leaves the floor here.
 GATE = 0.068
 
 BOILERPLATE = re.compile(

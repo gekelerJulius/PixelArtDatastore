@@ -345,7 +345,7 @@ quality) does a few hundred dollars of rented H100 for one full 4B finetune pass
 become justified.
 
 Let the measurement decide, the same way `pad/bench.py` already overrules
-`docs/model-research.md`.
+`docs/measured.md`.
 
 ## Build order
 

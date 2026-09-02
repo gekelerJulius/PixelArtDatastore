@@ -143,6 +143,14 @@ everywhere — seed pods read as two humanoids, a clock gear train as a face.
 Subject accuracy 0.32 → 0.40 on the game-asset eval set, same model, same
 images.
 
+That tuning does not reach this stage. Florence-2 is task-token driven:
+`caption.florence()` sends `<MORE_DETAILED_CAPTION>` and `caption.PROMPT` is
+never seen by the captioner 96% of the corpus has - the measurement above is
+from the ollama and HF-chat backends. The knob that exists here is which token,
+and on the 150 hardest images `<CAPTION>` beat `<MORE_DETAILED_CAPTION>` at
+half the cost (74ms against 145ms). Measured on failures only, so it is
+TODO.md entry 3 and not yet a change.
+
 ### 8. `caption-wd-tagger` — the opinion that can say nothing
 
 A 315M illustration tagger, not a describer: a comma list of what it
@@ -193,6 +201,15 @@ prompted the stage, the wrong subject scores lower by 0.063 (the candle), 0.136
 "standing upright" from "on all fours": SigLIP2 grounds subjects, not poses.
 That is the right trade — a wrong subject poisons a generator's conditioning,
 a wrong pose is noise in one caption.
+
+Independently confirmed since, against what a human said about the same image
+(its `dataset` caption, or an `artist_text` above the gate): content-word
+overlap rises 0.008 → 0.019 → 0.116 → 0.224 across the cos bands below 0.068,
+0.068-0.10, 0.10-0.15 and above, against a null of 0.008. Monotone over four
+bands, and `GATE` sits where the curve leaves the floor. The same measurement
+found the tagger's comma list clearing the gate on 44% of images it is wrong
+about, which is the "rank images, never sources" rule biting: a list fills the
+text tower the way a long sentence does.
 
 Like `notpix` it is a ranking, not a verdict. It decides which rows are worth
 an expensive model, and nothing else.

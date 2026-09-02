@@ -72,14 +72,22 @@ to be too aggressive is otherwise unrecoverable.
 
 Further reading, all short:
 
+* **[TODO.md](TODO.md)** — what to do next, best first, with what
+  decides whether each one worked. Kept current; ruled-out ideas leave it
+  and become measurements in measured.md.
 * **[docs/pipeline.md](docs/pipeline.md)** — every stage, why it sits where it
   does, and the scheduling details worth knowing. Read this before changing
   stage order.
 * **[docs/sources.md](docs/sources.md)** — what each scraper covers, its licence
   situation, and the anti-blocking setup.
-* **[docs/model-research.md](docs/model-research.md)** — the survey the model
-  choices came from. Note that `pad/bench.py` contradicts two of its headline
-  recommendations, and the measurements win.
+* **[docs/measured.md](docs/measured.md)** — every number measured on this
+  corpus: what the captioners actually get right, how much of the store is
+  usable training data, what the embedder fine-tune did, and the evaluation
+  rules that cost a wrong conclusion each. Read this before trusting a model.
+* **[docs/model-research.md](docs/model-research.md)** — the outside survey the
+  model choices came from. Superseded wherever measured.md disagrees.
+* **[docs/proposal_verification_idea.md](docs/proposal_verification_idea.md)** —
+  the propose-then-verify design the caption stages are built around.
 
 ## Common tasks
 

@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 
 from . import ingest
-from .db import vec_table
+from .db import STORE, vec_table
 from .util import tmap
 
 # name -> (repo, dim). The key is also the vector table's suffix, so adding a
@@ -25,6 +25,10 @@ IMAGE_MODELS = {
     "naflex":   ("google/siglip2-so400m-patch16-naflex", 1152, torch.float16),
     "dinov3":   ("facebook/dinov3-vitl16-pretrain-lvd1689m", 1024, torch.bfloat16),
     "dinov2":   ("facebook/dinov2-large", 1024, torch.bfloat16),
+    # siglip2 with pad/finetune.py's LoRA merged in, so this needs no branch
+    # here and none in bench: it is a local directory AutoModel can open. Only
+    # exists once `pad finetune` has run.
+    "pixel":    (str(STORE / "emb_pixel"), 1152, torch.float16),
 }
 IMAGE_MODEL = IMAGE_MODELS["siglip2"][0]
 TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"

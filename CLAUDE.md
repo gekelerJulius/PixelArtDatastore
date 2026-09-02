@@ -30,6 +30,13 @@ stored over one that re-reads the files.
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
 too-aggressive rule is otherwise unrecoverable, and several have been.
 
+**Keep [TODO.md](TODO.md) current, best entry first.** It is the backlog and
+the record of what was already tried: finish something and delete its entry,
+learn something that changes an entry's worth and move it, rule something out
+and replace it with a measurement in `docs/measured.md`. "Best" is
+expected value, not effort - a change that lifts every stage outranks one that
+polishes a single one, and an entry with no yardstick is not ready to work on.
+
 **Every stage must be resumable and must never starve the ones below it.** A
 stage is "pending" purely by SQL over columns it writes. A row that fails
 permanently has to leave the pending set — heal it or retire it via
@@ -51,6 +58,42 @@ because every stage commits per row or per small batch.
 * `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
   `ALTER TABLE` list below it, because `CREATE IF NOT EXISTS` never adds a
   column to an existing table.
+
+## Taking the GPU
+
+**Stop the pipeline when you need the card; restart it when you are done.**
+Measuring a stage against the live corpus beats guessing at it, and a 4070 fits
+one model at a time - sharing it with a running `pad run` means an OOM, or a
+benchmark that measures contention.
+
+```bash
+systemctl --user stop pad-pipeline.scope   # ...work...
+./run-all.sh                               # both jobs, idempotent
+```
+
+**Run development jobs detached, with `./gpu-job.sh`.** A measurement pass or
+a training run started as a plain background child of the shell dies when the
+session is interrupted - the whole process group goes, and `nohup` does not
+help, because it only ignores SIGHUP. This cost three partial runs before it
+was diagnosed (no OOM, `oom_kill` 0: a group SIGKILL, which takes idle
+`sleep` watchers down alongside the GPU job, and that asymmetry is how to
+recognise it). `gpu-job.sh` wraps the job in `setsid` + `systemd-run --user
+--scope`, the same idiom and for the same reason as `run-all.sh`:
+
+```bash
+./gpu-job.sh finetune-build .venv/bin/python -m pad finetune --build
+tail -f pad-job-finetune-build.log
+```
+
+Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
+is 5.5 minutes of text tower), so an interrupted one resumes.
+
+`pad-scrape` is CPU and network only, so leave it up; `./stop-all.sh` takes
+both and is for a shutdown, not for development. llama-swap is a third holder
+of the card and unloads on its own idle timeout (`attrs.unload()` asks it to).
+Nothing is lost by stopping: every stage is resumable by construction, so a
+stop costs the in-flight chunk. Leaving the pipeline down afterwards is the
+only real mistake - check `./status.py` before you walk away.
 
 ## Tests
 
