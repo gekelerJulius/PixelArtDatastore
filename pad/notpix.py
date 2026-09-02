@@ -23,6 +23,12 @@ from . import embed
 # where the real cutoff goes is still a judgement made by looking at the top.
 FLOOR = 0.049
 
+# This stage stays on base SigLIP2 and `emb_pixel` is not a candidate for it,
+# unlike align (see align.MODEL). Every pair the fine-tune trained on was pixel
+# art, so its text tower stopped separating "a photograph" from "a pixel art
+# sprite": screenshot-vs-sprite AUC 0.6519 -> 0.4820, below chance, and the
+# certainly-pixel-art slice drifts positive. docs/measured.md § 4d.
+
 PIXEL = [
     "pixel art", "a pixel art sprite", "a low resolution pixel art character",
     "a pixel art game tile set", "8-bit video game graphics",

@@ -98,8 +98,16 @@ re-embed, no invalidated `dupes`/`outliers`/`sheetness` thresholds.
 other tower and `neighbours`, `attrs` and entry 8 all read them. Half of this
 is worse than none of it.
 
-**The one thing still missing** is `notpix`'s cutoff, calibrated the same way
-against the same right-vs-wrong split. Measure it before the switch, not after.
+**`notpix` is now measured and it is excluded, permanently.** On `emb_pixel`
+its screenshot-vs-sprite ranking is 0.4820 — below chance, against 0.6519 on
+the base tower — and the certainly-pixel-art slice drifts towards "photograph"
+(docs/measured.md § 4d). Every training pair was pixel art, so the tower had no
+reason to keep "a photograph" apart from "a pixel art sprite". `notpix` stays
+on base SigLIP2 and that is not a temporary state.
+
+The rule this leaves is per question, not per stage: `emb_pixel` where the
+question is *which pixel art is this*, base SigLIP2 where it is *is this pixel
+art at all*.
 
 **Cost:** the `--redo` is the only real one; align is a text forward per
 distinct phrase against stored image vectors, so it is on the order of an hour,
