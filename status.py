@@ -1,5 +1,9 @@
-#!/usr/bin/env python
+#!/usr/bin/env -S uv run --quiet python
 """Launcher kept for muscle memory: `./status.py [seconds]` == `pad status`.
+
+The shebang goes through `uv run` because the plain `python` it used before is
+not on PATH here (only `python3`), and `python3` would miss the venv this
+imports `pad` from.
 
 The code lives in pad/status.py.
 """

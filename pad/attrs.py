@@ -166,19 +166,19 @@ DESCRIBERS = {
 # human-written, but written about other pictures. neighbors.py only ever
 # writes one where align says no source of this image is grounded, so where
 # it appears at all the models below it have already been caught inventing.
-# Trust order for the merge, re-measured 2026-09-02 on the 513 hand-labelled
-# subjects (docs/measured.md § 2c), subj@12 with a bootstrap over images:
+# Trust order for the merge, re-measured 2026-09-02 on the 809 hand-labelled
+# subjects (docs/measured.md § 2d), subj@12 with a bootstrap over images:
 #
-#             <32px drawn        >=32px drawn
-#   qwen3-vl  0.279              0.487
-#   florence2 0.279              0.330
-#   joycaption 0.233             0.398
-#   wd-tagger 0.070              0.185
+#              <32px drawn (n=382)   >=32px drawn (n=427)
+#   qwen3-vl   0.280                 0.487
+#   florence2  0.264                 0.330
+#   joycaption 0.147                 0.398
+#   wd-tagger  0.065                 0.185
 #
-# The size condition survives its re-measurement, but only at the big end:
-# joycaption - florence2 is +0.068 [+0.021, +0.117] there and -0.045
-# [-0.140, +0.058] below 32px, so small sprites keep florence2 first on a
-# margin that is still not resolved rather than on evidence.
+# The size condition is real at both ends and this is the first measurement
+# that says so: joycaption - florence2 is -0.118 [-0.165, -0.071] below 32px
+# and +0.068 [+0.023, +0.115] above it. It was set on margins of 0.007 and
+# 0.026 against an eval set that could only resolve 0.057.
 SMALL_FIRST = ["dataset", "neighbours", "qwen3-vl", "florence2", "wd-tagger",
                "joycaption", "qwen3-vl:8b"]
 BIG_FIRST = ["dataset", "neighbours", "qwen3-vl", "joycaption", "florence2",
