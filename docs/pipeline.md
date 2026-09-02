@@ -344,8 +344,11 @@ Last, at ~5s an image. **It will not finish a corpus this size and is not meant
 to** — it is a sampled second opinion over whatever the cheap stages have
 already covered, taken untitled-first (`UNTITLED_FIRST`), because an image whose
 source gave it a title already has the one description that outranks every
-model. `pad bench caption` picked it over qwen3-vl:8b, which cost twice as much
-and scored worse on every eval set.
+model. `pad bench caption` picked it over `qwen3-vl:8b` on an eval set that
+could not resolve the difference, and that measurement was of the ollama Q4
+path (docs/measured.md § 2b) - the same weights through llama.cpp at Q8 are 25x
+faster and score above both of these (§ 2c). Read this stage's position as
+historical: the recaption in TODO entry 0 is what replaces it.
 
 ## Scheduling details worth knowing
 
