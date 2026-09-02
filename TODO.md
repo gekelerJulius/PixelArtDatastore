@@ -304,6 +304,25 @@ day — every symptom was visible and the one error message was not. A
 `logLevel`/capture change in the locag config would have paid for itself.
 **Cost:** an hour, most of it writing the report.
 
+## 14. The ruler is now the limiting instrument, not the models
+
+Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
+every one is measured on the same 826 hand-labelled subjects (809 scorable).
+That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
+difference — which is exactly the size of the effects being argued about. § 9
+is the illustration: at n=200 the small merge model looked indistinguishable
+(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
+five experiments were re-run for this reason.
+
+Labelling scales with a person, not the card, so it is the one improvement that
+costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
+halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
+half of § 2d, none of which is resolvable today.
+
+**Yardstick:** CI width on a paired subj@12 difference. **Cost:** human hours,
+in parallel with everything else on this list, and `browse.py` already has the
+labelling view.
+
 ## 2. Which Florence-2 task token?
 
 `caption.PROMPT` never reaches Florence-2 — it is task-token driven and
