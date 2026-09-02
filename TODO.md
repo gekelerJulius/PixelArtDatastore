@@ -40,10 +40,21 @@ no training run — the model is configured, the backend is written, and
 | `pixelgpt`, `sprites-5class`, NSFW | — | tie | tie |
 | `hf:opengameart` | 264,378 | 0.08 | 0.04 |
 
-So: run it over the slices where it wins, in that order, and **do not run it
-over opengameart at all** (entry 8). At 42 img/min on full-size images
-`hf:lpc-4view` is 22 hours and is the single best hour-for-hour buy — it is
-also the slice that contributes nothing to the fine-tune pairs today.
+So: run it over the slices where it wins, and **do not run it over
+opengameart at all** (entry 8). **Nor over `hf:lpc-4view`** — that slice looked
+like the best buy until the reason it contributes nothing to the fine-tune
+pairs turned out to be a filter, not missing data: all 56,581 rows carry a
+per-image generated caption in `meta.text` (49,784 distinct, naming body, skin,
+every garment, hair and weapon), richer than anything a captioner would write,
+and nothing read it. They are now `dataset` captions, which is what that model
+name means, and every stage picks them up with no new code. An audit of every
+source's `meta` says this was the only such field: everything else unread is a
+url, a page, a licence or a hash.
+
+The order that is left, cheapest ratio first: `pxart` (5,326 images, no source
+text at all, 0.17 → 0.45, ~2h), `sprites-5class` (1,722, no source text, but
+only 0.23 → 0.25), then `reddit:PixelArt` (252,867, 0.39 → 0.61, ~108h) in
+chunks — those rows at least have titles, so they are the least starved.
 
 **Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
 **Cost:** GPU days, spent a slice at a time, interruptible by construction.
@@ -254,8 +265,12 @@ stop-the-pipeline discipline problem and the entry dies.
 `hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
 of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on
 those rows is a pack blurb, one string stamped across every sprite in the pack,
-so the rank filter drops it and `TEXT_CAP` truncates what survives. Same shape
-on `hf:lpc-4view` (56,581 images, absent entirely).
+so the rank filter drops it and `TEXT_CAP` truncates what survives.
+
+`hf:lpc-4view` (56,581 images) was in this entry for the same reason and should
+not have been. Its text was there all along, per-image and detailed, in a
+`meta.text` field nothing read; only the filter was missing. They are `dataset`
+captions now, and an audit says no other source has an unread text field.
 
 So a fine-tune trained on titles from `reddit:PixelArt` (52% of pairs) helps
 least on the images there are most of, and the eval slice is pixelgpt, which
