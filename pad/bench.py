@@ -116,12 +116,14 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         stem = [re.sub(r"_(\d+|[a-z])$", "", os.path.basename(p)[:-4]) for p in paths]
         return None, paths, [s.replace("-", " ").replace("_", " ") for s in stem], lab, lab
     if source == "opus":
-        # the hand-labelled set: 529 subjects written by looking at the image,
-        # stratified 40 per source over the 14 sources with >200 images. The
-        # other GT sets label with a filename or a generation prompt, which is
-        # not what a captioner is asked to produce - `stall` and `crop` are
-        # correct filenames and no captioner will ever say them. 31 of the 560
-        # sampled had no determinable subject and carry no row at all.
+        # The hand-labelled set: 826 subjects written by looking at the image,
+        # 40 per source over the 14 sources with >200 images, then a second
+        # draw aimed at sprites drawn below 32px, which is where the open
+        # question was (docs/measured.md § 2c, § 2d). The other GT sets label
+        # with a filename or a generation prompt, which is not what a captioner
+        # is asked to produce - `stall` and `crop` are correct filenames and no
+        # captioner will ever say them. 47 images had no determinable subject
+        # and carry the label '?', which subject_words() drops from scoring.
         rows = db.execute(
             "SELECT i.id, COALESCE(i.clean_path,i.path) p, c.text, i.source"
             " FROM images i JOIN captions c ON c.image_id=i.id"
@@ -194,8 +196,6 @@ def retrieval(v, labels, k=10):
     return float(hit[:, 0].mean()), float(ap.mean())
 
 
-# words that never carry the subject, so a caption naming a "red sword" still
-# scores against the label "sword": colour and the domain's own filler.
 # Words that never carry the subject, so a caption naming a "red sword" still
 # scores against the label "sword". Two groups: colour and the domain's own
 # filler, plus the meta nouns a label falls back on when the image is a
@@ -229,8 +229,9 @@ def subject_hit(cand, label, budget=None):
     blind human read had 7-right/12-wrong against 11/4.
 
     `budget` truncates the candidate to its first N words. Without it the
-    metric rewards length: florence2 averages 89 words against qwen3-vl's 5,
-    and a long enough caption names the subject by accident.
+    metric rewards length: florence2 averages 89 words against qwen3-vl's 22,
+    and a long enough caption names the subject by accident. Unbudgeted the two
+    tie at 0.48; at 12 words it is 0.389 to 0.299.
     """
     ws = re.findall(r"[a-z0-9]+", (cand or "").lower())
     c = " " + " ".join(ws[:budget] if budget else ws) + " "
