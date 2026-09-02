@@ -53,10 +53,11 @@ import numpy as np
 # because this only decides what is worth a human's or a heavier model's time
 # and the cost of looking at a correct caption is a glance.
 # Confirmed a second way, without the ground-truth slice: content-word overlap
-# with what a human said about the image is 0.008 below this, then 0.019, 0.116
-# and 0.224 over the bands above it, against a null of 0.008. Monotone, and the
-# curve leaves the floor here.
-GATE = 0.068
+# with what a human said about the image is 0.077 below this, then 0.132, 0.223
+# and 0.385 over the bands above it, against a null of 0.029. Monotone, and the
+# curve leaves the floor here. (On base SigLIP2's tower at its own 0.068 the
+# same bands were 0.042 / 0.090 / 0.161 / 0.230 - monotone too, but flatter.)
+GATE = 0.109
 
 # Which text tower turns a phrase into a vector. `emb_image` holds base
 # SigLIP2's *image* vectors and `pad finetune --freeze-image` leaves the vision
@@ -67,11 +68,14 @@ GATE = 0.068
 #   siglip2   0.9732 / 0.0583          0.9014 / 0.0732            0.068 (live)
 #   pixel     0.9950 / 0.1183          0.9238 / 0.1089            0.109
 #
-# Switching MODEL means, in one commit: GATE -> 0.109, attrs.ARTIST_GATE ->
-# 0.148 (measured, see there), a `pad align --redo` over the corpus because
-# every stored cos was computed with the other tower, and notpix's cutoff
-# recalibrated the same way - which has NOT been done. docs/measured.md § 4c.
-MODEL = "siglip2"
+# Switched, in one commit: GATE 0.068 -> 0.109, attrs.ARTIST_GATE 0.10 ->
+# 0.148 (measured, see there), neighbors.PENDING's inlined cutoff, and a
+# `pad align --redo` over the whole corpus, because every stored cos was
+# computed with the other tower and a half-migrated table cannot be compared
+# against one threshold. notpix is deliberately *not* part of this: its
+# question is "is this pixel art at all", and a tower trained only on pixel-art
+# pairs is below chance on it (AUC 0.6519 -> 0.4820). docs/measured.md § 4c-d.
+MODEL = "pixel"
 
 BOILERPLATE = re.compile(
     r"^\s*(the image (is|shows|depicts|features)|this is|it is)\b[^.]*?\bof\b\s*",

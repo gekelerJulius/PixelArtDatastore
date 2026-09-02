@@ -76,49 +76,6 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
-## 1b. Migrate `align` to `emb_pixel` — every number is measured, nothing is switched
-
-Split out of entry 1 because it is now a defined piece of work rather than a
-question. `emb_pixel`'s text tower is a better verifier on every split measured
-(docs/measured.md § 4b, § 4c), and because `--freeze-image` left the vision
-tower bit-identical it lands in the same space as the 694k stored vectors — no
-re-embed, no invalidated `dupes`/`outliers`/`sheetness` thresholds.
-
-| | base siglip2 | `emb_pixel` |
-|---|---|---|
-| right-vs-wrong caption, pixelgpt | AUC 0.9732 | **0.9950** |
-| right-vs-wrong caption, knownworld | AUC 0.9014 | **0.9238** |
-| does the caption name the subject (florence2) | AUC 0.6469 | **0.7054** |
-| `align.GATE` optimum | 0.068 | **0.109** |
-| `attrs.ARTIST_GATE` optimum | 0.0968 | **0.148** |
-
-**It is one commit and it has four parts, all or none.** `align.MODEL` →
-`"pixel"`; `align.GATE` → 0.109; `attrs.ARTIST_GATE` → 0.148; and `pad align
---redo` over the corpus, because every stored cosine was computed with the
-other tower and `neighbours`, `attrs` and entry 8 all read them. Half of this
-is worse than none of it.
-
-**`notpix` is now measured and it is excluded, permanently.** On `emb_pixel`
-its screenshot-vs-sprite ranking is 0.4820 — below chance, against 0.6519 on
-the base tower — and the certainly-pixel-art slice drifts towards "photograph"
-(docs/measured.md § 4d). Every training pair was pixel art, so the tower had no
-reason to keep "a photograph" apart from "a pixel art sprite". `notpix` stays
-on base SigLIP2 and that is not a temporary state.
-
-The rule this leaves is per question, not per stage: `emb_pixel` where the
-question is *which pixel art is this*, base SigLIP2 where it is *is this pixel
-art at all*.
-
-**The yardstick is already met** (§ 4c): § 1's overlap-vs-null bands are
-monotone on the new cosines — 0.077, 0.132, 0.223, 0.385 against a null of
-0.029 — and 0.109 is where the curve leaves the floor, the same shape that put
-`GATE` at 0.068.
-
-**So this entry is ready to execute and is waiting only on a free card.** The
-`--redo` is the only real cost: align is a text forward per distinct phrase
-against stored image vectors, on the order of an hour, and it must not be split
-across two towers, so it wants an uninterrupted run.
-
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
@@ -195,15 +152,12 @@ names the subject from one that does not, AUC 0.6469 → 0.7054 on florence2 and
 0.6525 → 0.6828 on qwen3-vl. That is the fine-grained job `align`, `notpix` and
 entry 5 all do, and raising it is this entry's whole purpose.
 
-**What is left before it is deployed:** every text-side threshold moves with
-the tower. `ARTIST_GATE` is done — 0.0968 on the base tower (an independent
-confirmation of the 0.10 set in § 2f) and 0.1484 on `emb_pixel`, noted in the
-constant's comment. Still owed: `align.GATE`, which answers a different
-question (is this caption about this image at all, AUC 0.978) and needs § 1's
-own right-vs-wrong measurement re-run on the new tower rather than the
-subject-naming split; then `notpix`'s cutoff and `pad search`. Yardstick: the
-overlap-vs-null curve stays monotone and `GATE` lands where it leaves the
-floor.
+**It is deployed.** `align` runs on `emb_pixel` as of the 1b migration:
+`GATE` 0.109, `ARTIST_GATE` 0.148, all 694,338 images rescored, and the bands
+measured on the stored cosines match the prediction (§ 4c). `notpix` is
+excluded permanently (§ 4d). `pad search` still runs the base text tower
+against the same image vectors and is the one consumer not yet re-decided —
+it wants a retrieval measurement, not a threshold.
 
 **Then the pairs it has not seen.** `hf:lpc-4view`'s 56,581 per-image captions
 were added to the store after this run trained (entry 11), so a second
@@ -298,6 +252,35 @@ over a stored z: loose for browse, strict for the export. Per-tag calibration
 against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
 0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
 entry 1, which raises the AUC this stage inherits.
+
+## 13. `notpix` has no labelled set, so its quality is unknown
+
+Not "it is unreliable" — **unmeasured**. The 0.6519 in § 4d is against
+negatives that are mostly pixel art (`gameboy screenshot`, `tileset
+screenshot`, `character preview ui`), and the one clean split that exists puts
+the zero-shot score at **AUC 0.9869** against r/gamedevscreens, beating a ridge
+direction fitted on 20k labelled vectors (docs/measured.md § 4e). So the prompt
+list may already be good; we cannot tell, because the split that matters — junk
+hiding inside `reddit:PixelArt`, `reddit:IndieDev` and `hf:opengameart` — has
+never been labelled.
+
+**The work is one labelling pass.** ~1000 images sampled stratified across the
+current `notpix` score from those three sources, binary question, through the
+montage grid built for the GT set (25 per sheet, 40 sheets, one `qwen3-vl`
+run). `rejects` cannot substitute: it stores `path` and `source` but no `id`,
+so the 19,196 r/godot rows retired as "mostly not pixel art" have no vectors.
+
+Then, and only then, in cost order: a cutoff instead of a judgement call at the
+top of a list; a ridge direction over `emb_image` replacing `PIXEL`/`NOT_PIXEL`
+(the stage stays one dot product, `np.linalg.solve`, no new dependency — there
+is no sklearn in this venv); and `pixel_scale` + `n_colors` as inputs, which
+ingest already stores and which settle the photograph and 3D-render cases
+without an embedding at all.
+
+Yardstick: an AUC on labels that mean something, and a `FLOOR` that is derived
+rather than eyeballed. Nothing may be retired on the result without the usual
+`ingest.retire` path — a bad cutoff here is exactly the unrecoverable mistake
+the rule exists for.
 
 ## 7. CapFilt round two: fine-tune the captioner
 

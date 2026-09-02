@@ -639,18 +639,36 @@ is the check that the method is the same one:
 | hf:lpc-4view | `emb_pixel` | **0.9236** | 0.1493 |
 
 Taking the lower of the two original sets, as `GATE` already does, **`GATE` on
-`emb_pixel` is 0.109** against 0.068 today. `align.MODEL` now names the tower so
-the switch is one line — but it is one line plus `GATE` → 0.109,
-`ARTIST_GATE` → 0.148, a `pad align --redo` over the corpus because every
-stored cosine was computed with the other tower, and `notpix`'s cutoff, which
-is still uncalibrated. Half a migration is worse than none.
+`emb_pixel` is 0.109** against 0.068 before. Note which table this comes from:
+the subject-naming optima above (0.12-0.17) are a *different* question and were
+never a proposal to move `GATE` — that constant answers "is this caption about
+this image at all", and only § 1's own right-vs-wrong split can recalibrate it.
+That is the split re-run here.
 
-**These numbers do not recalibrate `align.GATE`.** That constant answers "is
-this caption about this image at all", where AUC is 0.978; the table above
-answers "does it name the subject", which is the hard question and a different
-split. The optima are not interchangeable and the 0.12-0.17 here is not a
-proposal to raise 0.068. Recalibrating `GATE` means re-running § 1's own
-right-vs-wrong measurement on the new tower.
+The migration was executed as one commit — `align.MODEL`, `GATE`,
+`ARTIST_GATE`, `neighbors.PENDING`'s inlined copy of `GATE`, and a corpus-wide
+`pad align --redo` — because half of it is worse than none: a table holding two
+towers' cosines cannot be read against one threshold. `notpix` is excluded and
+stays on base SigLIP2 (§ 4d).
+
+**Verified after the fact on the cosines actually in the table**, which is what
+every consumer reads, rather than on ones recomputed in memory. 694,338 images
+rescored at ~360/s (32 min, 2048-phrase batches). The bands reproduce the
+prediction to within a rounding step:
+
+| | below gate | | | top band | null |
+|---|---|---|---|---|---|
+| predicted, recomputed in memory | 0.077 | 0.132 | 0.223 | 0.385 | 0.029 |
+| measured, from `align.cos` | 0.077 | 0.133 | 0.223 | 0.385 | 0.029 |
+
+Stored cosines now sit at p5 0.093, median 0.147, p95 0.205. The side effect
+worth knowing: **the ungrounded review queue fell from ~127k images to 24,769**
+— 0.109 sits lower in the new distribution than 0.068 did in the old one, so
+the gate is *looser* in rank terms, at the fifth percentile rather than around
+the eighteenth. That is what the calibration asked for on both towers
+independently, not a number chosen to shrink the queue, but it means the queue
+is now small enough to be read rather than sampled. Nothing has been retired on
+this; it changes only what `/?ungrounded=1` shows a human.
 
 ## 4d. `emb_pixel` must not touch `notpix`: it is worse than chance there (2026-09-02)
 
@@ -693,7 +711,47 @@ where the question is *which pixel art is this* (`align`, `search`, entry 5's
 tag scores, `neighbours`) and keep base SigLIP2 where the question is *is this
 pixel art at all* (`notpix`). The labels here are a proxy — the hand-labelled
 subjects that read as `photo`, `screenshot`, `render`, `scene`, `ui` — so
-0.6519 is not a headline number; the comparison between towers is.
+0.6519 is not a headline number; the comparison between towers is. § 4e
+takes that further: those negatives are largely pixel art, so 0.6519 is not a
+measurement of the stage at all, and on the one clean split the zero-shot score
+reaches 0.9869.
+
+## 4e. Nobody has ever measured `notpix` on its real question (2026-09-02)
+
+§ 4d's 0.6519 is not a measurement of how well `notpix` works, and it should
+not be quoted as one. Its negatives are the `gt-opus` subjects whose text
+matches a photo/screenshot/render/ui word — 40 rows out of 873, and reading
+them: `gameboy screenshot`, `tileset screenshot`, `character preview ui`,
+`ui bar`. **Those are pixel art.** § 4d already says the labels are a proxy and
+that only the tower-vs-tower comparison survives, which is correct — the same
+wrong labels applied to both towers still rank them — but it leaves the
+impression that the stage is weak, and that is unsupported.
+
+Two splits, over the stored vectors, no new inference:
+
+| split | zero-shot `notpix` | ridge direction learned from labels |
+|---|---|---|
+| r/gamedevscreens vs 16,573 held-out sprites | **0.9869** | 0.9662 |
+| `searx:things` vs the same | 0.5936 | 0.6523 |
+
+The first is the easy question — a source of 3D and engine-UI capture against
+clean sprite sheets — and the prompt list already answers it, beating a
+direction fitted on 20k labelled vectors. The second row is void: `searx:things`
+is stock-site *sword pixel art* ("Premium Vector | Sword pixel art gaming
+item"), so it is a positive pool, and neither number means anything.
+
+**The blocker is labels, not the model.** The junk hides *inside*
+`reddit:PixelArt`, `reddit:IndieDev` and `hf:opengameart`, and no labelled set
+for "is this pixel art" exists anywhere in the store. `rejects` cannot supply
+one either: it keeps `path` and `source` but no `id`, so the 19,196 r/godot
+rows retired as "mostly not pixel art" have no vectors to learn from.
+
+What a real set unblocks, in order: an honest AUC and a cutoff that is not a
+judgement call at the top of a list; a learned direction, which is the same one
+dot product `notpix.score_vectors` already does, so the stage does not change
+shape; and folding in `pixel_scale` and `n_colors`, which ingest already
+measured and which decide the photograph and 3D-render cases outright. All
+three are unmeasurable until the labels exist. Entry 13.
 
 ## 5. How to measure this stuff
 

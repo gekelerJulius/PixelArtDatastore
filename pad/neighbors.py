@@ -60,7 +60,7 @@ NEIGHBOUR_TEXT = """SELECT i.id, COALESCE(
 # by the time it is built.
 PENDING = """SELECT a.image_id FROM align a WHERE a.image_id NOT IN
     (SELECT image_id FROM captions WHERE model = 'neighbours')
-  GROUP BY a.image_id HAVING max(a.cos) < 0.068"""
+  GROUP BY a.image_id HAVING max(a.cos) < 0.109"""
 
 
 def flagged(db, limit=None):
