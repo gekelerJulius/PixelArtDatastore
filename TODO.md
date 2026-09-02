@@ -31,8 +31,10 @@ two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
 same JSON - is now ruled out on the full `opus` set: `qwen3:1.7b` is 8.2x the
 rate and -0.040 subject accuracy, CI [-0.074, -0.006], with 2% of rows
 unparseable, and routing by source agreement does not find a stratum where it
-is safe. So the only lever left on `attrs` is **fewer rows**, which is entry 8,
-and that is why entry 8 is now second.
+is safe. So the levers left on `attrs` are **fewer rows** (entry 8, now second) and
+**a cheaper call for the rows that keep it** — which is not the same question
+as entry 3's and is not answered: entry 15 splits the schema decode from the
+model size, the split that turned out to matter on the vision side.
 
 The vision captioner went the other way: it was running at 44% of its rate
 (§ 8), four requests in flight instead of one, and entry 0's slices got
@@ -168,6 +170,26 @@ mostly reduces to the source: 40% for `hf:opengameart`, 21% for
 `searx:pixel art`, ≤7% everywhere else, with colour count the only continuous
 signal worth anything (≤19 colours abstains at 9% against 1% above).
 
+## 15. Re-ask what a merge call has to cost, once entry 8 has cut the rows
+
+Entry 3 asked whether a *smaller model* could write the merge and the answer is
+no (§ 9). It never asked the other half: **what the call is actually paying
+for**. `qwen-daily` takes 8.4s per row, and entry 0 already found the analogous
+answer on the vision side — the schema-constrained decode, not the model, was
+the slow part there (11.2 img/min for eleven JSON fields against 42-97 for a
+sentence). Nothing has separated those two costs on the text side.
+
+Three arms, on the row set entry 8 leaves behind rather than on all 694k:
+an intermediate size (9-14B, and `qwen3:14b` is already pulled); the same
+35B with the facet schema split off from the caption, so the sentence is not
+paid for at grammar-constrained rates; and the same 35B at a shorter prompt
+(the eleven `DESCRIBERS` blurbs and the facts block are re-sent per row).
+
+**Yardstick:** subj@12 on the `opus` set, paired against 0.414, at a stated
+calls/min — the same paired design as § 9 (re-run `attrs.run` per arm
+over the same ids with `blind=True`, bootstrap the difference). **Cost:** ~2h of card per arm, and it decides whether
+the remaining rows are days or weeks.
+
 ## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
 
 **Why it is first.** Every judgement here is a dot product against
@@ -234,6 +256,25 @@ against both once it has run, and treat neither alone as the yardstick.
 stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
 outliers and sheetness all have thresholds calibrated against siglip2 cosines)
 is a separate decision, to be taken on the numbers.
+
+## 14. The ruler is now the limiting instrument, not the models
+
+Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
+every one is measured on the same 826 hand-labelled subjects (809 scorable).
+That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
+difference — which is exactly the size of the effects being argued about. § 9
+is the illustration: at n=200 the small merge model looked indistinguishable
+(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
+five experiments were re-run for this reason.
+
+Labelling scales with a person, not the card, so it is the one improvement that
+costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
+halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
+half of § 2d, none of which is resolvable today.
+
+**Yardstick:** CI width on a paired subj@12 difference. **Cost:** human hours,
+in parallel with everything else on this list, and `browse.py` already has the
+labelling view.
 
 ## 13. `notpix`'s cutoff is an order of magnitude too high
 
@@ -303,25 +344,6 @@ to the journal nor to `/logs`, which is why this entry sat undiagnosed for a
 day — every symptom was visible and the one error message was not. A
 `logLevel`/capture change in the locag config would have paid for itself.
 **Cost:** an hour, most of it writing the report.
-
-## 14. The ruler is now the limiting instrument, not the models
-
-Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
-every one is measured on the same 826 hand-labelled subjects (809 scorable).
-That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
-difference — which is exactly the size of the effects being argued about. § 9
-is the illustration: at n=200 the small merge model looked indistinguishable
-(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
-five experiments were re-run for this reason.
-
-Labelling scales with a person, not the card, so it is the one improvement that
-costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
-halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
-half of § 2d, none of which is resolvable today.
-
-**Yardstick:** CI width on a paired subj@12 difference. **Cost:** human hours,
-in parallel with everything else on this list, and `browse.py` already has the
-labelling view.
 
 ## 2. Which Florence-2 task token?
 
