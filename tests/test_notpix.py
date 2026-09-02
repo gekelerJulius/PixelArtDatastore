@@ -32,3 +32,33 @@ def test_scores_stores_and_resumes(monkeypatch):
     assert list(notpix.run(db, redo=True)) == [(3, 3)]
     print("ok: notpix scores, stores, and skips what it already scored")
 
+
+NEGATIVE_SOURCES = ("reddit:itookapicture", "reddit:DigitalArt", "reddit:blender")
+
+
+def test_the_prompt_list_still_separates_real_negatives(db):
+    """A regression guard on `PIXEL`/`NOT_PIXEL`, over labels that are honest.
+
+    These three subreddits were scraped to be not-pixel-art by construction, one
+    per class that actually contaminates the corpus: a photograph, a smooth
+    digital painting, a 3D render. The positives are `reddit:PixelArt` rather
+    than the clean dataset slices on purpose - against pristine 16x16 PNGs
+    `pixel_scale` and `n_colors` alone score AUC 1.0000, which is provenance,
+    not pixel-art-ness. Same subreddit pipe on both sides makes it a fair ask.
+
+    Measured 0.92-0.95 per class (docs/measured.md 4e); 0.85 is a floor under
+    an edit to the prompt lists, not the score to aim for.
+    """
+    from sklearn.metrics import roc_auc_score
+
+    z = lambda where, n: [r[0] for r in db.execute(
+        "SELECT s.notpix FROM images i JOIN stats s ON s.image_id=i.id"
+        f" WHERE {where} AND s.notpix IS NOT NULL ORDER BY i.id LIMIT ?", (n,))]
+    ql = ",".join(f"'{s}'" for s in NEGATIVE_SOURCES)
+    pos, neg = z("i.source='reddit:PixelArt'", 4000), z(f"i.source IN ({ql})", 4000)
+    if len(neg) < 100:
+        import pytest
+        pytest.skip("negative sources not scraped into this store")
+    auc = roc_auc_score([0] * len(pos) + [1] * len(neg), pos + neg)
+    assert auc > 0.85, auc
+    print(f"ok: notpix separates {len(neg)} real negatives at AUC {auc:.4f}")

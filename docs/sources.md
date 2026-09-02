@@ -125,6 +125,23 @@ genuinely complete archive is the Pushshift monthly dump on Academic Torrents
 (`r/PixelArt` submissions since 2012); that is a download-and-filter job, not a
 scrape, and is not built.
 
+## Deliberate negatives
+
+Three subreddits are scraped as *not* pixel art, one per class that
+contaminates the corpus: `reddit:itookapicture` (photograph),
+`reddit:DigitalArt` (smooth digital painting), `reddit:blender` (3D render),
+~120 each. They are a yardstick for `notpix`, not training data and not corpus
+— `tests/test_notpix.py` scores the prompt lists against them, and
+docs/measured.md § 4e is what they measure. They stay in `images` under their
+own source names rather than in a scratch directory so the check is
+re-runnable; `reddit:gamedevscreens` serves the same purpose by accident.
+
+Top them up the same way they were made:
+
+```bash
+pad scrape reddit --sub itookapicture --limit 120
+```
+
 ## Not built yet
 
 - **Lexica** — `https://lexica.art/api/v1/search?q=` is one function away, but it

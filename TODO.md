@@ -253,34 +253,37 @@ against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
 0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
 entry 1, which raises the AUC this stage inherits.
 
-## 13. `notpix` has no labelled set, so its quality is unknown
+## 13. `notpix`'s cutoff is an order of magnitude too high
 
-Not "it is unreliable" — **unmeasured**. The 0.6519 in § 4d is against
-negatives that are mostly pixel art (`gameboy screenshot`, `tileset
-screenshot`, `character preview ui`), and the one clean split that exists puts
-the zero-shot score at **AUC 0.9869** against r/gamedevscreens, beating a ridge
-direction fitted on 20k labelled vectors (docs/measured.md § 4e). So the prompt
-list may already be good; we cannot tell, because the split that matters — junk
-hiding inside `reddit:PixelArt`, `reddit:IndieDev` and `hf:opengameart` — has
-never been labelled.
+Measured, not suspected (docs/measured.md § 4e). Three subreddits were scraped
+as honest negatives — `reddit:itookapicture`, `reddit:DigitalArt`,
+`reddit:blender`, one per contaminating class — and scored against
+`reddit:PixelArt` rather than the clean dataset slices, because against
+pristine 16x16 PNGs even `pixel_scale` + `n_colors` returns AUC 1.0000 and that
+is provenance, not pixel-art-ness.
 
-**The work is one labelling pass.** ~1000 images sampled stratified across the
-current `notpix` score from those three sources, binary question, through the
-montage grid built for the GT set (25 per sheet, 40 sheets, one `qwen3-vl`
-run). `rejects` cannot substitute: it stores `path` and `source` but no `id`,
-so the 19,196 r/godot rows retired as "mostly not pixel art" have no vectors.
+**The ranking is good and the prompt list should stay.** Zero-shot `notpix`
+scores AUC 0.92-0.95 on every class. A logistic probe over `emb_image` beats it
+under 5-fold CV and *loses* on two of four classes when the whole class is held
+out (0.8585 vs 0.9195 on digital painting, 0.8554 vs 0.9447 on screenshots) —
+`NOT_PIXEL` enumerates fifteen kinds of negative and stays open-set, a probe
+trained on three subreddits knows three. Ruled out; the scrape is a yardstick,
+not a train set. `tests/test_notpix.py` now guards the prompt lists at AUC 0.85.
 
-Then, and only then, in cost order: a cutoff instead of a judgement call at the
-top of a list; a ridge direction over `emb_image` replacing `PIXEL`/`NOT_PIXEL`
-(the stage stays one dot product, `np.linalg.solve`, no new dependency — there
-is no sklearn in this venv); and `pixel_scale` + `n_colors` as inputs, which
-ingest already stores and which settle the photograph and 3D-render cases
-without an embedding at all.
+**What is left is the operating point.** `FLOOR` (+0.049) catches **17%** of
+real negatives; the 4,621 images above it are a small fraction of what is
+there. r/PixelArt sits at p50 −0.045 / p95 +0.002, so a queue built at 0.000
+catches 77% of negatives while flagging 6% of that source — about 15,000
+images. `FLOOR` itself is not wrong: it is documented as a floor, never a
+cutoff, and the mistake is that nothing ever built the cutoff above it.
 
-Yardstick: an AUC on labels that mean something, and a `FLOOR` that is derived
-rather than eyeballed. Nothing may be retired on the result without the usual
-`ingest.retire` path — a bad cutoff here is exactly the unrecoverable mistake
-the rule exists for.
+Next, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
+re-run the yardstick; build the review queue at ~0.000 in the browser and label
+a few hundred of it to get precision rather than recall; only then write a
+retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
+`source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
+`emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
+`rejects` may be the cheaper prerequisite.
 
 ## 7. CapFilt round two: fine-tune the captioner
 
