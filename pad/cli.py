@@ -467,7 +467,7 @@ def add_bench(p):
                         " 'pixelgpt', 'lpc', or a directory whose subdirs are"
                         " classes")
     p.add_argument("--cosine", action="store_true",
-                   help="also report R@1/family judged by SigLIP2's text tower."
+                   help="also report R@1/family judged by Qwen3-Embedding."
                         " Off by default: it costs ~1GB of VRAM, so it OOMs"
                         " against a running caption job, and docs/measured.md"
                         " § 2c is why it is no longer the ruler")

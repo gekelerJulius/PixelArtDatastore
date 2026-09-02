@@ -19,8 +19,9 @@ moves up the file and keeps its number.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
-The ruler is fixed (docs/measured.md § 2c: 529 hand-labelled subjects, a judge
-that matches the subject word instead of asking SigLIP2, and a 12-word budget
+The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
+that matches the subject word instead of asking a text embedder, and a 12-word
+budget
 so an 89-word caption cannot name the subject by accident). Measured on it,
 **qwen3-vl beats the captioner 96% of the corpus has by 0.131, CI [+0.086,
 +0.177]**, against a 2σ floor of 0.041. joycaption sits between them at 0.370.
@@ -342,9 +343,10 @@ them as corroboration.
 * multi-hypothesis re-rolls (beams, sampling, other task tokens), `<OD>` as a
   candidate proposer, retry loops with exclusion lists, adding a fourth
   captioner, wd-tagger or joycaption as label sources (§ 1, § 2).
-* `bench.score_captions` as the fine-grained ruler: it judges with the
-  component it is ranking, resolves nothing below 0.057, and inverts the
-  human read (§ 2b, § 2c). It is now behind `--cosine`.
+* `bench.score_captions` as the fine-grained ruler: it resolves nothing below
+  0.057 and inverts the human read (§ 2b, § 2c). It is now behind `--cosine`.
+  Its judge is Qwen3-Embedding-0.6B, not SigLIP2 — § 2b said otherwise for a
+  day, which is why the correction is recorded rather than quietly edited.
 * one LLM pass emitting the whole facet schema from the image: 11.2 img/min
   against 42-97 for a caption, and no better on subject (entry 0).
 * `align.cos` as an arbitrator between captioners, and agreement as a

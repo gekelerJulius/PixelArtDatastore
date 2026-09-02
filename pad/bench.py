@@ -223,10 +223,11 @@ def subject_words(label):
 def subject_hit(cand, label, budget=None):
     """Does `cand` name the subject `label`? Any content word counts.
 
-    Deliberately not a cosine. score_captions() judges with SigLIP2's text
-    tower, the component measured at fine-grain AUC 0.68-0.76 - so the ruler
-    was the thing being ranked, and it put florence2 above qwen3-vl where a
-    blind human read had 7-right/12-wrong against 11/4.
+    Deliberately not a cosine. score_captions() judges by embedding both
+    captions with Qwen3-Embedding-0.6B (embed.texts) and asking which ground
+    truth is nearest - a general text embedder that has never seen this domain,
+    and it put florence2 above qwen3-vl where a blind human read had
+    7-right/12-wrong against 11/4. Whatever it is measuring, it is not this.
 
     `budget` truncates the candidate to its first N words. Without it the
     metric rewards length: florence2 averages 89 words against qwen3-vl's 22,
@@ -285,10 +286,10 @@ def score_captions(cands, truth, family):
 def _score(cands, truth, fam, coverage, cosine):
     """The subject metric always; the cosine one only when asked for.
 
-    score_captions() loads SigLIP2's text tower, which is ~1GB of VRAM on a card
-    that one captioner already fills - so the default `pad bench caption` used
-    to OOM against any running caption job. It is also the ruler § 2c replaced,
-    so paying for it by default is paying for the wrong answer.
+    score_captions() loads Qwen3-Embedding-0.6B, ~1GB of VRAM on a card that one
+    captioner already fills - so the default `pad bench caption` used to OOM
+    against any running caption job. It is also the ruler § 2c replaced, so
+    paying for it by default is paying for the wrong answer.
     """
     return ((score_captions(cands, truth, fam) if cosine else ()) +
             (coverage, score_subjects(cands, truth),

@@ -146,11 +146,15 @@ measure it emitting the actual `attrs` facet schema instead of a short caption.
 
 ## 2b. The captioner bench cannot resolve the differences it is used for (2026-09-02)
 
-`bench.score_captions` embeds each caption with **SigLIP2's text tower** and
-counts a hit when the nearest ground-truth string is the right one. That is the
-same tower measured at fine-grain AUC 0.68-0.76 in § 1 — the bench is a
-propose-then-verify loop whose verifier is the weak component, which is TODO
-entry 1's own thesis pointed at the evaluation instead of the pipeline.
+`bench.score_captions` embeds each caption with `embed.texts` and counts a hit
+when the nearest ground-truth string is the right one.
+
+*Corrected 2026-09-02:* this section first said that judge was SigLIP2's text
+tower, and it is not — `embed.texts` is **Qwen3-Embedding-0.6B**, a general
+text embedder with no exposure to this domain. `align` is the stage that uses
+SigLIP2's text tower (`embed.query_text`), and the AUC 0.68-0.76 in § 1 is
+about that one. Everything measured below stands; only the explanation was
+wrong, and it was the tidier story rather than the checked one.
 
 144 knownworld sprites, bootstrapped over images, 4000 resamples:
 
@@ -196,7 +200,7 @@ grain that was already fine.
 **Consequence: fix the ruler before believing any captioner decision.** 144
 images is the whole fine-grained yardstick, and it cannot see a 0.03 change.
 Score subject correctness against a ground-truth noun directly rather than
-through SigLIP2 cosine, and grow the set until 0.03 is 2σ (n ≈ 1000).
+through a text-embedding cosine, and grow the set until 0.03 is 2σ (n ≈ 1000).
 
 ## 2c. A ruler with the right units, and it reverses the ranking (2026-09-02)
 
@@ -222,6 +226,8 @@ ever say; pixelgpt labels with the prompt the sprite was *generated from*.
 **The judge.** `bench.subject_hit`: does the caption contain a content word of
 the label, plurals tolerated, colour and meta nouns (`icon`, `scene`, `game`)
 stripped from both. No model, no cosine, and inspectable one row at a time.
+What it replaces is a nearest-neighbour match in Qwen3-Embedding-0.6B's space
+(`embed.texts`) — not, as § 2b first said, SigLIP2's text tower.
 
 **The length control matters more than the judge.** Unbudgeted, florence2 and
 qwen3-vl tie at 0.480 and 0.478 — but florence2 spends 89 words per caption and
