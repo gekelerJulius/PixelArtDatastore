@@ -37,6 +37,8 @@ PROMPT = (
     "guess a character where there is none: if it is an object, a tile, an "
     "icon or a symbol, say so."
 )
+LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
+PARALLEL = 4          # llama-swap concurrencyLimit on qwen3-vl; the 5th 429s
 MIN_PX = 384          # VLM vision encoders see mush below this
 MAX_PX = 2048         # ...and nothing above this survives the 384px resize
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -133,8 +135,26 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     the ollama path at Q4_K_M and is not evidence about this one.
     `enable_thinking` off, or Qwen spends the whole budget thinking and returns
     an empty string with no error - which looks exactly like a working run.
+
+    Four requests in flight, not one: measured on 32 pxart images, 46.3 img/min
+    at 1, 70.3 at 2, 105.6 at 4 - 2.3x, and it turns the pxart slice from ~1.9h
+    into ~50m and reddit:PixelArt from ~108h into ~40h. Four is a hard ceiling,
+    not a tuning choice: llama-swap's `concurrencyLimit: 4` on this model 429s
+    the fifth. This is not `attrs.PARALLEL`, which stays 1 for a different
+    model (a 35B MoE with its experts on the CPU, where batching bought 32 ->
+    38 calls/min).
     """
-    for im in images:
+    def one(im):
+        # 768, not prepare()'s 2048: this model's vision tokens scale with the
+        # image, and on the 80 labelled reddit:PixelArt rows (a third of them
+        # wider than 768) capping here is 87.3 -> 132.1 img/min for the same
+        # subject accuracy, 0.444 either way. 512 is faster still and does lose
+        # it (0.389), so this is the knee, not the floor. Capped here rather
+        # than in prepare() because MAX_PX feeds every backend, and florence2's
+        # 694k captions were written at the old size.
+        if max(im.size) > LLM_MAX_PX:
+            im = im.copy()
+            im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
         buf = io.BytesIO()
         im.save(buf, format="PNG")
         body = json.dumps({
@@ -148,7 +168,9 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
         req = urllib.request.Request(f"{host}/chat/completions", body,
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as r:
-            yield json.loads(r.read())["choices"][0]["message"]["content"].strip()
+            return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+
+    yield from tmap(one, images, workers=PARALLEL)
 
 
 # --- transformers backends --------------------------------------------------

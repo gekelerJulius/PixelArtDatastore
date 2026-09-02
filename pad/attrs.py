@@ -331,6 +331,12 @@ def ask(prompt, model=MODEL, host=LLM, schema=SCHEMA, max_tokens=600):
         # Qwen3.6 reasons by default and spends the whole token budget doing it
         # before it writes a character of the answer - 39s and an empty result.
         "chat_template_kwargs": {"enable_thinking": False},
+        # the same switch again, spelled ollama's way: it ignores
+        # chat_template_kwargs (and its own `think: false`, over the OpenAI
+        # route), so qwen3:4b reasons for the whole 600 tokens and returns
+        # content="" with the answer in a `reasoning` field. llama.cpp ignores
+        # the unknown key, so one body serves both endpoints.
+        "reasoning_effort": "none",
         **({"response_format": {"type": "json_schema",
                                 "json_schema": {"name": "facets", "schema": schema}}}
            if schema else {}),

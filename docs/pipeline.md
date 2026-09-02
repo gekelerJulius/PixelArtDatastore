@@ -149,7 +149,7 @@ never seen by the captioner 96% of the corpus has - the measurement above is
 from the ollama and HF-chat backends. The knob that exists here is which token,
 and on the 150 hardest images `<CAPTION>` beat `<MORE_DETAILED_CAPTION>` at
 half the cost (74ms against 145ms). Measured on failures only, so it is
-TODO.md entry 3 and not yet a change.
+TODO.md entry 2 and not yet a change.
 
 ### 8. `caption-wd-tagger` — the opinion that can say nothing
 

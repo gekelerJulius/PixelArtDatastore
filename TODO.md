@@ -25,14 +25,21 @@ re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
 thesis — one model improved is eleven stages improved — was the right bet and
 is now collected. What is left of entry 1 is a second epoch, not a decision.
 
-**The binding constraint is no longer accuracy, it is LLM throughput.**
-`attrs` 694k, `caption-joycaption` 693k and `artist-focus` 540k are all
-pending, all behind one 9GB model at ~35 calls/min. The *reliability* half of
-that is now fixed — the lane was running at zero for 90 minutes because
-`focus` was feeding llama.cpp a prompt shape that aborts it, on 68% of its
-rows (entry 9) — but the arithmetic is unchanged: entries 0, 3, 4 and 8 all
-want the same card, and entry 3 is the only one that makes it cheaper rather
-than spending it. Hence the order below.
+**The binding constraint is LLM throughput, and it is worse than this file
+said.** `attrs` is 693,498 rows at a measured 7.1 calls/min: **68 days**, not
+two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
+same JSON - is now ruled out on the full `opus` set: `qwen3:1.7b` is 8.2x the
+rate and -0.040 subject accuracy, CI [-0.074, -0.006], with 2% of rows
+unparseable, and routing by source agreement does not find a stratum where it
+is safe. So the only lever left on `attrs` is **fewer rows**, which is entry 8,
+and that is why entry 8 is now second.
+
+The vision captioner went the other way: it was running at 44% of its rate
+(§ 8), four requests in flight instead of one, and entry 0's slices got
+cheaper. `pxart` and `sprites-5class` are collected; `reddit:PixelArt` (252,867
+images, 38h at 111 img/min) is running now, and it is also what unblocks entry 8 - the tier
+rule needs a second opinion to corroborate against, and today only 1% of the
+corpus has one.
 
 **Four experiments in a row were wrong about their inputs, not their models**
 (docs/measured.md § 2b, § 4d, § 4e): a judge that was a different model than
@@ -80,10 +87,28 @@ name means, and every stage picks them up with no new code. An audit of every
 source's `meta` says this was the only such field: everything else unread is a
 url, a page, a licence or a hash.
 
-The order that is left, cheapest ratio first: `pxart` (5,326 images, no source
-text at all, 0.17 → 0.45, ~2h), `sprites-5class` (1,722, no source text, but
-only 0.23 → 0.25), then `reddit:PixelArt` (252,867, 0.39 → 0.61, ~108h) in
-chunks — those rows at least have titles, so they are the least starved.
+**The rate doubled first, which is what makes the rest of this affordable**
+(docs/measured.md § 8). `caption.llamaswap` sent one request at a time on an
+assumption imported from `attrs` — a 35B MoE with its experts on the CPU. This
+is a dense 8B on the card and it batches: 46.3 img/min at one request in
+flight, **105.6 at four**, and 116.3 sustained over the whole `pxart` pass.
+Four is llama-swap's `concurrencyLimit`, not the card.
+
+`pxart` is **done**: 5,326/5,326, 45.4 minutes, 0.175 → 0.450 subj@12 on its 40
+labelled rows. `sprites-5class` is **done** too: 1,722 in 15 minutes, 0.263 →
+0.287 — the marginal slice, as predicted, and worth having only because it cost
+a quarter of an hour.
+
+A second measurement doubled it again for the big slice: this model's vision
+tokens scale with the image, so `caption.LLM_MAX_PX` caps its input at 768
+instead of `prepare()`'s 2048 — 87.3 → 132.1 img/min on the labelled
+`reddit:PixelArt` rows for the same subject accuracy (0.444 either way; 512
+loses it, at 0.389).
+
+What is left is `reddit:PixelArt` (252,867, 0.39 → 0.61), **running since
+17:57 at a measured 111 img/min, eta 38h** rather than 108 — those rows at least have titles, so they are the least
+starved. It is still the largest block of card time on this list after `attrs`,
+which is why entry 3 is measured before it starts.
 
 **Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
 **Cost:** GPU days, spent a slice at a time, interruptible by construction.
@@ -103,31 +128,6 @@ big end (joycaption over florence2 by +0.068, CI [+0.021, +0.117]) while the
 small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
-
-## 3. Demote the LLM to phrasing (the arbitration half is ruled out)
-
-`attrs` is the pipeline's bottleneck: one 9GB-model call per image at
-`PARALLEL=1`, ~694k rows pending, on the order of two weeks.
-
-**It moved up because the card is the constraint.** This is the largest
-single block of GPU time on the list — two weeks, against entry 0's ~110
-hours for the slice that matters — and entry 0 cannot have the card until
-it is either spent or made cheaper.
-
-**The original plan does not work.** It was to have `align` pick the winning
-source and leave the LLM to write it up. Measured (docs/measured.md § 2h),
-picking by `align.cos` scores 0.290 against 0.397 for the fixed order, and
-head-to-head on the pair align actually scores it loses by −0.026, CI [−0.042,
-−0.009]. Picking the most-corroborated caption instead scores 0.320. `align` is
-a good absolute filter and a poor comparator, which is § 1's AUC 0.68-0.76
-showing up as a ranking failure.
-
-**What is left is the real question:** the order is now fixed and measured
-(§ 2d), the artist is gated (§ 2f), so the model is not deciding anything a
-table could not. Does it need to be 35B to write two sentences and fill eleven
-enum fields? Measure a 0.6-4B model against the current merge on the `opus`
-set, `blind=True` as `bench` already does it. Yardstick: subject accuracy no
-worse, at a stated calls/min. That is the whole two weeks.
 
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 
@@ -153,9 +153,12 @@ stored and the test is a set intersection. Independence is what buys it, not
 quality; wd-tagger's agreement is worth as much as florence2's while scoring
 0.129 alone. `bench.agreement` is written and tested.
 
-What is left is the stage that stores it, and it **waits on entry 0**: only 3%
-of images have a second opinion from qwen3-vl, so today the rule has nothing to
-corroborate against on 97% of the corpus.
+What is left is the stage that stores it, and it **waits on entry 0**, which is
+now delivering: `pxart` and `sprites-5class` are done and `reddit:PixelArt`
+(252,867 images, 36h) is running, which takes the corpus from 1% second
+opinions to 37%. It is second on this list rather than fourth because § 9 made
+it the only remaining lever on `attrs`'s 68 days: dropping `hf:opengameart`'s
+264,378 rows from the subject question is 38% of that bill.
 
 **Then:** a `subject_agreement` column written by a pass that costs no GPU, a
 tier boundary at ≥2 corroborating sources, and `attrs` dropping the subject
@@ -437,6 +440,24 @@ What is left is entry 8: let this slice abstain on subject and contribute the
 facets that *are* reliable. That is most of the corpus's 38%, so the decision
 is worth more than any captioner change.
 
+## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
+
+Kept as a number, not a plan (docs/measured.md § 9). The arbitration half died
+first (§ 2h: `align.cos` picks worse than the fixed order). The phrasing half
+died on 2026-09-02: over all 809 scorable `opus` subjects, `qwen3:1.7b` scores
+0.375 against `qwen-daily`'s 0.414 — paired **-0.040, CI [-0.074, -0.006]** —
+at 58.6 calls/min against 7.1, and 2.0% of its answers are truncated JSON that
+would sit pending forever. `qwen3:4b` is worse *and* slower than the 1.7B.
+Agreement-based routing finds no safe stratum (-0.040 where >=2 captioners
+corroborate, -0.037 where one does).
+
+What is left of this entry is arithmetic that belongs to entry 8: 693,498 rows
+x 8.4s is 68 days of card, so the question is which rows deserve the call, not
+which model makes it. An intermediate size (9-14B) is the one untested arm; it
+would have to close a 5.8x gap to matter, and both smaller arms lost accuracy
+monotonically with size, so it is a measurement to make *after* entry 8 has cut
+the row count, not before.
+
 ---
 
 
@@ -455,5 +476,7 @@ is worth more than any captioner change.
   selector: 0.290 and 0.320 against the fixed order's 0.397 (§ 2h).
 * captioning `hf:opengameart` at all: 0.08, and 40% of it has no subject a
   human can name (§ 2c, entry 11).
+* a 0.6-4B model in place of the 35B merge: -0.040 subject accuracy,
+  CI [-0.074, -0.006], for 8.2x the rate, and 2% unparseable (§ 9, entry 3).
 * a model-free vote over neighbour texts: 0.412 precision on a third of
   images at best, worse than captioning them (§ 2g).
