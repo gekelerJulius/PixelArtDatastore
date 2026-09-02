@@ -12,12 +12,13 @@
 #   journalctl --user -u pad-job-finetune-build -f
 set -eu
 cd "$(dirname "$0")"
+mkdir -p logs
 name=$1; shift
 # same reason run-all.sh sets it: the caching allocator fragments VRAM across
 # a long run, and 12GB has no slack to spare.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 setsid systemd-run --user --scope -E PYTORCH_CUDA_ALLOC_CONF -u "pad-job-$name" --collect \
     -p MemoryMax=48G -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
-    "$@" >> "pad-job-$name.log" 2>&1 < /dev/null &
+    "$@" >> "logs/pad-job-$name.log" 2>&1 < /dev/null &
 disown
-echo "pad-job-$name started; log: pad-job-$name.log"
+echo "pad-job-$name started; log: logs/pad-job-$name.log"

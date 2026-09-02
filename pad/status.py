@@ -22,7 +22,7 @@ from . import pipeline
 JOBS = {"pad-pipeline": "-m pad run",
         "pad-scrape": "-m pad scrape"}
 
-LOG = "pad-pipeline.log"
+LOG = "logs/pad-pipeline.log"
 # One chunk as `pad run` logs it: "16:34:09  [gpu] artist-focus: 256".
 CHUNK_LINE = re.compile(r"^(\d\d):(\d\d):(\d\d)\s+\[\w+\] (\S+): (\d+)$")
 # Long enough to contain a chunk of the slow stages (artist-focus lands one

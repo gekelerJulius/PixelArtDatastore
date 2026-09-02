@@ -82,7 +82,7 @@ recognise it). `gpu-job.sh` wraps the job in `setsid` + `systemd-run --user
 
 ```bash
 ./gpu-job.sh finetune-build .venv/bin/python -m pad finetune --build
-tail -f pad-job-finetune-build.log
+tail -f logs/pad-job-finetune-build.log
 ```
 
 Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`

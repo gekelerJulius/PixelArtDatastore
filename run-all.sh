@@ -13,6 +13,7 @@
 # kernel kill contained to the cgroup, which is what we asked for.
 set -eu
 cd "$(dirname "$0")"
+mkdir -p logs
 PY=.venv/bin/python
 
 # The until-loop is OUTSIDE the scope, and that is the whole point: an
@@ -37,7 +38,7 @@ start() {  # name, MemoryMax, cmd...
       # job the operator just stopped. An oom-kill is SIGKILL/137 and restarts.
       [ "$rc" = 143 ] && { echo "$unit stopped"; break; }
       echo "$unit exited $rc; restarting in 60s"; sleep 60
-    done' bash "$unit" "$max" "$@" >> "$unit.log" 2>&1 < /dev/null &
+    done' bash "$unit" "$max" "$@" >> "logs/$unit.log" 2>&1 < /dev/null &
   disown
   echo "$unit started"
 }
