@@ -17,6 +17,66 @@ moves up the file and keeps its number.
 
 ---
 
+## Where this stands (2026-09-02)
+
+**The verifier is done and deployed.** `emb_pixel` (`--freeze-image`) beat base
+SigLIP2 on every in-domain test, left the image tower bit-identical so no
+re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
+thesis — one model improved is eleven stages improved — was the right bet and
+is now collected. What is left of entry 1 is a second epoch, not a decision.
+
+**The binding constraint is no longer accuracy, it is the LLM lane.** `attrs`
+694k, `caption-joycaption` 693k and `artist-focus` 540k are all pending, all
+behind one 9GB model at ~35 calls/min, and on 2026-09-02 that lane ran at zero
+for 90 minutes without anything noticing (entry 9). Entries 0, 3, 4 and 8 all
+want the same card, so throughput and reliability rank above the next point of
+accuracy — hence the order below.
+
+**Three experiments in a row were wrong about their labels, not their models**
+(docs/measured.md § 2b, § 4d, § 4e): a judge that was a different model than
+documented, negatives that were themselves pixel art, and an AUC of 1.0000 that
+measured JPEG-vs-PNG provenance. Every one was caught by asking where the
+negatives came from. Those three rules now live in § 5, and no number on this
+list should be trusted before they have been asked of it.
+
+
+## 9. The LLM lane: a crash upstream, and the starvation it caused here
+
+Two problems. The half that is ours is fixed; the half that is not is now
+reproducible. Everything else on this list that needs the card queues behind
+this one, which is why it is first.
+
+**What it cost.** On 2026-09-02 the GPU lane logged nothing for 90 minutes
+after a restart — no stage ran, on a 94%-free card, with 351 rows pending in
+three cheap stages. `attrs.ask` waits out llama-swap's load window (120s) before
+raising, and the LLM stages report a failed row as data and carry on, so a
+256-row chunk against a down endpoint costs ~8.8 hours before the
+`errs and not done` guard is even asked. **Fixed**: `pipeline._drain` gives the
+lane back after 8 consecutive failures with nothing written, and the three
+runners now share that one rule instead of three copies of it
+(docs/measured.md § 7, `tests/test_pipeline.py`).
+
+**The crash is upstream and is not yet explained.** `qwen-daily` was dying on
+the first request after every load — 9 in six hours when this entry was
+written, one every ~2 minutes on 2026-09-02. Ruled out today: it is not the
+prompt (`FOCUS_PROMPT` full, 3/4, 1/2, 1/4 and 1,725 characters of filler all
+answer in 1.0-4.1s) and it is not our concurrency (`PARALLEL` is 1). What
+correlates is `pad-pipeline` being up: every crash observed fell inside a
+window where it was running, and none in the 20 minutes after it was stopped.
+
+**The hypothesis to test next.** `_free_vram()` returns the caching allocator's
+pool and drops the loaded weights, but the **CUDA context** only dies with the
+process — a couple of hundred MB the lane cannot give back, against a
+`-ngl 99` model sized for the whole 12GB card. If that is it, no further
+`empty_cache()` fixes it and the shape of the fix is to run the LLM stages in a
+process that never imported torch, or to size `qwen-daily` to leave room.
+Measure it the cheap way first: `nvidia-smi` the lane's residual immediately
+before a focus chunk, and compare crash rate with the same chunk driven from a
+torch-free process.
+
+**Yardstick:** crashes per hour with `attrs` running and nothing else on the
+card, against 9-in-6-hours. **Cost:** hours.
+
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
 The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
@@ -75,6 +135,31 @@ big end (joycaption over florence2 by +0.068, CI [+0.021, +0.117]) while the
 small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
+
+## 3. Demote the LLM to phrasing (the arbitration half is ruled out)
+
+`attrs` is the pipeline's bottleneck: one 9GB-model call per image at
+`PARALLEL=1`, ~694k rows pending, on the order of two weeks.
+
+**It moved up because the card is the constraint.** This is the largest
+single block of GPU time on the list — two weeks, against entry 0's ~110
+hours for the slice that matters — and entry 0 cannot have the card until
+it is either spent or made cheaper.
+
+**The original plan does not work.** It was to have `align` pick the winning
+source and leave the LLM to write it up. Measured (docs/measured.md § 2h),
+picking by `align.cos` scores 0.290 against 0.397 for the fixed order, and
+head-to-head on the pair align actually scores it loses by −0.026, CI [−0.042,
+−0.009]. Picking the most-corroborated caption instead scores 0.320. `align` is
+a good absolute filter and a poor comparator, which is § 1's AUC 0.68-0.76
+showing up as a ranking failure.
+
+**What is left is the real question:** the order is now fixed and measured
+(§ 2d), the artist is gated (§ 2f), so the model is not deciding anything a
+table could not. Does it need to be 35B to write two sentences and fill eleven
+enum fields? Measure a 0.6-4B model against the current merge on the `opus`
+set, `blind=True` as `bench` already does it. Yardstick: subject accuracy no
+worse, at a stated calls/min. That is the whole two weeks.
 
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 
@@ -178,6 +263,39 @@ against both once it has run, and treat neither alone as the yardstick.
 stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
 outliers and sheetness all have thresholds calibrated against siglip2 cosines)
 is a separate decision, to be taken on the numbers.
+
+## 13. `notpix`'s cutoff is an order of magnitude too high
+
+Measured, not suspected (docs/measured.md § 4e). Three subreddits were scraped
+as honest negatives — `reddit:itookapicture`, `reddit:DigitalArt`,
+`reddit:blender`, one per contaminating class — and scored against
+`reddit:PixelArt` rather than the clean dataset slices, because against
+pristine 16x16 PNGs even `pixel_scale` + `n_colors` returns AUC 1.0000 and that
+is provenance, not pixel-art-ness.
+
+**The ranking is good and the prompt list should stay.** Zero-shot `notpix`
+scores AUC 0.92-0.95 on every class. A logistic probe over `emb_image` beats it
+under 5-fold CV and *loses* on two of four classes when the whole class is held
+out (0.8585 vs 0.9195 on digital painting, 0.8554 vs 0.9447 on screenshots) —
+`NOT_PIXEL` enumerates fifteen kinds of negative and stays open-set, a probe
+trained on three subreddits knows three. Ruled out; the scrape is a yardstick,
+not a train set. `tests/test_notpix.py` now guards the prompt lists at AUC 0.85.
+
+**What is left is the operating point.** `FLOOR` (+0.049) catches **17%** of
+real negatives; the 4,621 images above it are a small fraction of what is
+there. r/PixelArt sits at p50 −0.045 / p95 +0.002, so a queue built at 0.000
+catches 77% of negatives while flagging 6% of that source — about 15,000
+images. `FLOOR` itself is not wrong: it is documented as a floor, never a
+cutoff, and the mistake is that nothing ever built the cutoff above it.
+
+Next, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
+re-run the yardstick; build the review queue at ~0.000 in the browser and label
+a few hundred of it to get precision rather than recall; only then write a
+retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
+`source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
+`emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
+`rejects` may be the cheaper prerequisite.
+
 ## 2. Which Florence-2 task token?
 
 `caption.PROMPT` never reaches Florence-2 — it is task-token driven and
@@ -190,26 +308,6 @@ beat `<MORE_DETAILED_CAPTION>` at half the cost (74ms vs 145ms, lift over null
 0.026 vs 0.014, word overlap 0.024 vs 0.011). Possibly throughput *and*
 accuracy for free — but measured on failures only, so measure it on a random
 sample scored by `align` before changing anything. Hours.
-
-## 3. Demote the LLM to phrasing (the arbitration half is ruled out)
-
-`attrs` is the pipeline's bottleneck: one 9GB-model call per image at
-`PARALLEL=1`, ~694k rows pending, on the order of two weeks.
-
-**The original plan does not work.** It was to have `align` pick the winning
-source and leave the LLM to write it up. Measured (docs/measured.md § 2h),
-picking by `align.cos` scores 0.290 against 0.397 for the fixed order, and
-head-to-head on the pair align actually scores it loses by −0.026, CI [−0.042,
-−0.009]. Picking the most-corroborated caption instead scores 0.320. `align` is
-a good absolute filter and a poor comparator, which is § 1's AUC 0.68-0.76
-showing up as a ranking failure.
-
-**What is left is the real question:** the order is now fixed and measured
-(§ 2d), the artist is gated (§ 2f), so the model is not deciding anything a
-table could not. Does it need to be 35B to write two sentences and fill eleven
-enum fields? Measure a 0.6-4B model against the current merge on the `opus`
-set, `blind=True` as `bench` already does it. Yardstick: subject accuracy no
-worse, at a stated calls/min. That is the whole two weeks.
 
 ## 4. Promote `neighbours` from last resort to a primary source
 
@@ -253,37 +351,33 @@ against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
 0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
 entry 1, which raises the AUC this stage inherits.
 
-## 13. `notpix`'s cutoff is an order of magnitude too high
+## 12. wd-tagger is not usable as labels, and two things leaned on it
 
-Measured, not suspected (docs/measured.md § 4e). Three subreddits were scraped
-as honest negatives — `reddit:itookapicture`, `reddit:DigitalArt`,
-`reddit:blender`, one per contaminating class — and scored against
-`reddit:PixelArt` rather than the clean dataset slices, because against
-pristine 16x16 PNGs even `pixel_scale` + `n_colors` returns AUC 1.0000 and that
-is provenance, not pixel-art-ness.
+`caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
+images and stores the surviving tag *names* only - the confidences are dropped,
+so nothing downstream can filter by them. It is a booru/anime tagger applied to
+pixel art: one sprite is labelled `frog, lizard, bulbasaur, lapras, elephant`,
+and roughly half of a hand-checked sample carries at least one wrong tag.
 
-**The ranking is good and the prompt list should stay.** Zero-shot `notpix`
-scores AUC 0.92-0.95 on every class. A logistic probe over `emb_image` beats it
-under 5-fold CV and *loses* on two of four classes when the whole class is held
-out (0.8585 vs 0.9195 on digital painting, 0.8554 vs 0.9447 on screenshots) —
-`NOT_PIXEL` enumerates fifteen kinds of negative and stays open-set, a probe
-trained on three subreddits knows three. Ruled out; the scrape is a yardstick,
-not a train set. `tests/test_notpix.py` now guards the prompt lists at AUC 0.85.
+Two things leaned on it and no longer do. `finetune.valset` scored fine grain
+on those tags and now uses content words from the human `dataset` captions
+instead (fewer pairs, 692 against 9,557, but human). The entry-1 write-up now
+reads its wd-tagger numbers as attenuated floors.
 
-**What is left is the operating point.** `FLOOR` (+0.049) catches **17%** of
-real negatives; the 4,621 images above it are a small fraction of what is
-there. r/PixelArt sits at p50 −0.045 / p95 +0.002, so a queue built at 0.000
-catches 77% of negatives while flagging 6% of that source — about 15,000
-images. `FLOOR` itself is not wrong: it is documented as a floor, never a
-cutoff, and the mistake is that nothing ever built the cutoff above it.
+**Now measured, and the verdict is split.** On the 809 hand-labelled subjects
+wd-tagger names the subject 0.129 of the time, against qwen3-vl's 0.389 - last
+of four, as expected. But its *agreement* is worth as much as florence2's:
+qwen3-vl is right 0.520 [0.464, 0.576] when wd-tagger corroborates it, against
+0.516 for florence2, which scores 0.299 alone (docs/measured.md § 2e). Being
+wrong in a different way is the whole value of an independent source, and it
+is a reason to keep the stage rather than retire it.
 
-Next, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
-re-run the yardstick; build the review queue at ~0.000 in the browser and label
-a few hundred of it to get precision rather than recall; only then write a
-retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
-`source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
-`emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
-`rejects` may be the cheaper prerequisite.
+So: (a) re-run the tagger storing confidences, in a new column, and measure
+precision against the hand-labelled subjects before trusting any threshold;
+(b) if it is salvageable only above some high confidence, say so with the
+number. What is settled is (c): `image_tags` must not surface these as
+evidence about the subject - 0.129 - while `bench.agreement` may keep counting
+them as corroboration.
 
 ## 7. CapFilt round two: fine-tune the captioner
 
@@ -291,20 +385,6 @@ Once `emb_pixel` sharpens the filter, mine (image, caption) pairs at scale and
 fine-tune Florence-2 on them. Deliberately second: filtering with an
 out-of-domain judge would bake today's errors into the next model. Each round
 is measurable on a held-out GT slice.
-
-## 9. Why does llama-swap's `qwen-daily` keep dying under `attrs`?
-
-9 `upstream process exited unexpectedly` in six hours, and recovery is a flat
-2m02s every time. `attrs` is already the pipeline's bottleneck at ~694k rows,
-so a stall that long, often enough, is a material share of the two weeks.
-
-Not yet a diagnosis: several of those crashes fall inside windows where a
-development job held the card, which is the contention CLAUDE.md already warns
-about and is expected. At least two (20:03:42, 20:13:05 on 2026-09-01) do not
-— the pipeline was running and nothing else was on the GPU. Measure it
-properly before theorising: run `attrs` alone with nothing else touching the
-card and count crashes per hour. If it is zero, this is only a
-stop-the-pipeline discipline problem and the entry dies.
 
 ## 11. The biggest slice of the corpus is the one with no usable text
 
@@ -343,34 +423,6 @@ would generate 264k wrong captions and feed them to the fine-tune.
 What is left is entry 8: let this slice abstain on subject and contribute the
 facets that *are* reliable. That is most of the corpus's 38%, so the decision
 is worth more than any captioner change.
-
-## 12. wd-tagger is not usable as labels, and two things leaned on it
-
-`caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
-images and stores the surviving tag *names* only - the confidences are dropped,
-so nothing downstream can filter by them. It is a booru/anime tagger applied to
-pixel art: one sprite is labelled `frog, lizard, bulbasaur, lapras, elephant`,
-and roughly half of a hand-checked sample carries at least one wrong tag.
-
-Two things leaned on it and no longer do. `finetune.valset` scored fine grain
-on those tags and now uses content words from the human `dataset` captions
-instead (fewer pairs, 692 against 9,557, but human). The entry-1 write-up now
-reads its wd-tagger numbers as attenuated floors.
-
-**Now measured, and the verdict is split.** On the 809 hand-labelled subjects
-wd-tagger names the subject 0.129 of the time, against qwen3-vl's 0.389 - last
-of four, as expected. But its *agreement* is worth as much as florence2's:
-qwen3-vl is right 0.520 [0.464, 0.576] when wd-tagger corroborates it, against
-0.516 for florence2, which scores 0.299 alone (docs/measured.md § 2e). Being
-wrong in a different way is the whole value of an independent source, and it
-is a reason to keep the stage rather than retire it.
-
-So: (a) re-run the tagger storing confidences, in a new column, and measure
-precision against the hand-labelled subjects before trusting any threshold;
-(b) if it is salvageable only above some high confidence, say so with the
-number. What is settled is (c): `image_tags` must not surface these as
-evidence about the subject - 0.129 - while `bench.agreement` may keep counting
-them as corroboration.
 
 ---
 

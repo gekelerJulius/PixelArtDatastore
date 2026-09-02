@@ -783,6 +783,54 @@ Nothing is retired on this, and the bar for doing so is higher than it looks:
 `id`** — so retiring an image drops its row in `emb_image` and a reversal costs
 a re-ingest and a re-embed, not a row move.
 
+## 7. A dead LLM endpoint costs the whole GPU lane, not one stage (2026-09-02)
+
+The pipeline was restarted at 11:31 and its GPU lane logged **nothing at all**
+for the next 90 minutes — no `[gpu]` line, not even `waiting-for-gpu` — while
+`embed-naflex`, `caption-florence2` and `caption-wd-tagger` each sat on 351
+pending rows and the card was 94% free. Stopping and restarting it drained all
+three in 70 seconds.
+
+**Where the time went.** `qwen-daily` was crashing on the first request after
+every load (`upstream process exited unexpectedly`, ~3.7s in, then a 2-minute
+llama-swap reload), and the two halves of our own error handling multiply:
+
+* `attrs.ask` treats 502 as llama-swap's model-load window, sleeps **120s** and
+  retries once before raising — correct for a load, ruinous for an outage;
+* `focus`/`attrs.run`/`neighbors.run` report a failed row as data and carry on,
+  which is right for one bad row;
+* so a chunk of 256 rows against a down endpoint costs **~8.8 hours**, and the
+  `errs and not done` guard that exists to hand the lane back is only asked
+  once the chunk is over.
+
+The guard was not missing. Reaching it was the problem. `pipeline._drain` now
+raises after **8 consecutive failures with nothing written**, which `step()`
+already handles by moving down the stage list — the lane gives up in ~16
+minutes instead of nine hours, and a single bad row still costs nothing because
+one success resets the count. The three runners collapsed into it, so there is
+one copy of the rule rather than three.
+
+**The crash itself is not ours and is not yet explained.** It is not the
+prompt: `FOCUS_PROMPT` at full length, at 3/4, 1/2 and 1/4, and 1,725
+characters of filler all answer normally (1.0–4.1s). It is not concurrency in
+our code — `PARALLEL` is 1. What correlates is `pad-pipeline` being up. The
+crash log is metronomic while it runs and empty while it does not: one crash
+every ~2 minutes from 11:32:17 to 12:08:18 (18 of them, the interval being
+llama-swap's reload plus `ask`'s retry, not a period of its own), nothing at
+all between 12:08:18 and the 12:10:23 restart — the window in which five
+hand-driven prompts of every length answered fine — and 12:12:57 within three
+minutes of it coming back.
+
+The lane calls `_free_vram()` before every LLM chunk, but that returns the
+caching allocator's pool and drops the loaded weights; it cannot return the
+**CUDA context**, which only dies with the process. Measured immediately after
+the lane finished `embed-text`: 238 MiB still held. `qwen-daily` is `-ngl 99`
+on a 12GB card, so that is a plausible mechanism and the next thing to test —
+but it is a correlation with one clean gap, not a diagnosis. Entry 9.
+
+**Yardstick for the fix:** crashes per hour with `attrs` running and nothing
+else on the card, against the 9-in-6-hours that opened entry 9.
+
 ## 5. How to measure this stuff
 
 Rules that cost a wrong conclusion each.
@@ -791,6 +839,27 @@ Rules that cost a wrong conclusion each.
 *object* tag measures genericness, not style: stock SigLIP2 "scores" 0.9647 on
 style tags whose whole vocabulary is `pixel art`, `pixel art sprite`,
 `24x24 pixel art sprite`. Same-kind negatives put both models near chance.
+
+**Negatives must come from the same pipe as the positives.** Scoring `notpix`
+against the clean dataset slices returns AUC 1.0000 — and so does
+`pixel_scale` + `n_colors` with no embedding at all, because those are pristine
+16x16 PNGs and the negatives are large reddit JPEGs. That measures the ingest
+path. Rescored against `reddit:PixelArt`, the same prompt list scores 0.92–0.95
+and the number means something (§ 4e).
+
+**Hold out the axis you will generalise over, not a random fold.** A logistic
+probe over `emb_image` beat the zero-shot prompt list on every 5-fold split and
+lost on half the classes when the whole class was held out (§ 4e). Each
+negative class was one subreddit, so a random fold let it learn the subreddit.
+The question was never "another image from these three sources"; it is "the
+next contaminant nobody scraped".
+
+**A label set assembled by keyword is not a label set.** § 4d's screenshot-vs-
+sprite AUC took the 40 `gt-opus` subjects matching photo/screenshot/render/ui
+words as negatives; they read `gameboy screenshot`, `tileset screenshot`,
+`character preview ui` — all pixel art. Read the labels, all of them if there
+are only 40. The tower-vs-tower comparison survived; the absolute number did
+not.
 
 **Band tags by document frequency (0.5–20%).** `general` is on 2,140 of 2,142
 held-out images and `solo` on 2,111 — a negative drawn from the head is usually

@@ -155,24 +155,39 @@ def _free_vram():
     torch.cuda.empty_cache()
 
 
-def _focus(db, n):
-    from . import attrs
-    _free_vram()
+def _drain(gen, tolerate=8):
+    """Count a stage generator's (id, value, err) yields; give up on an outage.
+
+    Every LLM stage reports a failed row as data and carries on, which is right
+    for one bad row and wrong for a dead endpoint: `attrs.ask` waits 120s and
+    retries before it raises, so a chunk of 256 rows against a down llama-swap
+    costs nine hours during which the GPU lane runs nothing else. The
+    end-of-chunk `errs and not done` test was the guard, and reaching the end of
+    the chunk was the problem. Eight consecutive failures with nothing written
+    is already an outage; raising hands step() down to the next stage, which is
+    what it already does for a bad chunk.
+    """
     done = errs = 0
-    for _, text, err in attrs.focus(db, limit=n):
-        done += err is None
-        errs += err is not None
-    # same guard as _attrs below, and for the same reason: focus swallowed a
-    # dead llama-swap into a chunk of 0, which kept it the cheapest stage with
-    # work and starved attrs and joycaption behind it.
+    for _, _value, err in gen:
+        if err is None:
+            done, errs = done + 1, 0
+        else:
+            errs += 1
+            if errs >= tolerate and not done:
+                raise RuntimeError(f"{errs} rows failed in a row, none written")
     if errs and not done:
         raise RuntimeError(f"{errs} rows failed, none written")
     return done
 
 
+def _focus(db, n):
+    from . import attrs
+    _free_vram()
+    return _drain(attrs.focus(db, limit=n))
+
+
 def _neighbours(db, n):
     from . import neighbors
-    done = errs = 0
     # 8 chunks' worth at a time. Reading 694k stored vectors out of sqlite to
     # build the kNN matrix costs 23s however many images are then compared
     # against it, so at the scheduler's chunk of 256 that fixed cost is 6% of
@@ -180,29 +195,13 @@ def _neighbours(db, n):
     n *= 8
     # the kNN matmul wants 1.6GB of the card and the LLM behind it wants all of
     # it, so the matrix is built and dropped inside run() before the first ask.
-    for _, kw, err in neighbors.run(db, limit=n):
-        done += err is None
-        errs += err is not None
-    if errs and not done:
-        raise RuntimeError(f"{errs} rows failed, none written")
-    return done
+    return _drain(neighbors.run(db, limit=n))
 
 
 def _attrs(db, n):
     from . import attrs
     _free_vram()
-    done = errs = 0
-    for _, facets, err in attrs.run(db, limit=n):
-        done += facets is not None
-        errs += err is not None
-    # attrs.run yields a failed row exactly like a written one, so counting
-    # yields reported a full chunk retired while `style` stayed NULL. When the
-    # merge LLM could not load, that made attrs the cheapest stage with work
-    # forever and nothing below it ran for thirteen hours. Raising hands step()
-    # down to the next stage, which is what it already does for a bad chunk.
-    if errs and not done:
-        raise RuntimeError(f"{errs} rows failed, none written")
-    return done
+    return _drain(attrs.run(db, limit=n))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within

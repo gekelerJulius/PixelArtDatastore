@@ -144,3 +144,31 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     # and with nothing but card-hungry stages left, it still waits
     monkeypatch.setattr(pipeline, "STAGES", stages[:1])
     assert pipeline.step(None, chunk=256) == ("waiting-for-gpu", 0)
+
+
+def test_a_dead_endpoint_gives_the_lane_back_after_eight_rows():
+    """`_drain` must not spend a whole chunk on an outage.
+
+    Every failing row of `attrs` costs ~124s (ask() waits out llama-swap's
+    load window before it raises), so the end-of-chunk guard alone was nine
+    hours of a blocked GPU lane. Measured 2026-09-02: the lane logged nothing
+    for 90 minutes while embed and both captioners sat pending on 351 rows.
+    """
+    import pytest
+    from pad import pipeline
+
+    seen = []
+
+    def rows(errs):
+        for i, err in enumerate(errs):
+            seen.append(i)
+            yield i, None if err else "written", RuntimeError("down") if err else None
+
+    with pytest.raises(RuntimeError):
+        pipeline._drain(rows([True] * 256))
+    assert len(seen) == 8, seen
+
+    # one success anywhere resets the run, and a mixed chunk still completes
+    seen.clear()
+    assert pipeline._drain(rows([True] * 7 + [False] + [True] * 7 + [False])) == 2
+    assert len(seen) == 16
