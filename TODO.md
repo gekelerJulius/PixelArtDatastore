@@ -48,6 +48,15 @@ also the slice that contributes nothing to the fine-tune pairs today.
 **Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
 **Cost:** GPU days, spent a slice at a time, interruptible by construction.
 
+**It has to be a caption pass, not a facet pass.** Asking qwen3-vl for the
+whole `attrs.SCHEMA` from the image in one call - which would collapse the two
+LLM passes over the corpus into one - runs at **11.2 img/min against 42-97 for
+a plain caption, and scores no better on subject** (0.459 against 0.527 on the
+same 150 images, subj@12). The JSON grammar spends the budget on eleven fields
+and the schema-constrained decode is the slow part; 694k rows at 11.2/min is 43
+days. Measured 2026-09-02, `max_tokens` 1500 - at 600 the JSON is truncated
+mid-string and every row fails to parse.
+
 **Then re-ask the questions that were decided with the old ruler.**
 `attrs.rank()`'s size-conditional order and `pipeline.py`'s rejection of
 `qwen3-vl:8b` both rest on margins the old set could not resolve; the new one
