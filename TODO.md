@@ -282,11 +282,20 @@ on those tags and now uses content words from the human `dataset` captions
 instead (fewer pairs, 692 against 9,557, but human). The entry-1 write-up now
 reads its wd-tagger numbers as attenuated floors.
 
-Worth doing, in order: (a) re-run the tagger storing confidences, in a new
-column, and measure precision against the 144 knownworld sprites whose subject
-is known before trusting any threshold; (b) if it is salvageable only above
-some high confidence, say so with the number; (c) if it is not, `image_tags`
-should stop surfacing its output as if it were evidence.
+**Now measured, and the verdict is split.** On the 809 hand-labelled subjects
+wd-tagger names the subject 0.129 of the time, against qwen3-vl's 0.389 - last
+of four, as expected. But its *agreement* is worth as much as florence2's:
+qwen3-vl is right 0.520 [0.464, 0.576] when wd-tagger corroborates it, against
+0.516 for florence2, which scores 0.299 alone (docs/measured.md § 2e). Being
+wrong in a different way is the whole value of an independent source, and it
+is a reason to keep the stage rather than retire it.
+
+So: (a) re-run the tagger storing confidences, in a new column, and measure
+precision against the hand-labelled subjects before trusting any threshold;
+(b) if it is salvageable only above some high confidence, say so with the
+number. What is settled is (c): `image_tags` must not surface these as
+evidence about the subject - 0.129 - while `bench.agreement` may keep counting
+them as corroboration.
 
 ---
 
