@@ -674,6 +674,20 @@ fine-tune saw was pixel art, so the text tower had no reason to keep "a
 photograph" apart from "a pixel art sprite" and did not. It bought in-domain
 discrimination and spent out-of-domain discrimination to get it.
 
+**The bands hold, which was entry 1b's stated yardstick.** § 1's
+overlap-vs-null curve, recomputed on 3,394 rows that carry both a florence2
+caption and human text:
+
+| tower | below gate | | | top band | null |
+|---|---|---|---|---|---|
+| siglip2, gate 0.068 | 0.042 | 0.090 | 0.161 | 0.230 | 0.029 |
+| `emb_pixel`, gate 0.109 | 0.077 | 0.132 | 0.223 | 0.385 | 0.029 |
+
+Monotone on both, and 0.109 is where the `emb_pixel` curve leaves the floor —
+the same shape that put `GATE` at 0.068. (These absolute overlaps are higher
+than § 1's because the population is every row with human text rather than
+align's own scored slice; the shape is what transfers.)
+
 **So the rule for adopting `emb_pixel` is per question, not per stage:** use it
 where the question is *which pixel art is this* (`align`, `search`, entry 5's
 tag scores, `neighbours`) and keep base SigLIP2 where the question is *is this

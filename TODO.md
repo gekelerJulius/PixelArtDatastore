@@ -109,10 +109,15 @@ The rule this leaves is per question, not per stage: `emb_pixel` where the
 question is *which pixel art is this*, base SigLIP2 where it is *is this pixel
 art at all*.
 
-**Cost:** the `--redo` is the only real one; align is a text forward per
-distinct phrase against stored image vectors, so it is on the order of an hour,
-not a day. **Yardstick:** § 1's overlap-vs-null bands stay monotone on the new
-cosines, and `GATE` still lands where the curve leaves the floor.
+**The yardstick is already met** (§ 4c): § 1's overlap-vs-null bands are
+monotone on the new cosines — 0.077, 0.132, 0.223, 0.385 against a null of
+0.029 — and 0.109 is where the curve leaves the floor, the same shape that put
+`GATE` at 0.068.
+
+**So this entry is ready to execute and is waiting only on a free card.** The
+`--redo` is the only real cost: align is a text forward per distinct phrase
+against stored image vectors, on the order of an hour, and it must not be split
+across two towers, so it wants an uninterrupted run.
 
 ## 8. Tier the corpus by evidence, and let it abstain on subject
 
