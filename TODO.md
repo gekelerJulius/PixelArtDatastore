@@ -37,6 +37,16 @@ re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
 thesis — one model improved is eleven stages improved — was the right bet and
 is now collected. What is left of entry 1 is a second epoch, not a decision.
 
+**Entry 8's prompt half is done, and it was never blocked.** `attrs` abstains
+on subject where nothing corroborates the top-ranked caption - 381,068 images,
+54.9% of the corpus, where that caption names the subject 0.244 of the time
+against 0.513 above the line (docs/measured.md § 12). This entry had waited on
+entry 0 for a second opinion, on the strength of a § 2e boundary measured with
+four to five opinions per image; the corpus has two, and with two the boundary
+is just >=1. The signal survives both confounds - within source in ten of
+twelve, and flat in drawn size. What it does *not* do is cut the 68 days:
+abstaining removes an invented subject, not an LLM call.
+
 **The binding constraint is LLM throughput, and it is worse than this file
 said.** `attrs` is 693,498 rows at a measured 7.1 calls/min: **68 days**, not
 two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
@@ -50,10 +60,11 @@ model size, the split that turned out to matter on the vision side.
 
 The vision captioner went the other way: it was running at 44% of its rate
 (§ 8), four requests in flight instead of one, and entry 0's slices got
-cheaper. `pxart` and `sprites-5class` are collected; `reddit:PixelArt` is 18.6%
-done and **currently stopped**, with 30h of card left on it. It is also what
-unblocks entry 8 - the tier rule needs a second opinion to corroborate against,
-and 18.6% of one slice is not yet that.
+cheaper. `pxart` and `sprites-5class` are collected and
+`reddit:PixelArt` is **running again**. What it buys entry 8 is now specific
+rather than a blocker: a third opinion moves the tier boundary to 2 and takes
+tier 0 from 0.244 to 0.191, which is a constant and a re-run, not a
+prerequisite.
 
 **Four experiments in a row were wrong about their inputs, not their models**
 (docs/measured.md § 2b, § 4d, § 4e): a judge that was a different model than
@@ -262,59 +273,57 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
-## 8. Tier the corpus by evidence, and let it abstain on subject
+## 8. `attrs` abstains on subject now — what is left is the 68 days
 
-* **Status quo** — `attrs` forces a subject onto all 693,498 pending rows at
-  8.4s each: 68 days. 40% of the `hf:opengameart` sample has no subject a human
-  can name, and that slice is 38% of the corpus.
-* **Improvement** — abstain instead of inventing: drops 264,378 rows from the
-  subject question, 38% of the 68-day bill, and stops a quarter of a million
-  rows of invented conditioning. The rule is found and free - agreement between
-  captioners separates 0.544 from 0.226 around an overall 0.389.
-  **Yardstick:** subject accuracy inside each tier on the `opus` set, and the
-  row count `attrs` still has to answer for.
-* **Code ready** — partial. `bench.agreement` is written and tested; the
-  `subject_agreement` column, the tier boundary and the `attrs` branch are not.
-  Waits on entry 0 for the second opinions to corroborate against.
-* **Time** — a column, a rule and one CPU pass: about a day, once entry 0's
-  slice lands.
+* **Status quo** — the tier rule is measured, built and shipped
+  (docs/measured.md § 12): `attrs.CORROBORATED` is 1, `attrs.ABSTAIN` replaces
+  the "commit to a subject" paragraph on the **381,068 images (54.9%)** where
+  nothing corroborates the top-ranked caption, and those are the rows where it
+  names the subject 0.244 of the time against 0.513 above the line.
+* **Improvement** — none left in the prompt. What is left is the bill: `attrs`
+  still runs on all 693,498 rows at 8.4s, and abstaining does not change that,
+  because the facets are what stay reliable when the subject does not. Skipping
+  the call outright on tier 0 would be **37 of the 68 days** and would cost
+  those rows their medium, perspective, palette and setting.
+  **Yardstick:** what a tier-0 row's facets are worth, measured the way the
+  subject was — on labelled rows, per facet — before anything is skipped.
+* **Code ready** — the abstention is done and tested. The row-skipping is one
+  predicate in `pipeline.STAGES`, and it is not written because it is not
+  decided.
+* **Time** — hours, once the facets have been scored. Re-tuning
+  `CORROBORATED` to 2 when entry 0's coverage lands is a one-line change and a
+  re-run of the § 12 table.
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
 be determined is still useful — size, palette, colour count, medium and
 perspective are reliable — and forcing a subject onto it poisons the training
-condition, while abstaining costs one facet. `attrs` already has escape hatches
-on every enum; extend the principle to the subject itself, and stop captioning
-all 694k images to one standard. This also dissolves most of entry 4's cost.
+condition, while abstaining costs one facet.
 
-**Now measured, which is why it moved up.** Hand-labelling a stratified 560
-(docs/measured.md § 2c), **40% of the `hf:opengameart` sample had no
-determinable subject** — for a human, on a 128px upscale, with no time limit —
-against 0-5% on every other source but `itch` (15%). That slice is 38% of the
-corpus. Forcing a subject onto it is not a small error rate, it is a quarter of
-a million rows of invented conditioning, and § 2c shows every captioner we have
-scores under 0.10 there.
+**That half is now done.** § 12 re-scored § 2e's agreement signal using only
+the captions the whole corpus has — `florence2`, `wd-tagger`, and `dataset`
+where a source supplied one — and the signal is stronger per opinion, not
+weaker: 0.244 uncorroborated against 0.513 corroborated on the 806 hand-labelled
+subjects. This entry had said it "waits on entry 0", and that was wrong: § 2e's
+two-source boundary was measured with four to five opinions per image, and with
+two the boundary is simply >=1. It survives both confounds — it holds inside ten
+of twelve sources, and it is flat in drawn size (0.24 / 0.25 / 0.25
+uncorroborated below 32px, at 32-63px and above 64px), which is the opposite of
+what a size effect looks like. `attrs` now picks its subject paragraph per
+image, for the cost of one call to `bench.agreement` on captions it had already
+fetched.
 
-**The rule is found and the yardstick is met** (docs/measured.md § 2e).
-Agreement between captioners — do two of them share a content word — separates
-0.544 from 0.226 around an overall 0.389, and costs nothing: the captions are
-stored and the test is a set intersection. Independence is what buys it, not
-quality; wd-tagger's agreement is worth as much as florence2's while scoring
-0.129 alone. `bench.agreement` is written and tested.
+**What entry 8 got wrong is the money.** Abstaining removes an invented subject
+from a quarter of a million rows; it does not remove a single LLM call. The
+68 days are unchanged. Cutting them means not calling `attrs` at all on tier-0
+rows — 37 days — and that trades the subject nobody could name against the
+`medium`, `perspective`, `setting` and `mood` that entry 11 says are the whole
+remaining value of `hf:opengameart`'s 264,376 images (100.0% uncorroborated).
+Nothing here has measured what those facets are worth on such a row, and that
+measurement is the next step, not the skip.
 
-What is left is the stage that stores it, and it **waits on entry 0**, which is
-now delivering: `pxart` and `sprites-5class` are done and `reddit:PixelArt`
-(252,867 images, 36h) is running, which takes the corpus from 1% second
-opinions to 37%. It is second on this list rather than fourth because § 9 made
-it the only remaining lever on `attrs`'s 68 days: dropping `hf:opengameart`'s
-264,378 rows from the subject question is 38% of that bill.
-
-**Then:** a `subject_agreement` column written by a pass that costs no GPU, a
-tier boundary at ≥2 corroborating sources, and `attrs` dropping the subject
-rather than inventing one below it. **Cost:** a column, a rule, and one CPU
-pass. Predicting *unlabelability* from stored columns is the weaker half and
-mostly reduces to the source: 40% for `hf:opengameart`, 21% for
-`searx:pixel art`, ≤7% everywhere else, with colour count the only continuous
-signal worth anything (≤19 colours abstains at 9% against 1% above).
+**Then, when entry 0's coverage lands**, re-run the § 12 table and move
+`CORROBORATED` to 2 if the third opinion buys what the eval set says it does
+(tier 0 drops from 0.244 to 0.191). One constant, one measurement.
 
 ## 15. Re-ask what a merge call has to cost, once entry 8 has cut the rows
 

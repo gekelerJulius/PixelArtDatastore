@@ -106,13 +106,7 @@ disagree. Resolve every disagreement by trusting them in this order:
 Describe only what the sources support: never invent a detail of your own, and
 never state what the image does *not* contain.
 
-Commit to a subject. The sources will disagree about what the image depicts -
-that is why they are ranked. Take the subject named by the highest-ranked
-source above that names one, and write it as a plain statement. Do NOT retreat to "two shapes",
-"an abstract arrangement" or "several objects" merely because the sources
-disagree: a named subject that turns out wrong is more useful than a
-description of coloured rectangles, which is true of every image here. Only if
-no source names any subject at all should you describe shapes and colours.
+{subject_rule}
 
 Measured facts (authoritative, never contradict these):
 {facts}
@@ -197,6 +191,49 @@ DESCRIBERS = {
 # human-written, but written about other pictures. neighbors.py only ever
 # writes one where align says no source of this image is grounded, so where
 # it appears at all the models below it have already been caught inventing.
+
+
+# The paragraph above's subject rule, in two versions, chosen per image by
+# whether anything corroborates the top-ranked source (entry 8).
+#
+# Measured 2026-09-03 on the 806 scorable hand-labelled subjects, using only
+# the captions the whole corpus has - florence2, wd-tagger, and `dataset` where
+# the source supplied one: when the top-ranked caption shares a content word
+# with another, it names the subject 0.513 of the time (n=269); when nothing
+# corroborates it, 0.244 (n=537). The split survives the two confounds that
+# have wrecked four experiments here - it holds inside ten of the twelve
+# sources with both cells populated, and it is flat in drawn size (0.24 / 0.25
+# / 0.25 uncorroborated below 32px, 32-63px and at 64px and above), so it is
+# not "small sprites are hard" wearing a hat. docs/measured.md § 12.
+#
+# Corpus-wide that is 381,068 images (54.9%) with nothing corroborating them.
+# Committing there states a subject that is wrong three times in four as fact;
+# abstaining costs the quarter that were right and keeps every other facet,
+# which is the trade docs/generation.md asks for - a confident wrong value in
+# the conditioning prefix is worse than a missing one.
+COMMIT = """Commit to a subject. The sources will disagree about what the image
+depicts - that is why they are ranked. Take the subject named by the
+highest-ranked source above that names one, and write it as a plain statement.
+Do NOT retreat to "two shapes", "an abstract arrangement" or "several objects"
+merely because the sources disagree: a named subject that turns out wrong is
+more useful than a description of coloured rectangles, which is true of every
+image here. Only if no source names any subject at all should you describe
+shapes and colours."""
+
+ABSTAIN = """No two sources here name the same thing, so there is no agreed
+subject to take. Describe what the image demonstrably is - its shapes, colours,
+arrangement and any text it contains - and do NOT pick one source's guess and
+state it as fact. Every other field is still wanted: the size, the palette, the
+medium and the perspective are as reliable here as anywhere. An honest
+"unclear" beats an invented subject."""
+
+# How many other sources must share a content word with the top-ranked one
+# before its subject is stated as fact. 1, on the two captioners every row has;
+# the eval set's four-to-five opinions want 2 (0.442 against 0.327 at 1), so
+# this moves when entry 0's second opinions reach the whole corpus.
+CORROBORATED = 1
+
+
 # Trust order for the merge, re-measured 2026-09-02 on the 809 hand-labelled
 # subjects (docs/measured.md § 2d), subj@12 with a bootstrap over images:
 #
@@ -487,6 +524,7 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
     exactly the two places this function trusts most, so a scored ensemble
     would otherwise be scoring its ability to copy the answer.
     """
+    from .bench import agreement   # numpy, and bench pulls embed in with it
     vec_table(db, "emb_text", 1024)   # may not exist yet; the delete needs it
     rows = db.execute(
         f"SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text"
@@ -531,10 +569,13 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",
                           (row["id"],)).fetchone()
         trusted = blind or acos is None or acos[0] >= ARTIST_GATE
+        # free: the captions are already fetched and already in trust order.
+        corroboration = agreement(caps[0][1], [t for _, t in caps[1:]]) if caps else 0
         return PROMPT.format(
             facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
             sources=sources, source=source_text(None if blind else row),
-            artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
+            artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST,
+            subject_rule=COMMIT if corroboration >= CORROBORATED else ABSTAIN)
 
     # every prompt is built here, on this thread, because the sqlite connection
     # belongs to it; only the http call is handed to the pool.
