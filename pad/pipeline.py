@@ -95,6 +95,12 @@ def _stats(db, n):
     return sum(1 for _ in outliers.run(db, limit=n))
 
 
+def _sign(db, n):
+    ids = variants.fill(db, limit=n)
+    variants.attach(db, ids)
+    return len(ids)
+
+
 # Every GPU stage reads COALESCE(clean_path, path), so a row picked up before
 # the clean stage reaches it is embedded and captioned from the JPEG-damaged
 # original. Serially that could not happen - clean had priority over everything.
@@ -246,6 +252,12 @@ STAGES = [
     ("clean", CPU, "SELECT id FROM images WHERE clean_path IS NULL", _clean),
     ("stats", CPU, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM stats s WHERE s.image_id = i.id)", _stats),
+    # 1.0ms an image of pure decode, and the cheapest thing that can save an
+    # 8.4s one: a row is not offered to `attrs` until this has said whether it
+    # is a recolour of something already answered. It is here rather than as a
+    # manual `pad variants` pass because the scraper keeps arriving - a family
+    # found once a quarter is a family that has already been paid for twice.
+    ("sign", CPU, variants.PENDING, _sign),
     ("embed-image", GPU,
      "SELECT id FROM images WHERE clean_path IS NOT NULL"
      " AND id NOT IN (SELECT image_id FROM emb_image)",

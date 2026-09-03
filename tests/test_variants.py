@@ -83,9 +83,9 @@ def test_fill_is_resumable_and_a_broken_file_leaves_the_pending_set(draw, tmp_pa
             " bytes, phash, dhash, clean_path) VALUES"
             " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?)", (i, p, p))
     db.commit()
-    assert variants.fill(db, limit=1) == 1
-    assert variants.fill(db) == 2
-    assert variants.fill(db) == 0, "nothing may stay pending"
+    assert len(variants.fill(db, limit=1)) == 1
+    assert len(variants.fill(db)) == 2
+    assert variants.fill(db) == [], "nothing may stay pending"
     assert db.execute("SELECT shape_sha FROM images WHERE id=3").fetchone()[0] == ""
 
     got = variants.group(db)
@@ -278,3 +278,69 @@ def test_parts_recovers_which_pixels_move_together(tmp_path):
     assert by[()]["pixels"] == int((art == 0).sum()), "the constant part"
     assert len(by[(0,)]["colours"]) == 2, "two colours that change as a set"
     assert len(by[(1,)]["colours"]) == 1
+
+
+def test_attach_finds_the_family_a_row_arrives_into(draw, tmp_path):
+    """A recolour scraped after the corpus was grouped must not cost an `attrs` call.
+
+    The corpus-wide `group()` runs when someone runs it; the scraper runs all
+    the time. This is the incremental half - one row at a time, joining a
+    family that already exists or forming one with a partner that was waiting -
+    and what it has to preserve is `not_inherited`: exactly one member of a
+    family is ever offered to the expensive stage.
+    """
+    db = connect(":memory:")
+
+    def add(id_, path):
+        db.execute(
+            "INSERT INTO images (id, path, sha256, added_at, width, height,"
+            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+            " bytes, phash, dhash, clean_path) VALUES"
+            " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?)", (id_, path, path))
+        db.commit()
+        return variants.attach(db, variants.fill(db))
+
+    pending = ("SELECT count(*) FROM images i WHERE "
+               + variants.not_inherited())
+    assert add(1, draw("a")) == 0, "one image is not a family"
+    assert add(2, draw("b", PAL[[2, 3, 0, 1]])) == 1, "a recolour of #1"
+    assert add(3, draw("c", PAL[[1, 0, 3, 2]])) == 1, "joins the family that exists"
+    assert db.execute("SELECT size FROM groups").fetchone()[0] == 3
+    assert db.execute(pending).fetchone()[0] == 1, "one member, not three"
+
+    # the rep does not move when a member arrives: it has already been answered
+    rep = db.execute("SELECT rep FROM groups").fetchone()[0]
+    add(4, draw("d", PAL[[3, 2, 1, 0]]))
+    assert db.execute("SELECT rep FROM groups").fetchone()[0] == rep
+
+    # a different drawing forms nothing, and stays visible to the stage.
+    # `cells` and not a permuted palette: relabelling the indices *is* the
+    # recolour relation, so it would have joined the family, correctly.
+    other = draw.art.copy()
+    other[0, 0] = (other[0, 0] + 1) % 4
+    add(5, draw("e", cells=other))
+    assert db.execute(pending).fetchone()[0] == 2
+
+
+def test_a_family_elects_the_member_that_has_already_been_answered(draw):
+    """The restore's case: a recolour comes back beside the row that outlived it.
+
+    Both are equally good subjects for `attrs`, but one has already been
+    through it. Electing the other would throw that call away and buy the same
+    facets a second time - which is the whole thing this mechanism exists to
+    stop.
+    """
+    db = connect(":memory:")
+    for i, (path, style) in enumerate(
+            ((draw("keeper"), "16-bit"), (draw("back", PAL[[1, 0, 3, 2]]), None)), 1):
+        db.execute(
+            "INSERT INTO images (id, path, sha256, added_at, width, height,"
+            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+            " bytes, phash, dhash, clean_path, style, artist_text) VALUES"
+            " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?,?,'a cat')",
+            (i, path, path, style))
+    db.commit()
+    variants.attach(db, variants.fill(db))
+    assert db.execute("SELECT rep FROM groups").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM images i WHERE "
+                      + variants.not_inherited()).fetchone()[0] == 1

@@ -50,6 +50,11 @@ quo**, **Improvement** (with its yardstick), **Code ready**, **Time** - so two
 entries can be compared without reading either in full; an entry with no
 yardstick is not ready to work on.
 
+**A phase that prints nothing is a phase nobody measures.** `variants.fill`
+reports every 2,000 rows and was known to be fine; `variants.group` printed one
+dict at the end, and five hours of it was indistinguishable from a lock wait
+from outside. Anything that can run for minutes says where it is.
+
 **Every stage must be resumable and must never starve the ones below it.** A
 stage is "pending" purely by SQL over columns it writes. A row that fails
 permanently has to leave the pending set — heal it or retire it via
@@ -88,7 +93,20 @@ because every stage commits per row or per small batch.
   view, so downstream sees inherited facets for free.
 * `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
   `ALTER TABLE` list below it, because `CREATE IF NOT EXISTS` never adds a
-  column to an existing table.
+  column to an existing table. **Editing that DDL means running `pad migrate`,
+  with the pipeline stopped.** `connect()` builds a *new* store but refuses a
+  stale one (`db.StaleSchema`) rather than migrating it: the DDL is a write and
+  the index builds are minutes of exclusive lock over 694k rows, so migrating
+  from `connect()` meant that editing this file killed whatever long pass was
+  running when the next process happened to start. It did, twice in one day.
+* **A column added by `ALTER TABLE` has no index, and `EXPLAIN QUERY PLAN` is
+  the three-minute check.** Every query on `images.variant_id` was written to
+  be correct and none of them to be fast, so `pad variants` spent **4h47m**
+  electing family representatives with a 694k-row scan apiece - 999ms against
+  0.4ms once the query went through a signature index that already existed
+  (docs/measured.md § 13c). Run the plan over the queries a new column
+  introduces before the pass, not after it. The fix is usually a predicate,
+  not an index: an index is DDL, a migration, and minutes of exclusive lock.
 
 ## Taking the GPU
 

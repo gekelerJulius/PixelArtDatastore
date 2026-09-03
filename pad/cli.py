@@ -135,16 +135,21 @@ def cmd_variants(db, args):
             print(f"   {k:7,} {k / max(total, 1):6.1%}  {kind}")
         return
     if not args.group:
-        n = variants.fill(db, args.limit,
-                          progress=lambda k: print(f"\r  signed {k:,}   ", end="",
-                                                   flush=True))
+        n = len(variants.fill(db, args.limit,
+                              progress=lambda k: print(f"\r  signed {k:,}   ", end="",
+                                                       flush=True)))
         print(f"\r{n:,} images signed        ")
     left = db.execute(f"SELECT count(*) FROM ({variants.PENDING})").fetchone()[0]
     if left:
         # grouping on a partly-signed corpus splits families, so say so rather
         # than writing groups that a later pass silently changes
         print(f"{left:,} images still unsigned - run again before trusting the groups")
-    got = variants.group(db)
+    # per batch, not just the total at the end: this pass once ran for 4h47m
+    # printing nothing, which from outside is indistinguishable from the lock
+    # wait it was mistaken for (docs/measured.md § 13c).
+    got = variants.group(db, progress=lambda kind, k, n: print(
+        f"\r  {kind} {k:,}/{n:,} families   ", end="", flush=True))
+    print("\r" + " " * 40 + "\r", end="")
     for kind, n in got.items():
         members = db.execute(
             "SELECT count(*) FROM images WHERE variant_id IN"

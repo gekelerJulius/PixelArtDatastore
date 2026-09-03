@@ -40,11 +40,11 @@ epoch), which is fixable, rather than a storage problem, which after a
 retirement is not.
 """
 import hashlib
-import time
 
 import numpy as np
 from PIL import Image
 
+from .db import commit_retry
 from .util import tmap
 
 # how many images one pass holds before committing. The signatures are 64 bytes
@@ -91,13 +91,16 @@ def fill(db, limit=None, progress=None):
     (CLAUDE.md), and "" is distinguishable from a real hash by every consumer
     here, all of which join on equality.
 
+    Returns the ids it signed, not a count: `attach` needs exactly those rows
+    and re-deriving them from the table would be a second scan.
+
     Threaded because it is pure decode: 1.0 ms an image over 8 workers on this
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
     sql = PENDING + (f" LIMIT {int(limit)}" if limit else "")
     rows = db.execute(sql).fetchall()
-    done = 0
+    done, signed = 0, []
     buf = []
 
     def one(r):
@@ -108,6 +111,7 @@ def fill(db, limit=None, progress=None):
 
     for id_, (pix, shape, n) in tmap(one, rows, workers=6):
         buf.append((pix, shape, id_))
+        signed.append(id_)
         if len(buf) >= CHUNK:
             done += _flush(db, buf)
             buf = []
@@ -116,33 +120,11 @@ def fill(db, limit=None, progress=None):
     done += _flush(db, buf)
     if progress:
         progress(done)
-    return done
-
-
-def _commit(db, write, tries=5):
-    """Run one write and commit it, retried on a busy file.
-
-    `busy_timeout` covers a writer waiting on a writer, but not one waiting on
-    a schema change: a migration takes the exclusive lock and `CREATE INDEX`
-    over 694k rows holds it well past the timeout. Every pass here is
-    resumable, so the retry is not correctness - it is not having to restart
-    twenty minutes of CPU because something else connected.
-    """
-    import sqlite3
-    for attempt in range(tries):
-        try:
-            write()
-            db.commit()
-            return
-        except sqlite3.OperationalError:
-            if attempt == tries - 1:
-                raise
-            db.rollback()
-            time.sleep(2 ** attempt)
+    return signed
 
 
 def _flush(db, buf):
-    _commit(db, lambda: db.executemany(
+    commit_retry(db, lambda: db.executemany(
         "UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?", buf))
     return len(buf)
 
@@ -161,8 +143,15 @@ SHARED = ("style", "medium", "perspective", "objects", "characters",
 # image, then the most pixels and the most colours (a degraded member is the
 # wrong one to describe the family by), and finally the id so the choice is
 # deterministic and a re-run does not move it.
+# ...and ahead of all of it, a member `attrs` has already answered. The order
+# below picks the *best* member to describe a family by; this picks the one
+# that costs nothing. It only ever fires on a family that formed after the
+# fact - a restored recolour landing beside the row that outlived it - where
+# electing the newcomer would discard 8.4s and then pay it again for the same
+# facets.
 REP_ORDER = (
-    " ORDER BY (artist_text IS NOT NULL AND artist_text <> '') DESC,"
+    " ORDER BY (style IS NOT NULL) DESC,"
+    " (artist_text IS NOT NULL AND artist_text <> '') DESC,"
     " coalesce((SELECT max(cos) FROM align a WHERE a.image_id = images.id), -2) DESC,"
     " coalesce(native_w * native_h, width * height) DESC,"
     " coalesce(true_colors, n_colors) DESC, id ASC")
@@ -173,11 +162,17 @@ REP_ORDER = (
 # a column so nothing has to be recomputed when a family changes, and so the
 # stage stays a query over the columns it writes.
 def not_inherited(alias="i"):
-    return (f"({alias}.variant_id IS NULL OR {alias}.id ="
-            f" (SELECT g.rep FROM groups g WHERE g.id = {alias}.variant_id))")
+    # unsigned is not the same as "in no family": a row nobody has hashed yet
+    # may well be a recolour, and letting it through buys the duplicate the
+    # whole mechanism exists to avoid. It cannot starve the stage - `sign` is
+    # cheaper, so the scheduler runs it first, and its precondition
+    # (`clean_path IS NOT NULL`) is one every caller of this clause already has.
+    return (f"({alias}.shape_sha IS NOT NULL AND ({alias}.variant_id IS NULL"
+            f" OR {alias}.id = (SELECT g.rep FROM groups g"
+            f"                   WHERE g.id = {alias}.variant_id)))")
 
 
-def group(db):
+def group(db, progress=None):
     """Turn equal signatures into `groups` rows. Returns {kind: n_groups}.
 
     Two equivalence relations, both exact, so this is a GROUP BY rather than a
@@ -200,7 +195,7 @@ def group(db):
                        " (SELECT id FROM groups WHERE kind=?)", (kind,))
             db.execute("DELETE FROM groups WHERE kind=?", (kind,))
 
-        _commit(db, reset)
+        commit_retry(db, reset)
         # the flat-colour guard again, from the stored colour count rather than
         # from the signature: `signature` only refuses a shape for rows signed
         # after it learned to, and this must hold for the ones already written
@@ -216,17 +211,87 @@ def group(db):
             db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
                        f" AND variant_id IS NULL"
                        f" AND coalesce(true_colors, n_colors) > 1", (gid, sha))
-            rep = db.execute(f"SELECT id FROM images WHERE variant_id=?{REP_ORDER}"
-                             " LIMIT 1", (gid,)).fetchone()
+            # by signature, not by variant_id: nothing indexes variant_id, so
+            # the obvious form is a full scan of 694k rows *per family* - and
+            # REP_ORDER's `max(cos)` subquery is then a correlated lookup into
+            # align for every one of them. Measured 2026-09-03: 999ms against
+            # 0.4ms, which is 5.25h of the pass against 8s (docs/measured.md
+            # § 13c). The rows are the same set - the UPDATE above just wrote
+            # this gid onto exactly the rows with this signature.
+            rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND variant_id=?"
+                             f"{REP_ORDER} LIMIT 1", (sha, gid)).fetchone()
             db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], gid))
 
         # per batch, not per pass: four writers share this file, and 5,219
         # families in one transaction holds the write lock for all of them
         for k in range(0, len(fams), 200):
             batch = fams[k:k + 200]
-            _commit(db, lambda b=batch: [one(sha, n) for sha, n in b])
+            commit_retry(db, lambda b=batch: [one(sha, n) for sha, n in b])
+            if progress:
+                progress(kind, k + len(batch), len(fams))
         out[kind] = len(fams)
     return out
+
+
+def attach(db, ids):
+    """Put freshly signed rows into their family. Returns how many joined one.
+
+    `group()` is the corpus-wide form and it resets both relations, which is a
+    full-table rewrite; running it per 256-row chunk is not a smaller version
+    of the same thing. The incremental case is small enough to do exactly: a
+    new row either matches a family that already exists, or it matches loose
+    rows that were waiting for a second member, or it is alone.
+
+    The representative does not move when a member arrives. `REP_ORDER` might
+    well rank the newcomer first, but the old rep has already been through
+    `attrs` - 8.4s that re-representing the family would discard and then pay
+    again for the same answer. Only a `--group` rebuild re-picks.
+
+    One row per transaction, retried: this runs in the pipeline lane beside the
+    captioner and the scraper, and a pass that dies on a busy file is not
+    resumable in the way the rest of this file is.
+    """
+    joined = 0
+    for id_ in ids:
+        joined += commit_retry(db, lambda i=id_: _attach_one(db, i)) or 0
+    return joined
+
+
+def _attach_one(db, id_):
+    """One row into its family, if it has one. Returns 0 or 1."""
+    for kind, col in (("copy", "pix_sha"), ("variant", "shape_sha")):
+        r = db.execute(
+            f"SELECT {col} FROM images WHERE id=? AND variant_id IS NULL"
+            f" AND {col} IS NOT NULL AND {col} <> ''"
+            f" AND coalesce(true_colors, n_colors) > 1", (id_,)).fetchone()
+        if not r:
+            continue           # already claimed - copies are the finer relation
+        sha = r[0]
+        gid = db.execute(
+            "SELECT i.variant_id FROM images i JOIN groups g"
+            f"  ON g.id = i.variant_id AND g.kind = ? WHERE i.{col} = ? LIMIT 1",
+            (kind, sha)).fetchone()
+        if gid:
+            db.execute("UPDATE images SET variant_id=? WHERE id=?", (gid[0], id_))
+            db.execute("UPDATE groups SET size = size + 1 WHERE id=?", (gid[0],))
+            return 1
+        # no family yet: one forms only if some other loose row shares the
+        # signature. A single unmatched image is not a group of one.
+        loose = db.execute(
+            f"SELECT count(*) FROM images WHERE {col}=? AND variant_id IS NULL"
+            f" AND coalesce(true_colors, n_colors) > 1", (sha,)).fetchone()[0]
+        if loose < 2:
+            continue
+        g = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
+                       (kind, loose)).lastrowid
+        db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
+                   f" AND variant_id IS NULL"
+                   f" AND coalesce(true_colors, n_colors) > 1", (g, sha))
+        rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND variant_id=?"
+                         f"{REP_ORDER} LIMIT 1", (sha, g)).fetchone()   # see group()
+        db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], g))
+        return 1
+    return 0
 
 
 def parts(paths):
@@ -337,7 +402,7 @@ def audit(db, limit=None, progress=None):
 
 
 def _flush_rejects(db, buf):
-    _commit(db, lambda: db.executemany(
+    commit_retry(db, lambda: db.executemany(
         "UPDATE rejects SET relation=? WHERE path=?", buf))
     return len(buf)
 
