@@ -185,13 +185,10 @@ def test_the_subject_rule_does_not_contradict_the_demotion():
     two paragraphs later.
     """
     from pad import attrs
-    # both subject rules, since which one an image gets depends on its captions
-    for rule in (attrs.COMMIT, attrs.ABSTAIN):
-        body = attrs.PROMPT.format(artist_rule=attrs.ARTIST_LAST, sources="",
-                                   facts="", source="", captions="",
-                                   subject_rule=rule)
-        assert "subject named by the artist" not in body
-    assert "highest-ranked source above that names one" in attrs.COMMIT
+    body = attrs.PROMPT.format(artist_rule=attrs.ARTIST_LAST, sources="", facts="",
+                               source="", captions="")
+    assert "subject named by the artist" not in body
+    assert "highest-ranked\nsource above that names one" in body
 
 
 def test_raw_text_keeps_each_value_once():
@@ -206,20 +203,3 @@ def test_raw_text_keeps_each_value_once():
     # a genuinely different description still survives
     meta2 = json.dumps({"title": "Nature deer", "description": "A stag in a forest"})
     assert attrs.raw_text(meta2).count("\n") == 1
-
-
-def test_subject_rule_follows_corroboration():
-    """The one branch entry 8 adds: abstain when nothing agrees, commit when
-    something does. Both directions, because a constant typo'd to 0 would make
-    every row commit and nothing else would notice."""
-    from pad import attrs
-    from pad.bench import agreement
-    caps = [("florence2", "a knight with a sword"), ("wd-tagger", "knight, armour")]
-    assert agreement(caps[0][1], [t for _, t in caps[1:]]) >= attrs.CORROBORATED
-    lone = [("florence2", "a knight with a sword"), ("wd-tagger", "flower, vase")]
-    assert agreement(lone[0][1], [t for _, t in lone[1:]]) < attrs.CORROBORATED
-    # and the prompt actually carries whichever was chosen
-    for block in (attrs.COMMIT, attrs.ABSTAIN):
-        assert block in attrs.PROMPT.format(
-            facts="", captions="", sources="", source="",
-            artist_rule="", subject_rule=block)

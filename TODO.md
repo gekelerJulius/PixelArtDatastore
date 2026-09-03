@@ -37,15 +37,15 @@ re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
 thesis — one model improved is eleven stages improved — was the right bet and
 is now collected. What is left of entry 1 is a second epoch, not a decision.
 
-**Entry 8's prompt half is done, and it was never blocked.** `attrs` abstains
-on subject where nothing corroborates the top-ranked caption - 381,068 images,
-54.9% of the corpus, where that caption names the subject 0.244 of the time
-against 0.513 above the line (docs/measured.md § 12). This entry had waited on
-entry 0 for a second opinion, on the strength of a § 2e boundary measured with
-four to five opinions per image; the corpus has two, and with two the boundary
-is just >=1. The signal survives both confounds - within source in ten of
-twelve, and flat in drawn size. What it does *not* do is cut the 68 days:
-abstaining removes an invented subject, not an LLM call.
+**Entry 8's cut was pointed at the wrong half of the corpus.** The agreement
+tier is real and measured on the captions every row has - 0.244 uncorroborated
+against 0.513 (docs/measured.md § 12), 381,068 images below the line, and it
+never needed entry 0 the way this file said. But `attrs` does not write that
+caption, it writes the merged one, and the merge earns its 8.4s **only** on the
+uncorroborated rows: +0.111 [+0.065, +0.155] there against +0.023 [-0.034,
++0.079] above the line, and largest of all where there is no artist text to
+paraphrase (§ 12b). So the 30 days to cut are on tier >=1, not the 37 on tier 0.
+An abstention was built on the first half of that and reverted on the second.
 
 **The binding constraint is LLM throughput, and it is worse than this file
 said.** `attrs` is 693,498 rows at a measured 7.1 calls/min: **68 days**, not
@@ -273,57 +273,60 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
-## 8. `attrs` abstains on subject now — what is left is the 68 days
+## 8. Cut the 68 days on the rows where the merge does nothing
 
-* **Status quo** — the tier rule is measured, built and shipped
-  (docs/measured.md § 12): `attrs.CORROBORATED` is 1, `attrs.ABSTAIN` replaces
-  the "commit to a subject" paragraph on the **381,068 images (54.9%)** where
-  nothing corroborates the top-ranked caption, and those are the rows where it
-  names the subject 0.244 of the time against 0.513 above the line.
-* **Improvement** — none left in the prompt. What is left is the bill: `attrs`
-  still runs on all 693,498 rows at 8.4s, and abstaining does not change that,
-  because the facets are what stay reliable when the subject does not. Skipping
-  the call outright on tier 0 would be **37 of the 68 days** and would cost
-  those rows their medium, perspective, palette and setting.
-  **Yardstick:** what a tier-0 row's facets are worth, measured the way the
-  subject was — on labelled rows, per facet — before anything is skipped.
-* **Code ready** — the abstention is done and tested. The row-skipping is one
-  predicate in `pipeline.STAGES`, and it is not written because it is not
-  decided.
-* **Time** — hours, once the facets have been scored. Re-tuning
-  `CORROBORATED` to 2 when entry 0's coverage lands is a one-line change and a
-  re-run of the § 12 table.
+* **Status quo** — `attrs` runs on all 693,498 rows at 8.4s: 68 days. The tier
+  rule is measured (docs/measured.md § 12) and says the top-ranked caption names
+  the subject 0.244 uncorroborated against 0.513 corroborated, corpus-wide
+  381,068 rows (54.9%) below the line.
+* **Improvement** — **on tier >=1 the merge is a no-op**: +0.023 [-0.034,
+  +0.079] over simply taking the top-ranked caption, against +0.111 [+0.065,
+  +0.155] on tier 0 (§ 12b). So the cut is 313,614 rows (45.1%), about **30 of
+  the 68 days**, by writing the top caption verbatim where nothing needs
+  reconciling. **Yardstick:** subj@12 on the `opus` set for the rows that skip
+  the call, against 0.543, plus what the facets on those rows are worth — they
+  are the half that is actually lost.
+* **Code ready** — partial. The tier is one `bench.agreement` call on captions
+  `attrs.prompt_for` already holds; the skip is a predicate in
+  `pipeline.STAGES` and a cheap writer for the skipped rows, and neither is
+  written.
+* **Time** — hours to build, and the facet question first. It is second on this
+  list because 30 days of card is the largest single saving anywhere in it.
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
 be determined is still useful — size, palette, colour count, medium and
 perspective are reliable — and forcing a subject onto it poisons the training
-condition, while abstaining costs one facet.
+condition.
 
-**That half is now done.** § 12 re-scored § 2e's agreement signal using only
-the captions the whole corpus has — `florence2`, `wd-tagger`, and `dataset`
-where a source supplied one — and the signal is stronger per opinion, not
-weaker: 0.244 uncorroborated against 0.513 corroborated on the 806 hand-labelled
-subjects. This entry had said it "waits on entry 0", and that was wrong: § 2e's
-two-source boundary was measured with four to five opinions per image, and with
-two the boundary is simply >=1. It survives both confounds — it holds inside ten
-of twelve sources, and it is flat in drawn size (0.24 / 0.25 / 0.25
-uncorroborated below 32px, at 32-63px and above 64px), which is the opposite of
-what a size effect looks like. `attrs` now picks its subject paragraph per
-image, for the cost of one call to `bench.agreement` on captions it had already
-fetched.
+**This entry proposed the cut backwards for two days, and § 12b caught it.** The
+plan was to skip `attrs` on the 381,068 uncorroborated rows: 37 days, and every
+one of them a row where the merge is the only thing that works. Measured on the
+hand-labelled subjects, the merged caption beats the best single caption by
++0.111 on tier 0 and by +0.023 — CI through zero — on tier >=1. The obvious
+confound is the wrong way round too: the tier-0 lift is *largest* on the 99 rows
+with no artist text at all (+0.202 [+0.101, +0.303]), so it is reconciliation
+doing the work, not the artist's words being pasted through.
 
-**What entry 8 got wrong is the money.** Abstaining removes an invented subject
-from a quarter of a million rows; it does not remove a single LLM call. The
-68 days are unchanged. Cutting them means not calling `attrs` at all on tier-0
-rows — 37 days — and that trades the subject nobody could name against the
-`medium`, `perspective`, `setting` and `mood` that entry 11 says are the whole
-remaining value of `hf:opengameart`'s 264,376 images (100.0% uncorroborated).
-Nothing here has measured what those facets are worth on such a row, and that
-measurement is the next step, not the skip.
+**The abstention was built and reverted, and the numbers to re-add it are in
+§ 12b.** `attrs.COMMIT` / `attrs.ABSTAIN` chosen per image cost three lines and
+one `bench.agreement` call. It was reverted because its case — "a subject that
+is wrong three times in four" — is measured on the wrong caption: after the
+merge it is wrong twice in three (0.353, not 0.244), and abstaining destroys
+that 0.353 across 55% of the corpus. Whether a missing subject beats a
+two-in-three-wrong one is a decision about the training conditioning, and
+nothing here has measured what a wrong subject costs a generator. It is a
+judgement to take deliberately, not a threshold to tune.
 
-**Then, when entry 0's coverage lands**, re-run the § 12 table and move
-`CORROBORATED` to 2 if the third opinion buys what the eval set says it does
-(tier 0 drops from 0.244 to 0.191). One constant, one measurement.
+**Before the skip, the facets.** Skipping the call loses every facet on those
+rows, and § 12b says most of them were never carrying anything: `time_of_day`
+is an escape hatch on 96.2% of tier-0 rows and 95.6% of tier >=1, `setting` on
+95.6% / 92.8%, `scenery` empty on 84.8%. What is really at stake is `medium`,
+`perspective` and `style` — three fields, two of which a cheaper pass could
+plausibly write. Measure that, then cut.
+
+**When entry 0's coverage lands**, re-run the § 12 table: a third opinion moves
+the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
+re-run.
 
 ## 15. Re-ask what a merge call has to cost, once entry 8 has cut the rows
 
