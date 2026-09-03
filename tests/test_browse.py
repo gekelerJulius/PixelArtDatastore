@@ -86,3 +86,48 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     assert ids({"tag": ["robot"]}) == {2}
     assert ids({"author": ["pixelrobot"]}) == {2, 3}
     assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author
+
+
+def test_static_serves_only_the_two_stylesheets():
+    """The one place a url names a file. Everything else this server hands out
+    is named by the database, and a path join here would undo that."""
+    assert browse.static("app.css").startswith(b"/* pad's own layer")
+    assert browse.static("pico.min.css")[:9] == b"@charset "
+    for bad in ("../db.py", "/etc/passwd", "app.css/../../db.py", ""):
+        assert browse.static(bad) is None, bad
+
+
+def test_every_tab_reaches_a_route_that_renders(db):
+    """A tab pointing at a path the handler 404s is the exact failure the top
+    bar exists to prevent, and it is one typo away."""
+    import urllib.parse
+
+    ROUTES = {"": browse.dash, "images": browse.index, "label": None,
+              "labels": browse.labels_view, "groups": browse.groups_view,
+              "dupes": browse.dupes_view, "outliers": browse.outlier_view,
+              "rejects": browse.rejects}
+    for url, name in browse.VIEWS:
+        u = urllib.parse.urlparse(url)
+        part = u.path.strip("/")
+        assert part in ROUTES, f"{name} -> {url} is not a route"
+        args = urllib.parse.parse_qs(u.query)
+        view = ROUTES[part] or (lambda a: browse.label_view(
+            (a.get("q") or ["subject"])[0]))
+        page = view(args)
+        assert f'href="{url}" class="on"' in page, f"{url} does not light its tab"
+
+
+def test_the_pager_is_dead_rather_than_missing_at_the_ends():
+    first = browse.pagerbar("/images", {}, 0, more=True)
+    assert 'aria-disabled="true">&lsaquo; prev' in first and "p=1" in first
+    last = browse.pagerbar("/images", {}, 3, more=False)
+    assert 'aria-disabled="true">next' in last and "p=2" in last
+
+
+def test_reject_reasons_group_by_kind_not_by_keeper(db):
+    """`duplicate of 167919` names its keeper, not a kind: 30,617 of the 39,254
+    groups were one keeper each, and the filter they built was a 9.7 MB page."""
+    rows = browse.q(f"SELECT {browse.REJECT_KIND} k, count(*) FROM rejects"
+                    " GROUP BY 1 ORDER BY 2 DESC")
+    assert len(rows) < 40, f"{len(rows)} reason groups"
+    assert not any(r["k"].startswith("duplicate of ") for r in rows)

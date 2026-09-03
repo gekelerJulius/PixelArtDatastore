@@ -66,7 +66,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/dupes.py` | Exact, perceptual-hash and embedding duplicates |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
-| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`) |
+| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`) |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The one shared worker pool |
 

@@ -1,0 +1,361 @@
+/* pad's own layer on top of pico.min.css.
+ *
+ * Pico supplies typography, forms, buttons, tables and the light/dark
+ * machinery; everything here is either a token feeding Pico or a component
+ * Pico has no opinion about (the sprite grid, the dashboard cards, the
+ * labelling deck).
+ *
+ * Themes: our tokens are declared per scheme on :root, and the --pico-*
+ * mapping is declared on `body` rather than :root on purpose. Pico's own
+ * theme rules are `:root:not([data-theme=light])`, which outranks anything we
+ * could say on :root; a value set directly on body beats an inherited one
+ * whatever its specificity, so this is the one place the mapping is safe.
+ */
+:root {
+  --bg:#14151a; --panel:#1c1e25; --panel2:#22242c; --line:#2a2d38;
+  --fg:#dde1e8; --dim:#8b90a0; --accent:#6aa9f5; --accent-ink:#0d1017;
+  --good:#6dd39a; --bad:#f0637a; --warn:#ffb454;
+  --chk1:#2c2f36; --chk2:#24262c; --shadow:0 1px 2px #0006;
+  --r:8px;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg:#f4f6f9; --panel:#fff; --panel2:#eef1f5; --line:#dde2ea;
+    --fg:#1b1e24; --dim:#5f6673; --accent:#1667d6; --accent-ink:#fff;
+    --good:#12894f; --bad:#c22b46; --warn:#a35c00;
+    --chk1:#e6eaf0; --chk2:#f6f8fa; --shadow:0 1px 2px #0000000f;
+  }
+}
+:root[data-theme="light"] {
+  --bg:#f4f6f9; --panel:#fff; --panel2:#eef1f5; --line:#dde2ea;
+  --fg:#1b1e24; --dim:#5f6673; --accent:#1667d6; --accent-ink:#fff;
+  --good:#12894f; --bad:#c22b46; --warn:#a35c00;
+  --chk1:#e6eaf0; --chk2:#f6f8fa; --shadow:0 1px 2px #0000000f;
+}
+
+html { font-size: 87.5%; }          /* 14px base: this is a dense data tool */
+body {
+  --pico-font-family: system-ui, sans-serif;
+  --pico-background-color: var(--bg);
+  --pico-color: var(--fg);
+  --pico-muted-color: var(--dim);
+  --pico-h1-color: var(--fg); --pico-h2-color: var(--fg);
+  --pico-h3-color: var(--fg); --pico-h4-color: var(--fg);
+  --pico-h5-color: var(--fg); --pico-h6-color: var(--fg);
+  --pico-border-color: var(--line);
+  --pico-card-background-color: var(--panel);
+  --pico-card-border-color: var(--line);
+  --pico-card-sectioning-background-color: var(--panel2);
+  --pico-code-background-color: var(--panel2);
+  --pico-code-color: var(--fg);
+  --pico-code-kbd-background-color: var(--panel2);
+  --pico-code-kbd-color: var(--fg);
+  --pico-primary: var(--accent);
+  --pico-primary-background: var(--accent);
+  --pico-primary-inverse: var(--accent-ink);
+  --pico-primary-border: var(--accent);
+  --pico-primary-hover: var(--accent);
+  --pico-primary-hover-background: var(--accent);
+  --pico-primary-underline: transparent;
+  --pico-form-element-background-color: var(--panel2);
+  --pico-form-element-border-color: var(--line);
+  --pico-form-element-color: var(--fg);
+  --pico-form-element-active-background-color: var(--panel2);
+  --pico-form-element-placeholder-color: var(--dim);
+  --pico-border-radius: 6px;
+  --pico-spacing: .8rem;
+  --pico-typography-spacing-vertical: .7rem;
+  --pico-form-element-spacing-vertical: .38rem;
+  --pico-form-element-spacing-horizontal: .6rem;
+  --pico-block-spacing-vertical: .8rem;
+  background: var(--bg); color: var(--fg);
+}
+main { padding: 0 14px 40px; }
+h3 { margin: 22px 0 8px; font-size: 1.1rem; }
+h4 { margin: 0 0 8px; font-size: .85rem; color: var(--dim); font-weight: 600;
+     letter-spacing: .03em; text-transform: uppercase; }
+p { margin-bottom: .6rem; }
+code, kbd { padding: 1px 5px; border-radius: 4px; font-size: .85em; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
+
+/* ------------------------------------------------------------ app shell */
+.topbar {
+  position: sticky; top: 0; z-index: 20; display: flex; gap: 10px;
+  align-items: center; padding: 7px 14px; background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.brand { font-weight: 700; letter-spacing: .06em; color: var(--fg);
+         text-decoration: none; flex: 0 0 auto; }
+.brand:hover { text-decoration: none; }
+/* nine views is more than fits a phone: the strip scrolls rather than
+   collapsing behind a menu, so every view stays one swipe away and none of
+   them is hidden behind knowing it exists. */
+ /* justify-content is spelled out because Pico gives bare <nav> a
+    space-between, which spreads eight tabs across a 1440px bar. */
+.tabs { display: flex; justify-content: flex-start; gap: 3px; flex: 1 1 auto;
+        overflow-x: auto; scrollbar-width: none; margin: 0; padding: 0; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs a { flex: 0 0 auto; padding: 6px 11px; border-radius: 6px;
+          color: var(--dim); text-decoration: none; white-space: nowrap; }
+.tabs a:hover { background: var(--panel2); color: var(--fg);
+                text-decoration: none; }
+.tabs a.on { background: var(--accent); color: var(--accent-ink);
+             font-weight: 600; }
+.tools { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
+.tools .icon { padding: 5px 9px; font-size: 1rem; line-height: 1.2; }
+
+/* a small square/round button that is not a form submit */
+button.icon, a.icon, .btn {
+  display: inline-flex; align-items: center; gap: 5px; width: auto;
+  margin: 0; padding: 5px 11px; font-size: .85rem; line-height: 1.4;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--panel2);
+  color: var(--fg); cursor: pointer; text-decoration: none;
+}
+.btn:hover, button.icon:hover, a.icon:hover { border-color: var(--accent);
+  color: var(--fg); text-decoration: none; background: var(--panel2); }
+.btn.danger { color: var(--bad); border-color: var(--bad); background: transparent; }
+
+/* ------------------------------------------------------- the filter bar */
+.filters {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  margin: 12px 0 6px; padding: 9px 11px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--r);
+}
+/* not the checkboxes: Pico draws its own box with an em width, and `auto`
+   collapses an appearance:none input to nothing - they rendered as 1px bars. */
+.filters input:not([type="checkbox"]), .filters select, .filters button {
+  width: auto; margin: 0; }
+.filters input[type="search"], .filters input[type="text"] { min-width: 15rem; flex: 1 1 15rem; }
+.filters label { display: inline-flex; align-items: center; gap: 5px;
+                 margin: 0; font-size: .85rem; color: var(--dim); white-space: nowrap; }
+ /* a checkbox in a flex row shrinks to a 1px bar without this */
+.filters label input[type="checkbox"] { margin: 0; flex: 0 0 auto; }
+.filters select { max-width: 100%; }
+.filters .f { display: flex; flex-direction: column; gap: 2px;
+               min-width: 0; max-width: 100%; }
+.filters .f > span { font-size: .7rem; color: var(--dim); letter-spacing: .04em;
+                     text-transform: uppercase; }
+.filters .sp { flex: 1 1 auto; }
+.count { font-weight: 700; }
+.pager { display: inline-flex; gap: 4px; align-items: center; }
+.pager .btn[aria-disabled="true"] { opacity: .35; pointer-events: none; }
+
+/* segmented control: two or three exclusive choices, always both visible */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px;
+       overflow: hidden; }
+.seg a, .seg button { margin: 0; border: 0; border-radius: 0; width: auto;
+  padding: 5px 11px; font-size: .82rem; background: var(--panel2);
+  color: var(--dim); text-decoration: none; cursor: pointer; }
+.seg a + a, .seg button + button { border-left: 1px solid var(--line); }
+.seg .on, .seg a.on { background: var(--accent); color: var(--accent-ink);
+                      font-weight: 600; }
+
+/* ------------------------------------------------------------- the grid */
+.grid { display: grid; gap: 8px; margin-top: 12px;
+        grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+.grid.pairs { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+/* the thumbnail centres in whatever height the row settles on and the
+   caption sits on the floor of the cell: images vary from 24px to 160px, and
+   top-aligned they left every row looking half-empty. */
+.cell { display: flex; flex-direction: column; background: var(--panel);
+        border: 1px solid var(--line); border-radius: var(--r); padding: 5px;
+        text-align: center; }
+.cell > a, .cell > img { flex: 1 1 auto; display: flex; align-items: center;
+                         justify-content: center; min-height: 0; }
+.cell img, #big img { image-rendering: pixelated;
+  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/16px 16px; }
+.cell img { max-width: 100%; max-height: 156px; }
+/* the label ellipsises, the button never does: the reject button used to be
+   inside the ellipsised run and vanished on any cell with a long size line. */
+.cell .meta { display: flex; gap: 6px; align-items: center; justify-content: center;
+              margin-top: 4px; font-size: .75rem; color: var(--dim); }
+.cell .meta > span { overflow: hidden; text-overflow: ellipsis;
+                     white-space: nowrap; min-width: 0; }
+.cell .meta .rej { flex: 0 0 auto; }
+.cell.pair img { max-width: 48%; }
+.rej { padding: 1px 7px; margin: 0; width: auto; font-size: .72rem;
+       border-radius: 5px; border: 1px solid var(--line); background: transparent;
+       color: var(--bad); cursor: pointer; }
+.rej:hover { background: var(--bad); color: var(--bg); border-color: var(--bad); }
+.rej[disabled] { opacity: .5; }
+
+/* ------------------------------------------------------- cards & tables */
+.cards { display: grid; gap: 12px; align-items: start;
+         grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line);
+        border-radius: var(--r); padding: 12px 14px; box-shadow: var(--shadow);
+        min-width: 0; }
+.card.wide { grid-column: 1 / -1; }
+.card.half { grid-column: span 1; }
+@media (min-width: 1000px) { .card.half { grid-column: span 1; } }
+.kpis { display: grid; gap: 10px; margin-top: 12px;
+        grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
+.kpi { background: var(--panel); border: 1px solid var(--line);
+       border-radius: var(--r); padding: 10px 13px; }
+.kpi b { display: block; font-size: 1.45rem; font-weight: 600; line-height: 1.25; }
+.kpi span { font-size: .72rem; color: var(--dim); }
+.note { color: var(--dim); font-size: .78rem; margin: 6px 0 0; }
+.hint { color: var(--dim); max-width: 64em; font-size: .88rem; }
+.bar { background: var(--panel2); border-radius: 3px; height: 7px;
+       overflow: hidden; min-width: 70px; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+/* any wide table scrolls inside its own box: the page must never scroll
+   sideways, least of all on a phone */
+.scroll { overflow-x: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: .84rem; margin: 0; }
+.tbl td, .tbl th { padding: 4px 10px 4px 0; text-align: left;
+                   border-bottom: 1px solid var(--line); }
+.tbl th { color: var(--dim); font-weight: 500; }
+.tbl td.n { text-align: right; white-space: nowrap; }
+.cloud a { display: inline-block; margin: 0 7px 4px 0; }
+.strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.strip img { height: 88px; width: auto; image-rendering: pixelated;
+             background: var(--panel2); border-radius: 4px; }
+.sw { display: inline-block; width: 15px; height: 15px; border: 1px solid #0006;
+      vertical-align: middle; }
+.swbig { height: 26px; border: 0; width: auto; }
+.avg { display: flex; gap: 16px; flex-wrap: wrap; }
+.avg img { width: 192px; height: 192px; image-rendering: pixelated; border-radius: 6px; }
+.z { color: var(--warn); font-weight: 700; } .zlo { color: var(--accent); }
+.chip { display: inline-block; padding: 2px 9px; border-radius: 12px;
+        border: 1px solid var(--line); background: var(--panel2);
+        font-size: .78rem; text-decoration: none; }
+
+/* ------------------------------------------------------- image detail */
+.cols { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+/* the facts sit beside the art, not under it: the table is width:100% and
+   wrapped the whole column without a basis to grow from. */
+.cols > .scroll { flex: 1 1 460px; min-width: 0; }
+.shots { display: flex; gap: 14px; flex-wrap: wrap; flex: 0 0 auto;
+         text-align: center; }
+/* width, not max-width: half this corpus is 24-32px on a side, and a detail
+   page that renders a sprite at 24 physical pixels shows nothing. pixelated
+   upscaling is what the art is for. */
+#big img { width: min(30vw, 340px); max-height: 70vh; object-fit: contain; }
+@media (max-width: 800px) { #big img { width: 100%; } .shots { width: 100%; } }
+.facts { border-collapse: collapse; }
+.facts td { vertical-align: top; padding: 3px 12px 3px 0;
+            border-bottom: 1px solid var(--line); }
+.facts td:first-child { color: var(--dim); white-space: nowrap; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
+      margin: 2px 0; background: none; padding: 0; font-size: .85rem; }
+
+/* ------------------------------------------------------ toast (global) */
+#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 15px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  z-index: 40; box-shadow: 0 4px 18px #0005; }
+#toast.on { opacity: 1; }
+
+/* ============================================================ /label ==== */
+.lab { display: flex; gap: 22px; align-items: flex-start; margin-top: 10px; }
+.pane { flex: 0 0 auto; text-align: center; position: relative; touch-action: pan-y; }
+/* width/height, not max-*: the subject is a 24px sprite as often as a 512px
+   one, and constraining only the maximum showed the small ones at 24 physical
+   pixels - unreadable, and the whole job is reading them. object-fit keeps the
+   aspect, image-rendering keeps the pixels. */
+#shot { width: min(50vw, 720px); height: 72vh; object-fit: contain;
+  image-rendering: pixelated; border-radius: var(--r);
+  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
+#ghost { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; font: bold 84px system-ui; opacity: 0;
+  pointer-events: none; text-shadow: 0 2px 14px #000; }
+.side { flex: 1 1 380px; min-width: 320px; max-width: 46em; }
+.p { position: relative; display: flex; gap: 9px; background: var(--panel);
+  border: 1px solid var(--line); border-left: 3px solid var(--good);
+  border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.p.bad { border-left-color: var(--bad); color: var(--dim); }
+.p.bad .t { text-decoration: line-through; }
+.p .k { flex: 0 0 auto; width: 18px; height: 18px; line-height: 18px;
+  text-align: center; border-radius: 4px; background: var(--panel2);
+  color: var(--dim); font: 11px ui-monospace, monospace; }
+.p.bad .k { background: var(--bad); color: var(--bg); }
+.p b { color: var(--dim); font-weight: 400; font-size: .78rem; }
+/* 44em is about 30 lines at phone width, and the 99.9th percentile caption in
+   the store is 982 characters - roughly 25. So the cut is for the genuine
+   monster only (the longest is 1,275) and everything else reads in full.
+   A caption is not always words: 8.7k florence2 rows carry a 121-character
+   <pad> run, and any url in a post title is unbreakable too - without the
+   wrap one of them widens the card past the viewport. */
+.p .t { display: block; max-height: 44em; overflow: hidden; overflow-wrap: anywhere; }
+/* A cut with no mark reads as a caption that simply ended there. */
+.p.clip .t { -webkit-mask-image: linear-gradient(#000 62%, transparent);
+             mask-image: linear-gradient(#000 62%, transparent); }
+.p.open .t { max-height: none; -webkit-mask-image: none; mask-image: none; }
+/* the cut needs a way past it that is not the tap that marks the caption
+   wrong - on a phone those are the same pixel, so the opener is its own
+   target, sized for a thumb. */
+.more { display: none; position: absolute; right: 4px; bottom: 2px;
+  padding: 5px 10px; border-radius: 6px; background: var(--panel2);
+  color: var(--dim); font-size: .75rem; touch-action: manipulation; }
+.p.clip .more, .p.open .more { display: block; }
+.more::after { content: 'more ⌄'; } .p.open .more::after { content: 'less ⌃'; }
+.w { border-radius: 3px; }
+body.compose .w:hover, body.compose .w:active { background: var(--accent);
+  color: var(--accent-ink); cursor: pointer; }
+#subj { width: 100%; font-size: 16px; margin: 4px 0 0; }
+/* One shape for both chip rows, two meanings, and the meanings are opposite:
+   a class chip is a pick (`on`), a tag chip is a rejection (`bad`). They are
+   told apart by colour and by a strike, never by position alone. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.chips .chip { cursor: pointer; user-select: none; padding: 5px 11px;
+               font-size: .85rem; }
+.chips .chip:hover { border-color: var(--accent); }
+.chips .chip.on { background: var(--accent); border-color: var(--accent);
+                  color: var(--accent-ink); font-weight: 600; }
+.chips .chip.bad { border-color: var(--bad); color: var(--bad);
+                   text-decoration: line-through; }
+.chiplab { color: var(--dim); font-size: .7rem; letter-spacing: .04em;
+           text-transform: uppercase; margin: 8px 0 3px; }
+#hint { color: var(--dim); font-size: .85rem; margin: 4px 0 10px; }
+#hint b { color: var(--warn); }
+#tally td { padding: 2px 10px 2px 0; font-size: .8rem; }
+.sub { color: var(--dim); font-size: .82rem; }
+
+/* The action bar. On a desktop it sits in the panel under the captions; on a
+   phone it is fixed to the bottom, where the thumb is. Both show every action
+   the keyboard has, so nothing is keys-only. */
+.actbar { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.actbar .row { display: flex; gap: 8px; }
+.actbar button { flex: 1; width: auto; margin: 0; padding: 9px 6px;
+  font-size: .9rem; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel2); color: var(--fg); cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.actbar button:hover { border-color: var(--accent); }
+.actbar button:active { background: var(--panel); }
+.actbar button small { display: block; font-size: .65rem; color: var(--dim); }
+.actbar .big { font-size: 1rem; font-weight: 600; padding: 12px 6px; }
+.actbar .yes { background: color-mix(in srgb, var(--good) 18%, transparent);
+               border-color: var(--good); color: var(--good); }
+.actbar .no  { background: color-mix(in srgb, var(--bad) 15%, transparent);
+               border-color: var(--bad); color: var(--bad); }
+.actbar .danger { color: var(--bad); }
+
+@media (max-width: 900px) {
+  main { padding: 0 8px 40px; }
+  /* only the labelling view has a bar fixed over the page to make room for */
+  main.label { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
+  .lab { flex-direction: column; gap: 8px; }
+  /* the deck stays put while the captions scroll under it: on a phone the
+     list is taller than the screen, and judging a caption you cannot see the
+     image for is how a bad label gets written. */
+  .pane { width: 100%; position: sticky; top: 44px; z-index: 4;
+          background: var(--bg); padding-bottom: 6px; }
+  #meta { margin-bottom: 6px; }
+  #shot { width: 100%; height: 34vh; }
+  .side { min-width: 0; width: 100%; max-width: none; }
+  .p { padding: 11px 12px; font-size: .95rem; }
+  .p .k { width: 22px; height: 22px; line-height: 22px; }
+  /* a thumb, not a mouse: 34px is the smallest chip that is reliably hit */
+  .chips .chip { padding: 8px 13px; font-size: .9rem; min-height: 34px; }
+  main.label .actbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
+    margin: 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: var(--bg); border-top: 1px solid var(--line); }
+  .actbar button small { display: none; }   /* no keyboard to name */
+  .actbar button { padding: 13px 4px; }
+  /* five secondary actions across a 390px screen: the labels are two words
+     and wrap, so they get the smaller type and the two decisions keep theirs */
+  .actbar .row:first-child button { font-size: .78rem; }
+  .actbar .big { padding: 16px 6px; }
+}

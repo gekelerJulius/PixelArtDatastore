@@ -26,6 +26,7 @@ import io
 import json
 import time
 import urllib.parse
+from pathlib import Path
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -52,74 +53,125 @@ HIDDEN = set()
 META_FIRST = ["title", "description", "caption_normalized", "tags", "category",
               "author", "score", "flair", "page", "sub", "created"]
 
-CSS = """
-body{background:#15161a;color:#ddd;font:13px/1.5 system-ui,sans-serif;margin:0;padding:16px}
-a{color:#7ab7ff;text-decoration:none} a:hover{text-decoration:underline}
-input,select{background:#22242b;color:#ddd;border:1px solid #3a3d47;padding:5px 7px;border-radius:4px}
-.grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
-.cell{width:164px;background:#1d1f25;border-radius:6px;padding:4px;text-align:center}
-.cell img,#big img{image-rendering:pixelated;background:
-  repeating-conic-gradient(#2c2f36 0 25%,#24262c 0 50%) 0 0/16px 16px}
-.cell img{max-width:156px;max-height:156px}
-.cell div{font-size:11px;color:#888;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table{border-collapse:collapse} td{vertical-align:top;padding:2px 10px 2px 0}
-td:first-child{color:#888;white-space:nowrap} .sw{display:inline-block;width:15px;height:15px;
-  border:1px solid #000;vertical-align:middle}
-#big img{max-width:46vw;max-height:70vh}
-.z{color:#ffb454;font-weight:bold} .zlo{color:#7ab7ff} .hint{color:#888;max-width:64em}
-.axis td{padding:3px 12px 3px 0;border-bottom:1px solid #24262c}
-.rej{background:#3a2226;color:#ff9a9a;border:1px solid #5a3a3f;border-radius:4px;
-  font-size:11px;padding:1px 6px;cursor:pointer} .rej:hover{background:#5a2c33}
-.tabs{display:inline-flex;gap:2px;margin-right:10px;vertical-align:middle}
-.tabs a{background:#22242b;border:1px solid #3a3d47;border-radius:4px;padding:5px 11px}
-.tabs a.on{background:#7ab7ff;border-color:#7ab7ff;color:#15161a;font-weight:bold}
-.tabs a:hover{text-decoration:none;background:#2e313a} .tabs a.on:hover{background:#7ab7ff}
-.chip{display:inline-block;background:#22242b;border:1px solid #3a3d47;
-  border-radius:12px;padding:3px 9px;margin-left:6px;font-size:12px}
-.cell.pair{width:340px} .cell.pair img{max-width:160px}
-.cols{display:flex;gap:24px;flex-wrap:wrap} pre{white-space:pre-wrap;max-width:52em;margin:2px 0}
-"""
+# Pico supplies the typography, forms, buttons and the light/dark machinery;
+# app.css is our layer on top of it (the sprite grid, the cards, the labelling
+# deck). Served from here rather than a CDN: Chart.js already degrades to blank
+# canvases offline, and a layout that does the same would make the tool
+# unusable rather than plainer.
+STATIC = ("pico.min.css", "app.css")
 
 
-def src_options(selected=""):
-    """The source filter's <option> list — the same one on every view."""
-    return "".join(f'<option {"selected" if selected == r[0] else ""}>{e(r[0])}</option>'
-                   for r in q("SELECT source FROM images GROUP BY 1 ORDER BY count(*) DESC"))
+def static(name):
+    """One of the two stylesheets, by exact name.
+
+    A membership test, not a path join: this process already serves files the
+    database names, and a second file server whose argument comes from the url
+    is how the first one becomes a directory traversal.
+    """
+    if name not in STATIC:
+        return None
+    return (Path(__file__).parent / "static" / name).read_bytes()
 
 
-def pager(path, args, page, more, d):
-    """prev/next link for `path`, carrying the current filters. "" when off the end."""
-    k = page + d
-    if k < 0 or (d > 0 and not more):
-        return ""
-    u = {**{a: v[0] for a, v in args.items()}, "p": k}
-    return f'<a href="{path}?{urllib.parse.urlencode(u)}">{"prev" if d < 0 else "next"}</a>'
+def pagerbar(path, args, page, more):
+    """prev / next as controls that are always there, greyed at the ends.
+
+    A bare "next" link that disappears at the last page is indistinguishable
+    from a page that forgot to render one.
+    """
+    def one(d, label):
+        u = {**{a: v[0] for a, v in args.items()}, "p": page + d}
+        dead = page + d < 0 or (d > 0 and not more)
+        return (f'<a class="btn" aria-disabled="true">{label}</a>' if dead else
+                f'<a class="btn" href="{path}?{urllib.parse.urlencode(u)}">{label}</a>')
+    return (f'<span class="pager">{one(-1, "&lsaquo; prev")}'
+            f'<span class="sub">page {page + 1}</span>{one(1, "next &rsaquo;")}</span>')
 
 
-def nav(here=""):
-    """The top-level views, as tabs. One definition, so they cannot drift."""
-    return '<span class="tabs">' + "".join(
-        f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
-        for u, n in (("/", "overview"), ("/images", "images"), ("/label", "label"),
-                     ("/label?q=notpix", "notpix"), ("/labels", "labels"),
-                     ("/groups", "sheets"), ("/dupes", "dupes"), ("/outliers", "outliers"),
-                     ("/rejects", "rejects"))) + "</span>"
+# Every view, in the order they are worked. `/label` carries its own queue
+# switch rather than a second tab, so this list is the whole app.
+VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
+         ("/labels", "labels"), ("/groups", "sheets"), ("/dupes", "dupes"),
+         ("/outliers", "outliers"), ("/rejects", "rejects"))
 
 
-# one delegated listener, no per-button handler: the grid is 60 cells deep and
-# this is a debug tool, not an app.
+def nav(here="", args=None):
+    """The top bar: every view, the cache control and the theme switch.
+
+    One definition, so the views cannot drift - and nothing in this app is
+    reachable only by knowing a url to type. The tabs scroll sideways on a
+    phone instead of collapsing into a menu: nine destinations behind a
+    hamburger is the same hiding this bar exists to undo.
+    """
+    tabs = "".join(f'<a href="{u}" class="{"on" if u == here else ""}">{e(n)}</a>'
+                   for u, n in VIEWS)
+    return (f'<header class="topbar"><a class="brand" href="/">pad</a>'
+            f'<nav class="tabs">{tabs}</nav>'
+            f'<span class="tools">{refresh_btn(here, args)}'
+            '<button class="icon" id="theme" title="switch light / dark">'
+            '&#9680;</button></span></header>')
+
+
+def refresh_btn(here, args):
+    """`?refresh=1` as a button that says how stale the caches are.
+
+    The dashboards are corpus-wide aggregates cached for the life of the
+    process (see scoring()), so a page showing yesterday's numbers looks
+    exactly like a page showing today's - the age is the only tell.
+    """
+    u = {a: v[0] for a, v in (args or {}).items() if a != "refresh"}
+    age = time.time() - CACHED_AT
+    ago = f"{age / 3600:.0f}h ago" if age > 5400 else (
+        f"{age / 60:.0f} min ago" if age > 90 else f"{age:.0f}s ago")
+    return (f'<a class="icon" href="{(here or "/").split("?")[0]}?'
+            f'{urllib.parse.urlencode({**u, "refresh": 1})}"'
+            f' title="recompute the cached aggregates">&#8635;'
+            f' <span class="sub">{ago}</span></a>')
+
+
+def shell(title, here, body, args=None, cls=""):
+    """One page: head, top bar, content, and the global script.
+
+    Not called `page`: every view already has a local `page` for its offset.
+    """
+    return (f'{head(title)}{nav(here, args)}<main class="{cls}">{body}</main>'
+            f'<div id="toast"></div>{SCRIPT}')
+
+
+# One delegated listener for the whole app: the reject buttons (the grid is 60
+# cells deep, so per-button handlers are 60 closures for one behaviour) and the
+# theme switch. Wrapped, because /label defines its own `toast` and `$`.
 SCRIPT = """<script>
-document.addEventListener('click', e => {
-  const b = e.target.closest('.rej');
-  if (!b) return;
-  e.preventDefault();
-  b.disabled = true;
-  fetch('/reject?id=' + b.dataset.id, {method: 'POST'}).then(r => {
-    const cell = b.closest('.cell');
-    if (!r.ok) { b.disabled = false; b.textContent = 'failed'; return; }
-    if (cell) cell.remove(); else b.textContent = 'rejected \u2713';
+(function () {
+  const toast = m => { const t = document.getElementById('toast');
+    t.textContent = m; t.classList.add('on');
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); };
+
+  const on = document.querySelector('.tabs a.on');
+  if (on) on.scrollIntoView({inline: 'center', block: 'nearest'});
+
+  const theme = document.getElementById('theme');
+  if (theme) theme.addEventListener('click', () => {
+    const d = document.documentElement;
+    const now = d.dataset.theme ||
+      (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    d.dataset.theme = now === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('pad-theme', d.dataset.theme); } catch (e) {}
   });
-});
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.rej');
+    if (!b) return;
+    e.preventDefault();
+    b.disabled = true;
+    fetch('/reject?id=' + b.dataset.id, {method: 'POST'}).then(r => {
+      const cell = b.closest('.cell');
+      if (!r.ok) { b.disabled = false; b.textContent = 'failed'; return; }
+      toast('#' + b.dataset.id + ' moved to rejects \u2014 `pad restore` reverses it');
+      if (cell) cell.remove(); else b.textContent = 'rejected \u2713';
+    });
+  });
+})();
 </script>"""
 
 
@@ -194,8 +246,9 @@ def hot_axes(z_row, names, limit=99):
 def outlier_view(args):
     ids, score, z, names, raw, med, _ = scoring()
     if not len(ids):
-        return (f"<style>{CSS}</style><p>no stats yet — run "
-                "<code>python -m pad outliers</code> (or the pipeline).")
+        return shell("pad outliers", "/outliers",
+                     '<p class="hint">no stats yet &mdash; run '
+                     "<code>python -m pad outliers</code> (or the pipeline).</p>")
     axis = (args.get("axis") or [""])[0]
     rank = abs(z[:, names.index(axis)]) if axis in names else score
     keep = np.ones(len(ids), bool)
@@ -209,43 +262,46 @@ def outlier_view(args):
         keep &= ~np.isin(ids, list(HIDDEN))
     order = np.argsort(-np.where(keep, rank, -1))[:int(keep.sum())]
     page = int((args.get("p") or ["0"])[0])
-    sel = order[page * PAGE:(page + 1) * PAGE]
+    chunk = order[page * PAGE:(page + 1) * PAGE]
 
     cells = []
-    for i in sel:
+    for i in chunk:
         top = hot_axes(z[i], names, 3)
         tip = "; ".join(f"{n} z={v:+.1f}" for n, v in top)
         cells.append(
             f'<div class="cell"><a href="/i/{ids[i]}" target="_blank">'
             f'<img loading="lazy" src="/t/{ids[i]}"></a>'
-            f'<div class="z">{rank[i]:.1f} {rej_button(ids[i])}</div>'
-            f'<div title="{e(tip)}">{e(", ".join(n for n, _ in top)) or "-"}</div></div>')
+            f'<div class="meta"><span class="z">{rank[i]:.1f}</span>'
+            f'{rej_button(ids[i])}</div>'
+            f'<div class="meta" title="{e(tip)}"><span>'
+            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div>')
 
-    srcopts = src_options(args.get("src", [""])[0])
-    axopts = "".join(f'<option {"selected" if axis == n else ""}>{e(n)}</option>'
-                     for n in names)
     more = (page + 1) * PAGE < keep.sum()
-    prev, nxt = (pager("/outliers", args, page, more, d) for d in (-1, 1))
     legend = "".join(
         f"<tr><td>{e(n)}</td><td>{e(out.AXES[n][2])}</td>"
         f"<td>{e(out.AXES[n][3])}</td><td>{e(out.AXES[n][4])}</td>"
         f"<td>{med[names.index(n)]:.4g}</td></tr>" for n in names)
-    return f"""{head("pad outliers")}
-<form>{nav("/outliers")}
-<select name="axis"><option value="">combined score</option>{axopts}</select>
-<select name="src"><option value="">all sources</option>{srcopts}</select>
-<button>go</button> &nbsp; <a href="/outliers?refresh=1">recompute</a> &nbsp;
-<b>{int(keep.sum()):,}</b> images with |z| &ge; {out.MILD} &nbsp; {prev} {nxt}</form>
+    bar = f"""<form class="filters">
+{sel("axis", [("", "combined score")] + [(n, n) for n in names], axis, "rank by")}
+{sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
+<button class="btn">apply</button>
+<span class="sp"></span>
+<span class="count">{int(keep.sum()):,}</span>
+<span class="sub">images with |z| &ge; {out.MILD}</span>
+{pagerbar("/outliers", args, page, more)}</form>"""
+    body = f"""{bar}
 <p class="hint">Every axis is scored as a robust z: how many median-absolute-deviations
 this image sits from the corpus median. The combined score adds up only the part of each
-|z| past {out.MILD}, in quadrature — so both "extreme on one axis" and "odd on many" rise
-to the top. The number under each thumbnail is that score
-{"(or |z| on " + e(axis) + ")" if axis in names else ""}; the labels are the axes driving it.</p>
-<div class="grid">{"".join(cells)}</div>
-{SCRIPT}
-<h3>axes</h3><table class="axis"><tr><td>axis</td><td>measures</td>
-<td>unusually low means</td><td>unusually high means</td>
-<td>corpus median</td></tr>{legend}</table>"""
+|z| past {out.MILD}, in quadrature &mdash; so both "extreme on one axis" and "odd on many"
+rise to the top. The number under each thumbnail is that score
+{"(or |z| on " + e(axis) + ")" if axis in names else ""}; the labels are the axes driving
+it.</p>
+{'<div class="grid">' + "".join(cells) + "</div>" if cells else
+  empty("Nothing in this source is an outlier on that axis.")}
+<h3>axes</h3><div class="scroll"><table class="tbl"><tr><th>axis</th><th>measures</th>
+<th>unusually low means</th><th>unusually high means</th>
+<th>corpus median</th></tr>{legend}</table></div>"""
+    return shell("pad outliers", "/outliers", body, args)
 
 
 # Exact, field-scoped filters. Free text over the meta blob conflates facets
@@ -296,6 +352,40 @@ def complete_ids():
     return tuple(r[0] for r in db.execute(f"SELECT id FROM images WHERE {where}"))
 
 
+# What the sort select offers. Ordered by id rather than added_at because the
+# two agree and only one is indexed.
+SORTS = {"": "id DESC", "old": "id ASC", "big": "width * height DESC",
+         "small": "width * height ASC", "colours": "n_colors DESC"}
+SORT_LABELS = [("", "newest first"), ("old", "oldest first"),
+               ("big", "largest canvas"), ("small", "smallest canvas"),
+               ("colours", "most colours"), ("grounded", "worst grounded")]
+
+
+def sel(name, options, current, label=None):
+    """One labelled <select> for the filter bar. `options` is (value, text)."""
+    opts = "".join(f'<option value="{e(v)}"{" selected" if v == current else ""}>'
+                   f"{e(t)}</option>" for v, t in options)
+    return (f'<label class="f"><span>{e(label or name)}</span>'
+            f'<select name="{name}">{opts}</select></label>')
+
+
+def check(name, label, args, title=""):
+    return (f'<label title="{e(title)}"><input type="checkbox" name="{name}" value="1"'
+            f'{" checked" if args.get(name) else ""}> {e(label)}</label>')
+
+
+def empty(msg):
+    """What a filter that matched nothing says. A blank grid is
+    indistinguishable from a view that failed to render one."""
+    return f'<div class="card wide"><p class="hint">{msg}</p></div>'
+
+
+def srcs_list():
+    return [("", "all sources")] + [(r[0], r[0]) for r in
+                                    q("SELECT source FROM images GROUP BY 1"
+                                      " ORDER BY count(*) DESC")]
+
+
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
@@ -320,7 +410,10 @@ def search(args):
     # picture is one nothing described correctly.
     # ...and only the ones actually below the calibrated gate, so the queue is
     # finite: unfiltered it was every scored image in the corpus, ordered.
-    ungrounded = bool(args.get("ungrounded"))
+    # the sort select and the older `?ungrounded=1` are the same request; the
+    # url is in cli.py's help and in docs/measured.md, so it keeps working.
+    sort = (args.get("sort") or [""])[0]
+    ungrounded = bool(args.get("ungrounded")) or sort == "grounded"
     if ungrounded:
         where.append("id IN (SELECT image_id FROM align WHERE cos IS NOT NULL)"
                      " AND id NOT IN (SELECT image_id FROM align"
@@ -342,7 +435,7 @@ def search(args):
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
     order = ("(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
-             if ungrounded else "id DESC")
+             if ungrounded else SORTS.get(sort, SORTS[""]))
     rows = q(f"SELECT id, width, height, n_colors, source FROM images WHERE {w}"
              f" ORDER BY {order} LIMIT {PAGE} OFFSET {page * PAGE}", p)
     return rows, n, page, term
@@ -350,41 +443,55 @@ def search(args):
 
 def index(args):
     rows, n, page, term = search(args)
-    opts = src_options(args.get("src", [""])[0])
     cells = "".join(
         f'<div class="cell"><a href="/i/{r["id"]}" target="_blank">'
         f'<img loading="lazy" src="/t/{r["id"]}"></a>'
-        f'<div title="{e(r["source"])}">{r["width"]}x{r["height"]} '
-        f'{r["n_colors"]}c {rej_button(r["id"])}</div></div>' for r in rows)
-
+        f'<div class="meta" title="{e(r["source"])}"><span>{r["width"]}x'
+        f'{r["height"]} {r["n_colors"]}c</span>{rej_button(r["id"])}</div></div>'
+        for r in rows)
     more = (page + 1) * PAGE < n
-    chk = lambda k: "checked" if args.get(k) else ""      # noqa: E731
+
     # active scoped filters ride along as hidden inputs, or the free-text box
     # would drop them on submit; the chip's link is how you take one off again
     def chip(k, label):
-        rest = urllib.parse.urlencode({a: v[0] for a, v in args.items() if a not in (k, "p")})
+        rest = urllib.parse.urlencode({a: v[0] for a, v in args.items()
+                                       if a not in (k, "p")})
         return (f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
-                f'<a class="chip" href="/images?{rest}">{label}: {e(args[k][0])} &times;</a>')
+                f'<a class="chip" href="/images?{rest}">{label}: {e(args[k][0])}'
+                " &times;</a>")
 
     chips = "".join(chip(k, lab) for k, (lab, _) in SCOPES.items() if args.get(k))
-    return f"""{head("pad browse")}
-<form>{nav("/images")} <input name="q" value="{e(term)}" placeholder="search captions, titles, objects" size=40>{chips}
-<select name="src"><option value="">all sources</option>{opts}</select>
-<label><input type=checkbox name="style" value=1 {chk('style')}> has facets</label>
-<label><input type=checkbox name="clean" value=1 {chk('clean')}> was cleaned</label>
-<label title="every pipeline stage done, except the sampled joycaption pass"><input type=checkbox name="done" value=1 {chk('done')}> fully processed</label>
-<label title="worst-grounded first: the captions least like the image they describe"><input type=checkbox name="ungrounded" value=1 {chk('ungrounded')}> worst grounded</label>
-<button>go</button> &nbsp;<b>{n:,}</b> images &nbsp; {pager("/images", args, page, more, -1)} {pager("/images", args, page, more, 1)}
-</form>
-<div class="grid">{cells}</div>{SCRIPT}"""
+    bar = f"""<form class="filters">
+<input type="search" name="q" value="{e(term)}"
+       placeholder="search captions, titles, objects">{chips}
+{sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
+{sel("sort", SORT_LABELS, (args.get("sort") or [""])[0], "order")}
+{check("style", "has facets", args, "attrs has run on it")}
+{check("clean", "was cleaned", args, "the pipeline rewrote the file")}
+{check("done", "fully processed", args,
+       "every pipeline stage done, except the sampled joycaption pass")}
+<button class="btn">apply</button>
+<span class="sp"></span>
+<span class="count">{n:,}</span> <span class="sub">images</span>
+{pagerbar("/images", args, page, more)}</form>"""
+    body = (f'<div class="grid">{cells}</div>' if cells else
+            empty("Nothing matches these filters."))
+    return shell("pad browse", "/images", bar + body, args)
+
+
+# group on the word before the colon: every unreadable file carries its own
+# exception text, which would otherwise be one option each. `duplicate of <id>`
+# names its keeper rather than a kind and has no colon at all, so it gets its
+# own case - 30,617 of the 39,254 groups were one keeper each, and the filter
+# they built was a 9.7 MB page.
+REJECT_KIND = ("CASE WHEN reason LIKE 'duplicate of %' THEN 'duplicate'"
+               " ELSE substr(reason, 1, instr(reason || ':', ':') - 1) END")
 
 
 def rejects(args):
     """What the ingest filter threw away, so a bad rule is visible rather than
     silent. The files are still on disk, so they can still be looked at."""
-    # group on the word before the colon: every unreadable file carries its own
-    # exception text, which would otherwise be one tab each.
-    KIND = "substr(reason, 1, instr(reason || ':', ':') - 1)"
+    KIND = REJECT_KIND
     reason = (args.get("reason") or [""])[0]
     w, p = (f"{KIND} = ?", [reason]) if reason else ("1", [])
     page = int((args.get("p") or ["0"])[0])
@@ -392,17 +499,23 @@ def rejects(args):
     rows = q(f"SELECT * FROM rejects WHERE {w} ORDER BY at DESC LIMIT {PAGE} OFFSET"
              f" {page * PAGE}", p)
     by = q(f"SELECT {KIND}, count(*) FROM rejects GROUP BY 1 ORDER BY 2 DESC")
-    tabs = " &middot; ".join(f'<a href="/rejects?reason={urllib.parse.quote(r[0])}">'
-                            f'{e(r[0])} ({r[1]:,})</a>' for r in by)
+    kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
-        f'<div class="cell"><img loading="lazy" src="/r?path={urllib.parse.quote(r["path"])}">'
-        f'<div title="{e(r["path"])}">{e(r["reason"])[:28]}</div></div>' for r in rows)
-    nxt = (f'<a href="/rejects?reason={urllib.parse.quote(reason)}&p={page + 1}">next</a>'
-           if (page + 1) * PAGE < n else "")
-    return (head("pad rejects")
-            + f'<form>{nav("/rejects")} all: {tabs} &nbsp; '
-            f"<b>{n:,}</b> rejected &nbsp; {nxt}</form>"
-            f'<div class="grid">{cells}</div>')
+        f'<div class="cell"><img loading="lazy"'
+        f' src="/r?path={urllib.parse.quote(r["path"])}">'
+        f'<div class="meta" title="{e(r["path"])}"><span>{e(r["reason"])[:40]}'
+        "</span></div></div>" for r in rows)
+    bar = f"""<form class="filters">
+{sel("reason", kinds, reason, "rejected because")}
+<button class="btn">apply</button>
+<span class="sp"></span>
+<span class="count">{n:,}</span> <span class="sub">rejected &mdash; nothing is
+deleted, <code>pad restore</code> puts them back</span>
+{pagerbar("/rejects", {"reason": [reason]}, page, (page + 1) * PAGE < n)}
+</form>"""
+    return shell("pad rejects", "/rejects",
+                 bar + (f'<div class="grid">{cells}</div>' if cells else
+                        empty("Nothing was rejected for that reason.")), args)
 
 
 def detail(id_):
@@ -459,20 +572,30 @@ def detail(id_):
     table = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in rows)
     table += outlier_panel(id_)
     # both images when cleaning changed the file: seeing them side by side is the
-    # only way to tell a real repair from an invented palette.
-    imgs = f'<div><img src="/f/{id_}"><br>original</div>'
+    # only way to tell a real repair from an invented palette. Both are labelled
+    # and linked to the file itself, so the original is a click rather than a
+    # `?clean=` the reader has to know about.
+    imgs = (f'<div><a href="/f/{id_}" target="_blank"><img src="/f/{id_}"></a>'
+            '<br><span class="sub">original file</span></div>')
     if r["clean_path"] and r["clean_path"] != r["path"]:
-        imgs += f'<div><img src="/f/{id_}?clean=1"><br>cleaned</div>'
-    return (f"{head(f'image {id_}')}{nav()}"
-            f'<div class="cols" id="big">{imgs}<table>{table}'
+        imgs += (f'<div><a href="/f/{id_}?clean=1" target="_blank">'
+                 f'<img src="/f/{id_}?clean=1"></a>'
+                 '<br><span class="sub">cleaned &mdash; what every stage sees'
+                 "</span></div>")
+    body = (f'<div class="cols" id="big"><div class="shots">{imgs}</div>'
+            f'<div class="scroll"><table class="facts">{table}'
             f'<tr><td>verdict</td><td>{rej_button(id_)} &mdash; moves this row to '
-            f'<a href="/rejects?reason={MANUAL}">{MANUAL}</a>; the file stays on disk'
-            f"</td></tr></table></div>"
-            f'<h3>visually similar</h3><div class="strip" id="sim">'
-            f'<a href="#" onclick="fetch(\'/similar/{id_}\').then(r=>r.text())'
-            f'.then(t=>sim.innerHTML=t);sim.textContent=\'searching 1.2M vectors…\';'
-            f'return false">find nearest neighbours</a></div>'
-            f"{SCRIPT}")
+            f'<a href="/rejects?reason={MANUAL}">{MANUAL}</a>; the file stays on '
+            "disk</td></tr></table></div></div>"
+            "<h3>visually similar</h3>"
+            '<button class="btn" id="simbtn">find nearest neighbours</button>'
+            '<div class="strip" id="sim"></div>'
+            "<script>simbtn.addEventListener('click', () => {"
+            "simbtn.disabled = true;"
+            "sim.innerHTML = '<i>searching 1.2M vectors\u2026</i>';"
+            f"fetch('/similar/{id_}').then(r => r.text())"
+            ".then(t => { sim.innerHTML = t; simbtn.disabled = false; })});</script>")
+    return shell(f"image {id_}", "", body)
 
 
 def outlier_panel(id_):
@@ -506,6 +629,10 @@ class H(BaseHTTPRequestHandler):
                 return self.send_error(404)
             if args.get("refresh"):
                 clear_caches()
+            if parts[0] == "static" and len(parts) > 1:
+                blob = static(parts[1])
+                return (self._send(blob, "text/css; charset=utf-8") if blob
+                        else self.send_error(404))
             if parts[0] == "avg.png":
                 return self._send(avg_png(), "image/png")
             if parts[0] == "label" and len(parts) > 1:
@@ -541,7 +668,7 @@ class H(BaseHTTPRequestHandler):
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
-                                "rejects", "dupes", "i"):
+                                "rejects", "dupes", "i", "static"):
                 return self.send_error(404)
             body = (label_view((args.get("q") or ["subject"])[0])
                     if parts[0] == "label" else
@@ -604,45 +731,35 @@ def serve(port=8800, host="127.0.0.1"):
 # * results are cached per process behind `?refresh=1`, like scoring().
 
 CHARTJS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+# when the corpus-wide caches were last filled - what the refresh button
+# reports, so a dashboard of yesterday's numbers says so
+CACHED_AT = time.time()
 PAL = ["#7ab7ff", "#ffb454", "#8fd47b", "#ff8fa3", "#c39bff", "#5ad0c4", "#e0d060",
        "#ff9a76", "#9aa7ff", "#6fbf8f"]
 SAMPLE = 20            # every 20th id: 62k rows, the shape of 1.2M
-
-DASH_CSS = """
-h3{margin:22px 0 8px;font-size:15px} h4{margin:0 0 8px;font-size:12px;color:#aab}
-.cards{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
-.card{background:#1d1f25;border:1px solid #262932;border-radius:8px;padding:12px 14px;
-  flex:1 1 340px;min-width:300px;max-width:100%}
-.card.wide{flex:1 1 100%} .card.half{flex:1 1 480px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;
-  margin-top:12px}
-.kpi{background:#1d1f25;border:1px solid #262932;border-radius:8px;padding:10px 14px}
-.kpi b{display:block;font-size:20px;color:#eef;font-weight:600;line-height:1.3}
-.kpi span{font-size:11px;color:#888}
-.note{color:#7d818e;font-size:11px;margin:6px 0 0}
-.bar{background:#24262c;border-radius:3px;height:7px;overflow:hidden;min-width:80px}
-.bar i{display:block;height:100%;background:#7ab7ff}
-.tbl{width:100%;border-collapse:collapse;font-size:12px}
-.tbl td,.tbl th{padding:3px 8px 3px 0;text-align:left;border-bottom:1px solid #24262c}
-.tbl th{color:#888;font-weight:normal} .tbl td.n{text-align:right;color:#cfd3dd}
-.cloud a{display:inline-block;margin:0 7px 4px 0;color:#9fb6d0}
-.strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
-.strip img{height:88px;image-rendering:pixelated;background:#24262c;border-radius:4px}
-.swbig{display:inline-block;height:26px;border:0} .avg{display:flex;gap:16px;flex-wrap:wrap}
-.avg img{width:192px;height:192px;image-rendering:pixelated;border-radius:6px}
-"""
 
 _cid = iter(range(1, 10**6))
 
 
 def head(title):
-    # the viewport tag is for /label, which is used from a phone; every other
-    # view is a wide table and only gains from not being scaled to 980px either
+    """Everything before the top bar: stylesheets, theme, Chart.js.
+
+    The theme is applied from localStorage *before* the body paints. Read
+    after, it is a white flash on a tool that is used in the dark.
+    """
     return (f"<title>{e(title)}</title>"
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<style>{CSS}{DASH_CSS}</style>"
+            '<meta name="color-scheme" content="dark light">'
+            '<link rel="stylesheet" href="/static/pico.min.css">'
+            '<link rel="stylesheet" href="/static/app.css">'
+            "<script>try{var t=localStorage.getItem('pad-theme');"
+            "if(t)document.documentElement.dataset.theme=t}catch(e){}</script>"
             f'<script src="{CHARTJS}"></script><script>if(window.Chart){{'
-            "Chart.defaults.color='#8b90a0';Chart.defaults.borderColor='#262932';"
+            # the chart palette comes from the same tokens the page does, so
+            # the axes stay legible when the theme flips
+            "var c=getComputedStyle(document.documentElement);"
+            "Chart.defaults.color=c.getPropertyValue('--dim')||'#8b90a0';"
+            "Chart.defaults.borderColor=c.getPropertyValue('--line')||'#262932';"
             "Chart.defaults.font.family='system-ui,sans-serif';"
             "Chart.defaults.plugins.tooltip.displayColors=false;}</script>")
 
@@ -666,7 +783,8 @@ def cfg(kind, labels, datasets, **opts):
         o["scales"] = {"x": {"grid": {"display": False},
                              "ticks": {"font": {"size": 10}, "maxRotation": 0,
                                        "autoSkipPadding": 12}},
-                       "y": {"grid": {"color": "#24262c"}, "ticks": {"font": {"size": 10}},
+                       "y": {"grid": {"color": "rgba(130,136,150,.25)"},
+                             "ticks": {"font": {"size": 10}},
                              "beginAtZero": True}}
     o.update(opts)
     return {"type": kind, "data": {"labels": labels, "datasets": datasets}, "options": o}
@@ -771,6 +889,8 @@ def timeline(hours=96):
 
 
 def clear_caches():
+    global CACHED_AT
+    CACHED_AT = time.time()
     for f in (scoring, sample, totals, timeline, pending_counts, palette_top,
               dash_rows, label_rows, complete_ids):
         f.cache_clear()
@@ -811,7 +931,7 @@ def dash_rows():
         "fmts": q("SELECT format, count(*) FROM images GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
         "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8' ELSE pixel_scale END,"
                     " count(*) FROM images GROUP BY 1 ORDER BY 2 DESC"),
-        "reasons": q("SELECT substr(reason, 1, instr(reason || ':', ':') - 1), count(*)"
+        "reasons": q(f"SELECT {REJECT_KIND}, count(*)"
                      " FROM rejects GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
 
@@ -903,9 +1023,7 @@ def dash(args):
         f"<tr><td>{e(n)}</td><td class=n>{med[n]:.4g}</td><td>{e(out.AXES[n][2])}</td></tr>"
         for n in names if not np.isnan(med[n]))
 
-    return f"""{head("pad overview")}{nav("/")}
-<a href="/?refresh=1">recompute</a>
-<div class="kpis">{tiles}</div>
+    body = f"""<div class="kpis">{tiles}</div>
 
 <h3>pipeline</h3>
 <div class="cards"><div class="card wide" id="pend">
@@ -914,11 +1032,11 @@ def dash(args):
 fetch('/pending.json').then(r => r.json()).then(d => {{
   const max = Math.max(1, ...d.map(s => s[1]));
   document.getElementById('pend').innerHTML =
-    '<table class="tbl"><tr><th>stage</th><th>images pending</th><th></th></tr>' +
+    '<div class="scroll"><table class="tbl"><tr><th>stage</th><th>images pending</th><th></th></tr>' +
     d.map(s => `<tr><td>${{s[0]}}</td><td class="n">${{s[1].toLocaleString()}}</td>` +
       `<td width="60%"><div class="bar"><i style="width:${{100 * s[1] / max}}%;` +
       `background:${{s[1] ? '#ffb454' : '#8fd47b'}}"></i></div></td></tr>`).join('') +
-    '</table><p class="note">Priority order, cheapest first, exactly as ' +
+    '</table></div><p class="note">Priority order, cheapest first, exactly as ' +
     '<code>pad run</code> sees it: each row is a SQL query over the columns that ' +
     'stage writes, so a stage at zero has genuinely no work left. Bars are ' +
     'relative to the largest backlog.</p>';
@@ -935,10 +1053,10 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 <div class="cards">
 {chart("images per source", bars([r["source"] for r in srcs][:12],
                                 [r["n"] for r in srcs][:12], horizontal=True), h=260)}
-<div class="card"><h4>sources</h4><table class="tbl">
+<div class="card"><h4>sources</h4><div class="scroll"><table class="tbl">
 <tr><th>source</th><th>images</th><th>mean side</th><th>colours</th>
 <th colspan=2>captioned</th></tr>
-{srctab}</table></div>
+{srctab}</table></div></div>
 </div>
 
 <h3>what the files look like</h3>
@@ -970,6 +1088,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 against, so a long tail here is where the odd images live.</p>
 <div class="cards">{stat_charts}</div>
 """
+    return shell("pad overview", "/", body, args)
 
 
 def labels_view(args):
@@ -993,18 +1112,16 @@ def labels_view(args):
         f'<td class="n">{r["len"]:.0f}</td><td class="n">{r[3]}-{r[4]}</td></tr>'
         for r in models)
 
-    return f"""{head("pad labels")}{nav("/labels")}
-<a href="/?refresh=1">recompute</a>
-<p class="hint">What the ensemble and the source metadata claim about the corpus.
+    body = f"""<p class="hint">What the ensemble and the source metadata claim about the corpus.
 Every label links into the image search as an <em>exact</em> filter on its own
 field, so a tag search returns images tagged that way and nothing else. Author is
 a separate axis on purpose: matching it against content is how "robot" used to
 return the work of an artist called pixelrobot. Facets exist only where <code>attrs</code> has run
 ({t["faceted"]:,} of {t["img"]:,}).</p>
 <div class="cards">
-<div class="card"><h4>captioners</h4><table class="tbl">
+<div class="card"><h4>captioners</h4><div class="scroll"><table class="tbl">
 <tr><th>model</th><th>captions</th><th>coverage</th><th>avg chars</th><th>range</th></tr>
-{modeltab}</table></div>
+{modeltab}</table></div></div>
 {chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]), "sampled 1 in 7")}
 {chart("perspective", donut([str(r[0]) for r in persp], [r[1] for r in persp]))
  if persp else '<div class="card"><h4>perspective</h4><p class="note">none yet</p></div>'}
@@ -1019,6 +1136,7 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 {chart(f"pixelgpt taxonomy families (1 in {SAMPLE})", bars([str(r[0])[3:] for r in fam],
        [r[1] for r in fam], PAL[6], horizontal=True), h=240) if fam else ""}
 </div>"""
+    return shell("pad labels", "/labels", body, args)
 
 
 # --------------------------------------------------------------- labelling
@@ -1217,108 +1335,6 @@ def label_stats():
                 " IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]}
 
 
-LABEL_CSS = """
-.lab{display:flex;gap:22px;align-items:flex-start;margin-top:10px}
-.pane{flex:0 0 auto;text-align:center;position:relative;touch-action:pan-y}
-/* width/height, not max-*: the subject is a 24px sprite as often as a 512px
-   one, and constraining only the maximum showed the small ones at 24 physical
-   pixels - unreadable, and the whole job is reading them. object-fit keeps the
-   aspect, image-rendering keeps the pixels. */
-#shot{width:min(52vw,760px);height:76vh;object-fit:contain;image-rendering:pixelated;
-  background:repeating-conic-gradient(#2c2f36 0 25%,#24262c 0 50%) 0 0/24px 24px;
-  border-radius:6px}
-#ghost{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
-  font:bold 84px system-ui;opacity:0;pointer-events:none;text-shadow:0 2px 14px #000}
-.side{flex:1 1 380px;min-width:340px;max-width:44em}
-.p{position:relative;display:flex;gap:9px;background:#1d1f25;border:1px solid #2a2d35;border-left:3px solid
-  #3ecf8e;border-radius:6px;padding:7px 9px;margin-bottom:7px;cursor:pointer;
-  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-.p.bad{border-left-color:#e05561;background:#241b1d;color:#7d7f88}
-.p.bad .t{text-decoration:line-through}
-.p .k{flex:0 0 auto;width:18px;height:18px;line-height:18px;text-align:center;
-  border-radius:4px;background:#2c2f39;color:#9aa;font:11px monospace}
-.p.bad .k{background:#5a2c33;color:#ffb} .p b{color:#8b90a0;font-weight:normal;font-size:11px}
-/* 44em is about 30 lines at phone width, and the 99.9th percentile caption in
-   the store is 982 characters - roughly 25. So the cut is for the genuine
-   monster only (the longest is 1,275) and everything else reads in full;
-   a caption you have to expand to read is a caption judged on half of itself.
-   Sampled 1 in 97 over the non-gt captions, 2026-09-02. */
-/* a caption is not always words: 8.7k florence2 rows carry a 121-character
-   <pad> run, and any url in a post title is unbreakable too. Without this one
-   of them widens the card past the viewport and the whole page scrolls
-   sideways. */
-.p .t{display:block;max-height:44em;overflow:hidden;overflow-wrap:anywhere}
-/* A cut with no mark reads as a caption that simply ended there. */
-.p.clip .t{-webkit-mask-image:linear-gradient(#000 62%,transparent);
-  mask-image:linear-gradient(#000 62%,transparent)}
-.p.open .t{max-height:none;-webkit-mask-image:none;mask-image:none}
-/* the cut needs a way past it that is not the tap that marks the caption
-   wrong - on a phone those are the same pixel, so the opener is its own
-   target, sized for a thumb. */
-.more{display:none;position:absolute;right:4px;bottom:2px;padding:5px 10px;
-  border-radius:6px;background:#262932;color:#9aa;font-size:11px;
-  touch-action:manipulation}
-.p.clip .more,.p.open .more{display:block}
-.more::after{content:'more ⌄'} .p.open .more::after{content:'less ⌃'}
-.w{border-radius:3px} body.compose .w:hover,body.compose .w:active{background:#3a5f7a;cursor:pointer}
-#subj{width:100%;font-size:16px;padding:9px;margin-top:4px}
-/* One shape for both chip rows, two meanings, and the meanings are opposite:
-   a class chip is a pick (`on`), a tag chip is a rejection (`bad`). They are
-   told apart by colour and by a strike, never by position alone. */
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
-.chip{border:1px solid #333844;background:#1a1c22;color:#c8ccd4;border-radius:14px;
-  padding:5px 11px;font-size:13px;cursor:pointer;user-select:none;line-height:1.3}
-.chip:hover{border-color:#4a5163}
-.chip.on{background:#1d3a5c;border-color:#3d7ab8;color:#dceaff}
-.chip.bad{background:#3a1d22;border-color:#8b3a46;color:#ffb9c1;
-  text-decoration:line-through}
-.chiplab{color:#777;font-size:11px;letter-spacing:.04em;text-transform:uppercase;
-  margin:8px 0 3px}
-#hint{color:#888;font-size:12px;margin:4px 0 10px}
-#hint b{color:#ffb454}
-.keys{color:#777;font-size:12px;margin-top:14px;line-height:1.9}
-kbd{background:#22242b;border:1px solid #3a3d47;border-bottom-width:2px;
-  border-radius:4px;padding:1px 5px;font:11px monospace;color:#bbb}
-#tally td{padding:1px 10px 1px 0;font-size:12px}
-#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#2a2d35;
-  border:1px solid #3a3d47;border-radius:6px;padding:7px 14px;opacity:0;
-  transition:opacity .2s;pointer-events:none;z-index:9}
-#toast.on{opacity:1}
-.sub{color:#8b90a0;font-size:12px}
-
-/* the touch bar: hidden on a desktop, where the keys are faster and the
-   buttons would only be a second way to say the same thing. */
-.actbar{display:none}
-.actbar button{flex:1;font:15px system-ui;color:#ddd;background:#22242b;
-  border:1px solid #3a3d47;border-radius:9px;padding:13px 6px;touch-action:manipulation;
-  -webkit-tap-highlight-color:transparent}
-.actbar button:active{background:#31343d}
-.actbar .big{font-size:17px;font-weight:600;padding:16px 6px}
-.actbar .yes{background:#1e4634;border-color:#2c6b4f;color:#8ff0c0}
-.actbar .no{background:#43222a;border-color:#6b3340;color:#ffb3bb}
-.actbar .row{display:flex;gap:8px}
-
-@media (max-width: 900px) {
-  body{padding:8px 8px calc(150px + env(safe-area-inset-bottom))}
-  .lab{flex-direction:column;gap:8px}
-  /* the deck stays put while the captions scroll under it: on a phone the
-     list is taller than the screen, and judging a caption you cannot see the
-     image for is how a bad label gets written. */
-  .pane{width:100%;position:sticky;top:0;z-index:4;background:#15161a;
-    padding-bottom:6px}
-  #meta{margin-bottom:6px}
-  #shot{width:100%;height:34vh}
-  .side{min-width:0;width:100%;max-width:none}
-  .p{padding:11px 12px;font-size:14px} .p .k{width:22px;height:22px;line-height:22px}
-  /* a thumb, not a mouse: 34px is the smallest chip that is reliably hit */
-  .chip{padding:8px 13px;font-size:14px;min-height:34px}
-  .keys{display:none}
-  .actbar{display:flex;flex-direction:column;gap:8px;position:fixed;left:0;right:0;
-    bottom:0;z-index:6;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
-    background:#15161af2;border-top:1px solid #2a2d35}
-}
-"""
-
 LABEL_JS = r"""
 let Q = [], cur = null, wrong = new Set(), skipped = [], last = null,
     sess = 0, t0 = 0, pre = new Image();
@@ -1332,6 +1348,11 @@ let klass = '', badtags = new Set();
 const QMODE = new URLSearchParams(location.search).get('q') || 'subject';
 
 const $ = s => document.querySelector(s);
+// which file the deck shows. The stages all read the cleaned image, so that is
+// the default - but a repair that invented a palette is only visible against
+// the original, and reaching it used to mean editing the url.
+let useClean = true;
+const shotSrc = it => '/f/' + it.id + (useClean ? '?clean=1' : '');
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
                      clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
@@ -1352,7 +1373,7 @@ function render() {
       : 'Nothing left that has a third caption to judge. Let the captioner '
         + 'pass run, then reload.'); return; }
   wrong.clear();
-  $('#shot').src = '/f/' + cur.id + '?clean=1';
+  $('#shot').src = shotSrc(cur);
   $('#meta').innerHTML = '<a href="/i/' + cur.id + '" target="_blank">#' + cur.id
     + '</a> &middot; ' + cur.source + ' &middot; ' + cur.size;
   $('#props').innerHTML = cur.props.map((p, i) =>
@@ -1374,7 +1395,7 @@ function render() {
   requestAnimationFrame(reclip);
   compose(false);
   hint();
-  if (Q[1]) pre.src = '/f/' + Q[1].id + '?clean=1';   // the next image, decoded already
+  if (Q[1]) pre.src = shotSrc(Q[1]);   // the next image, decoded already
 }
 
 // Which cards are cut, and so need their opener. Measured rather than
@@ -1401,7 +1422,7 @@ function hint() {
   $('#hint').innerHTML = all
     ? '<b>every proposal wrong</b> — type the subject, or tap the right words above.'
     : (wrong.size ? wrong.size + ' marked wrong — ' : '')
-      + 'swipe right (or <kbd>enter</kbd>) to accept the rest.';
+      + 'accept keeps the rest (<kbd>enter</kbd>, the button, or swipe right).';
   if (all) compose(true);
 }
 
@@ -1480,10 +1501,16 @@ const ACT = {
       .then(it => { Q.unshift(...it); last = null; render(); });
   },
 };
-const KEYS = { a: 'allwrong', e: 'edit', '/': 'edit', s: 'skip', n: 'notpix',
-               u: 'undo', X: 'retire' };
 
 document.addEventListener('click', e => {
+  const w2 = e.target.closest('#which [data-src]');
+  if (w2) {
+    useClean = w2.dataset.src === 'clean';
+    document.querySelectorAll('#which [data-src]').forEach(
+      x => x.classList.toggle('on', x === w2));
+    if (cur) $('#shot').src = shotSrc(cur);
+    return;
+  }
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
   const c = e.target.closest('[data-class]');
@@ -1560,6 +1587,21 @@ fill().then(() => { render(); tally(); });
 """
 
 
+# Every action the view has, once: the key that triggers it, the button face,
+# and the row it sits in. The keyboard and the touch bar are generated from
+# this, so a phone cannot end up with fewer actions than a desktop - which is
+# what "nothing hidden behind a keypress" means here.
+ACTIONS = [
+    ("edit", "e", "write subject", 0, ""),
+    ("notpix", "n", "not pixel art", 0, "danger"),
+    ("skip", "s", "skip", 0, ""),
+    ("retire", "shift+X", "reject", 0, "danger"),
+    ("undo", "u", "undo", 0, ""),
+    ("allwrong", "a", "&#10005;&nbsp; all wrong", 1, "big no"),
+    ("accept", "enter", "&#10003;&nbsp; accept", 1, "big yes"),
+]
+
+
 def label_view(mode="subject"):
     # attrs.MEDIA itself, not a copy: the chips write `human_medium` and attrs
     # reads it back as a fact, so a value the enum does not have would be a
@@ -1567,8 +1609,30 @@ def label_view(mode="subject"):
     from .attrs import MEDIA
     media = json.dumps(MEDIA)
     here = "/label?q=notpix" if mode == "notpix" else "/label"
-    return f"""{head("pad label")}<style>{LABEL_CSS}</style>{nav(here)}
-<span id="bar" class="sub">loading…</span>
+    # `enter` is handled with the text field and `/` is a second way to reach
+    # `edit`; everything else is exactly the key printed on its button.
+    keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS
+                       if k != "enter"} | {"/": "edit"})
+    rows = ""
+    for r in (0, 1):
+        btns = "".join(
+            f'<button data-act="{a}" class="{cls}">{face}'
+            f"<small>{e(key)}</small></button>"
+            for a, key, face, row, cls in ACTIONS if row == r)
+        rows += f'<div class="row">{btns}</div>'
+    # the queue switch lives here rather than in the top bar: it is a property
+    # of this view's work, and `?q=notpix` was previously a url you had to know
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
+        for u, n in (("/label", "subject ruler"),
+                     ("/label?q=notpix", "is it pixel art?")))
+    body = f"""<div class="filters">
+  <span class="f"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span>showing</span><span class="seg" id="which">
+    <button data-src="clean" class="on">cleaned</button>
+    <button data-src="orig">original file</button></span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
 <div class="lab">
   <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>
   <div class="side" id="side">
@@ -1584,46 +1648,31 @@ def label_view(mode="subject"):
     <input id="subj" placeholder="subject — only needed when every proposal is wrong"
            autocomplete="off" autocapitalize="off" spellcheck="false"
            enterkeyhint="done" inputmode="text">
-    <div class="keys">
-      <kbd>1</kbd>…<kbd>9</kbd> mark that one <em>wrong</em> &middot;
-      <kbd>a</kbd> all wrong &middot; <kbd>enter</kbd> accept the rest &middot;
-      <kbd>e</kbd> type a subject, then click a word to add it<br>
-      tap a class chip to say what the image is &middot; tap a wd-tagger chip
-      to call that tag <em>wrong</em><br>
-      <kbd>n</kbd> not pixel art &middot; <kbd>s</kbd> skip &middot;
-      <kbd>u</kbd> undo &middot; <kbd>shift</kbd>+<kbd>X</kbd> reject as
-      <code>manual_review</code> &mdash; ambiguous or bad, judge nothing about it
-      <table id="tally"></table>
-      <p class="hint" style="font-size:12px">The class is a label, never a
-      filter: a photograph here becomes a labelled photograph, not a deleted
-      one, and <code>attrs</code> is handed the answer instead of guessing it.
-      Tag chips are untouched-is-right, so a row costs a tap only where the
-      tagger is wrong &mdash; which is the per-tag precision nothing has ever
-      measured.</p>
-      <p class="hint" style="font-size:12px">Verdicts are per caption, so a
-      captioner's accuracy here is measured directly instead of through
-      <code>subject_hit</code>'s word match, and caption length cannot buy it a
-      point. A typed subject is what a <em>future</em> captioner gets scored
-      against, which is why the all-wrong case insists on one.</p>
-    </div>
+    <div class="actbar">{rows}</div>
+    <details>
+      <summary>how this queue is scored</summary>
+      <p class="hint">Tap a caption to call it <em>wrong</em>; the ones left
+      alone are right. <kbd>1</kbd>&hellip;<kbd>9</kbd> do the same from a
+      keyboard, and every button above names its key. On a phone, swipe the
+      image right to accept and left to mark everything wrong.</p>
+      <p class="hint">The class is a label, never a filter: a photograph here
+      becomes a labelled photograph, not a deleted one, and <code>attrs</code>
+      is handed the answer instead of guessing it. Tag chips are
+      untouched-is-right, so a row costs a tap only where the tagger is wrong
+      &mdash; which is the per-tag precision nothing has ever measured.</p>
+      <p class="hint">Verdicts are per caption, so a captioner's accuracy here
+      is measured directly instead of through <code>subject_hit</code>'s word
+      match, and caption length cannot buy it a point. A typed subject is what
+      a <em>future</em> captioner gets scored against, which is why the
+      all-wrong case insists on one.</p>
+    </details>
+    <table id="tally" class="tbl"></table>
   </div>
 </div>
-<div class="actbar">
-  <div class="row">
-    <button data-act="edit">write subject</button>
-    <button data-act="notpix">not pixel art</button>
-    <button data-act="skip">skip</button>
-    <button data-act="retire">reject</button>
-    <button data-act="undo">undo</button>
-  </div>
-  <div class="row">
-    <button class="big no" data-act="allwrong">&#10005;&nbsp; all wrong</button>
-    <button class="big yes" data-act="accept">&#10003;&nbsp; accept</button>
-  </div>
-</div>
-<div id="toast"></div>
 <script>const MEDIA = {media};
+const KEYS = {keys};
 {LABEL_JS}</script>"""
+    return shell("pad label", here, body, {"q": [mode]}, cls="label")
 
 
 # a Hamming distance is a duplicate when it is small, a cosine when it is
@@ -1661,8 +1710,8 @@ def dupes_view(args):
     """
     by = q("SELECT method, count(*) FROM dupes GROUP BY 1 ORDER BY 2 DESC")
     if not by:
-        return (f"{head('pad dupes')}{nav('/dupes')}<p class=\"hint\">nothing recorded yet "
-                "&mdash; run <code>python -m pad dupes</code>.")
+        return shell("pad dupes", "/dupes", '<p class="hint">nothing recorded yet '
+                     "&mdash; run <code>python -m pad dupes</code>.</p>")
     method = (args.get("method") or [by[0][0]])[0]
     page = int((args.get("p") or ["0"])[0])
     cut = (args.get("cut") or [""])[0]
@@ -1705,34 +1754,50 @@ def dupes_view(args):
         f'<div class="cell pair"><a href="/i/{a}" target="_blank">'
         f'<img loading="lazy" src="/t/{a}"></a>'
         f'<a href="/i/{b}" target="_blank"><img loading="lazy" src="/t/{b}"></a>'
-        f'<div class="z">{fmt(score)}{"" if c is None else f" &nbsp; cos {c:.3f}"}'
-        f' &nbsp; #{a} vs #{b}{" &nbsp; sheet" if (sa or sb) else ""}'
-        f' {rej_button(b)}</div></div>'
+        f'<div class="meta"><span class="z">{fmt(score)}'
+        f'{"" if c is None else f" cos {c:.3f}"}</span>'
+        f'<span>#{a} vs #{b}{" sheet" if (sa or sb) else ""}</span>'
+        f'{rej_button(b)}</div></div>'
         for a, b, score, c, sa, sb in rows if a not in HIDDEN and b not in HIDDEN)
     shown = "" if len(w) == 1 else " (before filtering)"
     keep = {"method": [method], **({"cut": [cut]} if cut else {}),
             **({"cos": [cos]} if cos else {}), **({"sheets": [sheets]} if sheets else {})}
-    tabs = " &middot; ".join(
-        f'<a href="/dupes?{urllib.parse.urlencode({**keep, "method": r[0]}, doseq=True)}">'
-        f'{e(r[0])} ({r[1]:,})</a>' for r in by)
-    prev, nxt = (pager("/dupes", keep, page, more, d) for d in (-1, 1))
     # only sha256 still groups; the rest are pairs, and calling one side the
     # keeper was what made a 736k-member phash group look like a review queue
     lead = ("Left is the keeper, right the duplicate" if method == "sha256"
             else "One pair, both sides equal")
-    sh = urllib.parse.urlencode({**keep, "sheets": "" if sheets else "no"}, doseq=True)
-    return (f'{head("pad dupes")}{nav("/dupes")} {tabs} &nbsp; <b>{n:,}</b> '
-            f"{e(method)} duplicates{shown} &nbsp; {prev} {nxt}"
-            f' &nbsp; <a href="/dupes?{sh}">{"show" if sheets else "hide"} sheet pairs</a>'
-            f'<p class="hint">{lead}; '
-            f"{'least similar' if method in COSINE else 'most distant'} pairs first, so the "
-            "top of this page is the borderline the threshold drew. If these are not "
+    # the two thresholds as fields rather than as query parameters to append by
+    # hand: tightening the cut-off against the pairs already recorded is the
+    # whole point of the view, and it recomputes nothing.
+    bar = f"""<form class="filters">
+{sel("method", [(r[0], f"{r[0]} ({r[1]:,})") for r in by], method, "matched by")}
+<label class="f"><span>min cosine</span>
+  <input type="number" name="cos" step="0.001" min="0" max="1" style="width:7rem"
+         value="{e(cos)}" placeholder="off"></label>
+<label class="f"><span>{"min" if method in COSINE else "max"} hash score</span>
+  <input type="number" name="cut" step="1" style="width:7rem" value="{e(cut)}"
+         placeholder="off"></label>
+<label title="a sheet's phash describes its grid, not its art, so two unrelated sheets land a few bits apart however tight the threshold is"><input type="checkbox" name="sheets" value="no" {"checked" if sheets == "no" else ""}> hide sheet pairs</label>
+<button class="btn">apply</button>
+<span class="sp"></span>
+<span class="count">{n:,}</span>
+<span class="sub">{e(method)} pairs{shown}</span>
+{pagerbar("/dupes", keep, page, more)}</form>"""
+    body = (bar + f'<p class="hint">{lead}; '
+            f"{'least similar' if method in COSINE else 'most distant'} pairs first, so "
+            "the top of this page is the borderline the threshold drew. If these are not "
             "duplicates the cut-off is too loose; if you have to page far to find a wrong "
-            "one it is too tight &mdash; add <code>&amp;cos=0.995</code> (or "
-            "<code>&amp;cut=4</code> for the hash distance) to try a tighter one against "
-            "the pairs already recorded. Rejecting moves the duplicate to "
+            "one it is too tight &mdash; tighten <b>min cosine</b> (or the hash score) "
+            "against the pairs already recorded. Rejecting moves the duplicate to "
             "<code>rejects</code>.</p>"
-            f'<div class="grid">{cells}</div>{SCRIPT}')
+            + (f'<div class="grid pairs">{cells}</div>' if cells else empty(
+                f"No {e(method)} pair scores at or above cosine "
+                f"<b>{e(cos) or '&mdash;'}</b>. That is what a finished "
+                "<code>pad dupes --apply</code> looks like: retiring a pair "
+                "deletes its row, so everything at or above the veto is gone "
+                "and the surviving borderline sits just under it. Lower "
+                "<b>min cosine</b> to see it.")))
+    return shell("pad dupes", "/dupes", body, args)
 
 
 def groups_view(args):
@@ -1752,15 +1817,16 @@ def groups_view(args):
                         f'<img loading="lazy" src="/t/{c[0]}"></a>' for c in cells)
         blocks.append(f'<div class="card wide"><h4>{e(g["kind"])} #{g["id"]} &middot; '
                       f'{g["size"]} cells</h4><div class="strip">{strip}</div></div>')
-    tabs = " &middot; ".join(f'<a href="/groups?kind={urllib.parse.quote(r[0])}">'
-                            f"{e(r[0])} ({r[1]:,})</a>" for r in kinds)
-    nxt = (f'<a href="/groups?kind={urllib.parse.quote(kind)}&p={page + 1}">next</a>'
-           if (page + 1) * 12 < n else "")
-    prev = (f'<a href="/groups?kind={urllib.parse.quote(kind)}&p={page - 1}">prev</a>'
-            if page else "")
-    return (f'{head("pad groups")}{nav("/groups")} {tabs} &nbsp; <b>{n:,}</b> groups'
-            f" &nbsp; {prev} {nxt}"
-            f'<div class="cards" style="margin-top:12px">{"".join(blocks)}</div>')
+    kinds = [("", "every kind")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in kinds]
+    bar = f"""<form class="filters">
+{sel("kind", kinds, kind, "cut by")}
+<button class="btn">apply</button>
+<span class="sp"></span>
+<span class="count">{n:,}</span> <span class="sub">sheets</span>
+{pagerbar("/groups", {"kind": [kind]}, page, (page + 1) * 12 < n)}</form>"""
+    return shell("pad groups", "/groups",
+                 bar + (f'<div class="cards">{"".join(blocks)}</div>' if blocks else
+                        empty("No sheet of that kind has been cut.")), args)
 
 
 def avg_png(n=400, size=128):

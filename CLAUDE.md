@@ -57,6 +57,12 @@ because every stage commits per row or per small batch.
   `add_<name>(parser)` for its flags, wired in the `COMMANDS` dict. Adding a
   command means adding those two functions and one dict entry, nothing else.
   Commands do presentation only; the work lives in the module they import.
+* `pad/browse.py` renders HTML; it does not hold a stylesheet. Pico.css is
+  vendored in `pad/static/` and `app.css` beside it is our layer - both served
+  by `browse.static()`, which is a membership test over two names because
+  everything else this server hands out is named by the database. Colours go
+  through the tokens at the top of `app.css`, never as literals: both themes
+  come from the same file.
 * Imports of torch/transformers/scipy stay **inside** the function that needs
   them. `pad stats` must not pay 4 seconds to load torch.
 * `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
