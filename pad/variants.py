@@ -119,27 +119,32 @@ def fill(db, limit=None, progress=None):
     return done
 
 
-def _flush(db, buf, tries=5):
-    """One chunk, retried on a busy file.
+def _commit(db, write, tries=5):
+    """Run one write and commit it, retried on a busy file.
 
-    `busy_timeout` covers a writer waiting on a writer, but not a writer
-    waiting on a schema change: a migration takes the exclusive lock and
-    `CREATE INDEX` over 694k rows holds it past the timeout. That is rare and
-    self-inflicted (editing db.py while a pass runs), and the pass is resumable
-    anyway - but a 20-minute job should not need restarting for it.
+    `busy_timeout` covers a writer waiting on a writer, but not one waiting on
+    a schema change: a migration takes the exclusive lock and `CREATE INDEX`
+    over 694k rows holds it well past the timeout. Every pass here is
+    resumable, so the retry is not correctness - it is not having to restart
+    twenty minutes of CPU because something else connected.
     """
     import sqlite3
     for attempt in range(tries):
         try:
-            db.executemany("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?", buf)
+            write()
             db.commit()
-            return len(buf)
+            return
         except sqlite3.OperationalError:
             if attempt == tries - 1:
                 raise
             db.rollback()
             time.sleep(2 ** attempt)
-    return 0
+
+
+def _flush(db, buf):
+    _commit(db, lambda: db.executemany(
+        "UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?", buf))
+    return len(buf)
 
 
 # The facets a recolour provably shares with its family, and the ones it does
@@ -187,12 +192,15 @@ def group(db):
     """
     out = {}
     for kind, col in (("copy", "pix_sha"), ("variant", "shape_sha")):
-        db.execute("DELETE FROM groups WHERE kind=?", (kind,))
-        # variant_id is cleared for this kind only, so a re-run of one pass
-        # does not drop the other's memberships
-        db.execute("UPDATE images SET variant_id=NULL WHERE variant_id IN"
-                   " (SELECT id FROM groups WHERE kind=?)", (kind,))
-        db.commit()
+        def reset():
+            # variant_id is cleared for this kind only, so a re-run of one pass
+            # does not drop the other's memberships. Cleared before the delete,
+            # or there is no way left to find the rows that pointed at it.
+            db.execute("UPDATE images SET variant_id=NULL WHERE variant_id IN"
+                       " (SELECT id FROM groups WHERE kind=?)", (kind,))
+            db.execute("DELETE FROM groups WHERE kind=?", (kind,))
+
+        _commit(db, reset)
         # the flat-colour guard again, from the stored colour count rather than
         # from the signature: `signature` only refuses a shape for rows signed
         # after it learned to, and this must hold for the ones already written
@@ -202,7 +210,7 @@ def group(db):
             f" AND {col} <> '' AND variant_id IS NULL"
             f" AND coalesce(true_colors, n_colors) > 1"
             f" GROUP BY 1 HAVING n > 1 ORDER BY n DESC").fetchall()
-        for sha, n in fams:
+        def one(sha, n):
             gid = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
                              (kind, n)).lastrowid
             db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
@@ -211,7 +219,12 @@ def group(db):
             rep = db.execute(f"SELECT id FROM images WHERE variant_id=?{REP_ORDER}"
                              " LIMIT 1", (gid,)).fetchone()
             db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], gid))
-        db.commit()
+
+        # per batch, not per pass: four writers share this file, and 5,219
+        # families in one transaction holds the write lock for all of them
+        for k in range(0, len(fams), 200):
+            batch = fams[k:k + 200]
+            _commit(db, lambda b=batch: [one(sha, n) for sha, n in b])
         out[kind] = len(fams)
     return out
 
@@ -323,19 +336,10 @@ def audit(db, limit=None, progress=None):
     return done
 
 
-def _flush_rejects(db, buf, tries=5):
-    import sqlite3
-    for attempt in range(tries):
-        try:
-            db.executemany("UPDATE rejects SET relation=? WHERE path=?", buf)
-            db.commit()
-            return len(buf)
-        except sqlite3.OperationalError:
-            if attempt == tries - 1:
-                raise
-            db.rollback()
-            time.sleep(2 ** attempt)
-    return 0
+def _flush_rejects(db, buf):
+    _commit(db, lambda: db.executemany(
+        "UPDATE rejects SET relation=? WHERE path=?", buf))
+    return len(buf)
 
 
 def audit_summary(db):
