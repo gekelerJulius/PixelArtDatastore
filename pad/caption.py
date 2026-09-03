@@ -274,11 +274,18 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh
         # nearest resize to 448 is 3.4x quicker and changes the tags (mean
         # Jaccard 0.84 over 64 images), and there is no labelled set here to
         # say which set is better. Hidden cost is not worth a silent change.
+        # BGR, not RGB. The v3 weights were trained through cv2 and the timm
+        # port kept that channel order; nothing in pretrained_cfg says so.
+        # Measured: a solid (220,40,30) square tags "blue theme" 0.99 /
+        # "blue background" 0.89 fed as RGB, and "red theme" 0.95 /
+        # "red background" 0.92 with the channels swapped; a green square is
+        # unchanged, green being the swap's fixed point. That is the "blue
+        # fire" on every orange flame in the corpus.
         def one(im):
             side = max(im.size)
             bg = Image.new("RGB", (side, side), (255, 255, 255))
             bg.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
-            return tf(bg)
+            return tf(Image.merge("RGB", bg.split()[::-1]))
         x = torch.stack([one(im) for im in chunk])
         # the last batch of a chunk is short, and a compiled graph is keyed on
         # its input shape: letting it through recompiles (~30s) at the end of
