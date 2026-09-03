@@ -62,12 +62,38 @@ def test_verdict_round_trip(store):
     got = dict(store.execute("SELECT model, ok FROM verdicts").fetchall())
     assert got["florence2"] == 0 and got["qwen3-vl"] == 1
     assert set(got) == set(shown)          # every model behind a line is judged
+    # every caption answered is not every question answered: the class is still
+    # unasked, so the card comes back carrying that instead
+    assert it["id"] in [i["id"] for i in browse.label_items(9)]
+    browse.label_save({"id": it["id"], "shown": [], "medium": "pixel art"})
     assert it["id"] not in [i["id"] for i in browse.label_items(9)]
     assert {m: a for m, a, _, _ in bench.verdicts(store)}["qwen3-vl"] == 1.0
 
     browse.label_undo(it["id"])
     assert not store.execute("SELECT 1 FROM verdicts").fetchall()
     assert it["id"] in [i["id"] for i in browse.label_items(9)]
+
+
+def test_one_question_per_card(store):
+    """The view asks one thing at a time, so the queue has to hand an image
+    back until every question about it has an answer, and `answered` is what
+    stops the browser asking the same one twice."""
+    it = browse.label_items(1)[0]
+    one = it["props"][0]
+    browse.label_save({"id": it["id"], "shown": one["models"], "wrong": [],
+                       "tags": [], "text": ""})
+
+    again = [i for i in browse.label_items(9) if i["id"] == it["id"]][0]
+    assert set(again["answered"]) == set(one["models"])
+    assert again["medium"] is None            # still to be asked
+
+    # and undo takes back that one answer, not the whole image
+    browse.label_save({"id": it["id"], "shown": [], "medium": "pixel art"})
+    browse.label_undo(it["id"], ["is_pixel_art"])
+    assert store.execute("SELECT human_medium FROM images WHERE id=?",
+                         (it["id"],)).fetchone()[0] is None
+    assert set(dict(store.execute("SELECT model, ok FROM verdicts").fetchall())) \
+        == set(one["models"])
 
 
 def test_typed_subject_is_ground_truth(store):
@@ -78,6 +104,28 @@ def test_typed_subject_is_ground_truth(store):
                          ).fetchone()[0] == "a knight"
     ids, _, caps, _, _ = bench.evalset(store, source="opus")
     assert ids == [2] and caps == ["a knight"]     # bench pools it with gt-opus
+
+
+def test_all_wrong_holds_the_image_for_the_subject_card(store):
+    """The fourth question. Every proposal rejected and nothing typed is an
+    image with no label at all, so the queue must not let it go - and it must
+    let it go the moment a subject exists."""
+    it = browse.label_items(1)[0]
+    id_ = it["id"]
+    shown = [m for p in it["props"] for m in p["models"]]
+    browse.label_save({"id": id_, "shown": shown, "wrong": shown,
+                       "medium": "pixel art", "tags": [], "text": ""})
+    # every caption judged and the class answered, and it is still not done
+    again = [i for i in browse.label_items(9) if i["id"] == id_][0]
+    assert set(again["answered"]) >= set(shown) and not again["gt"]
+    assert all(again["answered"][m] == 0 for m in shown)   # what the card asks on
+
+    browse.label_save({"id": id_, "shown": [], "tags": [], "text": "a knight"})
+    assert [i["id"] for i in browse.label_items(9) if i["id"] == id_] == []
+    # and undo of that one card takes back the caption, not the verdicts
+    browse.label_undo(id_, ["gt-human"])
+    assert not store.execute("SELECT 1 FROM captions WHERE model='gt-human'").fetchall()
+    assert id_ in [i["id"] for i in browse.label_items(9)]
 
 
 def test_not_pixel_art_keeps_the_row(store):
@@ -152,3 +200,19 @@ def test_tag_chips_are_untouched_is_right_and_stay_out_of_the_ruler(store):
     browse.label_save({"id": 3, "mode": "notpix", "tags": ["frog"], "notpix": True})
     assert store.execute("SELECT count(*) FROM verdicts WHERE image_id=3"
                          " AND model LIKE 'tag:%'").fetchone()[0] == 0
+
+
+def test_an_answered_image_waits_a_day_before_it_comes_back(store):
+    """The reload bug: the draw order is stable, so an image answered a minute
+    ago used to sit at the head of the next queue too and the deck replayed
+    itself. It still has to come back - just not today."""
+    it = browse.label_items(1)[0]
+    browse.label_save({"id": it["id"], "shown": it["props"][0]["models"], "text": ""})
+    browse.label_queue.cache_clear()
+    # last, not gone: over the corpus the 400-row limit cuts it out entirely
+    assert browse.label_queue("subject")[-1] == it["id"]
+
+    store.execute("UPDATE verdicts SET at = at - 90000")
+    store.commit()
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("subject")[0] == it["id"]   # back in the draw

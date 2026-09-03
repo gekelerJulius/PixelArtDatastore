@@ -6,10 +6,13 @@ corpus grid, the labels the models produced, the sprite sheets, the recorded
 duplicates, the outlier ranking, and what the ingest filter threw away — plus a per-image detail page
 that explains its outlier score axis by axis.
 
-`/label` is the one view that writes rather than reads: one image at a time
-against every caption anyone wrote about it, keystrokes on the wrong ones, and
-the result is the hand-labelled ruler entry 14 is about (`verdicts`, and typed
-subjects as `captions.model='gt-human'`).
+`/label` is the one view that writes rather than reads: one image and one
+question - a single caption, a single tag, or the class chips - answered yes or
+no and gone. An image comes back later carrying a different question, so the
+ruler entry 14 is about (`verdicts`) fills in a keystroke at a time instead of
+twelve decisions a card. The one card that asks for typing is the last one an
+image can reach: every proposal about it rejected, so what it *is* has to be
+written (`captions.model='gt-human'`).
 
 stdlib http.server on purpose: this is a debug tool for one person on one
 machine, and a web framework would be a dependency and a deploy story for a
@@ -21,6 +24,7 @@ reimplement and a server-side one (matplotlib) would mean rendering, caching
 and serving PNGs of things that want a tooltip. Offline, every panel still
 renders its numbers and only the canvases stay blank.
 """
+import contextlib
 import html
 import io
 import itertools
@@ -180,13 +184,26 @@ def rej_button(id_):
     return f'<button class="rej" data-id="{int(id_)}">reject</button>'
 
 
+# Every write this server does, on a connection that cannot outlive the
+# request. In WAL an open write transaction *is* the writer lock, and a handler
+# that raised between its first UPDATE and its commit left one held on a
+# connection the traceback still referenced - which no longer belongs to
+# anything, and which the garbage collector frees whenever it feels like it.
+# One failed /label/save at 15:40 on 2026-09-03 stopped every write in the
+# store for three hours: the caption pass died twice, `pad variants` died, and
+# the viewer showed nothing wrong, because the client did not read the 500
+# either. `closing` makes the rollback happen when the handler returns.
+def writer():
+    return contextlib.closing(dbmod.connect())
+
+
 def reject_image(id_):
     """Human verdict: move this image to `rejects` with the manual reason."""
-    db = dbmod.connect()
-    row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
-    if not row:
-        return False
-    ingest.retire(db, row, MANUAL)
+    with writer() as db:
+        row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
+        if not row:
+            return False
+        ingest.retire(db, row, MANUAL)
     HIDDEN.add(int(id_))
     return True
 
@@ -705,7 +722,7 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 (label_save(body) if u.path.endswith("save")
-                 else label_undo(int(body["id"])))
+                 else label_undo(int(body["id"]), body.get("models")))
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
@@ -728,11 +745,24 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(blob)))
+        # The queue endpoints are asked for the same URL every time - `n` and
+        # `skip` do not change while a session is committing - so a cached
+        # response hands back the deck that was just judged, and the reviewer
+        # sees the same few images over and over however correct the server is.
+        # Files are exempt: /f/<id> and the thumbnails are immutable by name
+        # and are the only thing here worth caching.
+        if ctype.startswith(("text/html", "application/json")):
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(blob)
 
-    def log_message(self, *a):
-        pass
+    def log_message(self, fmt, *a):
+        # Silent for the file and thumbnail requests a grid makes 60 of, loud
+        # for everything that decides something. A save that never arrived and
+        # a save that arrived and was refetched look identical from the
+        # browser; they do not look identical here.
+        if not self.path.startswith(("/f/", "/r?", "/static/", "/i/")):
+            super().log_message(fmt, *a)
 
 
 def serve(port=8800, host="127.0.0.1"):
@@ -1170,8 +1200,11 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 PROPOSERS = ["title", "dataset", "qwen3-vl", "merged", "joycaption",
              "wd-tagger", "florence2"]
 QUEUE_N = 400
-# ids verdicted in this process. label_queue() is one 1.5M-row scan, so it is
-# cached for the process and this is what keeps the cached list honest.
+# ids with nothing left to ask about, answered in this process. label_queue()
+# is one 1.5M-row scan, so it is cached for the process and this is what keeps
+# the cached list honest. It is *not* "answered once": a card settles one
+# question, and an image with four left has to come back or the queue would
+# empty itself after one keystroke per image.
 JUDGED = set()
 
 
@@ -1191,6 +1224,14 @@ def label_queue(mode="subject"):
     (docs/measured.md, "Growing the hand-labelled set"), so labels written here
     extend the existing 826 instead of forming a second sample with its own
     weighting.
+
+    Judged means "somebody answered *every* question about it": the view asks
+    one thing per card, so an image with a verdict on two of its five captions
+    still has three questions left and has to come back. Only a `no` on
+    `is_pixel_art` takes a row out for good - nothing is arguing about the
+    captions on a photograph. The count is over caption verdicts against the
+    caption count, plus `human_medium`; a tag question rides along on an image
+    the other two brought back rather than holding it in the queue on its own.
 
     Restricted to images carrying a third caption beyond the two every image
     has: a verdict on a row whose only proposals are florence2 and wd-tagger
@@ -1213,14 +1254,40 @@ def label_queue(mode="subject"):
             "     AND v.model = 'is_pixel_art')"
             " ORDER BY s.notpix DESC LIMIT ?", (NOTPIX_QUEUE, QUEUE_N))]
     return [r[0] for r in q(
-        "WITH multi AS (SELECT image_id FROM captions WHERE model NOT LIKE 'gt-%'"
+        "WITH multi AS (SELECT image_id, count(*) n FROM captions"
+        "                WHERE model NOT LIKE 'gt-%'"
         "                GROUP BY image_id HAVING count(*) >= 3),"
-        "     cand AS (SELECT i.id, ROW_NUMBER() OVER (PARTITION BY i.source"
+        "     ans AS (SELECT image_id, count(*) n, sum(ok) ok FROM verdicts"
+        "              WHERE model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
+        "              GROUP BY image_id),"
+        # every verdict, tags included: a card answered is a card answered, and
+        # the point of `warm` is not to show the image again today
+        "     seen AS (SELECT image_id, max(at) at FROM verdicts GROUP BY image_id),"
+        "     cand AS (SELECT i.id, coalesce(s.at, 0) > ?1 warm,"
+        "                     ROW_NUMBER() OVER (PARTITION BY i.source"
         "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
         "                FROM images i JOIN multi m ON m.image_id = i.id"
-        "               WHERE i.clean_path IS NOT NULL AND NOT EXISTS"
-        "                     (SELECT 1 FROM verdicts v WHERE v.image_id = i.id))"
-        " SELECT id FROM cand ORDER BY rn, id LIMIT ?", (QUEUE_N,))]
+        "                LEFT JOIN ans a ON a.image_id = i.id"
+        "                LEFT JOIN seen s ON s.image_id = i.id"
+        "               WHERE i.clean_path IS NOT NULL"
+        "                 AND (coalesce(a.n, 0) < m.n OR i.human_medium IS NULL"
+        # every proposal called wrong and no typed subject is an image with no
+        # label at all - the one thing this queue must not leave behind. The
+        # correlated EXISTS is reached only for that handful (a.ok = 0 is false
+        # the moment any caption was accepted), so it costs nothing per row.
+        "                      OR (a.ok = 0 AND NOT EXISTS"
+        "                          (SELECT 1 FROM captions c WHERE c.image_id = i.id"
+        "                            AND c.model = 'gt-human')))"
+        "                 AND NOT EXISTS"
+        "                     (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+        "                       AND v.model = 'is_pixel_art' AND v.ok = 0))"
+        # answered-today last. An image needs several visits to be done, but
+        # the draw order is stable, so the ones just answered sat at the head of
+        # the next queue too: a reload replayed the deck that was just judged,
+        # only asking the other half of it. A day is long enough that a repeat
+        # is a fresh look rather than the same card again.
+        " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?2",
+        (time.time() - 86400, QUEUE_N))]
 
 
 def label_items(n=10, skip=(), mode="subject"):
@@ -1244,6 +1311,17 @@ def label_details(ids):
     for c in q(f"SELECT image_id, model, text FROM captions"
                f" WHERE image_id IN ({ph}) AND model NOT LIKE 'gt-%'", ids):
         caps.setdefault(c[0], []).append((c[1], c[2]))
+    # what the browser must not ask again. The queue hands back part-judged
+    # images now, so this is what keeps a repeat on a *different* question.
+    ans = {}
+    for v in q(f"SELECT image_id, model, ok FROM verdicts WHERE image_id IN ({ph})",
+               ids):
+        ans.setdefault(v[0], {})[v[1]] = v[2]
+    # the fourth question is only asked where every proposal was called wrong,
+    # so the browser needs the verdicts themselves, not just which models have
+    # one - and it must not ask twice for a subject already typed.
+    gt = {r[0] for r in q(f"SELECT image_id FROM captions WHERE model = 'gt-human'"
+                          f" AND image_id IN ({ph})", ids)}
     items = []
     for r in q(f"SELECT id, source, width, height, native_w, native_h, meta,"
                f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
@@ -1274,6 +1352,8 @@ def label_details(ids):
                       for g in seen.values()],
             "tags": [t for t in tags if t],
             "medium": r["human_medium"],
+            "answered": ans.get(r["id"], {}),
+            "gt": r["id"] in gt,
         })
     # the id order of the IN clause is not the queue order, and the queue order
     # is the sample
@@ -1283,55 +1363,84 @@ def label_details(ids):
 
 def label_save(d):
     """Write one image's verdicts (and the typed subject, when there is one)."""
-    db = dbmod.connect()
     id_, now = int(d["id"]), time.time()
-    wrong = set(d.get("wrong") or [])
-    # one value per image, not a verdict per class: "what is this" has one
-    # answer. It also settles is_pixel_art below, so the two cannot disagree.
-    klass = d.get("medium")
-    if klass:
-        db.execute("UPDATE images SET human_medium=? WHERE id=?", (klass, id_))
-    if d.get("mode") == "notpix":
-        # one verdict and only one. `enter` here means "yes, this is pixel art"
-        # rather than "those captions are right": the review band is drawn
-        # worst-score-first and a caption verdict from it would go straight
-        # into the ruler entry 14 is building out of a sample chosen to be
-        # unrepresentative. Both directions are written because precision needs
-        # a denominator, not just the negatives.
-        rows = [(id_, "is_pixel_art",
-                 0 if (d.get("notpix") or (klass and klass != "pixel art")) else 1,
-                 now)]
-    else:
-        rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
-        # untouched is right, which is the whole reason the chips are cheap to
-        # work: a tag row costs a tap only when the tagger is wrong. Written
-        # only from the subject queue - the notpix band is drawn worst-score
-        # first, so asserting a photograph's twelve tags correct because nobody
-        # tapped them would be inventing a precision number, not measuring one.
-        badtags = set(d.get("badtags") or [])
-        rows += [(id_, "tag:" + t, 0 if t in badtags else 1, now)
-                 for t in (d.get("tags") or [])]
-        if d.get("notpix") or (klass and klass != "pixel art"):
-            rows.append((id_, "is_pixel_art", 0, now))
-        elif klass:
-            rows.append((id_, "is_pixel_art", 1, now))
-    db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
-                   " VALUES (?,?,?,?)", rows)
-    text = (d.get("text") or "").strip()
-    if text:
-        db.execute("INSERT OR REPLACE INTO captions(image_id, model, text, created_at)"
-                   " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
-    db.commit()
-    JUDGED.add(id_)
-    return True
+    with writer() as db:
+        wrong = set(d.get("wrong") or [])
+        # one value per image, not a verdict per class: "what is this" has one
+        # answer. It also settles is_pixel_art below, so the two cannot disagree.
+        klass = d.get("medium")
+        if klass:
+            db.execute("UPDATE images SET human_medium=? WHERE id=?", (klass, id_))
+        if d.get("mode") == "notpix":
+            # one verdict and only one. `enter` here means "yes, this is pixel art"
+            # rather than "those captions are right": the review band is drawn
+            # worst-score-first and a caption verdict from it would go straight
+            # into the ruler entry 14 is building out of a sample chosen to be
+            # unrepresentative. Both directions are written because precision needs
+            # a denominator, not just the negatives.
+            rows = [(id_, "is_pixel_art",
+                     0 if (d.get("notpix") or (klass and klass != "pixel art")) else 1,
+                     now)]
+        else:
+            rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
+            # untouched is right, which is the whole reason the chips are cheap to
+            # work: a tag row costs a tap only when the tagger is wrong. Written
+            # only from the subject queue - the notpix band is drawn worst-score
+            # first, so asserting a photograph's twelve tags correct because nobody
+            # tapped them would be inventing a precision number, not measuring one.
+            badtags = set(d.get("badtags") or [])
+            rows += [(id_, "tag:" + t, 0 if t in badtags else 1, now)
+                     for t in (d.get("tags") or [])]
+            if d.get("notpix") or (klass and klass != "pixel art"):
+                rows.append((id_, "is_pixel_art", 0, now))
+            elif klass:
+                rows.append((id_, "is_pixel_art", 1, now))
+        db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?,?,?,?)", rows)
+        text = (d.get("text") or "").strip()
+        if text:
+            db.execute("INSERT OR REPLACE INTO captions(image_id, model, text, created_at)"
+                       " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
+        db.commit()
+        # the same predicate label_queue() selects on, asked of one row
+        done = db.execute(
+            "SELECT (SELECT count(*) FROM verdicts WHERE image_id=?1"
+            "         AND model NOT LIKE 'tag:%' AND model <> 'is_pixel_art')"
+            "       >= (SELECT count(*) FROM captions WHERE image_id=?1"
+            "            AND model NOT LIKE 'gt-%')"
+            "   AND (SELECT human_medium FROM images WHERE id=?1) IS NOT NULL"
+            "   AND (coalesce((SELECT sum(ok) FROM verdicts WHERE image_id=?1"
+            "                   AND model NOT LIKE 'tag:%'"
+            "                   AND model <> 'is_pixel_art'), 1) > 0"
+            "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?1"
+            "                 AND model = 'gt-human'))",
+            (id_,)).fetchone()[0]
+        JUDGED.add(id_) if (done or d.get("mode") == "notpix") else JUDGED.discard(id_)
+        return True
 
 
-def label_undo(id_):
-    db = dbmod.connect()
-    db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
-    db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'", (id_,))
-    db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
-    db.commit()
+def label_undo(id_, models=None):
+    """Take back one answer - or, with no models named, everything about it.
+
+    One card writes one verdict now, so undo has to be that narrow: undoing an
+    image wholesale would silently discard the four answers given before it.
+    """
+    with writer() as db:
+        if models:
+            ph = ",".join("?" * len(models))
+            db.execute(f"DELETE FROM verdicts WHERE image_id=? AND model IN ({ph})",
+                       [id_, *models])
+            if "gt-human" in models:      # the typed subject is a caption row
+                db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
+                           (id_,))
+            if "is_pixel_art" in models:
+                db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+        else:
+            db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
+            db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
+                       (id_,))
+            db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+        db.commit()
     JUDGED.discard(int(id_))
     return True
 
@@ -1358,12 +1467,13 @@ def label_stats():
 
 
 LABEL_JS = r"""
-let Q = [], cur = null, wrong = new Set(), skipped = [], last = null,
-    sess = 0, t0 = 0, pre = new Image();
-// the class the chips say this image is (one, or none yet), and the tags a tap
-// has called wrong. Untapped tags are right - that is the whole economy of the
-// row, since most of them are.
-let klass = '', badtags = new Set();
+// One card is one question about one image: a caption to confirm, a tag to
+// confirm, or the class chips. The rest of what is known about that image goes
+// aside into `later` and is spliced back a few cards on, so an image is seen
+// several times being asked something different. Twelve decisions on one card
+// is what made a session cost more attention than it was worth.
+let Q = [], later = [], cur = null, skipped = [], last = null,
+    sess = 0, streak = 0, best = 0, t0 = 0, pre = new Image();
 // which queue this page is working: 'subject' is the ruler entry 14 grows,
 // 'notpix' is entry 13's review band. One view, because the keystrokes are
 // the same ones and the phone is the same phone.
@@ -1378,110 +1488,157 @@ const shotSrc = it => '/f/' + it.id + (useClean ? '?clean=1' : '');
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
                      clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
+const shuffle = a => a.sort(() => Math.random() - 0.5);
+
+// Every question this image still has no verdict for. `answered` is what the
+// server already holds, so a repeat never asks the same thing twice - not even
+// across sessions, which is what lets the queue hand back a part-judged image.
+function questions(it) {
+  const a = it.answered, judged = p => p.models.some(m => m in a);
+  // the notpix band asks one thing only: see label_save, a caption verdict
+  // drawn worst-score-first would poison the subject ruler.
+  if (QMODE === 'notpix')
+    return [{ it: it, kind: 'medium' }];
+  // the fourth question, and the only one that is typed: every proposal about
+  // this image has been called wrong, so nothing on it says what it is. It is
+  // asked *after* the caption cards, never instead of them - a subject typed
+  // while some proposal is still unjudged is a guess about what the rest said.
+  const allwrong = it.props.length && it.props.every(p => judged(p)
+                     && p.models.every(m => a[m] === 0));
+  const qs = shuffle([].concat(
+    it.medium ? [] : [{ kind: 'medium' }],
+    it.props.filter(p => !judged(p)).map(p => ({ kind: 'caption', p: p })),
+    it.tags.filter(t => !('tag:' + t in a)).map(t => ({ kind: 'tag', t: t })),
+    allwrong && !it.gt ? [{ kind: 'subject' }] : []));
+  return qs.map(x => Object.assign({ it: it }, x));
+}
 
 async function fill() {
   if (Q.length > 3) return;
   const r = await fetch('/label/queue.json?n=12&q=' + QMODE
                         + '&skip=' + skipped.join(','));
-  const got = await r.json();
-  const have = new Set(Q.map(i => i.id));
-  Q.push(...got.filter(i => !have.has(i.id)));
+  const have = new Set(Q.concat(later).map(c => c.it.id));
+  for (const it of await r.json()) {
+    if (have.has(it.id)) continue;
+    const qs = questions(it);
+    if (qs.length) Q.push(qs.shift());
+    later.push(...qs);
+  }
+  // the repeats, mixed into the deck rather than queued behind every new image
+  // - but only once `later` is genuinely backed up. Splicing them in eagerly
+  // put the same image back four or five cards on, which reads as a queue
+  // stuck on one image however different the question is.
+  while (later.length > 40)
+    Q.splice(1 + Math.floor(Math.random() * Q.length), 0,
+             later.splice(Math.floor(Math.random() * later.length), 1)[0]);
+  // render() is what reads Q[0], and commit() calls it *before* awaiting the
+  // save - so a queue that drained to empty while a fetch was in flight showed
+  // "queue empty" over a full deck, and stayed there until a reload.
+  if (!cur && Q.length) render();
 }
+
+// label, the thing being asked about, who proposed it
+const ASK = {
+  caption: c => ['does this describe the image?',
+                 '&ldquo;' + esc(c.p.text) + '&rdquo;', c.p.models.join(' &middot; ')],
+  tag: c => ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
+  medium: c => ['what is this image?', '', ''],
+  subject: c => ['every caption here was wrong &mdash; what is it?', '',
+                 'a few words; this becomes the ground truth a future '
+                 + 'captioner is scored against'],
+};
+
+// the two questions answered by yes or no; the other two carry their own answer
+const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag');
 
 function render() {
   cur = Q[0];
-  if (!cur) { $('#side').innerHTML = '<h3>queue empty</h3><p>' + (QMODE === 'notpix'
+  $('#classes').hidden = !cur || cur.kind !== 'medium';
+  $('#write').hidden = !cur || cur.kind !== 'subject';
+  document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
+  if (!cur) {
+    $('#shot').removeAttribute('src');
+    $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : 'Nothing left that has a third caption to judge. Let the captioner '
-        + 'pass run, then reload.'); return; }
-  wrong.clear();
-  $('#shot').src = shotSrc(cur);
-  $('#meta').innerHTML = '<a href="/i/' + cur.id + '" target="_blank">#' + cur.id
-    + '</a> &middot; ' + cur.source + ' &middot; ' + cur.size;
-  $('#props').innerHTML = cur.props.map((p, i) =>
-    '<div class="p" data-i="' + i + '"><span class="k">' + (i + 1) + '</span><span>'
-    + '<b>' + p.models.join(' &middot; ') + '</b><span class="t">'
-    + esc(p.text).replace(/[A-Za-z][A-Za-z0-9\-\']*/g, w => '<span class="w">' + w + '</span>')
-    + '</span></span><span class="more"></span></div>').join('');
-  klass = cur.medium || '';
-  badtags.clear();
-  $('#classes').innerHTML = MEDIA.map(m =>
-    '<span class="chip' + (m === klass ? ' on' : '') + '" data-class="' + m + '">'
-    + esc(m) + '</span>').join('');
-  // no tag chips in the notpix queue: see label_save, the band is the wrong
-  // sample to assert a tagger correct from.
-  $('#tagwrap').hidden = QMODE === 'notpix' || !cur.tags.length;
-  $('#tags').innerHTML = cur.tags.map(t =>
-    '<span class="chip" data-tag="' + esc(t) + '">' + esc(t) + '</span>').join('');
-  $('#subj').value = '';
-  requestAnimationFrame(reclip);
-  compose(false);
-  hint();
-  if (Q[1]) pre.src = shotSrc(Q[1]);   // the next image, decoded already
+        + 'pass run, then reload.') + '</p>';
+    return;
+  }
+  const a = ASK[cur.kind](cur);
+  $('#shot').src = shotSrc(cur.it);
+  $('#meta').innerHTML = '<a href="/i/' + cur.it.id + '" target="_blank">#' + cur.it.id
+    + '</a> &middot; ' + cur.it.source + ' &middot; ' + cur.it.size;
+  $('#ask').innerHTML = '<div class="chiplab">' + a[0] + '</div>'
+    + (a[1] ? '<div class="q">' + a[1] + '</div>' : '')
+    + (a[2] ? '<div class="sub">' + a[2] + '</div>' : '');
+  if (cur.kind === 'subject') { $('#subj').value = ''; $('#subj').focus(); }
+  if (cur.kind === 'medium')
+    $('#classes').innerHTML = MEDIA.map((m, i) =>
+      '<span class="chip" data-class="' + esc(m) + '"><small>'
+      + (i + 1) + '</small>' + esc(m) + '</span>').join('');
+  if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
 }
 
-// Which cards are cut, and so need their opener. Measured rather than
-// guessed, and measured again on every event that rewraps the text: reading it
-// once inside render() reported three-line cards that later wrapped to five,
-// so the longest captions were the only ones that ever got the chip.
-function reclip() {
-  document.querySelectorAll('.p .t').forEach(
-    t => t.closest('.p').classList.toggle('clip', t.scrollHeight > t.clientHeight + 2));
+// One answer, in the shape label_save already takes: a caption question is a
+// verdict on the models behind that one line, a tag question is one tag chip,
+// a class question is the single value `human_medium` holds.
+function payload(c, ans) {
+  const b = { id: c.it.id, mode: QMODE, shown: [], wrong: [], tags: [],
+              badtags: [], text: '' };
+  if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
+  else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
+  else if (c.kind === 'subject') b.text = ans;   // written as gt-human
+  else b.medium = ans;      // label_save settles is_pixel_art from it
+  return b;
 }
-addEventListener('resize', reclip);
-addEventListener('load', reclip);
+// what undo has to take back. 'gt-human' is not a verdict row at all - it is
+// the caption the subject card wrote - and label_undo knows that.
+const written = c => c.kind === 'caption' ? c.p.models
+                   : c.kind === 'tag' ? ['tag:' + c.t]
+                   : c.kind === 'subject' ? ['gt-human'] : ['is_pixel_art'];
 
-// Tapping a caption means "this one is wrong"; tapping a *word* means "that is
-// the subject". Both are the same pixel, so the second only exists while a
-// subject is being written - which on a phone is the only way to have both.
-function compose(on) {
-  document.body.classList.toggle('compose', on);
-  if (on) $('#subj').focus();
-}
-
-function hint() {
-  const all = cur && wrong.size === cur.props.length;
-  $('#hint').innerHTML = all
-    ? '<b>every proposal wrong</b> — type the subject, or tap the right words above.'
-    : (wrong.size ? wrong.size + ' marked wrong — ' : '')
-      + 'accept keeps the rest (<kbd>enter</kbd>, the button, or swipe right).';
-  if (all) compose(true);
+function bar() {
+  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  $('#bar').innerHTML = sess + ' answered &middot; ' + rate + '/min &middot; '
+    + 'streak <b>' + streak + '</b>' + (best > streak ? ' (best ' + best + ')' : '');
 }
 
-function mark(i) {
-  wrong.has(i) ? wrong.delete(i) : wrong.add(i);
-  $('.p[data-i="' + i + '"]').classList.toggle('bad', wrong.has(i));
-  hint();
-}
-const models = ps => ps.reduce((a, p) => a.concat(p.models), []);
-
-async function commit(extra) {
-  if (!cur) return;
-  const text = $('#subj').value.trim();
-  // every proposal wrong and nothing typed is not a verdict, it is an image
-  // with no label at all - which is the one thing this queue must not produce.
-  if (QMODE !== 'notpix' && !text && !extra
-      && wrong.size === cur.props.length) { hint(); return; }
-  const body = Object.assign(
-    { id: cur.id, mode: QMODE, shown: models(cur.props), text, medium: klass,
-      tags: QMODE === 'notpix' ? [] : cur.tags, badtags: [...badtags],
-      wrong: models([...wrong].map(i => cur.props[i])) }, extra || {});
-  last = cur.id; Q.shift(); sess++; t0 = t0 || Date.now();
-  render();
-  // fill() only *after* the verdict is written: the queue is "images with no
-  // verdict row", so topping up first hands back the image just judged and it
-  // comes round again a few cards later. render() is already done, so the wait
-  // is invisible - there are ~11 cards left to work through.
-  await fetch('/label/save', { method: 'POST', body: JSON.stringify(body) });
+async function commit(ans) {
+  // a class or subject question carries its own answer; yes/no is not one, and
+  // `enter` reaches here from the keyboard whatever card is up.
+  if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
+  if (cur.kind === 'subject' && !(ans = ans.trim()))
+    return toast('type what it is — that is the whole card');
+  const c = cur;
+  last = { id: c.it.id, models: written(c) };
+  written(c).forEach(m => { c.it.answered[m] = 1; });
+  if (c.kind === 'medium') c.it.medium = ans;
+  if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
+  Q.shift(); sess++; streak++; best = Math.max(best, streak);
+  t0 = t0 || Date.now();
+  render(); bar();
+  // fill() only *after* the verdict is written: the queue is "images with a
+  // question left", so topping up first hands back the image just judged.
+  // The response is checked, because the card is already gone: a 500 or a
+  // dropped LAN used to lose the verdict silently and the image came back a
+  // session later looking like a queue that repeats itself.
+  const r = await fetch('/label/save', { method: 'POST', body: JSON.stringify(payload(c, ans)) })
+                  .catch(() => null);
+  if (!r || !r.ok) {
+    Q.push(c); last = null; sess--; streak = 0; bar();   // the back: cur is Q[0]
+    toast('save failed — put back in the queue');
+    if (!cur) render();
+    return;
+  }
   fill();
-  tally();
+  // the tally is a bench pass plus the notpix precision table, so it is not
+  // worth a round trip per keystroke at 30+ answers a minute
+  if (sess % 5 === 0) tally();
 }
 
 async function tally() {
   const s = await (await fetch('/label/stats.json')).json();
-  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
-  $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
-    + s.images.toLocaleString() + ' judged · ' + s.gt.toLocaleString() + ' subjects';
+  $('#judged').textContent = s.images.toLocaleString() + ' images judged';
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
   $('#tally').innerHTML = (QMODE === 'notpix'
@@ -1495,32 +1652,37 @@ async function tally() {
   ).concat(s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
+const drop = id => {                        // every card of one image, gone
+  Q = Q.filter(c => c.it.id !== id);
+  later = later.filter(c => c.it.id !== id);
+};
+
 // One table, two input methods: every key and every button names an action
 // here, so the phone cannot drift from the keyboard.
 const ACT = {
-  accept: () => commit(),
-  allwrong: () => {                          // twice takes it back
-    const all = wrong.size === cur.props.length;
-    cur.props.forEach((p, i) => { if (all === wrong.has(i)) mark(i); });
-  },
-  edit: () => compose(true),
-  skip: () => { skipped.push(cur.id); Q.shift(); render(); fill(); },
-  notpix: () => { toast('marked: not pixel art'); commit({ notpix: true }); },
+  yes: () => commit(true),
+  no: () => commit(false),
+  write: () => commit($('#subj').value),
+  skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
+                           bar(); render(); fill(); } },
   // the one action here that takes a row out of the corpus, and on a phone it
   // sits a thumb-width from `skip` - hence the confirm the keyboard also gets.
   retire: () => {
-    if (!cur || !confirm('Reject #' + cur.id + ' as manual_review?')) return;
-    fetch('/reject?id=' + cur.id, { method: 'POST' })      // same ordering as commit()
+    if (!cur || !confirm('Reject #' + cur.it.id + ' as manual_review?')) return;
+    const id = cur.it.id;
+    fetch('/reject?id=' + id, { method: 'POST' })          // same ordering as commit()
       .then(() => { toast('rejected: manual_review — `pad restore` reverses it');
                     fill(); });
-    Q.shift(); render();
+    drop(id); render();
   },
   undo: () => {
     if (!last) return toast('nothing to undo');
-    fetch('/label/undo', { method: 'POST', body: JSON.stringify({ id: last }) })
-      .then(() => { toast('undone'); sess = Math.max(0, sess - 1); tally(); });
-    fetch('/label/queue.json?n=1&q=' + QMODE + '&only=' + last).then(r => r.json())
-      .then(it => { Q.unshift(...it); last = null; render(); });
+    const u = last; last = null;
+    fetch('/label/undo', { method: 'POST', body: JSON.stringify(u) })
+      .then(() => { toast('undone'); sess = Math.max(0, sess - 1); streak = 0;
+                    bar(); tally(); });
+    fetch('/label/queue.json?n=1&q=' + QMODE + '&only=' + u.id).then(r => r.json())
+      .then(it => { if (it[0]) Q.unshift(...questions(it[0]).slice(0, 1)); render(); });
   },
 };
 
@@ -1530,48 +1692,32 @@ document.addEventListener('click', e => {
     useClean = w2.dataset.src === 'clean';
     document.querySelectorAll('#which [data-src]').forEach(
       x => x.classList.toggle('on', x === w2));
-    if (cur) $('#shot').src = shotSrc(cur);
+    if (cur) $('#shot').src = shotSrc(cur.it);
     return;
   }
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
   const c = e.target.closest('[data-class]');
-  if (c) {                                    // pick one, or unpick it
-    klass = klass === c.dataset.class ? '' : c.dataset.class;
-    document.querySelectorAll('[data-class]').forEach(
-      x => x.classList.toggle('on', x.dataset.class === klass));
-    return hint();
-  }
-  const tg = e.target.closest('[data-tag]');
-  if (tg) {
-    const t = tg.dataset.tag;
-    badtags.has(t) ? badtags.delete(t) : badtags.add(t);
-    return tg.classList.toggle('bad', badtags.has(t));
-  }
-  const w = document.body.classList.contains('compose') && e.target.closest('.w');
-  if (w) { const s = $('#subj'); s.value = (s.value + ' ' + w.textContent).trim();
-           return s.focus(); }
-  const p = e.target.closest('.p');
-  if (!p) return;
-  if (e.target.closest('.more')) return p.classList.toggle('open');
-  mark(+p.dataset.i);
+  if (c) return commit(c.dataset.class);     // a class chip *is* the answer
 });
-$('#subj').addEventListener('focus', () => compose(true));
 
 document.addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  const typing = document.activeElement === $('#subj');
-  if (e.key === 'Enter') { e.preventDefault(); $('#subj').blur(); return commit(); }
-  if (typing) { if (e.key === 'Escape') $('#subj').blur(); return; }
-  if (!cur) return;
-  if (e.key >= '1' && e.key <= '9' && cur.props[+e.key - 1]) return mark(+e.key - 1);
+  if (e.metaKey || e.ctrlKey || e.altKey || !cur) return;
+  // the subject card is the only one with a text field, and while it has the
+  // focus every letter belongs to it - `s` must not skip the card being typed
+  if (document.activeElement === $('#subj')) {
+    if (e.key === 'Enter') { e.preventDefault(); ACT.write(); }
+    else if (e.key === 'Escape') $('#subj').blur();
+    return;
+  }
+  if (cur.kind === 'medium' && e.key >= '1' && e.key <= '9' && MEDIA[+e.key - 1])
+    return commit(MEDIA[+e.key - 1]);
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 
-// The deck: a swipe on the image decides, a tap on the list below marks. Only
-// the image drags, so the captions still scroll - which is why the gesture is
-// not on the document, and why a mostly-vertical move hands control straight
-// back to the browser.
+// The deck: swipe the image right for yes, left for no. Only the image drags,
+// so the page still scrolls - which is why the gesture is not on the document,
+// and why a mostly-vertical move hands control straight back to the browser.
 const pane = $('#pane'), ghost = $('#ghost');
 let sx = 0, sy = 0, live = false;
 const THROW = 65;
@@ -1585,6 +1731,7 @@ function slide(dx) {
 }
 
 pane.addEventListener('touchstart', e => {
+  if (!isYesNo(cur)) return;                 // those questions have no yes
   sx = e.touches[0].clientX; sy = e.touches[0].clientY; live = true;
 }, { passive: true });
 
@@ -1601,11 +1748,11 @@ pane.addEventListener('touchend', e => {
   live = false;
   const dx = e.changedTouches[0].clientX - sx;
   slide(0);
-  if (dx > THROW) ACT.accept();
-  else if (dx < -THROW) ACT.allwrong();
+  if (dx > THROW) ACT.yes();
+  else if (dx < -THROW) ACT.no();
 }, { passive: true });
 
-fill().then(() => { render(); tally(); });
+fill().then(() => { render(); bar(); tally(); });
 """
 
 
@@ -1614,13 +1761,11 @@ fill().then(() => { render(); tally(); });
 # this, so a phone cannot end up with fewer actions than a desktop - which is
 # what "nothing hidden behind a keypress" means here.
 ACTIONS = [
-    ("edit", "e", "write subject", 0, ""),
-    ("notpix", "n", "not pixel art", 0, "danger"),
     ("skip", "s", "skip", 0, ""),
     ("retire", "shift+X", "reject", 0, "danger"),
     ("undo", "u", "undo", 0, ""),
-    ("allwrong", "a", "&#10005;&nbsp; all wrong", 1, "big no"),
-    ("accept", "enter", "&#10003;&nbsp; accept", 1, "big yes"),
+    ("no", "n", "&#10005;&nbsp; No", 1, "big no yesno"),
+    ("yes", "y", "&#10003;&nbsp; Yes", 1, "big yes yesno"),
 ]
 
 
@@ -1631,10 +1776,10 @@ def label_view(mode="subject"):
     from .attrs import MEDIA
     media = json.dumps(MEDIA)
     here = "/label?q=notpix" if mode == "notpix" else "/label"
-    # `enter` is handled with the text field and `/` is a second way to reach
-    # `edit`; everything else is exactly the key printed on its button.
-    keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS
-                       if k != "enter"} | {"/": "edit"})
+    # `enter` is a second way to say yes; everything else is exactly the key
+    # printed on its button.
+    keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS}
+                      | {"Enter": "yes"})
     rows = ""
     for r in (0, 1):
         btns = "".join(
@@ -1659,34 +1804,32 @@ def label_view(mode="subject"):
   <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>
   <div class="side" id="side">
     <div class="sub" id="meta"></div>
-    <div class="chiplab">what is this image?</div>
-    <div class="chips" id="classes"></div>
-    <div id="props"></div>
-    <div id="tagwrap" hidden>
-      <div class="chiplab">wd-tagger &mdash; tap the wrong ones</div>
-      <div class="chips" id="tags"></div>
-    </div>
-    <div id="hint"></div>
-    <input id="subj" placeholder="subject — only needed when every proposal is wrong"
-           autocomplete="off" autocapitalize="off" spellcheck="false"
-           enterkeyhint="done" inputmode="text">
+    <div id="ask"></div>
+    <div class="chips" id="classes" hidden></div>
+    <div id="write" hidden><input id="subj" placeholder="what is it? e.g. a knight with a red shield"
+      autocomplete="off" autocapitalize="off" spellcheck="false"
+      enterkeyhint="done" inputmode="text">
+      <button data-act="write">save subject <small>enter</small></button></div>
     <div class="actbar">{rows}</div>
+    <div class="sub" id="judged"></div>
     <details>
       <summary>how this queue is scored</summary>
-      <p class="hint">Tap a caption to call it <em>wrong</em>; the ones left
-      alone are right. <kbd>1</kbd>&hellip;<kbd>9</kbd> do the same from a
-      keyboard, and every button above names its key. On a phone, swipe the
-      image right to accept and left to mark everything wrong.</p>
+      <p class="hint">One image, one question, one answer &mdash;
+      <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
+      and left for no. The class question is answered by its chip
+      (<kbd>1</kbd>&hellip;<kbd>9</kbd>). Images come back later carrying a
+      different question, so every field fills in without any card asking for
+      more than one decision. An image whose every caption you rejected comes
+      back once more asking you to type what it is &mdash; nothing else on it
+      says, and that typed line is what a future captioner is scored
+      against.</p>
       <p class="hint">The class is a label, never a filter: a photograph here
       becomes a labelled photograph, not a deleted one, and <code>attrs</code>
-      is handed the answer instead of guessing it. Tag chips are
-      untouched-is-right, so a row costs a tap only where the tagger is wrong
-      &mdash; which is the per-tag precision nothing has ever measured.</p>
+      is handed the answer instead of guessing it. A tag question is per-tag
+      precision, which nothing else measures.</p>
       <p class="hint">Verdicts are per caption, so a captioner's accuracy here
       is measured directly instead of through <code>subject_hit</code>'s word
-      match, and caption length cannot buy it a point. A typed subject is what
-      a <em>future</em> captioner gets scored against, which is why the
-      all-wrong case insists on one.</p>
+      match, and caption length cannot buy it a point.</p>
     </details>
     <table id="tally" class="tbl"></table>
   </div>
@@ -1695,7 +1838,6 @@ def label_view(mode="subject"):
 const KEYS = {keys};
 {LABEL_JS}</script>"""
     return shell("pad label", here, body, {"q": [mode]}, cls="label")
-
 
 # --------------------------------------------------------- pair review
 #
@@ -1726,10 +1868,18 @@ def pair_queue():
     # the exact test answers a question nobody asked.
     gone = [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
-            for r in q("SELECT r.path, i.id, i.path FROM rejects r JOIN images i"
-                       "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
-                       " WHERE r.reason LIKE 'duplicate of %'"
-                       " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?",
+            # round-robin over the keeper, not straight down the hash order:
+            # one keeper can have 34 duplicates, and they came out consecutive,
+            # so the page showed the same left-hand image for a page and a half
+            # and read as a queue that had stopped moving.
+            for r in q("WITH p AS (SELECT r.path, i.id, i.path ipath,"
+                       "   ROW_NUMBER() OVER (PARTITION BY i.id"
+                       "     ORDER BY r.path) rn,"
+                       "   (i.id * 2654435761) % 1000003 h"
+                       "  FROM rejects r JOIN images i"
+                       "    ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+                       "  WHERE r.reason LIKE 'duplicate of %')"
+                       " SELECT path, id, ipath FROM p ORDER BY rn, h LIMIT ?",
                        (PAIR_N,))]
     # interleaved, not concatenated: a session that only ever reaches the top of
     # one list measures one side of the boundary and calls it the boundary.
@@ -1746,10 +1896,23 @@ def pair_items(n=8, skip=()):
 
     db = dbmod.connect()
     done = dupmod.judged(db)
+    queue = pair_queue()
+    # `reject both` records no verdict, so `done` cannot hide what it retired -
+    # and the queue itself is cached for the life of the process. What it does
+    # do is delete the images row, so liveness of the ids is the check: it
+    # covers a pair retired from any other view too, and it is one query.
+    # Not by path: `apath` is the *cleaned* file and `rejects` keys on the
+    # original, so a repaired image would never match itself.
+    ids = tuple({i for it in queue for i in (it["a"], it["b"]) if i})
+    live = {r[0] for r in db.execute(
+        "SELECT id FROM images WHERE id IN (%s)" % ",".join("?" * len(ids)),
+        ids)} if ids else set()
     out = []
-    for it in pair_queue():
+    for it in queue:
         key = tuple(sorted((it["apath"], it["bpath"])))
         if key in done or key in skip or len(out) >= n:
+            continue
+        if any(i not in live for i in (it["a"], it["b"]) if i):
             continue
         kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
         out.append({**it, "auto": kind, "dpix": dpix, "dalpha": dalpha,
@@ -1774,7 +1937,17 @@ def pair_save(d):
     from . import dupes as dupmod
 
     a, b = d["key"].split("|")
-    dupmod.judge(dbmod.connect(), a, b, d["kind"], d.get("auto"))
+    if d["kind"] == "reject":
+        # deliberately writes no pair_verdicts row: that matrix scores what
+        # `variants.relation()` said about a pair, and "neither of these is
+        # worth keeping" is not an answer to the question it asks. A retired
+        # image drops out of the queue on its own - `retire` deletes the dupes
+        # rows, and the retired half of the queue joins through `images`.
+        for id_ in d.get("ids") or ():
+            reject_image(int(id_))
+        return True
+    with writer() as db:
+        dupmod.judge(db, a, b, d["kind"], d.get("auto"))
     return True
 
 
@@ -1857,17 +2030,33 @@ async function tally() {
   $('#calnote').innerHTML = s.cal.note || '';
 }
 
+async function rejectBoth() {
+  if (!cur) return;
+  const ids = [cur.a, cur.b].filter(x => x);   // a retired side has no id
+  const body = { key: cur.key, kind: 'reject', ids: ids };
+  skipped.push(cur.key); Q.shift(); render();
+  await fetch('/pairs/save', { method: 'POST', body: JSON.stringify(body) });
+  toast('retired ' + ids.map(i => '#' + i).join(' + ')
+        + ' \u2014 `pad restore --reason manual_review` reverses it');
+  fill();
+}
+
 const KEYS = { c: 'copy', r: 'recolour', f: 'frame', d: 'different' };
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-kind]');
   if (b) { e.preventDefault(); return commit(b.dataset.kind); }
   const s = e.target.closest('[data-act="skip"]');
   if (s) { e.preventDefault(); skipped.push(cur.key); Q.shift(); render(); fill(); }
+  const x = e.target.closest('[data-act="reject"]');
+  if (x) { e.preventDefault(); return rejectBoth(); }
 });
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (KEYS[e.key]) { e.preventDefault(); return commit(KEYS[e.key]); }
   if (e.key === 's') { skipped.push(cur.key); Q.shift(); render(); fill(); }
+  // shift+X, not x: the other keys here are one keystroke away from each other
+  // and this is the only one that moves a file.
+  if (e.key === 'X') { e.preventDefault(); return rejectBoth(); }
 });
 fill().then(() => { render(); tally(); });
 """
@@ -1904,7 +2093,9 @@ def pairs_view(args):
   <div class="sub" id="meta"></div>
   <div id="auto" class="autoline"></div>
   <div class="actbar"><div class="row">{btns}</div>
-    <div class="row"><button data-act="skip">skip &middot; s</button></div></div>
+    <div class="row"><button data-act="skip">skip &middot; s</button>
+      <button data-act="reject" class="danger">reject both &middot; shift+X
+        <small>neither is worth keeping</small></button></div></div>
 </div>
 <details open>
   <summary>does the exact test agree with you?</summary>
@@ -1920,7 +2111,10 @@ def pairs_view(args):
   colours &mdash; the best positive pair the embedder fine-tune will ever get,
   and a different answer to the colour half of what <code>attrs</code>
   conditions on. Retiring one is one stage deleting another stage's training
-  data. Nothing on this page moves or retires anything; it measures.</p>
+  data. The relation buttons move nothing; they measure. <b>reject both</b> is
+  the exception, and it is a judgement about the art rather than the pair -
+  both images go to <code>rejects</code> under <code>manual_review</code>,
+  which <code>pad restore</code> reverses.</p>
 </details>
 <script>{PAIR_JS}</script>"""
     return shell("pad pairs", "/pairs", body, args, cls="label")

@@ -306,55 +306,33 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
   justify-content: center; font: bold 84px system-ui; opacity: 0;
   pointer-events: none; text-shadow: 0 2px 14px #000; }
 .side { flex: 1 1 380px; min-width: 320px; max-width: 46em; }
-.p { position: relative; display: flex; gap: 9px; background: var(--panel);
-  border: 1px solid var(--line); border-left: 3px solid var(--good);
-  border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; cursor: pointer;
-  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.p.bad { border-left-color: var(--bad); color: var(--dim); }
-.p.bad .t { text-decoration: line-through; }
-.p .k { flex: 0 0 auto; width: 18px; height: 18px; line-height: 18px;
-  text-align: center; border-radius: 4px; background: var(--panel2);
-  color: var(--dim); font: 11px ui-monospace, monospace; }
-.p.bad .k { background: var(--bad); color: var(--bg); }
-.p b { color: var(--dim); font-weight: 400; font-size: .78rem; }
-/* 44em is about 30 lines at phone width, and the 99.9th percentile caption in
-   the store is 982 characters - roughly 25. So the cut is for the genuine
-   monster only (the longest is 1,275) and everything else reads in full.
-   A caption is not always words: 8.7k florence2 rows carry a 121-character
-   <pad> run, and any url in a post title is unbreakable too - without the
-   wrap one of them widens the card past the viewport. */
-.p .t { display: block; max-height: 44em; overflow: hidden; overflow-wrap: anywhere; }
-/* A cut with no mark reads as a caption that simply ended there. */
-.p.clip .t { -webkit-mask-image: linear-gradient(#000 62%, transparent);
-             mask-image: linear-gradient(#000 62%, transparent); }
-.p.open .t { max-height: none; -webkit-mask-image: none; mask-image: none; }
-/* the cut needs a way past it that is not the tap that marks the caption
-   wrong - on a phone those are the same pixel, so the opener is its own
-   target, sized for a thumb. */
-.more { display: none; position: absolute; right: 4px; bottom: 2px;
-  padding: 5px 10px; border-radius: 6px; background: var(--panel2);
-  color: var(--dim); font-size: .75rem; touch-action: manipulation; }
-.p.clip .more, .p.open .more { display: block; }
-.more::after { content: 'more ⌄'; } .p.open .more::after { content: 'less ⌃'; }
-.w { border-radius: 3px; }
-body.compose .w:hover, body.compose .w:active { background: var(--accent);
-  color: var(--accent-ink); cursor: pointer; }
-#subj { width: 100%; font-size: 16px; margin: 4px 0 0; }
-/* One shape for both chip rows, two meanings, and the meanings are opposite:
-   a class chip is a pick (`on`), a tag chip is a rejection (`bad`). They are
-   told apart by colour and by a strike, never by position alone. */
+/* The question. One card asks one thing, so it is the largest text on the
+   page - the answer is a reflex, and a reflex should not need to hunt for what
+   it is answering. A caption is not always words: 8.7k florence2 rows carry a
+   121-character <pad> run, and any url in a post title is unbreakable too. */
+.q { font-size: 1.35rem; line-height: 1.35; margin: 2px 0 4px;
+     overflow-wrap: anywhere; }
+/* The class chips: nine of them, and tapping one *is* the answer - there is
+   no separate accept, so there is no `on` state to show either. */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
 .chips .chip { cursor: pointer; user-select: none; padding: 5px 11px;
                font-size: .85rem; }
 .chips .chip:hover { border-color: var(--accent); }
-.chips .chip.on { background: var(--accent); border-color: var(--accent);
-                  color: var(--accent-ink); font-weight: 600; }
-.chips .chip.bad { border-color: var(--bad); color: var(--bad);
-                   text-decoration: line-through; }
+.chips .chip small { color: var(--dim); font: 11px ui-monospace, monospace;
+                     margin-right: 6px; }
+/* The fourth question's field: the one card that asks for typing, shown only
+   where every proposal about the image was rejected. `:not([hidden])`, because
+   a display rule would otherwise beat the attribute and show it on every card.
+   16px is not a taste - anything smaller and iOS zooms the page on focus. */
+#write:not([hidden]) { display: flex; gap: 8px; margin: 2px 0 10px; }
+#subj { flex: 1; font-size: 16px; margin: 0; }
+#write button { width: auto; margin: 0; padding: 9px 14px; white-space: nowrap;
+  font-size: .9rem; border-radius: 8px; border: 1px solid var(--good);
+  background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good);
+  cursor: pointer; touch-action: manipulation; }
+#write button small { display: block; font-size: .65rem; color: var(--dim); }
 .chiplab { color: var(--dim); font-size: .7rem; letter-spacing: .04em;
            text-transform: uppercase; margin: 8px 0 3px; }
-#hint { color: var(--dim); font-size: .85rem; margin: 4px 0 10px; }
-#hint b { color: var(--warn); }
 #tally td { padding: 2px 10px 2px 0; font-size: .8rem; }
 .sub { color: var(--dim); font-size: .82rem; }
 
@@ -390,8 +368,6 @@ body.compose .w:hover, body.compose .w:active { background: var(--accent);
   #meta { margin-bottom: 6px; }
   #shot { width: 100%; height: 34vh; }
   .side { min-width: 0; width: 100%; max-width: none; }
-  .p { padding: 11px 12px; font-size: .95rem; }
-  .p .k { width: 22px; height: 22px; line-height: 22px; }
   /* a thumb, not a mouse: 34px is the smallest chip that is reliably hit */
   .chips .chip { padding: 8px 13px; font-size: .9rem; min-height: 34px; }
   main.label .actbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
