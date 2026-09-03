@@ -50,10 +50,10 @@ model size, the split that turned out to matter on the vision side.
 
 The vision captioner went the other way: it was running at 44% of its rate
 (§ 8), four requests in flight instead of one, and entry 0's slices got
-cheaper. `pxart` and `sprites-5class` are collected; `reddit:PixelArt` (252,867
-images, 38h at 111 img/min) is running now, and it is also what unblocks entry 8 - the tier
-rule needs a second opinion to corroborate against, and today only 1% of the
-corpus has one.
+cheaper. `pxart` and `sprites-5class` are collected; `reddit:PixelArt` is 18.6%
+done and **currently stopped**, with 30h of card left on it. It is also what
+unblocks entry 8 - the tier rule needs a second opinion to corroborate against,
+and 18.6% of one slice is not yet that.
 
 **Four experiments in a row were wrong about their inputs, not their models**
 (docs/measured.md § 2b, § 4d, § 4e): a judge that was a different model than
@@ -89,35 +89,11 @@ cosine >= 0.95 that phash never offers, which is not the "near zero" that would
 have retired the method.
 
 What is left of the audit is entry 9, and it moved the wrong way: the abort's
-repro no longer fires.
-
-## 9. The abort has no repro any more, and the report waits on one
-
-* **Status quo** — the crash is routed around (`raw_text` de-duplicates,
-  `pipeline._drain` gives the lane back after 8 failures) and, re-tested on
-  2026-09-03, **it no longer fires**: 65 requests of real corpus text in the
-  shape that crashed it, same build, same model, 0 aborts (docs/measured.md
-  § 11). The stderr capture is done, and it was not the `logLevel` change this
-  entry assumed: llama-swap logs no upstream output at any level, so it is a
-  wrapper script the `llama` macro points at, verified carrying stderr.
-* **Improvement** — an upstream bug report, once there is a repro that fires.
-  **Yardstick:** the report's own repro aborts on demand before it is filed.
-* **Code ready** — n/a. What is missing is not code, it is a crashing prompt:
-  the texts that crashed it on 2026-09-02 were never recorded, and today's
-  corpus no longer produces the shape often enough to find one by sampling.
-* **Time** — ten minutes to file, once something crashes again. Zero until then.
-
-**Do not file it as it stands.** A bug report whose repro does not reproduce is
-worse than none, and this crash has now had its conditions written down wrong
-twice: first `-np` and `-c 8192`, which were a coincidence, then "two
-near-identical long lines", which 65 prompts could not make fire. The de-
-duplication and `_drain` are right on their own terms and stay either way.
-
-**What to do instead is cheap and passive.** The capture is in place, so the
-next upstream death arrives with the stderr attached; keep the prompt that
-caused it. `attrs._ask` and `caption.llamaswap` both go through
-`util.urlopen_retry` now, so a death is survivable while it is being recorded.
-That is the only thing standing between this entry and a filable report.
+repro no longer fires, so there is nothing to file and nothing to work on. It
+is at the bottom of this file now - not because it is worth little, but because
+its numerator is unreachable until something crashes again. The capture that
+would make that crash answerable is in place, which is the whole of what can be
+done in advance.
 
 ## 14. The ruler is now the limiting instrument, not the models
 
@@ -183,17 +159,21 @@ in parallel with everything else on this list.
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
 * **Status quo** — 96% of the corpus carries florence2 and nothing else.
-  `pxart` and `sprites-5class` are recaptioned; `reddit:PixelArt` (252,867
-  images) is running at ~113 img/min, eta 36h.
+  `pxart` and `sprites-5class` are recaptioned; `reddit:PixelArt` is **47,073
+  of 252,866 (18.6%) and not running** — the job was stopped deliberately at
+  01:07 on 2026-09-03, not lost. 205,793 rows left, 30h at the measured
+  113 img/min.
 * **Improvement** — the largest measured gain anywhere on this list: qwen3-vl
   beats florence2 by **+0.131, CI [+0.086, +0.177]** against a 2-sigma floor of
   0.041, concentrated in known slices. It is also what unblocks entry 8, taking
   the corpus from 1% second opinions to 37%. **Yardstick:** subj@12 on the
   `opus` set, per source, before and after.
-* **Code ready** — yes, and running. Backend written, model configured,
-  `caption.run` resumable, slices chosen and two of them collected.
-* **Time** — ~36h of card for the slice in flight, days for the rest, spent a
-  slice at a time and interruptible by construction.
+* **Code ready** — yes. Backend written, model configured, `caption.run`
+  resumable (it resumes at 47,073 with no argument but the same `--where`),
+  slices chosen and two of them collected.
+* **Time** — 30h of card to finish the slice, days for the rest, spent a slice
+  at a time and interruptible by construction. It wants the card to itself:
+  restarting it means stopping `pad run` first.
 
 The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
 that matches the subject word instead of asking a text embedder, and a 12-word
@@ -246,9 +226,11 @@ instead of `prepare()`'s 2048 — 87.3 → 132.1 img/min on the labelled
 `reddit:PixelArt` rows for the same subject accuracy (0.444 either way; 512
 loses it, at 0.389).
 
-What is left is `reddit:PixelArt` (252,867, 0.39 → 0.61), **running at a
-measured 113 img/min, eta 36h** rather than 108 — those rows at least have
-titles, so they are the least starved.
+What is left is `reddit:PixelArt` (0.39 → 0.61) at **113 img/min measured**
+rather than 108 — those rows at least have titles, so they are the least
+starved. 47,073 of them are done and the remaining 205,793 are 30 hours.
+Nothing is lost by it being down; `caption.run` is resumable, and the only
+mistake is leaving it down while the card is idle.
 
 **It died once at 10,334 images and the cause was ours, not the model's.** The
 upstream llama.cpp under llama-swap exited (19:21:58, `<qwen3-vl> upstream
@@ -714,6 +696,34 @@ Once `emb_pixel` sharpens the filter, mine (image, caption) pairs at scale and
 fine-tune Florence-2 on them. Deliberately second: filtering with an
 out-of-domain judge would bake today's errors into the next model. Each round
 is measurable on a held-out GT slice.
+
+## 9. The abort has no repro any more, and the report waits on one
+
+* **Status quo** — the crash is routed around (`raw_text` de-duplicates,
+  `pipeline._drain` gives the lane back after 8 failures) and, re-tested on
+  2026-09-03, **it no longer fires**: 65 requests of real corpus text in the
+  shape that crashed it, same build, same model, 0 aborts (docs/measured.md
+  § 11). The stderr capture is done, and it was not the `logLevel` change this
+  entry assumed: llama-swap logs no upstream output at any level, so it is a
+  wrapper script the `llama` macro points at, verified carrying stderr.
+* **Improvement** — an upstream bug report, once there is a repro that fires.
+  **Yardstick:** the report's own repro aborts on demand before it is filed.
+* **Code ready** — n/a. What is missing is not code, it is a crashing prompt:
+  the texts that crashed it on 2026-09-02 were never recorded, and today's
+  corpus no longer produces the shape often enough to find one by sampling.
+* **Time** — ten minutes to file, once something crashes again. Zero until then.
+
+**Do not file it as it stands.** A bug report whose repro does not reproduce is
+worse than none, and this crash has now had its conditions written down wrong
+twice: first `-np` and `-c 8192`, which were a coincidence, then "two
+near-identical long lines", which 65 prompts could not make fire. The de-
+duplication and `_drain` are right on their own terms and stay either way.
+
+**What to do instead is cheap and passive.** The capture is in place, so the
+next upstream death arrives with the stderr attached; keep the prompt that
+caused it. `attrs._ask` and `caption.llamaswap` both go through
+`util.urlopen_retry` now, so a death is survivable while it is being recorded.
+That is the only thing standing between this entry and a filable report.
 
 ## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
 
