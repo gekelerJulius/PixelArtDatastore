@@ -90,6 +90,9 @@ def cmd_reject(db, args):
 
 def add_restore(p):
     p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
+    p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
+                                      " `pad variants --audit` decided the file"
+                                      " actually was (e.g. 'recolour%%')")
 
 
 def cmd_restore(db, args):
@@ -97,7 +100,7 @@ def cmd_restore(db, args):
     from . import ingest
 
     back = gone = 0
-    for path, id_ in ingest.restore(db, args.reason):
+    for path, id_ in ingest.restore(db, args.reason, args.relation):
         back += id_ is not None
         gone += id_ is None
         print(f"  {'ok ' if id_ else '!! '} {path}", flush=True)
@@ -108,6 +111,9 @@ def add_variants(p):
     p.add_argument("--limit", type=int, help="stop after this many images")
     p.add_argument("--group", action="store_true",
                    help="only rebuild the groups from signatures already stored")
+    p.add_argument("--audit", action="store_true",
+                   help="instead: say what each already-retired duplicate"
+                        " actually was, against the row that kept it")
 
 
 def cmd_variants(db, args):
@@ -119,6 +125,15 @@ def cmd_variants(db, args):
     """
     from . import variants
 
+    if args.audit:
+        n = variants.audit(db, args.limit,
+                           progress=lambda k: print(f"\r  audited {k:,}   ",
+                                                    end="", flush=True))
+        print(f"\r{n:,} retirements audited        ")
+        total = sum(r[1] for r in variants.audit_summary(db))
+        for kind, k in variants.audit_summary(db):
+            print(f"   {k:7,} {k / max(total, 1):6.1%}  {kind}")
+        return
     if not args.group:
         n = variants.fill(db, args.limit,
                           progress=lambda k: print(f"\r  signed {k:,}   ", end="",

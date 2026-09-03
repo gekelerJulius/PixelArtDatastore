@@ -20,7 +20,11 @@ COLS = ("path sha256 source license added_at width height pixel_scale n_colors "
 
 
 def _reject(db, path, reason, source, meta, sha=None):
-    db.execute("INSERT OR REPLACE INTO rejects VALUES (?,?,?,?,?,?)",
+    # named, not positional: `rejects` has gained a column twice, and a bare
+    # VALUES list turns that into "7 columns but 6 values were supplied" on
+    # every rejection the store makes - which is the scraper's hot path.
+    db.execute("INSERT OR REPLACE INTO rejects (path, sha256, source, reason,"
+               " meta, at) VALUES (?,?,?,?,?,?)",
                (path, sha, source, reason, meta, time.time()))
     return None
 
@@ -97,14 +101,23 @@ def unusable(db, id_, why):
     return "retired"
 
 
-def restore(db, like="unreadable:%"):
+def restore(db, like="unreadable:%", relation=None):
     """Put rejected paths back through `add`. Yields (path, id_or_None).
 
     The inverse of `retire`, for when a rule was wrong: the rejects row is
     dropped first, so an image the current rules still dislike simply lands
     back in `rejects` with the reason it earns today.
+
+    `relation` filters on what `variants.audit` decided this file actually was,
+    as a SQL LIKE - `'copy'` for the ones the duplicate rule was right about,
+    and anything else for the ones it was not. Without it a
+    `--reason 'duplicate%'` run brings back the true copies too.
     """
-    for r in db.execute("SELECT * FROM rejects WHERE reason LIKE ?", (like,)).fetchall():
+    w, args = "reason LIKE ?", [like]
+    if relation:
+        w += " AND relation LIKE ?"
+        args.append(relation)
+    for r in db.execute(f"SELECT * FROM rejects WHERE {w}", args).fetchall():
         db.execute("DELETE FROM rejects WHERE path=?", (r["path"],))
         id_ = add(db, r["path"], r["source"] or "local", meta=r["meta"])
         db.commit()

@@ -191,6 +191,86 @@ def _unscale(A, B):
     return small, big[::k, ::k]
 
 
+# `duplicate of ` is 13 characters; the keeper's id follows it.
+DUPE_REASON = "duplicate of %"
+AUDIT_PENDING = (
+    "SELECT r.path, i.path FROM rejects r JOIN images i"
+    "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+    f" WHERE r.reason LIKE '{DUPE_REASON}' AND r.relation IS NULL")
+
+
+def audit(db, limit=None, progress=None):
+    """Say what each retired duplicate actually was, against the row that kept it.
+
+    `pad dupes --apply` decided this with a cosine that cannot tell a copy from
+    a recolour from a different sprite (see the module docstring), so the only
+    way to know what the rule took is to look at the files - which are all
+    still on disk, because nothing here is ever deleted. Resumable on
+    `rejects.relation`, and pure CPU.
+
+    A keeper that has itself since been retired leaves its row unjoinable and
+    therefore unauditable; those keep a NULL and are reported as a count rather
+    than being guessed at.
+    """
+    sql = AUDIT_PENDING + (f" LIMIT {int(limit)}" if limit else "")
+    rows = db.execute(sql).fetchall()
+    buf, done = [], 0
+
+    def one(r):
+        kind, dpix, _ = relation(r[1], r[0])
+        # the undecided half is recorded as what it is - a pair no test can
+        # name - with the number /pairs orders it by, rather than as a guess
+        return r[0], kind or (f"moved {dpix:.3f}" if dpix is not None else "")
+
+    for path, kind in tmap(one, rows, workers=6):
+        buf.append((kind, path))
+        if len(buf) >= CHUNK:
+            done += _flush_rejects(db, buf)
+            buf = []
+            if progress:
+                progress(done)
+    done += _flush_rejects(db, buf)
+    if progress:
+        progress(done)
+    return done
+
+
+def _flush_rejects(db, buf, tries=5):
+    import sqlite3
+    for attempt in range(tries):
+        try:
+            db.executemany("UPDATE rejects SET relation=? WHERE path=?", buf)
+            db.commit()
+            return len(buf)
+        except sqlite3.OperationalError:
+            if attempt == tries - 1:
+                raise
+            db.rollback()
+            time.sleep(2 ** attempt)
+    return 0
+
+
+def audit_summary(db):
+    """[(class, n)] over the retired duplicates, commonest first.
+
+    NULL is two different things and they must not be reported as one: a row
+    the pass has not reached yet, and a row whose keeper has itself since been
+    retired, which cannot be audited at all because there is nothing left to
+    compare it with.
+    """
+    rows = [(r[0], r[1]) for r in db.execute(
+        "SELECT CASE WHEN relation = '' THEN 'unreadable now'"
+        "            WHEN relation LIKE 'moved%' THEN 'no exact answer'"
+        "            ELSE relation END k, count(*)"
+        f" FROM rejects WHERE reason LIKE '{DUPE_REASON}'"
+        " AND relation IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]
+    pending = db.execute(f"SELECT count(*) FROM ({AUDIT_PENDING})").fetchone()[0]
+    null = db.execute("SELECT count(*) FROM rejects WHERE reason LIKE"
+                      f" '{DUPE_REASON}' AND relation IS NULL").fetchone()[0]
+    return rows + [("not audited yet", pending),
+                   ("unauditable: the keeper was itself retired", null - pending)]
+
+
 def relation(pa, pb):
     """The exact relation between two image files, or None when there is none.
 

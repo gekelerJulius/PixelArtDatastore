@@ -165,7 +165,14 @@ CREATE TABLE IF NOT EXISTS rejects (
     source  TEXT,
     reason  TEXT NOT NULL,
     meta    TEXT,
-    at      REAL NOT NULL
+    at      REAL NOT NULL,
+    -- `variants.audit`: for a 'duplicate of <id>' row, what this file actually
+    -- is to the image that displaced it. The retirement was decided by a
+    -- cosine that cannot tell a copy from a recolour, so this is the only way
+    -- to know what the rule took. NULL = not audited, '' = the file or its
+    -- keeper is gone, so the question cannot be answered and the row must
+    -- still leave the pending set.
+    relation TEXT
 );
 
 -- every url the scraper has already considered, so a re-run resumes instead of
@@ -269,6 +276,7 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 
 # Columns added after the first store was built. See the ALTER loop below.
 ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
+                 ("rejects", "relation TEXT"),
                  ("images", "human_medium TEXT"), ("images", "pix_sha TEXT"),
                  ("images", "shape_sha TEXT"), ("images", "variant_id INTEGER"),
                  ("dupes", "cos REAL"), ("images", "artist_text TEXT"),

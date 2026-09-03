@@ -521,41 +521,44 @@ of disk. So `images.human_medium` holds what a person said the image is,
 What is left: extend `NOT_PIXEL` with the classes the scrape exposed and re-run
 the § 4e yardstick. That is a GPU pass and a table, not a decision.
 
-## 16. The duplicate cut-off was set by eye and has retired 508,922 images
+## 16. Half the duplicate borderline is a recolour, which is data
 
-* **Status quo** — `dupes.VETO` is 0.99, calibrated by looking at pairs at
-  0.9/0.99/0.995/0.999 and by the fact that 99.4% of sha256 pairs (duplicates
-  by definition) sit at 0.995 and above. That is a sanity check, not a
-  precision number, and `pad dupes --apply` has retired **508,922 images**
-  against it. Nobody has ever counted how many of those were really
-  duplicates, and the review tab could not answer it: `--apply` deletes the
-  rows of every pair it retires, so everything at or above the cut-off is gone
-  and the default page was empty.
-* **Improvement** — precision of the cosine as a duplicate test, at each
-  candidate cut-off, from pairs a person has actually ruled on. **Yardstick:**
-  the lowest cut-off whose precision still holds, reported beside how many
-  real duplicates a higher one throws away — because precision alone always
-  argues for a cut so high it finds nothing. The interesting band is dense:
-  **1,003 dhash pairs sit above 0.9899** and 48,857 above 0.985, so an hour of
-  judging covers the decision rather than sampling it.
-* **Code ready** — the queue is **built**: `/dupes` now lists the strongest
-  surviving pairs, most similar first, with a **duplicate** / **different**
-  button per pair, and the panel above it is `dupes.calibration()` live as the
-  queue is worked. Verdicts go to `verdicts` as `dupe:<b>` on the lower id, so
-  they survive both `ingest.retire` and a `pad dupes` rebuild. What is not
-  written, deliberately: anything that moves the threshold on its own.
-  Changing it stays an edit to `dupes.VETO` plus an `--apply` run.
-* **Time** — an hour of judging, no card. Same shape as entries 13 and 14 and
-  it runs alongside them, but this one is about data already lost rather than
-  data still to label, which is why it sits above entry 2.
+* **Status quo** — `dupes.VETO` is 0.99, set by eye, and `pad dupes --apply`
+  has retired **508,922 images** against it. The cosine cannot tell what it is
+  cutting: copies, recolours, animation frames and different-sprites-from-one
+  -pack all sit at cos p50 **0.98980** and p10 0.98964, identical to five
+  places (docs/measured.md § 13). So the threshold only ever chose *how much*
+  to cut, never *what*.
+* **Improvement** — the relation instead of the score. `variants.py` decides
+  `copy` and `recolour` exactly (a recolour is a palette bijection; canonicalise
+  to a colour-index image and equal hashes are the equivalence class), which is
+  **49% of the band**, and groups them as `kind='variant'` instead of retiring
+  them. **Yardstick:** the confusion matrix in `/pairs` — the exact test's
+  answer against a person's. `copy` and `recolour` are proofs, so anything off
+  that diagonal is a bug; the `undecided` row is the real measurement, and the
+  only one labels can supply.
+* **Code ready** — **built**: `pad variants` (signatures + families, ~90 min of
+  CPU, no card), `pad variants --audit` (what each of the 508,922 actually
+  was), `/pairs` (four buttons, drawing from *both* sides of the boundary since
+  the retired half is reconstructed from `rejects`), and `pad restore --reason
+  'duplicate%' --relation ...` to bring back a class of them. Not written, and
+  deliberately: anything that moves `VETO` or retires on its own.
+* **Time** — the passes are CPU and already running. What is left is an hour of
+  judging the undecided half, and one decision about the restore.
 
-`dupes.suggest()` returns nothing until at least 20 pairs are judged: one pair
-at 0.999 is a precision of 1.000 and means nothing, and a number that looks
-decided is worse than a blank. The tab says so in words rather than printing it.
+**The decision the labels are for.** A recolour of a sword is a second (image,
+facets) pair with a different answer to the colour half of what `attrs`
+conditions on, and the best positive pair entry 1's embedder fine-tune will
+ever get — same content, maximal low-level difference, no labelling cost.
+Retiring one is one stage deleting another stage's training data. The
+over-weighting it causes is a *sampling* problem (draw one member per variant
+group per epoch, and pick the best-grounded member) which is fixable; a
+retirement is not.
 
-The other half of the question this can answer is which *method* to trust.
-dhash and phash disagree by 8.1M pairs (`logs/pad-job-dhash-vs-phash.log`), and
-they are judged through the same buttons, so the same verdicts score both.
+**The restore is the expensive half, and it is not automatic.** Bringing back
+the non-copies puts them back in every stage's pending set, and `attrs` is
+already 68 days behind (entry 8). The audit says how many; what to do about it
+is a judgement about the corpus, not a threshold.
 
 ## 2. Which Florence-2 task token?
 

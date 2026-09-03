@@ -115,3 +115,43 @@ def test_an_integer_upscale_is_still_the_same_drawing(draw, tmp_path):
     crop = tmp_path / "crop.png"
     Image.fromarray(PAL[draw.art[:8]], "RGBA").save(crop)
     assert variants.relation(a, str(crop))[0] == "different canvas"
+
+
+def test_the_audit_and_the_selective_restore_agree_on_a_class(draw, tmp_path):
+    """The audit is only useful if `pad restore` can act on one class of it:
+    bringing back a recolour is the point, bringing back a true copy is not."""
+    from pad import ingest, variants as v
+
+    db = connect(":memory:")
+    keeper, rec, cop = draw("keep"), draw("rec", PAL[[1, 0, 3, 2]]), draw("cop")
+    db.execute(
+        "INSERT INTO images (id, path, sha256, added_at, width, height,"
+        " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+        " bytes, phash, dhash) VALUES (7,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0)",
+        (keeper,))
+    for p in (rec, cop):
+        ingest._reject(db, p, "duplicate of 7", "s", None)
+    db.commit()
+
+    assert v.audit(db) == 2
+    got = dict(db.execute("SELECT path, relation FROM rejects"))
+    assert got[rec] == "recolour" and got[cop] == "copy"
+    assert v.audit(db) == 0, "an audited row must leave the pending set"
+
+    back = [p for p, id_ in ingest.restore(db, "duplicate%", "recolour")]
+    assert back == [rec], "only the class asked for"
+    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 1
+
+
+def test_a_retirement_whose_keeper_is_gone_is_counted_not_guessed(draw):
+    """17% of this corpus's retirements point at a keeper that was itself
+    retired later. There is nothing left to compare them with, and reporting
+    them as 'not audited yet' would say the pass is unfinished forever."""
+    from pad import ingest, variants as v
+
+    db = connect(":memory:")
+    ingest._reject(db, draw("orphan"), "duplicate of 999", "s", None)
+    db.commit()
+    assert v.audit(db) == 0
+    assert dict(v.audit_summary(db))[
+        "unauditable: the keeper was itself retired"] == 1
