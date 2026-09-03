@@ -23,6 +23,7 @@ renders its numbers and only the canvases stay blank.
 """
 import html
 import io
+import itertools
 import json
 import time
 import urllib.parse
@@ -91,8 +92,8 @@ def pagerbar(path, args, page, more):
 # Every view, in the order they are worked. `/label` carries its own queue
 # switch rather than a second tab, so this list is the whole app.
 VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
-         ("/labels", "labels"), ("/groups", "sheets"), ("/dupes", "dupes"),
-         ("/outliers", "outliers"), ("/rejects", "rejects"))
+         ("/pairs", "pairs"), ("/labels", "labels"), ("/groups", "sheets"),
+         ("/dupes", "dupes"), ("/outliers", "outliers"), ("/rejects", "rejects"))
 
 
 def nav(here="", args=None):
@@ -643,6 +644,16 @@ class H(BaseHTTPRequestHandler):
                                      (args.get("q") or ["subject"])[0])
                          if parts[1] == "queue.json" else label_stats())
                 return self._send(json.dumps(items).encode(), "application/json")
+            if parts[0] == "pairs" and len(parts) > 1:
+                if parts[1] == "queue.json":
+                    skip = set((args.get("skip") or [""])[0].split("~")) - {""}
+                    items = pair_items(int((args.get("n") or ["8"])[0]), skip)
+                    for it in items:      # the urls, so the page never builds one
+                        it["srca"] = pair_src(it, "a")
+                        it["srcb"] = pair_src(it, "b")
+                    return self._send(json.dumps(items).encode(), "application/json")
+                return self._send(json.dumps(pair_stats()).encode(),
+                                  "application/json")
             if parts[:2] == ["dupes", "calibration.json"]:
                 return self._send(json.dumps(dupe_calibration()).encode(),
                                   "application/json")
@@ -666,15 +677,16 @@ class H(BaseHTTPRequestHandler):
                 path = (args.get("path") or [""])[0]
                 if not q("SELECT 1 FROM rejects WHERE path=?", (path,)):
                     return self.send_error(404)
-                blob = thumb(path, THUMB)
+                blob = thumb(path, int((args.get("size") or [THUMB])[0]))
                 return self._send(blob, "image/png") if blob else self.send_error(404)
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
-                                "rejects", "dupes", "i", "static"):
+                                "rejects", "dupes", "pairs", "i", "static"):
                 return self.send_error(404)
             body = (label_view((args.get("q") or ["subject"])[0])
                     if parts[0] == "label" else
+                    pairs_view(args) if parts[0] == "pairs" else
                     outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
@@ -697,14 +709,10 @@ class H(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
-        if u.path == "/dupe":
-            ids = [(args.get(k) or [""])[0] for k in ("a", "b", "ok")]
-            if not all(i.isdigit() for i in ids):
-                return self.send_error(404)
-            from . import dupes as dupmod
-            a, b, ok = (int(i) for i in ids)
+        if u.path == "/pairs/save":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
-                dupmod.judge(dbmod.connect(), a, b, ok)
+                pair_save(body)
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
@@ -1689,6 +1697,235 @@ const KEYS = {keys};
     return shell("pad label", here, body, {"q": [mode]}, cls="label")
 
 
+# --------------------------------------------------------- pair review
+#
+# The queue is drawn from *both* sides of the retirement boundary: the
+# strongest pairs the cut-off spared, and a deterministic sample of the ones it
+# took. Only one side is visible in `dupes` - retiring a pair deletes its rows -
+# so the retired half is reconstructed from `rejects`, whose reason names the
+# keeper and whose file is still on disk.
+PAIR_N = 300
+
+
+@lru_cache(maxsize=1)
+def pair_queue():
+    """[{side, a, b, apath, bpath, cos}] near the boundary, both sides of it."""
+    kept = [{"side": "kept", "a": r[0], "b": r[1], "apath": r[2], "bpath": r[3],
+             "cos": r[4]}
+            for r in q("SELECT d.a, d.b, coalesce(ia.clean_path, ia.path),"
+                       " coalesce(ib.clean_path, ib.path), d.cos FROM dupes d"
+                       " JOIN images ia ON ia.id=d.a JOIN images ib ON ib.id=d.b"
+                       " WHERE d.method='dhash' AND d.cos > 0.98"
+                       " ORDER BY d.cos DESC LIMIT ?", (PAIR_N,))]
+    # the same deterministic hash order the label queue uses, so this is a
+    # sample of the retired set rather than whatever `rejects` lists first.
+    #
+    # The keeper's *original* file, not its cleaned one: a retired image never
+    # reached the clean stage, and comparing a repaired native-grid PNG against
+    # a raw upload reports "different canvas" for every pair. Like for like, or
+    # the exact test answers a question nobody asked.
+    gone = [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+             "bpath": r[0], "cos": None, "raw": True}
+            for r in q("SELECT r.path, i.id, i.path FROM rejects r JOIN images i"
+                       "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+                       " WHERE r.reason LIKE 'duplicate of %'"
+                       " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?",
+                       (PAIR_N,))]
+    # interleaved, not concatenated: a session that only ever reaches the top of
+    # one list measures one side of the boundary and calls it the boundary.
+    out = []
+    for k, g in itertools.zip_longest(kept, gone):
+        out += [x for x in (k, g) if x]
+    return out
+
+
+def pair_items(n=8, skip=()):
+    """The next `n` pairs to judge, each with what the exact test already says."""
+    from . import dupes as dupmod
+    from . import variants
+
+    db = dbmod.connect()
+    done = dupmod.judged(db)
+    out = []
+    for it in pair_queue():
+        key = tuple(sorted((it["apath"], it["bpath"])))
+        if key in done or key in skip or len(out) >= n:
+            continue
+        kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
+        out.append({**it, "auto": kind, "dpix": dpix, "dalpha": dalpha,
+                    "key": "|".join(key)})
+    return out
+
+
+def pair_src(it, side):
+    """The url that shows one side of a pair. A retired image has no id.
+
+    Shows whichever file the comparison used, so what the reviewer sees is what
+    the exact test read.
+    """
+    id_ = it["a"] if side == "a" else it["b"]
+    if id_ is not None:
+        return f"/f/{id_}" + ("" if it.get("raw") else "?clean=1")
+    path = it["apath"] if side == "a" else it["bpath"]
+    return "/r?size=900&path=" + urllib.parse.quote(path, safe="")
+
+
+def pair_save(d):
+    from . import dupes as dupmod
+
+    a, b = d["key"].split("|")
+    dupmod.judge(dbmod.connect(), a, b, d["kind"], d.get("auto"))
+    return True
+
+
+def pair_stats():
+    """The confusion matrix, and the cosine table it also feeds."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    cells, prec = dupmod.agreement(db)
+    return {"cells": [{"auto": a, "said": k, "n": v} for (a, k), v in cells.items()],
+            "prec": [{"auto": a, "n": n, "prec": pr} for a, (n, pr) in prec.items()],
+            "kinds": list(dupmod.KINDS),
+            "n": sum(v for v in cells.values()),
+            "cal": dupe_calibration()}
+
+
+PAIR_JS = r"""
+let Q = [], cur = null, skipped = [], sess = 0, t0 = 0, pre = [new Image(), new Image()];
+const $ = s => document.querySelector(s);
+const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
+
+async function fill() {
+  if (Q.length > 2) return;
+  const r = await fetch('/pairs/queue.json?n=8&skip=' + encodeURIComponent(skipped.join('~')));
+  const got = await r.json();
+  const have = new Set(Q.map(i => i.key));
+  Q.push(...got.filter(i => !have.has(i.key)));
+}
+
+function render() {
+  cur = Q[0];
+  if (!cur) { $('#pairwrap').innerHTML = '<h3>queue empty</h3><p class="hint">'
+    + 'Every pair near the boundary has a verdict. Widen PAIR_N in browse.py '
+    + 'for more.</p>'; return; }
+  $('#ia').src = cur.srca; $('#ib').src = cur.srcb;
+  const side = cur.side === 'kept'
+    ? '<b>both kept</b> &middot; cos ' + cur.cos.toFixed(6)
+    : '<b>right one was retired</b> as a duplicate of the left';
+  $('#meta').innerHTML = side + ' &middot; ' + (cur.a ? '#' + cur.a : 'no id')
+    + ' vs ' + (cur.b ? '#' + cur.b : 'no id');
+  // what the exact test already knows. It is shown, not hidden, on purpose:
+  // the labels are here to score it, and a reviewer who cannot see its answer
+  // cannot tell you it is wrong.
+  $('#auto').innerHTML = cur.auto
+    ? 'the exact test says <b>' + esc(cur.auto) + '</b> &mdash; a proof, so '
+      + 'disagreeing with it is reporting a bug'
+    : 'no exact answer: ' + (cur.dpix === null ? 'different canvas'
+      : (100 * cur.dpix).toFixed(1) + '% of pixels differ, '
+        + (100 * cur.dalpha).toFixed(1) + '% of the silhouette');
+  document.querySelectorAll('[data-kind]').forEach(
+    b => b.classList.toggle('hint-auto', b.dataset.kind === cur.auto));
+  if (Q[1]) { pre[0].src = Q[1].srca; pre[1].src = Q[1].srcb; }
+}
+
+async function commit(kind) {
+  if (!cur) return;
+  const body = { key: cur.key, kind: kind, auto: cur.auto };
+  Q.shift(); sess++; t0 = t0 || Date.now();
+  render();
+  await fetch('/pairs/save', { method: 'POST', body: JSON.stringify(body) });
+  fill(); tally();
+}
+
+async function tally() {
+  const s = await (await fetch('/pairs/stats.json')).json();
+  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
+    + s.n.toLocaleString() + ' pairs judged';
+  const cell = {};
+  s.cells.forEach(c => cell[c.auto + '|' + c.said] = c.n);
+  const head = '<tr><th>the test said</th>'
+    + s.kinds.map(k => '<th>' + k + '</th>').join('') + '<th>agrees</th></tr>';
+  $('#matrix').innerHTML = head + s.prec.map(p =>
+    '<tr><td>' + esc(p.auto) + '</td>'
+    + s.kinds.map(k => '<td class="n">' + (cell[p.auto + '|' + k] || '') + '</td>').join('')
+    + '<td class="n">' + (p.prec === null ? '–' : p.prec.toFixed(3))
+    + ' <span class="sub">n=' + p.n + '</span></td></tr>').join('');
+  $('#calnote').innerHTML = s.cal.note || '';
+}
+
+const KEYS = { c: 'copy', r: 'recolour', f: 'frame', d: 'different' };
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-kind]');
+  if (b) { e.preventDefault(); return commit(b.dataset.kind); }
+  const s = e.target.closest('[data-act="skip"]');
+  if (s) { e.preventDefault(); skipped.push(cur.key); Q.shift(); render(); fill(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (KEYS[e.key]) { e.preventDefault(); return commit(KEYS[e.key]); }
+  if (e.key === 's') { skipped.push(cur.key); Q.shift(); render(); fill(); }
+});
+fill().then(() => { render(); tally(); });
+"""
+
+# One row, four relations, and the key that fires each. The order is the order
+# they cost the corpus: a copy is the only one that is surplus, and `different`
+# is a pair the detector should not have proposed at all.
+PAIR_ACTIONS = [
+    ("copy", "c", "the same image", "yes"),
+    ("recolour", "r", "same drawing, different colours", ""),
+    ("frame", "f", "same subject, another frame or pose", ""),
+    ("different", "d", "two different images", "no"),
+]
+
+
+def pairs_view(args):
+    from . import dupes as dupmod
+
+    btns = "".join(
+        f'<button data-kind="{k}" class="big"><b>{k}</b>'
+        f"<small>{e(face)} &middot; {key}</small></button>"
+        for k, key, face, _ in PAIR_ACTIONS)
+    body = f"""<div class="filters">
+  <span class="f"><span>queue</span><span class="sub">the {PAIR_N} strongest
+  pairs still standing, interleaved with a sample of the ones already
+  retired</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div id="pairwrap">
+  <div class="pairdeck">
+    <figure><img id="ia"><figcaption class="sub">left</figcaption></figure>
+    <figure><img id="ib"><figcaption class="sub">right</figcaption></figure>
+  </div>
+  <div class="sub" id="meta"></div>
+  <div id="auto" class="autoline"></div>
+  <div class="actbar"><div class="row">{btns}</div>
+    <div class="row"><button data-act="skip">skip &middot; s</button></div></div>
+</div>
+<details open>
+  <summary>does the exact test agree with you?</summary>
+  <p class="hint">Rows are what <code>variants.relation()</code> proved,
+  columns what you said. <b>copy</b> and <b>recolour</b> are proofs, so
+  anything off the diagonal there is a bug rather than a difference of
+  opinion. <code>undecided</code> is the half no test can reach &mdash; that
+  row is the measurement, and it is the only one labels can supply.</p>
+  <div class="scroll"><table class="tbl" id="matrix"></table></div>
+  <p class="note" id="calnote"></p>
+  <p class="hint">Only <b>copy</b> counts as a duplicate for the cosine
+  cut-off. A recolour is a second drawing of the same thing in different
+  colours &mdash; the best positive pair the embedder fine-tune will ever get,
+  and a different answer to the colour half of what <code>attrs</code>
+  conditions on. Retiring one is one stage deleting another stage's training
+  data. Nothing on this page moves or retires anything; it measures.</p>
+</details>
+<script>{PAIR_JS}</script>"""
+    return shell("pad pairs", "/pairs", body, args, cls="label")
+
+
 # Ordering is always "most similar first" now. It used to flip with the method
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle
@@ -1702,12 +1939,15 @@ JUDGED_FILTER = [("todo", "not judged yet"), ("done", "already judged"),
                  ("all", "everything")]
 
 
-def dupe_buttons(a, b, verdict):
-    """The pair's two verdict buttons, showing what is already recorded."""
-    return "".join(
-        f'<button class="dup{" on" if verdict == ok else ""}" data-a="{a}"'
-        f' data-b="{b}" data-ok="{ok}">{face}</button>'
-        for ok, face in ((1, "duplicate"), (0, "different")))
+def dupe_buttons(a, b, kind):
+    """A link to judge this pair properly, and what is recorded if anything.
+
+    Four relations, not two, and they are asked in /pairs where both images are
+    big enough to compare - `duplicate or not` on a 96px thumbnail is how a
+    recolour gets called a duplicate.
+    """
+    return (f'<span class="sub">{e(kind)}</span>' if kind else
+            f'<a class="btn" href="/pairs">judge in /pairs</a>')
 
 
 def dupes_view(args):
@@ -1756,8 +1996,10 @@ def dupes_view(args):
                  " AND ifnull(i.sheet, 0) <> 0)")
     if seen != "all":
         w.append(("NOT " if seen == "todo" else "")
-                 + "EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = d.a"
-                   " AND v.model = 'dupe:' || d.b)")
+                 + "EXISTS (SELECT 1 FROM pair_verdicts v"
+                   "  JOIN images ia ON ia.path = v.a JOIN images ib ON ib.path = v.b"
+                   "  WHERE (ia.id = d.a AND ib.id = d.b)"
+                   "     OR (ia.id = d.b AND ib.id = d.a))")
     where = " AND ".join(w)
     # PAGE+1 rows instead of a count(*): the filtered count is the only thing on
     # this page that has to touch all 20M rows of the method (57s for sheets=no,
@@ -1766,13 +2008,14 @@ def dupes_view(args):
     # the ORDER BY/LIMIT is its own subquery so that idx_dupes_cos drives it and
     # the sheet labels are 120 lookups. Joined flat, the planner led with `images`
     # and the first page went from 0.5s to 2.9s.
-    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0), ifnull(ib.sheet, 0)"
+    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0),"
+             f" ifnull(ib.sheet, 0), ia.path, ib.path"
              f" FROM (SELECT a, b, score, cos FROM dupes d WHERE {where}"
              f"  ORDER BY cos DESC, a LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
              f" JOIN images ia ON ia.id = d.a JOIN images ib ON ib.id = d.b"
              f" ORDER BY d.cos DESC, d.a", p)
     more, rows = len(rows) > PAGE, rows[:PAGE]
-    verdicts = dupmod.judged(dbmod.connect(), [(r[0], r[1]) for r in rows])
+    verdicts = dupmod.judged(dbmod.connect(), [(r[6], r[7]) for r in rows])
     fmt = (lambda s: f"{s:.4f}") if method in COSINE else (lambda s: f"{s:.0f} bits")
     cells = "".join(
         f'<div class="cell pair"><div class="two">'
@@ -1784,9 +2027,11 @@ def dupes_view(args):
         f'</div><div class="meta"><span class="z">cos {c:.6f}</span>'
         f'<span>{fmt(score)} &middot; #{a} vs #{b}'
         f'{" &middot; sheet" if (sa or sb) else ""}</span></div>'
-        f'<div class="verdict">{dupe_buttons(a, b, verdicts.get((a, b)))}'
+        f'<div class="verdict">'
+        f"{dupe_buttons(a, b, verdicts.get(tuple(sorted((pa, pb)))))}"
         f"{rej_button(b)}</div></div>"
-        for a, b, score, c, sa, sb in rows if a not in HIDDEN and b not in HIDDEN)
+        for a, b, score, c, sa, sb, pa, pb in rows
+        if a not in HIDDEN and b not in HIDDEN)
 
     keep = {"method": [method], "judged": [seen], **({"cut": [cut]} if cut else {}),
             **({"cos": [cos]} if cos else {}), **({"sheets": [sheets]} if sheets else {})}
@@ -1842,15 +2087,6 @@ DUPE_JS = """<script>
         + 'fills in: precision is what the cut-off is chosen on.</p>');
   }
 
-  document.addEventListener('click', e => {
-    const b = e.target.closest('.dup');
-    if (!b) return;
-    e.preventDefault();
-    const cell = b.closest('.cell');
-    cell.querySelectorAll('.dup').forEach(x => x.classList.toggle('on', x === b));
-    fetch('/dupe?a=' + b.dataset.a + '&b=' + b.dataset.b + '&ok=' + b.dataset.ok,
-          {method: 'POST'}).then(cal);
-  });
   cal();
 })();
 </script>"""

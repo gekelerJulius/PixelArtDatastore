@@ -19,67 +19,87 @@ VETO = 0.99
 CUTS = (0.95, 0.97, 0.98, 0.985, 0.99, 0.995, 0.999)
 
 
-def judge(db, a, b, ok):
-    """Record that a person looked at this pair and called it a duplicate, or not.
+KINDS = ("copy", "recolour", "frame", "different")
 
-    Written to `verdicts`, not to `dupes`, and that is the whole point. A
-    `dupes` row is derived: `record_pairs` deletes the method and rebuilds it,
-    and `ingest.retire` deletes every row naming either side. This is
-    hand-typed judgement that has to outlive both, which is why `verdicts` is
-    the one table `retire` never clears - the same reason `is_pixel_art` and
-    the `tag:` rows live there.
 
-    The lower id owns the row and the model column carries the other, so the
-    pair is the key. Same ordering `near` stores, so the two cannot disagree
-    about which way round a pair is.
+def judge(db, pa, pb, kind, auto=None):
+    """Record what a person says these two images are to each other.
+
+    Keyed by path rather than by id, because half the pairs worth judging have
+    one side in `rejects`, where there is no id left. See `pair_verdicts` in
+    db.py. `auto` is what `variants.relation()` said at the time, stored beside
+    the answer so the classifier can be scored against it later without having
+    to re-run it on a corpus that has moved.
     """
-    a, b = sorted((int(a), int(b)))
-    db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
-               " VALUES (?,?,?,?)", (a, f"dupe:{b}", int(bool(ok)), time.time()))
+    assert kind in KINDS, kind
+    a, b = sorted((str(pa), str(pb)))
+    db.execute("INSERT OR REPLACE INTO pair_verdicts (a, b, kind, auto, at)"
+               " VALUES (?,?,?,?,?)", (a, b, kind, auto, time.time()))
     db.commit()
     return a, b
 
 
 def judged(db, pairs=None):
-    """{(a, b): ok} for pairs a person has ruled on - all of them, or just these."""
-    sql = ("SELECT image_id, CAST(substr(model, 6) AS INTEGER), ok FROM verdicts"
-           " WHERE model LIKE 'dupe:%'")
+    """{(a, b): kind} by path, for every judged pair or just these."""
+    sql = "SELECT a, b, kind FROM pair_verdicts"
+    args = []
     if pairs is not None:
-        pairs = list(pairs)
+        pairs = [tuple(sorted((str(x), str(y)))) for x, y in pairs]
         if not pairs:
             return {}
-        sql += " AND (" + " OR ".join(["(image_id=? AND model=?)"] * len(pairs)) + ")"
-    args = [x for a, b in (pairs or []) for x in (a, f"dupe:{b}")]
+        sql += " WHERE " + " OR ".join(["(a=? AND b=?)"] * len(pairs))
+        args = [x for pair in pairs for x in pair]
     return {(r[0], r[1]): r[2] for r in db.execute(sql, args)}
+
+
+def agreement(db):
+    """How often the exact classifier and a person say the same thing.
+
+    The instrument this whole exercise is for. `copy` and `recolour` are
+    provable, so a row off the diagonal there is a bug in `variants.relation`
+    and not a matter of opinion; `frame` and `different` have no test, so the
+    classifier never claims either and those columns are what the labels
+    supply. Returns (counts, per-auto-class precision).
+    """
+    rows = db.execute("SELECT ifnull(auto, 'undecided') a, kind, count(*)"
+                      " FROM pair_verdicts GROUP BY 1, 2").fetchall()
+    cells = {(r[0], r[1]): r[2] for r in rows}
+    seen = sorted({r[0] for r in rows})
+    prec = {}
+    for a in seen:
+        n = sum(v for (x, _), v in cells.items() if x == a)
+        # the classifier's own answer is right when the human agrees with it;
+        # for 'undecided' there is nothing to be right about, so it has none
+        hit = cells.get((a, a))
+        prec[a] = (n, None if hit is None else hit / n)
+    return cells, prec
 
 
 def calibration(db, cuts=CUTS):
     """What the judged pairs say the cosine cut-off should be.
 
     Yields (cut, n, true, precision, missed) per candidate: how many judged
-    pairs sit at or above it, how many of those are really duplicates, and -
-    the half a precision number on its own always hides - how many pairs a
-    human called duplicates that a cut this high would throw away.
+    pairs sit at or above it, how many are duplicates a person would retire
+    (`copy` only - see variants.py for why a recolour is not one), and how many
+    such pairs a cut this high would throw away.
 
-    Precision alone always improves by raising the cut, so reading it alone
-    argues for 1.0 and a table that finds nothing. `missed` is what makes the
-    trade visible: the cut worth having is the *lowest* one whose precision
-    still holds, because every step up costs real duplicates.
-
-    Joined back to `dupes` for the cosine rather than storing it beside the
-    verdict: the score is derived and gets recomputed, the judgement does not.
-    A pair whose row has since gone drops out of the count, which is honest -
-    there is no score left to calibrate against.
+    Only pairs that still have a `dupes` row can appear: the cosine is derived
+    and gets recomputed, the judgement does not, and a pair whose row has gone
+    has no score left to calibrate against. That is most of the retired side,
+    which is why the confusion matrix in `agreement` rather than this is what
+    the retired queue is for.
     """
     rows = db.execute(
-        "SELECT max(d.cos) cos, v.ok FROM verdicts v JOIN dupes d"
-        "  ON d.a = v.image_id AND d.b = CAST(substr(v.model, 6) AS INTEGER)"
-        " WHERE v.model LIKE 'dupe:%' AND d.cos IS NOT NULL AND d.cos > -2"
-        " GROUP BY v.image_id, v.model").fetchall()
-    true = sum(r[1] for r in rows)
+        "SELECT max(d.cos) cos, v.kind FROM pair_verdicts v"
+        "  JOIN images ia ON ia.path = v.a JOIN images ib ON ib.path = v.b"
+        "  JOIN dupes d ON (d.a = ia.id AND d.b = ib.id)"
+        "                OR (d.a = ib.id AND d.b = ia.id)"
+        " WHERE d.cos IS NOT NULL AND d.cos > -2"
+        " GROUP BY v.a, v.b").fetchall()
+    true = sum(r[1] == "copy" for r in rows)
     for c in cuts:
         seen = [r for r in rows if r[0] >= c]
-        k = sum(r[1] for r in seen)
+        k = sum(r[1] == "copy" for r in seen)
         yield c, len(seen), k, (k / len(seen) if seen else None), true - k
 
 

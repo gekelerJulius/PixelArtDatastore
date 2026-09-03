@@ -1,0 +1,229 @@
+"""Recolours and copies, decided exactly rather than by a threshold.
+
+The duplicate cosine cannot answer this. Measured over the 3,000 strongest
+surviving pairs: copies, recolours, animation frames and different-sprites-from
+-the-same-pack all sit at cos p50 0.98980 and p10 0.98964 - identical to five
+places. No value of `dupes.VETO` separates them, because SigLIP2 is answering
+"is this the same kind of picture", which they all are.
+
+Two of the four cases have an exact test instead, and it is not a heuristic:
+
+  copy      the pixels are equal.
+  recolour  there is a map from A's palette to B's that carries every pixel of
+            A onto B. That is what "the same drawing in different colours"
+            *means*, so the test is the definition rather than a proxy for it.
+
+The injective case needs no pair at all. Replace every pixel by the rank of its
+colour in *first appearance* order and a palette bijection cancels out, so two
+images are a recolour iff those index images are equal - one hash per image,
+and `GROUP BY` finds every recolour family in the corpus, including the ones no
+perceptual hash ever proposed. First appearance and not sorted order: a
+bijection does not preserve the ordering of the colour values themselves.
+
+`relation()` is the pairwise form, and it catches the rest: a recolour that
+merges two shades into one is a function but not a bijection, so it has no
+canonical form to hash and only a comparison can see it. That is 4% of the
+band - worth having, not worth a second corpus-wide pass.
+
+What is left after both - one image where a limb moved, a blink frame, a
+different sprite drawn in the same style - has no exact test and no threshold
+either. The fraction of pixels that differ decays smoothly from 0 to 1 with no
+valley to cut at: 2% is a different hairstyle and 80% is both a walk cycle and
+a different character. Those go to /dupes for a person to name.
+
+Nothing here retires anything. A recolour of a sword is a second (image,
+facets) pair with a different answer to the colour half of what `attrs`
+conditions on, and the best positive pair the embedder fine-tune will ever get
+- same content, maximal low-level difference, no labelling cost. The
+over-weighting it causes is a sampling problem (draw one member per group per
+epoch), which is fixable, rather than a storage problem, which after a
+retirement is not.
+"""
+import hashlib
+import time
+
+import numpy as np
+from PIL import Image
+
+from .util import tmap
+
+# how many images one pass holds before committing. The signatures are 64 bytes
+# a row, so this is about the transaction, not about memory: four writers share
+# the file (CLAUDE.md), so no pass may hold a long one.
+CHUNK = 2000
+
+
+def signature(path):
+    """(pix_sha, shape_sha, n_colours) for one image.
+
+    Equal pix_sha means the pixels are equal; equal shape_sha means equal up to
+    a palette bijection, i.e. a copy or a recolour.
+    """
+    with Image.open(path) as im:
+        a = np.asarray(im.convert("RGBA"))
+    flat = a.reshape(-1, 4).view(np.uint32).ravel()
+    vals, first, inv = np.unique(flat, return_index=True, return_inverse=True)
+    rank = np.empty(len(vals), np.uint32)
+    rank[np.argsort(first)] = np.arange(len(vals), dtype=np.uint32)
+    dims = f"{a.shape[0]}x{a.shape[1]}:".encode()
+    return (hashlib.sha256(dims + flat.tobytes()).hexdigest()[:32],
+            hashlib.sha256(dims + rank[inv].astype(np.uint32).tobytes()).hexdigest()[:32],
+            len(vals))
+
+
+PENDING = ("SELECT id, coalesce(clean_path, path) FROM images"
+           " WHERE shape_sha IS NULL AND clean_path IS NOT NULL")
+
+
+def fill(db, limit=None, progress=None):
+    """Compute the two signatures for every image that has none. Resumable.
+
+    Pending is `shape_sha IS NULL`, a query over the column it writes, so a
+    kill costs the chunk in flight. An image whose file will not decode gets
+    the empty string rather than staying NULL: a row that can never be computed
+    has to leave the pending set or it is re-read on every pass forever
+    (CLAUDE.md), and "" is distinguishable from a real hash by every consumer
+    here, all of which join on equality.
+
+    Threaded because it is pure decode: 1.0 ms an image over 8 workers on this
+    corpus, so 694k rows is about 12 minutes and the whole thing fits between
+    two chunks of anything else.
+    """
+    sql = PENDING + (f" LIMIT {int(limit)}" if limit else "")
+    rows = db.execute(sql).fetchall()
+    done = 0
+    buf = []
+
+    def one(r):
+        try:
+            return r[0], signature(r[1])
+        except Exception:
+            return r[0], ("", "", 0)
+
+    for id_, (pix, shape, n) in tmap(one, rows, workers=6):
+        buf.append((pix, shape, id_))
+        if len(buf) >= CHUNK:
+            done += _flush(db, buf)
+            buf = []
+            if progress:
+                progress(done)
+    done += _flush(db, buf)
+    if progress:
+        progress(done)
+    return done
+
+
+def _flush(db, buf, tries=5):
+    """One chunk, retried on a busy file.
+
+    `busy_timeout` covers a writer waiting on a writer, but not a writer
+    waiting on a schema change: a migration takes the exclusive lock and
+    `CREATE INDEX` over 694k rows holds it past the timeout. That is rare and
+    self-inflicted (editing db.py while a pass runs), and the pass is resumable
+    anyway - but a 20-minute job should not need restarting for it.
+    """
+    import sqlite3
+    for attempt in range(tries):
+        try:
+            db.executemany("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?", buf)
+            db.commit()
+            return len(buf)
+        except sqlite3.OperationalError:
+            if attempt == tries - 1:
+                raise
+            db.rollback()
+            time.sleep(2 ** attempt)
+    return 0
+
+
+def group(db):
+    """Turn equal signatures into `groups` rows. Returns {kind: n_groups}.
+
+    Two equivalence relations, both exact, so this is a GROUP BY rather than a
+    walk over `dupes` - which also means it finds families no perceptual hash
+    proposed. Copies are the finer relation, so they are written first and the
+    recolour pass only claims images a copy group did not.
+
+    `variant_id`, not `group_id`: a cell cut from a sprite sheet already
+    belongs to that sheet's group, and it can be a recolour of another sheet's
+    cell at the same time. One column per relation, or the two overwrite each
+    other.
+    """
+    out = {}
+    for kind, col in (("copy", "pix_sha"), ("variant", "shape_sha")):
+        db.execute("DELETE FROM groups WHERE kind=?", (kind,))
+        # variant_id is cleared for this kind only, so a re-run of one pass
+        # does not drop the other's memberships
+        db.execute("UPDATE images SET variant_id=NULL WHERE variant_id IN"
+                   " (SELECT id FROM groups WHERE kind=?)", (kind,))
+        db.commit()
+        fams = db.execute(
+            f"SELECT {col}, count(*) n FROM images WHERE {col} IS NOT NULL"
+            f" AND {col} <> '' AND variant_id IS NULL"
+            f" GROUP BY 1 HAVING n > 1 ORDER BY n DESC").fetchall()
+        for sha, n in fams:
+            gid = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
+                             (kind, n)).lastrowid
+            db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
+                       f" AND variant_id IS NULL", (gid, sha))
+        db.commit()
+        out[kind] = len(fams)
+    return out
+
+
+def _unscale(A, B):
+    """Undo an integer nearest-neighbour upscale, or (None, None).
+
+    Half this corpus arrives as a sprite blown up 4x or 8x for a screenshot, so
+    "the same drawing at two sizes" is the single commonest way a pair has
+    different canvases. Taking every nth pixel is the exact inverse of a
+    nearest upscale, so a match after it is still a proof; anything else (a
+    resample, a crop, a different aspect) fails the ratio test and is left
+    alone, which is what `clean`'s native-grid detection is for.
+    """
+    (ha, wa), (hb, wb) = A.shape[:2], B.shape[:2]
+    if ha * wb != hb * wa:                       # a different aspect ratio
+        return None, None
+    big, small = (A, B) if ha > hb else (B, A)
+    k = max(ha, hb) // min(ha, hb)
+    if k < 2 or big.shape[0] != small.shape[0] * k or big.shape[1] != small.shape[1] * k:
+        return None, None
+    return small, big[::k, ::k]
+
+
+def relation(pa, pb):
+    """The exact relation between two image files, or None when there is none.
+
+    ('copy'|'recolour'|'recolour-merged', 0.0, 0.0) when it can be proved, and
+    (None, pixels_changed, silhouette_changed) when it cannot - the two
+    fractions being what /dupes orders the undecided by. A different canvas is
+    ('different canvas', None, None): it may still be a rescaled copy, which is
+    a question about the native grid rather than about the colours, and `clean`
+    is what answers that.
+    """
+    try:
+        with Image.open(pa) as im:
+            A = np.asarray(im.convert("RGBA"))
+        with Image.open(pb) as im:
+            B = np.asarray(im.convert("RGBA"))
+    except Exception:
+        return None, None, None
+    if A.shape != B.shape:
+        A, B = _unscale(A, B)
+        if A is None:
+            return "different canvas", None, None
+    fa = A.reshape(-1, 4).view(np.uint32).ravel()
+    fb = B.reshape(-1, 4).view(np.uint32).ravel()
+    if np.array_equal(fa, fb):
+        return "copy", 0.0, 0.0
+    # is the colour map a function? Sort A's pixels, and every run of one
+    # colour must carry a single colour of B. Injective or not: a recolour that
+    # merged two shades is still one drawing in different colours.
+    order = np.argsort(fa, kind="stable")
+    fa_s, fb_s = fa[order], fb[order]
+    starts = np.r_[True, fa_s[1:] != fa_s[:-1]]
+    if np.all(fb_s == fb_s[starts][np.cumsum(starts) - 1]):
+        kind = ("recolour" if len(np.unique(fb_s[starts])) == starts.sum()
+                else "recolour-merged")
+        return kind, 0.0, 0.0
+    return None, float((fa != fb).mean()), float((A[..., 3] != B[..., 3]).mean())

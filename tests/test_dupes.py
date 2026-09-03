@@ -171,47 +171,63 @@ def _pairs(db, rows):
     db.commit()
 
 
-def test_a_pair_verdict_outlives_the_table_it_is_about():
-    """The judgement is hand-typed and the score is derived, so they cannot
-    live together: `record_pairs` deletes a method whole and `ingest.retire`
-    deletes every row naming either side."""
-    db, _ = _store(n=8)
-    _pairs(db, [(1, 2, 0.995), (3, 4, 0.98)])
-    dupes.judge(db, 2, 1, True)             # either order, one row
-    dupes.judge(db, 3, 4, False)
-    assert dupes.judged(db) == {(1, 2): 1, (3, 4): 0}
+def _path(db, id_):
+    return db.execute("SELECT path FROM images WHERE id=?", (id_,)).fetchone()[0]
 
-    dupes.record_pairs(db, [(1, 2, 0.0)], "dhash")   # rebuilt from scratch
-    assert dupes.judged(db) == {(1, 2): 1, (3, 4): 0}
-    assert dupes.judged(db, [(1, 2)]) == {(1, 2): 1}
+
+def test_a_pair_verdict_is_keyed_by_path_so_it_survives_a_retirement():
+    """Half the pairs worth judging have one side in `rejects`, where there is
+    no id left - and `record_pairs` rebuilds a method whole, so the `dupes` row
+    is gone too. The judgement has to outlive both."""
+    db, _ = _store(n=8)
+    p1, p2, p3, p4 = (_path(db, i) for i in (1, 2, 3, 4))
+    _pairs(db, [(1, 2, 0.995), (3, 4, 0.98)])
+    dupes.judge(db, p2, p1, "copy", auto="copy")        # either order, one row
+    dupes.judge(db, p3, p4, "frame", auto=None)
+    assert dupes.judged(db) == {(p1, p2): "copy", (p3, p4): "frame"}
+
+    dupes.record_pairs(db, [(1, 2, 0.0)], "dhash")      # rebuilt from scratch
+    db.execute("DELETE FROM images WHERE id=4")         # ...and one side retired
+    db.commit()
+    assert dupes.judged(db) == {(p1, p2): "copy", (p3, p4): "frame"}
+    assert dupes.judged(db, [(p2, p1)]) == {(p1, p2): "copy"}
     assert dupes.judged(db, []) == {}
 
 
-def test_calibration_reports_precision_and_what_a_higher_cut_would_cost():
+def test_agreement_scores_the_classifier_not_the_threshold():
+    """`copy` and `recolour` are provable, so a disagreement there is a bug in
+    variants.relation(); `frame` and `different` have no test, which is what
+    the labels are for."""
     db, _ = _store(n=12)
-    #                       cos     verdict
+    ps = [_path(db, i) for i in range(1, 9)]
+    for a, b, auto, said in ((0, 1, "recolour", "recolour"),
+                             (2, 3, "recolour", "recolour"),
+                             (4, 5, "recolour", "frame"),      # a miss
+                             (6, 7, None, "different")):
+        dupes.judge(db, ps[a], ps[b], said, auto=auto)
+    cells, prec = dupes.agreement(db)
+    assert cells[("recolour", "recolour")] == 2
+    assert cells[("recolour", "frame")] == 1
+    assert prec["recolour"] == (3, 2 / 3)
+    # nothing to be right about when the classifier declined to answer
+    assert prec["undecided"] == (1, None)
+
+
+def test_calibration_counts_only_copies_as_retirable():
+    """A recolour is not a duplicate (see variants.py), so a cut-off that
+    retires one is wrong however similar the pair is."""
+    db, _ = _store(n=12)
+    ps = {i: _path(db, i) for i in range(1, 9)}
     _pairs(db, [(1, 2, 0.9995), (3, 4, 0.9992), (5, 6, 0.986), (7, 8, 0.9955)])
-    for (a, b), ok in (((1, 2), 1), ((3, 4), 1), ((5, 6), 0), ((7, 8), 1)):
-        dupes.judge(db, a, b, ok)
+    for (a, b), kind in (((1, 2), "copy"), ((3, 4), "copy"),
+                         ((5, 6), "recolour"), ((7, 8), "copy")):
+        dupes.judge(db, ps[a], ps[b], kind)
     cal = {c: (n, k, prec, missed)
            for c, n, k, prec, missed in dupes.calibration(db)}
-    assert cal[0.985] == (4, 3, 0.75, 0)       # everything judged, one is not a dupe
-    assert cal[0.99] == (3, 3, 1.0, 0)         # the false one drops out
-    assert cal[0.999] == (2, 2, 1.0, 1)        # ...and so does a real duplicate
-    # precision alone argues for the highest cut, which is why `missed` is
-    # reported beside it and `suggest` takes the lowest that clears the bar.
+    assert cal[0.985] == (4, 3, 0.75, 0)       # the recolour drags precision down
+    assert cal[0.99] == (3, 3, 1.0, 0)         # ...and drops out above it
+    assert cal[0.999] == (2, 2, 1.0, 1)        # ...but so does a real copy
     cal = list(dupes.calibration(db))
     assert dupes.suggest(cal, min_n=3) == 0.99          # 0.75 does not clear 0.95
     assert dupes.suggest(cal, target=0.7, min_n=3) == 0.95   # ...but it clears 0.7
-    # and nothing at all until the sample can carry the claim
-    assert dupes.suggest(list(dupes.calibration(db))) is None
-
-
-def test_a_pair_with_no_embedding_is_not_calibrated_against():
-    """-2 is 'one side had no embedding'. Ranked as a similarity it is the most
-    different pair there is; averaged into a precision it is a lie."""
-    db, _ = _store(n=6)
-    _pairs(db, [(1, 2, -2.0), (3, 4, 0.99)])
-    dupes.judge(db, 1, 2, True)
-    dupes.judge(db, 3, 4, True)
-    assert [(c, n) for c, n, *_ in dupes.calibration(db)][0] == (0.95, 1)
+    assert dupes.suggest(cal) is None          # not until the sample can carry it

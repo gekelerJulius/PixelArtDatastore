@@ -75,7 +75,19 @@ CREATE TABLE IF NOT EXISTS images (
     -- often attrs' guess is right, and attrs is handed this one as a fact when
     -- it exists. Nothing is retired for the value it holds - a photograph in a
     -- pixel art corpus is a labelled photograph, not a mistake to delete.
-    human_medium TEXT
+    human_medium TEXT,
+    -- `variants.signature`: the pixels, and the pixels canonicalised to a
+    -- colour-index image. Equal pix_sha is a copy, equal shape_sha is a copy
+    -- or a recolour - an equivalence relation, so the families come out of a
+    -- GROUP BY instead of a walk over `dupes`. "" means the file would not
+    -- decode, which has to be distinguishable from "not looked at yet" or the
+    -- row never leaves the pending set.
+    pix_sha     TEXT,
+    shape_sha   TEXT,
+    -- a second group membership, beside `group_id`. A cell cut from a sheet
+    -- already belongs to that sheet and can be a recolour of another sheet's
+    -- cell at the same time; one column for both relations loses one of them.
+    variant_id  INTEGER REFERENCES groups(id)
 );
 CREATE INDEX IF NOT EXISTS idx_sha ON images(sha256);
 CREATE INDEX IF NOT EXISTS idx_dims ON images(width, height);
@@ -115,6 +127,27 @@ CREATE TABLE IF NOT EXISTS verdicts (
     ok       INTEGER NOT NULL,
     at       REAL NOT NULL,
     PRIMARY KEY (image_id, model)
+);
+
+-- One human verdict per *pair*: what relation are these two images in?
+-- Keyed by path and not by id, which is the whole point: half the pairs worth
+-- judging have one side in `rejects`, where there is no id any more, and a
+-- verdict has to survive both a retirement and a `pad restore`. `images.path`
+-- is UNIQUE and `rejects.path` is the primary key, so a path names one image
+-- either way. Lower path first, so a pair is one row however it is asked for.
+--
+-- `kind` is one of 'copy' | 'recolour' | 'frame' | 'different'. Its job is to
+-- score the exact classifier in variants.py rather than to set a threshold:
+-- 'copy' and 'recolour' are provable, so a disagreement there is a bug, and
+-- 'frame' vs 'different' has no test at all, so those two are what the labels
+-- are actually for.
+CREATE TABLE IF NOT EXISTS pair_verdicts (
+    a    TEXT NOT NULL,
+    b    TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    auto TEXT,                 -- what variants.relation() said at the time
+    at   REAL NOT NULL,
+    PRIMARY KEY (a, b)
 );
 
 CREATE TABLE IF NOT EXISTS groups (
@@ -236,7 +269,8 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 
 # Columns added after the first store was built. See the ALTER loop below.
 ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
-                 ("images", "human_medium TEXT"),
+                 ("images", "human_medium TEXT"), ("images", "pix_sha TEXT"),
+                 ("images", "shape_sha TEXT"), ("images", "variant_id INTEGER"),
                  ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
                  ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
                  ("images", "setting TEXT"), ("images", "mood TEXT"),
@@ -299,6 +333,12 @@ def connect(path=DB_PATH):
         # after the ALTERs: an index over a column the store may not have had
         db.execute("CREATE INDEX IF NOT EXISTS idx_unsplit ON images(id)"
                    " WHERE sheet IS NULL")
+        # variants.group() is two GROUP BYs over 694k rows and variants.fill()
+        # is a partial scan for the ones with no signature yet
+        db.execute("CREATE INDEX IF NOT EXISTS idx_shape_sha ON images(shape_sha)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_pix_sha ON images(pix_sha)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_unsigned ON images(id)"
+                   " WHERE shape_sha IS NULL")
         db.execute("CREATE INDEX IF NOT EXISTS idx_unfocused ON images(id)"
                    " WHERE artist_text IS NULL")
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

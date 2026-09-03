@@ -104,6 +104,39 @@ def cmd_restore(db, args):
     print(f"restored {back}, still rejected {gone}")
 
 
+def add_variants(p):
+    p.add_argument("--limit", type=int, help="stop after this many images")
+    p.add_argument("--group", action="store_true",
+                   help="only rebuild the groups from signatures already stored")
+
+
+def cmd_variants(db, args):
+    """Group recolours and copies, decided exactly instead of by a threshold.
+
+    Two passes: fill the per-image signatures (resumable, CPU only), then turn
+    equal signatures into `groups` rows. Nothing is retired - see variants.py
+    for why a recolour is data rather than surplus.
+    """
+    from . import variants
+
+    if not args.group:
+        n = variants.fill(db, args.limit,
+                          progress=lambda k: print(f"\r  signed {k:,}   ", end="",
+                                                   flush=True))
+        print(f"\r{n:,} images signed        ")
+    left = db.execute(f"SELECT count(*) FROM ({variants.PENDING})").fetchone()[0]
+    if left:
+        # grouping on a partly-signed corpus splits families, so say so rather
+        # than writing groups that a later pass silently changes
+        print(f"{left:,} images still unsigned - run again before trusting the groups")
+    got = variants.group(db)
+    for kind, n in got.items():
+        members = db.execute(
+            "SELECT count(*) FROM images WHERE variant_id IN"
+            " (SELECT id FROM groups WHERE kind=?)", (kind,)).fetchone()[0]
+        print(f"{kind:8} {n:,} groups, {members:,} images")
+
+
 def add_dupes(p):
     from . import dupes
 
@@ -666,6 +699,7 @@ COMMANDS = {
     "reject":   (cmd_reject, add_reject),
     "restore":  (cmd_restore, add_restore),
     "dupes":    (cmd_dupes, add_dupes),
+    "variants": (cmd_variants, add_variants),
     "clean":    (cmd_clean, add_clean),
     "split":    (cmd_split, add_split),
     "embed":    (cmd_embed, add_embed),

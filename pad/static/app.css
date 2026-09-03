@@ -179,7 +179,32 @@ button.icon, a.icon, .btn {
 .cell.pair .two a { flex: 1 1 0; min-width: 0; display: block; }
 .cell.pair img { width: 100%; height: auto; max-height: 190px;
                  object-fit: contain; }
-/* the pair's two verdict buttons, and the reject beside them. Sized for a
+/* ------------------------------------------------------------- /pairs */
+/* two images the same size, as large as the screen allows: the whole job is
+   spotting a moved limb or a merged shade, and a 96px thumbnail hides both. */
+.pairdeck { display: flex; gap: 14px; justify-content: center; margin: 10px 0; }
+.pairdeck figure { margin: 0; flex: 1 1 0; min-width: 0; text-align: center; }
+.pairdeck figure { max-width: 420px; }
+.pairdeck img { width: 100%; height: 46vh; object-fit: contain;
+  image-rendering: pixelated; border-radius: var(--r);
+  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
+.autoline { color: var(--dim); font-size: .88rem; margin: 6px 0 2px; }
+.autoline b { color: var(--warn); }
+#pairwrap { max-width: 1100px; margin: 0 auto; }
+/* the exact test's answer, echoed on the button it points at. A hint, never a
+   default: the labels exist to catch it being wrong. */
+.actbar button.hint-auto { border-color: var(--warn); }
+.actbar button.hint-auto b::after { content: ' \2190'; color: var(--warn); }
+@media (max-width: 900px) {
+  .pairdeck img { height: 26vh; }
+  #pairwrap .actbar .row:first-child { flex-wrap: wrap; }
+  #pairwrap .actbar .row:first-child button { flex: 1 1 46%; }
+  /* these sublabels are the definition of the relation, not a key hint, and
+     they are what makes the four buttons answerable without the docs */
+  #pairwrap .actbar button small { display: block; font-size: .62rem; }
+}
+
+/* the pair's verdict row, and the reject beside them. Sized for a
    thumb: this is a queue you work through, on a phone as often as not. */
 .verdict { display: flex; gap: 5px; margin-top: 5px; }
 .verdict button { flex: 1 1 auto; width: auto; margin: 0; padding: 6px 4px;
