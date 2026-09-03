@@ -1,4 +1,5 @@
 """Deterministic duplicate detection: exact bytes, then perceptual-hash distance."""
+import os
 import time
 
 import numpy as np
@@ -367,7 +368,18 @@ def vectors(db, table="emb_image"):
     ids = np.array([r[0] for r in rows])
     v = torch.from_numpy(np.frombuffer(b"".join(r[1] for r in rows), np.float32)
                          .reshape(len(rows), -1).copy())
-    return ids, v.to("cuda" if torch.cuda.is_available() else "cpu", torch.float16)
+    # PAD_DEVICE, and a fallback, for the same reason embed.DEVICE exists: this
+    # runs while the pipeline holds the card, and a full 12GB is not a reason to
+    # abort a pass that CPU can finish. It was one - two tests in the offline
+    # suite died of `CUDA error: out of memory` whenever a caption job was up.
+    want = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        return ids, v.to(want, torch.float16)
+    except (torch.AcceleratorError, RuntimeError) as e:
+        if want != "cuda":
+            raise
+        print(f"  vectors: {e.__class__.__name__} on cuda, falling back to cpu")
+        return ids, v.to("cpu", torch.float16)
 
 
 def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):

@@ -114,6 +114,23 @@ tail -f logs/pad-job-finetune-build.log
 Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
 is 5.5 minutes of text tower), so an interrupted one resumes.
 
+**A CPU bench does not need the card at all.** llama-swap's models are
+`taskset`ed to the 8 P-cores, so cores 8-19 are idle while the GPU is busy and
+`PAD_DEVICE=cpu` runs an embedder there: SigLIP2 measures 55.9 img/min on them,
+which is 9 minutes for `EVAL_N`, in parallel with a running pipeline
+(docs/measured.md § 14b). Scoring a challenger under a new name is therefore a
+scheduling non-event - do it before arguing about a model card.
+
+```bash
+taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 .venv/bin/python -m pad bench embed ...
+```
+
+`PAD_DEVICE` is read in two places - `embed.DEVICE` and `dupes.vectors` - and
+`dupes.vectors` also falls back to the CPU when the card is full rather than
+aborting, because it runs while the pipeline holds the GPU. Anything else that
+picks a device should do the same: a full 12GB is not a reason to kill a pass
+that CPU can finish, and it *was* one.
+
 `pad-scrape` is CPU and network only, so leave it up; `./stop-all.sh` takes
 both and is for a shutdown, not for development. llama-swap is a third holder
 of the card and unloads on its own idle timeout (`attrs.unload()` asks it to).
@@ -129,6 +146,12 @@ any more, so there is one place to look and one command to run.
 Anything taking the `db` or `rows` fixture is auto-marked `store` and skips
 without a live corpus; `pytest -m 'not store'` is the offline suite. Prefer
 writing a test that builds its own images over one that needs the store.
+
+The offline suite must stay offline. Two tests in it grabbed the GPU through
+`dupes.vectors` and died of `CUDA error: out of memory` whenever a caption job
+was up - so the documented dev loop was unrunnable during normal operation,
+which is the one time you need it. Fixed in the function, not the tests. If a
+test needs a device, it goes through something that honours `PAD_DEVICE`.
 
 Before claiming a change works, run `pytest` and say what actually passed. If a
 test was already failing when you arrived, say that too rather than quietly

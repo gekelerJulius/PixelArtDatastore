@@ -4,6 +4,7 @@ Models load lazily and one at a time — 12GB of VRAM is not enough to keep a
 VLM and both embedders resident.
 """
 import functools
+import os
 
 import numpy as np
 import torch
@@ -31,7 +32,10 @@ IMAGE_MODELS = {
 }
 IMAGE_MODEL = IMAGE_MODELS["siglip2"][0]
 TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+# PAD_DEVICE=cpu runs a bench on the E-cores while the card is busy: the
+# llama-swap models are taskset to the 8 P-cores, so cores 8-19 are free and
+# a challenger can be scored without stopping the pipeline for it.
+DEVICE = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 _loaded = {}
 
 
@@ -42,12 +46,15 @@ def _load(kind):
         return _loaded[kind]
     _loaded.clear()  # only one model in VRAM at a time
     torch.cuda.empty_cache()
+    # float16 on CPU is unimplemented for half the ops torch needs here and
+    # glacial for the rest, so the per-model dtype above is a CUDA choice only.
+    cast = (lambda d: torch.float32) if DEVICE == "cpu" else (lambda d: d)
     if kind in IMAGE_MODELS:
         repo, _, dtype = IMAGE_MODELS[kind]
-        m = AutoModel.from_pretrained(repo, dtype=dtype).to(DEVICE).eval()
+        m = AutoModel.from_pretrained(repo, dtype=cast(dtype)).to(DEVICE).eval()
         _loaded[kind] = (m, AutoProcessor.from_pretrained(repo))
     else:
-        m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16).to(DEVICE).eval()
+        m = AutoModel.from_pretrained(TEXT_MODEL, dtype=cast(torch.float16)).to(DEVICE).eval()
         _loaded[kind] = (m, AutoTokenizer.from_pretrained(TEXT_MODEL, padding_side="left"))
     return _loaded[kind]
 
