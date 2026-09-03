@@ -9,6 +9,7 @@ import collections
 import contextlib
 import io
 import json
+import sqlite3
 import time
 import urllib.request
 
@@ -17,6 +18,7 @@ import torch
 from PIL import Image
 
 from . import ingest
+from .db import commit_retry
 from .util import tmap, urlopen_retry
 
 # Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
@@ -367,7 +369,60 @@ BACKENDS = {
 }
 
 
-def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id"):
+def spool(db):
+    """Attach the caption spool and return `drain(block=False)`.
+
+    The captioner is the one stage whose work is worth more than the write it
+    ends in: an image is ~1.2s of card, and `pad variants` holds the store's
+    write lock across minutes of computation, so a pass that writes straight to
+    `captions` spends that time asleep in `commit_retry` with the GPU idle - 25
+    minutes of it on 2026-09-03, and two deaths before that. Rows go to a
+    second file instead, which nothing else opens and so is never busy, and
+    move across when the store happens to be free.
+
+    `drain()` is best-effort: busy_timeout drops to 200ms so a locked store
+    costs a fifth of a second rather than five minutes, and the rows simply
+    stay spooled. `drain(block=True)` is the one at each end of a pass, which
+    waits like any other write - and if even that fails, the spool file is
+    still there and the next run hands it over. `run` counts a spooled caption
+    as done, so nothing is captioned twice while it waits.
+    """
+    attached = {r[1] for r in db.execute("PRAGMA database_list")}
+    if "spool" not in attached:     # the pipeline calls run() once per chunk
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+        # "" for a :memory: store, which ATTACH reads as a private temp
+        # database: the tests get a real spool, with no file and no special
+        # case here.
+        db.execute("ATTACH DATABASE ? AS spool",
+                   (f"{path}-captions" if path else "",))
+    db.execute("CREATE TABLE IF NOT EXISTS spool.captions ("
+               " image_id INTEGER NOT NULL, model TEXT NOT NULL,"
+               " text TEXT NOT NULL, created_at REAL NOT NULL,"
+               " PRIMARY KEY (image_id, model))")
+    db.commit()
+
+    def move():
+        db.execute("INSERT OR REPLACE INTO captions"
+                   " SELECT * FROM spool.captions")
+        db.execute("DELETE FROM spool.captions")
+
+    def drain(block=False):
+        if block:
+            return commit_retry(db, move)
+        db.execute("PRAGMA busy_timeout=200")
+        try:
+            move()
+            db.commit()
+        except sqlite3.OperationalError:
+            db.rollback()   # the INSERT is what blocks, so nothing landed
+        finally:
+            db.execute("PRAGMA busy_timeout=300000")
+
+    return drain
+
+
+def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id",
+        redo=False):
     """Caption every image this backend hasn't seen yet. Resumable.
 
     The heavy VLMs cost ~5s an image against Florence's ~0.1s, so they will
@@ -376,11 +431,24 @@ def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id"):
     description first, because those are the ones with no better source than a
     model in the first place.
     """
+    drain = spool(db)
+    drain()             # anything a previous run could not hand over. Not
+                        # blocking: a pass has to be able to start while
+                        # another stage holds the lock, which is the point.
+    # `redo` re-captions rows this backend has already answered, overwriting
+    # them: the writes are INSERT OR REPLACE, so a fixed captioner needs no new
+    # model name and nothing downstream sees a second source appear. Written
+    # for the wd-tagger channel-order fix (docs/measured.md § 14d), where every
+    # stored row is from an R/B-swapped image.
+    pend = ("" if redo else
+            " AND NOT EXISTS (SELECT 1 FROM captions c"
+            " WHERE c.image_id = i.id AND c.model = ?)"
+            " AND NOT EXISTS (SELECT 1 FROM spool.captions s"
+            " WHERE s.image_id = i.id AND s.model = ?)")
     rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where}) AND"
-        " NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = ?)"
-        f" ORDER BY {order}" + (f" LIMIT {int(limit)}" if limit else ""),
-        (backend,),
+        f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
+        + pend + f" ORDER BY {order}" + (f" LIMIT {int(limit)}" if limit else ""),
+        () if redo else (backend, backend),
     ).fetchall()
     if not rows:
         return          # nothing pending: don't pay for loading the model to
@@ -398,16 +466,32 @@ def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id"):
     def stream():
         for r, im in zip(rows, tmap(prepare, (r["path"] for r in rows), workers=4)):
             if im is None:
-                ingest.unusable(db, r["id"], "cannot decode")
+                # the store may be locked by another stage for minutes; a row
+                # that fails to be retired just stays pending for the next run
+                with contextlib.suppress(sqlite3.OperationalError):
+                    ingest.unusable(db, r["id"], "cannot decode")
                 continue
             inflight.append(r)
             yield im
 
-    for n, text in enumerate(fn(stream()), 1):
+    # Written to the spool, never straight to the store: `pad variants` holds
+    # the write lock across minutes of computation, and a GPU hour is worth
+    # more than a row's timeliness. The captions land in a file nothing else
+    # opens, and `drain` moves them over whenever the store is free.
+    buf = []
+
+    def flush():
+        commit_retry(db, lambda: db.executemany(
+            "INSERT OR REPLACE INTO spool.captions VALUES (?,?,?,?)", buf))
+        buf.clear()
+        drain()
+
+    for text in fn(stream()):
         row = inflight.popleft()
-        db.execute("INSERT OR REPLACE INTO captions VALUES (?,?,?,?)",
-                   (row["id"], backend, text, time.time()))
-        if n % batch_commit == 0:
-            db.commit()
+        buf.append((row["id"], backend, text, time.time()))
+        if len(buf) >= batch_commit:
+            flush()
         yield row["path"], text
-    db.commit()
+    if buf:
+        flush()
+    drain(block=True)

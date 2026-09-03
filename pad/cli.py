@@ -275,6 +275,8 @@ def add_caption(p):
     p.add_argument("backend")
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="1", help="SQL filter over the images table")
+    p.add_argument("--redo", action="store_true",
+                   help="re-caption images this backend has already seen")
 
 
 def cmd_caption(db, args):
@@ -282,7 +284,8 @@ def cmd_caption(db, args):
     from . import caption
 
     for n, (path, text) in enumerate(
-            caption.run(db, args.backend, args.limit, args.where), 1):
+            caption.run(db, args.backend, args.limit, args.where,
+                        redo=args.redo), 1):
         if n % 25 == 0 or n == 1:
             print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
     print("done")
