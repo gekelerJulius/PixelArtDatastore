@@ -101,7 +101,7 @@ def nav(here=""):
     return '<span class="tabs">' + "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
         for u, n in (("/", "overview"), ("/images", "images"), ("/label", "label"),
-                     ("/labels", "labels"),
+                     ("/label?q=notpix", "notpix"), ("/labels", "labels"),
                      ("/groups", "sheets"), ("/dupes", "dupes"), ("/outliers", "outliers"),
                      ("/rejects", "rejects"))) + "</span>"
 
@@ -512,7 +512,8 @@ class H(BaseHTTPRequestHandler):
                 only = (args.get("only") or [""])[0]
                 skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
                 items = (label_details([int(only)]) if only.isdigit() else
-                         label_items(int((args.get("n") or ["10"])[0]), skip)
+                         label_items(int((args.get("n") or ["10"])[0]), skip,
+                                     (args.get("q") or ["subject"])[0])
                          if parts[1] == "queue.json" else label_stats())
                 return self._send(json.dumps(items).encode(), "application/json")
             if parts[0] == "pending.json":
@@ -542,7 +543,8 @@ class H(BaseHTTPRequestHandler):
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
                                 "rejects", "dupes", "i"):
                 return self.send_error(404)
-            body = (label_view() if parts[0] == "label" else
+            body = (label_view((args.get("q") or ["subject"])[0])
+                    if parts[0] == "label" else
                     outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
@@ -1033,8 +1035,16 @@ QUEUE_N = 400
 JUDGED = set()
 
 
-@lru_cache(maxsize=1)
-def label_queue():
+# Where entry 13's review queue starts. `notpix.FLOOR` (+0.049) is documented
+# as a floor under any rule and catches 17% of real negatives; r/PixelArt sits
+# at p50 -0.045 / p95 +0.002, so a queue at 0.000 catches 77% of them while
+# flagging 6% of that source (docs/measured.md § 4e). It is a review queue and
+# not a cutoff: what comes back from it is the precision the cutoff needs.
+NOTPIX_QUEUE = 0.0
+
+
+@lru_cache(maxsize=2)
+def label_queue(mode="subject"):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
     The same deterministic hash the montage sampling used
@@ -1047,7 +1057,21 @@ def label_queue():
     scores nothing anyone is arguing about, and the qwen3-vl pass is filling
     that in as it runs. That is a bias towards the slices entry 0 has reached,
     and it is the point.
+
+    mode="notpix" is the other queue: worst-scoring first from `stats.notpix`,
+    for entry 13. Deliberately *not* the § 2c draw - it is a different question
+    ("is this pixel art at all", one `n` keystroke) asked of a deliberately
+    biased sample, and mixing the two would poison the subject ruler with 400
+    photographs. The third-caption restriction goes for the same reason:
+    nothing in this queue is arguing about a caption.
     """
+    if mode == "notpix":
+        return [r[0] for r in q(
+            "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
+            " WHERE s.notpix >= ? AND i.clean_path IS NOT NULL AND NOT EXISTS"
+            "   (SELECT 1 FROM verdicts v WHERE v.image_id = s.image_id"
+            "     AND v.model = 'is_pixel_art')"
+            " ORDER BY s.notpix DESC LIMIT ?", (NOTPIX_QUEUE, QUEUE_N))]
     return [r[0] for r in q(
         "WITH multi AS (SELECT image_id FROM captions WHERE model NOT LIKE 'gt-%'"
         "                GROUP BY image_id HAVING count(*) >= 3),"
@@ -1059,10 +1083,10 @@ def label_queue():
         " SELECT id FROM cand ORDER BY rn, id LIMIT ?", (QUEUE_N,))]
 
 
-def label_items(n=10, skip=()):
+def label_items(n=10, skip=(), mode="subject"):
     """The next `n` images to judge, with every proposal about each."""
     def take():
-        return [i for i in label_queue()
+        return [i for i in label_queue(mode)
                 if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
     ids = take()
     if len(ids) < n:                      # the cached list is spent
@@ -1112,9 +1136,18 @@ def label_save(d):
     db = dbmod.connect()
     id_, now = int(d["id"]), time.time()
     wrong = set(d.get("wrong") or [])
-    rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
-    if d.get("notpix"):
-        rows.append((id_, "is_pixel_art", 0, now))
+    if d.get("mode") == "notpix":
+        # one verdict and only one. `enter` here means "yes, this is pixel art"
+        # rather than "those captions are right": the review band is drawn
+        # worst-score-first and a caption verdict from it would go straight
+        # into the ruler entry 14 is building out of a sample chosen to be
+        # unrepresentative. Both directions are written because precision needs
+        # a denominator, not just the negatives.
+        rows = [(id_, "is_pixel_art", 0 if d.get("notpix") else 1, now)]
+    else:
+        rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
+        if d.get("notpix"):
+            rows.append((id_, "is_pixel_art", 0, now))
     db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
                    " VALUES (?,?,?,?)", rows)
     text = (d.get("text") or "").strip()
@@ -1142,9 +1175,14 @@ def label_stats():
     n = db.execute("SELECT count(DISTINCT image_id) FROM verdicts").fetchone()[0]
     gt = db.execute("SELECT count(*) FROM captions WHERE model IN"
                     " ('gt-opus','gt-human')").fetchone()[0]
+    from . import notpix
     return {"images": n, "gt": gt,
             "models": [{"model": m, "acc": a, "ci": c, "n": k}
-                       for m, a, c, k in bench.verdicts(db)]}
+                       for m, a, c, k in bench.verdicts(db)],
+            # entry 13's whole point: the precision of the notpix ranking at
+            # each candidate cutoff, updating as the queue is worked.
+            "notpix": [{"at": c, "n": k, "neg": g, "prec": pr}
+                       for c, k, g, pr in notpix.precision(db)]}
 
 
 LABEL_CSS = """
@@ -1238,6 +1276,10 @@ kbd{background:#22242b;border:1px solid #3a3d47;border-bottom-width:2px;
 LABEL_JS = r"""
 let Q = [], cur = null, wrong = new Set(), skipped = [], last = null,
     sess = 0, t0 = 0, pre = new Image();
+// which queue this page is working: 'subject' is the ruler entry 14 grows,
+// 'notpix' is entry 13's review band. One view, because the keystrokes are
+// the same ones and the phone is the same phone.
+const QMODE = new URLSearchParams(location.search).get('q') || 'subject';
 
 const $ = s => document.querySelector(s);
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
@@ -1246,7 +1288,8 @@ const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('
 
 async function fill() {
   if (Q.length > 3) return;
-  const r = await fetch('/label/queue.json?n=12&skip=' + skipped.join(','));
+  const r = await fetch('/label/queue.json?n=12&q=' + QMODE
+                        + '&skip=' + skipped.join(','));
   const got = await r.json();
   const have = new Set(Q.map(i => i.id));
   Q.push(...got.filter(i => !have.has(i.id)));
@@ -1254,8 +1297,10 @@ async function fill() {
 
 function render() {
   cur = Q[0];
-  if (!cur) { $('#side').innerHTML = '<h3>queue empty</h3><p>Nothing left that has a '
-      + 'third caption to judge. Let the captioner pass run, then reload.'; return; }
+  if (!cur) { $('#side').innerHTML = '<h3>queue empty</h3><p>' + (QMODE === 'notpix'
+      ? 'Nothing left scoring above the notpix review band.'
+      : 'Nothing left that has a third caption to judge. Let the captioner '
+        + 'pass run, then reload.'); return; }
   wrong.clear();
   $('#shot').src = '/f/' + cur.id + '?clean=1';
   $('#meta').innerHTML = '<a href="/i/' + cur.id + '" target="_blank">#' + cur.id
@@ -1312,9 +1357,10 @@ async function commit(extra) {
   const text = $('#subj').value.trim();
   // every proposal wrong and nothing typed is not a verdict, it is an image
   // with no label at all - which is the one thing this queue must not produce.
-  if (!text && !extra && wrong.size === cur.props.length) { hint(); return; }
+  if (QMODE !== 'notpix' && !text && !extra
+      && wrong.size === cur.props.length) { hint(); return; }
   const body = Object.assign(
-    { id: cur.id, shown: models(cur.props), text,
+    { id: cur.id, mode: QMODE, shown: models(cur.props), text,
       wrong: models([...wrong].map(i => cur.props[i])) }, extra || {});
   last = cur.id; Q.shift(); sess++; t0 = t0 || Date.now();
   render();
@@ -1332,7 +1378,11 @@ async function tally() {
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
   $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
     + s.images.toLocaleString() + ' judged · ' + s.gt.toLocaleString() + ' subjects';
-  $('#tally').innerHTML = s.models.map(m =>
+  $('#tally').innerHTML = QMODE === 'notpix'
+    ? s.notpix.map(p => '<tr><td>cutoff ' + p.at.toFixed(3) + '</td><td>'
+        + (p.prec === null ? '–' : p.prec.toFixed(3) + ' precision')
+        + '</td><td>' + p.neg + '/' + p.n + '</td></tr>').join('')
+    : s.models.map(m =>
     '<tr><td>' + m.model + '</td><td>' + m.acc.toFixed(3) + ' &plusmn; '
     + m.ci.toFixed(3) + '</td><td>n=' + m.n + '</td></tr>').join('');
 }
@@ -1361,7 +1411,7 @@ const ACT = {
     if (!last) return toast('nothing to undo');
     fetch('/label/undo', { method: 'POST', body: JSON.stringify({ id: last }) })
       .then(() => { toast('undone'); sess = Math.max(0, sess - 1); tally(); });
-    fetch('/label/queue.json?n=1&only=' + last).then(r => r.json())
+    fetch('/label/queue.json?n=1&q=' + QMODE + '&only=' + last).then(r => r.json())
       .then(it => { Q.unshift(...it); last = null; render(); });
   },
 };
@@ -1432,8 +1482,9 @@ fill().then(() => { render(); tally(); });
 """
 
 
-def label_view():
-    return f"""{head("pad label")}<style>{LABEL_CSS}</style>{nav("/label")}
+def label_view(mode="subject"):
+    here = "/label?q=notpix" if mode == "notpix" else "/label"
+    return f"""{head("pad label")}<style>{LABEL_CSS}</style>{nav(here)}
 <span id="bar" class="sub">loading…</span>
 <div class="lab">
   <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>

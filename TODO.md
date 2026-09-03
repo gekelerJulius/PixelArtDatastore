@@ -459,14 +459,18 @@ is a separate decision, to be taken on the numbers.
   ever built the cutoff above it, so photographs, 3D screenshots and UI grabs
   sit in the corpus - about 15,000 of them in `reddit:PixelArt` alone.
 * **Improvement** — a queue at ~0.000 catches 77% of negatives while flagging
-  6% of that source. **Yardstick:** precision on a few hundred labelled rows
-  from that queue, before any retirement rule is written.
-* **Code ready** — partial. Scoring, the honest-negative scrape and the AUC
-  test guard exist; the review queue, the extended `NOT_PIXEL` list and the
-  rule do not. Note the prerequisite: `rejects` carries no `id`, so a retired
-  image loses its `emb_image` row and a reversal costs a re-ingest and re-embed.
-* **Time** — hours of work plus a few hundred labels, which entry 14 is
-  already producing.
+  6% of that source; **82,110 images** are above it today. **Yardstick:**
+  precision on a few hundred labelled rows from that queue, before any
+  retirement rule is written.
+* **Code ready** — the queue is **built**: `/label?q=notpix`, worst score
+  first, `enter` for "yes this is pixel art" and `n` for "no", and the tally
+  under it is `notpix.precision()` at three candidate cutoffs, live as the
+  queue is worked. What is not written: the extended `NOT_PIXEL` list, the
+  retirement rule, and the prerequisite - `rejects` carries no `id`, so a
+  retired image loses its `emb_image` row and a reversal costs a re-ingest and
+  a re-embed.
+* **Time** — the labels, which are a person and no card, and then hours. It
+  runs in parallel with entry 14 and from the same phone.
 
 Measured, not suspected (docs/measured.md § 4e). Three subreddits were scraped
 as honest negatives — `reddit:itookapicture`, `reddit:DigitalArt`,
@@ -490,10 +494,21 @@ catches 77% of negatives while flagging 6% of that source — about 15,000
 images. `FLOOR` itself is not wrong: it is documented as a floor, never a
 cutoff, and the mistake is that nothing ever built the cutoff above it.
 
-Next, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
-re-run the yardstick; build the review queue at ~0.000 in the browser and label
-a few hundred of it to get precision rather than recall; only then write a
-retirement rule. Note the bar for retiring: `rejects` keeps `path`, `sha256`,
+**The queue is built and is the next thing to spend a person on.**
+`/label?q=notpix` draws worst-score-first from `stats.notpix >= 0.000` -
+82,110 images - and asks the one question the column needs: is this pixel art
+at all. It is the /label view, so it is the same keystrokes and the same phone
+as entry 14, but a **separate queue on purpose**: the band is chosen to be
+unrepresentative, and a caption verdict taken from it would go straight into
+the subject accuracies entry 14 is building. `label_save` writes exactly one
+`is_pixel_art` verdict there and nothing else, and there is a test that fails
+if that leaks. `notpix.precision(db)` reports the fraction at 0.000, 0.020 and
+`FLOOR`, and the /label tally shows it while the queue is worked, so the
+measurement arrives with the labels instead of after them.
+
+Then, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
+re-run the yardstick; only then write a retirement rule. Note the bar for
+retiring: `rejects` keeps `path`, `sha256`,
 `source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
 `emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
 `rejects` may be the cheaper prerequisite.

@@ -88,3 +88,32 @@ def test_not_pixel_art_keeps_the_row(store):
                          ).fetchone()[0] == 0
     assert store.execute("SELECT count(*) FROM images WHERE id=3").fetchone()[0] == 1
     assert not [m for m, *_ in bench.verdicts(store)]   # not scored as a captioner
+
+
+def test_the_notpix_queue_writes_one_verdict_and_only_one(store):
+    """Entry 13's review queue must not feed entry 14's ruler.
+
+    The band is drawn worst-notpix-first, so it is deliberately unrepresentative;
+    a caption verdict from it would go straight into the subject accuracies
+    `bench.verdicts` reports. `enter` here means "yes, this is pixel art".
+    """
+    from pad import notpix
+    store.execute("INSERT INTO stats(image_id, notpix) VALUES (1, 0.31), (2, -0.20)")
+    store.commit()
+    browse.label_queue.cache_clear()
+
+    assert [i["id"] for i in browse.label_items(9, mode="notpix")] == [1]
+    # 2 scores below the band; 3 has no score at all
+    assert 2 in browse.label_queue("subject") and 3 in browse.label_queue("subject")
+
+    browse.label_save({"id": 1, "mode": "notpix", "shown": ["florence2", "qwen3-vl"],
+                       "wrong": ["florence2"], "notpix": True})
+    got = store.execute("SELECT model, ok FROM verdicts").fetchall()
+    assert [tuple(r) for r in got] == [("is_pixel_art", 0)]
+    assert bench.verdicts(store) == []          # nothing reached the ruler
+
+    # and `enter` on a row that is pixel art is the other half of the fraction
+    browse.label_save({"id": 2, "mode": "notpix", "shown": ["florence2"], "wrong": []})
+    assert store.execute("SELECT ok FROM verdicts WHERE image_id=2").fetchone()[0] == 1
+    at0 = next(p for p in notpix.precision(store) if p[0] == 0.0)
+    assert at0 == (0.0, 1, 1, 1.0)              # only #1 is above the band

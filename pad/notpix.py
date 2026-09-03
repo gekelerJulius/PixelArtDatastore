@@ -51,6 +51,28 @@ NOT_PIXEL = [
 ]
 
 
+def precision(db, cutoffs=(0.0, 0.02, FLOOR)):
+    """Precision of this ranking at each cutoff, from the human review queue.
+
+    The number entry 13 is missing. `FLOOR` is a floor and nothing ever built
+    the cutoff above it, because the recall side was measurable from the
+    honest-negative scrape (docs/measured.md § 4e) and the precision side needs
+    a person: of the images this column flags, how many really are not pixel
+    art. `pad browse`'s /label?q=notpix queue writes those verdicts.
+
+    Yields (cutoff, reviewed, negatives, precision) - precision is None until
+    something above that cutoff has been reviewed.
+    """
+    rows = db.execute(
+        "SELECT s.notpix, v.ok FROM verdicts v JOIN stats s ON s.image_id ="
+        " v.image_id WHERE v.model = 'is_pixel_art' AND s.notpix IS NOT NULL"
+    ).fetchall()
+    for c in cutoffs:
+        seen = [r for r in rows if r[0] >= c]
+        neg = sum(1 for r in seen if not r[1])
+        yield c, len(seen), neg, (neg / len(seen) if seen else None)
+
+
 def score_vectors(vecs, pos, neg):
     """(n, 1152) normalised image vectors -> (n,) not-pixel-art score."""
     return (vecs @ neg.T).max(1) - (vecs @ pos.T).max(1)
