@@ -53,10 +53,13 @@ two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
 same JSON - is now ruled out on the full `opus` set: `qwen3:1.7b` is 8.2x the
 rate and -0.040 subject accuracy, CI [-0.074, -0.006], with 2% of rows
 unparseable, and routing by source agreement does not find a stratum where it
-is safe. So the levers left on `attrs` are **fewer rows** (entry 8, now second) and
-**a cheaper call for the rows that keep it** — which is not the same question
-as entry 3's and is not answered: entry 15 splits the schema decode from the
-model size, the split that turned out to matter on the vision side.
+is safe. So the levers left on `attrs` are **fewer rows** (entry 8) and **a
+cheaper call for the rows that keep it** — which is not the same question as
+entry 3's and is not answered: entry 15 splits the schema decode from the model
+size, the split that turned out to matter on the vision side. § 12b moved both:
+the rows to drop are the corroborated ones, where the merge measurably does
+nothing, and the rows that keep the call are the ones a cheaper model would
+have to be good at reconciling.
 
 The vision captioner went the other way: it was running at 44% of its rate
 (§ 8), four requests in flight instead of one, and entry 0's slices got
@@ -176,8 +179,9 @@ in parallel with everything else on this list.
   113 img/min.
 * **Improvement** — the largest measured gain anywhere on this list: qwen3-vl
   beats florence2 by **+0.131, CI [+0.086, +0.177]** against a 2-sigma floor of
-  0.041, concentrated in known slices. It is also what unblocks entry 8, taking
-  the corpus from 1% second opinions to 37%. **Yardstick:** subj@12 on the
+  0.041, concentrated in known slices. It also retunes entry 8's tier boundary,
+  taking the corpus from 1% second opinions to 37% - a constant and a re-run,
+  not the prerequisite this file called it. **Yardstick:** subj@12 on the
   `opus` set, per source, before and after.
 * **Code ready** — yes. Backend written, model configured, `caption.run`
   resumable (it resumes at 47,073 with no argument but the same `--where`),
@@ -328,21 +332,23 @@ plausibly write. Measure that, then cut.
 the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
 re-run.
 
-## 15. Re-ask what a merge call has to cost, once entry 8 has cut the rows
+## 15. Re-ask what a merge call has to cost, on the rows that keep it
 
 * **Status quo** — `qwen-daily` takes 8.4s a row and nothing has separated
   what that pays for. Entry 0 found the analogous answer on the vision side:
   the schema-constrained decode, not the model, was the slow part (11.2 img/min
   for eleven JSON fields against 42-97 for a sentence).
-* **Improvement** — decides whether the rows entry 8 leaves behind are days or
-  weeks of card. **Yardstick:** subj@12 on the `opus` set, paired against
+* **Improvement** — decides whether the rows that keep the call are days or
+  weeks of card. § 12b raised the bar: on those rows (tier 0) the 35B merge
+  beats the best single caption by +0.111 [+0.065, +0.155], so a cheaper arm
+  has to reconcile, not just paraphrase. **Yardstick:** subj@12 on the `opus` set, paired against
   0.414, at a stated calls/min - the § 9 design, `attrs.run` per arm over the
   same ids with `blind=True`, bootstrapped.
 * **Code ready** — partial. The harness is `attrs.run(blind=True)` plus § 9's
   paired bootstrap, and `qwen3:14b` is already pulled; the schema-split arm
   needs the prompt cutting in two.
-* **Time** — ~2h of card per arm, three arms. Do it on entry 8's row set, not
-  on all 694k.
+* **Time** — ~2h of card per arm, three arms. Do it on the uncorroborated
+  rows, which are the ones that keep the call, not on all 694k.
 
 Entry 3 asked whether a *smaller model* could write the merge and the answer is
 no (§ 9). It never asked the other half: **what the call is actually paying
@@ -351,7 +357,10 @@ answer on the vision side — the schema-constrained decode, not the model, was
 the slow part there (11.2 img/min for eleven JSON fields against 42-97 for a
 sentence). Nothing has separated those two costs on the text side.
 
-Three arms, on the row set entry 8 leaves behind rather than on all 694k:
+Three arms, on the uncorroborated rows that keep the call rather than on all
+694k — and note what they have to clear: on exactly those rows the merge is
+worth +0.111 over the best single caption (§ 12b), which is the number an arm
+that reconciles less will lose first:
 an intermediate size (9-14B, and `qwen3:14b` is already pulled); the same
 35B with the facet schema split off from the caption, so the sentence is not
 paid for at grammar-constrained rates; and the same 35B at a shorter prompt
@@ -647,12 +656,13 @@ entry 1, which raises the AUC this stage inherits.
   of them - and generating it scores 0.08, with 40% having no determinable
   subject at all.
 * **Improvement** — none to build: this entry is the constraint the others have
-  to respect. It says entry 7 must not be pointed at these rows, entry 8 is
-  where the slice is dealt with, and entry 1's eval wants a per-source
-  breakdown before `emb_pixel` replaces `emb_image` anywhere.
+  to respect. It says entry 7 must not be pointed at these rows, and entry 1's
+  eval wants a per-source breakdown before `emb_pixel` replaces `emb_image`
+  anywhere. What it no longer says is that entry 8 will thin the slice out:
+  100.0% of it is uncorroborated, which is where the merge earns its call.
   **Yardstick:** that per-source breakdown.
 * **Code ready** — n/a. A finding, plus one query.
-* **Time** — an hour for the breakdown; the rest belongs to entry 8.
+* **Time** — an hour for the breakdown.
 
 `hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
 of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on
@@ -686,9 +696,17 @@ and sheets of 240 tiny things. The text on this slice is not missing because
 nobody wrote it; there is nothing to write. Pointing entry 7 at these 264k rows
 would generate 264k wrong captions and feed them to the fine-tune.
 
-What is left is entry 8: let this slice abstain on subject and contribute the
-facets that *are* reliable. That is most of the corpus's 38%, so the decision
-is worth more than any captioner change.
+**What to do with the slice is now an open question again, not entry 8's.**
+This entry used to end "let it abstain on subject and contribute the facets
+that *are* reliable". Both halves lost their support on 2026-09-03. It is
+**100.0% uncorroborated**, which § 12b says is where the 35B merge does its
+only measurable work (+0.111 over the best single caption) - so the abstention
+would be taken from the one pass that helps here, and skipping the call
+outright would cut 264k of the rows most in need of it. And the facets are
+thinner than "reliable" suggests: `time_of_day` and `setting` are escape
+hatches on ~96% of uncorroborated rows, leaving `medium`, `perspective` and
+`style`. What is actually owed is a measurement of what those three are worth
+on this slice, which is the same measurement entry 8 now waits on.
 
 ## 7. CapFilt round two: fine-tune the captioner
 
@@ -765,7 +783,8 @@ x 8.4s is 68 days of card, so the question is which rows deserve the call, not
 which model makes it. An intermediate size (9-14B) is the one untested arm; it
 would have to close a 5.8x gap to matter, and both smaller arms lost accuracy
 monotonically with size, so it is a measurement to make *after* entry 8 has cut
-the row count, not before.
+the row count, not before - and on the rows that survive that cut, which § 12b
+says are the uncorroborated ones.
 
 ---
 
@@ -789,3 +808,12 @@ the row count, not before.
   CI [-0.074, -0.006], for 8.2x the rate, and 2% unparseable (§ 9, entry 3).
 * a model-free vote over neighbour texts: 0.412 precision on a third of
   images at best, worse than captioning them (§ 2g).
+* skipping `attrs` on the uncorroborated 55% of the corpus to save 37 of its
+  68 days: those are the only rows where the merge measurably does anything,
+  +0.111 [+0.065, +0.155] against +0.023 [-0.034, +0.079] above the line
+  (§ 12b, entry 8). The cut that survives is the other side of the line.
+* `attrs` abstaining on subject below the tier boundary: built, measured and
+  reverted the same day. Its case was the top caption's 0.244; after the merge
+  the number is 0.353, and the abstention destroys that by construction on 55%
+  of the corpus (§ 12b). Re-addable in three lines if the conditioning argument
+  is taken deliberately.
