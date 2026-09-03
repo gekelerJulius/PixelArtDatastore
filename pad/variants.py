@@ -142,6 +142,36 @@ def _flush(db, buf, tries=5):
     return 0
 
 
+# The facets a recolour provably shares with its family, and the ones it does
+# not. The split is not a judgement call: these are the columns a palette
+# cannot change. `time_of_day`, `mood` and `setting` are exactly the ones it
+# can - a blue recolour reads as night - so a member is left with NULL there
+# rather than a guess. Read through the `image_facets` view, never copied.
+SHARED = ("style", "medium", "perspective", "objects", "characters",
+          "items", "scenery")
+
+# Which member the expensive stages run on. Ordered by what makes its answer
+# the best one to inherit: the artist's own words are the source `attrs` ranks
+# above every captioner, then how well anything said about it matches the
+# image, then the most pixels and the most colours (a degraded member is the
+# wrong one to describe the family by), and finally the id so the choice is
+# deterministic and a re-run does not move it.
+REP_ORDER = (
+    " ORDER BY (artist_text IS NOT NULL AND artist_text <> '') DESC,"
+    " coalesce((SELECT max(cos) FROM align a WHERE a.image_id = images.id), -2) DESC,"
+    " coalesce(native_w * native_h, width * height) DESC,"
+    " coalesce(true_colors, n_colors) DESC, id ASC")
+
+# What "this row's facets are somebody else's job" looks like in a pending
+# query. `attrs` is 8.4s a call and its answer is mostly colour-independent,
+# so paying it per recolour buys a duplicate. Written as a clause rather than
+# a column so nothing has to be recomputed when a family changes, and so the
+# stage stays a query over the columns it writes.
+def not_inherited(alias="i"):
+    return (f"({alias}.variant_id IS NULL OR {alias}.id ="
+            f" (SELECT g.rep FROM groups g WHERE g.id = {alias}.variant_id))")
+
+
 def group(db):
     """Turn equal signatures into `groups` rows. Returns {kind: n_groups}.
 
@@ -178,9 +208,55 @@ def group(db):
             db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
                        f" AND variant_id IS NULL"
                        f" AND coalesce(true_colors, n_colors) > 1", (gid, sha))
+            rep = db.execute(f"SELECT id FROM images WHERE variant_id=?{REP_ORDER}"
+                             " LIMIT 1", (gid,)).fetchone()
+            db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], gid))
         db.commit()
         out[kind] = len(fams)
     return out
+
+
+def parts(paths):
+    """The palette split into parts, from what a recolour family varies.
+
+    A recolour tells you which pixels belong together: colours that change as
+    a set across the family are a part, and the ones that never change are the
+    outline and background. So a family of hair/skin/armour variants is a
+    segmentation of the drawing, exact and free, with no annotation and no
+    model - the thing the retirement rule was throwing away.
+
+    `paths` is the family with its representative first. Returns one dict per
+    part: the representative's colours in it, how many pixels they cover, and
+    which members it varies in. Derived on demand rather than stored: it is
+    one pass over files that are already on disk, and nothing consumes it yet.
+    """
+    ims = []
+    for path in paths:
+        with Image.open(path) as im:
+            ims.append(np.asarray(im.convert("RGBA")).reshape(-1, 4)
+                       .view(np.uint32).ravel())
+    rep, rest = ims[0], ims[1:]
+    vals, first, inv = np.unique(rep, return_index=True, return_inverse=True)
+    # the colour each of the representative's colours becomes in each member,
+    # taken at the first pixel that uses it - the map is a function, so one
+    # sample decides it
+    pattern = {}
+    for c, at in zip(vals, first):
+        key = tuple(bool(other[at] != c) for other in rest)
+        pattern.setdefault(key, []).append(c)
+    counts = np.bincount(inv, minlength=len(vals))
+    order = {int(c): i for i, c in enumerate(vals)}
+    out = []
+    for key, cols in pattern.items():
+        out.append({
+            "colours": ["#%02x%02x%02x%02x" % tuple(
+                int(c).to_bytes(4, "little")) for c in cols],
+            "pixels": int(sum(counts[order[int(c)]] for c in cols)),
+            "varies_in": [i for i, changed in enumerate(key) if changed],
+        })
+    # the largest part first: the constant one (outline plus background) is
+    # usually it, and it is the least interesting
+    return sorted(out, key=lambda p: -p["pixels"])
 
 
 def _unscale(A, B):

@@ -64,7 +64,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/notpix.py` | "Is this even pixel art?", zero-shot over vectors we already have |
 | `pad/outliers.py` | Per-image statistics and robust z-scores for review |
 | `pad/dupes.py` | Exact, perceptual-hash and embedding duplicates, plus the cut-off's calibration from pairs judged in `/pairs` |
-| `pad/variants.py` | Recolours and copies, decided exactly rather than by a cosine: two hashes per image, and `GROUP BY` for the families |
+| `pad/variants.py` | Recolours and copies, decided exactly rather than by a cosine: two hashes per image, `GROUP BY` for the families, and one `attrs` call per family instead of per image |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
 | `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`) |

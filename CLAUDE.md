@@ -26,6 +26,15 @@ let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already
 stored over one that re-reads the files.
 
+**A duplicate is a relation, not a surplus image.** The cosine cannot tell a
+copy from a recolour from an animation frame - all of them sit at p50 0.98980
+(docs/measured.md § 13) - so nothing decides this by threshold any more.
+`variants.py` proves `copy` and `recolour` exactly and groups them; `/pairs`
+asks a person about the rest. A recolour is kept: it is a second answer to the
+colour half of what `attrs` conditions on, the embedder fine-tune's best
+positive pair, and part of a free segmentation (`variants.parts`). The
+over-weighting it causes is a sampling problem, not a storage one.
+
 **Never delete an image, a row, or a file.** Rejection means moving the row to
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
 too-aggressive rule is otherwise unrecoverable, and several have been.
@@ -65,6 +74,13 @@ because every stage commits per row or per small batch.
   come from the same file.
 * Imports of torch/transformers/scipy stay **inside** the function that needs
   them. `pad stats` must not pay 4 seconds to load torch.
+* **Facets are read through `image_facets`, never off `images` directly.**
+  `attrs` runs once per variant family (`groups.rep`) and the other members
+  inherit the colour-independent columns - `variants.SHARED` - through that
+  view. `images.style` means "what attrs computed for *this* image", and the
+  difference is the point: copying an answer into a member would make a re-run
+  untargetable and a family split silently wrong. `image_tags` is built on the
+  view, so downstream sees inherited facets for free.
 * `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
   `ALTER TABLE` list below it, because `CREATE IF NOT EXISTS` never adds a
   column to an existing table.

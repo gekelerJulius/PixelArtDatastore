@@ -11,7 +11,7 @@ import os
 import time
 import urllib.request
 
-from . import util
+from . import util, variants
 from .align import GATE
 from .db import vec_table
 
@@ -498,6 +498,11 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         f" artist_text, human_medium"
         f" FROM images "
         f"WHERE ({where})" + ("" if redo else " AND style IS NULL")
+        # the same clause pipeline.STAGES uses, from the same place: a member
+        # of a variant family inherits its facets through `image_facets`
+        # rather than paying 8.4s for the same answer. --redo still reaches
+        # them, because re-running deliberately is not the same as pending.
+        + ("" if redo else " AND " + variants.not_inherited("images"))
         + " AND id IN (SELECT image_id FROM captions WHERE model != 'merged')"
         + (f" ORDER BY {order}" if order else "")
         + (f" LIMIT {int(limit)}" if limit else "")

@@ -31,6 +31,22 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-03)
 
+**A quarter of the corpus is a recolour of another row, and `attrs` was paying
+for every one.** The duplicate cosine cannot tell a recolour from a copy - all
+four relations sit at cos p50 0.98980 - but a palette bijection can be *proved*,
+so `pad variants` decides copies and recolours exactly and groups them. 26.6% of
+the signed corpus is a redundant member, which is ~18 days off `attrs`' 68 and
+the largest single lever anyone has found on it. Facets are inherited through
+the `image_facets` view rather than copied, so "attrs computed this" stays
+distinguishable from "a sibling did". Entries 16 and 17; docs/measured.md
+§ 13, § 13b.
+
+**Nothing is retired for it, and the retirement rule that was is now auditable.**
+`pad dupes --apply` removed 508,922 images against a threshold that could only
+ever choose how much to cut, never what; the audit says roughly two recolours
+went for every true copy. `pad variants --audit` names each one and
+`pad restore --relation` can bring back a class of them.
+
 **The verifier is done and deployed.** `emb_pixel` (`--freeze-image`) beat base
 SigLIP2 on every in-domain test, left the image tower bit-identical so no
 re-embed was owed, and `align` runs on it corpus-wide at `GATE` 0.109. Entry 1's
@@ -277,6 +293,82 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
+## 16. Run `attrs` once per recolour family, not once per image
+
+* **Status quo** — `attrs` is 8.4s a call and 68 days for its 693,498 pending
+  rows, and **26.6%** of the signed corpus is a recolour of another row it
+  would answer identically (docs/measured.md § 13b). The duplicate rule's
+  response to that was to retire them, which is how 508,922 images left the
+  corpus with roughly two recolours taken for every true copy.
+* **Improvement** — the family, not the image, is the unit of expensive work.
+  `groups.rep` names the member `attrs` runs on; every other member reads the
+  colour-independent facets through the `image_facets` view. **Yardstick:**
+  `attrs` pending before and after `pad variants --group`, and the confusion
+  matrix in `/pairs` for whether the classifier that built the families is
+  right. At 26.6% the cut is ~18 days, and it composes with both halves of
+  entry 8 rather than competing with them.
+* **Code ready** — **built and wired**: `pad variants` (signatures, families,
+  representative), `image_facets` + a rebuilt `image_tags`, the
+  `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
+  `pad variants --audit`, `/pairs`, and `pad restore --relation`. What is not
+  built: nothing that retires, and nothing that writes a facet twice.
+* **Time** — the passes are CPU and run beside anything. What is left is the
+  judging in `/pairs` and one decision about restoring the retired recolours.
+
+**Why keep them at all.** A recolour is a second (image, facets) pair with a
+different answer to the colour half of what `attrs` conditions on, the best
+positive pair entry 1's embedder fine-tune will ever get, and - across a family
+- an exact segmentation of the drawing into parts (`variants.parts()`), since
+colours that change as a set are a part. The over-weighting it causes is a
+*sampling* problem: draw one member per family per epoch, and a different one
+each epoch, which keeps the colour diversity. That is fixable at training time;
+a retirement is not.
+
+**The restore.** ~24% of the 508,922 were recolours. With facets shared they
+cost clean + stats + embed + the two cheap captioners to bring back, and
+`attrs` nothing, which is hours of card rather than the weeks it looked like
+before the family mechanism existed. Waiting on the audit to finish.
+
+## 17. Can the merged caption be shared too? Probably not, and here is the test
+
+* **Status quo** — with facets shared, a non-representative member gets no
+  `attrs` call at all, so it has no `merged` caption. It still has its own
+  `florence2` and `wd-tagger` captions, which are per-image and name the right
+  colours, and its own exact `palette`. So the question is not "how do we share
+  a caption" but "does a member need a merged one".
+* **Improvement** — answer it without a card. Score, on the hand-labelled set,
+  a conditioning string built from *the family's* facets plus *the member's*
+  palette and cheap captions, against one built from a per-member merged
+  caption. **Yardstick:** subj@12 and `bench` R@1 on the same rows, paired
+  bootstrap. If the difference is inside the interval, members never need the
+  call and entry 16's saving is the whole story.
+* **Code ready** — partial. `bench` already scores conditioning strings and the
+  hand-labelled set is the ruler; what is missing is the string builder and the
+  arm that reads through `image_facets`.
+* **Time** — an afternoon, no card.
+
+**Making the captioners stop naming colours is the wrong end of it.**
+`florence2` and `wd-tagger` are fixed weights - one has task tokens, the other a
+fixed tag vocabulary that *includes* colour tags - so it is not possible for
+two of the three, and they are the cheap ones anyway. Only the prompted
+`qwen3-vl` and the merge could be told, which is where the whole cost is, and
+three things go wrong there:
+
+* `align` scores a caption against the image in SigLIP2 space, which is
+  colour-sensitive, and `GATE` (0.109) was calibrated on captions that name
+  colours. Colour-free captions score lower, so the gate moves and
+  `neighbours` fires more often. Measurable, not free.
+* Colour-defined subjects collapse. A red mushroom and a brown mushroom are
+  different game assets; so are a gold and a silver coin. Dropping colour
+  merges content, not just style.
+* An instruction not to mention colour leaks, and a leak is worse than a gap:
+  a shared caption that asserts the wrong colour is a confident wrong label,
+  which is the one thing the facet schema is nullable to avoid.
+
+Substituting colour words through the known palette map was considered and
+dropped: the map is exact but the words are not ("crimson", "warm tones"), so
+it trades a missing value for a wrong one.
+
 ## 8. Cut the 68 days on the rows where the merge does nothing
 
 * **Status quo** — `attrs` runs on all 693,498 rows at 8.4s: 68 days. The tier
@@ -520,45 +612,6 @@ of disk. So `images.human_medium` holds what a person said the image is,
 
 What is left: extend `NOT_PIXEL` with the classes the scrape exposed and re-run
 the § 4e yardstick. That is a GPU pass and a table, not a decision.
-
-## 16. Half the duplicate borderline is a recolour, which is data
-
-* **Status quo** — `dupes.VETO` is 0.99, set by eye, and `pad dupes --apply`
-  has retired **508,922 images** against it. The cosine cannot tell what it is
-  cutting: copies, recolours, animation frames and different-sprites-from-one
-  -pack all sit at cos p50 **0.98980** and p10 0.98964, identical to five
-  places (docs/measured.md § 13). So the threshold only ever chose *how much*
-  to cut, never *what*.
-* **Improvement** — the relation instead of the score. `variants.py` decides
-  `copy` and `recolour` exactly (a recolour is a palette bijection; canonicalise
-  to a colour-index image and equal hashes are the equivalence class), which is
-  **49% of the band**, and groups them as `kind='variant'` instead of retiring
-  them. **Yardstick:** the confusion matrix in `/pairs` — the exact test's
-  answer against a person's. `copy` and `recolour` are proofs, so anything off
-  that diagonal is a bug; the `undecided` row is the real measurement, and the
-  only one labels can supply.
-* **Code ready** — **built**: `pad variants` (signatures + families, ~90 min of
-  CPU, no card), `pad variants --audit` (what each of the 508,922 actually
-  was), `/pairs` (four buttons, drawing from *both* sides of the boundary since
-  the retired half is reconstructed from `rejects`), and `pad restore --reason
-  'duplicate%' --relation ...` to bring back a class of them. Not written, and
-  deliberately: anything that moves `VETO` or retires on its own.
-* **Time** — the passes are CPU and already running. What is left is an hour of
-  judging the undecided half, and one decision about the restore.
-
-**The decision the labels are for.** A recolour of a sword is a second (image,
-facets) pair with a different answer to the colour half of what `attrs`
-conditions on, and the best positive pair entry 1's embedder fine-tune will
-ever get — same content, maximal low-level difference, no labelling cost.
-Retiring one is one stage deleting another stage's training data. The
-over-weighting it causes is a *sampling* problem (draw one member per variant
-group per epoch, and pick the best-grounded member) which is fixable; a
-retirement is not.
-
-**The restore is the expensive half, and it is not automatic.** Bringing back
-the non-copies puts them back in every stage's pending set, and `attrs` is
-already 68 days behind (entry 8). The audit says how many; what to do about it
-is a judgement about the corpus, not a threshold.
 
 ## 2. Which Florence-2 task token?
 

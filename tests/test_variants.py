@@ -183,3 +183,98 @@ def test_a_flat_colour_has_no_shape_and_forms_no_family(tmp_path):
     db.commit()
     variants.fill(db)
     assert variants.group(db)["variant"] == 0
+
+
+def _img(db, id_, path, **kw):
+    cols = dict(id=id_, path=path, sha256="x", added_at=0, width=16, height=16,
+                pixel_scale=1, n_colors=4, palette="[]", has_alpha=0,
+                alpha_ratio=0, format="PNG", bytes=1, phash=0, dhash=0,
+                clean_path=path, true_colors=4)
+    cols.update(kw)
+    db.execute(f"INSERT INTO images ({','.join(cols)}) VALUES"
+               f" ({','.join('?' * len(cols))})", list(cols.values()))
+
+
+def test_facets_are_inherited_through_the_view_and_never_copied(draw):
+    """One copy of an answer, resolved at read time.
+
+    Writing it into each member would make "attrs computed this" and "a
+    sibling did" indistinguishable, which is what makes a re-run untargetable
+    and a family split silently wrong.
+    """
+    db = connect(":memory:")
+    a, b = draw("a"), draw("b", PAL[[1, 0, 3, 2]])
+    _img(db, 1, a, artist_text="a goblin", style="8-bit sprite", medium="pixel art",
+         objects='["goblin"]', time_of_day="night", mood="grim")
+    _img(db, 2, b)
+    db.commit()
+    variants.fill(db)
+    variants.group(db)
+
+    rep = db.execute("SELECT rep, kind FROM groups").fetchone()
+    assert rep[0] == 1 and rep[1] == "variant", "the one with artist text leads"
+
+    got = dict(db.execute(
+        "SELECT style, time_of_day FROM image_facets WHERE image_id=2").fetchone())
+    assert got["style"] == "8-bit sprite", "a palette cannot change the style"
+    assert got["time_of_day"] is None, "...but it is exactly what it can change"
+    # and the member's own row is untouched, so the two stay distinguishable
+    assert db.execute("SELECT style FROM images WHERE id=2").fetchone()[0] is None
+    assert db.execute(
+        "SELECT inherited FROM image_facets WHERE image_id=2").fetchone()[0] == 1
+    # the inherited style is findable through the tag surface too
+    assert db.execute("SELECT count(*) FROM image_tags WHERE image_id=2"
+                      " AND kind='style'").fetchone()[0] == 1
+
+
+def test_a_copy_inherits_everything_a_recolour_does_not(draw):
+    db = connect(":memory:")
+    a, b = draw("a"), draw("a2")          # identical pixels
+    _img(db, 1, a, style="s", time_of_day="night", mood="grim", setting="forest")
+    _img(db, 2, b)
+    db.commit()
+    variants.fill(db)
+    assert variants.group(db)["copy"] == 1
+    got = dict(db.execute("SELECT time_of_day, mood, setting FROM image_facets"
+                          " WHERE image_id=2").fetchone())
+    assert got == {"time_of_day": "night", "mood": "grim", "setting": "forest"}
+
+
+def test_a_member_is_not_pending_for_attrs(draw):
+    """The compute saving, as a clause over the columns the stage writes."""
+    db = connect(":memory:")
+    _img(db, 1, draw("a"))
+    _img(db, 2, draw("b", PAL[[1, 0, 3, 2]]))
+    for i in (1, 2):
+        db.execute("INSERT INTO captions VALUES (?,'florence2','a thing',0)", (i,))
+    db.commit()
+    variants.fill(db)
+    variants.group(db)
+    sql = ("SELECT id FROM images i WHERE style IS NULL AND EXISTS"
+           " (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
+           + variants.not_inherited())
+    assert [r[0] for r in db.execute(sql)] == [1], "the rep only"
+
+
+def test_parts_recovers_which_pixels_move_together(tmp_path):
+    """A recolour family is a segmentation: colours that change as a set are a
+    part, and the ones that never change are the outline."""
+    art = np.array([[0, 0, 1, 1], [0, 2, 2, 1], [3, 3, 2, 2], [3, 3, 0, 0]], np.uint8)
+    base = np.array([[0, 0, 0, 255], [200, 0, 0, 255],
+                     [0, 200, 0, 255], [0, 0, 200, 255]], np.uint8)
+
+    def save(name, pal):
+        p = tmp_path / f"{name}.png"
+        Image.fromarray(pal[art], "RGBA").save(p)
+        return str(p)
+
+    # colour 1 and colour 3 move together in one member; colour 2 alone in the
+    # other; colour 0 (the outline) never moves.
+    both = base.copy(); both[1] = [9, 9, 9, 255]; both[3] = [8, 8, 8, 255]
+    mid = base.copy(); mid[2] = [7, 7, 7, 255]
+    got = variants.parts([save("r", base), save("x", both), save("y", mid)])
+    by = {tuple(p["varies_in"]): p for p in got}
+    assert set(by) == {(), (0,), (1,)}
+    assert by[()]["pixels"] == int((art == 0).sum()), "the constant part"
+    assert len(by[(0,)]["colours"]) == 2, "two colours that change as a set"
+    assert len(by[(1,)]["colours"]) == 1

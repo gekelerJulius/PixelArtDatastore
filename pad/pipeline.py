@@ -23,6 +23,8 @@ import queue
 import threading
 import time
 
+from . import variants
+
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
 # workers, or a model loaded into VRAM). Under it, the stage waits.
@@ -313,9 +315,16 @@ STAGES = [
     # ahead of attrs for the same reason artist-focus is: it writes a source
     # attrs reads, and a row attrs has already merged would need redoing.
     ("neighbours", GPU, neighbours_pending(), _neighbours),
+    # ...and only once per variant family. `attrs` is the stage that decides
+    # whether this corpus is describable at all - 8.4s a call, 68 days for the
+    # 693,498 rows that pend on it - and 26.6% of the signed corpus is a
+    # recolour of another row, whose facets it would answer identically. The
+    # other members read them through `image_facets`; see variants.SHARED for
+    # what a palette can and cannot change.
     ("attrs", GPU,
      "SELECT id FROM images i WHERE style IS NULL AND EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id)",
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
+     + variants.not_inherited(),
      _attrs),
     # the ensemble's second opinion, and the last thing the pipeline does. At
     # ~5s an image it will not finish a corpus of this size and is not meant to:

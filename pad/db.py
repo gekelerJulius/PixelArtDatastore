@@ -152,8 +152,12 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
 
 CREATE TABLE IF NOT EXISTS groups (
     id   INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,        -- 'animation' | 'sheet' | 'variant'
-    size INTEGER NOT NULL
+    kind TEXT NOT NULL,        -- 'animation' | 'sheet' | 'variant' | 'copy'
+    size INTEGER NOT NULL,
+    -- the member expensive stages actually run on. The others inherit what is
+    -- provably independent of colour through the `image_facets` view; see
+    -- variants.SHARED for which columns those are and why the rest are not.
+    rep  INTEGER REFERENCES images(id)
 );
 
 -- images that were filtered out before any processing. Not a tombstone: the
@@ -226,6 +230,44 @@ CREATE INDEX IF NOT EXISTS idx_dupes_b ON dupes(b);
 # EXISTS never updates one - image_tags silently kept its original columns on
 # every store built before a facet existed.
 VIEWS = """
+-- What each image's facets are, including the ones it inherits.
+--
+-- `attrs` costs 8.4s a call and most of what it returns does not depend on
+-- colour, so it runs once per family (on `groups.rep`) and the other members
+-- read the answer through here. One copy, never a second write: an inherited
+-- value stays distinguishable from a computed one, which is what makes a
+-- re-run targetable and a family split a no-op rather than a silent wrong
+-- answer. `images.style` keeps its old meaning - what attrs computed *for
+-- this image* - and anything wanting "the facets of this image" reads here.
+--
+-- A recolour inherits only what a palette cannot change. `time_of_day` and
+-- `mood` are exactly what a palette *does* change (a blue recolour reads as
+-- night, a desaturated one as sombre), and `setting` follows it closely
+-- enough that a recoloured forest can be a snowfield - so those three stay
+-- NULL on a member rather than being guessed. Every facet is nullable for
+-- this reason: a confident wrong one is worse than a missing one.
+--
+-- A `copy` family has no such limit: the pixels are identical, so all of them
+-- transfer.
+CREATE VIEW image_facets AS
+SELECT i.id AS image_id,
+       g.id AS family, g.kind AS family_kind,
+       coalesce(i.style, r.style)             AS style,
+       coalesce(i.medium, r.medium)           AS medium,
+       coalesce(i.perspective, r.perspective) AS perspective,
+       coalesce(i.objects, r.objects)         AS objects,
+       coalesce(i.characters, r.characters)   AS characters,
+       coalesce(i.items, r.items)             AS items,
+       coalesce(i.scenery, r.scenery)         AS scenery,
+       coalesce(i.time_of_day, CASE WHEN g.kind = 'copy' THEN r.time_of_day END)
+                                              AS time_of_day,
+       coalesce(i.mood, CASE WHEN g.kind = 'copy' THEN r.mood END)       AS mood,
+       coalesce(i.setting, CASE WHEN g.kind = 'copy' THEN r.setting END) AS setting,
+       (i.style IS NULL AND r.style IS NOT NULL)                     AS inherited
+  FROM images i
+  LEFT JOIN groups g ON g.id = i.variant_id
+  LEFT JOIN images r ON r.id = g.rep AND r.id <> i.id;
+
 -- The content axes as one (image_id, kind, tag) surface, so "give me every
 -- robot" is one query that cannot accidentally match provenance. `author`,
 -- `title` and `url` are deliberately absent: a LIKE over the meta blob returns
@@ -233,29 +275,31 @@ VIEWS = """
 -- this started. Ask for those by name (json_extract(meta,'$.author')) when you
 -- actually want provenance.
 CREATE VIEW image_tags AS
-    SELECT i.id AS image_id, 'object' AS kind, j.value AS tag
-      FROM images i, json_each(i.objects) j WHERE i.objects IS NOT NULL
+    SELECT f.image_id AS image_id, 'object' AS kind, j.value AS tag
+      FROM image_facets f, json_each(f.objects) j WHERE f.objects IS NOT NULL
     UNION ALL
     SELECT i.id, 'source', j.value FROM images i, json_each(i.meta,'$.tags') j
     UNION ALL
-    SELECT id, 'style', style FROM images WHERE style IS NOT NULL
+    SELECT image_id, 'style', style FROM image_facets WHERE style IS NOT NULL
     UNION ALL
-    SELECT id, 'perspective', perspective FROM images WHERE perspective IS NOT NULL
+    SELECT image_id, 'perspective', perspective FROM image_facets
+      WHERE perspective IS NOT NULL
     UNION ALL
-    SELECT id, 'medium', medium FROM images WHERE medium IS NOT NULL
+    SELECT image_id, 'medium', medium FROM image_facets WHERE medium IS NOT NULL
     UNION ALL
-    SELECT id, 'setting', setting FROM images WHERE setting IS NOT NULL
+    SELECT image_id, 'setting', setting FROM image_facets WHERE setting IS NOT NULL
     UNION ALL
-    SELECT id, 'time_of_day', time_of_day FROM images WHERE time_of_day IS NOT NULL
+    SELECT image_id, 'time_of_day', time_of_day FROM image_facets
+      WHERE time_of_day IS NOT NULL
     UNION ALL
-    SELECT i.id, 'character', j.value FROM images i, json_each(i.characters) j
-      WHERE i.characters IS NOT NULL
+    SELECT f.image_id, 'character', j.value FROM image_facets f,
+      json_each(f.characters) j WHERE f.characters IS NOT NULL
     UNION ALL
-    SELECT i.id, 'item', j.value FROM images i, json_each(i.items) j
-      WHERE i.items IS NOT NULL
+    SELECT f.image_id, 'item', j.value FROM image_facets f, json_each(f.items) j
+      WHERE f.items IS NOT NULL
     UNION ALL
-    SELECT i.id, 'scenery', j.value FROM images i, json_each(i.scenery) j
-      WHERE i.scenery IS NOT NULL;
+    SELECT f.image_id, 'scenery', j.value FROM image_facets f, json_each(f.scenery) j
+      WHERE f.scenery IS NOT NULL;
 
 -- How well each source's subject phrase matches the image itself, as a
 -- SigLIP2 cosine (pad/align.py). A table rather than columns on `stats` so a
@@ -276,7 +320,7 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 
 # Columns added after the first store was built. See the ALTER loop below.
 ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
-                 ("rejects", "relation TEXT"),
+                 ("rejects", "relation TEXT"), ("groups", "rep INTEGER"),
                  ("images", "human_medium TEXT"), ("images", "pix_sha TEXT"),
                  ("images", "shape_sha TEXT"), ("images", "variant_id INTEGER"),
                  ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
@@ -336,7 +380,8 @@ def connect(path=DB_PATH):
         for table, col in ADDED_COLUMNS:
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
-        db.execute("DROP VIEW IF EXISTS image_tags")
+        for v in ("image_tags", "image_facets"):
+            db.execute(f"DROP VIEW IF EXISTS {v}")
         db.executescript(VIEWS)
         # after the ALTERs: an index over a column the store may not have had
         db.execute("CREATE INDEX IF NOT EXISTS idx_unsplit ON images(id)"
