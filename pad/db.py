@@ -2,6 +2,7 @@
 import contextlib
 import os
 import sqlite3
+import time
 import zlib
 from pathlib import Path
 
@@ -339,7 +340,11 @@ SCHEMA_VERSION = zlib.crc32(
 _schema_done = set()
 
 
-def connect(path=DB_PATH):
+class StaleSchema(RuntimeError):
+    """The file's DDL is older than this module's, and nobody has migrated it."""
+
+
+def connect(path=DB_PATH, migrate=False):
     db = sqlite3.connect(path)
     db.enable_load_extension(True)
     sqlite_vec.load(db)
@@ -347,9 +352,13 @@ def connect(path=DB_PATH):
     db.row_factory = sqlite3.Row
     # the pipeline runs in the background while other commands read and write:
     # WAL lets a writer and readers coexist, and the timeout makes a competing
-    # writer wait its turn instead of failing outright
+    # writer wait its turn instead of failing outright. Five minutes, not one:
+    # the longest legitimate hold on this file is a batched write behind
+    # another stage's, and 60s was sized for a collision rather than for a
+    # corpus this size. sqlite's own busy handler is the mechanism here;
+    # `commit_retry` below is the fallback for what it cannot cover.
     db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA busy_timeout=60000")
+    db.execute("PRAGMA busy_timeout=300000")
     # NORMAL, not FULL: in WAL that drops the fsync from every commit to the
     # checkpoints only. Every stage here commits per row or per chunk on purpose
     # (short transactions, so the scraper is never locked out), which made the
@@ -360,19 +369,34 @@ def connect(path=DB_PATH):
     db.execute("PRAGMA cache_size=-131072")   # 128 MB page cache, not 2 MB
     db.execute("PRAGMA temp_store=MEMORY")    # the NOT IN sets are built here
     # 20 CREATE-IF-NOT-EXISTS statements per connection is real cost when the
-    # viewer opens one per query. The schema cannot change under a live process.
-    # ...but every ":memory:" connection is its own empty database, so caching
-    # on that name hands the second one a db with no tables in it.
-    #
-    # user_version, not just the per-process set: DROP VIEW and the ALTERs are
-    # *writes*, so every new process took the write lock on a file four writers
-    # share, and the test suite caught it doing so - "database is locked" out of
-    # connect() itself, before the caller had asked for anything. The version is
-    # a fingerprint of the DDL below, so it re-runs exactly when this file
-    # changes and never on the strength of someone remembering to bump it.
-    if path == ":memory:" or (path not in _schema_done
-                              and db.execute("PRAGMA user_version").fetchone()[0]
-                              != SCHEMA_VERSION):
+    # viewer opens one per query, so `_schema_done` remembers what this process
+    # has already built. `fresh` covers ":memory:" without a special case: every
+    # such connection is its own empty database, which is exactly the test.
+    # SCHEMA_VERSION is a fingerprint of the DDL below, so a store falls behind
+    # exactly when this file changes and never on the strength of someone
+    # remembering to bump a number.
+    # A new file is built here; an existing one that has fallen behind is NOT.
+    # The DDL below is a write, and the five CREATE INDEXes are minutes of it
+    # over 694k rows - so with this inside connect(), *editing this file* was
+    # enough to kill whatever long pass happened to be running when the next
+    # process started. That is what took the caption pass down at 125,913
+    # images and again at 136,693 on 2026-09-03: `pad variants` connected,
+    # migrated, and everything else waited past its timeout. Migration is now a
+    # step you run (`pad migrate`) with the pipeline stopped, and connecting to
+    # a stale store fails loudly instead of quietly rebuilding it under four
+    # other processes. `fresh` is "this file has nothing in it at all", which is
+    # what every test and every new store is, and no live store ever is.
+    fresh = not db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    stale = version != SCHEMA_VERSION and path not in _schema_done
+    if stale and not (fresh or migrate):
+        raise StaleSchema(
+            f"{path} is at schema {version}, this code wants {SCHEMA_VERSION}."
+            f" Stop the pipeline and run `pad migrate --db {path}`.")
+    # `migrate` grants permission; it does not force a rebuild. Re-running this
+    # DDL against the live store takes minutes even when every statement is a
+    # no-op, which is the same cost that made it wrong to do from connect().
+    if fresh or stale:
         db.executescript(SCHEMA)
         # CREATE IF NOT EXISTS never adds a column to a table that already
         # exists, so columns added after a store was built need this. One line
@@ -398,6 +422,38 @@ def connect(path=DB_PATH):
         db.commit()
     _schema_done.add(path)
     return db
+
+def commit_retry(db, write, tries=12):
+    """Run one write and commit it, retried on a busy file. Returns what it returned.
+
+    `busy_timeout` covers a writer waiting on a writer, but not one waiting on
+    a schema change: a migration takes the exclusive lock and `CREATE INDEX`
+    over 694k rows holds it well past the timeout. That killed a 12h caption
+    pass at 125,913 images on 2026-09-03, when `pad variants` connected and
+    migrated - `caption.run` was writing with a bare `db.execute`, and a stage
+    that dies on another stage connecting is not resumable in the way this
+    codebase claims. Every pass here is resumable, so the retry is not
+    correctness - it is not having to restart hours of work.
+
+    Twelve tries with the backoff capped at a minute - five minutes of waiting
+    in total, not fifteen seconds. The first version of this had tries=5 and
+    `2 ** attempt`, and the same pass died again 35 minutes after the restart,
+    at 136,693 images: the retry ran and exhausted while a concurrent `pad
+    variants` still held the lock. A migration over 694k rows is minutes of
+    exclusive lock, so the retry has to be measured against that, not against
+    a brief writer collision.
+
+    """
+    for attempt in range(tries):
+        try:
+            out = write()
+            db.commit()
+            return out
+        except sqlite3.OperationalError:
+            if attempt == tries - 1:
+                raise
+            db.rollback()
+            time.sleep(min(2 ** attempt, 60))
 
 
 def vec_table(db, name, dim):

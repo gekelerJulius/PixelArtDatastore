@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from . import features
+from .db import commit_retry
 
 # One list, used by the directory walker, the zip walker and the url matcher in
 # scrape.py - they had drifted apart, so avif files were downloaded by one path
@@ -117,11 +118,16 @@ def restore(db, like="unreadable:%", relation=None):
     if relation:
         w += " AND relation LIKE ?"
         args.append(relation)
-    for r in db.execute(f"SELECT * FROM rejects WHERE {w}", args).fetchall():
+    def one(r):
         db.execute("DELETE FROM rejects WHERE path=?", (r["path"],))
-        id_ = add(db, r["path"], r["source"] or "local", meta=r["meta"])
-        db.commit()
-        yield r["path"], id_
+        return add(db, r["path"], r["source"] or "local", meta=r["meta"])
+
+    # through the retry, not a bare commit: bringing 88k recolours back is
+    # hours of writing beside a captioner and a scraper, and the whole point of
+    # the restore is that it can be interrupted and continued - the rejects row
+    # is still there for anything this pass has not reached.
+    for r in db.execute(f"SELECT * FROM rejects WHERE {w}", args).fetchall():
+        yield r["path"], commit_retry(db, lambda r=r: one(r))
 
 
 def add(db, path, source="local", license=None, meta=None, feats=None) -> int | None:

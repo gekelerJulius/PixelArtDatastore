@@ -706,9 +706,22 @@ def _has_table(db, name):
                            (name,)).fetchone())
 
 
+def cmd_migrate(db, args):
+    """Bring the store's schema up to what pad/db.py says, and nothing else.
+
+    The only command that writes DDL. It used to happen inside `connect()`, so
+    the first process to start after an edit to db.py rebuilt five indexes over
+    694k rows while three other writers waited on the lock - which is how a
+    12-hour caption pass died twice in one day. Run it with the pipeline
+    stopped; every other command now refuses a stale store instead.
+    """
+    print(f"schema {db.execute('PRAGMA user_version').fetchone()[0]}")
+
+
 # subcommand -> (runner, flag declarer or None). The help text is the runner's
 # own first docstring line, so a command cannot describe itself twice.
 COMMANDS = {
+    "migrate":  (cmd_migrate, None),
     "ingest":   (cmd_ingest, add_ingest),
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),
@@ -753,7 +766,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    args.run(connect(args.db), args)
+    args.run(connect(args.db, migrate=args.cmd == "migrate"), args)
 
 
 if __name__ == "__main__":
