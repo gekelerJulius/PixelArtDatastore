@@ -104,9 +104,10 @@ ls -1 ~/Datasets/PixelArtDatastore/backups/
 # ingest, review, curate
 python -m pad ingest ~/some/sprites --source local
 python -m pad notpix --top 40       # rank the least pixel-art-looking images
-python -m pad reject "id IN (SELECT image_id FROM stats WHERE notpix > 0.05)" \
-    --reason 'not pixel art' --apply
-python -m pad restore --reason 'not pixel art'      # ...undo that
+# ...and then label them rather than reject them: /label?q=notpix asks what
+# each one *is* and writes images.human_medium. A photograph in a pixel art
+# corpus is a labelled photograph - the class is a handle downstream, and
+# `attrs` is handed it instead of guessing `medium`.
 
 # search, once things are embedded
 python -m pad search "a knight holding a shield" --on emb_naflex

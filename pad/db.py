@@ -69,7 +69,13 @@ CREATE TABLE IF NOT EXISTS images (
     native_h    INTEGER,
     true_colors INTEGER,
     true_palette TEXT,
-    was_lossy   INTEGER
+    was_lossy   INTEGER,
+    -- what a human said this image *is*, from /label's class chips. Beside
+    -- `medium` and not replacing it: the pair is the only way to measure how
+    -- often attrs' guess is right, and attrs is handed this one as a fact when
+    -- it exists. Nothing is retired for the value it holds - a photograph in a
+    -- pixel art corpus is a labelled photograph, not a mistake to delete.
+    human_medium TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sha ON images(sha256);
 CREATE INDEX IF NOT EXISTS idx_dims ON images(width, height);
@@ -230,6 +236,7 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 
 # Columns added after the first store was built. See the ALTER loop below.
 ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
+                 ("images", "human_medium TEXT"),
                  ("dupes", "cos REAL"), ("images", "artist_text TEXT"),
                  ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
                  ("images", "setting TEXT"), ("images", "mood TEXT"),

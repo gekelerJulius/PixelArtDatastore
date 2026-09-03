@@ -22,8 +22,13 @@ PERSPECTIVES = ["side view", "top-down", "isometric", "front-facing", "three-qua
 # the handle you can GROUP BY. Its whole point is being allowed to say the image
 # is not pixel art - a 7016px hand-drawn concept sheet was tagged "pixel art
 # sprite sheet", and that is a poisoned conditioning value, not a bad caption.
+# `screenshot` and `user interface or text` are the two classes the honest-
+# negative scrape actually turned up that this list could not name (§ 4e): game
+# and engine grabs, and pages of UI, code or text. They were landing on
+# "digital painting", which is the value 629 of 894 faceted rows carry.
 MEDIA = ["pixel art", "digital painting", "vector or flat illustration",
-         "line art or sketch", "3d render", "photograph", "unclear"]
+         "line art or sketch", "3d render", "photograph", "screenshot",
+         "user interface or text", "unclear"]
 # Every list below ends in an escape hatch on purpose. Constrained decoding
 # makes the model return one of these values whatever it thinks, so without a
 # way to say "none" it must pick a real one: a sword sprite on a black
@@ -489,7 +494,8 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
     """
     vec_table(db, "emb_text", 1024)   # may not exist yet; the delete needs it
     rows = db.execute(
-        f"SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text"
+        f"SELECT id, width, height, n_colors, palette, pixel_scale, meta,"
+        f" artist_text, human_medium"
         f" FROM images "
         f"WHERE ({where})" + ("" if redo else " AND style IS NULL")
         + " AND id IN (SELECT image_id FROM captions WHERE model != 'merged')"
@@ -525,7 +531,16 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
                     f"{row['height'] // row['pixel_scale']}, upscaled "
                     f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
                  + f"\n- {row['n_colors']} distinct colours"
-                 + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}")
+                 + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}"
+                 # a person looked at this one and said what it is, so `medium`
+                 # is not a question here. It goes in the measured-facts block
+                 # rather than the sources block because that is what it is: the
+                 # model is told never to contradict these, and the whole reason
+                 # the chip exists is that a 7016px concept sheet came back
+                 # "pixel art sprite sheet".
+                 + (f"\n- medium (established by a human, use this value"
+                    f" verbatim): {row['human_medium']}"
+                    if row["human_medium"] else ""))
         # align has scored the artist's words against the image on every row
         # that has any (67,907 of 67,907), so this costs a lookup, not a model.
         acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",

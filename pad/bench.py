@@ -267,6 +267,28 @@ def agreement(cand, others, budget=BUDGET):
     return sum(bool(c & content_words(o)) for o in others)
 
 
+def tag_precision(db, top=12):
+    """Per-tag human precision for wd-tagger, from /label's tag chips.
+
+    Entry 12's yardstick without the re-tag it asks for. The stage stores tag
+    *names* and drops the confidences, so nothing downstream can filter by
+    them; re-running to keep them is ~3h of card. This measures the thing that
+    threshold was wanted for directly - of the tags it puts on an image, how
+    many a person says belong - and it costs nothing, because the tags are
+    already on screen next to the image while the subject is being judged.
+
+    Returns overall first, then the `top` most-judged tags.
+    """
+    rows = db.execute(
+        "SELECT substr(model, 5) tag, count(*) n, sum(ok) k FROM verdicts"
+        " WHERE model LIKE 'tag:%' GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    n = sum(r["n"] for r in rows)
+    out = [{"tag": "(all tags)", "n": n,
+            "prec": (sum(r["k"] for r in rows) / n) if n else None}]
+    return out + [{"tag": r["tag"], "n": r["n"], "prec": r["k"] / r["n"]}
+                  for r in rows[:top]]
+
+
 def score_subjects(cands, truth, budget=None):
     """Fraction of captions naming their subject, over the labels that have one."""
     hits = [subject_hit(c, t, budget) for c, t in zip(cands, truth)
@@ -290,7 +312,11 @@ def verdicts(db, source=None):
     rows = db.execute(
         "SELECT v.model, count(*) n, sum(v.ok) k FROM verdicts v"
         + (" JOIN images i ON i.id=v.image_id AND i.source=?" if source else "")
-        + " WHERE v.model NOT IN ('is_pixel_art') GROUP BY 1 ORDER BY 3 DESC",
+        # `is_pixel_art` is a class, not a caption; `tag:%` is one wd-tagger
+        # tag rather than its whole line, and pooling those in would report a
+        # per-tag precision under the name of a captioner's subject accuracy.
+        + " WHERE v.model NOT IN ('is_pixel_art') AND v.model NOT LIKE 'tag:%'"
+        + " GROUP BY 1 ORDER BY 3 DESC",
         (source,) if source else ()).fetchall()
     out = []
     for r in rows:

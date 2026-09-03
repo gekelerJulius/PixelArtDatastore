@@ -117,3 +117,38 @@ def test_the_notpix_queue_writes_one_verdict_and_only_one(store):
     assert store.execute("SELECT ok FROM verdicts WHERE image_id=2").fetchone()[0] == 1
     at0 = next(p for p in notpix.precision(store) if p[0] == 0.0)
     assert at0 == (0.0, 1, 1, 1.0)              # only #1 is above the band
+
+
+def test_class_chips_write_one_value_and_settle_is_pixel_art(store):
+    """The class is a label, not a filter, and it is the only place the answer
+    lives - so `is_pixel_art` is derived from it rather than asked twice."""
+    from pad import attrs
+    browse.label_save({"id": 1, "shown": ["florence2"], "wrong": [],
+                       "medium": "photograph", "tags": []})
+    assert store.execute("SELECT human_medium FROM images WHERE id=1").fetchone()[0] \
+        == "photograph"
+    assert store.execute("SELECT ok FROM verdicts WHERE image_id=1"
+                         " AND model='is_pixel_art'").fetchone()[0] == 0
+    # every value the chips offer has to be one attrs is allowed to emit, since
+    # attrs is handed this back as a fact it must not contradict
+    assert "photograph" in attrs.MEDIA and "screenshot" in attrs.MEDIA
+    # and undo takes the class back with everything else
+    browse.label_undo(1)
+    assert store.execute("SELECT human_medium FROM images WHERE id=1").fetchone()[0] is None
+
+
+def test_tag_chips_are_untouched_is_right_and_stay_out_of_the_ruler(store):
+    """Per-tag precision is a different measurement from a captioner's subject
+    accuracy, and pooling them would report one under the other's name."""
+    browse.label_save({"id": 2, "shown": ["wd-tagger"], "wrong": [],
+                       "tags": ["frog", "solo", "sword"], "badtags": ["sword"]})
+    got = dict(store.execute("SELECT model, ok FROM verdicts WHERE image_id=2"
+                             " AND model LIKE 'tag:%'").fetchall())
+    assert got == {"tag:frog": 1, "tag:solo": 1, "tag:sword": 0}
+    assert [m for m, *_ in bench.verdicts(store)] == ["wd-tagger"]
+    assert bench.tag_precision(store)[0] == {"tag": "(all tags)", "n": 3,
+                                             "prec": 2 / 3}
+    # the notpix queue must not assert a photograph's tags correct
+    browse.label_save({"id": 3, "mode": "notpix", "tags": ["frog"], "notpix": True})
+    assert store.execute("SELECT count(*) FROM verdicts WHERE image_id=3"
+                         " AND model LIKE 'tag:%'").fetchone()[0] == 0

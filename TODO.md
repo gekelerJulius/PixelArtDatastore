@@ -453,22 +453,24 @@ stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
 outliers and sheetness all have thresholds calibrated against siglip2 cosines)
 is a separate decision, to be taken on the numbers.
 
-## 13. `notpix`'s cutoff is an order of magnitude too high
+## 13. `notpix` names a class now, and nothing is retired for it
 
 * **Status quo** — `FLOOR` (+0.049) catches 17% of real negatives and nothing
   ever built the cutoff above it, so photographs, 3D screenshots and UI grabs
   sit in the corpus - about 15,000 of them in `reddit:PixelArt` alone.
-* **Improvement** — a queue at ~0.000 catches 77% of negatives while flagging
-  6% of that source; **82,110 images** are above it today. **Yardstick:**
-  precision on a few hundred labelled rows from that queue, before any
-  retirement rule is written.
+* **Improvement** — the column stops being a filter and becomes a label.
+  `/label?q=notpix` walks the band worst-first and asks what each image *is*,
+  writing `images.human_medium` from `attrs.MEDIA` (now nine values: the seven
+  it had plus `screenshot` and `user interface or text`). **82,110 images** are
+  above 0.000 today. **Yardstick:** precision of the ranking at each candidate
+  cutoff - not to retire on, but to know what the column is worth and to give
+  `attrs` a class it does not have to guess.
 * **Code ready** — the queue is **built**: `/label?q=notpix`, worst score
   first, `enter` for "yes this is pixel art" and `n` for "no", and the tally
   under it is `notpix.precision()` at three candidate cutoffs, live as the
   queue is worked. What is not written: the extended `NOT_PIXEL` list, the
-  retirement rule, and the prerequisite - `rejects` carries no `id`, so a
-  retired image loses its `emb_image` row and a reversal costs a re-ingest and
-  a re-embed.
+  wider `NOT_PIXEL` prompt list. The retirement rule is **not** to be
+  written, and the `rejects`-has-no-`id` prerequisite goes with it.
 * **Time** — the labels, which are a person and no card, and then hours. It
   runs in parallel with entry 14 and from the same phone.
 
@@ -506,12 +508,18 @@ if that leaks. `notpix.precision(db)` reports the fraction at 0.000, 0.020 and
 `FLOOR`, and the /label tally shows it while the queue is worked, so the
 measurement arrives with the labels instead of after them.
 
-Then, in cost order: extend `NOT_PIXEL` with the classes the scrape exposed and
-re-run the yardstick; only then write a retirement rule. Note the bar for
-retiring: `rejects` keeps `path`, `sha256`,
-`source`, `reason`, `meta`, `at` and **no `id`**, so a retired image loses its
-`emb_image` row and a reversal costs a re-ingest and a re-embed. Adding `id` to
-`rejects` may be the cheaper prerequisite.
+**Nothing is retired for this, decided 2026-09-03.** A photograph in a pixel
+art corpus is a labelled photograph, not a mistake to delete: the class is a
+handle every downstream task can use - filter the fine-tune pairs on it,
+condition on it, or ask for exactly the digital paintings - and throwing the
+rows away destroys information to save nothing, since the corpus is not short
+of disk. So `images.human_medium` holds what a person said the image is,
+`attrs` gets it as a measured fact rather than guessing `medium`, and the
+`rejects`-carries-no-`id` prerequisite is moot because nothing is going to
+`rejects`.
+
+What is left: extend `NOT_PIXEL` with the classes the scrape exposed and re-run
+the § 4e yardstick. That is a GPU pass and a table, not a decision.
 
 ## 2. Which Florence-2 task token?
 
@@ -572,6 +580,14 @@ qwen3-vl is right 0.520 [0.464, 0.576] when wd-tagger corroborates it, against
 0.516 for florence2, which scores 0.299 alone (docs/measured.md § 2e). Being
 wrong in a different way is the whole value of an independent source, and it
 is a reason to keep the stage rather than retire it.
+
+**Half of it is now free.** /label's tag chips write one verdict per (image,
+tag) - untouched is right, a tap is wrong - so `bench.tag_precision` reports
+per-tag human precision from labels produced while the subject is being judged
+anyway. That is the measurement the confidence column was wanted for, and it
+arrives without the ~3h re-tag. What the re-run still buys is the *threshold*:
+precision per confidence band, which no amount of labelling can recover from a
+column that dropped the confidences.
 
 So: (a) re-run the tagger storing confidences, in a new column, and measure
 precision against the hand-labelled subjects before trusting any threshold;

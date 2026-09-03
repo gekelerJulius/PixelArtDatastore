@@ -1106,7 +1106,7 @@ def label_details(ids):
         caps.setdefault(c[0], []).append((c[1], c[2]))
     items = []
     for r in q(f"SELECT id, source, width, height, native_w, native_h, meta,"
-               f" artist_text FROM images WHERE id IN ({ph})", ids):
+               f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
         meta = json.loads(r["meta"] or "{}")
         title = r["artist_text"] or meta.get("title") or ""
         props = caps.get(r["id"], []) + ([("title", title)] if title.strip() else [])
@@ -1119,11 +1119,21 @@ def label_details(ids):
         seen = {}
         for m, t in props:
             seen.setdefault(" ".join(t.lower().split()), []).append((m, t))
+        # wd-tagger's line is a comma list, and it stays in `props` as a line
+        # as well as coming back split: the two are different questions. The
+        # line asks "does this name the subject", which is what bench.verdicts
+        # scores; the chips ask which individual tags are wrong, which is the
+        # per-tag precision entry 12 wants and could otherwise only get by
+        # re-running the tagger for confidences (~3h of card).
+        tags = [t.strip() for t in
+                dict(caps.get(r["id"], [])).get("wd-tagger", "").split(",")]
         items.append({
             "id": r["id"], "source": r["source"],
             "size": f'{r["native_w"] or r["width"]}x{r["native_h"] or r["height"]}',
             "props": [{"models": [m for m, _ in g], "text": g[0][1]}
                       for g in seen.values()],
+            "tags": [t for t in tags if t],
+            "medium": r["human_medium"],
         })
     # the id order of the IN clause is not the queue order, and the queue order
     # is the sample
@@ -1136,6 +1146,11 @@ def label_save(d):
     db = dbmod.connect()
     id_, now = int(d["id"]), time.time()
     wrong = set(d.get("wrong") or [])
+    # one value per image, not a verdict per class: "what is this" has one
+    # answer. It also settles is_pixel_art below, so the two cannot disagree.
+    klass = d.get("medium")
+    if klass:
+        db.execute("UPDATE images SET human_medium=? WHERE id=?", (klass, id_))
     if d.get("mode") == "notpix":
         # one verdict and only one. `enter` here means "yes, this is pixel art"
         # rather than "those captions are right": the review band is drawn
@@ -1143,11 +1158,23 @@ def label_save(d):
         # into the ruler entry 14 is building out of a sample chosen to be
         # unrepresentative. Both directions are written because precision needs
         # a denominator, not just the negatives.
-        rows = [(id_, "is_pixel_art", 0 if d.get("notpix") else 1, now)]
+        rows = [(id_, "is_pixel_art",
+                 0 if (d.get("notpix") or (klass and klass != "pixel art")) else 1,
+                 now)]
     else:
         rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
-        if d.get("notpix"):
+        # untouched is right, which is the whole reason the chips are cheap to
+        # work: a tag row costs a tap only when the tagger is wrong. Written
+        # only from the subject queue - the notpix band is drawn worst-score
+        # first, so asserting a photograph's twelve tags correct because nobody
+        # tapped them would be inventing a precision number, not measuring one.
+        badtags = set(d.get("badtags") or [])
+        rows += [(id_, "tag:" + t, 0 if t in badtags else 1, now)
+                 for t in (d.get("tags") or [])]
+        if d.get("notpix") or (klass and klass != "pixel art"):
             rows.append((id_, "is_pixel_art", 0, now))
+        elif klass:
+            rows.append((id_, "is_pixel_art", 1, now))
     db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
                    " VALUES (?,?,?,?)", rows)
     text = (d.get("text") or "").strip()
@@ -1163,6 +1190,7 @@ def label_undo(id_):
     db = dbmod.connect()
     db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
     db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'", (id_,))
+    db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
     db.commit()
     JUDGED.discard(int(id_))
     return True
@@ -1182,7 +1210,11 @@ def label_stats():
             # entry 13's whole point: the precision of the notpix ranking at
             # each candidate cutoff, updating as the queue is worked.
             "notpix": [{"at": c, "n": k, "neg": g, "prec": pr}
-                       for c, k, g, pr in notpix.precision(db)]}
+                       for c, k, g, pr in notpix.precision(db)],
+            "tags": bench.tag_precision(db),
+            "media": [{"medium": m, "n": k} for m, k in db.execute(
+                "SELECT human_medium, count(*) FROM images WHERE human_medium"
+                " IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]}
 
 
 LABEL_CSS = """
@@ -1230,6 +1262,18 @@ LABEL_CSS = """
 .more::after{content:'more ⌄'} .p.open .more::after{content:'less ⌃'}
 .w{border-radius:3px} body.compose .w:hover,body.compose .w:active{background:#3a5f7a;cursor:pointer}
 #subj{width:100%;font-size:16px;padding:9px;margin-top:4px}
+/* One shape for both chip rows, two meanings, and the meanings are opposite:
+   a class chip is a pick (`on`), a tag chip is a rejection (`bad`). They are
+   told apart by colour and by a strike, never by position alone. */
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.chip{border:1px solid #333844;background:#1a1c22;color:#c8ccd4;border-radius:14px;
+  padding:5px 11px;font-size:13px;cursor:pointer;user-select:none;line-height:1.3}
+.chip:hover{border-color:#4a5163}
+.chip.on{background:#1d3a5c;border-color:#3d7ab8;color:#dceaff}
+.chip.bad{background:#3a1d22;border-color:#8b3a46;color:#ffb9c1;
+  text-decoration:line-through}
+.chiplab{color:#777;font-size:11px;letter-spacing:.04em;text-transform:uppercase;
+  margin:8px 0 3px}
 #hint{color:#888;font-size:12px;margin:4px 0 10px}
 #hint b{color:#ffb454}
 .keys{color:#777;font-size:12px;margin-top:14px;line-height:1.9}
@@ -1266,6 +1310,8 @@ kbd{background:#22242b;border:1px solid #3a3d47;border-bottom-width:2px;
   #shot{width:100%;height:34vh}
   .side{min-width:0;width:100%;max-width:none}
   .p{padding:11px 12px;font-size:14px} .p .k{width:22px;height:22px;line-height:22px}
+  /* a thumb, not a mouse: 34px is the smallest chip that is reliably hit */
+  .chip{padding:8px 13px;font-size:14px;min-height:34px}
   .keys{display:none}
   .actbar{display:flex;flex-direction:column;gap:8px;position:fixed;left:0;right:0;
     bottom:0;z-index:6;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
@@ -1276,6 +1322,10 @@ kbd{background:#22242b;border:1px solid #3a3d47;border-bottom-width:2px;
 LABEL_JS = r"""
 let Q = [], cur = null, wrong = new Set(), skipped = [], last = null,
     sess = 0, t0 = 0, pre = new Image();
+// the class the chips say this image is (one, or none yet), and the tags a tap
+// has called wrong. Untapped tags are right - that is the whole economy of the
+// row, since most of them are.
+let klass = '', badtags = new Set();
 // which queue this page is working: 'subject' is the ruler entry 14 grows,
 // 'notpix' is entry 13's review band. One view, because the keystrokes are
 // the same ones and the phone is the same phone.
@@ -1310,6 +1360,16 @@ function render() {
     + '<b>' + p.models.join(' &middot; ') + '</b><span class="t">'
     + esc(p.text).replace(/[A-Za-z][A-Za-z0-9\-\']*/g, w => '<span class="w">' + w + '</span>')
     + '</span></span><span class="more"></span></div>').join('');
+  klass = cur.medium || '';
+  badtags.clear();
+  $('#classes').innerHTML = MEDIA.map(m =>
+    '<span class="chip' + (m === klass ? ' on' : '') + '" data-class="' + m + '">'
+    + esc(m) + '</span>').join('');
+  // no tag chips in the notpix queue: see label_save, the band is the wrong
+  // sample to assert a tagger correct from.
+  $('#tagwrap').hidden = QMODE === 'notpix' || !cur.tags.length;
+  $('#tags').innerHTML = cur.tags.map(t =>
+    '<span class="chip" data-tag="' + esc(t) + '">' + esc(t) + '</span>').join('');
   $('#subj').value = '';
   requestAnimationFrame(reclip);
   compose(false);
@@ -1360,7 +1420,8 @@ async function commit(extra) {
   if (QMODE !== 'notpix' && !text && !extra
       && wrong.size === cur.props.length) { hint(); return; }
   const body = Object.assign(
-    { id: cur.id, mode: QMODE, shown: models(cur.props), text,
+    { id: cur.id, mode: QMODE, shown: models(cur.props), text, medium: klass,
+      tags: QMODE === 'notpix' ? [] : cur.tags, badtags: [...badtags],
       wrong: models([...wrong].map(i => cur.props[i])) }, extra || {});
   last = cur.id; Q.shift(); sess++; t0 = t0 || Date.now();
   render();
@@ -1378,13 +1439,17 @@ async function tally() {
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
   $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
     + s.images.toLocaleString() + ' judged · ' + s.gt.toLocaleString() + ' subjects';
-  $('#tally').innerHTML = QMODE === 'notpix'
-    ? s.notpix.map(p => '<tr><td>cutoff ' + p.at.toFixed(3) + '</td><td>'
-        + (p.prec === null ? '–' : p.prec.toFixed(3) + ' precision')
-        + '</td><td>' + p.neg + '/' + p.n + '</td></tr>').join('')
-    : s.models.map(m =>
-    '<tr><td>' + m.model + '</td><td>' + m.acc.toFixed(3) + ' &plusmn; '
-    + m.ci.toFixed(3) + '</td><td>n=' + m.n + '</td></tr>').join('');
+  const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
+    + '</td></tr>';
+  $('#tally').innerHTML = (QMODE === 'notpix'
+    ? s.notpix.map(p => row('cutoff ' + p.at.toFixed(3),
+        p.prec === null ? '–' : p.prec.toFixed(3) + ' precision', p.neg + '/' + p.n))
+    : s.models.map(m => row(m.model, m.acc.toFixed(3) + ' &plusmn; '
+        + m.ci.toFixed(3), 'n=' + m.n))
+      .concat(s.tags.filter(t => t.n).map(t =>
+        row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
+            'n=' + t.n)))
+  ).concat(s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
 // One table, two input methods: every key and every button names an action
@@ -1421,6 +1486,19 @@ const KEYS = { a: 'allwrong', e: 'edit', '/': 'edit', s: 'skip', n: 'notpix',
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
+  const c = e.target.closest('[data-class]');
+  if (c) {                                    // pick one, or unpick it
+    klass = klass === c.dataset.class ? '' : c.dataset.class;
+    document.querySelectorAll('[data-class]').forEach(
+      x => x.classList.toggle('on', x.dataset.class === klass));
+    return hint();
+  }
+  const tg = e.target.closest('[data-tag]');
+  if (tg) {
+    const t = tg.dataset.tag;
+    badtags.has(t) ? badtags.delete(t) : badtags.add(t);
+    return tg.classList.toggle('bad', badtags.has(t));
+  }
   const w = document.body.classList.contains('compose') && e.target.closest('.w');
   if (w) { const s = $('#subj'); s.value = (s.value + ' ' + w.textContent).trim();
            return s.focus(); }
@@ -1483,6 +1561,11 @@ fill().then(() => { render(); tally(); });
 
 
 def label_view(mode="subject"):
+    # attrs.MEDIA itself, not a copy: the chips write `human_medium` and attrs
+    # reads it back as a fact, so a value the enum does not have would be a
+    # fact the model is forbidden to repeat.
+    from .attrs import MEDIA
+    media = json.dumps(MEDIA)
     here = "/label?q=notpix" if mode == "notpix" else "/label"
     return f"""{head("pad label")}<style>{LABEL_CSS}</style>{nav(here)}
 <span id="bar" class="sub">loading…</span>
@@ -1490,7 +1573,13 @@ def label_view(mode="subject"):
   <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>
   <div class="side" id="side">
     <div class="sub" id="meta"></div>
+    <div class="chiplab">what is this image?</div>
+    <div class="chips" id="classes"></div>
     <div id="props"></div>
+    <div id="tagwrap" hidden>
+      <div class="chiplab">wd-tagger &mdash; tap the wrong ones</div>
+      <div class="chips" id="tags"></div>
+    </div>
     <div id="hint"></div>
     <input id="subj" placeholder="subject — only needed when every proposal is wrong"
            autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -1499,10 +1588,18 @@ def label_view(mode="subject"):
       <kbd>1</kbd>…<kbd>9</kbd> mark that one <em>wrong</em> &middot;
       <kbd>a</kbd> all wrong &middot; <kbd>enter</kbd> accept the rest &middot;
       <kbd>e</kbd> type a subject, then click a word to add it<br>
+      tap a class chip to say what the image is &middot; tap a wd-tagger chip
+      to call that tag <em>wrong</em><br>
       <kbd>n</kbd> not pixel art &middot; <kbd>s</kbd> skip &middot;
       <kbd>u</kbd> undo &middot; <kbd>shift</kbd>+<kbd>X</kbd> reject as
       <code>manual_review</code> &mdash; ambiguous or bad, judge nothing about it
       <table id="tally"></table>
+      <p class="hint" style="font-size:12px">The class is a label, never a
+      filter: a photograph here becomes a labelled photograph, not a deleted
+      one, and <code>attrs</code> is handed the answer instead of guessing it.
+      Tag chips are untouched-is-right, so a row costs a tap only where the
+      tagger is wrong &mdash; which is the per-tag precision nothing has ever
+      measured.</p>
       <p class="hint" style="font-size:12px">Verdicts are per caption, so a
       captioner's accuracy here is measured directly instead of through
       <code>subject_hit</code>'s word match, and caption length cannot buy it a
@@ -1525,7 +1622,8 @@ def label_view(mode="subject"):
   </div>
 </div>
 <div id="toast"></div>
-<script>{LABEL_JS}</script>"""
+<script>const MEDIA = {media};
+{LABEL_JS}</script>"""
 
 
 # a Hamming distance is a duplicate when it is small, a cosine when it is
