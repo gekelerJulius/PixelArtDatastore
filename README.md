@@ -21,16 +21,17 @@ pixilart, image search — see [docs/sources.md](docs/sources.md)). Each one the
 walks a fixed sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → embed → split → notpix
+scrape → ingest → clean → stats → sign → embed → split → notpix
        → caption → align → focus → neighbours → attrs
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
-grid, `caption` runs two models and a tagger, `align` scores every caption
+grid, `sign` hashes each image twice so a recolour of a drawing is provably the
+same drawing, `caption` runs two models and a tagger, `align` scores every caption
 against the image itself, `focus` keeps only the part of the artist's post that
 is about the picture, `neighbours` asks the nearest images' artists when no
 caption is grounded, and `attrs` reconciles the lot into the conditioning facets
-a generator trains on. Full table, with what makes each stage pending:
+a generator trains on — once per recolour family, not once per image. Full table, with what makes each stage pending:
 [docs/pipeline.md](docs/pipeline.md).
 
 Two ideas carry most of the design:
@@ -97,6 +98,10 @@ Further reading, all short:
 ./run-all.sh && ./status.py         # per-stage rate and ETA from the log
 ./status.py 60                      # ...sampled over a minute instead
 ./stop-all.sh
+
+# the review UI, detached. Re-run it after editing browse.py or app.css: the
+# page is built in the process, so a browser reload alone re-serves the old one
+./restart-browse.sh                 # --host 0.0.0.0 is the default, for a phone
 
 # the db is snapshotted nightly (pad-backup.timer, 04:30); one on demand:
 ./backup-db.sh                      # VACUUM INTO + zstd, prunes oldest past 72G

@@ -36,6 +36,7 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 |---|-------|------|--------------|--------|
 | 1 | `clean` | CPU | `clean_path IS NULL` | `clean.run` |
 | 2 | `stats` | CPU | cleaned, no `stats` row | `outliers.run` |
+| 2b | `sign` | CPU | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
 | 5 | `embed-naflex` | GPU | cleaned, no `emb_naflex` vector | `embed.run_images("naflex")` |
@@ -46,12 +47,14 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 10 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
 | 11 | `artist-focus` | GPU | captioned, `style IS NULL`, `artist_text IS NULL` | `attrs.focus` |
 | 12 | `neighbours` | GPU | every source below align's `GATE`, no `neighbours` caption | `neighbors.run` |
-| 13 | `attrs` | GPU | captioned but `style IS NULL` | `attrs.run` |
+| 13 | `attrs` | GPU | captioned, `style IS NULL`, and **not an inherited family member** | `attrs.run` |
 | 14 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 4 and the GPU lane 3, 5–14, at the
-same time.
+global sequence: the CPU lane works 1, 2, 2b, 4 and the GPU lane 3, 5–14, at
+the same time. `sign` is numbered 2b rather than 3 because the numbers here are
+cited from the prose below and from `docs/measured.md`; a stage inserted in the
+middle takes a letter, as the sections in that file do.
 
 ### 1. `clean` — undo lossy damage, recover the native grid
 
@@ -82,6 +85,28 @@ feed the outlier view, which turns each axis into a robust z-score
 (median/MAD — a corpus full of oddities would otherwise widen its own yardstick
 until nothing looks odd) and sums the deviation past `MILD`. Deliberately not a
 max: mildly weird on eight axes deserves review as much as extreme on one.
+
+### 2b. `sign` — the two exact signatures, and the family they imply
+
+1.0ms an image of pure decode, and the cheapest thing in the pipeline that can
+save an 8.4s one. `variants.fill` writes two hashes: `pix_sha` over the exact
+pixels, and `shape_sha` over the *shape* - the image with its palette replaced
+by rank order, so a recolour of a drawing hashes to the same value as the
+drawing. Neither is a perceptual hash and neither has a threshold; both are
+equalities, which is the whole point (docs/measured.md § 13: the duplicate
+cosine cannot tell a copy from a recolour from an animation frame, because all
+of them sit at p50 0.98980).
+
+`variants.attach` then does the incremental half of `variants.group()`: the row
+joins the family that already exists for its signature, or forms one with a
+loose partner that was waiting, at ~1ms and no corpus-wide rewrite. That is why
+this is a stage and not a pass someone remembers to run - the scraper keeps
+arriving, and an unsigned recolour is waved straight through to an 8.4s call by
+`variants.not_inherited()`, which reads "no family" off `variant_id IS NULL`.
+
+A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
+one colour is the same for every such image, and it grouped 79 unrelated tiles
+into one family before the guard existed.
 
 ### 3. `embed-image` — SigLIP2 vectors
 
@@ -332,11 +357,22 @@ is an ally, so that stays a prompt-time slot the game state fills, mapped onto
 `characters`.
 
 Sources are ranked, and the ranking is not arbitrary: **what the artist said
-outranks every model** — `artist_text` where stage 9 has written one, the raw
-`meta` fields otherwise at saying what the image is. Below that, the
+outranks every model** at saying what the image is — `artist_text` where stage
+11 has written one, the raw `meta` fields otherwise. Below that, the
 order flips with sprite size — florence2 names small sprites correctly more
 often (0.435 vs 0.313), joycaption wins on large ones (0.313 vs 0.287). A small
 model reads a small sprite; a big one reads a big one.
+
+**And it runs once per variant family, not once per image.** 26.6% of the
+signed corpus is a recolour of another row, and every facet in that schema
+except the colour ones would come back identical. `groups.rep` names the member
+that gets the call; the others read `variants.SHARED` through the
+`image_facets` view, which is also what `image_tags` is built on, so everything
+downstream sees inherited facets for free. The facets are *not* copied onto the
+member row: `images.style` keeps meaning "what `attrs` computed for this
+image", so a re-run stays targetable and a family that later splits does not
+leave a wrong answer behind. See `variants.not_inherited()` for the pending
+clause and stage 2b for where the families come from.
 
 ### 14. `caption-joycaption` — the sampled second opinion
 
@@ -373,6 +409,20 @@ itself.
 **`_at_least`** — the scheduler only needs yes/no, so `LIMIT n` lets sqlite stop
 at n rows instead of walking a 500k-row backlog to the end. The full counts
 printed by `pad run` are for humans.
+
+**`_empty` / `EMPTY_TTL`** — and the other half, which is the expensive one.
+`LIMIT` only helps a stage that *has* work; an empty one has nothing to stop
+at, so it scans the corpus to answer "none". In the state the pipeline is
+usually in — the cheap stages caught up, the backlog at the bottom of the list
+— that was **7.8s of probing per `step()` on the GPU lane**, 5.8s of it in the
+five empty stages it walks past to reach `align`, whose own chunk is ~8s of
+work (docs/measured.md § 10b). A zero is now remembered for 60s. Only a *true*
+zero: `step()` probes each stage at `min_batch` and then again at 1, so a stage
+holding four rows says no to the first and yes to the second, and memoising
+that no would strand every stage's tail. And a TTL rather than invalidation by
+dependency, because the stage order is not the dependency order —
+`caption-joycaption` is last and writes captions that four stages above it pend
+on.
 
 **Errors don't stop the run.** A failing stage is logged and the loop carries on
 down the list rather than returning. Returning is what let one unreadable file in
