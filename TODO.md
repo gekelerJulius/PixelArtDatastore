@@ -521,6 +521,42 @@ of disk. So `images.human_medium` holds what a person said the image is,
 What is left: extend `NOT_PIXEL` with the classes the scrape exposed and re-run
 the § 4e yardstick. That is a GPU pass and a table, not a decision.
 
+## 16. The duplicate cut-off was set by eye and has retired 508,922 images
+
+* **Status quo** — `dupes.VETO` is 0.99, calibrated by looking at pairs at
+  0.9/0.99/0.995/0.999 and by the fact that 99.4% of sha256 pairs (duplicates
+  by definition) sit at 0.995 and above. That is a sanity check, not a
+  precision number, and `pad dupes --apply` has retired **508,922 images**
+  against it. Nobody has ever counted how many of those were really
+  duplicates, and the review tab could not answer it: `--apply` deletes the
+  rows of every pair it retires, so everything at or above the cut-off is gone
+  and the default page was empty.
+* **Improvement** — precision of the cosine as a duplicate test, at each
+  candidate cut-off, from pairs a person has actually ruled on. **Yardstick:**
+  the lowest cut-off whose precision still holds, reported beside how many
+  real duplicates a higher one throws away — because precision alone always
+  argues for a cut so high it finds nothing. The interesting band is dense:
+  **1,003 dhash pairs sit above 0.9899** and 48,857 above 0.985, so an hour of
+  judging covers the decision rather than sampling it.
+* **Code ready** — the queue is **built**: `/dupes` now lists the strongest
+  surviving pairs, most similar first, with a **duplicate** / **different**
+  button per pair, and the panel above it is `dupes.calibration()` live as the
+  queue is worked. Verdicts go to `verdicts` as `dupe:<b>` on the lower id, so
+  they survive both `ingest.retire` and a `pad dupes` rebuild. What is not
+  written, deliberately: anything that moves the threshold on its own.
+  Changing it stays an edit to `dupes.VETO` plus an `--apply` run.
+* **Time** — an hour of judging, no card. Same shape as entries 13 and 14 and
+  it runs alongside them, but this one is about data already lost rather than
+  data still to label, which is why it sits above entry 2.
+
+`dupes.suggest()` returns nothing until at least 20 pairs are judged: one pair
+at 0.999 is a precision of 1.000 and means nothing, and a number that looks
+decided is worse than a blank. The tab says so in words rather than printing it.
+
+The other half of the question this can answer is which *method* to trust.
+dhash and phash disagree by 8.1M pairs (`logs/pad-job-dhash-vs-phash.log`), and
+they are judged through the same buttons, so the same verdicts score both.
+
 ## 2. Which Florence-2 task token?
 
 * **Status quo** — `florence()` sends `<MORE_DETAILED_CAPTION>` and

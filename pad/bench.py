@@ -313,9 +313,11 @@ def verdicts(db, source=None):
         "SELECT v.model, count(*) n, sum(v.ok) k FROM verdicts v"
         + (" JOIN images i ON i.id=v.image_id AND i.source=?" if source else "")
         # `is_pixel_art` is a class, not a caption; `tag:%` is one wd-tagger
-        # tag rather than its whole line, and pooling those in would report a
-        # per-tag precision under the name of a captioner's subject accuracy.
+        # tag rather than its whole line, and `dupe:%` is about a *pair* of
+        # images. Pooling any of them in would report their precision under the
+        # name of a captioner's subject accuracy.
         + " WHERE v.model NOT IN ('is_pixel_art') AND v.model NOT LIKE 'tag:%'"
+        + " AND v.model NOT LIKE 'dupe:%'"
         + " GROUP BY 1 ORDER BY 3 DESC",
         (source,) if source else ()).fetchall()
     out = []

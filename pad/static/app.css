@@ -172,7 +172,27 @@ button.icon, a.icon, .btn {
 .cell .meta > span { overflow: hidden; text-overflow: ellipsis;
                      white-space: nowrap; min-width: 0; }
 .cell .meta .rej { flex: 0 0 auto; }
-.cell.pair img { max-width: 48%; }
+/* the two sides side by side and scaled up: half this corpus is 24px, and a
+   pair shown at native size is two specks you cannot compare. Upscaled
+   pixelated, which is what the art is. */
+.cell.pair .two { display: flex; gap: 6px; flex: 1 1 auto; align-items: center; }
+.cell.pair .two a { flex: 1 1 0; min-width: 0; display: block; }
+.cell.pair img { width: 100%; height: auto; max-height: 190px;
+                 object-fit: contain; }
+/* the pair's two verdict buttons, and the reject beside them. Sized for a
+   thumb: this is a queue you work through, on a phone as often as not. */
+.verdict { display: flex; gap: 5px; margin-top: 5px; }
+.verdict button { flex: 1 1 auto; width: auto; margin: 0; padding: 6px 4px;
+  font-size: .76rem; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel2); color: var(--dim); cursor: pointer;
+  touch-action: manipulation; }
+.verdict .dup:hover { border-color: var(--accent); color: var(--fg); }
+.verdict .dup[data-ok="1"].on { background: var(--good); border-color: var(--good);
+                                color: var(--bg); font-weight: 600; }
+.verdict .dup[data-ok="0"].on { background: var(--dim); border-color: var(--dim);
+                                color: var(--bg); font-weight: 600; }
+.verdict .rej { flex: 0 0 auto; padding: 6px 9px; font-size: .76rem; }
+.tbl tr.now td { color: var(--warn); }
 .rej { padding: 1px 7px; margin: 0; width: auto; font-size: .72rem;
        border-radius: 5px; border: 1px solid var(--line); background: transparent;
        color: var(--bad); cursor: pointer; }

@@ -162,3 +162,56 @@ def test_dedupe_keeps_one_of_every_pair(tmp):
     assert db.execute("SELECT reason FROM rejects").fetchone()[0] == "duplicate of 1"
     # retire clears both sides of the retired image's pairs; 4-5 is under the cut
     assert dupes.dedupe(db, 0.99, apply=True) == 0
+
+
+def _pairs(db, rows):
+    """(a, b, cos) tuples into `dupes`, as `veto` would have left them."""
+    db.executemany("INSERT OR REPLACE INTO dupes (a, b, method, score, cos)"
+                   " VALUES (?,?,'dhash',0,?)", rows)
+    db.commit()
+
+
+def test_a_pair_verdict_outlives_the_table_it_is_about():
+    """The judgement is hand-typed and the score is derived, so they cannot
+    live together: `record_pairs` deletes a method whole and `ingest.retire`
+    deletes every row naming either side."""
+    db, _ = _store(n=8)
+    _pairs(db, [(1, 2, 0.995), (3, 4, 0.98)])
+    dupes.judge(db, 2, 1, True)             # either order, one row
+    dupes.judge(db, 3, 4, False)
+    assert dupes.judged(db) == {(1, 2): 1, (3, 4): 0}
+
+    dupes.record_pairs(db, [(1, 2, 0.0)], "dhash")   # rebuilt from scratch
+    assert dupes.judged(db) == {(1, 2): 1, (3, 4): 0}
+    assert dupes.judged(db, [(1, 2)]) == {(1, 2): 1}
+    assert dupes.judged(db, []) == {}
+
+
+def test_calibration_reports_precision_and_what_a_higher_cut_would_cost():
+    db, _ = _store(n=12)
+    #                       cos     verdict
+    _pairs(db, [(1, 2, 0.9995), (3, 4, 0.9992), (5, 6, 0.986), (7, 8, 0.9955)])
+    for (a, b), ok in (((1, 2), 1), ((3, 4), 1), ((5, 6), 0), ((7, 8), 1)):
+        dupes.judge(db, a, b, ok)
+    cal = {c: (n, k, prec, missed)
+           for c, n, k, prec, missed in dupes.calibration(db)}
+    assert cal[0.985] == (4, 3, 0.75, 0)       # everything judged, one is not a dupe
+    assert cal[0.99] == (3, 3, 1.0, 0)         # the false one drops out
+    assert cal[0.999] == (2, 2, 1.0, 1)        # ...and so does a real duplicate
+    # precision alone argues for the highest cut, which is why `missed` is
+    # reported beside it and `suggest` takes the lowest that clears the bar.
+    cal = list(dupes.calibration(db))
+    assert dupes.suggest(cal, min_n=3) == 0.99          # 0.75 does not clear 0.95
+    assert dupes.suggest(cal, target=0.7, min_n=3) == 0.95   # ...but it clears 0.7
+    # and nothing at all until the sample can carry the claim
+    assert dupes.suggest(list(dupes.calibration(db))) is None
+
+
+def test_a_pair_with_no_embedding_is_not_calibrated_against():
+    """-2 is 'one side had no embedding'. Ranked as a similarity it is the most
+    different pair there is; averaged into a precision it is a lie."""
+    db, _ = _store(n=6)
+    _pairs(db, [(1, 2, -2.0), (3, 4, 0.99)])
+    dupes.judge(db, 1, 2, True)
+    dupes.judge(db, 3, 4, True)
+    assert [(c, n) for c, n, *_ in dupes.calibration(db)][0] == (0.95, 1)

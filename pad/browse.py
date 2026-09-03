@@ -643,6 +643,9 @@ class H(BaseHTTPRequestHandler):
                                      (args.get("q") or ["subject"])[0])
                          if parts[1] == "queue.json" else label_stats())
                 return self._send(json.dumps(items).encode(), "application/json")
+            if parts[:2] == ["dupes", "calibration.json"]:
+                return self._send(json.dumps(dupe_calibration()).encode(),
+                                  "application/json")
             if parts[0] == "pending.json":
                 return self._send(json.dumps(pending_counts()).encode(),
                                   "application/json")
@@ -691,6 +694,17 @@ class H(BaseHTTPRequestHandler):
             try:
                 (label_save(body) if u.path.endswith("save")
                  else label_undo(int(body["id"])))
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok", "text/plain")
+        if u.path == "/dupe":
+            ids = [(args.get(k) or [""])[0] for k in ("a", "b", "ok")]
+            if not all(i.isdigit() for i in ids):
+                return self.send_error(404)
+            from . import dupes as dupmod
+            a, b, ok = (int(i) for i in ids)
+            try:
+                dupmod.judge(dbmod.connect(), a, b, ok)
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
@@ -1675,39 +1689,46 @@ const KEYS = {keys};
     return shell("pad label", here, body, {"q": [mode]}, cls="label")
 
 
-# a Hamming distance is a duplicate when it is small, a cosine when it is
-# large, so "closest to the threshold" flips direction with the method.
+# Ordering is always "most similar first" now. It used to flip with the method
+# and with whether a cosine floor was set, which made sense while the table
+# still held pairs above the veto - the borderline was somewhere in the middle
+# of it. `pad dupes --apply` deletes the rows of every pair it retires, so
+# everything at or above VETO is gone and the borderline is simply the top.
 COSINE = ("clip", "text")
-# The cut-off lives in dupes because `pad dupes --apply` retires against it: the
-# tab and the retirement have to agree, or the page shows pairs that are already
-# gone. Overridable per request with ?cos=; the rows stay in the table either way.
+# What the judged-pair filter offers. "to review" is the default because this
+# is a queue: a pair already ruled on tells you nothing new until the ruling
+# changes.
+JUDGED_FILTER = [("todo", "not judged yet"), ("done", "already judged"),
+                 ("all", "everything")]
+
+
+def dupe_buttons(a, b, verdict):
+    """The pair's two verdict buttons, showing what is already recorded."""
+    return "".join(
+        f'<button class="dup{" on" if verdict == ok else ""}" data-a="{a}"'
+        f' data-b="{b}" data-ok="{ok}">{face}</button>'
+        for ok, face in ((1, "duplicate"), (0, "different")))
 
 
 def dupes_view(args):
-    """Recorded duplicates as pairs, borderline first.
+    """The most similar pairs still in the store, worst-first for the threshold.
 
-    Ordered by how close the score sits to the cut-off rather than by how
-    duplicate the pair is: the first page is where a wrong `--threshold` or
-    `--similarity` shows up, since everything past it is obvious and
-    everything short of it was never recorded.
+    Nothing above `dupes.VETO` survives a `--apply` pass, so the top of this
+    list *is* the borderline the cut-off drew: the strongest pairs the current
+    threshold declined to retire. Ruling on them is what says whether it is in
+    the right place, and the panel above turns those rulings into the precision
+    of each candidate cut-off.
 
-    The hash methods are filtered by the embedding veto (`dupes.cos`), not by
-    the hash distance: 1.2M images share 542k distinct phashes, so phash
-    distance 0 is 12.9M pairs and the 7-8 bit band has the cosine of two
-    images picked at random - which is why every pair on the first page was a
-    false positive. sha256 is exempt; byte-identical needs no second opinion.
-
-    Ordered by that cosine ascending, so the top of page one is the weakest
-    pair the veto still admits - the borderline of the cut-off actually in
-    force. `?cos=` moves it, `?cut=` still tightens the hash distance, and
-    neither recomputes anything: the table holds every pair with its score.
-
-    `?sheets=no` drops pairs where either side is a sprite sheet. A sheet's
-    phash describes its grid, not its art, so two unrelated sheets land within
-    a few bits of each other however tight the threshold is - that class of
-    false positive does not respond to `cut` and has to be looked at apart
+    `?cos=` still sets a floor and `?cut=` still tightens the hash distance;
+    neither recomputes anything, since the table holds every pair with its
+    score. `sheets=no` drops pairs where either side is a sprite sheet: a
+    sheet's phash describes its grid, not its art, so two unrelated sheets land
+    within a few bits of each other however tight the threshold is - that class
+    of false positive does not respond to `cut` and has to be looked at apart
     from the ones that do.
     """
+    from . import dupes as dupmod
+
     by = q("SELECT method, count(*) FROM dupes GROUP BY 1 ORDER BY 2 DESC")
     if not by:
         return shell("pad dupes", "/dupes", '<p class="hint">nothing recorded yet '
@@ -1716,17 +1737,15 @@ def dupes_view(args):
     page = int((args.get("p") or ["0"])[0])
     cut = (args.get("cut") or [""])[0]
     sheets = (args.get("sheets") or [""])[0]
-    # sha256 is exempt: identical bytes are the ground truth the veto was
-    # calibrated against, and 0.6% of those pairs score below it anyway
-    # because the embedding sees the cleaned image and a sheet cut can differ.
-    cos = (args.get("cos") or ["" if method == "sha256" else str(VETO)])[0]
-    w, p = ["method=?"], [method]
+    cos = (args.get("cos") or [""])[0]
+    seen = (args.get("judged") or ["todo"])[0]
+    # -2 is "one side had no embedding", NULL is "not scored yet": neither is a
+    # similarity, and both would sort to the same end of a ranking that is
+    # entirely about similarity.
+    w, p = ["method=?", "cos IS NOT NULL", "cos > -2"], [method]
     if cos:
         w.append("cos >= ?")
         p.append(float(cos))
-    # weakest surviving pair first once the veto is on: that is the borderline
-    order = "ASC" if (cos or method in COSINE) else "DESC"
-    by_col = "cos" if cos else "score"
     if cut:
         w.append("score >= ?" if method in COSINE else "score <= ?")
         p.append(float(cut))
@@ -1735,69 +1754,140 @@ def dupes_view(args):
         # n "cut into n cells" - only the first is safe to keep here
         w.append("NOT EXISTS (SELECT 1 FROM images i WHERE i.id IN (d.a, d.b)"
                  " AND ifnull(i.sheet, 0) <> 0)")
+    if seen != "all":
+        w.append(("NOT " if seen == "todo" else "")
+                 + "EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = d.a"
+                   " AND v.model = 'dupe:' || d.b)")
     where = " AND ".join(w)
     # PAGE+1 rows instead of a count(*): the filtered count is the only thing on
     # this page that has to touch all 20M rows of the method (57s for sheets=no,
     # 7.6s for a cut), and it buys nothing a "next" link does not.
     n = dict(by).get(method, 0)
-    # the ORDER BY/LIMIT is its own subquery so that idx_dupes_rank drives it and
+    # the ORDER BY/LIMIT is its own subquery so that idx_dupes_cos drives it and
     # the sheet labels are 120 lookups. Joined flat, the planner led with `images`
     # and the first page went from 0.5s to 2.9s.
-    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0), ifnull(ib.sheet, 0) FROM"
-             f" (SELECT a, b, score, cos FROM dupes d WHERE {where}"
-             f"  ORDER BY {by_col} {order}, a LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
+    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0), ifnull(ib.sheet, 0)"
+             f" FROM (SELECT a, b, score, cos FROM dupes d WHERE {where}"
+             f"  ORDER BY cos DESC, a LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
              f" JOIN images ia ON ia.id = d.a JOIN images ib ON ib.id = d.b"
-             f" ORDER BY d.{by_col} {order}, d.a", p)
+             f" ORDER BY d.cos DESC, d.a", p)
     more, rows = len(rows) > PAGE, rows[:PAGE]
+    verdicts = dupmod.judged(dbmod.connect(), [(r[0], r[1]) for r in rows])
     fmt = (lambda s: f"{s:.4f}") if method in COSINE else (lambda s: f"{s:.0f} bits")
     cells = "".join(
-        f'<div class="cell pair"><a href="/i/{a}" target="_blank">'
-        f'<img loading="lazy" src="/t/{a}"></a>'
+        f'<div class="cell pair"><div class="two">'
+        f'<a href="/i/{a}" target="_blank"><img loading="lazy" src="/t/{a}"></a>'
         f'<a href="/i/{b}" target="_blank"><img loading="lazy" src="/t/{b}"></a>'
-        f'<div class="meta"><span class="z">{fmt(score)}'
-        f'{"" if c is None else f" cos {c:.3f}"}</span>'
-        f'<span>#{a} vs #{b}{" sheet" if (sa or sb) else ""}</span>'
-        f'{rej_button(b)}</div></div>'
+        # six places, because everything that survived `--apply` sits within
+        # 1e-5 of the veto: at four they all print 0.9900 and the ranking looks
+        # like an arbitrary order over one value.
+        f'</div><div class="meta"><span class="z">cos {c:.6f}</span>'
+        f'<span>{fmt(score)} &middot; #{a} vs #{b}'
+        f'{" &middot; sheet" if (sa or sb) else ""}</span></div>'
+        f'<div class="verdict">{dupe_buttons(a, b, verdicts.get((a, b)))}'
+        f"{rej_button(b)}</div></div>"
         for a, b, score, c, sa, sb in rows if a not in HIDDEN and b not in HIDDEN)
-    shown = "" if len(w) == 1 else " (before filtering)"
-    keep = {"method": [method], **({"cut": [cut]} if cut else {}),
+
+    keep = {"method": [method], "judged": [seen], **({"cut": [cut]} if cut else {}),
             **({"cos": [cos]} if cos else {}), **({"sheets": [sheets]} if sheets else {})}
-    # only sha256 still groups; the rest are pairs, and calling one side the
-    # keeper was what made a 736k-member phash group look like a review queue
-    lead = ("Left is the keeper, right the duplicate" if method == "sha256"
-            else "One pair, both sides equal")
-    # the two thresholds as fields rather than as query parameters to append by
-    # hand: tightening the cut-off against the pairs already recorded is the
-    # whole point of the view, and it recomputes nothing.
     bar = f"""<form class="filters">
 {sel("method", [(r[0], f"{r[0]} ({r[1]:,})") for r in by], method, "matched by")}
+{sel("judged", JUDGED_FILTER, seen, "show pairs")}
 <label class="f"><span>min cosine</span>
   <input type="number" name="cos" step="0.001" min="0" max="1" style="width:7rem"
-         value="{e(cos)}" placeholder="off"></label>
+         value="{e(cos)}" placeholder="none"></label>
 <label class="f"><span>{"min" if method in COSINE else "max"} hash score</span>
   <input type="number" name="cut" step="1" style="width:7rem" value="{e(cut)}"
-         placeholder="off"></label>
+         placeholder="none"></label>
 <label title="a sheet's phash describes its grid, not its art, so two unrelated sheets land a few bits apart however tight the threshold is"><input type="checkbox" name="sheets" value="no" {"checked" if sheets == "no" else ""}> hide sheet pairs</label>
 <button class="btn">apply</button>
 <span class="sp"></span>
-<span class="count">{n:,}</span>
-<span class="sub">{e(method)} pairs{shown}</span>
+<span class="count">{n:,}</span> <span class="sub">{e(method)} pairs recorded</span>
 {pagerbar("/dupes", keep, page, more)}</form>"""
-    body = (bar + f'<p class="hint">{lead}; '
-            f"{'least similar' if method in COSINE else 'most distant'} pairs first, so "
-            "the top of this page is the borderline the threshold drew. If these are not "
-            "duplicates the cut-off is too loose; if you have to page far to find a wrong "
-            "one it is too tight &mdash; tighten <b>min cosine</b> (or the hash score) "
-            "against the pairs already recorded. Rejecting moves the duplicate to "
-            "<code>rejects</code>.</p>"
+    body = (bar + '<div class="cards"><div class="card wide" id="cal">'
+            '<h4>where the cut-off belongs</h4>'
+            '<p class="note">reading the verdicts&hellip;</p></div></div>'
+            f'<p class="hint">The strongest pairs the threshold left behind, '
+            f"most similar first. Everything at or above <b>{dupmod.VETO}</b> was "
+            "retired by <code>pad dupes --apply</code>, which deletes its rows, so "
+            "this is the borderline itself rather than a page you have to reach. "
+            "Say <b>duplicate</b> or <b>different</b> on a pair and the panel above "
+            "recalculates what each candidate cut-off would have been worth. "
+            "Rejecting moves the right-hand image to <code>rejects</code>; a "
+            "verdict moves nothing.</p>"
             + (f'<div class="grid pairs">{cells}</div>' if cells else empty(
-                f"No {e(method)} pair scores at or above cosine "
-                f"<b>{e(cos) or '&mdash;'}</b>. That is what a finished "
-                "<code>pad dupes --apply</code> looks like: retiring a pair "
-                "deletes its row, so everything at or above the veto is gone "
-                "and the surviving borderline sits just under it. Lower "
-                "<b>min cosine</b> to see it.")))
-    return shell("pad dupes", "/dupes", body, args)
+                "No pair here is still unjudged. Switch <b>show pairs</b> to "
+                "<i>everything</i> to go back over them.")))
+    return shell("pad dupes", "/dupes", body + DUPE_JS, args)
+
+
+DUPE_JS = """<script>
+(function () {
+  const card = document.getElementById('cal');
+  const pct = x => x === null ? '\u2013' : x.toFixed(3);
+
+  async function cal() {
+    const d = await (await fetch('/dupes/calibration.json')).json();
+    card.innerHTML = '<h4>where the cut-off belongs</h4>' + (d.judged
+      ? '<div class="scroll"><table class="tbl"><tr><th>cut-off</th>'
+        + '<th>judged at or above</th><th>really duplicates</th>'
+        + '<th>precision</th><th>real duplicates below it</th></tr>'
+        + d.rows.map(r => '<tr' + (r.veto ? ' class="now"' : '') + '><td>'
+            + r.cut.toFixed(3) + (r.veto ? ' &larr; in force' : '')
+            + '</td><td class="n">' + r.n + '</td><td class="n">' + r.k
+            + '</td><td class="n">' + pct(r.prec) + '</td><td class="n">'
+            + r.missed + '</td></tr>').join('')
+        + '</table></div><p class="note">' + d.note + '</p>'
+      : '<p class="note">Nothing judged yet. Rule on a few pairs below and this '
+        + 'fills in: precision is what the cut-off is chosen on.</p>');
+  }
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.dup');
+    if (!b) return;
+    e.preventDefault();
+    const cell = b.closest('.cell');
+    cell.querySelectorAll('.dup').forEach(x => x.classList.toggle('on', x === b));
+    fetch('/dupe?a=' + b.dataset.a + '&b=' + b.dataset.b + '&ok=' + b.dataset.ok,
+          {method: 'POST'}).then(cal);
+  });
+  cal();
+})();
+</script>"""
+
+
+def dupe_calibration():
+    """The calibration panel's numbers, and one sentence of what they mean.
+
+    Fetched after the page paints rather than rendered into it: the count of
+    what a cut-off would retire is an index range over millions of rows, and
+    the pairs are the thing you came to look at.
+    """
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    cal = list(dupmod.calibration(db))
+    rows = [{"cut": c, "n": n, "k": k, "prec": pr, "missed": miss,
+             "veto": abs(c - dupmod.VETO) < 1e-9}
+            for c, n, k, pr, miss in cal]
+    judged = max((r["n"] for r in rows), default=0)
+    pick = dupmod.suggest(cal)
+    if not judged:
+        note = ""
+    elif pick is None:
+        note = ("Not enough judged pairs yet to move anything: a precision over "
+                "a handful of pairs is noise. Keep going.")
+    else:
+        n = db.execute("SELECT count(*) FROM dupes WHERE cos >= ?", (pick,)
+                       ).fetchone()[0]
+        note = (f"The lowest cut-off still holding 0.95 precision is "
+                f"<b>{pick:.3f}</b>, against <b>{dupmod.VETO}</b> in force. "
+                f"{n:,} pairs sit at or above it. Lower is better as long as the "
+                "precision holds - every step up costs real duplicates, which is "
+                "the last column. Changing it is an edit to <code>dupes.VETO</code> "
+                "and a <code>pad dupes --apply</code> run, deliberately: nothing "
+                "here retires anything.")
+    return {"rows": rows, "judged": judged, "note": note}
 
 
 def groups_view(args):
