@@ -21,6 +21,12 @@ from . import pipeline
 # is a trap that has bitten a pkill here before, and psutil never sees a shell.
 JOBS = {"pad-pipeline": "-m pad run",
         "pad-scrape": "-m pad scrape"}
+# ...and which of them is a daemon. `pad run` loops until there is no work, so
+# not running is a fault worth the same word as a crash. `pad scrape` is one
+# pass per start and exits when it reaches the end of every source, which is
+# where the reddit dumps are now - so "DOWN" reads as a failure for the one job
+# whose normal resting state it is.
+ONESHOT = {"pad-scrape"}
 
 LOG = "logs/pad-pipeline.log"
 # One chunk as `pad run` logs it: "16:34:09  [gpu] artist-focus: 256".
@@ -156,7 +162,8 @@ def report(con, window=0):
     seen_units = set()
     for unit, pid, age, cur, hwm, cap, scoped in procs():
         if not pid:
-            print(f"{unit:14} DOWN", flush=True)
+            print(f"{unit:14} " + ("not running (one pass per start)"
+                                   if unit in ONESHOT else "DOWN"), flush=True)
             continue
         # "no accounting" is a normal state (a scope started outside
         # run-all.sh), not an error: say so and keep printing.
