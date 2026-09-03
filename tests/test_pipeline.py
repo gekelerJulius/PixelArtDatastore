@@ -37,6 +37,7 @@ def sched(monkeypatch):
               ("dear", CPU, DEAR_SQL, runner("dear", DEAR_SQL))]
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
+    monkeypatch.setattr(pipeline, "_empty", {})
 
     def add(n, cleaned):
         for i in range(n):
@@ -62,6 +63,28 @@ def test_trickle_does_not_preempt_a_backlog(sched):
 
     add(MIN_BATCH, cleaned=False)   # now the cheap stage is worth starting
     assert step(d, chunk=256, skip_if_busy=False)[0] == "cheap", seen
+
+
+def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
+    """The negative memo is the expensive half - an empty stage cannot answer
+    from an index, so it walks the corpus to say "none" (5.8s of the GPU lane's
+    7.8s per step, docs/measured.md § 10b). It must remember only a true zero:
+    step() probes at MIN_BATCH and then at 1, and a stage holding four rows
+    answers no to the first."""
+    d, stages, seen, add = sched
+
+    assert not _at_least(d, CHEAP_SQL, 1, "cheap")
+    assert pipeline._empty.get("cheap"), "a true zero was not remembered"
+    add(500, cleaned=False)                     # ...which the memo now hides
+    assert not _at_least(d, CHEAP_SQL, 1, "cheap")
+    pipeline._empty.clear()                     # as EMPTY_TTL does on its own
+    assert _at_least(d, CHEAP_SQL, 1, "cheap")
+
+    d.execute("DELETE FROM images WHERE id > 4"); d.commit()
+    pipeline._empty.clear()
+    assert not _at_least(d, CHEAP_SQL, MIN_BATCH, "cheap")
+    assert _at_least(d, CHEAP_SQL, 1, "cheap"), "a short stage was memoised empty"
+    assert "cheap" not in pipeline._empty
 
 
 def test_tail_drains_to_idle(sched):

@@ -59,6 +59,22 @@ BATCH_FLOOR = {"align": 2048}
 # entry costs one runner call that returns 0 and clears it.
 _has_work = set()
 
+# ...and the other half, which costs more. LIMIT stops early only on a stage
+# that *has* work; an empty one gets nothing from it, so `id NOT IN (SELECT
+# image_id FROM emb_image)` materialises 690k ids to answer "none". Measured
+# 2026-09-03 in the steady state - the cheap stages caught up, the backlog all
+# at the bottom of the list - the GPU lane paid **7.8s of probing per step()**,
+# 5.8s of it in the five empty stages it walks past to reach `align`, whose own
+# chunk is ~8s of work (docs/measured.md § 10b).
+# ponytail: a plain TTL, not invalidation by dependency. Work arrives in a
+# stage only when another stage commits a chunk, which takes tens of seconds at
+# best, so noticing it up to a minute late cannot starve anything - the stage
+# that would have preempted is doing useful work in the meantime. The exact
+# rule needs the feeds-what graph, and joycaption feeding embed-text *upwards*
+# is why "invalidate the stages below" is not it.
+EMPTY_TTL = 60
+_empty = {}
+
 
 def _at_least(db, sql, n, name=None):
     """Does this stage have at least n rows pending? Stops looking once it does.
@@ -69,7 +85,15 @@ def _at_least(db, sql, n, name=None):
     """
     if name in _has_work:
         return True
-    return _count(db, f"SELECT 1 FROM ({sql}) LIMIT {int(n)}") >= n
+    if time.monotonic() - _empty.get(name, float("-inf")) < EMPTY_TTL:
+        return False
+    got = _count(db, f"SELECT 1 FROM ({sql}) LIMIT {int(n)}")
+    # only a true zero is remembered. step() probes each stage twice, at
+    # min_batch and then at 1, and a stage holding 10 rows answers no to the
+    # first and yes to the second: memoising that no would strand the tail.
+    if name and not got:
+        _empty[name] = time.monotonic()
+    return got >= n
 
 
 def _clean(db, n):
