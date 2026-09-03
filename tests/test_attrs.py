@@ -19,8 +19,11 @@ def store(meta):
     db = connect(":memory:")
     db.execute(
         "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
-        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash, meta)"
-        " VALUES (1,'/a.png','x',0,16,16,1,4,'[]',0,0,'PNG',10,0,0,?)",
+        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
+        " shape_sha, meta)"
+        # signed, because `attrs` will not spend 8.4s on a row nobody has
+        # checked for a family yet (variants.not_inherited)
+        " VALUES (1,'/a.png','x',0,16,16,1,4,'[]',0,0,'PNG',10,0,0,'sig',?)",
         (json.dumps(meta),))
     return db
 

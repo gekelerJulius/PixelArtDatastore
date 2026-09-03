@@ -476,6 +476,60 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
             yield id_, out, None
 
 
+def build_prompt(db, row, blind=False):
+    """The prompt `run` sends for one image. Module level so a measurement can
+    build the real thing without a model behind it - what fraction of these
+    tokens is a fixed prefix decides whether prompt caching is worth anything
+    (docs/measured.md § 14c)."""
+    caps = db.execute(
+        "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
+        " ('merged'" + (", 'dataset'" if blind else "") + ")"
+        # the neighbour keywords are the one source with no look at this
+        # image behind them, and on a 28-image sample about half of them
+        # were wrong ("pixel art cherries" for boxing gloves, "kirby" for a
+        # pig). So they are admitted only once align has scored them against
+        # the image and they cleared the gate - the same referee that
+        # flagged the row in the first place, and a text forward already
+        # paid for. Missing means align has not reached the row yet, and
+        # omitting the source is the safe reading of that.
+        " AND (c.model <> 'neighbours' OR EXISTS (SELECT 1 FROM align a"
+        "  WHERE a.image_id = c.image_id AND a.source = 'neighbours'"
+        f"  AND a.cos >= {GATE}))",
+        (row["id"],)).fetchall()
+    drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
+    order = rank(drawn)
+    caps.sort(key=lambda c: order.index(c[0]) if c[0] in order else len(order))
+    # only the captioners that actually spoke for this image are described,
+    # numbered from 2: the artist's words are always item 1.
+    sources = "\n".join(
+        f"{i}. {m} - {DESCRIBERS.get(m, 'a vision model.')}"
+        for i, (m, _) in enumerate(caps, 2))
+    facts = (f"- {row['width']}x{row['height']} pixels"
+             + (f" (drawn at {row['width'] // row['pixel_scale']}x"
+                f"{row['height'] // row['pixel_scale']}, upscaled "
+                f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
+             + f"\n- {row['n_colors']} distinct colours"
+             + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}"
+             # a person looked at this one and said what it is, so `medium`
+             # is not a question here. It goes in the measured-facts block
+             # rather than the sources block because that is what it is: the
+             # model is told never to contradict these, and the whole reason
+             # the chip exists is that a 7016px concept sheet came back
+             # "pixel art sprite sheet".
+             + (f"\n- medium (established by a human, use this value"
+                f" verbatim): {row['human_medium']}"
+                if row["human_medium"] else ""))
+    # align has scored the artist's words against the image on every row
+    # that has any (67,907 of 67,907), so this costs a lookup, not a model.
+    acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",
+                      (row["id"],)).fetchone()
+    trusted = blind or acos is None or acos[0] >= ARTIST_GATE
+    return PROMPT.format(
+        facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
+        sources=sources, source=source_text(None if blind else row),
+        artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
+
+
 def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         workers=PARALLEL, order=None):
     """Reconcile every source for an image into one caption plus facets.
@@ -507,58 +561,9 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         + (f" ORDER BY {order}" if order else "")
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
-    def prompt_for(row):
-        caps = db.execute(
-            "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
-            " ('merged'" + (", 'dataset'" if blind else "") + ")"
-            # the neighbour keywords are the one source with no look at this
-            # image behind them, and on a 28-image sample about half of them
-            # were wrong ("pixel art cherries" for boxing gloves, "kirby" for a
-            # pig). So they are admitted only once align has scored them against
-            # the image and they cleared the gate - the same referee that
-            # flagged the row in the first place, and a text forward already
-            # paid for. Missing means align has not reached the row yet, and
-            # omitting the source is the safe reading of that.
-            " AND (c.model <> 'neighbours' OR EXISTS (SELECT 1 FROM align a"
-            "  WHERE a.image_id = c.image_id AND a.source = 'neighbours'"
-            f"  AND a.cos >= {GATE}))",
-            (row["id"],)).fetchall()
-        drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
-        order = rank(drawn)
-        caps.sort(key=lambda c: order.index(c[0]) if c[0] in order else len(order))
-        # only the captioners that actually spoke for this image are described,
-        # numbered from 2: the artist's words are always item 1.
-        sources = "\n".join(
-            f"{i}. {m} - {DESCRIBERS.get(m, 'a vision model.')}"
-            for i, (m, _) in enumerate(caps, 2))
-        facts = (f"- {row['width']}x{row['height']} pixels"
-                 + (f" (drawn at {row['width'] // row['pixel_scale']}x"
-                    f"{row['height'] // row['pixel_scale']}, upscaled "
-                    f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
-                 + f"\n- {row['n_colors']} distinct colours"
-                 + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}"
-                 # a person looked at this one and said what it is, so `medium`
-                 # is not a question here. It goes in the measured-facts block
-                 # rather than the sources block because that is what it is: the
-                 # model is told never to contradict these, and the whole reason
-                 # the chip exists is that a 7016px concept sheet came back
-                 # "pixel art sprite sheet".
-                 + (f"\n- medium (established by a human, use this value"
-                    f" verbatim): {row['human_medium']}"
-                    if row["human_medium"] else ""))
-        # align has scored the artist's words against the image on every row
-        # that has any (67,907 of 67,907), so this costs a lookup, not a model.
-        acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",
-                          (row["id"],)).fetchone()
-        trusted = blind or acos is None or acos[0] >= ARTIST_GATE
-        return PROMPT.format(
-            facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
-            sources=sources, source=source_text(None if blind else row),
-            artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
-
     # every prompt is built here, on this thread, because the sqlite connection
     # belongs to it; only the http call is handed to the pool.
-    prompts = [prompt_for(row) for row in rows]
+    prompts = [build_prompt(db, row, blind) for row in rows]
     asker = _attempt(lambda p: ask(p, model))
     # try/finally, because the caller does not always reach the end: the
     # pipeline's _drain raises out of this loop after eight consecutive
