@@ -66,9 +66,15 @@ def signature(path):
     rank = np.empty(len(vals), np.uint32)
     rank[np.argsort(first)] = np.arange(len(vals), dtype=np.uint32)
     dims = f"{a.shape[0]}x{a.shape[1]}:".encode()
-    return (hashlib.sha256(dims + flat.tobytes()).hexdigest()[:32],
-            hashlib.sha256(dims + rank[inv].astype(np.uint32).tobytes()).hexdigest()[:32],
-            len(vals))
+    # a single flat colour has no shape: its index image is constant, so every
+    # flat tile of that size hashes the same and 79 unrelated 64x64 squares
+    # came out as one "recolour family". True by the definition - a red square
+    # is a recolour of a blue one - and useless, so it gets no shape at all.
+    # 0.58% of this corpus, nearly all of it opengameart tiles that `clean`
+    # reduced to one colour.
+    shape = ("" if len(vals) < 2 else
+             hashlib.sha256(dims + rank[inv].astype(np.uint32).tobytes()).hexdigest()[:32])
+    return (hashlib.sha256(dims + flat.tobytes()).hexdigest()[:32], shape, len(vals))
 
 
 PENDING = ("SELECT id, coalesce(clean_path, path) FROM images"
@@ -157,15 +163,21 @@ def group(db):
         db.execute("UPDATE images SET variant_id=NULL WHERE variant_id IN"
                    " (SELECT id FROM groups WHERE kind=?)", (kind,))
         db.commit()
+        # the flat-colour guard again, from the stored colour count rather than
+        # from the signature: `signature` only refuses a shape for rows signed
+        # after it learned to, and this must hold for the ones already written
+        # without re-reading 694k files to fix them.
         fams = db.execute(
             f"SELECT {col}, count(*) n FROM images WHERE {col} IS NOT NULL"
             f" AND {col} <> '' AND variant_id IS NULL"
+            f" AND coalesce(true_colors, n_colors) > 1"
             f" GROUP BY 1 HAVING n > 1 ORDER BY n DESC").fetchall()
         for sha, n in fams:
             gid = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
                              (kind, n)).lastrowid
             db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
-                       f" AND variant_id IS NULL", (gid, sha))
+                       f" AND variant_id IS NULL"
+                       f" AND coalesce(true_colors, n_colors) > 1", (gid, sha))
         db.commit()
         out[kind] = len(fams)
     return out

@@ -155,3 +155,31 @@ def test_a_retirement_whose_keeper_is_gone_is_counted_not_guessed(draw):
     assert v.audit(db) == 0
     assert dict(v.audit_summary(db))[
         "unauditable: the keeper was itself retired"] == 1
+
+
+def test_a_flat_colour_has_no_shape_and_forms_no_family(tmp_path):
+    """A constant image's index image is constant, so every flat tile of one
+    size hashes alike. True by the definition - a red square *is* a recolour of
+    a blue one - and useless: 79 unrelated 64x64 squares came out as one
+    family."""
+    from pad import variants as v
+
+    def flat(name, rgba):
+        p = tmp_path / f"{name}.png"
+        Image.fromarray(np.tile(np.array(rgba, np.uint8), (8, 8, 1)), "RGBA").save(p)
+        return str(p)
+
+    red, blue = flat("red", [200, 0, 0, 255]), flat("blue", [0, 0, 200, 255])
+    assert v.signature(red)[1] == "" and v.signature(blue)[1] == ""
+    assert v.signature(red)[0] != v.signature(blue)[0], "still different pixels"
+
+    db = connect(":memory:")
+    for i, p in enumerate((red, blue), 1):
+        db.execute(
+            "INSERT INTO images (id, path, sha256, added_at, width, height,"
+            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+            " bytes, phash, dhash, clean_path, true_colors) VALUES"
+            " (?,?,'x',0,8,8,1,1,'[]',0,0,'PNG',1,0,0,?,1)", (i, p, p))
+    db.commit()
+    variants.fill(db)
+    assert variants.group(db)["variant"] == 0
