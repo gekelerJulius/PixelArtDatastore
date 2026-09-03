@@ -1069,8 +1069,73 @@ set).
 5,033,834 pairs and dhash 5,589,097, and **neither has a single survivor at or
 above the veto**: `dupes --apply` retired those images and `retire` deleted
 their pairs, so both methods' `max(cos)` is exactly the cut (0.98999995 and
-0.98999989). The comparison needs a fresh `pad dupes` run to exist at all,
-which is why it is a line in TODO entry 17 rather than a change.
+0.98999989). The comparison needs a fresh `pad dupes` run to exist at all -
+which is what § 11 then did, regenerating both candidate sets in memory rather
+than reading them off the table. dhash stays.
+
+## 10b. The scheduler pays 7.8s a step to be told nothing changed (2026-09-03)
+
+`step()` walks its lane's stages in cost order and runs the first with work.
+The walk is not free, and in the state the pipeline is actually in - the cheap
+stages caught up, the whole backlog at the bottom of the list - it is most of
+what the cheap stages cost. Timed per stage, on 694k rows, with `pad variants`
+running beside it:
+
+| stage | lane | pending | probe at n=64 |
+|---|---|---|---|
+| clean | cpu | 0 | 0.000s |
+| stats | cpu | 0 | 1.128s |
+| sign | cpu | 0 | 0.000s |
+| embed-image | gpu | 0 | **1.390s** |
+| split | cpu | 0 | 1.204s |
+| embed-naflex | gpu | 0 | **1.379s** |
+| notpix | gpu | 0 | **0.797s** |
+| caption-florence2 | gpu | 0 | **1.125s** |
+| caption-wd-tagger | gpu | 0 | **1.114s** |
+| align | gpu | 444,160 | 1.419s |
+| attrs | gpu | 514,661 | 0.000s |
+
+**7.8s on the GPU lane and 2.3s on the CPU lane, per `step()`.** The bold rows
+are the five empty stages the GPU lane walks past to reach `align`, whose own
+chunk is ~8s of work: the probe was ~45% of that stage.
+
+`LIMIT` is why the stages with work are cheap and is exactly why the empty ones
+are not. `_at_least` asks `SELECT 1 FROM (pending) LIMIT 64`, and sqlite stops
+at the 64th row - on a stage with a backlog that is the first 64 rows it scans.
+An empty stage gives it nothing to stop at, so `id NOT IN (SELECT image_id FROM
+emb_image)` materialises 690k ids to return no rows at all. The two zero-cost
+zeros in the table are the stages whose predicate is a plain indexed column on
+`images`; every 1.1-1.4s is a `NOT IN`/`NOT EXISTS` against a second table.
+
+**No index fixes this, which is why the answer is a memo.** `EXPLAIN QUERY
+PLAN` puts the three caption stages and `stats` on `SCAN i` plus a correlated
+lookup per row, and the filter they scan on - `clean_path IS NOT NULL` - is
+694k of 694k rows, so a partial index on it indexes the whole table and saves
+nothing. `embed-image` and `embed-naflex` are the documented `LIST SUBQUERY` +
+bloom filter over a vec0 table, which is already the fast form (§ *Things that
+look wrong*: 0.57s against 10.0s for the correlated one). The scan is the
+cheapest way to ask; asking less often is the saving.
+
+**Fixed by remembering the zero** (`pipeline.EMPTY_TTL`, 60s), the negative
+half of the `_has_work` memo that was already there for the positive one.
+Measured after: 7.40s on the first sweep, **1.45s on every sweep after it**,
+and in the live pipeline even that goes - `align` returns a full chunk, so
+`_has_work` answers for it.
+
+Two things the memo has to get right, both of them ways to strand a tail:
+
+* **Only a true zero is remembered.** `step()` probes each stage twice, at
+  `min_batch` and then at 1, so a stage holding four rows answers no to the
+  first and yes to the second. Memoising the first `no` would mean the last
+  rows of every stage never drain, which is the failure this file already has
+  a test for (`test_tail_drains_to_idle`).
+* **A TTL, not invalidation by dependency.** Exact invalidation needs the
+  feeds-what graph, and it is not the stage order: `caption-joycaption` is
+  last and writes captions that `embed-text`, `align`, `artist-focus` and
+  `attrs` all pend on, so "clear the stages below the one that ran" is wrong
+  in the one direction that matters. A minute of staleness cannot starve
+  anything - work appears in a stage only when another stage commits a chunk,
+  and that stage is doing useful work while the memo ages.
 
 ## 11. The audit's three leftovers, closed - and one repro that no longer repros (2026-09-03)
 
@@ -1102,7 +1167,7 @@ did. `batch` has to move with `limit`: `align.run`'s 2048 default is the 2.6GiB
 activation `cli.add_align` warns about, and `limit=256` was the only reason it
 never materialised.
 
-**dhash earns its extra pairs. It was not close.** The question (entry 17) was
+**dhash earns its extra pairs. It was not close.** The question was
 whether `dhash`'s candidate set is redundant beside `phash`'s, and it could not
 be read off the `dupes` table, because `--apply` retired every survivor above
 the veto and `retire` deleted its rows - both methods' `max(cos)` is exactly
@@ -1119,7 +1184,7 @@ back to the cosines already stored:
 The two methods agree on **11% of dhash's pairs and 13% of phash's**, and the
 pairs each proposes alone are not junk: dhash-only contributes 374,391 pairs the
 embedding scores at 0.95 or better, within 16% of what phash-only contributes.
-The decision rule in entry 17 was "if it is near zero, drop the method"; it is
+The decision rule was "if it is near zero, drop the method"; it is
 not near zero, so **dhash stays** and the veto keeps its second half.
 
 Two censoring effects, both stated because § 5 exists: the `>= 0.95` counts are
@@ -1278,6 +1343,59 @@ argument for keeping the call on tier 0, rests on `medium`, `perspective` and
 `style` and on nothing else; the other six fields are mostly the model
 correctly declining.
 
+## 12c. The tier split on the rows `attrs` actually still owes (2026-09-03)
+
+§ 12 tiered all 694,682 images. Entry 16 has since taken the inherited family
+members out of `attrs`' pending set, and entry 8's cut only ever applied to
+what is left, so the number that prices the plan is the tier split *of the
+pending set*. 17 seconds of CPU, `variants.not_inherited()` and
+`bench.agreement` over the captions the whole corpus has:
+
+| | rows | share | days at 7.1 calls/min |
+|---|---|---|---|
+| `attrs` pending (style NULL, has captions, not inherited) | 484,593 | | 47.4 |
+| tier 0 - the merge is worth +0.111 here (§ 12b) | **203,639** | 42.0% | **19.9** |
+| tier 1 | 161,643 | 33.4% | |
+| tier 2 | 118,514 | 24.5% | |
+| tier >=3 | 797 | 0.2% | |
+| tier >=1 - what entry 8 drops | 280,954 | 58.0% | 27.5 |
+
+**Run twice, and the first run is the lesson.** Taken while `pad variants` was
+still in `group()`, the same query said 527,151 pending and 231,843 in tier 0.
+`variants.not_inherited()` reads "no family" off `variant_id IS NULL`, so the
+287,675 rows `fill()` had just signed were all still counted as their own
+representative. The grouping then put 238,839 images into 29,938 families and
+the pending set fell by 42,558. Anything measured off a pending set while the
+stage that defines it is running is an upper bound; this one was 8.8% high.
+
+The same caveat has a second half, in the other direction: the restore of
+88,665 recolours started minutes after this count and every restored row
+arrives unsigned, so it is pending for `clean`, `stats` and both embedders
+again. It should *not* return to this set - `sign` gives it a signature, and
+`attach()` puts it in the family whose representative already answers for it -
+but that is a claim about the mechanism, and the count is 17 seconds, so re-run
+it once the restore and the `sign` stage have drained rather than assuming it.
+
+State as of the end of 2026-09-03: the restore finished (`restored 88665, still
+rejected 0`, corpus 783,331), `clean` drained them, and **`sign` is 88,665
+pending with the pipeline stopped**. `attrs` pending is 484,595 - unchanged bar
+two rows, because `variants.not_inherited()` requires a signature, so an
+unsigned row is not offered to `attrs` in the first place. The number to watch
+is what it does when `sign` runs: every restored recolour that joins an
+existing family as a member should leave it where it is, and every one that
+does not adds a row.
+
+**The pending set is less tier-0 than the corpus** - 42.0% against § 12's
+54.9%. That difference is entry 0 arriving: a `qwen3-vl` caption is a third
+opinion, and a third opinion promotes rows out of tier 0. It is the first
+measurement of what that pass buys `attrs` in rows rather than in accuracy, and
+it cuts the other way from the § 12 table, which asked what tier 0 is *worth*
+rather than how many rows are in it.
+
+So the chain in TODO's header resolves: 68 days as written, 47.4 with entry 16
+collected, **19.9 with entry 8**, and entry 15's multiple applies to those - a
+3x puts it under a week and a 5x at four days.
+
 ## 13. The duplicate cosine cannot tell a recolour from a copy (2026-09-03)
 
 `dupes.VETO` was set at 0.99 by eye, against the fact that 99.4% of sha256
@@ -1403,6 +1521,262 @@ The recolour families do **not** contaminate the embedder benchmark:
 **zero** within-set families, so entry 1's decision stands. The hand-labelled
 set has 3 families over 7 of its 362 signed images (~2%) - small, and worth
 knowing for entry 14 rather than acting on.
+
+## 13c. `pad variants` spent 5 hours electing representatives (2026-09-03)
+
+The signing half of the pass wrote 287,675 signatures and finished. The
+grouping half then ran for **4h47m** without printing anything, and the reason
+is one query:
+
+```sql
+SELECT id FROM images WHERE variant_id=? ORDER BY ... LIMIT 1   -- 999.3 ms
+SELECT id FROM images WHERE shape_sha=? AND variant_id=? ...    --   0.4 ms
+```
+
+**Nothing indexes `images.variant_id`.** `group()` runs this once per family to
+elect the representative, so each one is a scan of 694k rows - and `REP_ORDER`
+opens with `coalesce((SELECT max(cos) FROM align a WHERE a.image_id =
+images.id), -2)`, a correlated lookup into `align` for every row scanned. Over
+the 18,906 `copy` and `variant` families that is **5.25 hours**; with the
+signature in the predicate it is **8 seconds**, a factor of 2,500.
+
+The fix is the predicate, not an index. The rows are the same set either way -
+the `UPDATE` immediately above the query has just written this `gid` onto
+exactly the rows carrying this signature - and `idx_shape_sha` / `idx_pix_sha`
+already exist, so it costs no DDL, no migration and no exclusive lock on 694k
+rows. `_attach_one` had the same query for the same reason and is fixed with
+it; there it is per *arriving image*, in the `sign` pipeline stage, so a
+scraped image that formed a new family paid a second of scan inside a stage
+budgeted at 1.0ms.
+
+Two general readings, both of which have bitten this file before:
+
+* **A column added by `ALTER TABLE` gets no index by default.** `variant_id`
+  arrived with entry 16 and every query on it was written to be correct, not
+  fast. `EXPLAIN QUERY PLAN` on the queries a new column introduces is a
+  three-minute check that would have caught this before the pass ran.
+* **A phase that prints nothing is a phase nobody measures.** `fill()` reports
+  every 2,000 rows and was known to be fine; `group()` reports one dict at the
+  end, and five hours of it looked identical to a lock wait from outside.
+
+## 13d. Entry 17 has five rows to work with, and `REP_ORDER` is why (2026-09-03)
+
+Entry 17 asks whether a non-representative family member needs a `merged`
+caption of its own, and proposed to answer it by scoring, on the hand-labelled
+set, a member's inherited-facet conditioning string against its own merged one.
+Counted before building any of it:
+
+| | rows |
+|---|---|
+| non-representative members with their own `merged` caption, corpus-wide | **5** |
+| `opus`-labelled rows in any family at all | 102 |
+| ...of which non-representative | 5 |
+
+**This is not a sampling accident, it is `REP_ORDER` working.** Its first term
+is `(style IS NOT NULL) DESC` - a member `attrs` has already answered is
+elected representative, because electing anyone else discards 8.4s and then
+pays it again for the same facets. So a member can only hold a merged caption
+when *two* rows of one family were answered before the family existed, which is
+the 5. The experiment's own control was designed out by the mechanism it is
+testing.
+
+The 102 is the second half of it: the `opus` set was drawn before entry 16, and
+before the restore, from a corpus whose recolours `dupes --apply` had already
+retired - so 88% of the ruler is on rows with no family. Even manufacturing the
+missing arm by spending 8.4s a row, the paired comparison ceilings at ~100 rows
+and a CI near +/-0.10, against a difference entry 12b measures at +/-0.045.
+
+So entry 17 is **not "an afternoon, no card"**, which is what it claimed. It is
+blocked on the same instrument as everything else (entry 14), and the cheap
+thing that unblocks it is a `/label` queue restricted to family members, so
+that the labels a person is writing anyway land where this question can read
+them. The restore of 88,665 recolours raises the natural rate at which the
+existing queue draws a member - 34% of the corpus is now in a family - but it
+does nothing for the 866 labels already written.
+
+## 14. Why `attrs` is 7.1 calls/min, and what has never been measured (2026-09-03)
+
+**The rate is explained by where the weights are, not by how big the model is.**
+`qwen-daily` (Qwen3.6-35B-A3B, UD-Q5_K_M) is served with `--n-cpu-moe 36`: all
+layers are on the GPU (`-ngl 99`) but the expert FFNs are in system RAM. A MoE
+with 3B active parameters is cheap only when reading those experts is cheap;
+here each decoded token is arithmetic on 8 P-cores. The evidence that this is
+compute-bound and not bandwidth-bound is already on record and was misread as a
+disappointment rather than a diagnosis:
+
+| configuration | rate | source |
+|---|---|---|
+| `-np 1` (one slot, what runs) | 7.1 calls/min on `attrs` | § 9, 873 consecutive images |
+| `-np 8` (eight slots) | 32 -> 38 calls/min, **+18%** | `attrs.PARALLEL` comment; the build then aborts |
+| `--n-cpu-moe` sweep, tg128 | 44 -> 37.9 t/s, 40 -> 34.6, **36 -> 42.2**, 32 -> 38.4, 28 -> 38.4 | llama-swap.yaml |
+
+Eight concurrent requests are eight times the work for the same 8 cores, so
+batching only amortises a memory read it is not waiting on. **+18% is the
+ceiling for any serving change applied to this model**, and that is a property
+of the offload, not of llama.cpp, vLLM or the request shape. A model resident
+in the 12GB inverts the constraint - batch-1 decode becomes bandwidth-bound,
+weights are read once per batch rather than once per request, and continuous
+batching scales close to linearly. **This is why the serving-stack question and
+entry 15's "what should the call cost" question are one question.**
+
+**vLLM, checked rather than assumed.** It has no `--n-cpu-moe` equivalent;
+MoE-expert-aware CPU offload is llama.cpp's one unique trick, and
+vllm-project/vllm#33869 and #38256 are open RFCs, not features. So vLLM cannot
+serve `qwen-daily` on a 4070 at all. Where it applies: `response_format:
+{"type": "json_schema"}` is the same field over the OpenAI route, so
+`attrs.ask` needs no edit; xgrammar compiles the grammar and masks on the GPU
+where llama.cpp samples GBNF per token on the CPU, which is the same axis
+entry 0 found dominant on the vision side; and sleep mode level 1 (weights to
+CPU RAM, ~90% of VRAM released, sub-second wake) is what would let it share a
+12GB card with SigLIP2 and Florence-2 the way `attrs.unload()` does today.
+
+**What has never been measured, and should be first.** The prefill / decode /
+grammar split of the 8.4s. `logs/llama-server.log` and its rotation were
+searched for attrs-sized requests: **zero prompts above 800 tokens**, so the §
+9 pass did not go through this server and the split has never been read off
+`print_timing`. It is three runs over the same rows - schema on, schema off,
+prompt truncated to the fixed blocks - and about 15 minutes of card. Every arm
+in entry 15 is priced by its answer.
+
+**One shape worth knowing before anyone reaches for prompt caching.**
+`attrs.PROMPT` interpolates `{artist_rule}` and `{sources}` *before* its
+largest fixed block, so the common prefix across rows is the opening paragraph
+and nothing else. Prefix caching buys approximately zero as the prompt is
+written today; making it pay means moving the per-row slots to the end, which
+is a prompt change and therefore owes the § 15 yardstick.
+
+## 14b. The E-cores are free, and a bench can run on them (2026-09-03)
+
+The llama-swap models are `taskset -c 0-7` onto the 8 P-cores (llama.cpp syncs
+its thread pool every layer, so E-cores hold P-cores up). Cores 8-19 are
+therefore idle whenever the card is busy, and a CPU embedding bench fits in
+them at no cost to anything running.
+
+Measured with the reddit `qwen3-vl` caption pass holding the GPU:
+
+| model | device | rate |
+|---|---|---|
+| SigLIP2-so400m-384, fp32 | `taskset -c 8-19`, `OMP_NUM_THREADS=12` | **55.9 img/min** (1.073 s/img, 40 images, load excluded) |
+
+`EVAL_N` is 500, so that is **9 minutes per embedder arm** entirely off the
+card. A 2-3B challenger is roughly 5x that, so about an hour - still parallel,
+still free. `PAD_DEVICE=cpu` now selects this (`pad/embed.py`), and the dtype
+follows the device there because `float16` on CPU is unimplemented for half the
+ops involved and glacial for the rest: the per-model dtypes in `IMAGE_MODELS`
+are a CUDA choice only.
+
+This is what makes "bench a challenger before believing its card" cheap enough
+to be the default answer to a new embedder rather than a scheduling problem.
+
+## 14c. The `attrs` call is prefill-bound, not decode-bound (2026-09-03)
+
+§ 14 said the prefill / decode / grammar split of the 8.4s had never been read
+off `print_timing`, and that it needed the card. Two thirds of it did not: the
+prompt is reproducible on CPU and **the output is still in the database**, so
+both token counts can be measured exactly and only the rate they are divided by
+is borrowed.
+
+`attrs.prompt_for` was a closure inside `run()`; it is `attrs.build_prompt(db,
+row)` now, for no reason other than that a measurement cannot call a closure.
+Counts are with the `Qwen3-Embedding-0.6B` tokenizer - same family and vocab
+as the merge model, and this is a ratio, not a billing statement.
+
+**The prompt, on 200 sampled pending rows:**
+
+| | tokens | share |
+|---|---|---|
+| mean prompt | 1110 | |
+| shared with the *previous* prompt (what llama.cpp's slot already reuses) | 363 | 32.7% |
+| all literal text in `attrs.PROMPT` | 612 | 55.2% |
+
+min 976, max 1259 - the corpus is remarkably uniform here, because the variable
+part is two short captions and a facts block, not an artist's essay.
+
+**The output, on 400 rows `attrs` has already answered**, reconstructed as the
+JSON the schema forces: **131 tokens**. That is the number that reframes the
+entry. At the `--n-cpu-moe 36` sweep's 42.2 t/s, 131 tokens is **3.1s of the
+8.4s (37%)**, which leaves **5.3s for prefill** - and only 747 of the 1110
+prompt tokens are actually processed, the other 363 being cached, so prefill is
+running at roughly **141 tok/s**.
+
+**A prefill slower than decode is the `--n-cpu-moe` diagnosis, again.** On a
+resident model prefill is one big matmul and runs 10-30x decode; here the
+expert FFNs are in system RAM for prefill exactly as they are for decode, so
+the batch buys nothing and 1110 tokens cost more than the answer does. Three
+consequences, and they reorder entry 15's arms:
+
+* **Splitting the JSON schema off the caption (arm 3) attacks 37% of the call.**
+  Removing the constrained decode *entirely* is a 1.6x ceiling. It was the
+  arm this list expected most from, on entry 0's analogy, and the analogy does
+  not hold: the vision stage decoded eleven fields against a one-sentence
+  alternative, where this one already decodes only 131 tokens.
+* **A VRAM-resident model wins on the half nobody was looking at.** 1110 tokens
+  of prefill on a 4070 is fractions of a second against 5.3s, before any
+  batching. Entry 15's hoped-for 5x is mostly prefill, which also means it
+  does *not* depend on the batching argument being right.
+* **Prompt order is worth about 20%, on the model we already have.**
+  `attrs.PROMPT` interpolates `{artist_rule}` and `{sources}` before its
+  largest fixed block, so the run of tokens common to consecutive rows stops
+  early - 363 where 612 is available. Moving every literal into one prefix and
+  every interpolation after it takes the processed prefill from 747 tokens to
+  498: **1.77s, or 21% of the call**, for a prompt edit and no new stack. Not
+  free: it is a different prompt, so § 12b's +0.111 would have to be re-scored
+  on the `opus` set before it counts.
+
+**The decode rate is no longer borrowed from the sweep.** `qwen-daily` appears
+once in `logs/llama-server.log.1` (2026-09-03 01:51) and its own `print_timing`
+reads `eval time = 165.59 ms / 8 tokens (42.27 tokens per second)` - the same
+42.2 the `--n-cpu-moe` sweep found, now from the merge model rather than from a
+`tg128` bench. Eight tokens is a thin sample and it carries no grammar, so it
+corroborates rather than settles.
+
+**What is still missing.** No prompt above 682 tokens has ever reached that
+server (the token-count histogram over both log files tops out there, and those
+are `qwen3-vl`'s), so prefill at attrs' 747-token working size is still
+inferred as "whatever is left of the 8.4s" rather than read. llama.cpp also
+masks GBNF tokens on the CPU, so real decode is somewhat slower and real
+prefill somewhat faster than 3.1 / 5.3. The split moves; the ordering does not,
+and the ordering is what the entry turns on - 1110 in against 131 out is not a
+decode-bound call under any sampling overhead. One `print_timing` line from one
+live `attrs` call closes it.
+
+**Prefix reuse is real and the server reports it.** llama-server picks a slot by
+longest-common-prefix and logs the fraction: `selected slot by LCP similarity,
+f_sim_best = 0.331`. That is the caption lane, but it is the same mechanism the
+363/1110 = 32.7% above assumes, and it confirms the assumption is about a
+feature that is on rather than one that would have to be enabled.
+
+## 14d. wd-tagger was fed RGB and the model wants BGR (2026-09-03)
+
+Noticed from the output: orange flames tagged `blue fire`, over and over, while
+the VLM and the merge said orange. `blue fire` is on the corpus at a rate a
+Danbooru prior does not explain.
+
+`SmilingWolf/wd-eva02-large-tagger-v3` was trained through cv2 and the timm
+port kept the channel order. Nothing in its `config.json` says so - `mean` and
+`std` are the plain 0.5 triples, and `resolve_data_config` produces an ordinary
+RGB transform - so `caption.tagger` fed it RGB for the whole corpus.
+
+Three solid squares and two corpus tiles, eva02-large on the E-cores, each run
+twice with the channels as-is and reversed:
+
+| input | as RGB (what shipped) | channels swapped |
+|---|---|---|
+| solid (220,40,30) | blue theme 0.99, blue background 0.89 | red theme 0.95, red background 0.92 |
+| solid (30,60,220) | red theme 0.90, red background 0.86 | blue theme 1.00, blue background 0.86 |
+| solid (40,180,60) | green background 0.94 | green background 0.92 |
+| derived/244.png | **blue fire 0.99** | no colour tag above 0.35 |
+| derived/106.png | blue fire 0.69 | mushroom 0.88, skull 0.77 |
+
+Red and blue are exchanged; green is the swap's fixed point and does not move,
+which is why the error looked like an occasional mistake rather than a
+systematic one. It is not only colour tags: 106.png trades `blue fire` for
+`mushroom` and `skull`, so the wrong channels cost recognition too.
+
+Fixed in `caption.tagger`'s `prep`, one `Image.merge`. **Every wd-tagger row in
+the store was produced with the bug** - 694k rows, ~4.3h of card to redo - and
+until they are, any colour word in a `wd-tagger` caption is unreliable, `align`
+and the merge included.
 
 ## 5. How to measure this stuff
 

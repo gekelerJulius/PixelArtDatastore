@@ -77,6 +77,65 @@ the rows to drop are the corroborated ones, where the merge measurably does
 nothing, and the rows that keep the call are the ones a cheaper model would
 have to be good at reconciling.
 
+**There is a third lever, and it is about where the model sits, not how big it
+is** (2026-09-03). `qwen-daily` runs with `--n-cpu-moe 36`, so the expert FFNs
+are in system RAM and every decoded token is arithmetic on 8 P-cores rather
+than a memory read. That is the whole explanation for 7.1 calls/min, and it
+also explains why `-np 8` gained only 32 -> 38: concurrency multiplies work
+that is already compute-bound. **No serving stack fixes this model.** Any model
+resident in the 12GB inverts it - batch-1 decode is bandwidth-bound, weights
+are read once per batch instead of once per request, and continuous batching
+scales close to linearly. So "should we use vLLM" is not a separate question
+from entry 15: a multiple requires the model in VRAM, and a model in VRAM is
+what makes the serving stack matter. vLLM has no `--n-cpu-moe` equivalent
+(MoE-expert-aware offload is llama.cpp's one unique trick; vllm-project/vllm
+#33869 and #38256 are open RFCs), so it is useless for `qwen-daily` and is the
+right stack for anything that would displace it.
+
+That also re-reads § 9's table: its accuracy verdict stands, its **rate**
+column does not. 58.6 and 41.0 calls/min were ollama one-request-at-a-time.
+Nothing has ever measured a fitting model under concurrency here, and nothing
+has ever measured where `qwen-daily`'s 8.4s goes - there is not one
+attrs-sized prompt in `logs/llama-server.log`, so the prefill / decode /
+grammar split entry 15 is named for has never been read off `print_timing`.
+
+**The arithmetic that says 68 days is survivable, and it is now all
+measured.** 693,498 rows at 7.1/min is 68 days; entry 16 is collected, its
+families are built (29,938 of them over 238,839 images), and `attrs` pending is
+**484,593** today, which is 47.4; the missing number - tier 0 intersected with
+not-inherited - is **203,639 rows, 19.9 days**, so entry 8 cuts 280,954 rows
+and 27.5 days (docs/measured.md § 12c). Entry 15's multiple applies to what is
+left: a 3x is under a week, a 5x is four days. No single entry fixes it and all
+three compose. The pending set is *less* tier-0 than the corpus was (42.0%
+against 54.9%) because a `qwen3-vl` caption is a third opinion and promotes
+rows out of tier 0 - the first reading of what entry 0 buys `attrs` in rows
+rather than in accuracy.
+
+**Two of the pipeline's own costs were scans nobody had timed** (2026-09-03,
+docs/measured.md § 10b, § 13c). `pad variants` sat in `group()` for **4h47m**
+because electing a family's representative was `WHERE variant_id=?` and nothing
+indexes `variant_id` - a 694k-row scan per family, with a correlated `align`
+lookup on every row of it. With the signature in the predicate the same pass is
+**52 seconds**. And the scheduler paid **7.8s per `step()`** on the GPU lane
+being told nothing had changed: `LIMIT` lets a stage with a backlog stop after
+64 rows and gives an empty one nothing, so the five empty stages it walks past
+to reach `align` scanned the corpus every time. Both fixes are in, neither
+needed DDL, and the general lesson is the same one twice - a column added by
+`ALTER TABLE` gets no index, and a phase that prints nothing is a phase nobody
+measures.
+
+**And the 8.4s is now split, without the card** (docs/measured.md § 14c). The
+prompt is reproducible on CPU and the output is still in the database, so both
+token counts are exact: **1110 prompt tokens against 131 of output**. At the
+sweep's 42.2 t/s that is 3.1s of decode and **5.3s of prefill** - the call is
+prefill-bound, at about 141 tok/s over the 747 tokens not already cached. This
+reorders entry 15: the schema split everyone expected most from attacks 37% of
+the call and ceilings at 1.6x, a resident model wins on the prefill half
+*before* any batching argument, and simply moving `attrs.PROMPT`'s literals
+ahead of its interpolations is worth ~21% on the model we already have. What is
+still borrowed is the 42.2 t/s, which is grammar-free; one `print_timing` line
+settles the exact split and nothing else needs it.
+
 The vision captioner went the other way: it was running at 44% of its rate
 (§ 8), four requests in flight instead of one, and entry 0's slices got
 cheaper. `pxart` and `sprites-5class` are collected and
@@ -118,6 +177,19 @@ now invalidates `stats` and `align` beside the vectors. And `dhash` is
 cosine >= 0.95 that phash never offers, which is not the "near zero" that would
 have retired the method.
 
+**A fifth way the store could stall was found on 2026-09-03, and it was not in
+a stage at all.** `pad browse` held the WAL writer lock from 15:40 for three
+hours: a `/label/save` raised between its first `UPDATE` and its `commit`, and
+in WAL an open write transaction *is* the lock, held on a connection nothing
+owned any more and the collector had not got to. Every writer in the system
+died on it - the `reddit:PixelArt` caption pass twice, `pad variants` once -
+while the viewer served pages normally and the labelling UI showed no error,
+because it never read the 500 either. Both halves are fixed: the viewer's four
+write paths go through `browse.writer()`, which closes on the way out, and
+`/label`'s client checks the response and puts the card back. The lesson is
+narrower than "retry harder", which is what the previous two fixes did: a
+retry cannot outwait a lock that is never coming back.
+
 What is left of the audit is entry 9, and it moved the wrong way: the abort's
 repro no longer fires, so there is nothing to file and nothing to work on. It
 is at the bottom of this file now - not because it is worth little, but because
@@ -136,9 +208,23 @@ done in advance.
   from `verdicts` directly rather than estimated by a word match.
 * **Code ready** — yes. `/label` is built, works from a phone, and writes to
   the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
+  Three defects in it are fixed (2026-09-03): the deck dead-ended on a "queue
+  empty" card whenever it drained faster than `fill()` topped it up - `fill()`
+  never re-rendered - so a queue with 212,201 images pending looked finished; a
+  save that failed was never noticed, because `commit()` dismissed the card
+  before awaiting the write and never read the response, which is how a judged
+  image came round again; and the queue excluded an image on *any* verdict, so
+  a `yes, this is pixel art` from the notpix band took it out of the subject
+  ruler for good.
 * **Time** — human hours, in parallel with everything else here: it is the one
   task on this list that needs no card, so it costs nothing that any other
   entry wants.
+
+**The 826 are `gt-opus` captions, not hand-typed ones.** What a person has
+actually judged in `/label` is 73 images and 214 verdicts - the ruler entry 14
+is about is the *set*, and the verdict half of it has barely started. Say which
+is meant when quoting a number here: `bench.verdicts` reads the second, the
+subj@12 arms read the first.
 
 Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
 every one is measured on the same 826 hand-labelled subjects (809 scorable).
@@ -153,17 +239,20 @@ costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
 halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
 half of § 2d, none of which is resolvable today.
 
-**The tool is built: `pad browse` → `/label`.** One image at a time, every
-caption anyone wrote about it on the right, and the keystroke is on the
-*wrong* ones — digits mark, `enter` accepts the rest — because most proposals
-are right and the cheap direction should be the common one. Marking all of
-them wrong is the only case that asks for typing, and it insists on it, so no
-image leaves the queue unlabelled.
+**The tool is built: `pad browse` → `/label`.** One image and one question:
+a single caption ("does this describe it?"), a single wd-tagger tag
+("knight?"), or the class chips — `y`/`n`, or the chip, and the next card is
+up. An image comes back a few cards later carrying a question it has no
+verdict for yet, so every field fills in without any card asking for more than
+one decision. Twelve decisions on one card was the reason a session ended
+early. An image whose every caption you rejected comes back once more asking
+you to type what it is — that typed line is the ground truth, and the queue
+does not release the image until it exists.
 
 **It works from a phone**, which is the point: labelling is the one task on
 this list that does not need the machine, so it should be doable from the sofa
-while the card is busy. Swipe right to accept, swipe left for all-wrong, thumb
-buttons for the rest, the image sticky at the top while the captions scroll.
+while the card is busy. Swipe the image right for yes, left for no, thumb
+buttons for skip/reject/undo.
 `./browse.py 8800 0.0.0.0` for the LAN — read `serve()`'s warning first, it
 serves files by path and has no auth.
 
@@ -263,7 +352,45 @@ starved. 47,073 of them are done and the remaining 205,793 are 30 hours.
 Nothing is lost by it being down; `caption.run` is resumable, and the only
 mistake is leaving it down while the card is idle.
 
-**It died once at 10,334 images and the cause was ours, not the model's.** The
+**It has died three times, and all three causes were ours, not the model's.**
+The third was the same lock at 136,693 images (2026-09-03 15:48), 35 minutes
+after the restart that shipped the fix: `db.commit_retry` ran and exhausted,
+because `tries=5` with `2 ** attempt` is fifteen seconds of waiting and the
+concurrent `pad variants` held the lock for minutes. It is now twelve tries
+with the backoff capped at a minute — five minutes total, measured against a
+`CREATE INDEX` over 694k rows rather than against a brief collision. The
+retry only makes a collision survivable, though - it does not make one SQLite
+file two, and it was never the cause.
+
+**The cause was that `connect()` migrated.** `SCHEMA_VERSION` is a CRC of the
+DDL, so *editing `pad/db.py`* armed it, and the next process to start - `pad
+variants` both times - rebuilt indexes over 694k rows while holding the write
+lock. `connect()` now builds a new store and raises `db.StaleSchema` on a stale
+one; `pad migrate` is the only thing that writes DDL, and `busy_timeout` went
+from 60s to 300s because 60 was sized for a writer collision, not for this
+corpus. A background job can no longer die because someone edited a source file.
+
+**And it no longer waits for one either.** `group()` holds the write lock
+across minutes of computation - 25 of them on 2026-09-03, with the card idle
+and llama-swap unloading the model underneath - so the captioner writes to an
+attached spool file (`<store>-captions`) that nothing else opens, and moves the
+rows over whenever the store happens to be free. Best-effort: `busy_timeout`
+drops to 200ms for the attempt and the rows simply stay spooled. The pending
+query counts a spooled caption as done, or the wait would be paid twice in GPU
+time. Measured across the same contention that had produced nothing: 7,460
+images in 96 minutes, ~78/min.
+
+The second death was `sqlite3.OperationalError: database is locked` at 125,913
+images (2026-09-03 15:10), 12h45m in: `pad variants` connected and migrated, and a
+schema change takes the exclusive lock well past `busy_timeout` — which
+`variants._commit` already documents and defends against, while `caption.run`
+wrote with a bare `db.execute`. It now buffers and writes through
+`db.commit_retry`; retrying the commit alone would have retried nothing, since
+the `execute` is what takes the lock. A stage that dies because another stage
+connected is not resumable in the way this file claims, so it is worth checking
+which other stages still write raw.
+
+**The first death, at 10,334 images:** The
 upstream llama.cpp under llama-swap exited (19:21:58, `<qwen3-vl> upstream
 process exited unexpectedly`); llama-swap 502s the in-flight requests and
 restarts the model on the next one, so this was recoverable — but the 502 retry
@@ -312,8 +439,23 @@ nothing about the deployment we have.
   `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
   `pad variants --audit`, `/pairs`, and `pad restore --relation`. What is not
   built: nothing that retires, and nothing that writes a facet twice.
-* **Time** — the passes are CPU and run beside anything. What is left is the
-  judging in `/pairs` and one decision about restoring the retired recolours.
+* **Time** — done, bar the judging. The pass ran on 2026-09-03: 287,675
+  signatures, **29,938 families over 238,839 images** (`copy` 10,906 / 38,242,
+  `variant` 19,032 / 200,597), and `attrs` pending fell 527,151 -> 484,593. Its
+  `group()` phase took 4h47m before the query behind it was fixed and 52
+  seconds after (§ 13c). What is left is the judging in `/pairs`.
+
+**Signing is a pipeline stage now, not a pass someone remembers to run**
+(`sign`, between `stats` and `embed-image`). Grouping was manual, so a
+scraped recolour sat unsigned until the next `pad variants`, and
+`not_inherited()` - which reads "no family" off `variant_id IS NULL` - waved it
+straight through to an 8.4s call. The clause now also requires a signature, and
+`variants.attach()` is the incremental half of `group()`: one row joins the
+family that already exists, or forms one with a partner that was waiting, at
+1ms and no corpus-wide rewrite. `REP_ORDER` puts a member `attrs` has already
+answered first, which is the restore's case exactly - a recolour coming back
+beside the row that outlived it must not unseat it and buy the same facets
+again.
 
 **Why keep them at all.** A recolour is a second (image, facets) pair with a
 different answer to the colour half of what `attrs` conditions on, the best
@@ -324,50 +466,177 @@ colours that change as a set are a part. The over-weighting it causes is a
 each epoch, which keeps the colour diversity. That is fixable at training time;
 a retirement is not.
 
-**The restore.** ~24% of the 508,922 were recolours. With facets shared they
-cost clean + stats + embed + the two cheap captioners to bring back, and
-`attrs` nothing, which is hours of card rather than the weeks it looked like
-before the family mechanism existed. Waiting on the audit to finish.
+**The restore.** The audit is finished and it is 88,665 rows: 83,089
+`recolour` and 5,576 `recolour-merged`, against 127,879 true `copy` (which stay
+retired) and 329,935 that no test could name. They cost clean + stats + embed +
+the two cheap captioners to bring back, and `attrs` nothing, which is hours of
+card rather than the weeks it looked like before the family mechanism existed.
+`pad restore --reason 'duplicate of %' --relation 'recolour%'` is the command;
+it re-ingests through `add`, so anything today's rules still dislike simply
+lands back in `rejects` with the reason it earns now.
 
-## 17. Can the merged caption be shared too? Probably not, and here is the test
+**Done on 2026-09-03: `restored 88665, still rejected 0`.** The corpus is
+783,331 images. They arrive unsigned, so the CPU lane owes them clean, stats
+and `sign`, and `attach()` should put each one in the family whose
+representative already answers for it - which is the claim to check when the
+backlog drains, by re-running the § 12c count and seeing whether `attrs`
+pending stayed at 484,593.
 
-* **Status quo** — with facets shared, a non-representative member gets no
-  `attrs` call at all, so it has no `merged` caption. It still has its own
-  `florence2` and `wd-tagger` captions, which are per-image and name the right
-  colours, and its own exact `palette`. So the question is not "how do we share
-  a caption" but "does a member need a merged one".
-* **Improvement** — answer it without a card. Score, on the hand-labelled set,
-  a conditioning string built from *the family's* facets plus *the member's*
-  palette and cheap captions, against one built from a per-member merged
-  caption. **Yardstick:** subj@12 and `bench` R@1 on the same rows, paired
-  bootstrap. If the difference is inside the interval, members never need the
-  call and entry 16's saving is the whole story.
-* **Code ready** — partial. `bench` already scores conditioning strings and the
-  hand-labelled set is the ruler; what is missing is the string builder and the
-  arm that reads through `image_facets`.
-* **Time** — an afternoon, no card.
+## 15. Re-ask what a merge call has to cost, on the rows that keep it
 
-**Making the captioners stop naming colours is the wrong end of it.**
-`florence2` and `wd-tagger` are fixed weights - one has task tokens, the other a
-fixed tag vocabulary that *includes* colour tags - so it is not possible for
-two of the three, and they are the cheap ones anyway. Only the prompted
-`qwen3-vl` and the merge could be told, which is where the whole cost is, and
-three things go wrong there:
+* **Status quo** — `qwen-daily` takes 8.4s a row and nothing has separated
+  what that pays for. Entry 0 found the analogous answer on the vision side:
+  the schema-constrained decode, not the model, was the slow part (11.2 img/min
+  for eleven JSON fields against 42-97 for a sentence). And the *serving* half
+  is now understood: with `--n-cpu-moe 36` the experts sit in system RAM, so
+  decode is compute-bound on 8 P-cores and no amount of batching buys a
+  multiple - which is what `-np 8`'s measured 32 -> 38 calls/min was telling
+  us before it crashed.
+* **Improvement** — the lever is now specific rather than hopeful: **a model
+  that fits in 12GB, served with continuous batching, is the only shape that
+  buys a multiple**, and `qwen-daily` cannot be given one by any serving
+  change. § 12b sets the bar it has to clear - on tier 0 the 35B merge beats
+  the best single caption by +0.111 [+0.065, +0.155], so a cheaper arm has to
+  reconcile, not just paraphrase. **Yardstick:** subj@12 on the `opus` set,
+  paired against 0.414, at a calls/min **measured under concurrency** - § 9's
+  rates were batch-1 and understate a resident model by whatever batching
+  gives. The § 9 design otherwise: `attrs.run` per arm over the same ids with
+  `blind=True`, bootstrapped.
+* **Code ready** — partial, and better than it looks. `attrs.ask` needs **no
+  edit at all** for vLLM: `response_format: json_schema` is the same field over
+  the OpenAI route, so an arm is `PAD_LLM` pointed at another port. The harness
+  is `attrs.run(blind=True)` plus § 9's paired bootstrap. Not built: a vLLM
+  unit and its sleep-mode handling, AWQ weights for 8B/14B, and the
+  schema-split prompt.
+* **Time** — **the measurement that gated all of it is done** (§ 14c, on CPU,
+  no card): 1110 prompt tokens against 131 of output, so ~5.3s prefill and
+  ~3.1s decode. What is left is ~2h of card per arm, four arms, and one
+  `print_timing` line to confirm the split under a live grammar. Do it on the
+  uncorroborated rows, which are the ones that keep the call, not on all 694k.
+  **Arm 5 is a prompt edit and costs no card at all.**
 
-* `align` scores a caption against the image in SigLIP2 space, which is
-  colour-sensitive, and `GATE` (0.109) was calibrated on captions that name
-  colours. Colour-free captions score lower, so the gate moves and
-  `neighbours` fires more often. Measurable, not free.
-* Colour-defined subjects collapse. A red mushroom and a brown mushroom are
-  different game assets; so are a gold and a silver coin. Dropping colour
-  merges content, not just style.
-* An instruction not to mention colour leaks, and a leak is worse than a gap:
-  a shared caption that asserts the wrong colour is a confident wrong label,
-  which is the one thing the facet schema is nullable to avoid.
+**Why this now sits above entry 8.** Entry 8 buys 30 days by cutting rows, and
+costs the facets on 313,614 of them. Entry 15 buys a *multiple* on whatever
+rows remain, and costs nothing but card. The two compose, but the order
+matters: if the merge call goes 5x, entry 8's 30 days becomes 6, and paying a
+quality price for 6 days is a different decision than paying it for 30. Entry
+15's gating step is 15 minutes; entry 8 is hours of build plus an unanswered
+facet question. Measure the exchange rate before spending the quality.
 
-Substituting colour words through the known palette map was considered and
-dropped: the map is exact but the words are not ("crimson", "warm tones"), so
-it trades a missing value for a wrong one.
+Entry 3 asked whether a *smaller model* could write the merge and the answer is
+no (§ 9). It never asked the other half: **what the call is actually paying
+for**. That half is now answered, and the answer is not the one entry 0's
+analogy predicted: `attrs` sends **1110 tokens and gets back 131**, so the 8.4s
+is roughly **5.3s of prefill against 3.1s of decode** (§ 14c). The vision
+stage's finding - that the schema-constrained decode was the slow part - does
+not carry over, because there is barely any decode here to be slow. **The call
+is prefill-bound**, which is the `--n-cpu-moe` diagnosis showing up on the half
+nobody was looking at: prefill on a resident model is one big matmul at 10-30x
+decode, and here the experts are in system RAM for prefill exactly as they are
+for decode, so 1110 tokens in cost more than 131 tokens out.
+
+**Four arms**, all on the uncorroborated rows that keep the call rather than on
+all 694k, and all clearing the same bar: on exactly those rows the merge is
+worth +0.111 over the best single caption (§ 12b), which is the number an arm
+that reconciles less will lose first.
+
+1. **Qwen3-8B AWQ**, resident in VRAM, under vLLM's continuous batching.
+2. **Qwen3-14B AWQ**, same. § 2d's size condition says the order is not
+   monotonic - § 9 already found `qwen3:4b` worse *and* slower than
+   `qwen3:1.7b` - so both are measured rather than assuming 14B wins.
+3. **The 35B at a shorter prompt**, which § 14c promoted from fourth to the
+   only arm here that needs no new server. The prompt is 1110 tokens of which
+   612 is literal instruction, and `attrs.PROMPT` interpolates `{artist_rule}`
+   and `{sources}` *before* its largest fixed block - so the run of tokens
+   common to consecutive rows stops at 363 where 612 is available. Moving every
+   literal into one prefix and every interpolation after it takes the processed
+   prefill from 747 tokens to 498: **1.77s, ~21% of the call, for a prompt
+   edit**. It is a different prompt, so § 12b's +0.111 is re-scored on the
+   `opus` set before it counts - which is the same paired bootstrap every other
+   arm here runs, on rows that need no new stack to produce.
+4. **The 35B with the facet schema split off from the caption.** Demoted by
+   § 14c: at 131 output tokens the constrained decode is 37% of the call, so
+   removing it *entirely* ceilings at 1.6x. It may also dissolve under vLLM,
+   where xgrammar masks on the GPU rather than sampling GBNF per token on the
+   CPU. Worth one `print_timing` line before it is worth an afternoon.
+
+`Spark-X2.5-4B` is a fifth arm the day upstream llama.cpp lands `spark2_5`
+(ggml-org/llama.cpp#27868), or free today if vLLM already loads its
+safetensors - worth checking once vLLM is standing for arms 1 and 2, and not
+worth forking a server for on the strength of its model card
+(docs/model-research.md, shelf check).
+
+**Yardstick:** as in the header - subj@12 paired against 0.414, with calls/min
+measured **under concurrency** for the resident arms, since a sequential rate
+is the wrong axis for them. **Cost:** 15 minutes for the § 14 split, then ~2h
+of card per arm.
+
+### The serving stack is the same question, not a second one
+
+§ 9 read `qwen3:1.7b` at 58.6 calls/min and `qwen3:4b` at 41.0 and called them
+the rate. Both were **ollama, one request at a time** — the same sequential
+shape `attrs.PARALLEL = 1` forces on llama.cpp, and for a model that fits
+entirely in 12GB that understates it by whatever continuous batching gives.
+The rate half of every arm here was measured on the wrong axis.
+
+**Why batching cannot rescue `qwen-daily`, and can rescue a smaller model.**
+`--n-cpu-moe 36` puts the expert FFNs in system RAM, so each token is real work
+on 8 P-cores rather than a memory read: eight concurrent requests are eight
+times that work, which is why `-np 8` measured +18% (32 -> 38 calls/min) and
+not a multiple. Any model that fits wholly in VRAM inverts this — batch-1
+decode is bandwidth-bound, the weights are read once per batch rather than per
+request, and concurrency scales close to linearly. So "should we serve this
+with vLLM" is not a separate question from "what should the merge call cost":
+**a multiple requires the model in VRAM, and a model in VRAM is what makes the
+serving stack matter.** vLLM has no `--n-cpu-moe`; MoE-expert-aware offload is
+llama.cpp's one unique trick (vllm-project/vllm#33869, #38256 are open RFCs),
+so vLLM is worthless for `qwen-daily` and is the right stack for everything
+that displaces it.
+
+What fits, with ~3GB left for KV and activations: Qwen3-8B AWQ (~5.5GB, room
+for high concurrency) and Qwen3-14B AWQ (~8.2GB, tight). Neither was tested —
+§ 9 stopped at 4B, and § 2d's size condition says the order is not monotonic,
+so measure both rather than assuming 14B > 8B. `Spark-X2.5-4B` (Apache 2.0,
+IFEval 93.0, which is the relevant axis for a schema-constrained reconcile)
+is a fourth arm the day llama.cpp lands `spark2_5` (ggml-org/llama.cpp#27868);
+until then it needs XHToken's fork, and its benchmark card is not credible
+enough to fork a server for.
+
+vLLM's structured output is `response_format: {"type": "json_schema"}` over the
+OpenAI route, so `attrs.ask` needs no edit at all — only `PAD_LLM` pointed at
+another port. That also puts a number on entry 0's other finding: llama.cpp
+samples GBNF per token on the CPU, xgrammar compiles the grammar and masks on
+the GPU, so "split the schema off the caption" may collapse into "serve it
+where the grammar is not the cost".
+
+**The operational catch.** vLLM preallocates VRAM and holds it, which is the
+opposite of what `attrs.unload()` and `pipeline.gpu_busy` were built for on a
+12GB card shared with SigLIP2 and Florence-2. Sleep mode (level 1, weights to
+CPU RAM, ~90% of VRAM released, sub-second wake — we have 93GB) covers it, but
+it is another moving part: assume the first version runs `attrs` as a dedicated
+pass with the rest of the lane stopped, and only wire it into `pad run` if the
+rate justifies it.
+
+**Most of the split is measured, and it needed no card** (docs/measured.md
+§ 14c). `attrs.prompt_for` is `attrs.build_prompt(db, row)` now - module level,
+so a measurement can build the real prompt with no model behind it - and the
+output JSON is still in `images` and `captions`, so both token counts are
+exact: **1110 in, 131 out**, min 976 / max 1259. Priced at the sweep's 42.2 t/s
+that is 3.1s decode and 5.3s prefill, or ~141 tok/s over the 747 prompt tokens
+llama.cpp does not already have cached.
+
+The 42.2 t/s is no longer borrowed either: `qwen-daily` appears once in
+`logs/llama-server.log.1` and its own `print_timing` says **42.27 t/s**, though
+on eight tokens and with no grammar attached, so the real split leans further
+toward decode by whatever GBNF sampling costs. **One `print_timing` line from
+one live `attrs` call closes it** - 15 minutes of card, and it is now a
+confirmation rather than a gate, because the ordering it would change is not in
+doubt: 1110 against 131 is not a decode-bound call under any sampling overhead.
+
+The prefix-caching note in § 14 turned into arm 3 above rather than a caveat.
+The cacheable run today is 363 tokens where 612 of literal instruction is
+available, purely because `{artist_rule}` and `{sources}` sit in front of the
+largest fixed block - and 249 tokens of prefill at 141 tok/s is 1.77s a row.
 
 ## 8. Cut the 68 days on the rows where the merge does nothing
 
@@ -377,17 +646,23 @@ it trades a missing value for a wrong one.
   381,068 rows (54.9%) below the line.
 * **Improvement** — **on tier >=1 the merge is a no-op**: +0.023 [-0.034,
   +0.079] over simply taking the top-ranked caption, against +0.111 [+0.065,
-  +0.155] on tier 0 (§ 12b). So the cut is 313,614 rows (45.1%), about **30 of
-  the 68 days**, by writing the top caption verbatim where nothing needs
-  reconciling. **Yardstick:** subj@12 on the `opus` set for the rows that skip
-  the call, against 0.543, plus what the facets on those rows are worth — they
-  are the half that is actually lost.
-* **Code ready** — partial. The tier is one `bench.agreement` call on captions
-  `attrs.prompt_for` already holds; the skip is a predicate in
-  `pipeline.STAGES` and a cheap writer for the skipped rows, and neither is
-  written.
-* **Time** — hours to build, and the facet question first. It is second on this
-  list because 30 days of card is the largest single saving anywhere in it.
+  +0.155] on tier 0 (§ 12b). Measured on the rows `attrs` actually still owes
+  rather than on the corpus (§ 12c), the cut is **280,954 rows of 484,593
+  (58.0%), 27.5 days of the 47.4 that are left**, by writing the top caption
+  verbatim where nothing needs reconciling. **Yardstick:** subj@12 on the
+  `opus` set for the rows that skip the call, against 0.543, plus what the
+  facets on those rows are worth — they are the half that is actually lost.
+* **Code ready** — partial, and one piece of it arrived for free: the tier is
+  one `bench.agreement` call on the captions `attrs.build_prompt` already holds
+  (module level since 2026-09-03, so it is callable from a scorer). The skip is
+  a predicate in `pipeline.STAGES` and a cheap writer for the skipped rows, and
+  neither is written.
+* **Time** — hours to build, and the facet question first. It sits below entry
+  15 as of 2026-09-03: 27.5 days is still the largest saving *by row count*, but
+  entry 15 can multiply the rate on the rows that remain, and § 14c has now
+  priced part of that multiple without spending any card. Cutting quality to
+  save 27 days and cutting it to save 6 are different trades, and only one of
+  them has been priced.
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
 be determined is still useful — size, palette, colour count, medium and
@@ -424,44 +699,54 @@ plausibly write. Measure that, then cut.
 the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
 re-run.
 
-## 15. Re-ask what a merge call has to cost, on the rows that keep it
+## 17. Can the merged caption be shared too? The test has five rows
 
-* **Status quo** — `qwen-daily` takes 8.4s a row and nothing has separated
-  what that pays for. Entry 0 found the analogous answer on the vision side:
-  the schema-constrained decode, not the model, was the slow part (11.2 img/min
-  for eleven JSON fields against 42-97 for a sentence).
-* **Improvement** — decides whether the rows that keep the call are days or
-  weeks of card. § 12b raised the bar: on those rows (tier 0) the 35B merge
-  beats the best single caption by +0.111 [+0.065, +0.155], so a cheaper arm
-  has to reconcile, not just paraphrase. **Yardstick:** subj@12 on the `opus` set, paired against
-  0.414, at a stated calls/min - the § 9 design, `attrs.run` per arm over the
-  same ids with `blind=True`, bootstrapped.
-* **Code ready** — partial. The harness is `attrs.run(blind=True)` plus § 9's
-  paired bootstrap, and `qwen3:14b` is already pulled; the schema-split arm
-  needs the prompt cutting in two.
-* **Time** — ~2h of card per arm, three arms. Do it on the uncorroborated
-  rows, which are the ones that keep the call, not on all 694k.
+* **Status quo** — with facets shared, a non-representative member gets no
+  `attrs` call at all, so it has no `merged` caption. It still has its own
+  `florence2` and `wd-tagger` captions, which are per-image and name the right
+  colours, and its own exact `palette`. So the question is not "how do we share
+  a caption" but "does a member need a merged one".
+* **Improvement** — answer it without a card. Score, on the hand-labelled set,
+  a conditioning string built from *the family's* facets plus *the member's*
+  palette and cheap captions, against one built from a per-member merged
+  caption. **Yardstick:** subj@12 and `bench` R@1 on the same rows, paired
+  bootstrap. If the difference is inside the interval, members never need the
+  call and entry 16's saving is the whole story.
+* **Code ready** — partial, and **the data is not there** (docs/measured.md
+  § 13d, 2026-09-03). Exactly **5** non-representative members corpus-wide hold
+  a `merged` caption of their own, so the arm this is scored against does not
+  exist - and that is `REP_ORDER` working, not bad luck: a member `attrs` has
+  answered is elected representative by construction. Only 102 of the 866
+  `opus` rows are in a family at all, 5 of them as members, because the ruler
+  was drawn before entry 16 and before the restore.
+* **Time** — no longer an afternoon. Manufacturing the missing arm is 8.4s a
+  row *and* ceilings at ~100 rows, CI ~+/-0.10 against a difference measured at
+  +/-0.045. **What this entry now needs first is a `/label` queue restricted to
+  family members** - an hour, no card - so the labels entry 14 is collecting
+  anyway land where this question can read them. Until then it is blocked on
+  entry 14, not on an afternoon.
 
-Entry 3 asked whether a *smaller model* could write the merge and the answer is
-no (§ 9). It never asked the other half: **what the call is actually paying
-for**. `qwen-daily` takes 8.4s per row, and entry 0 already found the analogous
-answer on the vision side — the schema-constrained decode, not the model, was
-the slow part there (11.2 img/min for eleven JSON fields against 42-97 for a
-sentence). Nothing has separated those two costs on the text side.
+**Making the captioners stop naming colours is the wrong end of it.**
+`florence2` and `wd-tagger` are fixed weights - one has task tokens, the other a
+fixed tag vocabulary that *includes* colour tags - so it is not possible for
+two of the three, and they are the cheap ones anyway. Only the prompted
+`qwen3-vl` and the merge could be told, which is where the whole cost is, and
+three things go wrong there:
 
-Three arms, on the uncorroborated rows that keep the call rather than on all
-694k — and note what they have to clear: on exactly those rows the merge is
-worth +0.111 over the best single caption (§ 12b), which is the number an arm
-that reconciles less will lose first:
-an intermediate size (9-14B, and `qwen3:14b` is already pulled); the same
-35B with the facet schema split off from the caption, so the sentence is not
-paid for at grammar-constrained rates; and the same 35B at a shorter prompt
-(the eleven `DESCRIBERS` blurbs and the facts block are re-sent per row).
+* `align` scores a caption against the image in SigLIP2 space, which is
+  colour-sensitive, and `GATE` (0.109) was calibrated on captions that name
+  colours. Colour-free captions score lower, so the gate moves and
+  `neighbours` fires more often. Measurable, not free.
+* Colour-defined subjects collapse. A red mushroom and a brown mushroom are
+  different game assets; so are a gold and a silver coin. Dropping colour
+  merges content, not just style.
+* An instruction not to mention colour leaks, and a leak is worse than a gap:
+  a shared caption that asserts the wrong colour is a confident wrong label,
+  which is the one thing the facet schema is nullable to avoid.
 
-**Yardstick:** subj@12 on the `opus` set, paired against 0.414, at a stated
-calls/min — the same paired design as § 9 (re-run `attrs.run` per arm
-over the same ids with `blind=True`, bootstrap the difference). **Cost:** ~2h of card per arm, and it decides whether
-the remaining rows are days or weeks.
+Substituting colour words through the known palette map was considered and
+dropped: the map is exact but the words are not ("crimson", "warm tones"), so
+it trades a missing value for a wrong one.
 
 ## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
 
@@ -644,15 +929,17 @@ sample scored by `align` before changing anything. Hours.
   stores tag *names* only, so nothing downstream can filter by confidence. It
   names the subject 0.129 of the time and roughly half a hand-checked sample
   carries at least one wrong tag.
-* **Improvement** — re-run storing confidences and state a usable threshold
-  with a number behind it, or say there isn't one. Already settled: `image_tags`
+* **Improvement** — re-run (now compulsory: it was fed RGB and the model
+  wants BGR, docs/measured.md § 14d, so every stored tag is from an
+  R/B-swapped image) storing confidences, and state a usable threshold with a
+  number behind it, or say there isn't one. Already settled: `image_tags`
   must not surface these as subject evidence, while `bench.agreement` may keep
   counting them, because its corroboration is worth as much as florence2's.
   **Yardstick:** precision against the hand-labelled subjects, per confidence
   band.
-* **Code ready** — partial. The stage runs and is fast; the confidence column
-  and the re-run are not written.
-* **Time** — a column, ~3h of card to re-tag, and a measurement.
+* **Code ready** — partial. The stage runs, is fast and is now fed the right
+  channel order; the confidence column and the re-run are not written.
+* **Time** — a column, ~4.3h of card to re-tag, and a measurement.
 
 `caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
 images and stores the surviving tag *names* only - the confidences are dropped,
@@ -673,13 +960,27 @@ qwen3-vl is right 0.520 [0.464, 0.576] when wd-tagger corroborates it, against
 wrong in a different way is the whole value of an independent source, and it
 is a reason to keep the stage rather than retire it.
 
-**Half of it is now free.** /label's tag chips write one verdict per (image,
-tag) - untouched is right, a tap is wrong - so `bench.tag_precision` reports
+**Half of it is now free.** /label asks about tags one at a time - "knight?",
+yes or no - writing one verdict per (image, tag), so `bench.tag_precision` reports
 per-tag human precision from labels produced while the subject is being judged
 anyway. That is the measurement the confidence column was wanted for, and it
 arrives without the ~3h re-tag. What the re-run still buys is the *threshold*:
 precision per confidence band, which no amount of labelling can recover from a
 column that dropped the confidences.
+
+**And every number in this entry is from the wrong input.** `caption.tagger`
+padded to square and handed the model RGB where it was trained on BGR; red and
+blue are exchanged in everything it has ever been shown, which is where the
+`blue fire` on orange flames came from (docs/measured.md § 14d). Fixed in
+`prep`, but the 694k stored rows are not - so 0.129 and "half a hand-checked
+sample is wrong" are floors measured on a handicapped model, and the re-run
+below is no longer optional bookkeeping.
+
+The re-run is `pad caption wd-tagger --redo` (the flag is written; the writes
+are INSERT OR REPLACE, so no new model name appears downstream), then `pad
+align --redo` so the grounding scores match the new text. The `merged` captions
+`attrs` wrote from the old tags stay stale - 68 days to redo, which entry 16's
+family sharing is the only affordable route to.
 
 So: (a) re-run the tagger storing confidences, in a new column, and measure
 precision against the hand-labelled subjects before trusting any threshold;
@@ -748,11 +1049,21 @@ it. Keep `QUORUM`; it is what stops it inventing subjects.
   a stored vector plus one text forward per distinct tag, minutes corpus-wide.
   A ranking, not a gate - tag-level AUC is 0.68-0.76, and at a 1% false-positive
   cutoff only 25% of true tags survive. **Yardstick:** that AUC, and what a
-  loose and a strict cutoff each keep.
+  loose and a strict cutoff each keep. **A second verifier is now on the
+  table** and it is a different class of instrument: `facebook/sam3` answers by
+  *localisation* rather than similarity, which is the ceiling this entry
+  conceded (below). Its own yardstick is the same AUC, so the two are directly
+  comparable.
 * **Code ready** — no. `align` is the template - same shape, same cost - but
-  the table and the pass are unwritten.
-* **Time** — about a day. Revisit after entry 1, which raises the AUC this
-  stage inherits.
+  the table and the pass are unwritten. The SAM3 probe needs neither: it is a
+  script over the 826 `gt-opus` subjects.
+* **Time** — about a day for `tag_align`; **~1h of card for the SAM3 probe**,
+  which is a hard kill-gate and should go first. Entry 1's gate is now
+  satisfied - `emb_pixel` is trained, deployed and raises the AUC this stage
+  inherits, so "revisit after entry 1" is discharged. This entry keeps its
+  position for now because the probe is unproven; a probe that clears 0.76
+  promotes it above entry 4, since a verifier that reaches the proposal's
+  98-99% precision is worth more than any single source promotion.
 
 `align` runs at stage 9 and scores the captioners' *input*. `attrs` emits
 `objects`, `characters`, `items`, `scenery` at stage 13 and nothing ever scores
@@ -770,6 +1081,33 @@ over a stored z: loose for browse, strict for the export. Per-tag calibration
 against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
 0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
 entry 1, which raises the AUC this stage inherits.
+
+**The verifier is the ceiling here, and SAM3 is a different class of one.**
+Everything above is a whole-image cosine: it asks "does this image look like
+the word *knight*", which is why per-tag AUC tops out at 0.76. `facebook/sam3`
+answers a question SigLIP2 structurally cannot - prompt it with the tag and it
+either returns pixels or it does not, so a tag `attrs` inferred from a sentence
+that scored 0.05 is falsifiable by *localisation* rather than by similarity.
+That is exactly the 98-99% precision this entry had to give up on.
+
+Two things to establish before it is worth a day, in this order, because the
+first is cheap and can kill it outright:
+
+1. **Does SAM3 see pixel art at all?** It is trained on natural images; our
+   subjects are 16-64px, often upscaled. Spot check on the 826 `gt-opus`
+   subjects: prompt the true noun and a drawn-from-elsewhere false noun per
+   image, score AUC on mask-area. Nearest-neighbour upscale to 384 or 1024
+   first - the same question `pixel_scale` already answers per row. A few
+   hundred images, under an hour of card. If AUC is not clearly above the
+   0.68-0.76 this entry already has, stop: no fine-tune rescues a model that
+   cannot find the subject.
+2. **What it costs.** 0.9B, one forward per (image, tag) - at ~6 tags an image
+   that is far too much for 694k. It is a verifier for the export set or for
+   tier 0, not a corpus-wide stage, and the sample in step 1 gives the rate to
+   decide which.
+
+A fine-tune is a third question and does not get asked before step 1 answers.
+
 
 ## 11. The biggest slice of the corpus is the one with no usable text
 
@@ -880,6 +1218,13 @@ That is the only thing standing between this entry and a filable report.
 
 ## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
 
+**Still ruled out, but cite it for the right reason.** § 9 killed `qwen3:1.7b`
+and `qwen3:4b` on **accuracy** - the paired CI excludes zero on the full 809 -
+and batching changes nothing about that. What it did *not* establish is the
+rate: 58.6 and 41.0 calls/min were ollama serving one request at a time, which
+is batch-1 and understates any model that fits in VRAM. Do not quote those as
+"the rate a small model gets". Entry 15 owns that question.
+
 * **Status quo** — ruled out. Over all 809 scorable `opus` subjects
   `qwen3:1.7b` scores 0.375 against `qwen-daily`'s 0.414 (paired **-0.040, CI
   [-0.074, -0.006]**) at 58.6 calls/min against 7.1, with 2.0% of answers
@@ -891,23 +1236,6 @@ That is the only thing standing between this entry and a filable report.
   entry 15.
 * **Code ready** — n/a.
 * **Time** — none. Do not re-run this.
-
-Kept as a number, not a plan (docs/measured.md § 9). The arbitration half died
-first (§ 2h: `align.cos` picks worse than the fixed order). The phrasing half
-died on 2026-09-02: over all 809 scorable `opus` subjects, `qwen3:1.7b` scores
-0.375 against `qwen-daily`'s 0.414 — paired **-0.040, CI [-0.074, -0.006]** —
-at 58.6 calls/min against 7.1, and 2.0% of its answers are truncated JSON that
-would sit pending forever. `qwen3:4b` is worse *and* slower than the 1.7B.
-Agreement-based routing finds no safe stratum (-0.040 where >=2 captioners
-corroborate, -0.037 where one does).
-
-What is left of this entry is arithmetic that belongs to entry 8: 693,498 rows
-x 8.4s is 68 days of card, so the question is which rows deserve the call, not
-which model makes it. An intermediate size (9-14B) is the one untested arm; it
-would have to close a 5.8x gap to matter, and both smaller arms lost accuracy
-monotonically with size, so it is a measurement to make *after* entry 8 has cut
-the row count, not before - and on the rows that survive that cut, which § 12b
-says are the uncorroborated ones.
 
 ---
 

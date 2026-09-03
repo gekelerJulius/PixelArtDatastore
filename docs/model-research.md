@@ -118,3 +118,57 @@ disagree, that file wins.
 Two headline recommendations above are already superseded: `pad/bench.py`
 contradicts the embedding stack, and JoyCaption/wd-tagger are not usable as
 label sources here (measured.md §2).
+
+## Shelf check, 2026-09-03
+
+Eight models looked at against this corpus. Only the first two are live
+questions; the rest are recorded so they are not re-surveyed from memory.
+
+**Carrying a TODO entry now:**
+
+- **`XHToken/Spark-X2.5-4B`** (Apache-2.0) — a merge-model arm for entry 15.
+  IFEval 93.0 is the axis that matters for a schema-constrained reconcile; its
+  coding/math numbers are not credible at 4B and are not why it is on the list.
+  Blocked on `spark2_5` in upstream llama.cpp (ggml-org/llama.cpp#27868).
+- **`facebook/sam3`** (0.9B, custom licence) — a *localising* verifier for
+  entry 5, which is capped at 0.68–0.76 AUC precisely because a whole-image
+  cosine cannot answer "is the knight anywhere in these pixels". Unproven on
+  16–64px art; entry 5 states the spot check that decides it.
+
+**Benchable cheaply, low prior:**
+
+- **`tencent/WeMM-Embedding-2B`** (Apache-2.0, 2048d, Matryoshka to 256d,
+  MMEB-v2 77.9) — a challenger to SigLIP2 under a new name, per the rule in
+  CLAUDE.md. Two reasons the prior is low: MMEB measures document and
+  natural-image retrieval with nothing in-domain, and entry 1 already showed
+  the *fine-tune* lever beats the base-model lever here (`emb_pixel` won every
+  in-domain test at zero re-embed cost). A 3B tower is also ~5–7× so400m's
+  per-image cost over 694k. Worth an arm only if fine-tuning the winner is on
+  the table.
+
+**Ruled out, with the reason:**
+
+- **`sentence-transformers/all-MiniLM-L6-v2`** — strictly worse than the
+  `Qwen3-Embedding-0.6B` `emb_text` already runs (384d vs 1024d, 256-wordpiece
+  truncation), and text embedding has never been a bottleneck.
+- **`ByteDance/Ouro-1.4B`** — research-only framing, pinned `transformers<4.56`,
+  no GGUF so it cannot sit behind llama-swap. § 9's failure at this size was
+  reconciliation quality; looped compute is an unproven fix for that.
+- **`baidu/Unlimited-OCR`** — 3B/image over 694k for a capability no stage
+  consumes. Watermark and signature text is the only hook, and "never delete"
+  means it could only ever produce a flag.
+- **`perplexity-ai/pplx-pii-masking`** (600M, MIT) — not a pipeline stage. It
+  belongs to a corpus *release* checklist: scraped reddit and OpenGameArt text
+  carries handles and occasional contact details, and `focus()` keeping the
+  part about the picture is not the same as stripping identifiers. Hours of
+  CPU over a few hundred thousand short texts on the day that matters.
+
+**Downstream, if video ever becomes a target:**
+
+- **`MiniMax-H3`** (20B omni, ~15s at 24fps with stereo audio; restrictive
+  community licence, GGUF via unsloth) — image-to-video over corpus rows, i.e.
+  a *consumer* of this dataset rather than anything in the pipeline. Recorded
+  because the corpus is built to condition a generator and this is the shape a
+  video one would take; nothing here should be designed for it today. A 20B
+  denoiser wants the whole card, so it is a post-`attrs` question at the
+  earliest.
