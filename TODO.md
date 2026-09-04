@@ -31,6 +31,17 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**`emb_image` is two encoders and nobody had asked** (2026-09-05,
+docs/measured.md § 14l). 37.5% of its vectors predate `embed._open`'s
+nearest-neighbour upscale, and pending is "has no row", so they were never
+revisited. Measured on pairs with equal `pix_sha` - provably the same pixels -
+**10% of exact copies sit below cos 0.99 and 8.2% below 0.90**: in this space a
+cross-era copy looks less like itself than a palette swap does. Every stage
+that judges by a dot product has been reading the mixture. `emb_naflex` is
+clean (4,000 of 4,000 identical-pixel pairs at 1.0000), so the repair is one
+`emb_image` pass, and it is entry 22. Found by asking § 5's question of an
+input nobody had questioned.
+
 **The re-tag was worth it for the colours and bought nothing on the subject**
 (2026-09-05, docs/measured.md § 14j). Entry 18's yardstick is collected and the
 answer is "no change": on honest input wd-tagger names the subject 0.140
@@ -283,6 +294,36 @@ on four slices, two of which this file called "tie", and the pooled score was
 hiding them. `pad bench caption ... --by-source` is that table, and the ordering
 it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
 ordering either the image counts or the deltas give on their own.
+
+## 22. Re-embed `emb_image`: a third of it came from a different encoder
+
+* **Status quo** — a fresh embedding does not reproduce **37.5%** of the 845,414
+  stored `emb_image` vectors (75 of a 200-row sample, min cos 0.7955). Those
+  rows were embedded before `embed._open`'s nearest-neighbour upscale existed
+  and pending is "has no row", so nothing ever revisited them
+  (docs/measured.md § 14l). The cost is readable off the store with no card:
+  among pairs with equal `pix_sha` - the same pixels - **10% sit below cos
+  0.99 and 8.2% below 0.90**, so a cross-era exact copy scores below a
+  recolour, and `dupes`, `notpix`, `outliers`, `groups.sheetness`, `align`,
+  `neighbours` and `pad search` have all been judging a mixture.
+* **Improvement** — one encoder. `DELETE FROM emb_image` in batches, then the
+  `embed-image` stage the pipeline already runs; `align` follows, because its
+  scores are cosines against these vectors. **Yardstick:** the identical-pixel
+  table in § 14l re-read - 100% of `pix_sha` pairs at cos >= 0.999, which is
+  what `emb_naflex` already measures (4,000 of 4,000) and what a
+  single-encoder table has to give.
+* **Code ready** — yes, and no new code is wanted: `run_images` is resumable
+  by construction, so the delete *is* the whole change. Measure the stage's
+  img/s on the first chunk before committing to the pass, because nothing in
+  `docs/` records an `embed-image` rate.
+* **Time** — one corpus pass of `embed-image` plus one of `align` (~55 min,
+  § 14i). It wants the card, so it queues behind entry 0's caption pass.
+
+**Do not try to re-embed only the affected rows.** Which vectors are wrong is
+not a predicate over any column - there is no embed timestamp, and the only
+test for a row is to embed it again. The clean-file mtimes bound the set
+(everything disagreeing was cleaned before 2026-08-28) and that is a diagnosis,
+not something to run a pass on.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
@@ -1219,13 +1260,16 @@ A fine-tune is a third question and does not get asked before step 1 answers.
   of them - and generating it scores 0.08, with 40% having no determinable
   subject at all.
 * **Improvement** — none to build: this entry is the constraint the others have
-  to respect. It says entry 7 must not be pointed at these rows, and entry 1's
-  eval wants a per-source breakdown before `emb_pixel` replaces `emb_image`
-  anywhere. What it no longer says is that entry 8 will thin the slice out:
-  100.0% of it is uncorroborated, which is where the merge earns its call.
-  **Yardstick:** that per-source breakdown.
-* **Code ready** — n/a. A finding, plus one query.
-* **Time** — an hour for the breakdown.
+  to respect. It says entry 7 must not be pointed at these rows. What it no
+  longer says is that entry 8 will thin the slice out (100.0% of it is
+  uncorroborated, which is where the merge earns its call), and it no longer
+  asks for the per-source breakdown either: **that is collected**
+  (docs/measured.md § 14m). `emb_pixel` beats `emb_image` on **all 14 sources**
+  and largest on the two with the fewest training pairs - `hf:lpc-4view`
+  +0.1054, `hf:opengameart` +0.0546 - with three quarters of the gain surviving
+  on images that were never a training pair. The cutover is safe per source.
+* **Code ready** — n/a. A finding, and its query has been run.
+* **Time** — done; what is left of this entry is the constraint, not a task.
 
 `hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
 of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on

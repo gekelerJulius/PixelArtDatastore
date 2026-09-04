@@ -2423,9 +2423,13 @@ mtimes bound it - every disagreeing row in the sample was cleaned before
 2026-08-28 11:20 and every agreeing one after 2026-08-26 11:02 - which is a
 diagnosis, not a predicate to run a pass on.
 
-**What is *not* affected.** `emb_naflex` and `emb_pixel` are separate tables;
-`emb_pixel`'s image tower is frozen and reproduces `emb_image` exactly (checked
-here at cos 1.0000 on three rows), which is why `align` works at all. And the
+**What is *not* affected, checked the same way.** `emb_naflex` holds 845,414
+vectors and **4,000 of 4,000** identical-pixel pairs sit at cos 1.0000 in it -
+one encoder, no mixture, because that table was built after the upscale
+existed. So the re-embed is `emb_image` alone. `emb_pixel` is not a table:
+its image tower is frozen and reproduces `emb_image` exactly (checked here at
+cos 1.0000 on three rows), which is why `align` reads the fine-tuned *text*
+tower against `emb_image` and works at all. And the
 entry-1 fine-tune trained the text tower against these image vectors, so its
 measured gains are gains *against a mixture* - the AUCs in § 14m are floors.
 
