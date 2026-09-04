@@ -29,7 +29,17 @@ promoted entry moves up the file and keeps its number.
 
 ---
 
-## Where this stands (2026-09-04)
+## Where this stands (2026-09-05)
+
+**The re-tag was worth it for the colours and bought nothing on the subject**
+(2026-09-05, docs/measured.md § 14j). Entry 18's yardstick is collected and the
+answer is "no change": on honest input wd-tagger names the subject 0.140
+[0.117, 0.164] against 0.129 before, and corroborates qwen3-vl at 0.509 against
+0.520 - both inside the interval, with the florence2 control drifting the same
+way, which says the label set moved and the tags did not. Entry 12's ruling
+stands on input the model was actually fed correctly, and entry 4 stops waiting
+on it. `bench.tag_precision` is the one part that is not collectible today: 10
+of its 184 chip verdicts postdate the re-tag, so it rides with entry 14.
 
 **The re-tag is done and the corpus's second opinion is no longer wrong**
 (2026-09-04, docs/measured.md § 14i). 845,423 `wd-tagger` rows in 4h30m at
@@ -273,23 +283,6 @@ on four slices, two of which this file called "tie", and the pooled score was
 hiding them. `pad bench caption ... --by-source` is that table, and the ordering
 it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
 ordering either the image counts or the deltas give on their own.
-
-## 18. Re-measure what leaned on the tagger, now that the tags are right
-
-* **Status quo** — the re-tag is **done**: 845,423 rows, 4h30m, `align --redo`
-  and the `emb_text` drop and `attrs --redo` behind it (docs/measured.md § 14i).
-  What is *not* done is the yardstick the old entry 18 promised. Entry 12 ruled
-  wd-tagger out as labels on numbers scored against R/B-swapped input - subject
-  0.129, corroboration 0.520 - and those numbers are now meaningless in both
-  directions. `bench.tag_precision` off /label's chips is the same story.
-* **Improvement** — either the corpus gains a second source it can trust on
-  two fifths of its mass, or entry 12's verdict survives on honest input and
-  entry 4 stops waiting on the question. **Yardstick:** subject and
-  corroboration re-scored on the same slice entry 12 used, plus
-  `bench.tag_precision`; both against 0.129 / 0.520.
-* **Code ready** — yes, `pad bench` already computes all three.
-* **Time** — under an hour, and it does not need the card to itself.
-
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
@@ -1027,21 +1020,23 @@ sample scored by `align` before changing anything. Hours.
 
 ## 12. wd-tagger is not usable as labels, and two things leaned on it
 
-* **Status quo** — the tagger runs over 694,338 images at `thresh=0.35` and
-  stores tag *names* only, so nothing downstream can filter by confidence. It
-  names the subject 0.129 of the time and roughly half a hand-checked sample
-  carries at least one wrong tag.
-* **Improvement** — re-run (now compulsory: it was fed RGB and the model
-  wants BGR, docs/measured.md § 14d, so every stored tag is from an
-  R/B-swapped image) storing confidences, and state a usable threshold with a
-  number behind it, or say there isn't one. Already settled: `image_tags`
-  must not surface these as subject evidence, while `bench.agreement` may keep
-  counting them, because its corroboration is worth as much as florence2's.
-  **Yardstick:** precision against the hand-labelled subjects, per confidence
-  band.
-* **Code ready** — partial. The stage runs, is fast and is now fed the right
-  channel order; the confidence column and the re-run are not written.
-* **Time** — a column, ~4.3h of card to re-tag, and a measurement.
+* **Status quo** — the tagger runs over 845,423 images at `thresh=0.35` and
+  stores tag *names* only, so nothing downstream can filter by confidence. The
+  channel-order bug is fixed and the corpus is re-tagged (§ 14i), and on honest
+  input it names the subject **0.140** [0.117, 0.164] and corroborates at
+  **0.509** - both inside the intervals of the swapped-input numbers this entry
+  was written on (docs/measured.md § 14j).
+* **Improvement** — what is left is the *threshold*: store confidences and
+  state a usable one with a number behind it, or say there isn't one. Settled
+  either way: `image_tags` must not surface these as subject evidence, while
+  `bench.agreement` may keep counting them, because its corroboration is worth
+  as much as florence2's. **Yardstick:** precision against the hand-labelled
+  subjects, per confidence band.
+* **Code ready** — partial. The stage runs, is fast and is fed the right
+  channel order; the confidence column is not written.
+* **Time** — a column, a migration, ~4.5h of card to re-tag a third time, and
+  a measurement. That price bought a corpus-wide correction last time; this
+  time it buys one number, which is why this entry sits where it does.
 
 `caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
 images and stores the surviving tag *names* only - the confidences are dropped,
@@ -1078,11 +1073,14 @@ blue are exchanged in everything it has ever been shown, which is where the
 sample is wrong" are floors measured on a handicapped model, and the re-run
 below is no longer optional bookkeeping.
 
-**The re-run itself is entry 18** - it is a corpus pass with its own
-follow-ups, not a footnote here. Everything below was measured on tags the
-model produced from an R/B-swapped image, and the tag set changes on 97.9% of
-images once that is fixed, so 0.129 and "half a hand-checked sample is wrong"
-are floors and this entry's yardstick cannot be read until 18 has run.
+**The re-run is done and it changed nothing here** (2026-09-05, § 14j). The
+tag set changed on 97.9% of images and the colour words are right, but subject
+0.129 -> 0.140 and corroboration 0.520 -> 0.509 are both inside the interval,
+and the florence2 control moved the same way - so the verdict below was never
+an artefact of the channel order. A booru tagger is out of domain on pixel art
+for reasons a channel swap had nothing to do with. `bench.tag_precision` is
+still unreadable, for a different reason: 10 of its 184 chip verdicts were cast
+after the tags were rewritten.
 
 So: (a) re-run the tagger storing confidences, in a new column, and measure
 precision against the hand-labelled subjects before trusting any threshold;
