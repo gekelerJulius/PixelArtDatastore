@@ -624,12 +624,13 @@ card rather than the weeks it looked like before the family mechanism existed.
 it re-ingests through `add`, so anything today's rules still dislike simply
 lands back in `rejects` with the reason it earns now.
 
-**Done on 2026-09-03: `restored 88665, still rejected 0`.** The corpus is
-783,331 images. They arrive unsigned, so the CPU lane owes them clean, stats
-and `sign`, and `attach()` should put each one in the family whose
-representative already answers for it - which is the claim to check when the
-backlog drains, by re-running the § 12c count and seeing whether `attrs`
-pending stayed at 484,593.
+**Done on 2026-09-03: `restored 88665, still rejected 0`**, and the claim it
+left is **checked** (2026-09-05, docs/measured.md § 14k): **74.5% of the
+restored rows joined an existing family as members**, so the restore cost
+`attrs` 22,613 rows and 6.1 hours rather than 88,665 and 23.7. Nothing is left
+unsigned, which is `sign`-as-a-stage plus `attach()` working on the way in. The
+scrape day beside it is 91.1% members - a re-scrape of the same subreddits
+re-finds sheets and their palette swaps, and the mechanism absorbs them.
 
 ## 15. Re-ask what a merge call has to cost, on the rows that keep it
 
