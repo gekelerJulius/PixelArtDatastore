@@ -172,6 +172,15 @@ def not_inherited(alias="i"):
             f"                   WHERE g.id = {alias}.variant_id)))")
 
 
+def member(alias="i"):
+    """Rows that inherit rather than earn their facets - `not_inherited`'s
+    complement, and *not* its negation: `NOT not_inherited()` also returns the
+    unsigned, which are "no family yet", not "a member of one".
+    """
+    return (f"({alias}.variant_id IS NOT NULL AND {alias}.id <>"
+            f" (SELECT g.rep FROM groups g WHERE g.id = {alias}.variant_id))")
+
+
 def group(db, progress=None):
     """Turn equal signatures into `groups` rows. Returns {kind: n_groups}.
 

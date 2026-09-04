@@ -816,10 +816,11 @@ largest fixed block - and 249 tokens of prefill at 141 tok/s is 1.77s a row.
   was drawn before entry 16 and before the restore.
 * **Time** — no longer an afternoon. Manufacturing the missing arm is 8.4s a
   row *and* ceilings at ~100 rows, CI ~+/-0.10 against a difference measured at
-  +/-0.045. **What this entry now needs first is a `/label` queue restricted to
-  family members** - an hour, no card - so the labels entry 14 is collecting
-  anyway land where this question can read them. Until then it is blocked on
-  entry 14, not on an afternoon.
+  +/-0.045. The `/label` queue this needed is **built** (2026-09-05):
+  `/label?q=members` is the same § 2c draw and the same questions restricted to
+  `variants.member()`, 331,504 rows to draw from, so the labels entry 14 is
+  collecting anyway can land where this question reads them. It is blocked on
+  entry 14 now, and on nothing else - the arm arrives as those labels do.
 
 **Making the captioners stop naming colours is the wrong end of it.**
 `florence2` and `wd-tagger` are fixed weights - one has task tokens, the other a

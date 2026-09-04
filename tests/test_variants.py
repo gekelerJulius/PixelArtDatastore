@@ -344,3 +344,23 @@ def test_a_family_elects_the_member_that_has_already_been_answered(draw):
     assert db.execute("SELECT rep FROM groups").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM images i WHERE "
                       + variants.not_inherited()).fetchone()[0] == 1
+
+
+def test_member_is_not_the_negation_of_not_inherited(draw):
+    """Entry 17's /label queue asks for family members only, and an unsigned
+    row is not one: it has no family *yet*. `NOT not_inherited()` returns it."""
+    db = connect(":memory:")
+    _img(db, 1, draw("a"))
+    _img(db, 2, draw("b", PAL[[1, 0, 3, 2]]))
+    _img(db, 3, draw("c"))            # left unsigned below
+    db.commit()
+    variants.fill(db, limit=2)
+    variants.group(db)
+    assert db.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL"
+                      ).fetchone()[0] == 1, "row 3 must stay unsigned"
+    members = [r[0] for r in db.execute(
+        "SELECT id FROM images i WHERE " + variants.member())]
+    loose = [r[0] for r in db.execute(
+        "SELECT id FROM images i WHERE NOT " + variants.not_inherited())]
+    assert members == [2]
+    assert 3 in loose and 3 not in members

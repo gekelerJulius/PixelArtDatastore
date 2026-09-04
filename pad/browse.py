@@ -41,6 +41,7 @@ from PIL import Image
 from . import db as dbmod
 from . import ingest
 from . import outliers as out
+from . import variants
 from .align import GATE
 from .dupes import VETO
 
@@ -1216,7 +1217,7 @@ JUDGED = set()
 NOTPIX_QUEUE = 0.0
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def label_queue(mode="subject"):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
@@ -1238,6 +1239,14 @@ def label_queue(mode="subject"):
     scores nothing anyone is arguing about, and the qwen3-vl pass is filling
     that in as it runs. That is a bias towards the slices entry 0 has reached,
     and it is the point.
+
+    mode="members" is the subject queue restricted to non-representative
+    members of a variant family - entry 17's question, which cannot be asked
+    of the ruler as drawn: 102 of the 866 `opus` rows are in a family at all
+    and 5 are members (docs/measured.md § 13d), and manufacturing the arm
+    costs 8.4s a row. It is the same draw and the same questions, so what it
+    collects pools with everything else entry 14 gathers; all it changes is
+    where the labels land.
 
     mode="notpix" is the other queue: worst-scoring first from `stats.notpix`,
     for entry 13. Deliberately *not* the § 2c draw - it is a different question
@@ -1270,6 +1279,7 @@ def label_queue(mode="subject"):
         "                LEFT JOIN ans a ON a.image_id = i.id"
         "                LEFT JOIN seen s ON s.image_id = i.id"
         "               WHERE i.clean_path IS NOT NULL"
+        + ("" if mode != "members" else f" AND {variants.member('i')}") +
         "                 AND (coalesce(a.n, 0) < m.n OR i.human_medium IS NULL"
         # every proposal called wrong and no typed subject is an image with no
         # label at all - the one thing this queue must not leave behind. The
@@ -1775,7 +1785,7 @@ def label_view(mode="subject"):
     # fact the model is forbidden to repeat.
     from .attrs import MEDIA
     media = json.dumps(MEDIA)
-    here = "/label?q=notpix" if mode == "notpix" else "/label"
+    here = "/label" if mode == "subject" else f"/label?q={mode}"
     # `enter` is a second way to say yes; everything else is exactly the key
     # printed on its button.
     keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS}
@@ -1792,6 +1802,7 @@ def label_view(mode="subject"):
     queues = "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
         for u, n in (("/label", "subject ruler"),
+                     ("/label?q=members", "recolour members"),
                      ("/label?q=notpix", "is it pixel art?")))
     body = f"""<div class="filters">
   <span class="f"><span>queue</span><span class="seg">{queues}</span></span>
