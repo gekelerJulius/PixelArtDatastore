@@ -145,6 +145,13 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     the fifth. This is not `attrs.PARALLEL`, which stays 1 for a different
     model (a 35B MoE with its experts on the CPU, where batching bought 32 ->
     38 calls/min).
+
+    Every img/min in this docstring was measured before 2026-09-04, when the
+    endpoint was still auto-fitting its layer split and running a third of them
+    on the CPU; `-ngl 99` there is 85 -> 200 img/min (docs/measured.md 14f), so
+    read the absolute numbers as 2.35x low. The ratios they were measured for
+    still hold - the card is at 95% util now, so 4 in flight is if anything
+    more saturating than it was.
     """
     def one(im):
         # 768, not prepare()'s 2048: this model's vision tokens scale with the
@@ -422,7 +429,7 @@ def spool(db):
 
 
 def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id",
-        redo=False):
+        redo=None):
     """Caption every image this backend hasn't seen yet. Resumable.
 
     The heavy VLMs cost ~5s an image against Florence's ~0.1s, so they will
@@ -440,15 +447,21 @@ def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id",
     # model name and nothing downstream sees a second source appear. Written
     # for the wd-tagger channel-order fix (docs/measured.md § 14d), where every
     # stored row is from an R/B-swapped image.
-    pend = ("" if redo else
-            " AND NOT EXISTS (SELECT 1 FROM captions c"
-            " WHERE c.image_id = i.id AND c.model = ?)"
+    #
+    # Still resumable, and it has to be: this is a 3.3h pass and "already
+    # done" cannot be "has a row" any more. `redo` is that epoch cutoff rather
+    # than a bool - a row captioned after it was written by this re-run - so
+    # restarting with the same number picks up where the last one died. A
+    # cutoff taken from the clock at each start would re-do everything.
+    since = redo if redo else 0
+    pend = (" AND NOT EXISTS (SELECT 1 FROM captions c"
+            " WHERE c.image_id = i.id AND c.model = ? AND c.created_at >= ?)"
             " AND NOT EXISTS (SELECT 1 FROM spool.captions s"
-            " WHERE s.image_id = i.id AND s.model = ?)")
+            " WHERE s.image_id = i.id AND s.model = ? AND s.created_at >= ?)")
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
         + pend + f" ORDER BY {order}" + (f" LIMIT {int(limit)}" if limit else ""),
-        () if redo else (backend, backend),
+        (backend, since, backend, since),
     ).fetchall()
     if not rows:
         return          # nothing pending: don't pay for loading the model to

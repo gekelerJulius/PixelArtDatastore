@@ -280,17 +280,26 @@ def add_caption(p):
     p.add_argument("backend")
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="1", help="SQL filter over the images table")
-    p.add_argument("--redo", action="store_true",
-                   help="re-caption images this backend has already seen")
+    p.add_argument("--redo", nargs="?", type=float, const=-1.0,
+                   help="re-caption images this backend has already seen."
+                        " Takes the epoch cutoff it resumes on: rows captioned"
+                        " after it are already done. Bare --redo prints the one"
+                        " it chose - pass that back to resume the same pass.")
 
 
 def cmd_caption(db, args):
     """Run a captioner over images that lack one."""
     from . import caption
 
+    redo = args.redo
+    if redo == -1.0:
+        redo = time.time()
+    if redo:
+        print(f"redo cutoff {redo:.0f}; resume this pass with --redo {redo:.0f}",
+              flush=True)
     for n, (path, text) in enumerate(
             caption.run(db, args.backend, args.limit, args.where,
-                        redo=args.redo), 1):
+                        redo=redo), 1):
         if n % 25 == 0 or n == 1:
             print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
     print("done")
@@ -518,10 +527,14 @@ def add_bench(p):
     p.add_argument("--set", dest="evalset", default="pixelgpt",
                    help="'gt' (every image with a ground-truth caption,"
                         " 'gt:<source>' for one of them),"
-                        " 'opus' (529 hand-labelled subjects, the only set"
+                        " 'opus' (868 hand-labelled subjects, the only set"
                         " labelled in a captioner's own vocabulary),"
                         " 'pixelgpt', 'lpc', or a directory whose subdirs are"
                         " classes")
+    p.add_argument("--by-source", action="store_true",
+                   help="subj@12 broken down by images.source - entry 0's"
+                        " yardstick. Reads stored captions only, so check the"
+                        " per-source coverage column before trusting a row")
     p.add_argument("--cosine", action="store_true",
                    help="also report R@1/family judged by Qwen3-Embedding."
                         " Off by default: it costs ~1GB of VRAM, so it OOMs"
@@ -532,6 +545,16 @@ def add_bench(p):
 def cmd_bench(db, args):
     """Score embedders/captioners on labelled sprites."""
     from . import bench
+
+    if args.by_source:
+        cols = "".join(f"{m:>12}{'cov':>7}" for m in args.models.split(","))
+        print(f"{'source':24}{'n':>5}{cols}")
+        for src, n, sc in bench.by_source(db, args.models.split(","), args.n,
+                                          source=args.evalset):
+            print(f"{src:24}{n:>5}" + "".join(
+                f"{x:>12.3f}" if i % 2 == 0 else f"{x:>7.2f}"
+                for i, x in enumerate(sc)), flush=True)
+        return
 
     kw = {} if args.kind == "embed" else {"cosine": args.cosine}
     fn = bench.embedders if args.kind == "embed" else bench.captioners

@@ -121,8 +121,12 @@ python -m pad search "a knight holding a shield" --on emb_naflex
 # measure a model instead of guessing
 python -m pad bench embed siglip2,naflex,dinov3 --set ~/Projects/assets
 python -m pad ingest ~/Projects/TheKnownWorld/assets --source kw --gt  # folders
-python -m pad bench caption florence2,qwen3-vl --set opus  # 826 hand-labelled
+python -m pad bench caption florence2,qwen3-vl --set opus  # 868 hand-labelled
                                                            # subjects, no GPU
+python -m pad bench caption florence2,qwen3-vl --set opus -n 1000 --by-source
+                                       # ...and per source, which is the only
+                                       # view that shows the four slices where
+                                       # qwen3-vl loses (docs/measured.md § 2i)
 ```
 
 ## Testing

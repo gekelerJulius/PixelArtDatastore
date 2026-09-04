@@ -29,7 +29,7 @@ promoted entry moves up the file and keeps its number.
 
 ---
 
-## Where this stands (2026-09-03)
+## Where this stands (2026-09-04)
 
 **A quarter of the corpus is a recolour of another row, and `attrs` was paying
 for every one.** The duplicate cosine cannot tell a recolour from a copy - all
@@ -62,6 +62,14 @@ uncorroborated rows: +0.111 [+0.065, +0.155] there against +0.023 [-0.034,
 +0.079] above the line, and largest of all where there is no artist text to
 paraphrase (§ 12b). So the 30 days to cut are on tier >=1, not the 37 on tier 0.
 An abstention was built on the first half of that and reverted on the second.
+
+**A captioner was wrong for the whole corpus and it is cheap to fix today.**
+`wd-tagger` has been fed RGB where the model wants BGR since the stage was
+written - orange fire tagged `blue fire` - and correcting it changes the tag
+set on 97.9% of images, not just its colour words (docs/measured.md § 14d,
+§ 14e). One line in `caption.tagger`; the corpus behind it is 3.3h of card,
+and the facets built on it are 2.7h *because `attrs` has answered 1,171 rows
+of 694k*. Entry 18, and it goes before entry 16 for that reason.
 
 **The binding constraint is LLM throughput, and it is worse than this file
 said.** `attrs` is 693,498 rows at a measured 7.1 calls/min: **68 days**, not
@@ -136,10 +144,13 @@ ahead of its interpolations is worth ~21% on the model we already have. What is
 still borrowed is the 42.2 t/s, which is grammar-free; one `print_timing` line
 settles the exact split and nothing else needs it.
 
-The vision captioner went the other way: it was running at 44% of its rate
-(§ 8), four requests in flight instead of one, and entry 0's slices got
-cheaper. `pxart` and `sprites-5class` are collected and
-`reddit:PixelArt` is **running again**. What it buys entry 8 is now specific
+The vision captioner went the other way, twice: four requests in flight instead
+of one (§ 8), and then `-ngl 99 -c 8192 --cache-ram 0` on its llama-swap entry,
+which was auto-fitting a third of the layers onto the CPU - 85 -> 200 img/min
+for three flags in another repo (§ 14f). Entry 0's slices got cheaper by 5.2x
+in two days, and `reddit:PixelArt` finishes in ~5.6h rather than ~40h. `pxart`
+and `sprites-5class` are collected and `reddit:PixelArt` is **running**. What
+it buys entry 8 is now specific
 rather than a blocker: a third opinion moves the tier boundary to 2 and takes
 tier 0 from 0.244 to 0.191, which is a constant and a re-run, not a
 prerequisite.
@@ -197,103 +208,162 @@ its numerator is unreachable until something crashes again. The capture that
 would make that crash answerable is in place, which is the whole of what can be
 done in advance.
 
-## 14. The ruler is now the limiting instrument, not the models
+**The captioner spent two weeks running a third of itself on the CPU** and
+nothing in this repo could have shown it: the flags are in another project's
+llama-swap config, and the stage's rate looked stable because it *was* stable.
+`-ngl 99 -c 8192 --cache-ram 0` is 85 -> 200 img/min (docs/measured.md § 14f),
+`reddit:PixelArt` finished in 5.6h instead of 40, and entry 0's entire
+remaining backlog is now 7.2h of card. What found it was reading `print_timing`
+next to `nvidia-smi` and noticing 45% utilisation on a stage that owns the
+card. Entry 19 is that same check pointed at `attrs`, and it is now the top of
+this file: `attrs` is 68 days, its endpoint runs a context 32x larger than its
+prompt, and nobody has ever looked at the card while it works.
 
-* **Status quo** — 826 hand-labelled subjects (809 scorable) give a 95% CI of
-  about +/-0.035, which is exactly the size of every difference this list
-  argues about. Two of the last five experiments were re-run for that reason.
-* **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
-  and settle entry 2, entry 4 and the small-sprite half of § 2d, none of which
-  is resolvable today. **Yardstick:** CI width on a paired difference, read
-  from `verdicts` directly rather than estimated by a word match.
-* **Code ready** — yes. `/label` is built, works from a phone, and writes to
-  the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
-  Three defects in it are fixed (2026-09-03): the deck dead-ended on a "queue
-  empty" card whenever it drained faster than `fill()` topped it up - `fill()`
-  never re-rendered - so a queue with 212,201 images pending looked finished; a
-  save that failed was never noticed, because `commit()` dismissed the card
-  before awaiting the write and never read the response, which is how a judged
-  image came round again; and the queue excluded an image on *any* verdict, so
-  a `yes, this is pixel art` from the notpix band took it out of the subject
-  ruler for good.
-* **Time** — human hours, in parallel with everything else here: it is the one
-  task on this list that needs no card, so it costs nothing that any other
-  entry wants.
+**Entry 0 is measured rather than predicted now** (docs/measured.md § 2i). The
+gain is **+0.091 pooled, not +0.131** - the same measurement on a ruler that
+grew from 529 labels to 868, landing at the bottom of the old CI. More useful
+than the smaller number is the per-source table it came from: qwen3-vl *loses*
+on four slices, two of which this file called "tie", and the pooled score was
+hiding them. `pad bench caption ... --by-source` is that table, and the ordering
+it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
+ordering either the image counts or the deltas give on their own.
 
-**The 826 are `gt-opus` captions, not hand-typed ones.** What a person has
-actually judged in `/label` is 73 images and 214 verdicts - the ruler entry 14
-is about is the *set*, and the verdict half of it has barely started. Say which
-is meant when quoting a number here: `bench.verdicts` reads the second, the
-subj@12 arms read the first.
+## 19. Audit the other endpoint's flags the way § 14f audited this one
 
-Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
-every one is measured on the same 826 hand-labelled subjects (809 scorable).
-That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
-difference — which is exactly the size of the effects being argued about. § 9
-is the illustration: at n=200 the small merge model looked indistinguishable
-(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
-five experiments were re-run for this reason.
+* **Status quo** — `attrs` is 7.1 calls/min and 484,753 rows pending, which is
+  the largest single cost on this list by an order of magnitude. Its endpoint,
+  `qwen-daily`, runs `-ngl 99 --n-cpu-moe 36 -c 131072`. Nobody has ever read
+  GPU utilisation or power draw during an `attrs` call.
+* **Improvement** — the sibling model's config was leaving a third of its
+  layers on the CPU for two weeks and cost 2.35x for it (§ 14f); the same
+  question has never been asked here. **The specific suspect is `-c 131072`
+  against a prompt measured at 1110 tokens** (§ 14c). Context trades directly
+  against how many experts fit — the config's own sweep note records 7.3 GB
+  used at 64k against 9.5 GB at 32k — so `--n-cpu-moe 36` was chosen under a
+  context **32x larger than the workload uses**, and at `-c 4096` the winning
+  point of that sweep is very unlikely to still be 36. **Yardstick:** `attrs`
+  calls/min over 200 rows, with `nvidia-smi` util/power and one `print_timing`
+  line read during the run, before and after.
+* **Code ready** — n/a, it is a config edit and a re-sweep.
+  `scripts/sweep-ncpumoe.sh` exists in the locag repo and the config header
+  says to re-run it after any context change — which is exactly what this is.
+  `pad attrs` is resumable, and `util.urlopen_retry`'s two 120s waits cover an
+  endpoint restart mid-pass, so the measurement costs no rows.
+* **Time** — ~1h: a sweep, one config edit, one restart, two 200-row counts.
 
-Labelling scales with a person, not the card, so it is the one improvement that
-costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
-halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
-half of § 2d, none of which is resolvable today.
+**Why this is the best hour on the list.** 68 days is the number every other
+entry here is trying to shrink — entry 16 by 26.6%, entry 8 by cutting rows,
+entry 15 by changing the model. None of them has checked whether the endpoint
+is already giving away a third of the card, which is what the same check found
+on `qwen3-vl` for the cost of reading one `print_timing` line against
+`nvidia-smi`. It also lands *before* entry 18, whose cost includes
+`pad attrs --redo` at 2.7h.
 
-**The tool is built: `pad browse` → `/label`.** One image and one question:
-a single caption ("does this describe it?"), a single wd-tagger tag
-("knight?"), or the class chips — `y`/`n`, or the chip, and the next card is
-up. An image comes back a few cards later carrying a question it has no
-verdict for yet, so every field fills in without any card asking for more than
-one decision. Twelve decisions on one card was the reason a session ended
-early. An image whose every caption you rejected comes back once more asking
-you to type what it is — that typed line is the ground truth, and the queue
-does not release the image until it exists.
+**Two things that do not transfer from § 14f.** `--cache-ram 0` is right for
+the captioner because every request carries a different image and the cache can
+never hit; `attrs` prompts share 363 tokens with the previous prompt (§ 14c),
+so the prompt cache is doing real work here and turning it off would cost.
+And `-ngl 99` is already set — on a MoE the dial that moves weight to the CPU
+is `--n-cpu-moe`, not `-ngl`, and the config says so.
 
-**It works from a phone**, which is the point: labelling is the one task on
-this list that does not need the machine, so it should be doable from the sofa
-while the card is busy. Swipe the image right for yes, left for no, thumb
-buttons for skip/reject/undo.
-`./browse.py 8800 0.0.0.0` for the LAN — read `serve()`'s warning first, it
-serves files by path and has no auth.
+**The general lesson, which is cheap and was not free to learn:** a stage's
+rate means nothing without the card's utilisation beside it. 45% util and 135W
+of a 200W cap on a stage that owns the GPU is not "the model is slow", it is
+work happening somewhere else. Read them together before believing any
+throughput number in this file.
 
-**That changes the ruler as well as its length.** A verdict is per (image,
-caption) and stored in `verdicts`, so a captioner's subject accuracy is now
-read *directly* from a human rather than estimated by `subject_hit`'s word
-match against a written label — which also removes the length effect that
-`BUDGET` exists to control, since a person reading 89 words is not fooled by
-them. `bench.verdicts()` reports it with a CI. Typed subjects go to
-`captions.model='gt-human'` and pool with `gt-opus` in `evalset`, because a
-*future* captioner cannot be scored against verdicts on today's ones.
+## 18. Re-tag the corpus: wd-tagger was fed the wrong channel order
 
-The queue is the § 2c hash draw, round-robin over sources, restricted to
-images with a third caption beyond the two everything has — 89k rows today,
-growing with entry 0's pass. `n` records "not pixel art" as a verdict rather
-than retiring the row, which is the labelled sample entry 13 needs and keeps
-the id and the embedding a precision measurement is computed from.
+* **Status quo** — every one of the 694,666 `wd-tagger` rows was produced from
+  an R/B-swapped image. `SmilingWolf/wd-eva02-large-tagger-v3` was trained
+  through cv2 and its timm port kept BGR; nothing in `pretrained_cfg` says so,
+  so `caption.tagger` handed it RGB. Orange fire tags as `blue fire`, and it is
+  not only colour: on 48 images re-tagged both ways the tag *set* changes on
+  97.9% of them, mean Jaccard 0.614.
+* **Improvement** — the corpus's second opinion stops being wrong on two fifths
+  of its mass. **Yardstick:** entry 12's own numbers re-measured on correct
+  input - subject 0.129 and corroboration 0.520 were both scored on the bug -
+  and `bench.tag_precision` from /label's chips.
+* **Code ready** — yes. The fix is in `caption.tagger`'s `prep` and
+  `pad caption wd-tagger --redo` exists, takes an epoch cutoff and is
+  resumable. Nothing else has to be written.
+* **Time** — ~3.3h of card for the re-tag, then `pad align --redo` over the
+  336,160 scored rows, a delete of `emb_text` (693,807 vectors carry the wrong
+  words), and `pad attrs --redo` at 2.7h. No human hours.
 
-**Yardstick:** CI width on a paired difference — now from `verdicts` directly,
-and from subj@12 for anything that was not on screen. **Cost:** human hours,
-in parallel with everything else on this list.
+**Why it is worth doing before anything else that spends the card.** The blast
+radius is small *only because the merge has barely started*: `attrs` has
+answered 1,171 images of 694k, so redoing the facets is 2.7 hours. Run entry 16
+first and the same bug costs 68 days of merge calls to undo. Nothing else on
+this list gets more expensive by waiting; this does.
+
+**It has to have the card to itself.** eva02-large on the E-cores is 2.5s an
+image - 482 hours - so CPU is not an option, and a load attempt while
+llama-server holds 10.0 GB dies in `.to(DEVICE)` with 29 MiB free. Stop the
+LLM lane, run it, restart.
+
+**Order:**
+
+```bash
+systemctl --user stop pad-pipeline.scope     # and whatever caption job is up
+./gpu-job.sh retag .venv/bin/python -m pad caption wd-tagger --redo   # ~3.3h
+./gpu-job.sh realign .venv/bin/python -m pad align --redo \
+    --where "id IN (SELECT image_id FROM captions WHERE model='wd-tagger')"
+# then: DELETE FROM emb_text WHERE image_id IN (...);  the pipeline rebuilds it
+./gpu-job.sh reattrs .venv/bin/python -m pad attrs --redo   # 1,171 rows, 2.7h
+./run-all.sh
+```
+
+No faster route exists and it was looked for (docs/measured.md § 14e): the
+forward is the whole cost, fused attention, fp16 and `torch.compile` are all
+already on, and preprocessing already feeds ~280 img/s into a stage that eats
+58. The only *exact* row cuts - palettes with `|R-B| <= 8` everywhere (4.54%,
+provably unchanged by the swap) and non-rep `copy` family members (27,336,
+pixel-identical to their rep) - are 8.5% together, 3.33h to 3.05h. Not worth
+the code.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
-* **Status quo** — 96% of the corpus carries florence2 and nothing else.
-  `pxart` and `sprites-5class` are recaptioned; `reddit:PixelArt` is **47,073
-  of 252,866 (18.6%) and not running** — the job was stopped deliberately at
-  01:07 on 2026-09-03, not lost. 205,793 rows left, 30h at the measured
-  113 img/min.
-* **Improvement** — the largest measured gain anywhere on this list: qwen3-vl
-  beats florence2 by **+0.131, CI [+0.086, +0.177]** against a 2-sigma floor of
-  0.041, concentrated in known slices. It also retunes entry 8's tier boundary,
-  taking the corpus from 1% second opinions to 37% - a constant and a re-run,
-  not the prerequisite this file called it. **Yardstick:** subj@12 on the
-  `opus` set, per source, before and after.
-* **Code ready** — yes. Backend written, model configured, `caption.run`
-  resumable (it resumes at 47,073 with no argument but the same `--where`),
-  slices chosen and two of them collected.
-* **Time** — 30h of card to finish the slice, days for the rest, spent a slice
-  at a time and interruptible by construction. It wants the card to itself:
-  restarting it means stopping `pad run` first.
+* **Status quo** — `pxart`, `sprites-5class` and **`reddit:PixelArt`
+  (253,260 rows, 0 pending)** are recaptioned; that last one finished
+  2026-09-04 09:55. Five slices where qwen3-vl wins are still on florence2
+  alone: `reddit:IndieDev` 42,106, `reddit:gamedevscreens` 22,330, `freepixel`
+  14,707, `itch` 6,235, `searx:pixel art` 906.
+* **Improvement** — measured on the finished slice rather than predicted:
+  **+0.113 on `reddit:PixelArt`** (0.451 against florence2's 0.338, subj@12,
+  n=79) and **+0.091 pooled** over the whole 861-row ruler. That is the low end
+  of the +0.131 CI [+0.086, +0.177] this entry was written on, because the
+  ruler grew from 529 labels to 868 - the gain is real and half the size the
+  per-source table below predicted. **Yardstick:** `pad bench caption
+  qwen3-vl,florence2 --set opus -n 1000 --by-source`.
+* **Code ready** — yes, and the yardstick is now a flag rather than a
+  scratchpad script (`bench.by_source`). `caption.run` resumes on the same
+  `--where` with no other argument.
+* **Time** — **7.2h of card for all five remaining slices** at the 200 img/min
+  the endpoint now does (docs/measured.md § 14f): IndieDev 3.5h,
+  gamedevscreens 1.9h, freepixel 1.2h, itch 0.5h, searx 0.1h. It wants the card
+  to itself: stop `pad run` first.
+
+**Run them in this order** — images x measured per-image gain, which is not the
+order of either column alone:
+
+| slice | rows left | gain | hours |
+|---|---|---|---|
+| `reddit:IndieDev` | 42,028 | +0.155 | 3.5 |
+| `reddit:gamedevscreens` | 22,279 | +0.160 | 1.9 |
+| `freepixel` | 14,628 | +0.126 | 1.2 |
+| `itch` | 6,158 | +0.085 | 0.5 |
+| `searx:pixel art` | 857 | +0.154 | 0.1 |
+
+**Four slices where qwen3-vl is *worse*, and none of them should be recaptioned:**
+`searx:things` -0.054, `reddit:PixelArtNSFW` -0.037, `reddit:AnimatedPixelArt`
+-0.018, `pixelgpt` -0.012. This entry's original table called the last two
+"tie"; measured on the full ruler they are small losses, and `searx:things`
+(0.691 against 0.745) is a clear one. `hf:opengameart` stays out for entry 8's
+reason and because both captioners are hopeless there (0.095 against 0.048).
+`hf:lpc-4view` stays out because its 56,581 rows carry richer `dataset`
+captions already, not because qwen3-vl loses - it wins that slice by +0.425,
+the largest gap on the ruler.
 
 The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
 that matches the subject word instead of asking a text embedder, and a 12-word
@@ -420,6 +490,84 @@ small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
 
+## 14. The ruler is now the limiting instrument, not the models
+
+* **Status quo** — 826 hand-labelled subjects (809 scorable) give a 95% CI of
+  about +/-0.035, which is exactly the size of every difference this list
+  argues about. Two of the last five experiments were re-run for that reason.
+* **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
+  and settle entry 2, entry 4 and the small-sprite half of § 2d, none of which
+  is resolvable today. **Yardstick:** CI width on a paired difference, read
+  from `verdicts` directly rather than estimated by a word match.
+* **Code ready** — yes. `/label` is built, works from a phone, and writes to
+  the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
+  Three defects in it are fixed (2026-09-03): the deck dead-ended on a "queue
+  empty" card whenever it drained faster than `fill()` topped it up - `fill()`
+  never re-rendered - so a queue with 212,201 images pending looked finished; a
+  save that failed was never noticed, because `commit()` dismissed the card
+  before awaiting the write and never read the response, which is how a judged
+  image came round again; and the queue excluded an image on *any* verdict, so
+  a `yes, this is pixel art` from the notpix band took it out of the subject
+  ruler for good.
+* **Time** — human hours, in parallel with everything else here: it is the one
+  task on this list that needs no card, so it costs nothing that any other
+  entry wants.
+
+**The 826 are `gt-opus` captions, not hand-typed ones.** What a person has
+actually judged in `/label` is 73 images and 214 verdicts - the ruler entry 14
+is about is the *set*, and the verdict half of it has barely started. Say which
+is meant when quoting a number here: `bench.verdicts` reads the second, the
+subj@12 arms read the first.
+
+Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
+every one is measured on the same 826 hand-labelled subjects (809 scorable).
+That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
+difference — which is exactly the size of the effects being argued about. § 9
+is the illustration: at n=200 the small merge model looked indistinguishable
+(-0.021, CI [-0.086, +0.043]) and at n=809 it was a real loss. Two of the last
+five experiments were re-run for this reason.
+
+Labelling scales with a person, not the card, so it is the one improvement that
+costs no GPU while the corpus passes run. 1,200 more labels (~2,000 total)
+halves the CI to ±0.022 and would settle entry 2, entry 4 and the small-end
+half of § 2d, none of which is resolvable today.
+
+**The tool is built: `pad browse` → `/label`.** One image and one question:
+a single caption ("does this describe it?"), a single wd-tagger tag
+("knight?"), or the class chips — `y`/`n`, or the chip, and the next card is
+up. An image comes back a few cards later carrying a question it has no
+verdict for yet, so every field fills in without any card asking for more than
+one decision. Twelve decisions on one card was the reason a session ended
+early. An image whose every caption you rejected comes back once more asking
+you to type what it is — that typed line is the ground truth, and the queue
+does not release the image until it exists.
+
+**It works from a phone**, which is the point: labelling is the one task on
+this list that does not need the machine, so it should be doable from the sofa
+while the card is busy. Swipe the image right for yes, left for no, thumb
+buttons for skip/reject/undo.
+`./browse.py 8800 0.0.0.0` for the LAN — read `serve()`'s warning first, it
+serves files by path and has no auth.
+
+**That changes the ruler as well as its length.** A verdict is per (image,
+caption) and stored in `verdicts`, so a captioner's subject accuracy is now
+read *directly* from a human rather than estimated by `subject_hit`'s word
+match against a written label — which also removes the length effect that
+`BUDGET` exists to control, since a person reading 89 words is not fooled by
+them. `bench.verdicts()` reports it with a CI. Typed subjects go to
+`captions.model='gt-human'` and pool with `gt-opus` in `evalset`, because a
+*future* captioner cannot be scored against verdicts on today's ones.
+
+The queue is the § 2c hash draw, round-robin over sources, restricted to
+images with a third caption beyond the two everything has — 89k rows today,
+growing with entry 0's pass. `n` records "not pixel art" as a verdict rather
+than retiring the row, which is the labelled sample entry 13 needs and keeps
+the id and the embedding a precision measurement is computed from.
+
+**Yardstick:** CI width on a paired difference — now from `verdicts` directly,
+and from subj@12 for anything that was not on screen. **Cost:** human hours,
+in parallel with everything else on this list.
+
 ## 16. Run `attrs` once per recolour family, not once per image
 
 * **Status quo** — `attrs` is 8.4s a call and 68 days for its 693,498 pending
@@ -434,6 +582,10 @@ nothing about the deployment we have.
   matrix in `/pairs` for whether the classifier that built the families is
   right. At 26.6% the cut is ~18 days, and it composes with both halves of
   entry 8 rather than competing with them.
+* **Blocked on entry 18.** Sharing an answer across a family multiplies
+  whatever the merge read, and until the re-tag has run the merge reads a tag
+  line produced from an R/B-swapped image. Doing 16 first turns a 2.7h repair
+  into a 68-day one.
 * **Code ready** — **built and wired**: `pad variants` (signatures, families,
   representative), `image_facets` + a rebuilt `image_tags`, the
   `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
@@ -976,11 +1128,11 @@ blue are exchanged in everything it has ever been shown, which is where the
 sample is wrong" are floors measured on a handicapped model, and the re-run
 below is no longer optional bookkeeping.
 
-The re-run is `pad caption wd-tagger --redo` (the flag is written; the writes
-are INSERT OR REPLACE, so no new model name appears downstream), then `pad
-align --redo` so the grounding scores match the new text. The `merged` captions
-`attrs` wrote from the old tags stay stale - 68 days to redo, which entry 16's
-family sharing is the only affordable route to.
+**The re-run itself is entry 18** - it is a corpus pass with its own
+follow-ups, not a footnote here. Everything below was measured on tags the
+model produced from an R/B-swapped image, and the tag set changes on 97.9% of
+images once that is fixed, so 0.129 and "half a hand-checked sample is wrong"
+are floors and this entry's yardstick cannot be read until 18 has run.
 
 So: (a) re-run the tagger storing confidences, in a new column, and measure
 precision against the hand-labelled subjects before trusting any threshold;

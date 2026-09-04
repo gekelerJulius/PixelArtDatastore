@@ -47,3 +47,18 @@ def test_agreement_counts_sources_that_name_the_same_thing():
     assert agreement(cand, ["a red pixelated blob"]) == 0
     # the candidate is read to its budget, the others whole
     assert agreement("a sword " + "filler " * 30 + "dragon", ["a dragon"]) == 0
+
+
+def test_by_source_partitions_the_eval_set_and_reports_missing_as_zero(db):
+    """The grouping and the coverage arithmetic, on a model with no captions.
+
+    A model nothing has run scores 0 everywhere at coverage 0 — the trap is the
+    opposite reading, where a missing caption is silently dropped instead of
+    counted as a miss and an unrun model looks competitive on its two rows.
+    """
+    from pad.bench import by_source, evalset
+
+    got = list(by_source(db, ["no-such-captioner"], n=200, source="opus"))
+    assert len(got) > 1, "the opus set spans several sources"
+    assert sum(n for _, n, _ in got) == len(evalset(db, 200, source="opus")[0])
+    assert all(sc == [0.0, 0.0] for _, _, sc in got)

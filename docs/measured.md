@@ -1778,6 +1778,161 @@ the store was produced with the bug** - 694k rows, ~4.3h of card to redo - and
 until they are, any colour word in a `wd-tagger` caption is unreliable, `align`
 and the merge included.
 
+## 14e. What the wd-tagger bug reached, and what the re-run costs (2026-09-03)
+
+**How much actually changes.** 48 images sampled by id, tagged both ways on the
+E-cores (2.5s an image on CPU; the numbers are the model's, not the device's):
+
+* mean Jaccard(old tags, new tags) **0.614**, median 0.600
+* the tag set changes on **97.9%** of images
+* the colour words in it change on **66.7%**
+
+So this is not a colour-word patch on an otherwise sound line: two fifths of the
+tag mass moves. Nothing that read a `wd-tagger` line can keep its answer.
+
+**Who read it.** Counts are live, 2026-09-03.
+
+| consumer | rows carrying the bug | redo |
+|---|---|---|
+| `captions.model='wd-tagger'` | 694,666 (all of them) | `pad caption wd-tagger --redo`, ~3.3h |
+| `align` rows `source='wd-tagger'` | 336,160 scored (the other 358k are simply not reached yet, and cost nothing) | `pad align --redo` over those images |
+| `emb_text` | 693,807 - `run_texts` concatenates every captioner where no `merged` caption exists, and only 1,171 images have one | delete the rows, the pipeline repends (`attrs` already does exactly this at `attrs.py:588`) |
+| `captions.model='merged'` + the facet columns | **1,171** captions, 1,177 images with `style` | `pad attrs --redo`, 1,171 x 8.4s = 2.7h |
+| `image_facets` / `image_tags` | the same 1,177, plus their family members by inheritance | falls out of the `attrs` redo |
+| `verdicts` `tag:%` | 152 verdicts, 104 distinct tags, 13 images | re-ask in /label; they name tags that may not survive |
+| `bench` § 2e numbers - subject 0.129, corroboration 0.520 vs florence2's 0.516 | measured on the bad tags | re-measure after the re-tag |
+
+**Not affected, checked.** `neighbours` reads `artist_text` / `dataset` / the
+title, never the tags (`neighbors.NEIGHBOUR_TEXT`). `finetune`'s pairs are
+`captions.model='dataset'` only - the entry-1 write-up's -0.018 wd-tagger
+regression is a number about the broken tags, not a dependency. Everything on
+the image side - `emb_image`, `emb_naflex`, `notpix`, `dupes`, `variants`,
+`outliers.emb_iso` - never sees a caption. `cap_iso` is over `emb_text` and is
+NULL on every row, so there is nothing to redo there.
+
+**The one piece of luck is the schedule.** `attrs` has answered 1,171 images of
+694k. The same bug found after entry 16's family sharing had run would have
+been 68 days of merge calls to undo; today it is 2.7 hours.
+
+**Speed of the re-tag: there is no lever worth writing.** The forward is the
+whole cost. CPU-side, on the E-cores, one image is 4.8ms to decode and
+NEAREST-upscale (`caption.prepare`) plus 6.4ms to pad and transform, so
+`tmap`'s 3 workers feed ~280 img/s into a stage that consumes 58 - the
+preprocessing hid behind the card long ago and is not what to attack.
+Resize-to-448-then-pad instead of pad-then-resize is 5.4ms against 6.4ms and
+changes the tensor (mean abs 0.0029, max 1.56 in normalised units), which is
+the same trade § 14d's `prep` comment already refused for the same reason.
+On the GPU, `fused_attn` is already True on every block, fp16 and
+`torch.compile` are already on (45 -> 58 img/s), and batch size was measured
+irrelevant above 16.
+
+What is left is cutting rows, and it is small: images whose stored `palette`
+has `|R-B| <= 8` on every colour are *provably* unchanged by the swap (4.54%
+of tagged images), and non-representative members of a `copy` family are
+pixel-identical to their rep so one forward answers both (27,336 rows). Both
+together are **8.50%** of the corpus - 3.33h becomes 3.05h, for a palette scan
+and a copy-out. Not worth the code; the honest plan is one 3.3h pass.
+
+## 14f. The captioner was running a third of it on the CPU (2026-09-04)
+
+`pad caption qwen3-vl` had settled at **85.0 img/min** (340 rows in 240s,
+measured against the live pass). `print_timing` said where it went: prompt eval
+0.2-0.5s at ~1100 tok/s, then **decode at 12.5-17.2 tok/s per slot**, which is
+80-85% of every request. Four slots were busy at every sample, so the client
+was not the bottleneck - but the card was at **45% util and 135W of a 200W
+cap**, and `llama-server` was burning 230% CPU while it generated. A dense 8B
+Q8_0 fully resident on a 4070 (504 GB/s over 8.3GB of weights) should step in
+~17ms; 62ms says a third of the layers were being read out of host RAM.
+
+The cause was the `qwen3-vl` entry in `llama-swap.yaml` deliberately omitting
+`-ngl`, inherited from `qwen-heavy` - where it is right, because that model
+genuinely does not fit. This one does. Three changes, one restart:
+
+* **`-ngl 99`.** llama.cpp's auto-fit was leaving layers on the CPU rather than
+  filling the card.
+* **`-c 16384` -> `-c 8192`.** The log's own `n_tokens = 281-564` per release
+  is the whole request; with `kv_unified` and 4 slots, the other 15.5k of KV
+  was VRAM that layers could have had.
+* **`--cache-ram 0`.** 12,760 of 17,545 requests logged *"making room for
+  prompt cache entry, removing oldest entry"* at 20-36 MiB a time. The cache
+  can never hit here: every request carries a different image, and the slot
+  selector's own `f_sim_best` was 0.29-0.48 - that is the shared prompt text
+  and nothing else.
+
+| | before | after |
+|---|---|---|
+| decode, per slot | 12.5-17.2 tok/s | **35-38 tok/s** |
+| prompt eval | ~1100 tok/s | ~1900 tok/s |
+| GPU util / power | 45% / 135W | **95% / 191W** |
+| prompt-cache evictions | 73% of requests | 0 |
+| **end to end** | **85.0 img/min** | **200.0 img/min** |
+
+800 rows in 240s. **2.35x**, and it took the remaining 67,467 `reddit:PixelArt`
+rows from 13.2h to **5.6h**. Nothing in `pad` changed; the whole of it was
+three flags in another repo. VRAM after: 10.1GB of 12.28GB, no OOM.
+
+The generalisation is the cheap part: **read `print_timing` against the card's
+power draw before believing a rate.** 45% util on a stage that owns the GPU is
+not "the model is slow", it is work happening somewhere else. Both the `-ngl`
+comment and § 2's copy of it were wrong for this model for as long as it has
+been running.
+
+## 2i. What the finished `reddit:PixelArt` pass actually bought (2026-09-04)
+
+The slice is done — 253,260 rows, 0 pending, finished 09:55. Entry 0 predicted
+the win from a 529-label ruler; here it is measured on all 868, per source,
+which is the yardstick that entry named and is now `pad bench caption
+qwen3-vl,florence2 --set opus -n 1000 --by-source`.
+
+| source | n | qwen3-vl | florence2 | delta |
+|---|---|---|---|---|
+| `hf:lpc-4view` | 40 | 0.800 | 0.375 | **+0.425** |
+| `pxart` | 41 | 0.439 | 0.171 | +0.268 |
+| `reddit:gamedevscreens` | 51 | 0.340 | 0.180 | +0.160 |
+| `reddit:IndieDev` | 78 | 0.380 | 0.225 | +0.155 |
+| `searx:pixel art` | 53 | 0.359 | 0.205 | +0.154 |
+| `freepixel` | 80 | 0.468 | 0.342 | +0.126 |
+| `reddit:PixelArt` | 79 | 0.451 | 0.338 | +0.113 |
+| `itch` | 78 | 0.314 | 0.229 | +0.085 |
+| `hf:opengameart` | 36 | 0.095 | 0.048 | +0.047 |
+| `sprites-5class` | 78 | 0.295 | 0.269 | +0.026 |
+| `pixelgpt` | 78 | 0.244 | 0.256 | **-0.012** |
+| `reddit:AnimatedPixelArt` | 58 | 0.309 | 0.327 | **-0.018** |
+| `reddit:PixelArtNSFW` | 55 | 0.321 | 0.358 | **-0.037** |
+| `searx:things` | 56 | 0.691 | 0.745 | **-0.054** |
+| **pooled** | **861** | **0.387** | **0.296** | **+0.091** |
+
+Three things this changes.
+
+**The pooled gain is +0.091, not +0.131.** Both are the same measurement on
+different rulers - § 2c's set has grown from 529 labels to 868 - and +0.091 is
+inside the old CI [+0.086, +0.177], at its bottom. The entry is still the best
+buy on the list; it is worth about two thirds of what the list said, and the
+number to quote from now on is this one, because it rests on 861 scored rows
+rather than 529.
+
+**Four slices go the other way, and averaging hid them.** `searx:things` is a
+clear loss (0.691 against 0.745) and NSFW, AnimatedPixelArt and pixelgpt are
+small ones. Entry 0's original table called pixelgpt and NSFW "tie" from the
+smaller ruler; they are not ties, they are places to leave florence2 alone.
+This is the whole argument for scoring per source: the pooled +0.091 is an
+instruction to recaption everything, and that instruction is wrong for 7,052
+images.
+
+**The best remaining buy is `reddit:IndieDev`, not `hf:opengameart`.**
+opengameart is 350,816 images - 41% of the corpus and by far the largest
+un-recaptioned slice - and it is still not worth running, because at 0.095
+against 0.048 both captioners are failing on it and the *absolute* level is
+what a downstream stage consumes. Ranking by rows x delta puts IndieDev
+(42,028 x 0.155) first and the five winning slices together at **7.2h of card**
+at § 14f's 200 img/min. The whole of entry 0's remaining backlog is now
+smaller than the slice that just finished.
+
+**Coverage caveat.** `--by-source` reads stored captions and does not caption
+what is missing, unlike `bench.captioners`. Coverage was >= 0.94 on every row
+of this table except `hf:opengameart` (0.86), whose 0.095 is therefore ~14% low
+and changes no conclusion. Read that column before trusting a row.
+
 ## 5. How to measure this stuff
 
 Rules that cost a wrong conclusion each.
@@ -1864,10 +2019,11 @@ an `--mmproj`, so the endpoint `attrs` already calls is multimodal. It was
 tested first for that reason and lost on both axes (§2). `qwen3-vl`
 (Qwen3-VL-8B-Instruct, Q8_0 + F16 mmproj, ~10GB in
 `/home/juli/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
-third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — no `-ngl`,
-same reason as `qwen-heavy`: 9.9GB of weights on a 12GB card leaves nothing for
-KV cache and vision activations, so llama.cpp auto-fits the split. Restart that
-service with `systemctl --user restart llama-swap.service`, never `pkill`.
+third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — with
+`-ngl 99 -c 8192 --cache-ram 0`, which is § 14f and worth 2.35x; it ran on
+auto-fit for its first two weeks and that left a third of the layers on the
+CPU. Restart that service with `systemctl --user restart llama-swap.service`,
+never `pkill`.
 `hf download <repo> <fileA> <fileB>` fetches only the last filename — one file
 per invocation, and the skipped one fails silently.
 

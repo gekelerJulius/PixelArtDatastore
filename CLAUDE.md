@@ -26,6 +26,17 @@ let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already
 stored over one that re-reads the files.
 
+**A rate is not a measurement without the card's utilisation beside it.** The
+vision captioner sat at a stable 85 img/min for two weeks while `nvidia-smi`
+said 45% and 135W of a 200W cap — its llama-swap entry was auto-fitting a third
+of the layers onto the CPU. `-ngl 99 -c 8192 --cache-ram 0` was 200 img/min for
+no code at all (docs/measured.md § 14f). A stage that owns the GPU and does not
+saturate it is doing work somewhere else, and a stable number is not evidence
+of a ceiling. The flags live in `/home/juli/Projects/locag/config/llama-swap.yaml`
+for the LLM stages, so a slow stage here can have its cause in another repo:
+read `logs/llama-server.log`'s `print_timing` lines against `nvidia-smi` before
+concluding the model is the limit.
+
 **A duplicate is a relation, not a surplus image.** The cosine cannot tell a
 copy from a recolour from an animation frame - all of them sit at p50 0.98980
 (docs/measured.md § 13) - so nothing decides this by threshold any more.

@@ -74,6 +74,7 @@ because it was the win.
 ponytail: retrieval on labelled slices only. It says nothing about style or
 duplicate-detection quality, which is the one thing DINO is supposed to be for.
 """
+import collections
 import glob
 import itertools
 import json
@@ -352,6 +353,30 @@ def _score(cands, truth, fam, coverage, cosine):
     return ((score_captions(cands, truth, fam) if cosine else ()) +
             (coverage, score_subjects(cands, truth),
              score_subjects(cands, truth, BUDGET)))
+
+
+def by_source(db, models, n=EVAL_N, source="opus"):
+    """subj@12 per source, which is entry 0's yardstick and not the pooled one.
+
+    The pooled score hides the shape of the answer: qwen3-vl is +0.43 on
+    `hf:lpc-4view` and -0.05 on `searx:things`, and averaging those says to
+    recaption a slice where the model is worse. Reads stored captions only -
+    unlike captioners(), it will not caption what is missing, so `coverage`
+    is reported per source and a low one is a reason to distrust the row.
+    """
+    ids, _, truth, lab, _ = evalset(db, n, source=source)
+    got = {m: dict(db.execute(
+        "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
+        f" ({','.join(map(str, ids))})", (m,))) for m in models}
+    idx = collections.defaultdict(list)
+    for k, s in enumerate(lab):
+        idx[s].append(k)
+    for src, ks in sorted(idx.items(), key=lambda kv: -len(kv[1])):
+        cands = {m: [got[m].get(ids[k], "") for k in ks] for m in models}
+        tr = [truth[k] for k in ks]
+        yield src, len(ks), [x for m in models for x in
+                             (score_subjects(cands[m], tr, BUDGET),
+                              sum(map(bool, cands[m])) / len(ks))]
 
 
 def embedders(db, names, n=EVAL_N, k=10, source="pixelgpt"):
