@@ -9,6 +9,7 @@ import collections
 import contextlib
 import io
 import json
+import os
 import sqlite3
 import time
 import urllib.request
@@ -40,7 +41,8 @@ PROMPT = (
     "icon or a symbol, say so."
 )
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
-PARALLEL = 4          # llama-swap concurrencyLimit on qwen3-vl; the 5th 429s
+# llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
+PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
 MIN_PX = 384          # VLM vision encoders see mush below this
 MAX_PX = 2048         # ...and nothing above this survives the 384px resize
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -138,20 +140,26 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     `enable_thinking` off, or Qwen spends the whole budget thinking and returns
     an empty string with no error - which looks exactly like a working run.
 
-    Four requests in flight, not one: measured on 32 pxart images, 46.3 img/min
+    Six requests in flight, not one: measured on 32 pxart images, 46.3 img/min
     at 1, 70.3 at 2, 105.6 at 4 - 2.3x, and it turns the pxart slice from ~1.9h
-    into ~50m and reddit:PixelArt from ~108h into ~40h. Four is a hard ceiling,
-    not a tuning choice: llama-swap's `concurrencyLimit: 4` on this model 429s
-    the fifth. This is not `attrs.PARALLEL`, which stays 1 for a different
-    model (a 35B MoE with its experts on the CPU, where batching bought 32 ->
-    38 calls/min).
+    into ~50m and reddit:PixelArt from ~108h into ~40h. The ceiling is
+    llama-swap's `concurrencyLimit` on this model, which 429s the surplus in
+    5ms rather than queueing it, so this constant and that number move together
+    and neither may lead. It is the same constant as `attrs.PARALLEL` now, and
+    for a reason: both stages talk to one resident model, which is what stops
+    the pipeline swapping the card's contents every time it alternates lanes.
+
+    Six and not eight, and it was the image path that decided it: `-np 8` ran
+    480 rows of `attrs` text and then segfaulted the server on the first
+    captioner request. Six holds a 1500-image soak at 184.3 img/min against
+    155.5 at four, on the same reddit:IndieDev rows (docs/measured.md § 14g).
 
     Every img/min in this docstring was measured before 2026-09-04, when the
     endpoint was still auto-fitting its layer split and running a third of them
     on the CPU; `-ngl 99` there is 85 -> 200 img/min (docs/measured.md 14f), so
     read the absolute numbers as 2.35x low. The ratios they were measured for
-    still hold - the card is at 95% util now, so 4 in flight is if anything
-    more saturating than it was.
+    still hold - the card is at 92% util now, so six in flight is if anything
+    more saturating than four was.
     """
     def one(im):
         # 768, not prepare()'s 2048: this model's vision tokens scale with the

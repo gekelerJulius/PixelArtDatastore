@@ -35,7 +35,21 @@ saturate it is doing work somewhere else, and a stable number is not evidence
 of a ceiling. The flags live in `/home/juli/Projects/locag/config/llama-swap.yaml`
 for the LLM stages, so a slow stage here can have its cause in another repo:
 read `logs/llama-server.log`'s `print_timing` lines against `nvidia-smi` before
-concluding the model is the limit.
+concluding the model is the limit. That check found the same thing again on the
+merge endpoint and it was worth 9.2x (§ 14g) - but note *which* half of entry 19
+was right: reading the card was right, and the fix the entry confidently
+proposed (`--n-cpu-moe`, which only moves decode) would have been 1.6x at best.
+
+**One llama-swap entry now serves three stages, so bench a config change on
+every path it touches.** `caption`, `attrs` and `artist-focus` all talk to
+`qwen3-vl`, which is deliberate - it is what stops the pipeline swapping the
+card's contents every time the scheduler alternates lanes. It also means a
+config that measures faster can be broken: `-np 8` ran **480 rows of `attrs`
+text with no error and segfaulted the server the first request that carried an
+image** (§ 14g). Text is not a proxy for the vision path, a 200-image run is not
+a soak, and `concurrencyLimit`, `-np`, `attrs.PARALLEL` and `caption.PARALLEL`
+are one number written in four places - llama-swap 429s the surplus in 5ms
+rather than queueing it, so a client that leads the server just fails.
 
 **A duplicate is a relation, not a surplus image.** The cosine cannot tell a
 copy from a recolour from an animation frame - all of them sit at p50 0.98980

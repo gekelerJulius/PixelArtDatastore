@@ -31,6 +31,40 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-04)
 
+**`attrs` is 5.4 days, not 68, and no row was cut and no quality was
+spent** (2026-09-04, docs/measured.md § 14g). Entry 19 said to read
+`print_timing` against `nvidia-smi` during an `attrs` call because nobody ever
+had; the card was at **30-36% util and 70W of a 200W cap**. `qwen-daily` keeps
+its expert FFNs in system RAM, and that costs prefill far more than it costs
+decode - 345 tok/s against the 3949 the same prompt gets on a model that fits.
+Moving the stage to `qwen3-vl`, the 8B the captioner already has resident, at
+six requests in flight is **6.79 -> 62.25 calls/min, 9.2x**, at **subj@12 0.463
+against 0.434**: the yardstick this file scores by says the small model is not
+worse. Qwen3.5-9B and gemma-4-12B were downloaded and measured too and both
+lose; `Qwen3.8-Flash-Next` and `GLM-5.3-Flash` do not fit and were ruled out on
+arithmetic before downloading.
+
+Three things came free with it, and one nearly went wrong. `caption` and
+`artist-focus` now share that resident model, so the pipeline stops swapping
+26GB and 9GB in and out every time it alternates LLM lanes; the captioner
+gained **19%** (155.5 -> 184.3 img/min) because its `concurrencyLimit: 4`
+ceiling moved. What nearly went wrong is the lesson: **`-np 8` measured fastest,
+ran 480 rows of `attrs` clean, and segfaulted the server the first time the
+captioner sent it an image.** One entry serves three stages, so a config is only
+as good as the path it was not benchmarked on. `-np 6` holds a 1500-image soak.
+
+**Entry 19's own proposal was wrong, and that is the more useful half.** It
+said to re-sweep `--n-cpu-moe` at a smaller context. That dial only moves
+decode, which was 5.5s of the 8.8: even a doubling would have been 1.6x, and
+the entry would have "succeeded" while leaving 9.2x on the table. The check it
+prescribed - read the card while the stage runs - was right; the fix it guessed
+at was not, and the guess was written with more confidence than the check.
+
+**That re-sorts this file more than any single entry does.** Entries 8, 15 and
+16 all existed to shrink 68 days. Entry 15's thesis is collected. Entry 8 fell
+from third to sixteenth without a line of its code being written: its trade was
+"cut the facets on 313,614 rows to save 27.5 days" and is now "to save 3.1".
+
 **A quarter of the corpus is a recolour of another row, and `attrs` was paying
 for every one.** The duplicate cosine cannot tell a recolour from a copy - all
 four relations sit at cos p50 0.98980 - but a palette bijection can be *proved*,
@@ -71,9 +105,9 @@ set on 97.9% of images, not just its colour words (docs/measured.md § 14d,
 and the facets built on it are 2.7h *because `attrs` has answered 1,171 rows
 of 694k*. Entry 18, and it goes before entry 16 for that reason.
 
-**The binding constraint is LLM throughput, and it is worse than this file
-said.** `attrs` is 693,498 rows at a measured 7.1 calls/min: **68 days**, not
-two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
+**The binding constraint *was* LLM throughput** (superseded above, kept because
+the entries below still cite it). `attrs` was 693,498 rows at a measured 7.1
+calls/min: **68 days**, not two weeks (docs/measured.md § 9). Entry 3's escape - a small model to write the
 same JSON - is now ruled out on the full `opus` set: `qwen3:1.7b` is 8.2x the
 rate and -0.040 subject accuracy, CI [-0.074, -0.006], with 2% of rows
 unparseable, and routing by source agreement does not find a stratum where it
@@ -228,50 +262,6 @@ hiding them. `pad bench caption ... --by-source` is that table, and the ordering
 it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
 ordering either the image counts or the deltas give on their own.
 
-## 19. Audit the other endpoint's flags the way § 14f audited this one
-
-* **Status quo** — `attrs` is 7.1 calls/min and 484,753 rows pending, which is
-  the largest single cost on this list by an order of magnitude. Its endpoint,
-  `qwen-daily`, runs `-ngl 99 --n-cpu-moe 36 -c 131072`. Nobody has ever read
-  GPU utilisation or power draw during an `attrs` call.
-* **Improvement** — the sibling model's config was leaving a third of its
-  layers on the CPU for two weeks and cost 2.35x for it (§ 14f); the same
-  question has never been asked here. **The specific suspect is `-c 131072`
-  against a prompt measured at 1110 tokens** (§ 14c). Context trades directly
-  against how many experts fit — the config's own sweep note records 7.3 GB
-  used at 64k against 9.5 GB at 32k — so `--n-cpu-moe 36` was chosen under a
-  context **32x larger than the workload uses**, and at `-c 4096` the winning
-  point of that sweep is very unlikely to still be 36. **Yardstick:** `attrs`
-  calls/min over 200 rows, with `nvidia-smi` util/power and one `print_timing`
-  line read during the run, before and after.
-* **Code ready** — n/a, it is a config edit and a re-sweep.
-  `scripts/sweep-ncpumoe.sh` exists in the locag repo and the config header
-  says to re-run it after any context change — which is exactly what this is.
-  `pad attrs` is resumable, and `util.urlopen_retry`'s two 120s waits cover an
-  endpoint restart mid-pass, so the measurement costs no rows.
-* **Time** — ~1h: a sweep, one config edit, one restart, two 200-row counts.
-
-**Why this is the best hour on the list.** 68 days is the number every other
-entry here is trying to shrink — entry 16 by 26.6%, entry 8 by cutting rows,
-entry 15 by changing the model. None of them has checked whether the endpoint
-is already giving away a third of the card, which is what the same check found
-on `qwen3-vl` for the cost of reading one `print_timing` line against
-`nvidia-smi`. It also lands *before* entry 18, whose cost includes
-`pad attrs --redo` at 2.7h.
-
-**Two things that do not transfer from § 14f.** `--cache-ram 0` is right for
-the captioner because every request carries a different image and the cache can
-never hit; `attrs` prompts share 363 tokens with the previous prompt (§ 14c),
-so the prompt cache is doing real work here and turning it off would cost.
-And `-ngl 99` is already set — on a MoE the dial that moves weight to the CPU
-is `--n-cpu-moe`, not `-ngl`, and the config says so.
-
-**The general lesson, which is cheap and was not free to learn:** a stage's
-rate means nothing without the card's utilisation beside it. 45% util and 135W
-of a 200W cap on a stage that owns the GPU is not "the model is slow", it is
-work happening somewhere else. Read them together before believing any
-throughput number in this file.
-
 ## 18. Re-tag the corpus: wd-tagger was fed the wrong channel order
 
 * **Status quo** — every one of the 694,666 `wd-tagger` rows was produced from
@@ -339,10 +329,14 @@ the code.
 * **Code ready** — yes, and the yardstick is now a flag rather than a
   scratchpad script (`bench.by_source`). `caption.run` resumes on the same
   `--where` with no other argument.
-* **Time** — **7.2h of card for all five remaining slices** at the 200 img/min
-  the endpoint now does (docs/measured.md § 14f): IndieDev 3.5h,
-  gamedevscreens 1.9h, freepixel 1.2h, itch 0.5h, searx 0.1h. It wants the card
-  to itself: stop `pad run` first.
+* **Time** — **~7.8h of card for all five remaining slices** at **184.3
+  img/min**, which is what `reddit:IndieDev` itself measures at six requests in
+  flight (docs/measured.md § 14g): IndieDev 3.8h, gamedevscreens 2.0h,
+  freepixel 1.3h, itch 0.6h, searx 0.1h. That is *more* hours than this entry
+  said at "7.2h and 200 img/min" and the stage is *faster*: 200 was § 14f's
+  `pxart` rate, and these slices carry bigger images - the same rows did 155.5
+  img/min before `-np 6`. ~1,700 IndieDev rows are already done, as the soak
+  that proved the config. It wants the card to itself: stop `pad run` first.
 
 **Run them in this order** — images x measured per-image gain, which is not the
 order of either column alone:
@@ -489,6 +483,31 @@ big end (joycaption over florence2 by +0.068, CI [+0.021, +0.117]) while the
 small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
 untested against the new ruler, but it measured the ollama Q4 path, so it says
 nothing about the deployment we have.
+
+## 20. `attrs.unload()` now evicts a model the next stage wants
+
+* **Status quo** — `attrs.unload()` asks llama-swap to drop the merge model at
+  the end of every chunk, and the docstring's reason was sound when it was
+  written: it held ~9GB that the *next* stage wanted for SigLIP2. As of
+  docs/measured.md § 14g `attrs`, `artist-focus` and `caption` are all the same
+  resident `qwen3-vl`, so when the scheduler's next pick is another LLM stage
+  the unload buys nothing and costs a ~9GB reload.
+* **Improvement** — unload only when the next stage is not one of
+  `pipeline.LLM_ONLY` plus `caption`. At 62.25 calls/min a 256-row chunk is
+  4.1 minutes, so this fires ~15x an hour during an `attrs` pass; a reload is
+  ~8s, so the ceiling is ~3% of the stage. Small, and it is three lines.
+  **Yardstick:** wall time for 8 consecutive scheduler steps with the LLM
+  stages backlogged, before and after; the reload shows up in
+  `logs/llama-server.log` as a `load_model: loading model` line per chunk, so
+  the count is the cheap check.
+* **Code ready** — no. `attrs.run`'s `finally: unload()` does not know what
+  runs next, so the decision belongs to the scheduler, not the stage.
+* **Time** — under an hour including the measurement.
+
+**Do not just delete the unload.** It exists because the GPU lane's SigLIP2
+stages sat behind `pipeline.gpu_busy` waiting for llama-swap's own idle timeout,
+which is five minutes of nothing per chunk. The fix is to make it conditional,
+not to remove it.
 
 ## 14. The ruler is now the limiting instrument, not the models
 
@@ -644,16 +663,16 @@ pending stayed at 484,593.
   decode is compute-bound on 8 P-cores and no amount of batching buys a
   multiple - which is what `-np 8`'s measured 32 -> 38 calls/min was telling
   us before it crashed.
-* **Improvement** — the lever is now specific rather than hopeful: **a model
-  that fits in 12GB, served with continuous batching, is the only shape that
-  buys a multiple**, and `qwen-daily` cannot be given one by any serving
-  change. § 12b sets the bar it has to clear - on tier 0 the 35B merge beats
-  the best single caption by +0.111 [+0.065, +0.155], so a cheaper arm has to
-  reconcile, not just paraphrase. **Yardstick:** subj@12 on the `opus` set,
-  paired against 0.414, at a calls/min **measured under concurrency** - § 9's
-  rates were batch-1 and understate a resident model by whatever batching
-  gives. The § 9 design otherwise: `attrs.run` per arm over the same ids with
-  `blind=True`, bootstrapped.
+* **Improvement** — **the headline of this entry is collected** (§ 14g). "A
+  model that fits in 12GB, served with batching, is the only shape that buys a
+  multiple" was right: `qwen3-vl` resident at six in flight is 6.79 -> 62.25
+  calls/min, **9.2x**, at subj@12 0.463 against 0.434. What is left is the arm
+  that was never about the model - the schema-constrained decode - and it is
+  now the *large* half of a much smaller call: 0.96s a row, roughly 0.2s of
+  prefill against ~0.7s of decode, so removing the grammar entirely ceilings at
+  about 1.4x, or **~1.5 days of the 5.4**. **Yardstick:** unchanged - subj@12
+  on the `opus` set with `attrs.run(blind=True)` over the same ids, against
+  0.463 now rather than 0.414.
 * **Code ready** — partial, and better than it looks. `attrs.ask` needs **no
   edit at all** for vLLM: `response_format: json_schema` is the same field over
   the OpenAI route, so an arm is `PAD_LLM` pointed at another port. The harness
@@ -667,13 +686,20 @@ pending stayed at 484,593.
   uncorroborated rows, which are the ones that keep the call, not on all 694k.
   **Arm 5 is a prompt edit and costs no card at all.**
 
-**Why this now sits above entry 8.** Entry 8 buys 30 days by cutting rows, and
-costs the facets on 313,614 of them. Entry 15 buys a *multiple* on whatever
-rows remain, and costs nothing but card. The two compose, but the order
-matters: if the merge call goes 5x, entry 8's 30 days becomes 6, and paying a
-quality price for 6 days is a different decision than paying it for 30. Entry
-15's gating step is 15 minutes; entry 8 is hours of build plus an unanswered
-facet question. Measure the exchange rate before spending the quality.
+**This entry outranked entry 8 on exactly the argument that then played out.**
+The claim was: measure the exchange rate before spending the quality, because
+if the merge goes 5x then entry 8's 30 days becomes 6 and the trade changes.
+It went 9.2x, entry 8's 27.5 days became 3.1, and entry 8 fell to the bottom of
+this file without a line of its code being written (§ 14g). Recorded because
+the *order* was the whole value - both entries were sound, and doing them in
+the other order would have spent the facets on 313,614 rows to buy something a
+config change gave away for free.
+
+**What is stale below this line.** Arms 1 and 2 named vLLM, AWQ weights and a
+new server unit; none of that is needed, because llama.cpp with the model
+resident and `-np 6` was the multiple. § 14c's "prefill-bound" framing is also
+wrong and § 14g corrects it - the call was 59% decode, not 63% prefill. Read
+the arms below for arm 3/5 only, which is the schema split and a prompt edit.
 
 Entry 3 asked whether a *smaller model* could write the merge and the answer is
 no (§ 9). It never asked the other half: **what the call is actually paying
@@ -789,67 +815,6 @@ The prefix-caching note in § 14 turned into arm 3 above rather than a caveat.
 The cacheable run today is 363 tokens where 612 of literal instruction is
 available, purely because `{artist_rule}` and `{sources}` sit in front of the
 largest fixed block - and 249 tokens of prefill at 141 tok/s is 1.77s a row.
-
-## 8. Cut the 68 days on the rows where the merge does nothing
-
-* **Status quo** — `attrs` runs on all 693,498 rows at 8.4s: 68 days. The tier
-  rule is measured (docs/measured.md § 12) and says the top-ranked caption names
-  the subject 0.244 uncorroborated against 0.513 corroborated, corpus-wide
-  381,068 rows (54.9%) below the line.
-* **Improvement** — **on tier >=1 the merge is a no-op**: +0.023 [-0.034,
-  +0.079] over simply taking the top-ranked caption, against +0.111 [+0.065,
-  +0.155] on tier 0 (§ 12b). Measured on the rows `attrs` actually still owes
-  rather than on the corpus (§ 12c), the cut is **280,954 rows of 484,593
-  (58.0%), 27.5 days of the 47.4 that are left**, by writing the top caption
-  verbatim where nothing needs reconciling. **Yardstick:** subj@12 on the
-  `opus` set for the rows that skip the call, against 0.543, plus what the
-  facets on those rows are worth — they are the half that is actually lost.
-* **Code ready** — partial, and one piece of it arrived for free: the tier is
-  one `bench.agreement` call on the captions `attrs.build_prompt` already holds
-  (module level since 2026-09-03, so it is callable from a scorer). The skip is
-  a predicate in `pipeline.STAGES` and a cheap writer for the skipped rows, and
-  neither is written.
-* **Time** — hours to build, and the facet question first. It sits below entry
-  15 as of 2026-09-03: 27.5 days is still the largest saving *by row count*, but
-  entry 15 can multiply the rate on the rows that remain, and § 14c has now
-  priced part of that multiple without spending any card. Cutting quality to
-  save 27 days and cutting it to save 6 are different trades, and only one of
-  them has been priced.
-
-Coverage is not the goal; honest conditioning is. An image whose subject cannot
-be determined is still useful — size, palette, colour count, medium and
-perspective are reliable — and forcing a subject onto it poisons the training
-condition.
-
-**This entry proposed the cut backwards for two days, and § 12b caught it.** The
-plan was to skip `attrs` on the 381,068 uncorroborated rows: 37 days, and every
-one of them a row where the merge is the only thing that works. Measured on the
-hand-labelled subjects, the merged caption beats the best single caption by
-+0.111 on tier 0 and by +0.023 — CI through zero — on tier >=1. The obvious
-confound is the wrong way round too: the tier-0 lift is *largest* on the 99 rows
-with no artist text at all (+0.202 [+0.101, +0.303]), so it is reconciliation
-doing the work, not the artist's words being pasted through.
-
-**The abstention was built and reverted, and the numbers to re-add it are in
-§ 12b.** `attrs.COMMIT` / `attrs.ABSTAIN` chosen per image cost three lines and
-one `bench.agreement` call. It was reverted because its case — "a subject that
-is wrong three times in four" — is measured on the wrong caption: after the
-merge it is wrong twice in three (0.353, not 0.244), and abstaining destroys
-that 0.353 across 55% of the corpus. Whether a missing subject beats a
-two-in-three-wrong one is a decision about the training conditioning, and
-nothing here has measured what a wrong subject costs a generator. It is a
-judgement to take deliberately, not a threshold to tune.
-
-**Before the skip, the facets.** Skipping the call loses every facet on those
-rows, and § 12b says most of them were never carrying anything: `time_of_day`
-is an escape hatch on 96.2% of tier-0 rows and 95.6% of tier >=1, `setting` on
-95.6% / 92.8%, `scenery` empty on 84.8%. What is really at stake is `medium`,
-`perspective` and `style` — three fields, two of which a cheaper pass could
-plausibly write. Measure that, then cut.
-
-**When entry 0's coverage lands**, re-run the § 12 table: a third opinion moves
-the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
-re-run.
 
 ## 17. Can the merged caption be shared too? The test has five rows
 
@@ -1340,6 +1305,69 @@ fine-tune Florence-2 on them. Deliberately second: filtering with an
 out-of-domain judge would bake today's errors into the next model. Each round
 is measurable on a held-out GT slice.
 
+## 8. Cut the 5.4 days on the rows where the merge does nothing
+
+* **Status quo** — `attrs` runs on 484,753 pending rows at 0.96s: **5.4 days,
+  not 68** (docs/measured.md § 14g). The tier rule is measured (§ 12) and says
+  the top-ranked caption names the subject 0.244 uncorroborated against 0.513
+  corroborated, corpus-wide 381,068 rows (54.9%) below the line.
+* **Improvement** — **on tier >=1 the merge is a no-op**: +0.023 [-0.034,
+  +0.079] over simply taking the top-ranked caption, against +0.111 [+0.065,
+  +0.155] on tier 0 (§ 12b). Measured on the rows `attrs` actually still owes
+  rather than on the corpus (§ 12c), the cut is **280,954 rows of 484,593
+  (58.0%)** - which was 27.5 days of 47.4 and is now **3.1 days of 5.4** - by
+  writing the top caption verbatim where nothing needs reconciling. **Yardstick:** subj@12 on the
+  `opus` set for the rows that skip the call, against 0.543, plus what the
+  facets on those rows are worth — they are the half that is actually lost.
+* **Code ready** — partial, and one piece of it arrived for free: the tier is
+  one `bench.agreement` call on the captions `attrs.build_prompt` already holds
+  (module level since 2026-09-03, so it is callable from a scorer). The skip is
+  a predicate in `pipeline.STAGES` and a cheap writer for the skipped rows, and
+  neither is written.
+* **Time** — hours to build, and the facet question first. **The exchange rate
+  entry 15 was supposed to price has now been paid in full, and it demoted this
+  entry rather than promoting it** (§ 14g): the merge went 9.2x, so the trade
+  is no longer "cut the facets on 313,614 rows to save 27 days", it is "cut them
+  to save **3.1**". A quality price that was arguably worth a month is hard to
+  justify for three days, and this entry should probably be closed rather than
+  built - but the facet question it turns on has still never been measured, and
+  that measurement is what would close it honestly.
+
+Coverage is not the goal; honest conditioning is. An image whose subject cannot
+be determined is still useful — size, palette, colour count, medium and
+perspective are reliable — and forcing a subject onto it poisons the training
+condition.
+
+**This entry proposed the cut backwards for two days, and § 12b caught it.** The
+plan was to skip `attrs` on the 381,068 uncorroborated rows: 37 days, and every
+one of them a row where the merge is the only thing that works. Measured on the
+hand-labelled subjects, the merged caption beats the best single caption by
++0.111 on tier 0 and by +0.023 — CI through zero — on tier >=1. The obvious
+confound is the wrong way round too: the tier-0 lift is *largest* on the 99 rows
+with no artist text at all (+0.202 [+0.101, +0.303]), so it is reconciliation
+doing the work, not the artist's words being pasted through.
+
+**The abstention was built and reverted, and the numbers to re-add it are in
+§ 12b.** `attrs.COMMIT` / `attrs.ABSTAIN` chosen per image cost three lines and
+one `bench.agreement` call. It was reverted because its case — "a subject that
+is wrong three times in four" — is measured on the wrong caption: after the
+merge it is wrong twice in three (0.353, not 0.244), and abstaining destroys
+that 0.353 across 55% of the corpus. Whether a missing subject beats a
+two-in-three-wrong one is a decision about the training conditioning, and
+nothing here has measured what a wrong subject costs a generator. It is a
+judgement to take deliberately, not a threshold to tune.
+
+**Before the skip, the facets.** Skipping the call loses every facet on those
+rows, and § 12b says most of them were never carrying anything: `time_of_day`
+is an escape hatch on 96.2% of tier-0 rows and 95.6% of tier >=1, `setting` on
+95.6% / 92.8%, `scenery` empty on 84.8%. What is really at stake is `medium`,
+`perspective` and `style` — three fields, two of which a cheaper pass could
+plausibly write. Measure that, then cut.
+
+**When entry 0's coverage lands**, re-run the § 12 table: a third opinion moves
+the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
+re-run.
+
 ## 9. The abort has no repro any more, and the report waits on one
 
 * **Status quo** — the crash is routed around (`raw_text` de-duplicates,
@@ -1367,6 +1395,30 @@ next upstream death arrives with the stderr attached; keep the prompt that
 caused it. `attrs._ask` and `caption.llamaswap` both go through
 `util.urlopen_retry` now, so a death is survivable while it is being recorded.
 That is the only thing standing between this entry and a filable report.
+
+## 21. `qwen-daily` still has § 14f's bug, and nothing in the pipeline notices
+
+* **Status quo** — no pipeline stage uses `qwen-daily` any more (§ 14g moved
+  the last one), but it is still the interactive daily driver, and the § 14g
+  baseline caught it doing exactly what § 14f caught the captioner doing:
+  `making room for prompt cache entry, removing oldest entry (size = 206.839
+  MiB)`, then reprocessing all 1290 prompt tokens of a request whose first ~600
+  are invariant.
+* **Improvement** — `--cache-ram 0`, or a large enough cache to stop thrashing;
+  and `-c 131072` against a workload that never exceeded 1896 tokens is the
+  same "context 32x the prompt" this file used to call entry 19's suspect, now
+  with a measured prompt distribution behind it (p50 281, p99 1643, max 1896
+  over 20,000 releases). **Yardstick:** prompt eval tok/s off one
+  `print_timing` line before and after; the § 14g baseline of 345 tok/s is the
+  number to beat.
+* **Code ready** — n/a, a config edit in another repo.
+* **Time** — ~20 minutes, and it buys **no pipeline throughput at all**. It is
+  here so the finding is not lost, and it is last for that reason.
+
+**Why this is not entry 19 again.** Entry 19 was worth an hour because `attrs`
+was 68 days and ran on this endpoint. It does not any more, so the same fix on
+the same endpoint is now worth an interactive session's latency and nothing
+else. The measurement that mattered has been made; this is the leftover.
 
 ## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
 

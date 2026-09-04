@@ -303,19 +303,28 @@ def source_text(row):
 # llama-swap in front of llama.cpp, OpenAI-compatible. "qwen-heavy"
 # (Qwen3.8-27B) is also served there and is deliberately not the default.
 LLM = os.environ.get("PAD_LLM", "http://127.0.0.1:8090/v1")
-MODEL = os.environ.get("PAD_LLM_MODEL", "qwen-daily")
-# In-flight requests to llama.cpp. ONE, measured, and not for want of trying:
-#   - the server serialises anyway unless it is started with `-np`, and
-#     llama-swap answers 429 in 5ms rather than queueing the surplus;
-#   - with `-np 8` it does run them together, and gains 32 -> 38 calls/min. The
-#     experts live in system RAM (--n-cpu-moe 36), so eight concurrent requests
-#     are eight times the work for the same 8 P-cores; batching amortises a
-#     memory read, and this is compute-bound;
-#   - and that build then dies. `-np 8`, and `-c 8192` at any -np, both abort
-#     with "CUDA error: an illegal memory access" two requests in. An unattended
-#     multi-day run is worth more than 18%.
-# Raise it only against a server that has the slots and has been left running.
-PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 1))
+# The captioner's model, not a 35B: `qwen-daily` kept the expert FFNs in system
+# RAM (--n-cpu-moe 36) and prefilled this 1290-token prompt at 345 tok/s, where
+# a model that fits the card prefills at 3949 - **6.79 against 62.25 calls/min**
+# end to end, and subj@12 0.434 against 0.463 on 400 hand-labelled rows, i.e. no
+# accuracy paid for 9.2x (docs/measured.md § 14g). It is also the model
+# `caption` already has resident, so the pipeline stops swapping 26GB and 9GB in
+# and out of the card every time it alternates lanes; `focus` below reads this
+# same constant, which is why artist-focus moved with it.
+MODEL = os.environ.get("PAD_LLM_MODEL", "qwen3-vl")
+# In-flight requests. SIX, matched to `-np 6` and `concurrencyLimit: 6` on the
+# llama-swap entry - llama-swap 429s the surplus in 5ms instead of queueing it,
+# so this must never exceed it. 19.6 calls/min at one request in flight, 53.6 at
+# four, 62.3 here; per-slot decode falls 50 -> 38 -> 33 tok/s over that, so most
+# of the aggregate is already collected by six.
+#
+# Six and not eight, and the reason is not this stage. `-np 8` ran 480 rows of
+# text here without complaint and then **segfaulted the server** the moment the
+# captioner sent it an image - same entry, same process, because `attrs` and
+# `caption` deliberately share one resident model. Six survives a 1500-image
+# soak. The boundary is somewhere between the two and is not simply VRAM: 8
+# crashed at 11617 MiB and 6 is stable at 11572 (docs/measured.md § 14g).
+PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
 
 
 def unload(host=LLM):
