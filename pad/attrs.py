@@ -540,7 +540,7 @@ def build_prompt(db, row, blind=False):
 
 
 def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
-        workers=PARALLEL, order=None):
+        workers=PARALLEL, order=None, unload_after=True):
     """Reconcile every source for an image into one caption plus facets.
 
     Writes the reconciled description back as the `merged` caption, which is
@@ -598,4 +598,9 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
             db.commit()
             yield row["id"], a, None
     finally:
-        unload()
+        # the pipeline passes False and decides for itself: attrs, artist-focus
+        # and the qwen3-vl captioner are now one resident model, so evicting it
+        # at every chunk end paid a ~9GB reload ~15x an hour to help nobody.
+        # A standalone `pad attrs` still has to hand the card back.
+        if unload_after:
+            unload()

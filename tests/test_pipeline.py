@@ -6,6 +6,7 @@ consecutive chunks while 289k images waited to be embedded.
 """
 import pytest
 
+from pad import attrs
 from pad import db as dbmod
 from pad import pipeline
 from pad.pipeline import CPU, GPU, MIN_BATCH, _at_least, _count, step
@@ -224,3 +225,18 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
                          (pipeline.FOCUS_READY, "artist_text IS NULL")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
+
+
+def test_evict_llm_only_for_stages_that_want_the_card(monkeypatch):
+    """TODO entry 20: the unload fires once, and not on the way to another LLM stage."""
+    calls = []
+    monkeypatch.setattr(pipeline, "_llm_resident", True)
+    monkeypatch.setattr(attrs, "unload", lambda: calls.append(1))
+
+    pipeline._evict_llm(pipeline.GPU, "attrs")          # same resident model
+    pipeline._evict_llm(pipeline.CPU, "clean")          # not the card at all
+    assert calls == [] and pipeline._llm_resident
+
+    pipeline._evict_llm(pipeline.GPU, "embed-image")    # wants the 12GB
+    pipeline._evict_llm(pipeline.GPU, "align")          # already gone
+    assert calls == [1] and not pipeline._llm_resident

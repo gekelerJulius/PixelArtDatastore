@@ -202,6 +202,22 @@ def _free_vram():
     torch.cuda.empty_cache()
 
 
+# True while llama-swap holds the ~9GB qwen3-vl the LLM stages share. They no
+# longer evict it themselves (TODO entry 20): a chunk of `attrs` is ~4 minutes,
+# so the unload fired ~15x an hour and the next stage was usually another LLM
+# stage that just paid to load it again. Evict once, when the stage about to run
+# is one that wants the card for itself.
+_llm_resident = False
+
+
+def _evict_llm(st_lane, name):
+    global _llm_resident
+    if _llm_resident and st_lane == GPU and name not in LLM_ONLY:
+        from . import attrs
+        attrs.unload()
+        _llm_resident = False
+
+
 def _drain(gen, tolerate=8):
     """Count a stage generator's (id, value, err) yields; give up on an outage.
 
@@ -245,6 +261,8 @@ FOCUS_READY = ("style IS NULL AND EXISTS"
 def _focus(db, n):
     from . import attrs
     _free_vram()
+    global _llm_resident
+    _llm_resident = True
     return _drain(attrs.focus(db, limit=n, where=FOCUS_READY))
 
 
@@ -263,7 +281,9 @@ def _neighbours(db, n):
 def _attrs(db, n):
     from . import attrs
     _free_vram()
-    return _drain(attrs.run(db, limit=n))
+    global _llm_resident
+    _llm_resident = True
+    return _drain(attrs.run(db, limit=n, unload_after=False))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -449,10 +469,11 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     # which is what drains the last few rows and reaches `idle`.
     err = None
     for threshold in (min(min_batch, chunk), 1):
-        for (name, _, sql, runner) in stages:
+        for (name, st_lane, sql, runner) in stages:
             want = max(threshold, BATCH_FLOOR.get(name, 0)) if threshold > 1 \
                 else threshold
             if _at_least(db, sql, want, name):
+                _evict_llm(st_lane, name)
                 try:
                     done = runner(db, chunk)
                     # a full chunk proves the backlog outlives this one; anything

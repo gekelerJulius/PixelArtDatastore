@@ -43,6 +43,7 @@ PROMPT = (
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
 # llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
 PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
+COMMIT_EVERY = 10.0     # seconds of captioning a crash may cost
 MIN_PX = 384          # VLM vision encoders see mush below this
 MAX_PX = 2048         # ...and nothing above this survives the 384px resize
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -436,7 +437,7 @@ def spool(db):
     return drain
 
 
-def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id",
+def run(db, backend, limit=None, where="1", order="i.id",
         redo=None):
     """Caption every image this backend hasn't seen yet. Resumable.
 
@@ -500,17 +501,25 @@ def run(db, backend, limit=None, where="1", batch_commit=20, order="i.id",
     # more than a row's timeliness. The captions land in a file nothing else
     # opens, and `drain` moves them over whenever the store is free.
     buf = []
+    last = time.time()
 
     def flush():
+        nonlocal last
         commit_retry(db, lambda: db.executemany(
             "INSERT OR REPLACE INTO spool.captions VALUES (?,?,?,?)", buf))
         buf.clear()
         drain()
+        last = time.time()
 
     for text in fn(stream()):
         row = inflight.popleft()
         buf.append((row["id"], backend, text, time.time()))
-        if len(buf) >= batch_commit:
+        # bounded in seconds, not rows: a fixed 20 rows is 100s of joycaption
+        # and 0.36s of wd-tagger, and at the tagger's rate the spool write plus
+        # drain ran 2.5x a second on the thread the GPU waits on - 52.5 -> 55.0
+        # img/s once it stopped (docs/measured.md § 14h). A crash costs the
+        # same COMMIT_EVERY seconds of work whatever the backend.
+        if time.time() - last >= COMMIT_EVERY:
             flush()
         yield row["path"], text
     if buf:

@@ -277,9 +277,15 @@ ordering either the image counts or the deltas give on their own.
 * **Code ready** — yes. The fix is in `caption.tagger`'s `prep` and
   `pad caption wd-tagger --redo` exists, takes an epoch cutoff and is
   resumable. Nothing else has to be written.
-* **Time** — ~3.3h of card for the re-tag, then `pad align --redo` over the
-  336,160 scored rows, a delete of `emb_text` (693,807 vectors carry the wrong
-  words), and `pad attrs --redo` at 2.7h. No human hours.
+* **Time** — **running since 2026-09-04 15:40**, resumable with
+  `--redo 1788529231`. 845,423 rows, not 694,666: the scraper has added 150,757
+  that were never tagged at all, and one pass does both. At a measured 55.0
+  img/s that is **4.3h**, with the card at 190-198W of a 200W cap throughout -
+  the only waste found was the spool commit running 2.5x a second on the thread
+  the GPU waits on, now bounded in seconds (docs/measured.md § 14h). Then
+  `pad align --redo` over the 336,160 scored rows, a delete of `emb_text`
+  (693,807 vectors carry the wrong words), and `pad attrs --redo` at 2.7h. No
+  human hours.
 
 **Why it is worth doing before anything else that spends the card.** The blast
 radius is small *only because the merge has barely started*: `attrs` has
@@ -500,9 +506,15 @@ nothing about the deployment we have.
   stages backlogged, before and after; the reload shows up in
   `logs/llama-server.log` as a `load_model: loading model` line per chunk, so
   the count is the cheap check.
-* **Code ready** — no. `attrs.run`'s `finally: unload()` does not know what
-  runs next, so the decision belongs to the scheduler, not the stage.
-* **Time** — under an hour including the measurement.
+* **Code ready** — **written, unmeasured** (2026-09-04). `attrs.run` takes
+  `unload_after` and the pipeline passes False; `pipeline._evict_llm` drops the
+  model when the stage it is about to run is a GPU stage outside `LLM_ONLY`,
+  tracked by `_llm_resident`. A standalone `pad attrs` still unloads, and the
+  external qwen3-vl caption job is covered for free - while it holds the card
+  the lane is already filtered to `LLM_ONLY`, so no unload fires.
+  `tests/test_pipeline.py` asserts both directions.
+* **Time** — the yardstick is all that is left, and it needs the LLM lane
+  backlogged, so it waits for entry 18's chain to give the card back.
 
 **Do not just delete the unload.** It exists because the GPU lane's SigLIP2
 stages sat behind `pipeline.gpu_busy` waiting for llama-swap's own idle timeout,
@@ -1411,9 +1423,15 @@ That is the only thing standing between this entry and a filable report.
   over 20,000 releases). **Yardstick:** prompt eval tok/s off one
   `print_timing` line before and after; the § 14g baseline of 345 tok/s is the
   number to beat.
-* **Code ready** — n/a, a config edit in another repo.
-* **Time** — ~20 minutes, and it buys **no pipeline throughput at all**. It is
-  here so the finding is not lost, and it is last for that reason.
+* **Code ready** — **applied, unmeasured** (2026-09-04). And the two proposals
+  turned out to be one: `--cache-ram` was already at llama.cpp's 8192 MiB
+  default, and the eviction is `-c`'s fault, because **an entry is sized by the
+  slot context and not by the prompt** - 204 MiB for a 1500-token request at
+  131072. `-c 16384` in `config/llama-swap.yaml`, llama-swap reloaded,
+  docs/measured.md § 14h.
+* **Time** — one `print_timing` line against the 345 tok/s baseline, once
+  entry 18 gives the card back. It still buys **no pipeline throughput at
+  all**.
 
 **Why this is not entry 19 again.** Entry 19 was worth an hour because `attrs`
 was 68 days and ran on this endpoint. It does not any more, so the same fix on
