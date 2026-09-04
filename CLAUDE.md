@@ -188,7 +188,13 @@ only real mistake - check `./status.py` before you walk away.
 
 ## Tests
 
-`pytest`. Tests live only in `tests/` — modules carry no `demo()` self-checks
+`env -u PYTHONPATH .venv/bin/python -m pytest`, and the `env -u` is not
+decoration: `/opt/ros/jazzy` is on this machine's `PYTHONPATH`, its `launch`
+pytest plugin is auto-loaded from there, and a bare `pytest` dies in
+`ModuleNotFoundError: No module named 'lark'` before collecting anything. It
+reads as the repo being broken and is not.
+
+Tests live only in `tests/` — modules carry no `demo()` self-checks
 any more, so there is one place to look and one command to run.
 
 Anything taking the `db` or `rows` fixture is auto-marked `store` and skips

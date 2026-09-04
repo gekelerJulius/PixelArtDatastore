@@ -2224,6 +2224,12 @@ joycaption, so a row count cannot be right for both. `caption.COMMIT_EVERY` is
 The 55.0 is below the 58 img/s in `tagger`'s comment because that one was a
 bench with no store behind it. 845,423 at 55.0 is **4.3 hours**, not 3.3.
 
+The live pass agrees with the bench, which is the point of quoting both: 30,200
+rows in the first 572 seconds, of which ~40 are the model load and the one-off
+`torch.compile`, is **56.8 img/s** steady, at 195 W and 100% sm. So the four
+hours are the forward pass and nothing else, and there is no second thing to
+find here.
+
 ### Entry 21's two fixes were one fix, and it is the context
 
 `qwen-daily`'s prompt cache never hits, and `--cache-ram` was the wrong suspect:

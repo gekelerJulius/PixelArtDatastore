@@ -302,12 +302,18 @@ LLM lane, run it, restart.
 
 ```bash
 systemctl --user stop pad-pipeline.scope     # and whatever caption job is up
-./gpu-job.sh retag .venv/bin/python -m pad caption wd-tagger --redo   # ~3.3h
+# running since 2026-09-04 15:40. --where matches the pipeline stage, which
+# never tags an uncleaned row; resume a death with the same --redo cutoff.
+./gpu-job.sh retag .venv/bin/python -m pad caption wd-tagger \
+    --redo 1788529231 --where "clean_path IS NOT NULL"      # 845,423 rows, ~4.3h
 ./gpu-job.sh realign .venv/bin/python -m pad align --redo \
     --where "id IN (SELECT image_id FROM captions WHERE model='wd-tagger')"
 # then: DELETE FROM emb_text WHERE image_id IN (...);  the pipeline rebuilds it
-./gpu-job.sh reattrs .venv/bin/python -m pad attrs --redo   # 1,171 rows, 2.7h
+./gpu-job.sh reattrs .venv/bin/python -m pad attrs --redo   # 2,164 rows, 2.7h
 ./run-all.sh
+# and then the two yardsticks this pass is holding the card ahead of:
+# entry 20 (8 scheduler steps, LLM lanes backlogged) and entry 21 (one
+# print_timing line off qwen-daily against 345 tok/s).
 ```
 
 No faster route exists and it was looked for (docs/measured.md § 14e): the
