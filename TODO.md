@@ -31,6 +31,18 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-04)
 
+**The re-tag is done and the corpus's second opinion is no longer wrong**
+(2026-09-04, docs/measured.md § 14i). 845,423 `wd-tagger` rows in 4h30m at
+100% sm and 185-198W, then `align --redo` over 807,649 images, a drop of
+692,812 stale `emb_text` vectors and `attrs --redo` over the 2,163 rows whose
+facets came from swapped channels. `blue hair` outnumbered `red hair` 5:1
+before and is outnumbered 1.5:1 now. Three ceilings surfaced behind it and all
+three are fixed or written down: `embed.query_text` did one forward over every
+phrase a caller passed (`TEXT_BATCH` now bounds it), a bare `pad attrs --redo`
+selects 845,414 rows rather than the 2,163 anyone means by it, and `-np 6` is a
+ceiling on concurrent *prompt size* too - two 3,900-token image prompts are two
+thirds of the shared 12,288.
+
 **`attrs` is 5.4 days, not 68, and no row was cut and no quality was
 spent** (2026-09-04, docs/measured.md § 14g). Entry 19 said to read
 `print_timing` against `nvidia-smi` during an `attrs` call because nobody ever
@@ -262,67 +274,22 @@ hiding them. `pad bench caption ... --by-source` is that table, and the ordering
 it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
 ordering either the image counts or the deltas give on their own.
 
-## 18. Re-tag the corpus: wd-tagger was fed the wrong channel order
+## 18. Re-measure what leaned on the tagger, now that the tags are right
 
-* **Status quo** — every one of the 694,666 `wd-tagger` rows was produced from
-  an R/B-swapped image. `SmilingWolf/wd-eva02-large-tagger-v3` was trained
-  through cv2 and its timm port kept BGR; nothing in `pretrained_cfg` says so,
-  so `caption.tagger` handed it RGB. Orange fire tags as `blue fire`, and it is
-  not only colour: on 48 images re-tagged both ways the tag *set* changes on
-  97.9% of them, mean Jaccard 0.614.
-* **Improvement** — the corpus's second opinion stops being wrong on two fifths
-  of its mass. **Yardstick:** entry 12's own numbers re-measured on correct
-  input - subject 0.129 and corroboration 0.520 were both scored on the bug -
-  and `bench.tag_precision` from /label's chips.
-* **Code ready** — yes. The fix is in `caption.tagger`'s `prep` and
-  `pad caption wd-tagger --redo` exists, takes an epoch cutoff and is
-  resumable. Nothing else has to be written.
-* **Time** — **running since 2026-09-04 15:40**, resumable with
-  `--redo 1788529231`. 845,423 rows, not 694,666: the scraper has added 150,757
-  that were never tagged at all, and one pass does both. At a measured 55.0
-  img/s that is **4.3h**, with the card at 190-198W of a 200W cap throughout -
-  the only waste found was the spool commit running 2.5x a second on the thread
-  the GPU waits on, now bounded in seconds (docs/measured.md § 14h). Then
-  `pad align --redo` over the 336,160 scored rows, a delete of `emb_text`
-  (693,807 vectors carry the wrong words), and `pad attrs --redo` at 2.7h. No
-  human hours.
+* **Status quo** — the re-tag is **done**: 845,423 rows, 4h30m, `align --redo`
+  and the `emb_text` drop and `attrs --redo` behind it (docs/measured.md § 14i).
+  What is *not* done is the yardstick the old entry 18 promised. Entry 12 ruled
+  wd-tagger out as labels on numbers scored against R/B-swapped input - subject
+  0.129, corroboration 0.520 - and those numbers are now meaningless in both
+  directions. `bench.tag_precision` off /label's chips is the same story.
+* **Improvement** — either the corpus gains a second source it can trust on
+  two fifths of its mass, or entry 12's verdict survives on honest input and
+  entry 4 stops waiting on the question. **Yardstick:** subject and
+  corroboration re-scored on the same slice entry 12 used, plus
+  `bench.tag_precision`; both against 0.129 / 0.520.
+* **Code ready** — yes, `pad bench` already computes all three.
+* **Time** — under an hour, and it does not need the card to itself.
 
-**Why it is worth doing before anything else that spends the card.** The blast
-radius is small *only because the merge has barely started*: `attrs` has
-answered 1,171 images of 694k, so redoing the facets is 2.7 hours. Run entry 16
-first and the same bug costs 68 days of merge calls to undo. Nothing else on
-this list gets more expensive by waiting; this does.
-
-**It has to have the card to itself.** eva02-large on the E-cores is 2.5s an
-image - 482 hours - so CPU is not an option, and a load attempt while
-llama-server holds 10.0 GB dies in `.to(DEVICE)` with 29 MiB free. Stop the
-LLM lane, run it, restart.
-
-**Order:**
-
-```bash
-systemctl --user stop pad-pipeline.scope     # and whatever caption job is up
-# running since 2026-09-04 15:40. --where matches the pipeline stage, which
-# never tags an uncleaned row; resume a death with the same --redo cutoff.
-./gpu-job.sh retag .venv/bin/python -m pad caption wd-tagger \
-    --redo 1788529231 --where "clean_path IS NOT NULL"      # 845,423 rows, ~4.3h
-./gpu-job.sh realign .venv/bin/python -m pad align --redo \
-    --where "id IN (SELECT image_id FROM captions WHERE model='wd-tagger')"
-# then: DELETE FROM emb_text WHERE image_id IN (...);  the pipeline rebuilds it
-./gpu-job.sh reattrs .venv/bin/python -m pad attrs --redo   # 2,164 rows, 2.7h
-./run-all.sh
-# and then the two yardsticks this pass is holding the card ahead of:
-# entry 20 (8 scheduler steps, LLM lanes backlogged) and entry 21 (one
-# print_timing line off qwen-daily against 345 tok/s).
-```
-
-No faster route exists and it was looked for (docs/measured.md § 14e): the
-forward is the whole cost, fused attention, fp16 and `torch.compile` are all
-already on, and preprocessing already feeds ~280 img/s into a stage that eats
-58. The only *exact* row cuts - palettes with `|R-B| <= 8` everywhere (4.54%,
-provably unchanged by the swap) and non-rep `copy` family members (27,336,
-pixel-identical to their rep) - are 8.5% together, 3.33h to 3.05h. Not worth
-the code.
 
 ## 0. Recaption the corpus with `qwen3-vl`, best slices first
 
