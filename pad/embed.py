@@ -226,6 +226,15 @@ def _text_tokenizer(model_name):
     return AutoTokenizer.from_pretrained(IMAGE_MODELS[model_name][0])
 
 
+# One forward, whatever the caller asks for, was a 12GB ceiling every caller had
+# to know about: `align --batch` counts *images*, and once the re-tag gave every
+# image a distinct tagger phrase that was ~2.3 phrases each - 4.7k in one call,
+# OOM at "tried to allocate 2.73 GiB". finetune.py already carried its own loop
+# for the same reason. Bound it here instead, so --batch stays a memory-free
+# choice. 1024 x 64 tokens is ~1.3 GiB of activation.
+TEXT_BATCH = 1024
+
+
 @torch.inference_mode()
 def query_text(strings, model_name="siglip2"):
     """Encode text with the image model's *text* tower — same space as its image
@@ -233,9 +242,12 @@ def query_text(strings, model_name="siglip2"):
     captioned."""
     model, _ = _load(model_name)
     tok = _text_tokenizer(model_name)
-    b = tok(strings, padding="max_length", max_length=64, truncation=True,
-            return_tensors="pt").to(DEVICE)
-    return _norm(model.get_text_features(**b))
+    out = []
+    for i in range(0, len(strings), TEXT_BATCH):
+        b = tok(strings[i:i + TEXT_BATCH], padding="max_length", max_length=64,
+                truncation=True, return_tensors="pt").to(DEVICE)
+        out.append(_norm(model.get_text_features(**b)))
+    return np.vstack(out) if out else np.empty((0, 0), np.float32)
 
 
 def search(db, query, k=10, table="emb_image"):
