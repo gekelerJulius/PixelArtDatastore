@@ -233,7 +233,7 @@ CREATE INDEX IF NOT EXISTS idx_dupes_b ON dupes(b);
 VIEWS = """
 -- What each image's facets are, including the ones it inherits.
 --
--- `attrs` costs 8.4s a call and most of what it returns does not depend on
+-- `attrs` costs 0.96s a call and most of what it returns does not depend on
 -- colour, so it runs once per family (on `groups.rep`) and the other members
 -- read the answer through here. One copy, never a second write: an inherited
 -- value stays distinguishable from a computed one, which is what makes a

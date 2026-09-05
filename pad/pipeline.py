@@ -39,7 +39,7 @@ def _count(db, sql, *args):
 # and how much work it has to have before that is worth paying. align is fed by
 # the stage below it now that its pending set is per source: artist-focus writes
 # artist_text to ~30% of a chunk, which is over MIN_BATCH, so align preempted
-# every single focus chunk - llama-swap dropping 9GB of qwen-daily, SigLIP2
+# every single focus chunk - llama-swap dropping the resident LLM, SigLIP2
 # loading, and both again on the way back, ~8s a time against 24s of actual
 # work. Only the first pass honours this; the tail still drains on the second,
 # or the stage would never reach zero.
@@ -191,8 +191,9 @@ def _free_vram():
 
     The caching allocator returns to the pool on empty_cache(), but the loaded
     model itself does not: embed-text left 3.9GB of Qwen3-Embedding resident,
-    llama-server needs the whole 12GB card for qwen-daily at -ngl 99, and every
-    focus row came back 500 "upstream command exited prematurely" for two hours.
+    llama-server needs the card to itself for the LLM stages' model at -ngl 99
+    (`qwen-daily` then, `qwen3-vl` since § 14g), and every focus row came back
+    500 "upstream command exited prematurely" for two hours.
     """
     from . import caption, embed
     caption._loaded.clear()
@@ -273,7 +274,7 @@ def _neighbours(db, n):
     # against it, so at the scheduler's chunk of 256 that fixed cost is 6% of
     # the stage and at 2048 it is under 1%.
     n *= 8
-    # the kNN matmul wants 1.6GB of the card and the LLM behind it wants all of
+    # the kNN matmul wants 1.9GB of the card and the LLM behind it wants all of
     # it, so the matrix is built and dropped inside run() before the first ask.
     return _drain(neighbors.run(db, limit=n))
 
@@ -297,7 +298,7 @@ STAGES = [
     ("stats", CPU, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM stats s WHERE s.image_id = i.id)", _stats),
     # 1.0ms an image of pure decode, and the cheapest thing that can save an
-    # 8.4s one: a row is not offered to `attrs` until this has said whether it
+    # 0.96s one: a row is not offered to `attrs` until this has said whether it
     # is a recolour of something already answered. It is here rather than as a
     # manual `pad variants` pass because the scraper keeps arriving - a family
     # found once a quarter is a family that has already been paid for twice.
@@ -372,8 +373,9 @@ STAGES = [
     # attrs reads, and a row attrs has already merged would need redoing.
     ("neighbours", GPU, neighbours_pending(), _neighbours),
     # ...and only once per variant family. `attrs` is the stage that decides
-    # whether this corpus is describable at all - 8.4s a call, 68 days for the
-    # 693,498 rows that pend on it - and 26.6% of the signed corpus is a
+    # whether this corpus is describable at all - 0.96s a call, 5.4 days for
+    # the 484,753 rows that pend on it (docs/measured.md § 14g; it was 8.4s and
+    # 68 days on the 35B) - and 26.6% of the signed corpus is a
     # recolour of another row, whose facets it would answer identically. The
     # other members read them through `image_facets`; see variants.SHARED for
     # what a palette can and cannot change.

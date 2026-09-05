@@ -147,7 +147,7 @@ SHARED = ("style", "medium", "perspective", "objects", "characters",
 # below picks the *best* member to describe a family by; this picks the one
 # that costs nothing. It only ever fires on a family that formed after the
 # fact - a restored recolour landing beside the row that outlived it - where
-# electing the newcomer would discard 8.4s and then pay it again for the same
+# electing the newcomer would discard 0.96s and then pay it again for the same
 # facets.
 REP_ORDER = (
     " ORDER BY (style IS NOT NULL) DESC,"
@@ -157,7 +157,7 @@ REP_ORDER = (
     " coalesce(true_colors, n_colors) DESC, id ASC")
 
 # What "this row's facets are somebody else's job" looks like in a pending
-# query. `attrs` is 8.4s a call and its answer is mostly colour-independent,
+# query. `attrs` is 0.96s a call and its answer is mostly colour-independent,
 # so paying it per recolour buys a duplicate. Written as a clause rather than
 # a column so nothing has to be recomputed when a family changes, and so the
 # stage stays a query over the columns it writes.
@@ -253,7 +253,7 @@ def attach(db, ids):
 
     The representative does not move when a member arrives. `REP_ORDER` might
     well rank the newcomer first, but the old rep has already been through
-    `attrs` - 8.4s that re-representing the family would discard and then pay
+    `attrs` - 0.96s that re-representing the family would discard and then pay
     again for the same answer. Only a `--group` rebuild re-picks.
 
     One row per transaction, retried: this runs in the pipeline lane beside the

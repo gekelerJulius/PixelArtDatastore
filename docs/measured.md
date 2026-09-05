@@ -4,7 +4,206 @@ Numbers from the store itself. [model-research.md](model-research.md) is
 outside reading; where the two disagree, this file wins. Everything here was
 measured with the pipeline stopped so the card was free (CLAUDE.md, "Taking the
 GPU"), and every date is when the measurement was taken, not when it was
-written up.
+written up. The file is a log - append at the end, correct an old section with
+a new one rather than editing it - so the **Index** below, not the order of the
+sections, is how to find things.
+
+## Index
+
+Section numbers are stable identifiers - TODO.md, CLAUDE.md and the code cite
+them - so a section is never renumbered and never deleted, only corrected by a
+later one. Corrections are marked here; **read the marker before quoting the
+number**.
+
+**How to measure** — § 5 the rules that each cost a wrong conclusion · § 6
+running experiments, detaching jobs, growing the labelled set.
+
+**Captioners, and the ruler they are scored on**
+
+| § | Claim |
+|---|---|
+| 1 | Where the pipeline loses information |
+| 2 | The captioners, blind-tested — the fixed order still stands |
+| 2b | The caption bench cannot resolve the differences it is used for (its judge is Qwen3-Embedding, not SigLIP2) |
+| 2c | A ruler with the right units, and it reverses the ranking |
+| 2d | The size-conditional order survives, at one end |
+| 2e | Agreement between captioners is the trust signal, and it is free |
+| 2f | "The artist is right" is false on average, and `align` knows which ones |
+| 2g | kNN label propagation has the material; the extraction is the problem |
+| 2h | Neither `align` nor agreement can arbitrate; the fixed order wins |
+| 2i | What the finished `reddit:PixelArt` pass bought: +0.091, not +0.131 |
+| 9 | The merge model cannot be demoted — **accuracy stands, rate column superseded by § 14g** (58.6/41.0 calls/min were ollama at batch 1) |
+| 12 / 12b / 12c | The tier rule; the merge earns its call on tier 0 and nowhere else; the split on the rows `attrs` still owes |
+| 14d / 14e | wd-tagger was fed RGB where the model wants BGR, and what that reached |
+| 14j | The tags are right after the re-tag and wd-tagger is still not a labeller |
+| 14t | Entry 0 is collected, and it predicted its own result to three places |
+
+**The embedder, the fine-tune, and `emb_image` itself**
+
+| § | Claim |
+|---|---|
+| 3 | How much of the corpus is training data |
+| 4 / 4b / 4c | The fine-tune moved the wrong number; `--freeze-image` fixes it; `emb_pixel` is a better verifier and moves every gate |
+| 4d / 4e | `emb_pixel` must not touch `notpix`; `notpix` against real negatives — the ranking is fine, the cutoff is not |
+| 14m | Per-source: `emb_pixel` wins on all 14 |
+| 14l | **`emb_image` is two encoders, not one** — 37.5% predates the upscale, and every cosine in this file was read off the mixture |
+| 14v / 14w | The re-embed is 61.5 img/s / 3.8h, and needs no delete (`INSERT OR REPLACE` never worked on vec0) |
+
+**Duplicates, recolours and families** — § 13 the cosine cannot tell a recolour
+from a copy · § 13b what a recolour is worth · § 13c `pad variants` spent 4h47m
+electing representatives · § 13d entry 17 has five rows · § 14k the restore cost
+a quarter of what it looked like.
+
+**Tag verification** — § 14n SAM3 fails its gate and its localisation carries
+nothing · § 14o the verdict set is 25 images · § 14p the negative control as a
+harness (**its `tags` column is superseded by § 14x**; its "SAM3 is inside the
+incumbent's band" reading corrects § 14n) · § 14r entry 5's ensemble per
+condition · § 14u entry 23 is dead, and the `tags` draw was never seedable ·
+§ 14x § 14p's `tags` column re-collected on a draw that reproduces.
+
+**Throughput, serving and the card**
+
+| § | Claim |
+|---|---|
+| 7 | A repeated line in the prompt crashed the LLM, and the lane hid it |
+| 8 | The vision captioner was running at 44% of its rate (concurrency) |
+| 14 | Why `attrs` was 7.1 calls/min — **superseded by § 14g** |
+| 14b | The E-cores are free, and a bench can run on them |
+| 14c | The `attrs` call is prefill-bound — **framing corrected by § 14g**: it was 59% decode. The token counts (1110 in, 131 out) stand |
+| 14f | The captioner was running a third of its layers on the CPU: 85 → 200 img/min |
+| 14g | `attrs` was asking a 35B on the CPU what an 8B on the card could answer: **9.2x, and no accuracy paid** |
+| 14h / 14i | The re-tag pass, and the two ceilings the chain behind it found |
+| 14q / 14s | The caption server aborts every 16 minutes — **not our bug**: fixed upstream, and the rebuild is worth 1.26x |
+
+**Pipeline bookkeeping** — § 10 four ways a row could never leave a pending set
+· § 10b the scheduler paid 7.8s a step to be told nothing changed · § 11 the
+audit's three leftovers, closed.
+
+### One caveat that crosses most of this file
+
+Every AUC here computed from a SigLIP2 cosine — § 4c's gates, § 14n, § 14p,
+§ 14r, § 14x — was measured against the two-encoder `emb_image` of § 14l. The
+single-encoder re-embed (§ 14v, § 14w) landed on 2026-09-05, so those numbers
+are due a re-read; nothing in the *ordering* of any of them is expected to
+move, and nobody has checked that yet.
+
+
+## 5. How to measure this stuff
+
+Rules that cost a wrong conclusion each.
+
+**Draw negatives from the same kind.** Scoring a style tag against a random
+*object* tag measures genericness, not style: stock SigLIP2 "scores" 0.9647 on
+style tags whose whole vocabulary is `pixel art`, `pixel art sprite`,
+`24x24 pixel art sprite`. Same-kind negatives put both models near chance.
+
+**Negatives must come from the same pipe as the positives.** Scoring `notpix`
+against the clean dataset slices returns AUC 1.0000 — and so does
+`pixel_scale` + `n_colors` with no embedding at all, because those are pristine
+16x16 PNGs and the negatives are large reddit JPEGs. That measures the ingest
+path. Rescored against `reddit:PixelArt`, the same prompt list scores 0.92–0.95
+and the number means something (§ 4e).
+
+**Hold out the axis you will generalise over, not a random fold.** A logistic
+probe over `emb_image` beat the zero-shot prompt list on every 5-fold split and
+lost on half the classes when the whole class was held out (§ 4e). Each
+negative class was one subreddit, so a random fold let it learn the subreddit.
+The question was never "another image from these three sources"; it is "the
+next contaminant nobody scraped".
+
+**A label set assembled by keyword is not a label set.** § 4d's screenshot-vs-
+sprite AUC took the 40 `gt-opus` subjects matching photo/screenshot/render/ui
+words as negatives; they read `gameboy screenshot`, `tileset screenshot`,
+`character preview ui` — all pixel art. Read the labels, all of them if there
+are only 40. The tower-vs-tower comparison survived; the absolute number did
+not.
+
+**Band tags by document frequency (0.5–20%).** `general` is on 2,140 of 2,142
+held-out images and `solo` on 2,111 — a negative drawn from the head is usually
+true of the image too.
+
+**Cluster-bootstrap by image.** An image's twelve tags are not twelve
+independent trials, and the entire read of run 1 turned on whether a delta's CI
+crossed zero.
+
+**Label noise attenuates, it does not flip.** Two evals of the same quantity
+gave −0.018 and −0.070; the direction was the finding, the magnitude was the
+label quality. Prefer the clean small set for size, the noisy large one for
+direction, and never quote one alone.
+
+**pixelgpt's GT is a generation prompt, not a description.** `meta` carries
+`caption_normalized` plus a taxonomy family/category, so a mismatch may be the
+generator failing to render the prompt: `7569` is `"juice box home"`, family
+`05_food_and_drink`, and reads as a carrot to two independent captioners.
+knownworld's 144 known-subject sprites are the cleaner anchor.
+
+**Composite transparency onto mid-grey, never white.** Four of 20 knownworld
+sprites are pure white on alpha; composited onto white they are invisible, and
+three models independently reported "blank image". Check anywhere the pipeline
+flattens alpha.
+
+**`bench.embedders` embeds its own images**, so `pad bench embed` and a
+held-out AUC cost minutes and need no `emb_*` table. The corpus-wide `pad embed
+<model>` pass (~5h) is only worth paying once a verdict is good.
+
+## 6. Running experiments
+
+**Detach every long job** with `./gpu-job.sh <name> <cmd>` — a plain background
+child dies with the session's process group and `nohup` does not help. See
+CLAUDE.md.
+
+**Validate in-loop, checkpoint, early-stop.** `finetune.train` now scores
+held-out caption AUC and single-word AUC every `--val-every` steps, saves the
+adapter (32MB, not the 2.2GB merge), early-stops on patience and merges the
+best step *by fine grain* — selection on loss or on caption AUC would have
+picked the worst model in run 1, since both agreed with each other and with
+nothing that mattered. Run 1 had none of this and cannot say at which step it
+went wrong.
+
+Fine grain in validation uses content words from the human `dataset` captions,
+not wd-tagger: 800 held-out images, ~119 words after banding and a stopword
+list, ~692 pairs. Fewer pairs, trustworthy labels.
+
+**A `--limit` run writes to `emb_pixel-smoke`** (`finetune.outdir`). One did
+not, and merged 50 smoke steps over the 4,061-step model — with no copy,
+because checkpointing was the feature being smoke-tested.
+
+**Local VLMs already on this machine.** `qwen-daily`
+(Qwen3.6-35B-A3B-UD-Q5_K_M) and `qwen-heavy` (Qwen3.8-27B-UD-Q4_K_M) both load
+an `--mmproj`, so the endpoint `attrs` already calls is multimodal. It was
+tested first for that reason and lost on both axes (§2). `qwen3-vl`
+(Qwen3-VL-8B-Instruct, Q8_0 + F16 mmproj, ~10GB in
+`/home/juli/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
+third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — with
+`-ngl 99 -c 8192 --cache-ram 0`, which is § 14f and worth 2.35x; it ran on
+auto-fit for its first two weeks and that left a third of the layers on the
+CPU. Restart that service with `systemctl --user restart llama-swap.service`,
+never `pkill`.
+`hf download <repo> <fileA> <fileB>` fetches only the last filename — one file
+per invocation, and the skipped one fails silently.
+
+Public VLM leaderboards do not settle this: MMMU is college-level reasoning
+over charts, and nothing public covers low-resolution pixel art. The blind
+protocol in §2 is the benchmark, and the scores there are what a challenger has
+to beat.
+
+**Growing the hand-labelled set (§ 2c).** The sample is deterministic, so
+extending it is a matter of taking more per source:
+
+```sql
+SELECT id, COALESCE(clean_path,path), source FROM images
+ WHERE source=? AND clean_path IS NOT NULL
+ ORDER BY (id * 2654435761) % 1000003 LIMIT ?
+```
+
+Upscale nearest-neighbour into 128px cells on mid-grey, montage 25 per sheet
+with the index drawn under each cell, label subject-only, and write the labels
+as `captions.model='gt-opus'`. Labelling from the montage rather than one image
+at a time is what makes it affordable — 560 images is 23 sheets — and the cell
+size is the honest limit: 40% of `hf:opengameart` is unlabelable at 128px, and
+some of that would be readable at 512px. Images with no determinable subject
+get no row, so the abstention rate is recoverable by comparing against the
+sample query.
 
 ## 1. Where the pipeline loses information (2026-09-01)
 
@@ -217,6 +416,13 @@ subject** and carry no row: abstention is a label too.
 The set later grew to **826** with a second, targeted draw of small sprites
 (§ 2d). The totals in this section are the uniform draw alone, because they are
 a per-source measurement and the second draw is deliberately not uniform.
+
+**It keeps growing, so every section here names the n it was scored on rather
+than referring to "the opus set" as a fixed thing** - 529, 809, 826, 860 and
+866 all appear in this file and all are the same ruler at different lengths.
+The current length is one query: `SELECT count(*) FROM captions WHERE
+model='gt-opus' AND text<>''` (866 on 2026-09-05). Two arms are comparable only
+when scored on the same draw.
 
 This is the first eval set here whose labels are what a captioner is asked to
 produce. `gt:knownworld` labels with the filename — `stall`, `crop`, `hide`,
@@ -1643,7 +1849,7 @@ in entry 15 is priced by its answer.
 largest fixed block, so the common prefix across rows is the opening paragraph
 and nothing else. Prefix caching buys approximately zero as the prompt is
 written today; making it pay means moving the per-row slots to the end, which
-is a prompt change and therefore owes the § 15 yardstick.
+is a prompt change and therefore owes TODO entry 15's yardstick.
 
 ## 14b. The E-cores are free, and a bench can run on them (2026-09-03)
 
@@ -1933,123 +2139,6 @@ what is missing, unlike `bench.captioners`. Coverage was >= 0.94 on every row
 of this table except `hf:opengameart` (0.86), whose 0.095 is therefore ~14% low
 and changes no conclusion. Read that column before trusting a row.
 
-## 5. How to measure this stuff
-
-Rules that cost a wrong conclusion each.
-
-**Draw negatives from the same kind.** Scoring a style tag against a random
-*object* tag measures genericness, not style: stock SigLIP2 "scores" 0.9647 on
-style tags whose whole vocabulary is `pixel art`, `pixel art sprite`,
-`24x24 pixel art sprite`. Same-kind negatives put both models near chance.
-
-**Negatives must come from the same pipe as the positives.** Scoring `notpix`
-against the clean dataset slices returns AUC 1.0000 — and so does
-`pixel_scale` + `n_colors` with no embedding at all, because those are pristine
-16x16 PNGs and the negatives are large reddit JPEGs. That measures the ingest
-path. Rescored against `reddit:PixelArt`, the same prompt list scores 0.92–0.95
-and the number means something (§ 4e).
-
-**Hold out the axis you will generalise over, not a random fold.** A logistic
-probe over `emb_image` beat the zero-shot prompt list on every 5-fold split and
-lost on half the classes when the whole class was held out (§ 4e). Each
-negative class was one subreddit, so a random fold let it learn the subreddit.
-The question was never "another image from these three sources"; it is "the
-next contaminant nobody scraped".
-
-**A label set assembled by keyword is not a label set.** § 4d's screenshot-vs-
-sprite AUC took the 40 `gt-opus` subjects matching photo/screenshot/render/ui
-words as negatives; they read `gameboy screenshot`, `tileset screenshot`,
-`character preview ui` — all pixel art. Read the labels, all of them if there
-are only 40. The tower-vs-tower comparison survived; the absolute number did
-not.
-
-**Band tags by document frequency (0.5–20%).** `general` is on 2,140 of 2,142
-held-out images and `solo` on 2,111 — a negative drawn from the head is usually
-true of the image too.
-
-**Cluster-bootstrap by image.** An image's twelve tags are not twelve
-independent trials, and the entire read of run 1 turned on whether a delta's CI
-crossed zero.
-
-**Label noise attenuates, it does not flip.** Two evals of the same quantity
-gave −0.018 and −0.070; the direction was the finding, the magnitude was the
-label quality. Prefer the clean small set for size, the noisy large one for
-direction, and never quote one alone.
-
-**pixelgpt's GT is a generation prompt, not a description.** `meta` carries
-`caption_normalized` plus a taxonomy family/category, so a mismatch may be the
-generator failing to render the prompt: `7569` is `"juice box home"`, family
-`05_food_and_drink`, and reads as a carrot to two independent captioners.
-knownworld's 144 known-subject sprites are the cleaner anchor.
-
-**Composite transparency onto mid-grey, never white.** Four of 20 knownworld
-sprites are pure white on alpha; composited onto white they are invisible, and
-three models independently reported "blank image". Check anywhere the pipeline
-flattens alpha.
-
-**`bench.embedders` embeds its own images**, so `pad bench embed` and a
-held-out AUC cost minutes and need no `emb_*` table. The corpus-wide `pad embed
-<model>` pass (~5h) is only worth paying once a verdict is good.
-
-## 6. Running experiments
-
-**Detach every long job** with `./gpu-job.sh <name> <cmd>` — a plain background
-child dies with the session's process group and `nohup` does not help. See
-CLAUDE.md.
-
-**Validate in-loop, checkpoint, early-stop.** `finetune.train` now scores
-held-out caption AUC and single-word AUC every `--val-every` steps, saves the
-adapter (32MB, not the 2.2GB merge), early-stops on patience and merges the
-best step *by fine grain* — selection on loss or on caption AUC would have
-picked the worst model in run 1, since both agreed with each other and with
-nothing that mattered. Run 1 had none of this and cannot say at which step it
-went wrong.
-
-Fine grain in validation uses content words from the human `dataset` captions,
-not wd-tagger: 800 held-out images, ~119 words after banding and a stopword
-list, ~692 pairs. Fewer pairs, trustworthy labels.
-
-**A `--limit` run writes to `emb_pixel-smoke`** (`finetune.outdir`). One did
-not, and merged 50 smoke steps over the 4,061-step model — with no copy,
-because checkpointing was the feature being smoke-tested.
-
-**Local VLMs already on this machine.** `qwen-daily`
-(Qwen3.6-35B-A3B-UD-Q5_K_M) and `qwen-heavy` (Qwen3.8-27B-UD-Q4_K_M) both load
-an `--mmproj`, so the endpoint `attrs` already calls is multimodal. It was
-tested first for that reason and lost on both axes (§2). `qwen3-vl`
-(Qwen3-VL-8B-Instruct, Q8_0 + F16 mmproj, ~10GB in
-`/home/juli/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
-third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — with
-`-ngl 99 -c 8192 --cache-ram 0`, which is § 14f and worth 2.35x; it ran on
-auto-fit for its first two weeks and that left a third of the layers on the
-CPU. Restart that service with `systemctl --user restart llama-swap.service`,
-never `pkill`.
-`hf download <repo> <fileA> <fileB>` fetches only the last filename — one file
-per invocation, and the skipped one fails silently.
-
-Public VLM leaderboards do not settle this: MMMU is college-level reasoning
-over charts, and nothing public covers low-resolution pixel art. The blind
-protocol in §2 is the benchmark, and the scores there are what a challenger has
-to beat.
-
-**Growing the hand-labelled set (§ 2c).** The sample is deterministic, so
-extending it is a matter of taking more per source:
-
-```sql
-SELECT id, COALESCE(clean_path,path), source FROM images
- WHERE source=? AND clean_path IS NOT NULL
- ORDER BY (id * 2654435761) % 1000003 LIMIT ?
-```
-
-Upscale nearest-neighbour into 128px cells on mid-grey, montage 25 per sheet
-with the index drawn under each cell, label subject-only, and write the labels
-as `captions.model='gt-opus'`. Labelling from the montage rather than one image
-at a time is what makes it affordable — 560 images is 23 sheets — and the cell
-size is the honest limit: 40% of `hf:opengameart` is unlabelable at 128px, and
-some of that would be readable at 512px. Images with no determinable subject
-get no row, so the abstention rate is recoverable by comparing against the
-sample query.
-
 ## 14g. `attrs` was asking a 35B on the CPU what an 8B on the card could answer (2026-09-04)
 
 Entry 19 said to point § 14f's check at the other endpoint: read `print_timing`
@@ -2322,8 +2411,9 @@ merge endpoint.
 Entry 18's yardstick, and it comes back "no change". § 2d and § 2e were scored
 on tags produced from R/B-swapped images (§ 14d), so both numbers had to be
 re-read on honest input before entry 12's verdict or entry 4's wait meant
-anything. Re-scored on the whole hand-labelled set (860 labels, **801
-scorable**, up from 809 because /label keeps adding):
+anything. Re-scored on the whole hand-labelled set as it stood that day (860 labels,
+**801 scorable**; the set grows, so an arm is only ever comparable against
+another arm scored on the same draw):
 
 | | before (swapped) | after (§ 14i re-tag) |
 |---|---|---|
@@ -2767,6 +2857,31 @@ similarity chunk is 3.4 GB and does not. That is why the offline suite OOMed at
 all, and CLAUDE.md says it must stay offline. `dupes.chunk_sim` now moves the
 matrix to the CPU on the first OOM, and both callers (`dupes.semantic`,
 `outliers.isolation`) go through it.
+
+## 14r. Entry 5's ensemble, per condition (2026-09-05)
+
+`pad verify --ensemble` fits a logistic regression over the four features that
+exist - `family`, `cosine`, `agree:qwen3-vl`, `freq`, plus a silence term per
+instrument - out of fold and grouped by image (`verify.ensemble`, 5-fold
+`GroupKFold`). Split by whether `family` can speak at all, because pooling the
+two hides the only thing the fit is for:
+
+| rows | ensemble | best single feature | delta |
+|---|---|---|---|
+| `family` speaks (43.8%) | **0.7802** | `family` 0.7702 | +0.010 |
+| `family` silent | **0.6548** | `cosine` 0.6335 | +0.021 |
+
+Real, and small. Worth having because it is ten lines over features that had to
+exist anyway, not because stacking rescued anything: an unweighted rank-sum of
+the same features scores 0.6236 against `family` alone at 0.7779 (§ 14p), so
+the weights are the whole of it, and silence has to enter as its own term
+rather than as a floor.
+
+**This section is written up from the run's own report, three days late.** The
+number was quoted by TODO.md entry 5 and by § 14x while § 14r did not exist -
+two citations pointing at nothing, which is the failure mode this file is meant
+to prevent. § 14x is the reproducible version of the same fit on a seeded draw
+(0.7266 pooled), and it is the one to re-run.
 
 ## 14s. The abort was fixed upstream sixteen days ago, and the rebuild is worth 27% (2026-09-05)
 

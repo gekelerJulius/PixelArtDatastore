@@ -41,9 +41,9 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is ~700k
+**Throughput is a requirement, not a nice-to-have.** The corpus is **845,414**
 images on one 4070, so a stage's per-image cost decides whether it can run at
-all: 0.145s/image is 28 hours, 4.65s/image is 37 days. Before adding or
+all: 0.145s/image is 34 hours, 4.65s/image is 45 days. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
 let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already

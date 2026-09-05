@@ -1,11 +1,22 @@
 # Where we write code a dependency could write for us
 
-An audit of `pad/` (5.6k lines) against the CLAUDE.md rule *"prefer a well-used,
-documented dependency over our own code"*. Ranked by lines a swap would delete,
-discounted by how likely the swap is to be worse than what is here.
+An audit of `pad/` against the CLAUDE.md rule *"prefer a well-used, documented
+dependency over our own code"*. Ranked by lines a swap would delete, discounted
+by how likely the swap is to be worse than what is here.
 
 Read the last column first: several rows exist to record that the swap was
 considered and is **not** worth making, so it does not get re-litigated.
+
+**This is a closed record, taken on 2026-08-29 against `pad/` at 5.6k lines**,
+and the line counts in the table are as of that day. `pad/` is 10.8k lines now
+and two modules postdate it entirely (`verify.py`, `finetune.py`), neither
+audited. One row has moved far enough to invalidate its own measurement:
+**`browse.py` is 2,399 lines, not the 421 that "437 lines vs 421" was measured
+on** - the Flask experiment compared two versions of a module a fifth of the
+current size, so row 1's rejection is not evidence about the module as it
+stands today. Nothing else in the table has changed by more than a few hundred
+lines, and every *verdict* below was settled by a benchmark rather than by a
+line count.
 
 | # | Where | What we hand-rolled | What a replacement must offer | Verdict |
 |---|---|---|---|---|

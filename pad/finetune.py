@@ -114,7 +114,7 @@ def score(db, rows, batch=512):
 
     One text forward per *distinct* text, exactly as align.run does it, then
     the negatives come out of the image matrix already on the card - the whole
-    corpus is 694k x 1152, which is 1.6 GB in fp16.
+    corpus is 845k x 1152, which is 1.9 GB in fp16.
     """
     import torch
 

@@ -468,9 +468,10 @@ not to remove it.
 
 ## 14. The ruler is now the limiting instrument, not the models
 
-* **Status quo** — 826 hand-labelled subjects (809 scorable) give a 95% CI of
-  about +/-0.035, which is exactly the size of every difference this list
-  argues about. Two of the last five experiments were re-run for that reason.
+* **Status quo** — **866 hand-labelled subjects** (`captions.model='gt-opus'`,
+  2026-09-05; ~800 of them scorable) give a 95% CI of about +/-0.035, which is
+  exactly the size of every difference this list argues about. Two of the last
+  five experiments were re-run for that reason.
 * **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
   and settle entry 2, entry 4 and the small-sprite half of § 2d, none of which
   is resolvable today. **Yardstick:** CI width on a paired difference, read
@@ -489,14 +490,18 @@ not to remove it.
   task on this list that needs no card, so it costs nothing that any other
   entry wants.
 
-**The 826 are `gt-opus` captions, not hand-typed ones.** What a person has
-actually judged in `/label` is 73 images and 214 verdicts - the ruler entry 14
-is about is the *set*, and the verdict half of it has barely started. Say which
+**The 866 are `gt-opus` captions, not hand-typed ones.** What a person has
+actually judged in `/label` is **87 images and 420 verdicts** (2026-09-05), and
+they are not one ruler: 168 caption verdicts over **31** images, 184 tag
+verdicts over **25** (§ 14o, entry 29), 58 `is_pixel_art` from entry 13's
+queue, 10 duplicate pairs from `/pairs`. The ruler entry 14 is about is the
+*set*; the verdict half of it has barely started. Say which
 is meant when quoting a number here: `bench.verdicts` reads the second, the
 subj@12 arms read the first.
 
 Every decision on this list is a difference of 0.02-0.05 subject accuracy, and
-every one is measured on the same 826 hand-labelled subjects (809 scorable).
+every one is measured on the same hand-labelled set (826 subjects, 809
+scorable, when the arithmetic below was done).
 That set gives a 95% CI of about ±0.035 on one arm and ±0.035 on a paired
 difference — which is exactly the size of the effects being argued about. § 9
 is the illustration: at n=200 the small merge model looked indistinguishable

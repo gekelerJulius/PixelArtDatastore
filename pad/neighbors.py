@@ -21,7 +21,7 @@ Two things this must not become:
   way florence2 does, from better evidence.
 * **Not a sqlite-vec scan.** `emb_image MATCH ... AND k = 16` answers one image
   in 1.1s warm, which is 8.8 days over this corpus - worse than the problem.
-  The whole matrix is 694k x 1152, which is 1.6 GB in fp16 and fits on the card
+  The whole matrix is 845k x 1152, which is 1.9 GB in fp16 and fits on the card
   with room to spare, so it is one matmul per batch of queries instead.
 """
 from difflib import SequenceMatcher
@@ -201,8 +201,8 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device="cuda"):
         return
     near = topk(db, want, k, device=device)
     per = texts(db, near)
-    # the matmul's 1.6GB has to be back on the card's free list before the first
-    # ask(): llama-server needs the whole 12GB for qwen-daily at -ngl 99, and
+    # the matmul's 1.9GB has to be back on the card's free list before the first
+    # ask(): llama-server needs the card to itself at -ngl 99, and
     # every row comes back 500 "upstream command exited prematurely" if it is not.
     from .pipeline import _free_vram
     _free_vram()

@@ -21,8 +21,9 @@ pixilart, image search — see [docs/sources.md](docs/sources.md)). Each one the
 walks a fixed sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → sign → embed → split → notpix
-       → caption → align → focus → neighbours → attrs
+scrape → ingest → clean → stats → sign → embed-image → split → embed-naflex
+       → notpix → caption-florence2 → caption-wd-tagger → align → embed-text
+       → artist-focus → neighbours → attrs → caption-joycaption
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
@@ -31,8 +32,10 @@ same drawing, `caption` runs two models and a tagger, `align` scores every capti
 against the image itself, `focus` keeps only the part of the artist's post that
 is about the picture, `neighbours` asks the nearest images' artists when no
 caption is grounded, and `attrs` reconciles the lot into the conditioning facets
-a generator trains on — once per recolour family, not once per image. Full table, with what makes each stage pending:
-[docs/pipeline.md](docs/pipeline.md).
+a generator trains on — once per recolour family, not once per image.
+`caption-joycaption` is last on purpose: at ~5s an image it is a sampled second
+opinion, not a stage that finishes. Full table, with what makes each stage
+pending: [docs/pipeline.md](docs/pipeline.md).
 
 Two ideas carry most of the design:
 
@@ -68,6 +71,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/variants.py` | Recolours and copies, decided exactly rather than by a cosine: two hashes per image, `GROUP BY` for the families, and one `attrs` call per family instead of per image |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
+| `pad/finetune.py` | LoRA over both SigLIP2 towers on our own pairs → `emb_pixel` |
 | `pad/verify.py` | Ranks tag verifiers on a negative control — the true tag against one stolen from another image — so a candidate costs no human labels |
 | `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`) |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
@@ -90,7 +94,15 @@ Further reading, all short:
 * **[docs/model-research.md](docs/model-research.md)** — the outside survey the
   model choices came from. Superseded wherever measured.md disagrees.
 * **[docs/proposal_verification_idea.md](docs/proposal_verification_idea.md)** —
-  the propose-then-verify design the caption stages are built around.
+  the propose-then-verify design the caption stages are built around, and which
+  half of it the measurements killed.
+* **[docs/dataset.md](docs/dataset.md)** — what a finished row looks like: every
+  column, every side table, and what each is for.
+* **[docs/generation.md](docs/generation.md)** — the design for the generative
+  models this corpus is being built to train. Nothing there is built yet.
+* **[docs/dependency-audit.md](docs/dependency-audit.md)** — a closed record of
+  where hand-rolled code was benchmarked against a library, and which four
+  swaps were adopted.
 
 ## Common tasks
 
@@ -122,8 +134,9 @@ python -m pad search "a knight holding a shield" --on emb_naflex
 # measure a model instead of guessing
 python -m pad bench embed siglip2,naflex,dinov3 --set ~/Projects/assets
 python -m pad ingest ~/Projects/TheKnownWorld/assets --source kw --gt  # folders
-python -m pad bench caption florence2,qwen3-vl --set opus  # 868 hand-labelled
-                                                           # subjects, no GPU
+python -m pad bench caption florence2,qwen3-vl --set opus  # 866 hand-labelled
+                                                    # subjects (809 scorable),
+                                                    # no GPU
 python -m pad bench caption florence2,qwen3-vl --set opus -n 1000 --by-source
                                        # ...and per source, which is the only
                                        # view that shows the four slices where
@@ -133,18 +146,21 @@ python -m pad bench caption florence2,qwen3-vl --set opus -n 1000 --by-source
 ## Testing
 
 ```bash
-pytest                  # everything
-pytest -m 'not store'   # only the tests that build their own data
+env -u PYTHONPATH .venv/bin/python -m pytest     # everything
+env -u PYTHONPATH .venv/bin/python -m pytest -m 'not store'   # offline suite
 ```
+
+The `env -u PYTHONPATH` is not decoration: `/opt/ros/jazzy` is on this
+machine's `PYTHONPATH`, its `launch` pytest plugin is auto-loaded from there,
+and a bare `pytest` dies in `ModuleNotFoundError: No module named 'lark'`
+before collecting anything. It reads as the repo being broken and is not.
+(`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` is the other way to say it; this project
+uses no pytest plugins.)
 
 Most tests construct their own images and an in-memory db, so they run on a
 fresh checkout. A few need the real corpus (palette recovery is only meaningful
 against sprites whose true palette is known); those take the `db` or `rows`
 fixture, are marked `store` automatically, and skip when there is no store.
-
-If pytest dies during collection importing `launch_testing` or `lark`, a ROS
-install is on your `PYTHONPATH`; run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest`.
-This project uses no pytest plugins.
 
 ## Conventions
 

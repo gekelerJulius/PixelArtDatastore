@@ -89,7 +89,7 @@ max: mildly weird on eight axes deserves review as much as extreme on one.
 ### 2b. `sign` — the two exact signatures, and the family they imply
 
 1.0ms an image of pure decode, and the cheapest thing in the pipeline that can
-save an 8.4s one. `variants.fill` writes two hashes: `pix_sha` over the exact
+save an 0.96s one. `variants.fill` writes two hashes: `pix_sha` over the exact
 pixels, and `shape_sha` over the *shape* - the image with its palette replaced
 by rank order, so a recolour of a drawing hashes to the same value as the
 drawing. Neither is a perceptual hash and neither has a threshold; both are
@@ -101,7 +101,7 @@ of them sit at p50 0.98980).
 joins the family that already exists for its signature, or forms one with a
 loose partner that was waiting, at ~1ms and no corpus-wide rewrite. That is why
 this is a stage and not a pass someone remembers to run - the scraper keeps
-arriving, and an unsigned recolour is waved straight through to an 8.4s call by
+arriving, and an unsigned recolour is waved straight through to an 0.96s call by
 `variants.not_inherited()`, which reads "no family" off `variant_id IS NULL`.
 
 A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
@@ -323,7 +323,7 @@ That last measurement was taken before `artist-focus` had distilled the pool —
 stage sits behind it.
 
 Not sqlite-vec: `emb_image MATCH … AND k = 16` costs 1.1s an image warm, 8.8
-days corpus-wide. The whole 694k x 1152 matrix is 1.6 GB in fp16, so it is one
+days corpus-wide. The whole 845k x 1152 matrix is 1.9 GB in fp16, so it is one
 matmul per batch — dropped (`pipeline._free_vram`) before the first LLM call,
 or llama-server cannot get the card and every row comes back 500.
 

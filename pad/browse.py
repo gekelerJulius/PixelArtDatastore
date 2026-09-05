@@ -1244,7 +1244,7 @@ def label_queue(mode="subject"):
     members of a variant family - entry 17's question, which cannot be asked
     of the ruler as drawn: 102 of the 866 `opus` rows are in a family at all
     and 5 are members (docs/measured.md § 13d), and manufacturing the arm
-    costs 8.4s a row. It is the same draw and the same questions, so what it
+    costs 0.96s a row. It is the same draw and the same questions, so what it
     collects pools with everything else entry 14 gathers; all it changes is
     where the labels land.
 
