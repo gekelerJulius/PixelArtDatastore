@@ -70,11 +70,12 @@ def test_trickle_does_not_preempt_a_backlog(sched):
 def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
     """The negative memo is the expensive half - an empty stage cannot answer
     from an index, so it walks the corpus to say "none" (5.8s of the GPU lane's
-    7.8s per step, docs/measured.md § 10b). It must remember only a true zero:
-    step() probes at MIN_BATCH and then at 1, and a stage holding four rows
-    answers no to the first - so the memo is keyed by the threshold, and both
-    answers are kept. Caching only the zero left a stage parked below its floor
-    re-probing every chunk forever (docs/measured.md § 10c)."""
+    7.8s per step, docs/measured.md § 10b). It remembers "fewer than n", keyed
+    by n: step() probes at MIN_BATCH and then at 1, and a stage holding four
+    rows answers no to the first and yes to the second, so one key per stage
+    would strand the tail. Remembering only a *zero* was the other way to get
+    it wrong - it left a stage parked below its floor re-probing every chunk
+    forever (docs/measured.md § 10c)."""
     d, stages, seen, add = sched
 
     assert not _at_least(d, CHEAP_SQL, 1, "cheap")
