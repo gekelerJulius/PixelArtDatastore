@@ -14,6 +14,14 @@ twelve decisions a card. The one card that asks for typing is the last one an
 image can reach: every proposal about it rejected, so what it *is* has to be
 written (`captions.model='gt-human'`).
 
+**Nothing is reachable only by knowing a url.** Every query parameter a view
+branches on has a control in that view's filter bar, or a link somewhere that
+arrives with it set - `?st=` and `?fam=` were live filters for months that
+nothing in the app could produce, and a debug tool whose features live in
+someone's shell history is a tool with no features.
+`tests/test_browse_reachable.py` walks the source and fails on the next one;
+adding a parameter means adding its `sel()`, its `check()`, or its link.
+
 stdlib http.server on purpose: this is a debug tool for one person on one
 machine, and a web framework would be a dependency and a deploy story for a
 page that is two SQL queries and an <img> grid.
@@ -109,7 +117,8 @@ def nav(here="", args=None):
     phone instead of collapsing into a menu: nine destinations behind a
     hamburger is the same hiding this bar exists to undo.
     """
-    tabs = "".join(f'<a href="{u}" class="{"on" if u == here else ""}">{e(n)}</a>'
+    tabs = "".join(f'<a href="{u}" class="{"on" if u == here else ""}"'
+                   f'{" aria-current=\"page\"" if u == here else ""}>{e(n)}</a>'
                    for u, n in VIEWS)
     return (f'<header class="topbar"><a class="brand" href="/">pad</a>'
             f'<nav class="tabs">{tabs}</nav>'
@@ -304,6 +313,7 @@ def outlier_view(args):
 {sel("axis", [("", "combined score")] + [(n, n) for n in names], axis, "rank by")}
 {sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
 <button class="btn">apply</button>
+{clear_btn("/outliers", args)}
 <span class="sp"></span>
 <span class="count">{int(keep.sum()):,}</span>
 <span class="sub">images with |z| &ge; {out.MILD}</span>
@@ -339,6 +349,24 @@ SCOPES = {
     "fam":    ("family", "json_extract(meta,'$.family') = ?"),
     "author": ("author", "json_extract(meta,'$.author') = ?"),
 }
+
+
+def scoped(key, value, text=None):
+    """A facet as a link into the grid filtered by it.
+
+    Every SCOPES key needs one of these somewhere, or the filter exists only
+    for whoever knows the url - `?st=` and `?fam=` were live and unreachable
+    for months. tests/test_browse_reachable.py is the check.
+    """
+    if value in (None, "", []):
+        return "-"
+    return (f'<a href="/images?{key}={urllib.parse.quote(str(value))}"'
+            f' title="every image with this {SCOPES[key][0]}">{e(text or value)}</a>')
+
+
+def scoped_list(key, js):
+    """A json list column, each term a filter link."""
+    return ", ".join(scoped(key, v) for v in json.loads(js or "[]")) or "-"
 
 
 # `caption-joycaption` is left out on purpose: it is the sampled second opinion
@@ -391,6 +419,17 @@ def sel(name, options, current, label=None):
 def check(name, label, args, title=""):
     return (f'<label title="{e(title)}"><input type="checkbox" name="{name}" value="1"'
             f'{" checked" if args.get(name) else ""}> {e(label)}</label>')
+
+
+def clear_btn(path, args, ignore=("p",)):
+    """"clear" when anything is filtered, absent when nothing is.
+
+    A filter bar with eight controls has no other way back to the whole
+    corpus: unsetting a select is one thing, and a page filtered by four of
+    them at once is a page you reload by hand.
+    """
+    on = [a for a in (args or {}) if a not in ignore and (args[a] or [""])[0] != ""]
+    return (f'<a class="btn" href="{path}">clear {len(on)}</a>' if on else "")
 
 
 def empty(msg):
@@ -490,6 +529,7 @@ def index(args):
 {check("done", "fully processed", args,
        "every pipeline stage done, except the sampled joycaption pass")}
 <button class="btn">apply</button>
+{clear_btn("/images", args)}
 <span class="sp"></span>
 <span class="count">{n:,}</span> <span class="sub">images</span>
 {pagerbar("/images", args, page, more)}</form>"""
@@ -561,14 +601,13 @@ def detail(id_):
         ("artist text", "<i>not distilled yet</i>" if r["artist_text"] is None else
                         (f'<pre>{e(r["artist_text"])}</pre>' if r["artist_text"] else
                          "<i>the post said nothing about the image</i>")),
-        ("style", f'{e(r["style"] or "-")} &middot; {e(r["medium"] or "-")}'),
+        ("style", f'{scoped("st", r["style"])} &middot; {e(r["medium"] or "-")}'),
         ("perspective", e(r["perspective"] or "-")),
         ("scene", f'{e(r["time_of_day"] or "-")} &middot; {e(r["setting"] or "-")}'
                   f' &middot; {e(r["mood"] or "-")}'),
-        ("objects", e(", ".join(json.loads(r["objects"] or "[]")) or "-")),
+        ("objects", scoped_list("obj", r["objects"])),
     ] + [
-        (k, e(", ".join(json.loads(r[k] or "[]")) or "-"))
-        for k in ("characters", "items", "scenery")
+        (k, scoped_list("obj", r[k])) for k in ("characters", "items", "scenery")
     ] + [
         ("lossy", "recompressed, repaired" if r["was_lossy"] else "-"),
         ("group", e(r["group_id"] or "-")),
@@ -582,11 +621,16 @@ def detail(id_):
                                  if cos.get(c["model"]) is not None else ""),
               f'<pre>{e(c["text"])}</pre>') for c in caps] or \
             [("captions", "<i>none yet</i>")]
+    # author and family are SCOPES keys, so they are the filter rather than a
+    # string to copy into the search box - which is also the only way either
+    # scope is reachable at all (test_browse_reachable.py)
     for k in keys:
         v = meta[k]
         v = ", ".join(map(str, v)) if isinstance(v, list) else v
-        v = f'<a href="{e(v)}" target="_blank">{e(v)}</a>' if str(v).startswith("http") \
-            else f"<pre>{e(v)}</pre>"
+        v = (scoped("author", v) if k == "author" else
+             scoped("fam", v) if k == "family" else
+             f'<a href="{e(v)}" target="_blank">{e(v)}</a>' if str(v).startswith("http")
+             else f"<pre>{e(v)}</pre>")
         rows.append((f"meta.{k}", v))
     table = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in rows)
     table += outlier_panel(id_)
@@ -614,7 +658,7 @@ def detail(id_):
             "sim.innerHTML = '<i>searching 1.2M vectors\u2026</i>';"
             f"fetch('/similar/{id_}').then(r => r.text())"
             ".then(t => { sim.innerHTML = t; simbtn.disabled = false; })});</script>")
-    return shell(f"image {id_}", "", body)
+    return shell(f"image {id_}", "/images", body)
 
 
 def outlier_panel(id_):
@@ -2251,6 +2295,7 @@ def dupes_view(args):
          placeholder="none"></label>
 <label title="a sheet's phash describes its grid, not its art, so two unrelated sheets land a few bits apart however tight the threshold is"><input type="checkbox" name="sheets" value="no" {"checked" if sheets == "no" else ""}> hide sheet pairs</label>
 <button class="btn">apply</button>
+{clear_btn("/dupes", args)}
 <span class="sp"></span>
 <span class="count">{n:,}</span> <span class="sub">{e(method)} pairs recorded</span>
 {pagerbar("/dupes", keep, page, more)}</form>"""

@@ -132,6 +132,12 @@ because every stage commits per row or per small batch.
   everything else this server hands out is named by the database. Colours go
   through the tokens at the top of `app.css`, never as literals: both themes
   come from the same file.
+* **Nothing in `browse.py` is reachable only by typing a url.** Every query
+  parameter a view branches on gets a control in its filter bar or a link that
+  arrives with it set; `?st=` and `?fam=` were live filters nothing in the app
+  could produce. `tests/test_browse_reachable.py` walks the source for this and
+  is offline, so it costs nothing to keep passing - a new parameter means a new
+  `sel()`, `check()` or `scoped()` in the same edit.
 * **Run `./restart-browse.sh` after changing `browse.py` or `app.css`.** The
   page lives in the running process - the HTML, the JS and the stylesheet are
   all built or read once by `pad browse` - so a reload in the browser re-serves

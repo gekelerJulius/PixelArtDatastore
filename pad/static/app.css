@@ -101,6 +101,14 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
                 text-decoration: none; }
 .tabs a.on { background: var(--accent); color: var(--accent-ink);
              font-weight: 600; }
+/* a scrolling strip with no scrollbar looks like a strip that ends. Below
+   900px nine tabs always overflow, so the right edge fades unconditionally
+   there and the swipe is discoverable - which is the whole point of the strip
+   being a strip and not a menu. */
+@media (max-width: 900px) {
+  .tabs { mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+          -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
+}
 .tools { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
 .tools .icon { padding: 5px 9px; font-size: 1rem; line-height: 1.2; }
 
@@ -136,6 +144,16 @@ button.icon, a.icon, .btn {
 .filters .f > span { font-size: .7rem; color: var(--dim); letter-spacing: .04em;
                      text-transform: uppercase; }
 .filters .sp { flex: 1 1 auto; }
+/* a phone fits two selects a row, not five. Each control takes half the bar
+   and the search box takes all of it, rather than every one of them shrinking
+   to a width that shows three characters of the option it has selected. */
+@media (max-width: 600px) {
+  .filters { gap: 6px 8px; padding: 8px; }
+  .filters .f { flex: 1 1 46%; }
+  .filters input[type="search"], .filters input[type="text"] { flex: 1 1 100%;
+    min-width: 0; font-size: 16px; }   /* 16px or iOS zooms the page on focus */
+  .filters .sp { flex-basis: 100%; }
+}
 .count { font-weight: 700; }
 .pager { display: inline-flex; gap: 4px; align-items: center; }
 .pager .btn[aria-disabled="true"] { opacity: .35; pointer-events: none; }

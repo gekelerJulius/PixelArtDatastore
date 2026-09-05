@@ -131,3 +131,29 @@ def test_reject_reasons_group_by_kind_not_by_keeper(db):
                     " GROUP BY 1 ORDER BY 2 DESC")
     assert len(rows) < 40, f"{len(rows)} reason groups"
     assert not any(r["k"].startswith("duplicate of ") for r in rows)
+
+
+def test_scoped_links_land_on_a_real_filter():
+    """A facet on the detail page is the filter, not a string to retype."""
+    for key in browse.SCOPES:
+        assert f"/images?{key}=" in browse.scoped(key, "a b")
+    assert 'a%20b' in browse.scoped("st", "a b"), "the value must be url-quoted"
+    assert "<script>" not in browse.scoped("obj", "<script>")
+    assert browse.scoped("obj", None) == browse.scoped_list("obj", None) == "-"
+    assert browse.scoped_list("obj", '["sword", "shield"]').count("<a ") == 2
+
+
+def test_clear_button_appears_only_when_something_is_filtered():
+    assert browse.clear_btn("/images", {}) == ""
+    assert browse.clear_btn("/images", {"p": ["3"]}) == ""      # paging is not a filter
+    assert browse.clear_btn("/images", {"src": [""]}) == ""     # nor an empty select
+    assert 'href="/images"' in browse.clear_btn("/images", {"src": ["reddit"]})
+    assert "clear 2" in browse.clear_btn("/images", {"src": ["r"], "style": ["1"]})
+
+
+def test_the_active_tab_says_so_twice():
+    """class for the eye, aria-current for everything else."""
+    bar = browse.nav("/images")
+    assert bar.count('aria-current="page"') == 1
+    assert '<a href="/images" class="on" aria-current="page">' in bar
+    assert all(f'href="{u}"' in bar for u, _ in browse.VIEWS)

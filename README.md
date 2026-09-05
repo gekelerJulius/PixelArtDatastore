@@ -73,7 +73,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
 | `pad/finetune.py` | LoRA over both SigLIP2 towers on our own pairs → `emb_pixel` |
 | `pad/verify.py` | Ranks tag verifiers on a negative control — the true tag against one stolen from another image — so a candidate costs no human labels |
-| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`) |
+| `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`). Every filter it has is reachable from the page — no url-only features, checked by `tests/test_browse_reachable.py` |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The one shared worker pool |
 
