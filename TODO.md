@@ -61,9 +61,10 @@ reproduces its own prediction to three places on every one: +0.160, +0.155,
 +0.154, +0.126, +0.085 subj@12. That was the largest measured gain on this file
 and it is spent. **The consequence for scheduling is the whole point of this
 paragraph: nothing is queued ahead of entry 22 for the card any more.** Every
-remaining GPU entry either wants entry 22 to land first (26), wants the same
-a leftover measurement (20, 21). Entry 23 was the other claim on that window
-and it is dead, so entry 22 needs the stop to itself.
+remaining GPU entry either wants entry 22 to land first (26) or is a leftover
+measurement waiting for the card back (20, 21). Entry 23 was the
+other claim on that window and it is dead, so entry 22 got the stop to itself
+- and took it: the pass has been running since 14:37 that day.
 
 **Entry 5's ensemble exists and beats its best feature by 0.010**
 (2026-09-05, docs/measured.md § 14r). `pad verify --ensemble` fits a logistic
@@ -419,10 +420,14 @@ ordering either the image counts or the deltas give on their own.
   of `align` behind it (§ 14i). ~4.8 h end to end. The card is saturated at
   that rate, so there is no § 14f-shaped config win hiding in it.
 
-**The delete is the one irreversible step on this list and it has not been
-run.** Everything else here is resumable by construction; `DELETE FROM
-emb_image` is 845,414 vectors that only 3.8 h of card brings back, so it wants
-a person to say go, not a scheduler. Nothing else is blocking it.
+**Running since 2026-09-05 14:37** (`./gpu-job.sh reembed`, log in
+`logs/pad-job-reembed.log`), at 60.8 img/s against the 61.5 predicted, and
+`emb_image`
+has held at exactly 845,414 rows throughout - the delete this entry used to
+call its one irreversible step is not being run at all. `reembed-pass.sh` runs
+`align --redo` behind it and restarts the pipeline itself, so the entry closes
+with nobody watching it. **Delete this entry and collect its yardstick when it
+lands** - the identical-pixel table of docs/measured.md § 14l, re-read.
 
 **Do not try to re-embed only the affected rows.** Which vectors are wrong is
 not a predicate over any column - there is no embed timestamp, and the only
@@ -454,7 +459,7 @@ not something to run a pass on.
   the lane is already filtered to `LLM_ONLY`, so no unload fires.
   `tests/test_pipeline.py` asserts both directions.
 * **Time** — the yardstick is all that is left, and it needs the LLM lane
-  backlogged, so it waits for entry 18's chain to give the card back.
+  backlogged, so it waits for entry 22's re-embed to give the card back.
 
 **Do not just delete the unload.** It exists because the GPU lane's SigLIP2
 stages sat behind `pipeline.gpu_busy` waiting for llama-swap's own idle timeout,
@@ -553,10 +558,9 @@ in parallel with everything else on this list.
   matrix in `/pairs` for whether the classifier that built the families is
   right. At 26.6% the cut is ~18 days, and it composes with both halves of
   entry 8 rather than competing with them.
-* **Blocked on entry 18.** Sharing an answer across a family multiplies
-  whatever the merge read, and until the re-tag has run the merge reads a tag
-  line produced from an R/B-swapped image. Doing 16 first turns a 2.7h repair
-  into a 68-day one.
+* **Was blocked on entry 18** - sharing an answer across a family multiplies
+  whatever the merge read, and the tag line was produced from an R/B-swapped
+  image. The re-tag ran on 2026-09-04 (§ 14i) and the block is spent.
 * **Code ready** — **built and wired**: `pad variants` (signatures, families,
   representative), `image_facets` + a rebuilt `image_tags`, the
   `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
@@ -1012,7 +1016,12 @@ sample scored by `align` before changing anything. Hours.
   channel order; the confidence column is not written.
 * **Time** — a column, a migration, ~4.5h of card to re-tag a third time, and
   a measurement. That price bought a corpus-wide correction last time; this
-  time it buys one number, which is why this entry sits where it does.
+  time it buys one number, which is why this entry sits where it does - and
+  § 14u took a bite out of that number too. Entry 23 wanted the same column
+  as a verifier feature and the sample said no (0.5564 on the `opus` control,
+  0.3382 on the non-circular tags subset), so what is left to buy is precision
+  per band against human labels, which is a narrower claim than the one that
+  justified the pass.
 
 `caption.tagger` runs `wd-eva02-large-tagger-v3` at `thresh=0.35` over 694,338
 images and stores the surviving tag *names* only - the confidences are dropped,
@@ -1125,11 +1134,13 @@ it. Keep `QUORUM`; it is what stops it inventing subjects.
 * **Improvement** — what the AUC hides is the entry. `agree:qwen3-vl` separates
   **3.8%** of tag pairs and is right on **0.842** of those, the highest
   accuracy any instrument reached on either draw, and its coverage is low only
-  because entry 0 has captioned 290,698 of 845,414 images so far. So this is
-  not a verifier and never was one: it is a high-precision, low-coverage
-  feature for entry 5, and it gets better for free as entry 0 runs.
-  **Yardstick:** re-run `pad verify agree:qwen3-vl --set tags -n 1000` when
-  entry 0 finishes; `dec` should track qwen3-vl's coverage and `acc` should
+  because qwen3-vl has captioned **348,029 of 845,414** images (41.2%,
+  2026-09-05). So this is not a verifier and never was one: it is a
+  high-precision, low-coverage feature for entry 5, and it gets better for
+  free as the `caption` stage runs - entry 0 is spent (§ 14t), so that is the
+  pipeline's own rate now rather than a prioritised pass. **Yardstick:**
+  re-run `pad verify agree:qwen3-vl --set tags -n 1000` at the next round
+  100k of coverage; `dec` should track qwen3-vl's coverage and `acc` should
   hold near 0.84.
 * **Code ready** — the measurement is written and run (`pad verify`,
   `verify.agree`). What is not written is the corpus-wide pass and its column,
@@ -1163,9 +1174,11 @@ independent opinions; there are three, and one of those three (`dataset`,
   exist** (`pad verify --ensemble`, docs/measured.md § 14r). Out-of-fold,
   grouped by image: **0.7802** against `family`'s 0.7702 on the rows family
   speaks for, and **0.6548** against the cosine's 0.6335 on the rows it does
-  not. +0.010 and +0.021 - real, and small. Two of the six features are still
-  blocked (26 on entry 22, 23 on a card slot) and that is where the headroom
-  has to come from; 0.7802 is the number they have to beat.
+  not. +0.010 and +0.021 - real, and small. Of the two features that could
+  have moved it, **23 is dead** (§ 14u: wd-tagger's own probability scores
+  0.3382 on the non-circular subset) and **26 unblocks the day entry 22
+  lands**, so 26 is the whole of the remaining headroom and 0.7802 is what it
+  has to beat.
 * **Time** — hours once the features land, and it is the last thing in the
   cluster rather than the first. Two of its instructions are already measured:
   an unweighted rank-sum of `family`, `cosine` and `agree` scores **0.6236**
@@ -1222,7 +1235,9 @@ the multiplex layout before it is worth an hour of anything.
 * **Improvement** — the fraction of the k=16 nearest images that carry the same
   tag, with the tag's corpus frequency as the control so "rare" is not read as
   "wrong". Model-free, uses vectors already stored, minutes corpus-wide.
-  **Yardstick:** AUC on `pad verify`'s negative control (§ 14p) against 0.697.
+  **Yardstick:** AUC on `pad verify`'s negative control against entry 5's
+  ensemble at **0.7266** on the tags draw (§ 14x) - not SAM3's 0.697, which is
+  a dead instrument measured on the other draw.
 * **Code ready** — partial. The neighbour lookup is entry 4's and it works; the
   aggregation is not written.
 * **Time** — **blocked on entry 22.** 37.5% of `emb_image` came from a
@@ -1238,8 +1253,9 @@ the multiplex layout before it is worth an hour of anything.
   logprob of the yes token. Closed questions calibrate far better than open
   generation, the endpoint is already up (`qwen3-vl` serves three stages), and
   the answer is a continuous score rather than a word. **Yardstick:** AUC on
-  `pad verify`'s negative control (§ 14p) against 0.697 and against entry 24's free
-  agreement count, which it has to beat by enough to justify its cost.
+  `pad verify`'s negative control against entry 5's ensemble at **0.7266**
+  (§ 14x) and against entry 24's free agreement count, which it has to beat by
+  enough to justify its cost.
 * **Code ready** — partial. `attrs`'s client is the template; the prompt and
   the logprob read are not written, and llama.cpp must be asked for logprobs.
 * **Time** — **card-bound and priced out corpus-wide.** At ~6 tags an image
@@ -1431,7 +1447,7 @@ re-run.
   131072. `-c 16384` in `config/llama-swap.yaml`, llama-swap reloaded,
   docs/measured.md § 14h.
 * **Time** — one `print_timing` line against the 345 tok/s baseline, once
-  entry 18 gives the card back. It still buys **no pipeline throughput at
+  entry 22 gives the card back. It still buys **no pipeline throughput at
   all**.
 
 **Why this is not entry 19 again.** Entry 19 was worth an hour because `attrs`
