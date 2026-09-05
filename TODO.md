@@ -31,6 +31,17 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**Entry 0 is collected and deleted** (2026-09-05, docs/measured.md § 14t). All
+five slices it named are recaptioned - `reddit:IndieDev` 42,106,
+`reddit:gamedevscreens` 22,330, `freepixel` 14,707, `itch` 6,235,
+`searx:pixel art` 906, at 100% coverage - and the yardstick it was written on
+reproduces its own prediction to three places on every one: +0.160, +0.155,
++0.154, +0.126, +0.085 subj@12. That was the largest measured gain on this file
+and it is spent. **The consequence for scheduling is the whole point of this
+paragraph: nothing is queued ahead of entry 22 for the card any more.** Every
+remaining GPU entry either wants entry 22 to land first (26), wants the same
+pipeline-stopped window (23), or is a leftover measurement (20, 21).
+
 **Entry 5's ensemble exists and beats its best feature by 0.010**
 (2026-09-05, docs/measured.md § 14r). `pad verify --ensemble` fits a logistic
 regression over the four features the cluster produced, out-of-fold and grouped
@@ -379,178 +390,6 @@ not a predicate over any column - there is no embed timestamp, and the only
 test for a row is to embed it again. The clean-file mtimes bound the set
 (everything disagreeing was cleaned before 2026-08-28) and that is a diagnosis,
 not something to run a pass on.
-
-## 0. Recaption the corpus with `qwen3-vl`, best slices first
-
-* **Status quo** — `pxart`, `sprites-5class` and **`reddit:PixelArt`
-  (253,260 rows, 0 pending)** are recaptioned; that last one finished
-  2026-09-04 09:55. Five slices where qwen3-vl wins are still on florence2
-  alone: `reddit:IndieDev` 42,106, `reddit:gamedevscreens` 22,330, `freepixel`
-  14,707, `itch` 6,235, `searx:pixel art` 906.
-* **Improvement** — measured on the finished slice rather than predicted:
-  **+0.113 on `reddit:PixelArt`** (0.451 against florence2's 0.338, subj@12,
-  n=79) and **+0.091 pooled** over the whole 861-row ruler. That is the low end
-  of the +0.131 CI [+0.086, +0.177] this entry was written on, because the
-  ruler grew from 529 labels to 868 - the gain is real and half the size the
-  per-source table below predicted. **Yardstick:** `pad bench caption
-  qwen3-vl,florence2 --set opus -n 1000 --by-source`.
-* **Code ready** — yes, and the yardstick is now a flag rather than a
-  scratchpad script (`bench.by_source`). `caption.run` resumes on the same
-  `--where` with no other argument.
-* **Time** — **~7.8h of card for all five remaining slices** at **184.3
-  img/min**, which is what `reddit:IndieDev` itself measures at six requests in
-  flight (docs/measured.md § 14g): IndieDev 3.8h, gamedevscreens 2.0h,
-  freepixel 1.3h, itch 0.6h, searx 0.1h. That is *more* hours than this entry
-  said at "7.2h and 200 img/min" and the stage is *faster*: 200 was § 14f's
-  `pxart` rate, and these slices carry bigger images - the same rows did 155.5
-  img/min before `-np 6`. ~1,700 IndieDev rows are already done, as the soak
-  that proved the config. It wants the card to itself: stop `pad run` first.
-
-**Run them in this order** — images x measured per-image gain, which is not the
-order of either column alone:
-
-| slice | rows left | gain | hours |
-|---|---|---|---|
-| `reddit:IndieDev` | 42,028 | +0.155 | 3.5 |
-| `reddit:gamedevscreens` | 22,279 | +0.160 | 1.9 |
-| `freepixel` | 14,628 | +0.126 | 1.2 |
-| `itch` | 6,158 | +0.085 | 0.5 |
-| `searx:pixel art` | 857 | +0.154 | 0.1 |
-
-**Four slices where qwen3-vl is *worse*, and none of them should be recaptioned:**
-`searx:things` -0.054, `reddit:PixelArtNSFW` -0.037, `reddit:AnimatedPixelArt`
--0.018, `pixelgpt` -0.012. This entry's original table called the last two
-"tie"; measured on the full ruler they are small losses, and `searx:things`
-(0.691 against 0.745) is a clear one. `hf:opengameart` stays out for entry 8's
-reason and because both captioners are hopeless there (0.095 against 0.048).
-`hf:lpc-4view` stays out because its 56,581 rows carry richer `dataset`
-captions already, not because qwen3-vl loses - it wins that slice by +0.425,
-the largest gap on the ruler.
-
-The ruler is fixed (docs/measured.md § 2c: 826 hand-labelled subjects, a judge
-that matches the subject word instead of asking a text embedder, and a 12-word
-budget
-so an 89-word caption cannot name the subject by accident). Measured on it,
-**qwen3-vl beats the captioner 96% of the corpus has by 0.131, CI [+0.086,
-+0.177]**, against a 2σ floor of 0.041. joycaption sits between them at 0.370.
-
-That is the largest measured gain available anywhere in this file, and it needs
-no training run — the model is configured, the backend is written, and
-`caption.run` is already resumable.
-
-**Not uniformly, though.** The per-source table says the gain is concentrated:
-
-| slice | images | qwen3-vl | florence2 |
-|---|---|---|---|
-| `hf:lpc-4view` | 56,581 | 0.80 | 0.38 |
-| `pxart` | — | 0.45 | 0.17 |
-| `reddit:PixelArt` | — | 0.61 | 0.39 |
-| `searx:pixel art` | — | 0.40 | 0.23 |
-| `pixelgpt`, `sprites-5class`, NSFW | — | tie | tie |
-| `hf:opengameart` | 264,378 | 0.08 | 0.04 |
-
-So: run it over the slices where it wins, and **do not run it over
-opengameart at all** (entry 8). **Nor over `hf:lpc-4view`** — that slice looked
-like the best buy until the reason it contributes nothing to the fine-tune
-pairs turned out to be a filter, not missing data: all 56,581 rows carry a
-per-image generated caption in `meta.text` (49,784 distinct, naming body, skin,
-every garment, hair and weapon), richer than anything a captioner would write,
-and nothing read it. They are now `dataset` captions, which is what that model
-name means, and every stage picks them up with no new code. An audit of every
-source's `meta` says this was the only such field: everything else unread is a
-url, a page, a licence or a hash.
-
-**The rate doubled first, which is what makes the rest of this affordable**
-(docs/measured.md § 8). `caption.llamaswap` sent one request at a time on an
-assumption imported from `attrs` — a 35B MoE with its experts on the CPU. This
-is a dense 8B on the card and it batches: 46.3 img/min at one request in
-flight, **105.6 at four**, and 116.3 sustained over the whole `pxart` pass.
-Four is llama-swap's `concurrencyLimit`, not the card.
-
-`pxart` is **done**: 5,326/5,326, 45.4 minutes, 0.175 → 0.450 subj@12 on its 40
-labelled rows. `sprites-5class` is **done** too: 1,722 in 15 minutes, 0.263 →
-0.287 — the marginal slice, as predicted, and worth having only because it cost
-a quarter of an hour.
-
-A second measurement doubled it again for the big slice: this model's vision
-tokens scale with the image, so `caption.LLM_MAX_PX` caps its input at 768
-instead of `prepare()`'s 2048 — 87.3 → 132.1 img/min on the labelled
-`reddit:PixelArt` rows for the same subject accuracy (0.444 either way; 512
-loses it, at 0.389).
-
-What is left is `reddit:PixelArt` (0.39 → 0.61) at **113 img/min measured**
-rather than 108 — those rows at least have titles, so they are the least
-starved. 47,073 of them are done and the remaining 205,793 are 30 hours.
-Nothing is lost by it being down; `caption.run` is resumable, and the only
-mistake is leaving it down while the card is idle.
-
-**It has died three times, and all three causes were ours, not the model's.**
-The third was the same lock at 136,693 images (2026-09-03 15:48), 35 minutes
-after the restart that shipped the fix: `db.commit_retry` ran and exhausted,
-because `tries=5` with `2 ** attempt` is fifteen seconds of waiting and the
-concurrent `pad variants` held the lock for minutes. It is now twelve tries
-with the backoff capped at a minute — five minutes total, measured against a
-`CREATE INDEX` over 694k rows rather than against a brief collision. The
-retry only makes a collision survivable, though - it does not make one SQLite
-file two, and it was never the cause.
-
-**The cause was that `connect()` migrated.** `SCHEMA_VERSION` is a CRC of the
-DDL, so *editing `pad/db.py`* armed it, and the next process to start - `pad
-variants` both times - rebuilt indexes over 694k rows while holding the write
-lock. `connect()` now builds a new store and raises `db.StaleSchema` on a stale
-one; `pad migrate` is the only thing that writes DDL, and `busy_timeout` went
-from 60s to 300s because 60 was sized for a writer collision, not for this
-corpus. A background job can no longer die because someone edited a source file.
-
-**And it no longer waits for one either.** `group()` holds the write lock
-across minutes of computation - 25 of them on 2026-09-03, with the card idle
-and llama-swap unloading the model underneath - so the captioner writes to an
-attached spool file (`<store>-captions`) that nothing else opens, and moves the
-rows over whenever the store happens to be free. Best-effort: `busy_timeout`
-drops to 200ms for the attempt and the rows simply stay spooled. The pending
-query counts a spooled caption as done, or the wait would be paid twice in GPU
-time. Measured across the same contention that had produced nothing: 7,460
-images in 96 minutes, ~78/min.
-
-The second death was `sqlite3.OperationalError: database is locked` at 125,913
-images (2026-09-03 15:10), 12h45m in: `pad variants` connected and migrated, and a
-schema change takes the exclusive lock well past `busy_timeout` — which
-`variants._commit` already documents and defends against, while `caption.run`
-wrote with a bare `db.execute`. It now buffers and writes through
-`db.commit_retry`; retrying the commit alone would have retried nothing, since
-the `execute` is what takes the lock. A stage that dies because another stage
-connected is not resumable in the way this file claims, so it is worth checking
-which other stages still write raw.
-
-**The first death, at 10,334 images:** The
-upstream llama.cpp under llama-swap exited (19:21:58, `<qwen3-vl> upstream
-process exited unexpectedly`); llama-swap 502s the in-flight requests and
-restarts the model on the next one, so this was recoverable — but the 502 retry
-lived in `attrs._ask` and `caption.llamaswap` called `urlopen` directly, so one
-transient error threw through `tmap` and took 91 minutes of unattended pass with
-it. It is now `util.urlopen_retry`, used by both, with two waits instead of
-one. **Why the upstream died is still unknown, and entry 9's stderr-capture
-note is the reason** — nothing on this machine recorded it. It is still the largest block of card time on this list after `attrs`,
-which is why entry 3 is measured before it starts.
-
-**Yardstick:** subj@12 on the `opus` eval set, per source, before and after.
-**Cost:** GPU days, spent a slice at a time, interruptible by construction.
-
-**It has to be a caption pass, not a facet pass.** Asking qwen3-vl for the
-whole `attrs.SCHEMA` from the image in one call - which would collapse the two
-LLM passes over the corpus into one - runs at **11.2 img/min against 42-97 for
-a plain caption, and scores no better on subject** (0.459 against 0.527 on the
-same 150 images, subj@12). The JSON grammar spends the budget on eleven fields
-and the schema-constrained decode is the slow part; 694k rows at 11.2/min is 43
-days. Measured 2026-09-02, `max_tokens` 1500 - at 600 the JSON is truncated
-mid-string and every row fails to parse.
-
-**`attrs.rank()` has been re-asked and updated** (docs/measured.md § 2d):
-qwen3-vl goes to the top of both lists, and the size condition survives at the
-big end (joycaption over florence2 by +0.068, CI [+0.021, +0.117]) while the
-small end stays unresolved. `pipeline.py`'s rejection of `qwen3-vl:8b` is still
-untested against the new ruler, but it measured the ollama Q4 path, so it says
-nothing about the deployment we have.
 
 ## 20. `attrs.unload()` now evicts a model the next stage wants
 
