@@ -109,7 +109,8 @@ After entry 1 lands, nothing in the second list clears the bar again: 15, 17,
 2, 12, 4, 28 and 7 all cost more card than their answer is worth while a
 844k-row backlog is outstanding, and 21 is minutes but buys the pipeline
 nothing. **So the default returns to: leave `pad run` up, and work the first
-list** - and the first list is now where the cheap answers actually were.
+list** - and the first list is now where the cheap answers actually were. Entry 30 is the new head of it:
+the answer key that lets every cheap instrument be scored at all.
 
 **One correction that came out of this audit rather than a measurement:**
 entry 24 said its feature "gets better for free as the `caption` stage runs".
@@ -497,6 +498,61 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
+## 30. The attribute answer key, and the classifiers to score against it
+
+* **Status quo** — `attrs` emitted ten free-form fields for months and **not one
+  of them was ever compared to a human**. Collected (docs/measured.md § 12d):
+  `time_of_day` 98% "not applicable", `setting` 97% "no setting - isolated
+  subject", `medium` 99.1% "digital painting", `style` eleven synonyms whose
+  every discriminative word is already in wd-tagger's tags. Only `perspective`
+  carried anything a free instrument could not reproduce. Meanwhile five axes
+  with real spread - canvas size (26.2% <=16px, 22.0% >256px), colour discipline
+  (42.1% at 5-16 colours), sheet role (3.1% sheet, 40.1% cell, 55.9%
+  standalone), transparency (60.3% cut-out), aspect (64.3% square) - are exact,
+  free, on all 845,330 rows, and were in **no schema at all**.
+* **Improvement** — sort attributes by *who can answer them*, which is what
+  `pad/facets.py` now holds. MEASURED is arithmetic over columns that exist and
+  never costs a model call. SEEN is `facets.ASKED` - `viewpoint`, `outline`,
+  `dither`, `edges` - the only bucket that needs a human answer key, collected
+  one keystroke at a time in `/label?q=attrs`. SAID is the caption sentence,
+  where a setting or a time of day costs nothing and applies only when it
+  applies. **Yardstick:** per attribute, accuracy against the key for the
+  majority class, a probe on the stored SigLIP2 vectors, a probe on wd-tagger's
+  tags, and the VLM - buy the cheapest that clears. An attribute whose probe
+  ties the majority baseline is a constant and gets deleted, the way `medium`
+  will be.
+* **Code ready** — **the collector is written and running** (2026-09-06):
+  `facets.ASKED`, the `attributes` table, `/label?q=attrs` with the § 2c draw
+  round-robined over source, family representatives only (a recolour inherits),
+  whole sheets excluded, undo, and `tests/test_facets.py`. What is **not**
+  written is the scoring pass - it is `verify.py`'s shape with a categorical
+  label instead of a binary one, and the embedding probe is
+  `dupes.vectors` + `sklearn`, minutes of CPU on 845k rows already stored.
+* **Time** — labelling is the long pole and it is a person, not a machine; the
+  probes are an hour of work each and no card at all. Nothing here competes
+  with `pad run`.
+
+**Why the embedding probe comes before the VLM, every time.** We hold a
+1152-dim SigLIP2 vector for **all 845,330 images, already paid for**, and use it
+only for dedup, retrieval and `align`. A linear probe on it costs *minutes of
+CPU*; the VLM costs 45h of card for the coverage it is missing and 5.4 days for
+a full `attrs` pass. That is three orders of magnitude, and the only reason no
+probe exists is that there were no labels to fit one on. This entry is those
+labels.
+
+**`attrs` is split as of 2026-09-06** (`attrs.FIELDS_CAPTION`). The stage writes
+the merged caption - the half that is *measured* to be worth its call, +0.111
+[+0.065, +0.155] on tier-0 rows, § 12b - and no longer writes the ten facet
+columns. The columns and the 3,440 rows already written are untouched; nothing
+here deletes a measurement, and `pad attrs --facets` still runs the old shape.
+The pending predicate moved from `style IS NULL` to "has captions but no
+`merged` one", because **a pending set keyed on a column the stage no longer
+writes is a stage that never finishes**, and that starves everything cheaper
+than it. The caption-only prompt is 20.5% shorter and asks for one field
+instead of ten; whether that is also faster is **unmeasured** - it needs the
+card back, and it is one `pad attrs --limit 256` against § 14g's 62.25
+calls/min.
+
 ## 14. The ruler is now the limiting instrument, not the models
 
 * **Status quo** — **866 hand-labelled subjects** (`captions.model='gt-opus'`,
@@ -863,7 +919,19 @@ the multiplex layout before it is worth an hour of anything.
   same reason entry 24's column does: nothing consumes it yet.
 * **Time** — hours, inside entry 5's.
 
-## 8. Cut the 5.7 days on the rows where the merge does nothing
+## 8. Cut the 3.1 days on the rows where the merge does nothing — SUPERSEDED in half by entry 30
+
+**The facet half of this entry is gone, not decided** (2026-09-06). `attrs` no
+longer writes the ten fields at all (entry 30), so "skipping the call loses the
+facets" is no longer a cost the skip has to pay - there are no facets on the
+rows either way. What is left of this entry is the pure caption question: on
+tier >=1 the merge adds +0.023 [-0.034, +0.079] over the top-ranked caption, so
+**3.1 days of card buys a difference whose CI includes zero.** That is now a
+one-predicate change with nothing hanging on it, and the only reason not to
+make it is that the merged caption is also what `embed-text` embeds, so the
+skipped rows would carry a captioner's raw text into the text vectors. Measure
+that before cutting.
+
 
 * **Status quo** — `attrs` runs on **511,713** pending rows at 0.96s: **5.7
   days, not 68** (docs/measured.md § 14g; the count is up from 484,593 because

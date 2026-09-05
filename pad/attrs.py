@@ -41,6 +41,12 @@ SETTINGS = ["forest", "grassland", "desert", "snow or ice", "mountains",
             "volcanic", "city or town", "building interior", "sky or space",
             "no setting - isolated subject", "unclear"]
 
+CAPTION_SCHEMA = {
+    "type": "object",
+    "properties": {"caption": {"type": "string"}},
+    "required": ["caption"],
+}
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -130,18 +136,42 @@ Model descriptions, most trustworthy first:
 
 Write the caption as a plain description of the image: never mention the
 sources, the artist or this instruction, and never quote a hex colour code.
-Every entry in `objects` must be something your own caption describes.
 
 Not everything here is pixel art. The corpus holds digital paintings, vector
 illustration, sketches and screenshots too, and they are wanted as themselves.
-Say what the image actually is: `medium` and `style` must describe the real
-one, never "pixel art" by default.
+Say what the image actually is, never "pixel art" by default.
 
-Several fields exist only for images that have them. A single sprite on a
+{fields}
+"""
+
+# What the merge is asked to return, and the whole of the redesign in two
+# constants.
+#
+# FIELDS_FULL is what ran until 2026-09-06: ten fields, of which `time_of_day`
+# came back "not applicable" 98% of the time, `setting` "no setting - isolated
+# subject" 97%, `medium` "digital painting" 99.1%, and `style` eleven synonyms
+# whose every discriminative word is already in wd-tagger's tags. Only
+# `perspective` carried anything a free instrument could not reproduce
+# (docs/measured.md § 12d), and nothing here had ever been scored against a
+# human because there was no answer key to score it against.
+#
+# FIELDS_CAPTION is what runs now. The caption is the half that is *measured*
+# to be worth its call - +0.111 [+0.065, +0.155] on tier-0 rows (§ 12b) - so it
+# keeps running while the attribute set is rebuilt around `facets.ASKED` and an
+# answer key collected in `/label?q=attrs`. Mood, setting and time of day are
+# not dropped so much as moved into the sentence, where they cost nothing and
+# apply only when they apply, instead of making 97% of the corpus say "not
+# applicable".
+#
+# The columns and the rows already written are untouched: nothing here deletes
+# a measurement, and `pad attrs --facets` still runs the old shape.
+FIELDS_FULL = """Several fields exist only for images that have them. A single sprite on a
 plain background has no time of day and no terrain - answer "not applicable"
 or "no setting - isolated subject" there, and leave `characters`, `items` or
 `scenery` as an empty list. An empty answer is correct and useful; a guessed
 one is neither.
+
+Every entry in `objects` must be something your own caption describes.
 
 Return JSON:
 - `caption` - two or three sentences describing the image, the reconciled
@@ -159,6 +189,13 @@ Return JSON:
   and props; and terrain, architecture and background features. A thing may
   appear in only one. Do not guess whether a character is friend or foe -
   nothing in the picture says so."""
+
+FIELDS_CAPTION = """Return JSON:
+- `caption` - two or three sentences describing the image, the reconciled
+  description. Say what the image is of and what kind of thing it is; if the
+  image has a setting, a time of day or a mood, they belong in this sentence
+  rather than in a field of their own."""
+
 
 # What each captioner is, and how far to trust it. The order is measured, not
 # assumed - `pad bench caption` scores every one of these against sprites whose
@@ -485,7 +522,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
             yield id_, out, None
 
 
-def build_prompt(db, row, blind=False):
+def build_prompt(db, row, blind=False, fields=None):
     """The prompt `run` sends for one image. Module level so a measurement can
     build the real thing without a model behind it - what fraction of these
     tokens is a fixed prefix decides whether prompt caching is worth anything
@@ -536,12 +573,14 @@ def build_prompt(db, row, blind=False):
     return PROMPT.format(
         facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
         sources=sources, source=source_text(None if blind else row),
+        fields=fields or FIELDS_CAPTION,
         artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
 
 
 def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
-        workers=PARALLEL, order=None, unload_after=True):
-    """Reconcile every source for an image into one caption plus facets.
+        workers=PARALLEL, order=None, unload_after=True, facets=False):
+    """Reconcile every source for an image into one caption (and, with
+    facets=True, the ten legacy fields - see FIELDS_FULL for why not).
 
     Writes the reconciled description back as the `merged` caption, which is
     the one embed.run_texts embeds - so a wrong Florence-2 caption stops being
@@ -560,7 +599,15 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         f"SELECT id, width, height, n_colors, palette, pixel_scale, meta,"
         f" artist_text, human_medium"
         f" FROM images "
-        f"WHERE ({where})" + ("" if redo else " AND style IS NULL")
+        # pending is "no merged caption", not "no style": the stage writes the
+        # caption now and the facet columns only under --facets, so keying the
+        # pending set on `style` would leave every row immortal - the one thing
+        # a stage in this pipeline must never be (CLAUDE.md, and it has
+        # happened).
+        f"WHERE ({where})"
+        + ("" if redo else
+           " AND NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = images.id"
+           "                  AND c.model = 'merged')")
         # the same clause pipeline.STAGES uses, from the same place: a member
         # of a variant family inherits its facets through `image_facets`
         # rather than paying 0.96s for the same answer. --redo still reaches
@@ -572,8 +619,10 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
     ).fetchall()
     # every prompt is built here, on this thread, because the sqlite connection
     # belongs to it; only the http call is handed to the pool.
-    prompts = [build_prompt(db, row, blind) for row in rows]
-    asker = _attempt(lambda p: ask(p, model))
+    fieldblock = FIELDS_FULL if facets else FIELDS_CAPTION
+    prompts = [build_prompt(db, row, blind, fieldblock) for row in rows]
+    asker = _attempt(lambda p: ask(p, model,
+                                   schema=SCHEMA if facets else CAPTION_SCHEMA))
     # try/finally, because the caller does not always reach the end: the
     # pipeline's _drain raises out of this loop after eight consecutive
     # failures, and leaving the merge model resident then means 9GB of card the
@@ -583,14 +632,15 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
             if err is not None:
                 yield row["id"], None, err
                 continue
-            db.execute(
-                "UPDATE images SET style=?, medium=?, perspective=?, time_of_day=?,"
-                " setting=?, mood=?, objects=?, characters=?, items=?, scenery=?"
-                " WHERE id=?",
-                (a["style"], a["medium"], a["perspective"], a["time_of_day"],
-                 a["setting"], a["mood"], json.dumps(a["objects"][:6]),
-                 json.dumps(a["characters"][:6]), json.dumps(a["items"][:6]),
-                 json.dumps(a["scenery"][:6]), row["id"]))
+            if facets:
+                db.execute(
+                    "UPDATE images SET style=?, medium=?, perspective=?,"
+                    " time_of_day=?, setting=?, mood=?, objects=?, characters=?,"
+                    " items=?, scenery=? WHERE id=?",
+                    (a["style"], a["medium"], a["perspective"], a["time_of_day"],
+                     a["setting"], a["mood"], json.dumps(a["objects"][:6]),
+                     json.dumps(a["characters"][:6]), json.dumps(a["items"][:6]),
+                     json.dumps(a["scenery"][:6]), row["id"]))
             db.execute("INSERT OR REPLACE INTO captions VALUES (?,'merged',?,?)",
                        (row["id"], a["caption"], time.time()))
             # the old text vector was built from the raw captions just replaced

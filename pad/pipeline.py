@@ -387,9 +387,17 @@ STAGES = [
     # recolour of another row, whose facets it would answer identically. The
     # other members read them through `image_facets`; see variants.SHARED for
     # what a palette can and cannot change.
+    # pending is "has captions but no merged one". It was `style IS NULL` until
+    # the facet half of this stage was paused (attrs.FIELDS_CAPTION): the stage
+    # no longer writes `style`, and a pending set keyed on a column the stage
+    # does not write is a stage that never finishes and starves everything
+    # cheaper than it. Both correlated subqueries take
+    # sqlite_autoindex_captions_1 as a covering index; 2.3s for the count over
+    # 845,330 rows, the same shape the old clause had.
     ("attrs", GPU,
-     "SELECT id FROM images i WHERE style IS NULL AND EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
+     "SELECT id FROM images i WHERE NOT EXISTS"
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'merged')"
+     " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
      + variants.not_inherited(),
      _attrs),
     # the ensemble's second opinion, and the last thing the pipeline does. At

@@ -47,6 +47,7 @@ import numpy as np
 from PIL import Image
 
 from . import db as dbmod
+from . import facets
 from . import ingest
 from . import outliers as out
 from . import variants
@@ -1299,6 +1300,34 @@ def label_queue(mode="subject"):
     photographs. The third-caption restriction goes for the same reason:
     nothing in this queue is arguing about a caption.
     """
+    if mode == "attrs":
+        # The SEEN attributes' answer key (facets.ASKED). Same § 2c hash draw as
+        # the subject ruler, so what is collected here pools with everything
+        # else rather than forming a second sample with its own weighting - but
+        # three exclusions the ruler does not need:
+        #   whole sheets, because a contact sheet has no viewpoint of its own
+        #     and is provenance rather than a training unit;
+        #   known non-pixel-art, which nothing here is arguing about;
+        #   family members, because a recolour inherits its representative's
+        #     answers exactly the way `variants.SHARED` already works - one
+        #     label covering a family is the cheapest label there is.
+        # round-robin over source, like the ruler: `hf:opengameart` is 412,833
+        # of 845,330 rows and a plain hash draw is a survey of opengameart with
+        # a rounding error attached.
+        return [r[0] for r in q(
+            "WITH cand AS ("
+            "  SELECT i.id, ROW_NUMBER() OVER (PARTITION BY i.source"
+            "           ORDER BY (i.id * 2654435761) % 1000003) rn"
+            "    FROM images i"
+            "    LEFT JOIN (SELECT image_id, count(*) n FROM attributes GROUP BY 1)"
+            "           a ON a.image_id = i.id"
+            "   WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
+            f"    AND {variants.not_inherited('i')}"
+            "     AND coalesce(a.n, 0) < ?1"
+            "     AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "                      AND v.model = 'is_pixel_art' AND v.ok = 0))"
+            " SELECT id FROM cand ORDER BY rn, id LIMIT ?2",
+            (len(facets.ASKED), QUEUE_N))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -1376,6 +1405,10 @@ def label_details(ids):
     # one - and it must not ask twice for a subject already typed.
     gt = {r[0] for r in q(f"SELECT image_id FROM captions WHERE model = 'gt-human'"
                           f" AND image_id IN ({ph})", ids)}
+    attrs_held = {}
+    for a in q(f"SELECT image_id, attr, value FROM attributes"
+               f" WHERE image_id IN ({ph})", ids):
+        attrs_held.setdefault(a[0], {})[a[1]] = a[2]
     items = []
     for r in q(f"SELECT id, source, width, height, native_w, native_h, meta,"
                f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
@@ -1406,6 +1439,7 @@ def label_details(ids):
                       for g in seen.values()],
             "tags": [t for t in tags if t],
             "medium": r["human_medium"],
+            "attrs": attrs_held.get(r["id"], {}),
             "answered": ans.get(r["id"], {}),
             "gt": r["id"] in gt,
         })
@@ -1425,6 +1459,12 @@ def label_save(d):
         klass = d.get("medium")
         if klass:
             db.execute("UPDATE images SET human_medium=? WHERE id=?", (klass, id_))
+        if d.get("attr"):
+            # one row per (image, attribute); re-answering overwrites, which is
+            # what `undo` and a corrected answer both need.
+            db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
+                       " VALUES (?,?,?,?)", (id_, d["attr"], d["value"], now))
+            return
         if d.get("mode") == "notpix":
             # one verdict and only one. `enter` here means "yes, this is pixel art"
             # rather than "those captions are right": the review band is drawn
@@ -1489,6 +1529,12 @@ def label_undo(id_, models=None):
                            (id_,))
             if "is_pixel_art" in models:
                 db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+            # an attribute answer is not a verdict row; `written()` names it
+            # "attr:<name>" so one undo path can carry both.
+            for m in models:
+                if m.startswith("attr:"):
+                    db.execute("DELETE FROM attributes WHERE image_id=? AND attr=?",
+                               (id_, m[5:]))
         else:
             db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
             db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
@@ -1553,6 +1599,12 @@ function questions(it) {
   // drawn worst-score-first would poison the subject ruler.
   if (QMODE === 'notpix')
     return [{ it: it, kind: 'medium' }];
+  // one card per attribute this image has no answer for. Shuffled so a session
+  // is not four passes of the same question - the eye calibrates to a repeated
+  // question and starts answering the last card rather than this image.
+  if (QMODE === 'attrs')
+    return shuffle(Object.keys(ASKED).filter(a => !(a in it.attrs)))
+             .map(a => ({ it: it, kind: 'attr', attr: a }));
   // the fourth question, and the only one that is typed: every proposal about
   // this image has been called wrong, so nothing on it says what it is. It is
   // asked *after* the caption cards, never instead of them - a subject typed
@@ -1597,6 +1649,7 @@ const ASK = {
                  '&ldquo;' + esc(c.p.text) + '&rdquo;', c.p.models.join(' &middot; ')],
   tag: c => ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
   medium: c => ['what is this image?', '', ''],
+  attr: c => [ASKED[c.attr][0], '', c.attr],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -1607,13 +1660,15 @@ const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag');
 
 function render() {
   cur = Q[0];
-  $('#classes').hidden = !cur || cur.kind !== 'medium';
+  $('#classes').hidden = !cur || (cur.kind !== 'medium' && cur.kind !== 'attr');
   $('#write').hidden = !cur || cur.kind !== 'subject';
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
   if (!cur) {
     $('#shot').removeAttribute('src');
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
+      : QMODE === 'attrs'
+      ? 'Every family representative in the draw has all four answers.'
       : 'Nothing left that has a third caption to judge. Let the captioner '
         + 'pass run, then reload.') + '</p>';
     return;
@@ -1626,8 +1681,10 @@ function render() {
     + (a[1] ? '<div class="q">' + a[1] + '</div>' : '')
     + (a[2] ? '<div class="sub">' + a[2] + '</div>' : '');
   if (cur.kind === 'subject') { $('#subj').value = ''; $('#subj').focus(); }
-  if (cur.kind === 'medium')
-    $('#classes').innerHTML = MEDIA.map((m, i) =>
+  const chips = cur.kind === 'medium' ? MEDIA
+              : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
+  if (chips)
+    $('#classes').innerHTML = chips.map((m, i) =>
       '<span class="chip" data-class="' + esc(m) + '"><small>'
       + (i + 1) + '</small>' + esc(m) + '</span>').join('');
   if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
@@ -1642,6 +1699,7 @@ function payload(c, ans) {
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
+  else if (c.kind === 'attr') { b.attr = c.attr; b.value = ans; }
   else b.medium = ans;      // label_save settles is_pixel_art from it
   return b;
 }
@@ -1649,7 +1707,8 @@ function payload(c, ans) {
 // the caption the subject card wrote - and label_undo knows that.
 const written = c => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? ['tag:' + c.t]
-                   : c.kind === 'subject' ? ['gt-human'] : ['is_pixel_art'];
+                   : c.kind === 'subject' ? ['gt-human']
+                   : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
@@ -1667,6 +1726,7 @@ async function commit(ans) {
   last = { id: c.it.id, models: written(c) };
   written(c).forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
+  if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
   if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
   Q.shift(); sess++; streak++; best = Math.max(best, streak);
   t0 = t0 || Date.now();
@@ -1764,8 +1824,10 @@ document.addEventListener('keydown', e => {
     else if (e.key === 'Escape') $('#subj').blur();
     return;
   }
-  if (cur.kind === 'medium' && e.key >= '1' && e.key <= '9' && MEDIA[+e.key - 1])
-    return commit(MEDIA[+e.key - 1]);
+  const keyed = cur.kind === 'medium' ? MEDIA
+              : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
+  if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
+    return commit(keyed[+e.key - 1]);
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 
@@ -1829,6 +1891,7 @@ def label_view(mode="subject"):
     # fact the model is forbidden to repeat.
     from .attrs import MEDIA
     media = json.dumps(MEDIA)
+    asked = json.dumps(facets.ASKED)
     here = "/label" if mode == "subject" else f"/label?q={mode}"
     # `enter` is a second way to say yes; everything else is exactly the key
     # printed on its button.
@@ -1846,6 +1909,7 @@ def label_view(mode="subject"):
     queues = "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
         for u, n in (("/label", "subject ruler"),
+                     ("/label?q=attrs", "attributes"),
                      ("/label?q=members", "recolour members"),
                      ("/label?q=notpix", "is it pixel art?")))
     body = f"""<div class="filters">
@@ -1890,6 +1954,7 @@ def label_view(mode="subject"):
   </div>
 </div>
 <script>const MEDIA = {media};
+const ASKED = {asked};
 const KEYS = {keys};
 {LABEL_JS}</script>"""
     return shell("pad label", here, body, {"q": [mode]}, cls="label")

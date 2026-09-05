@@ -130,6 +130,22 @@ CREATE TABLE IF NOT EXISTS verdicts (
     PRIMARY KEY (image_id, model)
 );
 
+-- One human answer per (image, attribute): the answer key the SEEN attributes
+-- in `facets.ASKED` are scored against. `verdicts` cannot hold this - it is
+-- (image, model, ok), a binary judgement about a proposal, and "which of five
+-- viewpoints" is neither binary nor about a proposal. Every instrument that
+-- claims an attribute (a probe on the stored embedding, one on wd-tagger's
+-- tags, the VLM) is scored against these rows and against each other; nothing
+-- in this corpus had an answer key for an attribute before, which is why
+-- `attrs` ran for months emitting fields nobody could check.
+CREATE TABLE IF NOT EXISTS attributes (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    attr     TEXT NOT NULL,
+    value    TEXT NOT NULL,
+    at       REAL NOT NULL,
+    PRIMARY KEY (image_id, attr)
+);
+
 -- One human verdict per *pair*: what relation are these two images in?
 -- Keyed by path and not by id, which is the whole point: half the pairs worth
 -- judging have one side in `rejects`, where there is no id any more, and a

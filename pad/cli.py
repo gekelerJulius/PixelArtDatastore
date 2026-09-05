@@ -334,15 +334,18 @@ def add_attrs(p):
     p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
     p.add_argument("--where", default="1")
     p.add_argument("--redo", action="store_true",
-                   help="re-reconcile images that already have facets")
+                   help="re-reconcile images that already have a merged caption")
+    p.add_argument("--facets", action="store_true",
+                   help="also write the ten legacy facet columns"
+                        " (see attrs.FIELDS_FULL for why they are off)")
 
 
 def cmd_attrs(db, args):
-    """Reconcile captions + title into one caption and facets."""
+    """Reconcile every source for an image into one caption."""
     from . import attrs
 
     for id_, a, err in attrs.run(db, args.limit, args.model or attrs.MODEL,
-                                 args.where, args.redo):
+                                 args.where, args.redo, facets=args.facets):
         print(f"{id_}: {err or a}", flush=True)
 
 

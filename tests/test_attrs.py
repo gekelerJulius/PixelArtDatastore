@@ -96,7 +96,10 @@ def test_run_writes_every_facet_it_declares(monkeypatch):
               for k, v in attrs.SCHEMA["properties"].items()}
     monkeypatch.setattr(attrs, "ask", lambda *a, **k: answer)
     monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
-    out = [f for _, f, err in attrs.run(db) if err is None]
+    # facets=True is the path this guards; the pipeline runs facets=False now
+    # (attrs.FIELDS_CAPTION), but --facets still has to write every column it
+    # declares or the drift is a KeyError hours into a pass.
+    out = [f for _, f, err in attrs.run(db, facets=True) if err is None]
     assert len(out) == 1
     row = db.execute("SELECT style, medium, perspective, time_of_day, setting,"
                      " mood, objects, characters, items, scenery FROM images"
@@ -104,6 +107,26 @@ def test_run_writes_every_facet_it_declares(monkeypatch):
     assert all(v is not None for v in row)
     assert db.execute("SELECT text FROM captions WHERE model='merged'"
                       ).fetchone()[0] == "x"
+
+
+def test_the_caption_run_writes_a_caption_and_leaves_the_facet_columns_alone(
+        monkeypatch):
+    """The default since 2026-09-06. The ten fields are paused, not deleted:
+    the columns and the 3,440 rows already written stay exactly as they are,
+    and a row this run touches must not acquire a `style` - the pending set is
+    keyed on the merged caption precisely so it does not have to."""
+    db = store({"title": "A goblin"})
+    db.execute("INSERT INTO captions VALUES (1,'florence2','A green goblin.',0)")
+    db.commit()
+    monkeypatch.setattr(attrs, "ask", lambda *a, **k: {"caption": "a goblin"})
+    monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
+    assert len([f for _, f, err in attrs.run(db) if err is None]) == 1
+    assert db.execute("SELECT text FROM captions WHERE model='merged'"
+                      ).fetchone()[0] == "a goblin"
+    assert db.execute("SELECT style FROM images WHERE id=1").fetchone()[0] is None
+    # ...and the row is no longer pending, which is the half that starves the
+    # pipeline when it is wrong
+    assert not [f for _, f, err in attrs.run(db) if err is None]
 
 
 def test_every_enum_can_say_nothing():
@@ -189,7 +212,7 @@ def test_the_subject_rule_does_not_contradict_the_demotion():
     """
     from pad import attrs
     body = attrs.PROMPT.format(artist_rule=attrs.ARTIST_LAST, sources="", facts="",
-                               source="", captions="")
+                               source="", captions="", fields=attrs.FIELDS_CAPTION)
     assert "subject named by the artist" not in body
     assert "highest-ranked\nsource above that names one" in body
 
