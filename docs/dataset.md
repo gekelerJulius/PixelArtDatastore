@@ -1,7 +1,11 @@
 # What the finished dataset is
 
 One SQLite file (`~/Datasets/PixelArtDatastore/library.db`) plus the image files
-beside it. Every stage in [pipeline.md](pipeline.md) has run to completion, so:
+beside it. **This describes the finished thing** - every stage in
+[pipeline.md](pipeline.md) run to completion - which is not today: `attrs` has
+answered 2,163 rows and `caption-joycaption` is never meant to finish. The
+"Scale and caveats" section below is the live count; everything above it is the
+shape, and [TODO.md](../TODO.md) is how far along it is.
 
 ## Per image (`images`)
 
@@ -14,8 +18,12 @@ beside it. Every stage in [pipeline.md](pipeline.md) has run to completion, so:
 * **Deterministic features** — `width`/`height`, `native_w`/`native_h`,
   `pixel_scale`, `n_colors`/`true_colors`, `palette`/`true_palette`, alpha,
   format, bytes, `phash`/`dhash`.
-* **Facets** — `caption`, `style`, `perspective`, `objects`, reconciled by
-  `attrs` from every captioner plus the features as ground truth.
+* **Facets** — `caption`, `style`, `medium`, `perspective`, `objects`,
+  `characters`, `setting`, `scenery`, `time_of_day`, reconciled by `attrs` from
+  every captioner plus the features as ground truth. Read them through the
+  `image_facets` view, never off `images`: `attrs` runs once per recolour
+  family and the colour-independent ones (`variants.SHARED`) are inherited.
+  `human_medium` is the one a person wrote, and it outranks the model's.
 * **Structure** — `sheet` (0 not a sheet, n cells cut) and `group_id` into
   `groups` (`animation` | `sheet` | `variant`). Sheets stay in the corpus
   alongside the cells cut from them; cells carry `meta.sheet_of`.
@@ -116,9 +124,13 @@ artifacts.
 
 ## Scale and caveats
 
-~1.25M images from ~10 sources (70% OpenGameArt, 25% reddit), ~195k rejected so
-far. Licences are per source and several are unknown (user uploads, image
-search) — see [sources.md](sources.md) before redistributing.
+**845,414 images from ~10 sources on 2026-09-05**, and 662,907 rows in
+`rejects` beside them (most of that one pass: `pad dupes --apply` retired
+508,922, of which 88,665 recolours have since been restored - TODO entry 16).
+The four largest sources are `hf:opengameart` 412,874, `reddit:PixelArt`
+253,285, `hf:lpc-4view` 56,590 and `reddit:IndieDev` 42,106. Licences are per
+source and several are unknown (user uploads, image search) — see
+[sources.md](sources.md) before redistributing.
 
 `caption-joycaption` will not finish and is not meant to: it is a sampled second
 opinion, untitled images first. Florence-2 is the caption most images have.
