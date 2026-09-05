@@ -392,7 +392,7 @@ def connect(path=DB_PATH, migrate=False):
     if stale and not (fresh or migrate):
         raise StaleSchema(
             f"{path} is at schema {version}, this code wants {SCHEMA_VERSION}."
-            f" Stop the pipeline and run `pad migrate --db {path}`.")
+            f" Stop the pipeline and run `pad --db {path} migrate`.")
     # `migrate` grants permission; it does not force a rebuild. Re-running this
     # DDL against the live store takes minutes even when every statement is a
     # no-op, which is the same cost that made it wrong to do from connect().
