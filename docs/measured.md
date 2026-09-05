@@ -33,7 +33,7 @@ running experiments, detaching jobs, growing the labelled set.
 | 2h | Neither `align` nor agreement can arbitrate; the fixed order wins |
 | 2i | What the finished `reddit:PixelArt` pass bought: +0.091, not +0.131 |
 | 9 | The merge model cannot be demoted — **accuracy stands, rate column superseded by § 14g** (58.6/41.0 calls/min were ollama at batch 1) |
-| 12 / 12b / 12c | The tier rule; the merge earns its call on tier 0 and nowhere else; the split on the rows `attrs` still owes |
+| 12 / 12b / 12c / 12d | The tier rule; the merge earns its call on tier 0 and nowhere else; the split on the rows `attrs` still owes; and the three facets that were the case for keeping it - one of which varies |
 | 14d / 14e | wd-tagger was fed RGB where the model wants BGR, and what that reached |
 | 14j | The tags are right after the re-tag and wd-tagger is still not a labeller |
 | 14t | Entry 0 is collected, and it predicted its own result to three places |
@@ -49,6 +49,7 @@ running experiments, detaching jobs, growing the labelled set.
 | 14l | **`emb_image` is two encoders, not one** — 37.5% predates the upscale, and every cosine in this file was read off the mixture |
 | 14v / 14w | The re-embed is 61.5 img/s / 3.8h, and needs no delete (`INSERT OR REPLACE` never worked on vec0) |
 | 14y | **The re-embed landed** — 4,000 of 4,000 identical-pixel pairs at cos 1.0000, against 90.0% before |
+| 14aa | The conditional unload (entry 20) is 3.5s a chunk — 1.50% of the stage, ~2h over `attrs`' backlog, half the estimate |
 
 **Duplicates, recolours and families** — § 13 the cosine cannot tell a recolour
 from a copy · § 13b what a recolour is worth · § 13c `pad variants` spent 4h47m
@@ -1671,6 +1672,65 @@ rather than how many rows are in it.
 So the chain in TODO's header resolves: 68 days as written, 47.4 with entry 16
 collected, **19.9 with entry 8**, and entry 15's multiple applies to those - a
 3x puts it under a week and a 5x at four days.
+
+## 12d. The three facets entry 8 turns on, on the calls that were paid for (2026-09-05)
+
+§ 12b left entry 8 blocked on one question: the merge adds +0.023 [-0.034,
++0.079] on tier >=1, so the case for keeping the call there rests on `medium`,
+`perspective` and `style`. Two things decide whether those are worth 3.1 days -
+whether the field varies at all, and whether something cheaper already predicts
+it. Both are answerable off stored columns with no card. Features are
+wd-tagger's tags plus florence2's caption plus four image stats, out-of-fold
+over `GroupKFold(5)` on `variant_id`, 2,454 images with `inherited = 0`.
+
+| field | tier 0 majority | tier >=1 majority | classes | majority | oof acc |
+|---|---|---|---|---|---|
+| `medium` | 0.995 digital painting | 0.975 | 2 | 0.991 | **0.991** |
+| `perspective` | 0.380 front-facing | 0.505 | 6 | 0.430 | **0.588** |
+| `style` | 0.291 pixel art sprite | 0.257 | 11 | 0.374 | **0.563** |
+
+**`medium` is a constant with a 0.96s price.** 99.1% of the rows say "digital
+painting" and a bag of tags reproduces it exactly - 0.991 against a 0.991
+majority, which is the model predicting the mode and being right, not a
+recovered signal. Whatever the merge is doing on this field, it is not
+distinguishing images. `human_medium` exists for the case where it matters and
+is set by a person.
+
+**`style` is half phrasing.** The 11 values are synonyms of each other, and
+asked word by word - which is how a consumer would condition on it - every
+discriminative one is recoverable from tags alone: `grid` 0.991, `rpg` 0.870,
+`8-bit` 0.859, `icon` 0.856, `game` 0.855, `sprite` 0.761, `pixelated` 0.792.
+The classifier's 0.563 against 0.374 is what is left after the synonym choice,
+and the synonym choice is not information.
+
+**`perspective` is the one field the call actually writes**, and it is the
+weakest of the three by information and the strongest by residue: 0.588 against
+a 0.430 majority, so a cheap pass recovers 28% of the headroom and the merge
+holds the rest. Six real values, H=2.1 at both tiers, no escape hatch (§ 12b).
+
+So the facet half of entry 8's trade is one field, not three. That does not
+decide the entry - a cheaper pass still has to be built and scored - but the
+thing being protected is much smaller than "but the facets are reliable there".
+
+**The first run of this measured the wrong 6,233 rows, and the fold structure
+is what caught it.** Read over `image_facets` whole, the sample is 31% one
+variant family: 1,992 recolours of the same abstract grid, all inheriting one
+representative's answer. `GroupKFold` put every positive of the commonest
+`style` value in a single test fold and the pooled AUC for "abstract" came back
+**0.415** while "geometric" - a label differing on 56 of 6,343 rows - came back
+0.873. Neither number meant anything. `attrs` runs once per family and the
+members inherit (`variants.SHARED`), so the denominator for any question about
+what a call is worth is `inherited = 0`; the whole-view read also drags § 12b's
+own degeneracy percentages, which were taken the same way. Two labels that
+differ on 0.9% of rows cannot differ by 0.46 of AUC, and that impossibility is
+cheaper to notice than the contamination behind it.
+
+**Repro** (no card, ~4 minutes on the E-cores):
+
+```bash
+taskset -c 8-19 env PYTHONPATH=$PWD PAD_DEVICE=cpu OMP_NUM_THREADS=12 \
+  .venv/bin/python scratchpad/entry8_rep.py
+```
 
 ## 13. The duplicate cosine cannot tell a recolour from a copy (2026-09-03)
 
@@ -3419,3 +3479,44 @@ commit, before it was. Swap `--ensemble` for
 `cosine,family,neighbour,agree:florence2,freq` for the first table. `neighbors.matrix` used to be pinned to `"cuda"`,
 which is why this could not be run beside a pipeline until today; it goes
 through `dupes.vectors` now and honours `PAD_DEVICE` like everything else.
+
+## 14aa. The conditional unload is worth 3.5s a chunk, not 8 (2026-09-05)
+
+TODO entry 20 replaced `attrs`' end-of-chunk `unload()` with a conditional one
+(`pipeline._evict_llm`) and estimated the ceiling at ~3% of the stage, from an
+~8s reload against a 4.1-minute chunk. Measured, with the pipeline stopped and
+`attrs` run directly on its own pending rows - the scheduler will not reach
+`attrs` for hours while `artist-focus` has 370k rows and is cheaper, and the
+unload only ever lived in `attrs.run`:
+
+| | s/chunk of 64 | model loads |
+|---|---|---|
+| `unload_after=True` | 58.2 | 0 |
+| `unload_after=False` | 61.9 | 6 |
+| **paired difference** | **3.54s [3.03, 4.05]** | 1 per unload |
+
+**1.50% of a 256-row chunk [1.29, 1.72]**, so over the 511,713 rows `attrs`
+still owes it is **about 2 hours of the 5.4 days**. Half the estimate, and the
+estimate was the reload time: llama-swap brings the 9GB back in 3.5s, not 8.
+The change stays - it is free and already deployed - but it is not a lever.
+
+**Read the load column before the timing column.** The reload is paid by the
+chunk *after* the unload, not by the one that issued it, so an interleaved
+A/B/A/B attributes it to the wrong arm and the paired difference comes out
+**negative** (-3.54s, the same number with the sign flipped). The first pass ran
+the arms back to back, which attributes it correctly, and got +4.0s - but with
+four chunks an arm that was +-4.4, a difference inside its own spread and
+confounded with a cold first chunk. Both readings are the same measurement; the
+loads-per-chunk count is what says which arm is which, and it is unambiguous.
+
+**Count loads from a byte offset, not with `grep -c`.**
+`/home/juli/Projects/locag/logs/llama-server.log` rotates, and the first pass
+reported **-13** loads across an arm because of it.
+
+**Repro** (~13 minutes of card, and it writes real `attrs` rows):
+
+```bash
+systemctl --user stop pad-pipeline.scope
+./gpu-job.sh entry20b env PYTHONPATH=$PWD .venv/bin/python scratchpad/entry20b.py
+```
+

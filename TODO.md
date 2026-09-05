@@ -67,27 +67,49 @@ written. Entry 22 was still the right call for `dupes`, `variants` and `align`,
 which read that table for identity rather than for rank - but it bought this
 cluster nothing, and nobody had checked.
 
+**Entry 20 is measured and deleted** (2026-09-05, docs/measured.md § 14aa).
+The conditional unload is worth **3.54s a chunk [3.03, 4.05]** - 1.50% of a
+256-row chunk, about **2 hours over `attrs`' remaining 511,713 rows**, against
+the ~3% the entry estimated from an 8s reload. llama-swap brings the 9GB back in
+3.5s. The change was already deployed and stays; it is not a lever, and the
+entry's own yardstick is what said so. The A/B is also a small trap worth
+keeping: the reload is paid by the chunk *after* the unload, so an interleaved
+design attributes it to the wrong arm and returns the same number negative.
+
+**Entry 8's blocker is answered and the entry is now a decision, not a
+measurement** (§ 12d). The three facets its trade rested on are one facet:
+`medium` is a constant (99.1% one value), `style` is half synonym choice with
+every discriminative word recoverable from wd-tagger tags at 0.76-0.99 AUC, and
+`perspective` alone holds something the merge is producing (0.588 against a
+0.430 majority). What is on the table is one perspective label per tier->=1
+image against **3.1 days of card**. That measurement also found that § 12b's
+facet percentages were read over `image_facets` whole, which is 31% one variant
+family of 1,992 inheriting recolours - the fold structure is what exposed it,
+with two labels differing on 0.9% of rows scoring 0.415 and 0.873.
+
+**Entry 1's second `--freeze-image` epoch is running** (started 2026-09-06
+00:5x, `logs/pad-job-entry1.log`). 465,016 candidate pairs scored - 2.4x the
+first run's input, which is entry 11's `hf:lpc-4view` captions arriving.
+
 **What that re-sorts.** Entries 20 and 21 were both "written, unmeasured,
 waiting for the card back" and are unblocked - 20's measurement in particular
 wants the LLM lane backlogged, which it is (`artist-focus` 403,320 pending,
 `attrs` 511,713).
 
 **What beats just running the pipeline.** The card is booked for weeks as it
-stands (`attrs` 5.7 days, `caption-joycaption` 844,023 rows), so an entry in
-the second list has to be worth more than the backlog it displaces. Three are:
+stands (`attrs` 5.4 days, `caption-joycaption` 844,023 rows), so an entry in
+the second list has to be worth more than the backlog it displaces. Three were,
+and two of them have now been spent: **entry 20** was 13 minutes and returned
+1.5% (§ 14aa), **entry 8**'s blocking measurement was 4 minutes on the E-cores
+and needed no card at all (§ 12d), and **entry 1**'s second epoch is running.
+The order was right and the first two were cheap; what it got wrong was calling
+entry 8's facet question a build, when it was a query.
 
-* **Entry 20**, because it is not a displacement at all - eight scheduler steps
-  and a `grep load_model` measure the pass that is already running, and the
-  thing measured is ~3% of the stage that owns the card for the next 5.7 days.
-* **Entry 8**, whose *build* is in the first list: it cuts those 5.7 days on
-  the rows where the merge changes nothing, so it pays for its own card time
-  and then some. It waits on the facet question, which is also no card.
-* **Entry 1**, at ~5h of card per epoch, and only once entry 8 has bought the
-  hours back. Everything below it in the second list - 15, 17, 2, 12, 4, 28, 7
-  - costs more card than the answer is worth while a 844k-row backlog is
-  outstanding, and 21 is minutes but buys the pipeline nothing.
-
-The default is therefore: leave `pad run` up, and work the first list.
+After entry 1 lands, nothing in the second list clears the bar again: 15, 17,
+2, 12, 4, 28 and 7 all cost more card than their answer is worth while a
+844k-row backlog is outstanding, and 21 is minutes but buys the pipeline
+nothing. **So the default returns to: leave `pad run` up, and work the first
+list** - and the first list is now where the cheap answers actually were.
 
 **One correction that came out of this audit rather than a measurement:**
 entry 24 said its feature "gets better for free as the `caption` stage runs".
@@ -854,26 +876,33 @@ the multiplex layout before it is worth an hour of anything.
   rather than on the corpus (§ 12c), the cut is **280,954 rows of 484,593
   (58.0%)** - which was 27.5 days of 47.4 and is now **3.1 days of 5.4** - by
   writing the top caption verbatim where nothing needs reconciling. **Yardstick:** subj@12 on the
-  `opus` set for the rows that skip the call, against 0.543, plus what the
-  facets on those rows are worth — they are the half that is actually lost.
+  `opus` set for the rows that skip the call, against 0.543. The other half of
+  the yardstick — what the facets on those rows are worth — is collected
+  (§ 12d) and it is `perspective` alone.
 * **Code ready** — partial, and one piece of it arrived for free: the tier is
   one `bench.agreement` call on the captions `attrs.build_prompt` already holds
   (module level since 2026-09-03, so it is callable from a scorer). The skip is
   a predicate in `pipeline.STAGES` and a cheap writer for the skipped rows, and
   neither is written.
-* **Time** — hours to build, and the facet question first. **The exchange rate
-  entry 15 was supposed to price has now been paid in full, and it demoted this
-  entry rather than promoting it** (§ 14g): the merge went 9.2x, so the trade
-  is no longer "cut the facets on 313,614 rows to save 27 days", it is "cut them
-  to save **3.1**". A quality price that was arguably worth a month is hard to
-  justify for three days, and this entry should probably be closed rather than
-  built - but the facet question it turns on has still never been measured, and
-  that measurement is what would close it honestly.
+* **Time** — hours to build, and **the facet question it waited on is now
+  answered** (docs/measured.md § 12d): of the three fields the case for keeping
+  the call rested on, `medium` is a constant (99.1% "digital painting", and a
+  bag of wd-tagger tags reproduces it exactly), `style` is half synonym choice
+  and every discriminative word in it scores 0.76-0.99 AUC off the same tags,
+  and only `perspective` holds anything the merge is producing - 0.588 against
+  a 0.430 majority, so a cheap pass recovers 28% of it and the call keeps the
+  rest. **The exchange rate entry 15 was supposed to price has already been paid
+  in full, and it demoted this entry rather than promoting it** (§ 14g): the
+  merge went 9.2x, so the trade is no longer "cut the facets on 313,614 rows to
+  save 27 days", it is "cut *one field on 280,954 rows* to save **3.1**". That is
+  now a decision rather than a measurement, and it is the user's: one perspective
+  label per tier->=1 image against three days of card.
 
 Coverage is not the goal; honest conditioning is. An image whose subject cannot
-be determined is still useful — size, palette, colour count, medium and
-perspective are reliable — and forcing a subject onto it poisons the training
-condition.
+be determined is still useful — size, palette, colour count and perspective are
+reliable — and forcing a subject onto it poisons the training condition.
+(`medium` was on that list until § 12d; it is one value on 99.1% of rows, so it
+conditions nothing.)
 
 **This entry proposed the cut backwards for two days, and § 12b caught it.** The
 plan was to skip `attrs` on the 381,068 uncorroborated rows: 37 days, and every
@@ -894,12 +923,20 @@ two-in-three-wrong one is a decision about the training conditioning, and
 nothing here has measured what a wrong subject costs a generator. It is a
 judgement to take deliberately, not a threshold to tune.
 
-**Before the skip, the facets.** Skipping the call loses every facet on those
-rows, and § 12b says most of them were never carrying anything: `time_of_day`
-is an escape hatch on 96.2% of tier-0 rows and 95.6% of tier >=1, `setting` on
-95.6% / 92.8%, `scenery` empty on 84.8%. What is really at stake is `medium`,
-`perspective` and `style` — three fields, two of which a cheaper pass could
-plausibly write. Measure that, then cut.
+**Before the skip, the facets — measured, and it is one field** (§ 12d).
+Skipping the call loses every facet on those rows, and most of them were never
+carrying anything: `time_of_day` is an escape hatch on 96.2% of tier-0 rows and
+95.6% of tier >=1, `setting` on 95.6% / 92.8%, `scenery` empty on 84.8% (§ 12b).
+`medium` and `style` have now joined them for different reasons - one is
+constant, the other is recoverable word by word from tags already stored - and
+`perspective` is what is left. Whoever builds the skip writes a cheap
+perspective predictor beside it or accepts 0.430-majority perspective on the
+skipped rows.
+
+**§ 12b's own facet percentages were read over `image_facets` whole**, which is
+31% one variant family - 1,992 recolours inheriting one answer. § 12d re-reads
+them on `inherited = 0`. Nothing in § 12b's conclusion moves, but any future
+question about what a *call* is worth uses that filter.
 
 **When entry 0's coverage lands**, re-run the § 12 table: a third opinion moves
 the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
@@ -993,45 +1030,11 @@ is batch-1 and understates any model that fits in VRAM. Do not quote those as
 # Needs the GPU
 
 Same ordering, but the unit is hours of card and these compete with `pad run`
-rather than with each other. Entries 20 and 21 are the exception in kind: they
-*measure* the pipeline while it runs and take nothing away from it. For the
+rather than with each other. Entry 21 is the exception in kind: it *measures*
+the pipeline while it runs and takes nothing away from it. For the
 rest the question is not "is this worth doing" but "is this worth stopping a
 pass that is already booked for days", and the answer is usually no - see
 "What beats just running the pipeline" above.
-
-## 20. `attrs.unload()` now evicts a model the next stage wants
-
-* **Status quo** — `attrs.unload()` asks llama-swap to drop the merge model at
-  the end of every chunk, and the docstring's reason was sound when it was
-  written: it held ~9GB that the *next* stage wanted for SigLIP2. As of
-  docs/measured.md § 14g `attrs`, `artist-focus` and `caption` are all the same
-  resident `qwen3-vl`, so when the scheduler's next pick is another LLM stage
-  the unload buys nothing and costs a ~9GB reload.
-* **Improvement** — unload only when the next stage is not one of
-  `pipeline.LLM_ONLY` plus `caption`. At 62.25 calls/min a 256-row chunk is
-  4.1 minutes, so this fires ~15x an hour during an `attrs` pass; a reload is
-  ~8s, so the ceiling is ~3% of the stage. Small, and it is three lines.
-  **Yardstick:** wall time for 8 consecutive scheduler steps with the LLM
-  stages backlogged, before and after; the reload shows up in
-  `logs/llama-server.log` as a `load_model: loading model` line per chunk, so
-  the count is the cheap check.
-* **Code ready** — **written, unmeasured** (2026-09-04). `attrs.run` takes
-  `unload_after` and the pipeline passes False; `pipeline._evict_llm` drops the
-  model when the stage it is about to run is a GPU stage outside `LLM_ONLY`,
-  tracked by `_llm_resident`. A standalone `pad attrs` still unloads, and the
-  external qwen3-vl caption job is covered for free - while it holds the card
-  the lane is already filtered to `LLM_ONLY`, so no unload fires.
-  `tests/test_pipeline.py` asserts both directions.
-* **Time** — the yardstick is all that is left, and it is **unblocked as of
-  2026-09-05**: entry 22 gave the card back at 19:12 and the LLM lane is
-  backlogged exactly as the measurement needs (`artist-focus` 429,002 pending,
-  `attrs` 511,713). Eight scheduler steps and a `grep load_model` over
-  `logs/llama-server.log`, which is minutes.
-
-**Do not just delete the unload.** It exists because the GPU lane's SigLIP2
-stages sat behind `pipeline.gpu_busy` waiting for llama-swap's own idle timeout,
-which is five minutes of nothing per chunk. The fix is to make it conditional,
-not to remove it.
 
 ## 15. Re-ask what a merge call has to cost, on the rows that keep it
 
