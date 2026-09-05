@@ -47,8 +47,11 @@ That probe also found that **`verify.triples(source='tags')` was never
 seedable** - `ORDER BY random()` ignored the `seed` this codebase documents as
 making scorers comparable - and it produced a wrong number here before it was
 noticed: a cached score vector zipped against a fresh draw printed a plausible
-0.7940 out of nothing. Fixed to a seeded hash draw. § 14p's `tags` column is
-not reproducible from its stated command; its within-run rankings stand.
+0.7940 out of nothing. Fixed to a seeded hash draw, and **§ 14p's tags column
+has been re-collected on it** (§ 14x): every scorer lands inside or beside its
+old value and the ordering is unchanged, so the draw was broken and the results
+were not. Entry 5's ensemble is 0.7266 [0.705, 0.747] there, and its negative
+weight on `freq` corroborates § 14u's mechanism independently.
 
 **Entry 0 is collected and deleted** (2026-09-05, docs/measured.md § 14t). All
 five slices it named are recaptioned - `reddit:IndieDev` 42,106,
