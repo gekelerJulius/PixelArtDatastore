@@ -31,6 +31,38 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**Entry 22 has landed and its yardstick is collected** (2026-09-05,
+docs/measured.md § 14y). The re-embed ran 14:37-18:29 (3h52m against 3h49m
+predicted) and `align --redo` finished behind it by 19:12, rescoring all
+845,414 rows and leaving 5,663 below the gate. The identical-pixel table that
+diagnosed the problem now reads **4,000 of 4,000 pairs at cos 1.0000** - p05
+1.0000, min 1.0000, against 90.0% >= 0.999 and min 0.7349 before. `emb_image`
+is one encoder for the first time, and the 10% of exact copies that scored
+below a recolour are gone. The entry is deleted.
+
+**What that re-sorts.** Entry 26 was blocked on it and on nothing else, so 26
+is now the top of this file: it is model-free, minutes corpus-wide, costs no
+card, and is the *only* unbuilt feature left that can move entry 5's ensemble
+past 0.7266 now that entry 23 is dead. Entries 20 and 21 were both "written,
+unmeasured, waiting for the card back" and are unblocked for the same reason -
+20's measurement in particular wants the LLM lane backlogged, which it is
+(`artist-focus` 429,002 pending, `attrs` 511,713).
+
+**One correction that came out of this audit rather than a measurement:**
+entry 24 said its feature "gets better for free as the `caption` stage runs".
+There is no such stage. qwen3-vl coverage is 348,013 of 845,330 (41.2%) and has
+not moved since entry 0 was spent, because those captions came from booked
+passes; the pipeline's only sampled captioner is `caption-joycaption`. The
+remaining 497,317 images are ~45h of card at § 14f's 184.3 img/min, and that
+is the largest unbooked GPU number on this file - it gates entry 24's yardstick,
+§ 12's tier boundary for entry 8, and nothing has argued for or against it.
+
+**The counts this file quotes have drifted and are refreshed here**: the corpus
+is **845,330** images (not 845,414 - retirements since), `attrs` pending is
+**511,713** (not 484,593; entry 16's restore put 22,613 back), and `/label` has
+**748 verdicts over 99 images** (not 420/87), of which **450 tag verdicts over
+38 images** (§ 14o's 184/25 is superseded).
+
 **Entry 23 is dead, and it cost minutes rather than the card window it was
 waiting for** (2026-09-05, docs/measured.md § 14u). wd-tagger's own probability
 scores **0.5564** on the `opus` control and, on the only non-circular subset of
@@ -41,7 +73,7 @@ one), and `verify.freq` already carries that signal in `FEATURES`. The entry
 had been parked behind a 4h30m re-tag it assumed it needed; the kill-gate was
 one 400-image forward pass. **Ask the gate on a sample before booking the pass
 it gates.** Entry 5's ensemble is therefore down to entry 26 for a new feature,
-and that is still blocked on entry 22.
+and entry 22 landing unblocked it the same evening.
 
 That probe also found that **`verify.triples(source='tags')` was never
 seedable** - `ORDER BY random()` ignored the `seed` this codebase documents as
@@ -59,12 +91,11 @@ five slices it named are recaptioned - `reddit:IndieDev` 42,106,
 `searx:pixel art` 906, at 100% coverage - and the yardstick it was written on
 reproduces its own prediction to three places on every one: +0.160, +0.155,
 +0.154, +0.126, +0.085 subj@12. That was the largest measured gain on this file
-and it is spent. **The consequence for scheduling is the whole point of this
-paragraph: nothing is queued ahead of entry 22 for the card any more.** Every
-remaining GPU entry either wants entry 22 to land first (26) or is a leftover
-measurement waiting for the card back (20, 21). Entry 23 was the
-other claim on that window and it is dead, so entry 22 got the stop to itself
-- and took it: the pass has been running since 14:37 that day.
+and it is spent. **The consequence for scheduling was the whole point of this
+paragraph: nothing was queued ahead of entry 22 for the card.** Entry 23 was
+the other claim on that window and it is dead, so entry 22 got the stop to
+itself - and took it, at 14:37 that day. It has since landed; see the top of
+this section.
 
 **Entry 5's ensemble exists and beats its best feature by 0.010**
 (2026-09-05, docs/measured.md § 14r). `pad verify --ensemble` fits a logistic
@@ -74,8 +105,9 @@ against the cosine's 0.6335. Worth having because it is ten lines over features
 that had to exist anyway - not because stacking rescued anything. The two
 features that could move it were wd-tagger's own probability (entry 23) and
 the neighbour vote (entry 26). Entry 23 is now measured and dead (§ 14u), so
-**entry 26 is the only unbuilt feature left**, and it is blocked on entry 22 -
-which makes entry 22 the binding constraint on this whole cluster.
+**entry 26 is the only unbuilt feature left**. It was blocked on entry 22,
+which has since landed (§ 14y), so the cluster's binding constraint is now
+somebody writing the scorer.
 
 **The best tag verifier we have is the corpus's own recolour families**
 (2026-09-05, docs/measured.md § 14p). Entry 27, measured on the same harness:
@@ -365,12 +397,12 @@ write paths go through `browse.writer()`, which closes on the way out, and
 narrower than "retry harder", which is what the previous two fixes did: a
 retry cannot outwait a lock that is never coming back.
 
-What is left of the audit is entry 9, and it moved the wrong way: the abort's
-repro no longer fires, so there is nothing to file and nothing to work on. It
-is at the bottom of this file now - not because it is worth little, but because
-its numerator is unreachable until something crashes again. The capture that
-would make that crash answerable is in place, which is the whole of what can be
-done in advance.
+What was left of the audit was entry 9 - report the caption server's abort
+upstream - and it is **gone rather than done**: § 14s found the abort was a
+fixed upstream bug (#26574, a cuBLAS handle shared across concurrent streams)
+that landed one day after our build was cut, so there was never anything to
+file. The rebuild was worth 1.26x on its own. Nothing on this list carries the
+number 9 any more.
 
 **The captioner spent two weeks running a third of itself on the CPU** and
 nothing in this repo could have shown it: the flags are in another project's
@@ -392,53 +424,35 @@ hiding them. `pad bench caption ... --by-source` is that table, and the ordering
 it produces - `reddit:IndieDev` first, `hf:opengameart` never - is not the
 ordering either the image counts or the deltas give on their own.
 
-## 22. Re-embed `emb_image`: a third of it came from a different encoder
+## 26. Do the neighbours carry this tag too? — unblocked, and cheapest
 
-* **Status quo** — a fresh embedding does not reproduce **37.5%** of the 845,414
-  stored `emb_image` vectors (75 of a 200-row sample, min cos 0.7955). Those
-  rows were embedded before `embed._open`'s nearest-neighbour upscale existed
-  and pending is "has no row", so nothing ever revisited them
-  (docs/measured.md § 14l). The cost is readable off the store with no card:
-  among pairs with equal `pix_sha` - the same pixels - **10% sit below cos
-  0.99 and 8.2% below 0.90**, so a cross-era exact copy scores below a
-  recolour, and `dupes`, `notpix`, `outliers`, `groups.sheetness`, `align`,
-  `neighbours` and `pad search` have all been judging a mixture.
-* **Improvement** — one encoder, **with nothing deleted**: `pad embed siglip2
-  --redo` overwrites each vector in place (`UPDATE`, not `DELETE` + re-insert),
-  so every row holds a valid vector at every moment and the stages that read
-  the table are never blind. `align --redo` follows, because its scores are
-  cosines against these vectors. **Yardstick:** the identical-pixel
-  table in § 14l re-read - 100% of `pix_sha` pairs at cos >= 0.999, which is
-  what `emb_naflex` already measures (4,000 of 4,000) and what a
-  single-encoder table has to give.
-* **Code ready** — yes, and the "no new code is wanted, the delete *is* the
-  whole change" this entry used to say was wrong twice over (docs/measured.md
-  § 14w). The delete only ever made rows *pend*; and `store()`'s
-  `INSERT OR REPLACE` does not work on a vec0 table at all - sqlite-vec raises
-  `UNIQUE constraint failed` - so a re-embed pointed at it would have died on
-  the first batch of a 3.8h job. `run_images(redo=<id>)` is the watermark
-  form, `store(replace=True)` does the `UPDATE`, and four tests in
-  `tests/test_embed.py` pin it, including that the vectors actually change.
-* **Time** — **measured, and it is the top of the card queue now that entry 0
-  is spent**: `embed-image` is **61.5 img/s at 93% util and 187W of a 200W
-  cap** (docs/measured.md § 14v), so 845,414 rows is **3.82 h**, plus ~55 min
-  of `align` behind it (§ 14i). ~4.8 h end to end. The card is saturated at
-  that rate, so there is no § 14f-shaped config win hiding in it.
+* **Status quo** — entry 4's k-NN machinery generates text where every other
+  source failed. It has never been pointed at *verifying* a tag that already
+  exists, and until today it could not be: the table it reads was two encoders
+  (§ 14l). It is now one (§ 14y).
+* **Improvement** — the fraction of the k=16 nearest images that carry the same
+  tag, with the tag's corpus frequency as the control so "rare" is not read as
+  "wrong". Model-free, uses vectors already stored, minutes corpus-wide, no
+  card. **Yardstick:** AUC on `pad verify`'s negative control against entry 5's
+  ensemble at **0.7266** [0.705, 0.747] on the tags draw (§ 14x) - not SAM3's
+  0.697, which is a dead instrument measured on the other draw. Re-read that
+  0.7266 before quoting it as the bar: it was fitted on the pre-re-embed
+  `emb_image`, so its `cosine` term is a floor (entry 5, § 14y). The ensemble
+  re-fitted with the term is the second half of it: +0.010 is what the last
+  feature was worth, and this is the only unbuilt one left.
+* **Code ready** — partial. The neighbour lookup is entry 4's and it works; the
+  aggregation is not written. It is a `verify.py` scorer beside `verify.family`,
+  which is the template.
+* **Time** — hours, and it is first because it is the only entry that is both
+  unblocked and holds the whole remaining headroom of the entry-5 cluster.
+  Entry 23 was the other feature that could have moved the ensemble and § 14u
+  killed it, so 0.7802 / 0.7266 is what this has to beat or the cluster is
+  finished at its current number.
 
-**Running since 2026-09-05 14:37** (`./gpu-job.sh reembed`, log in
-`logs/pad-job-reembed.log`), at 60.8 img/s against the 61.5 predicted, and
-`emb_image`
-has held at exactly 845,414 rows throughout - the delete this entry used to
-call its one irreversible step is not being run at all. `reembed-pass.sh` runs
-`align --redo` behind it and restarts the pipeline itself, so the entry closes
-with nobody watching it. **Delete this entry and collect its yardstick when it
-lands** - the identical-pixel table of docs/measured.md § 14l, re-read.
-
-**Do not try to re-embed only the affected rows.** Which vectors are wrong is
-not a predicate over any column - there is no embed timestamp, and the only
-test for a row is to embed it again. The clean-file mtimes bound the set
-(everything disagreeing was cleaned before 2026-08-28) and that is a diagnosis,
-not something to run a pass on.
+**Measure it after the re-embed, not before, and that is now satisfied.** The
+whole reason this waited is that a k-NN over a mixture of two encoders produces
+a number to be thrown away; § 14y says the mixture is gone (4,000 of 4,000
+identical-pixel pairs at cos 1.0000).
 
 ## 20. `attrs.unload()` now evicts a model the next stage wants
 
@@ -463,8 +477,11 @@ not something to run a pass on.
   external qwen3-vl caption job is covered for free - while it holds the card
   the lane is already filtered to `LLM_ONLY`, so no unload fires.
   `tests/test_pipeline.py` asserts both directions.
-* **Time** — the yardstick is all that is left, and it needs the LLM lane
-  backlogged, so it waits for entry 22's re-embed to give the card back.
+* **Time** — the yardstick is all that is left, and it is **unblocked as of
+  2026-09-05**: entry 22 gave the card back at 19:12 and the LLM lane is
+  backlogged exactly as the measurement needs (`artist-focus` 429,002 pending,
+  `attrs` 511,713). Eight scheduler steps and a `grep load_model` over
+  `logs/llama-server.log`, which is minutes.
 
 **Do not just delete the unload.** It exists because the GPU lane's SigLIP2
 stages sat behind `pipeline.gpu_busy` waiting for llama-swap's own idle timeout,
@@ -496,10 +513,12 @@ not to remove it.
   entry wants.
 
 **The 866 are `gt-opus` captions, not hand-typed ones.** What a person has
-actually judged in `/label` is **87 images and 420 verdicts** (2026-09-05), and
-they are not one ruler: 168 caption verdicts over **31** images, 184 tag
-verdicts over **25** (§ 14o, entry 29), 58 `is_pixel_art` from entry 13's
-queue, 10 duplicate pairs from `/pairs`. The ruler entry 14 is about is the
+actually judged in `/label` is **99 images and 748 verdicts** (2026-09-05
+22:50), and they are not one ruler: 212 caption verdicts over ~40 images, 450
+tag verdicts over **38** (entry 29, up from § 14o's 184/25), 75 `is_pixel_art`
+from entry 13's queue, 11 duplicate pairs from `/pairs`. Exactly **two** typed
+subjects exist (`gt-human`), so the half of the ruler a *future* captioner can
+be scored against has barely started. The ruler entry 14 is about is the
 *set*; the verdict half of it has barely started. Say which
 is meant when quoting a number here: `bench.verdicts` reads the second, the
 subj@12 arms read the first.
@@ -554,71 +573,30 @@ the id and the embedding a precision measurement is computed from.
 and from subj@12 for anything that was not on screen. **Cost:** human hours,
 in parallel with everything else on this list.
 
-## 16. Run `attrs` once per recolour family, not once per image
+## 29. The tag verdicts are 38 images, and `/label` has no queue that asks for them
 
-* **Status quo** — `attrs` is 8.4s a call and 68 days for its 693,498 pending
-  rows, and **26.6%** of the signed corpus is a recolour of another row it
-  would answer identically (docs/measured.md § 13b). The duplicate rule's
-  response to that was to retire them, which is how 508,922 images left the
-  corpus with roughly two recolours taken for every true copy.
-* **Improvement** — the family, not the image, is the unit of expensive work.
-  `groups.rep` names the member `attrs` runs on; every other member reads the
-  colour-independent facets through the `image_facets` view. **Yardstick:**
-  `attrs` pending before and after `pad variants --group`, and the confusion
-  matrix in `/pairs` for whether the classifier that built the families is
-  right. At 26.6% the cut is ~18 days, and it composes with both halves of
-  entry 8 rather than competing with them.
-* **Was blocked on entry 18** - sharing an answer across a family multiplies
-  whatever the merge read, and the tag line was produced from an R/B-swapped
-  image. The re-tag ran on 2026-09-04 (§ 14i) and the block is spent.
-* **Code ready** — **built and wired**: `pad variants` (signatures, families,
-  representative), `image_facets` + a rebuilt `image_tags`, the
-  `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
-  `pad variants --audit`, `/pairs`, and `pad restore --relation`. What is not
-  built: nothing that retires, and nothing that writes a facet twice.
-* **Time** — done, bar the judging. The pass ran on 2026-09-03: 287,675
-  signatures, **29,938 families over 238,839 images** (`copy` 10,906 / 38,242,
-  `variant` 19,032 / 200,597), and `attrs` pending fell 527,151 -> 484,593. Its
-  `group()` phase took 4h47m before the query behind it was fixed and 52
-  seconds after (§ 13c). What is left is the judging in `/pairs`.
+* **Status quo** — **450 tag verdicts over 38 distinct images** (2026-09-05,
+  up from § 14o's 184 over 25), all of them cast on the *subject* queue's
+  chips as a side effect of entry 14's labelling. Every entry in this cluster
+  wants a calibration set and this is it, and it grows only as fast as someone
+  judges captions.
+* **Improvement** — a `/label?q=tags` mode: one image, its tags as yes/no
+  chips. The queue machinery exists — `label_queue` is already parameterised by
+  mode and `/label?q=members` was added for entry 17. **Yardstick:** verdicts
+  per labelling hour, and the point at which per-tag calibration becomes
+  possible rather than a three-feature regression.
+* **Code ready** — partial. `browse.label_queue`, the mode plumbing and the
+  chip UI exist; the queue's SQL and the write path do not.
+* **Time** — an hour or two of work, then human hours that are not mine. It
+  does not compete with anything else here for the card, and it is the only
+  entry that unblocks per-tag calibration. Run `./restart-browse.sh` after.
 
-**Signing is a pipeline stage now, not a pass someone remembers to run**
-(`sign`, between `stats` and `embed-image`). Grouping was manual, so a
-scraped recolour sat unsigned until the next `pad variants`, and
-`not_inherited()` - which reads "no family" off `variant_id IS NULL` - waved it
-straight through to an 8.4s call. The clause now also requires a signature, and
-`variants.attach()` is the incremental half of `group()`: one row joins the
-family that already exists, or forms one with a partner that was waiting, at
-1ms and no corpus-wide rewrite. `REP_ORDER` puts a member `attrs` has already
-answered first, which is the restore's case exactly - a recolour coming back
-beside the row that outlived it must not unseat it and buy the same facets
-again.
-
-**Why keep them at all.** A recolour is a second (image, facets) pair with a
-different answer to the colour half of what `attrs` conditions on, the best
-positive pair entry 1's embedder fine-tune will ever get, and - across a family
-- an exact segmentation of the drawing into parts (`variants.parts()`), since
-colours that change as a set are a part. The over-weighting it causes is a
-*sampling* problem: draw one member per family per epoch, and a different one
-each epoch, which keeps the colour diversity. That is fixable at training time;
-a retirement is not.
-
-**The restore.** The audit is finished and it is 88,665 rows: 83,089
-`recolour` and 5,576 `recolour-merged`, against 127,879 true `copy` (which stay
-retired) and 329,935 that no test could name. They cost clean + stats + embed +
-the two cheap captioners to bring back, and `attrs` nothing, which is hours of
-card rather than the weeks it looked like before the family mechanism existed.
-`pad restore --reason 'duplicate of %' --relation 'recolour%'` is the command;
-it re-ingests through `add`, so anything today's rules still dislike simply
-lands back in `rejects` with the reason it earns now.
-
-**Done on 2026-09-03: `restored 88665, still rejected 0`**, and the claim it
-left is **checked** (2026-09-05, docs/measured.md § 14k): **74.5% of the
-restored rows joined an existing family as members**, so the restore cost
-`attrs` 22,613 rows and 6.1 hours rather than 88,665 and 23.7. Nothing is left
-unsigned, which is `sign`-as-a-stage plus `attach()` working on the way in. The
-scrape day beside it is 91.1% members - a re-scrape of the same subreddits
-re-finds sheets and their palette swaps, and the mechanism absorbs them.
+**The chips are not the queue, which is why this entry is still open.** 450
+verdicts arrived without it, at the rate captions are judged and on whatever
+images the subject draw offered - a queue that asks for tags directly is the
+difference between 38 images and enough for per-tag calibration. Entry 5's
+regression fits three or four features on what exists now; per-tag is a
+different order of magnitude and nothing else on this list produces it.
 
 ## 15. Re-ask what a merge call has to cost, on the rows that keep it
 
@@ -915,6 +893,72 @@ stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
 outliers and sheetness all have thresholds calibrated against siglip2 cosines)
 is a separate decision, to be taken on the numbers.
 
+## 16. Run `attrs` once per recolour family — DONE, bar the judging in `/pairs`
+
+* **Status quo** — `attrs` is 8.4s a call and 68 days for its 693,498 pending
+  rows, and **26.6%** of the signed corpus is a recolour of another row it
+  would answer identically (docs/measured.md § 13b). The duplicate rule's
+  response to that was to retire them, which is how 508,922 images left the
+  corpus with roughly two recolours taken for every true copy.
+* **Improvement** — the family, not the image, is the unit of expensive work.
+  `groups.rep` names the member `attrs` runs on; every other member reads the
+  colour-independent facets through the `image_facets` view. **Yardstick:**
+  `attrs` pending before and after `pad variants --group`, and the confusion
+  matrix in `/pairs` for whether the classifier that built the families is
+  right. At 26.6% the cut is ~18 days, and it composes with both halves of
+  entry 8 rather than competing with them.
+* **Was blocked on entry 18** - sharing an answer across a family multiplies
+  whatever the merge read, and the tag line was produced from an R/B-swapped
+  image. The re-tag ran on 2026-09-04 (§ 14i) and the block is spent.
+* **Code ready** — **built and wired**: `pad variants` (signatures, families,
+  representative), `image_facets` + a rebuilt `image_tags`, the
+  `variants.not_inherited()` clause in `pipeline.STAGES` and `attrs.run`,
+  `pad variants --audit`, `/pairs`, and `pad restore --relation`. What is not
+  built: nothing that retires, and nothing that writes a facet twice.
+* **Time** — done, bar the judging. The pass ran on 2026-09-03: 287,675
+  signatures, **29,938 families over 238,839 images** (`copy` 10,906 / 38,242,
+  `variant` 19,032 / 200,597), and `attrs` pending fell 527,151 -> 484,593. Its
+  `group()` phase took 4h47m before the query behind it was fixed and 52
+  seconds after (§ 13c). What is left is the judging in `/pairs`.
+
+**Signing is a pipeline stage now, not a pass someone remembers to run**
+(`sign`, between `stats` and `embed-image`). Grouping was manual, so a
+scraped recolour sat unsigned until the next `pad variants`, and
+`not_inherited()` - which reads "no family" off `variant_id IS NULL` - waved it
+straight through to an 8.4s call. The clause now also requires a signature, and
+`variants.attach()` is the incremental half of `group()`: one row joins the
+family that already exists, or forms one with a partner that was waiting, at
+1ms and no corpus-wide rewrite. `REP_ORDER` puts a member `attrs` has already
+answered first, which is the restore's case exactly - a recolour coming back
+beside the row that outlived it must not unseat it and buy the same facets
+again.
+
+**Why keep them at all.** A recolour is a second (image, facets) pair with a
+different answer to the colour half of what `attrs` conditions on, the best
+positive pair entry 1's embedder fine-tune will ever get, and - across a family
+- an exact segmentation of the drawing into parts (`variants.parts()`), since
+colours that change as a set are a part. The over-weighting it causes is a
+*sampling* problem: draw one member per family per epoch, and a different one
+each epoch, which keeps the colour diversity. That is fixable at training time;
+a retirement is not.
+
+**The restore.** The audit is finished and it is 88,665 rows: 83,089
+`recolour` and 5,576 `recolour-merged`, against 127,879 true `copy` (which stay
+retired) and 329,935 that no test could name. They cost clean + stats + embed +
+the two cheap captioners to bring back, and `attrs` nothing, which is hours of
+card rather than the weeks it looked like before the family mechanism existed.
+`pad restore --reason 'duplicate of %' --relation 'recolour%'` is the command;
+it re-ingests through `add`, so anything today's rules still dislike simply
+lands back in `rejects` with the reason it earns now.
+
+**Done on 2026-09-03: `restored 88665, still rejected 0`**, and the claim it
+left is **checked** (2026-09-05, docs/measured.md § 14k): **74.5% of the
+restored rows joined an existing family as members**, so the restore cost
+`attrs` 22,613 rows and 6.1 hours rather than 88,665 and 23.7. Nothing is left
+unsigned, which is `sign`-as-a-stage plus `attach()` working on the way in. The
+scrape day beside it is 91.1% members - a re-scrape of the same subreddits
+re-finds sheets and their palette swaps, and the mechanism absorbs them.
+
 ## 13. `notpix` names a class now, and nothing is retired for it
 
 * **Status quo** — `FLOOR` (+0.049) catches 17% of real negatives and nothing
@@ -1146,24 +1190,34 @@ it. Keep `QUORUM`; it is what stops it inventing subjects.
   accuracy any instrument reached on either draw, and its coverage is low only
   because qwen3-vl has captioned **348,029 of 845,414** images (41.2%,
   2026-09-05). So this is not a verifier and never was one: it is a
-  high-precision, low-coverage feature for entry 5, and it gets better for
-  free as the `caption` stage runs - entry 0 is spent (§ 14t), so that is the
-  pipeline's own rate now rather than a prioritised pass. **Yardstick:**
-  re-run `pad verify agree:qwen3-vl --set tags -n 1000` at the next round
-  100k of coverage; `dec` should track qwen3-vl's coverage and `acc` should
-  hold near 0.84.
+  high-precision, low-coverage feature for entry 5. **Yardstick:** re-run
+  `pad verify agree:qwen3-vl --set tags -n 1000` at the next round 100k of
+  coverage; `dec` should track qwen3-vl's coverage and `acc` should hold near
+  0.84.
 * **Code ready** — the measurement is written and run (`pad verify`,
   `verify.agree`). What is not written is the corpus-wide pass and its column,
   and deliberately: nothing consumes the feature until entry 5 exists, and a
   column is DDL, a `pad migrate` and an exclusive lock (CLAUDE.md).
 * **Time** — hours, and it belongs to entry 5's hours rather than its own.
 
+**The coverage does *not* grow on its own, and this entry said it did**
+(corrected 2026-09-05). There is no `caption-qwen3-vl` stage: `pipeline.STAGES`
+runs `caption-florence2`, `caption-wd-tagger` and `caption-joycaption`, and the
+qwen3-vl captions came from entry 0's booked passes. Coverage today is
+**348,013 of 845,330 - 41.2%, and it has not moved since entry 0 was spent**.
+So the yardstick above has no trigger unless someone books the pass, and this
+entry's "it gets better for free" was wrong. That is a decision the whole
+cluster shares with entry 8 (§ 12's tier boundary moves to >=2 only where a
+third opinion exists) and entry 12: at 184.3 img/min (§ 14f) the remaining
+497,317 images are **45 hours of card**, which is the largest unbooked GPU
+number on this file and the one nobody has argued for or against.
+
 **`source` tags are not a fourth instrument.** They separate 0.3% of pairs and
 lose the ones they separate (§ 14p). Entry 24 was written counting four
 independent opinions; there are three, and one of those three (`dataset`,
 2.1% coverage) barely speaks either.
 
-## 5. `verify-tags`: an ensemble, and its two best features are blocked
+## 5. `verify-tags`: an ensemble with one feature left to add
 
 * **Status quo** — `align` scores the captioners' input at stage 9; nothing
   scores a tag. Three candidates are now measured on one harness
@@ -1186,17 +1240,22 @@ independent opinions; there are three, and one of those three (`dataset`,
   speaks for, and **0.6548** against the cosine's 0.6335 on the rows it does
   not. +0.010 and +0.021 - real, and small. Of the two features that could
   have moved it, **23 is dead** (§ 14u: wd-tagger's own probability scores
-  0.3382 on the non-circular subset) and **26 unblocks the day entry 22
-  lands**, so 26 is the whole of the remaining headroom and 0.7802 is what it
-  has to beat.
+  0.3382 on the non-circular subset) and **26 unblocked when entry 22 landed
+  on 2026-09-05** (§ 14y), so 26 is the whole of the remaining headroom and
+  0.7802 is what it has to beat.
 * **Time** — hours once the features land, and it is the last thing in the
-  cluster rather than the first. Two of its instructions are already measured:
+  cluster rather than the first. **One re-run is owed first and it is free:**
+  every number in this cluster - § 14p, § 14x, the 0.7266 ensemble - was fitted
+  on `emb_image` *before* entry 22's re-embed, so the `cosine` term was reading
+  the two-encoder mixture (§ 14y). `pad verify --ensemble --set tags -n 1000
+  --seed 0` on the E-cores re-reads it in minutes with no card, and it is the
+  baseline entry 26 has to beat, so it comes first. Two of its instructions are already measured:
   an unweighted rank-sum of `family`, `cosine` and `agree` scores **0.6236**
   against `family` alone at 0.7779 (§ 14p), so the weights are the point; and
   silence has to enter the model as its own term, because a tie substituted
-  with a floor misranks every row the instrument never spoke for. The 184 verdicts over 25 images
-  (§ 14o) fit three or four features, not per-tag calibration, which is what
-  entry 29 is for.
+  with a floor misranks every row the instrument never spoke for. The verdict
+  set (450 over 38 images today, § 14o's 184/25 superseded) fits three or four
+  features, not per-tag calibration, which is what entry 29 is for.
 
 **SAM3 is answered and it is not the instrument this entry hoped for.** Entry
 5's step 1 was a kill-gate and it failed: pooled AUC 0.697 [0.646, 0.745]
@@ -1237,24 +1296,6 @@ the multiplex layout before it is worth an hour of anything.
   same reason entry 24's column does: nothing consumes it yet.
 * **Time** — hours, inside entry 5's.
 
-## 26. Do the neighbours carry this tag too? — BLOCKED on entry 22
-
-* **Status quo** — entry 4's k-NN machinery generates text where every other
-  source failed. It has never been pointed at *verifying* a tag that already
-  exists.
-* **Improvement** — the fraction of the k=16 nearest images that carry the same
-  tag, with the tag's corpus frequency as the control so "rare" is not read as
-  "wrong". Model-free, uses vectors already stored, minutes corpus-wide.
-  **Yardstick:** AUC on `pad verify`'s negative control against entry 5's
-  ensemble at **0.7266** on the tags draw (§ 14x) - not SAM3's 0.697, which is
-  a dead instrument measured on the other draw.
-* **Code ready** — partial. The neighbour lookup is entry 4's and it works; the
-  aggregation is not written.
-* **Time** — **blocked on entry 22.** 37.5% of `emb_image` came from a
-  different encoder (§ 14l), and this feature is nothing but a k-NN over that
-  table — measuring it now would produce a number to be thrown away after the
-  re-embed. Cheap and quick the day entry 22 lands, and not before.
-
 ## 28. Ask the VLM the closed question instead of reading its open answer
 
 * **Status quo** — `attrs` generates tags freely and the pipeline believes
@@ -1273,85 +1314,6 @@ the multiplex layout before it is worth an hour of anything.
   export-set or tier-0 instrument, same verdict as SAM3, and the two are then
   directly comparable through `pad verify`. Respect `caption.PARALLEL` — the
   concurrency is one number in four places (CLAUDE.md).
-
-## 29. The verdict set is 25 images, and `/label` already has the queue for it
-
-* **Status quo** — 184 tag verdicts over **25 distinct images** and 118
-  distinct tags (docs/measured.md § 14o). Every entry in this cluster wants a
-  calibration set and this is it.
-* **Improvement** — a `/label?q=tags` mode: one image, its tags as yes/no
-  chips. The queue machinery exists — `label_queue` is already parameterised by
-  mode and `/label?q=members` was added for entry 17. **Yardstick:** verdicts
-  per labelling hour, and the point at which per-tag calibration becomes
-  possible rather than a three-feature regression.
-* **Code ready** — partial. `browse.label_queue`, the mode plumbing and the
-  chip UI exist; the queue's SQL and the write path do not.
-* **Time** — an hour or two of work, then human hours that are not mine. It
-  does not compete with anything else here for the card, and it is the only
-  entry that unblocks per-tag calibration. Run `./restart-browse.sh` after.
-
-## 11. The biggest slice of the corpus is the one with no usable text
-
-* **Status quo** — `hf:opengameart` is 264,378 images, 38% of the corpus, and
-  contributes 2.8% of the fine-tune pairs. There is no per-image text on those
-  rows - 1,089 distinct tag strings and 1,143 distinct descriptions across all
-  of them - and generating it scores 0.08, with 40% having no determinable
-  subject at all.
-* **Improvement** — none to build: this entry is the constraint the others have
-  to respect. It says entry 7 must not be pointed at these rows. What it no
-  longer says is that entry 8 will thin the slice out (100.0% of it is
-  uncorroborated, which is where the merge earns its call), and it no longer
-  asks for the per-source breakdown either: **that is collected**
-  (docs/measured.md § 14m). `emb_pixel` beats `emb_image` on **all 14 sources**
-  and largest on the two with the fewest training pairs - `hf:lpc-4view`
-  +0.1054, `hf:opengameart` +0.0546 - with three quarters of the gain surviving
-  on images that were never a training pair. The cutover is safe per source.
-* **Code ready** — n/a. A finding, and its query has been run.
-* **Time** — done; what is left of this entry is the constraint, not a task.
-
-`hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
-of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on
-those rows is a pack blurb, one string stamped across every sprite in the pack,
-so the rank filter drops it and `TEXT_CAP` truncates what survives.
-
-`hf:lpc-4view` (56,581 images) was in this entry for the same reason and should
-not have been. Its text was there all along, per-image and detailed, in a
-`meta.text` field nothing read; only the filter was missing. They are `dataset`
-captions now, and an audit says no other source has an unread text field.
-
-So a fine-tune trained on titles from `reddit:PixelArt` (52% of pairs) helps
-least on the images there are most of, and the eval slice is pixelgpt, which
-says nothing about either. Worth a per-source breakdown of whatever entry 1's
-eval measures before deciding `emb_pixel` replaces `emb_image` anywhere.
-
-The text is not missing, and adding it would not help. `meta` already carries
-`tags` and `description` on every row, neither of which `finetune.SOURCES`
-reads — but 264,378 rows hold **1,089 distinct tag strings and 1,143 distinct
-descriptions**, roughly 240 images per pack. At `TEXT_CAP` 8 that is a ceiling
-of ~9k pairs from each field, and uncapped it is the artist_text failure again
-in a bigger form: one string describing a sheet of 240 things, pointed at one.
-No field on these rows is per-image, so no scraper change reaches them either.
-
-**Generating the text will not work either, and that is now measured.** On the
-hand-labelled set (docs/measured.md § 2c) `hf:opengameart` scores 0.08 for
-qwen3-vl and 0.04 for florence2 — the worst of fourteen sources by a factor of
-three — and **40% of the sampled images had no determinable subject at all**,
-for a human looking at a 128px upscale. They are fragments, near-empty tiles
-and sheets of 240 tiny things. The text on this slice is not missing because
-nobody wrote it; there is nothing to write. Pointing entry 7 at these 264k rows
-would generate 264k wrong captions and feed them to the fine-tune.
-
-**What to do with the slice is now an open question again, not entry 8's.**
-This entry used to end "let it abstain on subject and contribute the facets
-that *are* reliable". Both halves lost their support on 2026-09-03. It is
-**100.0% uncorroborated**, which § 12b says is where the 35B merge does its
-only measurable work (+0.111 over the best single caption) - so the abstention
-would be taken from the one pass that helps here, and skipping the call
-outright would cut 264k of the rows most in need of it. And the facets are
-thinner than "reliable" suggests: `time_of_day` and `setting` are escape
-hatches on ~96% of uncorroborated rows, leaving `medium`, `perspective` and
-`style`. What is actually owed is a measurement of what those three are worth
-on this slice, which is the same measurement entry 8 now waits on.
 
 ## 7. CapFilt round two: fine-tune the captioner
 
@@ -1372,10 +1334,11 @@ fine-tune Florence-2 on them. Deliberately second: filtering with an
 out-of-domain judge would bake today's errors into the next model. Each round
 is measurable on a held-out GT slice.
 
-## 8. Cut the 5.4 days on the rows where the merge does nothing
+## 8. Cut the 5.7 days on the rows where the merge does nothing
 
-* **Status quo** — `attrs` runs on 484,753 pending rows at 0.96s: **5.4 days,
-  not 68** (docs/measured.md § 14g). The tier rule is measured (§ 12) and says
+* **Status quo** — `attrs` runs on **511,713** pending rows at 0.96s: **5.7
+  days, not 68** (docs/measured.md § 14g; the count is up from 484,593 because
+  entry 16's restore put 22,613 rows back, § 14k). The tier rule is measured (§ 12) and says
   the top-ranked caption names the subject 0.244 uncorroborated against 0.513
   corroborated, corpus-wide 381,068 rows (54.9%) below the line.
 * **Improvement** — **on tier >=1 the merge is a no-op**: +0.023 [-0.034,
@@ -1456,16 +1419,80 @@ re-run.
   slot context and not by the prompt** - 204 MiB for a 1500-token request at
   131072. `-c 16384` in `config/llama-swap.yaml`, llama-swap reloaded,
   docs/measured.md § 14h.
-* **Time** — one `print_timing` line against the 345 tok/s baseline, once
-  entry 22 gives the card back. It still buys **no pipeline throughput at
-  all**.
+* **Time** — one `print_timing` line against the 345 tok/s baseline. Entry 22
+  gave the card back on 2026-09-05, so the wait is over and the only reason
+  this stays near the bottom is its value: it still buys **no pipeline
+  throughput at all**, only an interactive session's latency.
 
 **Why this is not entry 19 again.** Entry 19 was worth an hour because `attrs`
 was 68 days and ran on this endpoint. It does not any more, so the same fix on
 the same endpoint is now worth an interactive session's latency and nothing
 else. The measurement that mattered has been made; this is the leftover.
 
-## 3. `attrs` is 68 days and no smaller model fixes it — RULED OUT, see entry 8
+## 11. `hf:opengameart` has no usable text — a constraint, not a task
+
+* **Status quo** — `hf:opengameart` is 264,378 images, 38% of the corpus, and
+  contributes 2.8% of the fine-tune pairs. There is no per-image text on those
+  rows - 1,089 distinct tag strings and 1,143 distinct descriptions across all
+  of them - and generating it scores 0.08, with 40% having no determinable
+  subject at all.
+* **Improvement** — none to build: this entry is the constraint the others have
+  to respect. It says entry 7 must not be pointed at these rows. What it no
+  longer says is that entry 8 will thin the slice out (100.0% of it is
+  uncorroborated, which is where the merge earns its call), and it no longer
+  asks for the per-source breakdown either: **that is collected**
+  (docs/measured.md § 14m). `emb_pixel` beats `emb_image` on **all 14 sources**
+  and largest on the two with the fewest training pairs - `hf:lpc-4view`
+  +0.1054, `hf:opengameart` +0.0546 - with three quarters of the gain surviving
+  on images that were never a training pair. The cutover is safe per source.
+* **Code ready** — n/a. A finding, and its query has been run.
+* **Time** — done; what is left of this entry is the constraint, not a task.
+
+`hf:opengameart` is 264,378 images — 38% of the corpus — and contributes 5,426
+of the 194,937 fine-tune pairs (2.8%). Not a bug in the filter: the text on
+those rows is a pack blurb, one string stamped across every sprite in the pack,
+so the rank filter drops it and `TEXT_CAP` truncates what survives.
+
+`hf:lpc-4view` (56,581 images) was in this entry for the same reason and should
+not have been. Its text was there all along, per-image and detailed, in a
+`meta.text` field nothing read; only the filter was missing. They are `dataset`
+captions now, and an audit says no other source has an unread text field.
+
+So a fine-tune trained on titles from `reddit:PixelArt` (52% of pairs) helps
+least on the images there are most of, and the eval slice is pixelgpt, which
+says nothing about either. Worth a per-source breakdown of whatever entry 1's
+eval measures before deciding `emb_pixel` replaces `emb_image` anywhere.
+
+The text is not missing, and adding it would not help. `meta` already carries
+`tags` and `description` on every row, neither of which `finetune.SOURCES`
+reads — but 264,378 rows hold **1,089 distinct tag strings and 1,143 distinct
+descriptions**, roughly 240 images per pack. At `TEXT_CAP` 8 that is a ceiling
+of ~9k pairs from each field, and uncapped it is the artist_text failure again
+in a bigger form: one string describing a sheet of 240 things, pointed at one.
+No field on these rows is per-image, so no scraper change reaches them either.
+
+**Generating the text will not work either, and that is now measured.** On the
+hand-labelled set (docs/measured.md § 2c) `hf:opengameart` scores 0.08 for
+qwen3-vl and 0.04 for florence2 — the worst of fourteen sources by a factor of
+three — and **40% of the sampled images had no determinable subject at all**,
+for a human looking at a 128px upscale. They are fragments, near-empty tiles
+and sheets of 240 tiny things. The text on this slice is not missing because
+nobody wrote it; there is nothing to write. Pointing entry 7 at these 264k rows
+would generate 264k wrong captions and feed them to the fine-tune.
+
+**What to do with the slice is now an open question again, not entry 8's.**
+This entry used to end "let it abstain on subject and contribute the facets
+that *are* reliable". Both halves lost their support on 2026-09-03. It is
+**100.0% uncorroborated**, which § 12b says is where the 35B merge does its
+only measurable work (+0.111 over the best single caption) - so the abstention
+would be taken from the one pass that helps here, and skipping the call
+outright would cut 264k of the rows most in need of it. And the facets are
+thinner than "reliable" suggests: `time_of_day` and `setting` are escape
+hatches on ~96% of uncorroborated rows, leaving `medium`, `perspective` and
+`style`. What is actually owed is a measurement of what those three are worth
+on this slice, which is the same measurement entry 8 now waits on.
+
+## 3. No smaller model writes the merge — RULED OUT, see entry 8
 
 **Still ruled out, but cite it for the right reason.** § 9 killed `qwen3:1.7b`
 and `qwen3:4b` on **accuracy** - the paired CI excludes zero on the full 809 -

@@ -206,9 +206,10 @@ def family(db, rows):
 def cosine(db, rows, tower=None):
     """The incumbent: cos(emb_image, text_tower(word)) - what `align` scores with.
 
-    Reads the stored vectors, so it inherits entry 22's contamination (37.5% of
-    `emb_image` came from a different encoder, § 14l). That is a floor on this
-    number, not a bug in the harness: re-read it after the re-embed.
+    Reads the stored vectors, so every number this scorer produced before
+    2026-09-05 19:12 is a floor: 37.5% of `emb_image` came from a different
+    encoder until entry 22's re-embed (§ 14l, § 14y). § 14p and § 14x's cosine
+    column, and the ensemble fitted over it, are all on the old table.
 
     `tower` names the text side. The default is align's (`pixel`, our
     fine-tune); `siglip2` is the control that matters, because the fine-tune
