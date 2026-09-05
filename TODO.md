@@ -1595,6 +1595,22 @@ caused it. `attrs._ask` and `caption.llamaswap` both go through
 `util.urlopen_retry` now, so a death is survivable while it is being recorded.
 That is the only thing standing between this entry and a filable report.
 
+**And it is not filable yet, for a duller reason: the build is 299 commits
+behind.** `/home/juli/llama.cpp` is at `dc72703f` (2026-08-19); `origin/master`
+is at `427291b` (2026-09-04). An intermittent CUDA abort reported against a
+two-and-a-half-week-old tree gets closed with "update and retry" before anyone
+reads the stack, so the rebuild is the precondition for the report *and* the
+likeliest fix - which makes it worth the 10.6% on its own terms. Building at
+HEAD in a worktree (`/home/juli/llama.cpp-head`), so the binary llama-swap
+restarts every fifteen minutes is never half-written.
+
+Two things the logs do settle, so nobody re-derives them. The abort always
+fires **1-2ms after a `launch_slot_`**, in the first decode batch of a freshly
+launched task - not mid-generation. And the `selected slot by LCP similarity`
+line that precedes every one of them is **not** a clue: 8262 of 8280 launches
+say it. The timestamps are minutes since server start, so the crash lands
+13-31 minutes in, with no fixed task count.
+
 ## 21. `qwen-daily` still has § 14f's bug, and nothing in the pipeline notices
 
 * **Status quo** — no pipeline stage uses `qwen-daily` any more (§ 14g moved
