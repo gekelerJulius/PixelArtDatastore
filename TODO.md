@@ -31,6 +31,25 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**A verifier can now be ranked with no human labels, and the first thing it
+found was that we had been quoting the incumbent 0.24 too low** (2026-09-05,
+docs/measured.md § 14p). Entry 25 is built and deleted: `pad verify` scores the
+tag an image carries against a tag stolen from another image and takes the AUC,
+so a candidate costs minutes instead of a labelling session. It reproduces
+§ 14n's SAM3 presence figure to four places (0.6967), and on the same 200 rows
+the whole-image cosine is **0.9348** - not the 0.68-0.76 § 14n compared SAM3
+against, which came from a different setup, and not a fine-tune artefact either
+(base SigLIP2 is 0.9251). SAM3 loses to the incumbent by 0.24 rather than
+tying it.
+
+The harness's second draw is the one that matters. On wd-tagger's own tags -
+845,423 rows, the population a verifier would actually police - every
+instrument collapses: cosine **0.6170**, the cross-instrument vote 0.5587. Half
+of that is the control (half of wd's tags are wrong, and a stolen `no humans`
+is often true), and half is the real ceiling. The exception is the entry to
+build on: `agree:qwen3-vl` speaks on 3.8% of pairs and is right on **0.842** of
+them, which is a feature for entry 5 and not a verifier.
+
 **SAM3 was a kill-gate and it did not clear it** (2026-09-05,
 docs/measured.md § 14n). Pooled AUC 0.697 [0.646, 0.745] on a 200-image
 negative control - inside the cosine's own 0.68-0.76 - and the size split is
@@ -1197,73 +1216,47 @@ image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
 above is a property of `emb_image`, and a `--freeze-image` run does not move
 it. Keep `QUORUM`; it is what stops it inventing subjects.
 
-## 25. A negative control ranks a tag verifier without a single human label
+## 24. Cross-instrument agreement: measured, and it is a coverage problem
 
-* **Status quo** — every verifier proposed for the tags below is compared
-  against a hand-labelled set that is **184 rows over 25 images**
-  (docs/measured.md § 14o). That is enough to sanity-check one and not enough
-  to rank several, so each candidate costs a labelling session before it can
-  be argued about.
-* **Improvement** — score the true tag and a tag stolen from another image,
-  and take the AUC over the two populations. It needs no labels at all: the
-  stolen tag is a negative by construction. § 14n is this harness applied to
-  SAM3, and it answered a model in 70 minutes of idle E-cores. Point it at the
-  cosine, at wd-tagger's probability, at the VLM logprob, and every candidate
-  becomes directly comparable. **Yardstick:** the harness reproduces § 14n's
-  0.697 for SAM3 presence and returns an AUC for the SigLIP2 cosine on the same
-  200 rows, so the two sit in one table.
-* **Code ready** — partial. The script exists as a probe over one model
-  (`docs/sam3probe.py` / `docs/sam3score.py`, with § 14n's raw scores kept in
-  `docs/sam3probe.json`); making it a
-  harness means taking the scorer as an argument. The negative draw, the
-  paired-rerun mode and the size split are written and used.
-* **Time** — an hour to generalise, minutes per verifier after. It is the
-  cheapest entry in this cluster and the rest are easier to judge once it
-  exists, so it goes first. Humans are then needed only to set the operating
-  point, never to rank.
+* **Status quo** — **the yardstick is collected** (docs/measured.md § 14p).
+  Per (image, tag), does the tag's word appear in `florence2` / `qwen3-vl` /
+  `dataset` / the scrape's `source` tags? On hand-written subjects the pooled
+  vote is **AUC 0.7108** [0.675, 0.748]; on wd-tagger's own tags it is
+  **0.5587**. It loses to the whole-image cosine on both draws.
+* **Improvement** — what the AUC hides is the entry. `agree:qwen3-vl` separates
+  **3.8%** of tag pairs and is right on **0.842** of those, the highest
+  accuracy any instrument reached on either draw, and its coverage is low only
+  because entry 0 has captioned 290,698 of 845,414 images so far. So this is
+  not a verifier and never was one: it is a high-precision, low-coverage
+  feature for entry 5, and it gets better for free as entry 0 runs.
+  **Yardstick:** re-run `pad verify agree:qwen3-vl --set tags -n 1000` when
+  entry 0 finishes; `dec` should track qwen3-vl's coverage and `acc` should
+  hold near 0.84.
+* **Code ready** — the measurement is written and run (`pad verify`,
+  `verify.agree`). What is not written is the corpus-wide pass and its column,
+  and deliberately: nothing consumes the feature until entry 5 exists, and a
+  column is DDL, a `pad migrate` and an exclusive lock (CLAUDE.md).
+* **Time** — hours, and it belongs to entry 5's hours rather than its own.
 
-Ranking without labels is the whole point: the 184 verdicts stop being the
-bottleneck and become the last step. Do not use it to set a threshold — a 1:1
-true:false prior is not the tag stream's prior, which is why § 14n reports FPR
-beside precision.
+**`source` tags are not a fourth instrument.** They separate 0.3% of pairs and
+lose the ones they separate (§ 14p). Entry 24 was written counting four
+independent opinions; there are three, and one of those three (`dataset`,
+2.1% coverage) barely speaks either.
 
-## 24. Cross-instrument agreement is a free tag verifier and nobody has tried it
-
-* **Status quo** — nothing scores a tag against anything. Meanwhile the corpus
-  holds four independent opinions per image: `florence2` (791,282),
-  `qwen3-vl` (290,698 and climbing), `dataset` text (78,412) and the scrape's
-  own `source` tags (1,907,570 rows). None of them is consulted when a
-  `wd-tagger` tag is written.
-* **Improvement** — per (image, tag), does the tag's word appear in each of
-  those texts? Four near-independent binary votes, pure SQL and string
-  matching over rows already stored, no model and no GPU. This is exactly
-  `bench.agreement`'s trick, which is **the strongest trust signal measured in
-  this repo**: qwen3-vl is right 0.544 of the time when florence2 corroborates
-  it and 0.226 when it does not (docs/measured.md § 2e). **Yardstick:** AUC on
-  entry 25's negative control, against SAM3 presence's 0.697 and the cosine's
-  0.68-0.76 — and the 184 verdicts as a second, weaker read.
-* **Code ready** — partial. `bench.agreement` and `bench.content_words` are the
-  matcher; the pass and the column are not written. Everything it reads exists.
-* **Time** — a few hours, all of it CPU, no dependency on `emb_image`. Highest
-  value per hour in this cluster: it is free, corpus-wide, and independence
-  from the tagger is the property that makes an ensemble worth building.
-
-Independence is what it is for. A verifier that shares an encoder with the
-thing it verifies agrees with it for the wrong reason — the reason § 14n's mask
-area was the interesting number, not the AUC.
-
-## 5. `verify-tags`: an ensemble, because no single verifier reaches 0.8
+## 5. `verify-tags`: an ensemble, because the incumbent is 0.617 on the real tags
 
 * **Status quo** — `align` scores the captioners' input at stage 9; nothing
-  scores a tag. Two candidate verifiers are now measured and **both top out
-  around 0.7**: the whole-image cosine at 0.68-0.76, and SAM3's presence head
-  at 0.697 pooled, 0.812 above 128px (docs/measured.md § 14n). The 98-99%
-  precision this entry originally wanted is not reachable from either, and on
-  the slice where SAM3 works at all precision is flat at ~0.80 across every
-  threshold from 0.3 to 0.95.
+  scores a tag. Three candidates are now measured on one harness
+  (docs/measured.md § 14p) and the ranking is not close: the whole-image
+  cosine **0.9348**, the cross-instrument vote 0.7108, SAM3's presence head
+  0.6967 — on hand-written subjects. On wd-tagger's own tags, which is what a
+  verifier would police, the same cosine is **0.6170** and everything else is
+  under 0.56. The 98-99% precision this entry originally wanted is not
+  reachable from any single one of them.
 * **Improvement** — a logistic regression over the features entries 23, 24, 26,
-  27 and 28 produce: wd-tagger's own probability, the cosine z, the
-  cross-instrument agreement count, the neighbour fraction, family consistency,
+  27 and 28 produce, with the cosine as the base term rather than a rival:
+  wd-tagger's own probability, the cosine z, the cross-instrument agreement
+  count, the neighbour fraction, family consistency,
   and the tag's corpus frequency. **Yardstick:** AUC on entry 25's negative
   control against the best single feature, cross-validated; and the loose/strict
   operating points it implies, read off FPR rather than precision.
@@ -1276,8 +1269,10 @@ area was the interesting number, not the AUC.
   entry 29 is for.
 
 **SAM3 is answered and it is not the instrument this entry hoped for.** Entry
-5's step 1 was a kill-gate and it failed: pooled AUC 0.697 [0.646, 0.745],
-inside the incumbent's band. The size split is the reason and it is not
+5's step 1 was a kill-gate and it failed: pooled AUC 0.697 [0.646, 0.745]
+against the cosine's 0.9348 on the same 200 rows (§ 14p — § 14n called that
+"inside the incumbent's band" by comparing against a figure from another
+setup, and it is not). The size split is the reason and it is not
 subtle — 0.812 above 128px against 0.650 below 32px, where the true noun fires
 6-10% of the time. Our corpus is 38% `hf:opengameart`, mostly sprites. Worse
 for the premise, **mask area scores 0.557**: the localisation that was supposed
@@ -1300,7 +1295,7 @@ the multiplex layout before it is worth an hour of anything.
 * **Improvement** — store the probability beside each tag. It is the strongest
   per-tag prior available for the verification problem and it costs nothing to
   produce; every ensemble below is uncalibrated without it. **Yardstick:** AUC
-  of the stored probability alone on entry 25's negative control — if wd's own
+  of the stored probability alone on `pad verify`'s negative control (§ 14p) — if wd's own
   confidence does not beat 0.697, that is worth knowing before anything is
   built on it.
 * **Code ready** — partial. The stage runs and the model already computes the
@@ -1337,7 +1332,7 @@ the multiplex layout before it is worth an hour of anything.
 * **Improvement** — the fraction of the k=16 nearest images that carry the same
   tag, with the tag's corpus frequency as the control so "rare" is not read as
   "wrong". Model-free, uses vectors already stored, minutes corpus-wide.
-  **Yardstick:** AUC on entry 25's negative control against 0.697.
+  **Yardstick:** AUC on `pad verify`'s negative control (§ 14p) against 0.697.
 * **Code ready** — partial. The neighbour lookup is entry 4's and it works; the
   aggregation is not written.
 * **Time** — **blocked on entry 22.** 37.5% of `emb_image` came from a
@@ -1353,14 +1348,14 @@ the multiplex layout before it is worth an hour of anything.
   logprob of the yes token. Closed questions calibrate far better than open
   generation, the endpoint is already up (`qwen3-vl` serves three stages), and
   the answer is a continuous score rather than a word. **Yardstick:** AUC on
-  entry 25's negative control against 0.697 and against entry 24's free
+  `pad verify`'s negative control (§ 14p) against 0.697 and against entry 24's free
   agreement count, which it has to beat by enough to justify its cost.
 * **Code ready** — partial. `attrs`'s client is the template; the prompt and
   the logprob read are not written, and llama.cpp must be asked for logprobs.
 * **Time** — **card-bound and priced out corpus-wide.** At ~6 tags an image
   over 694k rows this is the same arithmetic that ruled out entry 3. It is an
   export-set or tier-0 instrument, same verdict as SAM3, and the two are then
-  directly comparable through entry 25. Respect `caption.PARALLEL` — the
+  directly comparable through `pad verify`. Respect `caption.PARALLEL` — the
   concurrency is one number in four places (CLAUDE.md).
 
 ## 29. The verdict set is 25 images, and `/label` already has the queue for it

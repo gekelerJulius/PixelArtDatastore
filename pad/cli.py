@@ -565,6 +565,29 @@ def cmd_bench(db, args):
         print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
 
 
+def add_verify(p):
+    p.add_argument("scorers", nargs="?", default="agree,cosine,sam3",
+                   help="comma-separated, from verify.SCORERS")
+    p.add_argument("-n", type=int, default=200)
+    p.add_argument("--set", dest="evalset", default="opus",
+                   choices=["opus", "tags"],
+                   help="opus: hand-written subjects (comparable with § 14n). "
+                        "tags: wd-tagger's own output, the real population")
+    p.add_argument("--seed", type=int, default=0)
+
+
+def cmd_verify(db, args):
+    """Rank tag verifiers on a negative control, with no human labels."""
+    from . import verify
+
+    names = [n for n in args.scorers.split(",") if n]
+    print(f"{'scorer':16}{'AUC':>8}{'95% CI':>18}{'pairs':>7}{'dec':>7}{'acc':>7}")
+    for name, a, lo, hi, k, dec, acc in verify.rank(db, names, args.n,
+                                                    args.evalset, args.seed):
+        print(f"{name:16}{a:8.4f}   [{lo:.3f}, {hi:.3f}]{k:7d}{dec:7.3f}"
+              f"{acc:7.3f}", flush=True)
+
+
 def add_search(p):
     p.add_argument("query")
     p.add_argument("-k", type=int, default=10)
@@ -771,6 +794,7 @@ COMMANDS = {
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
     "bench":    (cmd_bench, add_bench),
+    "verify":   (cmd_verify, add_verify),
     "finetune": (cmd_finetune, add_finetune),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),

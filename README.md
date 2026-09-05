@@ -68,6 +68,7 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/variants.py` | Recolours and copies, decided exactly rather than by a cosine: two hashes per image, `GROUP BY` for the families, and one `attrs` call per family instead of per image |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py` | Scores embedders and captioners on labelled sprites |
+| `pad/verify.py` | Ranks tag verifiers on a negative control — the true tag against one stolen from another image — so a candidate costs no human labels |
 | `pad/browse.py` | The review UI: dashboards, the image grid, sheets, dupes, outliers, and `/label`, where the hand-labelled eval set is written (stdlib `http.server`, Pico.css + `pad/static/app.css`) |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The one shared worker pool |

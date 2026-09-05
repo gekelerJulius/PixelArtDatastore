@@ -7,6 +7,11 @@ SigLIP2 cosine - is 0.68-0.76, so anything not clearly above that stops here.
 
 CPU on the E-cores: the card is running entry 0's caption pass, and this is a
 few hundred forwards, not a stage.
+
+Superseded as a harness by `pad verify` (TODO entry 25, docs/measured.md
+§ 14p), which takes the scorer as an argument and replays this run's stored
+scores from sam3probe.json. Kept as the thing that produced them - re-running
+SAM3 is 21.4s an image and nothing else here loads it.
 """
 import json, os, re, sys, time
 import numpy as np, torch

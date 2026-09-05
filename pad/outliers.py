@@ -203,13 +203,14 @@ def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
     """
     import torch
 
-    from .dupes import vectors
+    from .dupes import chunk_sim, vectors
 
     ids, v = vectors(db, table)
     if len(ids) <= k:
         return 0
     for i in range(0, len(ids), chunk):
-        sim = (v[i:i + chunk] @ v.T).float()
+        sim, v = chunk_sim(v, i, chunk)
+        sim = sim.float()
         sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
         near = sim.topk(k, dim=1).values.mean(1).cpu().numpy()
         # UPDATE, never INSERT: a stats row is what marks an image as measured,

@@ -1,0 +1,223 @@
+"""Rank a tag verifier without a single human label (TODO entry 25).
+
+Every verifier proposed for the tag problem was going to be argued about
+against 184 verdicts over 25 images (docs/measured.md § 14o) - enough to
+sanity-check one, not enough to rank several. The negative control replaces
+them: score the tag an image actually carries, and a tag stolen from another
+image, and take the AUC over the two populations. The stolen tag is a negative
+by construction, so the ranking costs no labelling session at all.
+
+docs/sam3probe.py is this harness applied to one model; here the scorer is an
+argument, so SAM3's presence head (0.697), the SigLIP2 cosine (0.68-0.76) and
+the free cross-instrument vote sit in one table on the same rows.
+
+Do not read an operating point off it. A 1:1 true:false prior is not the tag
+stream's prior - that is what the 184 verdicts and entry 29 are for.
+"""
+import json
+import os
+import re
+
+import numpy as np
+
+from . import bench
+
+# The four opinions the corpus already holds per image, none of which is
+# consulted when a tag is written (TODO entry 24). Independence is the whole
+# value: a verifier sharing an encoder with the thing it verifies agrees with
+# it for the wrong reason.
+INSTRUMENTS = ("florence2", "qwen3-vl", "dataset", "source")
+
+
+def auc(t, f):
+    """P(true scores above false), ties at half; NaN pairs dropped.
+
+    Mann-Whitney rather than a threshold: a scorer that is well-ordered but
+    badly scaled is still a usable ensemble feature, and every candidate here
+    is on a different scale.
+    """
+    m = ~(np.isnan(t) | np.isnan(f))
+    t, f = t[m], f[m]
+    if not len(t):
+        return float("nan"), 0
+    return float((np.greater.outer(t, f).sum()
+                  + .5 * np.equal.outer(t, f).sum()) / (len(t) * len(f))), int(m.sum())
+
+
+def ci(t, f, n=2000, seed=0):
+    """Bootstrap over *pairs*, not over the two populations separately.
+
+    The pairs are what is drawn: both scores come from one image, so resampling
+    the populations independently would understate the correlation and widen
+    every interval.
+    """
+    m = ~(np.isnan(t) | np.isnan(f))
+    t, f = t[m], f[m]
+    if len(t) < 2:
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    a = [auc(t[i], f[i])[0] for i in rng.integers(len(t), size=(n, len(t)))]
+    return tuple(np.percentile(a, [2.5, 97.5]))
+
+
+def _tag_words(text):
+    """One content word per comma-separated tag: `english text` -> `text`.
+
+    The head noun is last in every tag wd-tagger writes, and a tag that reduces
+    to filler ('no humans', 'simple background') names nothing to verify.
+    """
+    return [ws[-1] for t in text.split(",") if (ws := bench.subject_words(t))]
+
+
+def triples(db, n=200, source="opus", seed=0):
+    """[(id, path, true_word, false_word)], the false word stolen from another row.
+
+    `opus` draws the true word from the hand-written subject - the same draw
+    docs/sam3probe.py used with the same seed, so a scorer here is directly
+    comparable with § 14n's numbers. `tags` draws one tag per image from
+    wd-tagger's own output instead: that is the population a verifier will
+    actually run on, it is 845,423 rows rather than 866, and "true" there means
+    "the tagger wrote it", not "it is correct" - roughly half of a hand-checked
+    sample carries at least one wrong tag (entry 12), so the ceiling is lower
+    and the negatives are noisier. Both flaws are identical for every scorer
+    being ranked, which is all a ranking needs.
+    """
+    rng = np.random.default_rng(seed)
+    if source == "tags":
+        rows = db.execute(
+            "SELECT c.image_id, COALESCE(i.clean_path,i.path), c.text FROM captions c"
+            " JOIN images i ON i.id=c.image_id WHERE c.model='wd-tagger'"
+            f" AND c.text<>'' ORDER BY random() LIMIT {int(n) * 2}").fetchall()
+        rows = [(r[0], r[1], ws[rng.integers(len(ws))])
+                for r in rows if (ws := _tag_words(r[2]))]
+    else:
+        ids, paths, labels, _, _ = bench.evalset(db, n=10_000, source=source)
+        # one noun per image: the first content word of the hand-written
+        # subject. '?' rows (no determinable subject) carry none and drop out.
+        rows = [(i, p, ws[0]) for i, p, l in zip(ids, paths, labels)
+                if (ws := bench.subject_words(l))]
+    rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
+    words = [r[2] for r in rows]
+    out = []
+    for k, (i, p, w) in enumerate(rows):
+        j = int(rng.integers(len(words)))
+        while words[j] == w:
+            j = (j + 1) % len(words)
+        out.append((i, p, w, words[j]))
+    return out
+
+
+def _texts(db, ids):
+    """{image_id: {instrument: text}} for the four independent opinions."""
+    q = ",".join("?" * len(ids))
+    out = {i: {} for i in ids}
+    for r in db.execute(
+            f"SELECT image_id, model, text FROM captions WHERE image_id IN ({q})"
+            f" AND model IN ({','.join('?' * len(INSTRUMENTS))})",
+            list(ids) + list(INSTRUMENTS)):
+        out[r[0]][r[1]] = r[2]
+    # not through image_tags: its `source` arm is a json_each over every row in
+    # `images`, and the view has no way to push an id predicate into it.
+    for r in db.execute(
+            "SELECT i.id, group_concat(j.value, ' ') FROM images i,"
+            f" json_each(i.meta,'$.tags') j WHERE i.id IN ({q}) GROUP BY i.id", ids):
+        out[r[0]]["source"] = r[1]
+    return out
+
+
+def _hit(text, word):
+    return bench.subject_hit(text, word)
+
+
+def agree(db, rows, only=None):
+    """Entry 24: how many independent instruments mention this word.
+
+    `bench.agreement`'s trick asked per tag instead of per caption - and that
+    is the strongest trust signal measured in this repo (qwen3-vl is right
+    0.544 when florence2 corroborates and 0.226 when it does not, § 2e). Pure
+    SQL and string matching over rows already stored: no model, no card.
+    """
+    txt = _texts(db, [r[0] for r in rows])
+    want = [only] if only else INSTRUMENTS
+    def score(i, w):
+        t = txt.get(i, {})
+        return float(sum(_hit(t[m], w) for m in want if t.get(m)))
+    return (np.array([score(i, w) for i, _, w, _ in rows]),
+            np.array([score(i, f) for i, _, _, f in rows]))
+
+
+def cosine(db, rows, tower=None):
+    """The incumbent: cos(emb_image, text_tower(word)) - what `align` scores with.
+
+    Reads the stored vectors, so it inherits entry 22's contamination (37.5% of
+    `emb_image` came from a different encoder, § 14l). That is a floor on this
+    number, not a bug in the harness: re-read it after the re-embed.
+
+    `tower` names the text side. The default is align's (`pixel`, our
+    fine-tune); `siglip2` is the control that matters, because the fine-tune
+    was trained on captions of images this set draws from and would score its
+    own training data otherwise.
+    """
+    from . import align, embed
+    tower = tower or align.MODEL
+    ids = [r[0] for r in rows]
+    q = ",".join("?" * len(ids))
+    img = {r[0]: np.frombuffer(r[1], np.float32) for r in db.execute(
+        f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})", ids)}
+    uniq = sorted({w for r in rows for w in r[2:4]})
+    vec = dict(zip(uniq, embed.query_text(uniq, tower)))
+    def score(i, w):
+        return float(img[i] @ vec[w]) if i in img else float("nan")
+    return (np.array([score(i, w) for i, _, w, _ in rows]),
+            np.array([score(i, f) for i, _, _, f in rows]))
+
+
+def sam3(db, rows, path=None):
+    """§ 14n's presence head, replayed from its stored scores rather than re-run.
+
+    21.4s an image on the E-cores; the run is in docs/sam3probe.json and the
+    `opus` draw at seed 0 is the same one, so the pairs line up by id. Rows the
+    probe never saw come back NaN and auc() drops them.
+    """
+    p = path or os.path.join(os.path.dirname(__file__), "..", "docs", "sam3probe.json")
+    by = {(x["id"], x["true"]): x for x in json.load(open(p))["rows"]}
+    def score(i, w, f):
+        x = by.get((i, w))
+        return (float("nan"), float("nan")) if not x or x["false"] != f else \
+            (x["t_presence"], x["f_presence"])
+    s = [score(i, w, f) for i, _, w, f in rows]
+    return np.array([x[0] for x in s]), np.array([x[1] for x in s])
+
+
+SCORERS = {"agree": agree, "cosine": cosine, "sam3": sam3,
+           "cosine:siglip2": lambda db, rows: cosine(db, rows, "siglip2"),
+           **{"agree:" + m: (lambda db, rows, m=m: agree(db, rows, only=m))
+              for m in INSTRUMENTS}}
+
+
+def decided(t, f):
+    """(fraction of pairs the scorer separates at all, accuracy on those).
+
+    AUC alone reads a scorer that is silent on most rows as a scorer that is
+    wrong on them: a count of agreeing instruments is 0 against 0 whenever the
+    instrument has no caption for that image, and every such tie lands at 0.5.
+    `agree:qwen3-vl` scored 0.5075 on the wd-tagger draw purely because
+    qwen3-vl has captioned 290,698 of 845,414 images. Coverage and correctness
+    are different problems and an ensemble treats them differently.
+    """
+    m = ~(np.isnan(t) | np.isnan(f))
+    t, f = t[m], f[m]
+    d = t != f
+    if not d.sum():
+        return 0.0, float("nan")
+    return float(d.mean()), float((t[d] > f[d]).mean())
+
+
+def rank(db, names, n=200, source="opus", seed=0):
+    """Yield (name, auc, lo, hi, n_pairs, decided, accuracy) per scorer."""
+    rows = triples(db, n, source, seed)
+    for name in names:
+        t, f = SCORERS[name](db, rows)
+        a, k = auc(t, f)
+        lo, hi = ci(t, f)
+        yield (name, a, lo, hi, k) + decided(t, f)

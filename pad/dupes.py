@@ -382,6 +382,32 @@ def vectors(db, table="emb_image"):
         return ids, v.to("cpu", torch.float16)
 
 
+def chunk_sim(v, i, chunk):
+    """(v[i:i+chunk] @ v.T, v), on the CPU instead if the card is full.
+
+    `vectors()` guards the *copy* and this guards the *work*, which is where
+    the card actually runs out: 845k x 768 fp16 is 1.2GB and fits in what a
+    caption job leaves free, while one chunk x N similarity matrix is 3.4GB and
+    does not. Without this the offline suite died of `CUDA error: out of
+    memory` whenever a caption job was up - the same failure vectors() was
+    written for, one line further down - and a real `pad dupes` pass aborted
+    mid-corpus rather than finishing slower.
+
+    `v` comes back because the fallback replaces it: moving it once is the
+    point, retrying every chunk against a full card is not.
+    """
+    import torch
+
+    while True:
+        try:
+            return v[i:i + chunk] @ v.T, v
+        except (torch.OutOfMemoryError, RuntimeError) as e:
+            if v.device.type != "cuda":
+                raise
+            print(f"  chunk_sim: {e.__class__.__name__} on cuda, falling back to cpu")
+            v = v.cpu()
+
+
 def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     """Cosine-similarity pairs from stored embeddings.
 
@@ -400,7 +426,7 @@ def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     if len(ids) < 2:
         return
     for i in range(0, len(ids), chunk):
-        sim = v[i:i + chunk] @ v.T
+        sim, v = chunk_sim(v, i, chunk)
         # +1: every row is its own nearest neighbour
         top, col = sim.topk(min(k + 1, len(ids)), dim=1)
         r, j = torch.nonzero(top >= threshold, as_tuple=True)
