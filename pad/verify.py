@@ -84,10 +84,28 @@ def triples(db, n=200, source="opus", seed=0):
     """
     rng = np.random.default_rng(seed)
     if source == "tags":
+        # A multiplicative hash over image_id, not `ORDER BY random()`. random()
+        # is not seedable, so `seed` documented a reproducibility this branch
+        # never had: two runs of `pad verify` ranked their scorers on different
+        # pairs, and § 14p's tags column could not be re-derived from its own
+        # command. It cost a wrong reading here before it was noticed - a cached
+        # score vector was zipped against a fresh draw and produced an AUC of
+        # 0.79 out of nothing. The hash is the same uniform draw, is stable
+        # across runs and processes, still pushes a predicate rather than
+        # sorting 845,423 rows, and `seed` shifts it so a second independent
+        # draw is still there for the asking.
+        total = db.execute("SELECT count(*) FROM captions WHERE model='wd-tagger'"
+                           " AND text<>''").fetchone()[0] or 1
+        # 20x the pairs asked for: rows whose tags all reduce to nothing drop
+        # out below, and the permutation then cuts to n.
+        k = max(1, min(100_000, round(100_000 * min(total, max(int(n) * 20, 2000))
+                                      / total)))
         rows = db.execute(
             "SELECT c.image_id, COALESCE(i.clean_path,i.path), c.text FROM captions c"
             " JOIN images i ON i.id=c.image_id WHERE c.model='wd-tagger'"
-            f" AND c.text<>'' ORDER BY random() LIMIT {int(n) * 2}").fetchall()
+            " AND c.text<>''"
+            f" AND ((c.image_id + {int(seed)}) * 2654435761) % 100000 < {k}"
+            " ORDER BY c.image_id").fetchall()
         rows = [(r[0], r[1], ws[rng.integers(len(ws))])
                 for r in rows if (ws := _tag_words(r[2]))]
     else:
@@ -260,82 +278,6 @@ def rank(db, names, n=200, source="opus", seed=0):
         a, k = auc(t, f)
         lo, hi = ci(t, f)
         yield (name, a, lo, hi, k) + decided(t, f)
-
-
-def freq(db, rows, sample=50_000):
-    """How common is this tag in the corpus? The cheapest prior there is.
-
-    A booru tagger's rare labels are its speculative ones - `lapras` on a frog
-    sprite - and the frequency needs no model and no card. Estimated from a
-    random `sample` of wd-tagger rows rather than all 845,423: the ranking a
-    frequency feature contributes is unchanged by the third significant figure,
-    and the full scan is 20x the wall time for it.
-
-    Returned as log frequency, high = common, so it points the same way as
-    every other scorer here.
-    """
-    n = {}
-    for (t,) in db.execute(
-            "SELECT text FROM captions WHERE model='wd-tagger' AND text<>''"
-            f" ORDER BY random() LIMIT {int(sample)}"):
-        for w in set(_tag_words(t)):
-            n[w] = n.get(w, 0) + 1
-    def score(w):
-        return float(np.log1p(n.get(w, 0)))
-    return (np.array([score(w) for _, _, w, _ in rows]),
-            np.array([score(f) for _, _, _, f in rows]))
-
-
-SCORERS["freq"] = freq
-
-# The ensemble's terms. `freq` is last because it is the one feature that
-# cannot be right on its own - it is a prior over tags, not over (image, tag).
-FEATURES = ("cosine", "family", "agree:florence2", "agree:qwen3-vl",
-            "agree:dataset", "freq")
-
-
-def design(db, rows, names=FEATURES):
-    """(X, y, groups, columns) - one row per (image, tag), true and false stacked.
-
-    Every feature contributes two columns: its value, and whether it spoke at
-    all. Silence is not a low score, and folding a NaN into a floor misranks
-    every row the instrument never saw (docs/measured.md § 14p).
-    """
-    X, cols = [], []
-    for name in names:
-        t, f = SCORERS[name](db, rows)
-        x = np.concatenate([t, f])
-        X += [np.nan_to_num(x, nan=0.0), (~np.isnan(x)).astype(float)]
-        cols += [name, name + "?"]
-    X = np.column_stack(X)
-    y = np.r_[np.ones(len(rows)), np.zeros(len(rows))]
-    ids = np.array([r[0] for r in rows])
-    # grouped by image: the true and false score of one image share everything
-    # except the word, so splitting them across folds leaks.
-    return X, y, np.r_[ids, ids], cols
-
-
-def ensemble(db, rows, names=FEATURES, folds=5, seed=0):
-    """Out-of-fold AUC of a logistic regression over `names`, and its weights.
-
-    Out-of-fold and grouped by image, because the alternative flatters itself:
-    six features on 2,000 rows will fit the draw.
-    """
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import GroupKFold
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    X, y, g, cols = design(db, rows, names)
-    p = np.zeros(len(y))
-    for tr, te in GroupKFold(n_splits=folds).split(X, y, g):
-        m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
-        m.fit(X[tr], y[tr])
-        p[te] = m.predict_proba(X[te])[:, 1]
-    m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)).fit(X, y)
-    w = m[-1].coef_[0]
-    return (auc(p[y == 1], p[y == 0])[0], ci(p[y == 1], p[y == 0]),
-            sorted(zip(cols, w), key=lambda c: -abs(c[1])))
 
 
 def freq(db, rows, sample=50_000):

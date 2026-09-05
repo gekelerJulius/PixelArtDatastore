@@ -31,6 +31,25 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**Entry 23 is dead, and it cost minutes rather than the card window it was
+waiting for** (2026-09-05, docs/measured.md § 14u). wd-tagger's own probability
+scores **0.5564** on the `opus` control and, on the only non-circular subset of
+the `tags` draw, **0.3382 [0.260, 0.423]** - significantly *worse* than a coin
+flip. It points the wrong way because it is largely a frequency prior
+(correlation +0.360 with corpus log-frequency; the stolen word is the commoner
+one), and `verify.freq` already carries that signal in `FEATURES`. The entry
+had been parked behind a 4h30m re-tag it assumed it needed; the kill-gate was
+one 400-image forward pass. **Ask the gate on a sample before booking the pass
+it gates.** Entry 5's ensemble is therefore down to entry 26 for a new feature,
+and that is still blocked on entry 22.
+
+That probe also found that **`verify.triples(source='tags')` was never
+seedable** - `ORDER BY random()` ignored the `seed` this codebase documents as
+making scorers comparable - and it produced a wrong number here before it was
+noticed: a cached score vector zipped against a fresh draw printed a plausible
+0.7940 out of nothing. Fixed to a seeded hash draw. § 14p's `tags` column is
+not reproducible from its stated command; its within-run rankings stand.
+
 **Entry 0 is collected and deleted** (2026-09-05, docs/measured.md § 14t). All
 five slices it named are recaptioned - `reddit:IndieDev` 42,106,
 `reddit:gamedevscreens` 22,330, `freepixel` 14,707, `itch` 6,235,
@@ -40,7 +59,8 @@ reproduces its own prediction to three places on every one: +0.160, +0.155,
 and it is spent. **The consequence for scheduling is the whole point of this
 paragraph: nothing is queued ahead of entry 22 for the card any more.** Every
 remaining GPU entry either wants entry 22 to land first (26), wants the same
-pipeline-stopped window (23), or is a leftover measurement (20, 21).
+a leftover measurement (20, 21). Entry 23 was the other claim on that window
+and it is dead, so entry 22 needs the stop to itself.
 
 **Entry 5's ensemble exists and beats its best feature by 0.010**
 (2026-09-05, docs/measured.md § 14r). `pad verify --ensemble` fits a logistic
@@ -48,9 +68,10 @@ regression over the four features the cluster produced, out-of-fold and grouped
 by image: 0.7802 where `family` speaks against its 0.7702, 0.6548 elsewhere
 against the cosine's 0.6335. Worth having because it is ten lines over features
 that had to exist anyway - not because stacking rescued anything. The two
-features that could move it, wd-tagger's own probability (entry 23) and the
-neighbour vote (entry 26), are both blocked on a card window, which is now the
-binding constraint on this whole cluster rather than any question about it.
+features that could move it were wd-tagger's own probability (entry 23) and
+the neighbour vote (entry 26). Entry 23 is now measured and dead (§ 14u), so
+**entry 26 is the only unbuilt feature left**, and it is blocked on entry 22 -
+which makes entry 22 the binding constraint on this whole cluster.
 
 **The best tag verifier we have is the corpus's own recolour families**
 (2026-09-05, docs/measured.md § 14p). Entry 27, measured on the same harness:
@@ -91,7 +112,8 @@ because **mask area scores 0.557**: the localisation that was supposed to beat
 a similarity score carries nothing, and the signal that works is one
 scene-level `presence` scalar - the same class of instrument as the cosine.
 Entry 5 is now an ensemble of cheap independent features rather than a hunt for
-one good verifier, and entries 23-29 are those features. The by-product is
+one good verifier, and entries 24-29 are those features (23 was one of them
+until § 14u killed it). The by-product is
 worth more than the answer: scoring a true tag against a tag stolen from
 another image ranks any verifier with no human labels at all, which is entry
 25, and it matters because the labelled set is 184 verdicts over **25 images**
@@ -382,8 +404,16 @@ ordering either the image counts or the deltas give on their own.
   by construction, so the delete *is* the whole change. Measure the stage's
   img/s on the first chunk before committing to the pass, because nothing in
   `docs/` records an `embed-image` rate.
-* **Time** — one corpus pass of `embed-image` plus one of `align` (~55 min,
-  § 14i). It wants the card, so it queues behind entry 0's caption pass.
+* **Time** — **measured, and it is the top of the card queue now that entry 0
+  is spent**: `embed-image` is **61.5 img/s at 93% util and 187W of a 200W
+  cap** (docs/measured.md § 14v), so 845,414 rows is **3.82 h**, plus ~55 min
+  of `align` behind it (§ 14i). ~4.8 h end to end. The card is saturated at
+  that rate, so there is no § 14f-shaped config win hiding in it.
+
+**The delete is the one irreversible step on this list and it has not been
+run.** Everything else here is resumable by construction; `DELETE FROM
+emb_image` is 845,414 vectors that only 3.8 h of card brings back, so it wants
+a person to say go, not a scheduler. Nothing else is blocking it.
 
 **Do not try to re-embed only the affected rows.** Which vectors are wrong is
 not a predicate over any column - there is no embed timestamp, and the only
@@ -1113,7 +1143,7 @@ independent opinions; there are three, and one of those three (`dataset`,
   verifier would police, the same cosine is **0.6170** and everything else is
   under 0.56. The 98-99% precision this entry originally wanted is not
   reachable from any single one of them.
-* **Improvement** — a logistic regression over the features entries 23, 24, 26,
+* **Improvement** — a logistic regression over the features entries 24, 26,
   27 and 28 produce, with the cosine as the base term rather than a rival:
   wd-tagger's own probability, the cosine z, the cross-instrument agreement
   count, the neighbour fraction, family consistency,
@@ -1154,25 +1184,6 @@ never as a gate. **SAM3.1 remains unmeasured** — it ships only the original
 unexpected, silently, under `strict=False`). The run that appeared to score it
 was scoring a randomly initialised model. It needs a hand-written key map for
 the multiplex layout before it is worth an hour of anything.
-
-## 23. wd-tagger's confidence exists at inference and is thrown away
-
-* **Status quo** — the stage stores its thresholded output as a string:
-  `frog, mushroom, fire, english text, no humans, ...`. A tag is present or
-  absent, and 845,423 rows carry no confidence at all (docs/measured.md § 14o).
-* **Improvement** — store the probability beside each tag. It is the strongest
-  per-tag prior available for the verification problem and it costs nothing to
-  produce; every ensemble below is uncalibrated without it. **Yardstick:** AUC
-  of the stored probability alone on `pad verify`'s negative control (§ 14p) — if wd's own
-  confidence does not beat 0.697, that is worth knowing before anything is
-  built on it.
-* **Code ready** — partial. The stage runs and the model already computes the
-  scores; what changes is what gets written, plus a column.
-* **Time** — **blocked on a card slot, not on work.** The re-tag pass took
-  4h30m for 845,423 rows at 100% sm (§ 14i), and the card is entry 0's until
-  that finishes, then entry 22's. The code change is under an hour. A schema
-  change means `pad migrate` with the pipeline stopped (see CLAUDE.md), so it
-  wants the same window as entry 22.
 
 ## 27. The family vote: measured, and it is the best feature there is
 

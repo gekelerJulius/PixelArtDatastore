@@ -251,7 +251,8 @@ DROP_TAGS = {"pokemon (creature)",
              "censored", "mosaic censoring"}
 
 
-def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh=0.35):
+def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32,
+           thresh=0.35, scores=False):
     """Danbooru-style tags from a 315M illustration tagger, as a comma list.
 
     Not a describer and not asked to be one: it names what it recognises and
@@ -319,8 +320,14 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32, thresh
             # threshold first, then sort the survivors: a full argsort of
             # ~10k tag scores per image to read the dozen above 0.35
             hit = sorted(np.flatnonzero(row >= thresh), key=lambda i: -row[i])
-            yield ", ".join(n for n in (names[i] for i in hit)
-                            if n not in DROP_TAGS) or "no confident tags"
+            keep = [i for i in hit if names[i] not in DROP_TAGS]
+            text = ", ".join(names[i] for i in keep) or "no confident tags"
+            # `scores` is off for the pipeline, which stores the string and
+            # nothing else. Entry 23 wants the probability the threshold throws
+            # away, and it is the same forward pass - so the kill-gate can be
+            # measured on a few hundred images without a corpus re-tag, and
+            # without a second copy of prep()'s BGR/pad rules to get wrong.
+            yield (text, {names[i]: float(row[i]) for i in keep}) if scores else text
 
 
 def internvl(images, prompt=PROMPT):

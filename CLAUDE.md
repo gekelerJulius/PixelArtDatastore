@@ -26,6 +26,21 @@ cos, which is a thirteenth of what a *wrong* subject costs on the same scale
 (docs/measured.md § 14s). Quote the bound and what it is a fraction of, never
 the p-value alone.
 
+**A kill-gate is measured on a sample before the pass it gates is booked.**
+Entry 23 sat behind "blocked on a card slot" for a 4h30m corpus re-tag, and the
+number that killed it was one 400-element forward pass with no column, no
+migration and no card window (docs/measured.md § 14u). The same shape retired
+`embed-image`'s unknown cost: 6,000 images said 61.5 img/s, so a 845,414-row
+pass is 3.8h and not a guess (§ 14v). If an entry's yardstick can be asked of a
+few hundred rows, it is not blocked on anything.
+
+**And check what the label means before quoting an AUC on it.** On
+`verify.triples(source='tags')` "true" *means* "the tagger wrote it", so any
+scorer derived from the tagger's own threshold separates the classes by
+construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
+- on the subset where the threshold had not already given the answer away.**
+Quote the non-circular subset, or the number is measuring the label.
+
 **Throughput is a requirement, not a nice-to-have.** The corpus is ~700k
 images on one 4070, so a stage's per-image cost decides whether it can run at
 all: 0.145s/image is 28 hours, 4.65s/image is 37 days. Before adding or

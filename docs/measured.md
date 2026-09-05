@@ -2913,7 +2913,9 @@ back off the finished corpus.
 thing queued ahead of entry 22 for the card, and the reason it outranked it was
 its size. It is spent, so entry 22 - one encoder for `emb_image` - is now the
 top of the card queue, and it unblocks entry 26 and shares its
-pipeline-stopped window with entry 23's schema change.
+pipeline-stopped window with entry 23's schema change. (§ 14u then killed
+entry 23 before that schema change was made, so entry 22 has the window to
+itself.)
 
 **The trap in reading this table** is the `cov` column, which is why
 `--by-source` prints it. It reads stored captions only, so a slice that was
@@ -2922,3 +2924,93 @@ a fair comparison. The five rows above are trustworthy because their coverage
 went 0 -> 1.00 across this pass; `reddit:AnimatedPixelArt` and
 `reddit:PixelArtNSFW` sit at 0.98 on the qwen3-vl arm from incidental captions
 and are quoted here only to confirm a sign, not a magnitude.
+
+## 14u. Entry 23 is dead: wd-tagger's confidence is a tag prior, not evidence (2026-09-05)
+
+Entry 23 proposed storing the probability the 0.35 threshold throws away, on
+the argument that it is "the strongest per-tag prior available" and that "every
+ensemble below is uncalibrated without it". It costs a column, a migration and
+a 4h30m corpus re-tag, and its own yardstick was a kill-gate: beat § 14p's
+0.697 or do not build on it.
+
+Measured first, on `verify.triples`' negative control, with no column and no
+corpus pass - `caption.tagger(..., scores=True)` is the same forward pass over
+400 images (`docs/wdprobe.py`). A word scores as the highest probability among
+the tags that reduce to it, which is the mapping every other scorer in
+`verify.py` is ranked through.
+
+| draw | AUC | 95% CI | true>0 | false>0 |
+|---|---|---|---|---|
+| `opus` | **0.5564** | [0.540, 0.574] | 12.2% | 1.0% |
+| `opus`, where either spoke (13.0%) | 0.9430 | [0.865, 0.999] | | |
+| `tags` | 0.8546 | [0.824, 0.885] | 100% | 23.2% |
+| `tags`, **where both spoke (23.2%)** | **0.3382** | [0.260, 0.423] | | |
+
+**The 0.8546 is circular and must not be quoted.** On the `tags` draw "true"
+*means* "the tagger wrote it", so `true>0` holds by construction: a pooled AUC
+there scores the threshold decision the label was taken from, not the
+probability. The only non-tautological subset is the 23.2% of pairs where the
+stolen word also fired, and there the probability is **0.3382 - significantly
+worse than a coin flip**, with the CI excluding 0.5.
+
+**And it points the wrong way for a reason.** On that subset the stolen word is
+systematically the *more common* one (mean log-frequency 10.14 against the true
+word's 8.33), and probability correlates **+0.360** with corpus log-frequency.
+`verify.freq` alone scores 0.1909 on the same rows - the same signal, inverted
+and stronger. So wd's confidence is largely a **tag** prior, which the ensemble
+already carries as `freq`, and not per-(image, tag) evidence at all. Entry 23's
+premise was half right: it is a prior, and a prior over the wrong thing.
+
+The `opus` row is the same shape as `agree:qwen3-vl` in § 14p - near-useless
+pooled (0.5564), excellent on the 13% it speaks for (0.9430). That is a feature
+with a silence term, not a verifier, and § 14p already established the
+distinction. Entry 23 is deleted; no column was added and no re-tag was run.
+
+**What it cost to find out: one 400-image forward pass, no card window, no
+migration.** The entry had been sitting behind "blocked on a card slot" for the
+4h30m re-tag it assumed it needed, when the number that killed it needed
+minutes. Ask the kill-gate on a sample before booking the pass it gates.
+
+### `verify.triples(source='tags')` was never seedable, and it produced a wrong number here
+
+The `tags` branch drew with `ORDER BY random()`, which ignores `seed`. So the
+argument `triples` documents as making scorers "directly comparable" did
+nothing on the draw § 14p's real-population column was measured on: two runs of
+`pad verify` ranked their scorers on different pairs.
+
+It bit immediately. This probe cached its score vector under `(source, n)`, and
+the second run zipped that cache against a **fresh** draw - different images,
+different words - and printed **AUC 0.7940** out of nothing. The number was
+plausible, sat between the two honest ones, and was pure artefact. It is § 5's
+rule again: the inputs were wrong, not the model.
+
+Fixed to a multiplicative hash over `image_id`, which is uniform, stable across
+runs and processes, still a pushed predicate rather than a sort over 845,423
+rows, and shifted by `seed` so a second independent draw is still available.
+The probe's cache is now keyed on a hash of the draw itself, so a mismatch
+cannot recur silently. **Any `tags`-column number in § 14p predates this and is
+not reproducible from its stated command**; the scorers were ranked against
+each other within a run, which is what those rankings claimed, but the pairs
+are gone.
+
+## 14v. `embed-image` is 61.5 img/s, so entry 22 is 3.8 hours (2026-09-05)
+
+Nothing in `docs/` recorded an `embed-image` rate, which made "re-embed
+`emb_image`" an unbounded commitment on 845,414 rows. Measured on rows that
+already have vectors, so the number arrives before the irreversible half
+(`docs/embedrate.py`): **61.5 img/s at 93% utilisation and 187W of a 200W
+cap**, warm, over 5,488 images after discarding the first 512 to model load and
+warmup. All 6,000 paths decoded, so there is no hidden loss rate.
+
+The card is saturated, so this is a ceiling rather than a config left on the
+floor - unlike § 14f and § 14g, where a stable rate next to 45% and 30%
+utilisation was the whole finding. **845,414 rows is 3.82 h**, and `align`
+behind it is ~55 min (§ 14i), so entry 22 is **~4.8 h of card** end to end.
+
+**The first reading of this said 3.4 img/s and 69.75 hours.** `image_batches`
+yields `(paths, vecs)` per batch and the probe counted `len()` of the tuple -
+2 an batch instead of 32 - so it timed 94 batches and reported 188 images.
+What caught it was the rule this file exists to enforce: `nvidia-smi` said 88%
+and 177W throughout, and a saturated card doing 3.4 img/s of ViT-L is not a
+result, it is a broken instrument. The utilisation reading is worth as much
+when it *refutes* the rate as when it explains it.
