@@ -1564,7 +1564,12 @@ re-run.
 * **Code ready** — n/a. What is missing is not code, it is a crashing prompt:
   the texts that crashed it on 2026-09-02 were never recorded, and today's
   corpus no longer produces the shape often enough to find one by sampling.
-* **Time** — ten minutes to file, once something crashes again. Zero until then.
+* **Time** — ten minutes to file. The condition is met (§ 14q): it crashes on
+  demand, on this build, within 20 minutes of sustained `-np 6` vision traffic.
+  Worth an hour first to see whether llama-swap's `Capture <n>` lines can be
+  turned into the exact request sequence, and whether `-np 6` is load-bearing -
+  a report that says "run our corpus for 20 minutes" is weaker than one with
+  a payload.
 
 **Do not file it as it stands.** A bug report whose repro does not reproduce is
 worse than none, and this crash has now had its conditions written down wrong
@@ -1572,12 +1577,17 @@ twice: first `-np` and `-c 8192`, which were a coincidence, then "two
 near-identical long lines", which 65 prompts could not make fire. The de-
 duplication and `_drain` are right on their own terms and stay either way.
 
-**One death has arrived since, and it was not the one wanted** (2026-09-05,
-docs/measured.md § 14q): `cublasGemmEx` returning "an unsupported value or
-parameter", minutes after the offline test suite exhausted the card's VRAM
-underneath the server. External memory pressure, not a prompt - so it is not
-the repro this entry is waiting for, and the capture worked exactly as
-designed. The hole that caused it is fixed in `dupes.chunk_sim`.
+**The repro arrived, and it had been firing all night** (2026-09-05,
+docs/measured.md § 14q). Eighteen aborts in the two llama-server logs, ten of
+them during entry 0's current pass, **every 16-17 minutes**, all identical:
+`cublasGemmEx` returning "an unsupported value or parameter" from
+`ggml_cuda_mul_mat_cublas_impl`. `util.urlopen_retry` and llama-swap's restart
+hide it completely from the pipeline, which is why it went unnoticed for hours,
+and it costs entry 0 **10.6% of its wall time** - 154.6 img/min against § 14g's
+184.3. Conditions: this build, `qwen3-vl` at `-ngl 99 -np 6 --kv-unified -c
+12288`, sustained vision requests, fires within 20 minutes every time. That is
+a repro. The yardstick for this entry is now met and what is left is the ten
+minutes to write it up.
 
 **What to do instead is cheap and passive.** The capture is in place, so the
 next upstream death arrives with the stderr attached; keep the prompt that

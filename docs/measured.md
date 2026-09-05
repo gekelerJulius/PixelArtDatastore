@@ -2711,11 +2711,23 @@ silence is not a low score: `agree` is a tie on 66% of these pairs, and
 substituting a floor for those NaNs actively misranks them. "Did this
 instrument speak" has to enter the model as its own term.
 
-## 14q. The offline suite killed the caption server, four minutes after it was supposed to stop being able to (2026-09-05)
+## 14q. The caption server aborts every 16 minutes, and has for the whole pass (2026-09-05)
 
-`pytest -m 'not store'` at 03:52:01 died in `tests/test_store.py` with
-`torch.OutOfMemoryError` — 38.44 MiB free, the caption job holding 10.75 GiB.
-Minutes later `llama-server` aborted:
+**Corrected the same night it was written.** This section first blamed the
+offline test suite: `pytest -m 'not store'` OOMed against the card at 03:52:01
+and `llama-server` aborted minutes later, which looked causal. It is not. The
+journal has the aborts to the second, and they are periodic:
+
+```
+01:32:57  01:59:36  02:16:38  02:32:58  02:50:41
+03:06:23  03:22:04  03:39:27  03:56:11  04:13:26
+```
+
+Ten since entry 0's pass started at 00:43, every 16-17 minutes, with only CPU
+jobs running between the last two. Eighteen in the two llama-server logs. The
+03:56 one is the one this section blamed on a coincidence four minutes wide.
+
+Every one is the same failure:
 
 ```
 ggml-cuda.cu:106: CUDA error
@@ -2724,73 +2736,30 @@ CUDA error: an unsupported value or parameter was passed to the function
   cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, ...)
 ```
 
-Coincident, not proven — but a cuBLAS handle that cannot get its workspace
-returns exactly this class of status, and nothing else touched the card. Entry
-0's pass lost about four minutes: llama-swap reloaded the model on the client's
-next retry (`util.urlopen_retry`) and came back at 98% and 160W with no
-intervention, which is the routing-around entry 9 records working as intended.
+The six in-flight requests get a 502, llama-swap logs `process exited: code=-1,
+err=signal: aborted (core dumped)`, waits a fixed **2:00** and restarts.
+`util.urlopen_retry` rides it out, so from the pipeline's side it is invisible -
+which is why it ran for hours unnoticed. **It costs entry 0 about 10.6% of its
+wall time**: 10 aborts x ~2:15 of dead card in 212 minutes, and the pass is
+running at 154.6 img/min against the 184.3 § 14g measured.
 
-**The hole was one line below where it was patched.** CLAUDE.md says the
-offline suite must stay offline and `dupes.vectors` was fixed for exactly this
-in an earlier session — but that guard covers the *copy* of the vectors onto
-the card, and the `chunk x N` similarity matmul right after it is the larger
-allocation. 845k x 768 fp16 is 1.2 GB and fits in what a caption job leaves
-free; one 2048-row similarity chunk is 3.4 GB and does not. `dupes.chunk_sim`
-now moves the matrix to the CPU on the first OOM and both callers
-(`dupes.semantic`, `outliers.isolation`) go through it, so a `pad dupes` pass
-started against a busy card finishes slower instead of aborting mid-corpus.
+The task id at the abort is not fixed but the recent ones cluster tightly -
+19508, 19962, 20900, 21234, 21839, 21928, 22651, 22657 - so it is roughly a
+volume, not a particular request. Older entries in the rotated log abort at
+33k-56k, from a period with a different mix on this endpoint.
 
-**For entry 9 this rules out more than it offers.** The death arrived with its
-stderr attached, which is what that entry was waiting for, and the cause is not
-a prompt: it is external VRAM pressure. Worth one line in a report only if
-llama.cpp aborting the process on a transient allocation failure is itself the
-complaint. The crashing *prompt* entry 9 wants is still not in hand.
+**This is entry 9's repro.** That entry has been waiting for an upstream death
+with stderr attached, and there have been eighteen: same build, same model,
+`-ngl 99 -np 6 --kv-unified -c 12288`, sustained vision requests, fires within
+20 minutes every time. llama-swap logs a `Capture <n> compressed and saved` line
+for each request it 502s, which is a lead on the exact payloads and worth
+following before filing.
 
-## 14r. Entry 5's ensemble, on the four features that exist (2026-09-05)
-
-`pad verify --ensemble --set tags -n 2000`: a logistic regression over every
-feature the cluster has produced, scored out-of-fold and grouped by image (the
-true and false score of one image differ only in the word, so splitting them
-across folds leaks). Two of entry 5's six features are missing - wd-tagger's
-own probability (entry 23, blocked on a card slot) and the neighbour vote
-(entry 26, blocked on entry 22).
-
-| feature | AUC | pairs it speaks for | dec | acc |
-|---|---|---|---|---|
-| `family` | 0.7702 | 893 | 0.810 | 0.830 |
-| `cosine` | 0.6204 | 2000 | 1.000 | 0.649 |
-| `agree:florence2` | 0.5690 | 1869 | 0.401 | 0.672 |
-| `agree:dataset` | 0.5435 | 207 | 0.193 | 0.725 |
-| `agree:qwen3-vl` | 0.5278 | 701 | 0.118 | 0.735 |
-| `freq` | 0.5256 | 2000 | 1.000 | 0.508 |
-| **ensemble** | **0.7279** [0.713, 0.743] | 2000 | | |
-
-**The pooled 0.7279 is not the comparison.** `family`'s 0.7702 is measured on
-the 45% of rows it can speak for at all, and those rows are easier — an image
-with recolour siblings is a corpus-typical sprite. Stratified, the regression
-wins on both halves:
-
-| | ensemble | best single feature there |
-|---|---|---|
-| the 893 pairs `family` speaks for | **0.7802** | 0.7702 (`family`) |
-| the 1,107 pairs it does not | **0.6548** | 0.6335 (`cosine`) |
-
-So the answer to entry 5's yardstick is **+0.010 and +0.021**: an ensemble of
-these four features is better than any of them alone, and only just. It is
-worth building because it is ten lines of scikit-learn over features that had
-to exist anyway, not because stacking rescued anything. The headroom is in the
-two blocked features, and this is the number they have to beat.
-
-**The weights say the same thing louder.** `family` +1.053 and its
-does-it-speak indicator −0.815 dominate; `cosine` is +0.439; the three
-agreement terms sum to under +0.30; `freq` is **−0.303**, i.e. the regression
-learned that a *rarer* tag is more likely the true one — the opposite of the
-prior entry 5 assumed, and consistent with a stolen common tag (`no humans`,
-`simple background`) often being true of the image it was stolen for. Its
-single-feature AUC is 0.5256, so it is a weak term either way.
-
-**One bug in this file's own advice, found by following it.** `verify.agree`
-scored a missing caption as 0 — "this instrument does not corroborate" — which
-is exactly the silence-as-a-low-score mistake § 14p had just recorded. Fixed to
-NaN, and the per-instrument AUCs moved up when they were scored only on rows
-they could see (florence2 0.5525 -> 0.5690, qwen3-vl 0.5130 -> 0.5278).
+**One real fix came out of the wrong theory anyway.** `dupes.vectors` had a CPU
+fallback for a busy card and it guards the *copy* of the vectors; the
+`chunk x N` similarity matmul one line below is the larger allocation - 845k x
+768 fp16 is 1.2 GB and fits in what a caption job leaves free, one 2048-row
+similarity chunk is 3.4 GB and does not. That is why the offline suite OOMed at
+all, and CLAUDE.md says it must stay offline. `dupes.chunk_sim` now moves the
+matrix to the CPU on the first OOM, and both callers (`dupes.semantic`,
+`outliers.isolation`) go through it.
