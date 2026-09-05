@@ -203,6 +203,39 @@ def family(db, rows):
             np.array([score(i, f) for i, _, _, f in rows]))
 
 
+def neighbour(db, rows, k=None, device=None):
+    """Entry 26: do the k nearest images carry this tag too?
+
+    The only source in this file that is independent of both the tagger and the
+    text tower: SigLIP2 places an image correctly even where no captioner
+    describes it (neighbors.py opens on the case), so the neighbours' own
+    wd-tagger rows are an opinion about this image that nothing here has asked
+    for. Model-free and no card - the vectors are already stored, and
+    `neighbors.matrix` runs the matmul wherever PAD_DEVICE points.
+
+    A plain fraction of the k neighbours, not weighted by cosine: `freq` is
+    already the ensemble's control for a tag nobody carries, and a weight would
+    be a second free parameter fitted on the same 1,000 pairs.
+
+    NaN where the image has no vector or no neighbour has a tagger row - a
+    silent instrument is not a zero (see `decided`).
+    """
+    from . import neighbors
+    ids = [r[0] for r in rows]
+    near = neighbors.topk(db, ids, k or neighbors.K, device=device)
+    tags, nb = {}, sorted({n for ns in near.values() for n, _ in ns})
+    for s in range(0, len(nb), 900):          # sqlite's variable limit
+        part = nb[s:s + 900]
+        tags.update(db.execute(
+            "SELECT image_id, text FROM captions WHERE model='wd-tagger'"
+            f" AND text<>'' AND image_id IN ({','.join('?' * len(part))})", part))
+    def score(i, w):
+        t = [tags[n] for n, _ in near.get(i, ()) if n in tags]
+        return float(np.mean([_hit(x, w) for x in t])) if t else float("nan")
+    return (np.array([score(i, w) for i, _, w, _ in rows]),
+            np.array([score(i, f) for i, _, _, f in rows]))
+
+
 def cosine(db, rows, tower=None):
     """The incumbent: cos(emb_image, text_tower(word)) - what `align` scores with.
 
@@ -248,6 +281,7 @@ def sam3(db, rows, path=None):
 
 
 SCORERS = {"agree": agree, "cosine": cosine, "sam3": sam3, "family": family,
+           "neighbour": neighbour,
            "cosine:siglip2": lambda db, rows: cosine(db, rows, "siglip2"),
            **{"agree:" + m: (lambda db, rows, m=m: agree(db, rows, only=m))
               for m in INSTRUMENTS}}
@@ -309,8 +343,8 @@ SCORERS["freq"] = freq
 
 # The ensemble's terms. `freq` is last because it is the one feature that
 # cannot be right on its own - it is a prior over tags, not over (image, tag).
-FEATURES = ("cosine", "family", "agree:florence2", "agree:qwen3-vl",
-            "agree:dataset", "freq")
+FEATURES = ("cosine", "family", "neighbour", "agree:florence2",
+            "agree:qwen3-vl", "agree:dataset", "freq")
 
 
 def design(db, rows, names=FEATURES):

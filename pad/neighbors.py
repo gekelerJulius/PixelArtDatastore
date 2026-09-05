@@ -76,22 +76,23 @@ def flagged(db, limit=None):
         + (f" LIMIT {int(limit)}" if limit else ""))]
 
 
-def matrix(db, device="cuda"):
-    """(ids, NxD tensor) of every stored image vector, on the GPU.
+def matrix(db, device=None):
+    """(ids, NxD tensor) of every stored image vector, on the best device.
+
+    `dupes.vectors` is the identical load and already honours PAD_DEVICE and
+    falls back to the CPU when a caption job has the card; this had its own copy
+    pinned to "cuda", which is why `verify.neighbour` could not be scored beside
+    a running pipeline. `device` overrides (the offline tests pin "cpu").
 
     embed._norm already L2-normalises, so a dot product is the cosine and no
     renormalising is needed here. fp16 halves both the transfer and the matmul
     and costs ~1e-3 of cosine, which is two orders below anything QUORUM turns on.
     """
-    import torch
-    rows = db.execute("SELECT image_id, embedding FROM emb_image").fetchall()
-    ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
-    vecs = np.frombuffer(b"".join(r[1] for r in rows), np.float32)
-    m = torch.from_numpy(vecs.reshape(len(rows), -1).copy()).to(device, torch.float16)
-    return ids, m
+    from .dupes import vectors
+    return vectors(db, device=device)
 
 
-def topk(db, want, k=K, batch=512, device="cuda"):
+def topk(db, want, k=K, batch=512, device=None):
     """{image_id: [(neighbour_id, cos), ...]} for every id in `want`.
 
     One (batch x 694k) matmul per batch. The self-match is dropped rather than
@@ -100,14 +101,20 @@ def topk(db, want, k=K, batch=512, device="cuda"):
     """
     import torch
     ids, m = matrix(db, device)
+    # x86 has no fp16 gemm worth the name - the same matmul is 40x slower in
+    # half than in float on the E-cores - and 845k x 1152 fp32 is 3.9GB, which
+    # is affordable off the card and is not on it.
+    if m.device.type == "cpu":
+        m = m.float()
+    dev = m.device
     pos = {int(v): n for n, v in enumerate(ids)}
     want = [i for i in want if i in pos]
     out = {}
     for s in range(0, len(want), batch):
         chunk = want[s:s + batch]
-        rows = torch.tensor([pos[i] for i in chunk], device=device)
+        rows = torch.tensor([pos[i] for i in chunk], device=dev)
         sim = m[rows] @ m.T
-        sim[torch.arange(len(chunk), device=device), rows] = -1
+        sim[torch.arange(len(chunk), device=dev), rows] = -1
         # never more neighbours than there are images, the way dupes.semantic
         # caps it: 16 is right for a corpus and raises on a store of four.
         cos, idx = sim.topk(min(k, sim.shape[1]), dim=1)
@@ -185,7 +192,7 @@ def keywords(texts_for_one, quorum=QUORUM, model=None):
     return "" if out.upper().startswith("NONE") else out
 
 
-def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device="cuda"):
+def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
     """Write a `neighbours` caption for each align-flagged image. Resumable.
 
     Yields (image_id, keywords, error). "" is an answer - the neighbours did not

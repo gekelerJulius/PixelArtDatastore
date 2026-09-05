@@ -305,13 +305,25 @@ def veto(db, table="emb_image", batch=200_000, progress=None):
         # it or it is re-read on every pass forever. `pad dupes` rebuilds the
         # table from scratch, so these are rescored when the embedding lands.
         cos = np.full(len(rows), -2.0, np.float32)
-        if ok.any():
-            a = torch.as_tensor(ia[ok], device=v.device)
-            b = torch.as_tensor(ib[ok], device=v.device)
-            # .float() before the product, not after: the vectors are fp16 and a
-            # 1152-term fp16 accumulation is worth ~1e-3, which is the whole
-            # distance between the 0.98 and 0.99 cut-offs
-            cos[ok] = (v[a].float() * v[b].float()).sum(1).cpu().numpy()
+        while ok.any():
+            # the third place this file runs out of card, after vectors() and
+            # chunk_sim(), and it is the same fallback for the same reason: the
+            # offline suite died here with `CUDA error: out of memory` whenever
+            # a caption job held the 12GB, which is the one time the dev loop
+            # has to work.
+            try:
+                a = torch.as_tensor(ia[ok], device=v.device)
+                b = torch.as_tensor(ib[ok], device=v.device)
+                # .float() before the product, not after: the vectors are fp16 and a
+                # 1152-term fp16 accumulation is worth ~1e-3, which is the whole
+                # distance between the 0.98 and 0.99 cut-offs
+                cos[ok] = (v[a].float() * v[b].float()).sum(1).cpu().numpy()
+                break
+            except (torch.AcceleratorError, RuntimeError) as e:
+                if v.device.type != "cuda":
+                    raise
+                print(f"  veto: {e.__class__.__name__} on cuda, falling back to cpu")
+                v = v.cpu()
         db.executemany("UPDATE dupes SET cos=? WHERE rowid=?",
                        [(float(c), r[0]) for c, r in zip(cos, rows)])
         db.commit()
@@ -354,7 +366,7 @@ def dedupe(db, cos=VETO, apply=False, progress=None):
     return len(gone)
 
 
-def vectors(db, table="emb_image"):
+def vectors(db, table="emb_image", device=None):
     """(ids, L2-normalised vectors on the best device) from a vec0 table.
 
     One loader: dupes and outliers.isolation both want the whole matrix
@@ -372,7 +384,8 @@ def vectors(db, table="emb_image"):
     # runs while the pipeline holds the card, and a full 12GB is not a reason to
     # abort a pass that CPU can finish. It was one - two tests in the offline
     # suite died of `CUDA error: out of memory` whenever a caption job was up.
-    want = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    want = device or os.environ.get("PAD_DEVICE") or (
+        "cuda" if torch.cuda.is_available() else "cpu")
     try:
         return ids, v.to(want, torch.float16)
     except (torch.AcceleratorError, RuntimeError) as e:
