@@ -85,14 +85,22 @@ def _at_least(db, sql, n, name=None):
     """
     if name in _has_work:
         return True
-    if time.monotonic() - _empty.get(name, float("-inf")) < EMPTY_TTL:
+    if time.monotonic() - _empty.get((name, n), float("-inf")) < EMPTY_TTL:
         return False
     got = _count(db, f"SELECT 1 FROM ({sql}) LIMIT {int(n)}")
-    # only a true zero is remembered. step() probes each stage twice, at
-    # min_batch and then at 1, and a stage holding 10 rows answers no to the
-    # first and yes to the second: memoising that no would strand the tail.
-    if name and not got:
-        _empty[name] = time.monotonic()
+    # Keyed by the threshold, not just the stage: step() probes each stage
+    # twice, at min_batch and then at 1, and a stage holding 10 rows answers no
+    # to the first and yes to the second, so one key per stage would strand the
+    # tail. Two keys remember each answer without confusing them.
+    #
+    # It is "fewer than n", not "none", because a stage parked *below its
+    # floor* is the expensive case and a true zero was the only one cached:
+    # `align` sat at 1,170 pending against BATCH_FLOOR 2048, so its 2.75s probe
+    # ran ahead of every embed-text chunk and never once said zero - 4.4s a
+    # chunk against the 1.74s the chunk actually costs, 58 rows/s where the
+    # same code standalone does 147 (docs/measured.md § 10c).
+    if name and got < n:
+        _empty[name, n] = time.monotonic()
     return got >= n
 
 

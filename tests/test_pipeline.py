@@ -63,6 +63,7 @@ def test_trickle_does_not_preempt_a_backlog(sched):
     assert seen[-1] == ("dear", 256), seen
 
     add(MIN_BATCH, cleaned=False)   # now the cheap stage is worth starting
+    pipeline._empty.clear()         # ...noticed within EMPTY_TTL, not instantly
     assert step(d, chunk=256, skip_if_busy=False)[0] == "cheap", seen
 
 
@@ -71,11 +72,13 @@ def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
     from an index, so it walks the corpus to say "none" (5.8s of the GPU lane's
     7.8s per step, docs/measured.md § 10b). It must remember only a true zero:
     step() probes at MIN_BATCH and then at 1, and a stage holding four rows
-    answers no to the first."""
+    answers no to the first - so the memo is keyed by the threshold, and both
+    answers are kept. Caching only the zero left a stage parked below its floor
+    re-probing every chunk forever (docs/measured.md § 10c)."""
     d, stages, seen, add = sched
 
     assert not _at_least(d, CHEAP_SQL, 1, "cheap")
-    assert pipeline._empty.get("cheap"), "a true zero was not remembered"
+    assert pipeline._empty.get(("cheap", 1)), "a true zero was not remembered"
     add(500, cleaned=False)                     # ...which the memo now hides
     assert not _at_least(d, CHEAP_SQL, 1, "cheap")
     pipeline._empty.clear()                     # as EMPTY_TTL does on its own
@@ -84,8 +87,10 @@ def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
     d.execute("DELETE FROM images WHERE id > 4"); d.commit()
     pipeline._empty.clear()
     assert not _at_least(d, CHEAP_SQL, MIN_BATCH, "cheap")
+    assert pipeline._empty.get(("cheap", MIN_BATCH)), "below-floor answer not kept"
     assert _at_least(d, CHEAP_SQL, 1, "cheap"), "a short stage was memoised empty"
-    assert "cheap" not in pipeline._empty
+    # ...and the expensive probe stays memoised while the tail drains
+    assert not _at_least(d, CHEAP_SQL, MIN_BATCH, "cheap")
 
 
 def test_tail_drains_to_idle(sched):
@@ -97,7 +102,8 @@ def test_tail_drains_to_idle(sched):
     assert "dear" in pipeline._has_work
 
     add(MIN_BATCH, cleaned=False)                   # "cheap" is now worth starting
-    step(d, chunk=256, skip_if_busy=False)
+    pipeline._empty.clear()                         # ...as EMPTY_TTL does: "cheap"
+    step(d, chunk=256, skip_if_busy=False)          # answered short on the step above
     d.execute("INSERT INTO stats (image_id) SELECT id FROM images")   # dear: done
     d.commit()
     step(d, chunk=256, skip_if_busy=False)
