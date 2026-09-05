@@ -574,6 +574,9 @@ def add_verify(p):
                    help="opus: hand-written subjects (comparable with § 14n). "
                         "tags: wd-tagger's own output, the real population")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--ensemble", action="store_true",
+                   help="fit entry 5's logistic regression over verify.FEATURES"
+                        " and report its out-of-fold AUC and weights")
 
 
 def cmd_verify(db, args):
@@ -581,6 +584,14 @@ def cmd_verify(db, args):
     from . import verify
 
     names = [n for n in args.scorers.split(",") if n]
+    if args.ensemble:
+        rows = verify.triples(db, args.n, args.evalset, args.seed)
+        a, (lo, hi), w = verify.ensemble(db, rows)
+        print(f"ensemble  AUC={a:.4f}  [{lo:.3f}, {hi:.3f}]  n={len(rows)} pairs,"
+              " out-of-fold, grouped by image")
+        for c, x in w:
+            print(f"  {c:18}{x:+.3f}")
+        return
     print(f"{'scorer':16}{'AUC':>8}{'95% CI':>18}{'pairs':>7}{'dec':>7}{'acc':>7}")
     for name, a, lo, hi, k, dec, acc in verify.rank(db, names, args.n,
                                                     args.evalset, args.seed):

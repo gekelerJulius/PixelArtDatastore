@@ -2745,3 +2745,52 @@ stderr attached, which is what that entry was waiting for, and the cause is not
 a prompt: it is external VRAM pressure. Worth one line in a report only if
 llama.cpp aborting the process on a transient allocation failure is itself the
 complaint. The crashing *prompt* entry 9 wants is still not in hand.
+
+## 14r. Entry 5's ensemble, on the four features that exist (2026-09-05)
+
+`pad verify --ensemble --set tags -n 2000`: a logistic regression over every
+feature the cluster has produced, scored out-of-fold and grouped by image (the
+true and false score of one image differ only in the word, so splitting them
+across folds leaks). Two of entry 5's six features are missing - wd-tagger's
+own probability (entry 23, blocked on a card slot) and the neighbour vote
+(entry 26, blocked on entry 22).
+
+| feature | AUC | pairs it speaks for | dec | acc |
+|---|---|---|---|---|
+| `family` | 0.7702 | 893 | 0.810 | 0.830 |
+| `cosine` | 0.6204 | 2000 | 1.000 | 0.649 |
+| `agree:florence2` | 0.5690 | 1869 | 0.401 | 0.672 |
+| `agree:dataset` | 0.5435 | 207 | 0.193 | 0.725 |
+| `agree:qwen3-vl` | 0.5278 | 701 | 0.118 | 0.735 |
+| `freq` | 0.5256 | 2000 | 1.000 | 0.508 |
+| **ensemble** | **0.7279** [0.713, 0.743] | 2000 | | |
+
+**The pooled 0.7279 is not the comparison.** `family`'s 0.7702 is measured on
+the 45% of rows it can speak for at all, and those rows are easier — an image
+with recolour siblings is a corpus-typical sprite. Stratified, the regression
+wins on both halves:
+
+| | ensemble | best single feature there |
+|---|---|---|
+| the 893 pairs `family` speaks for | **0.7802** | 0.7702 (`family`) |
+| the 1,107 pairs it does not | **0.6548** | 0.6335 (`cosine`) |
+
+So the answer to entry 5's yardstick is **+0.010 and +0.021**: an ensemble of
+these four features is better than any of them alone, and only just. It is
+worth building because it is ten lines of scikit-learn over features that had
+to exist anyway, not because stacking rescued anything. The headroom is in the
+two blocked features, and this is the number they have to beat.
+
+**The weights say the same thing louder.** `family` +1.053 and its
+does-it-speak indicator −0.815 dominate; `cosine` is +0.439; the three
+agreement terms sum to under +0.30; `freq` is **−0.303**, i.e. the regression
+learned that a *rarer* tag is more likely the true one — the opposite of the
+prior entry 5 assumed, and consistent with a stolen common tag (`no humans`,
+`simple background`) often being true of the image it was stolen for. Its
+single-feature AUC is 0.5256, so it is a weak term either way.
+
+**One bug in this file's own advice, found by following it.** `verify.agree`
+scored a missing caption as 0 — "this instrument does not corroborate" — which
+is exactly the silence-as-a-low-score mistake § 14p had just recorded. Fixed to
+NaN, and the per-instrument AUCs moved up when they were scored only on rows
+they could see (florence2 0.5525 -> 0.5690, qwen3-vl 0.5130 -> 0.5278).

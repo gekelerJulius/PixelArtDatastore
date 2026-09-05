@@ -44,3 +44,19 @@ def test_a_tag_reduces_to_its_head_noun():
         "text", "humans", "sword"]
     # 'simple background' survives as 'background'; 'the blue' does not survive
     assert verify._tag_words("the blue, blue hair") == ["hair"]
+
+
+def test_silence_reaches_the_design_matrix_as_its_own_column():
+    """A NaN becomes (0, 0) and a real zero becomes (0, 1) - the whole reason
+    `design` doubles every feature."""
+    class FakeDb:
+        pass
+    verify.SCORERS["_mute"] = lambda db, rows: (
+        np.array([np.nan, 0.0]), np.array([0.0, 0.0]))
+    rows = [(1, "a", "x", "y"), (2, "b", "x", "y")]
+    X, y, g, cols = verify.design(FakeDb(), rows, ["_mute"])
+    del verify.SCORERS["_mute"]
+    assert cols == ["_mute", "_mute?"]
+    assert list(X[:, 1]) == [0.0, 1.0, 1.0, 1.0]
+    assert list(y) == [1.0, 1.0, 0.0, 0.0]
+    assert list(g) == [1, 2, 1, 2]

@@ -31,6 +31,16 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**Entry 5's ensemble exists and beats its best feature by 0.010**
+(2026-09-05, docs/measured.md § 14r). `pad verify --ensemble` fits a logistic
+regression over the four features the cluster produced, out-of-fold and grouped
+by image: 0.7802 where `family` speaks against its 0.7702, 0.6548 elsewhere
+against the cosine's 0.6335. Worth having because it is ten lines over features
+that had to exist anyway - not because stacking rescued anything. The two
+features that could move it, wd-tagger's own probability (entry 23) and the
+neighbour vote (entry 26), are both blocked on a card window, which is now the
+binding constraint on this whole cluster rather than any question about it.
+
 **The best tag verifier we have is the corpus's own recolour families**
 (2026-09-05, docs/measured.md § 14p). Entry 27, measured on the same harness:
 does this image's *sibling* carry the tag? **AUC 0.7779** on the pairs it can
@@ -1254,7 +1264,7 @@ lose the ones they separate (§ 14p). Entry 24 was written counting four
 independent opinions; there are three, and one of those three (`dataset`,
 2.1% coverage) barely speaks either.
 
-## 5. `verify-tags`: an ensemble, because the incumbent is 0.617 on the real tags
+## 5. `verify-tags`: an ensemble, and its two best features are blocked
 
 * **Status quo** — `align` scores the captioners' input at stage 9; nothing
   scores a tag. Three candidates are now measured on one harness
@@ -1271,9 +1281,13 @@ independent opinions; there are three, and one of those three (`dataset`,
   and the tag's corpus frequency. **Yardstick:** AUC on entry 25's negative
   control against the best single feature, cross-validated; and the loose/strict
   operating points it implies, read off FPR rather than precision.
-* **Code ready** — no, and deliberately not yet: the features are the work and
-  the regression is ten lines of scikit-learn once they exist. Two of the six
-  are blocked (26 on entry 22, 23 on a card slot).
+* **Code ready** — **the regression is built and run on the four features that
+  exist** (`pad verify --ensemble`, docs/measured.md § 14r). Out-of-fold,
+  grouped by image: **0.7802** against `family`'s 0.7702 on the rows family
+  speaks for, and **0.6548** against the cosine's 0.6335 on the rows it does
+  not. +0.010 and +0.021 - real, and small. Two of the six features are still
+  blocked (26 on entry 22, 23 on a card slot) and that is where the headroom
+  has to come from; 0.7802 is the number they have to beat.
 * **Time** — hours once the features land, and it is the last thing in the
   cluster rather than the first. Two of its instructions are already measured:
   an unweighted rank-sum of `family`, `cosine` and `agree` scores **0.6236**

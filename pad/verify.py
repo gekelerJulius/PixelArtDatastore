@@ -141,7 +141,11 @@ def agree(db, rows, only=None):
     want = [only] if only else INSTRUMENTS
     def score(i, w):
         t = txt.get(i, {})
-        return float(sum(_hit(t[m], w) for m in want if t.get(m)))
+        got = [t[m] for m in want if t.get(m)]
+        # NaN, not 0: an instrument with no caption for this image has said
+        # nothing, and scoring that as "does not corroborate" is the mistake
+        # § 14p names - it puts silence and disagreement in the same bin.
+        return float(sum(_hit(x, w) for x in got)) if got else float("nan")
     return (np.array([score(i, w) for i, _, w, _ in rows]),
             np.array([score(i, f) for i, _, _, f in rows]))
 
@@ -256,3 +260,153 @@ def rank(db, names, n=200, source="opus", seed=0):
         a, k = auc(t, f)
         lo, hi = ci(t, f)
         yield (name, a, lo, hi, k) + decided(t, f)
+
+
+def freq(db, rows, sample=50_000):
+    """How common is this tag in the corpus? The cheapest prior there is.
+
+    A booru tagger's rare labels are its speculative ones - `lapras` on a frog
+    sprite - and the frequency needs no model and no card. Estimated from a
+    random `sample` of wd-tagger rows rather than all 845,423: the ranking a
+    frequency feature contributes is unchanged by the third significant figure,
+    and the full scan is 20x the wall time for it.
+
+    Returned as log frequency, high = common, so it points the same way as
+    every other scorer here.
+    """
+    n = {}
+    for (t,) in db.execute(
+            "SELECT text FROM captions WHERE model='wd-tagger' AND text<>''"
+            f" ORDER BY random() LIMIT {int(sample)}"):
+        for w in set(_tag_words(t)):
+            n[w] = n.get(w, 0) + 1
+    def score(w):
+        return float(np.log1p(n.get(w, 0)))
+    return (np.array([score(w) for _, _, w, _ in rows]),
+            np.array([score(f) for _, _, _, f in rows]))
+
+
+SCORERS["freq"] = freq
+
+# The ensemble's terms. `freq` is last because it is the one feature that
+# cannot be right on its own - it is a prior over tags, not over (image, tag).
+FEATURES = ("cosine", "family", "agree:florence2", "agree:qwen3-vl",
+            "agree:dataset", "freq")
+
+
+def design(db, rows, names=FEATURES):
+    """(X, y, groups, columns) - one row per (image, tag), true and false stacked.
+
+    Every feature contributes two columns: its value, and whether it spoke at
+    all. Silence is not a low score, and folding a NaN into a floor misranks
+    every row the instrument never saw (docs/measured.md § 14p).
+    """
+    X, cols = [], []
+    for name in names:
+        t, f = SCORERS[name](db, rows)
+        x = np.concatenate([t, f])
+        X += [np.nan_to_num(x, nan=0.0), (~np.isnan(x)).astype(float)]
+        cols += [name, name + "?"]
+    X = np.column_stack(X)
+    y = np.r_[np.ones(len(rows)), np.zeros(len(rows))]
+    ids = np.array([r[0] for r in rows])
+    # grouped by image: the true and false score of one image share everything
+    # except the word, so splitting them across folds leaks.
+    return X, y, np.r_[ids, ids], cols
+
+
+def ensemble(db, rows, names=FEATURES, folds=5, seed=0):
+    """Out-of-fold AUC of a logistic regression over `names`, and its weights.
+
+    Out-of-fold and grouped by image, because the alternative flatters itself:
+    six features on 2,000 rows will fit the draw.
+    """
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import GroupKFold
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    X, y, g, cols = design(db, rows, names)
+    p = np.zeros(len(y))
+    for tr, te in GroupKFold(n_splits=folds).split(X, y, g):
+        m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
+        m.fit(X[tr], y[tr])
+        p[te] = m.predict_proba(X[te])[:, 1]
+    m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)).fit(X, y)
+    w = m[-1].coef_[0]
+    return (auc(p[y == 1], p[y == 0])[0], ci(p[y == 1], p[y == 0]),
+            sorted(zip(cols, w), key=lambda c: -abs(c[1])))
+
+
+def freq(db, rows, sample=50_000):
+    """How common is this tag in the corpus? The cheapest prior there is.
+
+    A booru tagger's rare labels are its speculative ones - `lapras` on a frog
+    sprite - and the frequency needs no model and no card. Estimated from a
+    random `sample` of wd-tagger rows rather than all 845,423: a frequency
+    prior does not change rank on its third significant figure, and the full
+    scan is 20x the wall time for it.
+
+    Returned as log frequency, high = common, so it points the same way as
+    every other scorer here.
+    """
+    n = {}
+    for (t,) in db.execute(
+            "SELECT text FROM captions WHERE model='wd-tagger' AND text<>''"
+            f" ORDER BY random() LIMIT {int(sample)}"):
+        for w in set(_tag_words(t)):
+            n[w] = n.get(w, 0) + 1
+    def score(w):
+        return float(np.log1p(n.get(w, 0)))
+    return (np.array([score(w) for _, _, w, _ in rows]),
+            np.array([score(f) for _, _, _, f in rows]))
+
+
+SCORERS["freq"] = freq
+
+# The ensemble's terms. `freq` is last because it is the one feature that
+# cannot be right on its own - it is a prior over tags, not over (image, tag).
+FEATURES = ("cosine", "family", "agree:florence2", "agree:qwen3-vl",
+            "agree:dataset", "freq")
+
+
+def design(db, rows, names=FEATURES):
+    """(X, y, groups, columns) - one row per (image, tag), true and false stacked.
+
+    Every feature contributes two columns: its value, and whether it spoke at
+    all. Silence is not a low score, and folding a NaN into a floor misranks
+    every row the instrument never saw (docs/measured.md § 14p).
+    """
+    X, cols = [], []
+    for name in names:
+        t, f = SCORERS[name](db, rows)
+        x = np.concatenate([t, f])
+        X += [np.nan_to_num(x, nan=0.0), (~np.isnan(x)).astype(float)]
+        cols += [name, name + "?"]
+    X = np.column_stack(X)
+    y = np.r_[np.ones(len(rows)), np.zeros(len(rows))]
+    ids = np.array([r[0] for r in rows])
+    # grouped by image: the true and false score of one image share everything
+    # except the word, so splitting them across folds leaks.
+    return X, y, np.r_[ids, ids], cols
+
+
+def ensemble(db, rows, names=FEATURES, folds=5):
+    """Out-of-fold AUC of a logistic regression over `names`, and its weights.
+
+    Out-of-fold and grouped by image, because the alternative flatters itself:
+    twelve columns on 2,000 rows will fit the draw.
+    """
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import GroupKFold
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    fit = lambda: make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
+    X, y, g, cols = design(db, rows, names)
+    p = np.zeros(len(y))
+    for tr, te in GroupKFold(n_splits=folds).split(X, y, g):
+        p[te] = fit().fit(X[tr], y[tr]).predict_proba(X[te])[:, 1]
+    w = fit().fit(X, y)[-1].coef_[0]
+    return (auc(p[y == 1], p[y == 0])[0], ci(p[y == 1], p[y == 0]),
+            sorted(zip(cols, w), key=lambda c: -abs(c[1])))
