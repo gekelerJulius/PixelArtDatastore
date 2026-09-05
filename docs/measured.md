@@ -2805,6 +2805,12 @@ were actually delivering (§ 14q). The wrapper
 (`locag/scripts/llama-server-logged.sh`) points at
 `/home/juli/llama.cpp-head/build/bin/llama-server`; `LLAMA_BIN` reverts it.
 
+The abort is gone as far as 42 minutes can say: zero in the journal from the
+12:20 swap to 13:02, across the two 400-image probe runs below, against a
+13-31 minute mean time to failure on the old build. That is consistent with the
+fix and is not yet a soak - the honest claim is "no longer fires in the window
+that always used to contain two or three of them".
+
 ### The preprocessing change came with it, and it is a wash
 
 `56db501` (#27594) also landed in those 299 commits, and it moves Qwen3VL's
@@ -2842,13 +2848,38 @@ confound `align.py` documents (a longer phrase fills more of the 64-token
 tower) runs *against* the new build here, which is 128 chars to the old 125,
 so it cannot be manufacturing the null.
 
+### The verdict is equivalence, not just a failed test
+
+"No significant difference" on its own would be worthless here - with 159
+informative pairs it could mean the effect is absent or merely that the probe
+is blind. So the bound, on the `pixel` tower: paired delta sd is 0.01455 over
+all 400 (0.02297 over the informative ones), which puts the **minimum
+detectable effect at 0.00204 cos** (80% power, alpha 0.05) - 1.2% of the old
+mean of 0.1724. Two one-sided tests then give the positive claim rather than
+the absence of one:
+
+| equivalence bound | TOST p | verdict |
+|---|---|---|
+| +-0.0020 cos | 0.174 | inconclusive |
+| +-0.0050 cos | <0.0001 | **equivalent** |
+| +-0.0100 cos | <0.0001 | **equivalent** |
+
+**The two builds are equivalent within +-0.005 cos.** What makes that a real
+answer and not a technicality is the scale it sits on: `align.py`'s own
+calibration measures a *wrong* subject against a right one at 0.063-0.136 cos,
+so the bound is between a thirteenth and a twenty-seventh of the thing this
+score exists to detect, and 0.13 of the 0.0387 sd across images. A change big
+enough to matter to any consumer of `align` would have been caught several
+times over.
+
 What did change is which captions: 62% of them, re-worded. The worst single
 loss is a dragon's eye and snout re-read as a treasure chest (-0.074) and the
 best single gain is an elf gaining "with white hair and a tail" (+0.055). The
 subject flips both ways in roughly equal number, which is what a p=0.75 sign
 test means and is the reason not to read the anecdotes as a direction.
 
-**Keep the new build.** 1.26x on the captioner, the abort gone, and no
-measurable cost in grounding. The corpus does now straddle two preprocessing
-regimes, which is a real but unavoidable cost - the alternative was staying on
-a build that aborts every fifteen minutes.
+**Keep the new build.** 1.26x on the captioner, the abort gone, and grounding
+equivalent within a bound thirteen times smaller than a wrong subject.
+The corpus does now straddle two preprocessing regimes, which is a real but
+unavoidable cost - the alternative was staying on a build that aborts every
+fifteen minutes.

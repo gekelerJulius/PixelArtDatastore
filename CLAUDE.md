@@ -18,6 +18,14 @@ derived PNG stalled the whole pipeline for nine hours"). A comment that
 restates the code is worse than none. When you change behaviour that a comment
 justifies, update the comment in the same edit.
 
+**"No significant difference" is not a result until it has a bound.** A test
+that finds nothing has two readings - the effect is absent, or the probe is
+blind - and only a minimum detectable effect or a TOST tells them apart. The
+llama.cpp preprocessing swap was cleared this way: equivalent within +-0.005
+cos, which is a thirteenth of what a *wrong* subject costs on the same scale
+(docs/measured.md § 14s). Quote the bound and what it is a fraction of, never
+the p-value alone.
+
 **Throughput is a requirement, not a nice-to-have.** The corpus is ~700k
 images on one 4070, so a stage's per-image cost decides whether it can run at
 all: 0.145s/image is 28 hours, 4.65s/image is 37 days. Before adding or
@@ -39,6 +47,13 @@ concluding the model is the limit. That check found the same thing again on the
 merge endpoint and it was worth 9.2x (§ 14g) - but note *which* half of entry 19
 was right: reading the card was right, and the fix the entry confidently
 proposed (`--n-cpu-moe`, which only moves decode) would have been 1.6x at best.
+**And check the age of the build before theorising about its behaviour**: the
+caption server aborting every sixteen minutes was a fixed upstream bug
+(#26574, a cuBLAS handle shared across concurrent streams) that
+landed one day after our llama.cpp was cut, and a day went into treating it as
+ours to report. `git -C /home/juli/llama.cpp rev-list --count HEAD..origin/master`
+is the ten-second version of that question, and the rebuild was worth 1.26x on
+its own (docs/measured.md § 14s).
 
 **One llama-swap entry now serves three stages, so bench a config change on
 every path it touches.** `caption`, `attrs` and `artist-focus` all talk to
