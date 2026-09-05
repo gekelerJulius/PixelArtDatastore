@@ -31,6 +31,21 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**SAM3 was a kill-gate and it did not clear it** (2026-09-05,
+docs/measured.md § 14n). Pooled AUC 0.697 [0.646, 0.745] on a 200-image
+negative control - inside the cosine's own 0.68-0.76 - and the size split is
+why: 0.812 above 128px against 0.650 below 32px, where the true noun fires
+6-10% of the time and our corpus is 38% sprites. The premise dies with it,
+because **mask area scores 0.557**: the localisation that was supposed to beat
+a similarity score carries nothing, and the signal that works is one
+scene-level `presence` scalar - the same class of instrument as the cosine.
+Entry 5 is now an ensemble of cheap independent features rather than a hunt for
+one good verifier, and entries 23-29 are those features. The by-product is
+worth more than the answer: scoring a true tag against a tag stolen from
+another image ranks any verifier with no human labels at all, which is entry
+25, and it matters because the labelled set is 184 verdicts over **25 images**
+(§ 14o).
+
 **`emb_image` is two encoders and nobody had asked** (2026-09-05,
 docs/measured.md § 14l). 37.5% of its vectors predate `embed._open`'s
 nearest-neighbour upscale, and pending is "has no row", so they were never
@@ -1182,75 +1197,187 @@ image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
 above is a property of `emb_image`, and a `--freeze-image` run does not move
 it. Keep `QUORUM`; it is what stops it inventing subjects.
 
-## 5. `verify-tags`: score the facets, not just the captions
+## 25. A negative control ranks a tag verifier without a single human label
 
-* **Status quo** — `align` scores the captioners' input at stage 9; `attrs`
-  emits `objects`, `characters`, `items` and `scenery` at stage 13 and nothing
-  scores those against the image, so a tag can reach the training conditioning
-  because one LLM inferred it from a sentence that scored 0.05.
-* **Improvement** — a `tag_align` row per (image, tag): one dot product against
-  a stored vector plus one text forward per distinct tag, minutes corpus-wide.
-  A ranking, not a gate - tag-level AUC is 0.68-0.76, and at a 1% false-positive
-  cutoff only 25% of true tags survive. **Yardstick:** that AUC, and what a
-  loose and a strict cutoff each keep. **A second verifier is now on the
-  table** and it is a different class of instrument: `facebook/sam3` answers by
-  *localisation* rather than similarity, which is the ceiling this entry
-  conceded (below). Its own yardstick is the same AUC, so the two are directly
-  comparable.
-* **Code ready** — no. `align` is the template - same shape, same cost - but
-  the table and the pass are unwritten. The SAM3 probe needs neither: it is a
-  script over the 826 `gt-opus` subjects.
-* **Time** — about a day for `tag_align`; **~1h of card for the SAM3 probe**,
-  which is a hard kill-gate and should go first. Entry 1's gate is now
-  satisfied - `emb_pixel` is trained, deployed and raises the AUC this stage
-  inherits, so "revisit after entry 1" is discharged. This entry keeps its
-  position for now because the probe is unproven; a probe that clears 0.76
-  promotes it above entry 4, since a verifier that reaches the proposal's
-  98-99% precision is worth more than any single source promotion.
+* **Status quo** — every verifier proposed for the tags below is compared
+  against a hand-labelled set that is **184 rows over 25 images**
+  (docs/measured.md § 14o). That is enough to sanity-check one and not enough
+  to rank several, so each candidate costs a labelling session before it can
+  be argued about.
+* **Improvement** — score the true tag and a tag stolen from another image,
+  and take the AUC over the two populations. It needs no labels at all: the
+  stolen tag is a negative by construction. § 14n is this harness applied to
+  SAM3, and it answered a model in 70 minutes of idle E-cores. Point it at the
+  cosine, at wd-tagger's probability, at the VLM logprob, and every candidate
+  becomes directly comparable. **Yardstick:** the harness reproduces § 14n's
+  0.697 for SAM3 presence and returns an AUC for the SigLIP2 cosine on the same
+  200 rows, so the two sit in one table.
+* **Code ready** — partial. The script exists as a probe over one model
+  (`docs/sam3probe.py` / `docs/sam3score.py`, with § 14n's raw scores kept in
+  `docs/sam3probe.json`); making it a
+  harness means taking the scorer as an argument. The negative draw, the
+  paired-rerun mode and the size split are written and used.
+* **Time** — an hour to generalise, minutes per verifier after. It is the
+  cheapest entry in this cluster and the rest are easier to judge once it
+  exists, so it goes first. Humans are then needed only to set the operating
+  point, never to rank.
 
-`align` runs at stage 9 and scores the captioners' *input*. `attrs` emits
-`objects`, `characters`, `items`, `scenery` at stage 13 and nothing ever scores
-those against the image — a tag can reach the training conditioning because one
-LLM inferred it from a sentence that scored 0.05.
+Ranking without labels is the whole point: the 184 verdicts stop being the
+bottleneck and become the last step. Do not use it to set a threshold — a 1:1
+true:false prior is not the tag stream's prior, which is why § 14n reports FPR
+beside precision.
 
-Same trick one stage later: a `tag_align` row per (image, tag), one dot product
-against a stored vector plus one text forward per *distinct* tag. Minutes
-corpus-wide.
+## 24. Cross-instrument agreement is a free tag verifier and nobody has tried it
 
-It is a **ranking, not a gate**. Measured tag-level AUC is 0.68–0.76, and at a
-1%-false-positive cutoff only 25% of true tags survive — the proposal's
-98–99% precision target is not reachable with this verifier. Two soft cutoffs
-over a stored z: loose for browse, strict for the export. Per-tag calibration
-against a corpus sample is worth its table only on the long tail (AUC 0.767 vs
-0.743 on tags appearing in ≤2 images; 0.681 vs 0.676 overall). Revisit after
-entry 1, which raises the AUC this stage inherits.
+* **Status quo** — nothing scores a tag against anything. Meanwhile the corpus
+  holds four independent opinions per image: `florence2` (791,282),
+  `qwen3-vl` (290,698 and climbing), `dataset` text (78,412) and the scrape's
+  own `source` tags (1,907,570 rows). None of them is consulted when a
+  `wd-tagger` tag is written.
+* **Improvement** — per (image, tag), does the tag's word appear in each of
+  those texts? Four near-independent binary votes, pure SQL and string
+  matching over rows already stored, no model and no GPU. This is exactly
+  `bench.agreement`'s trick, which is **the strongest trust signal measured in
+  this repo**: qwen3-vl is right 0.544 of the time when florence2 corroborates
+  it and 0.226 when it does not (docs/measured.md § 2e). **Yardstick:** AUC on
+  entry 25's negative control, against SAM3 presence's 0.697 and the cosine's
+  0.68-0.76 — and the 184 verdicts as a second, weaker read.
+* **Code ready** — partial. `bench.agreement` and `bench.content_words` are the
+  matcher; the pass and the column are not written. Everything it reads exists.
+* **Time** — a few hours, all of it CPU, no dependency on `emb_image`. Highest
+  value per hour in this cluster: it is free, corpus-wide, and independence
+  from the tagger is the property that makes an ensemble worth building.
 
-**The verifier is the ceiling here, and SAM3 is a different class of one.**
-Everything above is a whole-image cosine: it asks "does this image look like
-the word *knight*", which is why per-tag AUC tops out at 0.76. `facebook/sam3`
-answers a question SigLIP2 structurally cannot - prompt it with the tag and it
-either returns pixels or it does not, so a tag `attrs` inferred from a sentence
-that scored 0.05 is falsifiable by *localisation* rather than by similarity.
-That is exactly the 98-99% precision this entry had to give up on.
+Independence is what it is for. A verifier that shares an encoder with the
+thing it verifies agrees with it for the wrong reason — the reason § 14n's mask
+area was the interesting number, not the AUC.
 
-Two things to establish before it is worth a day, in this order, because the
-first is cheap and can kill it outright:
+## 5. `verify-tags`: an ensemble, because no single verifier reaches 0.8
 
-1. **Does SAM3 see pixel art at all?** It is trained on natural images; our
-   subjects are 16-64px, often upscaled. Spot check on the 826 `gt-opus`
-   subjects: prompt the true noun and a drawn-from-elsewhere false noun per
-   image, score AUC on mask-area. Nearest-neighbour upscale to 384 or 1024
-   first - the same question `pixel_scale` already answers per row. A few
-   hundred images, under an hour of card. If AUC is not clearly above the
-   0.68-0.76 this entry already has, stop: no fine-tune rescues a model that
-   cannot find the subject.
-2. **What it costs.** 0.9B, one forward per (image, tag) - at ~6 tags an image
-   that is far too much for 694k. It is a verifier for the export set or for
-   tier 0, not a corpus-wide stage, and the sample in step 1 gives the rate to
-   decide which.
+* **Status quo** — `align` scores the captioners' input at stage 9; nothing
+  scores a tag. Two candidate verifiers are now measured and **both top out
+  around 0.7**: the whole-image cosine at 0.68-0.76, and SAM3's presence head
+  at 0.697 pooled, 0.812 above 128px (docs/measured.md § 14n). The 98-99%
+  precision this entry originally wanted is not reachable from either, and on
+  the slice where SAM3 works at all precision is flat at ~0.80 across every
+  threshold from 0.3 to 0.95.
+* **Improvement** — a logistic regression over the features entries 23, 24, 26,
+  27 and 28 produce: wd-tagger's own probability, the cosine z, the
+  cross-instrument agreement count, the neighbour fraction, family consistency,
+  and the tag's corpus frequency. **Yardstick:** AUC on entry 25's negative
+  control against the best single feature, cross-validated; and the loose/strict
+  operating points it implies, read off FPR rather than precision.
+* **Code ready** — no, and deliberately not yet: the features are the work and
+  the regression is ten lines of scikit-learn once they exist. Two of the six
+  are blocked (26 on entry 22, 23 on a card slot).
+* **Time** — hours once the features land, and it is the last thing in the
+  cluster rather than the first. The 184 verdicts over 25 images
+  (§ 14o) fit three or four features, not per-tag calibration, which is what
+  entry 29 is for.
 
-A fine-tune is a third question and does not get asked before step 1 answers.
+**SAM3 is answered and it is not the instrument this entry hoped for.** Entry
+5's step 1 was a kill-gate and it failed: pooled AUC 0.697 [0.646, 0.745],
+inside the incumbent's band. The size split is the reason and it is not
+subtle — 0.812 above 128px against 0.650 below 32px, where the true noun fires
+6-10% of the time. Our corpus is 38% `hf:opengameart`, mostly sprites. Worse
+for the premise, **mask area scores 0.557**: the localisation that was supposed
+to beat a similarity score carries nothing, and what does work is a single
+scene-level presence scalar — the same class of instrument as the cosine.
+Nearest-neighbour upscaling to 512 does not rescue the small end.
 
+SAM3 keeps a narrow use: a >=128px export set, as one feature among several,
+never as a gate. **SAM3.1 remains unmeasured** — it ships only the original
+`.pt`, and `convert_sam3_to_hf.py` maps *none* of it (1468 missing keys, 1867
+unexpected, silently, under `strict=False`). The run that appeared to score it
+was scoring a randomly initialised model. It needs a hand-written key map for
+the multiplex layout before it is worth an hour of anything.
+
+## 23. wd-tagger's confidence exists at inference and is thrown away
+
+* **Status quo** — the stage stores its thresholded output as a string:
+  `frog, mushroom, fire, english text, no humans, ...`. A tag is present or
+  absent, and 845,423 rows carry no confidence at all (docs/measured.md § 14o).
+* **Improvement** — store the probability beside each tag. It is the strongest
+  per-tag prior available for the verification problem and it costs nothing to
+  produce; every ensemble below is uncalibrated without it. **Yardstick:** AUC
+  of the stored probability alone on entry 25's negative control — if wd's own
+  confidence does not beat 0.697, that is worth knowing before anything is
+  built on it.
+* **Code ready** — partial. The stage runs and the model already computes the
+  scores; what changes is what gets written, plus a column.
+* **Time** — **blocked on a card slot, not on work.** The re-tag pass took
+  4h30m for 845,423 rows at 100% sm (§ 14i), and the card is entry 0's until
+  that finishes, then entry 22's. The code change is under an hour. A schema
+  change means `pad migrate` with the pipeline stopped (see CLAUDE.md), so it
+  wants the same window as entry 22.
+
+## 27. A recolour family disagreeing with itself is a free wrong-tag detector
+
+* **Status quo** — `variants.SHARED` names the facets that are
+  colour-independent, and `image_facets` already propagates them from the
+  family representative. Nothing looks at the cases where members *disagree*.
+* **Improvement** — a tag one member carries and its siblings do not is a flag,
+  for free, over structure that already exists. The colour tags are the control
+  and the interesting half: disagreement on `blue hair` inside a recolour
+  family is *expected* and disagreement on `sword` is not, so the split is
+  itself a signal rather than noise to filter. **Yardstick:** AUC on entry 25's
+  negative control, restricted to images in a family with >= 2 members, plus
+  the count of flagged tags corpus-wide.
+* **Code ready** — partial. `variants.member()`, `groups.rep` and
+  `image_facets` are written; the comparison pass is not.
+* **Time** — a few hours of CPU. Coverage is the limit, not cost: it only
+  speaks for images that have siblings, so it is an ensemble feature and never
+  a verifier on its own.
+
+## 26. Do the neighbours carry this tag too? — BLOCKED on entry 22
+
+* **Status quo** — entry 4's k-NN machinery generates text where every other
+  source failed. It has never been pointed at *verifying* a tag that already
+  exists.
+* **Improvement** — the fraction of the k=16 nearest images that carry the same
+  tag, with the tag's corpus frequency as the control so "rare" is not read as
+  "wrong". Model-free, uses vectors already stored, minutes corpus-wide.
+  **Yardstick:** AUC on entry 25's negative control against 0.697.
+* **Code ready** — partial. The neighbour lookup is entry 4's and it works; the
+  aggregation is not written.
+* **Time** — **blocked on entry 22.** 37.5% of `emb_image` came from a
+  different encoder (§ 14l), and this feature is nothing but a k-NN over that
+  table — measuring it now would produce a number to be thrown away after the
+  re-embed. Cheap and quick the day entry 22 lands, and not before.
+
+## 28. Ask the VLM the closed question instead of reading its open answer
+
+* **Status quo** — `attrs` generates tags freely and the pipeline believes
+  them. A free-generation model is at its worst calibrated exactly there.
+* **Improvement** — "is there a sword in this image? yes/no", and read the
+  logprob of the yes token. Closed questions calibrate far better than open
+  generation, the endpoint is already up (`qwen3-vl` serves three stages), and
+  the answer is a continuous score rather than a word. **Yardstick:** AUC on
+  entry 25's negative control against 0.697 and against entry 24's free
+  agreement count, which it has to beat by enough to justify its cost.
+* **Code ready** — partial. `attrs`'s client is the template; the prompt and
+  the logprob read are not written, and llama.cpp must be asked for logprobs.
+* **Time** — **card-bound and priced out corpus-wide.** At ~6 tags an image
+  over 694k rows this is the same arithmetic that ruled out entry 3. It is an
+  export-set or tier-0 instrument, same verdict as SAM3, and the two are then
+  directly comparable through entry 25. Respect `caption.PARALLEL` — the
+  concurrency is one number in four places (CLAUDE.md).
+
+## 29. The verdict set is 25 images, and `/label` already has the queue for it
+
+* **Status quo** — 184 tag verdicts over **25 distinct images** and 118
+  distinct tags (docs/measured.md § 14o). Every entry in this cluster wants a
+  calibration set and this is it.
+* **Improvement** — a `/label?q=tags` mode: one image, its tags as yes/no
+  chips. The queue machinery exists — `label_queue` is already parameterised by
+  mode and `/label?q=members` was added for entry 17. **Yardstick:** verdicts
+  per labelling hour, and the point at which per-tag calibration becomes
+  possible rather than a three-feature regression.
+* **Code ready** — partial. `browse.label_queue`, the mode plumbing and the
+  chip UI exist; the queue's SQL and the write path do not.
+* **Time** — an hour or two of work, then human hours that are not mine. It
+  does not compete with anything else here for the card, and it is the only
+  entry that unblocks per-tag calibration. Run `./restart-browse.sh` after.
 
 ## 11. The biggest slice of the corpus is the one with no usable text
 
