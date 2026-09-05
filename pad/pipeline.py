@@ -138,7 +138,7 @@ def _embed(kind):
         from . import embed
         if kind == "text":
             return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
-        return max((done for done, _ in embed.run_images(
+        return max((done for done, *_ in embed.run_images(
             db, limit=n, where=CLEANED, model_name=kind)), default=0)
     return run
 

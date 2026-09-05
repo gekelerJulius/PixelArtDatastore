@@ -138,12 +138,40 @@ def texts(strings, batch=16):
     return np.vstack(out) if out else np.empty((0, 0), np.float32)
 
 
-def store(db, table, ids, vecs):
+def store(db, table, ids, vecs, replace=False):
+    """Write one vector per id. `replace` overwrites rows that already have one.
+
+    `INSERT OR REPLACE` does **not** work on a vec0 table - sqlite-vec v0.1.9
+    raises "UNIQUE constraint failed on emb_image primary key" rather than
+    replacing, so the clause has been a plain INSERT for as long as it has been
+    written that way, and nothing noticed because the only caller selected rows
+    with no vector. `UPDATE ... SET embedding` does work, and is what entry 22's
+    re-embed needs: a row keeps a valid vector at every moment, so the corpus is
+    never blind and a wholesale `DELETE FROM emb_image` is not the price of
+    re-encoding it.
+
+    The default path is left as an INSERT rather than routed through the same
+    code: it runs per batch over 845,414 rows and has no row to update.
+    """
     vec_table(db, table, vecs.shape[1])
-    db.executemany(
-        f"INSERT OR REPLACE INTO {table} (image_id, embedding) VALUES (?, ?)",
-        [(int(i), v.astype(np.float32).tobytes()) for i, v in zip(ids, vecs)],
-    )
+    rows = [(int(i), v.astype(np.float32).tobytes()) for i, v in zip(ids, vecs)]
+    if replace:
+        n = db.executemany(f"UPDATE {table} SET embedding = ? WHERE image_id = ?",
+                           [(b, i) for i, b in rows]).rowcount
+        if n != len(rows):
+            # `redo` over an id range can still meet a row that never had a
+            # vector - a failed decode healed since, or a scrape landing inside
+            # the range - so the remainder is inserted rather than dropped.
+            q = ",".join("?" * len(rows))
+            have = {r[0] for r in db.execute(
+                f"SELECT image_id FROM {table} WHERE image_id IN ({q})",
+                [i for i, _ in rows])}
+            rows = [(i, b) for i, b in rows if i not in have]
+        else:
+            rows = []
+    if rows:
+        db.executemany(
+            f"INSERT INTO {table} (image_id, embedding) VALUES (?, ?)", rows)
     db.commit()
 
 
@@ -168,34 +196,64 @@ def forget(db, image_id):
             db.execute(f"DELETE FROM {tbl} WHERE image_id=?", (image_id,))
 
 
-def run_images(db, batch=32, limit=None, where="1", model_name="siglip2"):
-    """Embed every image without a vector yet. Resumable; yields progress counts."""
+def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
+               redo=None):
+    """Embed every image without a vector yet. Resumable; yields (done, total, last_id).
+
+    `redo` re-embeds rows that already have a vector, which is what entry 22
+    needs: 37.5% of `emb_image` was written before `_open`'s nearest-neighbour
+    upscale existed, pending is "has no row", so nothing would ever revisit
+    them (docs/measured.md § 14l). **Nothing is deleted for it.** `store` is
+    INSERT OR REPLACE, so the row is overwritten in place - the only thing the
+    old `DELETE FROM emb_image` bought was making the rows pend, at the cost of
+    leaving `dupes`, `notpix`, `align`, `neighbours` and `pad search` blind for
+    the 3.8 hours of the pass (§ 14v).
+
+    It is an **id watermark, not a bool**, for the same reason `caption.run`'s
+    `redo` is an epoch cutoff: "already done" cannot be "has a row" during a
+    re-run, so a 3.8h pass needs some other way to resume. Rows go in `id`
+    order and `store` commits per batch, so restarting with the last id this
+    yielded picks up exactly where it stopped. `redo=0` is the whole corpus.
+    """
     tbl = table_of(model_name)
     vec_table(db, tbl, IMAGE_MODELS[model_name][1])
     # NOT IN, not NOT EXISTS: the correlated form asks the vec0 virtual table one
     # question per image, and sqlite-vec answers each by walking its chunks -
     # 10.0s to find 256 pending rows out of 673k. As a list subquery it reads the
     # id column once into a transient index: same answer, 0.57s.
+    pend = (f"id > {int(redo)}" if redo is not None
+            else f"id NOT IN (SELECT image_id FROM {tbl})")
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images WHERE ({where}) AND"
-        f" id NOT IN (SELECT image_id FROM {tbl}) ORDER BY id"
+        f" {pend} ORDER BY id"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     # one prefetching pass over the whole chunk, not a fresh one per batch:
     # restarting it every 32 images gave the prefetch nothing to run ahead of
     by_path = {r["path"]: r["id"] for r in rows}
-    got, done = set(), 0
+    got, done, last = set(), 0, redo
     for paths, vecs in image_batches([r["path"] for r in rows], batch,
                                      model_name=model_name):
-        store(db, tbl, [by_path[p] for p in paths], vecs)
+        ids = [by_path[p] for p in paths]
+        store(db, tbl, ids, vecs, replace=redo is not None)
         got.update(paths)
         done += len(paths)
-        yield done, len(rows)
+        # the batch is a prefix of an id-ordered pass, so its highest id is a
+        # safe resume point: everything at or below it is committed.
+        last = max(ids) if last is None else max(last, *ids)
+        yield done, len(rows), last
     # anything that never came back could not be decoded. Deal with it here, or
     # it is pending again next chunk - forever, at the head of the same query.
-    for path, id_ in by_path.items():
-        if path not in got:
-            ingest.unusable(db, id_, "cannot decode")
+    #
+    # Not during a `redo`: a row being re-embedded already has a vector, so it
+    # is in nobody's pending set and cannot starve the stages below it - which
+    # is the entire reason this call exists (see ingest.unusable). Applying it
+    # here would let one transient decode failure delete the clean file of a
+    # row that was perfectly fine, or retire it, 845,414 times over.
+    if redo is None:
+        for path, id_ in by_path.items():
+            if path not in got:
+                ingest.unusable(db, id_, "cannot decode")
 
 
 def run_texts(db, batch=16, limit=None, where="1"):

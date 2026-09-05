@@ -259,6 +259,11 @@ def add_embed(p):
     p.add_argument("kind", default="both", nargs="?",
                    help="text, both, or an image model: " + ", ".join(IMAGE_MODELS))
     p.add_argument("--limit", type=int)
+    p.add_argument("--redo", type=int, nargs="?", const=0, metavar="AFTER_ID",
+                   help="re-embed rows that already have a vector, above this id"
+                        " (default 0 = the whole corpus). Nothing is deleted:"
+                        " each vector is replaced in place. Resume an"
+                        " interrupted pass by passing back the last id printed.")
 
 
 def cmd_embed(db, args):
@@ -267,13 +272,32 @@ def cmd_embed(db, args):
 
     kinds = ["siglip2", "naflex", "text"] if args.kind == "both" else [args.kind]
     for kind in kinds:
-        run = (embed.run_texts if kind == "text"
-               else lambda db, limit, k=kind: embed.run_images(db, limit=limit,
-                                                               model_name=k))
-        for done, total in run(db, limit=args.limit):
+        if kind == "text":
+            if args.redo is not None:
+                print("--redo is for image vectors; emb_text is rebuilt by"
+                      " dropping rows the caption changed under it")
+                continue
+            run = embed.run_texts
+        else:
+            # the same predicate the pipeline's stage uses. Without it a redo
+            # embeds rows the clean stage has not reached yet, from the
+            # JPEG-damaged original - which is the dependency CLAUDE.md says
+            # every GPU stage carries, and it matters far more here than on the
+            # default path, where such a row simply has no vector yet.
+            from .pipeline import CLEANED
+            run = (lambda db, limit, k=kind:
+                   embed.run_images(db, limit=limit, model_name=k,
+                                    where=CLEANED, redo=args.redo))
+        last = None
+        for done, total, *rest in run(db, limit=args.limit):
+            last = rest[0] if rest else last
             if done % 512 < 32:
-                print(f"{kind}: {done}/{total}", flush=True)
-        print(f"{kind}: done")
+                # the id is the resume point, not decoration: a 3.8h pass over
+                # 845,414 rows will be interrupted, and `--redo` cannot tell a
+                # re-embedded row from an untouched one by looking.
+                tail = f"  (resume: --redo {last})" if args.redo is not None else ""
+                print(f"{kind}: {done}/{total}{tail}", flush=True)
+        print(f"{kind}: done" + (f", last id {last}" if last is not None else ""))
 
 
 def add_caption(p):

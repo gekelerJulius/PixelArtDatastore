@@ -394,16 +394,22 @@ ordering either the image counts or the deltas give on their own.
   0.99 and 8.2% below 0.90**, so a cross-era exact copy scores below a
   recolour, and `dupes`, `notpix`, `outliers`, `groups.sheetness`, `align`,
   `neighbours` and `pad search` have all been judging a mixture.
-* **Improvement** — one encoder. `DELETE FROM emb_image` in batches, then the
-  `embed-image` stage the pipeline already runs; `align` follows, because its
-  scores are cosines against these vectors. **Yardstick:** the identical-pixel
+* **Improvement** — one encoder, **with nothing deleted**: `pad embed siglip2
+  --redo` overwrites each vector in place (`UPDATE`, not `DELETE` + re-insert),
+  so every row holds a valid vector at every moment and the stages that read
+  the table are never blind. `align --redo` follows, because its scores are
+  cosines against these vectors. **Yardstick:** the identical-pixel
   table in § 14l re-read - 100% of `pix_sha` pairs at cos >= 0.999, which is
   what `emb_naflex` already measures (4,000 of 4,000) and what a
   single-encoder table has to give.
-* **Code ready** — yes, and no new code is wanted: `run_images` is resumable
-  by construction, so the delete *is* the whole change. Measure the stage's
-  img/s on the first chunk before committing to the pass, because nothing in
-  `docs/` records an `embed-image` rate.
+* **Code ready** — yes, and the "no new code is wanted, the delete *is* the
+  whole change" this entry used to say was wrong twice over (docs/measured.md
+  § 14w). The delete only ever made rows *pend*; and `store()`'s
+  `INSERT OR REPLACE` does not work on a vec0 table at all - sqlite-vec raises
+  `UNIQUE constraint failed` - so a re-embed pointed at it would have died on
+  the first batch of a 3.8h job. `run_images(redo=<id>)` is the watermark
+  form, `store(replace=True)` does the `UPDATE`, and four tests in
+  `tests/test_embed.py` pin it, including that the vectors actually change.
 * **Time** — **measured, and it is the top of the card queue now that entry 0
   is spent**: `embed-image` is **61.5 img/s at 93% util and 187W of a 200W
   cap** (docs/measured.md § 14v), so 845,414 rows is **3.82 h**, plus ~55 min
