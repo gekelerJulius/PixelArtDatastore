@@ -1,4 +1,5 @@
 """The vocabulary the answer key and every classifier share."""
+import contextlib
 import sqlite3
 
 import pytest
@@ -53,3 +54,27 @@ def test_the_answer_key_holds_one_answer_per_image_and_attribute():
         db.execute("INSERT OR REPLACE INTO attributes VALUES (?,?,?,?)",
                    (1, "viewpoint", v, 0.0))
     assert db.execute("SELECT value FROM attributes").fetchall() == [("top-down",)]
+
+
+def test_an_attribute_save_commits(tmp_path, monkeypatch):
+    """`browse.writer()` is contextlib.closing, not a transaction - it closes
+    the connection and never commits. Every other branch of `label_save` reaches
+    the `db.commit()` at the bottom; the attribute branch returns early, so it
+    has to carry its own. Without it the POST answers 200 and writes nothing,
+    which is the one failure mode a labelling session cannot see."""
+    from pad import browse, db as dbmod
+
+    path = tmp_path / "t.db"
+    dbmod.connect(str(path), migrate=True).close()
+    # `browse.writer` is what has to be redirected, not `dbmod.DB_PATH`:
+    # `connect(path=DB_PATH)` binds its default at definition, so patching the
+    # module attribute leaves every write pointed at the live corpus. This test
+    # wrote a row into it once, finding that out.
+    monkeypatch.setattr(browse, "writer",
+                        lambda: contextlib.closing(dbmod.connect(str(path))))
+    # no `images` row: connect() leaves PRAGMA foreign_keys at 0, and what is
+    # under test is the commit, not the reference.
+    browse.label_save({"id": 1, "mode": "attrs", "attr": "viewpoint",
+                       "value": "side view"})
+    db = dbmod.connect(str(path))
+    assert [r[0] for r in db.execute("SELECT value FROM attributes")] == ["side view"]

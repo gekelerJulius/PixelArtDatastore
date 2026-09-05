@@ -1464,7 +1464,11 @@ def label_save(d):
             # what `undo` and a corrected answer both need.
             db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
                        " VALUES (?,?,?,?)", (id_, d["attr"], d["value"], now))
-            return
+            # `writer()` is contextlib.closing, not a transaction: it closes the
+            # connection and never commits, so an early return out of this block
+            # is a save that answers 200 and writes nothing. It did, once.
+            db.commit()
+            return True
         if d.get("mode") == "notpix":
             # one verdict and only one. `enter` here means "yes, this is pixel art"
             # rather than "those captions are right": the review band is drawn
