@@ -289,7 +289,12 @@ being told nothing had changed: `LIMIT` lets a stage with a backlog stop after
 to reach `align` scanned the corpus every time. Both fixes are in, neither
 needed DDL, and the general lesson is the same one twice - a column added by
 `ALTER TABLE` gets no index, and a phase that prints nothing is a phase nobody
-measures.
+measures. That scheduler fix was half of one, found two days later: the memo
+kept only a *true zero*, and `align` parked at 1,170 rows under its 2048 floor
+never says zero, so its 2.75s probe ran ahead of every `embed-text` chunk that
+costs 1.74s. Keying the memo by `(stage, n)` is 53.8 -> **87.0 rows/s** and
+4.4h -> 2.7h on the pass now running (§ 10c). Third time for the same lesson:
+the number nobody times is the one in the loop.
 
 **And the 8.4s is now split, without the card** (docs/measured.md § 14c). The
 prompt is reproducible on CPU and the output is still in the database, so both
