@@ -78,3 +78,27 @@ def test_an_attribute_save_commits(tmp_path, monkeypatch):
                        "value": "side view"})
     db = dbmod.connect(str(path))
     assert [r[0] for r in db.execute("SELECT value FROM attributes")] == ["side view"]
+
+
+def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
+    """`label_queue` is an lru_cache of 400 ids and `JUDGED` is what keeps it
+    honest. The attribute branch returns early, so it has to do that bookkeeping
+    itself: without it `label_items` never sees the list run short, never clears
+    the cache, and hands back the same twelve answered images - the view reads
+    "queue empty" after about one image's worth of cards, with 400k left."""
+    from pad import browse, db as dbmod
+
+    path = tmp_path / "t.db"
+    dbmod.connect(str(path), migrate=True).close()
+    monkeypatch.setattr(browse, "writer",
+                        lambda: contextlib.closing(dbmod.connect(str(path))))
+    monkeypatch.setattr(browse, "JUDGED", set())
+
+    for i, attr in enumerate(facets.ASKED, 1):
+        browse.label_save({"id": 7, "mode": "attrs", "attr": attr,
+                           "value": facets.values(attr)[0]})
+        # only the last one finishes the image; a part-answered one must come
+        # back carrying the questions it has left
+        assert (7 in browse.JUDGED) == (i == len(facets.ASKED))
+    browse.label_undo(7, ["attr:" + next(iter(facets.ASKED))])
+    assert 7 not in browse.JUDGED

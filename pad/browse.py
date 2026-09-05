@@ -1468,6 +1468,15 @@ def label_save(d):
             # connection and never commits, so an early return out of this block
             # is a save that answers 200 and writes nothing. It did, once.
             db.commit()
+            # ...and the early return also skips the JUDGED bookkeeping at the
+            # bottom, which is what keeps the 400-id cached queue honest. Without
+            # it `label_items` never sees the list run short, never clears the
+            # cache, and hands back the same twelve answered images forever: the
+            # deck reads "queue empty" after about one image's worth of cards,
+            # with 400k left to ask about.
+            done = db.execute("SELECT count(*) FROM attributes WHERE image_id=?",
+                              (id_,)).fetchone()[0] >= len(facets.ASKED)
+            JUDGED.add(id_) if done else JUDGED.discard(id_)
             return True
         if d.get("mode") == "notpix":
             # one verdict and only one. `enter` here means "yes, this is pixel art"
