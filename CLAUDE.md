@@ -168,6 +168,13 @@ because every stage commits per row or per small batch.
   (docs/measured.md § 13c). Run the plan over the queries a new column
   introduces before the pass, not after it. The fix is usually a predicate,
   not an index: an index is DDL, a migration, and minutes of exclusive lock.
+* **A slow stage is guilty until the scheduler is cleared, and the standalone
+  rate is how you clear it.** `embed-text` ran at 53.8 rows/s in the pipeline
+  and **147** in a six-chunk loop of the identical code with nothing around it;
+  the whole gap was `align`, parked below its `BATCH_FLOOR`, paying a 2.75s
+  pending probe ahead of every 1.74s chunk (docs/measured.md § 10c). Run the
+  stage's own runner in a loop before profiling anything inside it - the answer
+  arrives in a minute and it is not always in the stage.
 
 ## Taking the GPU
 

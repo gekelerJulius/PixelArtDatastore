@@ -1282,6 +1282,10 @@ than reading them off the table. dhash stays.
 
 ## 10b. The scheduler pays 7.8s a step to be told nothing changed (2026-09-03)
 
+**Half-fixed - see § 10c.** The memo below keeps only a *true zero*, and a
+stage parked below its `BATCH_FLOOR` never says zero, so it kept being probed
+every chunk. The numbers here stand; the fix was completed on 2026-09-05.
+
 `step()` walks its lane's stages in cost order and runs the first with work.
 The walk is not free, and in the state the pipeline is actually in - the cheap
 stages caught up, the whole backlog at the bottom of the list - it is most of

@@ -21,7 +21,10 @@ Three rules govern the order:
   a *model swap*: `artist-focus` writes `artist_text` to ~30% of a chunk, which
   puts those rows back into align's per-source pending set, which is over
   `MIN_BATCH` — so align preempted every focus chunk, and each alternation cost
-  llama-swap dropping 9 GB and SigLIP2 loading, ~8s against 24s of work.
+  llama-swap dropping 9 GB and SigLIP2 loading, ~8s against 24s of work. A
+  floored stage is also the scheduler's most expensive probe - it sits between
+  1 and its floor for a long time, and answers neither "yes" nor "zero" - which
+  is why `_empty` below caches "fewer than n" and not just a zero.
 * **Two lanes.** CPU stages and GPU stages never contend for the same
   resource, so they run in parallel threads (`lanes()`), each with its own
   sqlite connection. Serially, half the machine sat idle either way: `clean`
@@ -416,13 +419,28 @@ at, so it scans the corpus to answer "none". In the state the pipeline is
 usually in — the cheap stages caught up, the backlog at the bottom of the list
 — that was **7.8s of probing per `step()` on the GPU lane**, 5.8s of it in the
 five empty stages it walks past to reach `align`, whose own chunk is ~8s of
-work (docs/measured.md § 10b). A zero is now remembered for 60s. Only a *true*
-zero: `step()` probes each stage at `min_batch` and then again at 1, so a stage
-holding four rows says no to the first and yes to the second, and memoising
-that no would strand every stage's tail. And a TTL rather than invalidation by
-dependency, because the stage order is not the dependency order —
-`caption-joycaption` is last and writes captions that four stages above it pend
-on.
+work (docs/measured.md § 10b). A "not enough" answer is now remembered for 60s,
+**keyed by the threshold it was asked at**: `step()` probes each stage at
+`min_batch` and then again at 1, so a stage holding four rows says no to the
+first and yes to the second, and one entry per stage would strand every
+stage's tail. Two entries keep both answers without confusing them.
+
+Keyed that way it can cache "fewer than n" and not just a true zero, which is
+the case that actually costs: a stage sitting *below its floor* never answers
+zero, so it was re-probed every chunk forever. `align` parked at 1,170 pending
+under `BATCH_FLOOR` 2048 and its 2.75s probe ran ahead of every `embed-text`
+chunk — 4.75s a chunk against the 1.74s the chunk costs, and the same code
+standalone runs at 147 rows/s where the pipeline managed 53.8. Keying the memo
+took `embed-text` to 87.0 rows/s and the card from 32% to 70% duty
+(docs/measured.md § 10c).
+
+The price is that a stage crossing its threshold is noticed up to `EMPTY_TTL`
+late rather than on the next step, which is safe for the reason the TTL exists
+at all: work appears in a stage only when another stage commits a chunk, and
+that stage is doing useful work while the memo ages. And a TTL rather than
+invalidation by dependency, because the stage order is not the dependency
+order — `caption-joycaption` is last and writes captions that four stages above
+it pend on.
 
 **Errors don't stop the run.** A failing stage is logged and the loop carries on
 down the list rather than returning. Returning is what let one unreadable file in
