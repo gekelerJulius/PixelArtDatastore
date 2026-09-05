@@ -1550,67 +1550,6 @@ plausibly write. Measure that, then cut.
 the boundary to >=2 and takes tier 0 from 0.244 to 0.191. One constant, one
 re-run.
 
-## 9. The abort has no repro any more, and the report waits on one
-
-* **Status quo** — the crash is routed around (`raw_text` de-duplicates,
-  `pipeline._drain` gives the lane back after 8 failures) and, re-tested on
-  2026-09-03, **it no longer fires**: 65 requests of real corpus text in the
-  shape that crashed it, same build, same model, 0 aborts (docs/measured.md
-  § 11). The stderr capture is done, and it was not the `logLevel` change this
-  entry assumed: llama-swap logs no upstream output at any level, so it is a
-  wrapper script the `llama` macro points at, verified carrying stderr.
-* **Improvement** — an upstream bug report, once there is a repro that fires.
-  **Yardstick:** the report's own repro aborts on demand before it is filed.
-* **Code ready** — n/a. What is missing is not code, it is a crashing prompt:
-  the texts that crashed it on 2026-09-02 were never recorded, and today's
-  corpus no longer produces the shape often enough to find one by sampling.
-* **Time** — ten minutes to file. The condition is met (§ 14q): it crashes on
-  demand, on this build, within 20 minutes of sustained `-np 6` vision traffic.
-  Worth an hour first to see whether llama-swap's `Capture <n>` lines can be
-  turned into the exact request sequence, and whether `-np 6` is load-bearing -
-  a report that says "run our corpus for 20 minutes" is weaker than one with
-  a payload.
-
-**Do not file it as it stands.** A bug report whose repro does not reproduce is
-worse than none, and this crash has now had its conditions written down wrong
-twice: first `-np` and `-c 8192`, which were a coincidence, then "two
-near-identical long lines", which 65 prompts could not make fire. The de-
-duplication and `_drain` are right on their own terms and stay either way.
-
-**The repro arrived, and it had been firing all night** (2026-09-05,
-docs/measured.md § 14q). Eighteen aborts in the two llama-server logs, ten of
-them during entry 0's current pass, **every 16-17 minutes**, all identical:
-`cublasGemmEx` returning "an unsupported value or parameter" from
-`ggml_cuda_mul_mat_cublas_impl`. `util.urlopen_retry` and llama-swap's restart
-hide it completely from the pipeline, which is why it went unnoticed for hours,
-and it costs entry 0 **10.6% of its wall time** - 154.6 img/min against § 14g's
-184.3. Conditions: this build, `qwen3-vl` at `-ngl 99 -np 6 --kv-unified -c
-12288`, sustained vision requests, fires within 20 minutes every time. That is
-a repro. The yardstick for this entry is now met and what is left is the ten
-minutes to write it up.
-
-**What to do instead is cheap and passive.** The capture is in place, so the
-next upstream death arrives with the stderr attached; keep the prompt that
-caused it. `attrs._ask` and `caption.llamaswap` both go through
-`util.urlopen_retry` now, so a death is survivable while it is being recorded.
-That is the only thing standing between this entry and a filable report.
-
-**And it is not filable yet, for a duller reason: the build is 299 commits
-behind.** `/home/juli/llama.cpp` is at `dc72703f` (2026-08-19); `origin/master`
-is at `427291b` (2026-09-04). An intermittent CUDA abort reported against a
-two-and-a-half-week-old tree gets closed with "update and retry" before anyone
-reads the stack, so the rebuild is the precondition for the report *and* the
-likeliest fix - which makes it worth the 10.6% on its own terms. Building at
-HEAD in a worktree (`/home/juli/llama.cpp-head`), so the binary llama-swap
-restarts every fifteen minutes is never half-written.
-
-Two things the logs do settle, so nobody re-derives them. The abort always
-fires **1-2ms after a `launch_slot_`**, in the first decode batch of a freshly
-launched task - not mid-generation. And the `selected slot by LCP similarity`
-line that precedes every one of them is **not** a clue: 8262 of 8280 launches
-say it. The timestamps are minutes since server start, so the crash lands
-13-31 minutes in, with no fixed task count.
-
 ## 21. `qwen-daily` still has § 14f's bug, and nothing in the pipeline notices
 
 * **Status quo** — no pipeline stage uses `qwen-daily` any more (§ 14g moved
