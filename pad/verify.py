@@ -146,6 +146,41 @@ def agree(db, rows, only=None):
             np.array([score(i, f) for i, _, _, f in rows]))
 
 
+def family(db, rows):
+    """Entry 27: do this image's recolour siblings carry the tag too?
+
+    Free structure - `variants.group` has already proved which images are the
+    same artwork in another palette - and the sibling's own wd-tagger row is
+    an opinion nobody consulted. The image itself is excluded from its family
+    or the true tag would score 1.0 by construction.
+
+    Not independent of the tagger, which is the whole caveat: a recolour is
+    near-identical input, so a tag wrong on one member is likely wrong on its
+    sibling too, and this measures the tagger's consistency as much as the
+    tag's truth. NaN where the image has no family or no sibling has a row.
+    """
+    ids = [r[0] for r in rows]
+    q = ",".join("?" * len(ids))
+    fam = dict(db.execute("SELECT id, variant_id FROM images"
+                          f" WHERE id IN ({q}) AND variant_id IS NOT NULL", ids))
+    sib = {}
+    if fam:
+        # one scan of `images` for the whole batch: variant_id has no index
+        # (db.py records why an index is not the automatic answer), so a
+        # per-image lookup would be a 694k-row scan apiece.
+        g = ",".join("?" * len(set(fam.values())))
+        for v, i, t in db.execute(
+                f"SELECT i.variant_id, i.id, c.text FROM images i JOIN captions c"
+                f" ON c.image_id=i.id AND c.model='wd-tagger'"
+                f" WHERE i.variant_id IN ({g})", sorted(set(fam.values()))):
+            sib.setdefault(v, []).append((i, t))
+    def score(i, w):
+        others = [t for j, t in sib.get(fam.get(i), []) if j != i]
+        return float(np.mean([_hit(t, w) for t in others])) if others else float("nan")
+    return (np.array([score(i, w) for i, _, w, _ in rows]),
+            np.array([score(i, f) for i, _, _, f in rows]))
+
+
 def cosine(db, rows, tower=None):
     """The incumbent: cos(emb_image, text_tower(word)) - what `align` scores with.
 
@@ -189,7 +224,7 @@ def sam3(db, rows, path=None):
     return np.array([x[0] for x in s]), np.array([x[1] for x in s])
 
 
-SCORERS = {"agree": agree, "cosine": cosine, "sam3": sam3,
+SCORERS = {"agree": agree, "cosine": cosine, "sam3": sam3, "family": family,
            "cosine:siglip2": lambda db, rows: cosine(db, rows, "siglip2"),
            **{"agree:" + m: (lambda db, rows, m=m: agree(db, rows, only=m))
               for m in INSTRUMENTS}}

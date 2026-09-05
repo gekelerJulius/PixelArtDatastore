@@ -31,6 +31,17 @@ promoted entry moves up the file and keeps its number.
 
 ## Where this stands (2026-09-05)
 
+**The best tag verifier we have is the corpus's own recolour families**
+(2026-09-05, docs/measured.md § 14p). Entry 27, measured on the same harness:
+does this image's *sibling* carry the tag? **AUC 0.7779** on the pairs it can
+speak for, against the cosine's 0.6310 on the same rows, at 43.8% coverage and
+one scan of `images`. It is also the least independent feature in the cluster -
+a recolour is near-identical input, so it says a tag is out of family rather
+than false. And an unweighted rank-sum of the three features is *worse* than
+this one alone (0.6236 against 0.7779), which is entry 5's case for a fitted
+regression rather than a vote, and its instruction that silence must be a term
+rather than a low score.
+
 **A verifier can now be ranked with no human labels, and the first thing it
 found was that we had been quoting the incumbent 0.24 too low** (2026-09-05,
 docs/measured.md § 14p). Entry 25 is built and deleted: `pad verify` scores the
@@ -1264,7 +1275,11 @@ independent opinions; there are three, and one of those three (`dataset`,
   the regression is ten lines of scikit-learn once they exist. Two of the six
   are blocked (26 on entry 22, 23 on a card slot).
 * **Time** — hours once the features land, and it is the last thing in the
-  cluster rather than the first. The 184 verdicts over 25 images
+  cluster rather than the first. Two of its instructions are already measured:
+  an unweighted rank-sum of `family`, `cosine` and `agree` scores **0.6236**
+  against `family` alone at 0.7779 (§ 14p), so the weights are the point; and
+  silence has to enter the model as its own term, because a tie substituted
+  with a floor misranks every row the instrument never spoke for. The 184 verdicts over 25 images
   (§ 14o) fit three or four features, not per-tag calibration, which is what
   entry 29 is for.
 
@@ -1306,23 +1321,25 @@ the multiplex layout before it is worth an hour of anything.
   change means `pad migrate` with the pipeline stopped (see CLAUDE.md), so it
   wants the same window as entry 22.
 
-## 27. A recolour family disagreeing with itself is a free wrong-tag detector
+## 27. The family vote: measured, and it is the best feature there is
 
-* **Status quo** — `variants.SHARED` names the facets that are
-  colour-independent, and `image_facets` already propagates them from the
-  family representative. Nothing looks at the cases where members *disagree*.
-* **Improvement** — a tag one member carries and its siblings do not is a flag,
-  for free, over structure that already exists. The colour tags are the control
-  and the interesting half: disagreement on `blue hair` inside a recolour
-  family is *expected* and disagreement on `sword` is not, so the split is
-  itself a signal rather than noise to filter. **Yardstick:** AUC on entry 25's
-  negative control, restricted to images in a family with >= 2 members, plus
-  the count of flagged tags corpus-wide.
-* **Code ready** — partial. `variants.member()`, `groups.rep` and
-  `image_facets` are written; the comparison pass is not.
-* **Time** — a few hours of CPU. Coverage is the limit, not cost: it only
-  speaks for images that have siblings, so it is an ensemble feature and never
-  a verifier on its own.
+* **Status quo** — **collected** (docs/measured.md § 14p). `verify.family` asks
+  whether an image's recolour siblings carry the tag too, over structure
+  `variants.group` already proved. On wd-tagger's own tags it is **AUC 0.7779**
+  on the 456 of 1,000 pairs it can speak for (0.7624 pooled, 43.8% coverage,
+  `acc` 0.823 where it separates) - against the cosine's 0.6310 on the same
+  rows. It is the only feature in this cluster that clears 0.7 on the real
+  population, and it costs one scan of `images`.
+* **Improvement** — what is left is coverage and the caveat. Coverage rises
+  with `pad variants` and is structurally capped at whatever share of the
+  corpus has siblings; the caveat is that a recolour is near-identical input,
+  so this is the least *independent* feature here - it says a tag is out of
+  family, not that it is false. **Yardstick:** entry 5's regression with and
+  without the term, and the flagged-tag count corpus-wide.
+* **Code ready** — the scorer is written and run (`pad verify family --set
+  tags`). The corpus-wide flagging pass is not, and waits on entry 5 for the
+  same reason entry 24's column does: nothing consumes it yet.
+* **Time** — hours, inside entry 5's.
 
 ## 26. Do the neighbours carry this tag too? — BLOCKED on entry 22
 

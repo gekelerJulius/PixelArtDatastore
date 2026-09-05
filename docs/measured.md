@@ -2678,3 +2678,35 @@ use, which is entry 5's case restated as a measurement.
 the ones they separate. 1,907,570 rows of scrape metadata, and as a vote on
 what is *in* the picture they are worth nothing — entry 24 counted four
 independent opinions and there are three.
+
+### The family vote is the best single feature on the real tags, and stacking naively loses
+
+Entry 27, measured on the same harness the same afternoon. `verify.family`
+asks whether an image's *recolour siblings* carry the tag too — `variants.group`
+has already proved which images are the same artwork in another palette, and
+each sibling's own wd-tagger row is an opinion nobody consulted. The image
+itself is excluded from its family, or the true tag would score 1.0 by
+construction.
+
+| scorer | AUC on the 456 pairs `family` can speak for | dec | acc |
+|---|---|---|---|
+| `family` | **0.7779** | 0.831 | 0.823 |
+| `cosine` | 0.6310 | 1.000 | 0.660 |
+| `agree` | 0.5647 | 0.340 | 0.690 |
+
+Pooled over all 1,000 it is 0.7624 at 43.8% coverage — the only feature that
+clears 0.7 on the population a verifier would actually police, and it costs one
+scan of `images` (41s for 1,000 pairs, all of it CPU).
+
+**The caveat is not small.** A recolour is near-identical input, so a tag wrong
+on one member is likely wrong on its sibling: this measures the tagger's
+consistency as much as the tag's truth, and it is the *least* independent
+feature in the cluster. It says a tag is out of family, not that it is false.
+
+**An unweighted rank-sum of the three is worse than `family` alone**: 0.7385
+for `family+cosine`, 0.6236 with `agree` added, against 0.7779. Two reasons,
+both of which are instructions for entry 5. The features are far from equal and
+an equal weight is the wrong prior — that is what the regression is for. And
+silence is not a low score: `agree` is a tie on 66% of these pairs, and
+substituting a floor for those NaNs actively misranks them. "Did this
+instrument speak" has to enter the model as its own term.
