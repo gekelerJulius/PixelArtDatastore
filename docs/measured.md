@@ -2710,3 +2710,38 @@ an equal weight is the wrong prior — that is what the regression is for. And
 silence is not a low score: `agree` is a tie on 66% of these pairs, and
 substituting a floor for those NaNs actively misranks them. "Did this
 instrument speak" has to enter the model as its own term.
+
+## 14q. The offline suite killed the caption server, four minutes after it was supposed to stop being able to (2026-09-05)
+
+`pytest -m 'not store'` at 03:52:01 died in `tests/test_store.py` with
+`torch.OutOfMemoryError` — 38.44 MiB free, the caption job holding 10.75 GiB.
+Minutes later `llama-server` aborted:
+
+```
+ggml-cuda.cu:106: CUDA error
+CUDA error: an unsupported value or parameter was passed to the function
+  current device: 0, in function ggml_cuda_mul_mat_cublas_impl
+  cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, ...)
+```
+
+Coincident, not proven — but a cuBLAS handle that cannot get its workspace
+returns exactly this class of status, and nothing else touched the card. Entry
+0's pass lost about four minutes: llama-swap reloaded the model on the client's
+next retry (`util.urlopen_retry`) and came back at 98% and 160W with no
+intervention, which is the routing-around entry 9 records working as intended.
+
+**The hole was one line below where it was patched.** CLAUDE.md says the
+offline suite must stay offline and `dupes.vectors` was fixed for exactly this
+in an earlier session — but that guard covers the *copy* of the vectors onto
+the card, and the `chunk x N` similarity matmul right after it is the larger
+allocation. 845k x 768 fp16 is 1.2 GB and fits in what a caption job leaves
+free; one 2048-row similarity chunk is 3.4 GB and does not. `dupes.chunk_sim`
+now moves the matrix to the CPU on the first OOM and both callers
+(`dupes.semantic`, `outliers.isolation`) go through it, so a `pad dupes` pass
+started against a busy card finishes slower instead of aborting mid-corpus.
+
+**For entry 9 this rules out more than it offers.** The death arrived with its
+stderr attached, which is what that entry was waiting for, and the cause is not
+a prompt: it is external VRAM pressure. Worth one line in a report only if
+llama.cpp aborting the process on a transient allocation failure is itself the
+complaint. The crashing *prompt* entry 9 wants is still not in hand.

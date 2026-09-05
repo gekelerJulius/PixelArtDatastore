@@ -1558,6 +1558,13 @@ twice: first `-np` and `-c 8192`, which were a coincidence, then "two
 near-identical long lines", which 65 prompts could not make fire. The de-
 duplication and `_drain` are right on their own terms and stay either way.
 
+**One death has arrived since, and it was not the one wanted** (2026-09-05,
+docs/measured.md § 14q): `cublasGemmEx` returning "an unsupported value or
+parameter", minutes after the offline test suite exhausted the card's VRAM
+underneath the server. External memory pressure, not a prompt - so it is not
+the repro this entry is waiting for, and the capture worked exactly as
+designed. The hole that caused it is fixed in `dupes.chunk_sim`.
+
 **What to do instead is cheap and passive.** The capture is in place, so the
 next upstream death arrives with the stderr attached; keep the prompt that
 caused it. `attrs._ask` and `caption.llamaswap` both go through
