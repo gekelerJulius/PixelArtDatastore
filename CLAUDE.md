@@ -143,6 +143,12 @@ because every stage commits per row or per small batch.
   all built or read once by `pad browse` - so a reload in the browser re-serves
   the *old* view, and the change reads as one that did not work. It takes a
   second and every stage the server touches is read-only.
+* **A probe whose number is quoted lives in `probes/`; everything else is
+  `scratchpad/`, which is untracked.** measured.md cites the script that
+  produced each figure, so those scripts are the evidence and cannot sit in a
+  directory that is one `rm -rf` from gone - nine of them had already been
+  committed from `scratchpad/` by accident, and one citation
+  (`scratchpad/pick2.py`) had already been lost. `docs/` is prose only.
 * Imports of torch/transformers/scipy stay **inside** the function that needs
   them. `pad stats` must not pay 4 seconds to load torch.
 * **Facets are read through `image_facets`, never off `images` directly.**

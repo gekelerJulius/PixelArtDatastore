@@ -232,3 +232,16 @@ def test_bg_mask_agrees_with_the_slow_reference():
     packed, pcounts = np.unique(_as_uint32(flat), return_counts=True)
     assert (((a == colors[counts.argmax()]).all(-1))
             == (_as_uint32(flat) == packed[pcounts.argmax()]).reshape(64, 64)).all()
+
+def test_a_fixed_source_grid_cuts_evenly():
+    """`SOURCE_GRIDS` bypasses the gutter detector entirely, so the bands it
+    hands `split` are the only thing standing between 48k turnarounds and cells
+    cut off-centre. Even division, no gaps, no overlap."""
+    import numpy as np
+
+    rows, cols = groups.fixed_grid(np.zeros((128, 128, 4), np.uint8), 2, 2)
+    assert rows == [(0, 64), (64, 128)] and cols == [(0, 64), (64, 128)]
+    # odd sizes must still tile the whole image
+    rows, cols = groups.fixed_grid(np.zeros((25, 9, 4), np.uint8), 2, 3)
+    assert rows[0][0] == 0 and rows[-1][1] == 25 and cols[-1][1] == 9
+    assert all(a[1] == b[0] for a, b in zip(cols, cols[1:]))

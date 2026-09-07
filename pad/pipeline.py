@@ -127,6 +127,28 @@ def _stats(db, n):
     return sum(1 for _ in outliers.run(db, limit=n))
 
 
+def dither_pending():
+    """dither.PENDING - see neighbours_pending() below."""
+    from .dither import PENDING
+    return PENDING
+
+
+def _dither(db, n):
+    from . import dither
+    return sum(1 for _ in dither.run(db, limit=n))
+
+
+def aa_pending():
+    """aa.PENDING - see neighbours_pending() below."""
+    from .aa import PENDING
+    return PENDING
+
+
+def _aa(db, n):
+    from . import aa
+    return sum(1 for _ in aa.run(db, limit=n))
+
+
 def _sign(db, n):
     ids = variants.fill(db, limit=n)
     variants.attach(db, ids)
@@ -303,14 +325,28 @@ def _attrs(db, n):
 CPU, GPU = "cpu", "gpu"
 STAGES = [
     ("clean", CPU, "SELECT id FROM images WHERE clean_path IS NULL", _clean),
+    # `s.noise IS NOT NULL OR s.brightness IS NULL` and not bare existence: a
+    # new stats column leaves every old row pending until it is refilled, while
+    # an all-NULL failure row stays done. See outliers.run.
     ("stats", CPU, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM stats s WHERE s.image_id = i.id)", _stats),
+     " (SELECT 1 FROM stats s WHERE s.image_id = i.id"
+     "    AND (s.noise IS NOT NULL OR s.brightness IS NULL))", _stats),
     # 1.0ms an image of pure decode, and the cheapest thing that can save an
     # 0.96s one: a row is not offered to `attrs` until this has said whether it
     # is a recolour of something already answered. It is here rather than as a
     # manual `pad variants` pass because the scraper keeps arriving - a family
     # found once a quarter is a family that has already been paid for twice.
     ("sign", CPU, variants.PENDING, _sign),
+    # 8.6ms an image (116/s, one decode and one numpy pass), so it sits with the
+    # other cheap CPU work. It is a stage rather than a one-off pass because the
+    # deck it orders (`/label?q=dither`) has to keep working as the scraper
+    # arrives - an unscored row is invisible to the sub-deck, not merely late.
+    ("dither", CPU, dither_pending(), _dither),
+    # 9.6ms an image, and the same argument as `dither` above: it orders
+    # `/label?q=edges`, so an unscored row is invisible to that deck rather
+    # than late. Read small (aa.MAX_SIDE), so a sheet costs no more than a
+    # sprite.
+    ("aa", CPU, aa_pending(), _aa),
     ("embed-image", GPU,
      "SELECT id FROM images WHERE clean_path IS NOT NULL"
      " AND id NOT IN (SELECT image_id FROM emb_image)",

@@ -7,12 +7,12 @@ them: score the tag an image actually carries, and a tag stolen from another
 image, and take the AUC over the two populations. The stolen tag is a negative
 by construction, so the ranking costs no labelling session at all.
 
-docs/sam3probe.py is this harness applied to one model; here the scorer is an
+probes/sam3probe.py is this harness applied to one model; here the scorer is an
 argument, so SAM3's presence head (0.697), the SigLIP2 cosine (0.68-0.76) and
 the free cross-instrument vote sit in one table on the same rows.
 
 Do not read an operating point off it. A 1:1 true:false prior is not the tag
-stream's prior - that is what the 184 verdicts and entry 29 are for.
+stream's prior - that is what the verdicts `/label?q=tags` collects are for.
 """
 import json
 import os
@@ -73,7 +73,7 @@ def triples(db, n=200, source="opus", seed=0):
     """[(id, path, true_word, false_word)], the false word stolen from another row.
 
     `opus` draws the true word from the hand-written subject - the same draw
-    docs/sam3probe.py used with the same seed, so a scorer here is directly
+    probes/sam3probe.py used with the same seed, so a scorer here is directly
     comparable with § 14n's numbers. `tags` draws one tag per image from
     wd-tagger's own output instead: that is the population a verifier will
     actually run on, it is 845,423 rows rather than 866, and "true" there means
@@ -266,11 +266,11 @@ def cosine(db, rows, tower=None):
 def sam3(db, rows, path=None):
     """§ 14n's presence head, replayed from its stored scores rather than re-run.
 
-    21.4s an image on the E-cores; the run is in docs/sam3probe.json and the
+    21.4s an image on the E-cores; the run is in probes/sam3probe.json and the
     `opus` draw at seed 0 is the same one, so the pairs line up by id. Rows the
     probe never saw come back NaN and auc() drops them.
     """
-    p = path or os.path.join(os.path.dirname(__file__), "..", "docs", "sam3probe.json")
+    p = path or os.path.join(os.path.dirname(__file__), "..", "probes", "sam3probe.json")
     by = {(x["id"], x["true"]): x for x in json.load(open(p))["rows"]}
     def score(i, w, f):
         x = by.get((i, w))

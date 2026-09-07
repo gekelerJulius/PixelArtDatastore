@@ -38,8 +38,10 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | # | Stage | Lane | Pending when | Runner |
 |---|-------|------|--------------|--------|
 | 1 | `clean` | CPU | `clean_path IS NULL` | `clean.run` |
-| 2 | `stats` | CPU | cleaned, no `stats` row | `outliers.run` |
+| 2 | `stats` | CPU | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
 | 2b | `sign` | CPU | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
+| 2c | `dither` | CPU | cleaned, `stats.dither IS NULL` | `dither.run` |
+| 2d | `aa` | CPU | cleaned, `stats.aa IS NULL` | `aa.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
 | 5 | `embed-naflex` | GPU | cleaned, no `emb_naflex` vector | `embed.run_images("naflex")` |
@@ -54,8 +56,8 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 14 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 2b, 4 and the GPU lane 3, 5–14, at
-the same time. `sign` is numbered 2b rather than 3 because the numbers here are
+global sequence: the CPU lane works 1, 2, 2b, 2c, 2d, 4 and the GPU lane 3, 5–14,
+at the same time. `sign` is numbered 2b rather than 3 because the numbers here are
 cited from the prose below and from `docs/measured.md`; a stage inserted in the
 middle takes a letter, as the sections in that file do.
 
@@ -89,6 +91,21 @@ feed the outlier view, which turns each axis into a robust z-score
 until nothing looks odd) and sums the deviation past `MILD`. Deliberately not a
 max: mildly weird on eight axes deserves review as much as extreme on one.
 
+`noise` is the axis added last and the one that is not about the drawing: the
+median distance from a pixel to its own 3x3 median, which is **0 at the corpus
+p95 and 1 at the p99** because pixel art is flat between its edges. A grain or
+noise overlay reads 8 to 18, and until this existed those images landed in the
+outlier list on `n_colors` and `entropy` — which is what an ordinary painting
+scores too, so there was no way to tell "not pixel art" from "pixel art with
+something sprayed over it". Nine 192x192 windows rather than the frame: a
+single centre window misses an overlay that covers only part of a wide image.
+
+Note the pending predicate in the table above. `stats` is the one stage whose
+"done" is a *column* and not the existence of a row, because a new axis leaves
+every already-measured row pending until it is refilled; the all-NULL row that
+marks an unreadable image still counts as done, or it would starve every
+cheaper stage forever.
+
 ### 2b. `sign` — the two exact signatures, and the family they imply
 
 1.0ms an image of pure decode, and the cheapest thing in the pipeline that can
@@ -110,6 +127,21 @@ arriving, and an unsigned recolour is waved straight through to an 0.96s call by
 A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
 one colour is the same for every such image, and it grouped 79 unrelated tiles
 into one family before the guard existed.
+
+### 2c / 2d. `dither` and `aa` — the two SEEN attributes arithmetic can answer
+
+8.6ms and 9.6ms an image, one decode and one numpy pass each, so they sit with
+the other cheap CPU work. `dither.score` counts 2x2 checkerboards of two
+similar colours; `aa.score` counts pixels whose colour is a *mixture* of their
+two opposite neighbours - the exact complement, since dithering fakes an
+intermediate tone out of two pure pixels and anti-aliasing writes it directly.
+`stats.dither` is a purity instrument (0.761 [0.668, 0.844] over 8,122 rows at
+>= 0.056, docs/measured.md § 14at) and `stats.aa`'s useful tail is the negative
+one (`hard pixels` at 0.957 over coverage 0.30, § 14al).
+
+They are stages rather than one-off passes for the same reason `sign` is: each
+one orders a `/label` sub-deck, so a row the scraper adds and nothing has
+scored is *invisible* to that deck rather than merely late.
 
 ### 3. `embed-image` — SigLIP2 vectors
 

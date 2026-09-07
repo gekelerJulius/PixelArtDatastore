@@ -7,6 +7,7 @@ sources wrote the same words) and that undo leaves nothing behind — an
 irreversible label is worse than a missing one, since the whole point of the
 tool is a ruler nobody has to re-litigate.
 """
+import inspect
 import pytest
 
 from pad import bench, browse
@@ -216,3 +217,44 @@ def test_an_answered_image_waits_a_day_before_it_comes_back(store):
     store.commit()
     browse.label_queue.cache_clear()
     assert browse.label_queue("subject")[0] == it["id"]   # back in the draw
+
+
+def test_a_retired_deck_name_serves_the_subject_queue_not_a_silent_one():
+    """`?q=dither` outlived its sub-deck. An unrecognised name must land on a
+    named deck, never on a differently-drawn queue under the old label."""
+    assert browse.mode_of("attrs") == "attrs"
+    assert browse.mode_of("dither") == "subject"
+    assert browse.mode_of("") == "subject"
+
+
+def test_every_deck_has_a_link_and_every_link_is_a_deck():
+    """The nav bar and MODES are one list written twice; the four per-facet
+    links outlived their branches once already."""
+    import re
+    src = inspect.getsource(browse.label_view)
+    linked = {m or "subject" for m in re.findall(r'"/label(?:\?q=(\w+))?"', src)}
+    assert linked == set(browse.MODES), linked ^ set(browse.MODES)
+
+
+def test_the_facet_deck_spreads_over_its_axes(store):
+    """The deficit draw must not collapse onto one cell. A tiny store has one
+    source and one palette bucket, so this asserts the shape of the query - that
+    it runs, returns rows and orders them - rather than the balance itself,
+    which docs/measured.md § 14av measures on the corpus."""
+    # ids chosen to fall inside the draw's hash prefilter (browse.SLICE), which
+    # a three-row store otherwise misses entirely
+    for i in (5, 12, 19):
+        store.execute(
+            "INSERT INTO images(id, path, sha256, source, added_at, width, height,"
+            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+            f" bytes, phash, dhash, clean_path, shape_sha) VALUES ({i},"
+            f" '/y/{i}.png', 'h', 'src{i % 2}', 0, 32, 32, 1, 8, '[]', 0, 0,"
+            f" 'PNG', 1, 0, 0, '/y/{i}.png', 's{i}')")
+    store.executemany("INSERT OR REPLACE INTO stats(image_id, notpix, dither, aa)"
+                      " VALUES (?, -0.1, ?, ?)",
+                      [(i, 0.01 * i, 0.02 * i) for i, in
+                       store.execute("SELECT id FROM images")])
+    store.commit()
+    browse.label_queue.cache_clear()
+    ids = browse.label_queue("attrs")
+    assert ids and len(set(ids)) == len(ids)

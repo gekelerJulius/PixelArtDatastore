@@ -522,6 +522,15 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
             yield id_, out, None
 
 
+# Captioners to leave out of the merge, as a comma-separated `PAD_ATTRS_SKIP`.
+# An ablation knob, not a setting: 96.6% of the `merged` captions written so far
+# had no `qwen3-vl` source available while 846 of the 866 ruler subjects do, so
+# the merge's measured value is not known to transfer to the rows the stage is
+# actually running on. Dropping one source on the ruler is how that is asked
+# (docs/measured.md § 14ah): 6 minutes of card against a 62-hour booking.
+SKIP = [m for m in os.environ.get("PAD_ATTRS_SKIP", "").split(",") if m]
+
+
 def build_prompt(db, row, blind=False, fields=None):
     """The prompt `run` sends for one image. Module level so a measurement can
     build the real thing without a model behind it - what fraction of these
@@ -529,7 +538,8 @@ def build_prompt(db, row, blind=False, fields=None):
     (docs/measured.md § 14c)."""
     caps = db.execute(
         "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
-        " ('merged'" + (", 'dataset'" if blind else "") + ")"
+        " ('merged'" + (", 'dataset'" if blind else "")
+        + "".join(f", '{m}'" for m in SKIP) + ")"
         # the neighbour keywords are the one source with no look at this
         # image behind them, and on a 28-image sample about half of them
         # were wrong ("pixel art cherries" for boxing gloves, "kirby" for a

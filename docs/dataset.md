@@ -32,7 +32,16 @@ shape, and [TODO.md](../TODO.md) is how far along it is.
 
 * `captions` — every model's raw opinion kept, one row per (image, model).
 * `stats` — colour/structure measurements, `emb_iso`/`cap_iso` outlier scores,
-  and `notpix` (a ranking of how unlike pixel art an image looks, not a verdict).
+  `notpix` (a ranking of how unlike pixel art an image looks, not a verdict),
+  and the two attribute detectors `dither` and `aa`, which are rankings too:
+  each ships as precision at a coverage, never as a verdict on every row
+  (docs/measured.md § 14at, § 14al).
+* `attributes` — one row per (image, question) that a **person** answered in
+  `/label`: `facets.ASKED` is `viewpoint`, `outline`, `dither`, `edges`. This is
+  the answer key every instrument above is scored against, and a superseded
+  version of a question is renamed (`edges@v1`), never deleted.
+* `image_probes` — a learned column over stored vectors, per (image, attr), with
+  the confidence that lets it abstain. `outline` is written for 622,421 images.
 * `dupes` — exact / phash / embedding / text duplicate pairs, scored, not merged.
 * `emb_image` (SigLIP2), `emb_naflex` (search), `emb_text` (Qwen3 over captions).
 * `rejects` — everything filtered out, reversible with `pad restore`. Nothing is
@@ -124,11 +133,14 @@ artifacts.
 
 ## Scale and caveats
 
-**845,414 images from ~10 sources on 2026-09-05**, and 662,907 rows in
+**1,037,339 images from ~10 sources on 2026-09-07**, and 663,134 rows in
 `rejects` beside them (most of that one pass: `pad dupes --apply` retired
 508,922, of which 88,665 recolours have since been restored - TODO entry 16).
-The four largest sources are `hf:opengameart` 412,874, `reddit:PixelArt`
-253,285, `hf:lpc-4view` 56,590 and `reddit:IndieDev` 42,106. Licences are per
+The four largest sources are `hf:opengameart` 412,820, `reddit:PixelArt`
+253,234, `hf:lpc-4view` **248,798** and `reddit:IndieDev` 42,099. That third
+number is not a scrape: it was 56,590 until `groups.SOURCE_GRIDS` cut 48,032
+packed turnarounds into ~192,000 cells the sheet detector had been blind to
+(docs/measured.md § 14ag). Licences are per
 source and several are unknown (user uploads, image search) — see
 [sources.md](sources.md) before redistributing.
 

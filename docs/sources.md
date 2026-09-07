@@ -98,7 +98,8 @@ from the Academic Torrents per-subreddit pushshift dumps instead:
 Downloaded through the existing gluetun/qBittorrent container, so it comes over
 Mullvad. Add the magnet paused, wait for metadata, set every file to priority 0
 and only then re-enable the handful you want — otherwise the client starts on
-4 TB. `scratchpad/pick2.py` does exactly that against the qBittorrent API.
+4 TB. Doing that through the qBittorrent API is a ten-line script; the one used here
+lived in `scratchpad/` and was not kept.
 
 Then: `PAD_PROXY=http://127.0.0.1:8889 pad scrape reddit-dump --sub PixelArt --workers 16`
 

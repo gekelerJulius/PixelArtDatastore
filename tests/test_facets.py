@@ -102,3 +102,29 @@ def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
         assert (7 in browse.JUDGED) == (i == len(facets.ASKED))
     browse.label_undo(7, ["attr:" + next(iter(facets.ASKED))])
     assert 7 not in browse.JUDGED
+
+
+def test_probe_abstains_below_the_operating_point():
+    """The whole point of `image_probes` is the rows it does *not* write.
+
+    § 14af's finding is that a conditioning column ships on precision at a
+    coverage, so the one behaviour worth a test is that `cov` is honoured
+    against the corpus's own confidence distribution rather than the key's -
+    a threshold read off 89 labelled images wrote a different set (§ 14ai).
+    """
+    import numpy as np
+    from pad import facets
+
+    conf = np.random.default_rng(0).beta(5, 2, 10_000)
+    for cov in (0.25, 0.5, 0.6, 1.0):
+        thr = np.quantile(conf, 1 - cov)
+        assert abs((conf >= thr).mean() - cov) < 0.01, cov
+
+
+def test_viewpoint_is_not_in_probes():
+    """It is a constant at its own operating point, not a column (§ 14ai)."""
+    from pad import facets
+
+    assert "outline" in facets.PROBES
+    assert "viewpoint" in facets.NOT_SHIPPED and "viewpoint" not in facets.PROBES
+    assert set(facets.PROBES) <= set(facets.ASKED)

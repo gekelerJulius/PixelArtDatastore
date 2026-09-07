@@ -51,3 +51,35 @@ def test_measure_reads_what_it_says_it_reads(tmp):
     assert abs(m["dom_share"] - 0.5) < 1e-6, m       # two colours, equal shares
     assert abs(m["entropy"] - 1.0) < 1e-6, m         # ...so exactly one bit
     assert m["edge_density"] > 0 and m["hue_conc"] > 0.9, m
+
+
+def test_noise_separates_a_grain_overlay_from_a_busy_drawing(tmp):
+    """The axis has to fire on noise and stay silent on ordinary complexity.
+
+    `n_colors` and `entropy` cannot tell these two apart - both go up - which
+    is why images like 639583 sat in the outlier list with no axis naming the
+    reason. A 600x600 canvas so the nine sampling windows do not all overlap.
+    """
+    rng = np.random.default_rng(1)
+    art = np.zeros((600, 600, 4), np.uint8)
+    art[..., 3] = 255
+    # a busy drawing: many flat blocks, many colours, hard edges everywhere
+    for _ in range(400):
+        y, x = rng.integers(0, 580, 2)
+        art[y:y + 20, x:x + 20, :3] = rng.integers(0, 256, 3)
+
+    clean = tmp / "clean.png"
+    Image.fromarray(art).save(clean)
+    grainy = art.astype(np.int16)
+    grainy[..., :3] += rng.integers(-25, 26, (600, 600, 3))
+    noisy = tmp / "noisy.png"
+    Image.fromarray(np.clip(grainy, 0, 255).astype(np.uint8)).save(noisy)
+
+    flat, over = measure(clean), measure(noisy)
+    assert flat["noise"] == 0, flat["noise"]
+    # 5 here against a corpus p99 of 1; the real overlays read 8 to 18.
+    assert over["noise"] >= 4, over["noise"]
+    # ...and the axis that used to carry these images cannot: entropy is high
+    # for the clean drawing too, and only higher for the overlay. Ordering the
+    # outlier list by it puts a painting and a grain overlay in the same place.
+    assert over["entropy"] > flat["entropy"] > 3, (flat["entropy"], over["entropy"])

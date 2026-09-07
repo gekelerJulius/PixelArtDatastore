@@ -592,6 +592,24 @@ def cmd_bench(db, args):
         print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
 
 
+def add_probe(p):
+    p.add_argument("attrs", nargs="?",
+                   help="comma-separated; default is every facets.PROBES key")
+    p.add_argument("--cov", type=float,
+                   help="override the coverage; default is facets.COVERAGE")
+    p.add_argument("--dry", action="store_true",
+                   help="fit and score, print the operating point, write nothing")
+
+
+def cmd_probe(db, args):
+    """Write the SEEN attributes a linear probe can answer off stored vectors."""
+    from . import facets
+
+    for attr in (args.attrs or ",".join(facets.PROBES)).split(","):
+        for line in facets.probe(db, attr, cov=args.cov, dry=args.dry):
+            print(line, flush=True)
+
+
 def add_verify(p):
     p.add_argument("scorers", nargs="?", default="agree,cosine,sam3",
                    help="comma-separated, from verify.SCORERS")
@@ -832,6 +850,7 @@ COMMANDS = {
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
     "bench":    (cmd_bench, add_bench),
+    "probe":    (cmd_probe, add_probe),
     "verify":   (cmd_verify, add_verify),
     "finetune": (cmd_finetune, add_finetune),
     "search":   (cmd_search, add_search),

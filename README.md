@@ -21,14 +21,15 @@ pixilart, image search — see [docs/sources.md](docs/sources.md)). Each one the
 walks a fixed sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → sign → embed-image → split → embed-naflex
-       → notpix → caption-florence2 → caption-wd-tagger → align → embed-text
-       → artist-focus → neighbours → attrs → caption-joycaption
+scrape → ingest → clean → stats → sign → dither → aa → embed-image → split
+       → embed-naflex → notpix → caption-florence2 → caption-wd-tagger → align
+       → embed-text → artist-focus → neighbours → attrs → caption-joycaption
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
 grid, `sign` hashes each image twice so a recolour of a drawing is provably the
-same drawing, `caption` runs two models and a tagger, `align` scores every caption
+same drawing, `dither` and `aa` answer two of the four SEEN attributes in
+arithmetic instead of asking a model, `caption` runs two models and a tagger, `align` scores every caption
 against the image itself, `focus` keeps only the part of the artist's post that
 is about the picture, `neighbours` asks the nearest images' artists when no
 caption is grounded, and `attrs` reconciles the lot into the conditioning facets
@@ -58,6 +59,8 @@ to be too aggressive is otherwise unrecoverable.
 | `pad/pipeline.py` | The scheduler: stage list, priorities, the two lanes |
 | `pad/ingest.py` | The only way a row enters or leaves `images` |
 | `pad/features.py` | Deterministic features — everything knowable without a model |
+| `pad/dither.py`, `pad/aa.py` | The two hand-written attribute detectors: 2x2 checkerboards, and pixels that are a mixture of their neighbours |
+| `pad/facets.py` | What is recorded per image, sorted by who can answer it: MEASURED (arithmetic), SEEN (a person, in `/label`), SAID (the caption) |
 | `pad/clean.py` | Undo lossy compression, recover the native pixel grid |
 | `pad/groups.py` | Sprite-sheet detection and cutting; animation and variant groups |
 | `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors |
@@ -93,7 +96,7 @@ Further reading, all short:
   rules that cost a wrong conclusion each. Read this before trusting a model.
 * **[docs/model-research.md](docs/model-research.md)** — the outside survey the
   model choices came from. Superseded wherever measured.md disagrees.
-* **[docs/proposal_verification_idea.md](docs/proposal_verification_idea.md)** —
+* **[docs/verification.md](docs/verification.md)** —
   the propose-then-verify design the caption stages are built around, and which
   half of it the measurements killed.
 * **[docs/dataset.md](docs/dataset.md)** — what a finished row looks like: every
@@ -103,6 +106,10 @@ Further reading, all short:
 * **[docs/dependency-audit.md](docs/dependency-audit.md)** — a closed record of
   where hand-rolled code was benchmarked against a library, and which four
   swaps were adopted.
+* **[probes/](probes/)** — the one-off scripts that produced measured.md's
+  numbers, kept with the result files they wrote. A probe lands here once its
+  number is quoted somewhere; anything still being run lives in `scratchpad/`,
+  which is not tracked.
 
 ## Common tasks
 

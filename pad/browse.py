@@ -704,7 +704,7 @@ class H(BaseHTTPRequestHandler):
                 skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
                 items = (label_details([int(only)]) if only.isdigit() else
                          label_items(int((args.get("n") or ["10"])[0]), skip,
-                                     (args.get("q") or ["subject"])[0])
+                                     mode_of((args.get("q") or [""])[0]))
                          if parts[1] == "queue.json" else label_stats())
                 return self._send(json.dumps(items).encode(), "application/json")
             if parts[0] == "pairs" and len(parts) > 1:
@@ -747,7 +747,7 @@ class H(BaseHTTPRequestHandler):
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
                                 "rejects", "dupes", "pairs", "i", "static"):
                 return self.send_error(404)
-            body = (label_view((args.get("q") or ["subject"])[0])
+            body = (label_view(mode_of((args.get("q") or [""])[0]))
                     if parts[0] == "label" else
                     pairs_view(args) if parts[0] == "pairs" else
                     outlier_view(args) if parts[0] == "outliers" else
@@ -1246,6 +1246,40 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 PROPOSERS = ["title", "dataset", "qwen3-vl", "merged", "joycaption",
              "wd-tagger", "florence2"]
 QUEUE_N = 400
+# Every deck this view can serve. Anything else in `?q=` is the subject deck:
+# `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
+# silently served a differently-drawn queue under the old name.
+MODES = ("subject", "members", "attrs", "tags", "notpix")
+
+# The facet deck's stratification. A row sits in one cell per axis; the cell's
+# entitlement is its quota share of the deck and its spend is the answers
+# already in it, so `spend / entitlement` summed over the axes is how starved
+# this row's neighbourhood is. Smallest first (docs/measured.md § 14av).
+#
+# Two quota rules, because the axes answer different questions. **Provenance
+# axes get sqrt of the candidate count**: opengameart's 390k rows stay ahead of
+# r/blender's 110 without taking 40% of every deck, which is what a corpus-level
+# prevalence needs and what round-robin over `source` got wrong by a factor of
+# six on `outline` (§ 14au). **Score and probe axes get a flat quota**: those
+# cells exist to resolve P(answer | score), and a bin holding a million rows is
+# no more informative there than one holding four hundred (§ 14aq).
+#
+# A NULL cell is never a free ride. Every expression names a cell for every row
+# - 'ditherz' for "the detector scored zero", 'p?' for "no probe" - because a
+# missing axis would otherwise subtract a term and make the row cheaper: 214 of
+# 400 cards came back scoreless on the cut that used NULL.
+BIN = ("CASE WHEN st.{c} > 0 THEN '{c}' || max(0, min(15,"
+       " cast((log10(st.{c}) + 4) * 4 AS int))) ELSE '{c}z' END")
+AXES = (("src", "coalesce(i.source, '?')", "sqrt"),
+        ("pal", "'c' || min(15, cast(log2(max(2, coalesce(i.true_colors,"
+                " i.n_colors, 2))) AS int))", "sqrt"),
+        ("bdi", BIN.format(c="dither"), "flat"),
+        ("baa", BIN.format(c="aa"), "flat"),
+        ("prb", "coalesce('p' || cast(pr.conf * 10 AS int), 'p?')", "flat"))
+# The hash prefilter. The draw only ever serves QUEUE_N rows and orders by the
+# same hash inside a cell anyway, so taking a fifth of the corpus costs nothing
+# and is 5x off the five window sorts: 3.8s against 19s.
+SLICE = 200000
 # ids with nothing left to ask about, answered in this process. label_queue()
 # is one 1.5M-row scan, so it is cached for the process and this is what keeps
 # the cached list honest. It is *not* "answered once": a card settles one
@@ -1262,7 +1296,7 @@ JUDGED = set()
 NOTPIX_QUEUE = 0.0
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=8)   # one entry per queue in the switch below
 def label_queue(mode="subject"):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
@@ -1293,6 +1327,11 @@ def label_queue(mode="subject"):
     collects pools with everything else entry 14 gathers; all it changes is
     where the labels land.
 
+    mode="attrs" is not that draw at all: it is the facet answer key, drawn by
+    the AXES deficit above, and everything it writes is a stratum row. It used
+    to be five decks - the § 2c one plus `?q=<facet>` plus two score-first
+    sub-decks - and they are one query now.
+
     mode="notpix" is the other queue: worst-scoring first from `stats.notpix`,
     for entry 13. Deliberately *not* the § 2c draw - it is a different question
     ("is this pixel art at all", one `n` keystroke) asked of a deliberately
@@ -1301,33 +1340,98 @@ def label_queue(mode="subject"):
     nothing in this queue is arguing about a caption.
     """
     if mode == "attrs":
-        # The SEEN attributes' answer key (facets.ASKED). Same § 2c hash draw as
-        # the subject ruler, so what is collected here pools with everything
-        # else rather than forming a second sample with its own weighting - but
-        # three exclusions the ruler does not need:
-        #   whole sheets, because a contact sheet has no viewpoint of its own
-        #     and is provenance rather than a training unit;
-        #   known non-pixel-art, which nothing here is arguing about;
-        #   family members, because a recolour inherits its representative's
-        #     answers exactly the way `variants.SHARED` already works - one
-        #     label covering a family is the cheapest label there is.
-        # round-robin over source, like the ruler: `hf:opengameart` is 412,833
-        # of 845,330 rows and a plain hash draw is a survey of opengameart with
-        # a rounding error attached.
+        # The SEEN attributes' answer key (facets.ASKED), drawn by the deficit
+        # over AXES above rather than by the § 2c hash. The hash draw is still
+        # in here - it is the within-cell order - but the cells decide what gets
+        # asked, because the § 2c draw is round-robin over `source` and that
+        # spent 87% of the corpus's entitlement on 13% of it (§ 14au).
+        #
+        # **Every label this deck writes is a stratum row.** So was every label
+        # the score-first and balanced sub-decks wrote; what changes is that
+        # there is no unstratified deck left to pool with, and a corpus number
+        # off these answers is the per-cell rate reweighted by the corpus
+        # histogram, never the raw count. All five axes are stored columns, so
+        # the stratum stays exactly reconstructible - that is the whole reason
+        # the draw is allowed to be this opinionated.
+        #
+        # The four facets share one draw and one set of cells: the card asks
+        # every question the image still lacks, because the cost of a label is
+        # the decode and the look and not the keystroke, so their coverage moves
+        # together and a per-attribute axis would buy resolution nothing spends.
+        #
+        # Three exclusions the subject ruler does not need: whole sheets, which
+        # are provenance rather than a training unit and have no viewpoint of
+        # their own; known non-pixel-art, which nothing here is arguing about;
+        # and family members, because a recolour inherits its representative's
+        # answers the way `variants.SHARED` already works.
+        #
+        # `notpix < 0` is the bottom 90% of that score: "anti-aliased" is
+        # trivially true of a photograph, and 5 of the 12 first anti-aliased
+        # answers were >20k colours. The gate takes 14% -> 5% unclear on `edges`
+        # for 18% of the rows, and is deliberately not the is_pixel_art verdict,
+        # which exists for 75 images.
+        cols = ", ".join(f"{e} {k}" for k, e, _ in AXES)
+        frm = ("  FROM images i LEFT JOIN stats st ON st.image_id = i.id"
+               "  LEFT JOIN image_probes pr ON pr.image_id = i.id"
+               "   AND pr.attr = 'outline'")
+        cand = (
+            f"SELECT i.id id, {cols}{frm}"
+            "  LEFT JOIN (SELECT image_id, count(*) n FROM attributes"
+            f"              WHERE attr IN ({facets.ask_sql()}) GROUP BY 1) a"
+            "         ON a.image_id = i.id"
+            " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
+            "   AND coalesce(st.notpix, 1) < 0.0"
+            f"  AND {variants.not_inherited('i')}"
+            f"  AND coalesce(a.n, 0) < {len(facets.ASKED)}"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
+        lab = (f"SELECT i.id id, {cols}{frm}"
+               "  JOIN attributes a ON a.image_id = i.id"
+               f" WHERE a.attr IN ({facets.ask_sql()}) AND a.value <> 'unclear'")
+        # MATERIALIZED is load-bearing: `cand` is referenced sixteen times and
+        # sqlite re-runs the whole scan for each reference without it, which is
+        # 3.8s against minutes.
+        cte = [f"cand AS MATERIALIZED ({cand})", f"lab AS MATERIALIZED ({lab})"]
+        for k, _, w in AXES:
+            e = "sqrt(count(*))" if w == "sqrt" else "1.0"
+            cte += [f"q_{k} AS (SELECT {k} c, {e} e FROM cand GROUP BY 1)",
+                    f"t_{k} AS (SELECT sum(e) s FROM q_{k})",
+                    f"l_{k} AS (SELECT {k} c, count(*) n FROM lab GROUP BY 1)"]
+        # `+ row_number()` is what keeps a cell level *within* one deck: on the
+        # stored count alone every empty cell ties and the hash then serves them
+        # in proportion to cell size, which is the unbiased draw again with
+        # extra steps.
+        need = " + ".join(
+            f"(coalesce(l_{k}.n, 0) + row_number() OVER (PARTITION BY c.{k}"
+            f"   ORDER BY (c.id * 2654435761) % 1000003)) * t_{k}.s / q_{k}.e"
+            for k, _, _ in AXES)
+        joins = "".join(f" JOIN q_{k} ON q_{k}.c = c.{k} JOIN t_{k}"
+                        f" LEFT JOIN l_{k} ON l_{k}.c = c.{k}" for k, _, _ in AXES)
         return [r[0] for r in q(
-            "WITH cand AS ("
-            "  SELECT i.id, ROW_NUMBER() OVER (PARTITION BY i.source"
-            "           ORDER BY (i.id * 2654435761) % 1000003) rn"
-            "    FROM images i"
-            "    LEFT JOIN (SELECT image_id, count(*) n FROM attributes GROUP BY 1)"
-            "           a ON a.image_id = i.id"
-            "   WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
-            f"    AND {variants.not_inherited('i')}"
-            "     AND coalesce(a.n, 0) < ?1"
-            "     AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
-            "                      AND v.model = 'is_pixel_art' AND v.ok = 0))"
-            " SELECT id FROM cand ORDER BY rn, id LIMIT ?2",
-            (len(facets.ASKED), QUEUE_N))]
+            "SELECT id FROM (WITH " + ", ".join(cte)
+            + f" SELECT id, {need} k FROM cand c{joins}) ORDER BY k LIMIT ?",
+            (QUEUE_N,))]
+    if mode == "tags":
+        # the tag count is read out of wd-tagger's own comma list rather than
+        # from a table of tags, because there is no such table: the chips have
+        # always split that one caption. Comparing it against the `tag:%`
+        # verdict count is what "has a tag left to judge" means, and it is a
+        # scalar per row instead of a split-and-compare in Python over 400 rows.
+        return [r[0] for r in q(
+            "WITH t AS (SELECT image_id, length(x) - length(replace(x, ',', '')) + 1 n"
+            "             FROM (SELECT image_id, trim(text, ' ,') x FROM captions"
+            "                    WHERE model = 'wd-tagger') WHERE x <> '')"
+            " SELECT i.id FROM images i JOIN t ON t.image_id = i.id"
+            " WHERE i.clean_path IS NOT NULL"
+            "   AND (SELECT count(*) FROM verdicts v WHERE v.image_id = i.id"
+            "         AND v.model LIKE 'tag:%') < t.n"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            # the same § 2c draw as every other queue here, so per-tag precision
+            # measured from this deck pools with the 450 verdicts entry 14's
+            # labelling already produced as a side effect.
+            " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -1371,6 +1475,15 @@ def label_queue(mode="subject"):
         # is a fresh look rather than the same card again.
         " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?2",
         (time.time() - 86400, QUEUE_N))]
+
+
+def mode_of(q):
+    """A `?q=` value as a deck name, defaulting to the subject queue. Unknown
+    names are not 404s and not their own deck: `?q=dither` outlived its sub-deck
+    and went on serving a differently-drawn queue under a name nothing here
+    recognised. Takes the string rather than `args` so it stays out of the
+    reachability walk, which reads every function taking `args` as a view."""
+    return q if q in MODES else "subject"
 
 
 def label_items(n=10, skip=(), mode="subject"):
@@ -1474,8 +1587,15 @@ def label_save(d):
             # cache, and hands back the same twelve answered images forever: the
             # deck reads "queue empty" after about one image's worth of cards,
             # with 400k left to ask about.
-            done = db.execute("SELECT count(*) FROM attributes WHERE image_id=?",
-                              (id_,)).fetchone()[0] >= len(facets.ASKED)
+            # the facet deck asks every question the image lacks, so its card
+            # is done only when all of them are answered. When a deck asked one
+            # attribute this had to be special-cased or the 400-id cached queue
+            # handed the same twelve images back forever - the bug the comment
+            # above is about, arriving by another door.
+            done = db.execute(
+                "SELECT count(*) FROM attributes WHERE image_id=?"
+                f" AND attr IN ({facets.ask_sql()})",
+                (id_,)).fetchone()[0] >= len(facets.ASKED)
             JUDGED.add(id_) if done else JUDGED.discard(id_)
             return True
         if d.get("mode") == "notpix":
@@ -1522,6 +1642,18 @@ def label_save(d):
             "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?1"
             "                 AND model = 'gt-human'))",
             (id_,)).fetchone()[0]
+        # the tags deck writes no caption verdict, so `done` above is false for
+        # every one of its cards. Its own predicate is the one label_queue()
+        # selects on - no tag left unjudged - and without it the 400-id cache
+        # never sees the list run short. See the attribute branch above for the
+        # shape of that bug.
+        if d.get("mode") == "tags":
+            done = (db.execute(
+                "SELECT (SELECT length(trim(text, ' ,'))"
+                "         - length(replace(trim(text, ' ,'), ',', '')) + 1"
+                "         FROM captions WHERE image_id=?1 AND model='wd-tagger')"
+                "       - (SELECT count(*) FROM verdicts WHERE image_id=?1"
+                "           AND model LIKE 'tag:%')", (id_,)).fetchone()[0] or 0) <= 0
         JUDGED.add(id_) if (done or d.get("mode") == "notpix") else JUDGED.discard(id_)
         return True
 
@@ -1598,6 +1730,20 @@ const $ = s => document.querySelector(s);
 // the original, and reaching it used to mean editing the url.
 let useClean = true;
 const shotSrc = it => '/f/' + it.id + (useClean ? '?clean=1' : '');
+// #shot is a div with a background, not an <img>, and that is the whole fix for
+// the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
+// element itself and honours neither `contextmenu` preventDefault nor
+// `-webkit-touch-callout`, so it opened over the loupe every time. A background
+// has no such affordance on any browser. The `<img>` survives off-screen, to
+// prefetch and to report the natural size `drawn()` needs.
+const CHK = 'repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%)';
+let nat = { w: 1, h: 1 };
+const shotImg = new Image();
+shotImg.onload = () => { nat = { w: shotImg.naturalWidth, h: shotImg.naturalHeight }; };
+function setShot(src) {
+  shotImg.src = src || '';
+  $('#shot').style.backgroundImage = (src ? 'url("' + src + '"), ' : 'none, ') + CHK;
+}
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
                      clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
@@ -1618,6 +1764,12 @@ function questions(it) {
   if (QMODE === 'attrs')
     return shuffle(Object.keys(ASKED).filter(a => !(a in it.attrs)))
              .map(a => ({ it: it, kind: 'attr', attr: a }));
+  // the tags deck asks tags and nothing else: it is a different draw from the
+  // subject ruler (no three-caption requirement), so a caption verdict
+  // collected here would not pool with it.
+  if (QMODE === 'tags')
+    return it.tags.filter(t => !('tag:' + t in a))
+             .map(t => ({ it: it, kind: 'tag', t: t }));
   // the fourth question, and the only one that is typed: every proposal about
   // this image has been called wrong, so nothing on it says what it is. It is
   // asked *after* the caption cards, never instead of them - a subject typed
@@ -1647,7 +1799,12 @@ async function fill() {
   // - but only once `later` is genuinely backed up. Splicing them in eagerly
   // put the same image back four or five cards on, which reads as a queue
   // stuck on one image however different the question is.
-  while (later.length > 40)
+  // ...or whenever Q has run short, whatever `later` holds. With four cards an
+  // image, twelve images is 12 in Q and 36 in `later` - under the 40 - so the
+  // deck used to read "queue empty" with 36 cards parked and only a reload got
+  // them back. `have` keeps fill() from fetching those images again, so nothing
+  // else was ever going to move them.
+  while (later.length && (later.length > 40 || Q.length < 4))
     Q.splice(1 + Math.floor(Math.random() * Q.length), 0,
              later.splice(Math.floor(Math.random() * later.length), 1)[0]);
   // render() is what reads Q[0], and commit() calls it *before* awaiting the
@@ -1677,7 +1834,7 @@ function render() {
   $('#write').hidden = !cur || cur.kind !== 'subject';
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
   if (!cur) {
-    $('#shot').removeAttribute('src');
+    setShot(null);
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
@@ -1687,7 +1844,7 @@ function render() {
     return;
   }
   const a = ASK[cur.kind](cur);
-  $('#shot').src = shotSrc(cur.it);
+  setShot(shotSrc(cur.it));
   $('#meta').innerHTML = '<a href="/i/' + cur.it.id + '" target="_blank">#' + cur.it.id
     + '</a> &middot; ' + cur.it.source + ' &middot; ' + cur.it.size;
   $('#ask').innerHTML = '<div class="chiplab">' + a[0] + '</div>'
@@ -1735,8 +1892,11 @@ async function commit(ans) {
   if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
   if (cur.kind === 'subject' && !(ans = ans.trim()))
     return toast('type what it is — that is the whole card');
-  const c = cur;
-  last = { id: c.it.id, models: written(c) };
+  const c = cur, was = { medium: c.it.medium, gt: c.it.gt };
+  // the card itself, not just its id: undo used to re-ask `questions()`, which
+  // shuffles, so correcting an attribute handed back a *different* attribute of
+  // the same image and the wrong answer stayed written.
+  last = { id: c.it.id, models: written(c), card: c, was: was };
   written(c).forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
@@ -1804,12 +1964,15 @@ const ACT = {
   },
   undo: () => {
     if (!last) return toast('nothing to undo');
-    const u = last; last = null;
-    fetch('/label/undo', { method: 'POST', body: JSON.stringify(u) })
+    const u = last, c = last.card; last = null;
+    fetch('/label/undo', { method: 'POST',
+                           body: JSON.stringify({ id: u.id, models: u.models }) })
       .then(() => { toast('undone'); sess = Math.max(0, sess - 1); streak = 0;
                     bar(); tally(); });
-    fetch('/label/queue.json?n=1&q=' + QMODE + '&only=' + u.id).then(r => r.json())
-      .then(it => { if (it[0]) Q.unshift(...questions(it[0]).slice(0, 1)); render(); });
+    u.models.forEach(m => { delete c.it.answered[m]; });
+    if (c.kind === 'attr') delete c.it.attrs[c.attr];
+    c.it.medium = u.was.medium; c.it.gt = u.was.gt;
+    Q.unshift(c); render();
   },
 };
 
@@ -1819,7 +1982,7 @@ document.addEventListener('click', e => {
     useClean = w2.dataset.src === 'clean';
     document.querySelectorAll('#which [data-src]').forEach(
       x => x.classList.toggle('on', x === w2));
-    if (cur) $('#shot').src = shotSrc(cur.it);
+    if (cur) setShot(shotSrc(cur.it));
     return;
   }
   const b = e.target.closest('[data-act]');
@@ -1859,27 +2022,90 @@ function slide(dx) {
   ghost.style.opacity = Math.min(1, Math.abs(dx) / 90);
 }
 
+// A long press is the only gesture the deck had left: horizontal is yes/no,
+// vertical is the page, and a tap is nothing. So it magnifies. The loupe rides
+// above the finger, because the pixels being judged are the ones the finger is
+// covering, and it tracks the finger until the touch ends - one gesture in and
+// out, no zoom state to undo before the next card.
+const loupe = $('#loupe'), ZOOM = 5, R = 84, LIFT = 76, HOLD = 280;
+let hold = null, mag = false;
+
+// #shot's background is `contain`, so the element's box is not the image's
+// box. Mapping through the natural size is what keeps the loupe on the pixel
+// touched - the same arithmetic `contain` does, run backwards.
+function drawn() {
+  const b = $('#shot').getBoundingClientRect();
+  const s = Math.min(b.width / nat.w, b.height / nat.h);
+  const w = nat.w * s, h = nat.h * s;
+  return { x: b.x + (b.width - w) / 2, y: b.y + (b.height - h) / 2, w: w, h: h };
+}
+
+function magnify(cx, cy) {
+  if (!shotImg.complete || !shotImg.naturalWidth) return;
+  const d = drawn(), p = pane.getBoundingClientRect();
+  const px = R - (cx - d.x) * ZOOM, py = R - (cy - d.y) * ZOOM;
+  loupe.style.backgroundImage = 'url("' + shotImg.src + '"), ' + CHK;
+  loupe.style.backgroundSize = (d.w * ZOOM) + 'px ' + (d.h * ZOOM) + 'px, 24px 24px';
+  loupe.style.backgroundPosition = px + 'px ' + py + 'px, 0 0';
+  const top = cy - p.y - R - LIFT;
+  loupe.style.left = Math.max(0, Math.min(p.width - 2 * R, cx - p.x - R)) + 'px';
+  // near the top of the pane there is no room above the finger, so it flips
+  // under it rather than being clipped off the card.
+  loupe.style.top = (top < 0 ? cy - p.y + LIFT - R : top) + 'px';
+  loupe.classList.add('on');
+  mag = true;
+}
+
+const unmagnify = () => { clearTimeout(hold); loupe.classList.remove('on'); mag = false; };
+
 pane.addEventListener('touchstart', e => {
-  if (!isYesNo(cur)) return;                 // those questions have no yes
-  sx = e.touches[0].clientX; sy = e.touches[0].clientY; live = true;
+  if (e.touches.length > 1) { live = false; unmagnify(); return; }  // a pinch
+  sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+  const x = sx, y = sy;
+  hold = setTimeout(() => { live = false; slide(0); magnify(x, y); }, HOLD);
+  live = isYesNo(cur);                       // those questions have no yes
 }, { passive: true });
 
 pane.addEventListener('touchmove', e => {
-  if (!live) return;
+  if (mag) { e.preventDefault(); magnify(e.touches[0].clientX, e.touches[0].clientY); return; }
   const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+  if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(hold);   // a drag, not a hold
+  if (!live) return;
   if (Math.abs(dy) > Math.abs(dx)) { live = false; slide(0); return; }  // a scroll
   e.preventDefault();
   slide(dx);
 }, { passive: false });
 
 pane.addEventListener('touchend', e => {
-  if (!live) return;
+  const was = mag;
+  unmagnify();
+  if (!live || was) { live = false; return; }
   live = false;
   const dx = e.changedTouches[0].clientX - sx;
   slide(0);
   if (dx > THROW) ACT.yes();
   else if (dx < -THROW) ACT.no();
 }, { passive: true });
+pane.addEventListener('touchcancel', unmagnify, { passive: true });
+// the long press belongs to the loupe. Without this Android opens its image
+// menu over the loupe the instant it appears, and iOS the callout sheet.
+pane.addEventListener('contextmenu', e => e.preventDefault());
+
+// Desktop keeps the same gesture rather than a second one: hold the mouse down.
+pane.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') return;
+  hold = setTimeout(() => magnify(e.clientX, e.clientY), HOLD);
+});
+pane.addEventListener('pointermove', e => {
+  if (mag) magnify(e.clientX, e.clientY);
+});
+addEventListener('pointerup', unmagnify);
+
+// discoverable once, then never again - the hint is only true on a phone.
+if (matchMedia('(hover: none)').matches && !localStorage.loupeSeen) {
+  setTimeout(() => toast('hold the image to magnify'), 900);
+  localStorage.loupeSeen = 1;
+}
 
 fill().then(() => { render(); bar(); tally(); });
 """
@@ -1924,16 +2150,17 @@ def label_view(mode="subject"):
         for u, n in (("/label", "subject ruler"),
                      ("/label?q=attrs", "attributes"),
                      ("/label?q=members", "recolour members"),
+                     ("/label?q=tags", "tags"),
                      ("/label?q=notpix", "is it pixel art?")))
     body = f"""<div class="filters">
-  <span class="f"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f wide"><span>queue</span><span class="seg scroll">{queues}</span></span>
   <span class="f"><span>showing</span><span class="seg" id="which">
     <button data-src="clean" class="on">cleaned</button>
     <button data-src="orig">original file</button></span></span>
   <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
 </div>
 <div class="lab">
-  <div class="pane" id="pane"><img id="shot"><div id="ghost"></div></div>
+  <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
   <div class="side" id="side">
     <div class="sub" id="meta"></div>
     <div id="ask"></div>

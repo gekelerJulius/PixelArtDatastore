@@ -168,6 +168,21 @@ button.icon, a.icon, .btn {
 .seg .on, .seg a.on { background: var(--accent); color: var(--accent-ink);
                       font-weight: 600; }
 
+/* six queues never fit a phone's bar, and a squashed strip shows three
+   characters of each. The strip scrolls instead and fades at its right edge -
+   the same swipe affordance as .tabs, for the same reason. */
+.seg.scroll { display: flex; max-width: 100%; overflow-x: auto;
+              scrollbar-width: none; }
+.seg.scroll::-webkit-scrollbar { display: none; }
+.seg.scroll a { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 600px) {
+  .filters .f.wide { flex: 1 1 100%; }
+  .seg.scroll { mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+       -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
+  /* a thumb, not a mouse: same 34px floor as .chips .chip */
+  .seg.scroll a { padding: 9px 13px; font-size: .88rem; min-height: 34px; }
+}
+
 /* ------------------------------------------------------------- the grid */
 .grid { display: grid; gap: 8px; margin-top: 12px;
         grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
@@ -312,14 +327,37 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 
 /* ============================================================ /label ==== */
 .lab { display: flex; gap: 22px; align-items: flex-start; margin-top: 10px; }
-.pane { flex: 0 0 auto; text-align: center; position: relative; touch-action: pan-y; }
+.pane { flex: 0 0 auto; text-align: center; position: relative;
+  /* pinch-zoom stays on as the fallback the browser gives for free; pan-y is
+     what leaves the yes/no drag a horizontal gesture only. */
+  touch-action: pan-y pinch-zoom; }
 /* width/height, not max-*: the subject is a 24px sprite as often as a 512px
    one, and constraining only the maximum showed the small ones at 24 physical
-   pixels - unreadable, and the whole job is reading them. object-fit keeps the
-   aspect, image-rendering keeps the pixels. */
-#shot { width: min(50vw, 720px); height: 72vh; object-fit: contain;
-  image-rendering: pixelated; border-radius: var(--r);
-  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
+   pixels - unreadable, and the whole job is reading them. `contain` keeps the
+   aspect, image-rendering keeps the pixels.
+
+   A div with a background, not an <img>: the long press belongs to the loupe,
+   and Android Firefox attaches its long-tap image menu to the element itself -
+   it honours neither `contextmenu` preventDefault nor `-webkit-touch-callout`,
+   so the menu covered the loupe the moment it appeared. A background has no
+   such affordance anywhere. The two layers are the image and the alpha
+   checker, and LABEL_JS sets both because assigning one replaces the list. */
+#shot { width: min(50vw, 720px); height: 72vh; border-radius: var(--r);
+  image-rendering: pixelated;
+  background-repeat: no-repeat, repeat;
+  background-size: contain, 24px 24px;
+  background-position: center, 0 0;
+  background-image: none, repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%);
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* The loupe: background-image + `pixelated`, not a canvas. The magnified
+   thing is the file the <img> already decoded, so the browser scales it for
+   nothing, and a 24px sprite at 5x is the whole reason this exists. The
+   checker is the second layer because most of this corpus has alpha. */
+#loupe { position: absolute; width: 168px; height: 168px; border-radius: 50%;
+  border: 2px solid var(--line); box-shadow: 0 6px 22px #0008;
+  background-repeat: no-repeat; image-rendering: pixelated;
+  pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 9; }
+#loupe.on { opacity: 1; }
 #ghost { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; font: bold 84px system-ui; opacity: 0;
   pointer-events: none; text-shadow: 0 2px 14px #000; }

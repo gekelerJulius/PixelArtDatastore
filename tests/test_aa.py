@@ -1,0 +1,47 @@
+"""The anti-aliasing score, on images built here rather than drawn from the store."""
+import numpy as np
+from PIL import Image
+
+from pad import aa, dither
+
+
+def _png(tmp, arr, name):
+    Image.fromarray(arr.astype(np.uint8)).save(tmp / name)
+    return str(tmp / name)
+
+
+def _ramp():
+    """A hard vertical edge softened by *one* column of the average.
+
+    One column, not a gradient of four: a pixel whose two opposite neighbours
+    are the same colour has no segment to sit on, so a wide ramp scores zero
+    here and an anti-aliased edge does not. That is the feature, not a bug.
+    """
+    a = np.zeros((64, 64, 3), np.uint8)
+    a[:, :32] = 20
+    a[:, 32] = 128
+    a[:, 33:] = 236
+    return a
+
+
+def test_a_blended_edge_scores_and_a_hard_one_does_not(tmp_path):
+    # one blended column of the 62 with two opposite neighbours
+    assert aa.score(_png(tmp_path, _ramp(), "aa.png")) == 1 / 62
+    hard = np.zeros((64, 64, 3), np.uint8)
+    hard[:, 32:] = 236
+    assert aa.score(_png(tmp_path, hard, "hard.png")) == 0.0
+
+
+def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
+    """The two footprints are opposites: alternating *pure* pixels, so no pixel
+    is ever between its two neighbours - that is the whole distinction."""
+    y, x = np.mgrid[:64, :64]
+    img = np.where(((x + y) % 2)[..., None], [40, 60, 90], [70, 90, 120])
+    p = _png(tmp_path, img, "d.png")
+    assert dither.score(p) > 0.9
+    assert aa.score(p) < 0.01
+
+
+def test_a_failed_decode_leaves_the_pending_set(tmp_path):
+    assert aa._job((7, str(tmp_path / "nope.png"))) == (7, aa.FAILED)
+    assert aa.FAILED < 0        # and sorts below every real answer

@@ -56,6 +56,9 @@ AXES = {
     "edge_density": ("s.edge_density", 0, "fraction of neighbouring pixels that differ",
                      "near-empty canvases and large flat fills",
                      "dithering, noise, JPEG mush, or a photograph"),
+    "noise":        ("s.noise", 0, "median distance of a pixel from its own 3x3 median",
+                     "flat art between its edges — the corpus norm, and 0 for 95% of it",
+                     "a per-pixel noise or grain overlay sitting on top of the drawing"),
     "entropy":      ("s.entropy", 0, "Shannon entropy of the colour histogram, bits",
                      "one- or two-colour images with nothing in them",
                      "continuous-tone images — usually not pixel art at all"),
@@ -119,6 +122,26 @@ def measure(path) -> dict:
     d = [np.abs(np.diff(a.astype(np.int16), axis=ax)).max(-1).ravel() for ax in (0, 1)]
     d = np.concatenate([x for x in d if x.size]) if any(x.size for x in d) else np.zeros(1)
 
+    # Per-pixel noise: how far the median pixel sits from its own 3x3 median.
+    # Pixel art is flat between its edges, so this is 0 at the corpus p95 and 1
+    # at the p99 (300 random images) - but a grain overlay reads 8 to 18, and no
+    # other axis separates that from "a drawing with many colours": 639583 and
+    # 487193 sat in the outlier list scored on n_colors and entropy, which is
+    # what a painting scores too. A median filter, not a box or a Laplacian,
+    # because an edge survives it and isolated noise does not.
+    # Nine windows rather than the whole frame: a median over 330k pixels is
+    # already stable and the full-frame filter is 120ms an image against 7.7,
+    # which is 28 CPU-hours corpus-wide against 1.8. A single centre window is
+    # not enough - 618033 is two game capsules side by side and its centre
+    # lands on the clean seam between them (1 against 7 over the frame).
+    from scipy.ndimage import median_filter
+    W, res = 192, []
+    for y in sorted(set(np.linspace(0, max(a.shape[0] - W, 0), 3).astype(int))):
+        for x in sorted(set(np.linspace(0, max(a.shape[1] - W, 0), 3).astype(int))):
+            win = a[y:y + W, x:x + W, :3].astype(np.int16)
+            res.append(np.abs(win - median_filter(win, size=(3, 3, 1))).ravel())
+    noise = float(np.median(np.concatenate(res)))
+
     packed = _as_uint32(a[opaque] if opaque.any() else a.reshape(-1, 4))
     counts = np.unique(packed, return_counts=True)[1].astype(np.float64)
     p = counts / counts.sum()
@@ -135,13 +158,15 @@ def measure(path) -> dict:
                              + 0.3 * np.hypot(rg.mean(), yb.mean())),
         "hue_conc": hue_conc,
         "edge_density": float((d > 8).mean()),
+        "noise": noise,
         "entropy": float(-(p * np.log2(p)).sum()),
         "dom_share": float(p.max()),
     }
 
 
 COLS = ["brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",
-        "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy", "dom_share"]
+        "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy", "dom_share",
+        "noise"]
 
 
 def _measure_job(args):
@@ -156,7 +181,11 @@ def run(db, limit=None, where="1", commit_every=64):
     """Measure every image that has no stats row yet. Resumable; yields (id, err)."""
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) p FROM images WHERE ({where}) AND"
-        " clean_path IS NOT NULL AND id NOT IN (SELECT image_id FROM stats)"
+        " clean_path IS NOT NULL AND id NOT IN"
+        # "done" is not "has a row": `noise` was added after the corpus was
+        # measured, so a pre-existing row is still pending. A failure row is
+        # all-NULL and must stay done, or it starves every cheaper stage.
+        " (SELECT image_id FROM stats WHERE noise IS NOT NULL OR brightness IS NULL)"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

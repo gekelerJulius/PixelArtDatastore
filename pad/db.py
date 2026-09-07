@@ -146,6 +146,25 @@ CREATE TABLE IF NOT EXISTS attributes (
     PRIMARY KEY (image_id, attr)
 );
 
+-- What an *instrument* claims about a SEEN attribute, one row per (image,
+-- attr). Deliberately not `attributes`: that table is the human answer key a
+-- probe is scored against, and writing a prediction into it would make the
+-- next fit train on its own output. `probe.key()` reads `attributes` whole.
+--
+-- A declined answer is an absent row, not a NULL value. `facets.probe` writes
+-- only above its operating point (docs/measured.md § 14af: the alternative to
+-- a wrong conditioning token is no token), so "no row" and "abstained" are the
+-- same statement and neither needs storing.
+CREATE TABLE IF NOT EXISTS image_probes (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    attr     TEXT NOT NULL,
+    value    TEXT NOT NULL,
+    conf     REAL NOT NULL,   -- the fitted probability, for a later re-cut
+    model    TEXT NOT NULL,   -- which vectors answered: 'siglip2', 'naflex'
+    at       REAL NOT NULL,
+    PRIMARY KEY (image_id, attr)
+);
+
 -- One human verdict per *pair*: what relation are these two images in?
 -- Keyed by path and not by id, which is the whole point: half the pairs worth
 -- judging have one side in `rejects`, where there is no id any more, and a
@@ -211,9 +230,12 @@ CREATE TABLE IF NOT EXISTS stats (
     sat_mean     REAL, sat_std REAL,
     cast_rg      REAL, cast_yb REAL, colorfulness REAL, hue_conc REAL,
     edge_density REAL, entropy REAL, dom_share REAL,
+    noise        REAL,   -- median |pixel - its own 3x3 median|; a grain overlay
     emb_iso      REAL,   -- filled by `pad outliers --iso`, corpus-wide
     cap_iso      REAL,
-    notpix       REAL    -- filled by `pad notpix`: >0 looks unlike pixel art
+    notpix       REAL,   -- filled by `pad notpix`: >0 looks unlike pixel art
+    dither       REAL,   -- filled by the `dither` stage; -1 = could not decode
+    aa           REAL    -- filled by the `aa` stage; low = hard pixels. -1 = no decode
 );
 
 CREATE TABLE IF NOT EXISTS dupes (
@@ -336,7 +358,9 @@ CREATE INDEX IF NOT EXISTS idx_align_cos ON align(source, cos);
 
 
 # Columns added after the first store was built. See the ALTER loop below.
-ADDED_COLUMNS = (("stats", "notpix REAL"), ("images", "sheet INTEGER"),
+ADDED_COLUMNS = (("stats", "noise REAL"),
+                 ("stats", "notpix REAL"), ("stats", "dither REAL"),
+                 ("stats", "aa REAL"), ("images", "sheet INTEGER"),
                  ("rejects", "relation TEXT"), ("groups", "rep INTEGER"),
                  ("images", "human_medium TEXT"), ("images", "pix_sha TEXT"),
                  ("images", "shape_sha TEXT"), ("images", "variant_id INTEGER"),

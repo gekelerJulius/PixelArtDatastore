@@ -45,7 +45,7 @@ retire. The numbers are in [measured.md](measured.md); the one-line versions:
 | Retry loops with an exclusion list; 2-3 rounds then abstain | Ruled out. Multi-hypothesis re-rolls (beams, sampling, other task tokens) buy nothing over the fixed order (§ 1, § 2) |
 | Candidate lists instead of captions, from a small VLM | One LLM pass emitting the whole schema is 11.2 img/min against 42-97 for a caption, and no better on subject (TODO entry 0) |
 | Localization (Florence-2 grounding, later SAM3) to confirm a candidate | **Killed by § 14n.** Mask area scores AUC 0.557 - the localisation carries nothing. What works is one scene-level presence scalar, i.e. the same class of instrument as the cosine, which is already the gate |
-| Per-tag calibrated thresholds, 98-99% precision | Not reachable from any single instrument (§ 14p), and the verdict set is 184 tags over **25 images** (§ 14o) - enough to fit three or four features, not per-tag calibration. TODO entry 29 is the queue that would change that |
+| Per-tag calibrated thresholds, 98-99% precision | Not reachable from any single instrument (§ 14p), and the verdict set is 184 tags over **25 images** (§ 14o) - enough to fit three or four features, not per-tag calibration. `/label?q=tags` is the queue that changes that (§ 14ao) |
 | Absence prompts and margins over competing labels | `notpix` is the one place this shape survives, as an open-set prompt list, and it is a *ranking* rather than a verdict (§ 4e) |
 | SmolVLM-500M as the proposer | Never adopted; `qwen3-vl` at 8B won the blind test on both axes (§ 2, § 14g) |
 

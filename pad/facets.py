@@ -87,11 +87,47 @@ def measured(row, sheet_of=None):
 # "front-facing", which were 38-52% and 33-43% of the faceted rows: an icon and
 # a face-on sprite are the same answer to "what projection is this", and no
 # labeller will divide them the same way twice.
+def ask_sql():
+    """The current attribute names as a SQL literal list.
+
+    A retired attribute keeps its rows - nothing here deletes an answer - so
+    every "has this image been answered" count has to be over `ASKED` and not
+    over the whole table, or `edges@v1` holds 93 images out of the deck for
+    good.
+    """
+    return ", ".join("'%s'" % a for a in ASKED)
+
+
+# Answers that are not a disagreement. A fishbowl drawn straight on is flat
+# *and* a side elevation, and there is no fact that decides between them - so
+# scoring an instrument strictly against one of them measures the coin flip,
+# not the instrument. Every scorer reports both: strict, and lenient over
+# these pairs. `unclear` is deliberately not alike to anything - "I cannot
+# tell" and "it is flat" are a real disagreement.
+ALIKE = (
+    frozenset(("flat / no projection", "side view")),
+    frozenset(("three-quarter", "isometric")),
+    frozenset(("outlined", "partial")),
+)
+
+
+def agree(a, b):
+    """Do these two answers count as the same? See ALIKE."""
+    return a == b or frozenset((a, b)) in ALIKE
+
+
 ASKED = {
     "viewpoint": (
-        "What viewpoint is this drawn from?",
+        # "front-on with no depth is flat" is in the question because it is the
+        # boundary that actually gets missed: a clock and a fishbowl drawn
+        # straight on read as "side view" to anyone answering fast, and both are
+        # flat. The blind trial got viewpoint 9/20 and every miss was here or on
+        # a sheet. "perspective" is the value the old set had no room for -
+        # 3D renders, photographs and vanishing-point scenes were all being
+        # answered "unclear", which is 31% of the column.
+        "What viewpoint is this drawn from (front-on with no depth is flat)?",
         ("flat / no projection", "side view", "top-down", "three-quarter",
-         "isometric", "unclear"),
+         "isometric", "perspective", "unclear"),
     ),
     "outline": (
         "Does the subject have a drawn outline?",
@@ -102,8 +138,31 @@ ASKED = {
         ("dithered", "no dithering", "unclear"),
     ),
     "edges": (
-        "Are the pixel edges hard, or softened?",
-        ("hard pixels", "anti-aliased", "unclear"),
+        # Three values, because two were measuring a mixture. The v2 question
+        # asked one thing and got answered as two: a gradient sky behind a
+        # hard-outlined cloud was being called "anti-aliased", and splitting
+        # the blend pixels by run length proves it - `iso` (runs <= 2, the
+        # actual edge blend) as a *share* of the blend scores AUC 0.311
+        # [0.204, 0.428] against those labels, **below chance**. The more of an
+        # image's softness was edge and not shading, the more likely it was
+        # called hard (docs/measured.md § 14ap).
+        #
+        # So the question names the place to look, and the values separate
+        # boundary from interior. Check the boundary first and only fall
+        # through to the interior if it steps cleanly - that ordering is what
+        # makes the three exclusive. The 5x loupe (long press) is the tool:
+        # 1-2 in-between tones on a silhouette is anti-aliasing, tones that run
+        # for ten pixels is shading.
+        #
+        # The 116 `anti-aliased` and 73 `unclear` answers are parked in
+        # `edges@v2` and come back: 71 of the 116 contain *both* an isolated
+        # edge blend and a long ramp, so no rule re-derives which one the
+        # labeller meant. The 54 `hard pixels` are kept - v2-hard implies
+        # v3-hard, and 47 of them have neither phenomenon at all (3 have a
+        # ramp above 0.05 and are the known impurity). `edges@v1` holds the
+        # first 93, from before the notpix gate.
+        "Do the colour boundaries have in-between tones?",
+        ("hard pixels", "anti-aliased", "soft shading only", "unclear"),
     ),
 }
 
@@ -119,3 +178,174 @@ def values(attr):
 
 def question(attr):
     return ASKED[attr][0]
+
+
+# ---------------------------------------------------------------- the probe
+#
+# Two of the four SEEN attributes ship off vectors the corpus already holds,
+# and neither needs a card or another label (docs/measured.md § 14af). The
+# yardstick is precision at a coverage, not accuracy: the alternative to a
+# wrong conditioning token is *no* token, so a probe that answers half the
+# corpus at 0.891 beats one that answers all of it at 0.71, and full-coverage
+# accuracy scores the second higher. The bar is inter-annotator agreement -
+# 0.86 off the contact sheets (§ 14ab) - because a probe cannot beat its labels.
+#
+# `edges` and `dither` are absent on purpose: both are *below* chance on the
+# minority class on every backbone tried (§ 14ad), and no number of labels
+# fixes an embedding trained to be invariant to them.
+PROBES = {"outline": "siglip2"}
+
+# `viewpoint` was the other half of § 14af and it does not ship. Its precision
+# does climb with abstention - 0.662 at full coverage to 0.853 at half - but the
+# rows it keeps are not the confident ones, they are the *flat* ones: the
+# answered set is 92% "flat / no projection" at full coverage and **100% of it
+# by cov 0.60**, so the column would state one value for every row it states
+# anything about. That is `medium`'s failure exactly (99.1% one value, § 12d)
+# and a constant conditions nothing. § 14af could not see it because it scored
+# precision on 68 key rows and never looked at what the corpus was answered.
+NOT_SHIPPED = {"viewpoint": "naflex"}
+
+# Applied as a *quantile of the corpus's own confidences*, never as the
+# threshold the key produced: a coverage transfers between the two
+# distributions because it is a rank, a threshold does not, and the corpus is
+# the less confident of the two (mean 0.710 against a key threshold of 0.755 at
+# the same coverage). § 14af closed by asking for exactly this re-measurement
+# before a pass wrote 422k rows.
+#
+# 0.60, where `outline` peaks at 0.830 [0.702, 0.919] over 622,421 rows; it
+# falls away on both sides - 0.795 at cov 0.50, 0.727 at 0.25 - so this is a
+# maximum and not a corner of a plateau. § 14af's 0.891 at cov 0.50 was one
+# point of a 20-point CI on 92 images and did not reproduce, which is what that
+# section predicted about itself. The bar is 0.86 (§ 14ab), so this sits *at*
+# the bar within CI rather than above it, and the CI is 22 points wide because
+# the key is 89 rows: the limit is still the key, not the vectors (§ 14ae).
+COVERAGE = {"outline": 0.60, "viewpoint": 0.60}
+
+# n=92 against d=1152, so C decides the calibration and calibration is the
+# whole result: at the default C=1.0 the mean confidence is 0.887, precision at
+# 50% coverage equals accuracy, and abstention buys nothing (§ 14af). Chosen on
+# the inner folds, never on the folds a number is reported from.
+CGRID = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+
+
+def _fit(db, attr, model):
+    """Fit the probe on the answer key and report what it is worth out of fold.
+
+    Returns (pipeline, oof_conf, oof_hit). `unclear` rows are dropped rather
+    than made a class - it is the answerer declining, not a property of the
+    image - and folds are grouped by `variant_id`, because a recolour family
+    shares these answers by construction and ungrouped folds scored `outline`
+    off wd-tagger tags at 0.652 where the truth was 0.554 (§ 14ad).
+    """
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import (GridSearchCV, StratifiedGroupKFold,
+                                         cross_val_predict)
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from pad import embed
+
+    key = {r["image_id"]: r["value"] for r in db.execute(
+        "SELECT image_id, value FROM attributes WHERE attr=? AND value!=?",
+        (attr, UNCLEAR))}
+    tbl = embed.table_of(model)
+    vec = {r["image_id"]: np.frombuffer(r["embedding"], np.float32)
+           for r in db.execute(f"SELECT image_id, embedding FROM {tbl}"
+                               f" WHERE image_id IN (%s)"
+                               % ",".join(map(str, sorted(key))))}
+    fam = dict(db.execute("SELECT id, variant_id FROM images"
+                          " WHERE variant_id IS NOT NULL"))
+    ids = sorted(i for i in key if i in vec)
+    y = np.array([key[i] for i in ids])
+    # a class the CV cannot put in every fold is not being measured
+    keep = np.isin(y, [v for v in set(y) if (y == v).sum() >= 5])
+    ids = [i for i, k in zip(ids, keep) if k]
+    y = y[keep]
+    X = _unit(np.vstack([vec[i] for i in ids]).astype(np.float32))
+    g = np.array([fam.get(i) or -i for i in ids])
+    m = GridSearchCV(make_pipeline(StandardScaler(),
+                                   LogisticRegression(max_iter=5000)),
+                     {"logisticregression__C": CGRID},
+                     cv=StratifiedGroupKFold(4, shuffle=True, random_state=1))
+    P = cross_val_predict(m, X, y, groups=g, method="predict_proba",
+                          cv=StratifiedGroupKFold(5, shuffle=True,
+                                                  random_state=0),
+                          params={"groups": g})
+    classes = np.array(sorted(set(y)))
+    return (m.fit(X, y, groups=g), np.array(y), classes,
+            P.max(1), classes[P.argmax(1)] == y)
+
+
+def _unit(X):
+    import numpy as np
+    return X / np.linalg.norm(X, axis=1, keepdims=True)
+
+
+def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
+    """Write one SEEN attribute for the whole corpus, abstaining below `cov`.
+
+    Minutes of CPU over vectors that are already stored, against 5.4 days of
+    card for the VLM pass that was measured *unable* to answer the same
+    questions at all (§ 14ac). Yields progress lines; a pass this long says
+    where it is.
+    """
+    import time
+    import numpy as np
+    from scipy.stats import binomtest
+    from pad import embed
+
+    model = model or {**PROBES, **NOT_SHIPPED}[attr]
+    cov = COVERAGE[attr] if cov is None else cov
+    fitted, y, classes, oof_conf, oof_hit = _fit(db, attr, model)
+    n = len(y)
+    k = max(5, int(round(cov * n)))
+    key_thr = np.sort(oof_conf)[::-1][k - 1]
+    sel = oof_conf >= key_thr
+    ci = binomtest(int(oof_hit[sel].sum()), int(sel.sum())).proportion_ci()
+    yield (f"{attr} / {model}: n={n}, accuracy {oof_hit.mean():.3f}, "
+           f"precision at cov {sel.mean():.2f} "
+           f"{oof_hit[sel].mean():.3f} [{ci.low:.3f}, {ci.high:.3f}]")
+
+    tbl = embed.table_of(model)
+    # two passes over the vectors rather than one, because the operating point
+    # is a quantile of the *corpus* distribution and cannot be known until the
+    # corpus has been scored. Confidences are one float per row - 4MB at 1M
+    # rows - so the first pass keeps them and the second only re-reads what it
+    # is about to write.
+    ids, conf, pred = [], [], []
+    for i, (batch_ids, X) in enumerate(_stream(db, tbl, chunk)):
+        P = fitted.predict_proba(_unit(X))
+        ids.extend(batch_ids)
+        conf.append(P.max(1))
+        pred.append(classes[P.argmax(1)])
+        yield f"  scored {len(ids)}"
+    conf, pred = np.concatenate(conf), np.concatenate(pred)
+    thr = np.quantile(conf, 1 - cov)
+    yield (f"  corpus n={len(ids)} mean conf {conf.mean():.3f}; threshold "
+           f"{thr:.3f} at cov {cov:.2f} (the key said {key_thr:.3f})")
+    for c in classes:
+        yield f"    {c:<24} {(pred[conf >= thr] == c).mean():.3f} of answered"
+    if dry:
+        return
+    at, wrote = time.time(), 0
+    for j in range(0, len(ids), chunk):
+        s = slice(j, j + chunk)
+        rows = [(i, attr, v, float(p), model, at)
+                for i, v, p in zip(ids[s], pred[s], conf[s]) if p >= thr]
+        db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
+                       rows)
+        db.commit()          # per batch: four writers share this file
+        wrote += len(rows)
+        yield f"  wrote {wrote}"
+    yield f"{attr}: {wrote} rows of {len(ids)} ({wrote / len(ids):.1%})"
+
+
+def _stream(db, tbl, chunk):
+    """Vectors in id order, `chunk` at a time. 1.03M x 1152 float32 is 4.8GB
+    and this box is already holding a pipeline; nothing here needs them all."""
+    import numpy as np
+    cur = db.execute(f"SELECT image_id, embedding FROM {tbl} ORDER BY image_id")
+    while rows := cur.fetchmany(chunk):
+        yield ([r["image_id"] for r in rows],
+               np.vstack([np.frombuffer(r["embedding"], np.float32)
+                          for r in rows]))

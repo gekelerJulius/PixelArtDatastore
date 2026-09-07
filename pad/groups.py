@@ -233,6 +233,24 @@ def _plausible(a, is_bg, grid):
     return _uniform_cells(~is_bg, rows, cols)
 
 
+# Sources whose every image is the same grid by construction. The gutter
+# detector is not wrong on these, it is *inapplicable*: `hf:lpc-4view` is 128x128
+# character turnarounds with the four views packed edge to edge, and a packed
+# sheet has no gutters to find (see detect_sheet). It found 1,731 of them and
+# missed 48,038 - 3.4% consistency on a source uniform to the pixel, where 300
+# sampled rows are all 128x128 with ink in every quadrant (min 0.18 coverage).
+# One dict entry is exact; loosening the detector to catch these would risk
+# every other source, which is the trade detect_sheet already refused.
+SOURCE_GRIDS = {"hf:lpc-4view": (2, 2)}
+
+
+def fixed_grid(a, rows, cols):
+    """The (row_bands, col_bands) `split` wants, for a known even lattice."""
+    h, w = a.shape[:2]
+    return ([(r * h // rows, (r + 1) * h // rows) for r in range(rows)],
+            [(c * w // cols, (c + 1) * w // cols) for c in range(cols)])
+
+
 def detect_sheet(a, min_cells=MIN_CELLS):
     """Find a grid of sprites separated by uniform gutters.
 
@@ -442,6 +460,12 @@ def run(db, limit=None, where="1", redo=False):
             a = np.asarray(Image.open(row["clean_path"]).convert("RGBA"))
         except Exception as e:
             ingest.unusable(db, row["id"], f"cannot decode: {e}")
+            continue
+        fixed = SOURCE_GRIDS.get(row["source"])
+        if fixed:
+            # no geometry, no sheetness vote: the source says what this is.
+            unsplit(db, row["id"])
+            yield row["id"], len(split(db, row, a, fixed_grid(a, *fixed)))
             continue
         is_bg = _bg_mask(a)
         grid = _grid(a, is_bg)
