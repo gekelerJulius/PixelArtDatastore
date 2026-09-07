@@ -1,0 +1,362 @@
+{
+ "00": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "01": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "02": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "03": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "04": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "05": {
+  "viewpoint": "isometric",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "06": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "07": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "08": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "09": {
+  "viewpoint": "isometric",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "10": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "11": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "12": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "13": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "14": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "15": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "dithered",
+  "edges": "hard pixels"
+ },
+ "16": {
+  "viewpoint": "isometric",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "17": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "18": {
+  "viewpoint": "perspective",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "19": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "20": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "21": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "22": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "23": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "24": {
+  "viewpoint": "perspective",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "25": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "26": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "27": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "28": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "29": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "30": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "31": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "32": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "33": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "34": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "35": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "36": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "37": {
+  "viewpoint": "isometric",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "38": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "39": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "40": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "41": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "42": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "43": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "44": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "45": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "46": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "47": {
+  "viewpoint": "side view",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "48": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "dithered",
+  "edges": "hard pixels"
+ },
+ "49": {
+  "viewpoint": "isometric",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "50": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "51": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "52": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "53": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "54": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "55": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "56": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "57": {
+  "viewpoint": "flat / no projection",
+  "outline": "no outline",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "58": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ },
+ "59": {
+  "viewpoint": "flat / no projection",
+  "outline": "outlined",
+  "dither": "no dithering",
+  "edges": "hard pixels"
+ }
+}

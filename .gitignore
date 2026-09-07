@@ -169,6 +169,10 @@ cython_debug/
 *.log
 *.log.*
 
+# Working files for one measurement or one session. A probe whose number
+# reached docs/measured.md is moved to probes/ and tracked; the rest is scratch.
+/scratchpad/
+
 # The image store itself lives outside the repo (see pad/db.py:STORE), but a
 # PAD_STORE override could land here.
 /data/

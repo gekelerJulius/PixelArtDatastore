@@ -33,7 +33,7 @@ for source in ("opus", "tags"):
     # images and printed 0.7940 for it. The draw is now reproducible and the
     # key proves it rather than assuming it.
     key = hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
-    cache = f"docs/wdprobe-{source}-{N}-{key}.json"
+    cache = f"probes/wdprobe-{source}-{N}-{key}.json"
     if os.path.exists(cache):
         per = json.load(open(cache))
     else:

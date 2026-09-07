@@ -33,7 +33,7 @@ from pad import align, caption, db as padb, embed
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 400
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-CAPS = f"docs/resizeprobe-{N}-{SEED}.json"
+CAPS = f"probes/resizeprobe-{N}-{SEED}.json"
 
 d = padb.connect()
 rows = d.execute(

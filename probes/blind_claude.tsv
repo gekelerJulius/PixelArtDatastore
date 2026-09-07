@@ -1,0 +1,60 @@
+00	side view	outlined	no dithering	soft shading only
+01	perspective	no outline	dithered	hard pixels
+02	flat / no projection	no outline	no dithering	hard pixels
+03	flat / no projection	outlined	no dithering	hard pixels
+04	flat / no projection	outlined	no dithering	soft shading only
+05	perspective	no outline	no dithering	soft shading only
+06	flat / no projection	outlined	no dithering	hard pixels
+07	unclear	outlined	no dithering	hard pixels
+08	side view	no outline	dithered	hard pixels
+09	isometric	outlined	no dithering	unclear
+10	flat / no projection	no outline	no dithering	hard pixels
+11	top-down	partial	dithered	hard pixels
+12	flat / no projection	outlined	no dithering	hard pixels
+13	flat / no projection	outlined	no dithering	hard pixels
+14	three-quarter	outlined	dithered	hard pixels
+15	flat / no projection	no outline	dithered	hard pixels
+16	isometric	outlined	no dithering	hard pixels
+17	flat / no projection	no outline	no dithering	hard pixels
+18	perspective	no outline	no dithering	soft shading only
+19	three-quarter	no outline	dithered	soft shading only
+20	flat / no projection	outlined	no dithering	hard pixels
+21	side view	no outline	no dithering	hard pixels
+22	side view	outlined	no dithering	hard pixels
+23	flat / no projection	no outline	dithered	hard pixels
+24	perspective	no outline	no dithering	soft shading only
+25	side view	partial	dithered	hard pixels
+26	flat / no projection	no outline	no dithering	hard pixels
+27	flat / no projection	outlined	no dithering	hard pixels
+28	side view	no outline	dithered	hard pixels
+29	side view	no outline	no dithering	hard pixels
+30	isometric	outlined	no dithering	hard pixels
+31	flat / no projection	outlined	no dithering	hard pixels
+32	flat / no projection	no outline	dithered	hard pixels
+33	flat / no projection	outlined	no dithering	hard pixels
+34	flat / no projection	outlined	dithered	hard pixels
+35	flat / no projection	outlined	no dithering	hard pixels
+36	flat / no projection	outlined	no dithering	hard pixels
+37	isometric	no outline	no dithering	hard pixels
+38	side view	no outline	no dithering	hard pixels
+39	perspective	outlined	dithered	hard pixels
+40	flat / no projection	outlined	no dithering	hard pixels
+41	flat / no projection	outlined	dithered	hard pixels
+42	flat / no projection	no outline	no dithering	hard pixels
+43	flat / no projection	outlined	no dithering	hard pixels
+44	flat / no projection	outlined	no dithering	hard pixels
+45	flat / no projection	outlined	no dithering	hard pixels
+46	flat / no projection	outlined	no dithering	hard pixels
+47	side view	no outline	no dithering	soft shading only
+48	side view	no outline	dithered	hard pixels
+49	perspective	no outline	dithered	hard pixels
+50	top-down	outlined	no dithering	hard pixels
+51	flat / no projection	outlined	no dithering	hard pixels
+52	perspective	no outline	dithered	hard pixels
+53	flat / no projection	outlined	dithered	hard pixels
+54	perspective	no outline	no dithering	hard pixels
+55	side view	outlined	no dithering	hard pixels
+56	side view	no outline	no dithering	soft shading only
+57	side view	no outline	no dithering	hard pixels
+58	flat / no projection	no outline	dithered	hard pixels
+59	flat / no projection	outlined	dithered	hard pixels
