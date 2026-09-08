@@ -165,13 +165,13 @@ projection of one ordering, not a second one.
 
 ## 34. Finish the re-clean, and decide what the sheet scores are worth
 
-* **Status quo** — the lossless half is **done** (§ 14bf): 204,322 rows
-  re-cleaned, `width/native_w > pixel_scale` is **206,508 -> 0**, one-colour
-  images **10,177 -> 25**, and the 465,542 captions written from the destroyed
-  pixels are in `<store>/retired-captions-20260908-1356.db` rather than in the
-  table. The lossy half (41,323 rows) is running. What is not done: **all
-  208,214 repaired rows carry a `sheet` score computed from the damage**, 1,670
-  of them positive.
+* **Status quo** — the re-clean is **done**, both halves (§ 14bf): 245,645 rows
+  re-cleaned of which **222,804 actually changed**, `width/native_w >
+  pixel_scale` is **206,508 -> 0**, one-colour images **10,177 -> 8**, and the
+  518,374 captions written from the destroyed pixels are in
+  `<store>/retired-captions-20260908-1356.db` rather than in the table. What is
+  not done: **every repaired row still carries a `sheet` score computed from
+  the damage**, ~1,800 of them positive.
 * **Improvement** — the corpus stops carrying decisions made about pixels that
   no longer exist. **Yardstick:** for a sample of the 1,670, does the repaired
   image still read as a sheet - i.e. is the `sheet` column worth re-running at
@@ -181,9 +181,9 @@ projection of one ordering, not a second one.
   `groups.run` cuts cells into new `images` rows, so re-scoring an
   already-cut sheet duplicates its cells. That guard has to be written (or the
   cells of the affected sheets retired first) before anything resets `sheet`.
-* **Time** — the remaining lossy pass is CPU and unattended; the sheet question
-  is an hour of looking and a decision, and the re-embed of 208,214 images
-  (~1h of card) is what the pipeline will do on its own when it restarts.
+* **Time** — the sheet question is an hour of looking and a decision. The
+  re-embed of 222,804 images (~1h of card) and the re-caption behind it are
+  what the pipeline does on its own when it restarts.
 
 The vectors, `stats`, `align` and the variant signatures of every repaired row
 were dropped by the pass itself, so those refill from the ordinary pending
@@ -624,55 +624,37 @@ them as corroboration.
   `--freeze-image` lifted caption AUC 0.9612 -> 0.9926 and fine grain 0.8761 ->
   0.9156, the image tower is bit-identical so no re-embed was owed, and `align`
   runs on it corpus-wide at `GATE` 0.109.
-* **Improvement** — the text tower is finished and **the image tower is now the
-  entry**. The second text run is 0.001 *below* the first (§ 14ax): capAUC
-  0.9612 -> 0.9916 and tagAUC 0.8761 -> 0.9128 against run 1's 0.9926 / 0.9156,
-  equivalent within **±0.003 caption AUC** - a tenth of what the fine-tune
-  itself was worth - so **2.08x the pairs (405,918 against 194,937) bought
-  nothing measurable** and there is no third run on more of the same text. What
-  changed on 2026-09-08 is the reason the image half sat unstarted: it wanted
-  per-image supervision nobody had, and **`variants` already proves 55,285
-  families over 393,127 images** by exact copy and recolour, which are positive
-  pairs that cost nothing. **The gradient is there and it is measured** (§ 14ba,
-  `probes/emb_margin.py`, stored vectors only): for **210 of 500 families - 42%
-  - some image in a random 20,000 sits closer to a member than the family's own
-  weakest link**, and 480 of 500 are within 0.05 of that. It survives its four
-  confounds: the space is not compressed (background p50 0.7053, two images of
-  20,000 above 0.95), the winning negatives are not near-duplicates `variants`
-  missed (phash p50 **30 of 64**, 2 within 8), they are not hubs (198 distinct
-  for 210), and it is not explained by image size (42% / 40% / 42% by area).
-  Split by *ink* it is strongly structured and that is what the sampler needs to
-  know: **26-31% violating at `<=5%` opaque, 44-47% at 5-20%, and 70-80% at
-  20-50%** over three draws - the gradient is on tiles that carry real content,
-  and the near-empty cells want dropping with one predicate.
-  **Yardstick:** `finetune.validate`'s two AUCs with tag AUC no worse than
-  0.9128 and the caption gain intact, plus the margin above re-measured on the
-  new vectors - *not* `pad bench embed`, see below.
-* **Code ready** — **yes, as of 2026-09-08** (§ 14bc). `pad finetune --image`
-  is written: `finetune.families()` samples 66,741 pairs over 96,476 images
-  above the ink floor, capped at 4 a family; the loss is SigLIP's own sigmoid
-  one over image-image; the drift anchor reads the frozen base vectors straight
-  out of `emb_image`, so it costs a table read rather than a second tower on a
-  12GB card; selection is on the margin with tag AUC as a floor, over 150
-  families reserved by `MARGIN_MOD` (leak check 0 of 2,004). The pairs are
-  **86% `hf:opengameart`**, so every number off this run wants splitting by
-  source before it is quoted. Tested offline
-  (`tests/test_finetune_image.py`) and smoke-run on the E-cores - it honours
-  `PAD_DEVICE` so a shape bug is not found inside the card window. **The eye
-  check is also done** (`probes/violations.py`): the negatives are genuine
-  different drawings, so the supervision is not false negatives and the entry
-  survived its cheapest kill - and the same sheet is what showed the area split
-  was the wrong split. What is *not* written is the cutover.
-* **Time** — **the next step is one ~2h card window**, not days: `pad finetune
-  --image --limit <n>` with the margin printed every 250 steps is a kill-gate,
-  and `attrs` is resumable so stopping it costs the in-flight chunk. Only if
-  that moves the violation rate does the rest follow, and then **the binding
-  cost is the cutover, not the LoRA**. An
-  image tower that moves invalidates all 1.03M stored `emb_image` vectors: a
-  re-embed is ~4.7h at 61.5 img/s (§ 14v), and `notpix`, `dupes`, `outliers`,
-  `groups.sheetness` and `align`'s `GATE` are five thresholds calibrated on
-  siglip2 cosines that each need re-reading. That is what to price, and it is
-  why this sits below entry 12 and above entry 4 rather than at the top.
+* **Improvement** — **the image tower is trained and measured** (§ 14bd,
+  2026-09-08). `emb_pixel_img` takes the variant-family violation rate from
+  **40.0% to 26.7%** at corpus scale (150 reserved families, 11,001 background,
+  both towers embedded live) and the margin p50 from +0.0100 to +0.0189, for
+  **-0.0103 tag AUC** (0.9197 -> 0.9094) with the text run's caption gain intact
+  (0.9922 -> 0.9908). The drift anchor is what makes that affordable: at
+  `drift=1` the same margin floor costs **0.039** of fine grain - § 4's
+  regression reproducing exactly where § 4 said it would - and at `drift=4` it
+  costs 0.010. Nothing below ~11% (1.2k background) is available at either
+  setting, so that is a floor and not a tuning failure. The text half stays
+  finished and saturated: 2.08x the pairs moved caption AUC 0.001 (§ 14ax).
+  **Yardstick for what remains:** a *stage*, not the margin - `pad bench embed
+  siglip2,pixel_img` is 500 images and, unlike § 14ax's attempt, can see this
+  run because the vision tower actually moved.
+* **Code ready** — **yes, and it has been run.** `pad finetune --image` samples
+  66,741 pairs over 96,476 images above the ink floor; the loss is SigLIP's
+  sigmoid one at `PAIR_SCALE/PAIR_BIAS` (**not** SigLIP's own 118/-12.7, which
+  are image-text numbers and put 97% of the loss on unrelated pairs and 0.000 on
+  the positives); the drift anchor reads the frozen base vectors out of
+  `emb_image`, so it is a table read rather than a second tower on a 12GB card.
+  The pairs are **86% `hf:opengameart`**, so every number off this run wants
+  splitting by source before it is quoted. Two known warts: both runs write
+  checkpoints into one `CKPT` directory as `img<step>` and collide by step
+  number, and the selection rule's flat 0.01 tolerance let step 420 displace
+  step 180 for 1.3 points of margin at 0.0029 of tag AUC.
+* **Time** — **the run is spent; what is left is a decision and one 500-image
+  bench.** Do not re-embed on the margin alone: the cutover is ~4.7h plus five
+  thresholds (`notpix`, `dupes`, `outliers`, `groups.sheetness`, `align.GATE`)
+  re-read, and no *stage* has been asked whether 40.0% -> 26.7% is worth
+  -0.0103 of fine grain. `pad bench embed siglip2,pixel_img` is the cheap
+  version of that question and it runs on the E-cores (§ 14b).
 
 **This entry's own yardstick was the wrong instrument** (§ 14ax). It said to run
 `pad bench embed siglip2,pixel` first; under `--freeze-image` the image tower

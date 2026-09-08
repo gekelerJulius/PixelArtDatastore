@@ -5646,25 +5646,25 @@ The pass § 14bd prescribed, run on the E-cores with the pipeline stopped for a
 `finetune --image` run holding the card. `pad clean --redo` over
 `was_lossy=0 AND width/native_w > pixel_scale`: **204,322 rows, all rewritten,
 0 failed, ~50 minutes** (8 workers, `taskset -c 8-19`). The lossy half
-(`was_lossy=1 AND native_w < width`, 41,323 rows) is slower per row - those are
-2000-6000px JPEGs - and ran behind it.
+(`was_lossy=1 AND native_w < width`): **41,323 rows, 0 failed, ~1h50m** - those
+are 2000-6000px JPEGs, ~6 rows/s against the lossless half's ~68.
 
 **The two yardsticks the entry named, both met.** Lossless rows whose stored
 grid is coarser than the exact detector: **206,508 -> 0**. Images that are a
-single colour after cleaning: **10,177 -> 25**.
+single colour after cleaning: **10,177 -> 8**.
 
 **What actually changed, exactly.** The 04:38 nightly backup is a pre-repair
 copy of the same corpus, so the changed set is a join and not an estimate:
-`i.native_w <> o.native_w OR i.native_h <> o.native_h` names **208,214 images**
-(the 204,322 plus the 2,186-row timing sample and the lossy rows finished by
-then). That set - not "every row the pass touched" - is what the rest of the
-repair is keyed on, because a re-clean that returns the same grid changed
-nothing.
+`i.native_w <> o.native_w OR i.native_h <> o.native_h` names **222,804
+images**: the 204,322 lossless, the 2,186-row timing sample, and **14,590 of
+the 41,323 lossy rows** - the other 26,733 lossy rows came back with the grid
+they already had. That set - not "every row the pass touched" - is what the
+rest of the repair is keyed on, and on the lossy half it is a third of it.
 
-**465,542 captions were written from pixels that no longer exist, and they are
-now out of the table** (`pad retire-captions --ids <file> --apply`): wd-tagger
-208,214, florence2 208,214, merged 26,918, qwen3-vl 21,990, neighbours 172,
-joycaption 34. They are moved, not deleted -
+**518,374 captions were written from pixels that no longer exist, and they are
+now out of the table** (`pad retire-captions --ids <file> --apply`, run twice -
+once after each half): wd-tagger 222,804, florence2 222,804, merged 36,229,
+qwen3-vl 36,299, neighbours 194, joycaption 44. They are moved, not deleted -
 `<store>/retired-captions-20260908-1356.db`, a plain sqlite file that
 `ATTACH ... ; INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;` puts
 back. Two models are exempt and stayed: **`gt-%`** (43 rows), hand-typed in
@@ -5672,13 +5672,82 @@ back. Two models are exempt and stayed: **`gt-%`** (43 rows), hand-typed in
 **`dataset`** (1 row), the text the source shipped with the image, which
 describes the artwork rather than our derived PNG and which no stage will ever
 write again. Their pending sets are queries over `captions`, so the captioners
-simply see 208,214 images with work to do.
+simply see 222,804 images with work to do.
 
-**What is still stale on those rows, in numbers.** `attrs` had reached only
-**48** of them, so the facet columns are almost untouched. **167,888** are in a
+**What is still stale on those rows, in numbers** (measured on the 208,214
+known after the first half). `attrs` had reached only **48** of them, so the facet columns are almost untouched. **167,888** are in a
 variant family and their `pix_sha`/`shape_sha` are now NULL (clean.run drops
 them), so `pad variants` + `pad variants --group` re-signs and re-groups.
 **All 208,214** carry a `sheet` score computed from the damaged pixels, of
 which 1,670 say "sheet" - that one is deliberately *not* reset here, because
 `groups.run` cuts cells into new rows and re-running it on an already-cut sheet
 is not idempotent. It is a separate question with a real risk attached.
+
+## 14bd. The image tower's kill-gate: the margin moves 40.0% -> 26.7%, and the leash is what makes it affordable (2026-09-08)
+
+Entry 1's image half, run twice on the card. Both runs adapt the vision tower
+of `emb_pixel` on `variants` pairs; they differ only in `DRIFT`, the weight of
+the anchor to the frozen base embedding.
+
+| | tagAUC | capAUC | violating (1.2k bg) |
+|---|---|---|---|
+| baseline (`emb_pixel`) | 0.9197 | 0.9922 | 28-29% |
+| `drift=1` step 250 | 0.9085 | 0.9901 | 11.3% |
+| `drift=1` step 500 | **0.8807** | 0.9838 | 10.0% |
+| `drift=1` step 750 | 0.8829 | 0.9844 | 11.3% |
+| `drift=4` step 180 | 0.9123 | 0.9912 | 12.0% |
+| **`drift=4` step 420** | **0.9094** | 0.9908 | **10.7%** |
+| `drift=4` step 600 | 0.9103 | 0.9909 | 12.7% |
+
+**The leash is the whole difference.** Both runs reach the same floor - nothing
+below ~11% is available at either setting - but `drift=1` pays 0.039 of fine
+grain for it and `drift=4` pays 0.010. That is § 4's regression reproducing
+exactly where § 4 said it would, and being bought off rather than avoided. The
+caption gain the text run bought is intact throughout (0.9922 -> 0.9908).
+
+**The in-loop number is not the entry's number.** `finetune.margin` scores
+against a 1,200-image background because that is what fits between two chunks
+of gradient, and a violation rate falls as the background shrinks. Re-measured
+live under both models at corpus scale (`probes/imgmargin.py`, 150 reserved
+families, 11,001 background):
+
+| | violating | margin p10 | margin p50 |
+|---|---|---|---|
+| `siglip2` | **40.0%** | -0.0380 | +0.0100 |
+| `emb_pixel_img` | **26.7%** | -0.0225 | +0.0189 |
+
+40.0% against § 14ba's 42% is the two probes agreeing, which is the check that
+the setup is the same one. So the real gain is **a third of the violations, not
+the two-thirds the training loop reports** - and that gap is the metric's
+background size, not the model.
+
+**Three silent bugs, one shape.** Each returned a plausible number rather than
+an error, and each was a wrong *population*:
+
+* SigLIP's `logit_scale` 118 / bias -12.7 are image-text numbers. Image-image
+  cosines here sit at 0.79, so **97% of the loss fell on ordinary unrelated
+  pairs and exactly 0.000 on the positives** - a gradient that collapses the
+  space. `PAIR_SCALE/PAIR_BIAS = 40/-38` puts the boundary at cos 0.95.
+* `marginset`'s background was `ORDER BY random()`, which sqlite cannot seed:
+  the same untrained model read **29.3% and 28.0%**. Seeding a permutation was
+  not enough either, because `clean_path` is still being filled and the list
+  being indexed grows underneath it. A fixed slice of the id space is stable
+  against both.
+* `probes/imgmargin` first drew its background with `ORDER BY id LIMIT n`, which
+  is the oldest ingest and one source. It read **2.7% violating on stock
+  siglip2** - a verification that makes the untrained model look already fixed.
+
+**What is not measured, and it is the entry's actual claim.** The margin is a
+proxy. "One model improved is eleven stages improved" needs a *stage* to move,
+and none has been asked: `dupes`, `neighbours`, `notpix` and `align` all still
+run on `emb_image`. The cheap next question is `pad bench embed
+siglip2,pixel_img` - 500 images, and unlike § 14ax's attempt it can actually see
+this run, because this one moves the vision tower. Nothing should be re-embedded
+before a stage-level number exists: the cutover is ~4.7h plus five thresholds
+(`notpix`, `dupes`, `outliers`, `groups.sheetness`, `align.GATE`) re-read.
+
+Two smaller things the runs left behind. Both runs wrote checkpoints into one
+`CKPT` directory as `img<step>`, and only avoided overwriting each other because
+250/500/750 and multiples of 60 do not collide. And the selection rule's flat
+0.01 tolerance let step 420 displace step 180 by taking 1.3 points of margin for
+0.0029 of tag AUC, which is not a trade anyone would make deliberately.
