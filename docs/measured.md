@@ -5746,8 +5746,41 @@ this run, because this one moves the vision tower. Nothing should be re-embedded
 before a stage-level number exists: the cutover is ~4.7h plus five thresholds
 (`notpix`, `dupes`, `outliers`, `groups.sheetness`, `align.GATE`) re-read.
 
+**The run, exactly.** `emb_pixel_img` is `drift=4`, best checkpoint **step
+420** of 600:
+
+    ./gpu-job.sh imgdrift .venv/bin/python -m pad finetune --image \
+        --limit 14400 --batch 24 --val-every 60 --drift 4.0
+
+66,741 available pairs, 4,018,176 trainable params (0.35% of 1.14B), lr 2e-5 on
+OneCycle, **4.0 s/step** with the card at 100% and 197W of a 200W cap - so the
+whole gate, both runs plus two verifications, was under three hours of card.
+`--limit` is not optional there: it is what bounded the window. It is also what
+sends the merged model to **`emb_pixel_img-smoke`**, because `outdir` treats any
+limit as a smoke run (deliberately - a 50-step smoke once landed on the real
+4,061-step model). The model was moved into place afterwards; a full-epoch run
+would not need that, and nothing else in the repo reads the `-smoke` name.
+`embed.IMAGE_MODELS` carries `pixel_img` so `pad bench` and `pad embed` can
+address it, and it is a separate entry from `pixel` on purpose: `pixel` is
+`--freeze-image` and its vision weights are bit-identical to siglip2, which is
+what keeps 1.03M stored vectors valid.
+
 Two smaller things the runs left behind. Both runs wrote checkpoints into one
 `CKPT` directory as `img<step>`, and only avoided overwriting each other because
 250/500/750 and multiples of 60 do not collide. And the selection rule's flat
 0.01 tolerance let step 420 displace step 180 by taking 1.3 points of margin for
 0.0029 of tag AUC, which is not a trade anyone would make deliberately.
+
+**The CPU half of the refill is done too, in one detached job on cores 8-19
+while the card trained.** `pad variants` re-signed the 222,804 rows whose
+signatures the pass dropped, `pad variants --group` rebuilt both relations from
+them - **copy 25,206 groups / 70,637 images, variant 29,616 / 333,894**,
+against 55,285 families over 393,127 images before the repair, so the family
+structure survived a fifth of the corpus changing pixels - and `pad outliers`
+re-measured every dropped `stats` row. All three pending sets are back to 0.
+What is left is the card's: **216,887 images to re-embed** and the captioners
+behind them.
+
+And the view that started this reads correctly now. The top of `/outliers` on
+`dom_share` is 24 images of a small dark sprite on a large flat field - which
+is what that axis says it means - instead of 24 blank derived PNGs.
