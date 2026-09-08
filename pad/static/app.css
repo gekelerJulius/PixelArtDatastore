@@ -144,6 +144,15 @@ button.icon, a.icon, .btn {
 .filters .f > span { font-size: .7rem; color: var(--dim); letter-spacing: .04em;
                      text-transform: uppercase; }
 .filters .sp { flex: 1 1 auto; }
+/* the focus form's controls sit in one row inside a `.f`, so they must not
+   inherit its caption styling - `.filters .f > span` is the little uppercase
+   label above a control, and this span holds four of them. */
+.filters .segbits { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+                    font-size: .85rem; text-transform: none; letter-spacing: 0; }
+.filters .segbits .sub { text-transform: none; font-size: .8rem; }
+#un { max-width: 5.5rem; }
+#focusbar { white-space: nowrap; overflow-x: auto; }
+
 /* a phone fits two selects a row, not five. Each control takes half the bar
    and the search box takes all of it, rather than every one of them shrinking
    to a width that shows three characters of the option it has selected. */

@@ -100,10 +100,18 @@ def candidates(a):
     downscale of the same file is bigger. A bigger wrong answer is still wrong.
     """
     g = grid(a)
-    if g and abs(g[0] - round(g[0])) < 0.15 and abs(g[1] - round(g[1])) < 0.15:
-        ky, kx = int(round(g[0])), int(round(g[1]))
+    # Square, and the two axes must agree before rounding. An upscale has square
+    # pixels; an anisotropic "grid" is the transform locking onto the content's
+    # own periodicity - a sprite sheet's rows, a repeated UI element - and
+    # restoring on it destroys the image. 11 of the first 28 grid hits were
+    # this: 3x42 on an 800x800, 60x32 and 36x3 on 1920-wide screenshots. The
+    # refit error cannot catch them (487193 is a true 15x upscale and still
+    # refits at 10, because the artist's scanlines vary inside every block), so
+    # squareness is the test, not reconstruction.
+    if g and abs(g[0] - g[1]) < 0.25 and abs(g[0] - round(g[0])) < 0.15:
+        ky = kx = int(round(g[0]))
         h, w = (a.shape[0] // ky) * ky, (a.shape[1] // kx) * kx
-        if ky > 1 and kx > 1:
+        if ky > 1 and h and w:
             b = a[:h, :w, :3].reshape(h // ky, ky, w // kx, kx, 3)
             # median and not mean: the block interior outvotes both the grain
             # and whatever ringing the artist's upscaler left on the border.

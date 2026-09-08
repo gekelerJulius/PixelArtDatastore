@@ -190,9 +190,13 @@ def question(attr):
 # accuracy scores the second higher. The bar is inter-annotator agreement -
 # 0.86 off the contact sheets (§ 14ab) - because a probe cannot beat its labels.
 #
-# `edges` and `dither` are absent on purpose: both are *below* chance on the
-# minority class on every backbone tried (§ 14ad), and no number of labels
-# fixes an embedding trained to be invariant to them.
+# `edges` and `dither` are absent, for two different reasons now. `dither` is
+# below chance on the minority class on every backbone tried (§ 14ad).
+# `edges` was too, until its card was rewritten to three values: the same
+# vectors then scored 0.681 against a 0.418 majority, so the invariance was in
+# the key and not the embedding (§ 14az). It stays out because it is 0.830
+# [0.742, 0.898] at cov 0.40 against the 0.86 bar - short on labels, not on
+# model: add it here the moment that lower bound clears.
 PROBES = {"outline": "siglip2"}
 
 # `viewpoint` was the other half of § 14af and it does not ship. Its precision

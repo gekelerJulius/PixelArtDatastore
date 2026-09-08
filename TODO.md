@@ -47,8 +47,8 @@ and moving it between lists means its next action changed, not its value.
 **496,162** at ~102 calls/min - **3 days** - and `caption-joycaption` holds
 1,036,043 rows it is never meant to finish; **every other stage is at zero**,
 which is the first time that has been true. The answer key is **1,097 labelled
-images / 1,651 answers** (`dither` 883, `viewpoint` 310, `outline` 194,
-`edges` 75 live, plus 189 parked as `edges@v2` and 93 as `edges@v1`), and the caption ruler
+images / 1,863 answers** (`dither` 883, `viewpoint` 310, `edges` 287,
+`outline` 194, plus 189 parked as `edges@v2` and 93 as `edges@v1`), and the caption ruler
 is 866 `gt-opus` subjects plus **784 verdicts over 116 images**.
 
 **The SEEN half of `facets.py` is answered, and three of the four answers are
@@ -58,9 +58,10 @@ instruments rather than probes.** `outline` is settled and stops collecting
 its threshold, SigLIP2+tags clears by 0.021, and what it learned is
 flat-vs-not). `dither` and `edges` are hand-written arithmetic - `stats.dither`
 and `stats.aa`, both CPU stages - and both ship as **precision at a coverage**,
-never as accuracy at full coverage (§ 14af). The one open collection is
-`edges`, whose 189 v2 answers are parked for a re-ask on a three-value
-question.
+never as accuracy at full coverage (§ 14af). The one open collection is still
+`edges`: the 189 parked v2 answers came back through the three-value card,
+which turned a below-chance question into a 0.681 probe still 0.03 short of the
+bar (§ 14az).
 
 **The draw is one deck** (§ 14av). `label_queue` used to hold five answers to
 the same question; need is now `spend / entitlement` summed over five axes,
@@ -168,7 +169,7 @@ projection of one ordering, not a second one.
 | `outline` | 194 | SigLIP2 probe, `image_probes` | **settled**, stop collecting: 0.791 [0.719, 0.852] against a 0.544 majority, McNemar 52/13 p<0.001, shipped at 622,421 rows / cov 0.60 (§ 14aj, § 14ai) |
 | `viewpoint` | 310 | SigLIP2 + tags, marginally | **resolved and weak**: 0.676 clears the baseline by 0.021, what it learned is flat-vs-not, and at the coverage that flattered it the probe answers "flat" for 100% of rows (§ 14ak, § 14ai) |
 | `dither` | 883 | `stats.dither`, 2x2 checkerboards | **instrument, not probe**: 0.761 [0.668, 0.844] over 8,122 rows at >= 0.056, or 0.861 over 239 at >= 0.30 - 0.10 of precision for 34x the coverage (§ 14at). The deck is exhausted |
-| `edges` | 75 (+189 as `edges@v2`, +93 as `edges@v1`) | `stats.aa`, mixture pixels | **the one open collection**: `aa <= 0.0033` is hard pixels at 0.957 [0.781, 0.999] over cov 0.30; the positive tail is only 0.688. The 189 v2 answers go back through the three-value question (§ 14al, § 14ar) |
+| `edges` | 287 | SigLIP2 probe, 0.03 short | **answerable at last and not yet shippable**: 0.681 [0.620, 0.738] three-class against a 0.418 majority where the v2 key was *below chance*, and it answers all three values on the corpus - but 0.830 [0.742, 0.898] at cov 0.40, flat from 0.20 to 0.60, against the 0.86 bar (§ 14az). `aa <= 0.0033` still ships, as `!= anti-aliased` (0.976); as `hard pixels` it fell 0.957 -> 0.786 when the third value arrived |
 
 **Three things this entry settled for good:**
 
@@ -184,20 +185,34 @@ projection of one ordering, not a second one.
   shadow or a resaved JPEG. Same for dither's low end. A conditioning column
   ships on precision at a coverage because one direction of the evidence is
   proof and the other is a hint.
-* **The vectors are not the lever and no model is either.** All four registered
-  backbones ceiling at ~0.75 on `outline` and do not separate paired (§ 14ae);
-  `edges` and `dither` are *below chance* on every one of them, because the
-  embedding is trained to be invariant to exactly this. qwen3-vl is ruled out
+* **The question is the lever, not the model.** All four registered backbones
+  ceiling at ~0.75 on `outline` and do not separate paired (§ 14ae), and
+  `edges` and `dither` were *below chance* on every one of them - but `edges`
+  now scores 0.681 on the identical vectors, because the v2 class was 61% a
+  mixture of two phenomena and a probe cannot fit a label that means two
+  things (§ 14az). The invariance was in the key. qwen3-vl is ruled out
   twice (§ 14ac, § 14aw) and a blind Claude arm is a check, not a labeller. What
   is left is the key itself: `outline`'s 22-point CI is the key's width, not the
   probe's.
 
-**What to do next, in order.** (1) Work the `edges` deck - it is the only SEEN
-column with an open question, it starts from a 34% minority so it is not
-starved, and `stats.aa` orders it. (2) The **wd-tagger tag axis**: 32 tags
+**What to do next, in order.** (1) **Keep working the `edges` deck, from the
+fresh draw.** The re-ask worklist is spent - 176 of 182 came back - and it did
+its job: the key went 75 -> 251 and the probe went from below chance to 0.681
+(§ 14az). It is now 0.03 of precision short of shipping and the shortage is
+n, not a model: every feature tried is inside every other's CI, and 77% of the
+key is those re-asks, where the probe scores 0.742 against 0.614 on the 57
+§ 14av rows. **Yardstick: precision at cov 0.40 whose lower CI bound clears
+0.86**, re-read in three minutes with `.venv/bin/python -m probes.edges_v3`.
+**400 cards are queued and waiting**: `~/Datasets/PixelArtDatastore/worklist.tsv`
+holds the § 14av `edges` draw, so `/label?q=attrs` serves them first with no
+url to remember, and they track the corpus on `aa` where the last list was
+built aa-high (§ 14az). Refill it from `browse.label_queue("attrs", "edges")`.
+(2) The **wd-tagger tag axis**: 32 tags
 separate `viewpoint` at p<0.01 over 977,310 images and tags are the one axis the
 § 14av draw cannot `GROUP BY`, because they are a comma list in `captions`
 rather than a column. A tag table, or the top ~200 tags as a materialised cell.
+It has a second consumer now: `image_tags`' 47 `source` tags alone score
+`edges` at 0.673, on the 30% of the corpus that has any (§ 14az).
 (3) The `dither` bin 0.18-0.32 still holds one non-top-first label, which is
 what makes the `>= 0.10` precision row in § 14at an artifact. (4) The next
 `outline` labels are worth most in `hf:opengameart` (4 answers), `hf:lpc-4view`
@@ -361,17 +376,25 @@ precision measurement is computed from.
   and the image is ours, **at or above 0.50** on a candidate the grain is out.
   Not the noise value - block-median at the true grid restores 487193 exactly
   and still measures 8, because its scanlines are real (§ 14ay). Rerunning the
-  census is the whole decision: at noise>=2 over the first 124,223 rows, 189 of
-  193 declined as the artist's own structure, but that slice is in ingest order
-  and source-clustered, and none of the four known cases was in it.
-* **Code ready** — partial. `probes/denoise.py` does the detection, the ladder,
-  both gates and the census, and is validated on the four by eye and by number.
-  What does not exist is the write: a repair changes `width`, `height`,
-  `n_colors` and `pixel_scale` and invalidates that row's embeddings, stats and
-  captions, so it needs a new derived file beside the old one (never over it)
-  and a re-pend of the stages below. Do not start that before the census.
-* **Time** — 20 minutes for the census, which may well end the entry. Two to
-  three hours for the write and the re-pend if the count justifies it.
+  census has now run over all 1,032,153 rows and it mostly closes the entry:
+  3,535 images sit at noise>=2, **3,393 of them decline as the artist's own
+  structure**, and only **91 are repairable - 16 exactly on a grid, 75 by a
+  lossy downscale keeping a median 11% of the pixels** (§ 14ay). 0.009% of the
+  corpus.
+* **Code ready** — partial, and the census already caught the one bug that
+  mattered: 11 of a first-pass 28 "exact" restorations were built on a grid the
+  FFT found in the *content* (3x42, 60x32, 36x3), which no output gate can see
+  because averaging over any block kills white noise. Requiring square pixels
+  fixes it. What does not exist is the write: a repair changes `width`,
+  `height`, `n_colors` and `pixel_scale` and invalidates that row's embeddings,
+  stats and captions, so it needs a new derived file beside the old one (never
+  over it) and a re-pend of the stages below.
+* **Time** — two to three hours, for 91 images. **The recommendation is to do
+  the 16 and decline the 75**: the grid restorations are exact and fix rows
+  stored at many times their true resolution, while a downscale that keeps 11%
+  of the pixels is a judgement call worth less than its cascade. The entry stays
+  only for those 16; if they are not worth an afternoon, delete it and keep the
+  axis, which is what this work was actually worth.
 
 ## 13. `notpix` names a class now, and nothing is retired for it
 

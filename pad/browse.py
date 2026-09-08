@@ -37,6 +37,7 @@ import html
 import io
 import itertools
 import json
+import os
 import time
 import urllib.parse
 from pathlib import Path
@@ -702,10 +703,14 @@ class H(BaseHTTPRequestHandler):
             if parts[0] == "label" and len(parts) > 1:
                 only = (args.get("only") or [""])[0]
                 skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                focus, _ = label_focus((args.get("focus") or [""])[0],
+                                       (args.get("until") or [""])[0])
                 items = (label_details([int(only)]) if only.isdigit() else
                          label_items(int((args.get("n") or ["10"])[0]), skip,
-                                     mode_of((args.get("q") or [""])[0]))
-                         if parts[1] == "queue.json" else label_stats())
+                                     mode_of((args.get("q") or [""])[0]), focus)
+                         if parts[1] == "queue.json" else
+                         label_stats((args.get("focus") or [""])[0],
+                                     (args.get("until") or [""])[0]))
                 return self._send(json.dumps(items).encode(), "application/json")
             if parts[0] == "pairs" and len(parts) > 1:
                 if parts[1] == "queue.json":
@@ -747,7 +752,9 @@ class H(BaseHTTPRequestHandler):
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
                                 "rejects", "dupes", "pairs", "i", "static"):
                 return self.send_error(404)
-            body = (label_view(mode_of((args.get("q") or [""])[0]))
+            body = (label_view(mode_of((args.get("q") or [""])[0]),
+                               (args.get("focus") or [""])[0],
+                               (args.get("until") or [""])[0])
                     if parts[0] == "label" else
                     pairs_view(args) if parts[0] == "pairs" else
                     outlier_view(args) if parts[0] == "outliers" else
@@ -1280,6 +1287,84 @@ AXES = (("src", "coalesce(i.source, '?')", "sqrt"),
 # same hash inside a cell anyway, so taking a fifth of the corpus costs nothing
 # and is 5x off the five window sorts: 3.8s against 19s.
 SLICE = 200000
+# The hand-written override, read at the front of the attributes deck:
+# `<image id><tab><attribute>` per line, in the order they are to be asked.
+# `#` starts a comment. Set PAD_WORKLIST to point somewhere else.
+WORKLIST = Path(os.environ.get("PAD_WORKLIST")
+                or dbmod.DB_PATH.parent / "worklist.tsv")
+
+
+@lru_cache(maxsize=4)
+def _worklist(stamp):
+    """The file parsed, keyed by (mtime, size) so an edit is picked up.
+
+    `stamp is None` means there is no file, which is the normal state and not
+    an error."""
+    out = {}
+    if stamp is None:
+        return out
+    for line in WORKLIST.read_text().splitlines():
+        bits = line.split("#")[0].split()
+        # a line naming an attribute nothing asks is skipped rather than
+        # raised: the file is written by hand and by one-liners, and a typo
+        # must not take the whole deck down mid-session.
+        if len(bits) == 2 and bits[0].isdigit() and bits[1] in facets.ASKED:
+            out.setdefault(int(bits[0]), []).append(bits[1])
+    return out
+
+
+def worklist():
+    """{image_id: [attr, ...]} to ask first, in file order.
+
+    The draw is a stratified sample over a million rows and a quota has no way
+    to express "these 183, this question, now" - which is the one thing a
+    person picking rows out by hand always wants. So the deck reads a list
+    instead of growing a branch: the `edges@v2` images whose question changed
+    under them (docs/measured.md § 14ap) are a file, and the next re-ask is
+    another file rather than another special case in the SQL.
+
+    Re-read whenever it changes, because a session runs for hours and whatever
+    produced the list may write it again. Nothing has to remove a finished row:
+    an entry drops out as soon as its attribute has an answer, so a spent list
+    is an empty override rather than a stale one.
+    """
+    return _worklist(worklist_stamp())
+
+
+def worklist_stamp():
+    """The file's identity, or None. Also `label_queue`'s cache key: the draw
+    is memoised per (mode, focus) and the head is computed inside it, so
+    without this an edit is invisible until the cached 400 run short - which is
+    hours, and the docstring above promises the opposite."""
+    try:
+        st = WORKLIST.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def worklist_head(focus=None):
+    """The override's ids that still have a question left, in file order."""
+    wl = worklist()
+    if not wl:
+        return []
+    ph = ",".join(str(i) for i in wl)
+    held = {}
+    # live rows only, and their answers in one pass: a retired or mistyped id
+    # would otherwise sit at the head of every fetch for the rest of the
+    # session, handing back one card fewer each time and nothing to say why.
+    for r in q(f"SELECT i.id, a.attr FROM images i LEFT JOIN attributes a"
+               f" ON a.image_id = i.id WHERE i.id IN ({ph})"):
+        held.setdefault(r[0], set()).add(r[1])
+    # `held` is keyed by every id the join found, so its keys are the live
+    # ones: a retired id has no row and must be dropped, not treated as an
+    # image holding no answers. It read as the latter, and 6 rejects out of the
+    # first list sat at the head of every fetch handing back one card fewer.
+    return [i for i, attrs in wl.items() if i in held
+            and any(a not in held[i] for a in attrs
+                    if not focus or a == focus)]
+
+
 # ids with nothing left to ask about, answered in this process. label_queue()
 # is one 1.5M-row scan, so it is cached for the process and this is what keeps
 # the cached list honest. It is *not* "answered once": a card settles one
@@ -1296,8 +1381,8 @@ JUDGED = set()
 NOTPIX_QUEUE = 0.0
 
 
-@lru_cache(maxsize=8)   # one entry per queue in the switch below
-def label_queue(mode="subject"):
+@lru_cache(maxsize=16)  # one entry per queue in the switch below, per focus
+def label_queue(mode="subject", focus=None, stamp=None):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
     The same deterministic hash the montage sampling used
@@ -1331,6 +1416,16 @@ def label_queue(mode="subject"):
     the AXES deficit above, and everything it writes is a stratum row. It used
     to be five decks - the § 2c one plus `?q=<facet>` plus two score-first
     sub-decks - and they are one query now.
+
+    Both are preceded by `worklist()`, if there is one: an explicit list of
+    (image, attribute) the deck asks before it draws anything.
+
+    `focus` is that draw narrowed to one attribute (`?q=attrs&focus=edges`),
+    which is the single-attribute deck back without a second query: the
+    candidates become the rows lacking *that* answer, and the spend term counts
+    *that* attribute's answers. Pooling was wrong the moment a column was
+    short: an image answered on `dither` paid off its `edges` cell too, so the
+    deck read a starved neighbourhood as fed and served it nothing.
 
     mode="notpix" is the other queue: worst-scoring first from `stats.notpix`,
     for entry 13. Deliberately *not* the § 2c draw - it is a different question
@@ -1370,6 +1465,9 @@ def label_queue(mode="subject"):
         # answers were >20k colours. The gate takes 14% -> 5% unclear on `edges`
         # for 18% of the rows, and is deliberately not the is_pixel_art verdict,
         # which exists for 75 images.
+        # One attribute or all four, in the two places the draw asks about
+        # them: what counts as unanswered, and what counts as spent.
+        only = f"'{focus}'" if focus else facets.ask_sql()
         cols = ", ".join(f"{e} {k}" for k, e, _ in AXES)
         frm = ("  FROM images i LEFT JOIN stats st ON st.image_id = i.id"
                "  LEFT JOIN image_probes pr ON pr.image_id = i.id"
@@ -1377,18 +1475,18 @@ def label_queue(mode="subject"):
         cand = (
             f"SELECT i.id id, {cols}{frm}"
             "  LEFT JOIN (SELECT image_id, count(*) n FROM attributes"
-            f"              WHERE attr IN ({facets.ask_sql()}) GROUP BY 1) a"
+            f"              WHERE attr IN ({only}) GROUP BY 1) a"
             "         ON a.image_id = i.id"
             " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
             "   AND coalesce(st.notpix, 1) < 0.0"
             f"  AND {variants.not_inherited('i')}"
-            f"  AND coalesce(a.n, 0) < {len(facets.ASKED)}"
+            f"  AND coalesce(a.n, 0) < {1 if focus else len(facets.ASKED)}"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
             "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
             f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
         lab = (f"SELECT i.id id, {cols}{frm}"
                "  JOIN attributes a ON a.image_id = i.id"
-               f" WHERE a.attr IN ({facets.ask_sql()}) AND a.value <> 'unclear'")
+               f" WHERE a.attr IN ({only}) AND a.value <> 'unclear'")
         # MATERIALIZED is load-bearing: `cand` is referenced sixteen times and
         # sqlite re-runs the whole scan for each reference without it, which is
         # 3.8s against minutes.
@@ -1408,10 +1506,16 @@ def label_queue(mode="subject"):
             for k, _, _ in AXES)
         joins = "".join(f" JOIN q_{k} ON q_{k}.c = c.{k} JOIN t_{k}"
                         f" LEFT JOIN l_{k} ON l_{k}.c = c.{k}" for k, _, _ in AXES)
-        return [r[0] for r in q(
+        # the override first, the draw behind it. Not merged into the SQL: a
+        # hand-picked row has no business competing with a quota, and keeping
+        # the list out of the query is what lets it be a file somebody edits
+        # while the deck is open.
+        head = worklist_head(focus)
+        drawn = [r[0] for r in q(
             "SELECT id FROM (WITH " + ", ".join(cte)
             + f" SELECT id, {need} k FROM cand c{joins}) ORDER BY k LIMIT ?",
             (QUEUE_N,))]
+        return head + [i for i in drawn if i not in set(head)]
     if mode == "tags":
         # the tag count is read out of wd-tagger's own comma list rather than
         # from a table of tags, because there is no such table: the chips have
@@ -1486,10 +1590,58 @@ def mode_of(q):
     return q if q in MODES else "subject"
 
 
-def label_items(n=10, skip=(), mode="subject"):
+def focus_of(name):
+    """`?focus=` as an attribute name, or None for the joint draw.
+
+    Checked against `facets.ASKED` rather than trusted: it is interpolated into
+    the deck's SQL (an `attr LIKE` and two `IN` lists), which a bound parameter
+    cannot do inside a CTE built by name.
+    """
+    return name if name in facets.ASKED else None
+
+
+def focus_need(focus, until):
+    """What the override is waiting for: {attr, value, target, have, met}.
+
+    A *per-value* target, because the shortage is a class and not a total:
+    `edges` holds 67 `hard pixels` against 6 `anti-aliased`, so "300 more edges
+    answers" would spend most of them re-confirming the majority class
+    (docs/measured.md § 14al). `until=anti-aliased:100` says what the deck is
+    actually for, and the moment it is met the focus lapses and the joint draw
+    comes back on its own - an override nobody remembers to switch off is the
+    stratification quietly disabled.
+
+    No `until`, or one naming a value this attribute does not have, is a focus
+    with no end but the control that set it. Not an error: `?focus=edges` alone
+    is the single-attribute deck, which is the other half of what this is for.
+    """
+    if not focus:
+        return None
+    value, _, n = (until or "").rpartition(":")
+    out = {"attr": focus, "value": None, "target": 0, "have": 0, "met": False}
+    if value not in facets.values(focus) or not n.isdigit():
+        return out
+    have = q("SELECT count(*) FROM attributes WHERE attr = ? AND value = ?",
+             (focus, value))[0][0]
+    return {**out, "value": value, "target": int(n), "have": have,
+            "met": have >= int(n)}
+
+
+def label_focus(focus, until):
+    """(effective focus, what it is waiting for) for one request.
+
+    Takes the two strings rather than `args` for `mode_of`'s reason: a function
+    taking `args` is a view to the reachability walk, and this one renders
+    nothing. `label_view` is what puts both controls in the filter bar.
+    """
+    need = focus_need(focus_of(focus), until)
+    return (None if not need or need["met"] else need["attr"]), need
+
+
+def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
     def take():
-        return [i for i in label_queue(mode)
+        return [i for i in label_queue(mode, focus, worklist_stamp())
                 if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
     ids = take()
     if len(ids) < n:                      # the cached list is spent
@@ -1518,6 +1670,7 @@ def label_details(ids):
     # one - and it must not ask twice for a subject already typed.
     gt = {r[0] for r in q(f"SELECT image_id FROM captions WHERE model = 'gt-human'"
                           f" AND image_id IN ({ph})", ids)}
+    wl = worklist()
     attrs_held = {}
     for a in q(f"SELECT image_id, attr, value FROM attributes"
                f" WHERE image_id IN ({ph})", ids):
@@ -1553,6 +1706,9 @@ def label_details(ids):
             "tags": [t for t in tags if t],
             "medium": r["human_medium"],
             "attrs": attrs_held.get(r["id"], {}),
+            # what the override asked for about this image, if anything: the
+            # card asks that and skips the shuffle over what is missing.
+            "task": wl.get(r["id"], []),
             "answered": ans.get(r["id"], {}),
             "gt": r["id"] in gt,
         })
@@ -1592,10 +1748,18 @@ def label_save(d):
             # attribute this had to be special-cased or the 400-id cached queue
             # handed the same twelve images back forever - the bug the comment
             # above is about, arriving by another door.
-            done = db.execute(
-                "SELECT count(*) FROM attributes WHERE image_id=?"
-                f" AND attr IN ({facets.ask_sql()})",
-                (id_,)).fetchone()[0] >= len(facets.ASKED)
+            # ...and under a focus the card *is* the image: the deck only
+            # serves rows lacking that one attribute, so an image still missing
+            # the other three has nothing left to ask here. Judged by the
+            # all-four rule it would stay out of JUDGED, the cached 400 would
+            # never run short, and the same twelve images would come back -
+            # the bug above, arriving by a third door.
+            held = {r[0] for r in db.execute(
+                "SELECT attr FROM attributes WHERE image_id=?", (id_,))}
+            task = worklist().get(id_)
+            done = (all(a in held for a in task) if task
+                    else bool(d.get("focus"))
+                    or len(held & set(facets.ASKED)) >= len(facets.ASKED))
             JUDGED.add(id_) if done else JUDGED.discard(id_)
             return True
         if d.get("mode") == "notpix":
@@ -1690,15 +1854,24 @@ def label_undo(id_, models=None):
     return True
 
 
-def label_stats():
-    """The live tally: per-model human accuracy, and how much ruler exists."""
+def label_stats(focus=None, until=""):
+    """The live tally: per-model human accuracy, and how much ruler exists.
+
+    `focus`/`until` ride along so the override's progress updates on the same
+    five-answer beat as everything else: "am I done yet" is the one question a
+    session under a target asks, and it is a count, not a bench pass.
+    """
     from . import bench
     db = dbmod.connect()
     n = db.execute("SELECT count(DISTINCT image_id) FROM verdicts").fetchone()[0]
     gt = db.execute("SELECT count(*) FROM captions WHERE model IN"
                     " ('gt-opus','gt-human')").fetchone()[0]
     from . import notpix
-    return {"images": n, "gt": gt,
+    return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
+            "worklist": len(worklist_head(label_focus(focus, until)[0])),
+            "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
+                "SELECT attr, value, count(*) FROM attributes"
+                " GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
             "models": [{"model": m, "acc": a, "ci": c, "n": k}
                        for m, a, c, k in bench.verdicts(db)],
             # entry 13's whole point: the precision of the notpix ranking at
@@ -1758,6 +1931,20 @@ function questions(it) {
   // drawn worst-score-first would poison the subject ruler.
   if (QMODE === 'notpix')
     return [{ it: it, kind: 'medium' }];
+  // an override card asks exactly what the list named about this image, and
+  // nothing else - that is the whole point of naming it.
+  if (QMODE === 'attrs' && it.task && it.task.length) {
+    const left = it.task.filter(a => !(a in it.attrs));
+    if (left.length) return left.map(a => ({ it: it, kind: 'attr', attr: a }));
+  }
+  // under a focus the deck asks one attribute and nothing else - that is what
+  // "label only edges for a while" means, and the draw behind it only serves
+  // rows missing that answer. The fallback is not decoration: when a target is
+  // met mid-session the server drops the focus and starts sending joint-draw
+  // rows, and a card asking a question this image already answered is a card
+  // with nothing on it.
+  if (QMODE === 'attrs' && FOCUS && !(FOCUS in it.attrs))
+    return [{ it: it, kind: 'attr', attr: FOCUS }];
   // one card per attribute this image has no answer for. Shuffled so a session
   // is not four passes of the same question - the eye calibrates to a repeated
   // question and starts answering the last card rather than this image.
@@ -1786,7 +1973,9 @@ function questions(it) {
 
 async function fill() {
   if (Q.length > 3) return;
-  const r = await fetch('/label/queue.json?n=12&q=' + QMODE
+  const r = await fetch('/label/queue.json?n=12&q=' + QMODE + '&focus='
+                        + encodeURIComponent(FOCUS || '') + '&until='
+                        + encodeURIComponent(UNTIL)
                         + '&skip=' + skipped.join(','));
   const have = new Set(Q.concat(later).map(c => c.it.id));
   for (const it of await r.json()) {
@@ -1838,7 +2027,9 @@ function render() {
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
-      ? 'Every family representative in the draw has all four answers.'
+      ? (FOCUS ? 'Every family representative in the draw has been asked about '
+                 + FOCUS + '. Clear the focus for the other three.'
+               : 'Every family representative in the draw has all four answers.')
       : 'Nothing left that has a third caption to judge. Let the captioner '
         + 'pass run, then reload.') + '</p>';
     return;
@@ -1864,8 +2055,8 @@ function render() {
 // verdict on the models behind that one line, a tag question is one tag chip,
 // a class question is the single value `human_medium` holds.
 function payload(c, ans) {
-  const b = { id: c.it.id, mode: QMODE, shown: [], wrong: [], tags: [],
-              badtags: [], text: '' };
+  const b = { id: c.it.id, mode: QMODE, focus: FOCUS, shown: [], wrong: [],
+              tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
@@ -1923,9 +2114,42 @@ async function commit(ans) {
   if (sess % 5 === 0) tally();
 }
 
+// How the override is doing, on the same five-answer beat as the rest of the
+// tally: a target nobody can see is a session that runs past it. This is also
+// where a met target arrives - the server has already stopped honouring the
+// focus by then, so the page drops it too and the joint draw is back without a
+// reload. With no focus the same strip says which attribute is thinnest, which
+// is the one thing the deck's own stratification will not tell you.
+let lapsed = false;
+// the override ahead of the draw, when there is one: a list that is silently
+// empty and a list that is silently ignored look identical from a card.
+const wl = s => s.worklist
+  ? 'worklist <b>' + s.worklist + '</b> left &middot; ' : '';
+function focusbar(s) {
+  const el = $('#focusbar'), f = s.focus;
+  if (!el) return;              // the strip is the attributes deck's, only
+  if (!f) {
+    const n = {};
+    s.attrs.forEach(a => { if (a.attr in ASKED) n[a.attr] = (n[a.attr] || 0) + a.n; });
+    el.innerHTML = wl(s) + Object.keys(ASKED)
+                     .map(a => a + ' <b>' + (n[a] || 0) + '</b>')
+                     .join(' &middot; ');
+    return;
+  }
+  el.innerHTML = wl(s) + '<b>' + f.attr + '</b> only &middot; ' + (f.value
+    ? f.value + ' <b>' + f.have + '</b> / ' + f.target
+    : 'no target');
+  if (f.met && !lapsed) {
+    lapsed = true; FOCUS = null;
+    toast(f.value + ': ' + f.have + '/' + f.target + ' — back to the joint draw');
+  }
+}
+
 async function tally() {
-  const s = await (await fetch('/label/stats.json')).json();
+  const s = await (await fetch('/label/stats.json?focus='
+    + encodeURIComponent(FOCUS || '') + '&until=' + encodeURIComponent(UNTIL))).json();
   $('#judged').textContent = s.images.toLocaleString() + ' images judged';
+  focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
   $('#tally').innerHTML = (QMODE === 'notpix'
@@ -1961,6 +2185,14 @@ const ACT = {
       .then(() => { toast('rejected: manual_review — `pad restore` reverses it');
                     fill(); });
     drop(id); render();
+  },
+  // the filter bar's one action: read the three controls, write the url.
+  focus: () => {
+    const a = $('#focusform [name=focus]').value, uv = $('#uv'), un = $('#un');
+    const p = new URLSearchParams({ q: 'attrs' });
+    if (a) p.set('focus', a);
+    if (a && uv.value) p.set('until', uv.value + ':' + un.value);
+    location.search = p.toString();
   },
   undo: () => {
     if (!last) return toast('nothing to undo');
@@ -2107,6 +2339,26 @@ if (matchMedia('(hover: none)').matches && !localStorage.loupeSeen) {
   localStorage.loupeSeen = 1;
 }
 
+// The value select's options belong to the attribute chosen beside it (four
+// for `edges`, three for `dither`), so they are rebuilt here rather than
+// rendered once. Applying is `ACT.focus` and the button is a plain button: a
+// native form submit inside the filter bar did nothing on the machine this is
+// used from, and every other control on this page already goes through the one
+// delegated click listener.
+const ff = $('#focusform');
+if (ff) {
+  const uv = $('#uv'), un = $('#un');
+  const sync = () => {
+    const keep = uv.value, a = $('#focusform [name=focus]').value;
+    uv.innerHTML = '<option value="">no target</option>'
+      + (a ? ASKED[a][1] : []).map(v =>
+          '<option' + (v === keep ? ' selected' : '') + '>' + esc(v) + '</option>').join('');
+    uv.disabled = un.disabled = !a;
+  };
+  $('#focusform [name=focus]').addEventListener('change', sync);
+  sync();
+}
+
 fill().then(() => { render(); bar(); tally(); });
 """
 
@@ -2124,13 +2376,14 @@ ACTIONS = [
 ]
 
 
-def label_view(mode="subject"):
+def label_view(mode="subject", focus="", until=""):
     # attrs.MEDIA itself, not a copy: the chips write `human_medium` and attrs
     # reads it back as a fact, so a value the enum does not have would be a
     # fact the model is forbidden to repeat.
     from .attrs import MEDIA
     media = json.dumps(MEDIA)
     asked = json.dumps(facets.ASKED)
+    live, need = label_focus(focus, until)
     here = "/label" if mode == "subject" else f"/label?q={mode}"
     # `enter` is a second way to say yes; everything else is exactly the key
     # printed on its button.
@@ -2152,12 +2405,44 @@ def label_view(mode="subject"):
                      ("/label?q=members", "recolour members"),
                      ("/label?q=tags", "tags"),
                      ("/label?q=notpix", "is it pixel art?")))
+    # The override, as controls rather than as a url you have to know: `focus`
+    # narrows the deck to one attribute and `until` says when that stops. Both
+    # are one <form>, so the bar is the only way to set them and the walk in
+    # tests/test_browse_reachable.py sees the names it needs.
+    #
+    # The value list belongs to the attribute (`edges` has four, `dither`
+    # three), so it is rebuilt in the browser from ASKED, which this page
+    # already holds; the two halves are combined into the single `until`
+    # parameter on submit rather than being two parameters that only mean
+    # anything together.
+    vals = "".join(f'<option value="{e(v)}"{" selected" if need and v == need["value"] else ""}>'
+                   f"{e(v)}</option>"
+                   for v in facets.values(live or "edges"))
+    attrs_opts = "".join(
+        f'<option value="{e(a)}"{" selected" if a == live else ""}>{e(a)}</option>'
+        for a in facets.ASKED)
+    focus_bar = f"""<form class="f wide" id="focusform">
+    <input type="hidden" name="q" value="attrs">
+    <span>focus</span>
+    <span class="segbits">
+      <select name="focus"><option value="">all four</option>{attrs_opts}</select>
+      <span class="sub">until</span>
+      <select id="uv"><option value="">no target</option>{vals}</select>
+      <input id="un" type="number" min="1" step="10"
+             value="{(need and need['target']) or 100}">
+      <!-- what `apply` writes; also what names `until` to the reachability
+           walk in tests/test_browse_reachable.py -->
+      <input type="hidden" name="until" value="{e(until)}">
+      <button type="button" class="btn" data-act="focus">apply</button>
+    </span></form>""" if mode == "attrs" else ""
     body = f"""<div class="filters">
   <span class="f wide"><span>queue</span><span class="seg scroll">{queues}</span></span>
   <span class="f"><span>showing</span><span class="seg" id="which">
     <button data-src="clean" class="on">cleaned</button>
     <button data-src="orig">original file</button></span></span>
+  {focus_bar}
   <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+  {'<span id="focusbar" class="sub"></span>' if mode == "attrs" else ""}
 </div>
 <div class="lab">
   <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
@@ -2182,6 +2467,14 @@ def label_view(mode="subject"):
       back once more asking you to type what it is &mdash; nothing else on it
       says, and that typed line is what a future captioner is scored
       against.</p>
+      <p class="hint">{('The deck asks <b>' + e(live) + '</b> and nothing else.'
+                        if live else 'The deck asks whichever of the four this'
+                        ' image is missing, one question a card.')}
+      Ahead of it comes the worklist at <code>{e(WORKLIST)}</code> if that file
+      exists &mdash; one <code>&lt;image id&gt;&#9;&lt;attribute&gt;</code> per
+      line, asked in that order, before anything is drawn. An entry disappears
+      once it has an answer, so a finished list is an empty override and
+      nothing has to tidy it up.</p>
       <p class="hint">The class is a label, never a filter: a photograph here
       becomes a labelled photograph, not a deleted one, and <code>attrs</code>
       is handed the answer instead of guessing it. A tag question is per-tag
@@ -2196,8 +2489,13 @@ def label_view(mode="subject"):
 <script>const MEDIA = {media};
 const ASKED = {asked};
 const KEYS = {keys};
+// the *effective* override, not what the url asked for: `label_focus` has
+// already dropped it if its target is met, so the page never decides that twice
+let FOCUS = {json.dumps(live)};
+const UNTIL = {json.dumps(until)};
 {LABEL_JS}</script>"""
-    return shell("pad label", here, body, {"q": [mode]}, cls="label")
+    args = {"q": [mode]} | ({"focus": [live], "until": [until]} if live else {})
+    return shell("pad label", here, body, args, cls="label")
 
 # --------------------------------------------------------- pair review
 #
