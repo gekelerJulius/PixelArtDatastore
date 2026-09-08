@@ -134,6 +134,14 @@ python -m pad notpix --top 40       # rank the least pixel-art-looking images
 # each one *is* and writes images.human_medium. A photograph in a pixel art
 # corpus is a labelled photograph - the class is a handle downstream, and
 # `attrs` is handed it instead of guessing `medium`.
+python -m pad reject-like            # rank kept images by cosine to something
+# a person already rejected; /images?rejectlike=1 walks it closest first. The
+# prompt list cannot see that class at all (docs/measured.md 14be).
+
+# after a detector change: re-clean the rows it would answer differently, and
+# move the captions written from the pixels that are gone somewhere reversible
+python -m pad clean --redo --where "was_lossy=0 AND width/native_w > pixel_scale"
+python -m pad retire-captions --ids changed_ids.txt --apply  # probes/repair_changed.py
 
 # search, once things are embedded
 python -m pad search "a knight holding a shield" --on emb_naflex

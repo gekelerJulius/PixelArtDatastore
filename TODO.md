@@ -43,12 +43,15 @@ and moving it between lists means its next action changed, not its value.
 
 ## Where this stands (2026-09-08)
 
-**The counts, today.** The corpus is **1,037,304** images. `attrs` pending is
+**The counts, today.** The corpus is **1,037,103** images. `attrs` pending is
 **367,284** at ~119 calls/min - **2 days** - and `caption-joycaption` holds
 1,036,009 rows it is never meant to finish; the rest is `embed-text` refilling
 behind the embedder work, and small change (`align` 2,048, `neighbours` 4,475,
-`notpix` 10). `stats` also has work again: a re-clean running in another session
-is refilling `clean_path`, which re-pends the rows it touches. The answer key is **1,097 labelled
+`notpix` 10). **The re-clean of entry 34 has landed and it re-pends a fifth of
+the corpus on the GPU stages**: 216,887 images to re-embed and 222,804 each for
+`florence2`, `wd-tagger` and the merge, because their captions were written from
+pixels that no longer exist and were retired (§ 14bf). The CPU side of that -
+`clean`, `sign`, `stats`, the variant groups - is already back to zero. The answer key is **1,097 labelled
 images / 1,863 answers** (`dither` 883, `viewpoint` 310, `edges` 287,
 `outline` 194, plus 189 parked as `edges@v2` and 93 as `edges@v1`), and the caption ruler
 is 866 `gt-opus` subjects plus **784 verdicts over 116 images**.
@@ -174,33 +177,36 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
-## 34. Finish the re-clean, and decide what the sheet scores are worth
+## 38. The `sheet` column is stale on 222,804 rows and cannot be re-run as it stands
 
-* **Status quo** — the re-clean is **done**, both halves (§ 14bf): 245,645 rows
-  re-cleaned of which **222,804 actually changed**, `width/native_w >
-  pixel_scale` is **206,508 -> 0**, one-colour images **10,177 -> 8**, and the
-  518,374 captions written from the destroyed pixels are in
-  `<store>/retired-captions-20260908-1356.db` rather than in the table. What is
-  not done: **every repaired row still carries a `sheet` score computed from
-  the damage**, ~1,800 of them positive.
-* **Improvement** — the corpus stops carrying decisions made about pixels that
-  no longer exist. **Yardstick:** for a sample of the 1,670, does the repaired
-  image still read as a sheet - i.e. is the `sheet` column worth re-running at
-  all, against the cost of re-cutting.
-* **Code ready** — partial. The re-clean and the caption retirement are
-  commands and are reversible. `split` is **not** re-runnable as it stands:
-  `groups.run` cuts cells into new `images` rows, so re-scoring an
-  already-cut sheet duplicates its cells. That guard has to be written (or the
-  cells of the affected sheets retired first) before anything resets `sheet`.
-* **Time** — the sheet question is an hour of looking and a decision. The
-  re-embed of 222,804 images (~1h of card) and the re-caption behind it are
-  what the pipeline does on its own when it restarts.
+* **Status quo** — the re-clean (§ 14bd, § 14bf) rewrote the pixels of 222,804
+  images. Everything measured from them was dropped by the pass and has refilled
+  - vectors, `stats`, `align`, the variant signatures, and the 518,374 captions
+  it retired - with one exception: **`images.sheet` still holds the score
+  `groups.run` computed from the damaged file**, and ~1,800 of those rows say
+  "this is a sheet". The stage cannot simply be pointed at them, because its
+  pending set is `sheet IS NULL` and **`groups.run` cuts cells into new `images`
+  rows**: nulling the column on an already-cut sheet cuts it a second time.
+* **Improvement** — the last column computed from pixels that no longer exist
+  stops being wrong, and re-scoring becomes a thing that can be run at all
+  rather than a thing nobody dares to. **Yardstick:** on a sample of the ~1,800
+  positives, does the repaired image still read as a sheet - and separately, of
+  a sample of the repaired negatives, how many are sheets the damage hid. Both
+  are counted before any pass is booked, per the kill-gate rule.
+* **Code ready** — **no**, and this is the whole cost. `groups.run` needs to be
+  idempotent (retire the previous cells for a sheet before re-cutting, or refuse
+  to cut a row that already has children) before `sheet` can be nulled for
+  anything. The re-score itself is then the ordinary CPU stage behind
+  `embed-image`, and `ingest.retire` already knows how to move a cell row out
+  without destroying it.
+* **Time** — half a day for the guard and its test, then a CPU pass that rides
+  the pipeline. It sits here rather than higher because the damage is bounded
+  and static: a wrong `sheet` value costs the cells of ~1,800 images, it is not
+  spreading, and unlike the pixels themselves nothing downstream is being
+  recomputed from it right now.
 
-The vectors, `stats`, `align` and the variant signatures of every repaired row
-were dropped by the pass itself, so those refill from the ordinary pending
-sets. `pad variants` + `pad variants --group` is the one manual CPU pass still
-owed (167,888 of the repaired rows are in a family, and `_attach_one` only
-places rows whose `variant_id` is NULL).
+The 26,733 lossy rows the repair rewrote *without* changing the grid are not in
+this set - their pixels are the pixels their `sheet` score was computed from.
 
 ## 35. Walk the `reject_like` queue
 
@@ -1084,3 +1090,4 @@ is measurable on a held-out GT slice.
 | 32 | A deterministic dither detector | § 14al, § 14at — `stats.dither`, a stage and a purity instrument |
 | 1 | Fine-tune the embedder on our own pairs | § 4, § 4b, § 4c, § 4d, § 14ax, § 14ba, § 14bc, § 14bd — both towers trained; the text half saturated at 0.001, the image half became 36 and 37 |
 | 33 | Repair the grain-overlay images | § 14ay — declined: 91 of 1.03M repairable, and the axis was the result |
+| 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — done: 245,645 rows re-cleaned, 222,804 changed, 518,374 captions retired; what it left behind is entry 38 |

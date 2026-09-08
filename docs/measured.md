@@ -5596,6 +5596,9 @@ counts survive the pass unchanged (19 -> 19). What the repair does *not* fix is
 downstream: the captions of a destroyed image describe the damage, and nothing
 drops them.
 
+`probes/clean_grid.py` reproduces both halves: `--id 174686` prints the
+flat-block fraction at the k the old rule chose, and with no arguments it runs
+the old rule against the new one over a random lossy sample.
 `tests/test_clean.py::test_sprite_on_a_big_canvas` is the offline regression -
 a sprite on a 91%-flat canvas keeps its grid, and the same picture genuinely
 upscaled 5x is still found to be 5x, because "never downscale" would pass the
@@ -5614,15 +5617,36 @@ subject. Nothing in `features.reject` can see it - that rule fires only on
 `sha256` placeholders, `< 16px`, fully transparent and one-colour images, all
 of which are "no content at all" by construction.
 
-**`notpix` is not the instrument for it either.** Against 50,000 random kept
-images the column separates these rejects at **AUC 0.6693** (0.7079 for the
-recent class alone), where the same column scores 0.92-0.95 on photographs, 3D
-screenshots and digital paintings (§ 4e). The distributions almost overlap:
-rejects p50 **-0.0366** against the corpus p50 -0.0578, and at the queue's own
-cutoff of 0.000 it flags **18.9% of the rejects against 8.76% of the corpus** -
-a factor of two, not a filter. At `FLOOR` it is 0.8% against 0.45%. The prompt
-list enumerates fifteen kinds of negative and none of them is "noise", which is
-what an open-set list looks like when the set it missed shows up.
+**`notpix` is not the instrument for it either.** Scored from the same vectors
+against 8,000 kept images the cleaner never touched, the column separates these
+rejects at **AUC 0.6594**; against the 50,000 stored `stats.notpix` scores that
+survive the repair it is **0.7326** (0.6693 when first measured, against a
+sample that still contained the damaged rows - the number will move again when
+the GPU re-scores the 222,804). The same column scores 0.92-0.95 on
+photographs, 3D screenshots and digital paintings (§ 4e). At the queue's own
+cutoff of 0.000 it flags **18.9% of the rejects against 7.6% of the corpus** - a
+factor of two and a half, not a filter; at `FLOOR`, 0.8% against 0.51%. The
+prompt list enumerates fifteen kinds of negative and none of them is "noise",
+which is what an open-set list looks like when the set it missed shows up.
+
+**Teaching it the class is worth 0.04 and is not worth doing.** Seven candidate
+phrases - "random colourful noise", "a fractal", "an abstract texture", "glitch
+art", "a dense field of coloured dots with no subject", "a colourful gradient
+with no subject", "a photograph of a knitted or woven fabric" - added
+individually move AUC from 0.6594 to between 0.6600 and 0.6824; all seven
+together reach **0.7007**, and take the fraction of the corpus above 0.000 from
+13.84% to 14.36% with them. That is not enough to be worth invalidating 1.03M
+stored scores and the operating point entry 13 is collecting labels against.
+Ruled out, with the bound.
+
+**And a third of what this "class" is, is our own bug.** Of the 200 most
+recently hand-rejected images, **137 were shown to the reviewer as the old
+cleaner's output rather than as themselves** (old grid k > new k). It is visible
+in the axes: the 200 are *low* on entropy (p50 1.00 against the corpus 2.55),
+colourfulness and saturation and high on `dom_share` (AUC 0.7878, the only axis
+above 0.65) - the profile of a near-empty canvas, not of the colourful noise the
+newest ones plainly are. `pad restore --reason manual_review` puts all 486 back
+to be judged on the repaired files; nothing here decides that for the reviewer.
 
 **The neighbour ranking is built and cannot be evaluated yet.** `pad
 reject-like` scores every kept image by cosine to the nearest rejected one.
@@ -5639,6 +5663,8 @@ reading the cleaning bug.
 
 The measurement to make afterwards is entry 35's: precision of the first 100
 candidates, which is also the number entry 13 never got for `notpix`.
+
+`probes/reject_class.py` (`--notpix`, `--prompts`, `--axes`, `--damaged`).
 
 ## 14bf. The repair ran, and the captions of the destroyed images were retired with it (2026-09-08)
 
@@ -5780,6 +5806,9 @@ structure survived a fifth of the corpus changing pixels - and `pad outliers`
 re-measured every dropped `stats` row. All three pending sets are back to 0.
 What is left is the card's: **216,887 images to re-embed** and the captioners
 behind them.
+
+`probes/repair_changed.py` is the join, and the id list it writes is what the
+caption retirement was given.
 
 And the view that started this reads correctly now. The top of `/outliers` on
 `dom_share` is 24 images of a small dark sprite on a large flat field - which
