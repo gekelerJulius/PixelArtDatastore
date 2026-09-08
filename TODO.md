@@ -104,6 +104,17 @@ caught what no output gate could, an FFT locking onto the *content's*
 periodicity (3x42, 60x32) rather than the pixel grid, which square pixels rule
 out and a refit error does not.
 
+**Entry 1's image tower has supervision after all, and it is free** (§ 14ba).
+The reason that half never started was that per-image labels do not exist -
+wd-tagger's tags are a frequency prior, the answer key is 1,097 images. But
+`variants` proves **55,285 families over 393,127 images** by exact copy and
+recolour, and those are positive pairs. Read off stored vectors with no card,
+**42% of families (210 of 500) have an unrelated image in a random 20,000
+sitting closer than the family's own weakest link**, and it survives the
+compression, false-negative, hub and sprite-tile confounds. What binds the entry
+now is the cutover: 1.03M vectors re-embedded (~4.7h) and five thresholds
+recalibrated, not the LoRA.
+
 **Still open, and cheap: the wd-tagger tag axis.** Tags cover 100% of the
 corpus and 32 of them separate `viewpoint` at p<0.01 over 977,310 images
 (`no lineart` 29/30 flat, `outdoors` 3/39). They are a comma list inside
@@ -548,6 +559,135 @@ number. What is settled is (c): `image_tags` must not surface these as
 evidence about the subject - 0.129 - while `bench.agreement` may keep counting
 them as corroboration.
 
+## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
+
+* **Status quo** — `emb_pixel` is trained, evaluated and deployed:
+  `--freeze-image` lifted caption AUC 0.9612 -> 0.9926 and fine grain 0.8761 ->
+  0.9156, the image tower is bit-identical so no re-embed was owed, and `align`
+  runs on it corpus-wide at `GATE` 0.109.
+* **Improvement** — the text tower is finished and **the image tower is now the
+  entry**. The second text run is 0.001 *below* the first (§ 14ax): capAUC
+  0.9612 -> 0.9916 and tagAUC 0.8761 -> 0.9128 against run 1's 0.9926 / 0.9156,
+  equivalent within **±0.003 caption AUC** - a tenth of what the fine-tune
+  itself was worth - so **2.08x the pairs (405,918 against 194,937) bought
+  nothing measurable** and there is no third run on more of the same text. What
+  changed on 2026-09-08 is the reason the image half sat unstarted: it wanted
+  per-image supervision nobody had, and **`variants` already proves 55,285
+  families over 393,127 images** by exact copy and recolour, which are positive
+  pairs that cost nothing. **The gradient is there and it is measured** (§ 14ba,
+  `probes/emb_margin.py`, stored vectors only): for **210 of 500 families - 42%
+  - some image in a random 20,000 sits closer to a member than the family's own
+  weakest link**, and 480 of 500 are within 0.05 of that. It survives its four
+  confounds: the space is not compressed (background p50 0.7053, two images of
+  20,000 above 0.95), the winning negatives are not near-duplicates `variants`
+  missed (phash p50 **30 of 64**, 2 within 8), they are not hubs (198 distinct
+  for 210), and it is not the sprite tiles - **42% / 40% / 42%** split by area.
+  **Yardstick:** `finetune.validate`'s two AUCs with tag AUC no worse than
+  0.9128 and the caption gain intact, plus the margin above re-measured on the
+  new vectors - *not* `pad bench embed`, see below.
+* **Code ready** — no, and this is the honest half of the ratio. There is no
+  image-tower training script: it needs the variant pairs as a sampler, a drift
+  penalty anchoring image embeddings to the frozen base, and a lower LR on the
+  image side. One check comes first and runs in minutes with no card - **a
+  contact sheet of 30 violations**, because § 14ba's "the negative is a true
+  negative" is carried by phash alone and most of those rows have no `merged`
+  caption yet. If they turn out to be genuine matches the supervision is false
+  negatives and the entry dies there, which is a cheap way to kill it.
+* **Time** — days, and **the binding cost is the cutover, not the LoRA**. An
+  image tower that moves invalidates all 1.03M stored `emb_image` vectors: a
+  re-embed is ~4.7h at 61.5 img/s (§ 14v), and `notpix`, `dupes`, `outliers`,
+  `groups.sheetness` and `align`'s `GATE` are five thresholds calibrated on
+  siglip2 cosines that each need re-reading. That is what to price, and it is
+  why this sits below entry 12 and above entry 4 rather than at the top.
+
+**This entry's own yardstick was the wrong instrument** (§ 14ax). It said to run
+`pad bench embed siglip2,pixel` first; under `--freeze-image` the image tower
+does not move, so that bench scores the same vectors twice. It reads 0.186 vs
+0.190 cat@1, and the weights say why: all 448 vision tensors differ from base by
+at most **0.0039 relative**, which is exactly bf16's 2^-8 and the dtype the
+merged model is saved in, while 108 of 438 text tensors are genuinely adapted.
+Two images of 500 changed rank because of a save-dtype rounding. § 14ae had said
+this in one line ("check the cosine first, it costs one line") and the entry
+never absorbed it; collecting it cost 20 minutes of E-core.
+
+**One consequence nobody noticed for a day.** `align.MODEL` is `"pixel"` and
+`align` computes its text vectors live, so every score written since 04:09 came
+from run 2's text tower against a `GATE` (0.109) calibrated on run 1's. On the
+bound above nothing is owed a re-score, but the gate is a threshold on a cosine
+whose text side was replaced without anyone deciding to. Re-reading it is § 4c's
+two AUC curves, on the CPU.
+
+**Why it led this list for so long, and why it does not now.** Every judgement
+here is a dot product against `emb_image` - `notpix`, `dupes`, `outliers`,
+`groups.sheetness`, `align`, `neighbours`, `pad search` - so one model improved
+is eleven stages improved, and in a propose-then-verify pipeline accepted
+precision is bounded by the verifier rather than by the proposers. That argument
+is intact, and half of it is spent: the text tower is done and more pairs of the
+same kind are worth nothing (§ 14ax). The half that is left is the image tower,
+which has **no training script** and is the half that *regressed* fine grain the
+one time it was adapted (§ 4) - but that adaptation was driven by caption pairs,
+not by images. The supervision objection is gone (§ 14ba) and only the build and
+the cutover remain, which is why it has moved back above entry 4.
+
+SigLIP2 is trained on photographs and web alt-text. Measured in-domain it is
+strong at coarse grain (right-vs-wrong caption AUC 0.978) and weak at fine
+grain (single tag AUC 0.68-0.76). That gap is the domain gap.
+
+**Built** (`pad/finetune.py`, `pad finetune`): 194,937 pairs from 146,711
+distinct texts, LoRA r=16 over both towers' attention (8.0M of 1.14B params),
+SigLIP's own sigmoid loss, batch 48 at 6.5 GiB, ~4.5s/step, ~5h for one epoch
+over the pairs. The merged model is a plain directory, so `emb_pixel` needed
+one line in `embed.IMAGE_MODELS` and no branch anywhere else.
+
+**Evaluated: the gain is real, the regression is real, and they are in
+different towers.** Caption AUC 0.9609 -> 0.9984 (pixelgpt) and 0.9739 ->
+0.9915 (knownworld); retrieval cat@1 0.188 -> 0.230, fam@1 0.314 -> 0.358. And
+single-tag AUC 0.6247 -> 0.6065, CI [-0.0244, -0.0115] over 9,557 held-out
+pairs. Crossing the towers isolates it: **base image tower + adapted text
+tower** scores 0.6226 on tags (CI [-0.0055, +0.0012] - indistinguishable from
+base) and still lifts caption AUC to 0.9885 / 0.9880. Tables and the mechanism
+in [docs/measured.md](docs/measured.md) § 4.
+
+**`--freeze-image` is done and it worked** (docs/measured.md § 4b). Caption AUC
+0.9612 → 0.9926 and **fine grain 0.8761 → 0.9156** on the same held-out set —
+the regression is not avoided but reversed, which confirms § 4's reading that
+it was the image tower drifting. The vision tensors are bit-identical to the
+base (max abs diff 0.000e+00, verified rather than assumed), so the 694k stored
+`emb_image` vectors are valid and no re-embed is owed.
+
+**It is also a better verifier, measured** (§ 4c): separating a caption that
+names the subject from one that does not, AUC 0.6469 → 0.7054 on florence2 and
+0.6525 → 0.6828 on qwen3-vl. That is the fine-grained job `align`, `notpix` and
+entry 5 all do, and raising it is this entry's whole purpose.
+
+**It is deployed.** `align` runs on `emb_pixel` as of the 1b migration:
+`GATE` 0.109, `ARTIST_GATE` 0.148, all 694,338 images rescored, and the bands
+measured on the stored cosines match the prediction (§ 4c). `notpix` is
+excluded permanently (§ 4d). `pad search` still runs the base text tower
+against the same image vectors and is the one consumer not yet re-decided —
+it wants a retrieval measurement, not a threshold.
+
+**Then the pairs it has not seen.** `hf:lpc-4view`'s 56,581 per-image captions
+were added to the store after this run trained (entry 11), so a second
+`--freeze-image` epoch has 29% more data on the slice that had none.
+
+**Then, and only then, the image tower.** The supervision is `variants`, not
+wd-tagger's tags - those are a frequency prior (§ 14u) and this entry named them
+before that was known. 55,285 proved families, a drift penalty anchoring image
+embeddings to the frozen base, and a lower LR on the image side. Yardstick: tag
+AUC no worse than 0.9128 with the caption gain intact, and § 14ba's margin
+re-measured.
+
+**The eval is thinner than it should be.** attrs facets exist on 319 images
+corpus-wide, which is what made the first read of this (-0.070) four times the
+size of the wd-tagger read (-0.018). The pipeline is filling attrs now; recheck
+against both once it has run, and treat neither alone as the yardstick.
+
+**Never overwrite `siglip2`.** Changing that repo silently invalidates 694k
+stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
+outliers and sheetness all have thresholds calibrated against siglip2 cosines)
+is a separate decision, to be taken on the numbers.
+
 ## 4. Promote `neighbours` from last resort to a primary source
 
 * **Status quo** — the stage fires on 1.7% of the corpus, only where every
@@ -597,113 +737,6 @@ fires on, against 0.389 for captioning them instead, at a stated cost per
 image. Do it after entry 1 *if* entry 1 reaches the image tower — the ceiling
 above is a property of `emb_image`, and a `--freeze-image` run does not move
 it. Keep `QUORUM`; it is what stops it inventing subjects.
-
-## 1. Fine-tune the embedder on our own pairs → `emb_pixel`
-
-* **Status quo** — `emb_pixel` is trained, evaluated and deployed:
-  `--freeze-image` lifted caption AUC 0.9612 -> 0.9926 and fine grain 0.8761 ->
-  0.9156, the image tower is bit-identical so no re-embed was owed, and `align`
-  runs on it corpus-wide at `GATE` 0.109.
-* **Improvement** — **the second run is collected, and it is 0.001 *below* the
-  first** (2026-09-07, § 14ax). It early-stopped at 5500/8456 on patience 4 and
-  wrote `emb_pixel` on 2026-09-06 04:09: capAUC 0.9612 -> **0.9916** and tagAUC
-  0.8761 -> **0.9128**, against run 1's 0.9926 / 0.9156 on the same 800
-  held-out images. Equivalent within **±0.003 caption AUC**, which is a tenth of
-  what the fine-tune itself was worth - so **2.08x the pairs (405,918 against
-  194,937) bought nothing measurable**, and there is no case for a third run on
-  more of the same text. What is left is the *image* tower, which needs
-  per-image supervision plus a drift penalty, and that is a different training
-  job rather than more data for this one. **Yardstick:** `finetune.validate`'s
-  two AUCs, which the training log prints - *not* `pad bench embed`, see below.
-* **Code ready** — yes, all of it.
-* **Time** — none owed. The wider cutover (notpix, dupes, outliers, sheetness
-  are calibrated on siglip2 cosines) is a separate decision and still open.
-
-**This entry's own yardstick was the wrong instrument** (§ 14ax). It said to run
-`pad bench embed siglip2,pixel` first; under `--freeze-image` the image tower
-does not move, so that bench scores the same vectors twice. It reads 0.186 vs
-0.190 cat@1, and the weights say why: all 448 vision tensors differ from base by
-at most **0.0039 relative**, which is exactly bf16's 2^-8 and the dtype the
-merged model is saved in, while 108 of 438 text tensors are genuinely adapted.
-Two images of 500 changed rank because of a save-dtype rounding. § 14ae had said
-this in one line ("check the cosine first, it costs one line") and the entry
-never absorbed it; collecting it cost 20 minutes of E-core.
-
-**One consequence nobody noticed for a day.** `align.MODEL` is `"pixel"` and
-`align` computes its text vectors live, so every score written since 04:09 came
-from run 2's text tower against a `GATE` (0.109) calibrated on run 1's. On the
-bound above nothing is owed a re-score, but the gate is a threshold on a cosine
-whose text side was replaced without anyone deciding to. Re-reading it is § 4c's
-two AUC curves, on the CPU.
-
-**Why it led this list for so long, and why it does not now.** Every judgement
-here is a dot product against `emb_image` - `notpix`, `dupes`, `outliers`,
-`groups.sheetness`, `align`, `neighbours`, `pad search` - so one model improved
-is eleven stages improved, and in a propose-then-verify pipeline accepted
-precision is bounded by the verifier rather than by the proposers. That argument
-is intact and it is spent: the text tower is done, more pairs of the same kind
-are worth nothing (§ 14ax), and the half that is left is the image tower, which
-has **no training script**, needs per-image supervision plus a drift penalty,
-and is the half that *regressed* fine grain the one time it was adapted (§ 4).
-That is a build, not a run, which is why entries 12 and 4 now sit above it.
-
-SigLIP2 is trained on photographs and web alt-text. Measured in-domain it is
-strong at coarse grain (right-vs-wrong caption AUC 0.978) and weak at fine
-grain (single tag AUC 0.68-0.76). That gap is the domain gap.
-
-**Built** (`pad/finetune.py`, `pad finetune`): 194,937 pairs from 146,711
-distinct texts, LoRA r=16 over both towers' attention (8.0M of 1.14B params),
-SigLIP's own sigmoid loss, batch 48 at 6.5 GiB, ~4.5s/step, ~5h for one epoch
-over the pairs. The merged model is a plain directory, so `emb_pixel` needed
-one line in `embed.IMAGE_MODELS` and no branch anywhere else.
-
-**Evaluated: the gain is real, the regression is real, and they are in
-different towers.** Caption AUC 0.9609 -> 0.9984 (pixelgpt) and 0.9739 ->
-0.9915 (knownworld); retrieval cat@1 0.188 -> 0.230, fam@1 0.314 -> 0.358. And
-single-tag AUC 0.6247 -> 0.6065, CI [-0.0244, -0.0115] over 9,557 held-out
-pairs. Crossing the towers isolates it: **base image tower + adapted text
-tower** scores 0.6226 on tags (CI [-0.0055, +0.0012] - indistinguishable from
-base) and still lifts caption AUC to 0.9885 / 0.9880. Tables and the mechanism
-in [docs/measured.md](docs/measured.md) § 4.
-
-**`--freeze-image` is done and it worked** (docs/measured.md § 4b). Caption AUC
-0.9612 → 0.9926 and **fine grain 0.8761 → 0.9156** on the same held-out set —
-the regression is not avoided but reversed, which confirms § 4's reading that
-it was the image tower drifting. The vision tensors are bit-identical to the
-base (max abs diff 0.000e+00, verified rather than assumed), so the 694k stored
-`emb_image` vectors are valid and no re-embed is owed.
-
-**It is also a better verifier, measured** (§ 4c): separating a caption that
-names the subject from one that does not, AUC 0.6469 → 0.7054 on florence2 and
-0.6525 → 0.6828 on qwen3-vl. That is the fine-grained job `align`, `notpix` and
-entry 5 all do, and raising it is this entry's whole purpose.
-
-**It is deployed.** `align` runs on `emb_pixel` as of the 1b migration:
-`GATE` 0.109, `ARTIST_GATE` 0.148, all 694,338 images rescored, and the bands
-measured on the stored cosines match the prediction (§ 4c). `notpix` is
-excluded permanently (§ 4d). `pad search` still runs the base text tower
-against the same image vectors and is the one consumer not yet re-decided —
-it wants a retrieval measurement, not a threshold.
-
-**Then the pairs it has not seen.** `hf:lpc-4view`'s 56,581 per-image captions
-were added to the store after this run trained (entry 11), so a second
-`--freeze-image` epoch has 29% more data on the slice that had none.
-
-**Then, and only then, the image tower.** It needs supervision as fine as the
-detail it must keep (wd-tagger's per-image tags, 694k images at ~12 each), a
-drift penalty anchoring image embeddings to the frozen base, and a lower LR on
-the image side. Yardstick: tag AUC no worse than 0.6247 with the caption gain
-intact.
-
-**The eval is thinner than it should be.** attrs facets exist on 319 images
-corpus-wide, which is what made the first read of this (-0.070) four times the
-size of the wd-tagger read (-0.018). The pipeline is filling attrs now; recheck
-against both once it has run, and treat neither alone as the yardstick.
-
-**Never overwrite `siglip2`.** Changing that repo silently invalidates 694k
-stored vectors. Whether `emb_pixel` earns the wider cutover (notpix, dupes,
-outliers and sheetness all have thresholds calibrated against siglip2 cosines)
-is a separate decision, to be taken on the numbers.
 
 ## 17. Can the merged caption be shared too? The test has five rows
 
