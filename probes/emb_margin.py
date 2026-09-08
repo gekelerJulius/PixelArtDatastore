@@ -17,7 +17,7 @@ from pad import db as dbmod
 BG = 20000   # background sample the "hardest negative" is taken over
 
 
-def main(table="emb_image", n=400):
+def main(table="emb_image", n=400, centre=False):
     import torch
     d = dbmod.connect()
     fam = d.execute(
@@ -37,6 +37,15 @@ def main(table="emb_image", n=400):
 
     at, V = load(ids)
     bt, B = load(bg)
+    # The corpus mean is a single shared direction of norm 0.8264 (probes/aniso)
+    # and subtracting it is free. Whether it also fixes the ranking below is the
+    # question - an offset that big can hide the geometry or be irrelevant to it.
+    if centre:
+        mu = B.mean(0, keepdim=True)
+        V, B = V - mu, B - mu
+        V = V / V.norm(dim=1, keepdim=True)
+        B = B / B.norm(dim=1, keepdim=True)
+        print("  (centred on the background mean)")
     print(f"{table}: {len(at)} images in {len(fam)} families, {len(bt)} background")
 
     pos, neg, fams, worst, side = [], [], [], [], []
@@ -118,4 +127,5 @@ def main(table="emb_image", n=400):
 
 
 if __name__ == "__main__":
-    main(*(sys.argv[1:2] or ["emb_image"]), *(int(a) for a in sys.argv[2:3]))
+    main(*(sys.argv[1:2] or ["emb_image"]), *(int(a) for a in sys.argv[2:3]),
+         centre="--centre" in sys.argv)
