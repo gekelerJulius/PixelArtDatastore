@@ -48,7 +48,7 @@ def main(table="emb_image", n=400, centre=False):
         print("  (centred on the background mean)")
     print(f"{table}: {len(at)} images in {len(fam)} families, {len(bt)} background")
 
-    pos, neg, fams, worst, side = [], [], [], [], []
+    pos, neg, fams, worst, side, ink = [], [], [], [], [], []
     for _, c in fam:
         m = [at[int(i)] for i in c.split(",") if int(i) in at]
         if len(m) < 2:
@@ -69,6 +69,9 @@ def main(table="emb_image", n=400, centre=False):
         side.append(min(d.execute(
             "SELECT min(width * height) FROM images WHERE id IN"
             f" ({','.join(str(int(i)) for i in own)})").fetchone()[0], 10 ** 9))
+        ink.append(d.execute(
+            "SELECT max(1.0 - alpha_ratio) FROM images WHERE id IN"
+            f" ({','.join(str(int(i)) for i in own)})").fetchone()[0])
 
     # How crowded is the neighbourhood? A hardest-negative at 0.99 means one of
     # two things and they call for opposite conclusions: a genuine near-duplicate
@@ -112,6 +115,18 @@ def main(table="emb_image", n=400, centre=False):
     area = np.array(side)
     for lab, k in (("<= 64x64", area <= 64 * 64), ("64k..256px", (area > 64 * 64) & (area <= 256 * 256)),
                    ("> 256x256", area > 256 * 256)):
+        if k.sum():
+            print(f"  {lab:<12} n {k.sum():4d}  margin p50 {np.median(m[k]):+.4f}"
+                  f"  violated {(m[k] <= 0).sum():4d} ({(m[k] <= 0).mean():.0%})")
+
+    # ...and split by *ink*, not by pixel dimensions. A 64x64 tile that is 95%
+    # transparent and a 64x64 dense sprite are different populations, and the
+    # area split cannot see the difference: it read 42/40/42% and said the
+    # sprite tiles were not the cause. The contact sheet said otherwise
+    # (probes/violations.py) - the queries are near-empty sheet cells.
+    ig = np.array([0.0 if i is None else i for i in ink])
+    for lab, k in (("ink <= 5%", ig <= 0.05), ("5-20%", (ig > 0.05) & (ig <= 0.20)),
+                   ("20-50%", (ig > 0.20) & (ig <= 0.50)), ("ink > 50%", ig > 0.50)):
         if k.sum():
             print(f"  {lab:<12} n {k.sum():4d}  margin p50 {np.median(m[k]):+.4f}"
                   f"  violated {(m[k] <= 0).sum():4d} ({(m[k] <= 0).mean():.0%})")

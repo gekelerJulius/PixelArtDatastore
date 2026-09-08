@@ -581,18 +581,21 @@ them as corroboration.
   confounds: the space is not compressed (background p50 0.7053, two images of
   20,000 above 0.95), the winning negatives are not near-duplicates `variants`
   missed (phash p50 **30 of 64**, 2 within 8), they are not hubs (198 distinct
-  for 210), and it is not the sprite tiles - **42% / 40% / 42%** split by area.
+  for 210), and it is not explained by image size (42% / 40% / 42% by area).
+  Split by *ink* it is strongly structured and that is what the sampler needs to
+  know: **26-31% violating at `<=5%` opaque, 44-47% at 5-20%, and 70-80% at
+  20-50%** over three draws - the gradient is on tiles that carry real content,
+  and the near-empty cells want dropping with one predicate.
   **Yardstick:** `finetune.validate`'s two AUCs with tag AUC no worse than
   0.9128 and the caption gain intact, plus the margin above re-measured on the
   new vectors - *not* `pad bench embed`, see below.
 * **Code ready** — no, and this is the honest half of the ratio. There is no
   image-tower training script: it needs the variant pairs as a sampler, a drift
   penalty anchoring image embeddings to the frozen base, and a lower LR on the
-  image side. One check comes first and runs in minutes with no card - **a
-  contact sheet of 30 violations**, because § 14ba's "the negative is a true
-  negative" is carried by phash alone and most of those rows have no `merged`
-  caption yet. If they turn out to be genuine matches the supervision is false
-  negatives and the entry dies there, which is a cheap way to kill it.
+  image side, plus the `ink > 0.05` predicate above. **The eye check is done**
+  (`probes/violations.py`): the negatives are genuine different drawings, so the
+  supervision is not false negatives and the entry survives its cheapest kill -
+  but the same sheet is what showed the area split was the wrong split.
 * **Time** — days, and **the binding cost is the cutover, not the LoRA**. An
   image tower that moves invalidates all 1.03M stored `emb_image` vectors: a
   re-embed is ~4.7h at 61.5 img/s (§ 14v), and `notpix`, `dupes`, `outliers`,

@@ -5343,11 +5343,29 @@ and only 2 are within 8.
 **They are not hubs.** 198 distinct negatives for 210 violations, top count 3.
 It is a property of the population, not of a handful of degenerate vectors.
 
-**And it is not the sprite tiles.** The family population is mostly 64x64
-`sheets/` tiles, which is the obvious confound - SigLIP2 seeing a six-colour
-sprite upscaled to 384. Split by area the violation rate is **42% / 40% / 42%**
-across `<=64x64`, `64k..256px` and `>256x256`. Flat, so the effect is not that
-population and the pooled number stands.
+**It is not explained by image size, and that is not the same as being flat.**
+Split by area the violation rate is 42% / 40% / 42% across `<=64x64`,
+`64k..256px` and `>256x256`. That reading was quoted as "not the sprite tiles"
+and it was over-claimed: pixel dimensions do not measure how much of a tile is
+*drawn on*, and a 64x64 cell that is 95% transparent is a different population
+from a 64x64 dense sprite. Split by ink (`1 - alpha_ratio`, the opaque fraction,
+taken over the family's most-inked member) the effect is strongly structured and
+stable over three draws of 600 families:
+
+| ink | n | margin p50 | violating |
+|---|---|---|---|
+| <= 5% (near-empty cells) | ~270 | +0.0060 | **26 - 31%** |
+| 5 - 20% | ~250 | +0.0036 | 44 - 47% |
+| **20 - 50%** | ~65 | **-0.0188** | **70 - 80%** |
+| > 50% | ~14 | +0.0740 | 0 - 28% (n too small) |
+
+So the violations concentrate on tiles that carry *real content*, not on blank
+canvases - the opposite of what the contact sheet's worst-30 suggested, because
+sorting by worst margin selects a tail that is mostly near-empty cells. For
+training this is the good direction: the gradient is on drawings. It also names
+the one filter the sampler needs, which is a predicate and not an architecture -
+drop the `ink <= 5%` families, where "separate these two" means separating two
+almost-empty canvases and the loss is a licence to overfit background.
 
 What is *not* established: nothing here has looked at the images. phash says the
 winning negatives are unrelated and the captions that exist agree, but most of
