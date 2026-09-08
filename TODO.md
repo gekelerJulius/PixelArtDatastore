@@ -589,14 +589,26 @@ them as corroboration.
   **Yardstick:** `finetune.validate`'s two AUCs with tag AUC no worse than
   0.9128 and the caption gain intact, plus the margin above re-measured on the
   new vectors - *not* `pad bench embed`, see below.
-* **Code ready** — no, and this is the honest half of the ratio. There is no
-  image-tower training script: it needs the variant pairs as a sampler, a drift
-  penalty anchoring image embeddings to the frozen base, and a lower LR on the
-  image side, plus the `ink > 0.05` predicate above. **The eye check is done**
-  (`probes/violations.py`): the negatives are genuine different drawings, so the
-  supervision is not false negatives and the entry survives its cheapest kill -
-  but the same sheet is what showed the area split was the wrong split.
-* **Time** — days, and **the binding cost is the cutover, not the LoRA**. An
+* **Code ready** — **yes, as of 2026-09-08** (§ 14bc). `pad finetune --image`
+  is written: `finetune.families()` samples 66,741 pairs over 96,476 images
+  above the ink floor, capped at 4 a family; the loss is SigLIP's own sigmoid
+  one over image-image; the drift anchor reads the frozen base vectors straight
+  out of `emb_image`, so it costs a table read rather than a second tower on a
+  12GB card; selection is on the margin with tag AUC as a floor, over 150
+  families reserved by `MARGIN_MOD` (leak check 0 of 2,004). The pairs are
+  **86% `hf:opengameart`**, so every number off this run wants splitting by
+  source before it is quoted. Tested offline
+  (`tests/test_finetune_image.py`) and smoke-run on the E-cores - it honours
+  `PAD_DEVICE` so a shape bug is not found inside the card window. **The eye
+  check is also done** (`probes/violations.py`): the negatives are genuine
+  different drawings, so the supervision is not false negatives and the entry
+  survived its cheapest kill - and the same sheet is what showed the area split
+  was the wrong split. What is *not* written is the cutover.
+* **Time** — **the next step is one ~2h card window**, not days: `pad finetune
+  --image --limit <n>` with the margin printed every 250 steps is a kill-gate,
+  and `attrs` is resumable so stopping it costs the in-flight chunk. Only if
+  that moves the violation rate does the rest follow, and then **the binding
+  cost is the cutover, not the LoRA**. An
   image tower that moves invalidates all 1.03M stored `emb_image` vectors: a
   re-embed is ~4.7h at 61.5 img/s (§ 14v), and `notpix`, `dupes`, `outliers`,
   `groups.sheetness` and `align`'s `GATE` are five thresholds calibrated on

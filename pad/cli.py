@@ -512,6 +512,15 @@ def add_finetune(p):
                    help="train on the first N pairs (a smoke test)")
     p.add_argument("--freeze-image", action="store_true",
                    help="adapt the text tower only, leaving emb_image valid")
+    p.add_argument("--image", action="store_true",
+                   help="the other half: adapt the *image* tower on variant"
+                        " families instead of on (image, text) pairs. Writes"
+                        " emb_pixel_img, never emb_pixel - this one moves the"
+                        " tower every stored vector depends on")
+    p.add_argument("--drift", type=float, default=None,
+                   help="weight of the anchor to the frozen base embedding"
+                        " (--image only); 0 disables it, which is the run that"
+                        " cost fine grain 0.6247 -> 0.6110")
     p.add_argument("--val-every", type=int, default=250,
                    help="steps between held-out validations; 0 disables")
 
@@ -529,22 +538,49 @@ def cmd_finetune(db, args):
         print(f"  {len(pairs)} pairs survive rank>={finetune.RANK_MIN}"
               f" and the cap of {finetune.TEXT_CAP}")
         return
-    out = finetune.outdir(args.limit or None)
-    for done, total, loss, metrics in finetune.train(
+    if args.image:
+        pairs = finetune.families(db)
+        print(f"  {len(pairs)} pairs from variant families above"
+              f" ink {finetune.INK_MIN}, capped at {finetune.FAM_CAP} per family")
+        run = finetune.train_image(
+            db, args.epochs, args.batch if args.batch != 48 else 24,
+            args.lr if args.lr != 1e-4 else 2e-5, limit=args.limit or None,
+            drift=finetune.DRIFT if args.drift is None else args.drift,
+            val_every=args.val_every)
+    else:
+        run = finetune.train(
             db, args.epochs, args.batch, args.lr, limit=args.limit or None,
-            freeze_image=args.freeze_image, val_every=args.val_every):
+            freeze_image=args.freeze_image, val_every=args.val_every)
+    out = None
+    for done, total, loss, metrics in run:
         if metrics:
             where = "baseline    " if done == 0 else f"step {done}/{total}"
             loss = "" if done == 0 else f"  loss {loss:.4f}"
+            # the third metric only exists for --image, and it is the one that
+            # decides the run: 42% of families violate on the stored vectors.
+            extra = f"  violating {metrics[2]:.1%}" if len(metrics) > 2 else ""
             print(f"  {where}{loss}"
-                  f"  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}",
+                  f"  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}{extra}",
                   flush=True)
-        elif done % 20 == 0 or done == total:
+        elif done % 20 == 0 or done == total or args.limit:
+            # every step under --limit: a smoke run is short enough that the
+            # 20-step stride prints nothing at all, which reads as a hang.
             print(f"  step {done}/{total}  loss {loss:.4f}", flush=True)
+    out = (finetune.IMG_ADAPTER if args.image else finetune.ADAPTER)
+    if args.limit:
+        out = out.with_name(out.name + "-smoke")
     print(f"  merged model written to {out}")
-    print("  now: pad bench embed siglip2,pixel — the cheap verdict, which"
-          " embeds its own 500 images. A corpus-wide `pad embed pixel` is ~5h"
-          " and is only worth it once that verdict is good.")
+    if args.image:
+        print("  now: probes/emb_margin.py against the new vectors, and"
+              " `pad bench embed siglip2,pixel_img` - this run moves the image"
+              " tower, so unlike --freeze-image the bench can actually see it."
+              " A corpus-wide re-embed is ~4.7h and five thresholds"
+              " (notpix, dupes, outliers, sheetness, align.GATE) are"
+              " calibrated on the vectors it replaces.")
+    else:
+        print("  now: pad bench embed siglip2,pixel — the cheap verdict, which"
+              " embeds its own 500 images. A corpus-wide `pad embed pixel` is"
+              " ~5h and is only worth it once that verdict is good.")
 
 
 def add_bench(p):

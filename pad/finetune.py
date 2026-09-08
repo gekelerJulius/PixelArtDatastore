@@ -32,6 +32,7 @@ stamped across every sprite in the pack, each describing a sheet of 58 things
 while the pair points at one of them. Uncapped they are the gradient.
 """
 import json
+import os
 import re
 
 import numpy as np
@@ -87,6 +88,37 @@ WORD = re.compile(r"[a-z]{3,}")
 STOP = frozenset("and the with for from that this its has are was into out"
                  " over under near onto off per via not but".split())
 
+# --- the image tower's pairs -------------------------------------------------
+# `variants` proves copy and recolour exactly, so a family is a positive pair
+# that cost no human and no model. The text pairs above needed RANK_MIN to
+# separate supervision from phrasing; these need no filter of that kind, and
+# exactly one of a different kind.
+#
+# INK is that one. Split by opaque fraction, the share of families whose weakest
+# link loses to a random negative runs 26-31% below 5% ink, 44-47% at 5-20% and
+# 70-80% at 20-50% (docs/measured.md § 14ba, three draws of 600). Below the
+# floor "tell these two apart" means telling apart two almost-empty canvases,
+# where the only thing to learn is the background - and those are 45% of the
+# families, so uncapped they are the gradient in the same way asset-pack blurbs
+# were for the text run.
+INK_MIN = 0.05
+# A family of 557 members offers 154k pairs. Best-inked first, for the same
+# reason TEXT_CAP keeps a text's strongest images.
+FAM_CAP = 4
+# Weight on the anchor to the frozen base embedding. The image tower is the one
+# `emb_image` stores and the one that *regressed* fine grain the only time it
+# was adapted (§ 4), so it is trained on a leash: the base vectors are already
+# in the store, which makes the anchor a table read rather than a second tower
+# resident on a 12GB card.
+DRIFT = 1.0
+# The margin is what selection reads, so its families cannot be ones the run
+# trained on - and they cannot come from HELD_OUT either: knownworld and
+# pixelgpt's test split hold **6** families between them, which is a coin toss
+# rather than a metric. So this run holds out its own, by a deterministic slice
+# of `variant_id` (~2% of 55,285 families) that `families()` drops and
+# `marginset()` keeps.
+MARGIN_MOD = 50
+
 CACHE = STORE / "trainpairs.npz"
 # The text tower is 5.5 minutes of the build and the negatives pass is another
 # 4; caching the halfway point separately means an interrupted build resumes
@@ -95,6 +127,12 @@ CACHE = STORE / "trainpairs.npz"
 # which is why run-all.sh puts the pipeline in a systemd scope.
 TEXTCACHE = STORE / "trainpairs-text.npy"
 ADAPTER = STORE / "emb_pixel"
+# A separate name, never `emb_pixel`: that model is deployed, `align` scores the
+# corpus with it, and its image tower being bit-identical to base is what makes
+# 1.03M stored vectors valid. This one moves the image tower, so it invalidates
+# them by construction and must be benchmarked under its own name before
+# anything is re-embedded.
+IMG_ADAPTER = STORE / "emb_pixel_img"
 CKPT = STORE / "emb_pixel-ckpt"
 
 
@@ -181,6 +219,115 @@ def dataset(db, rank_min=RANK_MIN, cap=TEXT_CAP):
         seen[t] = seen.get(t, 0) + 1
         out.append((paths[int(ids[j])], str(texts[t])))
     return out
+
+
+def families(db, ink_min=INK_MIN, cap=FAM_CAP, held=True):
+    """[(id_a, path_a, id_b, path_b)] - positive pairs from proved variants.
+
+    Held out by the same rule the text run uses, so a model trained here is
+    still scored on images neither run has seen.
+    """
+    skip = {r[0] for r in db.execute(HELD_OUT)} if held else set()
+    rows = db.execute(
+        "SELECT variant_id, id, clean_path, 1.0 - alpha_ratio FROM images"
+        " WHERE variant_id IS NOT NULL AND clean_path IS NOT NULL"
+        f" AND variant_id % {MARGIN_MOD} <> 0").fetchall()
+    fam = {}
+    for v, i, path, ink in rows:
+        if i not in skip:
+            fam.setdefault(v, []).append((ink, i, path))
+    out = []
+    for members in fam.values():
+        members.sort(reverse=True)          # best-inked first
+        if len(members) < 2 or members[0][0] < ink_min:
+            continue
+        for k in range(min(cap, len(members) - 1)):
+            (_, ia, pa), (_, ib, pb) = members[k], members[k + 1]
+            out.append((ia, pa, ib, pb))
+    # Shuffled here, not left in variant_id order: `--limit` slices the front of
+    # this list, and variant_id runs with ingest, so an unshuffled prefix is one
+    # source. The kill-gate run is a limited one by definition, so the bug would
+    # land exactly where it is least visible - a smoke test still passes, and
+    # the number that comes back is about `hf:lpc-4view` rather than the corpus.
+    rng = np.random.default_rng(0)
+    return [out[i] for i in rng.permutation(len(out))]
+
+
+def marginset(db, n=150, background=1200, seed=1):
+    """Reserved families plus a fixed background, for § 14ba's margin.
+
+    This is the metric the run exists to move, so it is the one selection reads.
+    `tag_auc` is the guard rather than the objective here: an image tower picked
+    for the highest tag AUC is the one that moved least, which for this run is
+    the null result dressed as a win.
+    """
+    rng = np.random.default_rng(seed)
+    fam = {}
+    for v, i, path in db.execute(
+            "SELECT variant_id, id, clean_path FROM images WHERE clean_path"
+            " IS NOT NULL AND variant_id IS NOT NULL"
+            f" AND variant_id % {MARGIN_MOD} = 0"):
+        fam.setdefault(v, []).append((i, path))
+    fam = [m for m in fam.values() if len(m) >= 2]
+    fam = [fam[i] for i in rng.permutation(len(fam))[:n]]
+    # The background must not contain a member of a family being scored, or the
+    # "negative" that beats it is its own sibling.
+    own = {i for m in fam for i, _ in m}
+    bg = [(i, p) for i, p in db.execute(
+        "SELECT id, clean_path FROM images WHERE clean_path IS NOT NULL"
+        " ORDER BY random() LIMIT ?", (background + len(own),))
+        if i not in own][:background]
+    paths, index = [], []
+    for m in fam:
+        index.append(list(range(len(paths), len(paths) + len(m))))
+        paths += [p for _, p in m]
+    nb = len(paths)
+    paths += [p for _, p in bg]
+    return {"paths": paths, "fams": index, "bg": slice(nb, len(paths))}
+
+
+def violating(V, ms):
+    """Share of families whose weakest internal link loses to the background.
+
+    Split out from `margin` so the ranking can be tested without a card: it is
+    the whole metric, and getting `min`/`max` the wrong way round would read as
+    a training run that worked.
+    """
+    B = V[ms["bg"]]
+    bad = 0
+    for m in ms["fams"]:
+        S = V[m] @ V[m].T
+        S.fill_diagonal_(-2)
+        bad += float(S.max(1).values.min()) <= float((V[m] @ B.T).max())
+    return bad / max(len(ms["fams"]), 1)
+
+
+def margin(model, proc, ms, batch=32):
+    """Fraction of held-out families whose weakest link loses to the background.
+
+    42% on stock `emb_image` over the corpus (§ 14ba). Lower is better, and a
+    run that does not move it has not done the thing it was booked for.
+    """
+    import torch
+
+    from .caption import prepare
+
+    was = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            v = []
+            for i in range(0, len(ms["paths"]), batch):
+                ims = [im for p in ms["paths"][i:i + batch] if (im := prepare(p))]
+                px = proc(images=ims, return_tensors="pt")["pixel_values"]
+                f = model.get_image_features(
+                    pixel_values=px.to("cuda", torch.bfloat16))
+                f = f if torch.is_tensor(f) else f.pooler_output
+                v.append(torch.nn.functional.normalize(f, dim=-1).float())
+            V = torch.cat(v)
+    finally:
+        model.train(was)
+    return violating(V, ms)
 
 
 def outdir(limit=None):
@@ -440,6 +587,176 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
         model = PeftModel.from_pretrained(model, str(CKPT / f"step{best[0]}"))
     # merged, not an adapter: embed._load calls AutoModel.from_pretrained and a
     # merged directory needs no branch there, in bench, or in any consumer.
+    model.merge_and_unload().save_pretrained(out)
+    proc.save_pretrained(out)
+    tok.save_pretrained(out)
+    return out
+
+
+def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
+                drift=DRIFT, val_every=VAL_EVERY, patience=4, base=None):
+    """LoRA on the *image* tower, supervised by variant families. Yields progress.
+
+    The other half of entry 1. The text run is finished and saturated - 2.08x
+    the pairs moved caption AUC by 0.001 (§ 14ax) - and what is left is the
+    tower `emb_image` actually stores. It had no training script because it had
+    no per-image supervision: wd-tagger's tags are a frequency prior (§ 14u) and
+    the answer key is 1,097 images. `variants` is the supervision, and it was
+    already in the store.
+
+    Three things differ from `train()` and each is a measurement, not a taste:
+
+    * **The loss is image-image.** SigLIP's own sigmoid loss, but over a batch
+      of family pairs rather than (image, text). `return_loss` cannot be used -
+      it is the cross-modal one - so it is written out here, ~6 lines, with
+      `logit_scale`/`logit_bias` frozen for the same reason as there.
+    * **A drift anchor, free.** The base image embedding of every training image
+      is already in `emb_image`, so anchoring costs a table read instead of a
+      second 1.14B-param tower on a 12GB card. Without it this is the run that
+      took fine grain 0.6247 -> 0.6110 (§ 4).
+    * **Selection is on the margin, guarded by tag AUC.** Picking the highest
+      tag AUC picks the tower that moved least.
+
+    `lr` is 5x below the text run's: the image tower starts from weights that
+    every stored vector and five calibrated thresholds already depend on.
+    """
+    import torch
+    import torch.nn.functional as F
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModel, AutoProcessor, AutoTokenizer
+
+    from .caption import prepare
+    from .embed import IMAGE_MODEL
+    from .util import tmap
+
+    rows = families(db)
+    out = (IMG_ADAPTER.with_name(IMG_ADAPTER.name + "-smoke") if limit
+           else IMG_ADAPTER)
+    if limit:
+        rows = rows[:limit]
+    # `emb_pixel` and not stock SigLIP2: its text tower is worth capAUC 0.9926
+    # against 0.9612 and its image tower is bit-identical to base, so starting
+    # here keeps the finished half and adapts the unfinished one.
+    base = base or (str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL)
+    # PAD_DEVICE, so a shape bug is found on the E-cores while the pipeline
+    # still holds the card, not in the middle of the window booked to measure
+    # this. `--val-every 0` for that run: validate() and margin() are cuda-only.
+    dev = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = torch.bfloat16 if dev == "cuda" else torch.float32
+    model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
+    proc = AutoProcessor.from_pretrained(base)
+    tok = AutoTokenizer.from_pretrained(base)
+    scale = model.logit_scale.detach().exp().float()
+    bias = model.logit_bias.detach().float()
+
+    anchor = {}
+    if drift:
+        want = {i for r in rows for i in (r[0], r[2])}
+        for i, blob in db.execute("SELECT image_id, embedding FROM emb_image"):
+            if i in want:
+                anchor[i] = np.frombuffer(blob, np.float32)
+        print(f"  drift anchor: {len(anchor)} of {len(want)} images have a base vector")
+
+    model = get_peft_model(model, LoraConfig(
+        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
+        target_modules=r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    # Both load-bearing, and for the reasons spelled out in train(): after the
+    # PEFT wrap, non-reentrant, and .train() before the first forward. It stays
+    # on for CPU too: turning it off to make a smoke run finish took the
+    # E-core run from a 15-minute timeout to 14.5GB of activations and a kill,
+    # because 27 layers x 729 tokens x batch 8 in float32 is what it was buying
+    # back. A CPU smoke uses `--batch 2`, not a different memory policy.
+    model.gradient_checkpointing_enable(
+        gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.train()
+    model.print_trainable_parameters()
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+    steps = epochs * (len(rows) // batch)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps or 1)
+
+    def prep(chunk):
+        # A pair loses itself, not the batch, and it loses *both* halves: a
+        # positive whose partner failed to decode would sit in the batch as a
+        # row with no true column, which the sigmoid loss reads as "this image
+        # matches nothing" and trains on.
+        got = [(ia, a, ib, b) for ia, pa, ib, pb in chunk
+               if (a := prepare(pa)) is not None and (b := prepare(pb)) is not None]
+        if len(got) < 2:
+            return None
+        ims = [im for _, a, _, b in got for im in (a, b)]
+        # interleaved, to match `ims` above and the e[0::2]/e[1::2] split below.
+        return ([x for ia, _, ib, _ in got for x in (ia, ib)],
+                proc(images=ims, return_tensors="pt"))
+
+    val = valset(db) if val_every else None
+    ms = marginset(db) if val_every else None
+    best, bad, done = None, 0, 0
+    if val:
+        yield 0, steps, float("nan"), (*validate(model, proc, tok, val), margin(model, proc, ms))
+    CKPT.mkdir(parents=True, exist_ok=True)
+
+    def feats(px):
+        f = model.get_image_features(
+            pixel_values=px["pixel_values"].to(dev, dtype))
+        f = f if torch.is_tensor(f) else f.pooler_output
+        return F.normalize(f.float(), dim=-1)
+
+    for ep in range(epochs):
+        order = np.random.default_rng(ep).permutation(len(rows))
+        chunks = ([rows[i] for i in order[i:i + batch]]
+                  for i in range(0, len(rows) - batch + 1, batch))
+        for got in tmap(prep, chunks, workers):
+            if got is None:
+                continue
+            ids, px = got
+            e = feats(px)
+            a, b = e[0::2], e[1::2]
+            # SigLIP's sigmoid loss, image-image: +1 on the diagonal, -1 off it.
+            n = len(a)
+            z = 2 * torch.eye(n, device=e.device) - 1
+            loss = -F.logsigmoid(z * (scale * a @ b.T + bias)).sum() / n
+            if drift:
+                base_v = torch.tensor(
+                    np.array([anchor[i] for i in ids if i in anchor]),
+                    device=e.device)
+                if len(base_v):
+                    keep = [k for k, i in enumerate(ids) if i in anchor]
+                    base_v = F.normalize(base_v, dim=-1)
+                    loss = loss + drift * (1 - (e[keep] * base_v).sum(-1)).mean()
+            loss.backward()
+            opt.step()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            done += 1
+            metrics = None
+            if val_every and done % val_every == 0:
+                cap, tag = validate(model, proc, tok, val)
+                viol = margin(model, proc, ms)
+                metrics = (cap, tag, viol)
+                model.save_pretrained(str(CKPT / f"img{done}"))
+                (CKPT / f"img{done}" / "metric.json").write_text(json.dumps(
+                    {"step": done, "cap_auc": cap, "tag_auc": tag, "violating": viol}))
+                # Lower is better, and tag AUC is a floor rather than a target:
+                # a tower that wins the margin by forgetting what a sprite is
+                # has moved the number this run was booked for and broken the
+                # eleven stages that read `emb_image`.
+                if best is None or (viol < best[1] and tag >= best[2] - 0.01):
+                    best, bad = (done, viol, tag), 0
+                else:
+                    bad += 1
+                    if bad >= patience:
+                        yield done, steps, loss.item(), metrics
+                        break
+            yield done, steps, loss.item(), metrics
+        else:
+            continue
+        break
+
+    if best and best[0] != done:
+        from peft import PeftModel
+
+        model = model.unload()
+        model = PeftModel.from_pretrained(model, str(CKPT / f"img{best[0]}"))
     model.merge_and_unload().save_pretrained(out)
     proc.save_pretrained(out)
     tok.save_pretrained(out)

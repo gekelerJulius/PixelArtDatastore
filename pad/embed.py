@@ -29,6 +29,12 @@ IMAGE_MODELS = {
     # here and none in bench: it is a local directory AutoModel can open. Only
     # exists once `pad finetune` has run.
     "pixel":    (str(STORE / "emb_pixel"), 1152, torch.float16),
+    # ...and the image tower's run, under its own name. `pixel` is
+    # --freeze-image, so its vision weights are bit-identical to siglip2 and
+    # benching it against them scores the same vectors twice (§ 14ax); this one
+    # moves them, which is why it may never be written to `pixel` and why the
+    # bench can see it at all.
+    "pixel_img": (str(STORE / "emb_pixel_img"), 1152, torch.float16),
 }
 IMAGE_MODEL = IMAGE_MODELS["siglip2"][0]
 TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
