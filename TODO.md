@@ -41,12 +41,13 @@ and moving it between lists means its next action changed, not its value.
 
 ---
 
-## Where this stands (2026-09-07)
+## Where this stands (2026-09-08)
 
-**The counts, today.** The corpus is **1,037,339** images. `attrs` pending is
-**496,162** at ~102 calls/min - **3 days** - and `caption-joycaption` holds
-1,036,043 rows it is never meant to finish; **every other stage is at zero**,
-which is the first time that has been true. The answer key is **1,097 labelled
+**The counts, today.** The corpus is **1,037,304** images. `attrs` pending is
+**367,284** at ~119 calls/min - **2 days** - and `caption-joycaption` holds
+1,036,009 rows it is never meant to finish; the rest is `embed-text` refilling
+behind entry 1's second run, and small change (`align` 2,048, `neighbours`
+4,475, `notpix` 10). The answer key is **1,097 labelled
 images / 1,863 answers** (`dither` 883, `viewpoint` 310, `edges` 287,
 `outline` 194, plus 189 parked as `edges@v2` and 93 as `edges@v1`), and the caption ruler
 is 866 `gt-opus` subjects plus **784 verdicts over 116 images**.
@@ -88,6 +89,20 @@ moving two images of 500. And `align.MODEL` is `"pixel"`, so every `align` score
 written since 04:09 came from the new text tower against a `GATE` (0.109)
 calibrated on the old one; nothing is owed a re-score on that bound, but nobody
 decided to swap it.
+
+**`stats.noise` is a new axis and it closed its own entry** (§ 14ay). Four
+outliers that looked like ingest damage are reddit's own file - byte-identical
+re-download, `derived/` at `maxdiff == 0` - and the clean version on the post
+page is `preview.redd.it`, downscaled *and* lossily re-encoded, which is what
+erases per-channel noise. The axis reads **0 at the corpus p95 and 1 at the
+p99** and its worth is the 3,393 images it names whose high-frequency content
+**is** the artist's: CRT filters, deliberate grain, film effects, all of which
+were ranking in `/outliers` on `n_colors` and `entropy` where an ordinary
+painting also ranks. Only **142** carry injected grain and **91** are
+repairable, so the repair is declined and entry 33 is spent - and the census
+caught what no output gate could, an FFT locking onto the *content's*
+periodicity (3x42, 60x32) rather than the pixel grid, which square pixels rule
+out and a refit error does not.
 
 **Still open, and cheap: the wd-tagger tag axis.** Tags cover 100% of the
 corpus and 32 of them separate `viewpoint` at p<0.01 over 977,310 images
@@ -356,45 +371,6 @@ sources, restricted to images with a third caption beyond the two everything
 has. `n` records "not pixel art" as a verdict rather than retiring the row,
 which is the labelled sample entry 13 needs and keeps the id and the embedding a
 precision measurement is computed from.
-
-## 33. Repair the grain-overlay images, once the census says how many
-
-* **Status quo** — a small class of images carries a per-pixel RGB noise overlay
-  that is not the drawing: `stats.noise` reads 18, 12, 8, 3 on 487193, 639583,
-  538150, 618033 against a corpus **p95 of 0 and p99 of 1**. It is not our bug -
-  a fresh download of 487193 is byte-identical to the stored sha256 and
-  `derived/` is `maxdiff == 0` - it is what reddit serves, and the clean-looking
-  version on the post page is `preview.redd.it`, downscaled *and* lossily
-  re-encoded (§ 14ay). The cost is real: `clean.detect_scale` returns **1** on
-  487193 at every safe tolerance, so we store 1920x1920 where the artist's
-  **128x128** exists, and the outlier view ranks these on `n_colors` and
-  `entropy` - which is what an ordinary painting scores too.
-* **Improvement** — the ones with a grid come back exactly, at the resolution
-  they were drawn at; the rest come back as small as they must be and no
-  smaller. The yardstick is the R-G correlation of the 3x3-median residual, on
-  both ends: **below 0.15** raw the noise is injected and channel-independent
-  and the image is ours, **at or above 0.50** on a candidate the grain is out.
-  Not the noise value - block-median at the true grid restores 487193 exactly
-  and still measures 8, because its scanlines are real (§ 14ay). Rerunning the
-  census has now run over all 1,032,153 rows and it mostly closes the entry:
-  3,535 images sit at noise>=2, **3,393 of them decline as the artist's own
-  structure**, and only **91 are repairable - 16 exactly on a grid, 75 by a
-  lossy downscale keeping a median 11% of the pixels** (§ 14ay). 0.009% of the
-  corpus.
-* **Code ready** — partial, and the census already caught the one bug that
-  mattered: 11 of a first-pass 28 "exact" restorations were built on a grid the
-  FFT found in the *content* (3x42, 60x32, 36x3), which no output gate can see
-  because averaging over any block kills white noise. Requiring square pixels
-  fixes it. What does not exist is the write: a repair changes `width`,
-  `height`, `n_colors` and `pixel_scale` and invalidates that row's embeddings,
-  stats and captions, so it needs a new derived file beside the old one (never
-  over it) and a re-pend of the stages below.
-* **Time** — two to three hours, for 91 images. **The recommendation is to do
-  the 16 and decline the 75**: the grid restorations are exact and fix rows
-  stored at many times their true resolution, while a downscale that keeps 11%
-  of the pixels is a judgement call worth less than its cascade. The entry stays
-  only for those 16; if they are not worth an afternoon, delete it and keep the
-  axis, which is what this work was actually worth.
 
 ## 13. `notpix` names a class now, and nothing is retired for it
 
@@ -1073,3 +1049,4 @@ is measurable on a held-out GT slice.
 | 29 | A per-tag calibration deck | § 14ao — `/label?q=tags` |
 | 31 | The two sheet sources with `sheet = 0` | § 14ag — two unrelated bugs, neither a threshold |
 | 32 | A deterministic dither detector | § 14al, § 14at — `stats.dither`, a stage and a purity instrument |
+| 33 | Repair the grain-overlay images | § 14ay — declined: 91 of 1.03M repairable, and the axis was the result |

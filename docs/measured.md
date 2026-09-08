@@ -5177,9 +5177,18 @@ the constraint that is true of pixel art and false of a sprite sheet's rows:
 With it the 28 become 16 and the 11 fall through to the box ladder (63 -> 75).
 Caught in the census, before anything was written.
 
-Nothing has been written to `clean_path`. A repair changes width, height,
-`n_colors` and `pixel_scale`, and invalidates that row's embeddings, stats and
-captions, so at 91 rows the write needs to be worth its cascade - see TODO 33.
+**The repair is declined, and nothing has been written to `clean_path`.** A
+repair changes width, height, `n_colors` and `pixel_scale` and invalidates that
+row's embeddings, stats and captions, so 91 rows - 0.009% - do not pay for the
+cascade, and the 75 lossy ones would be trading a real image for a judgement
+call. The images stay as they are on the reading that they are not damage in any
+sense that costs us: a grain overlay is a training augmentation that arrived
+pre-applied, and as something to look at it is a style. What this work produced
+is the axis, not the fix - `stats.noise` names the 3,393 images whose
+high-frequency content **is** the artist's, which were previously scoring in the
+outlier view on `n_colors` and `entropy` and were indistinguishable there from an
+ordinary painting. `probes/denoise.py` stays as the evidence and as the method if
+a larger class of these ever arrives.
 
 ## 14az. The v3 `edges` key made the vectors work and killed the split that motivated it (2026-09-08)
 
