@@ -104,3 +104,63 @@ def run(db, limit=None, where="1", batch=8192, redo=False):
             [(int(i_), float(v)) for (i_, _), v in zip(got, s)])
         db.commit()
         yield min(i + batch, len(ids)), len(ids)
+
+
+# A second ranking for the same review queue, and deliberately not a second
+# classifier: `notpix` asks a prompt list what an image looks like, this asks
+# what a person already threw away. The two miss different things - the recent
+# manual rejects are fractal noise, glitch dumps and colour mush, which no
+# phrase in NOT_PIXEL names and which nothing in `features.reject` can see.
+#
+# It has to embed the rejected files itself: `ingest.retire` drops their
+# vectors on the way out and must, because dupes, outliers.isolation and this
+# function all read `emb_image` as "the corpus" - an orphan row there would
+# make a rejected image its own nearest neighbour forever.
+REJECT_ATTR = "reject_like"
+
+
+def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
+                 chunk=50_000):
+    """Rank kept images by cosine to the nearest rejected one. Yields (done, total).
+
+    The top `top` of that ranking go to `image_probes` (attr `reject_like`,
+    conf = the cosine, value = the reason they resemble) - a prediction table
+    that already has the per-image primary key this needs, so no column and no
+    migration. An absent row means "not a candidate", the convention
+    facets.probe already uses.
+
+    A count and not a cosine cutoff, because the cosine does not transfer: over
+    486 rejects the corpus sits at p50 0.827 and p99 0.966, so 0.85 names
+    403,376 images and 0.95 names 47,030 (docs/measured.md § 14be). The
+    ranking is the product; where to stop reading it is a person's call.
+
+    Nothing is retired here. `/images?rejectlike=1` walks it closest first and
+    a person presses the reject button, exactly as entry 13 settled it for
+    `notpix`.
+    """
+    import time
+
+    import torch
+
+    from .dupes import vectors
+
+    paths = [r[0] for r in db.execute(
+        "SELECT path FROM rejects WHERE reason LIKE ?", (reason,))]
+    if not paths:
+        return
+    qv = embed.images(paths, model_name=model_name)
+    ids, v = vectors(db, embed.table_of(model_name))   # honours PAD_DEVICE
+    if not len(ids):
+        return
+    q = torch.from_numpy(qv).to(v.device, v.dtype)
+    best = np.empty(len(ids), np.float32)
+    for i in range(0, len(ids), chunk):
+        best[i:i + chunk] = (v[i:i + chunk] @ q.T).max(1).values.float().cpu().numpy()
+        yield min(i + chunk, len(ids)), len(ids)
+    keep = np.argsort(-best)[:top]
+    now = time.time()
+    db.execute("DELETE FROM image_probes WHERE attr = ?", (REJECT_ATTR,))
+    db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
+                   [(int(ids[j]), REJECT_ATTR, reason, float(best[j]), model_name, now)
+                    for j in keep])
+    db.commit()

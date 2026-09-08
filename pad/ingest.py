@@ -244,3 +244,60 @@ def add_gt(db, root, source="local", license=None):
         if (n := n + 1) % 200 == 0:
             db.commit()
     db.commit()
+
+
+def retire_captions(db, ids, out, chunk=5000, keep=("gt-%", "dataset")):
+    """Move the model-written captions of `ids` into a separate sqlite file.
+
+    The same rule as `retire`: nothing is deleted, it is moved somewhere a
+    single INSERT ... SELECT brings it back from -
+
+        ATTACH '<out>' AS bak;
+        INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;
+
+    `keep` is what a re-caption cannot reproduce and what no stage will ever
+    write again: `gt-%` is hand-typed in /label (the same exemption `retire`
+    makes, and for the same reason), and `dataset` is the text the source
+    shipped with the image - it describes the artwork, not our derived PNG, so
+    the cleaner's damage never touched it.
+
+    Chunked and committed per chunk because a 400k-row delete in one
+    transaction holds the write lock for minutes, which is exactly what the
+    other lanes' busy_timeout is not for.
+
+    Yields (done, moved) per chunk.
+    """
+    import sqlite3
+
+    ids = list(ids)
+    db.execute("ATTACH DATABASE ? AS bak", (str(out),))
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS bak.captions"
+                   " (image_id INTEGER NOT NULL, model TEXT NOT NULL,"
+                   "  text TEXT NOT NULL, created_at REAL NOT NULL,"
+                   "  PRIMARY KEY (image_id, model))")
+        db.commit()
+        cond = " AND ".join(["model NOT LIKE ?"] * len(keep)) if keep else "1"
+        args = list(keep)
+        moved = 0
+        for i in range(0, len(ids), chunk):
+            part = ids[i:i + chunk]
+            q = ",".join("?" * len(part))
+            sel = f"image_id IN ({q}) AND {cond}"
+
+            def move(part=part, sel=sel):
+                # copy first, delete second, one transaction: a crash between
+                # them must not be able to lose a caption
+                db.execute(f"INSERT OR REPLACE INTO bak.captions"
+                           f" SELECT * FROM main.captions WHERE {sel}", part + args)
+                return db.execute(f"DELETE FROM main.captions WHERE {sel}",
+                                  part + args).rowcount
+
+            # commit_retry, not a bare execute: this runs beside whatever else
+            # is writing (the re-clean pass commits per row), and a repair that
+            # dies of `database is locked` halfway is the one thing it must not do
+            moved += commit_retry(db, move) or 0
+            yield min(i + chunk, len(ids)), moved
+    finally:
+        with contextlib.suppress(sqlite3.OperationalError):
+            db.execute("DETACH DATABASE bak")

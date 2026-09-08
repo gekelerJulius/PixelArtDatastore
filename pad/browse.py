@@ -456,6 +456,11 @@ def search(args):
         where.append("style IS NOT NULL")
     if args.get("clean"):
         where.append("clean_path IS NOT NULL AND clean_path <> path")
+    # the review queue for `pad reject-like`: only the images it scored, and
+    # ordered by that score below, the way `ungrounded` orders its own queue.
+    if args.get("rejectlike"):
+        where.append("id IN (SELECT image_id FROM image_probes"
+                     " WHERE attr = 'reject_like')")
     if args.get("done"):
         ids = complete_ids()
         where.append(f"id IN ({','.join(map(str, ids)) or 'NULL'})")
@@ -495,7 +500,10 @@ def search(args):
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
     order = ("(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
-             if ungrounded else SORTS.get(sort, SORTS[""]))
+             if ungrounded else
+             "(SELECT conf FROM image_probes p WHERE p.image_id = images.id"
+             " AND p.attr = 'reject_like') DESC"
+             if args.get("rejectlike") else SORTS.get(sort, SORTS[""]))
     rows = q(f"SELECT id, width, height, n_colors, source FROM images WHERE {w}"
              f" ORDER BY {order} LIMIT {PAGE} OFFSET {page * PAGE}", p)
     return rows, n, page, term
@@ -528,6 +536,8 @@ def index(args):
 {sel("sort", SORT_LABELS, (args.get("sort") or [""])[0], "order")}
 {check("style", "has facets", args, "attrs has run on it")}
 {check("clean", "was cleaned", args, "the pipeline rewrote the file")}
+{check("rejectlike", "like a reject", args,
+       "closest first to something a person already rejected")}
 {check("done", "fully processed", args,
        "every pipeline stage done, except the sampled joycaption pass")}
 <button class="btn">apply</button>

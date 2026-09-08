@@ -23,7 +23,7 @@ from .util import WORKERS, imap
 
 MAX_SCALE = 64
 FLAT_TOL = 8.0        # per-block deviation (0-255) still counted as "one colour"
-FLAT_Q = 0.9          # ...required of this fraction of blocks, not just the median one
+FLAT_Q = 0.9          # ...required of this fraction of the blocks holding content
 MIN_MERGE, MAX_MERGE = 6.0, 48.0
 MERGE_BASE, MERGE_SLOPE = 8.5, 0.37   # merge distance as a function of JPEG severity
 WEBP_MERGE = 18.0     # lossy webp carries no quantization table to read
@@ -41,15 +41,28 @@ def _blocks(a, k):
 
 
 def detect_scale(a, tol=FLAT_TOL):
-    """Largest k where the image is (approximately) constant on k x k blocks.
+    """Largest k where the *content* is (approximately) constant on k x k blocks.
 
-    The tolerant twin of features.pixel_scale. The quantile matters: judging by
-    the median block lets half the image disagree, which happily "finds" a grid
-    3x too coarse whenever the background is flat.
+    The tolerant twin of features.pixel_scale, for lossy files only - a lossless
+    one gets the exact detector, because tolerance applied to it invents a grid
+    that isn't there.
+
+    Judged over the blocks that hold something other than the background, not
+    over the canvas: a 100x150 sprite whose canvas is 91.3% flat blue passed
+    FLAT_Q at k=10 with every block of the actual sprite misaligned, and came
+    out of the block median as three dark squares. 206,508 rows - 20% of the
+    corpus - were downscaled below their own pixel grid this way.
     """
     h, w = a.shape[:2]
     g = gcd(w, h)
     f = None
+    # tol, not equality: on a JPEG the flat background is not one colour any
+    # more, and an exact test would call every block content and restore the
+    # canvas-wide quantile this replaces.
+    vals, counts = np.unique(features._as_uint32(a.reshape(-1, 4)), return_counts=True)
+    top = int(vals[counts.argmax()])
+    bg = np.array([top >> 24, (top >> 16) & 255, (top >> 8) & 255, top & 255], np.int16)
+    content = np.abs(a.astype(np.int16) - bg).max(-1) > tol
     for k in range(min(g, MAX_SCALE), 1, -1):
         if g % k:
             continue
@@ -57,7 +70,11 @@ def detect_scale(a, tol=FLAT_TOL):
             f = a.astype(np.float32)
         b = _blocks(f, k)
         med = np.median(b, axis=2, keepdims=True)
-        if np.quantile(np.abs(b - med).mean(axis=(2, 3)), FLAT_Q) <= tol:
+        dev = np.abs(b - med).mean(axis=(2, 3))
+        c = content.reshape(h // k, k, w // k, k).any((1, 3))
+        # an all-background image has no evidence for any grid, so it keeps its
+        # own resolution rather than being handed the largest k that divides it
+        if c.any() and (dev[c] > tol).mean() <= 1 - FLAT_Q:
             return k
     return 1
 
@@ -151,8 +168,10 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
 
     # tolerance exists only to survive compression noise. Applied to a lossless
     # file it invents a grid that isn't there, and the block median then mixes
-    # neighbouring colours into new ones.
-    k = detect_scale(a, tol if lossy else 0.0)
+    # neighbouring colours into new ones - so a lossless file gets the exact
+    # detector itself, not the tolerant one with its tolerance set to zero:
+    # FLAT_Q let 10% of the blocks disagree by any amount even at tol=0.
+    k = detect_scale(a, tol) if lossy else features.pixel_scale(a)
     small = downscale(a, k)
     if (len(np.unique(features._as_uint32(small.reshape(-1, 4))))
             > len(np.unique(features._as_uint32(a.reshape(-1, 4))))):
@@ -199,7 +218,7 @@ def _restore_to(args):
     return id_, info, None
 
 
-def run(db, limit=None, where="1", root=None):
+def run(db, limit=None, where="1", root=None, redo=False):
     """Clean every image that has not been cleaned yet. Resumable.
 
     Writes a lossless PNG of the artwork at its native resolution and points
@@ -218,13 +237,21 @@ def run(db, limit=None, where="1", root=None):
     from . import embed
     root = root or DERIVED
     os.makedirs(root, exist_ok=True)
+    if redo:
+        # after a detector change: put the rows back in the pending set. The
+        # derived PNG is overwritten in place, so nothing is unlinked - and
+        # native_w is left alone, because it is what tells the loop below
+        # whether this pass actually changed the pixels.
+        db.execute(f"UPDATE images SET clean_path=NULL WHERE ({where})")
+        db.commit()
     rows = db.execute(
-        f"SELECT id, path FROM images WHERE ({where}) AND clean_path IS NULL"
+        f"SELECT id, path, native_w FROM images WHERE ({where}) AND clean_path IS NULL"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:
         return
     jobs = [(r["id"], r["path"], os.path.join(root, f"{r['id']}.png")) for r in rows]
+    was = {r["id"]: r["native_w"] for r in rows}
     for id_, info, err in imap(_restore_to, jobs):
         if err is not None:
             # an unreadable file must not be retried forever: the pipeline picks
@@ -239,13 +266,30 @@ def run(db, limit=None, where="1", root=None):
             " true_palette=?, was_lossy=? WHERE id=?",
             (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
              info["true_colors"], info["true_palette"], info["was_lossy"], id_))
-        if info["was_lossy"] or info["scale"] > 1:
+        # ...and what it is, is whether these pixels differ from the ones the
+        # rest of the store was computed from. cmd_clean reports it, so a
+        # --redo pass that turns k=10 back into k=1 does not print "0 restored".
+        info["rewrote"] = bool(info["was_lossy"] or info["scale"] > 1
+                               or info["native_w"] != (was[id_] or info["native_w"]))
+        if info["rewrote"]:
             # the file it was embedded from is gone - and so is everything
             # else measured off those pixels: `stats` was computed from them
             # and the `align` cosines were scored against the vector this drops.
+            # The width test is what makes --redo safe: a row re-cleaned from
+            # k=10 to k=1 is lossless and scale 1, so the first two conditions
+            # call it untouched while every stored vector is of other pixels.
             embed.forget(db, id_)
             db.execute("DELETE FROM stats WHERE image_id=?", (id_,))
             db.execute("DELETE FROM align WHERE image_id=?", (id_,))
+            # the variant signatures are hashes of these pixels too, and their
+            # pending set is `shape_sha IS NULL` - a re-cleaned row would
+            # otherwise keep the signature of the file it no longer is. The
+            # family it is already in is *not* dropped here: `_attach_one`
+            # only places rows with `variant_id IS NULL`, so re-placing them
+            # is `pad variants --group`, which re-elects representatives in
+            # one pass instead of leaving families without one.
+            db.execute("UPDATE images SET pix_sha=NULL, shape_sha=NULL WHERE id=?",
+                       (id_,))
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout
         yield id_, info, None

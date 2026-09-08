@@ -163,6 +163,65 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
+## 34. Finish the re-clean, and decide what the sheet scores are worth
+
+* **Status quo** — the lossless half is **done** (§ 14bf): 204,322 rows
+  re-cleaned, `width/native_w > pixel_scale` is **206,508 -> 0**, one-colour
+  images **10,177 -> 25**, and the 465,542 captions written from the destroyed
+  pixels are in `<store>/retired-captions-20260908-1356.db` rather than in the
+  table. The lossy half (41,323 rows) is running. What is not done: **all
+  208,214 repaired rows carry a `sheet` score computed from the damage**, 1,670
+  of them positive.
+* **Improvement** — the corpus stops carrying decisions made about pixels that
+  no longer exist. **Yardstick:** for a sample of the 1,670, does the repaired
+  image still read as a sheet - i.e. is the `sheet` column worth re-running at
+  all, against the cost of re-cutting.
+* **Code ready** — partial. The re-clean and the caption retirement are
+  commands and are reversible. `split` is **not** re-runnable as it stands:
+  `groups.run` cuts cells into new `images` rows, so re-scoring an
+  already-cut sheet duplicates its cells. That guard has to be written (or the
+  cells of the affected sheets retired first) before anything resets `sheet`.
+* **Time** — the remaining lossy pass is CPU and unattended; the sheet question
+  is an hour of looking and a decision, and the re-embed of 208,214 images
+  (~1h of card) is what the pipeline will do on its own when it restarts.
+
+The vectors, `stats`, `align` and the variant signatures of every repaired row
+were dropped by the pass itself, so those refill from the ordinary pending
+sets. `pad variants` + `pad variants --group` is the one manual CPU pass still
+owed (167,888 of the repaired rows are in a family, and `_attach_one` only
+places rows whose `variant_id` is NULL).
+
+## 35. Walk the `reject_like` queue
+
+* **Status quo** — the 486 hand-rejected images are fractal noise, glitch
+  dumps and colour mush. `features.reject` cannot see that class (it fires only
+  on blank, tiny and placeholder) and no phrase in `notpix.NOT_PIXEL` names it,
+  so the ones a person has not personally looked at are still in the corpus.
+* **Improvement** — the same class gets found by its neighbours instead of by
+  a rule. **Yardstick:** precision of the ranking at its top - of the first 100
+  candidates, how many a person rejects - which is the number entry 13 is
+  missing for `notpix`, on a class that entry does not cover.
+* **Code ready** — **yes**: `pad reject-like` embeds the rejected files (they
+  have no vectors on purpose - `ingest.retire` drops them), scores every kept
+  image by cosine to the nearest one, and writes the candidates to
+  `image_probes` under `reject_like`. `/images?rejectlike=1` is that queue,
+  closest first, with the reject button already on every cell.
+* **Time** — one pass (minutes on the card, ~25 minutes of CPU to embed the
+  rejects) and then a person, at whatever rate they enjoy. **Ordered after
+  entry 34**: the first run's top two dozen are `true_colors = 1` rows, i.e.
+  images the cleaner blanked, whose vectors are interchangeable (§ 14be). The
+  ranking is unreadable until those pixels are repaired and re-embedded.
+
+`notpix` is not this instrument and now has a number saying so: **AUC 0.6693**
+separating these rejects from 50,000 kept images, against 0.92-0.95 on the
+classes it was written for (§ 14be, § 4e). The class is noise, and no phrase in
+`NOT_PIXEL` names it - which is also the cheapest thing to try first, since
+adding phrases costs one CPU pass over stored vectors.
+
+Nothing is retired automatically, for entry 13's reason: a ranking is not a
+verdict, and this one is built from 486 judgements about what *one* person
+considered junk.
+
 ## 30. The attribute answer key, and the instruments to score against it
 
 * **Status quo** — `attrs` emitted ten free-form fields for months and **not one

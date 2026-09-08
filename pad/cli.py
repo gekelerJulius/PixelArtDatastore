@@ -220,17 +220,30 @@ def _dedupe(db, dupes, args):
 def add_clean(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="1")
+    p.add_argument("--redo", action="store_true",
+                   help="re-clean rows already cleaned (after a detector change);"
+                        " pair it with --where, e.g. 'native_w < width'")
 
 
 def cmd_clean(db, args):
     """Restore native resolution and palette."""
     from . import clean
 
-    changed = failed = 0
-    for _, info, err in clean.run(db, args.limit, args.where):
+    if args.redo and args.where.strip() == "1" and not args.limit:
+        # --redo drops the stored vectors of every row it touches, so the
+        # corpus-wide form of it is days of CPU and a re-embed of 1M images.
+        raise SystemExit("--redo needs a --where (or a --limit) to scope it")
+    changed = failed = seen = 0
+    for _, info, err in clean.run(db, args.limit, args.where, redo=args.redo):
         failed += err is not None
-        changed += err is None and (info["was_lossy"] or info["scale"] > 1)
-    print(f"cleaned, {changed} images restored to native form, {failed} failed")
+        changed += err is None and info["rewrote"]
+        seen += 1
+        # a --redo pass is hours over hundreds of thousands of rows, and a
+        # stage that prints nothing is a stage nobody can tell from a lock wait
+        if seen % 2000 == 0:
+            print(f"  {seen:,} cleaned, {changed:,} rewritten, {failed} failed",
+                  flush=True)
+    print(f"cleaned {seen:,}, {changed:,} images rewritten, {failed} failed")
 
 
 def add_split(p):
@@ -866,6 +879,70 @@ def cmd_migrate(db, args):
 
 # subcommand -> (runner, flag declarer or None). The help text is the runner's
 # own first docstring line, so a command cannot describe itself twice.
+def add_rejectlike(p):
+    p.add_argument("--reason", default="manual_review",
+                   help="which rejects to search from, as a SQL LIKE")
+    p.add_argument("--keep", type=int, default=5000,
+                   help="how many of the ranking to write as candidates")
+    p.add_argument("--top", type=int, default=0, help="print the N closest")
+
+
+def cmd_rejectlike(db, args):
+    """Rank kept images by how close they sit to something already rejected."""
+    from . import notpix
+
+    for done, total in notpix.like_rejects(db, args.reason, args.keep):
+        print(f"  scored {done}/{total}", flush=True)
+    n = db.execute("SELECT count(*) FROM image_probes WHERE attr = ?",
+                   (notpix.REJECT_ATTR,)).fetchone()[0]
+    for r in db.execute(
+            "SELECT p.conf, i.source, COALESCE(i.clean_path, i.path) FROM image_probes p"
+            " JOIN images i ON i.id = p.image_id WHERE p.attr = ?"
+            " ORDER BY p.conf DESC LIMIT ?", (notpix.REJECT_ATTR, args.top)):
+        print(f"  {r[0]:.4f}  {r[1]:<24} {r[2]}")
+    print(f"{n:,} candidates written; review them in "
+          "pad browse at /images?rejectlike=1 (closest first) and reject by hand")
+
+
+def add_retire_captions(p):
+    p.add_argument("--ids", required=True,
+                   help="file of image ids, one per line - the images whose"
+                        " pixels actually changed")
+    p.add_argument("--out", help="where to move them (default:"
+                                 " <store>/retired-captions-<stamp>.db)")
+    p.add_argument("--apply", action="store_true", help="without this, count only")
+
+
+def cmd_retire_captions(db, args):
+    """Move captions written from pixels that no longer exist out of the way."""
+    import time
+
+    from . import db as dbmod
+    from . import ingest
+
+    ids = [int(x) for x in open(args.ids) if x.strip()]
+    n = 0
+    for i in range(0, len(ids), 5000):
+        part = ids[i:i + 5000]
+        q = ",".join("?" * len(part))
+        n += db.execute(f"SELECT count(*) FROM captions WHERE image_id IN ({q})"
+                        " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
+                        part).fetchone()[0]
+    print(f"{len(ids):,} images, {n:,} model-written captions"
+          " (gt-* and dataset stay)")
+    if not args.apply:
+        return print("dry run; pass --apply to move them")
+    out = args.out or str(dbmod.STORE / f"retired-captions-{time.strftime('%Y%m%d-%H%M')}.db")
+    moved = 0
+    for done, moved in ingest.retire_captions(db, ids, out):
+        if done % 50000 < 5000:
+            print(f"  {done:,}/{len(ids):,} images, {moved:,} captions moved",
+                  flush=True)
+    print(f"moved {moved:,} captions to {out}\n"
+          "  restore with: ATTACH '<file>' AS bak;"
+          " INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;")
+
+
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
     "ingest":   (cmd_ingest, add_ingest),
@@ -882,6 +959,8 @@ COMMANDS = {
     "focus":    (cmd_focus, add_focus),
     "group":    (cmd_group, add_group),
     "notpix":   (cmd_notpix, add_notpix),
+    "reject-like": (cmd_rejectlike, add_rejectlike),
+    "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),

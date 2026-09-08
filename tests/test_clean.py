@@ -126,10 +126,11 @@ def test_pool_run(tmp):
     d = sqlite3.connect(os.path.join(tmp, "t.db"))
     d.row_factory = sqlite3.Row
     d.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, clean_path TEXT,"
-              " native_w INT, native_h INT, true_colors INT, true_palette TEXT, was_lossy INT)")
+              " native_w INT, native_h INT, true_colors INT, true_palette TEXT,"
+              " was_lossy INT, pix_sha TEXT, shape_sha TEXT)")
     d.execute("CREATE TABLE emb_image (image_id INT)")
     # a re-clean invalidates what was measured off the old pixels, so run()
-    # touches these two as well as the vector tables
+    # touches these two and the variant signatures as well as the vector tables
     d.execute("CREATE TABLE stats (image_id INT)")
     d.execute("CREATE TABLE align (image_id INT)")
     for i in range(5):
@@ -146,6 +147,36 @@ def test_pool_run(tmp):
     assert d.execute("SELECT count(*) FROM images WHERE clean_path IS NULL")\
             .fetchone()[0] == 0
     assert d.execute("SELECT clean_path FROM images WHERE id=99").fetchone()[0] == bad
+    d.execute("UPDATE images SET pix_sha='x', shape_sha='x'")
+    assert list(clean.run(d, where="id < 5", root=os.path.join(tmp, "derived"),
+                          redo=True))
+    assert d.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL")\
+            .fetchone()[0] == 5, "a redo must drop the signatures it invalidates"
     assert not list(clean.run(d, root=os.path.join(tmp, "derived")))  # resumable
     print(f"  pool run: 5 cleaned + 1 unreadable, {clean.WORKERS} workers")
 
+
+
+def test_sprite_on_a_big_canvas(tmp):
+    """A small sprite on a large flat canvas keeps its own resolution.
+
+    The regression that prompted this: judging flatness over the whole canvas
+    let any k pass as long as 90% of the *blocks* were background, so a 100x150
+    sprite whose canvas is 91% one colour was downscaled 10x and the artwork
+    came out as three squares. 206,508 rows - 20% of the corpus - had been
+    downscaled below their own pixel grid.
+    """
+    rng = np.random.default_rng(0)
+    a = np.zeros((150, 100, 4), np.uint8)
+    a[..., 2], a[..., 3] = 200, 255                       # flat blue canvas
+    a[70:100, 40:70, :3] = rng.integers(0, 255, (30, 30, 3), dtype=np.uint8)
+    Image.fromarray(a).save(f"{tmp}/sprite.png")
+    img, info = clean.restore(f"{tmp}/sprite.png")
+    assert info["scale"] == 1 and img.size == (100, 150), info
+
+    # ...and the same picture genuinely upscaled 5x is still recognised as 5x,
+    # canvas and all, so the fix is not just "never downscale".
+    up = Image.fromarray(a).resize((500, 750), Image.NEAREST)
+    up.save(f"{tmp}/sprite5.png")
+    assert clean.restore(f"{tmp}/sprite5.png")[1]["scale"] == 5
+    print("  sprite on a 91%-background canvas keeps its grid; a 5x upscale is found")

@@ -5524,3 +5524,161 @@ Nothing is trained yet, and `emb_pixel_img` is a separate name from `emb_pixel`
 on purpose:
 that model is deployed, `align` scores the corpus with it, and its image tower
 being bit-identical to base is what keeps 1.03M stored vectors valid.
+
+## 14bd. The cleaner was destroying one image in five, and the rule that did it was a quantile over the canvas (2026-09-08)
+
+`/outliers` is where it showed: the top of `brightness`, `luma_range`,
+`cast_rg`, `cast_yb` and the first pages of `dom_share` are, over and over, an
+image whose derived PNG is nearly blank next to an original with a drawing in
+it. It is not the outlier scoring - the scores are right about the file they
+were given. `clean.restore` had thrown the artwork away before `stats` ever
+measured it.
+
+**The mechanism, exactly.** `detect_scale` accepts a grid `k` when
+`quantile(per-block deviation, FLAT_Q=0.9) <= tol`, i.e. when **at most 10% of
+the blocks disagree**, and it tries the largest `k` first. A block of empty
+canvas agrees at every `k`. So any image whose canvas is more than 90%
+background - one sprite in the middle, a sheet of small assets, a wide banner -
+passes at a `k` far coarser than its real pixel grid, and `downscale`'s block
+median then averages the whole sprite into a few squares. Image 174686 is a
+100x150 PNG of a keychain on flat blue: **91.3% of its 10x10 blocks are exactly
+flat**, so k=10 passed with every block of the actual drawing misaligned, and
+316 colours became 5. 201692 (1152x768, k=48) and 249765 (8192x8192, k=8) are
+the same arithmetic.
+
+The `tol` argument was not the guard it looks like. `restore` already passed
+`tol=0.0` for lossless files *because* tolerance invents grids - but FLAT_Q
+still let a tenth of the blocks be wrong by any amount, so a lossless file got
+a tolerant answer anyway. The exact detector next door,
+`features.pixel_scale`, returns 1 for all three of those images.
+
+**Blast radius: 206,508 rows, 20% of the corpus.** That is the lossless count
+where the stored grid is strictly coarser than `features.pixel_scale`
+(`was_lossy=0 AND width/native_w > pixel_scale`); 182,552 of them lost colours
+outright. 41,323 more lossy rows are downscaled and cannot be checked against
+an exact detector at all. Everything measured off those pixels is measured off
+the damage: `stats` (hence the whole outlier ranking), `emb_image`, `align`,
+and 458,779 caption rows.
+
+**The fix is two lines and one of them is a name.** A lossless file gets
+`features.pixel_scale` - the exact detector, not the tolerant one with its
+tolerance set to zero. A lossy file keeps the tolerant search, but the quantile
+is taken over the blocks that hold **content** (any pixel further than `tol`
+from the image's most common colour) instead of over the canvas, so an empty
+background can no longer outvote the drawing. On JPEGs the background is not
+one colour any more, which is why the content test is `> tol` and not `!= bg`.
+
+**On lossy files it is strictly more conservative, and that costs something
+real.** 250 random lossy rows: **183 unchanged, 67 smaller**, never larger.
+Three checked by eye were all cases where the old answer was destruction -
+550141 is a running horse at k=6 and a five-pixel blob at k=60, 606152 a demon
+head sharp at k=2 and mush at k=12, 508993 a tile sheet whose deviation profile
+has a clean minimum at 14 and which the old rule cleaned at 56. But 579750 is
+the other direction: a genuine 8x (or 16x) upscale of four sprites whose JPEG
+ringing puts >10% of its content blocks past `tol` at k=8, so the new rule
+returns 1 and leaves the file uncleaned. Under-restoring is a file we still
+have; over-restoring is a file we do not.
+
+**The repair is `pad clean --redo --where ...`,** which nulls `clean_path` for
+the rows named and lets the ordinary stage re-clean them. Two things had to
+change for that to be safe. The invalidation test was `was_lossy or scale > 1`,
+which is exactly false for a row re-cleaned from k=10 back to k=1 - lossless,
+scale 1 - so the stale vector, stats and align rows would have survived a
+repair of the pixels underneath them; it now also fires when `native_w` moves.
+And `--redo` with no `--where` is refused, because the corpus-wide form of it
+is days of CPU and a re-embed of 1.03M images.
+
+**Rate: 1,986 rows in 31s wall on 6 workers (64 img/s), so the 247,831 rows
+that need it are ~65 minutes of CPU** - these were small files, so read it as a
+floor, not a promise. 2,186 rows are repaired already (the `id % 97 = 3` slice,
+run as the timing sample); their `k` now equals `pixel_scale` and their colour
+counts survive the pass unchanged (19 -> 19). What the repair does *not* fix is
+downstream: the captions of a destroyed image describe the damage, and nothing
+drops them.
+
+`tests/test_clean.py::test_sprite_on_a_big_canvas` is the offline regression -
+a sprite on a 91%-flat canvas keeps its grid, and the same picture genuinely
+upscaled 5x is still found to be 5x, because "never downscale" would pass the
+first half on its own.
+
+## 14be. `notpix` is nearly blind to what the hand-rejects actually are, and the neighbour ranking cannot be read until the cleaner's damage is out of the vectors (2026-09-08)
+
+486 `manual_review` rejects, embedded from their own files on the E-cores with
+the pipeline up (~25 minutes for 486, because a dozen of them are 100-150 Mpx
+originals and `caption.prepare` decodes before it caps). `ingest.retire` drops
+a rejected image's vectors and must, so this is the only way to have them.
+
+**What they are.** The 195 rejected within one hour today are one visual class:
+fractal noise, glitch dumps, per-pixel colour mush, dithered gradients with no
+subject. Nothing in `features.reject` can see it - that rule fires only on
+`sha256` placeholders, `< 16px`, fully transparent and one-colour images, all
+of which are "no content at all" by construction.
+
+**`notpix` is not the instrument for it either.** Against 50,000 random kept
+images the column separates these rejects at **AUC 0.6693** (0.7079 for the
+recent class alone), where the same column scores 0.92-0.95 on photographs, 3D
+screenshots and digital paintings (§ 4e). The distributions almost overlap:
+rejects p50 **-0.0366** against the corpus p50 -0.0578, and at the queue's own
+cutoff of 0.000 it flags **18.9% of the rejects against 8.76% of the corpus** -
+a factor of two, not a filter. At `FLOOR` it is 0.8% against 0.45%. The prompt
+list enumerates fifteen kinds of negative and none of them is "noise", which is
+what an open-set list looks like when the set it missed shows up.
+
+**The neighbour ranking is built and cannot be evaluated yet.** `pad
+reject-like` scores every kept image by cosine to the nearest rejected one.
+Two things came out of the first run. The cosine does not transfer: the corpus
+sits at p50 **0.827**, p99 0.966 against these 486, so a 0.85 "cutoff" names
+403,376 images and 0.95 names 47,030 - the command therefore keeps a **count**
+of the ranking, not a threshold. And the top of the ranking is not the class at
+all: the first two dozen are `true_colors = 1` rows - **10,177 images in the
+corpus are a single colour after cleaning, and every one of them had more than
+one colour at ingest** (§ 14bd). They are blank, their vectors are
+interchangeable, and one blank reject pulls all of them to cos 0.9998. Reading
+this ranking before entry 34's repair and the re-embed behind it would be
+reading the cleaning bug.
+
+The measurement to make afterwards is entry 35's: precision of the first 100
+candidates, which is also the number entry 13 never got for `notpix`.
+
+## 14bf. The repair ran, and the captions of the destroyed images were retired with it (2026-09-08)
+
+The pass § 14bd prescribed, run on the E-cores with the pipeline stopped for a
+`finetune --image` run holding the card. `pad clean --redo` over
+`was_lossy=0 AND width/native_w > pixel_scale`: **204,322 rows, all rewritten,
+0 failed, ~50 minutes** (8 workers, `taskset -c 8-19`). The lossy half
+(`was_lossy=1 AND native_w < width`, 41,323 rows) is slower per row - those are
+2000-6000px JPEGs - and ran behind it.
+
+**The two yardsticks the entry named, both met.** Lossless rows whose stored
+grid is coarser than the exact detector: **206,508 -> 0**. Images that are a
+single colour after cleaning: **10,177 -> 25**.
+
+**What actually changed, exactly.** The 04:38 nightly backup is a pre-repair
+copy of the same corpus, so the changed set is a join and not an estimate:
+`i.native_w <> o.native_w OR i.native_h <> o.native_h` names **208,214 images**
+(the 204,322 plus the 2,186-row timing sample and the lossy rows finished by
+then). That set - not "every row the pass touched" - is what the rest of the
+repair is keyed on, because a re-clean that returns the same grid changed
+nothing.
+
+**465,542 captions were written from pixels that no longer exist, and they are
+now out of the table** (`pad retire-captions --ids <file> --apply`): wd-tagger
+208,214, florence2 208,214, merged 26,918, qwen3-vl 21,990, neighbours 172,
+joycaption 34. They are moved, not deleted -
+`<store>/retired-captions-20260908-1356.db`, a plain sqlite file that
+`ATTACH ... ; INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;` puts
+back. Two models are exempt and stayed: **`gt-%`** (43 rows), hand-typed in
+/label - the same exemption `ingest.retire` makes and for the same reason - and
+**`dataset`** (1 row), the text the source shipped with the image, which
+describes the artwork rather than our derived PNG and which no stage will ever
+write again. Their pending sets are queries over `captions`, so the captioners
+simply see 208,214 images with work to do.
+
+**What is still stale on those rows, in numbers.** `attrs` had reached only
+**48** of them, so the facet columns are almost untouched. **167,888** are in a
+variant family and their `pix_sha`/`shape_sha` are now NULL (clean.run drops
+them), so `pad variants` + `pad variants --group` re-signs and re-groups.
+**All 208,214** carry a `sheet` score computed from the damaged pixels, of
+which 1,670 say "sheet" - that one is deliberately *not* reset here, because
+`groups.run` cuts cells into new rows and re-running it on an already-cut sheet
+is not idempotent. It is a separate question with a real risk attached.

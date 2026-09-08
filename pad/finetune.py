@@ -111,6 +111,27 @@ FAM_CAP = 4
 # in the store, which makes the anchor a table read rather than a second tower
 # resident on a 12GB card.
 DRIFT = 1.0
+# The image-image head's temperature, and it may NOT be SigLIP's own. Its
+# logit_scale (118) and logit_bias (-12.7) are calibrated on image-*text*
+# cosines, which sit near 0.1; image-image cosines in this corpus sit at
+# **0.79** off-diagonal because the space is a narrow cone (§ 14bb, mean vector
+# norm 0.8264). Measured over four batches of 24 real family pairs, that
+# mismatch puts **97% of the loss on ordinary unrelated pairs below 0.9 cos and
+# exactly 0.000 on the positives** - a gradient that collapses the whole space
+# rather than fixing the margin. Per batch of 24:
+#
+#     scale/bias           loss   positives   neg<0.90   neg>=0.95
+#     siglip 118/-12.7  1826.40       0.000   1753.098      11.493
+#     20/-17               8.157      0.120      6.740       0.259
+#     40/-38 (@0.95)       1.079      0.649      0.147       0.099
+#     60/-57.6 (@0.96)     1.156      0.992      0.015       0.073
+#
+# 40/-38 puts the decision boundary at cos 0.95 - above the background's p99
+# (0.90) and below the positives' p50 (1.00) - and spends 60% of the loss on
+# positives and 9% on the negatives that actually beat them. Fixed rather than
+# learned, for train()'s reason: two free parameters can cut this loss by
+# rescaling instead of by learning the domain.
+PAIR_SCALE, PAIR_BIAS = 40.0, -38.0
 # The margin is what selection reads, so its families cannot be ones the run
 # trained on - and they cannot come from HELD_OUT either: knownworld and
 # pixelgpt's test split hold **6** families between them, which is a coin toss
@@ -118,6 +139,9 @@ DRIFT = 1.0
 # of `variant_id` (~2% of 55,285 families) that `families()` drops and
 # `marginset()` keeps.
 MARGIN_MOD = 50
+# ...and the background it is scored against is a fixed slice of the id space
+# for the same reason, chosen so ~1,200 rows come off the front of the range.
+BG_MOD = 811
 
 CACHE = STORE / "trainpairs.npz"
 # The text tower is 5.5 minutes of the build and the negatives pass is another
@@ -273,10 +297,20 @@ def marginset(db, n=150, background=1200, seed=1):
     # The background must not contain a member of a family being scored, or the
     # "negative" that beats it is its own sibling.
     own = {i for m in fam for i, _ in m}
-    bg = [(i, p) for i, p in db.execute(
+    # A deterministic slice of the id space, not `ORDER BY random()` and not an
+    # index into the id list. sqlite's random() takes no seed, so two runs
+    # scored themselves against different backgrounds and the same untrained
+    # model read 29.3% and 28.0% - a 1.3-point wobble sitting inside the number
+    # the runs are compared on, and a third of what the first run's whole
+    # tag-AUC cost was. Seeding a permutation is not enough either: `clean_path`
+    # is still being filled (1,017,556 -> 1,017,814 inside five minutes, from a
+    # reclean job in another session), so the *list* being indexed grows under
+    # the metric. `id % BG_MOD` is stable against both.
+    bg = db.execute(
         "SELECT id, clean_path FROM images WHERE clean_path IS NOT NULL"
-        " ORDER BY random() LIMIT ?", (background + len(own),))
-        if i not in own][:background]
+        f" AND id % {BG_MOD} = 0 ORDER BY id LIMIT ?",
+        (background + len(own),)).fetchall()
+    bg = [(i, p) for i, p in bg if i not in own][:background]
     paths, index = [], []
     for m in fam:
         index.append(list(range(len(paths), len(paths) + len(m))))
@@ -608,8 +642,9 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
 
     * **The loss is image-image.** SigLIP's own sigmoid loss, but over a batch
       of family pairs rather than (image, text). `return_loss` cannot be used -
-      it is the cross-modal one - so it is written out here, ~6 lines, with
-      `logit_scale`/`logit_bias` frozen for the same reason as there.
+      it is the cross-modal one - so it is written out here, ~6 lines, at
+      `PAIR_SCALE`/`PAIR_BIAS` rather than at SigLIP's own temperature, which
+      is calibrated for a cosine range this head does not operate in.
     * **A drift anchor, free.** The base image embedding of every training image
       is already in `emb_image`, so anchoring costs a table read instead of a
       second 1.14B-param tower on a 12GB card. Without it this is the run that
@@ -646,8 +681,6 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
     proc = AutoProcessor.from_pretrained(base)
     tok = AutoTokenizer.from_pretrained(base)
-    scale = model.logit_scale.detach().exp().float()
-    bias = model.logit_bias.detach().float()
 
     anchor = {}
     if drift:
@@ -714,7 +747,8 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
             # SigLIP's sigmoid loss, image-image: +1 on the diagonal, -1 off it.
             n = len(a)
             z = 2 * torch.eye(n, device=e.device) - 1
-            loss = -F.logsigmoid(z * (scale * a @ b.T + bias)).sum() / n
+            loss = -F.logsigmoid(
+                z * (PAIR_SCALE * a @ b.T + PAIR_BIAS)).sum() / n
             if drift:
                 base_v = torch.tensor(
                     np.array([anchor[i] for i in ids if i in anchor]),
