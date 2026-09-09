@@ -59,15 +59,16 @@ automatically (entry 16). The answer key is **2,060 answers**
 subjects plus **1,805 verdicts over 415 images** — of which only ~50 per
 captioner are the caption verdicts entry 14's CI is read from.
 
-**Entry 38's sample is in and it inverts that entry** (§ 14bo). `images.sheet`
-is stale in all three directions - 27.9% of the repaired sheets are not sheets
-any more, and 14.7% of the repaired negatives now hold a lattice the damage was
-hiding - against a control arm on untouched pixels where the detector
-reproduces itself 1000/1000. The cost went the other way: the pass the entry
-called free proposes **~264,000 new cell rows**, against the 26,880 the entry
-had booked, so only the subtraction (482 sheets that stop being sheets) is
-booked and everything that creates rows waits on a hand-checked precision
-sample of the flips.
+**Entry 38's census ran and its subtraction is applied** (§ 14bo, § 14bp).
+`images.sheet` was stale in all three directions - 27.9% of the repaired sheets
+are not sheets any more, and 14.6% of the repaired negatives hold a lattice the
+damage was hiding - against a control arm on untouched pixels where the
+detector reproduces itself 1000/1000. **483 sheets have been unsplit: 7,528
+cells and 15,659 captions retired, corpus 1,037,094 -> 1,029,566, reversible by
+`pad restore`.** The other half went the other way on cost: it proposes
+**~264,000 new cell rows** against the 26,880 the entry had booked, so
+everything that creates rows waits on a hand-checked precision sample of the
+11,827 flips to `sheet`.
 
 **The SEEN half of `facets.py` is answered, and three of the four answers are
 instruments rather than probes.** `outline` is settled and stops collecting
@@ -242,62 +243,49 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
-## 38. `sheet` is stale in all three directions, and the re-cut is 264,000 new rows
+## 38. The subtraction is done; what is left creates 264,000 rows on an unmeasured precision
 
-**Rewritten 2026-09-09 from its own sample (§ 14bo): the measurement inverted
-the entry's cost model, so what is booked first is the half that deletes.**
+**Rewritten 2026-09-09 for the second time: the full census ran (§ 14bp) and
+confirmed the sample to within a point, and the free half is booked and
+applied. What remains is one hand-checked sample, not another measurement of
+the flip rate.**
 
-* **Status quo** — `images.sheet` is the last column still holding a verdict
-  computed from the pixels the § 14bd re-clean overwrote, on 222,800 images.
-  A 1,000-row sample of each verdict class, against a control sample of rows
-  the repair did *not* touch, says the staleness is real and two-directional:
-  **27.9%** [0.251, 0.308] of the 1,728 `sheet` rows are no longer sheets
-  (control 0/1000), **14.7%** [0.126, 0.170] of the 64,520 top-level `not`
-  rows now hold a lattice the damage was hiding (control 0/1000, ub 0.004),
-  and the 5,602 `suspected` rows resolve 44.8/52.6 either way (control 90.9%
-  unchanged). The entry's "215,470 negatives" were 150,949 cells, which `redo`
-  excludes by parentage, plus 64,520 real ones.
-* **Improvement** — the flips get acted on without the corpus paying for the
-  non-flips. **Yardstick, in two halves:** the subtraction is booked already
-  (a sheet that is not a sheet has cells that should not exist); the addition
-  needs **precision on a hand-checked sample of the flips to `sheet`**, and
-  the number to beat is the module's own trade - an artwork cut into 30 strips
-  is worse than every sheet the detector misses. 36% of the new negatives-group
-  sheets are `_weak` lattices riding on a 0.02 `sheetness` margin, which is
-  precisely the shape (banner, comic strip, poster collage) the detector is
-  known to still get wrong, and 36% of 9,485 rows is ~3,400 of them.
-* **Code ready** — **partial.** `groups.verdict` is `run()`'s decision with the
-  writes taken out, and `probes/sheet_redo.py` runs it over a sample or over
-  everything; `pad split --redo --where "id IN (...)"` books a list of ids with
-  no new code. What does not exist is the ~20 lines that render a flip as a
-  contact sheet with its proposed grid drawn on it, which is what makes the
-  precision sample answerable by eye.
-* **Time** — **~15 minutes of one core** for the dry pass that names every
-  flip (4s/1000 rows on `sheet`, 11s/1000 on `not`), an hour of eyes on the
-  sample, then minutes of CPU per booked pass. The re-ingest behind the
-  additions is the real clock: **~264,000 raw grid cells**, upper bound before
-  `split()` drops the blank and repeated ones, all of it re-pending
-  `embed-image`, both captioners, the merge and `attrs`.
+* **Status quo** — `groups.verdict` has now been run over every one of the
+  71,850 repaired top-level rows, and every flip is named in a csv. **Done and
+  irreversible only by `pad restore`:** the 483 sheets that stopped being
+  sheets were unsplit, retiring 7,528 cells and 15,659 captions (corpus
+  1,037,094 -> 1,029,566). **Not done:** 9,426 of 64,520 `not` rows and 2,401
+  of 5,602 `suspected` rows now hold a lattice, and 388 of the 1,245 surviving
+  sheets propose a different grid than the one on disk.
+* **Improvement** — the 11,827 new sheets get cut, *if* they are sheets.
+  **Yardstick: precision on a hand-checked sample of ~100 flips to `sheet`,
+  drawn from the negatives group**, where 36% of them are `_weak` lattices
+  riding on a 0.02 `sheetness` margin - banner, comic strip, poster collage,
+  the shapes the detector is known to still get wrong. The number to beat is
+  the module's own trade: an artwork cut into 30 strips is worse than a sheet
+  the detector misses. Nothing about the flip *rate* is worth measuring again -
+  it is known to a tenth of a point.
+* **Code ready** — **partial**, and the gap is the same 20 lines as before: a
+  renderer that draws a proposed grid over the image so a flip can be judged by
+  eye. `probes/sheet_dry.py` names the flips, `probes/sheet_regrid.py` names the
+  re-cuts, and `pad split --redo --where "id IN (...)"` books either list.
+* **Time** — an hour of eyes, then minutes of CPU per booked pass. The
+  re-ingest is the real clock: **~264,000 raw grid cells**, upper bound before
+  `split()` drops the blank and repeated ones, +25% on a 1.03M corpus, all of
+  it re-pending `embed-image`, both captioners, the merge and `attrs` - which
+  is 41h of card already backlogged on `attrs` alone.
 
-**Do the subtraction first; it is the only part that is free.** The ~482
-positives that stop being sheets retire their cells through `ingest.retire`
-and create nothing - reversible by `pad restore`, and ~6,400 rows of garbage
-cut off a parent that was never a sheet. Nothing else in this entry is
-subtraction.
+**Do the `suspected` group before the negatives.** 2,401 new sheets, ~80,400
+raw cells, and only 5 of 448 sampled flips were weak lattices: these are rows a
+person already flagged as probably-a-grid, so the precision question is much
+weaker for them. The 64,520 negatives are 70% of the bill and carry all of the
+risk.
 
-**Do not re-cut the sheets that stay sheets.** Of 721 sampled, 508 propose the
-same grid dimensions they already have - and the control puts the floor of that
-measure at 871/1000, so the honest read is that roughly one in six genuinely
-re-cuts and the rest would be retired and re-created identically, losing their
-captions, vectors and `attrs` for a byte-identical cut. Book the re-cut on the
-ids whose *grid* changed, which the dry pass names for free.
-
-**The additions are gated on the precision sample, not on the flip rate.** The
-flip rate is measured and large; what is unmeasured is whether a flip is right.
-Cheap sequencing if it holds: the 5,602 `suspected` rows first (2,510 new
-sheets, ~80,400 raw cells, and only 5 of 448 sampled flips were weak lattices),
-then the 64,520 negatives, which are 70% of the bill and carry all of the weak
-ones.
+**Book the re-cut on ~225 rows, not 388.** The control puts the floor of the
+grid-comparison at 129/1000, so ~163 of the 388 would be retired and re-created
+identically - their cells' captions, vectors and `attrs` spent on a
+byte-identical cut. Either eyeball the 388 or accept that two in five are
+waste; there is no third option that does not cost a smarter `dims()`.
 
 ## 16. Audit what the 0.99 veto retired, near the cut-off
 
