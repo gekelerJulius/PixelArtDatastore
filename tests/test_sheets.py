@@ -12,6 +12,7 @@ off true until every cell held halves of two sprites.
 """
 import json
 import os
+import sqlite3
 
 import numpy as np
 from PIL import Image
@@ -167,6 +168,30 @@ def test_weak_is_exactly_the_1xn_and_2x2_shapes():
     assert groups._weak(([(0, 8)], [(0, 8)] * 9))
     assert groups._weak(([(0, 8)] * 2, [(0, 8)] * 2))
     assert not groups._weak(([(0, 8)] * 4, [(0, 8)] * 4))
+
+
+def test_verdict_is_run_without_the_writes():
+    """The three answers run() acts on, from a decision that touches nothing.
+
+    Entry 38's sample could not go through `pad split --redo`: on a row that is
+    still a sheet that unsplits and re-cuts, retiring every cell and giving the
+    new ones fresh ids, which is the cost the sample was measuring.
+    """
+    conn = sqlite3.connect(":memory:")    # no emb_image: sheetness abstains
+    row = {"id": 1, "source": "test"}
+    a = opaque_sheet(4, 4)
+    assert groups.verdict(conn, row, a) == detect_sheet(a)
+    blank = np.dstack([np.zeros((32, 32, 3), np.uint8),
+                       np.full((32, 32), 255, np.uint8)])
+    assert groups.verdict(conn, row, blank) == 0
+    strip = np.zeros((128, 256, 4), np.uint8)   # 128x16 columns: a cut picture
+    strip[..., 3] = 255
+    strip[:, ::16] = [7, 7, 7, 255]
+    assert groups.verdict(conn, row, strip) == SUSPECT
+    strip = strip[:64]                          # ...at 64 tall the aspect passes,
+    assert isinstance(groups.verdict(conn, row, strip), tuple)  # and with no
+    # vector to veto the weak lattice, geometry stands - which is what the
+    # entry-38 flips ride on, so it is asserted rather than assumed.
 
 
 # --- the round trip through the db ------------------------------------------

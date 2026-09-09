@@ -41,7 +41,7 @@ and moving it between lists means its next action changed, not its value.
 
 ---
 
-## Where this stands (2026-09-08)
+## Where this stands (2026-09-09)
 
 **The counts, today.** The corpus is **1,037,103** images. `attrs` pending is
 **367,284** at ~119 calls/min - **2 days** - and `caption-joycaption` holds
@@ -51,10 +51,23 @@ behind the embedder work, and small change (`align` 2,048, `neighbours` 4,475,
 the corpus on the GPU stages**: 216,887 images to re-embed and 222,804 each for
 `florence2`, `wd-tagger` and the merge, because their captions were written from
 pixels that no longer exist and were retired (§ 14bf). The CPU side of that -
-`clean`, `sign`, `stats`, the variant groups - is already back to zero. The answer key is **1,097 labelled
-images / 1,863 answers** (`dither` 883, `viewpoint` 310, `edges` 287,
-`outline` 194, plus 189 parked as `edges@v2` and 93 as `edges@v1`), and the caption ruler
-is 866 `gt-opus` subjects plus **784 verdicts over 116 images**.
+`clean`, `sign`, `stats`, the variant groups - is already back to zero. `/pairs`
+holds **166 pair verdicts**, 83 of them on a row the duplicate pass retired
+automatically (entry 16). The answer key is **2,060 answers**
+(`dither` 890, `viewpoint` 333, `edges` 330, `outline` 225, plus 189 parked as
+`edges@v2` and 93 as `edges@v1`), and the caption ruler is 866 `gt-opus`
+subjects plus **1,805 verdicts over 415 images** — of which only ~50 per
+captioner are the caption verdicts entry 14's CI is read from.
+
+**Entry 38's sample is in and it inverts that entry** (§ 14bo). `images.sheet`
+is stale in all three directions - 27.9% of the repaired sheets are not sheets
+any more, and 14.7% of the repaired negatives now hold a lattice the damage was
+hiding - against a control arm on untouched pixels where the detector
+reproduces itself 1000/1000. The cost went the other way: the pass the entry
+called free proposes **~264,000 new cell rows**, against the 26,880 the entry
+had booked, so only the subtraction (482 sheets that stop being sheets) is
+booked and everything that creates rows waits on a hand-checked precision
+sample of the flips.
 
 **The SEEN half of `facets.py` is answered, and three of the four answers are
 instruments rather than probes.** `outline` is settled and stops collecting
@@ -82,15 +95,27 @@ and 0.767 on `outline`, but the instrument already stored beats it on both
 It disagreed with the key on three cells and was wrong on all three, which is
 what a key survives - so run it as a periodic audit and nothing else.
 
-**The embedder is finished as a training job, and entry 1 is spent** (§ 14bd).
+**The embedder is finished as a training job, and entry 1 is spent** (§ 14bi).
 Its image half - the part that had no script and, it was thought, no
 supervision - is trained: `variants` supplied 66,741 free positive pairs, and
 `emb_pixel_img` takes the family violation rate **40.0% -> 26.7%** for -0.0103
 tag AUC, with the drift anchor doing the work (at `drift=1` the same margin
 costs 0.039, which is § 4's regression reproducing on cue). Nothing is
-re-embedded: the margin is the training objective, no *stage* has been asked,
-and that question is entry 36 at 15 minutes and no card. The text half is
+re-embedded: the margin is the training objective. The text half is
 unchanged and saturated -
+
+**A stage has now been asked, and the two instruments disagree about whether
+anything happened** (§ 14bg, entry 36 spent). `pad bench embed` - the yardstick
+that entry prescribed - reads cat@1 0.186 -> 0.194 and fam@1 0.310 -> 0.312,
+inside a ±0.034 bound on 500 sprites, against the +0.042 the *text* run moved
+on the same instrument. That is the second fine-tune this bench has failed to
+resolve (§ 14ax was the first) and the reading is that 500 sprites is not the
+instrument. The other one is unambiguous: on § 13's own band, restricted to
+pairs the tower cannot have trained on, separating proved relations from moved
+ones goes **0.4505 [0.4142, 0.4877] -> 0.8393 [0.8145, 0.8640]** - the old
+vectors significantly *below* chance, which is § 13 with a bound on it for the
+first time. `dupes` is one of the seven judgements entry 36 named, and the
+cutover (entry 37) is no longer gated.
 
 **Entry 1's second run finished on 2026-09-06 and was collected a day late, on
 the E-cores, with the pipeline up** (§ 14ax). It is **0.0010 caption AUC below
@@ -136,6 +161,33 @@ corpus and 32 of them separate `viewpoint` at p<0.01 over 977,310 images
 `GROUP BY` - a tag table, or the top ~200 tags as a materialised cell, is what
 it would take.
 
+**Both labelling queues were reporting a point estimate as a result, and one
+could not score a class it emits** (§ 14bh). `/pairs` had read 1.000 precision
+on `copy` for 32 cards without ever saying the bound was **0.891**, against a
+bar of 0.98; `bench.verdicts` quoted a Wald half-width, which is identically
+zero at 0 and at 1, so `qwen3-vl-noun` printed **0.000 +- 0.000 off three cards**
+and sorted as the best-measured captioner in `/label`'s tally. Both now use the
+exact binomial interval the probes already use, and both views print what
+closing the gap costs *in cards*. Two consequences beyond the arithmetic:
+`variants.relation()` is **79 for 79** by hand and entry 14 is about 3x the
+bill it thought. Also fixed: `agreement()` scored each classifier answer
+against its own name, so `recolour-merged` - which is *claiming* "recolour" to a reviewer, and
+has no button of its own - could never be right, and its three correct answers
+were reported as an unscored class.
+
+**And then the queue that bound was built for answered a different question.**
+Entry 16 was 314 cards from a 0.98 lower bound on a predicate that is *proved*,
+not classified, and 79 hand cards had already agreed with it 79 times - so the
+bound was buying certainty nobody was short of. What the same cards did buy is
+a number: of the **83 judged pairs sitting on an automatic retirement, 10 were
+not duplicates at all** (0.120 [0.059, 0.210]), near the cut-off where the deck
+samples. Neither tower can take over the two classes the exact test cannot
+reach, either - base is chance and the fine-tuned one is chance in the wrong
+direction (§ 14bk). Entry 16 is now that audit and costs a quarter of what it
+did. **Ask what a bound is worth before buying it**: a bar on a proved
+predicate is a unit test, and the cards are better spent where nothing is
+proved.
+
 **Group-level propagation does not work the way it looks like it should**
 (§ 14au). A clean sweep certifies far less than it reads - `hf:lpc-4view` is 13
 of 13 `no dithering` over 199,015 images, a 95% purity bound of **0.79**, which
@@ -167,6 +219,19 @@ narrative that used to fill this file now lives (its index is the map).
   nobody times is the one in the loop: 4h47m in `variants.group` (§ 13c),
   7.8s per scheduler step (§ 10b), and the half of that fix that only cached
   zeros (§ 10c).
+* **A hand-labelled queue is its own residue, not a clean population.** A deck
+  fed by "what the exact test could not answer" hands a model the hard half of
+  the question by construction: 0 of the 15 `copy` pairs left in `/pairs` were
+  ever provable, and 32 of the 44 recolours are the fine-tune's own training
+  positives, so the same table both explains an inverted cosine and costs a
+  replication its independence (§ 14bk, § 14bl). The fix is the held-out
+  column, not more labels.
+* **A queue that states a bar states its bound, or the bar is decoration.**
+  Both labelling queues failed on this and neither was a hard bug: `/pairs`
+  read 1.000 precision on `copy` for 32 cards without saying that the bound was
+  0.891, and `bench.verdicts` printed a Wald ±0.000 for a model that went 0 for
+  3. A perfect run is the case where a point estimate is *most* misleading, and
+  it is the case a labelling queue spends most of its life in (§ 14bh).
 
 # Runs without the card
 
@@ -177,36 +242,127 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
-## 38. The `sheet` column is stale on 222,804 rows and cannot be re-run as it stands
+## 38. `sheet` is stale in all three directions, and the re-cut is 264,000 new rows
 
-* **Status quo** — the re-clean (§ 14bd, § 14bf) rewrote the pixels of 222,804
-  images. Everything measured from them was dropped by the pass and has refilled
-  - vectors, `stats`, `align`, the variant signatures, and the 518,374 captions
-  it retired - with one exception: **`images.sheet` still holds the score
-  `groups.run` computed from the damaged file**, and ~1,800 of those rows say
-  "this is a sheet". The stage cannot simply be pointed at them, because its
-  pending set is `sheet IS NULL` and **`groups.run` cuts cells into new `images`
-  rows**: nulling the column on an already-cut sheet cuts it a second time.
-* **Improvement** — the last column computed from pixels that no longer exist
-  stops being wrong, and re-scoring becomes a thing that can be run at all
-  rather than a thing nobody dares to. **Yardstick:** on a sample of the ~1,800
-  positives, does the repaired image still read as a sheet - and separately, of
-  a sample of the repaired negatives, how many are sheets the damage hid. Both
-  are counted before any pass is booked, per the kill-gate rule.
-* **Code ready** — **no**, and this is the whole cost. `groups.run` needs to be
-  idempotent (retire the previous cells for a sheet before re-cutting, or refuse
-  to cut a row that already has children) before `sheet` can be nulled for
-  anything. The re-score itself is then the ordinary CPU stage behind
-  `embed-image`, and `ingest.retire` already knows how to move a cell row out
-  without destroying it.
-* **Time** — half a day for the guard and its test, then a CPU pass that rides
-  the pipeline. It sits here rather than higher because the damage is bounded
-  and static: a wrong `sheet` value costs the cells of ~1,800 images, it is not
-  spreading, and unlike the pixels themselves nothing downstream is being
-  recomputed from it right now.
+**Rewritten 2026-09-09 from its own sample (§ 14bo): the measurement inverted
+the entry's cost model, so what is booked first is the half that deletes.**
 
-The 26,733 lossy rows the repair rewrote *without* changing the grid are not in
-this set - their pixels are the pixels their `sheet` score was computed from.
+* **Status quo** — `images.sheet` is the last column still holding a verdict
+  computed from the pixels the § 14bd re-clean overwrote, on 222,800 images.
+  A 1,000-row sample of each verdict class, against a control sample of rows
+  the repair did *not* touch, says the staleness is real and two-directional:
+  **27.9%** [0.251, 0.308] of the 1,728 `sheet` rows are no longer sheets
+  (control 0/1000), **14.7%** [0.126, 0.170] of the 64,520 top-level `not`
+  rows now hold a lattice the damage was hiding (control 0/1000, ub 0.004),
+  and the 5,602 `suspected` rows resolve 44.8/52.6 either way (control 90.9%
+  unchanged). The entry's "215,470 negatives" were 150,949 cells, which `redo`
+  excludes by parentage, plus 64,520 real ones.
+* **Improvement** — the flips get acted on without the corpus paying for the
+  non-flips. **Yardstick, in two halves:** the subtraction is booked already
+  (a sheet that is not a sheet has cells that should not exist); the addition
+  needs **precision on a hand-checked sample of the flips to `sheet`**, and
+  the number to beat is the module's own trade - an artwork cut into 30 strips
+  is worse than every sheet the detector misses. 36% of the new negatives-group
+  sheets are `_weak` lattices riding on a 0.02 `sheetness` margin, which is
+  precisely the shape (banner, comic strip, poster collage) the detector is
+  known to still get wrong, and 36% of 9,485 rows is ~3,400 of them.
+* **Code ready** — **partial.** `groups.verdict` is `run()`'s decision with the
+  writes taken out, and `probes/sheet_redo.py` runs it over a sample or over
+  everything; `pad split --redo --where "id IN (...)"` books a list of ids with
+  no new code. What does not exist is the ~20 lines that render a flip as a
+  contact sheet with its proposed grid drawn on it, which is what makes the
+  precision sample answerable by eye.
+* **Time** — **~15 minutes of one core** for the dry pass that names every
+  flip (4s/1000 rows on `sheet`, 11s/1000 on `not`), an hour of eyes on the
+  sample, then minutes of CPU per booked pass. The re-ingest behind the
+  additions is the real clock: **~264,000 raw grid cells**, upper bound before
+  `split()` drops the blank and repeated ones, all of it re-pending
+  `embed-image`, both captioners, the merge and `attrs`.
+
+**Do the subtraction first; it is the only part that is free.** The ~482
+positives that stop being sheets retire their cells through `ingest.retire`
+and create nothing - reversible by `pad restore`, and ~6,400 rows of garbage
+cut off a parent that was never a sheet. Nothing else in this entry is
+subtraction.
+
+**Do not re-cut the sheets that stay sheets.** Of 721 sampled, 508 propose the
+same grid dimensions they already have - and the control puts the floor of that
+measure at 871/1000, so the honest read is that roughly one in six genuinely
+re-cuts and the rest would be retired and re-created identically, losing their
+captions, vectors and `attrs` for a byte-identical cut. Book the re-cut on the
+ids whose *grid* changed, which the dry pass names for free.
+
+**The additions are gated on the precision sample, not on the flip rate.** The
+flip rate is measured and large; what is unmeasured is whether a flip is right.
+Cheap sequencing if it holds: the 5,602 `suspected` rows first (2,510 new
+sheets, ~80,400 raw cells, and only 5 of 448 sampled flips were weak lattices),
+then the 64,520 negatives, which are 70% of the bill and carry all of the weak
+ones.
+
+## 16. Audit what the 0.99 veto retired, near the cut-off
+
+**Rewritten 2026-09-08: the labelling question this entry asked is answered,
+and the deck answered a different one on the way.** 79 hand cards agreed with
+`variants.relation()` 79 times, neither tower can take over the two classes no
+exact test reaches, and 12% of the retirements the deck sampled were not
+duplicates at all (docs/measured.md § 14bk). The last of those is the only one
+with a consequence for the corpus, so it is what the entry is now about.
+
+* **Status quo** — `dupes.dedupe` retires a pair above the 0.99 veto and writes
+  `duplicate of <id>`. By policy only a `copy` is retirable; a recolour is kept
+  deliberately (`variants.py`, `dupes.calibration`). Of the **83 judged pairs
+  that sit on an automatic retirement, 69 are copies, 4 recolours, 9 different
+  sprites and 1 an animation frame**: 0.169 [0.095, 0.267] not a copy, 0.120
+  [0.059, 0.210] not a duplicate in any sense. **Every one is reversible** -
+  `ingest.retire` moves the row rather than deleting it, `rejects.reason` names
+  the keeper, the file is still on disk and `pad restore --relation`
+  reverses a class of them. That is the difference between a finding and an
+  incident, and it is why this is an audit and not a rollback.
+* **Improvement** — find out whether that rate is the boundary or the pass.
+  **Yardstick:** the same three proportions over retirements sampled *uniformly*
+  rather than near the cut, with their exact intervals. `pair_queue` draws from
+  both sides of the boundary by construction, so 12% is the disagreement rate
+  where the threshold is weakest and says nothing yet about the retirements as
+  a whole. If the uniform rate is flat, the veto is fine and the boundary is
+  just a boundary; if it is not, the veto is retiring non-duplicates at scale
+  and `pad restore --relation` is the fix, not a threshold tweak.
+* **Code ready** — nearly, and the gap is specified. `/pairs`, `pad variants
+  --audit` and `pad restore --relation` all exist. What is missing is a third
+  source in `pair_queue`: today it draws the strongest pairs the cut-off spared
+  plus a deterministic sample of the ones it took, both *near* the boundary by
+  design, and the audit needs `SELECT ... FROM rejects WHERE reason LIKE
+  'duplicate of %' ORDER BY random()` with the keeper parsed out of the reason
+  (`variants.DUPE_REASON`, 13 characters then the id) and both files read off
+  disk, since the retired row has no `images` entry and no `dupes` row left.
+  One query, plus a radio in the filter bar beside the existing deck —
+  **a bare `?draw=uniform` would fail `tests/test_browse_reachable.py`**, which
+  is the rule and not an inconvenience. `agreement()` already scores whatever
+  the deck serves, so no instrument work.
+* **Time** — half an hour for the draw, then a person, no card. ~80 cards gets
+  the uniform rate to the same width as the boundary one.
+
+**What is closed, and stays closed.** `copy` and `recolour` are proved
+predicates, not classifiers: 79 for 79 by hand says the code implements its own
+definition, and the synthetic-pair tests that pin that definition already exist
+- `tests/test_variants.py` covers `copy`, `recolour`, `recolour-merged`,
+`different canvas` and the rescaled case - so the 235 further cards a 0.98
+lower bound costs would be buying a second copy of an answer we have. And
+`frame` vs `different` cannot be handed to an embedding at any n - the base
+tower is chance (0.536 [0.268, 0.804]) and the fine-tuned one is chance in the
+wrong direction (0.429 [0.188, 0.679]), because its positives were copies and
+recolours, so it learned "same drawing, different palette" and a frame is the
+case where the palette holds and the drawing moves (§ 14bk). A VLM is the only
+remaining route and it has not earned an entry.
+
+**Two bugs in the instrument, found while wiring the readout, both fixed.**
+`agreement()` scored each `auto` class against its own name, so
+`recolour-merged` — a recolour whose colour map merged two shades, which is
+*claiming* "recolour" to a reviewer — could never be right: three correct
+answers were reported as an unscored class. And `bench.verdicts` (entry 14's
+table, not this one) quoted a Wald half-width, which is identically zero at 0
+and at 1: `qwen3-vl-noun` read **0.000 ± 0.000 off three cards** and sorted as
+the best-measured captioner on the page. Both now use the exact binomial
+interval the probes already use. Neither changed a stored row.
 
 ## 35. Walk the `reject_like` queue
 
@@ -224,10 +380,13 @@ this set - their pixels are the pixels their `sheet` score was computed from.
   `image_probes` under `reject_like`. `/images?rejectlike=1` is that queue,
   closest first, with the reject button already on every cell.
 * **Time** — one pass (minutes on the card, ~25 minutes of CPU to embed the
-  rejects) and then a person, at whatever rate they enjoy. **Ordered after
-  entry 34**: the first run's top two dozen are `true_colors = 1` rows, i.e.
-  images the cleaner blanked, whose vectors are interchangeable (§ 14be). The
-  ranking is unreadable until those pixels are repaired and re-embedded.
+  rejects) and then a person, at whatever rate they enjoy. **Its blocker is
+  gone**: this was ordered after entry 34 because the first run's top two dozen
+  were `true_colors = 1` rows - images the cleaner had blanked, whose vectors
+  are interchangeable (§ 14be) - and the ranking could not be read until those
+  pixels were repaired and re-embedded. 34 landed (§ 14bf) and `embed-image` is
+  at zero pending, so the re-run is the next thing this entry needs and it has
+  no prerequisite left.
 
 `notpix` is not this instrument and now has a number saying so: **AUC 0.6693**
 separating these rejects from 50,000 kept images, against 0.92-0.95 on the
@@ -238,36 +397,6 @@ adding phrases costs one CPU pass over stored vectors.
 Nothing is retired automatically, for entry 13's reason: a ranking is not a
 verdict, and this one is built from 486 judgements about what *one* person
 considered junk.
-
-## 36. Ask a stage whether `emb_pixel_img` is actually better
-
-* **Status quo** — the image tower is trained and the only thing that has been
-  asked about it is the objective it was trained on. `emb_pixel_img` takes the
-  variant-family violation rate **40.0% -> 26.7%** and margin p50 +0.0100 ->
-  +0.0189, for -0.0103 tag AUC (§ 14bd). Every judgement in this pipeline is a
-  dot product against `emb_image` - `notpix`, `dupes`, `outliers`,
-  `groups.sheetness`, `align`, `neighbours`, `pad search` - and **not one of
-  them has been asked**. A margin over proved variant families is a proxy for
-  all seven, and the entry it came from claimed eleven stages, not a proxy.
-* **Improvement** — a number from something that is not the training objective.
-  `pad bench embed siglip2,pixel_img` is retrieval over 500 images: cat@1 and
-  fam@1, which moved 0.188 -> 0.230 and 0.314 -> 0.358 for the *text* run and
-  are the same instrument here. **Unlike § 14ax it can see this run**: that
-  entry's bench scored the same vectors twice because `--freeze-image` leaves
-  the vision tower bit-identical, and this run moves it. Second, cheaper still:
-  re-read `dupes`' p50 0.98980 (§ 13) on the new vectors over a few thousand
-  pairs - if copies, recolours and animation frames separate at all where they
-  did not before, that is a stage-level result and it is one query.
-  **Yardstick:** cat@1 and fam@1 no worse than `siglip2`, and ideally § 14bd's
-  margin gain showing up as retrieval. If retrieval *falls*, the -0.0103 of
-  fine grain is real and the cutover is dead - which is the outcome worth
-  paying 15 minutes to find.
-* **Code ready** — yes, all of it. `pad bench embed` exists, `pixel_img` is in
-  `embed.IMAGE_MODELS`, and the model is merged and on disk.
-* **Time** — ~15 minutes, **and no card**: `PAD_DEVICE=cpu` on cores 8-19 runs
-  an embedder beside the pipeline at 55.9 img/min (§ 14b), so 500 images is 9
-  minutes in parallel with whatever is running. This is the cheapest entry in
-  the file and it gates entry 37's 4.7 hours.
 
 ## 30. The attribute answer key, and the instruments to score against it
 
@@ -294,14 +423,16 @@ considered junk.
 * **Time** — labelling is the long pole and it is a person, not a machine. No
   card at all.
 
-**Where each of the four stands** (1,651 answers over 1,097 images today):
+**Where each of the four stands** (2,020 answers on the four live axes today,
+plus 282 parked as `edges@v1`/`edges@v2`; `dither` 890, `edges` 571,
+`viewpoint` 333, `outline` 226):
 
 | attribute | answers | what answers it | state |
 |---|---|---|---|
 | `outline` | 194 | SigLIP2 probe, `image_probes` | **settled**, stop collecting: 0.791 [0.719, 0.852] against a 0.544 majority, McNemar 52/13 p<0.001, shipped at 622,421 rows / cov 0.60 (§ 14aj, § 14ai) |
 | `viewpoint` | 310 | SigLIP2 + tags, marginally | **resolved and weak**: 0.676 clears the baseline by 0.021, what it learned is flat-vs-not, and at the coverage that flattered it the probe answers "flat" for 100% of rows (§ 14ak, § 14ai) |
 | `dither` | 883 | `stats.dither`, 2x2 checkerboards | **instrument, not probe**: 0.761 [0.668, 0.844] over 8,122 rows at >= 0.056, or 0.861 over 239 at >= 0.30 - 0.10 of precision for 34x the coverage (§ 14at). The deck is exhausted |
-| `edges` | 287 | SigLIP2 probe, 0.03 short | **answerable at last and not yet shippable**: 0.681 [0.620, 0.738] three-class against a 0.418 majority where the v2 key was *below chance*, and it answers all three values on the corpus - but 0.830 [0.742, 0.898] at cov 0.40, flat from 0.20 to 0.60, against the 0.86 bar (§ 14az). `aa <= 0.0033` still ships, as `!= anti-aliased` (0.976); as `hard pixels` it fell 0.957 -> 0.786 when the third value arrived |
+| `edges` | 528 | a **source lookup**, so far | **the probe is provenance**: 0.634 pooled against **0.574 for `images.source` alone**, and 0.440 against a 0.568 within-source majority inside r/PixelArt - the one big source that is not nearly a constant. Its cov-0.40 precision (0.844 [0.790, 0.888]) is bought on opengameart and LPC, which a lookup answers (§ 14bn). What ships today: `hf:lpc-4view` = `soft shading only` (lb 0.93, 248,798 images, § 14bm), `hf:opengameart` = not `hard pixels` (0.943, lb 0.90), `pixelgpt` = `hard pixels` (9/9, lb 0.72), and `aa <= 0.0033` as `!= anti-aliased` (0.900 [0.842, 0.942]) |
 
 **Three things this entry settled for good:**
 
@@ -327,18 +458,31 @@ considered junk.
   is left is the key itself: `outline`'s 22-point CI is the key's width, not the
   probe's.
 
-**What to do next, in order.** (1) **Keep working the `edges` deck, from the
-fresh draw.** The re-ask worklist is spent - 176 of 182 came back - and it did
-its job: the key went 75 -> 251 and the probe went from below chance to 0.681
-(§ 14az). It is now 0.03 of precision short of shipping and the shortage is
-n, not a model: every feature tried is inside every other's CI, and 77% of the
-key is those re-asks, where the probe scores 0.742 against 0.614 on the 57
-§ 14av rows. **Yardstick: precision at cov 0.40 whose lower CI bound clears
-0.86**, re-read in three minutes with `.venv/bin/python -m probes.edges_v3`.
-**400 cards are queued and waiting**: `~/Datasets/PixelArtDatastore/worklist.tsv`
-holds the § 14av `edges` draw, so `/label?q=attrs` serves them first with no
-url to remember, and they track the corpus on `aa` where the last list was
-built aa-high (§ 14az). Refill it from `browse.label_queue("attrs", "edges")`.
+**What to do next, in order.** (1) **Work the `edges` deck inside
+`reddit:PixelArt`, and nowhere else.** The last session took the key 330 -> 571
+and answered the entry's own question in the negative: pooled, the probe is six
+points over a `source` lookup; inside r/PixelArt - 253,139 images, and the only
+big source whose answer is not nearly a constant - it is **0.440 against a
+0.568 within-source majority** (§ 14bn). Everything the confident half of the
+coverage curve is right about, `facets.SETTLED` and a source column already
+answer. So more cards drawn the current way buy nothing, and the old yardstick
+(cov 0.40, lb over 0.86) cannot be reached by labelling at all: the *point*
+estimate is 0.844. **New yardstick: three-class accuracy inside
+`reddit:PixelArt` beating its own 0.568 majority, lower bound clear**, re-read
+in three minutes with `.venv/bin/python -m probes.edges_v3` (the provenance
+control at the bottom). If ~150 more r/PixelArt cards do not move it off 0.44,
+`edges` is a group column and not a probe, and this entry closes with the four
+rules in the table above.
+`edges` stands at **571 answers** — 207 `hard pixels`, 206 `soft shading only`,
+115 `anti-aliased`, 43 `unclear` — and the pooled split is not the corpus:
+source-weighted it is **0.549 soft / 0.228 hard / 0.223 anti-aliased**, so
+0.549 is the baseline any `edges` claim has to beat (§ 14bn). The worklist holds
+217 unanswered `edges` lines drawn the old way; refill it from
+`browse.label_queue("attrs", "edges")` restricted to `reddit:PixelArt`.
+**`hf:lpc-4view` no longer appears in this deck** and 145 of its worklist lines
+were dropped (§ 14bm). The same test is worth re-running as the key grows:
+`pixelgpt` is 9/9 `hard pixels` over 19,964 images and ~20 more cards would
+settle it too.
 (2) The **wd-tagger tag axis**: 32 tags
 separate `viewpoint` at p<0.01 over 977,310 images and tags are the one axis the
 § 14av draw cannot `GROUP BY`, because they are a comma list in `captions`
@@ -440,55 +584,6 @@ unexpected, silently, under `strict=False`). The run that appeared to score it
 was scoring a randomly initialised model. It needs a hand-written key map for
 the multiplex layout before it is worth an hour of anything.
 
-## 14. The ruler is now the limiting instrument, not the models
-
-* **Status quo** — **866 hand-labelled subjects** (`captions.model='gt-opus'`,
-  ~800 of them scorable) give a 95% CI of about +/-0.035 on one arm and on a
-  paired difference, which is exactly the size of every difference this list
-  argues about. § 9 is the illustration: at n=200 the small merge model looked
-  indistinguishable (-0.021, CI [-0.086, +0.043]) and at n=809 it was a real
-  loss. Two of the last five experiments were re-run for that reason.
-* **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
-  and settle entries 2 and 4 and the small-sprite half of § 2d, none of which
-  is resolvable today. **Yardstick:** CI width on a paired difference, read
-  from `verdicts` directly rather than estimated by a word match.
-* **Code ready** — yes. `/label` is built, works from a phone, and writes to
-  the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
-* **Time** — human hours, and no card. It competes only with entry 30 for the
-  same person, which is the real scheduling question on this half of the file.
-
-**The 866 are `gt-opus` captions, not hand-typed ones**, and the distinction is
-where this entry keeps being misquoted. What a person has actually judged in
-`/label` is **784 verdicts over 116 images** (2026-09-07), and they are not one
-ruler: 477 tag verdicts over 53 images (§ 14o's 184/25 superseded; `/label?q=tags`
-asks for these directly, § 14ao), 76 `is_pixel_art` from entry 13's queue, ~220
-caption verdicts, 1 duplicate pair from `/pairs`. Exactly **two** typed subjects
-exist (`gt-human`). So say which ruler is meant: `bench.verdicts` reads the
-verdict half, the subj@12 arms read the `gt-opus` set, and only the second one
-can score a *future* captioner.
-
-**The tool.** One image and one question - a single caption ("does this describe
-it?"), a single wd-tagger tag ("knight?"), or the class chips - `y`/`n` and the
-next card is up. Twelve decisions on one card was the reason a session ended
-early; an image comes back a few cards later carrying a question it has no
-verdict for yet, so every field fills in anyway. An image whose every caption
-was rejected comes back once more asking you to type what it is, and the queue
-does not release it until that line exists. It works from a phone (swipe
-right/left, thumb buttons for skip/reject/undo, long-press for a 5x loupe,
-§ 14am), which is the point: this is the one task that needs no machine.
-`./restart-browse.sh` serves it on the LAN - read `serve()`'s warning first, it
-serves files by path and has no auth.
-
-**A verdict is per (image, caption)**, so a captioner's subject accuracy is read
-directly from a person rather than estimated by `subject_hit`'s word match -
-which also removes the length effect `BUDGET` exists to control, since a person
-reading 89 words is not fooled by them. Typed subjects go to `gt-human` and pool
-with `gt-opus` in `evalset`. The queue is the § 2c hash draw, round-robin over
-sources, restricted to images with a third caption beyond the two everything
-has. `n` records "not pixel art" as a verdict rather than retiring the row,
-which is the labelled sample entry 13 needs and keeps the id and the embedding a
-precision measurement is computed from.
-
 ## 13. `notpix` names a class now, and nothing is retired for it
 
 * **Status quo** — `FLOOR` (+0.049) catches 17% of real negatives and nothing
@@ -559,22 +654,75 @@ of disk. So `images.human_medium` holds what a person said the image is,
 What is left: extend `NOT_PIXEL` with the classes the scrape exposed and re-run
 the § 4e yardstick. That is a GPU pass and a table, not a decision.
 
-## 16. Judge the variant families in `/pairs`
+## 14. The ruler is now the limiting instrument, not the models
 
-* **Status quo** — `pad variants` proved 29,938 families over 238,839 images
-  and `attrs` now runs once per family, which is ~18 days of card it does not
-  spend (docs/measured.md § 13, § 13b, § 14k). **The classifier that built the
-  families has never been judged by a person.** A wrong `copy` or `recolour`
-  silently gives one image another image's facets through `image_facets`.
-* **Improvement** — work `/pairs` until the confusion matrix has a usable
-  denominator. **Yardstick:** precision of `copy` and of `recolour` over the
-  judged pairs, per relation; anything below ~0.98 on `copy` is a bug in
-  `variants`, not a threshold to tune, because both relations are proved
-  exactly rather than scored.
-* **Code ready** — yes, and nothing else is owed: `/pairs`, `pad variants
-  --audit`, and `pad restore --relation` to reverse a class of them.
-* **Time** — a person, no card. 11 pairs judged so far, which is not a
-  denominator.
+**Demoted 2026-09-08, on its own arithmetic rather than on a change of value.**
+The entry priced itself at "1,200 more labels" against a pooled count. But
+`bench.verdicts` scores per model and does not pool, and it excludes tag and
+`is_pixel_art` verdicts by name - so the caption ruler is **~50 rows per
+captioner**, not 415, and reaching +-0.022 is ~800 verdicts on the best-placed
+arm and ~1,200 on the worst, *each* (§ 14bh). Roughly 3x the bill for the same
+result. Nothing about its worth moved and it still gates entries 2, 4 and 17;
+it is simply no longer the cheapest way to spend the same person, which is
+what this file orders on. The `gt-opus` half (866 subjects) is unchanged.
+
+* **Status quo** — **866 hand-labelled subjects** (`captions.model='gt-opus'`,
+  ~800 of them scorable) give a 95% CI of about +/-0.035 on one arm and on a
+  paired difference, which is exactly the size of every difference this list
+  argues about. § 9 is the illustration: at n=200 the small merge model looked
+  indistinguishable (-0.021, CI [-0.086, +0.043]) and at n=809 it was a real
+  loss. Two of the last five experiments were re-run for that reason.
+* **Improvement** — 1,200 more labels (~2,000 total) halve the CI to +/-0.022
+  and settle entries 2 and 4 and the small-sprite half of § 2d, none of which
+  is resolvable today. **Yardstick:** CI width on a paired difference, read
+  from `verdicts` directly rather than estimated by a word match.
+* **Code ready** — yes. `/label` is built, works from a phone, and writes to
+  the two places `bench` already reads (`verdicts`, `captions.model='gt-human'`).
+* **Time** — human hours, and no card. It competes only with entry 30 for the
+  same person, which is the real scheduling question on this half of the file.
+
+**The 866 are `gt-opus` captions, not hand-typed ones**, and the distinction is
+where this entry keeps being misquoted. What a person has actually judged in
+`/label` is **1,805 verdicts over 415 images** (2026-09-08; the 784/116 this
+entry was written on is superseded), and they are not one ruler: most of the
+growth is tag verdicts and `is_pixel_art`, both of which `bench.verdicts`
+excludes by name. Exactly **two** typed subjects exist (`gt-human`). So say
+which ruler is meant: `bench.verdicts` reads the verdict half, the subj@12 arms
+read the `gt-opus` set, and only the second one can score a *future* captioner.
+
+**And the verdict half is far thinner than the headline count, which is the
+number this entry should have been quoting all along.** Per captioner it is
+florence2 60, wd-tagger 54, merged 52, qwen3-vl 51, joycaption 51, title 44 —
+so the widths are **±0.084 to ±0.139**, not ±0.035, and no two of those arms
+are separable today. Reaching ±0.022 is **~800 more verdicts on the best-placed
+model and ~1,200 on the worst**, per model, because n is per model and not
+pooled. `/label`'s tally now prints that count beside each row (`+810`), so the
+cost of the entry is on the page it is worked from. This does not change the
+`gt-opus` half: 866 subjects, and 1,200 more labels there is still what halves
+*that* CI.
+
+**The tool.** One image and one question - a single caption ("does this describe
+it?"), a single wd-tagger tag ("knight?"), or the class chips - `y`/`n` and the
+next card is up. Twelve decisions on one card was the reason a session ended
+early; an image comes back a few cards later carrying a question it has no
+verdict for yet, so every field fills in anyway. An image whose every caption
+was rejected comes back once more asking you to type what it is, and the queue
+does not release it until that line exists. It works from a phone (swipe
+right/left, thumb buttons for skip/reject/undo, long-press for a 5x loupe,
+§ 14am), which is the point: this is the one task that needs no machine.
+`./restart-browse.sh` serves it on the LAN - read `serve()`'s warning first, it
+serves files by path and has no auth.
+
+**A verdict is per (image, caption)**, so a captioner's subject accuracy is read
+directly from a person rather than estimated by `subject_hit`'s word match -
+which also removes the length effect `BUDGET` exists to control, since a person
+reading 89 words is not fooled by them. Typed subjects go to `gt-human` and pool
+with `gt-opus` in `evalset`. The queue is the § 2c hash draw, round-robin over
+sources, restricted to images with a third caption beyond the two everything
+has. `n` records "not pixel art" as a verdict rather than retiring the row,
+which is the labelled sample entry 13 needs and keeps the id and the embedding a
+precision measurement is computed from.
+
 
 # Needs the GPU
 
@@ -665,6 +813,54 @@ number. What is settled is (c): `image_tags` must not surface these as
 evidence about the subject - 0.129 - while `bench.agreement` may keep counting
 them as corroboration.
 
+## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
+
+* **Status quo** — `emb_pixel_img` is trained, merged and unused. All 1.03M
+  stored `emb_image` vectors are still `siglip2`'s, which is correct and
+  deliberate: nothing should be re-embedded on a proxy metric. `emb_pixel` was
+  cheap to deploy precisely because `--freeze-image` left the vision tower
+  bit-identical; this model does not have that property, which is the whole
+  difference between the two halves of the old entry 1. **Entry 36 is spent and
+  the gate it was is open** (§ 14bg): retrieval is unchanged (cat@1 0.186 ->
+  0.194, fam@1 0.310 -> 0.312, both inside a ±0.034 bound), and the duplicate
+  cosine goes **0.4505 [0.4142, 0.4877] -> 0.8393 [0.8145, 0.8640]** on
+  held-out proved pairs. So the -0.0103 of fine grain is not visible to a
+  stage, and one of the seven judgements has answered loudly. It reproduces on
+  a population selected by a person instead of by the old model's cosine -
+  0.4722 -> 0.8208 on the hand-judged pairs (§ 14bk) - but that arm is 3 pairs
+  once the training families are held out (§ 14bl), so quote § 14bg's number
+  and read § 14bk as corroboration.
+* **Improvement** — the corpus judged by a tower that separates variant
+  families a third better. **Yardstick:** the five thresholds re-read rather
+  than assumed - `notpix`'s `FLOOR` (+0.049), `dupes`' p50 (0.98980, § 13),
+  `outliers`, `groups.sheetness` and `align`'s `GATE` (0.109) / `ARTIST_GATE`
+  (0.148) are all calibrated on siglip2 cosines, and a moved tower invalidates
+  each of them. § 4c is the worked example of doing that properly for `align`.
+* **Code ready** — partial, and the missing half is not the embed. `pad embed`
+  takes a model name and `embed.table_of` already routes by it, so the pass
+  itself is one command. What does not exist is the recalibration: five
+  thresholds, each originally set by its own measurement, and `pad search`'s
+  text side is a sixth open question (§ 4c left it undecided for `emb_pixel`
+  and it is still undecided).
+* **Time** — **~4.7h of card** for 1.03M images at the measured 61.5 img/s
+  (§ 14v), plus hours of human work re-reading the thresholds.
+
+**`dupes` is no longer a cost of this entry, it is a reason for it.** The
+recalibration was written up as five thresholds that a moved tower breaks, and
+for four of them that still holds. `dupes.VETO` is the exception: § 13 retired
+508,922 images against a threshold that, measured with a bound, **separates
+proved relations below chance**. On the new vectors a `VETO` can exist that
+could not exist before, so that particular re-read is the payoff rather than
+the price - and it is the one to do first, because it is the cheapest to check
+against a label that is proved rather than judged.
+
+**Do the recalibration on the sample before the 4.7h, not after.** Every
+threshold above can be re-read from a few thousand freshly-embedded images on
+the E-cores, which is what `probes/dupes_sep.py` already does for one of them
+at 2,166 images and ~40 minutes with the pipeline up. A gate that only works
+after a full re-embed is a gate booked on faith, which is the rule entry 23 and
+entry 14 both cost.
+
 ## 4. Promote `neighbours` from last resort to a primary source
 
 * **Status quo** — the stage fires on 1.7% of the corpus, only where every
@@ -713,36 +909,7 @@ denominator of any coverage number measured from the pending count.
 fires on, against 0.389 for captioning them instead, at a stated cost per
 image. Do it after entry 37 *if* the cutover happens — the ceiling above is a
 property of `emb_image`, so the text run could never move it and the image run
-(§ 14bd) only moves it once the corpus is actually re-embedded. Keep `QUORUM`; it is what stops it inventing subjects.
-
-## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
-
-* **Status quo** — `emb_pixel_img` is trained, merged and unused. All 1.03M
-  stored `emb_image` vectors are still `siglip2`'s, which is correct and
-  deliberate: nothing should be re-embedded on a proxy metric. `emb_pixel` was
-  cheap to deploy precisely because `--freeze-image` left the vision tower
-  bit-identical; this model does not have that property, which is the whole
-  difference between the two halves of the old entry 1.
-* **Improvement** — the corpus judged by a tower that separates variant
-  families a third better. **Yardstick:** entry 36's stage-level number first,
-  and then the five thresholds re-read rather than assumed - `notpix`'s `FLOOR`
-  (+0.049), `dupes`' p50 (0.98980, § 13), `outliers`, `groups.sheetness` and
-  `align`'s `GATE` (0.109) / `ARTIST_GATE` (0.148) are all calibrated on
-  siglip2 cosines, and a moved tower invalidates each of them. § 4c is the
-  worked example of doing that properly for `align`.
-* **Code ready** — partial, and the missing half is not the embed. `pad embed`
-  takes a model name and `embed.table_of` already routes by it, so the pass
-  itself is one command. What does not exist is the recalibration: five
-  thresholds, each originally set by its own measurement, and `pad search`'s
-  text side is a sixth open question (§ 4c left it undecided for `emb_pixel`
-  and it is still undecided).
-* **Time** — **~4.7h of card** for 1.03M images at the measured 61.5 img/s
-  (§ 14v), plus hours of human work re-reading the thresholds, plus the risk
-  that one of them moves in a way that costs precision somewhere. Strictly
-  gated on entry 36: if a 15-minute bench says retrieval did not improve, this
-  entry becomes a measurement in `docs/measured.md` instead, and
-  `emb_pixel_img` stays on disk as the thing that proved the domain gap is
-  adaptable.
+(§ 14bi) only moves it once the corpus is actually re-embedded. Keep `QUORUM`; it is what stops it inventing subjects.
 
 ## 17. Can the merged caption be shared too? The test has five rows
 
@@ -967,6 +1134,42 @@ The cacheable run today is 363 tokens where 612 of literal instruction is
 available, purely because `{artist_rule}` and `{sources}` sit in front of the
 largest fixed block - and 249 tokens of prefill at 141 tok/s is 1.77s a row.
 
+## 39. Can a VLM tell an animation frame from a different sprite?
+
+**New 2026-09-08, and it is the only route left.** `variants.relation()` returns
+`None` for both classes, and neither embedding tower separates them: base is
+chance (AUC 0.536 [0.268, 0.804]) and the fine-tuned image tower is chance in
+the wrong direction (0.429 [0.188, 0.679]), because its positives were proved
+copies and recolours, so it learned "same drawing, different palette" and a
+frame is the case where the palette holds and the drawing moves (§ 14bk). No
+number of hand labels changes that, which is why this is an entry and more
+labelling is not.
+
+* **Status quo** — the two classes are one `undecided` row in `/pairs` and one
+  unanswered question in `variants`: a frame pair kept as two rows is two
+  near-identical images, and the over-weighting that causes is a sampling
+  problem we have chosen to live with (CLAUDE.md) without ever being able to
+  *name* the rows it affects. 16 `frame` and 7 `different` pairs are labelled.
+* **Improvement** — ask `qwen3-vl` one question per pair, both images in one
+  request. **Yardstick:** accuracy over the 23 labelled pairs with an exact
+  interval, against the towers' ceiling. 23 pairs can only detect a large
+  effect, and that is the gate: **17 of 23 is a lower bound of 0.516**, the
+  first count that clears chance at all, and 22 of 23 is 0.781. Below 17 the
+  route is closed and the entry is spent; above it, the labelled set is the
+  bottleneck and entry 16's deck starts paying for something again.
+* **Code ready** — no. `attrs.py` has the llama-swap client, the
+  one-request-at-a-time discipline and the unload; what is new is a two-image
+  prompt and a probe, ~40 lines. No column, no migration, no DDL. Note that
+  `caption`, `attrs` and `artist-focus` share the `qwen3-vl` entry, so a prompt
+  is free but a *config* change is not (§ 14g).
+* **Time** — minutes of card for the gate: 23 pairs, one request each, against
+  a stage that runs at ~119 calls/min. Stop the pipeline, ask, restart. A
+  corpus pass over the undecided set is a separate estimate and is not booked
+  by this entry.
+
+**Do the gate after entry 16's audit, not before.** Both read the same 23
+labels, and the audit is the one with a consequence for stored rows.
+
 ## 2. Which Florence-2 task token?
 
 **Repriced 2026-09-07, and it moved the wrong way.** `caption-florence2` is at
@@ -1088,6 +1291,7 @@ is measurable on a held-out GT slice.
 | 29 | A per-tag calibration deck | § 14ao — `/label?q=tags` |
 | 31 | The two sheet sources with `sheet = 0` | § 14ag — two unrelated bugs, neither a threshold |
 | 32 | A deterministic dither detector | § 14al, § 14at — `stats.dither`, a stage and a purity instrument |
-| 1 | Fine-tune the embedder on our own pairs | § 4, § 4b, § 4c, § 4d, § 14ax, § 14ba, § 14bc, § 14bd — both towers trained; the text half saturated at 0.001, the image half became 36 and 37 |
+| 1 | Fine-tune the embedder on our own pairs | § 4, § 4b, § 4c, § 4d, § 14ax, § 14ba, § 14bc, § 14bi — both towers trained; the text half saturated at 0.001, the image half became 36 and 37 |
 | 33 | Repair the grain-overlay images | § 14ay — declined: 91 of 1.03M repairable, and the axis was the result |
+| 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval cannot see it (±0.034 against a text run's +0.042); `dupes` can, 0.4505 -> 0.8393 held-out |
 | 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — done: 245,645 rows re-cleaned, 222,804 changed, 518,374 captions retired; what it left behind is entry 38 |

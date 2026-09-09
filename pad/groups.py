@@ -431,6 +431,34 @@ def unsplit(db, id_):
     return len(cells)
 
 
+def verdict(db, row, a):
+    """What this image is: a grid to cut on, SUSPECT, or 0 for not a sheet.
+
+    Split out of run() because a sample cannot afford the pass's writes:
+    `--redo` on a row that is still a sheet unsplits and re-cuts it, retiring
+    its cells and creating new ids for them, and that re-ingest is the entire
+    cost of entry 38. A probe asks this instead and writes nothing.
+    """
+    fixed = SOURCE_GRIDS.get(row["source"])
+    if fixed:
+        # no geometry, no sheetness vote: the source says what this is.
+        return fixed_grid(a, *fixed)
+    is_bg = _bg_mask(a)
+    grid = _grid(a, is_bg)
+    ok = bool(grid) and _plausible(a, is_bg, grid)
+    if ok and _weak(grid):
+        # a small or one-dimensional lattice is the shape a banner, a comic
+        # strip and a poster collage all make. Geometry cannot rule those
+        # out — ask the embedding what the picture is. No vector (nothing
+        # embedded yet, or `pad split` run on its own): geometry stands,
+        # rather than the row waiting on a stage that may never fill it in.
+        score = sheetness(db, row["id"])
+        ok = score is None or score >= SHEETNESS_MIN
+    if not ok:
+        return SUSPECT if grid else 0
+    return grid
+
+
 def run(db, limit=None, where="1", redo=False):
     """Find and split every sheet not looked at yet. Yields (id, cells cut).
 
@@ -461,30 +489,13 @@ def run(db, limit=None, where="1", redo=False):
         except Exception as e:
             ingest.unusable(db, row["id"], f"cannot decode: {e}")
             continue
-        fixed = SOURCE_GRIDS.get(row["source"])
-        if fixed:
-            # no geometry, no sheetness vote: the source says what this is.
-            unsplit(db, row["id"])
-            yield row["id"], len(split(db, row, a, fixed_grid(a, *fixed)))
-            continue
-        is_bg = _bg_mask(a)
-        grid = _grid(a, is_bg)
-        ok = bool(grid) and _plausible(a, is_bg, grid)
-        if ok and _weak(grid):
-            # a small or one-dimensional lattice is the shape a banner, a comic
-            # strip and a poster collage all make. Geometry cannot rule those
-            # out — ask the embedding what the picture is. No vector (nothing
-            # embedded yet, or `pad split` run on its own): geometry stands,
-            # rather than the row waiting on a stage that may never fill it in.
-            score = sheetness(db, row["id"])
-            ok = score is None or score >= SHEETNESS_MIN
-        if not ok:
+        grid = verdict(db, row, a)
+        if not isinstance(grid, tuple):
             # a re-examined image may have been split under looser rules
             unsplit(db, row["id"])
-            db.execute("UPDATE images SET sheet=? WHERE id=?",
-                       (SUSPECT if grid else 0, row["id"]))
+            db.execute("UPDATE images SET sheet=? WHERE id=?", (grid, row["id"]))
             db.commit()
-            yield row["id"], SUSPECT if grid else 0
+            yield row["id"], grid
             continue
         # a re-examined sheet may cut on a different grid than last time, and
         # the cells of the old one are named for their old row and column, so

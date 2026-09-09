@@ -15,6 +15,17 @@ them - so a section is never renumbered and never deleted, only corrected by a
 later one. Corrections are marked here; **read the marker before quoting the
 number**.
 
+**`14bd` was issued twice on 2026-09-08 and the second one has been
+renumbered to `14bi`** — the image tower's kill-gate (40.0% -> 26.7%). The
+cleaner section keeps `14bd`, because it was written first and is the one the
+`probes/clean_grid.py` docstring names. This is the only renumbering in the
+file and it is the lesser of the two evils: a number that resolves to two
+sections is not an identifier at all, and § 14bg had already had to write "the
+second § 14bd" to say which it meant. `14bi` therefore sits out of sequence,
+between § 14bf and § 14bg, which is harmless - the Index, not the section
+order, is how to find things. Nothing else has ever been renumbered and
+nothing else should be.
+
 **How to measure** — § 5 the rules that each cost a wrong conclusion · § 6
 running experiments, detaching jobs, growing the labelled set.
 
@@ -50,12 +61,22 @@ running experiments, detaching jobs, growing the labelled set.
 | 14v / 14w | The re-embed is 61.5 img/s / 3.8h, and needs no delete (`INSERT OR REPLACE` never worked on vec0) |
 | 14y | **The re-embed landed** — 4,000 of 4,000 identical-pixel pairs at cos 1.0000, against 90.0% before |
 | 14ax | **Entry 1's second run is 0.001 *below* the first** — 2.08x the pairs bought nothing measurable, it was a retrain and not an epoch, and `pad bench embed` cannot see a `--freeze-image` run at all |
+| 14bi | **Entry 1's image half is trained**: the family violation rate 40.0% -> 26.7% for -0.0103 tag AUC, and the drift anchor is what makes it affordable (issued as a second `14bd`; renumbered) |
+| 14bg | **`pad bench embed` cannot see the image tower either** (+-0.034 against a text run's +0.042), but the duplicate cosine goes 0.4505 -> 0.8393 on held-out pairs | (its `pair_verdicts` count is **corrected by § 14bj**)
 | 14aa | The conditional unload (entry 20) is 3.5s a chunk — 1.50% of the stage, ~2h over `attrs`' backlog, half the estimate |
 
 **Duplicates, recolours and families** — § 13 the cosine cannot tell a recolour
 from a copy · § 13b what a recolour is worth · § 13c `pad variants` spent 4h47m
 electing representatives · § 13d entry 17 has five rows · § 14k the restore cost
-a quarter of what it looked like.
+a quarter of what it looked like · **§ 14bg § 13's cosine is *below* chance with
+a bound on it, and `emb_pixel_img` takes the same pairs to 0.8393** · **§ 14bj
+§ 14bg's "3 of 108 hand-labelled pairs are scoreable" was a join bug: 82 of
+166, and 23 of them are the `frame`/`different` classes nothing else has** ·
+§ 14bh
+`variants.relation()` is 55 for 55 by hand, which is a bound of 0.891 and not a
+result yet · **§ 14bk neither tower separates an animation
+frame from a different sprite (0.429 [0.188, 0.679] on the fine-tuned one), and
+12% of the retirements sampled near the cut-off were not duplicates at all**.
 
 **Tag verification** — § 14n SAM3 fails its gate and its localisation carries
 nothing · § 14o the verdict set is 25 images · § 14p the negative control as a
@@ -99,6 +120,9 @@ for the SEEN half**
 | 14av | Five decks became one: need is `spend / entitlement` over five axes, smallest first |
 | 14az | The v3 `edges` key: **rewriting the question beat every model** - 0.681 where v2 was below chance - but it is 0.03 short of shipping, and it killed the `iso`/`ramp` split that motivated it |
 | 14ao | `/label?q=tags` exists |
+| 14bm | **The first group that clears § 14au's bar**: `hf:lpc-4view` is 44/44 `soft shading only` on `edges` - lb **0.93** against a 0.440 corpus rate, over 248,798 images - and was a third of the deck |
+| 14bn | **241 more `edges` answers, and the probe turns out to be provenance**: 0.634 pooled against 0.574 for `source` alone, and **0.440 against a 0.568 within-source majority inside r/PixelArt**. The corpus is 0.549 `soft shading only` source-weighted, not the 0.390 the deck reads |
+| 14bh | **Both labelling queues were reporting point estimates as results** — `/pairs` read 1.000 on `copy` without saying the bound was 0.891, `bench.verdicts` printed a Wald ±0.000 for a model that went 0 for 3, and `agreement()` could not score a class `relation()` emits |
 | 14ag / 14ah | Entry 31 was two unrelated bugs, neither a threshold; the 45-hour qwen3-vl backfill, killed on a 6-minute ablation |
 
 **Pipeline bookkeeping** — § 10 four ways a row could never leave a pending set
@@ -5709,7 +5733,7 @@ which 1,670 say "sheet" - that one is deliberately *not* reset here, because
 `groups.run` cuts cells into new rows and re-running it on an already-cut sheet
 is not idempotent. It is a separate question with a real risk attached.
 
-## 14bd. The image tower's kill-gate: the margin moves 40.0% -> 26.7%, and the leash is what makes it affordable (2026-09-08)
+## 14bi. The image tower's kill-gate: the margin moves 40.0% -> 26.7%, and the leash is what makes it affordable (2026-09-08)
 
 Entry 1's image half, run twice on the card. Both runs adapt the vision tower
 of `emb_pixel` on `variants` pairs; they differ only in `DRIFT`, the weight of
@@ -5813,3 +5837,573 @@ caption retirement was given.
 And the view that started this reads correctly now. The top of `/outliers` on
 `dom_share` is 24 images of a small dark sprite on a large flat field - which
 is what that axis says it means - instead of 24 blank derived PNGs.
+
+## 14bg. Entry 36: retrieval cannot see the image tower at all, and the duplicate cosine goes 0.4505 -> 0.8393 (2026-09-08)
+
+Entry 36 asked for a number about `emb_pixel_img` that is not the objective it
+was trained on. Two instruments, both on the E-cores with the pipeline up
+(`PAD_DEVICE=cpu`, cores 8-19, § 14b).
+
+**The bench the entry prescribed sees nothing.** `pad bench embed
+siglip2,pixel_img`, 500 pixelgpt sprites:
+
+| model | cat@1 | cat-mAP | fam@1 | fam-mAP |
+|---|---|---|---|---|
+| siglip2 | 0.186 | 0.250 | 0.310 | 0.397 |
+| **pixel_img** | 0.194 | 0.246 | 0.312 | 0.383 |
+| siglip2+pixel_img | 0.200 | 0.257 | 0.316 | 0.395 |
+
+The entry's yardstick was "cat@1 and fam@1 no worse than siglip2" and it is met
+- so the -0.0103 of fine grain (§ 14bi) does not show up as a
+retrieval loss and the cutover is not dead on this. But the entry also expected
+the margin's 40.0% -> 26.7% to *appear* here, and it does not: +0.008 and
++0.002, with both mAPs slightly down. **The bound:** one arm's 95% interval at
+n=500, p~0.19 is +-0.034, and that is conservative because both models are
+scored on the same 500 images. The scale it is a fraction of is this same
+instrument's own: the **text** tower moved cat@1 0.188 -> 0.230, **+0.042**
+(§ 14ax's table). So a text-run-sized gain would have been visible and is not
+there; anything under ~0.03 this probe cannot see. That is now twice `pad bench
+embed` has failed to resolve a fine-tune - § 14ax for a reason specific to
+`--freeze-image`, and this one for plain lack of power - and the honest reading
+is that 500 sprites is not the instrument for an embedder change of this size.
+
+**The other instrument does see it, at 0.34 of AUC.** `probes/dupes_sep.py`
+re-asks § 13 on § 13's own population - dhash pairs whose stored cosine is
+above 0.98 - classified by `variants.relation()`, which proves `copy` and
+`recolour` from the files. 1,171 pairs / 2,166 images, held out (below):
+
+| | AUC exact-relation vs not | recolour p50 | moved p50 |
+|---|---|---|---|
+| `emb_image` (SigLIP2) | **0.4505** [0.4142, 0.4877] | 0.98402 | 0.98474 |
+| `emb_pixel_img` | **0.8393** [0.8145, 0.8640] | 0.99188 | 0.98210 |
+
+**§ 13 is not merely reproduced, it is sharpened.** That section said the four
+classes are identical to five decimal places and quoted no bound; with one, the
+old vectors are **significantly below chance** - a proved recolour sits very
+slightly *further* apart than a pair that merely moved. The new tower clears
+0.81 at the bottom of its interval, and it does it from both directions:
+recolours pull together (+0.0079 p50) and moved pairs push apart (-0.0026).
+This is a stage-level result and not the training objective - `dupes` is the
+first of the seven judgements entry 36 named to give an answer.
+
+**Three corrections the number needed before it could be quoted, each worth
+more than a decimal place.**
+
+* **Held-out is not optional here.** `pixel_img` trains on `variants`
+  positives, which are proved copies and recolours - the same class this probe
+  scores. Drawn from the corpus at large the AUC is **0.9094**; restricted to
+  pairs the run cannot have seen (`variant_id % finetune.MARGIN_MOD = 0`, or no
+  `variant_id` at all) it is 0.8393. **0.07 of that headline was the training
+  set**, and the first draw's baseline moved too (0.6095 vs 0.4505), because
+  contaminated positives are also *easy* positives.
+* **`relation()` has three outcomes, not two.** `"different canvas"` is what it
+  says when it could not compare the files at all - shapes differ and
+  `_unscale` found no integer factor - and scoring that as a proved relation
+  put 27 of 63 "positives" in the arm on the first held-out draw. It is now in
+  neither arm and the probe prints how many it dropped.
+* **A proved relation is only ~9% of the held-out band**, so an unstratified
+  400 pairs is 36 positives and a CI spanning chance ([0.336, 0.548]). The draw
+  is stratified on equal `shape_sha`; the labels still come from `relation()`
+  on the files and an AUC does not move with the class ratio, so only the
+  sampling changed - 342 positives for 2,166 images instead of 36 for 782.
+
+**`pair_verdicts` can never be an instrument of this kind, and that is
+structural.** 108 hand-typed pairs, **3 with both sides live**. *(Both counts
+are wrong - the join missed every cleaned image. § 14bj has 82 of 166, and
+this paragraph's conclusion does not survive it.)* /pairs is the
+view where a person names a pair *and retires one side of it*, so a labelled
+pair has a retired member by construction and `ingest.retire` drops its
+vectors. `frame` is written down nowhere else - a GIF is one `images` row - so
+the animation-frame class of § 13's table cannot be scored against any stored
+vector at all. Anything that wants it has to embed the retired files, the way
+`pad reject-like` does.
+
+**A control, for what the probe is worth.** Off the band, on pairs proved from
+the signature columns corpus-wide (400 each), SigLIP2 already separates
+cleanly: copy p50 1.00000, recolour 0.94830, different 0.66822, AUC 0.9997. The
+band is hard *because* it was selected by cosine, which is the whole reason
+§ 13's table reads the way it does. The copy class there is byte-identical
+after cleaning, so its 1.00000 is a wiring check and not a measurement.
+
+## 14bh. The two labelling queues were quoting point estimates as results, and one of them could not score a class it emits (2026-09-08)
+
+Entries 14, 16 and 30 are all "a person labels things", so the thing that
+decides their cost is not the deck, it is the readout that says when to stop.
+Both readouts were wrong, in the same direction, and neither was a hard bug.
+Nothing on disk changed; this is a correction to what was being *reported* off
+rows that were already there.
+
+**Entry 16's yardstick, read for the first time.** 108 pairs judged in `/pairs`
+(the entry was written at 11), against `variants.relation()`:
+
+| the test said | copy | recolour | frame | different | agrees | at worst | cards left |
+|---|---|---|---|---|---|---|---|
+| `copy` | 32 | | | | 1.000 | **0.891** | 151 |
+| `recolour` | | 20 | | | 1.000 | **0.832** | 163 |
+| `recolour-merged` | | 3 | | | 1.000 | **0.292** | 180 |
+| `undecided` | 21 | 13 | 11 | 8 | – | – | – |
+
+**The classifier has not been wrong once in 55 proved judgements**, and that is
+also why the entry is still open: 32 of 32 is a point estimate of 1.000 and an
+exact lower bound of 0.891, against a bar of 0.98. On a clean run the bound is
+`0.025 ** (1/n)` and nothing else, so 0.98 is **183 cards** — arithmetic, not
+luck, and not a thing that gets there faster by being right more often. `/pairs`
+now prints the bound and the remaining count above the deck rather than leaving
+a binomial to be done in the reviewer's head.
+
+**A perfect run is the case where a bare point estimate misleads most, and it is
+the case a labelling queue spends most of its life in.** This is the same rule
+CLAUDE.md states for a null result, in the other direction: a difference of zero
+and a precision of one are both unreadable without a bound, and both had been
+sitting on a page for weeks looking like answers.
+
+**`agreement()` could not score a class `relation()` emits.** Each `auto` value
+was scored against its own name — `cells.get((a, a))`. `relation()` returns
+`recolour-merged` when the colour map is a function but not injective, i.e. a
+recolour that merged two shades. There is no such button in `/pairs`, and there
+should not be: what that answer *claims to a reviewer* is "recolour". So the
+class could never be right, its three correct answers were reported as an
+unscored row, and the corpus's `recolour` denominator was 20 when it was 23.
+Fixed with a `CLAIM` map from what the classifier answers to what it is
+claiming. `"different canvas"` maps to nothing on purpose: `relation()` says in
+as many words that it may still be a rescaled copy, so it is a non-claim and is
+counted without being scored, like `undecided`.
+
+**`bench.verdicts` was quoting a Wald half-width, which is identically zero at 0
+and at 1.** `1.96 * sqrt(p(1-p)/n)` at p=0 is 0.000 whatever n is, so
+`qwen3-vl-noun` — which has gone **0 for 3** — printed `0.000 ± 0.000` in
+`/label`'s tally and sorted as the best-measured captioner on the page. On the
+exact interval it is ±0.354. Every row moved:
+
+| model | n | was (Wald) | is (exact) | verdicts to ±0.022 |
+|---|---|---|---|---|
+| florence2 | 60 | 0.900 ± 0.076 | 0.900 ± 0.084 | +810 |
+| merged | 52 | 0.904 ± 0.080 | 0.904 ± 0.089 | +803 |
+| wd-tagger | 54 | 0.852 ± 0.095 | 0.852 ± 0.103 | +1119 |
+| qwen3-vl | 51 | 0.843 ± 0.100 | 0.843 ± 0.108 | +1174 |
+| joycaption | 51 | 0.824 ± 0.105 | 0.824 ± 0.112 | +1280 |
+| title | 44 | 0.727 ± 0.132 | 0.727 ± 0.139 | +1717 |
+| qwen3-vl-noun | 3 | 0.000 ± **0.000** | 0.000 ± **0.354** | +773 |
+
+**And that table is the real reading of entry 14, which the entry did not have.**
+The headline count is 1,805 verdicts over 415 images, up from the 784/116 the
+entry was written on — but `bench.verdicts` excludes `is_pixel_art`, `tag:%` and
+`dupe:%` by name, and almost all the growth was tags. **The caption ruler is
+~50 rows per model**, so the widths are ±0.084 to ±0.139 and **no two captioner
+arms in this table are separable**. `n` is per model and does not pool, so
+±0.022 is ~800 more verdicts on the best-placed arm and ~1,200 on the worst.
+That is a materially larger bill than "1,200 more labels" and it is a different
+bill from the `gt-opus` half (866 subjects), which is unchanged. The count is
+now printed beside each row, so the entry's cost is on the page it is worked
+from.
+
+**What this does not touch.** § 14bg's finding that `pair_verdicts` cannot be a
+*vector* instrument — 108 pairs, 3 with both sides live (*that count is
+wrong; see § 14bj*) — is about scoring
+embeddings, and does not reach entry 16: the confusion matrix is computed from
+the files by `variants.relation()`, and `pair_queue` reconstructs the retired
+half from `rejects`, whose files are still on disk. The 498 unjudged pairs in
+the deck are all scoreable this way.
+
+## 14bj. § 14bg's "3 of 108" was a join bug: 82 of 166 pairs have both sides live, and 23 of them are `frame`/`different` (2026-09-08)
+
+**Corrects § 14bg.** That section concluded `pair_verdicts` "can never be an
+instrument of this kind" from a count of 3 pairs with both sides live. The
+count was wrong and the conclusion with it.
+
+A `pair_verdicts` row is keyed by the path `/pairs` *displayed*, which is
+`coalesce(clean_path, path)` - the derived file for a live image, the original
+for a retired one. Joining on `images.path` alone therefore misses every live
+image that has been cleaned, which is nearly all of them.
+
+| kind | both sides live | judged |
+|---|---|---|
+| copy | 15 | 84 |
+| recolour | 44 | 49 |
+| frame | **16** | 17 |
+| different | **7** | 16 |
+| **total** | **82** | **166** |
+
+All 163 distinct images in those 82 pairs have an `emb_image` vector - 163 of
+163, no attrition at all. Confirmed three ways: a path->id map built in one
+pass over `images` (both columns), a direct `i.path=v.a OR i.clean_path=v.a`
+join, and a temp table, all agreeing.
+
+**The half of § 14bg that survives.** A GIF is one `images` row, so an
+animation-frame pair still cannot be derived from the columns; `frame` exists
+only where a pack shipped the frames as separate files, and `pair_verdicts` is
+the only place it is written down. That was the reason the class was missing
+from § 14bg's two populations, and it stands.
+
+**The half that does not.** "A labelled pair has a retired member by
+construction" is true of `copy` and only of `copy` - 15 of 84 - because
+judging a copy is the act that retires one side. `recolour` is kept on purpose
+(CLAUDE.md: a recolour is a second answer to the colour half of `attrs`), and
+`frame` and `different` are 16 of 17 and 7 of 16, so the hand labels are a
+small but usable vector population, including the one class nothing else has.
+
+23 `frame`/`different` pairs is a tiny arm and any AUC off it needs the
+interval quoted beside it, per § 14bg's own third correction. But "tiny" is a
+different claim from "impossible", and § 14bg made the second one.
+
+Found by the session working entry 16, which is also scoring those 23 pairs
+(`probes/pairs_sep.py`, reusing `dupes_sep`'s `stored`/`fresh`/`cosines`/`auc`
+so the numbers are comparable to § 14bg's). `probes/dupes_sep.py`'s docstring
+is corrected in place - it is code, not the log.
+
+## 14bk. Neither tower can tell an animation frame from a different sprite, and the labels' real yield is a retirement audit (2026-09-08)
+
+**Asked before booking a labelling pass, not after** - the kill-gate rule. Entry
+16's deck has agreed with `variants.relation()` 79 times out of 79, so the only
+classes left in it are the two no exact test reaches: a `frame` and a
+`different` sprite from the same pack. § 13 found those inseparable, but on the
+base model only, and the image tower has since moved the duplicate cosine
+0.4505 -> 0.8393 (§ 14bg). If a tower separates them at all, more cards buy a
+threshold; if neither does, no number of cards makes an embedding do it.
+
+Population: the hand labels themselves, 82 pairs over 163 images, all with
+`emb_image` rows (§ 14bj). `pixel_img` vectors computed fresh on cores 8-19,
+50 seconds, pipeline untouched. `probes/pairs_sep.py`, reusing `dupes_sep`'s
+instruments so these read against § 14bg's.
+
+| class | n | `emb_image` p50 | `pixel_img` p50 |
+|---|---|---|---|
+| copy | 15 | 0.99021 | 0.98444 |
+| recolour | 44 | 0.98985 | 0.99248 |
+| frame | 16 | 0.99005 | 0.97577 |
+| different | 7 | 0.99006 | 0.98056 |
+
+| AUC | `emb_image` | `pixel_img` |
+|---|---|---|
+| exact relation vs not (59 v 7) | 0.4722 [0.2591, 0.6877] | **0.8208 [0.6901, 0.9274]** |
+| copy vs recolour | 0.6970 [0.5364, 0.8424] | 0.2394 [0.1288, 0.3682] |
+| **frame vs different (16 v 7)** | 0.536 [0.268, 0.804] | **0.429 [0.188, 0.679]** |
+
+**The frame answer is no, from both towers.** Base is chance with a wide
+interval, which is § 13 again on a population § 13 did not use - hand labels
+rather than the dhash band, so the flatness is not an artefact of selecting on
+the old cosine. The fine-tuned tower is chance too, and its point estimate sits
+*below* 0.5: a frame pair is if anything further apart than two different
+sprites. That is the opposite of the hypothesis and it has a reason - the
+fine-tune's positives were proved copies and recolours (§ 14bc), so it learned
+"same drawing, different palette", and an animation frame is the case where the
+palette holds and the *drawing* moves. Nothing in its objective ever asked it
+to keep those together.
+
+Read the interval, not the estimate: 16 against 7 cannot show that the AUC is
+0.5. What it does do is bound the ceiling - `pixel_img`'s interval tops out at
+0.679, so a usable separator is already excluded there, and the base model's
+0.804 is excluded by its own point estimate of 0.536 being where it is. Neither
+arm is near the degenerate case `dupes_sep.auc`'s docstring warns about.
+
+**The one thing that did reproduce is § 14bg.** `pixel_img` takes
+exact-relation-vs-not to 0.8208 [0.6901, 0.9274] where the base model is 0.4722
+- corroboration of § 14bg's 0.4505 -> 0.8393 on a population selected by *hand*
+rather than by the old model's own cosine, which is the selection § 14bg had to
+argue around. (*Corroboration, not an independent reading: only 3 of these 59
+positives have both sides outside the families the fine-tune trained on, so
+held out this arm is unreadable. See § 14bl.*) Entry 37's stage-level evidence is
+stronger than it was this morning.
+
+**One anomaly, flagged and not chased.** `pixel_img` puts copies *below*
+recolours (0.2394 [0.1288, 0.3682], inverted from the base model's 0.6970). The
+plausible cause is what survives in this table: judging a copy retires a side,
+so the 15 `copy` pairs still live are the ones the automatic pass did *not*
+take, i.e. rescaled or cropped copies, while `recolour` was the fine-tune's
+explicit positive class. That is a guess about a selection effect and belongs to
+entry 36, not here.
+
+**What the labels actually bought, which is not what entry 16 asked for.** 83 of
+the 166 judged pairs sit on a row that `dupes.dedupe` retired automatically
+(`rejects.reason LIKE 'duplicate of %'`, written at `dupes.py:415`; a human
+click writes `manual_review` instead). By policy only a `copy` is a retirable
+duplicate - a recolour is kept deliberately, see `variants.py` and
+`dupes.calibration`. Those 83 break down 69 `copy`, 4 `recolour`, 9
+`different`, 1 `frame`:
+
+| | k / 83 | rate | 95% |
+|---|---|---|---|
+| policy-correct (`copy`) | 69 | 0.831 | [0.733, 0.905] |
+| retired but not a copy | 14 | 0.169 | [0.095, 0.267] |
+| **retired and not a duplicate at all** | 10 | 0.120 | [0.059, 0.210] |
+
+**This is not a corpus-wide error rate and must not be quoted as one.**
+`pair_queue` draws deliberately from *both sides of the retirement boundary*
+(`browse.py`, `PAIR_N`), so the sample is the region where the cut-off is
+weakest by construction, and 12% is the disagreement rate there, not over the
+retirements as a whole. It is also fully reversible: `ingest.retire` keeps
+everything, `rejects.reason` names the keeper, and `pad restore --relation`
+exists. But it is the first measured false-positive rate the 0.99 veto has ever
+had, and it came out of a deck that was pointed at something else.
+
+**Consequence for entry 16.** Its labelling question is answered and its
+remaining cards are worth less than the entry claims: `copy`/`recolour` are
+proved predicates that 79 hand cards have already agreed with, so the cheap
+instrument for the residual doubt is a unit test on synthetic pairs rather than
+235 more clicks at a binomial bound (*and those tests already exist:
+`tests/test_variants.py` pins `copy`, `recolour`, `recolour-merged`, `different
+canvas` and the rescaled case, so the cards would buy a second copy of an
+answer we have*); and `frame`/`different` cannot be handed to
+an embedding at any n. What is left is the boundary audit above, which wants a
+different denominator - retirements sampled uniformly rather than near the cut -
+and is a much smaller ask.
+
+## 14bl. Why § 14bk's copies invert, and the caveat on its replication: 0 of 15 copy pairs are training positives, 32 of 44 recolours are (2026-09-08)
+
+§ 14bk flagged `pixel_img` scoring the hand-labelled `copy` pairs *below* the
+recolours (0.2394 against a base 0.6970) and left the cause as a guess about
+entry 36's training set. It is checkable from the columns, and the guess holds:
+
+| hand label | n | same `shape_sha` | same `variant_id` | both sides held out |
+|---|---|---|---|---|
+| copy | 15 | **0** | **0** | 1 |
+| recolour | 44 | 32 | 32 | 2 |
+
+**None of the 15 live `copy` pairs were ever a training positive.** `variants`
+did not group a single one - no shared signature, no shared family - so the
+fine-tune never saw them, while 32 of the 44 recolours are exactly the class it
+was trained to pull together. The inversion is not the model preferring
+recolours to copies; it is the automatic prover having already taken every copy
+it could prove, so the ones a person still had to judge are the residue it
+could not - all 15 at identical native dimensions but a different silhouette
+hash. `/pairs` is the queue for what the exact test cannot answer, which is
+what makes this set interesting and also what makes it unrepresentative of
+"copies".
+
+**The caveat this puts on § 14bk's replication.** Its 0.4722 -> 0.8208 is on
+59 positives of which only 3 have both sides outside the fine-tune's families.
+It is a valuable second reading - the population is selected by a person rather
+than by the old model's own cosine, which is the selection § 14bg had to argue
+around - but it is *corroboration on a differently-selected population, not an
+independent held-out one*, and § 14bg's 0.4505 -> 0.8393 remains the number
+entry 37 should be quoted on. Held out, § 14bk's arm is 3 pairs and cannot be
+read at all.
+
+
+## 14bm. The first group that clears § 14au's bar: LPC's `edges` answer is settled (2026-09-08)
+
+§ 14au asked whether a group's few labels can stand in for the group and
+answered "almost never": a clean sweep certifies far less than it reads, and 19
+of the 20 sources cannot beat the corpus rate they would be replacing. The one
+worked example there - `hf:lpc-4view` is 13 of 13 `no dithering` - was *worse*
+than saying "no dithering" everywhere (lb 0.79 against a 0.94 base).
+
+The same group on `edges` is the opposite case, and it is the first one in the
+store. `probes/groupprop.py`, unchanged:
+
+```
+######## edges: 323 unbiased labels {hard pixels: 104, anti-aliased: 77,
+                                     soft shading only: 142}  corpus rate 0.440
+-- source: 14 groups with >= 5 labels, 1 differs at p < 0.01
+   hf:lpc-4view    44/44 = 1.00 'soft shading o'  lb 0.93  p 0.0000  corpus 248798
+```
+
+**0.93 against 0.440** is the whole argument: the bar is not "the rule is true",
+it is "the rule beats the majority answer on the same rows", and this clears it
+by more than 2x. `dataset` names the same group and reads the same; the only
+other sweeps that clear it are one opengameart author and the sheet that
+contains them (`andi` / `sheet208404` / `g124415`, 39/39, lb 0.93) - which is
+221 corpus images, so the certificate is real and the payoff is not.
+
+**The sample is not the deck's aa-high tail.** The `edges` worklist was refilled
+aa-high (§ 14az), so the 44 could have been the group's most anti-aliased rows -
+which would make the sweep evidence *against* itself. They are not: the 44
+labelled LPC rows sit at mean `stats.aa` **0.0321** against **0.0312** over all
+248,798. A representative draw, and 44/44 on a tail-weighted one would have been
+stronger still.
+
+**What it buys.** 132 of the 410 cards in the `edges` deck were LPC, plus 145 of
+the 587 worklist overrides - so a third of that labelling was re-confirming a
+number already paid for. `facets.SETTLED` now removes the question: the deck's
+answered-count threshold drops by the group's settled attributes (under a focus
+that is `0 < 1 - 1`, which excludes the group outright), the card filters them
+out of its shuffle, and `label_save` subtracts them from what "done" means -
+without that last one a settled row can never enter `JUDGED` and the cached 400
+hand back the same twelve images, which is that bug's fourth door.
+
+**Nothing is written to `attributes`.** The propagated answer is a rule about a
+group, not a human's look at an image, and the answer key is what every probe on
+`edges` is scored against - 248,798 synthetic `soft shading only` rows would
+make the next AUC a measurement of this paragraph. The rule lives in one dict
+and the labels stay 323.
+
+`hf:lpc-4view` keeps its place in the joint draw: it is settled on `edges` and
+on nothing else, and dropping the source would spend three attributes to buy
+one.
+
+**Read against the corrected base rate.** The 0.440 above is the pooled rate on
+the 323 answers this was measured on, and the next session moved it: at 528 the
+pooled rate for `soft shading only` is 0.390 and the *source-weighted* corpus
+rate is **0.549** (§ 14bn). The certificate is unaffected - lb 0.93 clears both -
+but the honest comparison for any future group is the source-weighted number,
+which is a much higher bar than the deck's own majority.
+
+
+## 14bn. 241 more `edges` answers: the probe is reading provenance, and the corpus is soft (2026-09-08)
+
+One labelling session took the key from 330 to **571 answers (528 decided)** -
+the first sitting with `hf:lpc-4view` out of the deck (§ 14bm), so the draw
+spent itself on r/PixelArt and opengameart instead. Four things fell out, and
+the first one changes what entry 4 is for.
+
+**The probe is a source lookup with extra steps.** `probes/edges_v3.py`, new
+block at the bottom:
+
+| | acc |
+|---|---|
+| majority class (`hard pixels`) | 0.392 |
+| `images.source` alone, leave-one-out majority | **0.574** |
+| siglip2 + tags, 5-fold grouped | 0.634 [0.592, 0.676] |
+
+Six points over a column we already have. Split by source, the six points are
+in the wrong place:
+
+| source | corpus | n | probe | within-source majority |
+|---|---|---|---|---|
+| `reddit:PixelArt` | 253,139 | 241 | **0.440** | **0.568** |
+| `hf:opengameart` | 412,710 | 140 | 0.907 | 0.564 |
+| `hf:lpc-4view` | 248,798 | 44 | 1.000 | 1.000 |
+| `freepixel` | 14,703 | 20 | 0.400 | 0.500 |
+
+**Inside the one big source whose answer is not nearly a constant, the probe is
+worse than saying `hard pixels`.** It wins on opengameart, and it is free on
+LPC, which § 14bm settles with a lookup. The precision-at-coverage row entry 4
+is scored on says the same thing once the slice is broken out: at cov 0.20 the
+confident 105 are 54 opengameart and 21 r/PixelArt, against a key that is 27%
+and 46% of those. **The yardstick was measuring deck composition**, which is
+§ 14au's lesson for the third time and the first time it has hit a shipping
+decision.
+
+**So the bar moves.** Entry 4 asked for precision 0.86 (lower bound) at cov
+0.40; the pooled read is now 0.844 [0.790, 0.888], and no number of labels
+fixes a *point estimate* below the bar. The replacement is the within-source
+one: beat 0.568 inside r/PixelArt, where 253,139 images and all of the real
+variance are.
+
+**The corpus is soft-shaded and the deck says it is not.** Pooled, the key
+reads 0.392 `hard pixels` / 0.218 `anti-aliased` / 0.390 `soft shading only`.
+Reweighting each source's own rate by its corpus share (99.8% of the corpus has
+>= 5 labels now, so this is the § 14au correction with real coverage):
+
+| | pooled | source-weighted |
+|---|---|---|
+| `hard pixels` | 0.392 | **0.228** |
+| `anti-aliased` | 0.218 | **0.223** |
+| `soft shading only` | 0.390 | **0.549** |
+
+Any baseline quoted for `edges` corpus-wide is 0.549, not 0.392. A probe that
+answers `soft shading only` everywhere beats the one we have (0.634) on the
+corpus, and loses to it on the deck.
+
+**"All of opengameart is soft shading only" is false, and the true version is
+worth less.** 140 decided answers: 79 `soft shading only`, 53 `anti-aliased`,
+8 `hard pixels`.
+
+* as `soft shading only`: 0.564, lb 0.49 against a 0.390 corpus rate - does not
+  settle anything.
+* as **not `hard pixels`**: 132/140 = **0.943, lb 0.90** against 0.608. That one
+  clears, and it is the claim the group actually supports.
+
+The 53 `anti-aliased` are not a wandering boundary between sittings, which was
+the first suspicion: they are a different population. The 09-08 early cards are
+`andi`, `Amon` and `Carlos Alface` (median `stats.aa` 0.37-0.41, `ramp` 0.34)
+and split 52/52 soft/anti-aliased; the evening cards are LPC-derived sheets by
+other authors (median `aa` **0.0121**, `ramp` 0.0010) and went 27 of 34 soft. A
+30x gap in the instrument between two batches of one source is a mixture, not
+drift - and `groupprop` finds the seams: `andi` 39/39, `Amon` 28/28 and
+`Carlos Alface` 19/19 never `hard pixels`, over 730 images between them.
+
+**The next settled group is `pixelgpt`**: 9 of 9 `hard pixels`, lb 0.72 against
+0.392, over 19,964 images. It clears already; ~20 more cards would take it to
+29/29 and lb 0.90, which is what `hf:lpc-4view` has. `pixel_scale = x5` is
+11/11 (13,135 images) and is probably the same fact - a nearest-neighbour
+upscale cannot have in-between tones.
+
+## 14bo. `images.sheet` is stale on all three of its values, and the group entry 38 called free is the one that costs 184,000 rows (2026-09-09)
+
+Entry 38's sample, with the control it did not ask for. `probes/sheet_redo.py`
+replays `groups.verdict` - the decision `run()` acts on, factored out of it so
+a sample does not have to pay the pass's writes - over 1,000 rows drawn from
+each verdict class of the 222,800 images the § 14bd re-clean rewrote, and then
+over 1,000 drawn the same way from rows the repair did **not** touch. The
+second arm is the whole point: a flip is only the repair's if the detector
+would not have flipped anyway, and `_plausible`, `_weak` and `SHEETNESS_MIN`
+have all moved since these verdicts were written.
+
+**The detector reproduces itself on pixels that did not change.**
+
+| class (control, n=1000) | unchanged | -> sheet | -> suspected | -> not |
+|---|---|---|---|---|
+| `sheet` (71,778) | **1.000** [0.996, 1.000] | - | 0 | 0 |
+| `suspected` (2,320) | 0.909 [0.889, 0.926] | 0.074 [0.059, 0.092] | - | 0.017 |
+| `not` (360,033) | 0.996 [0.990, 0.999] | **0** (ub 0.004) | 0.004 | - |
+
+**On the repaired rows it does not.** Same code, same seed, same sample size;
+the `sheet` sample is 58% of that whole group:
+
+| class (repaired, n=1000) | unchanged | -> sheet | -> suspected | -> not |
+|---|---|---|---|---|
+| `sheet` (1,728) | 0.721 [0.692, 0.749] | - | 0 | **0.279** [0.251, 0.308] |
+| `suspected` (5,602) | 0.026 [0.017, 0.038] | **0.448** [0.417, 0.479] | - | 0.526 [0.495, 0.557] |
+| `not` (64,520) | 0.845 [0.821, 0.867] | **0.147** [0.126, 0.170] | 0.008 | - |
+
+Every cell that matters is outside its control interval by an order of
+magnitude, so the column is stale in all three directions, not just the one the
+entry expected. The negatives are the entry's hypothesis confirmed with a
+bound: a canvas quantised to one colour has no lattice to find, and 14.7%
+[0.126, 0.170] of the repaired negatives have one now against 0/1000 on
+untouched pixels.
+
+**The entry's arithmetic on the group sizes was off by the cells.** Its
+215,470 negatives are 150,949 cells and 64,520 top-level images; `redo`
+excludes cells by parentage, so only the 64,520 are ever examined. `sheet` and
+`suspected` are unchanged at 1,728 and 5,602. (406 rows in the control are
+*cells* carrying `sheet > 0`; parentage excludes them too, and they are not
+this entry's problem.)
+
+**And the cost is inverted.** Entry 38 booked its bill against the 1,728
+positives - 22,360 cells to retire, ~26,880 to re-create - and called the other
+two passes free because "they cut nothing unless their verdict flips". They
+flip:
+
+| pass | rows | flip to sheet | raw grid cells implied |
+|---|---|---|---|
+| `not` | 64,520 | ~9,485 | **~183,700** |
+| `suspected` | 5,602 | ~2,510 | ~80,400 |
+| `sheet` | 1,728 | 482 *unsplit* (~6,400 cells retired, none created) | ~16,000 re-cut |
+
+~264,000 raw grid cells is an upper bound - `split()` drops blank and repeated
+cells before writing - but even at half yield this is **+13% rows on a
+1,037,103-image corpus, every one of them re-pending `embed-image`, both
+captioners, the merge and `attrs`**. The 22,360 cells the entry was weighing
+are the small number in the table.
+
+**What the positives' re-cut actually buys is mostly nothing.** Of the 721
+sampled sheets that are still sheets, 508 cut on the same grid dimensions and
+213 on different ones - but the same measure reads 871/129 on the *control*,
+where the pixels did not move, because the yardstick is `max(row)+1` over the
+cells on disk and a dropped trailing blank row reads as a smaller grid. Real
+re-grids are the 29.5% against that 12.9% floor, so roughly one sampled sheet
+in six genuinely cuts differently and the rest would be retired and re-created
+identically, losing their captions and vectors for it.
+
+**The new sheets are not being decided by geometry alone, which was the
+worry.** `embed-image` has refilled far enough that **0 of the 595 sampled
+flips-to-sheet had no vector** - so `sheetness()` voted wherever it was asked.
+It is asked on the weak lattices, and those are 53 of 147 (36%) in the
+negatives group and 5 of 448 in the suspects. A 1xN or 2x2 lattice passed on a
+0.02 zero-shot margin is exactly the shape `_plausible`'s docstring lists as
+the detector's remaining failure mode (a banner, a comic strip, a poster
+collage), and 36% of a 9,485-row pass is ~3,400 sheets riding on it. **That
+precision is unmeasured and it is the only thing between this pass and a
+five-figure count of cut-up artworks**, which the module's own trade calls
+worse than every sheet it misses.
+
+**So the order flips too.** The 482 positives that stop being sheets are pure
+subtraction - cells cut from a parent that is not a sheet, retired through
+`ingest.retire`, nothing ingested - and they are the one part of this that is
+cheap, reversible and unambiguously right. Everything that *creates* rows waits
+on a hand-checked precision estimate for the flips to `sheet`. Naming the exact
+rows costs one dry pass: `verdict` over all 222,800 at the sampled rate
+(4s/1000 on `sheet`, 11s/1000 on `not`) is **~15 minutes of one core** and
+turns `--redo --where` from a class-wide sweep into a list of ids.
