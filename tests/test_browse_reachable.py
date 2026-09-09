@@ -38,7 +38,8 @@ LINK_RE = re.compile(r"/(\w*)\?(\w+)=")
 # url path -> the view that renders it, as do_GET() dispatches them
 PATHS = {"": "dash", "images": "index", "outliers": "outlier_view",
          "dupes": "dupes_view", "groups": "groups_view", "rejects": "rejects",
-         "labels": "labels_view", "pairs": "pairs_view", "label": "label_view"}
+         "labels": "labels_view", "pairs": "pairs_view", "label": "label_view",
+         "cuts": "cuts_view"}
 
 
 def _is_args(node):

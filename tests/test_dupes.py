@@ -208,9 +208,36 @@ def test_agreement_scores_the_classifier_not_the_threshold():
     cells, prec = dupes.agreement(db)
     assert cells[("recolour", "recolour")] == 2
     assert cells[("recolour", "frame")] == 1
-    assert prec["recolour"] == (3, 2 / 3)
+    n, pr, lo, more = prec["recolour"]
+    assert (n, pr) == (3, 2 / 3)
+    # the bound, not the point estimate, is what entry 16's bar is read off
+    assert lo < pr and more > 0
     # nothing to be right about when the classifier declined to answer
-    assert prec["undecided"] == (1, None)
+    assert prec["undecided"] == (1, None, None, None)
+
+
+def test_recolour_merged_is_scored_as_the_recolour_it_claims():
+    """`relation()` answers 'recolour-merged' when the colour map merged two
+    shades. What it is telling a reviewer is "recolour", so a reviewer who says
+    `recolour` agreed with it - scoring it against its own name reported three
+    correct answers as an unscored class."""
+    db, _ = _store(n=8)
+    ps = [_path(db, i) for i in range(1, 5)]
+    dupes.judge(db, ps[0], ps[1], "recolour", auto="recolour-merged")
+    dupes.judge(db, ps[2], ps[3], "frame", auto="recolour-merged")
+    _, prec = dupes.agreement(db)
+    n, pr, lo, more = prec["recolour-merged"]
+    assert (n, pr) == (2, 0.5)
+    assert 0 < lo < 0.5 and more > 0
+
+
+def test_need_counts_the_cards_left_to_clear_the_bar():
+    """Clean, the bar is a property of n alone: the exact lower bound on n of n
+    is 0.025 ** (1 / n), which clears 0.98 at 183 and not at 182."""
+    assert dupes.low(182, 182) < dupes.BAR <= dupes.low(183, 183)
+    assert dupes.need(0, 0) == 183
+    assert dupes.need(32, 32) == 151          # where the corpus stood
+    assert dupes.need(183, 183) == 0
 
 
 def test_calibration_counts_only_copies_as_retirable():

@@ -166,6 +166,36 @@ ASKED = {
     ),
 }
 
+# ------------------------------------------------------- settled groups
+#
+# A group whose answer is already paid for is a group the deck must stop
+# asking about. The gate is § 14au's and it is a high bar - a clean sweep
+# certifies far less than it reads, and 19 of 20 sources cannot clear their own
+# corpus rate - but `hf:lpc-4view` clears it twice over on `edges`: **44 of 44
+# `soft shading only`** (plus one `unclear`), a one-sided 95% bound of **0.93**
+# against a 0.440 corpus rate for that value, p < 1e-4, over 248,798 images
+# (docs/measured.md § 14bm, probes/groupprop.py). It was costing 132 of the 410
+# cards in the `edges` deck - a third of that labelling re-confirming a number
+# already in hand.
+#
+# Nothing here writes to `attributes`. The answer key stays human-only, or the
+# next probe scored against it is scored against its own prior; this only
+# removes the question from the deck.
+SETTLED = {"edges": {"hf:lpc-4view": "soft shading only"}}
+
+
+def settled(source):
+    """The ASKED attributes this image's group already answers."""
+    return [a for a, g in SETTLED.items() if a in ASKED and source in g]
+
+
+def settled_sql(col="i.source", focus=None):
+    """How many of the asked attributes `col`'s group answers, as SQL."""
+    return " + ".join(
+        "(%s IN (%s))" % (col, ", ".join("'%s'" % s for s in sorted(g)))
+        for a, g in SETTLED.items() if a in ASKED and focus in (None, a)) or "0"
+
+
 # An answer that says the instrument declined. Kept out of accuracy denominators
 # for the same reason `verify.decided` exists: a silent instrument is not a
 # wrong one, and counting it as one flatters whatever guesses instead.
@@ -194,9 +224,13 @@ def question(attr):
 # below chance on the minority class on every backbone tried (§ 14ad).
 # `edges` was too, until its card was rewritten to three values: the same
 # vectors then scored 0.681 against a 0.418 majority, so the invariance was in
-# the key and not the embedding (§ 14az). It stays out because it is 0.830
-# [0.742, 0.898] at cov 0.40 against the 0.86 bar - short on labels, not on
-# model: add it here the moment that lower bound clears.
+# the key and not the embedding (§ 14az). It stays out, and at 528 answers the
+# reason is no longer "short on labels": the probe is 0.634 pooled against 0.574
+# for `images.source` alone, and **inside r/PixelArt - 253k images and the only
+# big source whose answer is not a constant - it is 0.440 against a 0.568
+# within-source majority** (§ 14bn). The pooled cov-0.40 precision (0.844
+# [0.790, 0.888]) is bought on opengameart and LPC, which a source lookup
+# already answers. The bar to add it here is now the within-source one.
 PROBES = {"outline": "siglip2"}
 
 # `viewpoint` was the other half of § 14af and it does not ship. Its precision

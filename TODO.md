@@ -43,7 +43,7 @@ and moving it between lists means its next action changed, not its value.
 
 ## Where this stands (2026-09-09)
 
-**The counts, today.** The corpus is **1,037,103** images. `attrs` pending is
+**The counts, today.** The corpus is **1,180,230** images. `attrs` pending is
 **367,284** at ~119 calls/min - **2 days** - and `caption-joycaption` holds
 1,036,009 rows it is never meant to finish; the rest is `embed-text` refilling
 behind the embedder work, and small change (`align` 2,048, `neighbours` 4,475,
@@ -59,16 +59,62 @@ automatically (entry 16). The answer key is **2,060 answers**
 subjects plus **1,805 verdicts over 415 images** — of which only ~50 per
 captioner are the caption verdicts entry 14's CI is read from.
 
-**Entry 38's census ran and its subtraction is applied** (§ 14bo, § 14bp).
-`images.sheet` was stale in all three directions - 27.9% of the repaired sheets
-are not sheets any more, and 14.6% of the repaired negatives hold a lattice the
-damage was hiding - against a control arm on untouched pixels where the
-detector reproduces itself 1000/1000. **483 sheets have been unsplit: 7,528
-cells and 15,659 captions retired, corpus 1,037,094 -> 1,029,566, reversible by
-`pad restore`.** The other half went the other way on cost: it proposes
-**~264,000 new cell rows** against the 26,880 the entry had booked, so
-everything that creates rows waits on a hand-checked precision sample of the
-11,827 flips to `sheet`.
+**The architecture was written down, and it found a dead gate and two stages
+with no consumer** ([docs/architecture.md](docs/architecture.md), new). The
+stage list is a *cost* ordering and four stages wrote columns that stages above
+them pend on, which is every scheduler hack in `pipeline.py` in one sentence.
+Three things came out of it and are already in the corpus's favour:
+
+* **`FOCUS_READY` had been dead since the facet half of `attrs` was paused.**
+  It gated `artist-focus` on `style IS NULL`, and `attrs` stopped writing
+  `style` outside `--facets` — so the gate excluded **3,245 rows of 404,763**
+  that have a merged caption, and focus was spending LLM calls distilling text
+  for rows the merge had already read. Now the same clause `attrs` pends on.
+  The query plan is unchanged (both subqueries take
+  `sqlite_autoindex_captions_1` as covering, driven by `idx_unfocused`).
+* **`embed-naflex` is retired.** A full second encoder pass over 1.18M images,
+  ~5.3h and 5.4GB of vec0, **re-run in its entirety after every re-clean and
+  re-split** — and nothing downstream read it. `notpix`, `dupes`, `split`,
+  `align`, `neighbours`, the outlier scores and every probe are on `emb_image`;
+  `pad search` already defaulted to it; `browse.similar()` was the only caller
+  and is repointed. The vectors are kept.
+* **`caption-joycaption` is retired as a stage**, to
+  `pad caption joycaption --untitled-first --limit n`. It held 1,036,009 rows
+  it was never going to finish (68 days), and being *last* while writing a
+  `captions` row made it the worst of the four backward edges — it feeds
+  `align`, `embed-text` and `attrs`, all above it. Three edges remain, so
+  `EMPTY_TTL` stays a clock.
+
+What the pass left as entries: **41** (one fact table, one membership table —
+the four storage shapes for "what is true about this image" and the five for
+"these two images are related") and **40**, which its own kill-gate has since
+killed: one sighted qwen3-vl call is **-0.1233 [-0.1833, -0.0633]** of subject
+against the stored merge at n=300, reproducing the pilot's -0.11 at n=100, for
+40 minutes of card total (§ 14bv). The four stages stay, and the same probe
+says the artist's distilled text is worth nothing *inside* a collapsed call
+(-0.0533 [-0.1067, +0.0033]) - it earns its keep above the align gate, where
+something checks it.
+
+**41's cost is now measured rather than feared** (§ 14bu): 20,000 images
+through the entry's own DDL is 20.3M rows, **0.5 GB and one minute of insert**
+corpus-wide, 16.5M of it wd-tagger's tags, and every read the new shape must
+serve takes an index. The two judging instruments the other entries were
+waiting on are also built and empty: `/cuts?q=regrid` for 38's 388 re-cuts
+(§ 14bs) and `/pairs?draw=uniform` for 16's audit (§ 14bt). Both need a person
+and no card.
+
+**Entry 38 is booked, both halves.** `images.sheet` was stale in all three
+directions (§ 14bo) - against a control arm on untouched pixels where the
+detector reproduces itself 1000/1000 - and both corrections are now in the
+corpus: **483 false sheets unsplit** (7,528 cells and 15,659 captions retired,
+§ 14bp) and **11,826 new ones cut into 150,664 sprites** (§ 14br), after 261
+hand judgements in `/cuts` (§ 14bq) found **0 artworks in 261**, including
+62/62 on the `_weak` lattices the entry named as the risk. Corpus 1,029,566 ->
+**1,180,230**; the 267,915 raw cells the census projected became 150,664
+because `split()` drops the blank and repeated ones. All of it re-pends
+`embed-image`, both captioners, the merge and `attrs`, on top of the re-clean's
+own backlog - the card is the constraint here now, not the detector. Reversible
+by `pad restore`. What is left of the entry is the ~225-row re-cut.
 
 **The SEEN half of `facets.py` is answered, and three of the four answers are
 instruments rather than probes.** `outline` is settled and stops collecting
@@ -243,49 +289,173 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
-## 38. The subtraction is done; what is left creates 264,000 rows on an unmeasured precision
+## 38. Spent. The re-cut is in the corpus; what is left is 18,970 cells of derived work
 
-**Rewritten 2026-09-09 for the second time: the full census ran (§ 14bp) and
-confirmed the sample to within a point, and the free half is booked and
-applied. What remains is one hand-checked sample, not another measurement of
-the flip rate.**
+**Rewritten 2026-09-10 for the sixth time, and this is the last: every pass
+this entry named has run.** 261 hand judgements said 0 artworks in 11,827 rows
+(§ 14br) and `--redo` cut 11,826 of them into 150,664 sprites; the re-grid and
+the stale-pixel halves were then cut together — 1,328 sheets, 15,623 cells
+retired, 18,970 cut from repaired pixels, 0 stale cells left in 598,659
+(§ 14bx). **Nothing here is blocked on a person or a decision any more.** What
+remains is machine time: 18,970 new cells pending `embed-image`, both
+captioners, the merge and `attrs`, and the pipeline is working through it.
 
-* **Status quo** — `groups.verdict` has now been run over every one of the
-  71,850 repaired top-level rows, and every flip is named in a csv. **Done and
-  irreversible only by `pad restore`:** the 483 sheets that stopped being
-  sheets were unsplit, retiring 7,528 cells and 15,659 captions (corpus
-  1,037,094 -> 1,029,566). **Not done:** 9,426 of 64,520 `not` rows and 2,401
-  of 5,602 `suspected` rows now hold a lattice, and 388 of the 1,245 surviving
-  sheets propose a different grid than the one on disk.
-* **Improvement** — the 11,827 new sheets get cut, *if* they are sheets.
-  **Yardstick: precision on a hand-checked sample of ~100 flips to `sheet`,
-  drawn from the negatives group**, where 36% of them are `_weak` lattices
-  riding on a 0.02 `sheetness` margin - banner, comic strip, poster collage,
-  the shapes the detector is known to still get wrong. The number to beat is
-  the module's own trade: an artwork cut into 30 strips is worse than a sheet
-  the detector misses. Nothing about the flip *rate* is worth measuring again -
-  it is known to a tenth of a point.
-* **Code ready** — **partial**, and the gap is the same 20 lines as before: a
-  renderer that draws a proposed grid over the image so a flip can be judged by
-  eye. `probes/sheet_dry.py` names the flips, `probes/sheet_regrid.py` names the
-  re-cuts, and `pad split --redo --where "id IN (...)"` books either list.
-* **Time** — an hour of eyes, then minutes of CPU per booked pass. The
-  re-ingest is the real clock: **~264,000 raw grid cells**, upper bound before
-  `split()` drops the blank and repeated ones, +25% on a 1.03M corpus, all of
-  it re-pending `embed-image`, both captioners, the merge and `attrs` - which
-  is 41h of card already backlogged on `attrs` alone.
+* **Status quo** — both halves of the re-clean's sheet debt are settled: 483
+  false sheets unsplit (7,528 cells retired, § 14bp) and 11,826 new ones cut
+  (§ 14br). Corpus 1,029,566 -> 1,180,230, cells 523,585 -> 674,249. **Not
+  done:** 388 of the 1,245 surviving sheets propose a different grid than the
+  one on disk, and ~163 of those 388 are artefacts of `dims()`' floor.
+* **Improvement** — the ~225 genuinely mis-cut sheets get the grid the
+  repaired pixels imply. **Yardstick: the same one, asked of the re-cut list** -
+  a re-cut retires its cells' captions, vectors and `attrs` and remakes them,
+  so a re-cut that lands on a byte-identical grid is pure waste and one that
+  lands on a worse grid is a regression. `/cuts` cannot ask this question as
+  written: it shows one proposed grid, and this question is *two* grids side by
+  side.
+* **Code ready** — **both, now** (§ 14bs). `probes/sheet_regrid.py` writes
+  `sheet_regrid.csv` into the store and `/cuts?q=regrid` is the deck: the cells
+  as they exist on disk, laid back out at their own `(row, col)`, beside the
+  cut the repaired pixels propose. Answers go to `attributes` under
+  `sheet_regrid`; the readout is **wasted re-cuts** against **worth cutting**
+  and its exact lower bound. The probe also gained the predicate that keeps the
+  question honest - the 11,826 sheets `--redo` had just cut are excluded, which
+  is the difference between 5,842 rows and the entry's 388. **Next action is a
+  person: ~30 answers gives the bound.**
+* **Time** — **minutes of CPU, and the hour is spent.** 225
+  sheets is a rounding error against the 150,664 cells now pending
+  `embed-image`, both captioners, the merge and `attrs` - which is the real
+  cost of this entry and it is already paid.
 
-**Do the `suspected` group before the negatives.** 2,401 new sheets, ~80,400
-raw cells, and only 5 of 448 sampled flips were weak lattices: these are rows a
-person already flagged as probably-a-grid, so the precision question is much
-weaker for them. The 64,520 negatives are 70% of the bill and carry all of the
-risk.
+**The 261 answers outlive the entry.** They are a human answer key on rows the
+detector's own uncertainty picked, so any change to `_grid`, `_weak` or
+`SHEETNESS_MIN` is scoreable against them for free - the first time sheet
+detection has had one.
 
-**Book the re-cut on ~225 rows, not 388.** The control puts the floor of the
-grid-comparison at 129/1000, so ~163 of the 388 would be retired and re-created
-identically - their cells' captions, vectors and `attrs` spent on a
-byte-identical cut. Either eyeball the 388 or accept that two in five are
-waste; there is no third option that does not cost a smarter `dims()`.
+**Found while judging the queue, and it is the bigger half: 15,623 cells were
+cut from pixels that no longer exist** (§ 14bw). `groups.run` cuts from the
+*parent's* `clean_path`, so the old cleaner's damage is baked into the cell
+PNG and the cell's own clean stage cannot undo it - the cells are blurred past
+recognition while the repaired parent reads clean. `probes/cells_stale.py`
+dates every cell against its parent: 15,623 of 595,312, under **1,318**
+sheets, carrying 15,623 captions and 15,623 vectors that are answers about
+different pictures. The overlap with this entry is lopsided - 378 of the 388
+re-grid rows are stale, but they hold only 1,808 of the 15,623 cells; the
+other **940 sheets are stale and agree on the grid**, so nothing in
+`/cuts?q=regrid` will ever propose them. **This entry's pass repairs a third
+of the problem and its yardstick does not measure the rest.** The remainder
+wants its own entry: re-cut every sheet in `cells_stale.csv` regardless of
+grid, un-gated, because there is nothing to judge - the pixels are wrong. The
+in-place repair that would have kept the rows (`split()` writes a
+deterministic `{id}_{r}_{c}.png`) is not available for the same reason.
+
+## 41. One schema for facts, one for relations
+
+**New 2026-09-09, out of the architecture pass ([docs/architecture.md](docs/architecture.md)
+§ 3 and § 4). The design already exists in `facets.py`'s docstring and in the
+shape of `captions` and `align`; the schema is the only place that has not
+caught up.**
+
+* **Status quo** — "what is true about this image" lives in **four** shapes and
+  "these two images are related" in **five**, and nothing in the schema says
+  they are one concept each.
+  * Facts: ten wide columns on `images` that `attrs` no longer writes
+    (3,245 rows carry `style` against 404,763 merged captions); three
+    instrument columns plus twelve measurement axes on `stats`; two tall tables
+    (`attributes`, `image_probes`) that are already the right shape; and
+    `facets.measured()`, which is computed per call and stored nowhere.
+  * Relations: `pix_sha`/`shape_sha` equality, `groups`+`variant_id`,
+    `groups`+`group_id`, `images.sheet` (one integer with four meanings), and
+    `meta.$.sheet_of` — a parent pointer inside a JSON blob, carrying an
+    expression index to make it queryable.
+  The costs are concrete and recurring. A new `stats` axis is an `ALTER TABLE`,
+  a **hand-edited** pending predicate (`s.noise IS NOT NULL OR s.brightness IS
+  NULL` names the newest column by hand and must be re-edited every time), and
+  a corpus-wide refill. A third image-to-image relation needs a third column on
+  `images` — the comment on `variant_id` already says so ("one column for both
+  relations loses one of them"). And wd-tagger's tags — the one axis at 100%
+  coverage — are a comma list inside `captions.text`, so § 14av's draw cannot
+  `GROUP BY` them at all.
+* **Improvement** — two tables, both the shape this codebase already chose
+  twice for the same stated reason ("the sources are data, so a new captioner
+  needs no migration"):
+
+  ```sql
+  CREATE TABLE image_facts (
+      image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+      attr TEXT NOT NULL, value TEXT NOT NULL,
+      conf REAL,        -- NULL for exact and for human
+      source TEXT NOT NULL,  -- 'measured'|'human'|'siglip2'|'stats.dither'|'wd-tagger'|'attrs'
+      at REAL NOT NULL, PRIMARY KEY (image_id, attr, source));
+
+  CREATE TABLE membership (
+      image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+      group_id INTEGER NOT NULL REFERENCES groups(id),
+      PRIMARY KEY (image_id, group_id));
+  ```
+
+  `image_facts` subsumes `attributes` (`source='human'`), `image_probes`
+  (`source=<model>`), the ten dead `images` columns, `stats.dither`/`aa`/
+  `notpix`, and `facets.measured()`; the wd-tagger tag table falls out for free
+  as `attr='tag'`. **The answer key and the prediction never mix, because
+  `source` separates them** — which is the property `db.py`'s comment on
+  `image_probes` says two tables were needed for. `membership` lets one image
+  be in a sheet group *and* a variant group *and* an animation group without a
+  column per relation, and a sheet becomes a group whose `rep` is the sheet —
+  which deletes `meta.$.sheet_of` and its expression index outright.
+  `images.sheet` reduces to a stage-done marker.
+
+  **Yardsticks, three, and none is a taste argument:**
+  1. **Nothing moves.** Row counts per (attr, source) after the backfill equal
+     the counts in the columns they came from, and `image_tags` returns the
+     same multiset for 10,000 sampled images before and after. A migration that
+     changes an answer is a bug, and this one is allowed to change none.
+  2. **No new scan class.** `EXPLAIN QUERY PLAN` over every rewritten pending
+     query and over `/label`'s draw takes an index, not a scan — run *before*
+     the migration, on a copy, because an index here is DDL and minutes of
+     exclusive lock (§ 13c is the entry that was 4h47m for skipping this).
+  3. **`/label`'s draw does not get slower.** 3.8s per 400 cards today
+     (§ 14av); the tall form joins where the wide one selected.
+* **Code ready** — **no, but the kill-gate is measured** (§ 14bu).
+  `probes/facts_sizing.py` put 20,000 images through the entry's own DDL:
+  **20.3M rows, 0.5 GB and one minute of insert** corpus-wide, 16.5M of it
+  wd-tagger's tags - against a 31 GB store, so the size objection is priced and
+  gone. Yardstick 2 is already answered on the sample: one image's facts is a
+  primary-key search, a pending predicate and a single tag's images are
+  covering-index searches on `(attr, value, image_id)`, and the tag histogram
+  `image_tags` cannot express today is 2 ms over 279,606 tag rows. What is
+  still unwritten is the migration itself. What exists is the design
+  (`facets.py`'s docstring, the `MEASURED`/`SEEN`/`SAID` split), the two tables
+  that are already this shape (`captions`, `align`), and the read paths that
+  have to be rewritten: `image_facets` and `image_tags` in `db.py`, the
+  `stats`-column pending predicates in `pipeline.STAGES`, `facets.probe` /
+  `_fit`, `outliers.run`, `variants.SHARED`, and the `/label` and `/outliers`
+  views in `browse.py`.
+* **Time** — **2 to 3 days, and it must fit in that** (the user's own bar: if
+  it fits, take the cutover rather than the additive version). Roughly: half a
+  day for the DDL and the backfill pass, half a day for the read paths, half a
+  day for `browse.py`, and a day for the three yardsticks and the migration
+  window itself. **Not additive** — new tables beside the old ones leaves both
+  shapes alive, which is half of what this entry is about. One window, pipeline
+  stopped, `./backup-db.sh` first.
+
+**A third, if `/similar` is ever wanted interactively.** It is a brute-force
+vec0 scan - ~14s idle, **280s measured with both lanes at full tilt** - and it
+got slower when it was repointed off the now-frozen `emb_naflex` onto the still-
+growing `emb_image`. An ANN index is the fix and it is DDL, so it costs nothing
+extra inside this window and a whole window of its own outside one.
+
+**Two things to do in the same window, because they need the same lock.** Drop
+`idx_unfaceted ON images(id) WHERE style IS NULL` — its predicate now selects
+1,176,985 of 1,180,230 rows, so it is an index that costs maintenance and helps
+nothing. And decide `dupes`: 10,506,484 pair rows and three indexes for a
+classifier § 13 retired (the cosine cannot tell a copy from a recolour from a
+frame, all at p50 0.98980), superseded by `variants`' exact relations.
+`pair_verdicts` is the ground truth and stays whatever happens.
+
+**Do not touch `stats`' twelve measurement axes.** brightness, contrast,
+entropy and the rest are consumed *as a vector* by the robust z-scores in
+`outliers.py` — a fixed-width numeric row read all at once is not an EAV case,
+and tall-ing it would turn one row read into twelve.
 
 ## 16. Audit what the 0.99 veto retired, near the cut-off
 
@@ -314,20 +484,16 @@ with a consequence for the corpus, so it is what the entry is now about.
   a whole. If the uniform rate is flat, the veto is fine and the boundary is
   just a boundary; if it is not, the veto is retiring non-duplicates at scale
   and `pad restore --relation` is the fix, not a threshold tweak.
-* **Code ready** — nearly, and the gap is specified. `/pairs`, `pad variants
-  --audit` and `pad restore --relation` all exist. What is missing is a third
-  source in `pair_queue`: today it draws the strongest pairs the cut-off spared
-  plus a deterministic sample of the ones it took, both *near* the boundary by
-  design, and the audit needs `SELECT ... FROM rejects WHERE reason LIKE
-  'duplicate of %' ORDER BY random()` with the keeper parsed out of the reason
-  (`variants.DUPE_REASON`, 13 characters then the id) and both files read off
-  disk, since the retired row has no `images` entry and no `dupes` row left.
-  One query, plus a radio in the filter bar beside the existing deck —
-  **a bare `?draw=uniform` would fail `tests/test_browse_reachable.py`**, which
-  is the rule and not an inconvenience. `agreement()` already scores whatever
-  the deck serves, so no instrument work.
-* **Time** — half an hour for the draw, then a person, no card. ~80 cards gets
-  the uniform rate to the same width as the boundary one.
+* **Code ready** — **yes** (§ 14bt). `/pairs?draw=uniform` is the third
+  source: every retirement in a fixed permutation of `rejects.rowid`, one row
+  per retired *image* rather than one per keeper, reached by the queue switch
+  in the filter bar beside the boundary deck. The page reports "not a copy" and
+  "not a duplicate at all" over that draw with exact intervals, beside the 17%
+  and 12% the boundary gave. The permutation rather than `ORDER BY random()`
+  because an audit accumulates across restarts.
+* **Time** — **a person, no card.** ~80 cards gets the uniform rate to the same
+  width as the boundary one; it starts at n=0, since none of the 166 stored
+  verdicts was drawn this way.
 
 **What is closed, and stays closed.** `copy` and `recolour` are proved
 predicates, not classifiers: 79 for 79 by hand says the code implements its own
@@ -1283,3 +1449,4 @@ is measurable on a held-out GT slice.
 | 33 | Repair the grain-overlay images | § 14ay — declined: 91 of 1.03M repairable, and the axis was the result |
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval cannot see it (±0.034 against a text run's +0.042); `dupes` can, 0.4505 -> 0.8393 held-out |
 | 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — done: 245,645 rows re-cleaned, 222,804 changed, 518,374 captions retired; what it left behind is entry 38 |
+| 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — killed by its own probe: -0.1233 [-0.1833, -0.0633] subject at n=300, and the artist's text is worth nothing inside the call |

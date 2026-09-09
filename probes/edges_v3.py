@@ -151,3 +151,37 @@ for name, s in (("source tags only", kinds == "source"),
     print(f"  ({s.sum()} features)")
     probe.score(T[:, s], y, name, maj, g)
     probe.score(np.hstack([X, T[:, s]]), y, "siglip2 + " + name, maj, g)
+
+# The provenance control, and it is not optional here: `source` is most of what
+# separates this key. r/PixelArt is hard-pixel majority and opengameart is not,
+# so a probe scored pooled collects that for free and reads as vision. What it
+# has to beat is the *within-source* majority - the part it could not have got
+# from a column `images` already holds.
+src = np.array([d.execute("SELECT source FROM images WHERE id=?",
+                          (rows[i]["id"],)).fetchone()[0] for i in sel])
+loo = 0
+for s in set(src):
+    for c in cls:
+        n_c = int(((src == s) & (y == c)).sum())
+        for _ in range(n_c):
+            cnt = {k: int(((src == s) & (y == k)).sum()) - (k == c) for k in cls}
+            loo += max(cnt, key=cnt.get) == c
+print(f"\nprovenance control, n={len(y)}")
+print(f"  source alone (leave-one-out majority)  acc {loo/len(y):.3f}")
+print(f"  siglip2 + tags                         acc {(pred == y).mean():.3f}")
+for s in sorted(set(src), key=lambda s: -(src == s).sum()):
+    m = src == s
+    if m.sum() < 20:
+        continue
+    print(f"  {s:22s} n={m.sum():3d}  probe {(pred[m] == y[m]).mean():.3f}"
+          f"  within-source majority {max((y[m] == c).mean() for c in cls):.3f}")
+
+# ...and the same question of the coverage the column would actually ship at:
+# if the confident half is the two sources a lookup already answers, the
+# precision row is provenance with a threshold on it.
+for cov in (0.2, 0.4):
+    sl = o[:int(cov * len(o))]
+    print(f"  cov {cov:.2f} composition " + "  ".join(
+        f"{s2}:{(src[sl] == s2).sum()}" for s2 in sorted(set(src[sl]),
+        key=lambda z: -(src[sl] == z).sum())[:4])
+        + f"   corpus-wide those are {(src[sl] != 'reddit:PixelArt').mean():.0%} non-r/PixelArt")

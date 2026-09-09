@@ -105,7 +105,8 @@ def test_every_tab_reaches_a_route_that_renders(db):
     ROUTES = {"": browse.dash, "images": browse.index, "label": None,
               "labels": browse.labels_view, "groups": browse.groups_view,
               "dupes": browse.dupes_view, "outliers": browse.outlier_view,
-              "rejects": browse.rejects, "pairs": browse.pairs_view}
+              "rejects": browse.rejects, "pairs": browse.pairs_view,
+              "cuts": browse.cuts_view}
     for url, name in browse.VIEWS:
         u = urllib.parse.urlparse(url)
         part = u.path.strip("/")
@@ -157,3 +158,26 @@ def test_the_active_tab_says_so_twice():
     assert bar.count('aria-current="page"') == 1
     assert '<a href="/images" class="on" aria-current="page">' in bar
     assert all(f'href="{u}"' in bar for u, _ in browse.VIEWS)
+
+
+def test_thumb_bounds(tmp_path):
+    """Offline: a thumb is inside [THUMB_MIN, THUMB] and keeps its aspect ratio.
+
+    The floor is an integer upscale, so a 24x12 sprite comes back 168x84 and not
+    160x80 - an off-grid pair is exactly what the grid used to show.
+    """
+    import io
+
+    from PIL import Image
+
+    from pad import browse
+
+    def served(w, h):
+        p = tmp_path / f"{w}x{h}.png"
+        Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
+        return Image.open(io.BytesIO(browse.thumb(str(p), browse.THUMB,
+                                                  browse.THUMB_MIN))).size
+
+    assert served(24, 12) == (168, 84)         # floored, 7x: the next factor up
+    assert served(800, 400) == (384, 192)      # capped
+    assert served(200, 200) == (200, 200)      # already inside: untouched

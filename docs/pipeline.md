@@ -6,6 +6,10 @@ runs the cheapest one that still has work. There is no queue and no daemon:
 the whole thing is restartable and crash-safe by construction — kill it
 mid-chunk and the next start picks up exactly where it was.
 
+The stage list is a **cost** ordering, not a dependency ordering — four stages
+write columns that stages above them pend on. [architecture.md](architecture.md)
+draws that graph; read it before moving anything.
+
 Three rules govern the order:
 
 * **Cheap first.** A fresh batch of scraped images gets hashed, cleaned,
@@ -44,7 +48,6 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 2d | `aa` | CPU | cleaned, `stats.aa IS NULL` | `aa.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
-| 5 | `embed-naflex` | GPU | cleaned, no `emb_naflex` vector | `embed.run_images("naflex")` |
 | 6 | `notpix` | GPU | embedded but `stats.notpix IS NULL` | `notpix.run` |
 | 7 | `caption-florence2` | GPU | cleaned, no florence2 caption | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption | `caption.run` |
@@ -53,10 +56,13 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 11 | `artist-focus` | GPU | captioned, `style IS NULL`, `artist_text IS NULL` | `attrs.focus` |
 | 12 | `neighbours` | GPU | every source below align's `GATE`, no `neighbours` caption | `neighbors.run` |
 | 13 | `attrs` | GPU | captioned, `style IS NULL`, and **not an inherited family member** | `attrs.run` |
-| 14 | `caption-joycaption` | GPU | cleaned, no joycaption caption | `caption.run` |
+
+5 (`embed-naflex`) and 14 (`caption-joycaption`) are retired — see "Two stages
+that left the list" below. The numbers are stable identifiers cited from the
+prose and from `docs/measured.md`, so the survivors keep theirs.
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 2b, 2c, 2d, 4 and the GPU lane 3, 5–14,
+global sequence: the CPU lane works 1, 2, 2b, 2c, 2d, 4 and the GPU lane 3, 6–13,
 at the same time. `sign` is numbered 2b rather than 3 because the numbers here are
 cited from the prose below and from `docs/measured.md`; a stage inserted in the
 middle takes a letter, as the sections in that file do.
@@ -175,12 +181,19 @@ in the corpus — "sixteen character portraits in a grid" is a true caption for
 it. `pad split --redo` re-examines everything after a detector change, and
 `unsplit` takes the cells of a since-rejected sheet back out.
 
-### 5. `embed-naflex` — the second image vector
-
-SigLIP2-NaFlex reads a sprite at its own aspect ratio and retrieves the right
-thing measurably more often (see `pad/bench.py`). This is what `pad search`
-matches on. `emb_image` stays because the stages above depend on it and it is
-already computed corpus-wide.
+**A cell is cut from the parent's `clean_path`, so a cell is downstream of the
+parent's clean and its own clean cannot repair it.** `split` writes each cell
+as a new PNG from the pixels `clean` produced for the sheet; the cell then
+enters the corpus as an ordinary image and cleans *that file*. So a cleaner bug
+fixed later is fixed on the parent and stays baked into every cell already cut
+from it — 15,623 cells were blurred past recognition this way, with captions
+and vectors that were answers about different pictures (docs/measured.md
+§ 14bw). **Re-cleaning a sheet is therefore not finished until its cells are
+re-cut**, and the re-cut has to go through `--redo`, which retires the old
+cells and gives the new ones fresh ids: overwriting the cell files in place
+would keep the rows and their stale derived work. `probes/cells_stale.py` is
+the check — every cell file's mtime against its parent's `clean_path`, and it
+should read 0.
 
 ### 6. `notpix` — "is this actually pixel art?"
 
@@ -409,17 +422,45 @@ image", so a re-run stays targetable and a family that later splits does not
 leave a wrong answer behind. See `variants.not_inherited()` for the pending
 clause and stage 2b for where the families come from.
 
-### 14. `caption-joycaption` — the sampled second opinion
+## Two stages that left the list
 
-Last, at ~5s an image. **It will not finish a corpus this size and is not meant
-to** — it is a sampled second opinion over whatever the cheap stages have
-already covered, taken untitled-first (`UNTITLED_FIRST`), because an image whose
-source gave it a title already has the one description that outranks every
-model. `pad bench caption` picked it over `qwen3-vl:8b` on an eval set that
-could not resolve the difference, and that measurement was of the ollama Q4
-path (docs/measured.md § 2b) - the same weights through llama.cpp at Q8 are 25x
-faster and score above both of these (§ 2c). Read this stage's position as
-historical: the recaption in TODO entry 0 is what replaces it.
+Both are retired rather than reordered, and neither deletes anything: the
+vectors and captions they wrote are kept, and re-adding either is one entry in
+`STAGES`.
+
+### 5. `embed-naflex` — a pass nothing downstream read
+
+SigLIP2-NaFlex does retrieve better than SigLIP2 at a sprite's own aspect ratio
+(`pad/bench.py`). Nothing was reading it. `notpix`, `dupes`, `split`, `align`,
+`neighbours`, the outlier scores and every probe in `facets.py` are all on
+`emb_image`; `pad search` already defaulted to `emb_image`; `browse.similar()`
+was the only caller left and is repointed. So the stage was a second full
+encoder pass over 1.18M images — **~5.3h and 5.4GB of vec0, re-run in its
+entirety after every re-clean and re-split** (§ 34 re-pended 216,887 rows on
+it, entry 38 another 150,664) — to serve one page that `emb_image` serves.
+`IMAGE_MODELS["naflex"]` stays, so a bench can still score it, and `--on
+emb_naflex` still answers for the rows that have a vector.
+
+### 14. `caption-joycaption` — a sample wearing a stage's clothes
+
+~5s an image, and it held **1,036,009 rows it was never going to finish** (68
+days). Being last while writing a `captions` row also made it the single edge
+that forces `EMPTY_TTL` to be a clock instead of invalidation by dependency: it
+feeds `align`, `embed-text` and `attrs`, all of which are above it.
+
+`pad bench caption` picked it over `qwen3-vl:8b` on an eval set that could not
+resolve the difference, and that measurement was of the ollama Q4 path
+(docs/measured.md § 2b) — the same weights through llama.cpp at Q8 are 25x
+faster and score above both (§ 2c). So its successor is already measured. It
+runs deliberately now, keeping the ordering that made it worth running:
+
+```
+pad caption joycaption --untitled-first --limit 5000
+```
+
+`--untitled-first` is `pipeline.UNTITLED_FIRST`, and the reason is unchanged:
+an image whose source gave it a title already has the one description that
+outranks every model, so the 5s calls go to the rest.
 
 ## Scheduling details worth knowing
 
@@ -471,8 +512,10 @@ late rather than on the next step, which is safe for the reason the TTL exists
 at all: work appears in a stage only when another stage commits a chunk, and
 that stage is doing useful work while the memo ages. And a TTL rather than
 invalidation by dependency, because the stage order is not the dependency
-order — `caption-joycaption` is last and writes captions that four stages above
-it pend on.
+order. `caption-joycaption` was the example — last in the list, writing
+captions that four stages above it pend on — and retiring it removes that edge,
+but three remain (`split`, `artist-focus`, `neighbours`; see
+[architecture.md](architecture.md) § 1), so the TTL stays.
 
 **Errors don't stop the run.** A failing stage is logged and the loop carries on
 down the list rather than returning. Returning is what let one unreadable file in

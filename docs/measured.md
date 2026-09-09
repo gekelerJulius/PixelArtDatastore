@@ -6454,3 +6454,279 @@ of the sampled new sheets are `_weak` lattices decided on a 0.02 `sheetness`
 margin. A flip rate confirmed to a tenth of a point is still not evidence that
 a flip is right, and this pass would cut ~264,000 raw cells out of artworks on
 the strength of it.
+
+## 14bq. Entry 38's gate has an instrument: `/cuts` asks the precision question one image at a time (2026-09-09)
+
+§ 14bp left the entry gated on a number nothing could produce: the *precision*
+of the 11,827 flips to `sheet`. `/cuts` is that instrument. It is a queue over
+the census csv (`probes/sheet_dry.py` now writes it into the store beside
+`prerepair.db`, because a judging queue that lives in `scratchpad/` is one `rm
+-rf` from an empty page), one image per card, with the proposed cut drawn where
+the detector found it by `groups.overlay` - a strip of frames and a banner are
+the same picture until the gutters are drawn on them.
+
+**No new DDL.** The answers go into `attributes` under `sheet_cut`, which is
+already the human answer key and is counted everywhere `WHERE attr IN
+(facets.ASKED)`, so a foreign attr changes no other deck. A migration here
+would have been minutes of exclusive lock over 1.03M rows to store 100 answers.
+
+The page reports, per group, precision with its **exact binomial lower bound**
+and then the number the decision is actually made on: **(1 - bound) x the group
+size**, how many artworks a booked pass would cut into cells if the true rate is
+as bad as the sample still allows. `unclear` is recorded and excluded from the
+denominator - it is the reviewer saying the question was not answerable, and
+counting it either way answers for them.
+
+What the queue already says without a single answer in it, from the census:
+
+| flips from | rows | raw cells | weak lattices |
+|---|---:|---:|---:|
+| `suspected` | 2,401 | 78,878 | 31 (1.3%) |
+| `not a sheet` | 9,426 | 189,037 | 3,222 (34.2%) |
+
+267,915 cells against the ~264,000 estimated from the sample, and the weak
+share confirms the sampled 5/448 and 53/147 on the full set. The two groups are
+different questions and the cheap one is visibly the suspects.
+
+## 14br. The gate is answered: 261 hand-judged cuts, zero artworks, and the weak lattices are 62/62 (2026-09-09)
+
+Entry 38's yardstick, asked in `/cuts` (§ 14bq) and read off `attributes.sheet_cut`:
+
+| flips from | judged | this is the cut | wrong lattice | an artwork | precision | 95% lower | rows wrong | artworks cut |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `suspected` | 54 | 53 | 1 | 0 | 0.981 | 0.901 | <= 237 of 2,401 | **<= 159** |
+| `not a sheet` | 207 | 207 | 0 | 0 | 1.000 | 0.982 | <= 166 of 9,426 | **<= 166** |
+| pooled | 261 | 260 | 1 | 0 | 0.996 | 0.986 | | **<= 166 of 11,827** |
+
+**Not one of the 261 was a drawing.** The single miss is #2122786 - really a
+sheet, proposed 6x13, cells holding more than one sprite - which the fourth
+answer exists to separate, because junk cells are a re-cut and a drawing cut
+into 78 pieces is not.
+
+The stratification is the part worth quoting. Entry 38 named the risk as the
+`_weak` lattices - 1xN strips and 2x2s that pass on a 0.02 `sheetness` margin
+rather than on geometry, 34.2% of the negatives group - and the hash-ordered
+queue drew 62 of them (60 negatives, 2 suspects) at a rate matching the
+population's. **All 62 were sheets.** The embedding veto is doing the job the
+detector's design assigns it, and the weak share is not a reason to hold the
+negatives back.
+
+So the trade the module is built on - a missed sheet is recoverable, an artwork
+cut into 30 strips is garbage forever - is priced at **at most 166 artworks in
+11,827 rows, and the point estimate is zero**. What remains against booking is
+not precision: it is that 267,915 cells re-pend `embed-image`, both captioners,
+the merge and `attrs`, on a backlog already 41h deep on `attrs` alone.
+
+The 261 answers do not expire with the entry. They are the first human answer
+key for sheet detection itself, on rows the detector's own uncertainty
+selected, and any change to `_grid`, `_weak` or `SHEETNESS_MIN` can be scored
+against them for free.
+
+**Booked the same day.** `pad split --redo` over the 11,827 ids: **11,826 cut
+into 150,664 sprites**, 0 left suspect, one row the recomputed verdict no
+longer calls a sheet. The census' 267,915 was the raw lattice count and
+`split()` drops the blank and repeated cells, so **the real yield is 56% of
+it** - the number to use for the next estimate. Corpus 1,029,566 -> 1,180,230
+(+14.6%, not the +26% the entry priced), cells 523,585 -> 674,249. Six minutes
+of one core with the pipeline stopped; reversible by `pad restore`.
+
+## 14bs. The re-grid queue is an instrument, and scoping it right took it from 5,842 rows to 388 (2026-09-09)
+
+Entry 38's remainder needed a question `/cuts` could not ask: not "is this a
+sheet" but "is the proposed cut better than the one already on disk", which is
+two grids and not one. `/cuts?q=regrid` is that deck - the cells as they exist
+laid back out at their own `(row, col)` beside `groups.overlay`'s proposal,
+one answer per image into `attributes` under `sheet_regrid`, and the readout
+is `wasted re-cuts` (the share landing on the grid already there) against
+`worth cutting` (its exact lower bound over the queue).
+
+**The cut on disk cannot be drawn as a grid, so it is drawn as its cells.**
+`split()` stores `meta.cell` and never the boxes it cut on, and the pixels that
+grid was computed from were overwritten by the § 14bd re-clean - so there is no
+"old grid" to overlay. The cells themselves are the honest half anyway: they
+are exactly what a re-cut retires, and a gap in the mosaic is a cell `split()`
+dropped as blank or repeated, which is the same floor `dims()` reads too small.
+
+**Re-running the probe against the corpus the re-cut had just changed said
+5,842 rows, and 5,454 of them were an artefact of asking.** `probes/sheet_regrid.py`
+compares every still-a-sheet row whose pixels the repair changed - and after
+§ 14br that set includes the **11,826 sheets `pad split --redo` had just cut**.
+This detector cut those from these pixels minutes earlier, so a proposed grid
+differing from `dims()` there is the dropped-blank floor by construction and
+nothing else. Excluding them reproduces § 14br's population exactly: **1,245
+still sheets, 857 proposing the grid they have, 388 proposing another one**,
+7,795 cells at risk. The scoping predicate is now in the probe, with the count
+it costs to omit.
+
+## 14bt. `/pairs` can now draw uniformly, which is the only draw entry 16's rate can be read off (2026-09-09)
+
+The 12% of automatic retirements that were not duplicates at all (§ 14bk) was
+measured on a deck that draws *at* the veto by construction: the strongest
+surviving pairs interleaved with one retirement per keeper. That is the rate
+where the threshold is weakest, and quoting it as the pass's rate is the
+mistake. `/pairs?draw=uniform` draws every retirement in a fixed permutation -
+one row per retired *image*, not one per keeper - and the page reports "not a
+copy" and "not a duplicate at all" over that draw with exact intervals, beside
+the boundary numbers to compare against.
+
+A fixed permutation of `rejects.rowid` rather than `ORDER BY random()`: an
+audit accumulates over days and restarts, and a fresh random draw each time
+makes the sample the process's rather than the corpus's. The two decks share
+`pair_items`, `agreement()` and the verdict table, so the audit costs the
+population and nothing else; it starts at n=0 because none of the 166 stored
+verdicts was drawn this way.
+
+## 14bu. Entry 41's tall fact table is 20.3M rows, 0.5 GB and one minute of insert (2026-09-09)
+
+The entry proposes `image_facts` for the four shapes "what is true about this
+image" lives in, and its scariest input had never been priced: wd-tagger's tags
+are a comma list on 1.03M `captions` rows, so "the tag table falls out for free
+as `attr='tag'`" is a claim about tens of millions of rows.
+`probes/facts_sizing.py` puts 20,000 images through the entry's own DDL in a
+scratch file and weighs the result.
+
+| source | rows / 20k images | corpus-wide |
+|---|---|---|
+| wd-tagger (`attr='tag'`) | 279,606 | 16.5M |
+| `stats.dither` / `aa` / `notpix` | 53,839 | 3.1M |
+| siglip2 (`image_probes`) | 10,523 | 0.6M |
+| `attrs` columns | 600 | 0.04M |
+| human (`attributes`) | 55 | 0.003M |
+
+**20.3M rows, 0.5 GB, and the insert alone is one minute** - against a 31 GB
+store, so the storage objection to the tall form does not survive being
+measured. Every read the new shape has to serve takes an index on
+`(attr, value, image_id)` or the primary key, checked with `EXPLAIN QUERY PLAN`
+before any DDL runs on the store (§ 13c is what skipping that costs): one
+image's facts is a primary-key search, a stage's pending predicate and a single
+tag's images are covering-index searches, and the **tag histogram `image_tags`
+cannot express at all today is 2 ms over 279,606 tag rows**.
+
+**The sampling constant matters and that is a finding in itself.** Drawn with
+`(id * 2654435761) % 1000003` - the permutation `/label`, `/pairs` and `/cuts`
+all draw from - a 1.7% sample carried **1,667 of the corpus's 2,564 human
+answers**, because the labelled images *are* the small-hash head of that
+permutation. Any probe sampling this corpus for something the decks have
+touched needs a different constant, or it prices the labelled fraction 40x too
+high.
+
+## 14bv. One call does not replace four stages: it is 12 points of subject worse, twice (2026-09-09)
+
+Entry 40 proposed collapsing `caption-florence2` + `caption-joycaption` +
+`artist-focus` + the merge into one sighted qwen3-vl call, on the argument that
+`attrs` exists to reconcile describers that disagree and qwen3-vl already
+outranks all of them (§ 2d). `probes/onecall.py` is the kill-gate the entry
+shipped with: three arms on the same images, scored with `bench.subject_hit` at
+BUDGET=12 against the 866 hand-written `gt-opus` subjects, read as the *paired*
+bootstrap difference.
+
+| arm | n=100 | n=300 |
+|---|---|---|
+| `merged` (the incumbent, no calls) | 0.4600 [0.3600, 0.5600] | **0.4633 [0.4067, 0.5200]** |
+| `onecall` (sighted) | 0.3500 [0.2600, 0.4500] | 0.3400 [0.2867, 0.3933] |
+| `blind` (no artist text) | 0.3500 [0.2600, 0.4400] | 0.3933 [0.3367, 0.4500] |
+| **`onecall - merged`** | -0.1100 [-0.2200, +0.0000] | **-0.1233 [-0.1833, -0.0633]** |
+| `onecall - blind` | +0.0000 [-0.1000, +0.1000] | -0.0533 [-0.1067, +0.0033] |
+
+**The gate is resolved and it says no.** The paired difference is below zero on
+both runs and its whole interval is below zero at n=300: the collapsed stage
+loses **12.3 points of subject hit rate**, which is a quarter of what the
+incumbent scores and eight times the ±0.015-scale differences the same
+instrument was asked to resolve elsewhere. The pilot at n=100 already had the
+sign and the magnitude - 40 minutes of card total for both, against the day of
+building plus a corpus re-caption pass the entry was gated on. The four stages
+stay.
+
+**And the artist's text did not help inside the single call.** `onecall - blind`
+is -0.0533 [-0.1067, +0.0033] - if anything the *sighted* arm is worse, and the
+interval excludes any gain above +0.003. `attrs.ARTIST_FIRST` earns its keep
+above the align gate (§ 2f), where a scored phrase is either trusted or
+demoted; pasted into a describer's prompt with nothing checking it, it is at
+best free. That is also the answer to the entry's second question, stage 11:
+whatever `artist-focus` is worth, it is not worth it *inside* a collapsed call.
+
+## 14bw. 15,623 cells were cut from pixels that no longer exist, and the grid queue only covers a third of the sheets they sit under (2026-09-09)
+
+`groups.run` cuts a sheet from the **parent's `clean_path`** (`pad/groups.py:513`)
+and writes each cell as its own PNG. So the old cleaner's damage is baked into
+the cell file, and the cell's own clean stage — which runs on that file, not on
+the parent — cannot undo it. A cell cut before its parent was repaired by the
+§ 14bd re-clean is stale *in the pixels*, and the caption and vectors computed
+from it are stale with it. This was found by hand at `/cuts?q=regrid`: cells
+that were blurred past recognition next to a parent that reads clean.
+
+`probes/cells_stale.py` dates every cell file against its parent's
+`clean_path` — mtime, not the grid, because the question is "were these pixels
+overwritten after the cut", which is exactly what an mtime comparison is:
+
+| | cells |
+|---|---|
+| cells in the corpus | 595,312 |
+| **cut before the parent was repaired** | **15,623** (2.6%) |
+| cut after | 579,689 |
+| file missing | 0 |
+
+They sit under **1,318 sheets**, and everything derived from them is derived
+from the damaged pixels: 15,623 captions, 15,623 image vectors, 12,995 of them
+placed in a variant family, 7 `attributes` answers.
+
+The reason this matters to entry 38 is the overlap, which is lopsided:
+
+* **378 of the 388** rows in the re-grid queue have at least one stale cell.
+  Grid disagreement and pixel staleness are nearly the same rows *in that
+  direction* — unsurprising, since `dims()` reads the grid back off cells the
+  damaged clean produced.
+* But those 378 sheets hold only **1,808** of the 15,623 stale cells. The
+  other **940 sheets** are stale in the pixels and *agree* on the grid, so
+  nothing in `/cuts?q=regrid` will ever propose them.
+
+So the entry-38 pass, gated on grid precision, repairs at most a third of the
+sheets that need repairing, and the yardstick it is gated on does not measure
+the larger half. The two are separate passes: a lattice fix, and a re-cut of
+every sheet in `cells_stale.csv` regardless of grid.
+
+The cheap repair — overwrite the cell PNGs in place, keeping the rows, since
+`split()` writes a deterministic `{id}_{r}_{c}.png` and `ingest.add` returns
+`None` for a path it already holds — **does not apply here.** The damage is not
+cosmetic; the affected cells are unrecognisable, so their captions and vectors
+are answers about different pictures and have to go. That is `--redo`'s retire
+path, and the 15,623 captions and vectors above are its bill.
+
+## 14bx. The re-cut is done: 1,328 sheets, 15,623 stale cells retired, 18,970 cut from the repaired pixels (2026-09-10)
+
+The pass § 14bw asked for, run over the union of both problems rather than
+either alone — every sheet with a stale cell (1,318) plus every row of the
+re-grid queue (388), which overlap to **1,328**. Deliberately over-inclusive:
+the 331 re-grid rows nobody had judged are in, and so are the 4 judged **keep**
+— all four are stale in the pixels, so the lattice verdict does not spare them.
+
+`pad split --redo` over that list, pipeline stopped, 4 minutes:
+
+```
+1328 examined, 1327 sheets cut into 18970 sprites, 1 suspected sheets left whole
+```
+
+| | |
+|---|---|
+| cells before | 15,623 |
+| cells after | 18,970 |
+| corpus | 1,180,230 → 1,183,577 |
+| stale cells remaining (`probes/cells_stale.py`) | **0** of 598,659 |
+
+The new cells carry **new ids** (2,598,754–2,617,723) and are empty: 0 captions,
+0 vectors, 0 cleaned. That is the point of doing it through `--redo` rather
+than overwriting the cell files in place — the old captions and vectors were
+answers about blurred, unrecognisable pictures, and re-using the row would have
+kept them. The 15,623 old rows are out of `images` and in `rejects` under
+`unsplit: parent is not a sheet`, files intact, `pad restore` away.
+
+**The hand-judged lattice bound, at the point the pass was run:** 57 answers,
+**53 recut / 4 keep** = 0.930, exact 95% lower bound **0.830**. The ~40% waste
+§ 14br predicted from `dims()`' dropped-blank floor did not appear — the floor
+exists, but it is not what drives this queue, and re-cutting all 388 was the
+right call even priced on the lattice alone.
+
+One wrinkle worth knowing: `rejects.path` is the primary key and these paths
+had been retired once before (the 2026-09-09 `--redo`), so a re-retired cell
+keeps its **first** `at` and meta. Counting "what did this pass retire" off
+`rejects.at` gives 33, not 15,623; count it off `images` instead.

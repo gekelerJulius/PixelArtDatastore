@@ -10,6 +10,7 @@ An LPC character sheet is the case that broke the pitch: ink bands wobble a
 pixel either side, the min-diff pitch read 62 for a real 64, and the grid walked
 off true until every cell held halves of two sprites.
 """
+import io
 import json
 import os
 import sqlite3
@@ -270,3 +271,74 @@ def test_a_fixed_source_grid_cuts_evenly():
     rows, cols = groups.fixed_grid(np.zeros((25, 9, 4), np.uint8), 2, 3)
     assert rows[0][0] == 0 and rows[-1][1] == 25 and cols[-1][1] == 9
     assert all(a[1] == b[0] for a, b in zip(cols, cols[1:]))
+
+
+def test_overlay_draws_the_cut_it_is_asking_about():
+    """/cuts is a person judging a grid they can see, so the boxes have to land
+    on the gutters rather than near them."""
+    a = np.zeros((32, 32, 4), np.uint8)
+    a[..., 3] = 255
+    im = groups.overlay(a, ([(0, 16), (16, 32)], [(0, 32)]), size=320)
+    px = np.asarray(im)
+    f = 320 // 32
+    assert px.shape[0] == 32 * f
+    pink = (255, 45, 149, 255)
+    assert tuple(px[0, 0]) == pink                    # the top-left corner
+    assert tuple(px[16 * f, 5]) == pink               # the row boundary
+    assert tuple(px[8 * f, 5 * f]) != pink            # ...and not the middle
+
+
+def test_cut_queue_asks_only_about_the_flips_that_create_rows(tmp_path,
+                                                              monkeypatch):
+    """The other half of the census is applied already, and a queue that asked
+    about it would spend the reviewer's hour on the settled part of entry 38."""
+    from pad import browse, db as dbmod
+
+    (tmp_path / "sheet_flips.csv").write_text(
+        "id,old,new\n1,not,4x5\n2,sheet,not\n3,suspected,1x8\n4,not,suspected\n")
+    monkeypatch.setattr(dbmod, "STORE", tmp_path)
+    browse.cut_queue.cache_clear()
+    got = {it["id"]: it for it in browse.cut_queue()}
+    assert set(got) == {1, 3}                         # no flip away from sheet
+    assert got[1]["cells"] == 20 and not got[1]["weak"]
+    assert got[3]["weak"]                             # a 1xN strip is the risk
+    browse.cut_queue.cache_clear()
+
+
+def test_regrid_queue_and_the_cut_on_disk(tmp_path, monkeypatch):
+    """The re-grid half of entry 38 asks about *two* grids, so the page has to
+    be able to draw the one that is not in the csv: `split` stores `meta.cell`
+    and never the boxes it cut on, so the cells themselves are the only record
+    of the cut on disk."""
+    from pad import browse, db as dbmod
+
+    (tmp_path / "sheet_regrid.csv").write_text(
+        "id,disk,proposed\n7,2x2,2x3\n9,1x4,1x5\n")
+    monkeypatch.setattr(dbmod, "STORE", tmp_path)
+    browse.regrid_queue.cache_clear()
+    got = {it["id"]: it for it in browse.regrid_queue()}
+    assert got[7]["disk"] == "2x2" and got[7]["cells"] == 6
+    assert got[9]["weak"]                      # a 1xN strip is still the risk
+    browse.regrid_queue.cache_clear()
+
+    # the mosaic: two cells of a 1x2 cut, back at their own (row, col)
+    d = sqlite3.connect(":memory:")
+    d.row_factory = sqlite3.Row
+    d.execute("CREATE TABLE images (id INTEGER, path TEXT, clean_path TEXT,"
+              " meta TEXT)")
+    for c in (0, 1):
+        p = tmp_path / f"cell{c}.png"
+        a = np.full((8, 8, 4), 200, np.uint8)
+        a[..., 3] = 255
+        Image.fromarray(a).save(p)
+        d.execute("INSERT INTO images VALUES (?,?,?,?)",
+                  (100 + c, str(p), None,
+                   json.dumps({"sheet_of": 7, "cell": [0, c]})))
+    monkeypatch.setattr(dbmod, "connect", lambda *a, **k: d)
+    browse.cutdisk_png.cache_clear()
+    im = Image.open(io.BytesIO(browse.cutdisk_png(7, size=64)))
+    f = 64 // 16
+    assert im.size == (2 * (8 * f + f) + f, 8 * f + 2 * f)
+    assert im.getpixel((0, 0))[:3] == (255, 45, 149)     # the gutter
+    assert im.getpixel((f + 1, f + 1))[:3] == (200, 200, 200)   # a cell
+    browse.cutdisk_png.cache_clear()

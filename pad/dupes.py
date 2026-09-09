@@ -22,6 +22,23 @@ CUTS = (0.95, 0.97, 0.98, 0.985, 0.99, 0.995, 0.999)
 
 KINDS = ("copy", "recolour", "frame", "different")
 
+# What each answer of `variants.relation()` is *claiming to a reviewer*, which
+# is not always its own name. `recolour-merged` is a recolour whose colour map
+# merged two shades: the claim it makes is "recolour", so a person answering
+# `recolour` has agreed with it. Scoring it against its own name instead threw
+# away every correct answer it ever got - 3 of 3 on the corpus - and reported
+# the class as unscored (TODO entry 16). `different canvas` claims nothing at
+# all (`relation` says so in as many words: it may still be a rescaled copy),
+# so it is counted and never scored, the same as no answer.
+CLAIM = {"copy": "copy", "recolour": "recolour", "recolour-merged": "recolour"}
+
+# Entry 16's bar. Both relations are proved exactly rather than scored, so a
+# precision under this is a bug in `relation()` and not a threshold to tune -
+# and it is a bar on the *lower bound*, because 32 of 32 is a point estimate of
+# 1.000 and a lower bound of 0.891, which is the difference between "measured"
+# and "not yet a denominator".
+BAR = 0.98
+
 
 def judge(db, pa, pb, kind, auto=None):
     """Record what a person says these two images are to each other.
@@ -53,6 +70,36 @@ def judged(db, pairs=None):
     return {(r[0], r[1]): r[2] for r in db.execute(sql, args)}
 
 
+def low(k, n, conf=0.95):
+    """The lower end of the exact binomial interval on k/n, or None for n=0.
+
+    The house instrument for a proportion (`facets.py`, `probes/`), here
+    because a precision quoted without one is the same non-result CLAUDE.md
+    bans elsewhere: this file's own `copy` row has read 1.000 since the
+    thirty-second judgement and its bound has not cleared BAR yet.
+    """
+    from scipy.stats import binomtest
+    return binomtest(k, n).proportion_ci(confidence_level=conf).low if n else None
+
+
+def need(k, n, bar=BAR, cap=500):
+    """How many further *agreements* it takes for `low(k, n)` to clear `bar`.
+
+    The one question a reviewer working this queue asks - "am I done yet" - as
+    a count of cards rather than a bench pass, which is the same thing
+    `label_stats` answers for the attribute decks. Clean, this is 183 cards
+    from nothing and 151 from where the corpus stands; None means further than
+    `cap`, which on a proved relation means the misses are the thing to read
+    rather than a number to label past.
+    """
+    if n and low(k, n) >= bar:
+        return 0
+    for more in range(1, cap + 1):
+        if low(k + more, n + more) >= bar:
+            return more
+    return None
+
+
 def agreement(db):
     """How often the exact classifier and a person say the same thing.
 
@@ -60,7 +107,11 @@ def agreement(db):
     provable, so a row off the diagonal there is a bug in `variants.relation`
     and not a matter of opinion; `frame` and `different` have no test, so the
     classifier never claims either and those columns are what the labels
-    supply. Returns (counts, per-auto-class precision).
+    supply. Returns (counts, {auto: (n, precision, lower bound, cards left)}).
+
+    A class the classifier does not claim - `undecided`, `different canvas` -
+    is counted and carries no precision: there is nothing there to be right
+    about, and a 1.000 printed against it would be a number about the reviewer.
     """
     rows = db.execute("SELECT ifnull(auto, 'undecided') a, kind, count(*)"
                       " FROM pair_verdicts GROUP BY 1, 2").fetchall()
@@ -69,10 +120,11 @@ def agreement(db):
     prec = {}
     for a in seen:
         n = sum(v for (x, _), v in cells.items() if x == a)
-        # the classifier's own answer is right when the human agrees with it;
-        # for 'undecided' there is nothing to be right about, so it has none
-        hit = cells.get((a, a))
-        prec[a] = (n, None if hit is None else hit / n)
+        if a not in CLAIM:
+            prec[a] = (n, None, None, None)
+            continue
+        hit = cells.get((a, CLAIM[a]), 0)
+        prec[a] = (n, hit / n, low(hit, n), need(hit, n))
     return cells, prec
 
 

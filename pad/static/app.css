@@ -192,35 +192,59 @@ button.icon, a.icon, .btn {
   .seg.scroll a { padding: 9px 13px; font-size: .88rem; min-height: 34px; }
 }
 
-/* ------------------------------------------------------------- the grid */
-.grid { display: grid; gap: 8px; margin-top: 12px;
-        grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
-.grid.pairs { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
-/* the thumbnail centres in whatever height the row settles on and the
-   caption sits on the floor of the cell: images vary from 24px to 160px, and
-   top-aligned they left every row looking half-empty. */
-.cell { display: flex; flex-direction: column; background: var(--panel);
-        border: 1px solid var(--line); border-radius: var(--r); padding: 5px;
-        text-align: center; }
-.cell > a, .cell > img { flex: 1 1 auto; display: flex; align-items: center;
-                         justify-content: center; min-height: 0; }
+/* ---------------------------------------------------------- the gallery */
+/* Justified rows, the way an image search does it. Each cell's flex-basis
+   *and* flex-grow are its own aspect ratio, so the leftover on a line is
+   handed out in proportion to width: every item on the row ends at the same
+   height and the row fills the line exactly, with no crop and no letterbox.
+   The `::after` is the last row's brake - without it three leftovers each
+   grow to a third of the screen. A cell with no `--ar` (rejects, whose
+   dimensions are not stored) simply does not grow.
+   What this trades away: `--row` is not an integer multiple of the served
+   thumbnail, so the upscale is off-grid where the old fixed-width grid was
+   not. `image-rendering: pixelated` keeps the edges hard, which is as far as
+   the trade goes - it is the price of no wasted space. */
+.grid { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; --row: 190px; }
+.grid::after { content: ""; flex: 999999 0 0; }
+.cell { position: relative; line-height: 0; max-width: 100%;
+        flex: var(--ar, 0) 0 calc(var(--ar, 1) * var(--row)); }
+.cell > a, .cell > img { display: block; }
 .cell img, #big img { image-rendering: pixelated;
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/16px 16px; }
-.cell img { max-width: 100%; max-height: 156px; }
+.cell img { display: block; width: 100%; height: auto; border-radius: 3px; }
+/* no card: the border and panel around a 96px sprite were most of the cell,
+   and 60 of them read as a table of frames rather than as the pictures. The
+   facts move onto the picture, on hover - `focus-within` too, or the reject
+   button would be unreachable by keyboard. */
+.ov { position: absolute; inset: auto 0 0 0; display: flex; flex-direction: column;
+      gap: 2px; padding: 22px 7px 6px; opacity: 0; transition: opacity .1s;
+      line-height: 1.35; border-radius: 0 0 3px 3px;
+      background: linear-gradient(#0000, #000000d9 45%, #000000f5); }
+.cell:hover .ov, .cell:focus-within .ov { opacity: 1; }
 /* the label ellipsises, the button never does: the reject button used to be
    inside the ellipsised run and vanished on any cell with a long size line. */
-.cell .meta { display: flex; gap: 6px; align-items: center; justify-content: center;
-              margin-top: 4px; font-size: .75rem; color: var(--dim); }
-.cell .meta > span { overflow: hidden; text-overflow: ellipsis;
-                     white-space: nowrap; min-width: 0; }
-.cell .meta .rej { flex: 0 0 auto; }
-/* the two sides side by side and scaled up: half this corpus is 24px, and a
-   pair shown at native size is two specks you cannot compare. Upscaled
-   pixelated, which is what the art is. */
-.cell.pair .two { display: flex; gap: 6px; flex: 1 1 auto; align-items: center; }
-.cell.pair .two a { flex: 1 1 0; min-width: 0; display: block; }
-.cell.pair img { width: 100%; height: auto; max-height: 190px;
-                 object-fit: contain; }
+.meta { display: flex; gap: 6px; align-items: center; justify-content: center;
+        font-size: .72rem; line-height: 1.35; color: var(--dim); margin-top: 3px; }
+.meta > span { overflow: hidden; text-overflow: ellipsis;
+               white-space: nowrap; min-width: 0; }
+/* white, not --dim, and a shadow under it: this text sits on the picture, so
+   its contrast is whatever the picture happens to be. */
+.ov .meta { color: #fff; margin: 0; font-size: .8rem; font-weight: 500;
+            text-shadow: 0 1px 2px #000; }
+.ov .meta .z { color: var(--warn); text-shadow: 0 1px 2px #000; }
+.ov .rej { flex: 0 0 auto; background: #000000a6; border-color: #ffffff40;
+           color: #ff93a4; }
+.ov .verdict { margin: 0; }
+/* a pair is a comparison, not a picture: it keeps its natural size rather
+   than being stretched to justify a row. The upscale that makes a 24px pair
+   comparable is the server's (browse.THUMB_MIN, integer factors). */
+.cell.pair { flex: 0 0 auto; }
+.cell.pair .two { display: flex; gap: 6px; align-items: flex-end; }
+.cell.pair .two a { flex: 0 0 auto; display: block; }
+.cell.pair img { width: auto; height: auto; }
+/* ...and its facts are not on the picture either: /dupes is a queue you work
+   through, and a verdict button that only exists on hover is one you cannot
+   aim at. Its cells carry no `.ov`. */
 /* ------------------------------------------------------------- /pairs */
 /* two images the same size, as large as the screen allows: the whole job is
    spotting a moved limb or a merged shade, and a 96px thumbnail hides both. */
@@ -230,15 +254,35 @@ button.icon, a.icon, .btn {
 .pairdeck img { width: 100%; height: 46vh; object-fit: contain;
   image-rendering: pixelated; border-radius: var(--r);
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
+/* one image, as big as the viewport allows: /cuts asks whether a cut runs
+   through a drawing, and that is not visible in a 420px column. */
+.cutdeck { display: flex; justify-content: center; margin: 10px 0; }
+.cutdeck figure { margin: 0; flex: 1 1 0; max-width: 720px; text-align: center; }
+.cutdeck img { width: 100%; height: 56vh; object-fit: contain;
+  image-rendering: pixelated; border-radius: var(--r);
+  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
 .autoline { color: var(--dim); font-size: .88rem; margin: 6px 0 2px; }
 .autoline b { color: var(--warn); }
 #pairwrap { max-width: 1100px; margin: 0 auto; }
+/* "am I done yet", above the deck rather than inside the matrix below it: on a
+   phone the matrix is two screens down, and a target you have to scroll to
+   find is one nobody reads mid-session. */
+.goal { max-width: 1100px; margin: 0 auto 6px; padding: 6px 10px;
+        border-left: 3px solid var(--accent); background: var(--panel2);
+        border-radius: 0 var(--r) var(--r) 0; }
+.goal b { color: var(--warn); }
+/* a bound that has cleared its bar. Only ever on the bound, never on the point
+   estimate: 1.000 of 32 is not a measured class and must not read as one. */
+.tbl td.ok { color: var(--good); font-weight: 700; }
+/* a CI narrow enough to separate the arms it is there to separate */
+.tbl b.okw { color: var(--good); }
 /* the exact test's answer, echoed on the button it points at. A hint, never a
    default: the labels exist to catch it being wrong. */
 .actbar button.hint-auto { border-color: var(--warn); }
 .actbar button.hint-auto b::after { content: ' \2190'; color: var(--warn); }
 @media (max-width: 900px) {
   .pairdeck img { height: 26vh; }
+  .cutdeck img { height: 38vh; }
   #pairwrap .actbar .row:first-child { flex-wrap: wrap; }
   #pairwrap .actbar .row:first-child button { flex: 1 1 46%; }
   /* these sublabels are the definition of the relation, not a key hint, and
@@ -296,7 +340,7 @@ button.icon, a.icon, .btn {
 .tbl td.n { text-align: right; white-space: nowrap; }
 .cloud a { display: inline-block; margin: 0 7px 4px 0; }
 .strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
-.strip img { height: 88px; width: auto; image-rendering: pixelated;
+.strip img { max-height: 88px; width: auto; image-rendering: pixelated;
              background: var(--panel2); border-radius: 4px; }
 .sw { display: inline-block; width: 15px; height: 15px; border: 1px solid #0006;
       vertical-align: middle; }

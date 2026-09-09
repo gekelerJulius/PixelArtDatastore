@@ -11,7 +11,7 @@ import os
 import sqlite3
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from . import db as _db
 
@@ -429,6 +429,31 @@ def unsplit(db, id_):
     db.execute("UPDATE images SET group_id=NULL WHERE id=?", (id_,))
     db.commit()
     return len(cells)
+
+
+def overlay(a, grid, size=900):
+    """The image with the proposed cut drawn on it, one box per cell.
+
+    "Is this a sheet" and "is *this* the cut" are different questions, and only
+    the second one is answerable from a thumbnail - a banner and a strip of
+    frames look identical until the gutters the detector found are drawn where
+    it found them. /cuts asks a person the second question (entry 38).
+
+    Upscaled by an integer factor first, like the gallery thumbnails: at native
+    size a 64px sheet's gutters are one pixel wide and the outline covers the
+    art it is asking about.
+    """
+    im = Image.fromarray(a).convert("RGBA")
+    f = max(1, size // max(im.size))
+    im = im.resize((im.width * f, im.height * f), Image.NEAREST)
+    d = ImageDraw.Draw(im)
+    for y0, y1 in grid[0]:
+        for x0, x1 in grid[1]:
+            # inset by the scale factor so the box sits in the gutter rather
+            # than over the first row of the sprite's own pixels
+            d.rectangle([x0 * f, y0 * f, x1 * f - 1, y1 * f - 1],
+                        outline=(255, 45, 149, 255), width=max(1, f // 2))
+    return im
 
 
 def verdict(db, row, a):

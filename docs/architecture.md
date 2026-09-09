@@ -1,0 +1,243 @@
+# The shape of the thing
+
+[pipeline.md](pipeline.md) says what each stage does and why it sits where it
+does. This file says what depends on what — which is a different graph, and the
+difference is the point: **the stage order is a cost ordering, not a dependency
+ordering**, and three stages write columns that stages above them pend on. That
+is why `pipeline._empty` is a TTL and not invalidation-by-dependency, and it is
+the first thing to know before moving anything.
+
+## 1. The data flow
+
+Boxes are tables and columns; edges are "written by" / "read by". Dashed edges
+are the ones that point *backwards* up the stage list.
+
+```mermaid
+flowchart TD
+    subgraph src[" "]
+      SCRAPE[scrape.py<br/>~10 sources] --> SEEN[(seen)]
+      SCRAPE --> INGEST
+      LOCAL[pad ingest DIR] --> INGEST
+    end
+
+    INGEST[ingest.add<br/>features.py] --> IMG[("images<br/>path, sha256, source, meta<br/>width/height, pixel_scale,<br/>n_colors, palette, phash, dhash")]
+    INGEST -.rejected.-> REJ[(rejects)]
+
+    IMG --> CLEAN[1 clean]
+    CLEAN --> CP[["images.clean_path<br/>native_w/h, true_colors,<br/>true_palette, was_lossy"]]
+
+    CP --> STATS[2 stats]  --> ST[(stats<br/>13 columns)]
+    CP --> SIGN[2b sign]   --> SIG[["images.pix_sha, shape_sha<br/>variant_id -> groups"]]
+    CP --> DITH[2c dither] --> ST
+    CP --> AA[2d aa]       --> ST
+    CP --> EI[3 embed-image] --> EMBI[(emb_image<br/>vec0 1152)]
+
+    EMBI --> SPLIT[4 split<br/>groups.sheetness]
+    CP   --> SPLIT
+    SPLIT --> SH[["images.sheet<br/>meta.sheet_of<br/>group_id -> groups"]]
+    SPLIT ==new image rows==> IMG
+
+    EMBI --> NP[6 notpix] --> ST
+    CP --> F2[7 caption-florence2] --> CAP[(captions<br/>image_id, model, text)]
+    CP --> WD[8 caption-wd-tagger] --> CAP
+
+    EMBI --> ALIGN[9 align]
+    CAP --> ALIGN
+    AT[["images.artist_text"]] --> ALIGN
+    ALIGN --> AL[(align<br/>image_id, source, cos)]
+
+    CAP --> ET[10 embed-text] --> EMBT[(emb_text<br/>vec0 1024)]
+
+    IMG --> FOCUS[11 artist-focus]
+    CAP --> FOCUS
+    FOCUS --> AT
+    AT -.re-pends.-> ALIGN
+
+    AL --> NB[12 neighbours]
+    EMBI --> NB
+    NB --> CAP
+    CAP -.re-pends.-> ALIGN
+    CAP -.re-pends.-> ET
+
+    CAP --> ATTRS[13 attrs]
+    AL --> ATTRS
+    AT --> ATTRS
+    SIG --> ATTRS
+    ATTRS --> CAPM[["captions('merged')"]]
+    ATTRS -.paused.-> FACETS[["images.style, medium,<br/>perspective, time_of_day,<br/>setting, mood, objects,<br/>characters, items, scenery"]]
+
+    classDef cpu fill:#e8f0e8,stroke:#5a7
+    classDef gpu fill:#f0e8e8,stroke:#a57
+    class CLEAN,STATS,SIGN,DITH,AA,SPLIT cpu
+    class EI,NP,F2,WD,ALIGN,ET,FOCUS,NB,ATTRS gpu
+```
+
+**The backward edges are the whole scheduling problem:**
+
+| Edge | Why it exists | What it costs |
+|---|---|---|
+| `split` → new `images` rows | a sheet's cells are first-class images | entry 38 cut 150,664 sprites and re-pended every stage from `clean` down |
+| `artist-focus` (11) → `align` (9) | `artist` is a source `align` scores, written three stages later | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
+| `neighbours` (12) → `align` (9), `embed-text` (10) | it writes a `captions` row | small: 1.7% of the corpus |
+| ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | was the worst of them — the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock, and the TTL stays for the three above |
+
+The only true precondition written down as such is `CLEANED`
+(`clean_path IS NOT NULL`), stated on every GPU stage because the two lanes run
+concurrently. Everything else is enforced by ordering alone.
+
+## 2. Module dependencies
+
+```mermaid
+flowchart LR
+    db[db.py<br/>schema]
+    util[util.py<br/>tmap]
+    feat[features.py]
+    fac[facets.py]
+
+    ing[ingest.py] --> db & feat
+    scr[scrape.py] --> ing & feat & util & db
+    cl[clean.py] --> db & feat & util & emb
+    emb[embed.py] --> db & ing & util & cap
+    cap[caption.py] --> db & ing & util
+    var[variants.py] --> db & util
+    dup[dupes.py] --> ing
+    grp[groups.py] --> db & dup & emb & feat & ing
+    out[outliers.py] --> dup & feat & util
+    np[notpix.py] --> dup & emb
+    al[align.py] --> emb
+    at[attrs.py] --> al & db & util & var
+    nb[neighbors.py] --> al & at & dup & util & pipe
+    ft[finetune.py] --> cap & db & emb & util
+    ver[verify.py] --> al & bench & emb & nb
+    bench[bench.py] --> at & cap & emb & ing
+
+    pipe[pipeline.py] --> cl & emb & cap & al & at & nb & np & grp & out & var & db
+    cli[cli.py] --> pipe & browse & bench & ver & ft & fac
+    br[browse.py] --> pipe & at & al & dup & fac & grp & ing & np & out & var & bench
+    st[status.py] --> pipe & db
+
+    style pipe fill:#ffe,stroke:#a90
+    style br fill:#eef,stroke:#559
+    style cli fill:#eef,stroke:#559
+```
+
+Three layers, and they are clean apart from one edge:
+
+* **Leaves** — `db`, `util`, `features`, `facets` import nothing of ours.
+* **Stage modules** — each owns one stage, exports its own `PENDING` /
+  `UNSCORED` SQL so `pipeline.py` cannot drift from it, and imports only what
+  it reads.
+* **Drivers** — `pipeline`, `cli`, `browse`, `status`.
+
+The one edge that goes the wrong way is **`neighbors.py` → `pipeline.py`** (it
+calls `pipeline._free_vram()`), which makes a stage module import its own
+scheduler. `attrs.unload()` is the same concern reached the other way round.
+VRAM handover is a scheduler concern that leaked into a leaf.
+
+## 3. Where "what is true about this image" is stored
+
+Four different shapes for one idea, and the schema does not know they are one
+idea:
+
+| Shape | Holds | Written by | Read by |
+|---|---|---|---|
+| Wide columns on `images` | `style`, `medium`, `perspective`, `time_of_day`, `setting`, `mood`, `objects`, `characters`, `items`, `scenery` | `attrs.run` — **currently paused** (`attrs.FIELDS_CAPTION`) | `image_facets` view → `image_tags` view → `browse`, search |
+| Wide columns on `stats` | `dither`, `aa`, `notpix`, `noise`, `emb_iso`, `cap_iso` + 12 measurement axes | `outliers.run`, `dither`, `aa`, `notpix` | `/outliers`, `/label` deck ordering |
+| Tall `(image_id, attr, value)` | `attributes` — the human answer key<br/>`image_probes` — what an instrument claims | `/label`, `facets.probe` | `facets._fit`, scoring |
+| Computed, stored nowhere | `facets.measured()` — size, colours, sheet_role, cutout, aspect | — | generator conditioning, `/label` draw |
+
+`facets.py`'s docstring is the design that reconciles them (MEASURED /
+SEEN / SAID, sorted by *instrument*), and § 12d is the measurement that
+condemned the first row: `time_of_day` answered "not applicable" 98% of the
+time, `setting` "no setting" 97%, `medium` "digital painting" 99.1%. The
+columns, the two views built on them, `variants.SHARED`, and the
+`idx_unfaceted` partial index are all still shaped around that first row.
+
+`stats` has the problem `captions` and `align` were explicitly built to avoid.
+Those two are tall — "the sources are data", so a new captioner needs no
+migration. `stats` is wide, so a new axis is an `ALTER TABLE`, a hand-edited
+pending predicate (`s.noise IS NOT NULL OR s.brightness IS NULL`, which names
+the newest column by hand), and a corpus-wide refill.
+
+## 4. Where "these two images are related" is stored
+
+Five encodings of overlapping relations:
+
+| Encoding | Relation | Exact? |
+|---|---|---|
+| `images.pix_sha` / `shape_sha` equality | copy / recolour | yes — an equivalence relation, so families are a `GROUP BY` |
+| `groups(kind, size, rep)` + `images.variant_id` | copy, variant | yes, derived from the above |
+| `groups(kind)` + `images.group_id` | sheet, animation | mixed: sheets from geometry, animations from a cosine band |
+| `images.sheet` (NULL / 0 / −1 / n) | sheet role | geometry + `groups.sheetness` |
+| `meta.$.sheet_of` (JSON, with an expression index) | cell → parent | the parent link, in a blob |
+| `dupes(a, b, method, score, cos)` | near-duplicate | no — § 13: the cosine cannot tell a copy from a recolour from a frame, all at p50 0.98980 |
+| `pair_verdicts(a, b, kind)` — **keyed by path** | human verdict | the ground truth for the above |
+
+`variants` is the newer and provably-correct half; `dupes` is the older
+threshold-based half that § 13 retired as a classifier but that still holds
+~42M rows and three indexes. `pair_verdicts` is keyed by path rather than id on
+purpose (a verdict must survive a retirement and a `pad restore`) — which means
+the corpus has two identifier conventions for the same object.
+
+## 5. The invariants
+
+These are the properties that make the whole thing restartable. Breaking any
+one of them is how the incidents in `measured.md` happened.
+
+1. **Pending is a query, never a queue.** Every stage's "what's left" is SQL
+   over the columns that stage writes, exported from the module that writes
+   them.
+2. **A row that can never succeed must leave the pending set.** `clean_path =
+   path` on an unreadable file, `""` for `artist_text`, `source='none'` in
+   `align`, an all-NULL `stats` row, `""` for `shape_sha`. Every one of these
+   is a "failed, and done" sentinel, and each was added after a stall.
+3. **Nothing is deleted.** `ingest.retire` → `rejects`, reversible by
+   `pad restore`. `retire-captions` for captions written from pixels that no
+   longer exist.
+4. **Transactions are per row or per small batch.** Four writers share one
+   SQLite file (scraper, both lanes, browser).
+5. **A facet is never copied onto a family member.** Inheritance is the
+   `image_facets` view, so `images.style` keeps meaning "what attrs computed
+   for *this* image" and a family split is a no-op.
+6. **DDL is a separate step.** `connect()` refuses a stale store
+   (`db.StaleSchema`) rather than migrating it, because `CREATE INDEX` over
+   694k rows is minutes of exclusive lock and it killed two long passes.
+
+## 6. What each stage costs, corpus-wide
+
+At 1,180,230 images (2026-09-09). Rates from `measured.md`.
+
+| Stage | Rate | One full pass | Necessary because |
+|---|---|---|---|
+| `clean` | ~50% of wall | continuous | everything downstream would measure the JPEG damage |
+| `sign` | 1.0ms | ~20 min | one 0.96s `attrs` call saved per recolour; 26.6% of the corpus |
+| `dither` | 8.6ms | ~2.8 h | ships as the `dither` SEEN answer |
+| `aa` | 9.6ms (137/s in lane) | ~2.4 h | ships as the `edges` SEEN answer |
+| `embed-image` | 61.5 img/s | ~5.3 h | `notpix`, `dupes`, `split`, `align`, `neighbours`, outliers, every probe |
+| `split` | — | — | a sheet is provenance, a cell is a training unit |
+| `notpix` | ~250/s | ~1.3 h | ranks a fresh scrape for review |
+| `caption-florence2` | 145ms | ~48 h | the only captioner most of the corpus has |
+| `caption-wd-tagger` | 16ms | ~5.3 h | the opinion that can say nothing |
+| `align` | 248 img/s | ~1.3 h | the only referee for confident invention |
+| `embed-text` | 87 rows/s | ~3.8 h | text search, `stats.cap_iso` |
+| `artist-focus` | 1 call / distinct text | ~1 day | writes the slot `attrs` trusts most |
+| `neighbours` | 1.7% of rows | small | +0.078 subject accuracy where nothing else is grounded |
+| `attrs` | 119 calls/min | **~2 days on what pends** | the reconciled description |
+
+Retired 2026-09-09, both for having no consumer proportionate to their cost:
+
+| Stage | Rate | One full pass | Why it went |
+|---|---|---|---|
+| `embed-naflex` | ~61 img/s | ~5.3 h a pass | nothing downstream read it; `/similar` repointed to `emb_image` |
+| `caption-joycaption` | ~5s | ~68 days | never finished; now `pad caption joycaption --untitled-first` |
+
+## 7. Reading order for a change
+
+* Changing a **stage's position** → this file § 1, then pipeline.md.
+* Adding a **column** → db.py's `SCHEMA` *and* `ADDED_COLUMNS`, then
+  `pad migrate` with the pipeline stopped, then `EXPLAIN QUERY PLAN` over every
+  query the column introduces.
+* Adding an **attribute** → `facets.ASKED`, and § 3 above for which of the four
+  surfaces it belongs on.
+* Adding a **captioner** → `captions` needs no migration; `attrs.DESCRIBERS`,
+  `SMALL_FIRST`/`BIG_FIRST` and `align.UNSCORED` do.

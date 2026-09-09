@@ -5,8 +5,11 @@ rows, so `--redo` can be given a list instead of a class-wide sweep - which
 matters because two of the three classes create cells, and a class-wide sweep
 also re-cuts the 72% of positives that come back the same grid for nothing.
 
-Read-only, no GPU, ~15 minutes of one core beside a running pipeline. Writes a
+Read-only, no GPU, ~8 minutes of one core beside a running pipeline. Writes a
 csv of the flips only: id,old,new (new is a grid "RxC" or "not"/"suspected").
+It defaults into the store beside `prerepair.db` because /cuts reads it: the
+judging queue is this list, and a file under `scratchpad/` is one `rm -rf` from
+the page going empty.
 
     .venv/bin/python -m probes.sheet_dry [prerepair.db] [out.csv]
 """
@@ -20,6 +23,8 @@ from PIL import Image
 from pad import db, groups, util
 from probes.repair_changed import CHANGED
 from probes.sheet_redo import klass
+
+FLIPS = "sheet_flips.csv"    # /cuts reads this; see browse.cut_queue
 
 COLS = "SELECT id, path, clean_path, source, license, meta, sheet FROM images WHERE id=?"
 
@@ -65,4 +70,4 @@ def main(old, out):
 
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else str(db.STORE / "prerepair.db"),
-         sys.argv[2] if len(sys.argv) > 2 else "sheet_flips.csv")
+         sys.argv[2] if len(sys.argv) > 2 else str(db.STORE / FLIPS))

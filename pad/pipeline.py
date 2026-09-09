@@ -285,8 +285,17 @@ def _drain(gen, tolerate=8):
 # `artist_text IS NULL` alone, so once the backlog thins it would spend LLM
 # calls distilling rows that have no caption yet - rows `attrs` will not read -
 # while the pending count this stage is scheduled on stayed where it was.
-FOCUS_READY = ("style IS NULL AND EXISTS"
-               " (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
+#
+# "attrs has not answered this row" is the merged caption, not `style`. It was
+# `style IS NULL` until attrs' facet half was paused (attrs.FIELDS_CAPTION):
+# the stage stopped writing that column outside `--facets`, so the gate went
+# from excluding every answered row to excluding **3,245 of 404,763** of them
+# (2026-09-09) and focus was distilling text for rows the merge had already
+# read. Exactly the drift the paragraph above describes, and the same fix the
+# `attrs` pending clause took - both stages now test the column attrs writes.
+FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
+               "             AND c.model = 'merged')"
+               " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
 
 
 def _focus(db, n):
@@ -360,15 +369,18 @@ STAGES = [
     ("split", CPU,
      "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
      " AND " + SPLIT_READY, _split),
-    # a second image vector, behind the first: SigLIP2-NaFlex reads the sprite
-    # at its own aspect ratio and retrieves the right thing measurably more
-    # often (see pad/bench.py). It is the vector `pad search` matches on;
-    # emb_image stays because notpix, dupes and the outlier scores are built
-    # on it and it is already computed for the whole corpus.
-    ("embed-naflex", GPU,
-     "SELECT id FROM images WHERE clean_path IS NOT NULL"
-     " AND id NOT IN (SELECT image_id FROM emb_naflex)",
-     _embed("naflex")),
+    # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
+    # does retrieve better (pad/bench.py) but nothing downstream reads it:
+    # notpix, dupes, split, align, neighbours, the outlier scores and every
+    # probe are all on `emb_image`, `pad search` already defaulted to
+    # `emb_image`, and browse's /similar was the only caller left - repointed.
+    # So it was a full second encoder pass over 1.18M images, ~5.3h and 5.4GB
+    # of vec0, re-run in its entirety after every re-clean and re-split (entry
+    # 34 re-pended 216,887 rows on it; entry 38 another 150,664), to serve one
+    # view that `emb_image` serves. The vectors already written are kept -
+    # nothing here deletes a measurement - and `--on emb_naflex` still answers
+    # for the rows that have one. `IMAGE_MODELS["naflex"]` stays, so a bench
+    # can still score it. Re-add this entry if a consumer appears.
     # cheap: one text-tower load, then a dot product per image against vectors
     # embed-image has already computed. Sits right behind it so a fresh scrape
     # is ranked for not-pixel-art review as soon as it is embedded.
@@ -436,16 +448,18 @@ STAGES = [
      " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
      + variants.not_inherited(),
      _attrs),
-    # the ensemble's second opinion, and the last thing the pipeline does. At
-    # ~5s an image it will not finish a corpus of this size and is not meant to:
-    # it is a sampled second opinion over whatever the cheap stages have already
-    # covered, taken untitled-first. `pad bench caption` picked it over
-    # qwen3-vl:8b, which was twice the cost and scored worse on every eval set.
-    ("caption-joycaption", GPU,
-     "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model ="
-     " 'joycaption')",
-     _caption("joycaption", UNTITLED_FIRST)),
+    # `caption-joycaption` was here, last, and it is retired as a *stage*. At
+    # ~5s an image it held 1,036,009 rows it was never going to finish (68
+    # days), so it was a sampled pass wearing a stage's clothes - and being the
+    # last stage while writing a `captions` row made it the one edge that
+    # forced EMPTY_TTL to be a clock instead of invalidation by dependency: it
+    # feeds `align`, `embed-text` and `attrs`, all of which are above it. Its
+    # own successor is already measured - the same weights through llama.cpp at
+    # Q8 are 25x faster and score above it (docs/measured.md § 2c), which is
+    # what `pad caption joycaption --limit n` (or a qwen3-vl pass) is for. The
+    # captions it wrote are kept and `attrs.DESCRIBERS` still ranks them.
+    # Run it deliberately, on a sample, with UNTITLED_FIRST:
+    #   pad caption joycaption --limit 5000 --untitled-first
 ]
 LANES = (CPU, GPU)
 

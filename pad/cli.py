@@ -322,11 +322,20 @@ def add_caption(p):
                         " Takes the epoch cutoff it resumes on: rows captioned"
                         " after it are already done. Bare --redo prints the one"
                         " it chose - pass that back to resume the same pass.")
+    # what the retired caption-joycaption stage ordered by, and the reason a
+    # heavy captioner is worth running at all on a corpus it cannot finish: an
+    # image whose source gave it a title already has the one description that
+    # outranks every model (attrs.PROMPT). Spend the 5s calls on the rest.
+    p.add_argument("--untitled-first", action="store_true",
+                   help="images whose source gave no title or description"
+                        " first - for a sampled pass with a captioner that"
+                        " will not finish the corpus")
 
 
 def cmd_caption(db, args):
     """Run a captioner over images that lack one."""
     from . import caption
+    from .pipeline import UNTITLED_FIRST
 
     redo = args.redo
     if redo == -1.0:
@@ -336,7 +345,8 @@ def cmd_caption(db, args):
               flush=True)
     for n, (path, text) in enumerate(
             caption.run(db, args.backend, args.limit, args.where,
-                        redo=redo), 1):
+                        redo=redo,
+                        order=UNTITLED_FIRST if args.untitled_first else "i.id"), 1):
         if n % 25 == 0 or n == 1:
             print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
     print("done")
@@ -801,8 +811,10 @@ def cmd_run(db, args):
     """Run the priority pipeline: cheap stages first. See docs/pipeline.md."""
     from . import pipeline
 
-    for name, n in pipeline.pending(db):
-        print(f"  pending {name:20} {n}")
+    # No startup census here. It is a banner nobody acts on, `./status.py` prints
+    # the same counts on demand, and it is fifteen full scans standing between a
+    # restart and the first chunk: 19.6s when the WAL is healthy and 986s when it
+    # is not, which is how a restart came to look like a hang.
     busy = not args.ignore_busy
     if args.once or args.serial:
         for name, n in pipeline.loop(db, args.chunk, once=args.once,

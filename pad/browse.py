@@ -32,11 +32,13 @@ reimplement and a server-side one (matplotlib) would mean rendering, caching
 and serving PNGs of things that want a tooltip. Offline, every panel still
 renders its numbers and only the canvases stay blank.
 """
+import collections
 import contextlib
 import html
 import io
 import itertools
 import json
+import math
 import os
 import time
 import urllib.parse
@@ -54,9 +56,14 @@ from . import outliers as out
 from . import variants
 from .align import GATE
 from .dupes import VETO
+from .groups import MIN_STRONG_CELLS as CUT_WEAK
 
 PAGE = 60
-THUMB = 160
+# The gallery justifies its rows to --row (app.css), so what is served has to
+# cover what a row can stretch a cell to - at 96 the sprites were being blown
+# up past their own pixels by the layout itself.
+THUMB = 384         # gallery ceiling: a 1600px sheet is served at 384
+THUMB_MIN = 160     # gallery floor: a 24px sprite is served at 168 (7x)
 MANUAL = "manual_review"   # the reason a human click writes to `rejects`
 
 # ids rejected in this process. The score matrix is a 4-second corpus-wide
@@ -108,7 +115,8 @@ def pagerbar(path, args, page, more):
 # switch rather than a second tab, so this list is the whole app.
 VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
          ("/pairs", "pairs"), ("/labels", "labels"), ("/groups", "sheets"),
-         ("/dupes", "dupes"), ("/outliers", "outliers"), ("/rejects", "rejects"))
+         ("/cuts", "cuts"), ("/dupes", "dupes"), ("/outliers", "outliers"),
+         ("/rejects", "rejects"))
 
 
 def nav(here="", args=None):
@@ -196,6 +204,25 @@ def rej_button(id_):
     return f'<button class="rej" data-id="{int(id_)}">reject</button>'
 
 
+def ar(w, h):
+    """A cell's aspect ratio, which is what justifies the gallery's rows
+    (app.css `--ar`). Clamped, because one 4000x8 strip on the page would
+    otherwise take a whole row to itself and shrink everything else.
+    """
+    return f' style="--ar:{min(max(w / h, .3), 3.5):.3f}"' if w and h else ""
+
+
+@lru_cache(maxsize=8192)
+def imgsize(path):
+    """`rejects` stores no dimensions and the rows are justified by ratio.
+    PIL stops at the header, so 60 of these per page is a few milliseconds."""
+    try:
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return (0, 0)
+
+
 # Every write this server does, on a connection that cannot outlive the
 # request. In WAL an open write transaction *is* the writer lock, and a handler
 # that raised between its first UPDATE and its commit left one held on a
@@ -226,11 +253,18 @@ def q(sql, args=()):
     return dbmod.connect().execute(sql, args).fetchall()
 
 
+# `floor` is why the galleries are readable: half this corpus is 24px, and at
+# native size in a 132px cell that is a speck. Upscaled by an *integer* factor
+# only - 24 -> 96 is the artwork, 24 -> 132 is mush - and the browser is then
+# only ever scaling down, so every grid keeps the file's own aspect ratio.
 @lru_cache(maxsize=4096)
-def thumb(path, size):
+def thumb(path, size, floor=0):
     try:
         with Image.open(path) as im:
             im = im.convert("RGBA")
+            if floor and 0 < max(im.size) < floor:
+                f = -(-floor // max(im.size))
+                im = im.resize((im.width * f, im.height * f), Image.NEAREST)
             im.thumbnail((size, size), Image.NEAREST)   # pixel art: never smooth
             buf = io.BytesIO()
             im.save(buf, "PNG")
@@ -294,17 +328,22 @@ def outlier_view(args):
     page = int((args.get("p") or ["0"])[0])
     chunk = order[page * PAGE:(page + 1) * PAGE]
 
+    dims = {r[0]: (r[1], r[2]) for r in (q(
+        "SELECT id, width, height FROM images WHERE id IN"
+        f" ({','.join('?' * len(chunk))})", [int(ids[i]) for i in chunk])
+        if len(chunk) else [])}
     cells = []
     for i in chunk:
         top = hot_axes(z[i], names, 3)
         tip = "; ".join(f"{n} z={v:+.1f}" for n, v in top)
         cells.append(
-            f'<div class="cell"><a href="/i/{ids[i]}" target="_blank">'
-            f'<img loading="lazy" src="/t/{ids[i]}"></a>'
+            f'<div class="cell"{ar(*dims.get(int(ids[i]), (0, 0)))}>'
+            f'<a href="/i/{ids[i]}" target="_blank">'
+            f'<img loading="lazy" src="/t/{ids[i]}"></a><div class="ov">'
             f'<div class="meta"><span class="z">{rank[i]:.1f}</span>'
             f'{rej_button(ids[i])}</div>'
             f'<div class="meta" title="{e(tip)}"><span>'
-            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div>')
+            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div></div>')
 
     more = (page + 1) * PAGE < keep.sum()
     legend = "".join(
@@ -512,10 +551,11 @@ def search(args):
 def index(args):
     rows, n, page, term = search(args)
     cells = "".join(
-        f'<div class="cell"><a href="/i/{r["id"]}" target="_blank">'
-        f'<img loading="lazy" src="/t/{r["id"]}"></a>'
+        f'<div class="cell"{ar(r["width"], r["height"])}>'
+        f'<a href="/i/{r["id"]}" target="_blank">'
+        f'<img loading="lazy" src="/t/{r["id"]}"></a><div class="ov">'
         f'<div class="meta" title="{e(r["source"])}"><span>{r["width"]}x'
-        f'{r["height"]} {r["n_colors"]}c</span>{rej_button(r["id"])}</div></div>'
+        f'{r["height"]} {r["n_colors"]}c</span>{rej_button(r["id"])}</div></div></div>'
         for r in rows)
     more = (page + 1) * PAGE < n
 
@@ -572,10 +612,10 @@ def rejects(args):
     by = q(f"SELECT {KIND}, count(*) FROM rejects GROUP BY 1 ORDER BY 2 DESC")
     kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
-        f'<div class="cell"><img loading="lazy"'
-        f' src="/r?path={urllib.parse.quote(r["path"])}">'
+        f'<div class="cell"{ar(*imgsize(r["path"]))}><img loading="lazy"'
+        f' src="/r?path={urllib.parse.quote(r["path"])}"><div class="ov">'
         f'<div class="meta" title="{e(r["path"])}"><span>{e(r["reason"])[:40]}'
-        "</span></div></div>" for r in rows)
+        "</span></div></div></div>" for r in rows)
     bar = f"""<form class="filters">
 {sel("reason", kinds, reason, "rejected because")}
 <button class="btn">apply</button>
@@ -699,8 +739,8 @@ class H(BaseHTTPRequestHandler):
         try:
             # every id-taking route validates its id here: /i, /t and /i/abc
             # used to raise out of the handler and be reported as a 500
-            if parts[0] in ("t", "f", "i", "similar") and not (
-                    len(parts) > 1 and parts[1].isdigit()):
+            if parts[0] in ("t", "f", "i", "similar", "cut") and not (
+                    len(parts) > 1 and parts[1].split(".")[0].isdigit()):
                 return self.send_error(404)
             if args.get("refresh"):
                 clear_caches()
@@ -725,13 +765,30 @@ class H(BaseHTTPRequestHandler):
             if parts[0] == "pairs" and len(parts) > 1:
                 if parts[1] == "queue.json":
                     skip = set((args.get("skip") or [""])[0].split("~")) - {""}
-                    items = pair_items(int((args.get("n") or ["8"])[0]), skip)
+                    draw = ("uniform" if (args.get("draw") or [""])[0] == "uniform"
+                            else "boundary")
+                    items = pair_items(int((args.get("n") or ["8"])[0]), skip, draw)
                     for it in items:      # the urls, so the page never builds one
                         it["srca"] = pair_src(it, "a")
                         it["srcb"] = pair_src(it, "b")
                     return self._send(json.dumps(items).encode(), "application/json")
                 return self._send(json.dumps(pair_stats()).encode(),
                                   "application/json")
+            if parts[0] == "cuts" and len(parts) > 1:
+                mode = "regrid" if (args.get("q") or [""])[0] == "regrid" else "new"
+                if parts[1] == "queue.json":
+                    skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                    return self._send(json.dumps(cut_items(
+                        int((args.get("n") or ["6"])[0]), skip, mode)).encode(),
+                        "application/json")
+                return self._send(json.dumps(
+                    cut_stats() if mode == "new" else regrid_stats()).encode(),
+                    "application/json")
+            if parts[0] in ("cut", "cutdisk") and parts[1].split(".")[0].isdigit():
+                blob = (cut_png if parts[0] == "cut" else cutdisk_png)(
+                    int(parts[1].split(".")[0]))
+                return (self._send(blob, "image/png") if blob
+                        else self.send_error(404))
             if parts[:2] == ["dupes", "calibration.json"]:
                 return self._send(json.dumps(dupe_calibration()).encode(),
                                   "application/json")
@@ -745,7 +802,8 @@ class H(BaseHTTPRequestHandler):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
                 row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
                         (int(parts[1]),))
-                blob = thumb(row[0][0], THUMB if parts[0] == "t" else 1024) if row else None
+                blob = (thumb(row[0][0], THUMB, THUMB_MIN) if parts[0] == "t"
+                        else thumb(row[0][0], 1024)) if row else None
                 if not blob:
                     return self.send_error(404)
                 return self._send(blob, "image/png")
@@ -755,18 +813,20 @@ class H(BaseHTTPRequestHandler):
                 path = (args.get("path") or [""])[0]
                 if not q("SELECT 1 FROM rejects WHERE path=?", (path,)):
                     return self.send_error(404)
-                blob = thumb(path, int((args.get("size") or [THUMB])[0]))
+                size = int((args.get("size") or [THUMB])[0])
+                blob = thumb(path, size, min(THUMB_MIN, size))
                 return self._send(blob, "image/png") if blob else self.send_error(404)
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
-                                "rejects", "dupes", "pairs", "i", "static"):
+                                "rejects", "dupes", "pairs", "cuts", "i", "static"):
                 return self.send_error(404)
             body = (label_view(mode_of((args.get("q") or [""])[0]),
                                (args.get("focus") or [""])[0],
                                (args.get("until") or [""])[0])
                     if parts[0] == "label" else
                     pairs_view(args) if parts[0] == "pairs" else
+                    cuts_view(args) if parts[0] == "cuts" else
                     outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
@@ -786,6 +846,13 @@ class H(BaseHTTPRequestHandler):
             try:
                 (label_save(body) if u.path.endswith("save")
                  else label_undo(int(body["id"]), body.get("models")))
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok", "text/plain")
+        if u.path == "/cuts/save":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            try:
+                cut_save(body)
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
@@ -812,10 +879,15 @@ class H(BaseHTTPRequestHandler):
         # `skip` do not change while a session is committing - so a cached
         # response hands back the deck that was just judged, and the reviewer
         # sees the same few images over and over however correct the server is.
-        # Files are exempt: /f/<id> and the thumbnails are immutable by name
-        # and are the only thing here worth caching.
-        if ctype.startswith(("text/html", "application/json")):
-            self.send_header("Cache-Control", "no-store")
+        # `no-cache` for the images rather than `no-store`: the bytes behind
+        # /t/<id> are *not* immutable by name - they move whenever THUMB_MIN or
+        # the clean lane does - and a stale grid reads exactly like a change
+        # that did not work, which is the same trap ./restart-browse.sh exists
+        # for. Revalidating 60 thumbnails off an in-process cache over loopback
+        # is free.
+        self.send_header("Cache-Control",
+                         "no-store" if ctype.startswith(("text/html", "application/json"))
+                         else "no-cache")
         self.end_headers()
         self.wfile.write(blob)
 
@@ -1007,14 +1079,15 @@ def clear_caches():
     global CACHED_AT
     CACHED_AT = time.time()
     for f in (scoring, sample, totals, timeline, pending_counts, palette_top,
-              dash_rows, label_rows, complete_ids):
+              dash_rows, label_rows, complete_ids, cut_queue):
         f.cache_clear()
     thumb.cache_clear()
+    cut_png.cache_clear()
 
 
 @lru_cache(maxsize=1)
 def pending_counts():
-    """pipeline.pending(), so the dashboard can never disagree with `pad run`.
+    """pipeline.pending(), so the dashboard and `./status.py` cannot disagree.
 
     ~11s over this corpus (each stage is a NOT IN over a vec0 table), which is
     why the dashboard fetches it after render instead of blocking on it.
@@ -1094,7 +1167,11 @@ def dash(args):
         kpi("on disk", f'{(t["bytes"] or 0) / 2**30:,.1f} GB'),
         kpi("cleaned", f'{t["cleaned"] / img:.0%}', f'{t["repaired"]:,} repaired'),
         kpi("measured", f'{t["measured"] / img:.0%}'),
-        kpi("embedded", f'{t["emb_naflex"] / img:.0%}', "naflex"),
+        # emb_image, not emb_naflex: the naflex stage is retired, so that count
+        # is frozen and would drift *down* as a share of a growing corpus -
+        # a dashboard reading "embedded 71%" and falling, for an embedder that
+        # is at zero pending. This is the vector the pipeline maintains.
+        kpi("embedded", f'{t["emb_image"] / img:.0%}', "siglip2"),
         kpi("captioned", f'{t["capped"] / img:.0%}', f'{t["caps"]:,} captions'),
         kpi("faceted", f'{t["faceted"] / img:.0%}'),
         kpi("sheets cut", f'{t["groups"]:,}'),
@@ -1490,7 +1567,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
             " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
             "   AND coalesce(st.notpix, 1) < 0.0"
             f"  AND {variants.not_inherited('i')}"
+            # ...minus what this row's group already answers (facets.SETTLED):
+            # under a focus that is `0 < 1 - 1`, which drops the group from the
+            # deck outright. An image of a settled group that carries a *hand*
+            # answer to the settled attribute loses one question early, because
+            # this counts it twice - 44 rows of 248,798, against a second count
+            # subquery in a CTE referenced sixteen times.
             f"  AND coalesce(a.n, 0) < {1 if focus else len(facets.ASKED)}"
+            f"      - ({facets.settled_sql('i.source', focus)})"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
             "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
             f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
@@ -1716,6 +1800,9 @@ def label_details(ids):
             "tags": [t for t in tags if t],
             "medium": r["human_medium"],
             "attrs": attrs_held.get(r["id"], {}),
+            # not merged into `attrs`: a settled answer is the group's, not this
+            # image's, and an explicit worklist entry still gets asked.
+            "settled": facets.settled(r["source"]),
             # what the override asked for about this image, if anything: the
             # card asks that and skips the shuffle over what is missing.
             "task": wl.get(r["id"], []),
@@ -1767,9 +1854,16 @@ def label_save(d):
             held = {r[0] for r in db.execute(
                 "SELECT attr FROM attributes WHERE image_id=?", (id_,))}
             task = worklist().get(id_)
+            # a settled attribute is never asked, so it can never be held:
+            # counting it as outstanding leaves the row out of JUDGED forever
+            # and the cached 400 hands back the same twelve images - the bug the
+            # comments above are about, arriving by a fourth door.
+            src = db.execute("SELECT source FROM images WHERE id=?",
+                             (id_,)).fetchone()
+            need = len(facets.ASKED) - len(facets.settled(src[0] if src else ""))
             done = (all(a in held for a in task) if task
                     else bool(d.get("focus"))
-                    or len(held & set(facets.ASKED)) >= len(facets.ASKED))
+                    or len(held & set(facets.ASKED)) >= need)
             JUDGED.add(id_) if done else JUDGED.discard(id_)
             return True
         if d.get("mode") == "notpix":
@@ -1864,6 +1958,13 @@ def label_undo(id_, models=None):
     return True
 
 
+# Entry 14's bar: the ruler is the limiting instrument at +/-0.035, which is the
+# size of every difference this backlog argues about, and +/-0.022 is what
+# roughly 2,000 verdicts buys. Read here rather than left to arithmetic on the
+# page, because "how many more" is the only question a labelling session asks.
+CI_TARGET = 0.022
+
+
 def label_stats(focus=None, until=""):
     """The live tally: per-model human accuracy, and how much ruler exists.
 
@@ -1882,7 +1983,15 @@ def label_stats(focus=None, until=""):
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
                 "SELECT attr, value, count(*) FROM attributes"
                 " GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
-            "models": [{"model": m, "acc": a, "ci": c, "n": k}
+            # `left` is entry 14's "am I done yet", the same question /pairs
+            # answers for its proved relations: at a fixed accuracy a Wald half-
+            # width falls as 1/sqrt(n), so reaching CI_TARGET costs
+            # n*(ci/target)^2 verdicts *of this model*. An estimate, and the
+            # only kind available - the accuracy it is computed at is itself
+            # what is being measured.
+            "target": CI_TARGET,
+            "models": [{"model": m, "acc": a, "ci": c, "n": k,
+                        "left": max(0, math.ceil(k * (c / CI_TARGET) ** 2) - k)}
                        for m, a, c, k in bench.verdicts(db)],
             # entry 13's whole point: the precision of the notpix ranking at
             # each candidate cutoff, updating as the queue is worked.
@@ -1953,13 +2062,15 @@ function questions(it) {
   // met mid-session the server drops the focus and starts sending joint-draw
   // rows, and a card asking a question this image already answered is a card
   // with nothing on it.
-  if (QMODE === 'attrs' && FOCUS && !(FOCUS in it.attrs))
+  if (QMODE === 'attrs' && FOCUS && !(FOCUS in it.attrs)
+      && !it.settled.includes(FOCUS))
     return [{ it: it, kind: 'attr', attr: FOCUS }];
   // one card per attribute this image has no answer for. Shuffled so a session
   // is not four passes of the same question - the eye calibrates to a repeated
   // question and starts answering the last card rather than this image.
   if (QMODE === 'attrs')
-    return shuffle(Object.keys(ASKED).filter(a => !(a in it.attrs)))
+    return shuffle(Object.keys(ASKED)
+                     .filter(a => !(a in it.attrs) && !it.settled.includes(a)))
              .map(a => ({ it: it, kind: 'attr', attr: a }));
   // the tags deck asks tags and nothing else: it is a different draw from the
   // subject ruler (no three-caption requirement), so a caption verdict
@@ -2165,8 +2276,13 @@ async function tally() {
   $('#tally').innerHTML = (QMODE === 'notpix'
     ? s.notpix.map(p => row('cutoff ' + p.at.toFixed(3),
         p.prec === null ? '–' : p.prec.toFixed(3) + ' precision', p.neg + '/' + p.n))
+    // the CI, and what closing it to CI_TARGET costs in cards. A captioner's
+    // accuracy at +/-0.035 cannot separate any two arms this backlog argues
+    // about, so the width is the number to watch and the count is the plan.
     : s.models.map(m => row(m.model, m.acc.toFixed(3) + ' &plusmn; '
-        + m.ci.toFixed(3), 'n=' + m.n))
+        + '<b class="' + (m.ci <= s.target ? 'okw' : '') + '">'
+        + m.ci.toFixed(3) + '</b>',
+        'n=' + m.n + (m.left ? ' <span class="sub">+' + m.left + '</span>' : '')))
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
@@ -2492,6 +2608,16 @@ def label_view(mode="subject", focus="", until=""):
       <p class="hint">Verdicts are per caption, so a captioner's accuracy here
       is measured directly instead of through <code>subject_hit</code>'s word
       match, and caption length cannot buy it a point.</p>
+      <p class="hint">In the table, the bold figure after &plusmn; is the 95%
+      interval's half-width and <code>+n</code> is roughly how many more
+      verdicts <em>of that model</em> it takes to pull that interval in to
+      &plusmn;<b>{CI_TARGET}</b> &mdash; the width at which two captioners can
+      be told apart at all, since every difference this backlog argues about is
+      about the size of the interval today. An estimate: the width falls as
+      1/&radic;n at a fixed accuracy, and the accuracy is the thing being
+      measured. The interval is the exact binomial one rather than Wald, which
+      reports &plusmn;0.000 for a model that went 0 for 3 and made it the
+      best-measured row on the page.</p>
     </details>
     <table id="tally" class="tbl"></table>
   </div>
@@ -2517,9 +2643,19 @@ const UNTIL = {json.dumps(until)};
 PAIR_N = 300
 
 
-@lru_cache(maxsize=1)
-def pair_queue():
-    """[{side, a, b, apath, bpath, cos}] near the boundary, both sides of it."""
+@lru_cache(maxsize=2)
+def pair_queue(draw="boundary"):
+    """[{side, a, b, apath, bpath, cos}] near the boundary, both sides of it.
+
+    `draw="uniform"` is entry 16's audit and a different population: every
+    retirement, sampled evenly, rather than the strongest surviving pairs
+    interleaved with one retirement per keeper. The 12% of retirements that
+    were not duplicates at all (docs/measured.md § 14bk) was measured on the
+    boundary draw, where the threshold is weakest by construction - so it says
+    nothing yet about the pass as a whole, and only this draw can.
+    """
+    if draw == "uniform":
+        return uniform_retirements()
     kept = [{"side": "kept", "a": r[0], "b": r[1], "apath": r[2], "bpath": r[3],
              "cos": r[4]}
             for r in q("SELECT d.a, d.b, coalesce(ia.clean_path, ia.path),"
@@ -2557,14 +2693,59 @@ def pair_queue():
     return out
 
 
-def pair_items(n=8, skip=()):
+def uniform_retirements():
+    """Every retirement, in a fixed permutation. One row per *retired image*,
+    not one per keeper.
+
+    The permutation rather than `ORDER BY random()`: an audit accumulates over
+    days and restarts, and a fresh random draw each time makes the sample the
+    process's, not the corpus's. Multiplying the rowid by a large odd constant
+    is the same trick `/label` and `/cuts` already draw with.
+    """
+    return [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+             "bpath": r[0], "cos": None, "raw": True}
+            for r in q("SELECT r.path, i.id, i.path FROM rejects r JOIN images i"
+                       "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+                       " WHERE r.reason LIKE 'duplicate of %'"
+                       " ORDER BY (r.rowid * 2654435761) % 1000003 LIMIT ?",
+                       (PAIR_N,))]
+
+
+def pair_audit(draw="uniform"):
+    """Entry 16's yardstick over whatever this deck is drawing: how often the
+    retired image was not a copy, and how often it was not a duplicate at all.
+
+    Both with exact intervals, because the number that matters is the *upper*
+    end - 9 different sprites in 83 is a rate whose top end decides whether
+    `pad restore --relation` is a fix or an over-reaction.
+    """
+    from scipy.stats import binomtest
+
+    from . import dupes as dupmod
+
+    keys = {tuple(sorted((it["apath"], it["bpath"])))
+            for it in pair_queue(draw) if it["side"] == "retired"}
+    got = collections.Counter(
+        k for key, k in dupmod.judged(dbmod.connect()).items() if key in keys)
+    n = sum(got[k] for k in dupmod.KINDS)
+    if not n:
+        return {"n": 0, "draw": draw}
+    def ci(k):
+        lo, hi = binomtest(k, n).proportion_ci()
+        return {"k": k, "rate": k / n, "lo": float(lo), "hi": float(hi)}
+    return {"n": n, "draw": draw, "notcopy": ci(n - got["copy"]),
+            "notdupe": ci(got["frame"] + got["different"]),
+            "counts": {k: got[k] for k in dupmod.KINDS}}
+
+
+def pair_items(n=8, skip=(), draw="boundary"):
     """The next `n` pairs to judge, each with what the exact test already says."""
     from . import dupes as dupmod
     from . import variants
 
     db = dbmod.connect()
     done = dupmod.judged(db)
-    queue = pair_queue()
+    queue = pair_queue(draw)
     # `reject both` records no verdict, so `done` cannot hide what it retired -
     # and the queue itself is cached for the life of the process. What it does
     # do is delete the images row, so liveness of the ids is the check: it
@@ -2625,9 +2806,16 @@ def pair_stats():
 
     db = dbmod.connect()
     cells, prec = dupmod.agreement(db)
-    return {"cells": [{"auto": a, "said": k, "n": v} for (a, k), v in cells.items()],
-            "prec": [{"auto": a, "n": n, "prec": pr} for a, (n, pr) in prec.items()],
+    # `low` and `left` are the entry-16 yardstick, not decoration: a class is
+    # measured when its *lower bound* clears BAR, and 32 of 32 reads 1.000 at a
+    # bound of 0.891. `left` is what that costs in cards, so the queue can say
+    # how far it has to go instead of leaving it to be worked out from n.
+    return {"audit": pair_audit(),
+            "cells": [{"auto": a, "said": k, "n": v} for (a, k), v in cells.items()],
+            "prec": [{"auto": a, "n": n, "prec": pr, "low": lo, "left": left}
+                     for a, (n, pr, lo, left) in prec.items()],
             "kinds": list(dupmod.KINDS),
+            "bar": dupmod.BAR,
             "n": sum(v for v in cells.values()),
             "cal": dupe_calibration()}
 
@@ -2641,7 +2829,8 @@ const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('
 
 async function fill() {
   if (Q.length > 2) return;
-  const r = await fetch('/pairs/queue.json?n=8&skip=' + encodeURIComponent(skipped.join('~')));
+  const r = await fetch('/pairs/queue.json?draw=' + DRAW + '&n=8&skip='
+    + encodeURIComponent(skipped.join('~')));
   const got = await r.json();
   const have = new Set(Q.map(i => i.key));
   Q.push(...got.filter(i => !have.has(i.key)));
@@ -2689,13 +2878,49 @@ async function tally() {
   const cell = {};
   s.cells.forEach(c => cell[c.auto + '|' + c.said] = c.n);
   const head = '<tr><th>the test said</th>'
-    + s.kinds.map(k => '<th>' + k + '</th>').join('') + '<th>agrees</th></tr>';
+    + s.kinds.map(k => '<th>' + k + '</th>').join('')
+    + '<th>agrees</th><th>at worst</th><th>cards left</th></tr>';
   $('#matrix').innerHTML = head + s.prec.map(p =>
     '<tr><td>' + esc(p.auto) + '</td>'
     + s.kinds.map(k => '<td class="n">' + (cell[p.auto + '|' + k] || '') + '</td>').join('')
     + '<td class="n">' + (p.prec === null ? '–' : p.prec.toFixed(3))
-    + ' <span class="sub">n=' + p.n + '</span></td></tr>').join('');
+    + ' <span class="sub">n=' + p.n + '</span></td>'
+    // the bound is the number the bar is read off, so it is the one that
+    // carries the state: `ok` once the class is measured, plain while it is not
+    + '<td class="n' + (p.low !== null && p.low >= s.bar ? ' ok' : '') + '">'
+    + (p.low === null ? '–' : p.low.toFixed(3)) + '</td>'
+    + '<td class="n">' + (p.left === null ? '–'
+        : p.left === 0 ? 'done' : p.left) + '</td></tr>').join('');
+  // "am I done yet", above the deck, for the classes that can be wrong. A
+  // reviewer should not have to open the matrix and do a binomial in their head
+  // to find out whether this session is worth another ten minutes. Every
+  // unproved class, not the worst one: the deck serves whatever comes next and
+  // a reviewer cannot pick a relation, so naming only one is a target nobody
+  // can aim at - and it would always be whichever class is rarest.
+  const todo = s.prec.filter(p => p.left !== null && p.left > 0)
+                     .sort((a, b) => a.left - b.left);
+  $('#goal').innerHTML = todo.length
+    ? 'to prove ' + s.bar + ': ' + todo.map(p => esc(p.auto) + ' <b>+'
+        + p.left + '</b> <span class="sub">(' + p.low.toFixed(3) + ' now)</span>'
+      ).join(' \u00b7 ')
+    : (s.prec.some(p => p.left === 0)
+        ? 'every proved relation clears ' + s.bar
+        : 'no proved relation judged yet');
   $('#calnote').innerHTML = s.cal.note || '';
+  // entry 16's own number, on the uniform draw only: the boundary deck is a
+  // sample of where the threshold is weakest and quoting a corpus-wide rate
+  // off it is the mistake this second draw exists to avoid
+  const a = s.audit;
+  $('#audit').innerHTML = DRAW !== 'uniform' ? '' : (a.n < 20
+    ? 'the audit needs about 80 cards for a rate as tight as the boundary one: '
+      + '<b>' + a.n + '</b> so far'
+    : 'of ' + a.n + ' uniformly drawn retirements, <b>'
+      + (100 * a.notcopy.rate).toFixed(0) + '%</b> not a copy ['
+      + (100 * a.notcopy.lo).toFixed(0) + ', ' + (100 * a.notcopy.hi).toFixed(0)
+      + '] and <b>' + (100 * a.notdupe.rate).toFixed(0)
+      + '%</b> not a duplicate at all [' + (100 * a.notdupe.lo).toFixed(0) + ', '
+      + (100 * a.notdupe.hi).toFixed(0) + '] &mdash; against 17% and 12% at the '
+      + 'boundary (§ 14bk)');
 }
 
 async function rejectBoth() {
@@ -2747,12 +2972,24 @@ def pairs_view(args):
         f'<button data-kind="{k}" class="big"><b>{k}</b>'
         f"<small>{e(face)} &middot; {key}</small></button>"
         for k, key, face, _ in PAIR_ACTIONS)
+    draw = "uniform" if (args.get("draw") or [""])[0] == "uniform" else "boundary"
+    # the switch, not a url to know about: `?draw=` fails
+    # tests/test_browse_reachable.py without it, which is the rule
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
+        for k, u, n in (("boundary", "/pairs", "at the boundary"),
+                        ("uniform", "/pairs?draw=uniform", "audit: any retirement")))
+    ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
+           "sample of the ones already retired" if draw == "boundary" else
+           "retirements drawn evenly from the whole pass, not from the "
+           "boundary - entry 16's audit")
     body = f"""<div class="filters">
-  <span class="f"><span>queue</span><span class="sub">the {PAIR_N} strongest
-  pairs still standing, interleaved with a sample of the ones already
-  retired</span></span>
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
   <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
 </div>
+<div class="goal"><span id="audit" class="sub"></span></div>
+<div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
 <div id="pairwrap">
   <div class="pairdeck">
     <figure><img id="ia"><figcaption class="sub">left</figcaption></figure>
@@ -2772,6 +3009,15 @@ def pairs_view(args):
   anything off the diagonal there is a bug rather than a difference of
   opinion. <code>undecided</code> is the half no test can reach &mdash; that
   row is the measurement, and it is the only one labels can supply.</p>
+  <p class="hint"><b>at worst</b> is the 95% lower bound on that precision and
+  it is the column the bar is read off: a class is measured when it clears
+  <b>0.98</b>, and 32 of 32 is a point estimate of 1.000 with a bound of 0.891.
+  <b>cards left</b> is what closing that gap costs in cards if none of them
+  disagrees &mdash; 183 from nothing, because the bound on a clean run is
+  0.025<sup>1/n</sup> and nothing else. A class that has already missed shows a
+  larger number, and there the misses are the thing to read rather than a count
+  to label past. <code>recolour-merged</code> is a recolour whose colour map
+  merged two shades, so answering <b>recolour</b> agrees with it.</p>
   <div class="scroll"><table class="tbl" id="matrix"></table></div>
   <p class="note" id="calnote"></p>
   <p class="hint">Only <b>copy</b> counts as a duplicate for the cosine
@@ -2784,8 +3030,493 @@ def pairs_view(args):
   both images go to <code>rejects</code> under <code>manual_review</code>,
   which <code>pad restore</code> reverses.</p>
 </details>
-<script>{PAIR_JS}</script>"""
+<script>const DRAW = {json.dumps(draw)};{PAIR_JS}</script>"""
     return shell("pad pairs", "/pairs", body, args, cls="label")
+
+
+# --------------------------------------------------------------------- /cuts
+#
+# Entry 38. The re-clean changed `images.sheet` in all three directions, and
+# the flips *to* sheet are the half that cuts artworks into cells. The flip
+# rate is measured to a tenth of a point (docs/measured.md § 14bp) and says
+# nothing at all about whether a flip is *right*: 36% of the new sheets in the
+# negatives group are `_weak` lattices passed on a 0.02 sheetness margin, which
+# is banner, comic strip and poster-collage shape. This asks a person, one
+# image at a time, with the cut drawn where the detector found it.
+#
+# No pass is booked off this page. It writes an answer key and reports the
+# precision with its exact lower bound; the bound times the group size is the
+# number the decision is actually made on - how many artworks a booked pass
+# would cut up.
+
+CUT_ATTR = "sheet_cut"      # in `attributes`: the human answer key, no new DDL
+# id, then what the detector proposed. Written by probes/sheet_dry.py, which
+# defaults it into the store for exactly this reason.
+CUT_FLIPS = "sheet_flips.csv"
+# `grid` is not a shade of the other two. A sheet cut on the wrong lattice
+# costs junk cells - two sprites in one, or one sprite in four - and a drawing
+# cut at all costs the drawing; the pass is booked on the second number, so
+# folding them together would hide the one that decides it. #2122786 is the
+# case: really a sheet, proposed 6x13, cells holding more than one element.
+CUT_ACTIONS = [
+    ("sheet", "y", "a sheet, and this is the cut", "yes"),
+    ("grid", "b", "a sheet, but not this grid", ""),
+    ("art", "n", "one artwork: do not cut", "no"),
+    ("unclear", "u", "cannot tell from this", ""),
+]
+
+
+# Entry 38's remainder, asked on the same page because it is the same eye and
+# the same key: 388 of the 1,245 surviving sheets propose a *different* grid
+# than the one on disk, and ~163 of those are `dims()`' floor rather than a
+# real disagreement (docs/measured.md § 14br). A re-cut retires its cells'
+# captions, vectors and attrs and remakes them, so a re-cut onto the grid that
+# is already there is pure waste - which is why this question is two grids side
+# by side and not one, and why it is a separate attr and a separate queue.
+REGRID_ATTR = "sheet_regrid"
+REGRID_FILE = "sheet_regrid.csv"     # written by probes/sheet_regrid.py
+REGRID_ACTIONS = [
+    ("recut", "r", "the proposed cut is better", "yes"),
+    ("keep", "k", "the cut on disk is as good or better", "no"),
+    ("unclear", "u", "cannot tell from this", ""),
+]
+@lru_cache(maxsize=1)
+def regrid_queue():
+    """The surviving sheets whose repaired pixels propose a different grid.
+
+    Same shape as `cut_queue`, and `disk` instead of `was`: the question is not
+    "is this a sheet" (it is, and it is already cut) but "is the proposed cut
+    better than the one that exists".
+    """
+    path = dbmod.STORE / REGRID_FILE
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines()[1:]:
+        id_, disk, new = line.strip().split(",")
+        r, c = (int(x) for x in new.split("x"))
+        out.append({"id": int(id_), "disk": disk, "grid": new, "cells": r * c,
+                    "weak": min(r, c) == 1 or r * c < CUT_WEAK})
+    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    return out
+
+
+@lru_cache(maxsize=1)
+def cut_queue():
+    """The proposed cuts, hash-ordered: [{id, was, grid, cells}].
+
+    Only the flips *to* a grid. A flip the other way creates nothing and is
+    already applied (§ 14bp), so asking about it would spend the reviewer's
+    hour on the half of the entry that was never in doubt.
+    """
+    path = dbmod.STORE / CUT_FLIPS
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines()[1:]:
+        id_, was, new = line.strip().split(",")
+        if "x" not in new:
+            continue
+        r, c = (int(x) for x in new.split("x"))
+        out.append({"id": int(id_), "was": was, "grid": new, "cells": r * c,
+                    # the shape the detector is known to still get wrong, and
+                    # the reason this page exists rather than a booked pass
+                    "weak": min(r, c) == 1 or r * c < CUT_WEAK})
+    # the same deterministic hash order /label draws in: straight down the csv
+    # is id order, which is upload order, which is one scrape at a time.
+    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    return out
+
+
+def cut_items(n=6, skip=(), mode="new"):
+    """The next `n` proposals with no answer yet, and what to show for each."""
+    from . import groups
+
+    db = dbmod.connect()
+    attr = CUT_ATTR if mode == "new" else REGRID_ATTR
+    done = {r[0] for r in db.execute(
+        "SELECT image_id FROM attributes WHERE attr=?", (attr,))}
+    out = []
+    for it in (cut_queue() if mode == "new" else regrid_queue()):
+        if it["id"] in done or it["id"] in skip:
+            continue
+        row = db.execute("SELECT id, source, native_w, native_h, clean_path"
+                         " FROM images WHERE id=?", (it["id"],)).fetchone()
+        if not row or not row["clean_path"]:
+            continue                  # retired or unrecleaned since the census
+        # the vector lookup, not the pixels: this endpoint must not decode six
+        # images to draw a list, and /cut/<id>.png is about to decode this one.
+        score = groups.sheetness(db, it["id"])
+        out.append({**it, "src": f"/cut/{it['id']}.png",
+                    "plain": f"/f/{it['id']}?clean=1", "source": row["source"],
+                    "disk_src": f"/cutdisk/{it['id']}.png",
+                    "w": row["native_w"], "h": row["native_h"], "score": score})
+        if len(out) >= n:
+            break
+    return out
+
+
+@lru_cache(maxsize=64)
+def cut_png(id_):
+    """The image with its proposed cut drawn on it, or None if it is not one.
+
+    Recomputes the verdict rather than trusting the csv: the csv is a census
+    taken at a moment, and a row re-cleaned since then must not be judged
+    against a cut nothing would make any more.
+    """
+    from . import groups
+
+    db = dbmod.connect()
+    row = db.execute("SELECT id, source, clean_path FROM images WHERE id=?",
+                     (id_,)).fetchone()
+    if not row or not row["clean_path"]:
+        return None
+    try:
+        a = np.asarray(Image.open(row["clean_path"]).convert("RGBA"))
+    except Exception:
+        return None
+    grid = groups.verdict(db, row, a)
+    if not isinstance(grid, tuple):
+        return None
+    buf = io.BytesIO()
+    groups.overlay(a, grid).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@lru_cache(maxsize=64)
+def cutdisk_png(id_, size=900):
+    """The cut that is *on disk*: this sheet's cells, laid back out at their own
+    (row, col) with a gutter between them.
+
+    Not `groups.overlay` of the old grid, because the old grid is stored
+    nowhere - `split` keeps `meta.cell`, not the boxes it cut on, and the pixels
+    that grid was computed from were overwritten by the re-clean. The cells are
+    the honest half of the comparison anyway: they are exactly what a re-cut
+    would retire. A gap is a cell `split()` dropped as blank or repeated, which
+    is also the floor `dims()` reads too small (docs/measured.md § 14br).
+    """
+    db = dbmod.connect()
+    cells = []
+    for r in db.execute(
+            "SELECT coalesce(clean_path, path) p, json_extract(meta,'$.cell') c"
+            " FROM images WHERE json_extract(meta,'$.sheet_of')=?", (id_,)):
+        try:
+            cells.append((json.loads(r["c"]), Image.open(r["p"]).convert("RGBA")))
+        except Exception:
+            continue                        # a retired or unreadable cell
+    cells = [(c, im) for c, im in cells if c]
+    if not cells:
+        return None
+    rows = max(c[0] for c, _ in cells) + 1
+    cols = max(c[1] for c, _ in cells) + 1
+    w = max(im.width for _, im in cells)
+    h = max(im.height for _, im in cells)
+    f = max(1, size // max(w * cols, h * rows))     # integer, like the gallery
+    g = max(2, f)                                   # the gutter, and the grid
+    sheet = Image.new("RGBA", (cols * (w * f + g) + g, rows * (h * f + g) + g),
+                      (255, 45, 149, 255))          # the same pink as overlay()
+    for (r_, c_), im in cells:
+        im = im.resize((im.width * f, im.height * f), Image.NEAREST)
+        # onto an opaque tile first: a sprite is mostly transparent, and pasted
+        # straight onto the pink the grid lines would run through the art
+        tile = Image.new("RGBA", (w * f, h * f), (26, 26, 30, 255))
+        tile.paste(im, (0, 0), im)
+        sheet.paste(tile, (g + c_ * (w * f + g), g + r_ * (h * f + g)))
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def cut_save(d):
+    """One human answer per image, in the table that already holds them."""
+    attr = CUT_ATTR if d.get("mode", "new") == "new" else REGRID_ATTR
+    with writer() as db:
+        db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
+                   " VALUES (?,?,?,?)",
+                   (int(d["id"]), attr, d["kind"], time.time()))
+        # `writer()` is closing(), not a transaction: without this the save
+        # answers 200 and writes nothing.
+        db.commit()
+    return True
+
+
+def cut_stats():
+    """Precision per group, its exact lower bound, and what that costs.
+
+    `unclear` is not a trial: it is the reviewer saying the question was not
+    answerable from the image, and counting it either way would be answering
+    for them. It is reported separately because a lot of it means the queue is
+    asking the wrong thing.
+    """
+    from scipy.stats import binomtest
+
+    queue = cut_queue()
+    was = {it["id"]: it["was"] for it in queue}
+    rows = collections.Counter(it["was"] for it in queue)
+    cells = collections.Counter()
+    weak = collections.Counter()
+    for it in queue:
+        cells[it["was"]] += it["cells"]
+        weak[it["was"]] += it["weak"]
+    got = collections.defaultdict(collections.Counter)
+    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (CUT_ATTR,)):
+        if r[0] in was:
+            got[was[r[0]]][r[1]] += 1
+    out = []
+    for g in ("suspected", "not"):
+        c = got[g]
+        k, n = c["sheet"], c["sheet"] + c["grid"] + c["art"]
+        # float(): scipy hands back np.float64 and json.dumps refuses it
+        lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+        # two failure modes, two bounds. `worst` is every row a booked pass
+        # gets wrong; `worst_art` only the drawings it cuts up, which is the
+        # unrecoverable half and the one entry 38 is booked on.
+        art = float(binomtest(k + c["grid"], n).proportion_ci()[0]) if n else None
+        out.append({"was": g, "rows": rows[g], "cells": cells[g],
+                    "weak": weak[g], "n": n, "k": k, "unclear": c["unclear"],
+                    "bad": c["grid"], "prec": k / n if n else None, "low": lo,
+                    "worst": None if lo is None else int(round((1 - lo) * rows[g])),
+                    "worst_art": None if art is None else int(round((1 - art) * rows[g]))})
+    return {"groups": out, "judged": sum(sum(c.values()) for c in got.values()),
+            "total": len(queue)}
+
+
+def regrid_stats():
+    """How many of the 388 proposed re-cuts are worth their cells.
+
+    `keep` is not a failure of the detector - a re-cut that lands on the grid
+    already on disk is *correct* and still pure waste, because it retires the
+    cells' captions, vectors and attrs to remake the same pixels. So the number
+    the entry is read off is the share worth doing and its exact lower bound
+    against the whole queue: `worth` re-cuts to book, `waste` cells' worth of
+    caption and vector to spend for nothing if all 388 are booked blind.
+    """
+    from scipy.stats import binomtest
+
+    queue = regrid_queue()
+    ids = {it["id"] for it in queue}
+    cells = {it["id"]: it["cells"] for it in queue}
+    got, keep_cells = collections.Counter(), 0
+    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (REGRID_ATTR,)):
+        if r[0] in ids:
+            got[r[1]] += 1
+            keep_cells += cells[r[0]] if r[1] == "keep" else 0
+    k, n = got["recut"], got["recut"] + got["keep"]
+    lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+    return {"total": len(queue), "cells": sum(cells.values()),
+            "judged": n + got["unclear"], "n": n, "recut": k,
+            "keep": got["keep"], "unclear": got["unclear"],
+            "share": k / n if n else None, "low": lo,
+            "worth": None if lo is None else int(round(lo * len(queue))),
+            "waste": None if not n else int(round((1 - k / n) * len(queue)))}
+
+
+CUT_JS = r"""
+let Q = [], cur = null, skipped = [], sess = 0, t0 = 0, pre = new Image();
+const $ = s => document.querySelector(s);
+const esc = t => String(t).replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+
+async function fill() {
+  if (Q.length > 2) return;
+  const r = await fetch('/cuts/queue.json?q=' + MODE + '&n=6&skip=' + skipped.join(','));
+  const got = await r.json();
+  const have = new Set(Q.map(i => i.id));
+  Q.push(...got.filter(i => !have.has(i.id)));
+}
+
+function render() {
+  cur = Q[0];
+  if (!cur) { $('#cutwrap').innerHTML = '<h3>nothing left to judge</h3>'
+    + '<p class="hint">Every proposed cut has an answer. Re-run '
+    + '<code>probes/sheet_dry.py</code> after a detector change for a new list.'
+    + '</p>'; return; }
+  $('#img').dataset.bare = ''; $('#img').src = cur.src;
+  if (MODE === 'regrid') $('#disk').src = cur.disk_src;
+  $('#meta').innerHTML = '#' + cur.id + ' &middot; ' + esc(cur.source)
+    + ' &middot; ' + cur.w + '&times;' + cur.h + ' &middot; proposed <b>'
+    + esc(cur.grid) + '</b> = ' + cur.cells + ' cells &middot; '
+    + (MODE === 'regrid' ? 'on disk <b>' + esc(cur.disk) + '</b>'
+       : 'was <b>' + esc(cur.was === 'not' ? 'not a sheet' : 'suspected') + '</b>');
+  // the detector's own confidence, shown rather than hidden: this page exists
+  // to score it, and a reviewer who cannot see where it was unsure cannot say
+  // that is where it is wrong.
+  $('#auto').innerHTML = (cur.weak
+      ? '<b>weak lattice</b> &mdash; a strip or a 2x2, decided by the '
+        + 'embedding rather than by geometry'
+      : 'strong lattice &mdash; geometry alone, no vote needed')
+    + ' &middot; sheetness ' + (cur.score === null ? '<b>no vector</b>'
+      : '<b>' + cur.score.toFixed(4) + '</b> (cut-off 0.02)');
+  if (Q[1]) pre.src = Q[1].src;
+}
+
+async function commit(kind) {
+  if (!cur) return;
+  const id = cur.id;
+  Q.shift(); sess++; t0 = t0 || Date.now();
+  render();
+  await fetch('/cuts/save', {method: 'POST',
+    body: JSON.stringify({id: id, kind: kind, mode: MODE})});
+  fill(); tally();
+}
+
+async function tally() {
+  const s = await (await fetch('/cuts/stats.json?q=' + MODE)).json();
+  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
+    + s.judged + ' of ' + s.total.toLocaleString() + ' judged';
+  if (MODE === 'regrid') return regrid_tally(s);
+  $('#matrix').innerHTML = '<tr><th>flips from</th><th>rows</th><th>cells</th>'
+    + '<th>weak</th><th>judged</th><th>bad grid</th><th>precision</th>'
+    + '<th>at worst</th><th>rows wrong</th><th>artworks cut</th></tr>'
+    + s.groups.map(g => '<tr><td>' + esc(g.was === 'not' ? 'not a sheet' : 'suspected')
+      + '</td><td class="n">' + g.rows.toLocaleString() + '</td>'
+      + '<td class="n">' + g.cells.toLocaleString() + '</td>'
+      + '<td class="n">' + (100 * g.weak / g.rows).toFixed(0) + '%</td>'
+      + '<td class="n">' + g.n + (g.unclear ? ' <span class="sub">+' + g.unclear
+          + ' unclear</span>' : '') + '</td>'
+      + '<td class="n">' + g.bad + '</td>'
+      + '<td class="n">' + (g.prec === null ? '–' : g.prec.toFixed(3)) + '</td>'
+      + '<td class="n">' + (g.low === null ? '–' : g.low.toFixed(3)) + '</td>'
+      + '<td class="n">' + (g.worst === null ? '–'
+          : '&le; ' + g.worst.toLocaleString()) + '</td>'
+      + '<td class="n">' + (g.worst_art === null ? '–'
+          : '&le; ' + g.worst_art.toLocaleString()) + '</td></tr>').join('');
+  const todo = s.groups.filter(g => g.n < 30);
+  $('#goal').innerHTML = todo.length
+    ? 'a bound worth quoting needs about 30 answers per group: '
+      + todo.map(g => esc(g.was) + ' <b>+' + (30 - g.n) + '</b>').join(' · ')
+    : 'both groups have a bound — read <b>artworks cut</b> and decide';
+}
+
+function regrid_tally(s) {
+  $('#matrix').innerHTML = '<tr><th>queue</th><th>cells at risk</th>'
+    + '<th>judged</th><th>re-cut</th><th>keep</th><th>share</th>'
+    + '<th>at worst</th><th>worth cutting</th><th>wasted re-cuts</th></tr>'
+    + '<tr><td class="n">' + s.total.toLocaleString() + '</td>'
+    + '<td class="n">' + s.cells.toLocaleString() + '</td>'
+    + '<td class="n">' + s.n + (s.unclear ? ' <span class="sub">+' + s.unclear
+        + ' unclear</span>' : '') + '</td>'
+    + '<td class="n">' + s.recut + '</td><td class="n">' + s.keep + '</td>'
+    + '<td class="n">' + (s.share === null ? '–' : s.share.toFixed(3)) + '</td>'
+    + '<td class="n">' + (s.low === null ? '–' : s.low.toFixed(3)) + '</td>'
+    + '<td class="n">' + (s.worth === null ? '–' : '&ge; ' + s.worth) + '</td>'
+    + '<td class="n">' + (s.waste === null ? '–' : '&asymp; ' + s.waste)
+    + '</td></tr>';
+  $('#goal').innerHTML = s.n < 30
+    ? 'a bound worth quoting needs about 30 answers: <b>+' + (30 - s.n) + '</b>'
+    : 'read <b>wasted re-cuts</b> against <b>worth cutting</b> and book or drop';
+}
+
+const KEYS = MODE === 'regrid' ? {r: 'recut', k: 'keep', u: 'unclear'}
+                              : {y: 'sheet', b: 'grid', n: 'art', u: 'unclear'};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-kind]');
+  if (b) { e.preventDefault(); return commit(b.dataset.kind); }
+  const s = e.target.closest('[data-act="skip"]');
+  if (s) { e.preventDefault(); skipped.push(cur.id); Q.shift(); render(); fill(); }
+  const g = e.target.closest('[data-act="grid"]');
+  if (g) { e.preventDefault(); toggle(); }
+});
+// the overlay hides the thing it is asking about - a cell boundary drawn
+// through a face is how a portrait reads as a 2x2 sheet - so one key takes it
+// off and puts it back. A flag rather than comparing `img.src`: the browser
+// resolves that to an absolute url and it never equals the relative one.
+function toggle() { const i = $('#img');
+  i.dataset.bare = i.dataset.bare ? '' : '1';
+  i.src = i.dataset.bare ? cur.plain : cur.src; }
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (KEYS[e.key]) { e.preventDefault(); return commit(KEYS[e.key]); }
+  if (e.key === 's') { skipped.push(cur.id); Q.shift(); render(); fill(); }
+  if (e.key === 'g') { e.preventDefault(); toggle(); }
+});
+fill().then(() => { render(); tally(); });
+"""
+
+
+def cuts_view(args):
+    mode = "regrid" if (args.get("q") or [""])[0] == "regrid" else "new"
+    btns = "".join(
+        f'<button data-kind="{k}" class="big {cls}"><b>{k}</b>'
+        f"<small>{e(face)} &middot; {key}</small></button>"
+        for k, key, face, cls in (CUT_ACTIONS if mode == "new" else REGRID_ACTIONS))
+    src, probe = ((CUT_FLIPS, "sheet_dry") if mode == "new"
+                  else (REGRID_FILE, "sheet_regrid"))
+    warn = "" if (dbmod.STORE / src).exists() else (
+        f'<p class="hint">No <code>{src}</code> in the store yet &mdash;'
+        f' run <code>.venv/bin/python -m probes.{probe}</code> (minutes of'
+        ' one core, read-only) to build the list.</p>')
+    ask = ("every image the re-clean turned into a sheet, with the cut drawn"
+           " where the detector found it" if mode == "new" else
+           "the cut on disk, left, against the cut the repaired pixels propose")
+    deck = ('<figure><img id="disk"><figcaption class="sub">the cells on disk'
+            " &mdash; gaps are cells <code>split()</code> dropped"
+            "</figcaption></figure>" if mode == "regrid" else "")
+    # the same segmented switch /label carries, and for the same reason: `?q=`
+    # is a property of this view's work, not a url to know about
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if k == mode else ""}">{n}</a>'
+        for k, u, n in (("new", "/cuts", "is it a sheet?"),
+                        ("regrid", "/cuts?q=regrid", "is it the right cut?")))
+    body = f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
+{warn}
+<div id="cutwrap">
+  <div class="cutdeck">{deck}<figure><img id="img">
+    <figcaption class="sub">press <b>g</b> to see it without the grid</figcaption>
+  </figure></div>
+  <div class="sub" id="meta"></div>
+  <div id="auto" class="autoline"></div>
+  <div class="actbar"><div class="row">{btns}</div>
+    <div class="row"><button data-act="skip">skip &middot; s</button>
+      <button data-act="grid">grid on / off &middot; g</button></div></div>
+</div>
+<details open>
+  <summary>what these answers decide</summary>
+  {REGRID_HELP if mode == "regrid" else CUT_HELP}
+  <div class="scroll"><table class="tbl" id="matrix"></table></div>
+</details>
+<script>const MODE = {json.dumps(mode)};{CUT_JS}</script>"""
+    return shell("pad cuts", "/cuts", body, args, cls="label")
+
+
+CUT_HELP = """<p class="hint">Nothing on this page moves an image. It writes one row per
+  answer into <code>attributes</code> under <code>{CUT_ATTR}</code>, and the
+  table below is the yardstick entry 38 is gated on: <b>precision</b> is how
+  often a proposed cut is the right cut, <b>at worst</b> its
+  exact 95% lower bound, <b>rows wrong</b> that bound against the whole group,
+  and <b>artworks cut</b> the same for the drawings alone &mdash; how many
+  drawings a booked pass would cut into cells if the true rate is as bad as
+  the answers still allow. A sheet on the wrong lattice (<b>b</b>) counts
+  against the cut but not against that last number: it makes junk cells, which
+  a re-cut fixes, not a drawing in 30 pieces. That is the number the
+  pass is booked or refused on, because the trade this detector already made
+  once is that a missed sheet is recoverable and an artwork cut into 30 pieces
+  is garbage in the corpus forever.</p>
+  <p class="hint"><b>weak</b> is the share of the group decided by the
+  embedding rather than by geometry &mdash; a 1xN strip or a 2x2, passed on a
+  0.02 sheetness margin. If the two groups' precisions differ, that column is
+  the reason, and the cheap pass is the one with less of it.</p>"""
+
+# The re-grid queue is a different trade and the page has to say so: the cut is
+# not in doubt here, the *cost of redoing it* is.
+REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
+  writes one row per answer under <code>sheet_regrid</code>, and the question is
+  not whether this is a sheet &mdash; it is one, and it is already cut. It is
+  whether the cut the repaired pixels propose is <i>better than the one on
+  disk</i>. <code>pad split --redo</code> retires every cell it replaces, taking
+  its captions, vectors and <code>attrs</code> with it, so a re-cut that lands
+  on the grid already there is correct and still pure waste: <b>wasted
+  re-cuts</b> is that share over the whole queue, <b>worth cutting</b> its exact
+  95% lower bound. About two in five are expected to be waste before a single
+  answer is given &mdash; <code>dims()</code> reads the cut from the cells that
+  survived and <code>split()</code> drops the blank and repeated ones, so a
+  sheet with one empty frame reads as a smaller grid than it was cut on
+  (docs/measured.md &sect; 14br).</p>"""
 
 
 # Ordering is always "most similar first" now. It used to flip with the method
@@ -3045,11 +3776,27 @@ def avg_png(n=400, size=128):
 
 
 def similar(id_, k=13):
-    """Nearest neighbours in NaFlex space. A brute-force vec0 scan over 1.2M
-    vectors is ~14s, so it is a separate fetch the detail page makes on demand
-    rather than part of rendering it."""
-    rows = q("SELECT image_id, distance FROM emb_naflex WHERE embedding MATCH"
-             " (SELECT embedding FROM emb_naflex WHERE image_id = ?) AND k = ?",
+    """Nearest neighbours in SigLIP2 space. A brute-force vec0 scan over 1.2M
+    vectors is ~14s idle and **280s measured with both pipeline lanes at full
+    tilt** (2026-09-09, id 155, 12 neighbours, http 200), so it is a separate
+    fetch the detail page makes on demand rather than part of rendering it.
+
+    `emb_image`, not `emb_naflex`: this view and `pad search --on` were the
+    whole consumer list for a second full-corpus encoder pass (~5.3h a pass,
+    re-run in full after every re-clean and re-split), and `pad search` already
+    defaulted to `emb_image`. The naflex stage is retired; the vectors it did
+    write are kept, so `--on emb_naflex` still answers for the rows that have
+    one.
+
+    The repoint is not free *here*: `emb_naflex` was a later stage and so held
+    fewer vectors, and now it is frozen while `emb_image` keeps growing, so this
+    scan gets slower as the corpus does. That is one on-demand page against
+    5.3h of card a pass, which is why it went the way it did - but an ANN index
+    is the fix if this page is ever wanted interactively, and it is DDL, so it
+    belongs in TODO entry 41's migration window rather than on its own.
+    """
+    rows = q("SELECT image_id, distance FROM emb_image WHERE embedding MATCH"
+             " (SELECT embedding FROM emb_image WHERE image_id = ?) AND k = ?",
              (id_, k))
     return "".join(
         f'<a href="/i/{r[0]}" target="_blank" title="cosine distance {r[1]:.3f}">'

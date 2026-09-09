@@ -298,7 +298,7 @@ def score_subjects(cands, truth, budget=None):
 
 
 def verdicts(db, source=None):
-    """Per-model human accuracy from the `verdicts` table, with a Wald CI.
+    """Per-model human accuracy from the `verdicts` table, with an exact CI.
 
     The direct reading of what score_subjects() estimates: a person looked at
     the image and said whether that caption names its subject. No proxy label,
@@ -321,11 +321,19 @@ def verdicts(db, source=None):
         + " AND v.model NOT LIKE 'dupe:%'"
         + " GROUP BY 1 ORDER BY 3 DESC",
         (source,) if source else ()).fetchall()
+    # The exact binomial interval, not Wald: Wald's half-width is *identically
+    # zero* at 0 and at 1, so `qwen3-vl-noun` reported 0.000 +/- 0.000 off three
+    # cards and read as the most precisely measured captioner on the page. The
+    # half-width is kept as the return shape because it is what the tally prints
+    # and what entry 14's bar (+/-0.022) is stated in; it is only symmetric now
+    # by construction, which near the ends is the honest direction to err.
+    from scipy.stats import binomtest
+
     out = []
     for r in rows:
         n, k = r["n"], r["k"] or 0
-        acc = k / n
-        out.append((r["model"], acc, 1.96 * (acc * (1 - acc) / n) ** 0.5, n))
+        lo, hi = binomtest(k, n).proportion_ci()
+        out.append((r["model"], k / n, (hi - lo) / 2, n))
     return out
 
 

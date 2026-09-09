@@ -22,8 +22,8 @@ walks a fixed sequence of stages, cheapest first:
 
 ```
 scrape → ingest → clean → stats → sign → dither → aa → embed-image → split
-       → embed-naflex → notpix → caption-florence2 → caption-wd-tagger → align
-       → embed-text → artist-focus → neighbours → attrs → caption-joycaption
+       → notpix → caption-florence2 → caption-wd-tagger → align
+       → embed-text → artist-focus → neighbours → attrs
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
@@ -34,9 +34,11 @@ against the image itself, `focus` keeps only the part of the artist's post that
 is about the picture, `neighbours` asks the nearest images' artists when no
 caption is grounded, and `attrs` reconciles the lot into the conditioning facets
 a generator trains on — once per recolour family, not once per image.
-`caption-joycaption` is last on purpose: at ~5s an image it is a sampled second
-opinion, not a stage that finishes. Full table, with what makes each stage
-pending: [docs/pipeline.md](docs/pipeline.md).
+The list ends at `attrs`, and two stages have left it: `embed-naflex` (a second
+full-corpus encoder pass no stage read) and `caption-joycaption` (~5s an image,
+so a sample rather than a stage — `pad caption joycaption --untitled-first
+--limit n` is what it is now). Full table, with what makes each stage pending:
+[docs/pipeline.md](docs/pipeline.md).
 
 Two ideas carry most of the design:
 
@@ -85,6 +87,10 @@ Further reading, all short:
 * **[TODO.md](TODO.md)** — what to do next, best first, with what
   decides whether each one worked. Kept current; ruled-out ideas leave it
   and become measurements in measured.md.
+* **[docs/architecture.md](docs/architecture.md)** — what depends on what, as
+  two graphs: the data flow (including the four edges that point *backwards* up
+  the stage list) and the module graph. Also the four places "what is true about
+  this image" is stored, and the five places "these two images are related" is.
 * **[docs/pipeline.md](docs/pipeline.md)** — every stage, why it sits where it
   does, and the scheduling details worth knowing. Read this before changing
   stage order.
