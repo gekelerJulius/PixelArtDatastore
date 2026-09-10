@@ -100,8 +100,11 @@ Further reading, all short:
   corpus: what the captioners actually get right, how much of the store is
   usable training data, what the embedder fine-tune did, and the evaluation
   rules that cost a wrong conclusion each. Read this before trusting a model.
-* **[docs/model-research.md](docs/model-research.md)** — the outside survey the
-  model choices came from. Superseded wherever measured.md disagrees.
+* **[docs/model-research.md](docs/model-research.md)** — the eight model
+  slots, the command that scores a challenger in each, and every model looked
+  at with the reason it is or is not live. Read it before proposing a model,
+  and add the row when one is measured. The August 2026 outside survey the
+  original choices came from is its appendix.
 * **[docs/verification.md](docs/verification.md)** —
   the propose-then-verify design the caption stages are built around, and which
   half of it the measurements killed.

@@ -35,6 +35,11 @@ IMAGE_MODELS = {
     # moves them, which is why it may never be written to `pixel` and why the
     # bench can see it at all.
     "pixel_img": (str(STORE / "emb_pixel_img"), 1152, torch.float16),
+    # A VLM embedder, not a dual tower: it answers on .embedding() after a chat
+    # template, which is what ADAPTERS below exists for. 2048d, Matryoshka to
+    # 256d, and a 2B decoder to run per image - so the bench decides it long
+    # before a corpus pass is priced.
+    "wemm":     ("tencent/WeMM-Embedding-2B", 2048, torch.bfloat16),
 }
 IMAGE_MODEL = IMAGE_MODELS["siglip2"][0]
 TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
@@ -57,8 +62,11 @@ def _load(kind):
     cast = (lambda d: torch.float32) if DEVICE == "cpu" else (lambda d: d)
     if kind in IMAGE_MODELS:
         repo, _, dtype = IMAGE_MODELS[kind]
-        m = AutoModel.from_pretrained(repo, dtype=cast(dtype)).to(DEVICE).eval()
-        _loaded[kind] = (m, AutoProcessor.from_pretrained(repo))
+        # trust_remote_code is for the challengers only in practice: none of
+        # the incumbents ships an auto_map, so it changes nothing for them.
+        m = AutoModel.from_pretrained(repo, dtype=cast(dtype),
+                                      trust_remote_code=True).to(DEVICE).eval()
+        _loaded[kind] = (m, AutoProcessor.from_pretrained(repo, trust_remote_code=True))
     else:
         m = AutoModel.from_pretrained(TEXT_MODEL, dtype=cast(torch.float16)).to(DEVICE).eval()
         _loaded[kind] = (m, AutoTokenizer.from_pretrained(TEXT_MODEL, padding_side="left"))
@@ -82,6 +90,44 @@ def _open(p):
     return prepare(p)
 
 
+def _default_prep(proc, images):
+    return proc(images=images, return_tensors="pt")
+
+
+def _default_forward(model, px):
+    # CLIP-family models expose a projection head; DINO has none, and its
+    # pooled CLS token is the feature everyone uses.
+    return (model.get_image_features(**px) if hasattr(model, "get_image_features")
+            else model(**px).pooler_output)
+
+
+def _vlm_prep(proc, images):
+    """One image per chat turn and no text at all - how a VLM embedder is asked
+    for a plain image vector (WeMM's card: use any subset of the content items).
+    """
+    text = [proc.apply_chat_template(
+        [{"role": "user", "content": [{"type": "image", "image": im}]}],
+        tokenize=False, add_generation_prompt=False) for im in images]
+    # padding, because a VLM embedder's token count follows the image's aspect
+    # ratio: a batch of one sprite size works without it and the asset set,
+    # which is 16px to 32px and both orientations, does not. Right, not left:
+    # WeMM pools at `attention_mask.sum(1) - 1`, so a left-padded batch would
+    # read a pad token as the sentence's end and vectorise the padding.
+    return proc(text=text, images=list(images), padding=True,
+                padding_side="right", return_tensors="pt")
+
+
+def _vlm_forward(model, px):
+    return model.embedding(**px)
+
+
+# name -> (prep, forward), for a challenger whose vector does not come out of a
+# dual tower's `get_image_features`. Two functions rather than a branch in
+# image_batches, so a VLM embedder still runs under the same threaded prefetch
+# every rate in docs/measured.md was measured with.
+ADAPTERS = {"wemm": (_vlm_prep, _vlm_forward)}
+
+
 @torch.inference_mode()
 def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
     """Yields (paths, L2-normalised vectors) a batch at a time.
@@ -93,6 +139,7 @@ def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
     the processor's numpy both release the GIL, so they actually overlap.
     """
     model, proc = _load(model_name)
+    make, forward = ADAPTERS.get(model_name, (_default_prep, _default_forward))
 
     def prep(chunk):
         # errors come back as a missing path, not an exception: this stage gates
@@ -101,19 +148,14 @@ def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
         got = [(p, im) for p, im in ((p, _open(p)) for p in chunk) if im]
         if not got:
             return [], None
-        return ([p for p, _ in got],
-                proc(images=[im for _, im in got], return_tensors="pt"))
+        return ([p for p, _ in got], make(proc, [im for _, im in got]))
 
     chunks = (paths[i:i + batch] for i in range(0, len(paths), batch))
     for chunk, px in tmap(prep, chunks, workers):
         if px is None:
             continue
         px = px.to(DEVICE, model.dtype)
-        # CLIP-family models expose a projection head; DINO has none, and its
-        # pooled CLS token is the feature everyone uses.
-        out = (model.get_image_features(**px) if hasattr(model, "get_image_features")
-               else model(**px).pooler_output)
-        yield chunk, _norm(out)
+        yield chunk, _norm(forward(model, px))
 
 
 def images(paths, batch=32, model_name="siglip2"):

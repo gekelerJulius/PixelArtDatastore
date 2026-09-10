@@ -45,12 +45,21 @@ What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
     dinov2-large        0.128 / 0.797
     siglip2+naflex      0.210 / 0.903    concatenated: better on one set, worse
                                          on the other, i.e. not worth a stage
+    wemm                0.128 / 0.851    WeMM-Embedding-2B, a VLM embedder
+                                         (§ 14cd): -0.056 [-0.090, -0.024]
+                                         paired on pixelgpt, tie on the assets
   captioners, R@1 / family, asset set (pixelgpt) [lpc, 128px]
     florence2   0.221 / 0.435  (0.125 / 0.250)  [0.073 / 0.287]  ~0.1s an image
     joycaption  0.175 / 0.442  (0.075 / 0.190)  [0.080 / 0.313]  ~5s, 8B at NF4
     qwen3-vl:8b 0.130 / 0.351  (0.090 / 0.190)                   ~10s, Q4_K_M
     wd-tagger   0.071 / 0.286                            anime tagger, wrong domain
     merged                     (0.110 / 0.250)   the ensemble, artist's words hidden
+
+  The captioners are ranked on `--set opus` now, by subject accuracy rather
+  than by this cosine (§ 2c). Newest there, on 200 rows (§ 14cd): qwen3-vl
+  0.376, eagle2.5-8b 0.365 - a pooled tie that is +0.114 below 32px and -0.119
+  above it - joycaption 0.296, qwen3.8-27b (IQ2_XS) 0.275, florence2 0.243.
+  probes/capgate.py is what turns two of those into a difference with a bound.
 
   Read from the store rather than the directory, the asset set scores
   0.875 class@1 for siglip2 (0.870 as files) and 0.229/0.472 for florence2
@@ -75,11 +84,15 @@ ponytail: retrieval on labelled slices only. It says nothing about style or
 duplicate-detection quality, which is the one thing DINO is supposed to be for.
 """
 import collections
+import contextlib
 import glob
 import itertools
 import json
 import os
 import re
+import subprocess
+import threading
+import time
 
 import numpy as np
 
@@ -89,6 +102,54 @@ EVAL_N = 500
 # first-N-words the subject metric is allowed to see, so a 89-word caption
 # and a 5-word one are asked the same question.
 BUDGET = 12
+
+
+@contextlib.contextmanager
+def card(every=1.0):
+    """Sample nvidia-smi for as long as the block runs; yields a dict it fills.
+
+    CLAUDE.md's rule, as three lines a probe can wrap around anything: a rate
+    is not a measurement without the card's utilisation beside it, and the
+    failure it catches - a stage that owns the GPU and does not saturate it -
+    is invisible in a single reading taken after the work has stopped. The
+    captioner sat at 85 img/min and 45% for two weeks (§ 14f).
+    """
+    out, stop = {}, threading.Event()
+    seen = []
+
+    def watch():
+        while not stop.wait(every):
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,memory.used",
+                 "--format=csv,noheader,nounits"], capture_output=True, text=True)
+            if r.stdout.strip():
+                seen.append([float(x) for x in r.stdout.strip().split(", ")])
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    t0 = time.time()
+    try:
+        yield out
+    finally:
+        stop.set()
+        out["seconds"] = time.time() - t0
+        out["samples"] = len(seen)
+        if seen:
+            a = np.array(seen)
+            out["util"], out["watts"], out["vram"] = a.mean(0).round(1)
+            out["peak_vram"] = a[:, 2].max()
+
+
+def rate(out, n, corpus=None):
+    """One line: images/s, what it implies corpus-wide, and the card beside it."""
+    r = n / max(out.get("seconds", 0), 1e-9)
+    s = f"{n} in {out['seconds']:.1f}s = {r:.2f} img/s ({r * 60:.1f} img/min)"
+    if corpus:
+        s += f" -> {corpus / r / 3600:.1f}h over {corpus:,} rows"
+    if out.get("samples"):
+        s += (f" | card {out['util']:.0f}% util, {out['watts']:.0f}W,"
+              f" {out['peak_vram']:.0f}MiB peak")
+    return s
 
 
 def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
@@ -182,8 +243,12 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
             np.array([m["family"] for m in meta]), np.array([m["category"] for m in meta]))
 
 
-def retrieval(v, labels, k=10):
-    """(top-1 accuracy, mAP@k) of each vector's neighbours, itself excluded."""
+def retrieval_hits(v, labels, k=10):
+    """Per-item (top-1 correct, AP@k) - what retrieval() averages.
+
+    Split out so a challenger's difference can be bootstrapped over *items*:
+    two encoders scored on the same sprites are paired, and a mean with no
+    interval cannot separate "the same" from "not measured" (CLAUDE.md)."""
     # a model that overflows its dtype returns NaN, and NaN sorts *after* the
     # -inf that excludes an item from its own neighbours - so every item
     # retrieves itself and a broken model scores a perfect 1.000. Say so
@@ -198,7 +263,13 @@ def retrieval(v, labels, k=10):
     # 133 categories the class sizes here are small and wildly uneven, and
     # normalising by them would score the rare categories as noise.
     ap = (prec * hit).sum(1) / np.maximum(hit.sum(1), 1)
-    return float(hit[:, 0].mean()), float(ap.mean())
+    return hit[:, 0].astype(float), ap
+
+
+def retrieval(v, labels, k=10):
+    """(top-1 accuracy, mAP@k) of each vector's neighbours, itself excluded."""
+    top1, ap = retrieval_hits(v, labels, k)
+    return float(top1.mean()), float(ap.mean())
 
 
 # Words that never carry the subject, so a caption naming a "red sword" still

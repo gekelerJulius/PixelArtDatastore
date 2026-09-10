@@ -263,25 +263,39 @@ def cosine(db, rows, tower=None):
             np.array([score(i, f) for i, _, _, f in rows]))
 
 
-def sam3(db, rows, path=None):
-    """§ 14n's presence head, replayed from its stored scores rather than re-run.
+def replay(db, rows, probe, field="presence"):
+    """A model scored once by a probe, read back from its json rather than re-run.
 
-    21.4s an image on the E-cores; the run is in probes/sam3probe.json and the
-    `opus` draw at seed 0 is the same one, so the pairs line up by id. Rows the
-    probe never saw come back NaN and auc() drops them.
+    A grounding model is seconds an image and nothing else in the pipeline
+    loads one, so the probe writes `{"rows": [{id, true, false, t_<field>,
+    f_<field>}]}` and every ranking after that is free. The draw has to be the
+    same one: `opus` at seed 0 is what probes/*probe.py use, and a pair the
+    probe never saw comes back NaN, which auc() drops.
     """
-    p = path or os.path.join(os.path.dirname(__file__), "..", "probes", "sam3probe.json")
+    p = os.path.join(os.path.dirname(__file__), "..", "probes", probe)
     by = {(x["id"], x["true"]): x for x in json.load(open(p))["rows"]}
     def score(i, w, f):
         x = by.get((i, w))
         return (float("nan"), float("nan")) if not x or x["false"] != f else \
-            (x["t_presence"], x["f_presence"])
+            (x["t_" + field], x["f_" + field])
     s = [score(i, w, f) for i, _, w, f in rows]
     return np.array([x[0] for x in s]), np.array([x[1] for x in s])
 
 
+def sam3(db, rows, path=None):
+    """§ 14n's presence head. 21.4s an image on the E-cores, hence the replay."""
+    return replay(db, rows, path or "sam3probe.json")
+
+
 SCORERS = {"agree": agree, "cosine": cosine, "sam3": sam3, "family": family,
            "neighbour": neighbour,
+           # LocateAnything-3B, written by probes/locateprobe.py. Same
+           # instrument class as SAM3 (a VLM emitting <box>), so it gets SAM3's
+           # gate on SAM3's rows: `presence` is its own answer to "is it there
+           # at all", `area` the box as a fraction of the image - the half
+           # § 14n killed.
+           "locate": lambda db, rows: replay(db, rows, "locateprobe.json"),
+           "locate:area": lambda db, rows: replay(db, rows, "locateprobe.json", "area"),
            "cosine:siglip2": lambda db, rows: cosine(db, rows, "siglip2"),
            **{"agree:" + m: (lambda db, rows, m=m: agree(db, rows, only=m))
               for m in INSTRUMENTS}}

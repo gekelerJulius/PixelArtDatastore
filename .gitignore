@@ -125,6 +125,10 @@ celerybeat.pid
 # Environments
 .env
 .venv
+# The sidecar interpreters a challenger's pinned transformers needs
+# (docs/measured.md § 14cd): a venv over .venv's site-packages, rebuilt in a
+# minute from the recipe in docs/model-research.md.
+.venv-*
 env/
 venv/
 ENV/
@@ -177,3 +181,4 @@ cython_debug/
 # PAD_STORE override could land here.
 /data/
 /derived/
+probes/depshift-*.npy

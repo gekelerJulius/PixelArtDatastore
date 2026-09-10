@@ -131,7 +131,7 @@ def _ollama(images, model, prompt, host):
 
 
 def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
-              host="http://127.0.0.1:8090/v1", max_new=160):
+              host="http://127.0.0.1:8090/v1", max_new=160, workers=None):
     """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
 
     Same weights as the ollama backend above and 25x its rate: 0.4s an image
@@ -188,16 +188,38 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
         resp = urlopen_retry(req)
         return json.loads(resp)["choices"][0]["message"]["content"].strip()
 
-    yield from tmap(one, images, workers=PARALLEL)
+    # `workers` is not a tuning knob: it is the server's slot count, and a
+    # client that leads it gets 429s in 5ms. It is an argument only because a
+    # challenger served on another port (see CHALLENGER below) has its own.
+    yield from tmap(one, images, workers=workers or PARALLEL)
 
 
 # --- transformers backends --------------------------------------------------
 
-def _hf_chat(repo, images, prompt=PROMPT, four_bit=True, max_new=160):
+def _hf_chat(repo, images, prompt=PROMPT, four_bit=True, max_new=160, attn=None):
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
     def load():
-        kw = {"dtype": torch.float16, "device_map": DEVICE}
+        # trust_remote_code: the incumbents here are all native, but every
+        # challenger worth benching arrives as an auto_map (Eagle2.5) months
+        # before transformers has a class for it.
+        kw = {"dtype": torch.float16, "device_map": DEVICE, "trust_remote_code": True}
+        if attn:
+            # a checkpoint whose config asks for an attention its own remote
+            # code does not implement: Eagle2.5 ships _attn_implementation:
+            # flash_attention_2 and then refuses it at __init__ ("does not
+            # support Flash Attention 2 yet"). Written onto the config rather
+            # than passed as attn_implementation=, which its custom
+            # Eagle2_5_VLConfig re-asserts from its own default.
+            from transformers import AutoConfig, PretrainedConfig
+            cfg = AutoConfig.from_pretrained(repo, trust_remote_code=True)
+            # every sub-config, not just the top one: the tower that asks for
+            # flash_attention_2 is whichever one the checkpoint wrote it into.
+            for c in [cfg] + [v for v in vars(cfg).values()
+                              if isinstance(v, PretrainedConfig)]:
+                c._attn_implementation = attn
+                c._attn_implementation_autoset = True
+            kw["config"] = cfg
         if four_bit:
             kw["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16,
@@ -209,8 +231,15 @@ def _hf_chat(repo, images, prompt=PROMPT, four_bit=True, max_new=160):
                 # be multiplied (1x1152 and 1x331776)".
                 llm_int8_skip_modules=["vision_tower", "multi_modal_projector",
                                        "vision_model", "lm_head"])
-        return (AutoModelForImageTextToText.from_pretrained(repo, **kw).eval(),
-                AutoProcessor.from_pretrained(repo))
+        try:
+            m = AutoModelForImageTextToText.from_pretrained(repo, **kw)
+        except ValueError:
+            # a remote-code VLM maps its class under AutoModel and nothing
+            # else (Eagle2.5's auto_map), so the ITT factory does not know its
+            # config at all. Same weights, same .generate.
+            from transformers import AutoModel
+            m = AutoModel.from_pretrained(repo, **kw)
+        return m.eval(), AutoProcessor.from_pretrained(repo, trust_remote_code=True)
 
     model, proc = _load(repo, load)
     # two chat-template dialects. Qwen/InternVL want content as a list of parts
@@ -229,7 +258,13 @@ def _hf_chat(repo, images, prompt=PROMPT, four_bit=True, max_new=160):
         batch = proc(text=[text], images=[im], return_tensors="pt").to(model.device)
         with torch.inference_mode():
             out = model.generate(**batch, max_new_tokens=max_new, do_sample=False)
-        yield proc.decode(out[0][batch["input_ids"].shape[1]:],
+        # transformers' generate returns prompt + completion; a remote-code
+        # one may return the completion alone (Eagle2.5 does), and slicing the
+        # prompt off that is an empty string for every image - which reads
+        # exactly like a model that captions nothing.
+        seq = out[0]
+        n_in = batch["input_ids"].shape[1]
+        yield proc.decode(seq[n_in:] if seq.shape[0] > n_in else seq,
                           skip_special_tokens=True).strip()
 
 
@@ -330,6 +365,62 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32,
             yield (text, {names[i]: float(row[i]) for i in keep}) if scores else text
 
 
+# A GGUF challenger is served by a llama-server this bench starts itself
+# (probes/serve-gguf.sh), on a port of its own. Deliberately not an entry in
+# /home/juli/Projects/locag/config/llama-swap.yaml: that config serves three
+# live stages, and editing it to score a candidate restarts all three and
+# swaps the card's contents. One slot, because these are the models being
+# measured *because* they barely fit - PAD_GGUF_PARALLEL when one has room.
+CHALLENGER = os.environ.get("PAD_GGUF_HOST", "http://127.0.0.1:8099/v1")
+GGUF_PARALLEL = int(os.environ.get("PAD_GGUF_PARALLEL", 1))
+
+
+def gguf(images, model, prompt=PROMPT):
+    yield from llamaswap(images, model=model, prompt=prompt, host=CHALLENGER,
+                         workers=GGUF_PARALLEL)
+
+
+def eagle(images, prompt=PROMPT):
+    """nvidia/Eagle2.5-8B, the same 4-bit HF path joycaption competes on.
+
+    Its vision tower is `siglip2-so400m-patch16-512`, i.e. our own `naflex`, so
+    what is being asked here is whether its 8B decoder reads a sprite better
+    than florence2's 0.77B - the pitch on its card (512-frame video
+    long-context) is nothing to this corpus.
+    """
+    repo = "nvidia/Eagle2.5-8B"
+    # Its remote code pins the SigLIP tower to flash_attention_2 in the line
+    # that constructs it (modeling_eagle2_5_vl.py:98), whatever the config
+    # says - and flash-attn publishes an sdist only, i.e. hours of nvcc for an
+    # attention transformers already has. The tower is the stock
+    # SiglipVisionModel, so the fix is to undo that one assignment as it is
+    # built; everything else about the checkpoint runs as shipped.
+    import sys
+
+    from transformers.dynamic_module_utils import get_class_from_dynamic_module
+    # Its image processor imports a name transformers 5 renamed. One alias, not
+    # a fork of the file: the class behind it is the same kwargs TypedDict.
+    import transformers.image_processing_utils_fast as ipf
+    if not hasattr(ipf, "DefaultFastImageProcessorKwargs"):
+        ipf.DefaultFastImageProcessorKwargs = ipf.ImagesKwargs
+    cls = get_class_from_dynamic_module(
+        "modeling_eagle2_5_vl.Eagle2_5_VLForConditionalGeneration", repo)
+    mod = sys.modules[cls.__module__]
+    if not getattr(mod, "_pad_patched", False):
+        real, mod._pad_patched = mod.SiglipVisionModel, True
+        mod.SiglipVisionModel = lambda cfg, _r=real: _r(
+            cfg.__class__.from_dict({**cfg.to_dict(), "_attn_implementation": "sdpa"}))
+        # ...and the checkpoint is written against transformers 4.57, whose
+        # __init__ did the work `post_init` does in 5.x: without it the model
+        # reaches the loader with no `all_tied_weights_keys` and dies there.
+        # tie_word_embeddings is false here, so the map it computes is empty
+        # and calling it costs nothing but the attributes.
+        init = cls.__init__
+        cls.__init__ = lambda self, config, *a, _i=init, **k: (
+            _i(self, config, *a, **k), self.post_init())[0]
+    yield from _hf_chat(repo, images, prompt, attn="sdpa")
+
+
 def internvl(images, prompt=PROMPT):
     yield from _hf_chat("OpenGVLab/InternVL3_5-8B-HF", images, prompt)
 
@@ -389,6 +480,10 @@ BACKENDS = {
     "florence2": florence,
     "internvl3.5-8b": internvl,
     "joycaption": joycaption,
+    "eagle2.5-8b": eagle,
+    # slot 4/5 challengers, each served on CHALLENGER by name
+    "qwen3.8-27b": lambda ims, **kw: gguf(ims, "qwen3.8-27b", **kw),
+    "spark-x2.5-4b": lambda ims, **kw: gguf(ims, "spark-x2.5-4b", **kw),
 }
 
 

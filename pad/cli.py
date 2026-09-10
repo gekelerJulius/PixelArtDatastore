@@ -647,8 +647,26 @@ def cmd_bench(db, args):
     header = ("cat@1  cat-mAP  fam@1  fam-mAP" if args.kind == "embed"
               else ("R@1    fam    " if args.cosine else "") + "coverage  subj   subj@12")
     print(f"{'model':32} {header}")
-    for name, sc in fn(db, args.models.split(","), args.n, source=args.evalset, **kw):
+    # A score with no rate beside it cannot be acted on: the question a
+    # challenger is being asked is always "better, and at what per-image cost
+    # over 1.2M rows". The clock runs between yields, so it is per model, and
+    # bench.card samples nvidia-smi while it does - a stage that owns the GPU
+    # and does not saturate it is doing its work somewhere else (§ 14f).
+    n = len(bench.evalset(db, args.n, source=args.evalset)[1])
+    corpus = db.execute("SELECT count(*) FROM images").fetchone()[0]
+    rows = fn(db, args.models.split(","), args.n, source=args.evalset, **kw)
+    while True:
+        with bench.card() as smi:
+            got = next(rows, None)
+        if got is None:
+            break
+        name, sc = got
         print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
+        # a cached model (nothing left to caption, or a combination of vectors
+        # already computed) is not a rate, so say nothing rather than a number
+        # that is only true of a re-run.
+        if smi["seconds"] > 5:
+            print(f"{'':32} {bench.rate(smi, n, corpus)}", flush=True)
 
 
 def add_probe(p):

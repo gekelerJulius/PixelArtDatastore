@@ -1,35 +1,295 @@
-# Local Image Embedding & Captioning Models for Pixel Art on a 12GB RTX 4070 (August 2026)
+# Models: the slots, the harness, and the ledger
 
-> Survey of the outside literature (August 2026).
-> Numbers measured on this corpus are in [measured.md](measured.md)
-> and win where they disagree.
+Which models this pipeline could swap, what each slot's incumbent already
+scores, the exact command that scores a challenger, and every model looked at
+so far with the reason it is or is not live. Numbers measured on this corpus
+live in [measured.md](measured.md) and win over anything below; the August 2026
+literature survey this file started as is the appendix at the bottom.
 
-## TL;DR
+Keep it current the way [TODO.md](../TODO.md) is kept: a challenger that is
+measured leaves the candidate list and becomes a row in its slot's table, with
+the § it was measured in. A model nobody can name a slot for does not go in the
+list at all — the first question is always which of the eight slots it is
+competing for, because a model with no slot has no yardstick and cannot be
+compared to anything.
+
+## The slots
+
+Eight places a model sits in this pipeline. The incumbent's number is what a
+challenger has to beat, and the last column is where that number came from.
+
+| # | Slot | Incumbent | Number to beat | Where |
+|---|------|-----------|----------------|-------|
+| 1 | Image embedder (`emb_image`) | `siglip2-so400m-patch14-384` | 0.188 cat@1 pixelgpt, 0.870 class@1 assets | `bench.py` header |
+| 2 | Image embedder, fine-tuned | `emb_pixel_img` (LoRA on the same tower) | margin 40.0% → 26.7%, dup cosine 0.4505 → 0.8393 | § 14bi, § 14bg |
+| 3 | Text embedder (`emb_text`) | `Qwen3-Embedding-0.6B`, 1024d | never been a bottleneck; it is also the *ruler* for slot 4 | `embed.TEXT_MODEL` |
+| 4 | Captioner | florence2 / joycaption / qwen3-vl, size-conditional | subj 0.389 qwen3-vl vs 0.299 florence2; below 32px florence2 0.435 vs joycaption 0.313 | `attrs.py:73`, `:234` |
+| 5 | Reconciler (`merged`) | qwen3-vl behind llama-swap | one call does not replace four stages: 12 points of subject worse, twice | § 14bv |
+| 6 | Tagger | `wd-eva02-large-tagger-v3` | its own threshold defines the label, so score it on the non-circular subset only | CLAUDE.md |
+| 7 | Tag verifier / grounding | whole-image cosine | **AUC 0.9348** on hand-written subjects, 0.6170 on wd's own tags; ensemble 0.8038 | § 14p, § 14z |
+| 8 | Attribute probe | logistic regression over stored vectors | 0.72–0.75 on `outline` **whatever the backbone is** — this slot has a ceiling, not an incumbent | § 14ae |
+
+### 1–2. Image embedder
+
+```bash
+pad bench embed siglip2,<challenger> --set ~/Projects/TheKnownWorld/assets
+pad bench embed siglip2,<challenger>            # pixelgpt, 20k 24x24 sprites
+```
+
+A challenger is a new key in `embed.IMAGE_MODELS`, never an edit to the
+`siglip2` repo string: that silently invalidates the corpus's stored vectors.
+The new key gets its own `emb_<name>` table for free. Two standing results
+shape the prior here: **DINOv3 and DINOv2 both lose to SigLIP2 on both eval
+sets**, and **the fine-tune lever beats the base-model lever** — `emb_pixel_img`
+won in-domain at no re-embed cost, so a challenger tower is only interesting if
+fine-tuning *it* is on the table. Also price the swap, not just the score: a
+corpus-wide re-embed is ~4.7h and five thresholds (`notpix`, `dupes`,
+outliers, sheetness, `align.GATE`) are calibrated on the vectors it replaces.
+
+`--freeze-image` fine-tunes are invisible to this bench: their vision weights
+are bit-identical to `siglip2` and the bench scores the same vectors twice
+(§ 14ax).
+
+### 3. Text embedder
+
+Changing `embed.TEXT_MODEL` re-scores every captioner ever benched, because
+`pad bench caption --cosine` matches candidate captions against ground truth
+through it. That is a reason for care, not for never doing it — but a swap
+means re-running the caption table above it, so it is priced as a slot-4
+change too.
+
+### 4. Captioner
+
+```bash
+pad bench caption florence2,joycaption,<challenger> --set opus   # 868 hand-labelled subjects
+pad bench caption ... --by-source                                # entry 0's yardstick
+```
+
+`--set opus` is the only set labelled in a captioner's own vocabulary. Two
+things that have caught every previous challenger: **the ranking flips with
+sprite size** (a small model reads a small sprite — hence `attrs.rank()` being
+size-conditional, and hence "bigger model" not being an argument on a corpus
+that is 38% opengameart sprites), and **the merge prompt is worth more than the
+choice of second model** — the ensemble scored *below* its best member until it
+was told to commit to a subject.
+
+### 5. Reconciler
+
+Schema-constrained reconcile, so IFEval-type instruction-following is the axis,
+not coding or math. It shares one llama-swap entry with `caption` and
+`artist-focus`, which is deliberate — it is what stops the card swapping every
+time the scheduler alternates lanes. A challenger that needs its own entry is
+paying a model swap per lane change, and that cost belongs in its estimate.
+
+### 7. Tag verifier / grounding
+
+```bash
+pad verify agree,cosine,<challenger> -n 200 --set opus   # comparable with § 14p
+pad verify --ensemble --set tags                          # the real population
+```
+
+The slot where the most money has been lost. SAM3 was supposed to beat a
+whole-image cosine at "is the knight anywhere in these pixels" and did not:
+presence 0.697, **mask area 0.557**, against the cosine's 0.9348 on the same
+200 rows — and 0.812 above 128px against 0.650 below 32px is why. Localisation
+carries nothing on sprites. Any grounding model arrives with that prior and
+the same 200-row gate.
+
+**LocateAnything-3B then scored 0.5025** on that gate (§ 14cd) — a box for
+100% of true prompts and 99.5% of false ones — so the prior is now two
+instruments deep and the next candidate needs a reason it will abstain, not a
+better detector. A probe writes `probes/<name>probe.json` and
+`verify.replay` reads it back, so ranking a fourth one costs no GPU.
+
+### 8. Attribute probe
+
+`pad probe <attr> --dry`. Four backbones gave 0.72–0.75 on `outline` — the
+ceiling is the label, not the vectors, so a new encoder does not move this
+slot and should not be justified by it.
+
+## How a challenger is measured
+
+In this order. Every step before the last is minutes, and each one has killed
+something.
+
+1. **Which slot, and what does it beat?** No slot, no yardstick, no entry.
+2. **Can it load at all?** For GGUF, ask the build that actually serves:
+   `git -C /home/juli/llama.cpp-head rev-list --count HEAD..origin/master`, and
+   grep the arch string in its `src/` and `tools/mtmd/`. **`/home/juli/llama.cpp`
+   is the retired build and answers this question wrong** — it is 299 behind
+   because it was abandoned at § 14q, and the wrapper has pointed elsewhere
+   since. **And grep `build-new/bin/libllama.so` before building anything**:
+   § 14cc left a build at today's master, so the arch a candidate needs is
+   usually already compiled — `Spark-X2.5-4B` cost 40 minutes of rebuild for a
+   directory that already had `spark2_5` in it (§ 14cd). A rebuild is 40
+   minutes and is not free either way: the last one was worth 1.26x (§ 14s),
+   the one after it was **-2.7%** and was not adopted (§ 14cc).
+   For transformers: a pinned `transformers<x` is a hard no **for the
+   pipeline** — it cannot coexist with the rest of the venv — but it is not a
+   reason to leave the model unmeasured. A sidecar is five minutes:
+   `python -m venv .venv-eagle`, `uv pip install --python .venv-eagle/bin/python
+   transformers==4.57.1`, then one `.pth` in its site-packages naming the main
+   venv's, so torch and everything else is shared and only transformers is
+   shadowed. `.venv-eagle/bin/python -m pad bench caption <name> --set opus`
+   scores it through the same harness (§ 14cd). What the pin *does* decide is
+   whether a winner can become a stage.
+3. **Licence.** Research-only weights cap what the corpus can ever be. Record
+   it in the ledger even when benching anyway.
+4. **Cost per image, times 1,180,230.** 0.145 s/image is 34 hours; 4.65 s/image
+   is 45 days. A rate is not a measurement without `nvidia-smi` beside it — the
+   caption server sat at 85 img/min and 45% utilisation for two weeks and was
+   200 img/min for a flag change (§ 14f).
+5. **The kill-gate, on a few hundred rows.** If the yardstick can be asked of
+   400 rows it is not blocked on a column, a migration or a card slot
+   (§ 14u, § 14v). 500 images is the standard draw and a CPU-only embedder
+   bench of that size is 9 minutes on cores 8–19 with the pipeline still
+   running (§ 14b):
+   ```bash
+   taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 .venv/bin/python -m pad bench embed <name>
+   ```
+6. **Only then a corpus pass**, under `./gpu-job.sh`, with the pipeline stopped.
+
+Two rules that decide how the result is written down: **a tie needs a bound**
+(a TOST or a minimum detectable effect, quoted as a fraction of what a *wrong*
+answer costs on the same scale), and **a scorer derived from the incumbent's
+own threshold separates the classes by construction** — quote the
+non-circular subset or the number is measuring the label.
+
+Both rules have a script now, so neither is a judgement call:
+
+```bash
+probes/capgate.py qwen3-vl <challenger> -n 200   # slot 4: paired d, its 95%
+                                                 # CI, the MDE at that n, and
+                                                 # the split at 32px native
+probes/embgate.py siglip2 <challenger> --set ~/Projects/TheKnownWorld/assets
+```
+
+`capgate` is what turned Eagle2.5's "ties the incumbent" into "+0.114 below
+32px, -0.119 above it" (§ 14cd) — **run it before writing a tie down**, because
+a pooled score on a corpus with a size condition is an average over two
+different answers. `pad bench` itself now prints the rate and the card's
+utilisation beside every score, so step 4 needs no separate run.
+
+## The ledger
+
+### Live questions
+
+- **`nvidia/Eagle2.5-8B`** — slot 4, **measured and it is a size flip**
+  (§ 14cd). Pooled it ties the incumbent (subj@12 0.365 against `qwen3-vl`'s
+  0.376, -0.011 [-0.079, +0.058], minimum detectable difference ±0.069), and
+  the bands underneath both exclude zero: **+0.114 [+0.023, +0.205] below 32px
+  (0.341 against 0.227, and florence2's 0.170)** and -0.119 [-0.208, -0.030]
+  at or above. That is § 2d's condition on a fifth model, and below 32px is
+  where `attrs.rank()` still hands the answer to florence2. 67.7 img/min at
+  89% util → **10.0h over the 40,498 rows that are below 32px (3.3% of the
+  corpus)**, against 299h if it were ever run corpus-wide. One cost the score
+  does not show: it **cannot share this venv** — its remote
+  code is transformers-4.57 and runs in `.venv-eagle` (§ 14cd lists the four
+  breaks). What is left to decide is whether a research-only model may write
+  into a corpus meant to be published, and that is a licence question, not a
+  measurement. Yardstick if it is taken: the same paired split, on 500 rows
+  rather than 200, plus `attrs`'s subject accuracy on the small slice with and
+  without it in the ensemble.
+
+### Measured on this corpus and ruled out (2026-09-10, § 14cd)
+
+- **`ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF`** — slot 4/5, measured and lost
+  twice (§ 14cd). IQ2_XS fits whole (11.3 GB with the mmproj at `-ngl 99 -c
+  8192`) and is coherent, so this is not a quantisation casualty: it is
+  -0.101 [-0.175, -0.026] subj@12 behind the 8B at captioning, 40.8 img/min
+  against ~200, and **0.365 against 0.444** as a reconciler at a fifth of the
+  rate. The size split favoured the smaller model again.
+- **`XHToken/Spark-X2.5-4B`** — slot 5, measured and lost (§ 14cd). **Its
+  block was already lifted**: `spark2_5` landed upstream 2026-09-06 and
+  § 14cc's `build-new` carries it, so no rebuild was needed (one was done
+  anyway, 40 minutes for nothing). Merge subj@12 0.259 against the incumbent's
+  0.444 on the same 200 rows — 0.381 against 0.487 unbudgeted, so it is not
+  the preamble alone. IFEval 93.0 did not survive contact with a schema over
+  four disagreeing sources.
+- **`nvidia/LocateAnything-3B`** — slot 7, measured and lost (§ 14cd), harder
+  than SAM3 did: presence **AUC 0.5025**, and it separates 0.005 of the pairs
+  because it returns a box for 100% of true prompts and 99.5% of false ones,
+  mean area half the image. Against the cosine's 0.8966 on the same 200 rows.
+  Third grounding instrument, same answer: localisation carries nothing on
+  sprites, and this one cannot abstain either.
+- **`tencent/WeMM-Embedding-2B`** — slot 1, measured and lost (§ 14cd). The
+  cost prior in this file was wrong (1.55x so400m, not 5–7x, and that without
+  its optional kernels); the score is what kills it: **-0.056 [-0.090, -0.024]
+  cat@1 on pixelgpt** paired over items, and a tie on the 154-sprite asset set
+  (-0.006 [-0.058, +0.045]). Concatenated it is § 2b's shape for the third
+  time — +0.026 [-0.019, +0.071] on assets, -0.020 [-0.048, +0.008] on
+  pixelgpt — so not a second pass either.
+
+### Ruled out, with the reason
+
+- **`sentence-transformers/all-MiniLM-L6-v2`** — slot 3, strictly worse than
+  the incumbent (384d vs 1024d, 256-wordpiece truncation), and text embedding
+  has never been a bottleneck. **The uses proposed for it are real and need no
+  new model**: `embed.run_texts()` embeds one string per image (the merged
+  caption, else every captioner's concatenated) and titles/descriptions are
+  never embedded at all. That is a second row source through the incumbent.
+- **`openbmb/MiniCPM5-2B`** — text-only (`LlamaForCausalLM`, no vision tower),
+  so it can only compete for slot 5, where the only pure-text work is `focus()`
+  — already cheap because it asks once per distinct text. A second llama-swap
+  entry also breaks the one-entry-three-stages arrangement.
+- **`facebook/sam3`** — slot 7, measured and lost (§ 14p). Kept as a ≥128px
+  feature, never a gate. **SAM3.1 remains unmeasured**: it ships only the
+  original `.pt` and `convert_sam3_to_hf.py` maps *none* of it (1468 missing
+  keys, silently, under `strict=False`) — the run that appeared to score it was
+  scoring a randomly initialised model.
+- **`facebook/dinov3-vitl16` / `dinov2-large`** — slot 1, measured and lost:
+  0.168 and 0.128 cat@1 against SigLIP2's 0.188.
+- **`ByteDance/Ouro-1.4B`** — research-only framing, pinned
+  `transformers<4.56`, no GGUF so it cannot sit behind llama-swap. The pin is
+  no longer a reason not to *measure* it (the sidecar recipe above is five
+  minutes, § 14cd); it is still a reason it could not become a stage, and the
+  licence is the older half of this rejection anyway.
+- **`baidu/Unlimited-OCR`** — 3B/image for a capability no stage consumes.
+- **`perplexity-ai/pplx-pii-masking`** (600M, MIT) — not a pipeline stage; it
+  belongs to a corpus *release* checklist. Hours of CPU on the day that matters.
+
+### Downstream, if video ever becomes a target
+
+- **`MiniMax-H3`** (20B omni, restrictive community licence, GGUF via unsloth)
+  — a *consumer* of this dataset, not a stage in it. A 20B denoiser wants the
+  whole card, so it is a post-`attrs` question at the earliest.
+
+---
+
+## Appendix — the outside survey (August 2026)
+
+> Written before any of this was measured here. Two of its headline
+> recommendations did not survive contact with the corpus: DINOv3 loses to
+> SigLIP2 on both eval sets, and the big art-domain captioners lose to the
+> 0.77B generalist on pixel art. Kept because the reasoning is still the best
+> map of the field, and because it records what was already looked at.
+
+### TL;DR
 - **Embedding:** Run a dual (ideally triple) stack — **DINOv2/DINOv3 ViT-L/16** (vision-only; best for style/texture/near-duplicate similarity of art) plus **SigLIP 2** (best open text-aligned model for search-by-phrase and zero-shot). Both fit easily in 12GB fp16. For anime/illustration specifically, add **WD EVA02-Large Tagger v3** (315M), whose penultimate features double as domain embeddings.
 - **Captioning:** **JoyCaption Beta One** (SigLIP2 + Llama 3.1 8B; ~17GB bf16 but NF4/GGUF quants fit 6–12GB) is the best art/anime/pixel-friendly dataset captioner; **ToriiGate 0.5 / v0.4** (Qwen2-VL based) and **Qwen3-VL-4B/8B** are the strongest fallbacks that fit natively at 4-bit/8-bit.
 - **The 16×16 problem:** No large pretrained encoder natively "sees" 16×16; you MUST upscale. Use **nearest-neighbor by an exact integer multiple of the patch size** (e.g., 16×16 → 256×256 at 16× for a patch-16 model) to preserve hard pixel edges. For a pure-sprite dataset, a small custom CNN/VQ-VAE trained directly on 16×16 (e.g., Pixel VQ-VAE) will beat any resized foundation model.
 
-## Key Findings
+### Key Findings
 
-### Embeddings
+#### Embeddings
 1. **SigLIP 2** (Google DeepMind, February 2025; multilingual across 109 languages, combining sigmoid loss, decoder-based LocCa pretraining, and self-distillation with masked prediction) is the open-weights SOTA text-aligned encoder. Sizes: ViT-B (86M), L (303M), So400m (400M), g (1B). Critically it ships a **NaFlex** variant that preserves native aspect ratio and supports variable resolution/sequence length — the single most relevant "any-resolution" feature for mixed art sizes/aspect ratios. All variants fit in 12GB fp16.
 2. **DINOv2 / DINOv3** (self-supervised, vision-only) are the community consensus best for **style/texture/visual-duplicate** retrieval, because their features are dominated by visual structure rather than text-semantics. DINOv3 (August 2025) spans ViT-S (21M) → ViT-7B (6.7B), all patch-16. DINOv2 is Apache-2.0; DINOv3 uses a custom (commercial-permitted but non-standard) license.
 3. **Perception Encoder (Meta, NeurIPS 2025 oral)** and **MetaCLIP 2**, **EVA-02-CLIP**, **OpenCLIP ViT-H/bigG**, **JinaCLIP v2**, **Nomic Embed Vision**, **AIMv2** are all viable CLIP-family alternatives. EVA-02-CLIP-L scores strongly on zero-shot retrieval.
 4. **VLM-based universal embeddings** (VLM2Vec-V2, GME, E5-V, and the new **Qwen3-VL-Embedding**) top the MMEB/MMEB-V2 leaderboards and inherit Qwen's naive dynamic resolution, but they are 2–8B params and heavier.
 5. For **art style similarity specifically**, **CSD (Contrastive Style Descriptors)** from "Measuring Style Similarity in Diffusion Models" is the standard 768-d style descriptor; newer work (StyleDecoupler, CSD+) improves generalization and diagnoses failure cases.
 
-### Captioning
+#### Captioning
 6. **JoyCaption Beta One** is purpose-built for uncensored, detailed dataset captioning across digital art, anime, and photoreal, with tag/booru modes. **ToriiGate** (v0.4 2B/7B, 0.5) is anime/illustration-specialized. **Qwen3-VL** (2B/4B/8B dense) is the best general open VLM that fits 12GB.
 7. Photo-biased models (Llama 3.2 Vision, many LLaVA finetunes) tend to hallucinate on stylized/pixel art; anime-domain models and JoyCaption handle non-photographic content far better.
 
-### The 16×16 Pixel Art Problem
+#### The 16×16 Pixel Art Problem
 8. Every mainstream vision encoder resizes to a fixed grid (224/336/384/448) and most use bicubic/bilinear resampling that **blurs pixel art**. Qwen2.5-VL's smart_resize enforces a MIN_PIXELS floor (~56×56), so a 16×16 sprite is upscaled anyway — and by default not with nearest-neighbor.
 9. Best-practice preprocessing: upscale with **nearest-neighbor** at an **integer multiple** to preserve hard edges.
 10. **Pixel VQ-VAE** (2022) and **GameTileNet** (2025) show that either a purpose-built small model or CLIP-embeddings-with-upscaling are the two practical routes for sprite/tile datasets.
 
-## Details
+### Details
 
-### 1. Image Embedding Models
+#### 1. Image Embedding Models
 
 **SigLIP 2** — HF: `google/siglip2-so400m-patch14-384`, `google/siglip2-so400m-patch16-512`, and the NaFlex variants `google/siglip2-*-naflex`. Per the SigLIP 2 paper (Tschannen et al., arXiv:2502.14786), NaFlex "preprocesses the data by first resizing the input image such that the height and width after resizing are multiples of the patch size, while 1) keeping the aspect ratio distortion as small as possible and 2) producing a sequence length of at most the desired target sequence length"; NaFlex samples sequence lengths from {128, 256, 576, 784, 1024}. This is ideal for the wildly varying aspect ratios of an art/sprite dataset. ViT-L (303M) or So400m (400M) run comfortably in a couple GB of VRAM in fp16. Use via `transformers` (`Siglip2Model`) or `open_clip`. Best when queries may arrive as **text** (search-by-phrase, zero-shot tagging).
 
@@ -47,7 +307,7 @@
 
 **API-only (flag, NOT local):** Cohere Embed v4 (current multimodal-MTEB leader), Voyage multimodal, and Gemini/OpenAI embedding endpoints.
 
-### 2. Captioning / VLM Models
+#### 2. Captioning / VLM Models
 
 **JoyCaption Beta One** — HF: `fancyfeast/llama-joycaption-beta-one-hf-llava`; GitHub: `fpgaminer/joycaption`. Architecture: **SigLIP2 `google/siglip2-so400m-patch14-384` vision encoder + Llama 3.1 8B Instruct**, LLaVA-style, bf16. The official README states it "requires about 17GB of VRAM in its native bfloat16 precision, and runs comfortably on 24GB and up GPUs," while the GUI README sets the requirement at "minimum 24GB VRAM at bf16 precision (8GB in nf4 quantization mode)." To fit a 12GB 4070: use **NF4 4-bit** (`John6666/llama-joycaption-beta-one-hf-llava-nf4`, ~6–8GB, tested to 6GB cards) or **GGUF** via llama.cpp/ComfyUI (`mradermacher/...GGUF`: Q4_K_M ~4.9GB, Q6_K ~6.6GB LLM component + a separate mmproj vision file; `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf`). It has explicit modes for Descriptive, Straightforward, Stable Diffusion prompt, MidJourney, **Danbooru/booru tags**, and Art Critic — designed for LoRA/diffusion dataset captioning and explicitly covers digital art, anime, and furry. Best choice for your use case. Fastest batch inference via vLLM (`vllm serve fancyfeast/llama-joycaption-beta-one-hf-llava --max-model-len 4096 --enable-prefix-caching`), though vLLM is memory-hungry — on 12GB prefer the GGUF/NF4 path. Note: Beta One is a captioner, not a general instruction-follower.
 
@@ -59,7 +319,7 @@
 
 **Tooling:** `taggui` and ComfyUI captioning nodes (e.g., `1038lab/ComfyUI-JoyCaption`, `MNeMoNiCuZ/ToriiGate-batch`) for batch dataset captioning; `wdv3-timm` / `wdv3-jax` / `nawka12/wdv3-timm-bulk` for WD taggers; `transformers` 4-bit (bitsandbytes NF4), `vLLM` (AWQ/FP8), `llama.cpp`/Ollama/LM Studio (GGUF) for inference; `sentence-transformers`, `open_clip`, `timm` for embeddings.
 
-### 3. The 16×16 Pixel Art Problem
+#### 3. The 16×16 Pixel Art Problem
 
 **Why it's hard:** All mainstream encoders resize to a fixed grid — CLIP 224, SigLIP 384/512, most VLMs to a patch-multiple — and default resampling is bicubic/bilinear, which **anti-aliases and destroys hard pixel edges**. Even "any-resolution" models have a floor: Qwen2.5-VL's `smart_resize` uses `MIN_PIXELS = 4*28*28 = 3136` (~56×56) and `IMAGE_FACTOR = 28` (patch 14 × 2×2 merge), so a 16×16 sprite is **upscaled to ~56×56 regardless**, using non-nearest resampling by default. Qwen3-VL uses factor 32. You can override via `min_pixels`/`max_pixels` or `resized_height`/`resized_width` in the processor, but you cannot make the base ViT natively 16×16.
 
@@ -75,7 +335,7 @@
 - **The Five-Dollar Model** (arXiv:2308.04052) and various sprite-GAN/autoencoder projects train directly on 16×16–32×32 one-hot/RGBA sprites.
 - **Custom-from-scratch verdict:** For a homogeneous 16×16 sprite corpus, a small CNN or VQ-VAE trained natively on 16×16 will capture pixel-exact features that any 224px-resized foundation model loses. For a heterogeneous art dataset (mixed pixel art + hi-res illustration), the pretrained-encoder-plus-nearest-neighbor-upscale route is more practical and reusable.
 
-## Recommendations
+### Recommendations
 
 **Recommended stack (staged):**
 
@@ -100,75 +360,10 @@
 - If captioning throughput is too low at bf16, drop to 4-bit — accept a small quality hit; if quality drops too far on art, move from Qwen3-VL to JoyCaption.
 - If nearest-neighbor upscale still yields blurry/incorrect captions on 16×16, that's the signal to commit to a from-scratch sprite model.
 
-## Caveats
+### Caveats
 - **License flags:** DINOv3 (custom license — attribution + legal review); JoyCaption/ToriiGate are permissive/open but produce uncensored output; Llama 3.2 Vision under the Llama license; Qwen models Apache-2.0 (check per-repo); WD taggers permissive. DINOv2 was relicensed from CC-BY-NC to Apache-2.0.
 - **API-only, not local:** Cohere Embed v4 (current multimodal-MTEB leader), Voyage multimodal, Gemini/OpenAI embeddings.
 - **VRAM figures are approximate** and depend on context length, batch size, image resolution (visual tokens scale with pixels), and flash-attention. Higher input resolution rapidly increases VLM VRAM — a real concern if you upscale sprites to 256/448 before a VLM.
 - **The patch-alignment trick for tiny sprites is an informed inference**, not a documented, benchmarked technique — validate on your own data before relying on it. Nearest-neighbor and integer scaling individually are well-established.
 - **No single embedding model wins all tasks** (MIEB's central finding) — the dual/triple-vector approach is deliberate.
 - Some cited VRAM/benchmark numbers come from vendor blogs and community guides (Unsloth, Ollama, Codersera, Eden AI) rather than peer-reviewed sources; treat throughput/VRAM claims as indicative and benchmark on your own hardware.
-## What we measured instead
-
-This file is external reading, and the corpus has since contradicted parts of
-it. Every number from the store itself lives in
-**[measured.md](measured.md)** — the captioner blind test, the training-pair
-inventory, the fine-tuning run and the evaluation rules. Where the two
-disagree, that file wins.
-
-Two headline recommendations above are already superseded: `pad/bench.py`
-contradicts the embedding stack, and JoyCaption/wd-tagger are not usable as
-label sources here (measured.md §2).
-
-## Shelf check, 2026-09-03
-
-Eight models looked at against this corpus. Only the first two are live
-questions; the rest are recorded so they are not re-surveyed from memory.
-
-**Carrying a TODO entry now:**
-
-- **`XHToken/Spark-X2.5-4B`** (Apache-2.0) — a merge-model arm for entry 15.
-  IFEval 93.0 is the axis that matters for a schema-constrained reconcile; its
-  coding/math numbers are not credible at 4B and are not why it is on the list.
-  Blocked on `spark2_5` in upstream llama.cpp (ggml-org/llama.cpp#27868).
-- **`facebook/sam3`** (0.9B, custom licence) — a *localising* verifier for
-  entry 5, which is capped at 0.68–0.76 AUC precisely because a whole-image
-  cosine cannot answer "is the knight anywhere in these pixels". Unproven on
-  16–64px art; entry 5 states the spot check that decides it.
-
-**Benchable cheaply, low prior:**
-
-- **`tencent/WeMM-Embedding-2B`** (Apache-2.0, 2048d, Matryoshka to 256d,
-  MMEB-v2 77.9) — a challenger to SigLIP2 under a new name, per the rule in
-  CLAUDE.md. Two reasons the prior is low: MMEB measures document and
-  natural-image retrieval with nothing in-domain, and entry 1 already showed
-  the *fine-tune* lever beats the base-model lever here (`emb_pixel` won every
-  in-domain test at zero re-embed cost). A 3B tower is also ~5–7× so400m's
-  per-image cost over 694k. Worth an arm only if fine-tuning the winner is on
-  the table.
-
-**Ruled out, with the reason:**
-
-- **`sentence-transformers/all-MiniLM-L6-v2`** — strictly worse than the
-  `Qwen3-Embedding-0.6B` `emb_text` already runs (384d vs 1024d, 256-wordpiece
-  truncation), and text embedding has never been a bottleneck.
-- **`ByteDance/Ouro-1.4B`** — research-only framing, pinned `transformers<4.56`,
-  no GGUF so it cannot sit behind llama-swap. § 9's failure at this size was
-  reconciliation quality; looped compute is an unproven fix for that.
-- **`baidu/Unlimited-OCR`** — 3B/image over 694k for a capability no stage
-  consumes. Watermark and signature text is the only hook, and "never delete"
-  means it could only ever produce a flag.
-- **`perplexity-ai/pplx-pii-masking`** (600M, MIT) — not a pipeline stage. It
-  belongs to a corpus *release* checklist: scraped reddit and OpenGameArt text
-  carries handles and occasional contact details, and `focus()` keeping the
-  part about the picture is not the same as stripping identifiers. Hours of
-  CPU over a few hundred thousand short texts on the day that matters.
-
-**Downstream, if video ever becomes a target:**
-
-- **`MiniMax-H3`** (20B omni, ~15s at 24fps with stereo audio; restrictive
-  community licence, GGUF via unsloth) — image-to-video over corpus rows, i.e.
-  a *consumer* of this dataset rather than anything in the pipeline. Recorded
-  because the corpus is built to condition a generator and this is the shape a
-  video one would take; nothing here should be designed for it today. A 20B
-  denoiser wants the whole card, so it is a post-`attrs` question at the
-  earliest.

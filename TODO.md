@@ -1235,11 +1235,14 @@ that reconciles less will lose first.
    where xgrammar masks on the GPU rather than sampling GBNF per token on the
    CPU. Worth one `print_timing` line before it is worth an afternoon.
 
-`Spark-X2.5-4B` is a fifth arm the day upstream llama.cpp lands `spark2_5`
-(ggml-org/llama.cpp#27868), or free today if vLLM already loads its
-safetensors - worth checking once vLLM is standing for arms 1 and 2, and not
-worth forking a server for on the strength of its model card
-(docs/model-research.md, shelf check).
+**`Spark-X2.5-4B` was the fifth arm and it is spent** (§ 14cd, 2026-09-10).
+`spark2_5` landed upstream on 2026-09-06 and § 14cc's `build-new` already
+carried it, so the block this entry recorded had been lifted for four days.
+Served on :8099 by `probes/serve-gguf.sh`, it merges at **0.259 subj@12
+against the incumbent's 0.444** on the same 200 `opus` rows (0.381 against
+0.487 unbudgeted, so the gap is not its preamble), at 82.4 rows/min on one
+slot. IFEval 93.0 does not transfer to a schema over four disagreeing sources.
+Arms 1-4 are unchanged.
 
 **Yardstick:** as in the header - subj@12 paired against 0.414, with calls/min
 measured **under concurrency** for the resident arms, since a sequential rate
@@ -1348,6 +1351,39 @@ labelling is not.
 
 **Do the gate after entry 16's audit, not before.** Both read the same 23
 labels, and the audit is the one with a consequence for stored rows.
+
+## 42. The sub-32px lane has a better captioner, and its licence is the question
+
+**New 2026-09-10 (§ 14cd).** `nvidia/Eagle2.5-8B` was benched as a slot-4
+challenger and ties `qwen3-vl` pooled (-0.011 [-0.079, +0.058], minimum
+detectable difference ±0.069 at n=200). The bands underneath do not tie:
+**+0.114 [+0.023, +0.205] below 32px native** and -0.119 [-0.208, -0.030] at
+or above. That is § 2d's size condition again, and below 32px is the band
+`attrs.rank()` still gives to florence2 (0.170 on those rows, against
+`qwen3-vl` 0.227 and Eagle **0.341**).
+
+* **Status quo** — 40,498 images (3.3% of the corpus) are drawn below 32px,
+  and the captioner ranked first for them scores 0.170 subj@12 on the hand-
+  written subjects. The merge reads whatever they wrote.
+* **Improvement** — +0.114 subj@12 on that slice, i.e. the difference between
+  the best and the worst captioner already in the ensemble, on the rows where
+  every model is weakest. **Yardstick:** `probes/capgate.py qwen3-vl
+  eagle2.5-8b -n 500` for the split on a bigger draw, then `attrs`'s own
+  subj@12 on the small slice with and without it as a source — the ensemble is
+  what ships, and § 12b's +0.111 for the merge is measured on the same scale.
+* **Code ready** — yes for the measurement (`caption.BACKENDS['eagle2.5-8b']`,
+  `.venv-eagle`), **no for the stage**: its remote code is transformers-4.57
+  and cannot join this venv (§ 14cd), so as a pipeline stage it is a second
+  interpreter or a GGUF nobody has made.
+* **Time** — 10.0h of card for the whole sub-32px slice at 67.7 img/min; ~40
+  minutes for the 500-row gate.
+
+**The blocker is not technical.** NSCLv1 is research/non-commercial only, and
+this corpus is being built to be released. A caption written by a research-only
+model is a licence term on the dataset, not on the run that produced it — so
+the decision is "what does this corpus promise", and it should be made before
+the 10 hours, not after. If the answer is no, the entry closes and the measured
+alternative is entry 7: the same slice, a model we own.
 
 ## 2. Which Florence-2 task token?
 
