@@ -52,8 +52,9 @@ the corpus on the GPU stages**: 216,887 images to re-embed and 222,804 each for
 `florence2`, `wd-tagger` and the merge, because their captions were written from
 pixels that no longer exist and were retired (§ 14bf). The CPU side of that -
 `clean`, `sign`, `stats`, the variant groups - is already back to zero. `/pairs`
-holds **166 pair verdicts**, 83 of them on a row the duplicate pass retired
-automatically (entry 16). The answer key is **2,060 answers**
+holds **304 pair verdicts**, 113 of them drawn uniformly over the automatic
+retirements — the draw that turned entry 16 from an audit into a repair
+(§ 14by, § 14bz). The answer key is **2,060 answers**
 (`dither` 890, `viewpoint` 333, `edges` 330, `outline` 225, plus 189 parked as
 `edges@v2` and 93 as `edges@v1`), and the caption ruler is 866 `gt-opus`
 subjects plus **1,805 verdicts over 415 images** — of which only ~50 per
@@ -348,6 +349,80 @@ grid, un-gated, because there is nothing to judge - the pixels are wrong. The
 in-place repair that would have kept the rows (`split()` writes a
 deterministic `{id}_{r}_{c}.png`) is not available for the same reason.
 
+## 16. Un-retire what the old cleaner retired: ~87,000 images, and the column that would do it again
+
+**Rewritten 2026-09-10. The labelling question is answered and it answered a
+bigger one: the 2026-08-31 duplicate pass was decided on the blanks of § 14bd,
+not on the images.** 113 uniform cards say a third of the retirements are not
+copies; `probes/dupes_reclean.py` says why, and the cause is fixable rather
+than a threshold to argue about. Moved to the top of the list because the human
+half is one command and the finding is a corpus-sized one.
+
+* **Status quo** — `pad dupes --apply` ran **once, on 2026-08-31**, and every
+  one of its **417,268** retirements was decided by a SigLIP2 cosine over
+  `derived/` PNGs the pre-3872431 `detect_scale` had written. On the 12,930 the
+  audit calls `different canvas` that cleaner rendered *both sides to the same
+  blank*: **cosine 1.0000 between drawings a median 26 phash bits apart**,
+  against 0.8673 and 13.3% over the veto once cleaned properly (§ 14bz). The
+  uniform draw prices the pass: **0.327 [0.242, 0.422] not a copy, 0.159
+  [0.097, 0.240] not a duplicate at all** — twice the boundary rate of § 14bk,
+  so this is the pass and not its edge (§ 14by). Everything is reversible:
+  `ingest.retire` moved the rows, the files are on disk, `pad restore
+  --relation` is the inverse.
+* **Improvement** — put the wrongly-retired images back, cheapest class first,
+  and re-decide the rest on today's pixels. **Yardstick:** the same probe over
+  a fresh sample of what survives the re-run — a class is done when its "would
+  not be retired today" rate is under 0.05, against 0.867 [0.753, 0.941] for
+  `different canvas` and 0.400 [0.293, 0.515] for `moved` now.
+
+  1. `pad restore --reason 'duplicate of %' --relation 'different canvas'` —
+     **12,930 rows, ~11,200 of them images that were never duplicates.** One
+     command, and the derived work behind it is an hour of card.
+  2. `pad dupes --veto` over the stale cosines *before* anything reads that
+     column again, then re-judge the `moved` class on the re-scored table:
+     **189,794 rows, ~76,000 of them spared by today's pixels.** This one is
+     190k images of `clean`/`embed`/`attrs`/`caption` if restored whole —
+     16 days of card at the captioner's 200 img/min — so restore it *after*
+     the re-veto has said which of them today's threshold still takes.
+  3. The **87,714** rows whose keeper has itself since been retired cannot be
+     audited at all (`audit_summary` counts them separately) and no restore
+     filter reaches them: `relation` is NULL and `--relation` is a LIKE.
+     Decide them as a class or leave them; they are not measurable pair-wise.
+
+  `copy` — 126,830 rows, 44 of 44 hand cards, 60 of 60 still at cosine 1.0000
+  today — stays retired. The proved half of the audit was exactly right, which
+  is the other half of this entry's result.
+* **Code ready** — **the cause is fixed, the restore is not run.**
+  `clean.run` now nulls `dupes.cos` for a row whose pixels it rewrites (two
+  index seeks, `tests/test_clean.py::test_pool_run`): the vector that cosine
+  came from was already being dropped, `veto`'s pending set is `cos IS NULL`,
+  and nothing recomputed it — so the table still holds pre-re-clean cosines for
+  a fifth of the corpus and a `--apply` today would repeat 2026-08-31 out of
+  the stale column. `probes/dupes_reclean.py` is the yardstick, CPU-only.
+* **Time** — **step 1 is minutes of work; step 2 is a `--veto` pass and a
+  decision, not a person.** No further labelling is needed to start: the rate
+  that justifies step 1 is already measured to ±0.09.
+
+**What is closed, and stays closed.** `copy` and `recolour` are proved
+predicates, not classifiers: 99 of 99 and 38 of 38 hand cards agree with
+`variants.relation()` (§ 14by), and the synthetic-pair tests that pin the
+definition already exist in `tests/test_variants.py`. The one off-diagonal on a
+proved class is a `recolour-merged` pair answered `copy`, which the code has
+proved cannot be true — a slip of the mouse, not a bug. And `frame` vs
+`different` cannot be handed to an embedding at any n: the base tower is chance
+(0.536 [0.268, 0.804]) and the fine-tuned one is chance in the wrong direction
+(0.429 [0.188, 0.679]), because its positives were copies and recolours, so it
+learned "same drawing, different palette" and a frame is the case where the
+palette holds and the drawing moves (§ 14bk). A VLM is the only remaining route
+and it has not earned an entry.
+
+**`different canvas` is not the bug it looks like.** `relation()` returns it
+whenever the two files have different shapes and no integer upscale relates
+them, and it says in as many words that it is claiming nothing — `dupes.CLAIM`
+leaves it unscored for exactly that reason. It reads as a misdetection because
+of what is *behind* it: those pairs are unrelated images, and the reason they
+are in a pair at all is the cleaner, not the classifier.
+
 ## 41. One schema for facts, one for relations
 
 **New 2026-09-09, out of the architecture pass ([docs/architecture.md](docs/architecture.md)
@@ -456,67 +531,6 @@ frame, all at p50 0.98980), superseded by `variants`' exact relations.
 entropy and the rest are consumed *as a vector* by the robust z-scores in
 `outliers.py` — a fixed-width numeric row read all at once is not an EAV case,
 and tall-ing it would turn one row read into twelve.
-
-## 16. Audit what the 0.99 veto retired, near the cut-off
-
-**Rewritten 2026-09-08: the labelling question this entry asked is answered,
-and the deck answered a different one on the way.** 79 hand cards agreed with
-`variants.relation()` 79 times, neither tower can take over the two classes no
-exact test reaches, and 12% of the retirements the deck sampled were not
-duplicates at all (docs/measured.md § 14bk). The last of those is the only one
-with a consequence for the corpus, so it is what the entry is now about.
-
-* **Status quo** — `dupes.dedupe` retires a pair above the 0.99 veto and writes
-  `duplicate of <id>`. By policy only a `copy` is retirable; a recolour is kept
-  deliberately (`variants.py`, `dupes.calibration`). Of the **83 judged pairs
-  that sit on an automatic retirement, 69 are copies, 4 recolours, 9 different
-  sprites and 1 an animation frame**: 0.169 [0.095, 0.267] not a copy, 0.120
-  [0.059, 0.210] not a duplicate in any sense. **Every one is reversible** -
-  `ingest.retire` moves the row rather than deleting it, `rejects.reason` names
-  the keeper, the file is still on disk and `pad restore --relation`
-  reverses a class of them. That is the difference between a finding and an
-  incident, and it is why this is an audit and not a rollback.
-* **Improvement** — find out whether that rate is the boundary or the pass.
-  **Yardstick:** the same three proportions over retirements sampled *uniformly*
-  rather than near the cut, with their exact intervals. `pair_queue` draws from
-  both sides of the boundary by construction, so 12% is the disagreement rate
-  where the threshold is weakest and says nothing yet about the retirements as
-  a whole. If the uniform rate is flat, the veto is fine and the boundary is
-  just a boundary; if it is not, the veto is retiring non-duplicates at scale
-  and `pad restore --relation` is the fix, not a threshold tweak.
-* **Code ready** — **yes** (§ 14bt). `/pairs?draw=uniform` is the third
-  source: every retirement in a fixed permutation of `rejects.rowid`, one row
-  per retired *image* rather than one per keeper, reached by the queue switch
-  in the filter bar beside the boundary deck. The page reports "not a copy" and
-  "not a duplicate at all" over that draw with exact intervals, beside the 17%
-  and 12% the boundary gave. The permutation rather than `ORDER BY random()`
-  because an audit accumulates across restarts.
-* **Time** — **a person, no card.** ~80 cards gets the uniform rate to the same
-  width as the boundary one; it starts at n=0, since none of the 166 stored
-  verdicts was drawn this way.
-
-**What is closed, and stays closed.** `copy` and `recolour` are proved
-predicates, not classifiers: 79 for 79 by hand says the code implements its own
-definition, and the synthetic-pair tests that pin that definition already exist
-- `tests/test_variants.py` covers `copy`, `recolour`, `recolour-merged`,
-`different canvas` and the rescaled case - so the 235 further cards a 0.98
-lower bound costs would be buying a second copy of an answer we have. And
-`frame` vs `different` cannot be handed to an embedding at any n - the base
-tower is chance (0.536 [0.268, 0.804]) and the fine-tuned one is chance in the
-wrong direction (0.429 [0.188, 0.679]), because its positives were copies and
-recolours, so it learned "same drawing, different palette" and a frame is the
-case where the palette holds and the drawing moves (§ 14bk). A VLM is the only
-remaining route and it has not earned an entry.
-
-**Two bugs in the instrument, found while wiring the readout, both fixed.**
-`agreement()` scored each `auto` class against its own name, so
-`recolour-merged` — a recolour whose colour map merged two shades, which is
-*claiming* "recolour" to a reviewer — could never be right: three correct
-answers were reported as an unscored class. And `bench.verdicts` (entry 14's
-table, not this one) quoted a Wald half-width, which is identically zero at 0
-and at 1: `qwen3-vl-noun` read **0.000 ± 0.000 off three cards** and sorted as
-the best-measured captioner on the page. Both now use the exact binomial
-interval the probes already use. Neither changed a stored row.
 
 ## 35. Walk the `reject_like` queue
 

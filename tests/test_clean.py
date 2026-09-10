@@ -133,6 +133,8 @@ def test_pool_run(tmp):
     # touches these two and the variant signatures as well as the vector tables
     d.execute("CREATE TABLE stats (image_id INT)")
     d.execute("CREATE TABLE align (image_id INT)")
+    d.execute("CREATE TABLE dupes (a INT, b INT, cos REAL)")
+    d.execute("INSERT INTO dupes VALUES (1, 7, 0.999), (8, 9, 0.999)")
     for i in range(5):
         p = os.path.join(tmp, f"{i}.png")
         I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)
@@ -152,6 +154,9 @@ def test_pool_run(tmp):
                           redo=True))
     assert d.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL")\
             .fetchone()[0] == 5, "a redo must drop the signatures it invalidates"
+    assert d.execute("SELECT cos FROM dupes WHERE a=1").fetchone()[0] is None, \
+        "a redo must un-score the pairs whose vector it just dropped"
+    assert d.execute("SELECT cos FROM dupes WHERE a=8").fetchone()[0] == 0.999
     assert not list(clean.run(d, root=os.path.join(tmp, "derived")))  # resumable
     print(f"  pool run: 5 cleaned + 1 unreadable, {clean.WORKERS} workers")
 

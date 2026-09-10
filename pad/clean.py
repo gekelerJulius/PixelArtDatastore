@@ -281,6 +281,17 @@ def run(db, limit=None, where="1", root=None, redo=False):
             embed.forget(db, id_)
             db.execute("DELETE FROM stats WHERE image_id=?", (id_,))
             db.execute("DELETE FROM align WHERE image_id=?", (id_,))
+            # `dupes.cos` is that same vector's dot product with another one,
+            # and `veto`'s pending set is `cos IS NULL`, so leaving it means
+            # the table keeps a cosine of pixels that no longer exist and
+            # nothing ever recomputes it. That is not hypothetical: every one
+            # of the 417,268 retirements of 2026-08-31 was decided on
+            # pre-re-clean pixels, and on the 12,930 the audit calls `different
+            # canvas` the old cleaner had rendered both sides to the *same*
+            # blank - cosine 1.0000 between unrelated drawings, 0.8673 once
+            # cleaned properly (§ 14bz). Both sides are indexed, so this is two
+            # index seeks per rewritten row.
+            db.execute("UPDATE dupes SET cos=NULL WHERE a=? OR b=?", (id_, id_))
             # the variant signatures are hashes of these pixels too, and their
             # pending set is `shape_sha IS NULL` - a re-cleaned row would
             # otherwise keep the signature of the file it no longer is. The

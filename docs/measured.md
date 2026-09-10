@@ -6730,3 +6730,84 @@ One wrinkle worth knowing: `rejects.path` is the primary key and these paths
 had been retired once before (the 2026-09-09 `--redo`), so a re-retired cell
 keeps its **first** `at` and meta. Counting "what did this pass retire" off
 `rejects.at` gives 33, not 15,623; count it off `images` instead.
+
+## 14by. The uniform draw is worse than the boundary, not flatter: a third of the retirements are not copies (2026-09-10)
+
+Entry 16's yardstick, off 113 hand cards drawn by `/pairs?draw=uniform` — one
+row per retired *image*, in a fixed permutation of `rejects.rowid`, over all
+417,268 automatic retirements rather than the ones sitting on the veto.
+
+| draw | n | not a copy | not a duplicate at all |
+|---|---|---|---|
+| uniform (the pass) | 113 | **0.327** [0.242, 0.422] | **0.159** [0.097, 0.240] |
+| boundary (§ 14bk) | 92 | 0.152 [0.086, 0.242] | 0.109 [0.053, 0.191] |
+
+The entry expected the uniform rate to come in flat or lower — the boundary is
+where a threshold is weakest by construction. It is **twice** the boundary rate
+on "not a copy", and the intervals only touch (uniform lower bound 0.242,
+boundary upper bound 0.242). So the veto's misses are not a boundary effect,
+and § 14bk's 12% was an *under*-statement of the pass rather than an
+over-statement of it. Counts behind the uniform row: 76 `copy`, 19 `recolour`,
+14 `different`, 4 `frame`.
+
+**`rejects.relation` — what `variants.audit` proved about each retirement — is
+the axis that sorts them.** The same 113 cards, split by it:
+
+| `relation` | rows in corpus | cards | not a duplicate at all |
+|---|---|---|---|
+| `copy` | 126,830 | 44 | **0.000**, 44 of 44 copies |
+| `moved …` (no exact answer) | 189,794 | 62 | 0.226 [0.129, 0.348] |
+| `different canvas` | 12,930 | 7 | 0.571 [0.184, 0.901] |
+| NULL (keeper itself retired) | 87,714 | 0 | unauditable |
+
+The proved half of the audit is exactly right and the unprovable half is where
+everything went wrong. `agreement()` says the same from the other side: 99 of
+99 `copy` and 38 of 38 `recolour` cards agree with `variants.relation()` (lower
+bounds 0.963 and 0.907, both still short of `dupes.BAR`), and the only
+off-diagonal on a proved class is one `recolour-merged` card answered `copy` -
+which the code has proved is impossible, so it is a slip of the mouse, not a
+bug.
+
+## 14bz. The retirements were the old cleaner's: unrelated drawings at cosine 1.0000, 0.8673 once cleaned properly (2026-09-10)
+
+`different canvas` retirements do not look like near-misses when you open
+them - they are two unrelated pictures. 80 sampled pairs sit a **median 26
+phash bits** apart, against 0 for the `copy` class and 2 for `moved`; 71% are
+12 bits or more, which is two images drawn at random.
+
+The cause is not the veto. `pad dupes --apply` ran once, on **2026-08-31**, and
+every one of its 417,268 retirements was decided by a cosine over `derived/`
+PNGs written by the `detect_scale` of § 14bd - the flat-block quantile that
+wiped the artwork out of a fifth of the corpus. Two unrelated drawings whose
+cleaned files are both blank are one vector. `probes/dupes_reclean.py` cleans
+both originals of a sampled pair with each cleaner in turn (the old one loaded
+out of git at `3872431^`, not paraphrased) and embeds on the CPU:
+
+| `relation` | n | cleaner of 2026-08-31 | today's cleaner |
+|---|---|---|---|
+| `different canvas` | 60 | median **1.0000**, 98.3% ≥ VETO | median **0.8673**, **13.3%** ≥ VETO |
+| `moved …` | 80 | median 0.9951, 95.0% ≥ VETO | median 0.9919, **60.0%** ≥ VETO |
+| `copy` (control) | 60 | — | median 1.0000, 100% ≥ VETO |
+
+Median 1.0000 between pictures 26 phash bits apart is the whole finding: the
+old cleaner did not merely blur them, it rendered both sides to the *same*
+image. The `copy` control is what makes the probe readable - 60 of 60 still at
+1.0000 says the instrument separates the classes rather than disliking
+everything it is shown.
+
+**What that prices.** Of the 329,554 audited retirements, today's pixels would
+spare 0.867 [0.753, 0.941] of the `different canvas` rows and 0.400 [0.293,
+0.515] of the `moved` ones: **~87,000 images, 26% of the audited pass**, on top
+of which the 87,714 NULL rows cannot be measured at all because their keeper
+has since been retired too.
+
+**The live table still holds those cosines.** `clean.run` drops the vector,
+`stats`, `align` and the variant signatures when it rewrites an image's
+pixels - but `dupes.cos` is a dot product of that dropped vector, and
+`veto`'s pending set is `cos IS NULL`, so nothing ever recomputed it. A
+`pad dupes --apply` run today would repeat 2026-08-31 out of the stale column.
+Fixed in `clean.run` (one `UPDATE dupes SET cos=NULL WHERE a=? OR b=?`, two
+index seeks per rewritten row, `tests/test_clean.py::test_pool_run`), which
+covers every future re-clean; the rows re-cleaned *before* the fix still carry
+their stale cosine and want one `--veto` pass before anything reads the column
+again.
