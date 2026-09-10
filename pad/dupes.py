@@ -447,7 +447,7 @@ def vectors(db, table="emb_image", device=None):
         return ids, v.to("cpu", torch.float16)
 
 
-def chunk_sim(v, i, chunk):
+def chunk_sim(v, i, chunk, then=None):
     """(v[i:i+chunk] @ v.T, v), on the CPU instead if the card is full.
 
     `vectors()` guards the *copy* and this guards the *work*, which is where
@@ -458,6 +458,12 @@ def chunk_sim(v, i, chunk):
     written for, one line further down - and a real `pad dupes` pass aborted
     mid-corpus rather than finishing slower.
 
+    `then` is what to do with the matrix, run *inside* the guard and returned in
+    its place. Not a convenience: guarding the matmul alone left both callers
+    doing a `topk` over a 3.4GB fp16 matrix one line outside the try, which
+    allocates again and is where `test_ingest_and_dupes` died whenever the
+    pipeline held the card. Every use of `sim` on the card belongs in here.
+
     `v` comes back because the fallback replaces it: moving it once is the
     point, retrying every chunk against a full card is not.
     """
@@ -465,7 +471,8 @@ def chunk_sim(v, i, chunk):
 
     while True:
         try:
-            return v[i:i + chunk] @ v.T, v
+            sim = v[i:i + chunk] @ v.T
+            return (then(sim) if then else sim), v
         except (torch.OutOfMemoryError, RuntimeError) as e:
             if v.device.type != "cuda":
                 raise
@@ -491,9 +498,9 @@ def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     if len(ids) < 2:
         return
     for i in range(0, len(ids), chunk):
-        sim, v = chunk_sim(v, i, chunk)
         # +1: every row is its own nearest neighbour
-        top, col = sim.topk(min(k + 1, len(ids)), dim=1)
+        (top, col), v = chunk_sim(v, i, chunk,
+                                  lambda s: s.topk(min(k + 1, len(ids)), dim=1))
         r, j = torch.nonzero(top >= threshold, as_tuple=True)
         c = col[r, j]
         # ordered, not filtered to the upper triangle - see `near`: with a k cap
