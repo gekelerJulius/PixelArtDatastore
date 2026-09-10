@@ -356,7 +356,10 @@ bigger one: the 2026-08-31 duplicate pass was decided on the blanks of § 14bd,
 not on the images.** 113 uniform cards say a third of the retirements are not
 copies; `probes/dupes_reclean.py` says why, and the cause is fixable rather
 than a threshold to argue about. Moved to the top of the list because the human
-half is one command and the finding is a corpus-sized one.
+half is one command and the finding is a corpus-sized one. **Steps 1 and 2 have
+since run (§ 14ca): 12,930 images are back and all 10,241,811 cosines are
+re-scored on today's pixels. What is left is a judgement call on the `moved`
+class and nothing else.**
 
 * **Status quo** — `pad dupes --apply` ran **once, on 2026-08-31**, and every
   one of its **417,268** retirements was decided by a SigLIP2 cosine over
@@ -375,15 +378,20 @@ half is one command and the finding is a corpus-sized one.
   not be retired today" rate is under 0.05, against 0.867 [0.753, 0.941] for
   `different canvas` and 0.400 [0.293, 0.515] for `moved` now.
 
-  1. `pad restore --reason 'duplicate of %' --relation 'different canvas'` —
-     **12,930 rows, ~11,200 of them images that were never duplicates.** One
-     command, and the derived work behind it is an hour of card.
-  2. `pad dupes --veto` over the stale cosines *before* anything reads that
-     column again, then re-judge the `moved` class on the re-scored table:
-     **189,794 rows, ~76,000 of them spared by today's pixels.** This one is
-     190k images of `clean`/`embed`/`attrs`/`caption` if restored whole —
-     16 days of card at the captioner's 200 img/min — so restore it *after*
-     the re-veto has said which of them today's threshold still takes.
+  1. ~~`pad restore --reason 'duplicate of %' --relation 'different canvas'`~~
+     — **done 2026-09-10: 12,930 restored, 0 still rejected**, corpus
+     1,183,574 → 1,196,504 (§ 14ca). They pend the whole derived chain; the
+     `relation` and the keeper they named are gone with the `rejects` row.
+  2. ~~the re-veto~~ — **done 2026-09-10: the whole column, 10,241,811 pairs
+     in 3m27s of CPU, 0 left unscored** (§ 14ca). Today's pixels put **25,569
+     pairs at or above VETO**, all of them pairs the old cosine had put
+     *below* it. **This is the open half of the entry:** re-judge the `moved`
+     class — 189,794 rows, ~76,000 of them spared by today's pixels — on the
+     re-scored table before restoring it, because restoring it whole is 190k
+     images of `clean`/`embed`/`attrs`/`caption`, 16 days of card at the
+     captioner's 200 img/min. Nothing has been `--apply`d: the 25,569 are
+     candidates, and the 12,930 restored rows carry no `dupes` rows at all
+     until a hash pass proposes them again.
   3. The **87,714** rows whose keeper has itself since been retired cannot be
      audited at all (`audit_summary` counts them separately) and no restore
      filter reaches them: `relation` is NULL and `--relation` is a LIKE.
@@ -392,16 +400,19 @@ half is one command and the finding is a corpus-sized one.
   `copy` — 126,830 rows, 44 of 44 hand cards, 60 of 60 still at cosine 1.0000
   today — stays retired. The proved half of the audit was exactly right, which
   is the other half of this entry's result.
-* **Code ready** — **the cause is fixed, the restore is not run.**
+* **Code ready** — **the cause is fixed and the repair has run.**
   `clean.run` now nulls `dupes.cos` for a row whose pixels it rewrites (two
   index seeks, `tests/test_clean.py::test_pool_run`): the vector that cosine
   came from was already being dropped, `veto`'s pending set is `cos IS NULL`,
-  and nothing recomputed it — so the table still holds pre-re-clean cosines for
-  a fifth of the corpus and a `--apply` today would repeat 2026-08-31 out of
-  the stale column. `probes/dupes_reclean.py` is the yardstick, CPU-only.
-* **Time** — **step 1 is minutes of work; step 2 is a `--veto` pass and a
-  decision, not a person.** No further labelling is needed to start: the rate
-  that justifies step 1 is already measured to ±0.09.
+  and nothing recomputed it, so a `--apply` would have repeated 2026-08-31 out
+  of the stale column. The backlog that fix could not reach — every row
+  re-cleaned before it — was re-scored by hand once (§ 14ca), so the column is
+  now consistent with the pixels on disk. `probes/dupes_reclean.py` is the
+  yardstick, CPU-only.
+* **Time** — **what remains is the `moved` decision.** ~80 cards of
+  `/pairs?draw=uniform` narrowed to that class would say whether to restore it
+  whole, judge it pair-wise, or leave it; the rate that justified step 1 was
+  already measured to ±0.09 and needed no more labelling.
 
 **What is closed, and stays closed.** `copy` and `recolour` are proved
 predicates, not classifiers: 99 of 99 and 38 of 38 hand cards agree with
