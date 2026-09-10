@@ -41,7 +41,7 @@ and moving it between lists means its next action changed, not its value.
 
 ---
 
-## Where this stands (2026-09-09)
+## Where this stands (2026-09-10)
 
 **The counts, today.** The corpus is **1,180,230** images. `attrs` pending is
 **367,284** at ~119 calls/min - **2 days** - and `caption-joycaption` holds
@@ -100,22 +100,25 @@ something checks it.
 through the entry's own DDL is 20.3M rows, **0.5 GB and one minute of insert**
 corpus-wide, 16.5M of it wd-tagger's tags, and every read the new shape must
 serve takes an index. The two judging instruments the other entries were
-waiting on are also built and empty: `/cuts?q=regrid` for 38's 388 re-cuts
-(§ 14bs) and `/pairs?draw=uniform` for 16's audit (§ 14bt). Both need a person
-and no card.
+waiting on have both been spent: `/cuts?q=regrid` fed entry 38's final
+`--redo` (§ 14bx) and `/pairs?draw=uniform` fed entry 16's audit (§ 14by,
+§ 14ca).
 
-**Entry 38 is booked, both halves.** `images.sheet` was stale in all three
-directions (§ 14bo) - against a control arm on untouched pixels where the
-detector reproduces itself 1000/1000 - and both corrections are now in the
-corpus: **483 false sheets unsplit** (7,528 cells and 15,659 captions retired,
-§ 14bp) and **11,826 new ones cut into 150,664 sprites** (§ 14br), after 261
-hand judgements in `/cuts` (§ 14bq) found **0 artworks in 261**, including
-62/62 on the `_weak` lattices the entry named as the risk. Corpus 1,029,566 ->
-**1,180,230**; the 267,915 raw cells the census projected became 150,664
-because `split()` drops the blank and repeated ones. All of it re-pends
-`embed-image`, both captioners, the merge and `attrs`, on top of the re-clean's
-own backlog - the card is the constraint here now, not the detector. Reversible
-by `pad restore`. What is left of the entry is the ~225-row re-cut.
+**Entry 38 is spent** (§ 14bx, 2026-09-10). `images.sheet` was stale in all
+three of its directions (§ 14bo). 483 false sheets were unsplit (§ 14bp),
+11,826 re-cut into sprites (§ 14br) after 261 hand judgements found 0 artworks
+in 261, and then 1,328 more re-cut from repaired pixels - the re-grid queue and
+the stale-cell census folded into one `--redo`, leaving **0 stale cells in
+598,659**. Corpus 1,029,566 -> **1,183,577**. The 18,970 new cells drain
+through `embed-image`, both captioners and `attrs` on their own.
+
+**Entry 16 became a policy, not a repair.** Its audit ran (§ 14ca: 12,930
+`different canvas` images restored, all 10,241,811 cosines re-scored on today's
+pixels) and showed the 2026-08-31 `dupes --apply` retired a third of 417,268
+images wrongly and unrecoverably pair-wise. So it is rewritten: duplicates are
+tracked and deprioritised, never retired on a cutoff - a graph snapshot, a
+`copy`-preserving restore, an `--apply` guard, and non-duplicates-first
+ordering in every runner, then the restore of ~277k `moved`/NULL rows.
 
 **The SEEN half of `facets.py` is answered, and three of the four answers are
 instruments rather than probes.** `outline` is settled and stops collecting
@@ -290,149 +293,80 @@ card at a time, and stopping it to think is the one cost never recovered.
 Nothing here reorders relative to anything in the other list; the split is a
 projection of one ordering, not a second one.
 
-## 38. Spent. The re-cut is in the corpus; what is left is 18,970 cells of derived work
+## 16. Duplicates are tracked and deprioritised, never retired on a cutoff
 
-**Rewritten 2026-09-10 for the sixth time, and this is the last: every pass
-this entry named has run.** 261 hand judgements said 0 artworks in 11,827 rows
-(§ 14br) and `--redo` cut 11,826 of them into 150,664 sprites; the re-grid and
-the stale-pixel halves were then cut together — 1,328 sheets, 15,623 cells
-retired, 18,970 cut from repaired pixels, 0 stale cells left in 598,659
-(§ 14bx). **Nothing here is blocked on a person or a decision any more.** What
-remains is machine time: 18,970 new cells pending `embed-image`, both
-captioners, the merge and `attrs`, and the pipeline is working through it.
+**Rewritten 2026-09-10.** The un-retire audit ran (steps 1 and 2, § 14ca:
+12,930 `different canvas` images restored, all 10,241,811 cosines re-scored on
+today's pixels) and it settled the question underneath itself. `pad dupes
+--apply` retired **417,268** images on 2026-08-31 against one SigLIP2 cosine
+over PNGs the broken cleaner had written, **a third of them wrongly** (§ 14by:
+0.327 [0.242, 0.422] not a copy; § 14bz: `different canvas` was two unrelated
+drawings rendered to the same blank), and the damage was unrecoverable
+pair-wise because `ingest.restore` drops the `rejects` row that held the keeper
+id. So the rule is now the one CLAUDE.md already states for variants - **a
+duplicate is a relation, not a surplus image** - extended to the cosine/hash
+duplicates: never retire on a threshold, record the pair, and let every stage
+skip the copies until a person sets the cut.
 
-* **Status quo** — both halves of the re-clean's sheet debt are settled: 483
-  false sheets unsplit (7,528 cells retired, § 14bp) and 11,826 new ones cut
-  (§ 14br). Corpus 1,029,566 -> 1,180,230, cells 523,585 -> 674,249. **Not
-  done:** 388 of the 1,245 surviving sheets propose a different grid than the
-  one on disk, and ~163 of those 388 are artefacts of `dims()`' floor.
-* **Improvement** — the ~225 genuinely mis-cut sheets get the grid the
-  repaired pixels imply. **Yardstick: the same one, asked of the re-cut list** -
-  a re-cut retires its cells' captions, vectors and `attrs` and remakes them,
-  so a re-cut that lands on a byte-identical grid is pure waste and one that
-  lands on a worse grid is a regression. `/cuts` cannot ask this question as
-  written: it shows one proposed grid, and this question is *two* grids side by
-  side.
-* **Code ready** — **both, now** (§ 14bs). `probes/sheet_regrid.py` writes
-  `sheet_regrid.csv` into the store and `/cuts?q=regrid` is the deck: the cells
-  as they exist on disk, laid back out at their own `(row, col)`, beside the
-  cut the repaired pixels propose. Answers go to `attributes` under
-  `sheet_regrid`; the readout is **wasted re-cuts** against **worth cutting**
-  and its exact lower bound. The probe also gained the predicate that keeps the
-  question honest - the 11,826 sheets `--redo` had just cut are excluded, which
-  is the difference between 5,842 rows and the entry's 388. **Next action is a
-  person: ~30 answers gives the bound.**
-* **Time** — **minutes of CPU, and the hour is spent.** 225
-  sheets is a rounding error against the 150,664 cells now pending
-  `embed-image`, both captioners, the merge and `attrs` - which is the real
-  cost of this entry and it is already paid.
+* **Status quo** - `copy` (126,830, proved, 99/99 hand cards, § 14by) stays
+  retired and is correct. `moved ...` (189,794, ~40% not real duplicates on
+  today's pixels, § 14bz) and the NULL-keeper rows (87,714, unauditable
+  pair-wise) are still retired on a cosine that has since moved - § 14ca's
+  re-score puts 25,569 pairs across VETO that were below it, and an unknown
+  number the other way. `dupes.dedupe(apply=True)` still exists and is exactly
+  what fired on 2026-08-31. The pipeline has no notion of "probably a
+  duplicate": every stage runner selects its rows with no `ORDER BY`, so a
+  restored duplicate is cleaned, embedded, captioned and merged at the same
+  priority as an original.
+* **Improvement** - mechanism first, then the restore, in this order:
+  1. **Snapshot the graph.** `(path, reason, relation, at)` for all 417,268
+     `duplicate of %` rejects into a table before anything else touches
+     `rejects` - the keeper id inside `reason` is the edge the "find groups of
+     N duplicates" goal needs, and § 14ca already lost it for 12,930 rows.
+  2. **A restore that keeps `copy` retired.** `ingest.restore` takes a positive
+     `--relation` LIKE that also skips NULLs; it needs an exclusion so one pass
+     brings back `moved` + NULL-keeper and leaves `copy`/`recolour`
+     (`reason LIKE 'duplicate of %' AND (relation IS NULL OR relation LIKE
+     'moved%')`).
+  3. **Guard `--apply`.** Retiring on a cutoff is no longer a thing the tool
+     does: `dupes.dedupe` keeps proposing pairs, the retire path is removed or
+     hard-gated behind an explicit override, `tests/` pins that it cannot fire
+     from `pad dupes` alone.
+  4. **Non-duplicates first.** Every stage runner (`clean`, `embed`, `caption`,
+     `align`, `attrs`, `stats`, `sign`, `dither`, `aa`, `notpix`, `split`,
+     `neighbours`) orders its row selection so a row on the light side of a
+     `dupes` pair is picked last. There is no chokepoint - the `STAGES` SQL is
+     count-only and each runner does its own `SELECT` - so this is one shared
+     "is a suspected duplicate" predicate and an `ORDER BY` in ~12 modules.
+  5. **Then restore**, once 4 is live, so the ~277k rows never pull a caption
+     ahead of an original. They pend `embed-image` (GPU) before they can be
+     re-vetoed, so this half is card cost, not the CPU re-score step 2 was.
+  6. **Later: a threshold and grouping.** With the pairs tracked, a person sets
+     the cut in `/pairs` and the N-way groups fall out; entry 41's `membership`
+     table is where those groups live.
+  **Yardstick:** after 5, no stage's pending count reaches zero while a
+  suspected duplicate under it is unprocessed (an `ORDER BY` that regressed
+  into a `WHERE` would do this - CLAUDE.md's starvation rule), and the
+  duplicate rows reach `attrs` strictly after the originals, read off the
+  per-stage logs. For the restore rate itself, `probes/dupes_reclean.py`
+  (CPU) against 0.400 [0.293, 0.515] spared for `moved`.
+* **Code ready** - no. Design only: the snapshot query, the restore exclusion
+  filter, the `--apply` guard, and the shared suspected-duplicate predicate
+  the ORDER BY sorts on. `probes/dupes_reclean.py` is the CPU yardstick and
+  exists.
+* **Time** - a day for parts 1-4 and their tests, with the pipeline up. The
+  restore is then ~8 minutes of `ingest.add` (§ 14ca) plus whatever the GPU
+  re-derive of ~277k rows costs behind the ORDER BY - which no longer blocks
+  anything cheaper, which is the point of doing 4 first.
 
-**The 261 answers outlive the entry.** They are a human answer key on rows the
-detector's own uncertainty picked, so any change to `_grid`, `_weak` or
-`SHEETNESS_MIN` is scoreable against them for free - the first time sheet
-detection has had one.
-
-**Found while judging the queue, and it is the bigger half: 15,623 cells were
-cut from pixels that no longer exist** (§ 14bw). `groups.run` cuts from the
-*parent's* `clean_path`, so the old cleaner's damage is baked into the cell
-PNG and the cell's own clean stage cannot undo it - the cells are blurred past
-recognition while the repaired parent reads clean. `probes/cells_stale.py`
-dates every cell against its parent: 15,623 of 595,312, under **1,318**
-sheets, carrying 15,623 captions and 15,623 vectors that are answers about
-different pictures. The overlap with this entry is lopsided - 378 of the 388
-re-grid rows are stale, but they hold only 1,808 of the 15,623 cells; the
-other **940 sheets are stale and agree on the grid**, so nothing in
-`/cuts?q=regrid` will ever propose them. **This entry's pass repairs a third
-of the problem and its yardstick does not measure the rest.** The remainder
-wants its own entry: re-cut every sheet in `cells_stale.csv` regardless of
-grid, un-gated, because there is nothing to judge - the pixels are wrong. The
-in-place repair that would have kept the rows (`split()` writes a
-deterministic `{id}_{r}_{c}.png`) is not available for the same reason.
-
-## 16. Un-retire what the old cleaner retired: ~87,000 images, and the column that would do it again
-
-**Rewritten 2026-09-10. The labelling question is answered and it answered a
-bigger one: the 2026-08-31 duplicate pass was decided on the blanks of § 14bd,
-not on the images.** 113 uniform cards say a third of the retirements are not
-copies; `probes/dupes_reclean.py` says why, and the cause is fixable rather
-than a threshold to argue about. Moved to the top of the list because the human
-half is one command and the finding is a corpus-sized one. **Steps 1 and 2 have
-since run (§ 14ca): 12,930 images are back and all 10,241,811 cosines are
-re-scored on today's pixels. What is left is a judgement call on the `moved`
-class and nothing else.**
-
-* **Status quo** — `pad dupes --apply` ran **once, on 2026-08-31**, and every
-  one of its **417,268** retirements was decided by a SigLIP2 cosine over
-  `derived/` PNGs the pre-3872431 `detect_scale` had written. On the 12,930 the
-  audit calls `different canvas` that cleaner rendered *both sides to the same
-  blank*: **cosine 1.0000 between drawings a median 26 phash bits apart**,
-  against 0.8673 and 13.3% over the veto once cleaned properly (§ 14bz). The
-  uniform draw prices the pass: **0.327 [0.242, 0.422] not a copy, 0.159
-  [0.097, 0.240] not a duplicate at all** — twice the boundary rate of § 14bk,
-  so this is the pass and not its edge (§ 14by). Everything is reversible:
-  `ingest.retire` moved the rows, the files are on disk, `pad restore
-  --relation` is the inverse.
-* **Improvement** — put the wrongly-retired images back, cheapest class first,
-  and re-decide the rest on today's pixels. **Yardstick:** the same probe over
-  a fresh sample of what survives the re-run — a class is done when its "would
-  not be retired today" rate is under 0.05, against 0.867 [0.753, 0.941] for
-  `different canvas` and 0.400 [0.293, 0.515] for `moved` now.
-
-  1. ~~`pad restore --reason 'duplicate of %' --relation 'different canvas'`~~
-     — **done 2026-09-10: 12,930 restored, 0 still rejected**, corpus
-     1,183,574 → 1,196,504 (§ 14ca). They pend the whole derived chain; the
-     `relation` and the keeper they named are gone with the `rejects` row.
-  2. ~~the re-veto~~ — **done 2026-09-10: the whole column, 10,241,811 pairs
-     in 3m27s of CPU, 0 left unscored** (§ 14ca). Today's pixels put **25,569
-     pairs at or above VETO**, all of them pairs the old cosine had put
-     *below* it. **This is the open half of the entry:** re-judge the `moved`
-     class — 189,794 rows, ~76,000 of them spared by today's pixels — on the
-     re-scored table before restoring it, because restoring it whole is 190k
-     images of `clean`/`embed`/`attrs`/`caption`, 16 days of card at the
-     captioner's 200 img/min. Nothing has been `--apply`d: the 25,569 are
-     candidates, and the 12,930 restored rows carry no `dupes` rows at all
-     until a hash pass proposes them again.
-  3. The **87,714** rows whose keeper has itself since been retired cannot be
-     audited at all (`audit_summary` counts them separately) and no restore
-     filter reaches them: `relation` is NULL and `--relation` is a LIKE.
-     Decide them as a class or leave them; they are not measurable pair-wise.
-
-  `copy` — 126,830 rows, 44 of 44 hand cards, 60 of 60 still at cosine 1.0000
-  today — stays retired. The proved half of the audit was exactly right, which
-  is the other half of this entry's result.
-* **Code ready** — **the cause is fixed and the repair has run.**
-  `clean.run` now nulls `dupes.cos` for a row whose pixels it rewrites (two
-  index seeks, `tests/test_clean.py::test_pool_run`): the vector that cosine
-  came from was already being dropped, `veto`'s pending set is `cos IS NULL`,
-  and nothing recomputed it, so a `--apply` would have repeated 2026-08-31 out
-  of the stale column. The backlog that fix could not reach — every row
-  re-cleaned before it — was re-scored by hand once (§ 14ca), so the column is
-  now consistent with the pixels on disk. `probes/dupes_reclean.py` is the
-  yardstick, CPU-only.
-* **Time** — **what remains is the `moved` decision.** ~80 cards of
-  `/pairs?draw=uniform` narrowed to that class would say whether to restore it
-  whole, judge it pair-wise, or leave it; the rate that justified step 1 was
-  already measured to ±0.09 and needed no more labelling.
-
-**What is closed, and stays closed.** `copy` and `recolour` are proved
-predicates, not classifiers: 99 of 99 and 38 of 38 hand cards agree with
-`variants.relation()` (§ 14by), and the synthetic-pair tests that pin the
-definition already exist in `tests/test_variants.py`. The one off-diagonal on a
-proved class is a `recolour-merged` pair answered `copy`, which the code has
-proved cannot be true — a slip of the mouse, not a bug. And `frame` vs
-`different` cannot be handed to an embedding at any n: the base tower is chance
-(0.536 [0.268, 0.804]) and the fine-tuned one is chance in the wrong direction
-(0.429 [0.188, 0.679]), because its positives were copies and recolours, so it
-learned "same drawing, different palette" and a frame is the case where the
-palette holds and the drawing moves (§ 14bk). A VLM is the only remaining route
-and it has not earned an entry.
-
-**`different canvas` is not the bug it looks like.** `relation()` returns it
-whenever the two files have different shapes and no integer upscale relates
-them, and it says in as many words that it is claiming nothing — `dupes.CLAIM`
-leaves it unscored for exactly that reason. It reads as a misdetection because
-of what is *behind* it: those pairs are unrelated images, and the reason they
-are in a pair at all is the cleaner, not the classifier.
+**What is closed and stays closed** (the old entry 16). `copy` and `recolour`
+are proved predicates: 99/99 and 38/38 hand cards agree with
+`variants.relation()` (§ 14by), pinned by `tests/test_variants.py`. `frame` vs
+`different` cannot be handed to an embedding at any n - base tower chance,
+fine-tuned tower chance inverted, because its positives were copies and
+recolours (§ 14bk) - so that split is entry 39's VLM gate or nothing.
+`different canvas` (12,930) was restored on 2026-09-10 (§ 14ca): those pairs
+are unrelated images the old cleaner blanked, not a classifier miss.
 
 ## 41. One schema for facts, one for relations
 
@@ -1352,7 +1286,7 @@ labelling is not.
 **Do the gate after entry 16's audit, not before.** Both read the same 23
 labels, and the audit is the one with a consequence for stored rows.
 
-## 42. The sub-32px lane has a better captioner, and its licence is the question
+## 42. The sub-32px lane has a better captioner; packaging it as a stage is the open question
 
 **New 2026-09-10 (§ 14cd).** `nvidia/Eagle2.5-8B` was benched as a slot-4
 challenger and ties `qwen3-vl` pooled (-0.011 [-0.079, +0.058], minimum
@@ -1378,12 +1312,16 @@ or above. That is § 2d's size condition again, and below 32px is the band
 * **Time** — 10.0h of card for the whole sub-32px slice at 67.7 img/min; ~40
   minutes for the 500-row gate.
 
-**The blocker is not technical.** NSCLv1 is research/non-commercial only, and
-this corpus is being built to be released. A caption written by a research-only
-model is a licence term on the dataset, not on the run that produced it — so
-the decision is "what does this corpus promise", and it should be made before
-the 10 hours, not after. If the answer is no, the entry closes and the measured
-alternative is entry 7: the same slice, a model we own.
+**The licence is not a blocker: this is a private dataset, not a release**
+(2026-09-10). NSCLv1 is research/non-commercial only, which would bind if the
+corpus were redistributed - it is not. So Eagle2.5's captions are usable and
+the entry is a straight throughput question: run the 500-row gate
+(`probes/capgate.py qwen3-vl eagle2.5-8b -n 500`), and if the sub-32px split
+holds, book the 10.0h pass over the 40,498-image slice. The real open question
+is packaging: its remote code is transformers-4.57 and cannot join this venv
+(§ 14cd), so as a stage it is a second interpreter or a GGUF nobody has made.
+Entry 7 (a model we own, same slice) stays the alternative if that is not
+worth it.
 
 ## 2. Which Florence-2 task token?
 
@@ -1511,3 +1449,4 @@ is measurable on a held-out GT slice.
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval cannot see it (±0.034 against a text run's +0.042); `dupes` can, 0.4505 -> 0.8393 held-out |
 | 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — done: 245,645 rows re-cleaned, 222,804 changed, 518,374 captions retired; what it left behind is entry 38 |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — killed by its own probe: -0.1233 [-0.1833, -0.0633] subject at n=300, and the artist's text is worth nothing inside the call |
+| 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — done: 483 false sheets unsplit, 11,826 re-cut, 1,328 re-cut again from repaired pixels; 0 stale cells left |

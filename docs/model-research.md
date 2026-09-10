@@ -185,9 +185,10 @@ utilisation beside every score, so step 4 needs no separate run.
   corpus)**, against 299h if it were ever run corpus-wide. One cost the score
   does not show: it **cannot share this venv** — its remote
   code is transformers-4.57 and runs in `.venv-eagle` (§ 14cd lists the four
-  breaks). What is left to decide is whether a research-only model may write
-  into a corpus meant to be published, and that is a licence question, not a
-  measurement. Yardstick if it is taken: the same paired split, on 500 rows
+  breaks), so as a pipeline stage it is a second interpreter or a GGUF nobody
+  has made. NSCLv1 (research/non-commercial) is **not** a blocker here: the
+  corpus is private, not redistributed (2026-09-10). Yardstick: the same
+  paired split, on 500 rows
   rather than 200, plus `attrs`'s subject accuracy on the small slice with and
   without it in the ensemble.
 
