@@ -72,6 +72,22 @@ TOP_FIRE = 5_000
 # read: 99/100 is 0.9455. At 150 one miss is 0.9634 and two are 0.9527.
 TOP_CARDS = 150
 MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
+
+# Rank decades over the *whole* live score order, not score quantiles: the
+# scores are so top-heavy that deciles put ~99.6% of the corpus in one bin and
+# spend the deck on mass already known to be mostly keeps. Every decade of the
+# ranking gets its own cards, so precision is measured where a deeper cut would
+# actually move rather than only at the top.
+#
+# The point is a per-bin precision, which is what "retire a lot and wrongly
+# retire almost nothing" needs: a bin is eligible when its own lower bound
+# clears BAR, so the misses concentrate in the marginal bins by construction.
+# Corpus recall needs the denominator sum(N_b * p_b) instead, which the bottom
+# bin dominates and the uniform random stratum already estimates - 51/160 =
+# [0.247, 0.397] of 1.23M. Pinning that to +-5% is ~3,000 uniform labels, so it
+# stays a trickle and retirement is reported in absolute images.
+RANK_BINS = (0, 1_000, 3_000, 10_000, 30_000, 100_000, 300_000, None)   # None = to the end
+BIN_CARDS = 40      # 40 clean is lb 0.912; a bin at the bar tops up over rounds
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
@@ -417,10 +433,18 @@ def next_round(db):
         (MODELS / f"{name}.json").write_text(json.dumps(m))
         rng = np.random.default_rng(len(done) + 1)
         picks = {}
-        for stratum, pool, k in ((f"{name}:top", fire, TOP_CARDS),
-                                 (f"{name}:mid", np.intersect1d(order[TOP_FIRE:4 * TOP_FIRE],
-                                                                np.flatnonzero(fresh)), MID_CARDS),
-                                 (f"{name}:random", np.flatnonzero(fresh), RANDOM_CARDS)):
+        # Fresh rows in score order: the bins index into this, so a bin is a
+        # rank decade of what nobody has answered rather than of the corpus.
+        ranked = order[fresh[order]]
+        m["bins"] = [[a, len(ranked) if b is None else min(b, len(ranked))]
+                     for a, b in zip(RANK_BINS, RANK_BINS[1:]) if a < len(ranked)]
+        strata = [(f"{name}:top", fire, TOP_CARDS)]
+        # `:top` first and setdefault keeps it: it is the rule's certification
+        # row and the two-pass protocol reads it by that name, so the bins that
+        # overlap the fire set must not take those cards out of it.
+        strata += [(f"{name}:rank:{a}", ranked[a:b], BIN_CARDS) for a, b in m["bins"]]
+        strata += [(f"{name}:random", np.flatnonzero(fresh), RANDOM_CARDS)]
+        for stratum, pool, k in strata:
             k = min(k, len(pool))
             for r in rng.choice(pool, k, replace=False):
                 picks.setdefault(int(r), (stratum, k / len(pool)))
@@ -515,7 +539,13 @@ def tally(db):
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
             " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%'", (ATTR,)):
         if a == ATTR:
-            by.setdefault(":".join(s.split(":")[:2]), []).append(ok)
+            # A rank bin pools across rounds: v9:rank:1000 and v10:rank:1000 are
+            # the same question, and kept apart each bin restarts at n=40 every
+            # round and none of them ever reaches a bound worth retiring on.
+            # Every other stratum stays per-round - a `v<N>:top` row *is* one
+            # rule's precision and pooling those would average two rules.
+            key = f"rank:{s.split(':')[2]}" if ":rank:" in s else ":".join(s.split(":")[:2])
+            by.setdefault(key, []).append(ok)
             continue
         by.setdefault(a, []).append(ok)
         if not piloted:     # see certify: a deck answer helped place the rule
