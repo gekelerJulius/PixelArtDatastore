@@ -102,7 +102,7 @@ embedding at any n (§ 14bk) and is entry 39's.
   on the tally's `certify:RULE fresh` row: a pilot card in the cohort carries
   an answer the cutoff was fitted on.
   Only then a pipeline filter; until then it retires nothing.
-* **Code ready** — partial: `pad suspects` draws the ~200-card pilot (both
+* **Code ready** — partial: `pad suspects` draws the pilot (both
   tails per axis in rank bands, cosine bands, 20 random) with each card's z,
   raw and cosine snapshotted into `image_probes`, because a reject loses its
   `stats` row and vector; `/label?q=suspects` labels it. `pad suspects
@@ -111,12 +111,17 @@ embedding at any n (§ 14bk) and is entry 39's.
   retired rejects re-read from their snapshots) into the same queue, and the
   deck's tally reads `certify:RULE` with its exact interval. Not written: the
   fit that proposes `RULES` - it waits on the pilot's answers and realised
-  stratum counts. Next: once `emb_iso` is done, `pad suspects` (it freezes the
-  rejects then, so every outlier-page reject up to that moment is a reference).
+  stratum counts. Drawn 2026-09-11 22:31: **138 cards** against 1,249 frozen
+  `manual_review` rejects (`emb_iso` at 98.0% of `stats`). Not the 200
+  ceiling because nine axis-sides drew no card at all (every low side but
+  `brightness`, `aspect`, `cast_rg`; `luma_range` high - empty or tiny tails
+  past `MILD`, not yet counted) and overlaps took
+  `brightness:low:2`, `noise:high:1` and one `cos:high:0` card. Next: label
+  the deck, then write the fit.
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
-  pipeline: 359,424 rows in its first 34 min, 177 rows/s against 182 timed
-  standalone; started 17:25 on 2026-09-11), a reject embed (~20 min), then
-  ~200 pilot cards and ~800 certify cards: two to four rules, not twelve.
+  pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
+  on the same cores, 1,249 files), then 138 pilot cards and ~800 certify
+  cards: two to four rules, not twelve.
 
 ## 39. Can a VLM tell an animation frame from a different sprite?
 
