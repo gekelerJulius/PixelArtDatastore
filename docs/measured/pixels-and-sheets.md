@@ -782,7 +782,8 @@ model fires, none of which its fit had seen - the rule's own precision:
 | v2 | 274 | 0.9032 | 0.9675 | **99/100** | 0.9455 | 0.9534 |
 | v3 | 414 | 0.9271 | 0.9786 | 98/100 | 0.9296 | 0.9384 |
 | v4 | 554 | 0.9493 | 0.9807 | **99/100** | 0.9455 | 0.9534 |
-| v5 | 694 | 0.9358 | 0.9813 | pending | | |
+| v5 | 694 | 0.9358 | 0.9813 | **99/100** | 0.9455 | 0.9534 |
+| v6 | 978 | 0.9346 | 0.9850 | 150 cards, open | | |
 
 **Nothing has passed, and 100 cards cannot pass at the precision they read.**
 The bar is the two-sided lower bound (as `dupes.low` reads one): 72/72 clean,
@@ -817,3 +818,12 @@ A group is a rule like any other: `pad suspects --certify group:<url>` draws a
 uniform cohort from that submission's live images and reads it on the same
 bound, which is the only unbiased per-group number a 20-card random band per
 round will not reach on its own.
+
+**The first group cohort says the pack is not junk as a pack.** 150 cards drawn
+uniformly from `lpc-expanded-sit-run-jump-more`, 144 answered (6 images were
+retired as byte copies of other rejects before their card was reached, which if
+anything drags the rate down): **102/144 rejected, 0.708 [0.627, 0.781]**.
+Nowhere near 0.95, and the random band's 6/14 was not misleading - it was the
+same number with a wider interval. Retiring the submission would take about
+56,000 images the person keeps, out of 193,052 live. So a submission is a
+feature, not a rule: worth giving the model, not worth acting on alone.

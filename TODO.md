@@ -132,7 +132,9 @@ embedding at any n (§ 14bk) and is entry 39's.
   cannot clear the bar at that precision; `TOP_CARDS` is now 150. A group
   (`meta.url`, the OGA submission) is certifiable as a rule too:
   `--certify group:<url>`, which is the unbiased per-group rate the 20-card
-  random bands cannot reach. Not written: the step that retires a rule's fire
+  random bands cannot reach. The first one answered - 144 cards from
+  `lpc-expanded-sit-run-jump-more` - reads **0.708 [0.627, 0.781]**, so no
+  submission-wide rule: a group is a feature for the fit, not a rule to fire. Not written: the step that retires a rule's fire
   set once both looks pass - nothing has passed yet, and the person says go
   first, which matters most for a group rule: the biggest single submission is
   193,217 live images.
