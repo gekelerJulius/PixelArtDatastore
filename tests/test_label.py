@@ -395,5 +395,12 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     assert suspects.certify(store, "dom", n=5) == (2, 2)
     assert suspects.certify(store, "dom", n=5) == (2, 0), "a top-up re-asks nothing"
     assert ("certify:dom", 1, 1) in [r[:3] for r in suspects.tally(store)]
+    # a certify card with no pilot card beside it still reaches the queue...
+    store.execute("DELETE FROM image_probes WHERE image_id = 1 AND attr = 'reject_suspect'")
+    store.commit()
     browse.label_queue.cache_clear()
     assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [1]
+    # ...and is the only kind the fresh row counts: 99's pilot answer is not
+    store.execute("INSERT INTO verdicts VALUES (1, 'reject_suspect', 1, 0)")
+    rows = [r[:3] for r in suspects.tally(store)]
+    assert ("certify:dom", 2, 1) in rows and ("certify:dom fresh", 1, 0) in rows

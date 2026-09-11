@@ -98,7 +98,9 @@ embedding at any n (§ 14bk) and is entry 39's.
 * **Improvement** — per-axis cutoffs, a cosine-to-nearest-frozen-reject
   cutoff, and a logistic over all of them, whichever retires more at the bar.
   Yardstick: **exact 95% lower bound >= 0.95 on a uniform sample of the rule's
-  fire set** (59/59, or ~90/92), byte copies of a frozen reject excluded.
+  fire set** (59/59, or ~90/92), byte copies of a frozen reject excluded, read
+  on the tally's `certify:RULE fresh` row: a pilot card in the cohort carries
+  an answer the cutoff was fitted on.
   Only then a pipeline filter; until then it retires nothing.
 * **Code ready** — partial: `pad suspects` draws the ~200-card pilot (both
   tails per axis in rank bands, cosine bands, 20 random) with each card's z,

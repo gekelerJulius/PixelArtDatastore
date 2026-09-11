@@ -197,8 +197,11 @@ def certify(db, name, n=92, seed=0):
     rather than being dropped by the primary key - pilot band 0 is the top of
     a tail, exactly where a strong rule fires, and dropping those would leave
     a sample that is not uniform over the fire set. Its existing verdict
-    counts; nobody is asked twice. A second call tops the cohort up from the
-    part of the fire set not yet in it.
+    counts; nobody is asked twice. But those verdicts are the ones the rule's
+    cutoff was fitted on, concentrated where it fires hardest, so they bias
+    the bound up: `tally` reads the cohort twice, and only the `fresh` row -
+    cards with no pilot answer - is the certification. A second call tops the
+    cohort up from the part of the fire set not yet in it.
     """
     rule, attr = RULES[name], f"certify:{name}"
     ids, z, names, raw, near, ok = _features(db, freeze(db))
@@ -238,11 +241,18 @@ def tally(db):
     from scipy.stats import binomtest
 
     by = {}
-    for a, s, ok in db.execute(
-            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok FROM image_probes p"
+    for a, s, ok, piloted in db.execute(
+            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok, EXISTS (SELECT 1"
+            "   FROM image_probes q WHERE q.image_id = p.image_id AND q.attr = ?1)"
+            " FROM image_probes p"
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
             " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%'", (ATTR,)):
-        by.setdefault(a if a != ATTR else ":".join(s.split(":")[:2]), []).append(ok)
+        if a == ATTR:
+            by.setdefault(":".join(s.split(":")[:2]), []).append(ok)
+            continue
+        by.setdefault(a, []).append(ok)
+        if not piloted:     # see certify: a pilot answer helped place the cutoff
+            by.setdefault(f"{a} fresh", []).append(ok)
     out = []
     for s, oks in by.items():
         lo, hi = binomtest(oks.count(0), len(oks)).proportion_ci()
