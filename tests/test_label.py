@@ -285,8 +285,8 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     top = list(notpix.reject_precision(store, ks=(1, 3)))
     assert top[0][:3] == (1, 1, 1) and top[1][:3] == (3, 2, 1), top
 
-    def restore(db, like, path=None):
-        assert path == "/x/2.png"
+    def restore(db, like, path=None, copies=False):
+        assert path == "/x/2.png" and copies, "undo brings the byte copies back too"
         # what ingest.add would leave: the same file, a new id, nothing derived
         db.execute("INSERT INTO images(id, path, sha256, source, added_at, width, height,"
                    " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"

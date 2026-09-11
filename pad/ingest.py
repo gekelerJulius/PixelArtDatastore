@@ -102,8 +102,25 @@ def unusable(db, id_, why):
     return "retired"
 
 
+def retire_copies(db, row, reason):
+    """`retire` for a person's reject: this image and every live file with its
+    bytes. Returns the ids retired.
+
+    The reject button is a judgement about an image, and a byte-identical file
+    under another path is the same image - § 14cf found 40 of the reject-like
+    ranking's top 100 were exactly that, left behind by a button that retired
+    one row. Bytes and not pixels, because `restore(copies=True)` has to find
+    the set again and `rejects` keeps the sha256 and nothing about the pixels.
+    """
+    rows = db.execute("SELECT * FROM images WHERE id = ? OR sha256 = ?",
+                      (row["id"], row["sha256"])).fetchall()
+    for r in rows:
+        retire(db, r, reason)
+    return [r["id"] for r in rows]
+
+
 def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None,
-            workers=8):
+            copies=False, workers=8):
     """Put rejected paths back through `add`. Yields (path, id_or_None).
 
     The inverse of `retire`, for when a rule was wrong: the rejects row is
@@ -118,6 +135,9 @@ def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None
     them: `--relation-not copy` is TODO entry 16's restore, every duplicate
     retirement except the proved copies, including the 87,714 whose keeper was
     itself retired and so could never be audited.
+
+    `copies` widens `path` to every row of that reason with the same bytes,
+    which is what `retire_copies` took and so what undoing it brings back.
 
     A duplicate's edge goes into `dupe_edges` in the same transaction that
     deletes its rejects row: the reason is the only place the keeper is named,
@@ -134,7 +154,11 @@ def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None
         w += " AND (relation IS NULL OR relation NOT LIKE ?)"
         args.append(relation_not)
     if path:
-        w += " AND path = ?"
+        if copies:
+            w += " AND (path = ? OR sha256 = (SELECT sha256 FROM rejects WHERE path = ?))"
+            args.append(str(path))
+        else:
+            w += " AND path = ?"
         args.append(str(path))
 
     def one(r, feats):

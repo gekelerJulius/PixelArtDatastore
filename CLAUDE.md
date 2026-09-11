@@ -41,10 +41,10 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is **1,350,192**
+**Throughput is a requirement, not a nice-to-have.** The corpus is **1,234,215**
 images (2026-09-11; `./status.py` has today's) on one 4070, so a stage's
-per-image cost decides whether it can run at all: 0.145s/image is 54 hours,
-4.65s/image is 73 days. Before adding or
+per-image cost decides whether it can run at all: 0.145s/image is 50 hours,
+4.65s/image is 66 days. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
 let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already
@@ -96,8 +96,11 @@ suspected duplicate retired on a cutoff**: one `pad dupes --apply` did that to
 417,268 images and a third were not copies (docs/measured/duplicates.md
 § 14by). A suspicion is a `dupe_edges` row, keyed by path so it survives a
 restore, and every stage runner works it last through `dupes.last()` - an
-ORDER BY, never a WHERE. `--apply` retires proved copies (equal `pix_sha`) and
-nothing else.
+ORDER BY, never a WHERE. `--apply` retires proved copies and nothing else:
+equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
+`pix_sha` hashes what `clean` wrote and 161 files it made equal were not
+(§ 14cj). A person's reject takes the file's byte copies with it
+(`ingest.retire_copies`).
 
 **Never delete an image, a row, or a file.** Rejection means moving the row to
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
@@ -280,7 +283,7 @@ embedding veto), not to retune the detector until an old line passed.
   correlated form asks the virtual table one question per image: 10.0s versus
   0.57s for the same answer.
 * Every stage runner's first `ORDER BY` key is `dupes.last()`. On a caught-up
-  corpus it looks like a no-op; it is what keeps the 149,651 suspected
+  corpus it looks like a no-op; it is what keeps the 96,084 suspected
   duplicates behind the originals (TODO entry 16), and as a WHERE it would
   strand them pending forever. `tests/test_pipeline.py` fails if a runner
   drops it.

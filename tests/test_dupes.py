@@ -149,27 +149,32 @@ def _images(db, n, pix=None, sha=None):
 
 
 def test_dedupe_retires_proved_copies_and_nothing_a_cosine_says(tmp):
-    """Equal bytes, or equal pixels once signed, and nothing else - 4 and 5 sit
-    at cosine 0.999 with different pixels, which is § 14bz's blanked pair
-    exactly, and stay. 3 copies 2's pixels and 2 copies 1's bytes, so 3's edge
-    names 1, never the retired 2. `where` limits who goes, not who keeps, and
-    the rejects row says `copy` so a `--relation-not copy` restore skips it."""
+    """Equal bytes, or equal signed pixels whose original files decode equal,
+    and nothing else - 4 and 5 sit at cosine 0.999 with different pixels, which
+    is § 14bz's blanked pair exactly, and stay; 8 signs equal to 2 but its
+    original differs, which is what `clean` did to 161 files (§ 14cj), and
+    stays. 3 copies 2's pixels and 2 copies 1's bytes, so 3's edge names 1,
+    never the retired 2. `where` limits who goes, not who keeps, and the
+    rejects row says `copy` so a `--relation-not copy` restore skips it."""
     from pad.db import connect
 
     db = connect(tmp / "d.db")
-    _images(db, 7, sha={2: "s1"}, pix={1: "p", 2: None, 3: "q", 4: "r", 5: "t", 6: "",
-                                       7: "u"})
+    _images(db, 8, sha={2: "s1"}, pix={1: "p", 2: None, 3: "q", 4: "r", 5: "t", 6: "",
+                                       7: "u", 8: "q"})
     db.execute("UPDATE images SET pix_sha = 'q' WHERE id = 2")   # signed after all
     db.execute("UPDATE images SET pix_sha = '' WHERE id = 7")    # flat: no shape
+    a = np.zeros((4, 4, 4), np.uint8)
+    for i, im in ((2, a), (3, a), (8, a + 1)):
+        Image.fromarray(im).save(f"/tmp/{i}.png")
     _pairs(db, [(4, 5, 0.999)])
 
     assert dupes.dedupe(db) == 2, "counts without touching anything"
-    assert db.execute("SELECT count(*) FROM images").fetchone()[0] == 7
+    assert db.execute("SELECT count(*) FROM images").fetchone()[0] == 8
     assert dupes.dedupe(db, where="id = 3") == 1
 
     assert dupes.dedupe(db, apply=True) == 2
     left = [r[0] for r in db.execute("SELECT id FROM images ORDER BY id")]
-    assert left == [1, 4, 5, 6, 7], left
+    assert left == [1, 4, 5, 6, 7, 8], left
     got = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path, reason, relation FROM rejects")}
     assert got == {"/tmp/2.png": ("duplicate of 1", "copy"),
                    "/tmp/3.png": ("duplicate of 1", "copy")}, got
@@ -262,6 +267,30 @@ def test_rescore_puts_todays_cosine_on_edges_and_propose_replaces_itself(tmp):
     assert dupes.propose(db) == 1 == dupes.propose(db)
     assert db.execute("SELECT relation FROM dupe_edges WHERE origin='veto'"
                       ).fetchone()[0] == "copy"
+
+
+def test_a_manual_reject_takes_its_byte_copies_and_undo_brings_them_back(tmp):
+    """§ 14cf: 40 of the reject-like top 100 were byte copies of a file a
+    person had rejected. A reject retires every live row with its bytes, and
+    nothing that only looks like it; undoing it restores that set, not one row."""
+    from pad.db import connect
+
+    db = connect(tmp / "m.db")
+    rng = np.random.default_rng(5)
+    a, b = (rng.integers(0, 255, (16, 16, 4), dtype=np.uint8) for _ in range(2))
+    a[..., 3] = b[..., 3] = 255
+    for name, im in (("one", a), ("two", a), ("other", b)):
+        Image.fromarray(im).save(tmp / f"{name}.png")
+    one, two, other = (ingest.add(db, tmp / f"{n}.png") for n in ("one", "two", "other"))
+    db.commit()
+
+    row = db.execute("SELECT * FROM images WHERE id=?", (one,)).fetchone()
+    assert sorted(ingest.retire_copies(db, row, "manual_review")) == [one, two]
+    assert [r[0] for r in db.execute("SELECT id FROM images")] == [other]
+
+    got = dict(ingest.restore(db, "manual_review", path=str(tmp / "one.png"), copies=True))
+    assert set(got) == {str(tmp / "one.png"), str(tmp / "two.png")} and all(got.values())
+    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 0
 
 
 def _pairs(db, rows):

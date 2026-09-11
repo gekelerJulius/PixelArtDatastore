@@ -27,18 +27,16 @@ The split is a projection of the one ordering, not a second ranking.
 
 ## Where this stands (2026-09-11)
 
-* **The corpus is 1,350,192** after entry 16's restore brought back 277,508
-  images and the proved copies among them were retired again (§ 14ce,
-  § 14ci). The restored rows are draining through every stage *behind* the
-  originals - what pends is `./status.py`.
-* **A duplicate is worked last, never retired on a cutoff.** 561,560 edges in
-  `dupe_edges`, 149,651 images `dupes.last()` sorts last, and `--apply` retires
-  only equal bytes or pixels. Two decisions are Juli's, both below: the
-  ~114,858 proved copies that predate today, and whether a manual reject takes
-  its byte copies with it.
-* **Entry 35's deck exists** (`/label?q=rejectlike`, § 14cf) and has no
-  answers yet. **Entry 39's gate passed, weakly** (§ 14cg). **Entry 42's split
-  holds and the merge takes most of it back** (§ 14ch).
+* **The corpus is 1,234,215** (15:47). Entry 16's restore brought back 277,508
+  images, and since then every proved copy has been retired, whether it was
+  restored or already there (§ 14ci, § 14cj). What still pends is `./status.py`.
+* **A duplicate is worked last, never retired on a cutoff.** 96,084 suspects
+  sort last in `dupes.last()` after the veto re-scored every edge. `--apply`
+  retires only equal bytes, or equal cleaned pixels whose original files decode
+  equal. A person's reject takes its byte copies with it.
+* **Entry 35 is done:** a person rejected 91 of the top 100 [0.836, 0.958]
+  (§ 14ck). **Entry 39's gate passed, weakly** (§ 14cg). **Entry 42 is
+  declined:** the merge gain does not clear zero (§ 14ch).
 * **The instruments.** Answer key 2,621 answers; `/pairs` 304 verdicts (174
   copy, 76 recolour, 32 different, 22 frame); caption ruler 866 `gt-opus`
   subjects plus ~50 verdicts per captioner.
@@ -65,59 +63,29 @@ booked pass):
 
 ## 16. Duplicates are tracked and worked last, never retired on a cutoff
 
-* **Status quo** — the mechanism is live (§ 14ce, § 14ci). `dupe_edges` holds
-  every 2026-08-31 retirement by path (420,257, two of them recovered from
-  backups) plus 141,303 `apply` edges; `dupes.last()` is the first ORDER BY key
-  of all fourteen runners (+0.2 to +0.4s a selection, pinned by
-  `tests/test_pipeline.py`); `restore` writes the edge before it drops the
-  reason; `--apply` retires equal `sha256` or `pix_sha` and nothing else.
-  149,651 suspects. `rescore` and `propose` have not run, because the restored
-  rows have no vectors until `embed-image` drains them.
-* **Improvement** — (1) `pad dupes --veto` the moment `embed-image` reaches
-  zero: today's cosine onto every edge, then the live pairs re-proposed, so the
-  non-duplicates stop sorting last before `caption-florence2` reaches them.
-  Yardstick: the suspect count falls, by about what § 14bz predicts (0.400
-  [0.293, 0.515] of `moved` spared). (2) Across stages a suspect still goes
-  first: the CPU lane runs 21,190 suspects through `stats` while 2,114 originals
-  wait in `sign` (§ 14ce, `probes/dupes_last.py`; inside a stage no original
-  waits). Whether that is worth a scheduler change is open, because the delay
-  lasts about as long as those suspects take in `stats`. (3) A threshold and
-  N-way groups set by a person in `/pairs`, stored as entry 41's `membership`.
-* **Code ready** — yes for 1 (armed: `pad-job-dupes-veto-after-embed`); no for
-  2 and 3.
-* **Time** — minutes of CPU for 1, an hour for 2, a day for 3.
+* **Status quo** — the mechanism has run end to end (§ 14ce, § 14ci, § 14cj).
+  `dupe_edges` holds every retirement by path, and `dupes.last()` is the first
+  ORDER BY key of all fourteen runners (+0.2 to +0.4s a selection, pinned by
+  `tests/test_pipeline.py`). The veto re-scored 147,912 edges and left **96,084
+  suspects**. Every proved copy is retired (115,721 today), and inside a stage
+  no original waits behind a suspect.
+* **Improvement** — (1) Across stages a suspect still goes first: the CPU lane
+  ran 21,190 suspects through `stats` while 2,114 originals waited in `sign`
+  (§ 14ce). Whether that is worth a scheduler change is open, because the delay
+  lasts about as long as those suspects take in `stats`. Yardstick: originals
+  pending behind a suspect in another stage of the same lane, from
+  `probes/dupes_last.py`. (2) A threshold and N-way groups set by a person in
+  `/pairs`, stored as entry 41's `membership`.
+* **Code ready** — no for either.
+* **Time** — an hour for 1, a day for 2.
 
-**Two decisions waiting, both one command once decided.** `pad dupes --dedupe`
-counts **~114,858 proved copies** that were in the corpus before today and were
-never retired - retire them with `--apply`, or keep copies as family members.
-And `embed-text` carries +0.21s of ordering on a ~1.74s chunk; a chunk
-multiplier like `_align`'s would amortise it, measured standalone first
-(CLAUDE.md, § 10c).
+`embed-text` carries +0.21s of ordering on a ~1.74s chunk. A chunk multiplier
+like `_align`'s would amortise it; measure it standalone first (CLAUDE.md,
+§ 10c).
 
 What stays closed: `copy` and `recolour` are proved predicates (99/99 and 38/38
 hand cards, § 14by); `frame` against `different` cannot be handed to an
 embedding at any n (§ 14bk) and is entry 39's.
-
-## 35. Walk the reject-like deck
-
-* **Status quo** — ranked on the repaired vectors (§ 14cf): 5,000 candidates at
-  cosine >= 0.9770 to the nearest of 501 manual rejects, 10.5 minutes on the
-  E-cores. **40 of the top 100 are byte-identical to the reject beside them**,
-  7 are near-blank. `/label?q=rejectlike` - in `/label`'s queue bar and linked
-  from `/images` - shows each candidate beside its nearest reject; `y`, `enter`
-  or a swipe right keeps, `n` or a swipe left rejects for real, `u` restores
-  it. The tally is the fraction rejected in the top 25, 50 and 100 with exact
-  intervals. No answers yet.
-* **Improvement** — the ranking's precision at the top 100, lower bound
-  stated. `notpix` sees this class at AUC 0.6693 (§ 14be), so this is the
-  number the class has. Nothing is retired automatically: a ranking built from
-  one person's 501 judgements is not a verdict.
-* **Code ready** — yes, with `tests/test_label.py`.
-* **Time** — a person, about ten minutes a hundred cards, no card.
-
-**Decide first:** should a manual reject also retire the byte-identical copies
-of what it rejects? 40 of the top 100 say the reject button leaves them
-behind. It is a rule in `ingest.retire`, and a policy rather than a bug.
 
 ## 39. Can a VLM tell an animation frame from a different sprite?
 
@@ -326,22 +294,6 @@ subreddits loses when a whole class is held out (§ 4e).
   (0.365, 0.259 against 0.444, § 14cd); vLLM helps only a model that fits in
   12GB.
 
-## 42. Eagle2.5 reads small sprites better; the merge takes most of it back
-
-* **Status quo** — at n=500 Eagle2.5-8B is **+0.103 [+0.037, +0.168]** subj@12
-  over qwen3-vl below 32px native and -0.099 above (§ 14ch). In the merge, on
-  the same 214 small rows, it is **+0.037 [-0.005, +0.079]**, inside the ±0.042
-  that sample resolves.
-* **Improvement** — at most +0.079 subject on the 3.3% of the corpus drawn
-  below 32px. Yardstick unchanged: `merged` subj@12 on the small slice with and
-  without it, now needing more hand-labelled small sprites to resolve.
-* **Code ready** — yes for the measurement (`probes/eagle_merge.py`,
-  `.venv-eagle`); no for a stage: its remote code is transformers 4.57, so a
-  stage is a second interpreter or a GGUF nobody has made.
-* **Time** — 6.0h of card for the slice at 113 img/min, plus the packaging.
-  NSCLv1 is not a blocker (private corpus). Entry 7 is the alternative on the
-  same slice.
-
 ## 2. Which Florence-2 task token?
 
 * **Status quo** — `caption.florence` sends `<MORE_DETAILED_CAPTION>`;
@@ -407,6 +359,8 @@ subreddits loses when a whole class is held out (§ 4e).
 | 32 | A deterministic dither detector | § 14al, § 14at — `stats.dither` |
 | 33 | Repair the grain-overlay images | § 14ay — declined: 91 repairable |
 | 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — 222,804 changed, 518,374 captions retired |
+| 35 | Walk the reject-like deck | § 14cf, § 14ck — 91 of the top 100 rejected [0.836, 0.958] |
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval blind, `dupes` 0.4505 -> 0.8393 |
 | 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — 0 stale cells left |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — -0.1233 subject |
+| 42 | Eagle2.5 as a stage below 32px | § 14ch — declined: the merge gains +0.037 [-0.005, +0.079], not clear of zero |

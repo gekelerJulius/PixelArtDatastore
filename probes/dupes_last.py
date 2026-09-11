@@ -6,7 +6,7 @@ the middle of has no originals left while its suspects drain. Pending ids are
 copied to a temp table first: nesting `dupes.last()` inside a stage's own
 pending query ran past 15 minutes without finishing a single stage.
 
-    env PYTHONPATH=. .venv/bin/python -u probes/dupes_last.py
+    env PYTHONPATH=. .venv/bin/python -u probes/dupes_last.py [--total]
 """
 import time
 
@@ -17,6 +17,9 @@ d = db.connect()
 for t, n in (("emb_image", 1152), ("emb_naflex", 1152), ("emb_text", 1024)):
     vec_table(d, t, n)
 L = dupes.last()
+if "--total" in __import__("sys").argv:     # the headline count, without the stages
+    raise SystemExit(print("suspects {:,} of {:,} images".format(*d.execute(
+        f"SELECT coalesce(sum({dupes.last('i.path')}), 0), count(*) FROM images i").fetchone())))
 for name, _, sql, _ in pipeline.STAGES:
     t = time.time()
     d.execute("DROP TABLE IF EXISTS temp.p")

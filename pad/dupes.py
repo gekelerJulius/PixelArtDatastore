@@ -519,17 +519,31 @@ def propose(db, cos=VETO):
                       ).fetchone()[0]
 
 
+def same_pixels(a, b):
+    """True when two files decode to the same RGBA array, dimensions included."""
+    from PIL import Image
+
+    try:
+        with Image.open(a) as x, Image.open(b) as y:
+            p, q = np.asarray(x.convert("RGBA")), np.asarray(y.convert("RGBA"))
+    except Exception:
+        return False        # a file that will not open proves nothing
+    return p.shape == q.shape and np.array_equal(p, q)
+
+
 def dedupe(db, apply=False, where="1", progress=None):
-    """Retire every image whose bytes or pixels equal a lower id's. Returns how
-    many are (or, without `apply`, would be) retired.
+    """Retire every image whose bytes, or whose source file's pixels, equal a
+    lower id's. Returns how many are (or, without `apply`, would be) retired.
 
     Only a proved copy, and no cosine anywhere. A cut-off retired 417,268
     images on 2026-08-31 and a third were not copies (docs/measured/duplicates.md
     § 14by) - drawings the old cleaner had rendered to the same blank sat at
-    cosine 1.0000 (§ 14bz). Equal `sha256` proves a copy before `clean` has run
-    and equal non-empty `pix_sha` after it (99 of 99 hand cards agree); both are
-    equalities, so this reads `images` and not the pairs a hash radius proposed.
-    Everything short of that is an edge the stages work last.
+    cosine 1.0000 (§ 14bz). Equal `sha256` proves a copy by itself. Equal
+    `pix_sha` only proposes one, because it hashes what `clean` wrote rather
+    than what was scraped: of 2,176 images it alone called copies, 161 have
+    original files that differ (§ 14cj), so the originals are decoded and
+    compared before anything goes. This reads `images` and not the pairs a hash
+    radius proposed. Everything short of that is an edge the stages work last.
 
     It was pairs at `cos >= VETO` with equal `pix_sha` until § 14ce's restore
     brought back 87,691 `sprites-5class` files: byte-identical to rows still in
@@ -549,16 +563,23 @@ def dedupe(db, apply=False, where="1", progress=None):
     # idx_pix_sha) where the OR scans. min(a, NULL) is NULL in sqlite, hence
     # the coalesce on both sides.
     rows = db.execute(
-        "SELECT id, min(coalesce(bs, bp), coalesce(bp, bs)) keeper FROM ("
-        " SELECT i.id,"
+        "SELECT id, path, bs, bp, (SELECT path FROM images WHERE id = bp) FROM ("
+        " SELECT i.id, i.path,"
         "  (SELECT min(k.id) FROM images k WHERE k.sha256 = i.sha256 AND k.id < i.id) bs,"
         "  (SELECT min(k.id) FROM images k WHERE i.pix_sha <> ''"
         "    AND k.pix_sha = i.pix_sha AND k.id < i.id) bp"
         f" FROM images i WHERE ({where})) WHERE bs IS NOT NULL OR bp IS NOT NULL"
         " ORDER BY id").fetchall()
     final = {}
-    for n, (id_, keeper) in enumerate(rows, 1):
-        final[id_] = keeper = final.get(keeper, keeper)
+    for n, (id_, path, bs, bp, bp_path) in enumerate(rows, 1):
+        if progress and n % 1000 == 0:
+            progress(n)
+        # the keeper is the one the proof is about: a lower id with equal
+        # cleaned pixels and different bytes is not proved to be this file
+        if bs is None and not same_pixels(path, bp_path):
+            continue
+        # only a retired id hands its keeper down, so an unproved one keeps its own
+        final[id_] = keeper = final.get(bs or bp, bs or bp)
         if apply:
             row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
             if row:                                  # already retired by hand
@@ -570,9 +591,7 @@ def dedupe(db, apply=False, where="1", progress=None):
                 db.execute("UPDATE rejects SET relation = 'copy' WHERE path = ?",
                            (row["path"],))
                 db.commit()
-        if progress and n % 1000 == 0:
-            progress(n)
-    return len(rows)
+    return len(final)
 
 
 def vectors(db, table="emb_image", device=None):

@@ -98,10 +98,11 @@ yet used: knownworld's `_b` / `_03` suffixes as labelled variant pairs.
 
 ## Scale, 2026-09-11
 
-**1,350,192 images**: `hf:opengameart` 717,497, `reddit:PixelArt` 257,450,
-`hf:lpc-4view` 249,184 (56,590 until `groups.SOURCE_GRIDS` cut 48,032 packed
-turnarounds into cells, § 14ag), `reddit:IndieDev` 42,655,
-`reddit:gamedevscreens` 22,602. **511,296 in `rejects`**: 268,287 proved copies,
+**1,234,215 images**: `hf:opengameart` 601,766, `reddit:PixelArt` 257,328,
+`hf:lpc-4view` 249,182 (56,590 until `groups.SOURCE_GRIDS` cut 48,032 packed
+turnarounds into cells, § 14ag), `reddit:IndieDev` 42,609,
+`reddit:gamedevscreens` 22,598. **627,273 in `rejects`**: 384,008 proved copies
+(§ 14cj),
 166,361 cells of sheets re-cut or unsplit, 38,343 too small, 19,160 by source,
 14,524 blank, 2,034 placeholders, 1,709 inverted exports. Licences are per
 source and several are unknown — [sources.md](sources.md) before

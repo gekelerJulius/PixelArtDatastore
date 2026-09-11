@@ -1248,3 +1248,9 @@ reconciler, and that is inside what 214 rows can resolve: **the most it can be
 worth is +0.079 subject on the 3.3% of the corpus drawn below 32px**. That is
 the number the stage-packaging cost - a second interpreter for transformers
 4.57, or a GGUF nobody has made - has to be weighed against.
+
+**Declined as a stage** (2026-09-11). The interval does not clear zero, and its
+top is +0.003 corpus-wide. That does not buy ~5h of Eagle plus a re-merge of
+every already-merged small row. Re-open it only with a merge difference whose
+lower bound clears zero, which needs more hand-labelled sprites below 32px, not
+more card.

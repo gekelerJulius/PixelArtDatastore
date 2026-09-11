@@ -178,9 +178,9 @@ def add_dupes(p):
     p.add_argument("--where", default="1",
                    help="with --dedupe: only these images may be retired")
     p.add_argument("--apply", action="store_true",
-                   help="retire every image whose bytes or pixels equal a lower"
-                        " id's - a proved copy, and nothing else ever"
-                        " (default: count them)")
+                   help="retire every image whose bytes, or whose original"
+                        " file's pixels, equal a lower id's - a proved copy,"
+                        " and nothing else ever (default: count them)")
 
 
 def _edges(db, dupes):
@@ -233,7 +233,7 @@ def _dedupe(db, dupes, args):
     if args.apply:
         print(f"\r{n:,} copies moved to `rejects` (files untouched)")
     else:
-        print(f"\r{n:,} images are byte- or pixel-identical copies of a lower id;"
+        print(f"\r{n:,} images are byte- or source-pixel-identical copies of a lower id;"
               " --apply to retire them")
 
 

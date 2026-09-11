@@ -192,7 +192,9 @@ SCRIPT = """<script>
     fetch('/reject?id=' + b.dataset.id, {method: 'POST'}).then(r => {
       const cell = b.closest('.cell');
       if (!r.ok) { b.disabled = false; b.textContent = 'failed'; return; }
-      toast('#' + b.dataset.id + ' moved to rejects \u2014 `pad restore` reverses it');
+      r.text().then(n => toast('#' + b.dataset.id + ' moved to rejects'
+        + (n > 1 ? ' with ' + (n - 1) + ' byte-identical cop' + (n > 2 ? 'ies' : 'y') : '')
+        + ' \u2014 `pad restore` reverses it'));
       if (cell) cell.remove(); else b.textContent = 'rejected \u2713';
     });
   });
@@ -237,14 +239,15 @@ def writer():
 
 
 def reject_image(id_):
-    """Human verdict: move this image to `rejects` with the manual reason."""
+    """Human verdict: move this image, and every file with its bytes, to
+    `rejects` with the manual reason. Returns how many rows went."""
     with writer() as db:
         row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
         if not row:
-            return False
-        ingest.retire(db, row, MANUAL)
-    HIDDEN.add(int(id_))
-    return True
+            return 0
+        ids = ingest.retire_copies(db, row, MANUAL)
+    HIDDEN.update(ids)
+    return len(ids)
 
 
 def q(sql, args=()):
@@ -873,10 +876,10 @@ class H(BaseHTTPRequestHandler):
         if u.path != "/reject" or not (args.get("id") or [""])[0].isdigit():
             return self.send_error(404)
         try:
-            ok = reject_image(int(args["id"][0]))
+            n = reject_image(int(args["id"][0]))
         except Exception as ex:
             return self.send_error(500, str(ex))
-        self._send(b"ok", "text/plain") if ok else self.send_error(404)
+        self._send(str(n).encode(), "text/plain") if n else self.send_error(404)
 
     def _send(self, blob, ctype):
         self.send_response(200)
@@ -1863,19 +1866,19 @@ def reject_like_save(id_, keep, now):
 def reject_like_undo(id_, path):
     """Take back a keep, or put a rejected image back. Returns its id now.
 
-    A reject went through `retire`, so undoing one is `ingest.restore` of that
-    one path, which re-adds the file under a new id. The candidate row and the
-    verdict are keyed by the old id: the probe row moves to the new one and the
-    verdict goes, so the card comes back unanswered and the page asks for it
-    under the id it has now.
+    A reject went through `retire_copies`, so undoing one is `ingest.restore`
+    of that path and its byte copies, which re-adds each file under a new id.
+    The candidate row and the verdict are keyed by the old id: the probe row
+    moves to the new one and the verdict goes, so the card comes back
+    unanswered and the page asks for it under the id it has now.
     """
     with writer() as db:
         db.execute("DELETE FROM verdicts WHERE image_id=? AND model='reject_like'",
                    (id_,))
         db.commit()
         if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
-            for _, new in ingest.restore(db, MANUAL, path=path):
-                if new:
+            for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
+                if new and p == path:
                     db.execute("UPDATE image_probes SET image_id=? WHERE image_id=?"
                                " AND attr='reject_like'", (new, id_))
                     db.commit()

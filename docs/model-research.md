@@ -135,8 +135,8 @@ something.
    whether a winner can become a stage.
 3. **Licence.** Research-only weights cap what the corpus can ever be. Record
    it in the ledger even when benching anyway.
-4. **Cost per image, times the corpus** (1,350,192 on 2026-09-11). 0.145
-   s/image is 54 hours; 4.65 s/image is 73 days. A rate is not a measurement without `nvidia-smi` beside it — the
+4. **Cost per image, times the corpus** (1,234,215 on 2026-09-11). 0.145
+   s/image is 50 hours; 4.65 s/image is 66 days. A rate is not a measurement without `nvidia-smi` beside it — the
    caption server sat at 85 img/min and 45% utilisation for two weeks and was
    200 img/min for a flag change (§ 14f).
 5. **The kill-gate, on a few hundred rows.** If the yardstick can be asked of
@@ -187,8 +187,9 @@ utilisation beside every score, so step 4 needs no separate run.
   so the slice below 32px is 6.0h. What is left is packaging: its remote code
   is transformers-4.57 and runs only in `.venv-eagle` (§ 14cd lists the four
   breaks), so as a stage it is a second interpreter or a GGUF nobody has made,
-  for at most +0.08 subject on 3.3% of the corpus. NSCLv1 is not a blocker: the
-  corpus is private (2026-09-10). TODO entry 42.
+  for at most +0.08 subject on 3.3% of the corpus. **Declined** (2026-09-11):
+  an interval that does not clear zero buys neither the packaging nor the card.
+  NSCLv1 was never the blocker, because the corpus is private.
 
 ### Measured on this corpus and ruled out (2026-09-10, § 14cd)
 

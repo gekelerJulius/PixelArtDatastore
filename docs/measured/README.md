@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14cj`**.
+question it answers, under the next free id: **`14cl`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -64,7 +64,7 @@ re-embed and it moved 0.0004.
 | 14ah | The 45-hour qwen3-vl backfill, killed on a 6-minute ablation |
 | 14bv | One qwen3-vl call does not replace four stages: -0.1233 [-0.1833, -0.0633] subject |
 | 14cd | Five challengers on their own slots: Eagle2.5 ties pooled and flips by size; WeMM, Qwen3.8-27B, Spark-X2.5, LocateAnything lose |
-| 14ch | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** |
+| 14ch | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** — declined as a stage |
 
 ## The embedder — [embedder.md](embedder.md)
 
@@ -102,7 +102,8 @@ re-embed and it moved 0.0004.
 | 14ca | The repair: 12,930 `different canvas` restored, 10,241,811 cosines re-scored on today's pixels |
 | 14ce | **Entry 16's mechanism: 420,257 edges by path, every runner works a suspect last, 277,508 images restored** — **corpus and suspect counts corrected by § 14ci** |
 | 14cg | **A VLM tells a frame from a different sprite, weakly: balanced accuracy 0.642 [0.537, 0.744], AUC 0.670** |
-| 14ci | **The restore over-reached: 141,457 of its rows were proved copies; `--apply` now retires exactly equal bytes or pixels, and did** |
+| 14ci | **The restore over-reached: 141,457 of its rows were proved copies; `--apply` now retires exactly equal bytes or pixels, and did** — **the pixel half narrowed by § 14cj** |
+| 14cj | **A copy is proved on the original file: 115,721 retired, 161 the cleaner made equal stay; the veto left 96,084 suspects** |
 
 ## Tag verification — [tag-verification.md](tag-verification.md)
 
@@ -150,6 +151,7 @@ re-embed and it moved 0.0004.
 | 14bs | Scoping the re-grid queue took it from 5,842 rows to 388 |
 | 14bw / 14bx | 15,623 cells cut from pixels that no longer existed; re-cut, 0 stale cells left |
 | 14cf | **The reject-like ranking on repaired vectors: 40 of its top 100 are byte-identical copies of a manual reject** |
+| 14ck | **A person rejected 91 of the reject-like top 100 [0.836, 0.958]** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 
