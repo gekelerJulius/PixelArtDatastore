@@ -67,7 +67,10 @@ BANDS = (0, 300, 3000, 30000)
 # The threshold it lands on is frozen with the model, so the rule transfers to
 # images scored later.
 TOP_FIRE = 5_000
-TOP_CARDS = 100     # lb 0.95 two-sided needs 72/72, ~93 with one miss
+# lb 0.95 two-sided is 72/72 clean, 109/110 with one miss, 140/142 with two.
+# 100 was the first four rounds' size and it cannot pass at the precision they
+# read: 99/100 is 0.9455. At 150 one miss is 0.9634 and two are 0.9527.
+TOP_CARDS = 150
 MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
@@ -182,12 +185,29 @@ def _features(db, refs):
     return ids, z, names, raw, near, ok
 
 
+def _group(row):
+    """Where an image came from, as a rule could name it: the OpenGameArt
+    submission, the subreddit, else the source. The submission and not the
+    source, because `hf:opengameart` holds both the packs a person rejects
+    half of and the ones they want (§ 14cm)."""
+    m = json.loads(row["meta"] or "{}")
+    return m.get("url") or m.get("sub") or row["source"]
+
+
+def group_ids(db, key):
+    """The live images in one group."""
+    return {i for i, in db.execute(
+        "SELECT id FROM images WHERE coalesce(json_extract(meta, '$.url'),"
+        " json_extract(meta, '$.sub'), source) = ?", (key,))}
+
+
 def _card(db, ids, r, z, names, raw, near, **extra):
     """(image_id, value) for row r: its features, as `retire` will not keep them."""
     i = int(ids[r])
-    path = db.execute("SELECT path FROM images WHERE id = ?", (i,)).fetchone()
+    row = db.execute("SELECT path, source, meta FROM images WHERE id = ?", (i,)).fetchone()
     return i, json.dumps({
-        **extra, "path": path and path[0], "cos": near[i][0], "near": near[i][1],
+        **extra, "path": row and row["path"], "group": row and _group(row),
+        "cos": near[i][0], "near": near[i][1],
         "z": dict(zip(names, map(float, z[r]))),
         "raw": {n: (None if np.isnan(x) else float(x)) for n, x in zip(names, raw[r])}})
 
@@ -394,10 +414,20 @@ def certify(db, name, n=92, seed=0):
     deck answer - is the certification. A second call tops the cohort up from
     the part of the fire set not yet in it.
     """
-    pred, attr = rule(name), f"certify:{name}"
+    attr = f"certify:{name}"
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-    live = np.flatnonzero(ok & pred(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
+    if name.startswith("group:"):
+        # "every image from this submission" is a rule like any other, and the
+        # cohort is then the unbiased per-group rate the deck's own bands are
+        # too small to give (§ 14cm). No predicate: the group is a column.
+        key = name[len("group:"):]
+        live = np.flatnonzero(ok & np.isin(ids, list(group_ids(db, key))))
+        fired = lambda card: card.get("group") == key      # noqa: E731
+    else:
+        pred = rule(name)
+        live = np.flatnonzero(ok & pred(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
+        fired = lambda card: _fires(pred, card)            # noqa: E731
     row = {int(ids[r]): r for r in live}
     # An image this deck retired has left `stats`, but its snapshot still says
     # whether the rule fires on it; without these the fire set would lose

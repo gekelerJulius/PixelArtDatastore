@@ -126,9 +126,16 @@ embedding at any n (§ 14bk) and is entry 39's.
   `certify:v<N>` (100 fresh cards, same frozen rule) into the next deck. An
   emptied deck deals the next round from `/label?q=suspects` by itself
   (`browse.suspects_round`, via gpu-job.sh). The bar is two-sided, as
-  `dupes.low` reads it: 72/72 clean, not the 59/59 above. Not written: the
-  step that retires a rule's fire set once both looks pass - nothing has
-  passed yet, and the person says go first.
+  `dupes.low` reads it: 72/72 clean, not the 59/59 above. Five rounds in
+  (§ 14cm): 698 cards, held-out AUC 0.853 -> 0.949, top bands 96, 99, 98,
+  99/100 - **nothing has passed**, because 99/100 is 0.9455 and 100 cards
+  cannot clear the bar at that precision; `TOP_CARDS` is now 150. A group
+  (`meta.url`, the OGA submission) is certifiable as a rule too:
+  `--certify group:<url>`, which is the unbiased per-group rate the 20-card
+  random bands cannot reach. Not written: the step that retires a rule's fire
+  set once both looks pass - nothing has passed yet, and the person says go
+  first, which matters most for a group rule: the biggest single submission is
+  193,217 live images.
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify

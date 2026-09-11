@@ -153,6 +153,7 @@ re-embed and it moved 0.0004.
 | 14cf | **The reject-like ranking on repaired vectors: 40 of its top 100 are byte-identical copies of a manual reject** |
 | 14ck | **A person rejected 91 of the reject-like top 100 [0.836, 0.958]** |
 | 14cl | **No single signal reaches the reject bar; a logistic ranks better than any one axis, held out** |
+| 14cm | **Five rounds: the rule reads 99% and still cannot pass; 287k-549k images are rejectable, and the submission says which** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 
