@@ -129,8 +129,9 @@ embedding at any n (§ 14bk) and is entry 39's.
   `dupes.low` reads it: 72/72 clean, not the 59/59 above. Seven rounds in
   (§ 14cm): 1,326 cards, held-out AUC 0.853 -> 0.948. The four 100-card bands
   could not pass at all (99/100 is 0.9455, read three times), so `TOP_CARDS`
-  is 150 - and **v6 cleared its first look at 149/150, lb 0.9634**, its second
-  cohort open beside v7's deck. The person puts their own slip rate at one or
+  is 150 - and **v6 has now passed twice: 149/150 (lb 0.9634) then
+  `certify:v6 fresh` 126/127 (lb 0.957)**, the first rule to clear both looks.
+  v7 cleared its first at 148/150 (lb 0.953). The person puts their own slip rate at one or
   two per 150 and reads the bound as it stands: symmetric slips understate a
   precision above 0.5, so this is the conservative direction. A group
   (`meta.url`, the OGA submission) is certifiable as a rule too:
@@ -138,10 +139,23 @@ embedding at any n (§ 14bk) and is entry 39's.
   random bands cannot reach. The first one answered - 144 cards from
   `lpc-expanded-sit-run-jump-more` - reads **0.708 [0.627, 0.781]**, so no
   submission-wide rule: a group is a feature for the fit, not a rule to fire.
+  **One derived feature added on 2026-09-12** (§ 14cn), from the person's "I
+  reject small and/or blurred objects": `opaque_area`, the log of
+  `width*height*(1-alpha_ratio)` - the size of the *drawing*, where `area` is
+  the size of the canvas, and outside the span of the other 21 features. Worth
+  **2.15x the fire set at the same held-out cut** (17,979 -> 38,642 unanswered
+  images at precision 0.99) for no pixel pass, AUC 0.9414 -> 0.9579, and it
+  refits at -3.028, the largest weight in the model. `colors_per_px` was
+  measured beside it and not taken (-0.030 recall). Blur and anti-aliasing
+  proper are unmeasured and now behind a harder gate: a 1.2M-image pass that
+  must beat `n_colors`, `edge_density` and `pixel_scale` incrementally.
   Not written: the step that retires a rule's fire set once both looks pass -
-  v6 has passed once, and the person says go first either way. A rule retires
-  its 5,000 and no more, against 287k-549k rejectable images in the corpus:
-  the loop is the instrument, not the cure.
+  **v6 has now passed twice and is the first rule eligible**, and the person
+  says go first either way. Also undecided, and coupled: the 22-feature model
+  is a *different rule* whose certification starts from zero, so dealing v9
+  spends v6's standing. A rule retires its 5,000 and no more, against
+  287k-549k rejectable images in the corpus: the loop is the instrument, not
+  the cure.
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify

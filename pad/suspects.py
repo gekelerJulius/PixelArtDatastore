@@ -75,6 +75,23 @@ MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
+# Our own feature, not an `outliers` axis: the size of the *drawing*, where
+# `area` is the size of the canvas. A linear model over {log area, alpha_ratio}
+# cannot represent it - area is log-scaled and alpha_ratio is not, so 0.99 ->
+# 0.999 alpha is ten times less sprite and 0.009 of what the fit sees, which is
+# what alpha_ratio's near-dead +0.086 in v8 looked like from the inside. Worth
+# 2.15x the fire set at the same held-out cut: 17,979 -> 38,642 unanswered
+# images at precision 0.99 (§ 14cn, probes/suspects_features.py). It stays here
+# rather than in AXES because `/outliers` is a different question and every
+# axis there is one SQL expression, which this is not.
+DERIVED = "opaque_area"
+
+
+def _opaque(area, alpha_ratio):
+    """log pixels actually drawn on. alpha_ratio reaches 1.0, so clamp."""
+    return np.log10(np.maximum(np.asarray(area, float) *
+                               (1 - np.asarray(alpha_ratio, float)), 1.0))
+
 # Hand-written rules for `certify`. A rule takes (z, raw, cos) - axis -> value
 # dicts and the cosine to the nearest frozen reject - either as corpus-wide
 # arrays or as one card's snapshot, so one predicate both enumerates the live
@@ -181,6 +198,19 @@ def _features(db, refs):
     near = nearest(db, refs, ids)
     sha = dict(db.execute("SELECT id, sha256 FROM images"))
     measured = ~np.isnan(raw[:, [j for j, n in enumerate(names) if n not in SKIP]]).any(1)
+    # appended after `measured`, not before: it is a function of area and
+    # alpha_ratio, which that mask already requires, so it must not narrow the
+    # population a second time on its own account.
+    # raw log10 in both matrices, not a z-score: `fit` sees only card
+    # snapshots and has no corpus median to z against, so the column it trains
+    # on has to be the one `score` reads back out of `z`. `cos` is already in
+    # that vector as a plain cosine, so the model's features were never all
+    # z-scores; the pipeline's own scaler standardises it either way.
+    if {"area", "alpha_ratio"} <= set(names):
+        col = _opaque(raw[:, names.index("area")], raw[:, names.index("alpha_ratio")])
+        names = names + [DERIVED]
+        raw = np.column_stack([raw, col])
+        z = np.column_stack([z, col])
     ok = measured & np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
     return ids, z, names, raw, near, ok
 
@@ -309,9 +339,15 @@ def fit(db):
             " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id", (ATTR,)):
         cards.append(json.loads(v))
         y.append(int(ok == 0))
-    names = sorted(set(cards[0]["z"]) - SKIP) + ["cos"]
-    keep = [k for k, c in enumerate(cards) if all(c["raw"].get(n) is not None for n in names[:-1])]
-    X = np.array([[cards[k]["z"][n] for n in names[:-1]] + [cards[k]["cos"]] for k in keep])
+    # DERIVED is recomputed from each card's raw rather than read from its z:
+    # every card drawn before it existed carries area and alpha_ratio but no
+    # opaque_area, and dropping those would throw away the whole history.
+    names = sorted(set(cards[0]["z"]) - SKIP - {DERIVED}) + [DERIVED, "cos"]
+    need = [n for n in names[:-2]] + ["area", "alpha_ratio"]
+    keep = [k for k, c in enumerate(cards) if all(c["raw"].get(n) is not None for n in need)]
+    X = np.array([[cards[k]["z"][n] for n in names[:-2]] +
+                  [float(_opaque(cards[k]["raw"]["area"], cards[k]["raw"]["alpha_ratio"])),
+                   cards[k]["cos"]] for k in keep])
     y = np.array(y)[keep]
     pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
     auc = cross_val_score(pipe, X, y, scoring="roc_auc",

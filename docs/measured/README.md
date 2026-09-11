@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14cl`**.
+question it answers, under the next free id: **`14co`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -154,6 +154,7 @@ re-embed and it moved 0.0004.
 | 14ck | **A person rejected 91 of the reject-like top 100 [0.836, 0.958]** |
 | 14cl | **No single signal reaches the reject bar; a logistic ranks better than any one axis, held out** |
 | 14cm | **Five rounds: the rule reads 99% and still cannot pass; 287k-549k images are rejectable, and the submission says which** |
+| 14cn | **The drawing, not the canvas: `opaque_area` is worth 2.15x the fire set at equal precision, and AUC nearly hid it** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 
