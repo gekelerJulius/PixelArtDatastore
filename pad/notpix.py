@@ -7,18 +7,19 @@ prompt vectors, so the whole corpus scores in a couple of minutes on the CPU.
 
 The score is `max(cos to a not-pixel-art phrase) - max(cos to a pixel-art
 phrase)`: positive means the image looks more like a photo, a 3D screenshot or
-a smooth digital painting than like a sprite. It is a ranking, not a verdict —
-review the top of it and pick the cutoff, then `pad reject` on the column.
+a smooth digital painting than like a sprite. It is a ranking, not a verdict,
+and nothing is retired for it: `/label?q=notpix` asks a person what each image
+at the top *is* and writes `images.human_medium` (TODO entry 13).
 
 Deliberately not a classifier, and now measured rather than assumed: three
 subreddits were scraped as honest negatives and a logistic probe over the same
 vectors *loses* to this prompt list on half of them when the whole class is
-held out (docs/measured.md § 4e). Fifteen enumerated negatives stay open-set;
+held out (docs/measured/embedder.md § 4e). Fifteen enumerated negatives stay open-set;
 a probe trained on three sources knows three. Zero-shot AUC 0.92-0.95 per class.
 """
 import numpy as np
 
-from . import embed
+from . import dupes, embed
 
 # The highest score reached by an image that is certainly pixel art: the whole
 # ground-truth slice (19,969 pixelgpt sprites) spans -0.092 to +0.049, against a
@@ -33,7 +34,7 @@ FLOOR = 0.049
 # sprite": screenshot-vs-sprite AUC 0.6519 -> 0.4820, and the certainly-pixel-art
 # slice drifts positive. Read those two as a comparison and not as scores: § 4e
 # showed the negatives behind them are largely pixel art themselves, so the
-# ordering survives and the absolute numbers do not. docs/measured.md § 4d-e.
+# ordering survives and the absolute numbers do not. docs/measured/embedder.md § 4d-e.
 
 PIXEL = [
     "pixel art", "a pixel art sprite", "a low resolution pixel art character",
@@ -56,7 +57,7 @@ def precision(db, cutoffs=(0.0, 0.02, FLOOR)):
 
     The number entry 13 is missing. `FLOOR` is a floor and nothing ever built
     the cutoff above it, because the recall side was measurable from the
-    honest-negative scrape (docs/measured.md § 4e) and the precision side needs
+    honest-negative scrape (docs/measured/embedder.md § 4e) and the precision side needs
     a person: of the images this column flags, how many really are not pixel
     art. `pad browse`'s /label?q=notpix queue writes those verdicts.
 
@@ -86,6 +87,7 @@ def run(db, limit=None, where="1", batch=8192, redo=False):
         f" (SELECT id FROM images WHERE {where})"
         + ("" if redo else " AND image_id NOT IN"
                           " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)")
+        + f" ORDER BY {dupes.last('(SELECT path FROM images WHERE id = image_id)')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     ids = [r[0] for r in rows]
@@ -124,19 +126,20 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
     """Rank kept images by cosine to the nearest rejected one. Yields (done, total).
 
     The top `top` of that ranking go to `image_probes` (attr `reject_like`,
-    conf = the cosine, value = the reason they resemble) - a prediction table
-    that already has the per-image primary key this needs, so no column and no
-    migration. An absent row means "not a candidate", the convention
-    facets.probe already uses.
+    conf = the cosine, value = the path of the nearest reject) - a prediction
+    table that already has the per-image primary key this needs, so no column
+    and no migration. An absent row means "not a candidate", the convention
+    facets.probe already uses. The path and not the reason: every candidate
+    shares one reason, and the reviewer's question is "is this the same kind of
+    junk as *that*", which `/label?q=rejectlike` answers by showing both.
 
     A count and not a cosine cutoff, because the cosine does not transfer: over
     486 rejects the corpus sits at p50 0.827 and p99 0.966, so 0.85 names
-    403,376 images and 0.95 names 47,030 (docs/measured.md § 14be). The
+    403,376 images and 0.95 names 47,030 (docs/measured/pixels-and-sheets.md § 14be). The
     ranking is the product; where to stop reading it is a person's call.
 
-    Nothing is retired here. `/images?rejectlike=1` walks it closest first and
-    a person presses the reject button, exactly as entry 13 settled it for
-    `notpix`.
+    Nothing is retired here. `/label?q=rejectlike` walks it closest first and
+    a person says keep or reject, exactly as entry 13 settled it for `notpix`.
     """
     import time
 
@@ -144,23 +147,56 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
 
     from .dupes import vectors
 
-    paths = [r[0] for r in db.execute(
+    want = [r[0] for r in db.execute(
         "SELECT path FROM rejects WHERE reason LIKE ?", (reason,))]
-    if not paths:
+    if not want:
         return
-    qv = embed.images(paths, model_name=model_name)
+    # image_batches, not embed.images: a reject whose file no longer decodes
+    # drops out of the stream, and images() stacks the vectors without saying
+    # which ones - every nearest-reject path after it would name its neighbour.
+    paths, qv = [], []
+    for got, vecs in embed.image_batches(want, model_name=model_name):
+        paths += got
+        qv.append(vecs)
     ids, v = vectors(db, embed.table_of(model_name))   # honours PAD_DEVICE
-    if not len(ids):
+    if not len(ids) or not paths:
         return
-    q = torch.from_numpy(qv).to(v.device, v.dtype)
+    q = torch.from_numpy(np.vstack(qv)).to(v.device, v.dtype)
     best = np.empty(len(ids), np.float32)
+    near = np.empty(len(ids), np.int64)
     for i in range(0, len(ids), chunk):
-        best[i:i + chunk] = (v[i:i + chunk] @ q.T).max(1).values.float().cpu().numpy()
+        m = (v[i:i + chunk] @ q.T).max(1)
+        best[i:i + chunk] = m.values.float().cpu().numpy()
+        near[i:i + chunk] = m.indices.cpu().numpy()
         yield min(i + chunk, len(ids)), len(ids)
     keep = np.argsort(-best)[:top]
     now = time.time()
     db.execute("DELETE FROM image_probes WHERE attr = ?", (REJECT_ATTR,))
     db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
-                   [(int(ids[j]), REJECT_ATTR, reason, float(best[j]), model_name, now)
-                    for j in keep])
+                   [(int(ids[j]), REJECT_ATTR, paths[near[j]], float(best[j]),
+                     model_name, now) for j in keep])
     db.commit()
+
+
+def reject_precision(db, ks=(25, 50, 100)):
+    """Entry 35's yardstick: of the top `k` of the ranking, how many a person
+    rejected. Yields (k, answered, rejected, lo, hi) with the exact interval.
+
+    Over the ranking as written, retired rows included: `ingest.retire` leaves
+    `image_probes` and `verdicts` in place, so a candidate the deck took out of
+    the corpus still holds its rank and its answer. Precision is `rejected /
+    answered` inside the top k - a k nobody has finished is a partial read,
+    which is why `answered` rides along instead of being assumed to be k.
+    """
+    from scipy.stats import binomtest
+
+    got = [r[0] for r in db.execute(
+        "SELECT v.ok FROM image_probes p LEFT JOIN verdicts v"
+        " ON v.image_id = p.image_id AND v.model = ?1"
+        " WHERE p.attr = ?1 ORDER BY p.conf DESC", (REJECT_ATTR,))]
+    for k in ks:
+        top = [ok for ok in got[:k] if ok is not None]
+        n, neg = len(top), top.count(0)
+        lo, hi = binomtest(neg, n).proportion_ci() if n else (None, None)
+        yield k, n, neg, (None if lo is None else float(lo)), (
+            None if hi is None else float(hi))

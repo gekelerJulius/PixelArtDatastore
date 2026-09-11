@@ -489,3 +489,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
   .actbar .row:first-child button { font-size: .78rem; }
   .actbar .big { padding: 16px 6px; }
 }
+
+/* /label?q=rejectlike: the manual reject a candidate resembles, beside the
+   question. Pixelated for the same reason the deck's own image is. */
+.likeref { display: block; max-width: 100%; max-height: 11rem; margin: 6px 0;
+  image-rendering: pixelated; border-radius: 4px;
+  background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/16px 16px; }

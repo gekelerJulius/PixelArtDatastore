@@ -6,7 +6,7 @@ them** - every AUC on it +-0.19 wide (TODO entry 32). Ordering a sub-deck by
 this score fills the minority class in tens of cards instead of hundreds.
 
 **AUC 0.785 [0.602, 0.968]**, and five richer features were tried and lost
-(docs/measured.md § 14ab): multi-scale lattice steps 1-4 (0.777), quarter-tone
+(docs/measured/attributes.md § 14ab): multi-scale lattice steps 1-4 (0.777), quarter-tone
 Bayer windows (0.746), isolated specks (0.712), autocorrelation of the high-pass
 residual (0.573), and peak-to-median of the high-frequency power spectrum
 (0.404 - worse than chance). The spectral failure is the instructive one: pixel
@@ -22,6 +22,7 @@ on photographs, so that footprint is only reachable behind the notpix gate.
 import numpy as np
 from PIL import Image
 
+from . import dupes
 from .util import imap
 
 # |dRGB|_1 between the two alternating colours. A checkerboard of two *unrelated*
@@ -71,6 +72,7 @@ def run(db, limit=None, commit_every=256):
     """Score every image with no `stats.dither` yet. Resumable; yields (id, v)."""
     rows = db.execute(
         "SELECT id, COALESCE(clean_path, path) p FROM images i WHERE " + WHERE
+        + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     # upsert: `stats` already holds twelve measured columns for these rows and a
     # REPLACE would blank them.

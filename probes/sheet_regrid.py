@@ -4,7 +4,7 @@ The census (probes/sheet_dry.py) names the rows whose verdict flipped; this
 names the rows whose *grid* did, which is the only part of the positives group
 worth re-cutting - a re-cut retires every cell and gives the new ones fresh
 ids, so proposing the grid that is already on disk costs the cells' captions,
-vectors and attrs for a byte-identical cut (docs/measured.md § 14bp).
+vectors and attrs for a byte-identical cut (docs/measured/pixels-and-sheets.md § 14bp).
 
 `dims()` reads the cut from the surviving cells, so a cell `split()` dropped as
 blank or duplicate reads as a smaller grid: the control sample puts that floor

@@ -181,7 +181,7 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # The hand-labelled set: 826 subjects written by looking at the image,
         # 40 per source over the 14 sources with >200 images, then a second
         # draw aimed at sprites drawn below 32px, which is where the open
-        # question was (docs/measured.md § 2c, § 2d). The other GT sets label
+        # question was (docs/measured/README.md § 2c, § 2d). The other GT sets label
         # with a filename or a generation prompt, which is not what a captioner
         # is asked to produce - `stall` and `crop` are correct filenames and no
         # captioner will ever say them. 47 images had no determinable subject
@@ -328,7 +328,7 @@ def agreement(cand, others, budget=BUDGET):
     A free trust signal, and the strongest one measured here: on the
     hand-labelled subjects qwen3-vl is right 0.544 of the time when both
     florence2 and joycaption share a content word with it, 0.389 overall, and
-    0.226 when florence2 does not (docs/measured.md § 2e). Independence is what
+    0.226 when florence2 does not (docs/measured/captioners.md § 2e). Independence is what
     buys it - wd-tagger agreement is worth as much as florence2's despite
     wd-tagger scoring 0.129 on its own.
 

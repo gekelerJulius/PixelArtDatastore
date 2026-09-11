@@ -11,7 +11,7 @@ import os
 import time
 import urllib.request
 
-from . import util, variants
+from . import dupes, util, variants
 from .align import GATE
 from .db import vec_table
 
@@ -76,7 +76,7 @@ SCHEMA = {
 # for small sprites, which is why the captioners are ranked among themselves.
 # Below this align score the artist's own words are no better than a coin
 # toss about the subject, and the models beat them. Measured on the
-# hand-labelled subjects (docs/measured.md § 2f): the artist names the subject
+# hand-labelled subjects (docs/measured/captioners.md § 2f): the artist names the subject
 # 0.379 [0.276, 0.483] at or above 0.10 and 0.132 [0.057, 0.226] below, a
 # difference of +0.247 [+0.107, +0.377]. Deliberately not align.GATE (0.068),
 # which does not separate this question at all - 0.132 against 0.133 across it.
@@ -86,7 +86,7 @@ SCHEMA = {
 # 0.148 is `emb_pixel`'s text tower, which is what `align` writes since the
 # migration; on base SigLIP2 the same balanced-accuracy sweep put the optimum
 # at 0.0968 and the gate separated much worse (balanced accuracy 0.578 against
-# 0.659, docs/measured.md § 4c). Each is confirmed twice - by the sweep and by
+# 0.659, docs/measured/embedder.md § 4c). Each is confirmed twice - by the sweep and by
 # § 2f's bands. The number only means anything against the tower align.MODEL
 # names, so the two move together.
 ARTIST_GATE = 0.148
@@ -152,7 +152,7 @@ Say what the image actually is, never "pixel art" by default.
 # subject" 97%, `medium` "digital painting" 99.1%, and `style` eleven synonyms
 # whose every discriminative word is already in wd-tagger's tags. Only
 # `perspective` carried anything a free instrument could not reproduce
-# (docs/measured.md § 12d), and nothing here had ever been scored against a
+# (docs/measured/captioners.md § 12d), and nothing here had ever been scored against a
 # human because there was no answer key to score it against.
 #
 # FIELDS_CAPTION is what runs now. The caption is the half that is *measured*
@@ -240,7 +240,7 @@ DESCRIBERS = {
 # writes one where align says no source of this image is grounded, so where
 # it appears at all the models below it have already been caught inventing.
 # Trust order for the merge, re-measured 2026-09-02 on the 809 hand-labelled
-# subjects (docs/measured.md § 2d), subj@12 with a bootstrap over images:
+# subjects (docs/measured/captioners.md § 2d), subj@12 with a bootstrap over images:
 #
 #              <32px drawn (n=382)   >=32px drawn (n=427)
 #   qwen3-vl   0.280                 0.487
@@ -289,7 +289,7 @@ def raw_text(meta):
     processing, reproducibly and regardless of flash-attn, KV quantisation, the
     mmproj, the MoE split, context size or `-np`; cutting one word from the
     second copy is enough to make the same prompt answer normally. That is an
-    upstream bug (docs/measured.md § 7) and this is not the fix for it, but the
+    upstream bug (docs/measured/throughput.md § 7) and this is not the fix for it, but the
     de-duplication is right on its own terms and it is what took `focus` from
     crashing on two rows in three to running.
     """
@@ -344,7 +344,7 @@ LLM = os.environ.get("PAD_LLM", "http://127.0.0.1:8090/v1")
 # RAM (--n-cpu-moe 36) and prefilled this 1290-token prompt at 345 tok/s, where
 # a model that fits the card prefills at 3949 - **6.79 against 62.25 calls/min**
 # end to end, and subj@12 0.434 against 0.463 on 400 hand-labelled rows, i.e. no
-# accuracy paid for 9.2x (docs/measured.md § 14g). It is also the model
+# accuracy paid for 9.2x (docs/measured/throughput.md § 14g). It is also the model
 # `caption` already has resident, so the pipeline stops swapping 26GB and 9GB in
 # and out of the card every time it alternates lanes; `focus` below reads this
 # same constant, which is why artist-focus moved with it.
@@ -360,7 +360,7 @@ MODEL = os.environ.get("PAD_LLM_MODEL", "qwen3-vl")
 # captioner sent it an image - same entry, same process, because `attrs` and
 # `caption` deliberately share one resident model. Six survives a 1500-image
 # soak. The boundary is somewhere between the two and is not simply VRAM: 8
-# crashed at 11617 MiB and 6 is stable at 11572 (docs/measured.md § 14g).
+# crashed at 11617 MiB and 6 is stable at 11572 (docs/measured/throughput.md § 14g).
 PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
 
 
@@ -493,6 +493,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
     rows = db.execute(
         f"SELECT id, meta FROM images i WHERE ({where}) AND meta IS NOT NULL"
         + ("" if redo else " AND artist_text IS NULL")
+        + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     groups = {}
@@ -527,7 +528,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
 # had no `qwen3-vl` source available while 846 of the 866 ruler subjects do, so
 # the merge's measured value is not known to transfer to the rows the stage is
 # actually running on. Dropping one source on the ruler is how that is asked
-# (docs/measured.md § 14ah): 6 minutes of card against a 62-hour booking.
+# (docs/measured/captioners.md § 14ah): 6 minutes of card against a 62-hour booking.
 SKIP = [m for m in os.environ.get("PAD_ATTRS_SKIP", "").split(",") if m]
 
 
@@ -535,7 +536,7 @@ def build_prompt(db, row, blind=False, fields=None):
     """The prompt `run` sends for one image. Module level so a measurement can
     build the real thing without a model behind it - what fraction of these
     tokens is a fixed prefix decides whether prompt caching is worth anything
-    (docs/measured.md § 14c)."""
+    (docs/measured/throughput.md § 14c)."""
     caps = db.execute(
         "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
         " ('merged'" + (", 'dataset'" if blind else "")
@@ -624,7 +625,8 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         # them, because re-running deliberately is not the same as pending.
         + ("" if redo else " AND " + variants.not_inherited("images"))
         + " AND id IN (SELECT image_id FROM captions WHERE model != 'merged')"
-        + (f" ORDER BY {order}" if order else "")
+        + f" ORDER BY {dupes.last('images.path')}"
+        + (f", {order}" if order else "")
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     # every prompt is built here, on this thread, because the sqlite connection

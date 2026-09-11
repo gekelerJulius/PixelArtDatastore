@@ -35,7 +35,7 @@ def test_the_deck_stops_asking_a_settled_group(db):
 def test_a_settled_group_still_owes_the_other_attributes(db):
     """`hf:lpc-4view` is settled on `edges` only - dropping it from the joint
     draw would cost three attributes to buy one (13/13 `no dithering` is a 0.79
-    bound under a 0.94 base, docs/measured.md § 14au)."""
+    bound under a 0.94 base, docs/measured/attributes.md § 14au)."""
     ids = browse.label_queue("attrs", None, browse.worklist_stamp())
     lpc = [it for it in browse.label_details(ids) if it["settled"]]
     assert lpc, "no settled-group rows in the joint deck"

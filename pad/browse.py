@@ -515,7 +515,7 @@ def search(args):
     # ...and only the ones actually below the calibrated gate, so the queue is
     # finite: unfiltered it was every scored image in the corpus, ordered.
     # the sort select and the older `?ungrounded=1` are the same request; the
-    # url is in cli.py's help and in docs/measured.md, so it keeps working.
+    # url is in cli.py's help and in docs/measured/README.md, so it keeps working.
     sort = (args.get("sort") or [""])[0]
     ungrounded = bool(args.get("ungrounded")) or sort == "grounded"
     if ungrounded:
@@ -578,6 +578,9 @@ def index(args):
 {check("clean", "was cleaned", args, "the pipeline rewrote the file")}
 {check("rejectlike", "like a reject", args,
        "closest first to something a person already rejected")}
+<a class="chip" href="/label?q=rejectlike"
+   title="one at a time: keep or reject, with the reject it resembles beside it"
+   >walk it as a deck &rsaquo;</a>
 {check("done", "fully processed", args,
        "every pipeline stage done, except the sampled joycaption pass")}
 <button class="btn">apply</button>
@@ -760,7 +763,8 @@ class H(BaseHTTPRequestHandler):
                                      mode_of((args.get("q") or [""])[0]), focus)
                          if parts[1] == "queue.json" else
                          label_stats((args.get("focus") or [""])[0],
-                                     (args.get("until") or [""])[0]))
+                                     (args.get("until") or [""])[0],
+                                     mode_of((args.get("q") or [""])[0])))
                 return self._send(json.dumps(items).encode(), "application/json")
             if parts[0] == "pairs" and len(parts) > 1:
                 if parts[1] == "queue.json":
@@ -844,11 +848,14 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/label/save", "/label/undo"):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
-                (label_save(body) if u.path.endswith("save")
-                 else label_undo(int(body["id"]), body.get("models")))
+                got = (label_save(body) if u.path.endswith("save")
+                       else label_undo(int(body["id"]), body.get("models"),
+                                       body.get("path")))
             except Exception as ex:
                 return self.send_error(500, str(ex))
-            return self._send(b"ok", "text/plain")
+            # an undo that brought an image back names the id it came back as
+            return self._send(str(got).encode() if type(got) is int else b"ok",
+                              "text/plain")
         if u.path == "/cuts/save":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
@@ -1343,12 +1350,12 @@ QUEUE_N = 400
 # Every deck this view can serve. Anything else in `?q=` is the subject deck:
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
-MODES = ("subject", "members", "attrs", "tags", "notpix")
+MODES = ("subject", "members", "attrs", "tags", "notpix", "rejectlike")
 
 # The facet deck's stratification. A row sits in one cell per axis; the cell's
 # entitlement is its quota share of the deck and its spend is the answers
 # already in it, so `spend / entitlement` summed over the axes is how starved
-# this row's neighbourhood is. Smallest first (docs/measured.md § 14av).
+# this row's neighbourhood is. Smallest first (docs/measured/attributes.md § 14av).
 #
 # Two quota rules, because the axes answer different questions. **Provenance
 # axes get sqrt of the candidate count**: opengameart's 390k rows stay ahead of
@@ -1407,7 +1414,7 @@ def worklist():
     to express "these 183, this question, now" - which is the one thing a
     person picking rows out by hand always wants. So the deck reads a list
     instead of growing a branch: the `edges@v2` images whose question changed
-    under them (docs/measured.md § 14ap) are a file, and the next re-ask is
+    under them (docs/measured/attributes.md § 14ap) are a file, and the next re-ask is
     another file rather than another special case in the SQL.
 
     Re-read whenever it changes, because a session runs for hours and whatever
@@ -1463,7 +1470,7 @@ JUDGED = set()
 # Where entry 13's review queue starts. `notpix.FLOOR` (+0.049) is documented
 # as a floor under any rule and catches 17% of real negatives; r/PixelArt sits
 # at p50 -0.045 / p95 +0.002, so a queue at 0.000 catches 77% of them while
-# flagging 6% of that source (docs/measured.md § 4e). It is a review queue and
+# flagging 6% of that source (docs/measured/embedder.md § 4e). It is a review queue and
 # not a cutoff: what comes back from it is the precision the cutoff needs.
 NOTPIX_QUEUE = 0.0
 
@@ -1473,7 +1480,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
     The same deterministic hash the montage sampling used
-    (docs/measured.md, "Growing the hand-labelled set"), so labels written here
+    (docs/measured/README.md, "Growing the hand-labelled set"), so labels written here
     extend the existing 826 instead of forming a second sample with its own
     weighting.
 
@@ -1494,7 +1501,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
     mode="members" is the subject queue restricted to non-representative
     members of a variant family - entry 17's question, which cannot be asked
     of the ruler as drawn: 102 of the 866 `opus` rows are in a family at all
-    and 5 are members (docs/measured.md § 13d), and manufacturing the arm
+    and 5 are members (docs/measured/duplicates.md § 13d), and manufacturing the arm
     costs 0.96s a row. It is the same draw and the same questions, so what it
     collects pools with everything else entry 14 gathers; all it changes is
     where the labels land.
@@ -1630,6 +1637,16 @@ def label_queue(mode="subject", focus=None, stamp=None):
             # measured from this deck pools with the 450 verdicts entry 14's
             # labelling already produced as a side effect.
             " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
+    if mode == "rejectlike":
+        # entry 35: `pad reject-like`'s ranking, closest to a manual reject
+        # first, minus what has an answer. Not a sample and not meant to be one:
+        # the yardstick is precision at the top of exactly this order, so the
+        # deck serves it in that order and nothing else.
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'reject_like' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
+            " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -1700,7 +1717,7 @@ def focus_need(focus, until):
     A *per-value* target, because the shortage is a class and not a total:
     `edges` holds 67 `hard pixels` against 6 `anti-aliased`, so "300 more edges
     answers" would spend most of them re-confirming the majority class
-    (docs/measured.md § 14al). `until=anti-aliased:100` says what the deck is
+    (docs/measured/attributes.md § 14al). `until=anti-aliased:100` says what the deck is
     actually for, and the moment it is met the focus lapses and the joint draw
     comes back on its own - an override nobody remembers to switch off is the
     stratification quietly disabled.
@@ -1769,8 +1786,14 @@ def label_details(ids):
     for a in q(f"SELECT image_id, attr, value FROM attributes"
                f" WHERE image_id IN ({ph})", ids):
         attrs_held.setdefault(a[0], {})[a[1]] = a[2]
+    # the reject each candidate sits closest to, served by /r, which only
+    # hands out paths `rejects` names - so a probe row cannot choose a file
+    like = {r[0]: {"src": "/r?size=512&path=" + urllib.parse.quote(r[1], safe=""),
+                   "cos": r[2]}
+            for r in q(f"SELECT image_id, value, conf FROM image_probes"
+                       f" WHERE attr = 'reject_like' AND image_id IN ({ph})", ids)}
     items = []
-    for r in q(f"SELECT id, source, width, height, native_w, native_h, meta,"
+    for r in q(f"SELECT id, path, source, width, height, native_w, native_h, meta,"
                f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
         meta = json.loads(r["meta"] or "{}")
         title = r["artist_text"] or meta.get("title") or ""
@@ -1808,6 +1831,9 @@ def label_details(ids):
             "task": wl.get(r["id"], []),
             "answered": ans.get(r["id"], {}),
             "gt": r["id"] in gt,
+            # a rejected card's undo re-adds this file, under a new id
+            "path": r["path"],
+            "like": like.get(r["id"]),
         })
     # the id order of the IN clause is not the queue order, and the queue order
     # is the sample
@@ -1815,9 +1841,55 @@ def label_details(ids):
     return items
 
 
+def reject_like_save(id_, keep, now):
+    """Entry 35's one answer: keep, or reject into `rejects`.
+
+    Both directions are a verdict row, because precision needs its denominator;
+    and a reject is the real `reject_image`, not a flag - the deck is the grid's
+    reject button with a keep beside it. The verdict stays under the id the
+    image had, which `retire` deliberately leaves alone, so the rank and the
+    answer outlive the retirement they caused (`notpix.reject_precision`).
+    """
+    with writer() as db:
+        db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                   " VALUES (?, 'reject_like', ?, ?)", (id_, int(keep), now))
+        db.commit()
+    if not keep:
+        reject_image(id_)
+    JUDGED.add(id_)
+    return True
+
+
+def reject_like_undo(id_, path):
+    """Take back a keep, or put a rejected image back. Returns its id now.
+
+    A reject went through `retire`, so undoing one is `ingest.restore` of that
+    one path, which re-adds the file under a new id. The candidate row and the
+    verdict are keyed by the old id: the probe row moves to the new one and the
+    verdict goes, so the card comes back unanswered and the page asks for it
+    under the id it has now.
+    """
+    with writer() as db:
+        db.execute("DELETE FROM verdicts WHERE image_id=? AND model='reject_like'",
+                   (id_,))
+        db.commit()
+        if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
+            for _, new in ingest.restore(db, MANUAL, path=path):
+                if new:
+                    db.execute("UPDATE image_probes SET image_id=? WHERE image_id=?"
+                               " AND attr='reject_like'", (new, id_))
+                    db.commit()
+                    HIDDEN.discard(id_)
+                    id_ = new
+    JUDGED.discard(id_)
+    return id_
+
+
 def label_save(d):
     """Write one image's verdicts (and the typed subject, when there is one)."""
     id_, now = int(d["id"]), time.time()
+    if d.get("mode") == "rejectlike":
+        return reject_like_save(id_, bool(d.get("keep")), now)
     with writer() as db:
         wrong = set(d.get("wrong") or [])
         # one value per image, not a verdict per class: "what is this" has one
@@ -1926,12 +1998,14 @@ def label_save(d):
         return True
 
 
-def label_undo(id_, models=None):
+def label_undo(id_, models=None, path=None):
     """Take back one answer - or, with no models named, everything about it.
 
     One card writes one verdict now, so undo has to be that narrow: undoing an
     image wholesale would silently discard the four answers given before it.
     """
+    if models == ["reject_like"]:
+        return reject_like_undo(id_, path)
     with writer() as db:
         if models:
             ph = ",".join("?" * len(models))
@@ -1965,7 +2039,7 @@ def label_undo(id_, models=None):
 CI_TARGET = 0.022
 
 
-def label_stats(focus=None, until=""):
+def label_stats(focus=None, until="", mode="subject"):
     """The live tally: per-model human accuracy, and how much ruler exists.
 
     `focus`/`until` ride along so the override's progress updates on the same
@@ -1997,6 +2071,15 @@ def label_stats(focus=None, until=""):
             # each candidate cutoff, updating as the queue is worked.
             "notpix": [{"at": c, "n": k, "neg": g, "prec": pr}
                        for c, k, g, pr in notpix.precision(db)],
+            # entry 35's: of the top k of the reject-like ranking, how many a
+            # person rejected, with the exact interval. Only for that deck:
+            # every deck polls this on its five-answer beat, and the query
+            # scans `image_probes`, whose key leads with the image and not the
+            # attribute, so the subject ruler would pay it thirty times a minute
+            # for a table it never shows.
+            "rejectlike": ([{"k": k, "n": n, "neg": g, "lo": lo, "hi": hi}
+                            for k, n, g, lo, hi in notpix.reject_precision(db)]
+                           if mode == "rejectlike" else []),
             "tags": bench.tag_precision(db),
             "media": [{"medium": m, "n": k} for m, k in db.execute(
                 "SELECT human_medium, count(*) FROM images WHERE human_medium"
@@ -2050,6 +2133,9 @@ function questions(it) {
   // drawn worst-score-first would poison the subject ruler.
   if (QMODE === 'notpix')
     return [{ it: it, kind: 'medium' }];
+  // entry 35's deck asks one thing: keep this, or reject it like the one beside it
+  if (QMODE === 'rejectlike')
+    return it.like ? [{ it: it, kind: 'junk' }] : [];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QMODE === 'attrs' && it.task && it.task.length) {
@@ -2130,13 +2216,20 @@ const ASK = {
   tag: c => ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
   medium: c => ['what is this image?', '', ''],
   attr: c => [ASKED[c.attr][0], '', c.attr],
+  // the reject it resembles, beside the question: "junk like *that*?" is a
+  // judgement a person makes in a glance, "junk?" in the abstract is not
+  junk: c => ['keep this image? &nbsp;<b>no</b> moves it to rejects',
+              '<img class="likeref" alt="" src="' + c.it.like.src + '">',
+              'the manual reject it sits closest to &middot; cos '
+              + c.it.like.cos.toFixed(3)],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
 };
 
 // the two questions answered by yes or no; the other two carry their own answer
-const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag');
+const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag'
+                           || c.kind === 'junk');
 
 function render() {
   cur = Q[0];
@@ -2145,7 +2238,9 @@ function render() {
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
   if (!cur) {
     setShot(null);
-    $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'notpix'
+    $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
+      ? 'Every candidate has an answer. <code>pad reject-like</code> ranks a fresh set.'
+      : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
       ? (FOCUS ? 'Every family representative in the draw has been asked about '
@@ -2182,6 +2277,7 @@ function payload(c, ans) {
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
   else if (c.kind === 'attr') { b.attr = c.attr; b.value = ans; }
+  else if (c.kind === 'junk') b.keep = ans;
   else b.medium = ans;      // label_save settles is_pixel_art from it
   return b;
 }
@@ -2190,6 +2286,7 @@ function payload(c, ans) {
 const written = c => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? ['tag:' + c.t]
                    : c.kind === 'subject' ? ['gt-human']
+                   : c.kind === 'junk' ? ['reject_like']
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -2230,6 +2327,7 @@ async function commit(ans) {
     return;
   }
   fill();
+  if (c.kind === 'junk' && !ans) toast('#' + c.it.id + ' rejected · u puts it back');
   // the tally is a bench pass plus the notpix precision table, so it is not
   // worth a round trip per keystroke at 30+ answers a minute
   if (sess % 5 === 0) tally();
@@ -2267,13 +2365,20 @@ function focusbar(s) {
 }
 
 async function tally() {
-  const s = await (await fetch('/label/stats.json?focus='
+  const s = await (await fetch('/label/stats.json?q=' + QMODE + '&focus='
     + encodeURIComponent(FOCUS || '') + '&until=' + encodeURIComponent(UNTIL))).json();
   $('#judged').textContent = s.images.toLocaleString() + ' images judged';
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
-  $('#tally').innerHTML = (QMODE === 'notpix'
+  $('#tally').innerHTML = (QMODE === 'rejectlike'
+    // entry 35's yardstick: the fraction rejected inside the top k, its exact
+    // interval, and how much of that k is answered - a partial read says so
+    ? s.rejectlike.map(p => row('top ' + p.k, p.n
+        ? (p.neg / p.n).toFixed(3) + ' rejected <span class="sub">['
+          + p.lo.toFixed(2) + ', ' + p.hi.toFixed(2) + ']</span>'
+        : 'nothing answered', p.n + ' of ' + p.k + ' answered'))
+    : QMODE === 'notpix'
     ? s.notpix.map(p => row('cutoff ' + p.at.toFixed(3),
         p.prec === null ? '–' : p.prec.toFixed(3) + ' precision', p.neg + '/' + p.n))
     // the CI, and what closing it to CI_TARGET costs in cards. A captioner's
@@ -2286,7 +2391,8 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
+  ).concat(QMODE === 'rejectlike' ? []
+           : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
 const drop = id => {                        // every card of one image, gone
@@ -2323,10 +2429,13 @@ const ACT = {
   undo: () => {
     if (!last) return toast('nothing to undo');
     const u = last, c = last.card; last = null;
-    fetch('/label/undo', { method: 'POST',
-                           body: JSON.stringify({ id: u.id, models: u.models }) })
-      .then(() => { toast('undone'); sess = Math.max(0, sess - 1); streak = 0;
-                    bar(); tally(); });
+    // a rejected card comes back through `pad restore`, under a new id, and
+    // the server answers with it: the card is re-drawn from that one
+    fetch('/label/undo', { method: 'POST', body: JSON.stringify(
+                             { id: u.id, models: u.models, path: c.it.path }) })
+      .then(r => r.text()).then(t => {
+        if (/^\d+$/.test(t) && +t !== c.it.id) { c.it.id = +t; if (cur === c) render(); }
+        toast('undone'); sess = Math.max(0, sess - 1); streak = 0; bar(); tally(); });
     u.models.forEach(m => { delete c.it.answered[m]; });
     if (c.kind === 'attr') delete c.it.attrs[c.attr];
     c.it.medium = u.was.medium; c.it.gt = u.was.gt;
@@ -2530,7 +2639,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=attrs", "attributes"),
                      ("/label?q=members", "recolour members"),
                      ("/label?q=tags", "tags"),
-                     ("/label?q=notpix", "is it pixel art?")))
+                     ("/label?q=notpix", "is it pixel art?"),
+                     ("/label?q=rejectlike", "like a reject?")))
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in
@@ -2582,8 +2692,16 @@ def label_view(mode="subject", focus="", until=""):
       <button data-act="write">save subject <small>enter</small></button></div>
     <div class="actbar">{rows}</div>
     <div class="sub" id="judged"></div>
-    <details>
+    <details{' open' if mode == "rejectlike" else ''}>
       <summary>how this queue is scored</summary>
+      {'''<p class="hint"><b>Like a reject?</b> Every card is an image
+      <code>pad reject-like</code> ranked close to one a person already threw
+      away, closest first, with that reject shown beside it. <kbd>y</kbd>,
+      <kbd>enter</kbd> or a swipe right keeps it; <kbd>n</kbd> or a swipe left
+      moves it to <code>rejects</code>, and <kbd>u</kbd> puts the last one
+      back. Both answers are kept, so the table reads what fraction of the top
+      25, 50 and 100 were junk - the precision of the ranking, which is the
+      whole question.</p>''' if mode == "rejectlike" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
       and left for no. The class question is answered by its chip
@@ -2650,7 +2768,7 @@ def pair_queue(draw="boundary"):
     `draw="uniform"` is entry 16's audit and a different population: every
     retirement, sampled evenly, rather than the strongest surviving pairs
     interleaved with one retirement per keeper. The 12% of retirements that
-    were not duplicates at all (docs/measured.md § 14bk) was measured on the
+    were not duplicates at all (docs/measured/duplicates.md § 14bk) was measured on the
     boundary draw, where the threshold is weakest by construction - so it says
     nothing yet about the pass as a whole, and only this draw can.
     """
@@ -3038,7 +3156,7 @@ def pairs_view(args):
 #
 # Entry 38. The re-clean changed `images.sheet` in all three directions, and
 # the flips *to* sheet are the half that cuts artworks into cells. The flip
-# rate is measured to a tenth of a point (docs/measured.md § 14bp) and says
+# rate is measured to a tenth of a point (docs/measured/pixels-and-sheets.md § 14bp) and says
 # nothing at all about whether a flip is *right*: 36% of the new sheets in the
 # negatives group are `_weak` lattices passed on a 0.02 sheetness margin, which
 # is banner, comic strip and poster-collage shape. This asks a person, one
@@ -3069,7 +3187,7 @@ CUT_ACTIONS = [
 # Entry 38's remainder, asked on the same page because it is the same eye and
 # the same key: 388 of the 1,245 surviving sheets propose a *different* grid
 # than the one on disk, and ~163 of those are `dims()`' floor rather than a
-# real disagreement (docs/measured.md § 14br). A re-cut retires its cells'
+# real disagreement (docs/measured/pixels-and-sheets.md § 14br). A re-cut retires its cells'
 # captions, vectors and attrs and remakes them, so a re-cut onto the grid that
 # is already there is pure waste - which is why this question is two grids side
 # by side and not one, and why it is a separate attr and a separate queue.
@@ -3193,7 +3311,7 @@ def cutdisk_png(id_, size=900):
     that grid was computed from were overwritten by the re-clean. The cells are
     the honest half of the comparison anyway: they are exactly what a re-cut
     would retire. A gap is a cell `split()` dropped as blank or repeated, which
-    is also the floor `dims()` reads too small (docs/measured.md § 14br).
+    is also the floor `dims()` reads too small (docs/measured/pixels-and-sheets.md § 14br).
     """
     db = dbmod.connect()
     cells = []
@@ -3516,7 +3634,7 @@ REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
   answer is given &mdash; <code>dims()</code> reads the cut from the cells that
   survived and <code>split()</code> drops the blank and repeated ones, so a
   sheet with one empty frame reads as a smaller grid than it was cut on
-  (docs/measured.md &sect; 14br).</p>"""
+  (docs/measured/README.md &sect; 14br).</p>"""
 
 
 # Ordering is always "most similar first" now. It used to flip with the method

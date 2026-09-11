@@ -9,13 +9,13 @@ import os
 import numpy as np
 import torch
 
-from . import ingest
+from . import dupes, ingest
 from .db import STORE, vec_table
 from .util import tmap
 
 # name -> (repo, dim). The key is also the vector table's suffix, so adding a
 # model here is all it takes to store a second opinion alongside the first.
-# `siglip2` is the corpus's 680k stored vectors: changing its repo invalidates
+# `siglip2` is every vector the corpus has stored: changing its repo invalidates
 # them silently, so benchmark a challenger under a new name instead.
 # dtype is per-model on purpose: DINOv3-L overflows in float16 and returns a
 # tensor of NaN, silently - it is fp32-trained with activations outside fp16's
@@ -124,7 +124,7 @@ def _vlm_forward(model, px):
 # name -> (prep, forward), for a challenger whose vector does not come out of a
 # dual tower's `get_image_features`. Two functions rather than a branch in
 # image_batches, so a VLM embedder still runs under the same threaded prefetch
-# every rate in docs/measured.md was measured with.
+# every rate in docs/measured/README.md was measured with.
 ADAPTERS = {"wemm": (_vlm_prep, _vlm_forward)}
 
 
@@ -251,7 +251,7 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
     `redo` re-embeds rows that already have a vector, which is what entry 22
     needs: 37.5% of `emb_image` was written before `_open`'s nearest-neighbour
     upscale existed, pending is "has no row", so nothing would ever revisit
-    them (docs/measured.md § 14l). **Nothing is deleted for it.** `store` is
+    them (docs/measured/embedder.md § 14l). **Nothing is deleted for it.** `store` is
     INSERT OR REPLACE, so the row is overwritten in place - the only thing the
     old `DELETE FROM emb_image` bought was making the rows pend, at the cost of
     leaving `dupes`, `notpix`, `align`, `neighbours` and `pad search` blind for
@@ -271,9 +271,13 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
     # id column once into a transient index: same answer, 0.57s.
     pend = (f"id > {int(redo)}" if redo is not None
             else f"id NOT IN (SELECT image_id FROM {tbl})")
+    # suspected duplicates last (TODO entry 16) - but not under `redo`, whose
+    # resume point is the highest id committed and is only safe in pure id
+    # order. A re-run replaces vectors that exist, so it pends nothing anyway.
+    order = "id" if redo is not None else f"{dupes.last('images.path')}, id"
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images WHERE ({where}) AND"
-        f" {pend} ORDER BY id"
+        f" {pend} ORDER BY {order}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     # one prefetching pass over the whole chunk, not a fresh one per batch:
@@ -316,6 +320,7 @@ def run_texts(db, batch=16, limit=None, where="1"):
         " group_concat(text, ' ')) FROM captions "
         f"WHERE image_id NOT IN (SELECT image_id FROM emb_text) AND ({where})"
         " GROUP BY image_id"
+        f" ORDER BY {dupes.last('(SELECT path FROM images WHERE id = image_id)')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     for i in range(0, len(rows), batch):

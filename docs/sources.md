@@ -122,9 +122,7 @@ Two things the dump forces:
 Listing cursors run out well before "every post ever" — reddit stops handing
 out `after` tokens after a few thousand. `new`, `hot` and `top` are walked to
 exhaustion, which is every recent post plus the all-time popular ones. The
-genuinely complete archive is the Pushshift monthly dump on Academic Torrents
-(`r/PixelArt` submissions since 2012); that is a download-and-filter job, not a
-scrape, and is not built.
+complete history is `reddit-dump` above.
 
 ## Deliberate negatives
 
@@ -133,7 +131,7 @@ contaminates the corpus: `reddit:itookapicture` (photograph),
 `reddit:DigitalArt` (smooth digital painting), `reddit:blender` (3D render),
 ~120 each. They are a yardstick for `notpix`, not training data and not corpus
 — `tests/test_notpix.py` scores the prompt lists against them, and
-docs/measured.md § 4e is what they measure. They stay in `images` under their
+docs/measured/embedder.md § 4e is what they measure. They stay in `images` under their
 own source names rather than in a scratch directory so the check is
 re-runnable; `reddit:gamedevscreens` serves the same purpose by accident.
 
@@ -151,5 +149,3 @@ pad scrape reddit --sub itookapicture --limit 120
 - **Pinterest / Google Images / ArtStation direct** — `searx` already reaches
   their indexed images without touching their anti-bot. Direct crawling would
   need logged-in sessions.
-- **Slicing sprite sheets** — `pad group` detects them; nothing cuts them into
-  member images yet.

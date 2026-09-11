@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
 
-from . import db, features
+from . import db, dupes, features
 from .util import WORKERS, imap
 
 MAX_SCALE = 64
@@ -246,6 +246,7 @@ def run(db, limit=None, where="1", root=None, redo=False):
         db.commit()
     rows = db.execute(
         f"SELECT id, path, native_w FROM images WHERE ({where}) AND clean_path IS NULL"
+        f" ORDER BY {dupes.last('images.path')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

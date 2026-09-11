@@ -1,0 +1,434 @@
+[
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/-_elders_pack_1.zip!LPC_Revised_-_Elders_Pack_Clothing_Masculine_Thin_Torso_2_Accessory_01_-_Suspenders_Mustard_Walk.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/modular-kimono-pieces-2024-04-03.zip!shoes_boots_fold_universal_female.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.0016099225225227197
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/ck_1.zip!LPC_Revised_-_Elders_Pack_Head_Head_Overlay_01_-_Large_Nose___Unnatural_Skin_Colors_Blue_Violet_Expressions.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/modular-kimono-pieces-2024-04-03.zip!shoes_boots_fold_universal_female.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.00036381360668712013
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2024-10-28-expanded-ulpc-hair-extensions.zip!braidr_child_strawberry.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-03-31-lpx-expanded-xlong-hair.zip!hair_extensions_bangs_xlong_braidl_adult_bg_spellcast_dark_gray.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.0022409273732565066
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_elderly_happy_spellcast_fur_copper.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_elderly_shame_spellcast_fur_copper.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9785847845904446
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_female_happy_combat_idle_green.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-03-lpc-expressions-female-neutral-fixed_oga-by-3.0.zip!combat_idle_bright_green.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.37012934205643444
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_female_happy_halfslash_pale_green.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-03-lpc-expressions-female-neutral-fixed_oga-by-3.0.zip!halfslash_pale_green.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.09220529990137351
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_male_anger_halfslash_blue.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-01-lpc-expressions_oga-by-3.0.zip!head_faces_male_blush_halfslash_blue.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.8998844592058892
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/data/oga/lpc-2025-02-26-socks-shoes.zip!feet_shoes_basic_thin_slash_charcoal.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/data/oga/modular-kimono-pieces-2024-04-03.zip!waist_obi_universal_female_green.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.08793684917488767
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1541141.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1867935.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999946041492993
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1543394.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1790920.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.6662805152561632
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1547638.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1998326.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9997783342875569
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1557201.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1557491.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.7744373300745824
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1559836.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1989248.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.7780754338363448
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1579783.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1579784.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999996909669774
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1579929.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1579949.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999435810631437
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1581842.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/2041242.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9193032855946958
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1586365.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1586379.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9906370293725518
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1587783.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1587825.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.991268846494905
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1600021.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1600024.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9820089283873008
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1643333.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1643366.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9982236292401901
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1684544.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1797326.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.12741919301444962
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1687789.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1692116.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9810975105204678
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/172856.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/172871.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.5159400139363085
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1748291.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1753491.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.995598059384958
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1786003.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1786004.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999916897841626
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/185519.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/185522.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9973385207362155
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1865252.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1865272.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.999671108432281
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1888567.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1890502.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999985125554381
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1889390.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1891324.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999888761323378
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1889461.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1892042.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.7688660286919242
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/1993240.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/1996138.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.939800302333985
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/2008797.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/2008798.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9890133329666447
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/2062734.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/2065254.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999999999855707
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/derived/646951.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/derived/646952.png",
+  "kind": "frame",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.0066614543263643616
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/189671_2_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/204393_2_0.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.05166165408421245
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/190770_3_2.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/199367_3_2.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.45368639011470835
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/202694_1_12.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/202710_1_11.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9247004107875443
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/208681_1_0.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/260553_1_3.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9996869705206352
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/208685_1_0.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/261228_2_2.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.4741385202399333
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/209590_1_0.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/254537_3_0.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9546270748892854
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/211016_1_0.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/211191_1_0.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999999999709099
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/211219_3_2.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/216107_3_8.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.7209057647120833
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/211224_1_4.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/215736_3_6.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.8624801763836202
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/211568_2_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/212320_2_1.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999946930704648
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/213487_2_4.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/213863_2_4.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9914870826061112
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/214834_2_2.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/215579_2_2.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.000501387699147532
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/215353_2_7.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/216105_2_7.png",
+  "kind": "different",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.3592078464019084
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/218644_2_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/219396_2_1.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999991134572837
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/218933_2_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/221189_2_1.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9162745039975078
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/256542_0_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/256829_2_1.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.5958113111393011
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/288173_1_3.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/288450_1_4.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.817141630935914
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/291927_0_0.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/297338_0_1.png",
+  "kind": "different",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.9999999605122597
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/515706_4_3.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/515706_4_4.png",
+  "kind": "frame",
+  "said": "different",
+  "raw": "different",
+  "p_same": 0.07128099819545504
+ },
+ {
+  "a": "/home/juli/Datasets/PixelArtDatastore/sheets/577540_1_1.png",
+  "b": "/home/juli/Datasets/PixelArtDatastore/sheets/577540_1_2.png",
+  "kind": "frame",
+  "said": "frame",
+  "raw": "same",
+  "p_same": 0.99999996042706
+ }
+]

@@ -1,6 +1,6 @@
 """What the old flat-block rule accepted as a pixel grid, and what the new one does.
 
-The evidence behind docs/measured.md § 14bd. `clean.detect_scale` accepted a
+The evidence behind docs/measured/pixels-and-sheets.md § 14bd. `clean.detect_scale` accepted a
 grid k when at most 10% of *all* blocks deviated, largest k first - and a block
 of empty canvas agrees at every k, so an image more than 90% background passed
 at a grid far coarser than its own and the block median wiped the drawing out.

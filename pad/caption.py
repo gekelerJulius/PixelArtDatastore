@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from . import ingest
+from . import dupes, ingest
 from .db import commit_retry
 from .util import tmap, urlopen_retry
 
@@ -153,11 +153,11 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     Six and not eight, and it was the image path that decided it: `-np 8` ran
     480 rows of `attrs` text and then segfaulted the server on the first
     captioner request. Six holds a 1500-image soak at 184.3 img/min against
-    155.5 at four, on the same reddit:IndieDev rows (docs/measured.md § 14g).
+    155.5 at four, on the same reddit:IndieDev rows (docs/measured/throughput.md § 14g).
 
     Every img/min in this docstring was measured before 2026-09-04, when the
     endpoint was still auto-fitting its layer split and running a third of them
-    on the CPU; `-ngl 99` there is 85 -> 200 img/min (docs/measured.md 14f), so
+    on the CPU; `-ngl 99` there is 85 -> 200 img/min (docs/measured/README.md 14f), so
     read the absolute numbers as 2.35x low. The ratios they were measured for
     still hold - the card is at 92% util now, so six in flight is if anything
     more saturating than four was.
@@ -556,7 +556,7 @@ def run(db, backend, limit=None, where="1", order="i.id",
     # `redo` re-captions rows this backend has already answered, overwriting
     # them: the writes are INSERT OR REPLACE, so a fixed captioner needs no new
     # model name and nothing downstream sees a second source appear. Written
-    # for the wd-tagger channel-order fix (docs/measured.md § 14d), where every
+    # for the wd-tagger channel-order fix (docs/measured/captioners.md § 14d), where every
     # stored row is from an R/B-swapped image.
     #
     # Still resumable, and it has to be: this is a 3.3h pass and "already
@@ -571,7 +571,8 @@ def run(db, backend, limit=None, where="1", order="i.id",
             " WHERE s.image_id = i.id AND s.model = ? AND s.created_at >= ?)")
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
-        + pend + f" ORDER BY {order}" + (f" LIMIT {int(limit)}" if limit else ""),
+        + pend + f" ORDER BY {dupes.last()}, {order}"
+        + (f" LIMIT {int(limit)}" if limit else ""),
         (backend, since, backend, since),
     ).fetchall()
     if not rows:
@@ -619,7 +620,7 @@ def run(db, backend, limit=None, where="1", order="i.id",
         # bounded in seconds, not rows: a fixed 20 rows is 100s of joycaption
         # and 0.36s of wd-tagger, and at the tagger's rate the spool write plus
         # drain ran 2.5x a second on the thread the GPU waits on - 52.5 -> 55.0
-        # img/s once it stopped (docs/measured.md § 14h). A crash costs the
+        # img/s once it stopped (docs/measured/throughput.md § 14h). A crash costs the
         # same COMMIT_EVERY seconds of work whatever the backend.
         if time.time() - last >= COMMIT_EVERY:
             flush()

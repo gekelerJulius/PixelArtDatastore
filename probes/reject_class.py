@@ -1,6 +1,6 @@
 """What the hand-rejected images actually are, and which instrument can see them.
 
-The evidence behind docs/measured.md § 14be. `rejects` holds what a person threw
+The evidence behind docs/measured/pixels-and-sheets.md § 14be. `rejects` holds what a person threw
 away by hand; `ingest.retire` drops their vectors on the way out, so every
 section here starts by embedding the files again (~25 minutes on the E-cores for
 486, because a dozen of them are 100-150 Mpx originals - cached in

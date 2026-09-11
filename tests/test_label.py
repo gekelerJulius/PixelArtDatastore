@@ -240,7 +240,7 @@ def test_the_facet_deck_spreads_over_its_axes(store):
     """The deficit draw must not collapse onto one cell. A tiny store has one
     source and one palette bucket, so this asserts the shape of the query - that
     it runs, returns rows and orders them - rather than the balance itself,
-    which docs/measured.md § 14av measures on the corpus."""
+    which docs/measured/attributes.md § 14av measures on the corpus."""
     # ids chosen to fall inside the draw's hash prefilter (browse.SLICE), which
     # a three-row store otherwise misses entirely
     for i in (5, 12, 19):
@@ -258,3 +258,45 @@ def test_the_facet_deck_spreads_over_its_axes(store):
     browse.label_queue.cache_clear()
     ids = browse.label_queue("attrs")
     assert ids and len(set(ids)) == len(ids)
+
+
+def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
+        store, monkeypatch):
+    """Entry 35. The deck serves the ranking in rank order; keep and reject are
+    both verdicts, because precision needs its denominator; a reject really
+    retires; and undoing one restores the file under a new id with its rank."""
+    from pad import ingest, notpix
+
+    store.executemany("INSERT INTO image_probes VALUES (?, 'reject_like', ?, ?, 'siglip2', 0)",
+                      [(1, "/rej/a.png", 0.91), (2, "/rej/b.png", 0.97), (3, "/rej/a.png", 0.80)])
+    store.commit()
+    browse.label_queue.cache_clear()
+    items = browse.label_items(9, mode="rejectlike")
+    assert [i["id"] for i in items] == [2, 1, 3]
+    assert items[0]["like"]["cos"] == 0.97 and "%2Frej%2Fb.png" in items[0]["like"]["src"]
+
+    gone = []
+    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i) or store.execute(
+        "DELETE FROM images WHERE id=?", (i,)) and store.commit())
+    browse.label_save({"id": 2, "mode": "rejectlike", "keep": False})
+    browse.label_save({"id": 1, "mode": "rejectlike", "keep": True})
+    assert gone == [2]
+    assert dict(store.execute("SELECT image_id, ok FROM verdicts")) == {2: 0, 1: 1}
+    top = list(notpix.reject_precision(store, ks=(1, 3)))
+    assert top[0][:3] == (1, 1, 1) and top[1][:3] == (3, 2, 1), top
+
+    def restore(db, like, path=None):
+        assert path == "/x/2.png"
+        # what ingest.add would leave: the same file, a new id, nothing derived
+        db.execute("INSERT INTO images(id, path, sha256, source, added_at, width, height,"
+                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+                   " bytes, phash, dhash) VALUES (7, ?, 'h', 'src0', 0, 32, 32, 1, 8,"
+                   " '[]', 0, 0, 'PNG', 1, 0, 0)", (path,))
+        yield path, 7
+    monkeypatch.setattr(ingest, "restore", restore)
+    assert browse.label_undo(2, ["reject_like"], "/x/2.png") == 7
+    assert store.execute("SELECT image_id FROM image_probes WHERE value='/rej/b.png'"
+                         ).fetchone()[0] == 7
+    assert store.execute("SELECT count(*) FROM verdicts WHERE image_id=2").fetchone()[0] == 0
+    browse.label_queue.cache_clear()
+    assert [i["id"] for i in browse.label_items(9, mode="rejectlike")] == [7, 3]

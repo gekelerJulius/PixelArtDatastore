@@ -4,7 +4,7 @@ SAM3 answers bimodally - it finds the thing or returns nothing - so the
 continuous AUC entry 5 uses for the cosine verifier is not the comparable
 number on its own; a hit rate at a threshold is. And it is reported to lose
 sprites below ~24px native, which is exactly the slice the `opus` set
-over-samples (docs/measured.md § 2c), so a pooled figure would hide the
+over-samples (docs/measured/captioners.md § 2c), so a pooled figure would hide the
 answer. Both observations are the user's, from the web demo.
 """
 import json, sys

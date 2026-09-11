@@ -6,7 +6,7 @@ applicable" 98% of the time (`time_of_day`), "no setting - isolated subject"
 97% (`setting`), and "digital painting" 99.1% (`medium`); `style` was eleven
 synonyms whose every discriminative word is already in wd-tagger's tags, and
 only `perspective` carried anything a cheaper instrument could not reproduce
-(docs/measured.md § 12d).
+(docs/measured/captioners.md § 12d).
 
 Meanwhile five axes with real spread over the corpus - canvas size, colour
 discipline, sheet role, transparency, aspect - are exact, free, already stored
@@ -145,7 +145,7 @@ ASKED = {
         # actual edge blend) as a *share* of the blend scores AUC 0.311
         # [0.204, 0.428] against those labels, **below chance**. The more of an
         # image's softness was edge and not shading, the more likely it was
-        # called hard (docs/measured.md § 14ap).
+        # called hard (docs/measured/attributes.md § 14ap).
         #
         # So the question names the place to look, and the values separate
         # boundary from interior. Check the boundary first and only fall
@@ -174,7 +174,7 @@ ASKED = {
 # corpus rate - but `hf:lpc-4view` clears it twice over on `edges`: **44 of 44
 # `soft shading only`** (plus one `unclear`), a one-sided 95% bound of **0.93**
 # against a 0.440 corpus rate for that value, p < 1e-4, over 248,798 images
-# (docs/measured.md § 14bm, probes/groupprop.py). It was costing 132 of the 410
+# (docs/measured/attributes.md § 14bm, probes/groupprop.py). It was costing 132 of the 410
 # cards in the `edges` deck - a third of that labelling re-confirming a number
 # already in hand.
 #
@@ -213,7 +213,7 @@ def question(attr):
 # ---------------------------------------------------------------- the probe
 #
 # Two of the four SEEN attributes ship off vectors the corpus already holds,
-# and neither needs a card or another label (docs/measured.md § 14af). The
+# and neither needs a card or another label (docs/measured/attributes.md § 14af). The
 # yardstick is precision at a coverage, not accuracy: the alternative to a
 # wrong conditioning token is *no* token, so a probe that answers half the
 # corpus at 0.891 beats one that answers all of it at 0.71, and full-coverage

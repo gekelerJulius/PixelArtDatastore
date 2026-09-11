@@ -148,8 +148,11 @@ def test_focus_asks_once_per_distinct_text(monkeypatch, tmp_path):
 
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, meta TEXT,"
+    db.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, meta TEXT,"
                " artist_text TEXT)")
+    # what dupes.last() orders on; every runner reads it now (TODO entry 16)
+    db.execute("CREATE TABLE dupe_edges (path TEXT, keeper TEXT, cos REAL)")
+    db.execute("CREATE TABLE pair_verdicts (a TEXT, b TEXT, kind TEXT)")
     long = "A pack of goblin sprites for my roguelike. " * 4
     db.executemany("INSERT INTO images (id, meta) VALUES (?,?)",
                    [(i, json.dumps({"title": long})) for i in range(5)])

@@ -65,7 +65,7 @@ _has_work = set()
 # 2026-09-03 in the steady state - the cheap stages caught up, the backlog all
 # at the bottom of the list - the GPU lane paid **7.8s of probing per step()**,
 # 5.8s of it in the five empty stages it walks past to reach `align`, whose own
-# chunk is ~8s of work (docs/measured.md § 10b).
+# chunk is ~8s of work (docs/measured/bookkeeping.md § 10b).
 # ponytail: a plain TTL, not invalidation by dependency. Work arrives in a
 # stage only when another stage commits a chunk, which takes tens of seconds at
 # best, so noticing it up to a minute late cannot starve anything - the stage
@@ -98,7 +98,7 @@ def _at_least(db, sql, n, name=None):
     # `align` sat at 1,170 pending against BATCH_FLOOR 2048, so its 2.75s probe
     # ran ahead of every embed-text chunk and never once said zero - 4.4s a
     # chunk against the 1.74s the chunk actually costs, 58 rows/s where the
-    # same code standalone does 147 (docs/measured.md § 10c).
+    # same code standalone does 147 (docs/measured/bookkeeping.md § 10c).
     if name and got < n:
         _empty[name, n] = time.monotonic()
     return got >= n
@@ -430,7 +430,7 @@ STAGES = [
     ("neighbours", GPU, neighbours_pending(), _neighbours),
     # ...and only once per variant family. `attrs` is the stage that decides
     # whether this corpus is describable at all - 0.96s a call, 5.4 days for
-    # the 484,753 rows that pend on it (docs/measured.md § 14g; it was 8.4s and
+    # the 484,753 rows that pend on it (docs/measured/throughput.md § 14g; it was 8.4s and
     # 68 days on the 35B) - and 26.6% of the signed corpus is a
     # recolour of another row, whose facets it would answer identically. The
     # other members read them through `image_facets`; see variants.SHARED for
@@ -455,7 +455,7 @@ STAGES = [
     # forced EMPTY_TTL to be a clock instead of invalidation by dependency: it
     # feeds `align`, `embed-text` and `attrs`, all of which are above it. Its
     # own successor is already measured - the same weights through llama.cpp at
-    # Q8 are 25x faster and score above it (docs/measured.md § 2c), which is
+    # Q8 are 25x faster and score above it (docs/measured/captioners.md § 2c), which is
     # what `pad caption joycaption --limit n` (or a qwen3-vl pass) is for. The
     # captions it wrote are kept and `attrs.DESCRIBERS` still ranks them.
     # Run it deliberately, on a sample, with UNTITLED_FIRST:

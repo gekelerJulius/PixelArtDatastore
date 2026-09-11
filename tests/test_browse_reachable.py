@@ -27,7 +27,7 @@ GLOBAL = {
 
 # The exceptions, each with the reason it is not a missing control.
 REACHED_ELSEWHERE = {
-    # kept alive because cli.py's help and docs/measured.md print it; the
+    # kept alive because cli.py's help and docs/measured/README.md print it; the
     # `order` select asks the same question as "worst grounded".
     ("search", "ungrounded"),
 }

@@ -1,7 +1,7 @@
 """Rank a tag verifier without a single human label (TODO entry 25).
 
 Every verifier proposed for the tag problem was going to be argued about
-against 184 verdicts over 25 images (docs/measured.md § 14o) - enough to
+against 184 verdicts over 25 images (docs/measured/tag-verification.md § 14o) - enough to
 sanity-check one, not enough to rank several. The negative control replaces
 them: score the tag an image actually carries, and a tag stolen from another
 image, and take the AUC over the two populations. The stolen tag is a negative
@@ -366,7 +366,7 @@ def design(db, rows, names=FEATURES):
 
     Every feature contributes two columns: its value, and whether it spoke at
     all. Silence is not a low score, and folding a NaN into a floor misranks
-    every row the instrument never saw (docs/measured.md § 14p).
+    every row the instrument never saw (docs/measured/tag-verification.md § 14p).
     """
     X, cols = [], []
     for name in names:

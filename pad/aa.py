@@ -1,7 +1,7 @@
 """Is this image anti-aliased? The fraction of pixels that are a *mixture*.
 
 `edges` is the one asked facet with no instrument at all: every learned probe
-sat on its majority (0.725 against 0.745, docs/measured.md § 14ab) and the free
+sat on its majority (0.725 against 0.745, docs/measured/attributes.md § 14ab) and the free
 columns are weak - `n_colors` AUC 0.681, `true_colors` 0.583, `edge_density`
 0.657, `colorfulness` 0.466. Asking the label's own question instead reads
 **AUC 0.796** on the 76 non-`unclear` answers (§ 14al).
@@ -26,6 +26,7 @@ the other 17 combinations rather than by the AUC it produced.
 import numpy as np
 from PIL import Image
 
+from . import dupes
 from .util import imap
 
 # t along the segment: a mixture, not one of the two endpoints repeated.
@@ -86,6 +87,7 @@ def run(db, limit=None, commit_every=256):
     """Score every image with no `stats.aa` yet. Resumable; yields (id, v)."""
     rows = db.execute(
         "SELECT id, COALESCE(clean_path, path) p FROM images i WHERE " + WHERE
+        + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     # upsert, not REPLACE: `stats` holds thirteen other measured columns here.
     sql = ("INSERT INTO stats (image_id, aa) VALUES (?,?)"

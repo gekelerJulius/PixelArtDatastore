@@ -62,7 +62,7 @@ def test_one_pack_does_not_vote_five_times():
     titles differ by an index number was voting once per sprite. It also keeps
     the prompt out of the shape that aborts llama.cpp - two near-identical long
     lines crash it, and one digit of difference is not enough to save it
-    (docs/measured.md § 7).
+    (docs/measured/throughput.md § 7).
     """
     from pad.neighbors import _independent
 

@@ -70,12 +70,12 @@ def test_trickle_does_not_preempt_a_backlog(sched):
 def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
     """The negative memo is the expensive half - an empty stage cannot answer
     from an index, so it walks the corpus to say "none" (5.8s of the GPU lane's
-    7.8s per step, docs/measured.md § 10b). It remembers "fewer than n", keyed
+    7.8s per step, docs/measured/bookkeeping.md § 10b). It remembers "fewer than n", keyed
     by n: step() probes at MIN_BATCH and then at 1, and a stage holding four
     rows answers no to the first and yes to the second, so one key per stage
     would strand the tail. Remembering only a *zero* was the other way to get
     it wrong - it left a stage parked below its floor re-probing every chunk
-    forever (docs/measured.md § 10c)."""
+    forever (docs/measured/bookkeeping.md § 10c)."""
     d, stages, seen, add = sched
 
     assert not _at_least(d, CHEAP_SQL, 1, "cheap")
@@ -247,3 +247,26 @@ def test_evict_llm_only_for_stages_that_want_the_card(monkeypatch):
     pipeline._evict_llm(pipeline.GPU, "embed-image")    # wants the 12GB
     pipeline._evict_llm(pipeline.GPU, "align")          # already gone
     assert calls == [1] and not pipeline._llm_resident
+
+
+def test_every_runner_works_suspected_duplicates_last():
+    """TODO entry 16's mechanism has no chokepoint: STAGES' SQL is count-only
+    and each runner does its own SELECT, so the ordering is one clause written
+    into every one of them - and one that is left out is a stage quietly
+    captioning a restored duplicate ahead of an original. A source walk, so it
+    costs nothing and runs offline."""
+    import inspect
+
+    from pad import aa, align, caption, clean, dither, embed, groups, neighbors
+    from pad import notpix, outliers, variants
+
+    runners = (clean.run, outliers.run, variants.fill, dither.run, aa.run,
+               embed.run_images, groups.run, notpix.run, caption.run, align.pending,
+               embed.run_texts, attrs.focus, neighbors.flagged, attrs.run)
+    missing = [f"{f.__module__}.{f.__name__}" for f in runners
+               if "dupes.last(" not in inspect.getsource(f)]
+    assert not missing, missing
+    # ...and it is still SQL once interpolated into the stage queries it orders
+    d = dbmod.connect(":memory:")
+    from pad import dupes
+    d.execute(f"SELECT id FROM images i ORDER BY {dupes.last()}").fetchall()

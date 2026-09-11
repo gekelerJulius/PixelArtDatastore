@@ -6,7 +6,7 @@ def test_labelled_matches_the_path_the_deck_displayed(db):
     """A verdict is keyed by `coalesce(clean_path, path)`, not by `path`.
 
     Matching `images.path` alone found 3 of 166 judged pairs and read as "these
-    labels have no vectors"; matching both columns finds 82 (docs/measured.md
+    labels have no vectors"; matching both columns finds 82 (docs/measured/duplicates.md
     § 14bj). The regression this guards is a join that silently loses the live
     half of the table, which is not an error - it is a smaller number.
     """

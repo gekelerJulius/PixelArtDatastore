@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from . import db as _db
+from . import dupes
 
 MIN_CELLS = 4          # fewer than this is not a sheet, it is a picture
 SIZE_JITTER = 1        # allowed pixel variation in cell size
@@ -507,6 +508,7 @@ def run(db, limit=None, where="1", redo=False):
     rows = db.execute(
         "SELECT id, path, clean_path, source, license, meta FROM images"
         f" WHERE {todo} AND clean_path IS NOT NULL AND ({where})"
+        f" ORDER BY {dupes.last('images.path')}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     for row in rows:
         try:

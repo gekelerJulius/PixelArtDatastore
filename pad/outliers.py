@@ -12,6 +12,7 @@ Only deviation past MILD counts, so ordinary variation contributes nothing.
 import numpy as np
 from PIL import Image
 
+from . import dupes
 from .features import _as_uint32, fit
 from .util import imap
 
@@ -186,6 +187,7 @@ def run(db, limit=None, where="1", commit_every=64):
         # measured, so a pre-existing row is still pending. A failure row is
         # all-NULL and must stay done, or it starves every cheaper stage.
         " (SELECT image_id FROM stats WHERE noise IS NOT NULL OR brightness IS NULL)"
+        f" ORDER BY {dupes.last('images.path')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

@@ -46,7 +46,7 @@ def test_the_prompt_list_still_separates_real_negatives(db):
     `pixel_scale` and `n_colors` alone score AUC 1.0000, which is provenance,
     not pixel-art-ness. Same subreddit pipe on both sides makes it a fair ask.
 
-    Measured 0.92-0.95 per class (docs/measured.md 4e); 0.85 is a floor under
+    Measured 0.92-0.95 per class (docs/measured/README.md 4e); 0.85 is a floor under
     an edit to the prompt lists, not the score to aim for.
     """
     from sklearn.metrics import roc_auc_score

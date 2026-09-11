@@ -5,8 +5,9 @@ hand-rolled banded blocking scheme, and "same pairs as scoring every pair"
 is the only property that mattered about either implementation.
 """
 import numpy as np
+from PIL import Image
 
-from pad import dupes
+from pad import dupes, ingest
 from pad.db import connect
 
 
@@ -137,31 +138,130 @@ def test_veto_scores_pairs_and_resumes(tmp):
     assert dupes.veto(db) == 0, "the pending set is `cos IS NULL`"
 
 
-def test_dedupe_keeps_one_of_every_pair(tmp):
-    """The property that matters is that no pair loses both sides. A chain
-    1-2-3 is two pairs, and retiring the higher id of each would take 2 and 3
-    and leave 3 with nothing it duplicates; the greedy skip has to stop that.
-    Pairs below the cut-off, and pairs the veto never scored, stay put."""
+def _images(db, n, pix=None, sha=None):
+    for i in range(1, n + 1):
+        db.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
+                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
+                   " bytes, phash, dhash, pix_sha) VALUES"
+                   " (?,?,?,0,8,8,1,4,'[]',0,0.0,'PNG',1,0,0,?)",
+                   (i, f"/tmp/{i}.png", (sha or {}).get(i, f"s{i}"), (pix or {}).get(i)))
+    db.commit()
+
+
+def test_dedupe_retires_proved_copies_and_nothing_a_cosine_says(tmp):
+    """Equal bytes, or equal pixels once signed, and nothing else - 4 and 5 sit
+    at cosine 0.999 with different pixels, which is § 14bz's blanked pair
+    exactly, and stay. 3 copies 2's pixels and 2 copies 1's bytes, so 3's edge
+    names 1, never the retired 2. `where` limits who goes, not who keeps, and
+    the rejects row says `copy` so a `--relation-not copy` restore skips it."""
     from pad.db import connect
 
     db = connect(tmp / "d.db")
-    for i in range(1, 6):
-        db.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
-                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-                   " bytes, phash, dhash) VALUES (?,?,'x',0,8,8,1,4,'[]',0,0.0,'PNG',1,0,0)",
-                   (i, f"/tmp/{i}.png"))
-    dupes.record_pairs(db, iter([(1, 2, 0.0), (2, 3, 0.0), (4, 5, 0.0)]), "phash")
-    db.execute("UPDATE dupes SET cos = CASE WHEN a=4 THEN 0.5 ELSE 0.999 END")
+    _images(db, 7, sha={2: "s1"}, pix={1: "p", 2: None, 3: "q", 4: "r", 5: "t", 6: "",
+                                       7: "u"})
+    db.execute("UPDATE images SET pix_sha = 'q' WHERE id = 2")   # signed after all
+    db.execute("UPDATE images SET pix_sha = '' WHERE id = 7")    # flat: no shape
+    _pairs(db, [(4, 5, 0.999)])
 
-    assert dupes.dedupe(db, 0.99) == 1, "counts without touching anything"
-    assert db.execute("SELECT count(*) FROM images").fetchone()[0] == 5
+    assert dupes.dedupe(db) == 2, "counts without touching anything"
+    assert db.execute("SELECT count(*) FROM images").fetchone()[0] == 7
+    assert dupes.dedupe(db, where="id = 3") == 1
 
-    assert dupes.dedupe(db, 0.99, apply=True) == 1
+    assert dupes.dedupe(db, apply=True) == 2
     left = [r[0] for r in db.execute("SELECT id FROM images ORDER BY id")]
-    assert left == [1, 3, 4, 5], left        # 2 goes; 3 survives, its only pair did
-    assert db.execute("SELECT reason FROM rejects").fetchone()[0] == "duplicate of 1"
-    # retire clears both sides of the retired image's pairs; 4-5 is under the cut
-    assert dupes.dedupe(db, 0.99, apply=True) == 0
+    assert left == [1, 4, 5, 6, 7], left
+    got = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path, reason, relation FROM rejects")}
+    assert got == {"/tmp/2.png": ("duplicate of 1", "copy"),
+                   "/tmp/3.png": ("duplicate of 1", "copy")}, got
+    edge = {r[0]: r[1] for r in db.execute("SELECT path, keeper FROM dupe_edges")}
+    assert edge == {"/tmp/2.png": "/tmp/1.png", "/tmp/3.png": "/tmp/1.png"}, edge
+    assert dupes.dedupe(db, apply=True) == 0
+
+
+def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
+    """`last` is an ORDER BY key, so every row still comes out - the property
+    is only where. Suspected: a keeper in the corpus, or one nobody can name.
+    Not: a keeper that is gone, a pair today's cosine puts under the cut, or a
+    pair a person called a different drawing."""
+    from pad.db import connect
+
+    db = connect(tmp / "o.db")
+    _images(db, 6)
+    db.executemany("INSERT INTO dupe_edges (path, keeper_id, keeper, cos, origin, at)"
+                   " VALUES (?,?,?,?,'dedupe',0)",
+                   [("/tmp/2.png", 1, "/tmp/1.png", None),     # suspect
+                    ("/tmp/3.png", 91, None, None),            # suspect: keeper unnamed
+                    ("/tmp/4.png", 92, "/gone.png", None),     # keeper retired
+                    ("/tmp/5.png", 1, "/tmp/1.png", 0.50),     # cleared by the cosine
+                    ("/tmp/6.png", 1, "/tmp/1.png", None)])    # cleared by a person
+    dupes.judge(db, "/tmp/6.png", "/tmp/1.png", "different")
+    order = [r[0] for r in db.execute(
+        f"SELECT id FROM images ORDER BY {dupes.last('images.path')}, id")]
+    assert order == [1, 4, 5, 6, 2, 3], order
+
+
+def test_restore_writes_the_edge_before_it_drops_the_reason(tmp):
+    """§ 14ca restored 12,930 images and lost which keeper each one duplicated,
+    because the rejects row was the only place that said. `--relation-not copy`
+    brings back every duplicate but the proved copies, NULLs included, and each
+    comes back with its edge - under a new id, which is why the edge is a path."""
+    from pad.db import connect
+
+    db = connect(tmp / "r.db")
+    rng = np.random.default_rng(3)
+    paths = []
+    for name in ("keep", "moved", "unaudited", "copy"):
+        a = rng.integers(0, 255, (16, 16, 4), dtype=np.uint8)
+        a[..., 3] = 255
+        Image.fromarray(a).save(tmp / f"{name}.png")
+        paths.append(str(tmp / f"{name}.png"))
+    keeper = ingest.add(db, paths[0])
+    db.executemany("INSERT INTO rejects (path, sha256, source, reason, meta, at, relation)"
+                   " VALUES (?, 'x', 'local', ?, NULL, 1.0, ?)",
+                   [(paths[1], f"duplicate of {keeper}", "moved 0.004"),
+                    (paths[2], f"duplicate of {keeper}", None),
+                    (paths[3], f"duplicate of {keeper}", "copy")])
+    db.commit()
+
+    got = dict(ingest.restore(db, "duplicate of %", relation_not="copy"))
+    assert set(got) == {paths[1], paths[2]} and all(got.values()), got
+    assert db.execute("SELECT path FROM rejects").fetchall()[0][0] == paths[3]
+    edges = {r[0]: (r[1], r[2]) for r in db.execute(
+        "SELECT path, keeper, relation FROM dupe_edges")}
+    assert edges == {paths[1]: (paths[0], "moved 0.004"), paths[2]: (paths[0], None)}
+    # both restored rows are suspects of a live keeper, so they sort last
+    order = [r[0] for r in db.execute(
+        f"SELECT path FROM images ORDER BY {dupes.last('images.path')}, id")]
+    assert order[0] == paths[0], order
+
+    # and the copy's edge is still recoverable by a snapshot, idempotently
+    assert dupes.snapshot(db) == 3 == dupes.snapshot(db)
+
+
+def test_rescore_puts_todays_cosine_on_edges_and_propose_replaces_itself(tmp):
+    """An edge from 2026-08-31 was decided on blanked pixels; the cosine on the
+    vectors in the store is what lets it lapse. A side with no vector keeps
+    NULL - a -2 here would clear a pair nobody has scored."""
+    from pad.db import connect, vec_table
+
+    db = connect(tmp / "s.db")
+    _images(db, 4, pix={1: "p", 2: "p", 3: "q", 4: "r"})
+    vec_table(db, "emb_image", 4)
+    for i, e in {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [0, 1, 0, 0]}.items():
+        db.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?, ?)",
+                   (i, np.array(e, np.float32).tobytes()))
+    db.executemany("INSERT INTO dupe_edges (path, keeper_id, keeper, origin, at)"
+                   " VALUES (?, 1, '/tmp/1.png', 'dedupe', 0)",
+                   [("/tmp/3.png",), ("/tmp/4.png",)])
+    db.commit()
+    assert dupes.rescore(db) == 1
+    cos = dict(db.execute("SELECT path, cos FROM dupe_edges").fetchall())
+    assert abs(cos["/tmp/3.png"]) < 1e-6 and cos["/tmp/4.png"] is None, cos
+
+    _pairs(db, [(1, 2, 0.999), (3, 4, 0.2)])
+    assert dupes.propose(db) == 1 == dupes.propose(db)
+    assert db.execute("SELECT relation FROM dupe_edges WHERE origin='veto'"
+                      ).fetchone()[0] == "copy"
 
 
 def _pairs(db, rows):

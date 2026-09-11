@@ -96,16 +96,16 @@ flowchart LR
 
     ing[ingest.py] --> db & feat
     scr[scrape.py] --> ing & feat & util & db
-    cl[clean.py] --> db & feat & util & emb
-    emb[embed.py] --> db & ing & util & cap
-    cap[caption.py] --> db & ing & util
-    var[variants.py] --> db & util
-    dup[dupes.py] --> ing
+    cl[clean.py] --> db & dup & feat & util & emb
+    emb[embed.py] --> db & dup & ing & util & cap
+    cap[caption.py] --> db & dup & ing & util
+    var[variants.py] --> db & dup & util
+    dup[dupes.py] -.lazy.-> ing
     grp[groups.py] --> db & dup & emb & feat & ing
     out[outliers.py] --> dup & feat & util
     np[notpix.py] --> dup & emb
-    al[align.py] --> emb
-    at[attrs.py] --> al & db & util & var
+    al[align.py] --> dup & emb
+    at[attrs.py] --> al & db & dup & util & var
     nb[neighbors.py] --> al & at & dup & util & pipe
     ft[finetune.py] --> cap & db & emb & util
     ver[verify.py] --> al & bench & emb & nb
@@ -123,7 +123,9 @@ flowchart LR
 
 Three layers, and they are clean apart from one edge:
 
-* **Leaves** — `db`, `util`, `features`, `facets` import nothing of ours.
+* **Leaves** — `db`, `util`, `features`, `facets` import nothing of ours, and
+  neither does `dupes` at import time: every stage module imports it for
+  `dupes.last()`, so its own imports stay inside the functions that need them.
 * **Stage modules** — each owns one stage, exports its own `PENDING` /
   `UNSCORED` SQL so `pipeline.py` cannot drift from it, and imports only what
   it reads.
@@ -161,7 +163,7 @@ the newest column by hand), and a corpus-wide refill.
 
 ## 4. Where "these two images are related" is stored
 
-Five encodings of overlapping relations:
+Six encodings of overlapping relations:
 
 | Encoding | Relation | Exact? |
 |---|---|---|
@@ -171,18 +173,19 @@ Five encodings of overlapping relations:
 | `images.sheet` (NULL / 0 / −1 / n) | sheet role | geometry + `groups.sheetness` |
 | `meta.$.sheet_of` (JSON, with an expression index) | cell → parent | the parent link, in a blob |
 | `dupes(a, b, method, score, cos)` | near-duplicate | no — § 13: the cosine cannot tell a copy from a recolour from a frame, all at p50 0.98980 |
+| `dupe_edges(path, keeper, relation, cos)` — **keyed by path** | suspected duplicate: every 2026-08-31 retirement, plus the live pairs at the veto | no — a suspicion every runner works last (`dupes.last`), until today's cosine or a person clears it |
 | `pair_verdicts(a, b, kind)` — **keyed by path** | human verdict | the ground truth for the above |
 
 `variants` is the newer and provably-correct half; `dupes` is the older
 threshold-based half that § 13 retired as a classifier but that still holds
-~42M rows and three indexes. `pair_verdicts` is keyed by path rather than id on
+10.2M pair rows and three indexes, now read only to propose edges. `pair_verdicts` is keyed by path rather than id on
 purpose (a verdict must survive a retirement and a `pad restore`) — which means
 the corpus has two identifier conventions for the same object.
 
 ## 5. The invariants
 
 These are the properties that make the whole thing restartable. Breaking any
-one of them is how the incidents in `measured.md` happened.
+one of them is how the incidents in `docs/measured/` happened.
 
 1. **Pending is a query, never a queue.** Every stage's "what's left" is SQL
    over the columns that stage writes, exported from the module that writes
@@ -202,36 +205,73 @@ one of them is how the incidents in `measured.md` happened.
 6. **DDL is a separate step.** `connect()` refuses a stale store
    (`db.StaleSchema`) rather than migrating it, because `CREATE INDEX` over
    694k rows is minutes of exclusive lock and it killed two long passes.
+7. **Nothing is retired on a threshold.** A suspected duplicate is an edge
+   worked last, never a row removed; only a proved copy - equal bytes or equal
+   pixels - is retired. A cosine cut retired 417,268 images and a third were
+   wrong (§ 14by).
 
 ## 6. What each stage costs, corpus-wide
 
-At 1,180,230 images (2026-09-09). Rates from `measured.md`.
+At 1,350,192 images (2026-09-11), a full pass being rate times corpus; the rates
+are in `docs/measured/`, and what actually pends is `./status.py`.
 
 | Stage | Rate | One full pass | Necessary because |
 |---|---|---|---|
 | `clean` | ~50% of wall | continuous | everything downstream would measure the JPEG damage |
-| `sign` | 1.0ms | ~20 min | one 0.96s `attrs` call saved per recolour; 26.6% of the corpus |
-| `dither` | 8.6ms | ~2.8 h | ships as the `dither` SEEN answer |
-| `aa` | 9.6ms (137/s in lane) | ~2.4 h | ships as the `edges` SEEN answer |
-| `embed-image` | 61.5 img/s | ~5.3 h | `notpix`, `dupes`, `split`, `align`, `neighbours`, outliers, every probe |
+| `sign` | 1.0ms | ~22 min | one `attrs` call saved per recolour |
+| `dither` | 8.6ms | ~3.2 h | ships as the `dither` SEEN answer |
+| `aa` | 9.6ms (137/s in lane) | ~2.7 h | ships as the `edges` SEEN answer |
+| `embed-image` | 61.5 img/s | ~6.1 h | `notpix`, `dupes`, `split`, `align`, `neighbours`, outliers, every probe |
 | `split` | — | — | a sheet is provenance, a cell is a training unit |
-| `notpix` | ~250/s | ~1.3 h | ranks a fresh scrape for review |
-| `caption-florence2` | 145ms | ~48 h | the only captioner most of the corpus has |
-| `caption-wd-tagger` | 16ms | ~5.3 h | the opinion that can say nothing |
-| `align` | 248 img/s | ~1.3 h | the only referee for confident invention |
-| `embed-text` | 87 rows/s | ~3.8 h | text search, `stats.cap_iso` |
+| `notpix` | ~250/s | ~1.5 h | ranks a fresh scrape for review |
+| `caption-florence2` | 145ms | ~54 h | the only describer most of the corpus has |
+| `caption-wd-tagger` | 16ms | ~6.0 h | the opinion that can say nothing |
+| `align` | 248 img/s | ~1.5 h | the only referee for confident invention |
+| `embed-text` | 87 rows/s | ~4.3 h | text search, `stats.cap_iso` |
 | `artist-focus` | 1 call / distinct text | ~1 day | writes the slot `attrs` trusts most |
 | `neighbours` | 1.7% of rows | small | +0.078 subject accuracy where nothing else is grounded |
-| `attrs` | 119 calls/min | **~2 days on what pends** | the reconciled description |
+| `attrs` | 127 calls/min (§ 14ai) | once per family, on what pends | the reconciled description |
 
 Retired 2026-09-09, both for having no consumer proportionate to their cost:
 
 | Stage | Rate | One full pass | Why it went |
 |---|---|---|---|
-| `embed-naflex` | ~61 img/s | ~5.3 h a pass | nothing downstream read it; `/similar` repointed to `emb_image` |
-| `caption-joycaption` | ~5s | ~68 days | never finished; now `pad caption joycaption --untitled-first` |
+| `embed-naflex` | ~61 img/s | ~6.1 h a pass | nothing downstream read it; `/similar` repointed to `emb_image` |
+| `caption-joycaption` | ~5s | ~78 days | never finished; now `pad caption joycaption --untitled-first` |
 
-## 7. Reading order for a change
+## 7. Propose, then verify — the half that survived
+
+The caption stages were designed on one rule, which still holds: **a candidate
+needs positive visual evidence to enter the result, and failure to disprove it
+is not evidence.** The rest of that design was outside advice written before
+anything was measured (the transcript is in git at `8911501`); what became of
+it:
+
+* **Several cheap opinions, each scored against the image.** florence2 and
+  wd-tagger on everything, qwen3-vl on the slices entry 0 reached (§ 14t),
+  joycaption on a sample, and the artist's words through `artist-focus`.
+  `align` scores every source separately in SigLIP2 space, so "which of these
+  describes the picture" is a rank, not a belief.
+* **A gate, and an abstention behind it.** Below `align.GATE` (0.109) on every
+  source, `neighbours` asks what the artists of the nearest images called
+  theirs, and needs a `QUORUM` to write anything. An image with no
+  determinable subject gets none.
+* **The artist's text raises recall and never overrides the image**: it
+  outranks the models in `attrs` only above `ARTIST_GATE` (§ 2f), and pasted
+  into a single sighted call with nothing checking it, it is worth nothing
+  (§ 14bv).
+
+And what was measured and is dead:
+
+| Proposed | What happened |
+|---|---|
+| Retry loops with exclusion lists; re-rolls | Buy nothing over the fixed order (§ 1, § 2) |
+| One pass emitting the whole schema from the image | 11.2 img/min against 42-97 for a caption, no better on subject (§ 14t); one sighted call replacing four stages is -0.1233 subject (§ 14bv) |
+| Localisation to confirm a candidate | Three instruments, one answer: SAM3's mask area AUC 0.557 (§ 14n, § 14p), LocateAnything-3B 0.5025 (§ 14cd) |
+| One verifier precise enough to accept or reject a tag (98-99%) | No single instrument gets there; the cosine is 0.6170 on wd-tagger's own tags (§ 14p). An out-of-fold ensemble with the neighbour vote is **0.8038** (§ 14z) and is TODO entry 5; per-tag calibration needs `/label?q=tags` verdicts (§ 14ao) |
+| Absence prompts, margins over competing labels | Survive only as `notpix`'s open-set prompt list, a ranking (§ 4e) |
+
+## 8. Reading order for a change
 
 * Changing a **stage's position** → this file § 1, then pipeline.md.
 * Adding a **column** → db.py's `SCHEMA` *and* `ADDED_COLUMNS`, then

@@ -1,7 +1,7 @@
 """Can the grain-overlay images be repaired, and at what resolution?
 
 The question this answers: the outlier `noise` axis says ~0.5% of the corpus
-carries a per-pixel noise overlay (docs/measured.md), and reddit's own preview
+carries a per-pixel noise overlay (docs/measured/README.md), and reddit's own preview
 of those files looks clean only because it is downscaled *and* lossily
 re-encoded. Recovering the drawing from the copy we already hold means finding
 the largest reconstruction whose noise actually falls to the corpus norm - not

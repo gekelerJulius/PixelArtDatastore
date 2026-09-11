@@ -333,89 +333,246 @@ def veto(db, table="emb_image", batch=200_000, progress=None):
     over the table beats maintaining a partial index over 42M rows that is
     read exactly once.
     """
-    import torch
-
     ids, v = vectors(db, table)
     if v is None:
         return 0
-    done, last = 0, -1
+    done, after = 0, -1
     while True:
         rows = db.execute("SELECT rowid, a, b FROM dupes WHERE rowid > ? AND cos IS NULL"
-                          " ORDER BY rowid LIMIT ?", (last, batch)).fetchall()
+                          " ORDER BY rowid LIMIT ?", (after, batch)).fetchall()
         if not rows:
             return done
-        ab = np.array([(r[1], r[2]) for r in rows], np.int64)
-        # searchsorted, not a dict: 84M python-level lookups per pass otherwise.
-        # `vectors` returns ids sorted, which is what makes this legal
-        ia, ib = (np.searchsorted(ids, ab[:, c]) for c in (0, 1))
-        ok = ((ia < len(ids)) & (ib < len(ids)))
-        ok &= (ids[np.minimum(ia, len(ids) - 1)] == ab[:, 0])
-        ok &= (ids[np.minimum(ib, len(ids) - 1)] == ab[:, 1])
+        ia, ib, ok = _index(ids, [(r[1], r[2]) for r in rows])
         # -2 for "no embedding to compare", which is outside the range of a
         # cosine, so every `cos >= cut` filter excludes it. Not NULL: the pending
         # set is `cos IS NULL`, and a row that can never be scored has to leave
         # it or it is re-read on every pass forever. `pad dupes` rebuilds the
         # table from scratch, so these are rescored when the embedding lands.
         cos = np.full(len(rows), -2.0, np.float32)
-        while ok.any():
-            # the third place this file runs out of card, after vectors() and
-            # chunk_sim(), and it is the same fallback for the same reason: the
-            # offline suite died here with `CUDA error: out of memory` whenever
-            # a caption job held the 12GB, which is the one time the dev loop
-            # has to work.
-            try:
-                a = torch.as_tensor(ia[ok], device=v.device)
-                b = torch.as_tensor(ib[ok], device=v.device)
-                # .float() before the product, not after: the vectors are fp16 and a
-                # 1152-term fp16 accumulation is worth ~1e-3, which is the whole
-                # distance between the 0.98 and 0.99 cut-offs
-                cos[ok] = (v[a].float() * v[b].float()).sum(1).cpu().numpy()
-                break
-            except (torch.AcceleratorError, RuntimeError) as e:
-                if v.device.type != "cuda":
-                    raise
-                print(f"  veto: {e.__class__.__name__} on cuda, falling back to cpu")
-                v = v.cpu()
+        if ok.any():
+            cos[ok], v = _cos(v, ia[ok], ib[ok])
         db.executemany("UPDATE dupes SET cos=? WHERE rowid=?",
                        [(float(c), r[0]) for c, r in zip(cos, rows)])
         db.commit()
-        done, last = done + len(rows), rows[-1][0]
+        done, after = done + len(rows), rows[-1][0]
         if progress:
             progress(done)
 
 
-def dedupe(db, cos=VETO, apply=False, progress=None):
-    """Retire the higher id of every pair the embedding still calls a duplicate.
+def _index(ids, pairs):
+    """(ia, ib, ok): positions of each pair's two ids in `ids`, and which pairs
+    have both. searchsorted, not a dict: 84M python-level lookups per pass
+    otherwise. `vectors` returns ids sorted, which is what makes this legal."""
+    ab = np.array(pairs, np.int64).reshape(-1, 2)
+    ia, ib = (np.searchsorted(ids, ab[:, c]) for c in (0, 1))
+    ok = (ia < len(ids)) & (ib < len(ids))
+    ok &= ids[np.minimum(ia, len(ids) - 1)] == ab[:, 0]
+    ok &= ids[np.minimum(ib, len(ids) - 1)] == ab[:, 1]
+    return ia, ib, ok
 
-    Greedy over pairs, not over `components`: closure ran 61% of the corpus into
-    one group, and the cosine does not stop that drift, because "a duplicates b"
-    and "b duplicates c" does not make a a duplicate of c. Skipping a pair whose
-    partner has already gone leaves exactly one survivor per pair without ever
-    emptying a chain.
 
-    The keeper is the lower id, i.e. the one ingested first - same rule as
-    `record`, and the reason lands in `rejects` as "duplicate of <id>", so
-    `pad restore --like 'duplicate%'` reverses the whole pass.
+def _cos(v, ia, ib):
+    """(cosines of the index pairs, v) - `v` back because the fallback moves it.
+
+    The third place this file runs out of card, after vectors() and
+    chunk_sim(), and it is the same fallback for the same reason: the offline
+    suite died here with `CUDA error: out of memory` whenever a caption job
+    held the 12GB, which is the one time the dev loop has to work.
+    """
+    import torch
+
+    while True:
+        try:
+            a = torch.as_tensor(ia, device=v.device)
+            b = torch.as_tensor(ib, device=v.device)
+            # .float() before the product, not after: the vectors are fp16 and a
+            # 1152-term fp16 accumulation is worth ~1e-3, which is the whole
+            # distance between the 0.98 and 0.99 cut-offs
+            return (v[a].float() * v[b].float()).sum(1).cpu().numpy(), v
+        except (torch.AcceleratorError, RuntimeError) as e:
+            if v.device.type != "cuda":
+                raise
+            print(f"  dupes: {e.__class__.__name__} on cuda, falling back to cpu")
+            v = v.cpu()
+
+
+def last(path="i.path"):
+    """SQL that is 1 for a suspected duplicate and 0 otherwise: the first
+    ORDER BY key of every stage runner (TODO entry 16).
+
+    An ORDER BY and never a WHERE. A duplicate is a relation, not a surplus
+    image (CLAUDE.md), so nothing here decides it away: it is worked after the
+    originals and a stage reaches zero pending only once it has done both. As a
+    WHERE the same clause would leave those rows pending forever, which is the
+    starvation rule.
+
+    Suspected is an edge whose keeper is still in the corpus - or can no longer
+    be named, which is not evidence that it is gone - that today's cosine has
+    not cleared, and that no person has since called a frame or a different
+    drawing. The cosine defers to itself only once it exists: an edge from the
+    2026-08-31 pass was decided on pixels the old cleaner had blanked (§ 14bz),
+    so `rescore` is what lets one lapse, and until then it holds.
+
+    One primary-key seek per row on the path, the rest only for rows that have
+    an edge: 1.18s over all 1.2M rows with a quarter of them suspect, measured
+    on a temp table before this one existed. Ordering on the live `dupes` table
+    instead was 12.0s, which is why the proposals are copied in here (`propose`).
+    """
+    return (f"EXISTS (SELECT 1 FROM dupe_edges e WHERE e.path = {path}"
+            f" AND (e.cos IS NULL OR e.cos >= {VETO})"
+            " AND (e.keeper IS NULL"
+            "      OR EXISTS (SELECT 1 FROM images k WHERE k.path = e.keeper))"
+            " AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
+            "      WHERE v.a = min(e.path, e.keeper) AND v.b = max(e.path, e.keeper)"
+            "        AND v.kind IN ('frame', 'different')))")
+
+
+def from_rejects(src="rejects"):
+    """The edges of every `duplicate of <id>` retirement in `src`, as one
+    INSERT. The statement both `snapshot` and `ingest.restore` run, so a restore
+    cannot delete the rejects row that names a keeper before the edge exists."""
+    return ("INSERT OR IGNORE INTO dupe_edges"
+            " (path, keeper_id, keeper, relation, origin, at)"
+            " SELECT r.path, CAST(substr(r.reason, 14) AS INTEGER),"
+            "  (SELECT i.path FROM main.images i"
+            "    WHERE i.id = CAST(substr(r.reason, 14) AS INTEGER)),"
+            f"  r.relation, 'dedupe', r.at FROM {src} r"
+            " WHERE r.reason LIKE 'duplicate of %'")
+
+
+def snapshot(db, backup=None):
+    """Every duplicate retirement into `dupe_edges`. Idempotent; returns the
+    number of edges held.
+
+    `backup` is an older copy of the store (`backup-db.sh`, decompressed), and
+    recovers what the live file has already lost: the edges of retirements a
+    restore has since reversed, whose rejects rows are gone, and the keeper
+    path of an id no live row carries any more. The id in a reason is only the
+    id *as it was* - which is the reason the edge is stored by path at all.
+    """
+    db.execute(from_rejects())
+    db.commit()
+    if backup:
+        db.execute("ATTACH DATABASE ? AS bk", (str(backup),))
+        try:
+            db.execute(from_rejects("bk.rejects"))
+            db.execute("UPDATE dupe_edges SET keeper = (SELECT b.path FROM bk.images b"
+                       " WHERE b.id = keeper_id) WHERE keeper IS NULL")
+            db.commit()
+        finally:
+            db.execute("DETACH DATABASE bk")
+    return db.execute("SELECT count(*) FROM dupe_edges").fetchone()[0]
+
+
+def rescore(db, table="emb_image", batch=200_000, progress=None):
+    """Today's cosine on every edge whose two sides are in the corpus and
+    embedded. Returns how many were scored.
+
+    A side with no vector yet keeps NULL rather than the -2 `veto` writes:
+    here -2 would read as "scored, and below the cut", clearing a suspicion
+    nobody has looked at. Restored rows get their vectors from `embed-image`,
+    which works them last like every other stage - so this is run after that
+    stage drains, and before the captioners reach them.
+    """
+    ids, v = vectors(db, table)
+    if v is None:
+        return 0
+    rows = db.execute("SELECT e.rowid, a.id, k.id FROM dupe_edges e"
+                      " JOIN images a ON a.path = e.path"
+                      " JOIN images k ON k.path = e.keeper").fetchall()
+    done = 0
+    for s in range(0, len(rows), batch):
+        chunk = rows[s:s + batch]
+        ia, ib, ok = _index(ids, [(r[1], r[2]) for r in chunk])
+        if not ok.any():
+            continue
+        cos, v = _cos(v, ia[ok], ib[ok])
+        db.executemany("UPDATE dupe_edges SET cos=? WHERE rowid=?",
+                       [(float(c), r[0]) for c, r in
+                        zip(cos, (r for r, k in zip(chunk, ok) if k))])
+        db.commit()
+        done += int(ok.sum())
+        if progress:
+            progress(done)
+    return done
+
+
+def propose(db, cos=VETO):
+    """Every live pair the cosine calls a duplicate, as an edge. Returns the count.
+
+    Replaces the previous proposal wholesale, because `veto` re-scores on
+    today's vectors and an older proposal may no longer hold. Retirement edges
+    (`dedupe`, `apply`) are a record rather than a proposal, and stay.
+    """
+    db.execute("DELETE FROM dupe_edges WHERE origin = 'veto'")
+    db.execute(
+        "INSERT OR IGNORE INTO dupe_edges"
+        " (path, keeper_id, keeper, relation, cos, origin, at)"
+        " SELECT ib.path, d.a, ia.path,"
+        "  CASE WHEN ia.pix_sha = ib.pix_sha AND ia.pix_sha <> '' THEN 'copy'"
+        "       WHEN ia.shape_sha = ib.shape_sha AND ia.shape_sha <> '' THEN 'recolour'"
+        "  END, max(d.cos), 'veto', ?"
+        " FROM dupes d JOIN images ia ON ia.id = d.a JOIN images ib ON ib.id = d.b"
+        " WHERE d.cos >= ? GROUP BY d.b, d.a", (time.time(), cos))
+    db.commit()
+    return db.execute("SELECT count(*) FROM dupe_edges WHERE origin = 'veto'"
+                      ).fetchone()[0]
+
+
+def dedupe(db, apply=False, where="1", progress=None):
+    """Retire every image whose bytes or pixels equal a lower id's. Returns how
+    many are (or, without `apply`, would be) retired.
+
+    Only a proved copy, and no cosine anywhere. A cut-off retired 417,268
+    images on 2026-08-31 and a third were not copies (docs/measured/duplicates.md
+    § 14by) - drawings the old cleaner had rendered to the same blank sat at
+    cosine 1.0000 (§ 14bz). Equal `sha256` proves a copy before `clean` has run
+    and equal non-empty `pix_sha` after it (99 of 99 hand cards agree); both are
+    equalities, so this reads `images` and not the pairs a hash radius proposed.
+    Everything short of that is an edge the stages work last.
+
+    It was pairs at `cos >= VETO` with equal `pix_sha` until § 14ce's restore
+    brought back 87,691 `sprites-5class` files: byte-identical to rows still in
+    the corpus, never audited (their keeper had been retired), and - restored
+    rows having no vector and no pair - invisible to a pass that needed both.
+
+    The keeper is the lowest id in the family, i.e. the one ingested first, and
+    a keeper that is itself a copy hands its own keeper down, so an edge never
+    names a retired image. `where` narrows which images may be retired, never
+    which may keep. The edge is written before the retirement and the rejects
+    row says `copy`, so the relation outlives a restore and a later
+    `--relation-not copy` leaves it alone.
     """
     from . import ingest
 
-    cur = db.execute("SELECT DISTINCT a, b FROM dupes WHERE cos >= ? ORDER BY a, b",
-                     (cos,))
-    # numpy, not a list of tuples: 7M pairs is 112MB this way and 800MB as
-    # python objects, and the cursor cannot stay open while retire deletes rows.
-    ab = np.fromiter((x for r in cur for x in r), np.int64).reshape(-1, 2)
-    gone = set()
-    for a, b in ab.tolist():
-        if a in gone or b in gone:
-            continue
-        gone.add(b)
+    # two MIN subqueries, not one OR: each takes its own index (idx_sha,
+    # idx_pix_sha) where the OR scans. min(a, NULL) is NULL in sqlite, hence
+    # the coalesce on both sides.
+    rows = db.execute(
+        "SELECT id, min(coalesce(bs, bp), coalesce(bp, bs)) keeper FROM ("
+        " SELECT i.id,"
+        "  (SELECT min(k.id) FROM images k WHERE k.sha256 = i.sha256 AND k.id < i.id) bs,"
+        "  (SELECT min(k.id) FROM images k WHERE i.pix_sha <> ''"
+        "    AND k.pix_sha = i.pix_sha AND k.id < i.id) bp"
+        f" FROM images i WHERE ({where})) WHERE bs IS NOT NULL OR bp IS NOT NULL"
+        " ORDER BY id").fetchall()
+    final = {}
+    for n, (id_, keeper) in enumerate(rows, 1):
+        final[id_] = keeper = final.get(keeper, keeper)
         if apply:
-            row = db.execute("SELECT * FROM images WHERE id=?", (b,)).fetchone()
+            row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
             if row:                                  # already retired by hand
-                ingest.retire(db, row, f"duplicate of {a}")
-        if progress and len(gone) % 1000 == 0:
-            progress(len(gone))
-    return len(gone)
+                db.execute("INSERT OR IGNORE INTO dupe_edges (path, keeper_id, keeper,"
+                           " relation, origin, at) VALUES (?, ?, (SELECT path FROM"
+                           " images WHERE id = ?), 'copy', 'apply', ?)",
+                           (row["path"], keeper, keeper, time.time()))
+                ingest.retire(db, row, f"duplicate of {keeper}")
+                db.execute("UPDATE rejects SET relation = 'copy' WHERE path = ?",
+                           (row["path"],))
+                db.commit()
+        if progress and n % 1000 == 0:
+            progress(n)
+    return len(rows)
 
 
 def vectors(db, table="emb_image", device=None):

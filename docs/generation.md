@@ -5,7 +5,7 @@ models. This document is the design and the reasoning behind it; it is written
 so that implementation can start without redoing the survey.
 
 Nothing here is built yet. Everything it depends on — `clean`, `groups`,
-`stats.notpix`, `emb_image`, `attrs`, `dupes` — already is.
+`stats.notpix`, `emb_image`, `attrs`, `variants`, `dupe_edges` — already is.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ diffusion transformer (PixelDiT, NVIDIA, CVPR 2026) drops the autoencoder
 entirely and generates in RGB. That means a 1 px hard edge and a 12-colour
 palette are exactly representable, and alpha is one more channel rather than the
 whole latent-transparency apparatus that LayerDiffuse needs. It also means the
-model knows only what our corpus teaches it. 1.25M pixel-art images will never
+model knows only what our corpus teaches it. 1.35M pixel-art images will never
 teach it what a watermill, a phylactery or an isometric tavern is. PixelDiT's
 own text-to-image model is 1.3B parameters trained on a general web corpus; we
 cannot reproduce that on one 4070.
@@ -128,7 +128,7 @@ trained 10× longer. This is the difference between "trainable on a 4070" and
 
 The alignment target is normally computed on the fly with a frozen DINOv2. We do
 not need to: **`emb_image` already holds a SigLIP2 vector for every image in the
-corpus**, ~680k of them, computed once. Feed those as the REPA target. If bench
+corpus**, 1.35M of them, computed once. Feed those as the REPA target. If bench
 says DINOv3 aligns better, `pad bench embed` is the existing mechanism for
 deciding that, and a second stored column is cheap.
 
@@ -193,7 +193,7 @@ klein handles reference images internally. What is normally missing is the data:
   frame A, target = frame B, caption describes B's pose. Sheet cells sharing a
   `meta.sheet_of` work the same way.
 * **Style ref** — OGA carries the author in `meta`. Two pieces by one author are
-  same-style, different-content. That is ~70% of the corpus.
+  same-style, different-content. OpenGameArt is 53% of the corpus (2026-09-11).
 
 ### Sprite-conditioned scenes
 
@@ -243,10 +243,12 @@ outranks every model. Use `images.caption` (the reconciled facet), not raw
 Generation is far less forgiving of corpus junk than retrieval is. Four training
 sets are needed. All of them share these rules:
 
-* **Dedupe hard** via `dupes` (exact, phash, embedding). Near-duplicates are
-  memorisation fuel.
-* **Exclude `rejects`.** Join it out rather than assuming.
-* **Rebalance by source and author.** 70% OGA means the model learns OGA's house
+* **Dedupe hard, and know what a duplicate is.** Near-duplicates are
+  memorisation fuel: take one image per `copy` family (`variants`), and drop
+  or down-weight suspected duplicates (`dupe_edges`, the predicate
+  `dupes.last()` builds). A recolour is not one - it is a second answer to the
+  colour half of the condition, and the best positive pair the embedder had.
+* **Rebalance by source and author.** 53% OGA means the model learns OGA's house
   style as "pixel art". Cap per-source and per-author contribution — a
   per-`(source, author)` sampling weight of `1/sqrt(n)` or a hard cap.
 * **`sheet > 0` rows are excluded from the single-subject sets.** Train on
@@ -282,8 +284,8 @@ WHERE i.clean_path IS NOT NULL
   AND i.sheet = 0
   AND s.notpix < :cutoff
   AND i.native_w <= 128 AND i.native_h <= 128
-  AND i.id NOT IN (SELECT image_id FROM rejects)
-  AND i.id NOT IN (SELECT b_id FROM dupes WHERE score > :dupe_cutoff);
+  -- a rejected image is not in `images` at all; a suspected duplicate is
+  AND NOT EXISTS (SELECT 1 FROM dupe_edges e WHERE e.path = i.path);
 ```
 
 Materialise each set as a table (`gen_set_<name>`) rather than re-running the
@@ -325,8 +327,8 @@ store makes metrics available here that are not available to anyone else.
 |---|---|
 | **Grid integrity** | round-trip the output through `clean`. Does it find a consistent `pixel_scale`, and what fraction of pixels change when snapped? This is what separates pixel art from pixel-styled, and `clean` is the only tool that measures it |
 | **Palette discipline** | output `n_colors` after clean vs. the count requested in the prompt |
-| **Prompt adherence** | naflex cosine (generation, prompt); the tower is already loaded |
-| **Identity retention** | naflex cosine (generation, reference), **calibrated against** the cosine between two real frames of the same animation group — that gives a ceiling, not a bare number |
+| **Prompt adherence** | SigLIP2 cosine (generation, prompt), the space `align` already scores in |
+| **Identity retention** | SigLIP2 cosine (generation, reference), **calibrated against** the cosine between two real frames of the same animation group — that gives a ceiling, not a bare number |
 | **Is it pixel art** | `notpix`, unchanged, run on outputs |
 | **Alpha correctness** | fraction of alpha values that are 0 or 255 |
 
@@ -338,14 +340,14 @@ Hold out whole groups. Report per-phase-checkpoint, not just final.
 sized to.
 
 Be honest about capacity afterwards: a LoRA is a small adapter and this is a
-1.25M-image domain shift, which is closer to a full finetune's job. So the
+1.35M-image domain shift, which is closer to a full finetune's job. So the
 sequence is — train locally, measure, and only if the bench says *adapter
 capacity* is the binding constraint (rather than data selection or caption
 quality) does a few hundred dollars of rented H100 for one full 4B finetune pass
 become justified.
 
 Let the measurement decide, the same way `pad/bench.py` already overrules
-`docs/measured.md`.
+`docs/measured/README.md`.
 
 ## Build order
 

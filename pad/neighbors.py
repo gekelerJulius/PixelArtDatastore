@@ -28,6 +28,8 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
+from . import dupes
+
 # Neighbours to look at, and how many of them must independently support a
 # keyword before it is kept. 16/3 on the four images that prompted this: the
 # tree hybrid has 5 supporting titles inside 16, the toilet-paper sprite 4, and
@@ -72,7 +74,9 @@ def flagged(db, limit=None):
     from .align import GATE
     assert str(GATE) in PENDING, "PENDING has drifted from align.GATE"
     return [r[0] for r in db.execute(
-        PENDING + " ORDER BY max(a.cos)"
+        PENDING + " ORDER BY "
+        + dupes.last("(SELECT path FROM images WHERE id = a.image_id)")
+        + ", max(a.cos)"
         + (f" LIMIT {int(limit)}" if limit else ""))]
 
 
@@ -151,7 +155,7 @@ def texts(db, neighbours):
 # "... animal 096" were voting five times. It also keeps the prompt out of the
 # shape that aborts llama.cpp: two near-identical long lines in one prompt
 # crash it outright, and a single digit of difference is not enough to save it
-# (docs/measured.md § 7).
+# (docs/measured/throughput.md § 7).
 SAME = 0.9
 
 

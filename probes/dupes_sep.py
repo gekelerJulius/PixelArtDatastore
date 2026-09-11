@@ -1,7 +1,7 @@
 """Entry 36's second instrument: does `emb_pixel_img` separate pair classes
 where `emb_image` does not?
 
-docs/measured.md § 13 is the baseline - copy, recolour, frame and
+docs/measured/duplicates.md § 13 is the baseline - copy, recolour, frame and
 different-sprite all sit at cosine p50 0.98980 and p10 0.98964, so nothing
 decides a duplicate by threshold. The image-tower fine-tune (§ 14bi) was
 trained to pull variant families *together*, so the honest expectation is that

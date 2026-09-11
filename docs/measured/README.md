@@ -1,0 +1,180 @@
+# Measured on this corpus
+
+Numbers from the store itself, one section per measurement, filed by the
+question it answers. [model-research.md](../model-research.md) is outside
+reading; where the two disagree, this wins. Every date is when the number was
+taken, not when it was written up, and the card was free unless the section
+says otherwise.
+
+**The rules of the log.** A section id (`§ 14bz`) is global and permanent:
+the code, TODO.md and the other docs cite it, so it is never renumbered,
+moved between ids or deleted. A number that turns out wrong is corrected by a
+*later* section, and the correction is marked in the table below - **read the
+marker before quoting**. A new section goes at the end of the file whose
+question it answers, under the next free id: **`14cj`**.
+
+One renumbering exists and is the only one: `14bd` was issued twice on
+2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
+cleaner keeps `14bd` because it was written first.
+
+| File | The question |
+|---|---|
+| [method.md](method.md) | How to measure here, and how to run a measurement (§ 5, § 6) |
+| [captioners.md](captioners.md) | Which captioner, which merge, and the ruler they are scored on |
+| [embedder.md](embedder.md) | The image and text embedders, the fine-tune, `emb_image` itself |
+| [duplicates.md](duplicates.md) | Copies, recolours, frames, families, and the duplicate retirements |
+| [tag-verification.md](tag-verification.md) | Is this tag true of this image |
+| [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it |
+| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged |
+| [throughput.md](throughput.md) | Rates, serving flags, and the card |
+| [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite |
+| [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library |
+
+**A standing caveat, checked and cleared.** Every cosine AUC before
+2026-09-05 (§ 4c, § 14n, § 14p, § 14r, § 14x) was read off the two-encoder
+`emb_image` of § 14l; § 14z re-ran the one the rest are built on after the
+re-embed and it moved 0.0004.
+
+## Method — [method.md](method.md)
+
+| § | Claim |
+|---|---|
+| 5 | The rules that each cost a wrong conclusion: same-kind negatives, same-pipe negatives, hold out the axis, cluster-bootstrap by image |
+| 6 | Detached jobs, in-loop validation, the local VLMs, growing the hand-labelled set |
+
+## Captioners — [captioners.md](captioners.md)
+
+| § | Claim |
+|---|---|
+| 1 | Where the pipeline loses information |
+| 2 | The captioners, blind-tested — the fixed order stands |
+| 2b | The caption bench cannot resolve the differences it is used for (its judge is Qwen3-Embedding, not SigLIP2) |
+| 2c | A ruler with the right units, and it reverses the ranking |
+| 2d | The size-conditional order survives, at one end |
+| 2e | Agreement between captioners is the trust signal, and it is free |
+| 2f | "The artist is right" is false on average, and `align` knows which ones |
+| 2g | kNN label propagation has the material; the extraction is the problem |
+| 2h | Neither `align` nor agreement can arbitrate; the fixed order wins |
+| 2i | What the finished `reddit:PixelArt` pass bought: +0.091, not +0.131 |
+| 9 | The merge model cannot be demoted — **rate column superseded by § 14g** |
+| 12 / 12b / 12c / 12d | The tier rule; the merge earns its call on tier 0 only; the split on what `attrs` still owes; the ten free-form fields compared to a human, three of them constants |
+| 14d / 14e | wd-tagger was fed RGB where it wants BGR, and what that reached |
+| 14j | The tags are right after the re-tag, and wd-tagger is still not a labeller |
+| 14t | Entry 0 collected, and it predicted its own result to three places |
+| 14ah | The 45-hour qwen3-vl backfill, killed on a 6-minute ablation |
+| 14bv | One qwen3-vl call does not replace four stages: -0.1233 [-0.1833, -0.0633] subject |
+| 14cd | Five challengers on their own slots: Eagle2.5 ties pooled and flips by size; WeMM, Qwen3.8-27B, Spark-X2.5, LocateAnything lose |
+| 14ch | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** |
+
+## The embedder — [embedder.md](embedder.md)
+
+| § | Claim |
+|---|---|
+| 3 | How much of the corpus is training data |
+| 4 / 4b / 4c | The fine-tune moved the wrong number; `--freeze-image` fixes it; `emb_pixel` is a better verifier and moves every gate |
+| 4d / 4e | `emb_pixel` must not touch `notpix`; `notpix` against real negatives — the ranking is fine, the cutoff is not |
+| 14l | **`emb_image` was two encoders** — every cosine before § 14y was read off the mixture |
+| 14m | Per source, `emb_pixel` wins on all 14 |
+| 14v / 14w / 14y | The re-embed: 61.5 img/s; no delete needed (`INSERT OR REPLACE` never worked on vec0); landed, 4,000 of 4,000 identical pairs at 1.0000 |
+| 14ax | Entry 1's second run is 0.001 *below* the first, and `pad bench embed` cannot see a `--freeze-image` run |
+| 14ba | The image tower has free supervision: 42% of proved variant families lose to a random negative |
+| 14bb | `emb_image` is far from isotropic, and making it isotropic fixes nothing we have |
+| 14bc | The image tower's training path, and the two things the sampler had to be told |
+| 14bi | The image tower's kill-gate: family violations 40.0% -> 26.7% for -0.0103 tag AUC (issued as a second `14bd`) |
+| 14bg | Retrieval cannot see the image tower (±0.034), the duplicate cosine can: 0.4505 -> 0.8393 held out — **its pair count corrected by § 14bj** |
+
+## Duplicates and families — [duplicates.md](duplicates.md)
+
+| § | Claim |
+|---|---|
+| 13 | The duplicate cosine cannot tell a copy from a recolour from a frame (p50 0.98980) |
+| 13b | What a recolour is worth, and what it costs to keep |
+| 13c | `pad variants` spent 4h47m electing representatives: a query plan nobody read |
+| 13d | Entry 17 has five rows, and `REP_ORDER` is why |
+| 14k | The restore cost a quarter of what it looked like |
+| 14bh | Both labelling queues quoted point estimates as results (1.000 on 32 cards is a 0.891 bound) |
+| 14bj | § 14bg's "3 of 108" was a join bug: 82 of 166 pairs are scoreable |
+| 14bk | Neither tower separates an animation frame from a different sprite; 12% of boundary retirements were not duplicates |
+| 14bl | Why § 14bk's copies invert: 0 of 15 were training positives, 32 of 44 recolours were |
+| 14bt | `/pairs?draw=uniform`, the only draw a retirement rate can be read off |
+| 14by | **The uniform draw: a third of the 417,268 retirements were not copies** (0.327 [0.242, 0.422]); `copy` is 44/44 |
+| 14bz | The retirements were the old cleaner's: unrelated drawings at cosine 1.0000, 0.8673 once cleaned |
+| 14ca | The repair: 12,930 `different canvas` restored, 10,241,811 cosines re-scored on today's pixels |
+| 14ce | **Entry 16's mechanism: 420,257 edges by path, every runner works a suspect last, 277,508 images restored** — **corpus and suspect counts corrected by § 14ci** |
+| 14cg | **A VLM tells a frame from a different sprite, weakly: balanced accuracy 0.642 [0.537, 0.744], AUC 0.670** |
+| 14ci | **The restore over-reached: 141,457 of its rows were proved copies; `--apply` now retires exactly equal bytes or pixels, and did** |
+
+## Tag verification — [tag-verification.md](tag-verification.md)
+
+| § | Claim |
+|---|---|
+| 14n | SAM3 sees pixel art only above 128px and its localisation carries nothing — **"inside the incumbent's band" corrected by § 14p** |
+| 14o | What the verification problem consists of — **its 184 verdicts over 25 images superseded** (450 over 38, TODO entry 5) |
+| 14p | The negative control as a harness: the incumbent was under-reported by a quarter — **its `tags` column superseded by § 14x** |
+| 14r | Entry 5's ensemble, per condition |
+| 14u | wd-tagger's confidence is a tag prior, not evidence (0.3382 on the non-circular subset); the `tags` draw was never seedable |
+| 14x | § 14p's `tags` column, re-collected on a draw that reproduces |
+| 14z | The neighbour vote is worth +0.078; the re-embed was worth nothing |
+
+## The SEEN attributes — [attributes.md](attributes.md)
+
+| § | Claim |
+|---|---|
+| 14ab | The answer key, blind-scored: the bar is 0.86 inter-annotator agreement |
+| 14ac / 14aw | qwen3-vl cannot answer these questions — ruled out at n=96, and again at n=60 on a balanced stratum |
+| 14ad / 14ae | The probe ladder: `outline` is real; four backbones ceiling at ~0.75 |
+| 14af | **Accuracy was the wrong yardstick** — a SEEN column ships as precision at a coverage |
+| 14aj / 14ak | `outline` settled (0.791); `viewpoint` resolved and weak |
+| 14al / 14am | `dither`'s 2x2 detector priced by its deck; `aa` is its complement, ~137 rows/s in the lane |
+| 14an / 14ap / 14ar | The dither deck exhausted; the `edges` deck bought the negative tail and forced a third value |
+| 14ao | `/label?q=tags` exists |
+| 14aq / 14at | A score-ordered deck labels the wrong end; log-bin draws moved `dither`'s threshold 34x in coverage |
+| 14as | The two strata do not overlap, so the reweighting cannot be validated |
+| 14au | A group's clean sweep certifies almost nothing; its instrument certifies a lot |
+| 14av | Five decks became one: need is `spend / entitlement` over five axes |
+| 14az | The v3 `edges` key: rewriting the question beat every model (0.681), 0.03 short of shipping |
+| 14bm | `hf:lpc-4view` is 44/44 `soft shading only`: lb 0.93 over 248,798 images |
+| 14bn | The `edges` probe is provenance: 0.440 against a 0.568 majority inside r/PixelArt |
+
+## Pixels and sheets — [pixels-and-sheets.md](pixels-and-sheets.md)
+
+| § | Claim |
+|---|---|
+| 14ag | Entry 31 was two unrelated bugs, neither a threshold |
+| 14ay | The "corrupted downloads" were reddit's preview, and channel independence (`stats.noise`) finds the real thing |
+| 14bd | **The cleaner destroyed one image in five**: a quantile over the canvas |
+| 14be | `notpix` is nearly blind to the hand-rejects (AUC 0.6693), and the neighbour ranking was unreadable until the repair |
+| 14bf | The repair ran; the captions of the destroyed images were retired with it |
+| 14bo / 14bp | `images.sheet` was stale all three ways; the census confirms the sample, 483 sheets unsplit |
+| 14bq / 14br | `/cuts` asks the precision question; 261 hand-judged cuts, zero artworks |
+| 14bs | Scoping the re-grid queue took it from 5,842 rows to 388 |
+| 14bw / 14bx | 15,623 cells cut from pixels that no longer existed; re-cut, 0 stale cells left |
+| 14cf | **The reject-like ranking on repaired vectors: 40 of its top 100 are byte-identical copies of a manual reject** |
+
+## Throughput and serving — [throughput.md](throughput.md)
+
+| § | Claim |
+|---|---|
+| 7 | A repeated line in the prompt crashed the LLM, and the lane hid it |
+| 8 | The vision captioner ran at 44% of its rate (concurrency) |
+| 14 | Why `attrs` was 7.1 calls/min — **superseded by § 14g** |
+| 14b | The E-cores are free, and a bench can run on them |
+| 14c | The `attrs` call's token counts (1110 in, 131 out) — **"prefill-bound" corrected by § 14g** |
+| 14f | The captioner ran a third of its layers on the CPU: 85 -> 200 img/min |
+| 14g | `attrs` on an 8B on the card instead of a 35B on the CPU: 9.2x, no accuracy paid |
+| 14h / 14i | The re-tag pass, and the two ceilings behind it |
+| 14q / 14s | The caption server's abort was fixed upstream; the rebuild was worth 1.26x |
+| 14aa | The conditional unload is 3.5s a chunk, 1.50% of the stage |
+| 14ai | `attrs` is 127 calls/min (the caption-only prompt is 2.04x); `viewpoint` is a constant; entry 8's cut is dead |
+| 14cc | llama.cpp at master is 2.7% slower; the venv upgrade is flat and vector-identical |
+
+## Bookkeeping — [bookkeeping.md](bookkeeping.md)
+
+| § | Claim |
+|---|---|
+| 10 | Four ways a row could never leave a pending set |
+| 10b | The scheduler paid 7.8s a step to be told nothing changed |
+| 10c | § 10b's memo cached only zeros; a floored stage is not zero (1.62x) |
+| 11 | The audit's three leftovers, closed |
+| 14bu | Entry 41's fact table: 20.3M rows, 0.5 GB, one minute of insert |
+| 14cb | The offline suite grabbed the card again, one line below the fix |

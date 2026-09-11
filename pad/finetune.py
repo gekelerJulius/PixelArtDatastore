@@ -96,7 +96,7 @@ STOP = frozenset("and the with for from that this its has are was into out"
 #
 # INK is that one. Split by opaque fraction, the share of families whose weakest
 # link loses to a random negative runs 26-31% below 5% ink, 44-47% at 5-20% and
-# 70-80% at 20-50% (docs/measured.md § 14ba, three draws of 600). Below the
+# 70-80% at 20-50% (docs/measured/embedder.md § 14ba, three draws of 600). Below the
 # floor "tell these two apart" means telling apart two almost-empty canvases,
 # where the only thing to learn is the background - and those are 45% of the
 # families, so uncapped they are the gradient in the same way asset-pack blurbs

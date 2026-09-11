@@ -7,7 +7,7 @@ nightly `backup-db.sh` snapshot already is - `native_w`/`native_h` differing is
 exactly "these pixels are not the pixels the rest of the store was computed
 from".
 
-It names 222,804 images of the 245,645 the pass rewrote (docs/measured.md
+It names 222,804 images of the 245,645 the pass rewrote (docs/measured/pixels-and-sheets.md
 § 14bf): all 204,322 lossless, the 2,186-row timing sample, and 14,590 of the
 41,323 lossy rows - the other 26,733 lossy rows came back with the grid they
 already had. That list is what `pad retire-captions --ids` was given.

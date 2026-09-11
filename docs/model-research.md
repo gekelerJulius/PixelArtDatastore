@@ -3,7 +3,7 @@
 Which models this pipeline could swap, what each slot's incumbent already
 scores, the exact command that scores a challenger, and every model looked at
 so far with the reason it is or is not live. Numbers measured on this corpus
-live in [measured.md](measured.md) and win over anything below; the August 2026
+live in [measured/](measured/README.md) and win over anything below; the August 2026
 literature survey this file started as is the appendix at the bottom.
 
 Keep it current the way [TODO.md](../TODO.md) is kept: a challenger that is
@@ -23,7 +23,7 @@ challenger has to beat, and the last column is where that number came from.
 | 1 | Image embedder (`emb_image`) | `siglip2-so400m-patch14-384` | 0.188 cat@1 pixelgpt, 0.870 class@1 assets | `bench.py` header |
 | 2 | Image embedder, fine-tuned | `emb_pixel_img` (LoRA on the same tower) | margin 40.0% → 26.7%, dup cosine 0.4505 → 0.8393 | § 14bi, § 14bg |
 | 3 | Text embedder (`emb_text`) | `Qwen3-Embedding-0.6B`, 1024d | never been a bottleneck; it is also the *ruler* for slot 4 | `embed.TEXT_MODEL` |
-| 4 | Captioner | florence2 / joycaption / qwen3-vl, size-conditional | subj 0.389 qwen3-vl vs 0.299 florence2; below 32px florence2 0.435 vs joycaption 0.313 | `attrs.py:73`, `:234` |
+| 4 | Captioner | qwen3-vl, then florence2 / joycaption by size (`attrs.rank`) | subj@12 0.396 on 500 `opus` rows; 0.257 below 32px, where Eagle2.5 reads 0.360 | § 14ch |
 | 5 | Reconciler (`merged`) | qwen3-vl behind llama-swap | one call does not replace four stages: 12 points of subject worse, twice | § 14bv |
 | 6 | Tagger | `wd-eva02-large-tagger-v3` | its own threshold defines the label, so score it on the non-circular subset only | CLAUDE.md |
 | 7 | Tag verifier / grounding | whole-image cosine | **AUC 0.9348** on hand-written subjects, 0.6170 on wd's own tags; ensemble 0.8038 | § 14p, § 14z |
@@ -61,7 +61,7 @@ change too.
 ### 4. Captioner
 
 ```bash
-pad bench caption florence2,joycaption,<challenger> --set opus   # 868 hand-labelled subjects
+pad bench caption florence2,joycaption,<challenger> --set opus   # 866 hand-labelled subjects
 pad bench caption ... --by-source                                # entry 0's yardstick
 ```
 
@@ -135,8 +135,8 @@ something.
    whether a winner can become a stage.
 3. **Licence.** Research-only weights cap what the corpus can ever be. Record
    it in the ledger even when benching anyway.
-4. **Cost per image, times 1,180,230.** 0.145 s/image is 34 hours; 4.65 s/image
-   is 45 days. A rate is not a measurement without `nvidia-smi` beside it — the
+4. **Cost per image, times the corpus** (1,350,192 on 2026-09-11). 0.145
+   s/image is 54 hours; 4.65 s/image is 73 days. A rate is not a measurement without `nvidia-smi` beside it — the
    caption server sat at 85 img/min and 45% utilisation for two weeks and was
    200 img/min for a flag change (§ 14f).
 5. **The kill-gate, on a few hundred rows.** If the yardstick can be asked of
@@ -180,17 +180,15 @@ utilisation beside every score, so step 4 needs no separate run.
   the bands underneath both exclude zero: **+0.114 [+0.023, +0.205] below 32px
   (0.341 against 0.227, and florence2's 0.170)** and -0.119 [-0.208, -0.030]
   at or above. That is § 2d's condition on a fifth model, and below 32px is
-  where `attrs.rank()` still hands the answer to florence2. 67.7 img/min at
-  89% util → **10.0h over the 40,498 rows that are below 32px (3.3% of the
-  corpus)**, against 299h if it were ever run corpus-wide. One cost the score
-  does not show: it **cannot share this venv** — its remote
-  code is transformers-4.57 and runs in `.venv-eagle` (§ 14cd lists the four
-  breaks), so as a pipeline stage it is a second interpreter or a GGUF nobody
-  has made. NSCLv1 (research/non-commercial) is **not** a blocker here: the
-  corpus is private, not redistributed (2026-09-10). Yardstick: the same
-  paired split, on 500 rows
-  rather than 200, plus `attrs`'s subject accuracy on the small slice with and
-  without it in the ensemble.
+  where `attrs.rank()` still hands the answer to florence2. **Both yardsticks
+  are in (§ 14ch):** at 500 rows the split holds (+0.103 [+0.037, +0.168]
+  below 32px, n=214), and in the merge it shrinks to **+0.037 [-0.005,
+  +0.079]**, inside the ±0.042 that sample resolves. 113 img/min at 90% util,
+  so the slice below 32px is 6.0h. What is left is packaging: its remote code
+  is transformers-4.57 and runs only in `.venv-eagle` (§ 14cd lists the four
+  breaks), so as a stage it is a second interpreter or a GGUF nobody has made,
+  for at most +0.08 subject on 3.3% of the corpus. NSCLv1 is not a blocker: the
+  corpus is private (2026-09-10). TODO entry 42.
 
 ### Measured on this corpus and ruled out (2026-09-10, § 14cd)
 

@@ -44,6 +44,7 @@ import hashlib
 import numpy as np
 from PIL import Image
 
+from . import dupes
 from .db import commit_retry
 from .util import tmap
 
@@ -98,7 +99,8 @@ def fill(db, limit=None, progress=None):
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
-    sql = PENDING + (f" LIMIT {int(limit)}" if limit else "")
+    sql = (PENDING + f" ORDER BY {dupes.last('images.path')}"
+           + (f" LIMIT {int(limit)}" if limit else ""))
     rows = db.execute(sql).fetchall()
     done, signed = 0, []
     buf = []
@@ -224,7 +226,7 @@ def group(db, progress=None):
             # the obvious form is a full scan of 694k rows *per family* - and
             # REP_ORDER's `max(cos)` subquery is then a correlated lookup into
             # align for every one of them. Measured 2026-09-03: 999ms against
-            # 0.4ms, which is 5.25h of the pass against 8s (docs/measured.md
+            # 0.4ms, which is 5.25h of the pass against 8s (docs/measured/README.md
             # § 13c). The rows are the same set - the UPDATE above just wrote
             # this gid onto exactly the rows with this signature.
             rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND variant_id=?"

@@ -3,7 +3,7 @@
 The kill-gate for the ensemble collapse (TODO entry 40). Eight stages currently
 produce one caption; `attrs` exists to reconcile models that *disagree*, and
 qwen3-vl already outranks every other describer in `attrs.DESCRIBERS` (0.389
-against florence2's 0.299, docs/measured.md § 2d). With one describer there is
+against florence2's 0.299, docs/measured/captioners.md § 2d). With one describer there is
 nothing left to reconcile - so the question is whether the merge is adding
 anything the single call does not, and it is a few hundred rows, not a booking.
 
@@ -108,7 +108,7 @@ def artist_text(row):
 def boot(hit, n=10_000, seed=0):
     """Percentile bootstrap over images. Not a Wald half-width: it is
     identically zero at 0 and at 1, which is the case a small arm spends most
-    of its life in (docs/measured.md § 14bh)."""
+    of its life in (docs/measured/duplicates.md § 14bh)."""
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, len(hit), (n, len(hit)))
     m = hit[idx].mean(1)
@@ -180,7 +180,7 @@ def main(argv=None):
         print(f"  {a} - {b:<8}{d:+.4f}   [{lo:+.4f}, {hi:+.4f}]{verdict}")
     print("\nThe gate: `onecall - merged` above zero retires four stages. Inside"
           "\nzero it is a *bound*, not a null - quote the interval and what it is"
-          "\na fraction of (docs/measured.md § 14s), because equivalence is the"
+          "\na fraction of (docs/measured/throughput.md § 14s), because equivalence is the"
           "\nresult that retires them just as well at a fourteenth of the cost.")
 
 

@@ -71,7 +71,7 @@ def _fake_encoder(monkeypatch, seen, fail=()):
 
 def test_redo_revisits_rows_that_already_have_a_vector(monkeypatch):
     """Entry 22: pending is 'has no row', so without `redo` nothing revisits a
-    stale vector however it was made (docs/measured.md § 14l)."""
+    stale vector however it was made (docs/measured/embedder.md § 14l)."""
     d = _store_with([(1, "a.png"), (2, "b.png"), (3, "c.png")])
     seen = []
     _fake_encoder(monkeypatch, seen)

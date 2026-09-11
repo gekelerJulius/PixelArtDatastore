@@ -23,13 +23,13 @@ that finds nothing has two readings - the effect is absent, or the probe is
 blind - and only a minimum detectable effect or a TOST tells them apart. The
 llama.cpp preprocessing swap was cleared this way: equivalent within +-0.005
 cos, which is a thirteenth of what a *wrong* subject costs on the same scale
-(docs/measured.md § 14s). Quote the bound and what it is a fraction of, never
+(docs/measured/throughput.md § 14s). Quote the bound and what it is a fraction of, never
 the p-value alone.
 
 **A kill-gate is measured on a sample before the pass it gates is booked.**
 Entry 23 sat behind "blocked on a card slot" for a 4h30m corpus re-tag, and the
 number that killed it was one 400-element forward pass with no column, no
-migration and no card window (docs/measured.md § 14u). The same shape retired
+migration and no card window (docs/measured/tag-verification.md § 14u). The same shape retired
 `embed-image`'s unknown cost: 6,000 images said 61.5 img/s, so a 845,414-row
 pass is 3.8h and not a guess (§ 14v). If an entry's yardstick can be asked of a
 few hundred rows, it is not blocked on anything.
@@ -41,9 +41,10 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is **845,414**
-images on one 4070, so a stage's per-image cost decides whether it can run at
-all: 0.145s/image is 34 hours, 4.65s/image is 45 days. Before adding or
+**Throughput is a requirement, not a nice-to-have.** The corpus is **1,350,192**
+images (2026-09-11; `./status.py` has today's) on one 4070, so a stage's
+per-image cost decides whether it can run at all: 0.145s/image is 54 hours,
+4.65s/image is 73 days. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
 let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already
@@ -53,7 +54,7 @@ stored over one that re-reads the files.
 vision captioner sat at a stable 85 img/min for two weeks while `nvidia-smi`
 said 45% and 135W of a 200W cap — its llama-swap entry was auto-fitting a third
 of the layers onto the CPU. `-ngl 99 -c 8192 --cache-ram 0` was 200 img/min for
-no code at all (docs/measured.md § 14f). A stage that owns the GPU and does not
+no code at all (docs/measured/throughput.md § 14f). A stage that owns the GPU and does not
 saturate it is doing work somewhere else, and a stable number is not evidence
 of a ceiling. The flags live in `/home/juli/Projects/locag/config/llama-swap.yaml`
 for the LLM stages, so a slow stage here can have its cause in another repo:
@@ -66,9 +67,11 @@ proposed (`--n-cpu-moe`, which only moves decode) would have been 1.6x at best.
 caption server aborting every sixteen minutes was a fixed upstream bug
 (#26574, a cuBLAS handle shared across concurrent streams) that
 landed one day after our llama.cpp was cut, and a day went into treating it as
-ours to report. `git -C /home/juli/llama.cpp rev-list --count HEAD..origin/master`
-is the ten-second version of that question, and the rebuild was worth 1.26x on
-its own (docs/measured.md § 14s).
+ours to report. `git -C /home/juli/llama.cpp-head rev-list --count HEAD..origin/master`
+is the ten-second version of that question - `llama.cpp-head` is the build the
+wrapper serves; `/home/juli/llama.cpp` is the retired one and answers it wrong
+(§ 14cc). The rebuild was worth 1.26x on its own (docs/measured/throughput.md
+§ 14s), and the next one was -2.7% and was not adopted.
 
 **One llama-swap entry now serves three stages, so bench a config change on
 every path it touches.** `caption`, `attrs` and `artist-focus` all talk to
@@ -83,12 +86,18 @@ rather than queueing it, so a client that leads the server just fails.
 
 **A duplicate is a relation, not a surplus image.** The cosine cannot tell a
 copy from a recolour from an animation frame - all of them sit at p50 0.98980
-(docs/measured.md § 13) - so nothing decides this by threshold any more.
+(docs/measured/duplicates.md § 13) - so nothing decides this by threshold any more.
 `variants.py` proves `copy` and `recolour` exactly and groups them; `/pairs`
 asks a person about the rest. A recolour is kept: it is a second answer to the
 colour half of what `attrs` conditions on, the embedder fine-tune's best
 positive pair, and part of a free segmentation (`variants.parts`). The
-over-weighting it causes is a sampling problem, not a storage one.
+over-weighting it causes is a sampling problem, not a storage one. **Nor is a
+suspected duplicate retired on a cutoff**: one `pad dupes --apply` did that to
+417,268 images and a third were not copies (docs/measured/duplicates.md
+§ 14by). A suspicion is a `dupe_edges` row, keyed by path so it survives a
+restore, and every stage runner works it last through `dupes.last()` - an
+ORDER BY, never a WHERE. `--apply` retires proved copies (equal `pix_sha`) and
+nothing else.
 
 **Never delete an image, a row, or a file.** Rejection means moving the row to
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
@@ -97,7 +106,7 @@ too-aggressive rule is otherwise unrecoverable, and several have been.
 **Keep [TODO.md](TODO.md) current, best entry first.** It is the backlog and
 the record of what was already tried: finish something and delete its entry,
 learn something that changes an entry's worth and move it, rule something out
-and replace it with a measurement in `docs/measured.md`. "Best" is expected
+and replace it with a measurement in `docs/measured/README.md`. "Best" is expected
 value **per hour of work** - a change that lifts every stage outranks one that
 polishes a single one, and a half-hour fix outranks a bigger question that
 costs days of card. Every entry opens with the same four lines - **Status
@@ -144,7 +153,7 @@ because every stage commits per row or per small batch.
   the *old* view, and the change reads as one that did not work. It takes a
   second and every stage the server touches is read-only.
 * **A probe whose number is quoted lives in `probes/`; everything else is
-  `scratchpad/`, which is untracked.** measured.md cites the script that
+  `scratchpad/`, which is untracked.** `docs/measured/` cites the script that
   produced each figure, so those scripts are the evidence and cannot sit in a
   directory that is one `rm -rf` from gone - nine of them had already been
   committed from `scratchpad/` by accident, and one citation
@@ -171,14 +180,14 @@ because every stage commits per row or per small batch.
   be correct and none of them to be fast, so `pad variants` spent **4h47m**
   electing family representatives with a 694k-row scan apiece - 999ms against
   0.4ms once the query went through a signature index that already existed
-  (docs/measured.md § 13c). Run the plan over the queries a new column
+  (docs/measured/duplicates.md § 13c). Run the plan over the queries a new column
   introduces before the pass, not after it. The fix is usually a predicate,
   not an index: an index is DDL, a migration, and minutes of exclusive lock.
 * **A slow stage is guilty until the scheduler is cleared, and the standalone
   rate is how you clear it.** `embed-text` ran at 53.8 rows/s in the pipeline
   and **147** in a six-chunk loop of the identical code with nothing around it;
   the whole gap was `align`, parked below its `BATCH_FLOOR`, paying a 2.75s
-  pending probe ahead of every 1.74s chunk (docs/measured.md § 10c). Run the
+  pending probe ahead of every 1.74s chunk (docs/measured/bookkeeping.md § 10c). Run the
   stage's own runner in a loop before profiling anything inside it - the answer
   arrives in a minute and it is not always in the stage.
 
@@ -215,7 +224,7 @@ is 5.5 minutes of text tower), so an interrupted one resumes.
 `taskset`ed to the 8 P-cores, so cores 8-19 are idle while the GPU is busy and
 `PAD_DEVICE=cpu` runs an embedder there: SigLIP2 measures 55.9 img/min on them,
 which is 9 minutes for `EVAL_N`, in parallel with a running pipeline
-(docs/measured.md § 14b). Scoring a challenger under a new name is therefore a
+(docs/measured/throughput.md § 14b). Scoring a challenger under a new name is therefore a
 scheduling non-event - do it before arguing about a model card.
 
 ```bash
@@ -270,13 +279,13 @@ embedding veto), not to retune the detector until an old line passed.
 * `NOT IN (SELECT ...)` rather than `NOT EXISTS` against the vec0 tables. The
   correlated form asks the virtual table one question per image: 10.0s versus
   0.57s for the same answer.
-* The LLM stages send one request at a time (`attrs.PARALLEL` is 1). Not an
-  oversight: with `-np 8` the server does batch them, and gains 32 -> 38
-  calls/min because `--n-cpu-moe` puts the experts on 8 P-cores, and then that
-  build aborts with a CUDA illegal access two requests in. `focus()` gets its
-  speed from asking once per distinct text instead.
+* Every stage runner's first `ORDER BY` key is `dupes.last()`. On a caught-up
+  corpus it looks like a no-op; it is what keeps the 149,651 suspected
+  duplicates behind the originals (TODO entry 16), and as a WHERE it would
+  strand them pending forever. `tests/test_pipeline.py` fails if a runner
+  drops it.
 * `emb_image` is SigLIP2's table and the name predates the model registry.
-  Changing the `siglip2` repo silently invalidates 680k stored vectors —
+  Changing the `siglip2` repo silently invalidates 1.35M stored vectors —
   benchmark a challenger under a new name instead.
 * The GPU stages all require `clean_path IS NOT NULL`. With the lanes running
   concurrently, that dependency is what stops an image being embedded from the

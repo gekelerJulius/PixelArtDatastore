@@ -1,0 +1,687 @@
+# The pixels on disk: the cleaner, noise, and sprite sheets
+
+Part of the measurement log; [the index](README.md) maps every section to its file. Append new sections at the end of the file whose question they answer, under the next free id, and correct an old one with a new one rather than editing it.
+
+## 14ag. Entry 31 was two different bugs, and neither was the detector's threshold (2026-09-06)
+
+The entry read "the splitter looked at a 5x6 grid of captioned sprites and said
+'not a sheet'... an hour to see why, unknown to fix". Both halves of it were
+misdiagnosed, in opposite directions.
+
+**`pixelgpt-contactsheet` is not artwork.** The 151 rows' `path` is
+`PixelGPT-24x24-20K-Free-v1.0/contact_sheets/categories/*.png` - the *vendor's
+own index pages* over the 19,966 `pixelgpt` sprites this corpus already holds
+individually. Four captions read off the first sheet's cells ("leopard frog
+jumping", "frog with fly on ton", "spotted frog", "newt tail blob") each match
+exactly one `source='pixelgpt'` row. Splitting them would have manufactured
+duplicates of rows we have; the entry's "make `sheet` mean what it says" would
+have kept 151 index pages in every embedding table and every pending set.
+**Retired** through `ingest.retire` (reason: "vendor contact sheet: index page
+over pixelgpt sprites already ingested individually"), so the files stay on disk
+and `pad restore` reverses it. The 27 attribute answers on them survive as
+orphans - `attributes` is not in retire's delete list, by the same rule that
+exempts `verdicts` and `gt-%` captions.
+
+**`hf:lpc-4view` is a detector that is 3.4% consistent on a uniform source.**
+1,731 rows detected as `sheet=4`; **48,038 identically-shaped rows missed**. Not
+a borderline call - the source is uniform to the pixel:
+
+* every row is 128x128, and the 1,731 that *were* cut all cut on the same 2x2
+  grid into 64x64 cells (`cell` is `[0,0] [0,1] [1,0] [1,1]`, 1,690-1,715 of
+  each);
+* 300 sampled missed rows: **0 with an empty quadrant**, per-quadrant mean ink
+  0.215-0.265, minimum coverage over all 1,200 quadrants 0.181;
+* 24 sampled visually are all one character in four views.
+
+This is `detect_sheet`'s documented blind spot, not a tuning error - the four
+views are packed edge to edge and **a packed sheet has no gutters to find**. The
+seam detector that would find them was tried and removed for good reason (16
+ordinary artworks flagged to win 10 real sheets). So the fix is not in the
+detector at all: `groups.SOURCE_GRIDS` is one dict entry saying this source is
+2x2 by construction, checked before any geometry runs. Exact where a threshold
+change would have been a corpus-wide risk.
+
+**What the split costs, measured before it was booked.** 48,032 sheets x 4 =
+~192,000 new 64x64 rows. The split pass itself is **~30 minutes of CPU** (20
+sheets cut in 0.6s of work). Downstream, at the rates already on this file:
+embed-image + embed-naflex 2 x 192k / 61.5 img/s = **1.7h**, florence2 +
+wd-tagger at ~55 img/s **~2h**, `attrs` at the pipeline's observed 137 rows/min
+**23.4h** - which is +43% on the current 54h `attrs` backlog and the whole of
+the cost. `caption-joycaption` inherits 192k more of an 844k backlog it has not
+started (9 of the 6,807 existing lpc cells have one). **~27h of card, ~87% of it
+`attrs`.** One thing that could cut it and is not yet known: `attrs` runs once
+per variant family, and four views of one character may cluster into one family.
+
+Repro:
+
+```bash
+env -u PYTHONPATH .venv/bin/python -m pad split --redo \
+  --where "source='hf:lpc-4view' AND coalesce(sheet,-9) <> 4"
+```
+
+## 14ay. The "corrupted download" was reddit's preview, and the axis that finds the real thing is channel independence (2026-09-08)
+
+Three outliers (538150, 487193, 639583, later 618033) looked like ingest damage:
+heavy RGB speckle over the drawing, against a clean image on the reddit page.
+Ingest is not involved. `seen.url` is the original `i.redd.it/<id>.png` in every
+case, a fresh download of 487193 is **byte-identical to the stored sha256**, and
+`derived/<id>.png` is `maxdiff == 0` against the original. What the reddit page
+serves is `preview.redd.it`: downscaled *and* lossily re-encoded. Simulating
+only that on our own file - 1920 -> 1080 Lanczos, then WebP q80 - takes the same
+dark patch from median-abs-residual **12 to 5 to 3**, and the second step is the
+one that matters. Random per-channel noise is the first thing a lossy codec
+discards, so the clean-looking version is strictly the lossier one.
+
+**The noise axis.** `outliers.measure` now records `noise`: the median distance
+from a pixel to its own 3x3 median. Pixel art is flat between its edges, so this
+is **0 at the corpus p95 and 1 at the p99** (300 random images, max 5) while the
+four read 18, 12, 8, 3. Nine 192x192 windows and not the frame: **7.7ms an image
+against 120**, 1.8 CPU-hours corpus-wide against 28, and one centre window is not
+enough - 618033 is two Steam capsules side by side and its centre lands on the
+clean seam (1 against 7 over the frame). The 40 most-dithered images in the
+corpus (`stats.dither > 0.79`) all read **noise = 0**, so ordered dither is not a
+false positive: it is two colours, and the 3x3 median lands on one of them.
+
+**`clean.detect_scale` is blinded by it.** 487193 is a 128x128 drawing upscaled
+15x, and `detect_scale` returns **1** at every safe tolerance (1 at tol<=16, then
+64 at tol=32 - the knob has no working setting). An FFT of the per-column edge
+energy finds the grid at **period 14.99, SNR 246 and 287** on the two axes,
+because white noise is flat in frequency and a grid is a spike.
+
+**The repair gate is not "the noise number went down".** Block-median at the true
+grid restores 487193 exactly - and the result still measures noise 8, because the
+artist's horizontal scanlines are real content that alternates row to row. What
+separates a repair from a failure is what separated the grain from the drawing in
+the first place: the grain is independent per channel (R-G correlation of the
+residual **0.002**, lag-1 -0.15) and every real structure is not (0.38 to 1.0
+over random corpus images, 0.565 for the restored 487193). Down the ladder that
+correlation climbs monotonically as the grain is averaged away - 487193 reads
+0.00, 0.04, 0.18, 0.22, 0.53 - while the residual *size* lies: 618033 at box /2
+measures 1, which looks repaired and is entirely grain (rg +0.05).
+
+So `probes/denoise.py` gates both ends on that correlation. Below 0.15 raw the
+image is carrying injected grain and is ours; above it the high-frequency content
+is the artist's and it is left alone - which is what correctly spares 538150, a
+deliberate CRT filter that reads **0.48**. Above 0.50 on a candidate the grain is
+out. Results: 487193 -> **grid 15, 128x128, exact and at the artist's own
+resolution**; 639583 -> box /6, 320x399; 618033 -> box /6, 634x360; 538150 ->
+left alone.
+
+**The census, over all 1,032,153 measured rows.** 3,535 images sit at noise>=2,
+and **3,393 of them - 96% - decline as the artist's own structure**: CRT
+filters, deliberate grain, film effects. Only **142 carry injected grain**, and
+91 of those are repairable: **16 exactly, on a grid, at the resolution the
+artist drew at**, 75 by a lossy box downscale that keeps a median of 11% of the
+pixels, 35 that nothing on the ladder cleans, and 16 already below 64px. That is
+0.009% of the corpus, and it reprices the repair: the axis was the result, not
+the fix. Note the interim reading was **0.606% at 434,550 rows against 0.34%
+at the end** - the backfill runs in ingest order and the slice is
+source-clustered, so an interim prevalence off this pass is not a prevalence.
+
+**A grid that is not square is the content's periodicity, not the pixel grid.**
+The first census reported 28 exact restorations and **11 of them were wrong**:
+3x42 on an 800x800, 60x32 and 36x3 on 1920-wide screenshots, 2x3, 6x5. They pass
+the chroma gate for a reason that has nothing to do with being right - averaging
+over *any* block kills white noise - so the gate cannot catch them and neither
+can a reconstruction check: 487193 is a true 15x upscale and still refits at
+error 10, because the artist's scanlines vary inside every block. The test is
+the constraint that is true of pixel art and false of a sprite sheet's rows:
+**the pixels are square**, so the two axis periods must agree before rounding.
+With it the 28 become 16 and the 11 fall through to the box ladder (63 -> 75).
+Caught in the census, before anything was written.
+
+**The repair is declined, and nothing has been written to `clean_path`.** A
+repair changes width, height, `n_colors` and `pixel_scale` and invalidates that
+row's embeddings, stats and captions, so 91 rows - 0.009% - do not pay for the
+cascade, and the 75 lossy ones would be trading a real image for a judgement
+call. The images stay as they are on the reading that they are not damage in any
+sense that costs us: a grain overlay is a training augmentation that arrived
+pre-applied, and as something to look at it is a style. What this work produced
+is the axis, not the fix - `stats.noise` names the 3,393 images whose
+high-frequency content **is** the artist's, which were previously scoring in the
+outlier view on `n_colors` and `entropy` and were indistinguishable there from an
+ordinary painting. `probes/denoise.py` stays as the evidence and as the method if
+a larger class of these ever arrives.
+
+## 14bd. The cleaner was destroying one image in five, and the rule that did it was a quantile over the canvas (2026-09-08)
+
+`/outliers` is where it showed: the top of `brightness`, `luma_range`,
+`cast_rg`, `cast_yb` and the first pages of `dom_share` are, over and over, an
+image whose derived PNG is nearly blank next to an original with a drawing in
+it. It is not the outlier scoring - the scores are right about the file they
+were given. `clean.restore` had thrown the artwork away before `stats` ever
+measured it.
+
+**The mechanism, exactly.** `detect_scale` accepts a grid `k` when
+`quantile(per-block deviation, FLAT_Q=0.9) <= tol`, i.e. when **at most 10% of
+the blocks disagree**, and it tries the largest `k` first. A block of empty
+canvas agrees at every `k`. So any image whose canvas is more than 90%
+background - one sprite in the middle, a sheet of small assets, a wide banner -
+passes at a `k` far coarser than its real pixel grid, and `downscale`'s block
+median then averages the whole sprite into a few squares. Image 174686 is a
+100x150 PNG of a keychain on flat blue: **91.3% of its 10x10 blocks are exactly
+flat**, so k=10 passed with every block of the actual drawing misaligned, and
+316 colours became 5. 201692 (1152x768, k=48) and 249765 (8192x8192, k=8) are
+the same arithmetic.
+
+The `tol` argument was not the guard it looks like. `restore` already passed
+`tol=0.0` for lossless files *because* tolerance invents grids - but FLAT_Q
+still let a tenth of the blocks be wrong by any amount, so a lossless file got
+a tolerant answer anyway. The exact detector next door,
+`features.pixel_scale`, returns 1 for all three of those images.
+
+**Blast radius: 206,508 rows, 20% of the corpus.** That is the lossless count
+where the stored grid is strictly coarser than `features.pixel_scale`
+(`was_lossy=0 AND width/native_w > pixel_scale`); 182,552 of them lost colours
+outright. 41,323 more lossy rows are downscaled and cannot be checked against
+an exact detector at all. Everything measured off those pixels is measured off
+the damage: `stats` (hence the whole outlier ranking), `emb_image`, `align`,
+and 458,779 caption rows.
+
+**The fix is two lines and one of them is a name.** A lossless file gets
+`features.pixel_scale` - the exact detector, not the tolerant one with its
+tolerance set to zero. A lossy file keeps the tolerant search, but the quantile
+is taken over the blocks that hold **content** (any pixel further than `tol`
+from the image's most common colour) instead of over the canvas, so an empty
+background can no longer outvote the drawing. On JPEGs the background is not
+one colour any more, which is why the content test is `> tol` and not `!= bg`.
+
+**On lossy files it is strictly more conservative, and that costs something
+real.** 250 random lossy rows: **183 unchanged, 67 smaller**, never larger.
+Three checked by eye were all cases where the old answer was destruction -
+550141 is a running horse at k=6 and a five-pixel blob at k=60, 606152 a demon
+head sharp at k=2 and mush at k=12, 508993 a tile sheet whose deviation profile
+has a clean minimum at 14 and which the old rule cleaned at 56. But 579750 is
+the other direction: a genuine 8x (or 16x) upscale of four sprites whose JPEG
+ringing puts >10% of its content blocks past `tol` at k=8, so the new rule
+returns 1 and leaves the file uncleaned. Under-restoring is a file we still
+have; over-restoring is a file we do not.
+
+**The repair is `pad clean --redo --where ...`,** which nulls `clean_path` for
+the rows named and lets the ordinary stage re-clean them. Two things had to
+change for that to be safe. The invalidation test was `was_lossy or scale > 1`,
+which is exactly false for a row re-cleaned from k=10 back to k=1 - lossless,
+scale 1 - so the stale vector, stats and align rows would have survived a
+repair of the pixels underneath them; it now also fires when `native_w` moves.
+And `--redo` with no `--where` is refused, because the corpus-wide form of it
+is days of CPU and a re-embed of 1.03M images.
+
+**Rate: 1,986 rows in 31s wall on 6 workers (64 img/s), so the 247,831 rows
+that need it are ~65 minutes of CPU** - these were small files, so read it as a
+floor, not a promise. 2,186 rows are repaired already (the `id % 97 = 3` slice,
+run as the timing sample); their `k` now equals `pixel_scale` and their colour
+counts survive the pass unchanged (19 -> 19). What the repair does *not* fix is
+downstream: the captions of a destroyed image describe the damage, and nothing
+drops them.
+
+`probes/clean_grid.py` reproduces both halves: `--id 174686` prints the
+flat-block fraction at the k the old rule chose, and with no arguments it runs
+the old rule against the new one over a random lossy sample.
+`tests/test_clean.py::test_sprite_on_a_big_canvas` is the offline regression -
+a sprite on a 91%-flat canvas keeps its grid, and the same picture genuinely
+upscaled 5x is still found to be 5x, because "never downscale" would pass the
+first half on its own.
+
+## 14be. `notpix` is nearly blind to what the hand-rejects actually are, and the neighbour ranking cannot be read until the cleaner's damage is out of the vectors (2026-09-08)
+
+486 `manual_review` rejects, embedded from their own files on the E-cores with
+the pipeline up (~25 minutes for 486, because a dozen of them are 100-150 Mpx
+originals and `caption.prepare` decodes before it caps). `ingest.retire` drops
+a rejected image's vectors and must, so this is the only way to have them.
+
+**What they are.** The 195 rejected within one hour today are one visual class:
+fractal noise, glitch dumps, per-pixel colour mush, dithered gradients with no
+subject. Nothing in `features.reject` can see it - that rule fires only on
+`sha256` placeholders, `< 16px`, fully transparent and one-colour images, all
+of which are "no content at all" by construction.
+
+**`notpix` is not the instrument for it either.** Scored from the same vectors
+against 8,000 kept images the cleaner never touched, the column separates these
+rejects at **AUC 0.6594**; against the 50,000 stored `stats.notpix` scores that
+survive the repair it is **0.7326** (0.6693 when first measured, against a
+sample that still contained the damaged rows - the number will move again when
+the GPU re-scores the 222,804). The same column scores 0.92-0.95 on
+photographs, 3D screenshots and digital paintings (§ 4e). At the queue's own
+cutoff of 0.000 it flags **18.9% of the rejects against 7.6% of the corpus** - a
+factor of two and a half, not a filter; at `FLOOR`, 0.8% against 0.51%. The
+prompt list enumerates fifteen kinds of negative and none of them is "noise",
+which is what an open-set list looks like when the set it missed shows up.
+
+**Teaching it the class is worth 0.04 and is not worth doing.** Seven candidate
+phrases - "random colourful noise", "a fractal", "an abstract texture", "glitch
+art", "a dense field of coloured dots with no subject", "a colourful gradient
+with no subject", "a photograph of a knitted or woven fabric" - added
+individually move AUC from 0.6594 to between 0.6600 and 0.6824; all seven
+together reach **0.7007**, and take the fraction of the corpus above 0.000 from
+13.84% to 14.36% with them. That is not enough to be worth invalidating 1.03M
+stored scores and the operating point entry 13 is collecting labels against.
+Ruled out, with the bound.
+
+**And a third of what this "class" is, is our own bug.** Of the 200 most
+recently hand-rejected images, **137 were shown to the reviewer as the old
+cleaner's output rather than as themselves** (old grid k > new k). It is visible
+in the axes: the 200 are *low* on entropy (p50 1.00 against the corpus 2.55),
+colourfulness and saturation and high on `dom_share` (AUC 0.7878, the only axis
+above 0.65) - the profile of a near-empty canvas, not of the colourful noise the
+newest ones plainly are. `pad restore --reason manual_review` puts all 486 back
+to be judged on the repaired files; nothing here decides that for the reviewer.
+
+**The neighbour ranking is built and cannot be evaluated yet.** `pad
+reject-like` scores every kept image by cosine to the nearest rejected one.
+Two things came out of the first run. The cosine does not transfer: the corpus
+sits at p50 **0.827**, p99 0.966 against these 486, so a 0.85 "cutoff" names
+403,376 images and 0.95 names 47,030 - the command therefore keeps a **count**
+of the ranking, not a threshold. And the top of the ranking is not the class at
+all: the first two dozen are `true_colors = 1` rows - **10,177 images in the
+corpus are a single colour after cleaning, and every one of them had more than
+one colour at ingest** (§ 14bd). They are blank, their vectors are
+interchangeable, and one blank reject pulls all of them to cos 0.9998. Reading
+this ranking before entry 34's repair and the re-embed behind it would be
+reading the cleaning bug.
+
+The measurement to make afterwards is entry 35's: precision of the first 100
+candidates, which is also the number entry 13 never got for `notpix`.
+
+`probes/reject_class.py` (`--notpix`, `--prompts`, `--axes`, `--damaged`).
+
+## 14bf. The repair ran, and the captions of the destroyed images were retired with it (2026-09-08)
+
+The pass § 14bd prescribed, run on the E-cores with the pipeline stopped for a
+`finetune --image` run holding the card. `pad clean --redo` over
+`was_lossy=0 AND width/native_w > pixel_scale`: **204,322 rows, all rewritten,
+0 failed, ~50 minutes** (8 workers, `taskset -c 8-19`). The lossy half
+(`was_lossy=1 AND native_w < width`): **41,323 rows, 0 failed, ~1h50m** - those
+are 2000-6000px JPEGs, ~6 rows/s against the lossless half's ~68.
+
+**The two yardsticks the entry named, both met.** Lossless rows whose stored
+grid is coarser than the exact detector: **206,508 -> 0**. Images that are a
+single colour after cleaning: **10,177 -> 8**.
+
+**What actually changed, exactly.** The 04:38 nightly backup is a pre-repair
+copy of the same corpus, so the changed set is a join and not an estimate:
+`i.native_w <> o.native_w OR i.native_h <> o.native_h` names **222,804
+images**: the 204,322 lossless, the 2,186-row timing sample, and **14,590 of
+the 41,323 lossy rows** - the other 26,733 lossy rows came back with the grid
+they already had. That set - not "every row the pass touched" - is what the
+rest of the repair is keyed on, and on the lossy half it is a third of it.
+
+**518,374 captions were written from pixels that no longer exist, and they are
+now out of the table** (`pad retire-captions --ids <file> --apply`, run twice -
+once after each half): wd-tagger 222,804, florence2 222,804, merged 36,229,
+qwen3-vl 36,299, neighbours 194, joycaption 44. They are moved, not deleted -
+`<store>/retired-captions-20260908-1356.db`, a plain sqlite file that
+`ATTACH ... ; INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;` puts
+back. Two models are exempt and stayed: **`gt-%`** (43 rows), hand-typed in
+/label - the same exemption `ingest.retire` makes and for the same reason - and
+**`dataset`** (1 row), the text the source shipped with the image, which
+describes the artwork rather than our derived PNG and which no stage will ever
+write again. Their pending sets are queries over `captions`, so the captioners
+simply see 222,804 images with work to do.
+
+**What is still stale on those rows, in numbers** (measured on the 208,214
+known after the first half). `attrs` had reached only **48** of them, so the facet columns are almost untouched. **167,888** are in a
+variant family and their `pix_sha`/`shape_sha` are now NULL (clean.run drops
+them), so `pad variants` + `pad variants --group` re-signs and re-groups.
+**All 208,214** carry a `sheet` score computed from the damaged pixels, of
+which 1,670 say "sheet" - that one is deliberately *not* reset here, because
+`groups.run` cuts cells into new rows and re-running it on an already-cut sheet
+is not idempotent. It is a separate question with a real risk attached.
+
+## 14bo. `images.sheet` is stale on all three of its values, and the group entry 38 called free is the one that costs 184,000 rows (2026-09-09)
+
+Entry 38's sample, with the control it did not ask for. `probes/sheet_redo.py`
+replays `groups.verdict` - the decision `run()` acts on, factored out of it so
+a sample does not have to pay the pass's writes - over 1,000 rows drawn from
+each verdict class of the 222,800 images the § 14bd re-clean rewrote, and then
+over 1,000 drawn the same way from rows the repair did **not** touch. The
+second arm is the whole point: a flip is only the repair's if the detector
+would not have flipped anyway, and `_plausible`, `_weak` and `SHEETNESS_MIN`
+have all moved since these verdicts were written.
+
+**The detector reproduces itself on pixels that did not change.**
+
+| class (control, n=1000) | unchanged | -> sheet | -> suspected | -> not |
+|---|---|---|---|---|
+| `sheet` (71,778) | **1.000** [0.996, 1.000] | - | 0 | 0 |
+| `suspected` (2,320) | 0.909 [0.889, 0.926] | 0.074 [0.059, 0.092] | - | 0.017 |
+| `not` (360,033) | 0.996 [0.990, 0.999] | **0** (ub 0.004) | 0.004 | - |
+
+**On the repaired rows it does not.** Same code, same seed, same sample size;
+the `sheet` sample is 58% of that whole group:
+
+| class (repaired, n=1000) | unchanged | -> sheet | -> suspected | -> not |
+|---|---|---|---|---|
+| `sheet` (1,728) | 0.721 [0.692, 0.749] | - | 0 | **0.279** [0.251, 0.308] |
+| `suspected` (5,602) | 0.026 [0.017, 0.038] | **0.448** [0.417, 0.479] | - | 0.526 [0.495, 0.557] |
+| `not` (64,520) | 0.845 [0.821, 0.867] | **0.147** [0.126, 0.170] | 0.008 | - |
+
+Every cell that matters is outside its control interval by an order of
+magnitude, so the column is stale in all three directions, not just the one the
+entry expected. The negatives are the entry's hypothesis confirmed with a
+bound: a canvas quantised to one colour has no lattice to find, and 14.7%
+[0.126, 0.170] of the repaired negatives have one now against 0/1000 on
+untouched pixels.
+
+**The entry's arithmetic on the group sizes was off by the cells.** Its
+215,470 negatives are 150,949 cells and 64,520 top-level images; `redo`
+excludes cells by parentage, so only the 64,520 are ever examined. `sheet` and
+`suspected` are unchanged at 1,728 and 5,602. (406 rows in the control are
+*cells* carrying `sheet > 0`; parentage excludes them too, and they are not
+this entry's problem.)
+
+**And the cost is inverted.** Entry 38 booked its bill against the 1,728
+positives - 22,360 cells to retire, ~26,880 to re-create - and called the other
+two passes free because "they cut nothing unless their verdict flips". They
+flip:
+
+| pass | rows | flip to sheet | raw grid cells implied |
+|---|---|---|---|
+| `not` | 64,520 | ~9,485 | **~183,700** |
+| `suspected` | 5,602 | ~2,510 | ~80,400 |
+| `sheet` | 1,728 | 482 *unsplit* (~6,400 cells retired, none created) | ~16,000 re-cut |
+
+~264,000 raw grid cells is an upper bound - `split()` drops blank and repeated
+cells before writing - but even at half yield this is **+13% rows on a
+1,037,103-image corpus, every one of them re-pending `embed-image`, both
+captioners, the merge and `attrs`**. The 22,360 cells the entry was weighing
+are the small number in the table.
+
+**What the positives' re-cut actually buys is mostly nothing.** Of the 721
+sampled sheets that are still sheets, 508 cut on the same grid dimensions and
+213 on different ones - but the same measure reads 871/129 on the *control*,
+where the pixels did not move, because the yardstick is `max(row)+1` over the
+cells on disk and a dropped trailing blank row reads as a smaller grid. Real
+re-grids are the 29.5% against that 12.9% floor, so roughly one sampled sheet
+in six genuinely cuts differently and the rest would be retired and re-created
+identically, losing their captions and vectors for it.
+
+**The new sheets are not being decided by geometry alone, which was the
+worry.** `embed-image` has refilled far enough that **0 of the 595 sampled
+flips-to-sheet had no vector** - so `sheetness()` voted wherever it was asked.
+It is asked on the weak lattices, and those are 53 of 147 (36%) in the
+negatives group and 5 of 448 in the suspects. A 1xN or 2x2 lattice passed on a
+0.02 zero-shot margin is exactly the shape `_plausible`'s docstring lists as
+the detector's remaining failure mode (a banner, a comic strip, a poster
+collage), and 36% of a 9,485-row pass is ~3,400 sheets riding on it. **That
+precision is unmeasured and it is the only thing between this pass and a
+five-figure count of cut-up artworks**, which the module's own trade calls
+worse than every sheet it misses.
+
+**So the order flips too.** The 482 positives that stop being sheets are pure
+subtraction - cells cut from a parent that is not a sheet, retired through
+`ingest.retire`, nothing ingested - and they are the one part of this that is
+cheap, reversible and unambiguously right. Everything that *creates* rows waits
+on a hand-checked precision estimate for the flips to `sheet`. Naming the exact
+rows costs one dry pass: `verdict` over all 222,800 at the sampled rate
+(4s/1000 on `sheet`, 11s/1000 on `not`) is **~15 minutes of one core** and
+turns `--redo --where` from a class-wide sweep into a list of ids.
+
+## 14bp. The census confirms the sample to within a point, and the subtraction is booked: 483 sheets, 7,528 cells retired (2026-09-09)
+
+§ 14bo priced entry 38 from three 1,000-row samples. `probes/sheet_dry.py` then
+ran `groups.verdict` over **every** repaired top-level row - 71,850 of them,
+not the 222,800 the entry quoted, because 150,954 of the repaired rows are
+cells and `redo` excludes those by parentage - and wrote the flips to a csv.
+**453 seconds of one core with 8 decode threads**, half the 15 minutes the
+sample's rate implied.
+
+| was | becomes | rows | census | sampled (§ 14bo) |
+|---|---|---:|---:|---:|
+| `sheet` (1,728) | not a sheet | 482 | 27.9% | 27.9% |
+| | `SUSPECT` | 1 | 0.1% | - |
+| | still a sheet | 1,245 | 72.0% | 72.1% |
+| `suspected` (5,602) | a sheet | 2,401 | 42.9% | 44.8% |
+| | not a sheet | 3,078 | 54.9% | 52.6% |
+| `not` (64,520) | a sheet | 9,426 | 14.6% | 14.7% |
+| | `SUSPECT` | 625 | 1.0% | - |
+
+Every class lands inside its sampled interval, which is what a correct sample
+is supposed to do and is worth recording: the three exact intervals in § 14bo
+were not wide, and the decision they gated was the right one to take on 3,000
+rows rather than 71,850.
+
+**The subtraction is done.** `pad split --redo` over the 483 ids that stop
+being sheets: **7,528 cells retired** through `ingest.retire`, taking 15,659
+captions with them, corpus 1,037,094 -> 1,029,566. Nothing was created and
+nothing was deleted - `pad restore` reverses all of it. 482 rows are now
+`sheet=0` and one is `SUSPECT`.
+
+**The re-cut is 388 rows and most of that is measurement floor.**
+`probes/sheet_regrid.py` compares each surviving sheet's proposed grid against
+the cut on disk: of the 1,245 that stay sheets, **857 propose the grid they
+already have and 388 propose a different one**. The control sample put the
+floor of that comparison at 129/1000 (`dims()` reads the cut from surviving
+cells, so a cell `split()` dropped as blank reads as a smaller grid), so ~163
+of the 388 are that artefact and the real re-cut is **~225 rows**. Booking all
+388 costs the cells of ~163 sheets their captions and vectors for a cut that
+would come back identical.
+
+**What is still unmeasured is unchanged by the census**: the *precision* of the
+11,827 flips to `sheet`, 9,426 of which come from the negatives group where 36%
+of the sampled new sheets are `_weak` lattices decided on a 0.02 `sheetness`
+margin. A flip rate confirmed to a tenth of a point is still not evidence that
+a flip is right, and this pass would cut ~264,000 raw cells out of artworks on
+the strength of it.
+
+## 14bq. Entry 38's gate has an instrument: `/cuts` asks the precision question one image at a time (2026-09-09)
+
+§ 14bp left the entry gated on a number nothing could produce: the *precision*
+of the 11,827 flips to `sheet`. `/cuts` is that instrument. It is a queue over
+the census csv (`probes/sheet_dry.py` now writes it into the store beside
+`prerepair.db`, because a judging queue that lives in `scratchpad/` is one `rm
+-rf` from an empty page), one image per card, with the proposed cut drawn where
+the detector found it by `groups.overlay` - a strip of frames and a banner are
+the same picture until the gutters are drawn on them.
+
+**No new DDL.** The answers go into `attributes` under `sheet_cut`, which is
+already the human answer key and is counted everywhere `WHERE attr IN
+(facets.ASKED)`, so a foreign attr changes no other deck. A migration here
+would have been minutes of exclusive lock over 1.03M rows to store 100 answers.
+
+The page reports, per group, precision with its **exact binomial lower bound**
+and then the number the decision is actually made on: **(1 - bound) x the group
+size**, how many artworks a booked pass would cut into cells if the true rate is
+as bad as the sample still allows. `unclear` is recorded and excluded from the
+denominator - it is the reviewer saying the question was not answerable, and
+counting it either way answers for them.
+
+What the queue already says without a single answer in it, from the census:
+
+| flips from | rows | raw cells | weak lattices |
+|---|---:|---:|---:|
+| `suspected` | 2,401 | 78,878 | 31 (1.3%) |
+| `not a sheet` | 9,426 | 189,037 | 3,222 (34.2%) |
+
+267,915 cells against the ~264,000 estimated from the sample, and the weak
+share confirms the sampled 5/448 and 53/147 on the full set. The two groups are
+different questions and the cheap one is visibly the suspects.
+
+## 14br. The gate is answered: 261 hand-judged cuts, zero artworks, and the weak lattices are 62/62 (2026-09-09)
+
+Entry 38's yardstick, asked in `/cuts` (§ 14bq) and read off `attributes.sheet_cut`:
+
+| flips from | judged | this is the cut | wrong lattice | an artwork | precision | 95% lower | rows wrong | artworks cut |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `suspected` | 54 | 53 | 1 | 0 | 0.981 | 0.901 | <= 237 of 2,401 | **<= 159** |
+| `not a sheet` | 207 | 207 | 0 | 0 | 1.000 | 0.982 | <= 166 of 9,426 | **<= 166** |
+| pooled | 261 | 260 | 1 | 0 | 0.996 | 0.986 | | **<= 166 of 11,827** |
+
+**Not one of the 261 was a drawing.** The single miss is #2122786 - really a
+sheet, proposed 6x13, cells holding more than one sprite - which the fourth
+answer exists to separate, because junk cells are a re-cut and a drawing cut
+into 78 pieces is not.
+
+The stratification is the part worth quoting. Entry 38 named the risk as the
+`_weak` lattices - 1xN strips and 2x2s that pass on a 0.02 `sheetness` margin
+rather than on geometry, 34.2% of the negatives group - and the hash-ordered
+queue drew 62 of them (60 negatives, 2 suspects) at a rate matching the
+population's. **All 62 were sheets.** The embedding veto is doing the job the
+detector's design assigns it, and the weak share is not a reason to hold the
+negatives back.
+
+So the trade the module is built on - a missed sheet is recoverable, an artwork
+cut into 30 strips is garbage forever - is priced at **at most 166 artworks in
+11,827 rows, and the point estimate is zero**. What remains against booking is
+not precision: it is that 267,915 cells re-pend `embed-image`, both captioners,
+the merge and `attrs`, on a backlog already 41h deep on `attrs` alone.
+
+The 261 answers do not expire with the entry. They are the first human answer
+key for sheet detection itself, on rows the detector's own uncertainty
+selected, and any change to `_grid`, `_weak` or `SHEETNESS_MIN` can be scored
+against them for free.
+
+**Booked the same day.** `pad split --redo` over the 11,827 ids: **11,826 cut
+into 150,664 sprites**, 0 left suspect, one row the recomputed verdict no
+longer calls a sheet. The census' 267,915 was the raw lattice count and
+`split()` drops the blank and repeated cells, so **the real yield is 56% of
+it** - the number to use for the next estimate. Corpus 1,029,566 -> 1,180,230
+(+14.6%, not the +26% the entry priced), cells 523,585 -> 674,249. Six minutes
+of one core with the pipeline stopped; reversible by `pad restore`.
+
+## 14bs. The re-grid queue is an instrument, and scoping it right took it from 5,842 rows to 388 (2026-09-09)
+
+Entry 38's remainder needed a question `/cuts` could not ask: not "is this a
+sheet" but "is the proposed cut better than the one already on disk", which is
+two grids and not one. `/cuts?q=regrid` is that deck - the cells as they exist
+laid back out at their own `(row, col)` beside `groups.overlay`'s proposal,
+one answer per image into `attributes` under `sheet_regrid`, and the readout
+is `wasted re-cuts` (the share landing on the grid already there) against
+`worth cutting` (its exact lower bound over the queue).
+
+**The cut on disk cannot be drawn as a grid, so it is drawn as its cells.**
+`split()` stores `meta.cell` and never the boxes it cut on, and the pixels that
+grid was computed from were overwritten by the § 14bd re-clean - so there is no
+"old grid" to overlay. The cells themselves are the honest half anyway: they
+are exactly what a re-cut retires, and a gap in the mosaic is a cell `split()`
+dropped as blank or repeated, which is the same floor `dims()` reads too small.
+
+**Re-running the probe against the corpus the re-cut had just changed said
+5,842 rows, and 5,454 of them were an artefact of asking.** `probes/sheet_regrid.py`
+compares every still-a-sheet row whose pixels the repair changed - and after
+§ 14br that set includes the **11,826 sheets `pad split --redo` had just cut**.
+This detector cut those from these pixels minutes earlier, so a proposed grid
+differing from `dims()` there is the dropped-blank floor by construction and
+nothing else. Excluding them reproduces § 14br's population exactly: **1,245
+still sheets, 857 proposing the grid they have, 388 proposing another one**,
+7,795 cells at risk. The scoping predicate is now in the probe, with the count
+it costs to omit.
+
+## 14bw. 15,623 cells were cut from pixels that no longer exist, and the grid queue only covers a third of the sheets they sit under (2026-09-09)
+
+`groups.run` cuts a sheet from the **parent's `clean_path`** (`pad/groups.py:513`)
+and writes each cell as its own PNG. So the old cleaner's damage is baked into
+the cell file, and the cell's own clean stage — which runs on that file, not on
+the parent — cannot undo it. A cell cut before its parent was repaired by the
+§ 14bd re-clean is stale *in the pixels*, and the caption and vectors computed
+from it are stale with it. This was found by hand at `/cuts?q=regrid`: cells
+that were blurred past recognition next to a parent that reads clean.
+
+`probes/cells_stale.py` dates every cell file against its parent's
+`clean_path` — mtime, not the grid, because the question is "were these pixels
+overwritten after the cut", which is exactly what an mtime comparison is:
+
+| | cells |
+|---|---|
+| cells in the corpus | 595,312 |
+| **cut before the parent was repaired** | **15,623** (2.6%) |
+| cut after | 579,689 |
+| file missing | 0 |
+
+They sit under **1,318 sheets**, and everything derived from them is derived
+from the damaged pixels: 15,623 captions, 15,623 image vectors, 12,995 of them
+placed in a variant family, 7 `attributes` answers.
+
+The reason this matters to entry 38 is the overlap, which is lopsided:
+
+* **378 of the 388** rows in the re-grid queue have at least one stale cell.
+  Grid disagreement and pixel staleness are nearly the same rows *in that
+  direction* — unsurprising, since `dims()` reads the grid back off cells the
+  damaged clean produced.
+* But those 378 sheets hold only **1,808** of the 15,623 stale cells. The
+  other **940 sheets** are stale in the pixels and *agree* on the grid, so
+  nothing in `/cuts?q=regrid` will ever propose them.
+
+So the entry-38 pass, gated on grid precision, repairs at most a third of the
+sheets that need repairing, and the yardstick it is gated on does not measure
+the larger half. The two are separate passes: a lattice fix, and a re-cut of
+every sheet in `cells_stale.csv` regardless of grid.
+
+The cheap repair — overwrite the cell PNGs in place, keeping the rows, since
+`split()` writes a deterministic `{id}_{r}_{c}.png` and `ingest.add` returns
+`None` for a path it already holds — **does not apply here.** The damage is not
+cosmetic; the affected cells are unrecognisable, so their captions and vectors
+are answers about different pictures and have to go. That is `--redo`'s retire
+path, and the 15,623 captions and vectors above are its bill.
+
+## 14bx. The re-cut is done: 1,328 sheets, 15,623 stale cells retired, 18,970 cut from the repaired pixels (2026-09-10)
+
+The pass § 14bw asked for, run over the union of both problems rather than
+either alone — every sheet with a stale cell (1,318) plus every row of the
+re-grid queue (388), which overlap to **1,328**. Deliberately over-inclusive:
+the 331 re-grid rows nobody had judged are in, and so are the 4 judged **keep**
+— all four are stale in the pixels, so the lattice verdict does not spare them.
+
+`pad split --redo` over that list, pipeline stopped, 4 minutes:
+
+```
+1328 examined, 1327 sheets cut into 18970 sprites, 1 suspected sheets left whole
+```
+
+| | |
+|---|---|
+| cells before | 15,623 |
+| cells after | 18,970 |
+| corpus | 1,180,230 → 1,183,577 |
+| stale cells remaining (`probes/cells_stale.py`) | **0** of 598,659 |
+
+The new cells carry **new ids** (2,598,754–2,617,723) and are empty: 0 captions,
+0 vectors, 0 cleaned. That is the point of doing it through `--redo` rather
+than overwriting the cell files in place — the old captions and vectors were
+answers about blurred, unrecognisable pictures, and re-using the row would have
+kept them. The 15,623 old rows are out of `images` and in `rejects` under
+`unsplit: parent is not a sheet`, files intact, `pad restore` away.
+
+**The hand-judged lattice bound, at the point the pass was run:** 57 answers,
+**53 recut / 4 keep** = 0.930, exact 95% lower bound **0.830**. The ~40% waste
+§ 14br predicted from `dims()`' dropped-blank floor did not appear — the floor
+exists, but it is not what drives this queue, and re-cutting all 388 was the
+right call even priced on the lattice alone.
+
+One wrinkle worth knowing: `rejects.path` is the primary key and these paths
+had been retired once before (the 2026-09-09 `--redo`), so a re-retired cell
+keeps its **first** `at` and meta. Counting "what did this pass retire" off
+`rejects.at` gives 33, not 15,623; count it off `images` instead.
+
+## 14cf. The reject-like ranking on repaired vectors: 40 of its top 100 are byte-identical copies of a manual reject (2026-09-11)
+
+TODO entry 35's re-run, which § 14be had deferred until the cleaner's damage
+was out of the vectors. `pad reject-like` embedded the 501 `manual_review`
+rejects on cores 8-19 with `PAD_DEVICE=cpu` and scored all 1,214,141 kept
+vectors against them, with the pipeline up: **10.5 minutes** end to end
+(13:46:56 -> 13:57:28). Each candidate row now names the reject it sits
+closest to (`image_probes.value`), which is what the new deck shows beside it.
+
+| top 5,000 by cosine to the nearest reject | |
+|---|---|
+| lowest cosine kept | 0.9770 |
+| at or above 0.99 | 535 |
+| at 1.0000 | 57 |
+
+The head is not the blanks any more. § 14be's first run had `true_colors = 1`
+rows as its top two dozen; in today's top 100, **7** have two colours or
+fewer. What the head is instead:
+
+| top 100 | |
+|---|---|
+| same `sha256` as the reject beside them | **40** |
+| distinct rejects they sit next to | 39 |
+| sources | `hf:opengameart`, `reddit:PixelArt`, `itch` |
+
+**40 byte-identical copies of files a person rejected are still in the
+corpus.** A manual reject retires one row; nothing here looked for the same
+bytes under another path. Whether it should is a policy question - the
+reject button is a judgement about an image, and these are the same image -
+and is not answered here. The precision of the rest of the ranking is the
+entry's yardstick and needs a person: `/label?q=rejectlike` walks it closest
+first, records keep and reject alike, and prints the rejected fraction of the
+top 25, 50 and 100 with exact intervals.

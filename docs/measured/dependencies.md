@@ -76,14 +76,3 @@ Three of the four top-ranked rows did not survive contact with a benchmark, and
 the one unranked "check once" row (#10) produced the clearest rejection of all.
 The two adoptions that mattered most — faiss on the Hamming path, httpx on
 connection reuse — both won for reasons the audit did not state.
-
-## Original recommendation, kept for the record
-
-
-1. **faiss** (#4) — the only swap that makes the code both shorter *and* faster.
-2. **httpx + selectolax** (#2) — deletes the retry/backoff/parser code, keeps the
-   two throttling rules that are genuinely ours.
-3. **Flask + Jinja2** (#1) — biggest single line count, lowest risk, and it makes
-   the review UI something you can change without counting quotes.
-
-`loky` (#5) is a close fourth and is a one-import change.

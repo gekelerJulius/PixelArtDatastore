@@ -102,7 +102,8 @@ def unusable(db, id_, why):
     return "retired"
 
 
-def restore(db, like="unreadable:%", relation=None):
+def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None,
+            workers=8):
     """Put rejected paths back through `add`. Yields (path, id_or_None).
 
     The inverse of `retire`, for when a rule was wrong: the rejects row is
@@ -112,22 +113,51 @@ def restore(db, like="unreadable:%", relation=None):
     `relation` filters on what `variants.audit` decided this file actually was,
     as a SQL LIKE - `'copy'` for the ones the duplicate rule was right about,
     and anything else for the ones it was not. Without it a
-    `--reason 'duplicate%'` run brings back the true copies too.
+    `--reason 'duplicate%'` run brings back the true copies too. A positive
+    LIKE also drops the NULLs, so `relation_not` is the complement that keeps
+    them: `--relation-not copy` is TODO entry 16's restore, every duplicate
+    retirement except the proved copies, including the 87,714 whose keeper was
+    itself retired and so could never be audited.
+
+    A duplicate's edge goes into `dupe_edges` in the same transaction that
+    deletes its rejects row: the reason is the only place the keeper is named,
+    and § 14ca's restore lost it for 12,930 images by deleting it first.
     """
+    from . import dupes
+    from .util import tmap
+
     w, args = "reason LIKE ?", [like]
     if relation:
         w += " AND relation LIKE ?"
         args.append(relation)
-    def one(r):
+    if relation_not:
+        w += " AND (relation IS NULL OR relation NOT LIKE ?)"
+        args.append(relation_not)
+    if path:
+        w += " AND path = ?"
+        args.append(str(path))
+
+    def one(r, feats):
+        db.execute(dupes.from_rejects() + " AND r.path = ?", (r["path"],))
         db.execute("DELETE FROM rejects WHERE path=?", (r["path"],))
-        return add(db, r["path"], r["source"] or "local", meta=r["meta"])
+        return add(db, r["path"], r["source"] or "local", meta=r["meta"], feats=feats)
+
+    def extract(r):
+        # on a worker, for `add`'s own reason: ~108ms of decode and hashing a
+        # file, which on this thread held § 14ca's restore to 26 rows/s. None
+        # hands the file back to add(), which re-extracts and records the error.
+        try:
+            return features.extract(r["path"])
+        except Exception:
+            return None
 
     # through the retry, not a bare commit: bringing 88k recolours back is
     # hours of writing beside a captioner and a scraper, and the whole point of
     # the restore is that it can be interrupted and continued - the rejects row
     # is still there for anything this pass has not reached.
-    for r in db.execute(f"SELECT * FROM rejects WHERE {w}", args).fetchall():
-        yield r["path"], commit_retry(db, lambda r=r: one(r))
+    rows = db.execute(f"SELECT * FROM rejects WHERE {w}", args).fetchall()
+    for r, f in zip(rows, tmap(extract, rows, workers=workers)):
+        yield r["path"], commit_retry(db, lambda r=r, f=f: one(r, f))
 
 
 def add(db, path, source="local", license=None, meta=None, feats=None) -> int | None:

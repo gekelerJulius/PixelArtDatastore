@@ -93,6 +93,9 @@ def add_restore(p):
     p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
                                       " `pad variants --audit` decided the file"
                                       " actually was (e.g. 'recolour%%')")
+    p.add_argument("--relation-not", help="...or every relation but this LIKE,"
+                                          " NULLs included: `--reason 'duplicate"
+                                          " of %%' --relation-not copy`")
 
 
 def cmd_restore(db, args):
@@ -100,7 +103,7 @@ def cmd_restore(db, args):
     from . import ingest
 
     back = gone = 0
-    for path, id_ in ingest.restore(db, args.reason, args.relation):
+    for path, id_ in ingest.restore(db, args.reason, args.relation, args.relation_not):
         back += id_ is not None
         gone += id_ is None
         print(f"  {'ok ' if id_ else '!! '} {path}", flush=True)
@@ -146,7 +149,7 @@ def cmd_variants(db, args):
         print(f"{left:,} images still unsigned - run again before trusting the groups")
     # per batch, not just the total at the end: this pass once ran for 4h47m
     # printing nothing, which from outside is indistinguishable from the lock
-    # wait it was mistaken for (docs/measured.md § 13c).
+    # wait it was mistaken for (docs/measured/duplicates.md § 13c).
     got = variants.group(db, progress=lambda kind, k, n: print(
         f"\r  {kind} {k:,}/{n:,} families   ", end="", flush=True))
     print("\r" + " " * 40 + "\r", end="")
@@ -164,23 +167,40 @@ def add_dupes(p):
     p.add_argument("--similarity", type=float, default=0.95, help="min embedding cosine")
     p.add_argument("--k", type=int, default=32, help="max neighbours kept per image")
     p.add_argument("--veto", action="store_true",
-                   help="only score recorded pairs with the embedding cosine")
+                   help="only score recorded pairs with the embedding cosine, then"
+                        " re-score and re-propose the duplicate edges")
+    p.add_argument("--snapshot", action="store_true",
+                   help="only copy every duplicate retirement into dupe_edges")
+    p.add_argument("--backup", help="with --snapshot: an older, decompressed store"
+                                    " to recover edges and keeper paths from")
     p.add_argument("--dedupe", action="store_true",
-                   help="only retire duplicates from the pairs already recorded")
-    p.add_argument("--cos", type=float, default=dupes.VETO,
-                   help="cosine at which a pair counts as a duplicate")
+                   help="only retire proved copies, without re-finding pairs")
+    p.add_argument("--where", default="1",
+                   help="with --dedupe: only these images may be retired")
     p.add_argument("--apply", action="store_true",
-                   help="actually retire the higher id of every pair at or above"
-                        " --cos (default: count them)")
+                   help="retire every image whose bytes or pixels equal a lower"
+                        " id's - a proved copy, and nothing else ever"
+                        " (default: count them)")
+
+
+def _edges(db, dupes):
+    """The edge half of a veto: today's cosine on the recorded edges, then the
+    live pairs as new ones, so `dupes.last` reads the pixels on disk."""
+    n = dupes.rescore(db, progress=lambda k: print(f"\r  edges re-scored {k:,}",
+                                                   end="", flush=True))
+    print(f"\r{n:,} edges re-scored; {dupes.propose(db):,} live pairs proposed")
 
 
 def cmd_dupes(db, args):
     """Find and record duplicates by bytes, perceptual hash and embedding."""
     from . import dupes
 
+    if args.snapshot:
+        return print(f"{dupes.snapshot(db, args.backup):,} edges in dupe_edges")
     if args.veto:
         n = dupes.veto(db, progress=lambda k: print(f"\r  scored {k:,}", end="", flush=True))
-        return print(f"\r{n} pairs scored")
+        print(f"\r{n} pairs scored")
+        return _edges(db, dupes)
 
     if args.dedupe:
         return _dedupe(db, dupes, args)
@@ -202,17 +222,19 @@ def cmd_dupes(db, args):
     # a hash distance alone does not survive this corpus - see dupes.veto. The
     # browser will not show a pair until the embedding has agreed with it.
     print(f"veto: {dupes.veto(db)} pairs scored")
+    _edges(db, dupes)
     _dedupe(db, dupes, args)
 
 
 def _dedupe(db, dupes, args):
-    """Report, or apply, the retirement of one image per surviving pair."""
-    n = dupes.dedupe(db, args.cos, args.apply,
-                     progress=lambda k: print(f"\r  retired {k:,}", end="", flush=True))
+    """Report, or apply, the retirement of every proved copy."""
+    n = dupes.dedupe(db, args.apply, args.where,
+                     progress=lambda k: print(f"\r  {k:,}", end="", flush=True))
     if args.apply:
-        print(f"\r{n} duplicates moved to `rejects` (files untouched)")
+        print(f"\r{n:,} copies moved to `rejects` (files untouched)")
     else:
-        print(f"{n} images duplicate another at cos >= {args.cos}; --apply to retire them")
+        print(f"\r{n:,} images are byte- or pixel-identical copies of a lower id;"
+              " --apply to retire them")
 
 
 # --- the model stages -------------------------------------------------------
@@ -624,7 +646,7 @@ def add_bench(p):
     p.add_argument("--cosine", action="store_true",
                    help="also report R@1/family judged by Qwen3-Embedding."
                         " Off by default: it costs ~1GB of VRAM, so it OOMs"
-                        " against a running caption job, and docs/measured.md"
+                        " against a running caption job, and docs/measured/README.md"
                         " § 2c is why it is no longer the ruler")
 
 
@@ -931,7 +953,7 @@ def cmd_rejectlike(db, args):
             " ORDER BY p.conf DESC LIMIT ?", (notpix.REJECT_ATTR, args.top)):
         print(f"  {r[0]:.4f}  {r[1]:<24} {r[2]}")
     print(f"{n:,} candidates written; review them in "
-          "pad browse at /images?rejectlike=1 (closest first) and reject by hand")
+          "pad browse at /label?q=rejectlike (keep or reject, closest first)")
 
 
 def add_retire_captions(p):

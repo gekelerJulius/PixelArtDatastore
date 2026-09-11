@@ -44,6 +44,8 @@ import re
 
 import numpy as np
 
+from . import dupes
+
 # Florence-2 opens every caption the same way ("The image is a pixel art
 # illustration of ..."). It is constant, so it shifts every score together, but
 # it also eats a third of the text tower's 64 tokens before the subject starts.
@@ -75,7 +77,7 @@ GATE = 0.109
 # against one threshold. notpix is deliberately *not* part of this: its
 # question is "is this pixel art at all", and a tower trained only on pixel-art
 # pairs loses on it (AUC 0.6519 -> 0.4820 - a comparison between towers, not a
-# score: § 4e showed those negatives are largely pixel art). docs/measured.md
+# score: § 4e showed those negatives are largely pixel art). docs/measured/README.md
 # § 4c-e.
 MODEL = "pixel"
 
@@ -121,6 +123,7 @@ def pending(db, limit=None, redo=False, where="1"):
         # NOT IN rather than a correlated NOT EXISTS, for the reason db.py
         # records: the correlated form asks the vec0 table one question per row.
         + ("" if redo else f" AND {UNSCORED}")
+        + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
 

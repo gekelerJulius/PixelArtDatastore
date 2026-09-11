@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS attributes (
 -- next fit train on its own output. `probe.key()` reads `attributes` whole.
 --
 -- A declined answer is an absent row, not a NULL value. `facets.probe` writes
--- only above its operating point (docs/measured.md § 14af: the alternative to
+-- only above its operating point (docs/measured/attributes.md § 14af: the alternative to
 -- a wrong conditioning token is no token), so "no row" and "abstained" are the
 -- same statement and neither needs storing.
 CREATE TABLE IF NOT EXISTS image_probes (
@@ -184,6 +184,27 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
     auto TEXT,                 -- what variants.relation() said at the time
     at   REAL NOT NULL,
     PRIMARY KEY (a, b)
+);
+
+-- "This image is (suspected to be) a duplicate of that one", by path, for
+-- pair_verdicts' reason and a harder one: `ingest.restore` re-adds a file under
+-- a *new* id, and the `rejects` row it deletes is the only place the keeper was
+-- named - § 14ca's restore lost 12,930 edges that way. Nothing is retired on
+-- these (TODO entry 16): every stage runner orders on them (`dupes.last`), so a
+-- duplicate is worked after the originals instead of being decided away on a
+-- cosine that retired a third of its 417,268 wrongly (docs/measured/duplicates.md § 14by).
+CREATE TABLE IF NOT EXISTS dupe_edges (
+    path      TEXT NOT NULL,     -- the duplicate: retired, or worked last
+    keeper_id INTEGER NOT NULL,  -- the id that kept its place, as it was then
+    keeper    TEXT,              -- that image's path; NULL once no store names the id
+    relation  TEXT,              -- 'copy' | 'recolour' | variants.audit's 'moved ...'
+    -- today's cosine, once both sides have a vector (`dupes.rescore`). NULL
+    -- means the pair has never been scored on the pixels on disk, which is not
+    -- the same as scoring below the cut - see `dupes.last`.
+    cos       REAL,
+    origin    TEXT NOT NULL,     -- 'dedupe' (the 2026-08-31 pass) | 'apply' | 'veto'
+    at        REAL NOT NULL,
+    PRIMARY KEY (path, keeper_id)
 );
 
 CREATE TABLE IF NOT EXISTS groups (

@@ -135,6 +135,9 @@ def test_pool_run(tmp):
     d.execute("CREATE TABLE align (image_id INT)")
     d.execute("CREATE TABLE dupes (a INT, b INT, cos REAL)")
     d.execute("INSERT INTO dupes VALUES (1, 7, 0.999), (8, 9, 0.999)")
+    # what dupes.last() orders on; every runner reads it now (TODO entry 16)
+    d.execute("CREATE TABLE dupe_edges (path TEXT, keeper TEXT, cos REAL)")
+    d.execute("CREATE TABLE pair_verdicts (a TEXT, b TEXT, kind TEXT)")
     for i in range(5):
         p = os.path.join(tmp, f"{i}.png")
         I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)

@@ -1,6 +1,6 @@
 """Every row whose `sheet` verdict the § 14bd re-clean changed, by id (entry 38).
 
-The sample (docs/measured.md § 14bo) priced the three passes; this names their
+The sample (docs/measured/pixels-and-sheets.md § 14bo) priced the three passes; this names their
 rows, so `--redo` can be given a list instead of a class-wide sweep - which
 matters because two of the three classes create cells, and a class-wide sweep
 also re-cuts the 72% of positives that come back the same grid for nothing.

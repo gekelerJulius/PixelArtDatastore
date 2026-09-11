@@ -6,7 +6,7 @@ runs the cheapest one that still has work. There is no queue and no daemon:
 the whole thing is restartable and crash-safe by construction — kill it
 mid-chunk and the next start picks up exactly where it was.
 
-The stage list is a **cost** ordering, not a dependency ordering — four stages
+The stage list is a **cost** ordering, not a dependency ordering — three stages
 write columns that stages above them pend on. [architecture.md](architecture.md)
 draws that graph; read it before moving anything.
 
@@ -53,18 +53,21 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption | `caption.run` |
 | 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
 | 10 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
-| 11 | `artist-focus` | GPU | captioned, `style IS NULL`, `artist_text IS NULL` | `attrs.focus` |
+| 11 | `artist-focus` | GPU | captioned, no `merged` caption, `artist_text IS NULL` | `attrs.focus` |
 | 12 | `neighbours` | GPU | every source below align's `GATE`, no `neighbours` caption | `neighbors.run` |
-| 13 | `attrs` | GPU | captioned, `style IS NULL`, and **not an inherited family member** | `attrs.run` |
+| 13 | `attrs` | GPU | captioned, no `merged` caption, and **not an inherited family member** | `attrs.run` |
+
+Within every stage, a suspected duplicate is worked after the originals — see
+"Suspected duplicates last" below.
 
 5 (`embed-naflex`) and 14 (`caption-joycaption`) are retired — see "Two stages
 that left the list" below. The numbers are stable identifiers cited from the
-prose and from `docs/measured.md`, so the survivors keep theirs.
+prose and from `docs/measured/README.md`, so the survivors keep theirs.
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
 global sequence: the CPU lane works 1, 2, 2b, 2c, 2d, 4 and the GPU lane 3, 6–13,
 at the same time. `sign` is numbered 2b rather than 3 because the numbers here are
-cited from the prose below and from `docs/measured.md`; a stage inserted in the
+cited from the prose below and from `docs/measured/README.md`; a stage inserted in the
 middle takes a letter, as the sections in that file do.
 
 ### 1. `clean` — undo lossy damage, recover the native grid
@@ -119,7 +122,7 @@ save an 0.96s one. `variants.fill` writes two hashes: `pix_sha` over the exact
 pixels, and `shape_sha` over the *shape* - the image with its palette replaced
 by rank order, so a recolour of a drawing hashes to the same value as the
 drawing. Neither is a perceptual hash and neither has a threshold; both are
-equalities, which is the whole point (docs/measured.md § 13: the duplicate
+equalities, which is the whole point (docs/measured/duplicates.md § 13: the duplicate
 cosine cannot tell a copy from a recolour from an animation frame, because all
 of them sit at p50 0.98980).
 
@@ -142,7 +145,7 @@ similar colours; `aa.score` counts pixels whose colour is a *mixture* of their
 two opposite neighbours - the exact complement, since dithering fakes an
 intermediate tone out of two pure pixels and anti-aliasing writes it directly.
 `stats.dither` is a purity instrument (0.761 [0.668, 0.844] over 8,122 rows at
->= 0.056, docs/measured.md § 14at) and `stats.aa`'s useful tail is the negative
+>= 0.056, docs/measured/attributes.md § 14at) and `stats.aa`'s useful tail is the negative
 one (`hard pixels` at 0.957 over coverage 0.30, § 14al).
 
 They are stages rather than one-off passes for the same reason `sign` is: each
@@ -151,7 +154,7 @@ scored is *invisible* to that deck rather than merely late.
 
 ### 3. `embed-image` — SigLIP2 vectors
 
-The corpus's primary image vector, 1152-d, ~680k of them stored. Sprites are
+The corpus's primary image vector, 1152-d, one per image. Sprites are
 upscaled nearest-neighbour before the processor sees them: handing a 16×16
 sprite straight to a 384px encoder means a 24× bicubic upsample, which turns
 every hard edge — i.e. the entire drawing at that size — into a gradient.
@@ -187,7 +190,7 @@ as a new PNG from the pixels `clean` produced for the sheet; the cell then
 enters the corpus as an ordinary image and cleans *that file*. So a cleaner bug
 fixed later is fixed on the parent and stays baked into every cell already cut
 from it — 15,623 cells were blurred past recognition this way, with captions
-and vectors that were answers about different pictures (docs/measured.md
+and vectors that were answers about different pictures (docs/measured/pixels-and-sheets.md
 § 14bw). **Re-cleaning a sheet is therefore not finished until its cells are
 re-cut**, and the re-cut has to go through `--redo`, which retires the old
 cells and gives the new ones fresh ids: overwriting the cell files in place
@@ -202,9 +205,11 @@ product per image against vectors that already exist. Score is
 `max(cos to a not-pixel-art phrase) − max(cos to a pixel-art phrase)` — photos,
 3D screenshots and smooth digital paintings score positive.
 
-A ranking, not a verdict: review the top and pick a cutoff, then `pad reject` on
-the column. Deliberately not a classifier — labelled data would beat it, and
-there is none. Placed here so a fresh scrape is ranked for review as soon as it
+A ranking, not a verdict, and nothing is retired for it: `/label?q=notpix` asks
+a person what the worst-scoring images *are* and writes `images.human_medium`,
+which `attrs` reads as a fact (TODO entry 13). Deliberately not a classifier: a
+probe over the same vectors loses to this prompt list when a whole negative
+class is held out (§ 4e). Placed here so a fresh scrape is ranked for review as soon as it
 is embedded.
 
 ### 7. `caption-florence2` — the fast captioner
@@ -218,7 +223,7 @@ images.
 
 That tuning does not reach this stage. Florence-2 is task-token driven:
 `caption.florence()` sends `<MORE_DETAILED_CAPTION>` and `caption.PROMPT` is
-never seen by the captioner 96% of the corpus has - the measurement above is
+never seen by the captioner nearly every image has - the measurement above is
 from the ollama and HF-chat backends. The knob that exists here is which token,
 and on the 150 hardest images `<CAPTION>` beat `<MORE_DETAILED_CAPTION>` at
 half the cost (74ms against 145ms). Measured on failures only, so it is
@@ -229,8 +234,8 @@ TODO.md entry 2 and not yet a change.
 A 315M illustration tagger, not a describer: a comma list of what it
 recognises and silence otherwise, which is the opposite failure mode to a
 VLM's confident invention. 60 images/s compiled, so it is the only second
-opinion cheap enough to cover the corpus — ~3 hours against joycaption's 11
-days.
+opinion cheap enough to cover the corpus — ~6 hours a pass, where
+joycaption's was 68 days.
 
 By cost it belongs ahead of florence2 (16ms against 145ms). It is listed
 behind it because `attrs` and `artist-focus` pend on "has any caption", and a
@@ -250,7 +255,7 @@ which set is better. The cost is already hidden behind the card.
 The ensemble's failure is not disagreement, it is confident invention: a giant
 red eye captioned "a red flower", a 24x24 candle flame captioned "a white hand
 with a yellow star". Comparing the captioners' text to each other cannot catch
-either — 96% of the corpus has exactly one captioner, and on the candle the
+either — most of the corpus has one describer beside the tagger, and on the candle the
 two that existed were wrong together. The only referee is the image.
 
 Pending is **per source, not per image**. The stage used to ask "does this
@@ -379,14 +384,16 @@ or llama-server cannot get the card and every row comes back 500.
 
 One text model reads every caption for an image plus the deterministic features
 (size, colour count, palette, supplied as ground truth it may not contradict)
-and emits `caption`, `style`, `perspective`, `objects` as JSON. Rather than
-forcing four VLMs to agree on a schema, each writes free text and this stage
-resolves them.
+and writes one reconciled description, the `merged` caption. Rather than
+forcing the captioners to agree on a schema, each writes free text and this
+stage resolves them.
 
-It emits more than a caption now: `medium`, `time_of_day`, `setting`, `mood`
-and `objects` split by visual role into `characters`, `items` and `scenery` —
-the conditioning prefix [generation.md](generation.md) trains on. Two rules
-hold that schema together:
+The ten facet fields - `style`, `medium`, `perspective`, `time_of_day`,
+`setting`, `mood`, `objects`, `characters`, `items`, `scenery` - are **paused**,
+written only under `--facets` (`attrs.FIELDS_FULL`): compared to a human for the
+first time, three were constants (§ 12d), and the SEEN attributes now come from
+`/label` and cheap instruments instead ([architecture.md](architecture.md) § 3).
+When the schema does run, two rules hold it together:
 
 * **Every enum has an escape hatch** (`unclear`, `not applicable`, `no setting
   - isolated subject`) and every list may be empty. Constrained decoding
@@ -450,7 +457,7 @@ feeds `align`, `embed-text` and `attrs`, all of which are above it.
 
 `pad bench caption` picked it over `qwen3-vl:8b` on an eval set that could not
 resolve the difference, and that measurement was of the ollama Q4 path
-(docs/measured.md § 2b) — the same weights through llama.cpp at Q8 are 25x
+(docs/measured/captioners.md § 2b) — the same weights through llama.cpp at Q8 are 25x
 faster and score above both (§ 2c). So its successor is already measured. It
 runs deliberately now, keeping the ordering that made it worth running:
 
@@ -463,6 +470,17 @@ an image whose source gave it a title already has the one description that
 outranks every model, so the 5s calls go to the rest.
 
 ## Scheduling details worth knowing
+
+**Suspected duplicates last.** Every runner's row selection orders by
+`dupes.last()` before its own order: 1 for an image with a `dupe_edges` row
+whose keeper is still in the corpus, that today's cosine has not cleared and no
+person has called a frame or a different drawing. It is an ORDER BY and never a
+WHERE - the rows are worked, just after the originals, so every stage still
+reaches zero. There is no chokepoint to put it in (the STAGES SQL is count-only
+and each runner selects for itself), so `tests/test_pipeline.py` walks the
+fourteen runners for it. It replaced retiring on a cosine, which took 417,268
+images and was wrong about a third of them (TODO entry 16; docs/measured/duplicates.md
+§ 14by, § 14ce, which also prices it: +0.2 to +0.4s on a selection).
 
 **`gpu_busy()`** — the pipeline yields the card rather than fighting for it, so
 it can run in the background while the machine is in use. Our own caching
@@ -492,7 +510,7 @@ at, so it scans the corpus to answer "none". In the state the pipeline is
 usually in — the cheap stages caught up, the backlog at the bottom of the list
 — that was **7.8s of probing per `step()` on the GPU lane**, 5.8s of it in the
 five empty stages it walks past to reach `align`, whose own chunk is ~8s of
-work (docs/measured.md § 10b). A "not enough" answer is now remembered for 60s,
+work (docs/measured/bookkeeping.md § 10b). A "not enough" answer is now remembered for 60s,
 **keyed by the threshold it was asked at**: `step()` probes each stage at
 `min_batch` and then again at 1, so a stage holding four rows says no to the
 first and yes to the second, and one entry per stage would strand every
@@ -505,7 +523,7 @@ under `BATCH_FLOOR` 2048 and its 2.75s probe ran ahead of every `embed-text`
 chunk — 4.75s a chunk against the 1.74s the chunk costs, and the same code
 standalone runs at 147 rows/s where the pipeline managed 53.8. Keying the memo
 took `embed-text` to 87.0 rows/s and the card from 32% to 70% duty
-(docs/measured.md § 10c).
+(docs/measured/bookkeeping.md § 10c).
 
 The price is that a stage crossing its threshold is noticed up to `EMPTY_TTL`
 late rather than on the next step, which is safe for the reason the TTL exists
@@ -527,7 +545,7 @@ as data and carry on, which is right for one row and wrong for a dead endpoint:
 of an outage is nine hours during which the lane runs nothing else.
 `_drain` gives the lane back after 8 consecutive failures — consecutive alone,
 because `focus` answers short texts without calling the model and an earlier
-success must not buy the outage a whole chunk. docs/measured.md § 7.
+success must not buy the outage a whole chunk. docs/measured/throughput.md § 7.
 
 **Per-row commits.** The scraper writes to the same db; a chunk-long write
 transaction locks it out past its `busy_timeout`. Both lanes and the scraper
