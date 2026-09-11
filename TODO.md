@@ -103,8 +103,14 @@ embedding at any n (§ 14bk) and is entry 39's.
 * **Code ready** — partial: `pad suspects` draws the ~200-card pilot (both
   tails per axis in rank bands, cosine bands, 20 random) with each card's z,
   raw and cosine snapshotted into `image_probes`, because a reject loses its
-  `stats` row and vector; `/label?q=suspects` labels it. Not written: the fit
-  and `certify` (a uniform draw from one proposed rule's fire set).
+  `stats` row and vector; `/label?q=suspects` labels it. `pad suspects
+  --certify RULE --n 92` draws a uniform cohort from where
+  `suspects.RULES[RULE]` fires (own attr, so pilot cards join it; the pilot's
+  retired rejects re-read from their snapshots) into the same queue, and the
+  deck's tally reads `certify:RULE` with its exact interval. Not written: the
+  fit that proposes `RULES` - it waits on the pilot's answers and realised
+  stratum counts. Next: once `emb_iso` is done, `pad suspects` (it freezes the
+  rejects then, so every outlier-page reject up to that moment is a reference).
 * **Time** — `emb_iso` recomputed first (~5h on cores 8-19 beside the live
   pipeline: 257k rows in its first ~55 min, all twelve cores ~94% busy; a
   standalone chunk had timed 2.3x faster), a reject embed (~20 min), then

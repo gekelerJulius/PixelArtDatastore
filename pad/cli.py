@@ -957,21 +957,31 @@ def cmd_rejectlike(db, args):
 
 
 def add_suspects(p):
-    p.add_argument("--seed", type=int, default=0, help="the pilot draw's random seed")
+    p.add_argument("--seed", type=int, default=0, help="the draw's random seed")
+    p.add_argument("--certify", metavar="RULE",
+                   help="instead of the pilot, a uniform draw from where"
+                        " suspects.RULES[RULE] fires")
+    p.add_argument("--n", type=int, default=92,
+                   help="cards for --certify (59 certifies a clean sweep at"
+                        " lb 0.95, ~92 one with two misses)")
 
 
 def cmd_suspects(db, args):
-    """Draw the reject_suspects pilot deck: tails, cosine to a reject, and random."""
+    """Draw the reject_suspects pilot deck, or one rule's certify cohort."""
     from . import suspects
 
-    print(f"{suspects.draw(db, args.seed):,} cards added; label them in pad browse "
-          "at /label?q=suspects")
-    # realised, not planned: an image in two strata counts once, so a cell
-    # can come out thinner than its WEIGHT
-    for s, n in db.execute(
-            "SELECT json_extract(value, '$.stratum'), count(*) FROM image_probes"
-            " WHERE attr = ? GROUP BY 1 ORDER BY 1", (suspects.ATTR,)):
-        print(f"  {s:<24} {n} cards")
+    if args.certify:
+        fires, added = suspects.certify(db, args.certify, args.n, args.seed)
+        print(f"{args.certify} fires on {fires:,} images; {added:,} cards added")
+    else:
+        print(f"{suspects.draw(db, args.seed):,} cards added")
+        # realised, not planned: an image in two strata counts once, so a
+        # cell can come out thinner than its WEIGHT
+        for s, n in db.execute(
+                "SELECT json_extract(value, '$.stratum'), count(*) FROM image_probes"
+                " WHERE attr = ? GROUP BY 1 ORDER BY 1", (suspects.ATTR,)):
+            print(f"  {s:<24} {n} cards")
+    print("label them in pad browse at /label?q=suspects")
     for s, n, neg, lo, hi in suspects.tally(db):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 

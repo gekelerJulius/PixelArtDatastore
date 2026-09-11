@@ -362,3 +362,38 @@ def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
         1: "dom_share:high:0", 2: "dom_share:low:0"}
     assert cards[1]["z"] == {"dom_share": 5.0} and cards[1]["cos"] == 0.9
     assert suspects.draw(store) == 0, "a second draw re-asks nothing"
+
+
+def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
+        store, monkeypatch):
+    """A cohort is its own attr, so a live pilot card joins it instead of being
+    dropped by the key; a pilot card the deck retired fires on its snapshot."""
+    import json
+
+    import numpy as np
+
+    from pad import outliers, suspects
+
+    store.execute("UPDATE images SET sha256 = 'rejected' WHERE id = 3")
+    snap = lambda zv: json.dumps({"stratum": "dom_share:high:0", "cos": 0.8,
+                                  "z": {"dom_share": zv}, "raw": {"dom_share": None}})
+    # 1 holds a pilot card and is live; 99 was a pilot card rejected and retired
+    store.executemany("INSERT INTO image_probes VALUES (?, 'reject_suspect', ?, 0,"
+                      " 'siglip2', 0)", [(1, snap(5.0)), (99, snap(7.0))])
+    store.execute("INSERT INTO verdicts VALUES (99, 'reject_suspect', 0, 0)")
+    store.commit()
+    monkeypatch.setattr(suspects, "WEIGHT", {"dom_share": 1})
+    monkeypatch.setattr(suspects, "RULES", {"dom": lambda z, raw, cos: z["dom_share"] >= 4})
+    monkeypatch.setattr(suspects, "freeze", lambda db: (["/rej/r.png"], {"rejected"}, None))
+    monkeypatch.setattr(suspects, "nearest", lambda db, refs: {
+        1: (0.9, "/rej/r.png"), 2: (0.5, "/rej/r.png"), 3: (0.99, "/rej/r.png")})
+    z = np.array([[5.0], [-3.0], [6.0]])
+    monkeypatch.setattr(outliers, "scores", lambda db: (
+        np.array([1, 2, 3]), None, z, ["dom_share"], z / 10))
+
+    # 1 fires live, 99 on its snapshot, 3 would but is a byte copy, 2 does not
+    assert suspects.certify(store, "dom", n=5) == (2, 2)
+    assert suspects.certify(store, "dom", n=5) == (2, 0), "a top-up re-asks nothing"
+    assert ("certify:dom", 1, 1) in [r[:3] for r in suspects.tally(store)]
+    browse.label_queue.cache_clear()
+    assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [1]

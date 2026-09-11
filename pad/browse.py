@@ -1651,12 +1651,15 @@ def label_queue(mode="subject", focus=None, stamp=None):
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
             " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "suspects":
-        # `pad suspects`' draw, in the shuffled order it wrote as `conf`
+        # `pad suspects`' pilot and every `--certify` cohort, in the shuffled
+        # order each wrote as `conf`; an image in two cohorts is one card,
+        # because one verdict answers all of them
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'reject_suspect' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            " WHERE (p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
+            " AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect')"
-            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+            " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"

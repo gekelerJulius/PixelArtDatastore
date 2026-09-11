@@ -43,6 +43,15 @@ RANDOM_CARDS = 20   # uniform over the corpus: what the logistic is calibrated o
 # retired with their stats rows.
 BANDS = (0, 300, 3000, 30000)
 
+# Rules proposed from the pilot's answers, each read by `certify` on its own
+# fire set. A rule takes (z, raw, cos) - axis -> value dicts and the cosine to
+# the nearest frozen reject - either as corpus-wide arrays or as one card's
+# snapshot, so one predicate both enumerates the live fire set and re-reads a
+# card whose image the deck has since retired. Empty until the pilot is
+# answered: a cutoff written before then is a guess, e.g.
+#   "dom_share>=6": lambda z, raw, cos: z["dom_share"] >= 6,
+RULES = {}
+
 
 def freeze(db, reason="manual_review", model_name="siglip2"):
     """(paths, sha256s, vectors) of the reference rejects, embedded once.
@@ -88,6 +97,38 @@ def nearest(db, refs, chunk=50_000):
     return out
 
 
+def _features(db, refs):
+    """(ids, z, names, raw, near, ok) over every scored image.
+
+    `ok` is the population every rule here is defined on, and a pipeline
+    filter would have to fire on the same one for the bound to transfer:
+    embedded (the cosine needs a vector), and not a byte copy of a frozen
+    reject - that is already a policy (ingest.retire_copies), and 40 of entry
+    35's top 100 were exactly that, so a rule certified on them would be
+    measuring the policy.
+    """
+    iso = db.execute("SELECT avg(emb_iso IS NOT NULL) FROM stats").fetchone()[0] or 0
+    if WEIGHT.get("emb_iso") and iso < 0.9:
+        # a tail over the filled slice is a tail of that slice: _robust fits
+        # the median and scale on whatever is not NaN
+        raise RuntimeError(f"emb_iso is filled on {iso:.1%} of stats rows; run "
+                           "`pad outliers --iso` first")
+    ids, _, z, names, raw = outliers.scores(db)
+    near = nearest(db, refs)
+    sha = dict(db.execute("SELECT id, sha256 FROM images"))
+    ok = np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
+    return ids, z, names, raw, near, ok
+
+
+def _card(ids, r, z, names, raw, near, **extra):
+    """(image_id, value) for row r: its features, as `retire` will not keep them."""
+    i = int(ids[r])
+    return i, json.dumps({
+        **extra, "cos": near[i][0], "near": near[i][1],
+        "z": dict(zip(names, map(float, z[r]))),
+        "raw": {n: (None if np.isnan(x) else float(x)) for n, x in zip(names, raw[r])}})
+
+
 def _bands(order, cards, rng):
     """(band index, drawn positions, inclusion probability) per rank band."""
     for b, (lo, hi) in enumerate(zip(BANDS, BANDS[1:])):
@@ -100,27 +141,10 @@ def _bands(order, cards, rng):
 def draw(db, seed=0):
     """Write the pilot deck. Returns how many cards were added.
 
-    Additive: an image already holding a card keeps it, so a second draw (or a
-    `certify` later) never re-asks or overwrites an answered snapshot.
-
-    Only images with an `emb_image` vector are drawn - the cosine needs one -
-    so every rule this calibrates is defined over embedded images, and a
-    certify draw has to sample from that same population.
+    Additive: an image already holding a card keeps it, so a second draw never
+    re-asks or overwrites an answered snapshot.
     """
-    refs = freeze(db)
-    iso = db.execute("SELECT avg(emb_iso IS NOT NULL) FROM stats").fetchone()[0] or 0
-    if WEIGHT.get("emb_iso") and iso < 0.9:
-        # a tail over the filled slice is a tail of that slice: _robust fits
-        # the median and scale on whatever is not NaN
-        raise RuntimeError(f"emb_iso is filled on {iso:.1%} of stats rows; run "
-                           "`pad outliers --iso` first")
-    ids, _, z, names, raw = outliers.scores(db)
-    near = nearest(db, refs)
-    sha = dict(db.execute("SELECT id, sha256 FROM images"))
-    # a byte copy of a frozen reject is already a policy (ingest.retire_copies),
-    # and 40 of entry 35's top 100 were exactly that: a rule certified on them
-    # would be measuring the policy
-    ok = np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
     rng = np.random.default_rng(seed)
     picks = {}                                  # row -> (stratum, p)
 
@@ -149,33 +173,76 @@ def draw(db, seed=0):
     # full cells, has to draw per stratum without the setdefault.
     now = time.time()
     order = rng.permutation(len(picks))       # shuffled: a run of one axis trains the eye
-    rows = [(int(ids[r]), ATTR, json.dumps({
-                "stratum": s, "p": p, "cos": near[int(ids[r])][0],
-                "near": near[int(ids[r])][1],
-                "z": dict(zip(names, map(float, z[r]))),
-                "raw": {n: (None if np.isnan(x) else float(x)) for n, x in zip(names, raw[r])}}),
-             float(k), "siglip2", now)
-            for k, (r, (s, p)) in zip(order, picks.items())]
+    rows = []
+    for k, (r, (s, p)) in zip(order, picks.items()):
+        i, v = _card(ids, r, z, names, raw, near, stratum=s, p=p)
+        rows.append((i, ATTR, v, float(k), "siglip2", now))
     before = db.total_changes
     db.executemany("INSERT OR IGNORE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
     db.commit()
     return db.total_changes - before
 
 
-def tally(db):
-    """Per axis:side, (label, answered, rejected, lo, hi) with the exact interval.
+def _fires(rule, card):
+    """Does `rule` fire on one snapshotted card?"""
+    raw = {k: np.nan if x is None else x for k, x in card["raw"].items()}
+    return bool(rule(card["z"], raw, card["cos"]))
 
-    A pilot read, not a certification: the strata are depth bands, not a
-    rule's fire set (see the module docstring).
+
+def certify(db, name, n=92, seed=0):
+    """Add up to n cards drawn uniformly from where RULES[name] fires.
+
+    Returns (fire set size, cards added). The cohort is its own attr,
+    `certify:<name>`, so an image that already holds a pilot card joins it
+    rather than being dropped by the primary key - pilot band 0 is the top of
+    a tail, exactly where a strong rule fires, and dropping those would leave
+    a sample that is not uniform over the fire set. Its existing verdict
+    counts; nobody is asked twice. A second call tops the cohort up from the
+    part of the fire set not yet in it.
+    """
+    rule, attr = RULES[name], f"certify:{name}"
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
+    cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
+    live = np.flatnonzero(ok & rule(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
+    row = {int(ids[r]): r for r in live}
+    # An image this deck retired has left `stats`, but its snapshot still says
+    # whether the rule fires on it; without these the fire set would lose
+    # exactly the rejects the pilot found.
+    # ponytail: images retired by anything else since the freeze (an /outliers
+    # reject, a proved copy) are not recovered, so certify soon after a rule is
+    # written rather than weeks later.
+    gone = {i: v for i, v in db.execute(
+        "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
+        " AND image_id NOT IN (SELECT id FROM images)", (ATTR,))
+        if _fires(rule, json.loads(v))}
+    fires = row.keys() | gone.keys()
+    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
+    now = time.time()
+    rows = []
+    for k, i in enumerate(np.random.default_rng(seed).permutation(sorted(fires - have))[:n]):
+        i = int(i)
+        v = _card(ids, row[i], z, names, raw, near, fires=len(fires))[1] if i in row else gone[i]
+        rows.append((i, attr, v, float(k), "siglip2", now))
+    db.executemany("INSERT INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+    db.commit()
+    return len(fires), len(rows)
+
+
+def tally(db):
+    """(label, answered, rejected, lo, hi) with the exact interval, per pilot
+    axis:side and per certify cohort.
+
+    Only a `certify:` row is a rule's precision; a pilot row is a depth-band
+    read (see the module docstring).
     """
     from scipy.stats import binomtest
 
     by = {}
-    for s, ok in db.execute(
-            "SELECT json_extract(p.value, '$.stratum'), v.ok FROM image_probes p"
+    for a, s, ok in db.execute(
+            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok FROM image_probes p"
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
-            " WHERE p.attr = ?1", (ATTR,)):
-        by.setdefault(":".join(s.split(":")[:2]), []).append(ok)
+            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%'", (ATTR,)):
+        by.setdefault(a if a != ATTR else ":".join(s.split(":")[:2]), []).append(ok)
     out = []
     for s, oks in by.items():
         lo, hi = binomtest(oks.count(0), len(oks)).proportion_ci()
