@@ -767,5 +767,5 @@ mean score, so no card is scored by a fit that saw it:
 | logistic >= 0.99 | 312 | 2 | 2, 2 |
 
 18/18 is [0.815, 1.000] and lives on tail strata, so it says the threshold is
-worth a certify cohort, not that it passes one. The `dom_share` row crashed on a
-card with a null raw value and was not rerun; its fire set is the 1,676 above.
+worth a certify cohort, not that it passes one. Raw `dom_share` = 1 fires on
+1,673 in the same population, one of them a known keep.
