@@ -1478,6 +1478,32 @@ JUDGED = set()
 NOTPIX_QUEUE = 0.0
 
 
+ROUND_AT = 0.0
+
+
+def suspects_round():
+    """An answered-out suspects deck deals its next round (TODO entry 43).
+
+    Through gpu-job.sh rather than as a child: this server lives in its own
+    scope, and `restart-browse.sh` would take a round down with it. The round
+    locks and re-checks for unanswered cards itself, so asking twice is
+    harmless; the ten minutes only stop a crashing round being relaunched on
+    every poll of an empty queue.
+    """
+    import subprocess
+    import sys
+
+    global ROUND_AT
+    if time.time() - ROUND_AT < 600:
+        return
+    ROUND_AT = time.time()
+    root = Path(__file__).parent.parent
+    subprocess.Popen(
+        [str(root / "gpu-job.sh"), "suspects-round", "taskset", "-c", "8-19", "env",
+         "PAD_DEVICE=cpu", "OMP_NUM_THREADS=12", sys.executable, "-m", "pad", "suspects",
+         "--round"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 @lru_cache(maxsize=16)  # one entry per queue in the switch below, per focus
 def label_queue(mode="subject", focus=None, stamp=None):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
@@ -1651,15 +1677,18 @@ def label_queue(mode="subject", focus=None, stamp=None):
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
             " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "suspects":
-        # `pad suspects`' pilot and every `--certify` cohort, in the shuffled
-        # order each wrote as `conf`; an image in two cohorts is one card,
-        # because one verdict answers all of them
-        return [r[0] for r in q(
+        # every round and `--certify` cohort, in the shuffled order each wrote
+        # as `conf`; an image in two cohorts is one card, because one verdict
+        # answers all of them
+        ids = [r[0] for r in q(
             "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
             " WHERE (p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
             " AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect')"
             " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
+        if not ids:
+            suspects_round()
+        return ids
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -2266,8 +2295,9 @@ function render() {
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
       ? 'Every candidate has an answer. <code>pad reject-like</code> ranks a fresh set.'
       : QMODE === 'suspects'
-      ? 'No undrawn cards. <code>pad suspects</code> draws the pilot once '
-        + '<code>emb_iso</code> covers the corpus.'
+      ? 'Every card has an answer, so the next round is being fitted on them and '
+        + 'dealt - a few minutes. Reload then; <code>logs/pad-job-suspects-round.log</code> '
+        + 'says where it is.'
       : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
@@ -2732,12 +2762,13 @@ def label_view(mode="subject", focus="", until=""):
       back. Both answers are kept, so the table reads what fraction of the top
       25, 50 and 100 were junk - the precision of the ranking, which is the
       whole question.</p>''' if mode == "rejectlike" else ''}
-      {'''<p class="hint"><b>Reject suspects.</b> Cards drawn by
-      <code>pad suspects</code> from both tails of the outlier axes, from
-      cosine to a reject, and from the corpus at random - shuffled, and not
-      told which. Would you reject it? <kbd>y</kbd> keeps, <kbd>n</kbd>
-      rejects for real, <kbd>u</kbd> undoes. The table is a pilot read per
-      axis and side; no rule is certified from it.</p>''' if mode == "suspects" else ''}
+      {'''<p class="hint"><b>Reject suspects.</b> Each round fits a model on
+      every answer so far and deals its most likely rejects, a middle band and
+      a few random images - shuffled, and not told which. Would you reject it?
+      <kbd>y</kbd> keeps, <kbd>n</kbd> rejects for real, <kbd>u</kbd> undoes.
+      When the deck is empty the next round is dealt by itself. A
+      <code>v&lt;N&gt;:top</code> row is that round's rule's precision; it
+      retires nothing by itself until it has cleared 0.95 twice.</p>''' if mode == "suspects" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
       and left for no. The class question is answered by its chip

@@ -1,23 +1,37 @@
 """The reject_suspects deck: which images a rule may one day retire without asking.
 
-Entry 35 measured one ranking at its top (§ 14ck). This calibrates rules - a
-cutoff per outlier axis, a cutoff on cosine to the nearest manual reject, and a
-logistic over all of them - against a person's keep/reject, to an exact 95%
-lower bound on precision of 0.95. Nothing here retires anything by rule.
+Entry 35 measured one ranking at its top (§ 14ck). This calibrates rules
+against a person's keep/reject, to an exact 95% lower bound on precision of
+0.95 - two-sided, as `dupes.low` reads it, so 72 clean cards and not 59. Nothing
+here retires anything by rule.
 
-Two phases, because one draw cannot do both jobs. The pilot spreads cards over
-depth bands of each tail to find where precision falls off; its strata are not
-the images a cutoff would take, so a binomial interval over them is not that
-cutoff's precision. `certify` then draws a uniform sample from exactly the set
-a proposed rule fires on, and that sample is what the bound is read from. At
-lb >= 0.95 that is 59 cards for a rule with no misses and ~92 for one with two,
-so a 1,000-card budget certifies a handful of rules, not every axis.
+The pilot spread cards over depth bands of each tail to find where precision
+falls off; its strata are not the images a cutoff would take, so a binomial
+interval over them is not that cutoff's precision. It found that no single axis
+and no cosine cutoff can pass, and that a logistic over all of them ranks best
+held out (§ 14cl). So the deck became a loop, `next_round`:
 
-Two things are snapshotted rather than read later, both because `ingest.retire`
-deletes them: the image's `stats` row and its vector. A card's features are
-written into its `image_probes` row when it is drawn - the table `retire`
-leaves alone, as `notpix.like_rejects` already relies on.
+  fit the logistic on every answer so far, freeze it as v<N> with a threshold
+  at its top TOP_FIRE, and deal a deck: mostly a uniform sample of that fire
+  set, a middle band, and uniform random cards.
+
+A person rejects what they would reject anyway, so the filtering happens by
+hand while the rule learns. The top band doubles as the certification: it is a
+uniform sample, by cards the fit never saw, of exactly where the frozen rule
+fires among images nobody has answered - which is the set an automatic filter
+would act on. A rule's first pass is the tally's `v<N>:top` row. One pass out
+of several rounds is the luckiest of several looks, so a rule is only a
+candidate once it clears the bar twice: the round after a first pass also
+carries `certify:v<N>`, a fresh draw for the *unchanged* rule, read on its
+`fresh` row.
+
+Two things are snapshotted rather than read later, because `ingest.retire`
+deletes them: the image's `stats` row and its vector's cosine. A card's
+features and path are written into its `image_probes` row when it is drawn -
+the table `retire` leaves alone, as `notpix.like_rejects` already relies on.
+The path is what lets a future head re-embed a rejected card's file.
 """
+import fcntl
 import json
 import time
 
@@ -28,6 +42,10 @@ from . import outliers
 
 ATTR = MODEL = "reject_suspect"     # image_probes.attr and verdicts.model
 REFS = dbmod.STORE / "suspect_refs.npz"
+COS = dbmod.STORE / "suspect_cos.npz"
+MODELS = dbmod.STORE / "suspect_models"
+LOCK = dbmod.STORE / "suspect_round.lock"
+BAR = 0.95
 
 # Cards per (side, depth band), from a person's walk of the /outliers views on
 # 2026-09-11: "many" rejects on dom_share, "a lot" on brightness and luma_range,
@@ -37,18 +55,28 @@ WEIGHT = {"dom_share": 4, "brightness": 3, "luma_range": 3, "sat_std": 2,
           "cast_rg": 2, "hue_conc": 2, "edge_density": 2, "aspect": 2,
           "n_colors": 2, "emb_iso": 2, "colorfulness": 1, "noise": 1}
 COS_CARDS = 8       # per depth band of cosine to the nearest frozen reject
-RANDOM_CARDS = 20   # uniform over the corpus: what the logistic is calibrated on
+RANDOM_CARDS = 20   # uniform over the population: keeps the fit off one pattern
 # Rank bands inside a tail, log-spaced. The directions are not assumed: both
 # sides are drawn, because the rejects that would have said which side were
 # retired with their stats rows.
 BANDS = (0, 300, 3000, 30000)
 
-# Rules proposed from the pilot's answers, each read by `certify` on its own
-# fire set. A rule takes (z, raw, cos) - axis -> value dicts and the cosine to
-# the nearest frozen reject - either as corpus-wide arrays or as one card's
-# snapshot, so one predicate both enumerates the live fire set and re-reads a
-# card whose image the deck has since retired. Empty until the pilot is
-# answered: a cutoff written before then is a guess, e.g.
+# A round's rule fires on its top TOP_FIRE by score. A size and not a score:
+# a probability from a fit on a few hundred tail-heavy cards is not calibrated,
+# and a fixed size keeps each round's certification about the same question.
+# The threshold it lands on is frozen with the model, so the rule transfers to
+# images scored later.
+TOP_FIRE = 5_000
+TOP_CARDS = 100     # lb 0.95 two-sided needs 72/72, ~93 with one miss
+MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
+# never filled (raw is NaN on every row), so its z is a constant imputation
+SKIP = {"cap_iso"}
+
+# Hand-written rules for `certify`. A rule takes (z, raw, cos) - axis -> value
+# dicts and the cosine to the nearest frozen reject - either as corpus-wide
+# arrays or as one card's snapshot, so one predicate both enumerates the live
+# fire set and re-reads a card whose image the deck has since retired. A round's
+# frozen model is a rule under its own name (`rule`), e.g. `--certify v2`.
 #   "dom_share>=6": lambda z, raw, cos: z["dom_share"] >= 6,
 RULES = {}
 
@@ -79,22 +107,52 @@ def freeze(db, reason="manual_review", model_name="siglip2"):
     return paths, {sha[p] for p in paths}, vecs
 
 
-def nearest(db, refs, chunk=50_000):
-    """{image_id: (cosine, path of the nearest frozen reject)}, corpus-wide."""
-    import torch
+def nearest(db, refs, ids, chunk=50_000):
+    """{image_id: (cosine, path of the nearest frozen reject)}, from a cache.
 
-    from .dupes import vectors
-
+    The references are frozen, so an image's cosine never changes and a round
+    only pays for images embedded since the last one. Reading every vector is
+    104s on cores 8-19 before any arithmetic, which is what would make an
+    automatic round cost minutes instead of `scores`' 19s.
+    """
     paths, _, rv = refs
-    ids, v = vectors(db)                     # honours PAD_DEVICE
-    q = torch.from_numpy(rv).to(v.device, v.dtype)
-    out = {}
-    for i in range(0, len(ids), chunk):
-        m = (v[i:i + chunk] @ q.T).max(1)
-        for j, c, n in zip(ids[i:i + chunk], m.values.float().cpu().numpy(),
-                           m.indices.cpu().numpy()):
-            out[int(j)] = (float(c), paths[n])
-    return out
+    at = float(np.load(REFS)["at"])
+    got = {}
+    if COS.exists():
+        c = np.load(COS)
+        if float(c["refs_at"]) == at:       # a re-freeze invalidates every row
+            got = dict(zip(c["ids"].tolist(), zip(c["cos"].tolist(), c["near"].tolist())))
+    want = set(map(int, ids)) - got.keys()
+    if want:
+        if len(want) > 100_000:     # one scan beats a hundred thousand lookups
+            rows = db.execute("SELECT image_id, embedding FROM emb_image")
+        else:
+            w = sorted(want)
+            rows = (r for k in range(0, len(w), 500) for r in db.execute(
+                "SELECT image_id, embedding FROM emb_image WHERE image_id IN"
+                f" ({','.join('?' * len(w[k:k + 500]))})", w[k:k + 500]))
+        bid, buf = [], []
+
+        def flush():
+            v = np.frombuffer(b"".join(buf), np.float32).reshape(len(buf), -1)
+            s = (v / np.linalg.norm(v, axis=1, keepdims=True)) @ rv.T
+            got.update(zip(bid, zip(s.max(1).tolist(), s.argmax(1).tolist())))
+            print(f"  cosine to frozen rejects: {len(got):,} cached", flush=True)
+            bid.clear()
+            buf.clear()
+
+        for i, e in rows:
+            if i in want:
+                bid.append(i)
+                buf.append(e)
+                if len(buf) == chunk:
+                    flush()
+        if buf:
+            flush()
+        k = np.fromiter(got, np.int64, len(got))
+        np.savez(COS, ids=k, cos=np.array([got[i][0] for i in k], np.float32),
+                 near=np.array([got[i][1] for i in k], np.int32), refs_at=at)
+    return {i: (c, paths[j]) for i, (c, j) in got.items()}
 
 
 def _features(db, refs):
@@ -102,7 +160,9 @@ def _features(db, refs):
 
     `ok` is the population every rule here is defined on, and a pipeline
     filter would have to fire on the same one for the bound to transfer:
-    embedded (the cosine needs a vector), and not a byte copy of a frozen
+    embedded (the cosine needs a vector), every raw feature measured (`scores`
+    imputes a missing one as the median, which is "average", not "unknown" -
+    2.6% of rows lack the colour stats), and not a byte copy of a frozen
     reject - that is already a policy (ingest.retire_copies), and 40 of entry
     35's top 100 were exactly that, so a rule certified on them would be
     measuring the policy.
@@ -114,17 +174,20 @@ def _features(db, refs):
         raise RuntimeError(f"emb_iso is filled on {iso:.1%} of stats rows; run "
                            "`pad outliers --iso` first")
     ids, _, z, names, raw = outliers.scores(db)
-    near = nearest(db, refs)
+    print(f"  scored {len(ids):,} images", flush=True)
+    near = nearest(db, refs, ids)
     sha = dict(db.execute("SELECT id, sha256 FROM images"))
-    ok = np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
+    measured = ~np.isnan(raw[:, [j for j, n in enumerate(names) if n not in SKIP]]).any(1)
+    ok = measured & np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
     return ids, z, names, raw, near, ok
 
 
-def _card(ids, r, z, names, raw, near, **extra):
+def _card(db, ids, r, z, names, raw, near, **extra):
     """(image_id, value) for row r: its features, as `retire` will not keep them."""
     i = int(ids[r])
+    path = db.execute("SELECT path FROM images WHERE id = ?", (i,)).fetchone()
     return i, json.dumps({
-        **extra, "cos": near[i][0], "near": near[i][1],
+        **extra, "path": path and path[0], "cos": near[i][0], "near": near[i][1],
         "z": dict(zip(names, map(float, z[r]))),
         "raw": {n: (None if np.isnan(x) else float(x)) for n, x in zip(names, raw[r])}})
 
@@ -136,6 +199,13 @@ def _bands(order, cards, rng):
         if len(cell):
             k = min(cards, len(cell))
             yield b, rng.choice(cell, k, replace=False), k / len(cell)
+
+
+def _insert(db, rows):
+    before = db.total_changes
+    db.executemany("INSERT OR IGNORE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+    db.commit()
+    return db.total_changes - before
 
 
 def draw(db, seed=0):
@@ -171,60 +241,182 @@ def draw(db, seed=0):
     # band can come out thinner than w (cmd_suspects prints the realised
     # counts). A weighted fit that needs exact inclusion probabilities, or
     # full cells, has to draw per stratum without the setdefault.
+    return _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng))
+
+
+def _deal(db, picks, ids, z, names, raw, near, attr, rng, **extra):
+    """image_probes rows for {row: (stratum, p)}, in a shuffled order: a run of
+    one stratum trains the eye."""
     now = time.time()
-    order = rng.permutation(len(picks))       # shuffled: a run of one axis trains the eye
-    rows = []
-    for k, (r, (s, p)) in zip(order, picks.items()):
-        i, v = _card(ids, r, z, names, raw, near, stratum=s, p=p)
-        rows.append((i, ATTR, v, float(k), "siglip2", now))
-    before = db.total_changes
-    db.executemany("INSERT OR IGNORE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
-    db.commit()
-    return db.total_changes - before
+    order = rng.permutation(len(picks))
+    return [(i, attr, v, float(k), "siglip2", now) for k, (r, (s, p)) in zip(order, picks.items())
+            for i, v in [_card(db, ids, r, z, names, raw, near, stratum=s, p=p, **extra)]]
+
+
+def _freeze(pipe, names):
+    """A fitted StandardScaler + LogisticRegression as plain numbers, so a
+    rule reads the same model after sklearn upgrades and `names` pins the
+    feature order rather than whatever order a later `scores` returns."""
+    sc, lr = pipe[0], pipe[-1]
+    return {"names": list(names), "mean": sc.mean_.tolist(), "scale": sc.scale_.tolist(),
+            "coef": lr.coef_[0].tolist(), "b": float(lr.intercept_[0])}
+
+
+def score(m, z, cos):
+    """P(reject) under frozen model m, for arrays or one card's scalars."""
+    x = np.column_stack([np.atleast_1d(np.asarray(z[n], float)) for n in m["names"][:-1]]
+                        + [np.atleast_1d(np.asarray(cos, float))])
+    t = ((x - m["mean"]) / m["scale"]) @ np.asarray(m["coef"]) + m["b"]
+    return 1 / (1 + np.exp(-t))
+
+
+def fit(db):
+    """(model, held-out AUC) from every answered card's snapshot.
+
+    Only this deck's cards: `/label?q=rejectlike` kept its keeps' stats rows
+    and retired its rejects', so pooling it would teach "has features" as
+    "kept" (§ 14cl).
+    """
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold, cross_val_score
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    cards, y = [], []
+    for v, ok in db.execute(
+            "SELECT p.value, v.ok FROM image_probes p"
+            " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
+            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id", (ATTR,)):
+        cards.append(json.loads(v))
+        y.append(int(ok == 0))
+    names = sorted(set(cards[0]["z"]) - SKIP) + ["cos"]
+    keep = [k for k, c in enumerate(cards) if all(c["raw"].get(n) is not None for n in names[:-1])]
+    X = np.array([[cards[k]["z"][n] for n in names[:-1]] + [cards[k]["cos"]] for k in keep])
+    y = np.array(y)[keep]
+    pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+    auc = cross_val_score(pipe, X, y, scoring="roc_auc",
+                          cv=StratifiedKFold(5, shuffle=True, random_state=0)).mean()
+    return {**_freeze(pipe.fit(X, y), names), "n": len(y), "rejected": int(y.sum()),
+            "auc_cv": float(auc)}, float(auc)
+
+
+def models():
+    """Round names in order: v1, v2, ..."""
+    return sorted((p.stem for p in MODELS.glob("v*.json")), key=lambda s: int(s[1:]))
+
+
+def rule(name):
+    """RULES[name], or round `name`'s frozen model at its frozen threshold."""
+    if name in RULES:
+        return RULES[name]
+    m = json.loads((MODELS / f"{name}.json").read_text())
+    return lambda z, raw, cos: score(m, z, cos) >= m["t"]
+
+
+def pending(db):
+    """Cards on live images that nobody has answered yet."""
+    return db.execute(
+        "SELECT count(DISTINCT p.image_id) FROM image_probes p JOIN images i ON i.id = p.image_id"
+        " WHERE (p.attr = ?1 OR p.attr LIKE 'certify:%') AND NOT EXISTS"
+        "   (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id AND v.model = ?1)",
+        (ATTR,)).fetchone()[0]
+
+
+def next_round(db):
+    """Fit, freeze as the next v<N>, and deal its deck. Returns (name, cards),
+    or None when a round is already running or cards are still unanswered -
+    so the label page can ask for one every time its deck is empty."""
+    MODELS.mkdir(exist_ok=True)
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("a round is already being drawn")
+            return None
+        if n := pending(db):
+            print(f"{n} cards still unanswered")
+            return None
+        done = models()
+        first = {s: lo for s, _, _, lo, _ in tally(db)}
+        if done and first.get(f"{done[-1]}:top", 0) >= BAR:
+            fires, added = certify(db, done[-1], TOP_CARDS, seed=len(done))
+            print(f"{done[-1]} passed once; its second look: {added} cards from {fires:,}")
+
+        m, auc = fit(db)
+        name = f"v{len(done) + 1}"
+        print(f"{name}: fitted on {m['n']} cards ({m['rejected']} rejected), "
+              f"held-out AUC {auc:.3f}", flush=True)
+        ids, z, names, raw, near, ok = _features(db, freeze(db))
+        cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
+        s = np.full(len(ids), -1.0)
+        s[ok] = score(m, {n: z[ok, names.index(n)] for n in m["names"][:-1]}, cos[ok])
+        order = np.argsort(-s)
+        m.update(t=float(s[order[TOP_FIRE - 1]]), at=time.time())
+        # Not anyone already answered: their verdict trained this fit, and an
+        # automatic filter would never act on an image a person has judged.
+        seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
+        fresh = ok & ~np.isin(ids, list(seen))
+        fire = np.flatnonzero(fresh & (s >= m["t"]))
+        m["fires"] = len(fire)
+        (MODELS / f"{name}.json").write_text(json.dumps(m))
+        rng = np.random.default_rng(len(done) + 1)
+        picks = {}
+        for stratum, pool, k in ((f"{name}:top", fire, TOP_CARDS),
+                                 (f"{name}:mid", np.intersect1d(order[TOP_FIRE:4 * TOP_FIRE],
+                                                                np.flatnonzero(fresh)), MID_CARDS),
+                                 (f"{name}:random", np.flatnonzero(fresh), RANDOM_CARDS)):
+            k = min(k, len(pool))
+            for r in rng.choice(pool, k, replace=False):
+                picks.setdefault(int(r), (stratum, k / len(pool)))
+        added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng, model=name))
+        print(f"{name}: threshold {m['t']:.4f}, fires on {len(fire):,} unanswered images; "
+              f"{added} cards dealt")
+        return name, added
 
 
 def _fires(rule, card):
     """Does `rule` fire on one snapshotted card?"""
     raw = {k: np.nan if x is None else x for k, x in card["raw"].items()}
-    return bool(rule(card["z"], raw, card["cos"]))
+    return bool(np.all(rule(card["z"], raw, card["cos"])))
 
 
 def certify(db, name, n=92, seed=0):
-    """Add up to n cards drawn uniformly from where RULES[name] fires.
+    """Add up to n cards drawn uniformly from where rule `name` fires.
 
     Returns (fire set size, cards added). The cohort is its own attr,
-    `certify:<name>`, so an image that already holds a pilot card joins it
+    `certify:<name>`, so an image that already holds a deck card joins it
     rather than being dropped by the primary key - pilot band 0 is the top of
     a tail, exactly where a strong rule fires, and dropping those would leave
     a sample that is not uniform over the fire set. Its existing verdict
-    counts; nobody is asked twice. But those verdicts are the ones the rule's
-    cutoff was fitted on, concentrated where it fires hardest, so they bias
-    the bound up: `tally` reads the cohort twice, and only the `fresh` row -
-    cards with no pilot answer - is the certification. A second call tops the
-    cohort up from the part of the fire set not yet in it.
+    counts; nobody is asked twice. But those verdicts are the ones the rule was
+    fitted on, concentrated where it fires hardest, so they bias the bound up:
+    `tally` reads the cohort twice, and only the `fresh` row - cards with no
+    deck answer - is the certification. A second call tops the cohort up from
+    the part of the fire set not yet in it.
     """
-    rule, attr = RULES[name], f"certify:{name}"
+    pred, attr = rule(name), f"certify:{name}"
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-    live = np.flatnonzero(ok & rule(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
+    live = np.flatnonzero(ok & pred(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
     row = {int(ids[r]): r for r in live}
     # An image this deck retired has left `stats`, but its snapshot still says
     # whether the rule fires on it; without these the fire set would lose
-    # exactly the rejects the pilot found.
+    # exactly the rejects the deck found.
     # ponytail: images retired by anything else since the freeze (an /outliers
     # reject, a proved copy) are not recovered, so certify soon after a rule is
     # written rather than weeks later.
     gone = {i: v for i, v in db.execute(
         "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
         " AND image_id NOT IN (SELECT id FROM images)", (ATTR,))
-        if _fires(rule, json.loads(v))}
+        if _fires(pred, json.loads(v))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
     now = time.time()
     rows = []
     for k, i in enumerate(np.random.default_rng(seed).permutation(sorted(fires - have))[:n]):
         i = int(i)
-        v = _card(ids, row[i], z, names, raw, near, fires=len(fires))[1] if i in row else gone[i]
+        v = (_card(db, ids, row[i], z, names, raw, near, fires=len(fires))[1]
+             if i in row else gone[i])
         rows.append((i, attr, v, float(k), "siglip2", now))
     db.executemany("INSERT INTO image_probes VALUES (?,?,?,?,?,?)", rows)
     db.commit()
@@ -232,11 +424,11 @@ def certify(db, name, n=92, seed=0):
 
 
 def tally(db):
-    """(label, answered, rejected, lo, hi) with the exact interval, per pilot
-    axis:side and per certify cohort.
+    """(label, answered, rejected, lo, hi) with the exact two-sided interval,
+    per pilot axis:side, per round band and per certify cohort.
 
-    Only a `certify:` row is a rule's precision; a pilot row is a depth-band
-    read (see the module docstring).
+    Only a `v<N>:top` row or a `certify:` fresh row is a rule's precision; a
+    pilot row is a depth-band read (see the module docstring).
     """
     from scipy.stats import binomtest
 
@@ -251,7 +443,7 @@ def tally(db):
             by.setdefault(":".join(s.split(":")[:2]), []).append(ok)
             continue
         by.setdefault(a, []).append(ok)
-        if not piloted:     # see certify: a pilot answer helped place the cutoff
+        if not piloted:     # see certify: a deck answer helped place the rule
             by.setdefault(f"{a} fresh", []).append(ok)
     out = []
     for s, oks in by.items():

@@ -95,12 +95,13 @@ embedding at any n (§ 14bk) and is entry 39's.
   `cast_rg`, `hue_conc`, `edge_density`, `aspect`, `n_colors`, `emb_iso`, a
   few on `colorfulness`/`noise`, none on `contrast` or `area`. Entry 35's
   cosine ranking was 0.91 [0.836, 0.958] at its top 100 (§ 14ck).
-* **Improvement** — per-axis cutoffs, a cosine-to-nearest-frozen-reject
-  cutoff, and a logistic over all of them, whichever retires more at the bar.
-  Yardstick: **exact 95% lower bound >= 0.95 on a uniform sample of the rule's
-  fire set** (59/59, or ~90/92), byte copies of a frozen reject excluded, read
-  on the tally's `certify:RULE fresh` row: a pilot card in the cohort carries
-  an answer the cutoff was fitted on.
+* **Improvement** — a logistic over every outlier z plus cosine to the
+  nearest frozen reject, relearned each round of hand filtering (single axes
+  and cosine cutoffs are ruled out, § 14cl).
+  Yardstick: **exact two-sided 95% lower bound >= 0.95 on a uniform sample of
+  the frozen rule's fire set, twice** (72/72, or ~93 with one miss), byte
+  copies of a frozen reject excluded: the round's own `v<N>:top` row, then
+  the next deck's `certify:v<N> fresh` row.
   Only then a pipeline filter; until then it retires nothing.
 * **Code ready** — partial: `pad suspects` draws the pilot (both
   tails per axis in rank bands, cosine bands, 20 random) with each card's z,
@@ -116,10 +117,18 @@ embedding at any n (§ 14bk) and is entry 39's.
   [0.884, 0.971]; raw `dom_share` = 1 is 14/17), and a logistic over all z plus
   cos beats the best axis held out by +0.042 AUC [+0.019, +0.060]. Its
   candidates: `>= 0.9` fires on 38,135 (deck 18/18, 9 known keeps), `>= 0.95`
-  on 14,536 (14/14, 8 keeps). Not written: the chosen threshold as a
-  `RULES` entry with its coefficients frozen, then `--certify`. **Open:** the
-  tally reads the two-sided interval's low end (72/72 clean to pass), the
-  59/59 above is one-sided - the person's call which bar is meant.
+  on 14,536 (14/14, 8 keeps). **Now a loop** (`suspects.next_round`, the
+  person's call on 2026-09-11): each round fits on every answer, freezes the
+  model as `v<N>` in `store/suspect_models/` with its threshold at the top
+  5,000, and deals 100 uniform from that fire set, 20 from ranks 5k-20k and 20
+  random. The person filters by hand; the `v<N>:top` row is the frozen rule's
+  first look on cards its fit never saw, and a first pass puts
+  `certify:v<N>` (100 fresh cards, same frozen rule) into the next deck. An
+  emptied deck deals the next round from `/label?q=suspects` by itself
+  (`browse.suspects_round`, via gpu-job.sh). The bar is two-sided, as
+  `dupes.low` reads it: 72/72 clean, not the 59/59 above. Not written: the
+  step that retires a rule's fire set once both looks pass - nothing has
+  passed yet, and the person says go first.
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify

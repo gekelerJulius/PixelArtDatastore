@@ -348,7 +348,7 @@ def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
     monkeypatch.setattr(suspects, "COS_CARDS", 1)
     monkeypatch.setattr(suspects, "RANDOM_CARDS", 1)
     monkeypatch.setattr(suspects, "freeze", lambda db: (["/rej/r.png"], {"rejected"}, None))
-    monkeypatch.setattr(suspects, "nearest", lambda db, refs: {
+    monkeypatch.setattr(suspects, "nearest", lambda db, refs, ids: {
         1: (0.9, "/rej/r.png"), 2: (0.5, "/rej/r.png"), 3: (0.99, "/rej/r.png")})
     # 1 is far above the median, 2 far below, 3 furthest of all but a byte copy
     z = np.array([[5.0], [-3.0], [6.0]])
@@ -385,7 +385,7 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     monkeypatch.setattr(suspects, "WEIGHT", {"dom_share": 1})
     monkeypatch.setattr(suspects, "RULES", {"dom": lambda z, raw, cos: z["dom_share"] >= 4})
     monkeypatch.setattr(suspects, "freeze", lambda db: (["/rej/r.png"], {"rejected"}, None))
-    monkeypatch.setattr(suspects, "nearest", lambda db, refs: {
+    monkeypatch.setattr(suspects, "nearest", lambda db, refs, ids: {
         1: (0.9, "/rej/r.png"), 2: (0.5, "/rej/r.png"), 3: (0.99, "/rej/r.png")})
     z = np.array([[5.0], [-3.0], [6.0]])
     monkeypatch.setattr(outliers, "scores", lambda db: (
