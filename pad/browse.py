@@ -1353,7 +1353,7 @@ QUEUE_N = 400
 # Every deck this view can serve. Anything else in `?q=` is the subject deck:
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
-MODES = ("subject", "members", "attrs", "tags", "notpix", "rejectlike")
+MODES = ("subject", "members", "attrs", "tags", "notpix", "rejectlike", "suspects")
 
 # The facet deck's stratification. A row sits in one cell per axis; the cell's
 # entitlement is its quota share of the deck and its spend is the answers
@@ -1650,6 +1650,13 @@ def label_queue(mode="subject", focus=None, stamp=None):
             " WHERE p.attr = 'reject_like' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
             " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
+    if mode == "suspects":
+        # `pad suspects`' draw, in the shuffled order it wrote as `conf`
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'reject_suspect' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect')"
+            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -1844,7 +1851,7 @@ def label_details(ids):
     return items
 
 
-def reject_like_save(id_, keep, now):
+def reject_like_save(id_, keep, now, model="reject_like"):
     """Entry 35's one answer: keep, or reject into `rejects`.
 
     Both directions are a verdict row, because precision needs its denominator;
@@ -1855,7 +1862,7 @@ def reject_like_save(id_, keep, now):
     """
     with writer() as db:
         db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
-                   " VALUES (?, 'reject_like', ?, ?)", (id_, int(keep), now))
+                   " VALUES (?, ?, ?, ?)", (id_, model, int(keep), now))
         db.commit()
     if not keep:
         reject_image(id_)
@@ -1863,7 +1870,7 @@ def reject_like_save(id_, keep, now):
     return True
 
 
-def reject_like_undo(id_, path):
+def reject_like_undo(id_, path, attr="reject_like"):
     """Take back a keep, or put a rejected image back. Returns its id now.
 
     A reject went through `retire_copies`, so undoing one is `ingest.restore`
@@ -1873,14 +1880,13 @@ def reject_like_undo(id_, path):
     unanswered and the page asks for it under the id it has now.
     """
     with writer() as db:
-        db.execute("DELETE FROM verdicts WHERE image_id=? AND model='reject_like'",
-                   (id_,))
+        db.execute("DELETE FROM verdicts WHERE image_id=? AND model=?", (id_, attr))
         db.commit()
         if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
             for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
                 if new and p == path:
                     db.execute("UPDATE image_probes SET image_id=? WHERE image_id=?"
-                               " AND attr='reject_like'", (new, id_))
+                               " AND attr=?", (new, id_, attr))
                     db.commit()
                     HIDDEN.discard(id_)
                     id_ = new
@@ -1893,6 +1899,8 @@ def label_save(d):
     id_, now = int(d["id"]), time.time()
     if d.get("mode") == "rejectlike":
         return reject_like_save(id_, bool(d.get("keep")), now)
+    if d.get("mode") == "suspects":
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect")
     with writer() as db:
         wrong = set(d.get("wrong") or [])
         # one value per image, not a verdict per class: "what is this" has one
@@ -2007,8 +2015,8 @@ def label_undo(id_, models=None, path=None):
     One card writes one verdict now, so undo has to be that narrow: undoing an
     image wholesale would silently discard the four answers given before it.
     """
-    if models == ["reject_like"]:
-        return reject_like_undo(id_, path)
+    if models in (["reject_like"], ["reject_suspect"]):
+        return reject_like_undo(id_, path, models[0])
     with writer() as db:
         if models:
             ph = ",".join("?" * len(models))
@@ -2054,7 +2062,7 @@ def label_stats(focus=None, until="", mode="subject"):
     n = db.execute("SELECT count(DISTINCT image_id) FROM verdicts").fetchone()[0]
     gt = db.execute("SELECT count(*) FROM captions WHERE model IN"
                     " ('gt-opus','gt-human')").fetchone()[0]
-    from . import notpix
+    from . import notpix, suspects
     return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
             "worklist": len(worklist_head(label_focus(focus, until)[0])),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
@@ -2080,9 +2088,13 @@ def label_stats(focus=None, until="", mode="subject"):
             # scans `image_probes`, whose key leads with the image and not the
             # attribute, so the subject ruler would pay it thirty times a minute
             # for a table it never shows.
-            "rejectlike": ([{"k": k, "n": n, "neg": g, "lo": lo, "hi": hi}
+            "rejectlike": ([{"k": f"top {k}", "n": n, "neg": g, "lo": lo, "hi": hi}
                             for k, n, g, lo, hi in notpix.reject_precision(db)]
-                           if mode == "rejectlike" else []),
+                           if mode == "rejectlike" else
+                           # a pilot read per axis:side, not a certification
+                           [{"k": s, "n": n, "neg": g, "lo": lo, "hi": hi}
+                            for s, n, g, lo, hi in suspects.tally(db)]
+                           if mode == "suspects" else []),
             "tags": bench.tag_precision(db),
             "media": [{"medium": m, "n": k} for m, k in db.execute(
                 "SELECT human_medium, count(*) FROM images WHERE human_medium"
@@ -2139,6 +2151,10 @@ function questions(it) {
   // entry 35's deck asks one thing: keep this, or reject it like the one beside it
   if (QMODE === 'rejectlike')
     return it.like ? [{ it: it, kind: 'junk' }] : [];
+  // the suspects deck asks the same, with no reject beside it: the rules it
+  // calibrates never see one either, and a reference image primes the answer
+  if (QMODE === 'suspects')
+    return [{ it: it, kind: 'junk' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QMODE === 'attrs' && it.task && it.task.length) {
@@ -2221,10 +2237,13 @@ const ASK = {
   attr: c => [ASKED[c.attr][0], '', c.attr],
   // the reject it resembles, beside the question: "junk like *that*?" is a
   // judgement a person makes in a glance, "junk?" in the abstract is not
-  junk: c => ['keep this image? &nbsp;<b>no</b> moves it to rejects',
-              '<img class="likeref" alt="" src="' + c.it.like.src + '">',
-              'the manual reject it sits closest to &middot; cos '
-              + c.it.like.cos.toFixed(3)],
+  // A suspects card has no `like`, on purpose (see questions()).
+  junk: c => c.it.like
+    ? ['keep this image? &nbsp;<b>no</b> moves it to rejects',
+       '<img class="likeref" alt="" src="' + c.it.like.src + '">',
+       'the manual reject it sits closest to &middot; cos '
+       + c.it.like.cos.toFixed(3)]
+    : ['keep this image? &nbsp;<b>no</b> moves it to rejects', '', ''],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -2243,6 +2262,9 @@ function render() {
     setShot(null);
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
       ? 'Every candidate has an answer. <code>pad reject-like</code> ranks a fresh set.'
+      : QMODE === 'suspects'
+      ? 'No undrawn cards. <code>pad suspects</code> draws the pilot once '
+        + '<code>emb_iso</code> covers the corpus.'
       : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
@@ -2289,7 +2311,7 @@ function payload(c, ans) {
 const written = c => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? ['tag:' + c.t]
                    : c.kind === 'subject' ? ['gt-human']
-                   : c.kind === 'junk' ? ['reject_like']
+                   : c.kind === 'junk' ? [QMODE === 'suspects' ? 'reject_suspect' : 'reject_like']
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -2374,13 +2396,14 @@ async function tally() {
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
-  $('#tally').innerHTML = (QMODE === 'rejectlike'
+  $('#tally').innerHTML = (QMODE === 'rejectlike' || QMODE === 'suspects'
     // entry 35's yardstick: the fraction rejected inside the top k, its exact
-    // interval, and how much of that k is answered - a partial read says so
-    ? s.rejectlike.map(p => row('top ' + p.k, p.n
+    // interval, and how much of that k is answered - a partial read says so.
+    // The suspects deck sends one row per axis:side in the same shape.
+    ? s.rejectlike.map(p => row(esc(p.k), p.n
         ? (p.neg / p.n).toFixed(3) + ' rejected <span class="sub">['
           + p.lo.toFixed(2) + ', ' + p.hi.toFixed(2) + ']</span>'
-        : 'nothing answered', p.n + ' of ' + p.k + ' answered'))
+        : 'nothing answered', p.n + ' answered'))
     : QMODE === 'notpix'
     ? s.notpix.map(p => row('cutoff ' + p.at.toFixed(3),
         p.prec === null ? '–' : p.prec.toFixed(3) + ' precision', p.neg + '/' + p.n))
@@ -2394,7 +2417,7 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(QMODE === 'rejectlike' ? []
+  ).concat(QMODE === 'rejectlike' || QMODE === 'suspects' ? []
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
@@ -2643,7 +2666,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=members", "recolour members"),
                      ("/label?q=tags", "tags"),
                      ("/label?q=notpix", "is it pixel art?"),
-                     ("/label?q=rejectlike", "like a reject?")))
+                     ("/label?q=rejectlike", "like a reject?"),
+                     ("/label?q=suspects", "reject suspects")))
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in
@@ -2695,7 +2719,7 @@ def label_view(mode="subject", focus="", until=""):
       <button data-act="write">save subject <small>enter</small></button></div>
     <div class="actbar">{rows}</div>
     <div class="sub" id="judged"></div>
-    <details{' open' if mode == "rejectlike" else ''}>
+    <details{' open' if mode in ("rejectlike", "suspects") else ''}>
       <summary>how this queue is scored</summary>
       {'''<p class="hint"><b>Like a reject?</b> Every card is an image
       <code>pad reject-like</code> ranked close to one a person already threw
@@ -2705,6 +2729,12 @@ def label_view(mode="subject", focus="", until=""):
       back. Both answers are kept, so the table reads what fraction of the top
       25, 50 and 100 were junk - the precision of the ranking, which is the
       whole question.</p>''' if mode == "rejectlike" else ''}
+      {'''<p class="hint"><b>Reject suspects.</b> Cards drawn by
+      <code>pad suspects</code> from both tails of the outlier axes, from
+      cosine to a reject, and from the corpus at random - shuffled, and not
+      told which. Would you reject it? <kbd>y</kbd> keeps, <kbd>n</kbd>
+      rejects for real, <kbd>u</kbd> undoes. The table is a pilot read per
+      axis and side; no rule is certified from it.</p>''' if mode == "suspects" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
       and left for no. The class question is answered by its chip

@@ -87,6 +87,29 @@ What stays closed: `copy` and `recolour` are proved predicates (99/99 and 38/38
 hand cards, § 14by); `frame` against `different` cannot be handed to an
 embedding at any n (§ 14bk) and is entry 39's.
 
+## 43. A rule that may reject without asking, certified on its own fire set
+
+* **Status quo** — nothing rejects by rule. A person walked the `/outliers`
+  axis views on 2026-09-11 and rejected ~430 (after byte copies): many on
+  `dom_share`, a lot on `brightness`/`luma_range`, some on `sat_std`,
+  `cast_rg`, `hue_conc`, `edge_density`, `aspect`, `n_colors`, `emb_iso`, a
+  few on `colorfulness`/`noise`, none on `contrast` or `area`. Entry 35's
+  cosine ranking was 0.91 [0.836, 0.958] at its top 100 (§ 14ck).
+* **Improvement** — per-axis cutoffs, a cosine-to-nearest-frozen-reject
+  cutoff, and a logistic over all of them, whichever retires more at the bar.
+  Yardstick: **exact 95% lower bound >= 0.95 on a uniform sample of the rule's
+  fire set** (59/59, or ~90/92), byte copies of a frozen reject excluded.
+  Only then a pipeline filter; until then it retires nothing.
+* **Code ready** — partial: `pad suspects` draws the ~200-card pilot (both
+  tails per axis in rank bands, cosine bands, 20 random) with each card's z,
+  raw and cosine snapshotted into `image_probes`, because a reject loses its
+  `stats` row and vector; `/label?q=suspects` labels it. Not written: the fit
+  and `certify` (a uniform draw from one proposed rule's fire set).
+* **Time** — `emb_iso` recomputed first (~5h on cores 8-19 beside the live
+  pipeline: 257k rows in its first ~55 min, all twelve cores ~94% busy; a
+  standalone chunk had timed 2.3x faster), a reject embed (~20 min), then
+  ~200 pilot cards and ~800 certify cards: two to four rules, not twelve.
+
 ## 39. Can a VLM tell an animation frame from a different sprite?
 
 * **Status quo** — the gate passed, weakly (§ 14cg). qwen3-vl shown both images

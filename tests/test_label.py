@@ -300,3 +300,65 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     assert store.execute("SELECT count(*) FROM verdicts WHERE image_id=2").fetchone()[0] == 0
     browse.label_queue.cache_clear()
     assert [i["id"] for i in browse.label_items(9, mode="rejectlike")] == [7, 3]
+
+
+def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
+        store, monkeypatch):
+    """A suspects answer is a `reject_suspect` verdict, a reject really retires,
+    the tally reads per axis:side, and entry 35's rows are untouched."""
+    import json
+
+    from pad import suspects
+
+    card = lambda s: json.dumps({"stratum": s})
+    store.executemany("INSERT INTO image_probes VALUES (?, ?, ?, ?, 'siglip2', 0)",
+                      [(1, "reject_suspect", card("dom_share:high:0"), 2),
+                       (2, "reject_suspect", card("dom_share:high:1"), 1),
+                       (3, "reject_suspect", card("random"), 3),
+                       (3, "reject_like", "/rej/a.png", 0.9)])
+    store.commit()
+    browse.label_queue.cache_clear()
+    assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [2, 1, 3]
+
+    gone = []
+    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i))
+    browse.label_save({"id": 2, "mode": "suspects", "keep": False})
+    browse.label_save({"id": 1, "mode": "suspects", "keep": True})
+    assert gone == [2]
+    assert set(map(tuple, store.execute("SELECT image_id, model, ok FROM verdicts"))) == {
+        (2, "reject_suspect", 0), (1, "reject_suspect", 1)}
+    assert [r[:3] for r in suspects.tally(store)] == [("dom_share:high", 2, 1)]
+    assert browse.label_undo(1, ["reject_suspect"], None) == 1
+    assert store.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 1
+    assert store.execute("SELECT count(*) FROM image_probes WHERE attr='reject_like'"
+                         ).fetchone()[0] == 1
+
+
+def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
+        store, monkeypatch):
+    import json
+
+    import numpy as np
+
+    from pad import outliers, suspects
+
+    store.execute("UPDATE images SET sha256 = 'rejected' WHERE id = 3")
+    store.commit()
+    monkeypatch.setattr(suspects, "WEIGHT", {"dom_share": 1})
+    monkeypatch.setattr(suspects, "COS_CARDS", 1)
+    monkeypatch.setattr(suspects, "RANDOM_CARDS", 1)
+    monkeypatch.setattr(suspects, "freeze", lambda db: (["/rej/r.png"], {"rejected"}, None))
+    monkeypatch.setattr(suspects, "nearest", lambda db, refs: {
+        1: (0.9, "/rej/r.png"), 2: (0.5, "/rej/r.png"), 3: (0.99, "/rej/r.png")})
+    # 1 is far above the median, 2 far below, 3 furthest of all but a byte copy
+    z = np.array([[5.0], [-3.0], [6.0]])
+    monkeypatch.setattr(outliers, "scores", lambda db: (
+        np.array([1, 2, 3]), None, z, ["dom_share"], z / 10))
+
+    assert suspects.draw(store) == 2
+    cards = {r[0]: json.loads(r[1]) for r in store.execute(
+        "SELECT image_id, value FROM image_probes WHERE attr = 'reject_suspect'")}
+    assert {i: c["stratum"] for i, c in cards.items()} == {
+        1: "dom_share:high:0", 2: "dom_share:low:0"}
+    assert cards[1]["z"] == {"dom_share": 5.0} and cards[1]["cos"] == 0.9
+    assert suspects.draw(store) == 0, "a second draw re-asks nothing"

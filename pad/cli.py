@@ -956,6 +956,26 @@ def cmd_rejectlike(db, args):
           "pad browse at /label?q=rejectlike (keep or reject, closest first)")
 
 
+def add_suspects(p):
+    p.add_argument("--seed", type=int, default=0, help="the pilot draw's random seed")
+
+
+def cmd_suspects(db, args):
+    """Draw the reject_suspects pilot deck: tails, cosine to a reject, and random."""
+    from . import suspects
+
+    print(f"{suspects.draw(db, args.seed):,} cards added; label them in pad browse "
+          "at /label?q=suspects")
+    # realised, not planned: an image in two strata counts once, so a cell
+    # can come out thinner than its WEIGHT
+    for s, n in db.execute(
+            "SELECT json_extract(value, '$.stratum'), count(*) FROM image_probes"
+            " WHERE attr = ? GROUP BY 1 ORDER BY 1", (suspects.ATTR,)):
+        print(f"  {s:<24} {n} cards")
+    for s, n, neg, lo, hi in suspects.tally(db):
+        print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
+
+
 def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
@@ -1012,6 +1032,7 @@ COMMANDS = {
     "group":    (cmd_group, add_group),
     "notpix":   (cmd_notpix, add_notpix),
     "reject-like": (cmd_rejectlike, add_rejectlike),
+    "suspects": (cmd_suspects, add_suspects),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),
