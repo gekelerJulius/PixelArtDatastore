@@ -783,7 +783,23 @@ model fires, none of which its fit had seen - the rule's own precision:
 | v3 | 414 | 0.9271 | 0.9786 | 98/100 | 0.9296 | 0.9384 |
 | v4 | 554 | 0.9493 | 0.9807 | **99/100** | 0.9455 | 0.9534 |
 | v5 | 694 | 0.9358 | 0.9813 | **99/100** | 0.9455 | 0.9534 |
-| v6 | 978 | 0.9346 | 0.9850 | 150 cards, open | | |
+| v6 | 978 | 0.9346 | 0.9850 | **149/150** | **0.9634** | 0.9704 |
+| v7 | 1,168 | 0.948 | 0.9861 | 150 cards, open | | |
+
+**v6 is the first rule to clear a first look**, at the 150-card band that made
+it possible; its second, independent 150 cards (`certify:v6`, fire set 5,365)
+are open. Nothing retires on one look.
+
+**The ruler is a person pressing a key, and they put their slip rate at one or
+two per 150 cards.** Symmetric slips pull any measured rate toward 0.5, so they
+*understate* a precision above it: at 1% the 149/150 band is really 0.9729 and
+not 0.9634, and one slip in 150 is the single most likely outcome of a perfect
+rule at that rate (a clean 150 has probability 0.22). The bound is therefore
+read as it stands - the person's call on 2026-09-12, and the conservative one.
+What it does not cover is a *lopsided* hand (reject easier to hit than keep),
+which would inflate the reading instead; measuring that needs repeat cards
+planted in a deck under a second verdict model, and was declined as not worth
+the cards.
 
 **Nothing has passed, and 100 cards cannot pass at the precision they read.**
 The bar is the two-sided lower bound (as `dupes.low` reads one): 72/72 clean,
