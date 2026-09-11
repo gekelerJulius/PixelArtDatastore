@@ -400,7 +400,7 @@ def _fires(rule, card):
     return bool(np.all(rule(card["z"], raw, card["cos"])))
 
 
-def certify(db, name, n=92, seed=0):
+def certify(db, name, n=TOP_CARDS, seed=0):
     """Add up to n cards drawn uniformly from where rule `name` fires.
 
     Returns (fire set size, cards added). The cohort is its own attr,
@@ -438,7 +438,7 @@ def certify(db, name, n=92, seed=0):
     gone = {i: v for i, v in db.execute(
         "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
         " AND image_id NOT IN (SELECT id FROM images)", (ATTR,))
-        if _fires(pred, json.loads(v))}
+        if fired(json.loads(v))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
     now = time.time()
@@ -478,5 +478,9 @@ def tally(db):
     out = []
     for s, oks in by.items():
         lo, hi = binomtest(oks.count(0), len(oks)).proportion_ci()
-        out.append((s, len(oks), oks.count(0), float(lo), float(hi)))
+        # the label is read in a table cell, and a group cohort's is a
+        # submission url: 32 characters of shared prefix before the one word
+        # that differs
+        out.append((s.replace("https://opengameart.org/content/", "oga/"),
+                    len(oks), oks.count(0), float(lo), float(hi)))
     return sorted(out, key=lambda r: -r[2] / r[1])

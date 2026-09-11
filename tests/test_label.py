@@ -404,3 +404,37 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     store.execute("INSERT INTO verdicts VALUES (1, 'reject_suspect', 1, 0)")
     rows = [r[:3] for r in suspects.tally(store)]
     assert ("certify:dom", 2, 1) in rows and ("certify:dom fresh", 1, 0) in rows
+
+
+def test_a_group_certifies_like_a_rule_including_the_cards_it_retired(store, monkeypatch):
+    """`--certify group:<url>` has no predicate over (z, raw, cos): the fire set
+    is a column - live images by their submission, and the snapshot's own
+    `group` for a card the deck has since retired. The retired half had no test
+    and was broken on its first real use."""
+    import json
+
+    import numpy as np
+
+    from pad import outliers, suspects
+
+    url = "https://opengameart.org/content/pack"
+    store.execute("UPDATE images SET meta = ?", (json.dumps({"url": url}),))
+    store.execute("UPDATE images SET sha256 = 'rejected' WHERE id = 3")   # a byte copy
+    store.execute("INSERT INTO image_probes VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
+                  (json.dumps({"group": url, "cos": 0.8, "stratum": "v1:top",
+                               "z": {"dom_share": 7.0}, "raw": {"dom_share": None}}),))
+    store.execute("INSERT INTO verdicts VALUES (99, 'reject_suspect', 0, 0)")
+    store.commit()
+    monkeypatch.setattr(suspects, "WEIGHT", {"dom_share": 1})
+    monkeypatch.setattr(suspects, "freeze", lambda db: (["/rej/r.png"], {"rejected"}, None))
+    monkeypatch.setattr(suspects, "nearest", lambda db, refs, ids: {
+        1: (0.9, "/rej/r.png"), 2: (0.5, "/rej/r.png"), 3: (0.99, "/rej/r.png")})
+    z = np.array([[5.0], [-3.0], [6.0]])
+    monkeypatch.setattr(outliers, "scores", lambda db: (
+        np.array([1, 2, 3]), None, z, ["dom_share"], z / 10))
+
+    # 1 and 2 are live in the group, 99 is retired from it, 3 is a byte copy
+    assert suspects.certify(store, f"group:{url}", n=5) == (3, 3)
+    assert suspects.certify(store, f"group:{url}", n=5) == (3, 0), "a top-up re-asks nothing"
+    # the tally trims the submission prefix: the label is read in a table cell
+    assert ("certify:group:oga/pack", 1, 1) in [r[:3] for r in suspects.tally(store)]

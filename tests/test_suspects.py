@@ -1,4 +1,7 @@
-"""A round's rule reads its frozen numbers exactly as the fitted pipeline did."""
+"""A round's rule reads its frozen numbers exactly as the fitted pipeline did,
+and a group certifies like any other rule."""
+import json
+
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
