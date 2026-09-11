@@ -3,13 +3,13 @@
 Two candidates, both derived from raw numbers the cards already snapshot, so
 this costs no pixel pass at all:
 
-  opaque_area  log(width*height*(1 - alpha_ratio)) - the size of the *drawing*,
+  opaque_area  log10(width*height*(1 - alpha_ratio)) - the size of the *drawing*,
                not of the canvas. `area` is log-scaled and `alpha_ratio` is
                linear, so a linear model over the two cannot represent this:
                0.99 -> 0.999 alpha is ten times less sprite and 0.009 of the
                feature v8 sees, which is what alpha_ratio's near-dead +0.086
                looks like from the inside.
-  colors_per_px  log(n_colors) - log(opaque area). Anti-aliasing's signature is
+  colors_per_px  log10(n_colors) - opaque_area. Anti-aliasing's signature is
                many colours for the size of the subject; n_colors alone
                confounds that with a rich palette.
 
@@ -53,8 +53,8 @@ def cards(db):
 def derived(raw):
     """The two candidate columns from raw area/alpha_ratio/n_colors."""
     # alpha_ratio reaches 1.0 (a fully transparent file), so clamp before the log
-    opaque = np.log(np.maximum(raw["area"] * (1 - raw["alpha_ratio"]), 1.0))
-    return np.column_stack([opaque, np.log(np.maximum(raw["n_colors"], 1.0)) - opaque])
+    opaque = np.log10(np.maximum(raw["area"] * (1 - raw["alpha_ratio"]), 1.0))
+    return np.column_stack([opaque, np.log10(np.maximum(raw["n_colors"], 1.0)) - opaque])
 
 
 def oof(X, y, repeats=REPEATS):

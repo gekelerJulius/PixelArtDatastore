@@ -433,7 +433,16 @@ def next_round(db):
 def _fires(rule, card):
     """Does `rule` fire on one snapshotted card?"""
     raw = {k: np.nan if x is None else x for k, x in card["raw"].items()}
-    return bool(np.all(rule(card["z"], raw, card["cos"])))
+    z = card["z"]
+    if DERIVED not in z and raw.get("area") is not None:
+        # `fit` recomputes DERIVED from raw for the same reason: every card
+        # drawn before the feature existed has area and alpha_ratio but no
+        # opaque_area, and `certify` re-reads exactly those snapshots to
+        # recover the rejects it has since retired. Without this a model whose
+        # names include DERIVED raises KeyError there - unattended, in a
+        # gpu-job subprocess whose output goes to DEVNULL.
+        z = {**z, DERIVED: float(_opaque(raw["area"], raw["alpha_ratio"]))}
+    return bool(np.all(rule(z, raw, card["cos"])))
 
 
 def certify(db, name, n=TOP_CARDS, seed=0):

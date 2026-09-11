@@ -32,6 +32,25 @@ def test_fit_and_corpus_agree_on_one_image():
     assert card == matrix
 
 
+def test_a_derived_model_fires_on_a_card_drawn_before_the_feature(monkeypatch):
+    """`certify` re-reads pre-feature snapshots to recover its retired rejects.
+
+    Those cards have area and alpha_ratio in `raw` but no opaque_area in `z`,
+    so a model whose names include it used to raise KeyError here - in a
+    gpu-job subprocess with no visible output.
+    """
+    m = {"names": ["area", suspects.DERIVED, "cos"], "mean": [0.0, 0.0, 0.0],
+         "scale": [1.0, 1.0, 1.0], "coef": [0.0, 1.0, 0.0], "b": 0.0, "t": 0.5}
+    pred = lambda z, raw, cos: suspects.score(m, z, cos) >= m["t"]   # noqa: E731
+    old = {"z": {"area": 1.0}, "raw": {"area": 10_000.0, "alpha_ratio": 0.0}, "cos": 0.9}
+    assert suspects._fires(pred, old) is True                 # log10(10000) = 4 > 0
+    # b = 0 and coef 1.0, so opaque_area = 0 lands the logit exactly on the cut
+    # and `>=` fires: pick a point off the boundary for the negative case.
+    m["b"] = -1.0
+    tiny = {"z": {"area": 1.0}, "raw": {"area": 4.0, "alpha_ratio": 0.75}, "cos": 0.9}
+    assert suspects._fires(pred, tiny) is False               # one opaque pixel: log10 = 0
+
+
 def _stub(monkeypatch, names, raw):
     """outliers.scores over two images with the given axes."""
     from pad import outliers
