@@ -109,15 +109,17 @@ embedding at any n (§ 14bk) and is entry 39's.
   --certify RULE --n 92` draws a uniform cohort from where
   `suspects.RULES[RULE]` fires (own attr, so pilot cards join it; the pilot's
   retired rejects re-read from their snapshots) into the same queue, and the
-  deck's tally reads `certify:RULE` with its exact interval. Not written: the
-  fit that proposes `RULES` - it waits on the pilot's answers and realised
-  stratum counts. Drawn 2026-09-11 22:31: **138 cards** against 1,249 frozen
-  `manual_review` rejects (`emb_iso` at 98.0% of `stats`). Not the 200
-  ceiling because nine axis-sides drew no card at all (every low side but
-  `brightness`, `aspect`, `cast_rg`; `luma_range` high - empty or tiny tails
-  past `MILD`, not yet counted) and overlaps took
-  `brightness:low:2`, `noise:high:1` and one `cos:high:0` card. Next: label
-  the deck, then write the fit.
+  deck's tally reads `certify:RULE` with its exact interval. Drawn 2026-09-11
+  22:31: **138 cards** against 1,249 frozen `manual_review` rejects, all
+  answered. The fit is `probes/suspects_fit.py` (§ 14cl): no single axis and
+  no cosine cutoff can pass (rejectlike's cos >= 0.9995 band is 0.937
+  [0.884, 0.971]; raw `dom_share` = 1 is 14/17), and a logistic over all z plus
+  cos beats the best axis held out by +0.042 AUC [+0.019, +0.060]. Its
+  candidates: `>= 0.9` fires on 38,135 (deck 18/18, 9 known keeps), `>= 0.95`
+  on 14,536 (14/14, 8 keeps). Not written: the chosen threshold as a
+  `RULES` entry with its coefficients frozen, then `--certify`. **Open:** the
+  tally reads the two-sided interval's low end (72/72 clean to pass), the
+  59/59 above is one-sided - the person's call which bar is meant.
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify

@@ -152,6 +152,7 @@ re-embed and it moved 0.0004.
 | 14bw / 14bx | 15,623 cells cut from pixels that no longer existed; re-cut, 0 stale cells left |
 | 14cf | **The reject-like ranking on repaired vectors: 40 of its top 100 are byte-identical copies of a manual reject** |
 | 14ck | **A person rejected 91 of the reject-like top 100 [0.836, 0.958]** |
+| 14cl | **No single signal reaches the reject bar; a logistic ranks better than any one axis, held out** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 
