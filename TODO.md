@@ -111,9 +111,9 @@ embedding at any n (§ 14bk) and is entry 39's.
   fit that proposes `RULES` - it waits on the pilot's answers and realised
   stratum counts. Next: once `emb_iso` is done, `pad suspects` (it freezes the
   rejects then, so every outlier-page reject up to that moment is a reference).
-* **Time** — `emb_iso` recomputed first (~5h on cores 8-19 beside the live
-  pipeline: 257k rows in its first ~55 min, all twelve cores ~94% busy; a
-  standalone chunk had timed 2.3x faster), a reject embed (~20 min), then
+* **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
+  pipeline: 359,424 rows in its first 34 min, 177 rows/s against 182 timed
+  standalone; started 17:25 on 2026-09-11), a reject embed (~20 min), then
   ~200 pilot cards and ~800 certify cards: two to four rules, not twelve.
 
 ## 39. Can a VLM tell an animation frame from a different sprite?

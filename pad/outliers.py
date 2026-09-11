@@ -254,8 +254,8 @@ def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
         db.executemany(f"UPDATE stats SET {column}=? WHERE image_id=?",
                        [(float(1 - b), int(a)) for a, b in zip(ids[i:i + chunk], near)])
         db.commit()
-        # ~5h on the E-cores beside the pipeline, 1.39M rows on 2026-09-11:
-        # silent, it is a lock wait from outside
+        # 2.2h on the E-cores beside the pipeline (177 rows/s, 1.39M rows on
+        # 2026-09-11): silent, it is a lock wait from outside
         if i // chunk % 50 == 0:
             print(f"  {column}: {i + chunk:,}/{len(ids):,}", flush=True)
     return len(ids)
