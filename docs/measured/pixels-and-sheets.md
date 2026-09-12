@@ -1272,5 +1272,57 @@ ever carried one. All 17 frozen scalar rules replay **bit-for-bit identical**
 under the new slicing, asserted rather than assumed (`tests/test_suspects_vector.py`),
 because those models decide what `retire_fires` acts on.
 
+**7. The corpus pass is a query-shape problem, not a matmul.** v18's first run
+scored 1,339,512 images at **862 rows/s - 34 minutes**, which is absurd for what
+is one matvec per row. Measured on 20,000 live ids:
+
+| fetch | time | rate |
+|---|---|---|
+| `vectors()`, `IN (...)` chunks, both tables | 23.20s | 862 rows/s |
+| `IN (...)` chunks, `emb_image` only | 23.19s | 862 rows/s |
+| range scan, the `dupes.vectors` form | **1.07s** | **18,620 rows/s** |
+
+**21.6x, and none of it is the second table** - `emb_retired` costs 0.01s of
+23.20s, so the guess that it was half the cost was wrong. It is entirely the
+`IN (...)` form against a vec0 table, the same shape CLAUDE.md records at 0.57s
+against 10.0s.
+
+**But it is a property of the *ids*, not of the query**, and the first two
+attempts at this fix both got the condition wrong. Those 20,000 ids were
+consecutive. On 5,000 ids drawn with `ORDER BY random()` the range scan is
+**39.1s against the IN form's 7.1s - 5.5x the wrong way**, because a scattered
+`BETWEEN lo AND hi` spans the whole table and reads 1.4M rows to keep 5,000. So
+a guard went in at `span < 4n` - and gave most of the win away, because corpus
+chunks are not as dense as assumed. Live ids run to 3,106,442 for 1,402,218
+images, and the early range is heavily retired:
+
+| chunk of 20,000 sorted ids | span | range scan | `IN (...)` | |
+|---|---|---|---|---|
+| at 0 | 109,497 | 1.10s | 22.93s | **20.9x** |
+| at 400,000 | 23,352 | 1.05s | 23.64s | **22.4x** |
+| at 1,000,000 | 27,286 | 1.04s | 24.73s | **23.8x** |
+
+The scan reads the span at ~100,000 rows/s; the IN form manages ~870 ids/s. So
+the scan wins until the span is ~115x the chunk, and a `4n` cutoff was rejecting
+chunk@0 at 109,497 while it was still 20.9x faster. The guard is now `span <
+40n`, measured rather than guessed, and it still sends the scattered caller
+(620x) to the IN form. v18 itself paid the full 34 minutes. Re-timed end to end
+after the fix: **124.1s for 1,339,512 rows = 10,790 rows/s**, so the pass is two
+minutes rather than 34. That is below the 18,620 rows/s fetch rate because the
+pass also does the matvec and discards what the scan over-reads, which is the
+right trade at 12.5x.
+
+**8. The frozen threshold is not saturated, though it prints as if it were.**
+v18 froze at `t = 0.9999999999637941`, which a `:.6f` print renders `1.000000` -
+and a rule of `s >= 1.0` would be one that cannot order the set it fires on.
+It is not that: only **310** of 1,339,512 rows reach exactly 1.0, ranks 5,000 and
+5,001 differ in the 13th decimal (…637941 against …637801), and recomputing the
+whole corpus after the round reproduces `s >= t` as exactly **5,000** images,
+`fresh` included. The vector model is far sharper than the scalar one - 70,784
+rows above 0.999999 - so the scores bunch near 1 without tying. The margin at the
+cut is ~1.4e-14, which is float64 noise away from a tie: worth knowing if a
+frozen rule is ever replayed under a different BLAS, though `certify` and
+`_eligible` recompute on the machine that froze it.
+
 Nothing was retired for this. The bar stays entry 43's two looks at lb >= 0.95.
 Produced by `probes/suspects_embed.py` and `probes/suspects_band.py`.

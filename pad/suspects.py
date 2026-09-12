@@ -539,14 +539,44 @@ def score_all(db, m, ids, z, names, cos, mask, chunk=20_000):
     w, c = _linear(m)
     x = np.column_stack([zz[n] for n in m["names"][:-1]] + [cos[rows]])
     t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"] + c
-    for k in range(0, len(rows), chunk):
-        part = rows[k:k + chunk]
-        vec = vectors(db, [int(ids[r]) for r in part])
-        got = [(j, vec[int(ids[r])]) for j, r in enumerate(part) if int(ids[r]) in vec]
+    # A range scan, not `vectors()`: 20,000 vectors take 1.07s this way against
+    # 23.20s through the `IN (...)` form, and `emb_retired` accounts for 0.01s
+    # of that - the whole 21.6x is the query shape, which is the same trap
+    # CLAUDE.md already records on these tables at 0.57s against 10.0s (§ 14cr).
+    # v18 paid 862 rows/s for its corpus pass, which is 34 minutes a round;
+    # re-timed end to end after this, 1,339,512 rows in 124.1s = 10,790 rows/s,
+    # so two minutes. The pass rate is below the fetch rate because it also does
+    # the matvec and drops what the scan over-reads. `vectors()` keeps the IN
+    # form for its own callers, which ask for a few thousand scattered ids
+    # rather than most of the table.
+    #
+    # Chunked by ascending image_id so each range covers about `chunk` rows
+    # whatever order `_features` returned; `q` indexes back into `rows` and `t`,
+    # so nothing depends on that order. Only `emb_image` is read: `mask` comes
+    # from `ok`, which is live images, and a retired one is not among them.
+    pos = np.argsort(ids[rows])
+    for k in range(0, len(pos), chunk):
+        want = {int(ids[rows[q]]): q for q in pos[k:k + chunk]}
+        lo, hi = min(want), max(want)
+        # Dense in id space, and the cutoff is measured rather than guessed: the
+        # range scan reads the whole span at ~100,000 rows/s (109,497 in 1.10s)
+        # while the IN form manages ~870 ids/s (20,000 in 22.93s), so the scan
+        # wins until the span is ~115x the chunk. 40x keeps that with margin.
+        # A first attempt used 4x and gave most of the win away - corpus chunks
+        # span 23,000-109,000 ids for 20,000 rows, because the early id range is
+        # heavily retired, and all three measured 20.9-23.8x in the scan's
+        # favour. The guard is for the scattered caller, where 5,000 random ids
+        # span the whole 3.1M table (620x) and the scan loses 39.1s to 7.1s.
+        if hi - lo < 40 * len(want):
+            got = [(want[i], np.frombuffer(e, np.float32)) for i, e in db.execute(
+                "SELECT image_id, embedding FROM emb_image WHERE image_id BETWEEN ? AND ?"
+                " ORDER BY image_id", (lo, hi)) if i in want]
+        else:
+            got = [(want[i], v) for i, v in vectors(db, list(want)).items()]
         if got:
-            j = np.array([a for a, _ in got])
-            s[part[j]] = 1 / (1 + np.exp(-(t[k + j] + np.stack([v for _, v in got]) @ w[ns:])))
-        print(f"\r  scored {min(k + chunk, len(rows)):,}/{len(rows):,}", end="", flush=True)
+            q = np.array([a for a, _ in got])
+            s[rows[q]] = 1 / (1 + np.exp(-(t[q] + np.stack([v for _, v in got]) @ w[ns:])))
+        print(f"\r  scored {min(k + chunk, len(pos)):,}/{len(pos):,}", end="", flush=True)
     print()
     return s
 

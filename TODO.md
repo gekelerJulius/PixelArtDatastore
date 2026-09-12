@@ -88,13 +88,15 @@ booked pass):
   change: five of seven bins sat above rank 100,000 and came back 40/40 reject
   every round from v9 to v17, while the uniform stratum puts the crossover at
   corpus rank ~560,000-840,000.
-* **Improvement** — deal v18 and take it through both looks. Yardstick, in
-  order: (1) **the fire set at equal certified precision, against v17's 5,000**,
-  which is the only number that says whether § 14co's 0.83% of the rejectable
-  corpus moves. § 14cr records the prediction in advance: point-estimate
-  precision is 100% to the top 5% = **70,113 images**, so a materially deeper
-  certified cut is the pass condition and anything near 5,000 is the prediction
-  failing. (2) entry 43's bar is unchanged - two looks at lb >= 0.95 - because a
+* **Improvement** — v18 is dealt (410 cards, 2026-09-12); take it through both
+  looks. Yardstick, in order: (1) **`v18:top`'s certified precision at the same
+  5,000**, against v17's. Note what this cannot be: `TOP_FIRE` is a fixed *size*,
+  so v18 fires on exactly 5,000 by construction and the fire *count* is not a
+  result - an earlier draft of this entry had it as the yardstick and was wrong.
+  The deeper cut § 14cr predicts (point-estimate 100% precision to the top 5% =
+  **70,113 images**) is a separate experiment: it needs `TOP_FIRE` raised and a
+  re-freeze, which is only worth doing once v18:top clears the bar with room.
+  (2) entry 43's bar is unchanged - two looks at lb >= 0.95 - because a
   better ranking changes what is worth asking about and never the bar. Sub-item,
   an hour on data in hand: the concat margin is measured under one shared `C`
   across 1,174 columns, which lands at the vector's 0.001 and so penalises 22
