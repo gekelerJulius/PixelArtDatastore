@@ -430,14 +430,19 @@ def next_round(db):
         fresh = ok & ~np.isin(ids, list(seen))
         fire = np.flatnonzero(fresh & (s >= m["t"]))
         m["fires"] = len(fire)
-        (MODELS / f"{name}.json").write_text(json.dumps(m))
-        rng = np.random.default_rng(len(done) + 1)
-        picks = {}
         # Fresh rows in score order: the bins index into this, so a bin is a
         # rank decade of what nobody has answered rather than of the corpus.
         ranked = order[fresh[order]]
+        # Frozen *with* the model, and above the write for that reason: N_b is
+        # the weight a bin's precision carries in sum(N_b * p_b), which is the
+        # corpus recall in absolute images, and the pool it was clamped to is
+        # long gone by the time that sum is read. v9 was dealt with this
+        # assignment below the write and has no `bins` key at all.
         m["bins"] = [[a, len(ranked) if b is None else min(b, len(ranked))]
                      for a, b in zip(RANK_BINS, RANK_BINS[1:]) if a < len(ranked)]
+        (MODELS / f"{name}.json").write_text(json.dumps(m))
+        rng = np.random.default_rng(len(done) + 1)
+        picks = {}
         strata = [(f"{name}:top", fire, TOP_CARDS)]
         # `:top` first and setdefault keeps it: it is the rule's certification
         # row and the two-pass protocol reads it by that name, so the bins that
