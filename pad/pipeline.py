@@ -384,9 +384,14 @@ STAGES = [
     # cheap: one text-tower load, then a dot product per image against vectors
     # embed-image has already computed. Sits right behind it so a fresh scrape
     # is ranked for not-pixel-art review as soon as it is embedded.
+    # `IN images` because `notpix.run` has it: 251 `emb_image` rows whose image
+    # is gone (ids 2678243-2678498, no `emb_retired` copy) pended here and ran
+    # 0 rows every 3s from 18:14 to 23:39 on 2026-09-12, while 310k caption
+    # rows waited below. Same 1.3s probe either way.
     ("notpix", GPU,
      "SELECT image_id FROM emb_image WHERE image_id NOT IN"
-     " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)",
+     " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)"
+     " AND image_id IN (SELECT id FROM images)",
      _notpix),
     ("caption-florence2", GPU,
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
@@ -540,6 +545,7 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
         for (name, st_lane, sql, runner) in stages:
             want = max(threshold, BATCH_FLOOR.get(name, 0)) if threshold > 1 \
                 else threshold
+            memo = name in _has_work
             if _at_least(db, sql, want, name):
                 _evict_llm(st_lane, name)
                 try:
@@ -547,6 +553,15 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
                     # a full chunk proves the backlog outlives this one; anything
                     # less means re-ask next time, so the tail still reaches idle
                     _has_work.add(name) if done >= chunk else _has_work.discard(name)
+                    if not done and not memo:
+                        # The query was just asked and said pending, and the
+                        # runner took nothing: the two disagree. Returning here
+                        # re-picked `notpix` every 3s for five hours and starved
+                        # every stage below it. Carry on down the list, and say
+                        # so as an error - "idle" would let `lanes` end the run.
+                        # A 0 from a `_has_work` memo is only a drained backlog.
+                        err = f"error {name}: pending by its query, but ran 0 rows"
+                        continue
                     return name, done
                 except Exception as e:
                     # an overnight run must survive one bad chunk: a CUDA OOM, a

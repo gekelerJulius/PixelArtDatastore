@@ -67,6 +67,24 @@ def test_trickle_does_not_preempt_a_backlog(sched):
     assert step(d, chunk=256, skip_if_busy=False)[0] == "cheap", seen
 
 
+def test_a_stage_that_pends_but_runs_nothing_does_not_starve_the_ones_below(sched):
+    """`notpix` pended 251 orphan vectors its runner never takes, and step()
+    returned its 0 every 3s for five hours while caption waited (2026-09-12)."""
+    d, stages, seen, add = sched
+    add(MIN_BATCH, cleaned=False)   # the cheap stage's query says it has work...
+    add(500, cleaned=True)
+    stages[0] = ("cheap", CPU, CHEAP_SQL, lambda db, n: 0)   # ...its runner disagrees
+    assert step(d, chunk=256, skip_if_busy=False) == ("dear", 256), seen
+
+    d.execute("INSERT INTO stats (image_id) SELECT id FROM images")
+    d.commit()
+    pipeline._has_work.clear()
+    pipeline._empty.clear()
+    got = step(d, chunk=256, skip_if_busy=False)
+    # sleeps in loop() rather than spinning, and is not "idle", which would end `lanes`
+    assert got is not None and got[0].startswith("error cheap"), got
+
+
 def test_an_empty_stage_is_probed_once_and_a_short_one_still_drains(sched):
     """The negative memo is the expensive half - an empty stage cannot answer
     from an index, so it walks the corpus to say "none" (5.8s of the GPU lane's
@@ -141,9 +159,9 @@ def test_a_swap_heavy_stage_waits_for_a_real_batch(monkeypatch):
     """align is fed by the stage below it, and each alternation costs a model
     swap. A trickle over MIN_BATCH must not preempt; a real backlog must."""
     ran = []
-    stages = [("align", pipeline.GPU, "SELECT 1", lambda db, n: (ran.append("align"), 0)[1]),
+    stages = [("align", pipeline.GPU, "SELECT 1", lambda db, n: (ran.append("align"), 1)[1]),
               ("artist-focus", pipeline.GPU, "SELECT 1",
-               lambda db, n: (ran.append("focus"), 0)[1])]
+               lambda db, n: (ran.append("focus"), 1)[1])]
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     pending = {"align": 100, "artist-focus": 5000}
@@ -163,9 +181,9 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     for the model they are about to ask for again."""
     ran = []
     stages = [("embed-image", pipeline.GPU, "SELECT 1",
-               lambda db, n: (ran.append("embed"), 0)[1]),
+               lambda db, n: (ran.append("embed"), 1)[1]),
               ("artist-focus", pipeline.GPU, "SELECT 1",
-               lambda db, n: (ran.append("focus"), 0)[1])]
+               lambda db, n: (ran.append("focus"), 1)[1])]
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
