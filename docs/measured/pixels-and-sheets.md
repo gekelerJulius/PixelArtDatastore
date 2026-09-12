@@ -1514,3 +1514,27 @@ cards), gbm 0.955 against 0.953 without, MLP 0.944 against 0.944. The paired
 intervals above are about +-0.011 AUC wide, so an effect below ~0.01 is
 invisible to 974 uniform cards: the claim is "not worth a 1.9h pass at this
 label count", not "no information".
+
+**What follows, and why in this order** (TODO entries 46-49). Two embedders as
+different as SigLIP2 and DINOv3 plateau at the same AUC, which points away from
+model capacity and towards two other ceilings: how consistently a person
+answers a borderline card, and pixel detail a 384px resize discards. So the
+cheap ceiling is measured before the expensive model is built:
+
+* **46 - the head.** Swap the logistic for gradient boosting in the round loop.
+  Every round and every tier reads its ranking, so it lifts everything else.
+* **47 - self-agreement.** Re-deal ~200 answered cards blind. If a person
+  disagrees with themself on 10% of borderline cards, no model beats that and
+  the 2% train tier has to be reached by *holding* the borderline, not by
+  classifying it.
+* **48 - style loss.** The `style` facet is filled on ~5k images, so it cannot
+  say whether a style vanishes. The owner's proposal is the neighbourhood: if
+  the good images a tier drops are near each other and their whole neighbourhood
+  goes, that is a style lost, not scattered noise. Made concrete as ~1,000
+  k-means clusters over the SigLIP2 vectors, each cluster's share reaching the
+  train tier, and cards dealt from the clusters that empty out - a cluster of
+  photos *should* empty; a cluster the person would keep is the loss. SigLIP2
+  groups by content more than rendering, which is the known weakness of the
+  proxy.
+* **49 - a fine-tuned image model**, only if 46-47 leave a gap between the head
+  and the person's own agreement.

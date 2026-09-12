@@ -75,6 +75,44 @@ booked pass):
 
 # Runs without the card
 
+## 47. How often does a person agree with their own answer?
+
+* **Status quo** — no suspects card has ever been answered twice, so the
+  ceiling every model here is chasing is unknown. Two embedders as different as
+  SigLIP2 and DINOv3-L plateau at the same head AUC (0.953 / 0.955, § 14cu),
+  which is what a label-noise ceiling would look like. `verdicts` is keyed
+  `(image_id, model)`, so a second answer under the same model *overwrites* the
+  first.
+* **Improvement** — re-deal ~200 already-answered cards blind: ~100 uniform
+  cards and ~100 from where the fit scores 0.4-0.6, answered under their own
+  model name (e.g. `reject_suspect:again`). Yardstick: self-agreement with an
+  exact interval, on each half separately. It decides how 46 and 49 are judged
+  (no head beats the person), and whether the train tier's 2% cap is reached by
+  classifying the borderline or by *holding* it.
+* **Code ready** — no: a draw that picks answered cards, and a save path that
+  writes the second answer under the other model rather than over the first.
+* **Time** — ~2h of code, ~15 minutes of labelling. No card.
+
+## 46. Swap the suspects head for gradient boosting
+
+* **Status quo** — every round fits `StandardScaler` + `LogisticRegression`;
+  `_freeze` stores it as plain numbers and `score_all` scores the corpus as a
+  chunked matvec, so both assume a linear model. On uniform cards it scores AUC
+  0.932, log loss 0.516, and is nearly binary: rejecting the top 50% still
+  leaves 5.1% bad and loses 15.6% of good images (§ 14cu).
+* **Improvement** — `HistGradientBoostingClassifier` on the same features:
+  +0.021 AUC [+0.010, +0.032] paired, log loss 0.326 (§ 14cu,
+  `probes/suspects_heads.py`). Yardstick: that probe's paired AUC and log loss
+  on the uniform cards, then the next rounds' `:top` lb and `:keep` clean share.
+  Every round, every tier and entry 48 read this ranking.
+* **Code ready** — partial: the head exists in the probe. The round loop needs
+  a persisted non-linear model (`_freeze`'s plain numbers were chosen so old
+  rules replay after sklearn upgrades - a pickled booster does not, so pin the
+  version beside the file or keep v1..v23 on the linear path), and
+  `score_all` needs a chunked `predict_proba`. Its corpus rate is unmeasured:
+  time 100k rows before booking the pass.
+* **Time** — ~half a day. CPU only.
+
 ## 45. Take the combined rule's round loop to certification
 
 * **Status quo** — **v17 (scalars-only) is retired**: 4,492 images, both looks
@@ -129,6 +167,23 @@ booked pass):
   the join a historical label has to its image, not rebuildable by `restore`.
 * **Time** — human labelling only from here (410 cards/round); no code work is
   indicated until either a round certifies or the convergence stalls.
+
+## 48. Does a tier wipe out a style? Clusters that empty out
+
+* **Status quo** — nothing measures *which* images a tier drops, only how many.
+  `image_facets.style` is filled on ~5k of 1.39M images, so it cannot answer.
+* **Improvement** — the owner's neighbourhood idea (2026-09-13): good images
+  dropped at random are noise; good images dropped together, with their whole
+  neighbourhood, are a style lost. `MiniBatchKMeans` with ~1,000 clusters over
+  the SigLIP2 vectors; per cluster, the share of members reaching the train
+  tier; cards dealt from the clusters that empty out. Yardstick: of the emptied
+  clusters, the share a person would keep - a photo cluster *should* empty, a
+  kept one is the loss. Its bar is set when the first numbers exist. SigLIP2
+  groups by content more than rendering, the known weakness of the proxy.
+* **Code ready** — no. Runs on the logistic's tiers today, and should be re-run
+  once 46 lands.
+* **Time** — ~half a day. The clustering pass over 1.39M x 1152 is unmeasured:
+  time it on 100k first.
 
 ## 16. Duplicates are tracked and worked last, never retired on a cutoff
 
@@ -454,6 +509,24 @@ subreddits loses when a whole class is held out (§ 4e).
   worst, per captioner, or 1,200 more `gt-opus` subjects. No card.
 
 # Needs the GPU
+
+## 49. Fine-tune an image model for the suspects head, only if 46-47 leave a gap
+
+* **Status quo** — the head reads frozen vectors, and a second frozen embedder
+  did not help: DINOv3-L appended to SigLIP2 moved gbm 0.953 -> 0.955, inside
+  the ~+-0.011 AUC this card count can resolve (§ 14cu). A 384px resize may be
+  discarding the pixel detail (blur, JPEG, fake pixel grids) that separates the
+  borderline.
+* **Improvement** — LoRA on the SigLIP2 vision tower over the ~9.2k card files,
+  scored like `probes/suspects_heads.py` (five folds over the uniform cards).
+  Yardstick: paired AUC over entry 46's head, which must clear ~+0.011 to be
+  visible at 974 uniform cards, read against entry 47's self-agreement - a gap
+  smaller than the person's own disagreement is not worth closing.
+* **Code ready** — partial: `pad/finetune.py` has the LoRA machinery (for the
+  contrastive embedder), and `probes/suspects_embed_cards.py` maps answered
+  cards to files. The classification head and folds are not written.
+* **Time** — ~a day of code; roughly an hour of card for five folds
+  (unmeasured), plus a SigLIP-rate corpus pass to score with it.
 
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 
