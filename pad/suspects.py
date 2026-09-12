@@ -108,6 +108,16 @@ BIN_CARDS = 40      # 40 clean is lb 0.912; a bin at the bar tops up over rounds
 # which would repeat near-identical cards round to round as scores barely move.
 UNCERTAIN_POOL = 1_400
 UNCERTAIN_CARDS = 280
+# The other side of the cut (2026-09-12). Every stratum above asks about images
+# the model suspects, so nothing measured whether what it would *keep* is clean
+# - and the rank-900k bins said it was not, 6/120 rejected. `:keep` is uniform
+# over the KEEP_POOL lowest scores and certifies that tail: 300 clean cards
+# pooled bound its reject rate at 1.2%. `:rejectable` is uniform over every
+# score >= 0.5, not the TOP_FIRE cut `:top` already samples, so a keep marked
+# there is a direct counter-example anywhere on the model's reject side.
+KEEP_POOL = 100_000
+KEEP_CARDS = 40
+REJECTABLE_CARDS = 40
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
@@ -636,7 +646,11 @@ def next_round(db):
             print(f"{done[-1]} passed once; its second look: {added} cards from {fires:,}")
 
         m, auc = fit(db)
-        name = f"v{len(done) + 1}"
+        # One past the highest, not a count: v21 and v22 were renamed `.crashed`
+        # after their deals failed, `models()` stopped seeing them, and four
+        # rounds in a row came out as `v23` - each overwriting the last one's
+        # frozen model (2026-09-12).
+        name = f"v{int(done[-1][1:]) + 1 if done else 1}"
         print(f"{name}: fitted on {m['n']} cards ({m['rejected']} rejected), "
               f"held-out AUC {auc:.3f}", flush=True)
         ids, z, names, raw, near, ok = _features(db, freeze(db))
@@ -652,7 +666,6 @@ def next_round(db):
         m["fires"] = len(fire)
         (MODELS / f"{name}.json").write_text(json.dumps(m))
         rng = np.random.default_rng(len(done) + 1)
-        picks = {}
         strata = [(f"{name}:top", fire, TOP_CARDS)]
         # `:top` first and setdefault keeps it: it is the rule's certification
         # row, so a card the uncertainty draw would also want must not be
@@ -664,15 +677,60 @@ def next_round(db):
         # v21's deal with an out-of-bounds `near[i]`.
         unsure = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
         strata += [(f"{name}:uncertain", unsure[:UNCERTAIN_POOL], UNCERTAIN_CARDS)]
+        strata += _keep_strata(name, s, fresh)
         strata += [(f"{name}:random", fresh_idx, RANDOM_CARDS)]
-        for stratum, pool, k in strata:
-            k = min(k, len(pool))
-            for r in rng.choice(pool, k, replace=False):
-                picks.setdefault(int(r), (stratum, k / len(pool)))
+        picks = _pick(strata, rng)
         added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng, model=name))
         print(f"{name}: threshold {m['t']:.4f}, fires on {len(fire):,} unanswered images; "
               f"{added} cards dealt")
         return name, added
+
+
+def _pick(strata, rng):
+    """{row: (stratum, p)} drawn from [(stratum, pool, cards)]; an earlier
+    stratum keeps a row both would take."""
+    picks = {}
+    for stratum, pool, k in strata:
+        k = min(k, len(pool))
+        for r in rng.choice(pool, k, replace=False):
+            picks.setdefault(int(r), (stratum, k / len(pool)))
+    return picks
+
+
+def _keep_strata(name, s, fresh, keep=KEEP_CARDS, rejectable=REJECTABLE_CARDS):
+    """[(stratum, pool, cards)] for `:keep` and `:rejectable` over scores `s`.
+
+    `s >= 0` because `score_all` leaves -1 on a row with no vector, which would
+    otherwise sort to the very bottom and be dealt as the surest keep there is.
+    """
+    scored = np.flatnonzero(fresh & (s >= 0))
+    return [(f"{name}:keep", scored[np.argsort(s[scored])[:KEEP_POOL]], keep),
+            (f"{name}:rejectable", scored[s[scored] >= 0.5], rejectable)]
+
+
+def draw_keep(db, keep=300, rejectable=100, seed=0):
+    """Deal both keep-side strata now under the latest frozen model, rather
+    than waiting for KEEP_CARDS a round to reach a bound: a person asked for
+    300 at once (2026-09-12). Labelled `<latest>:keep`, so it pools with them.
+    """
+    name = models()[-1]
+    m = json.loads((MODELS / f"{name}.json").read_text())
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
+    cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
+    s = score_all(db, m, ids, z, names, cos, ok)
+    # as draw_uniform: an image already holding a card would be dropped by
+    # `_insert` and the draw would land short without saying so
+    spent = {i for i, in db.execute(
+        "SELECT image_id FROM verdicts WHERE model = ?1"
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))}
+    fresh = ok & ~np.isin(ids, list(spent))
+    rng = np.random.default_rng(seed)
+    strata = _keep_strata(name, s, fresh, keep, rejectable)
+    added = _insert(db, _deal(db, _pick(strata, rng), ids, z, names, raw, near, ATTR, rng,
+                              model=name))
+    print(f"{name}: {added} cards dealt - {keep} from the {KEEP_POOL:,} surest keeps,"
+          f" {rejectable} from the {len(strata[1][1]):,} it scores >= 0.5")
+    return added
 
 
 def _fires(rule, card, vec=None):
@@ -780,12 +838,14 @@ def tally(db):
             # round and none of them ever reaches a bound worth retiring on.
             # `:uncertain` pools the same way from 2026-09-12: "cards near the
             # live boundary" is one evolving question, not a new one each round.
+            # `:keep` and `:rejectable` pool too: a 300-card bound on the keep
+            # tail is reached across rounds, never inside one.
             # Every other stratum stays per-round - a `v<N>:top` row *is* one
             # rule's precision and pooling those would average two rules.
             if ":rank:" in s:
                 key = f"rank:{s.split(':')[2]}"
-            elif s.endswith(":uncertain"):
-                key = "uncertain"
+            elif s.endswith((":uncertain", ":keep", ":rejectable")):
+                key = s.split(":")[-1]
             else:
                 key = ":".join(s.split(":")[:2])
             by.setdefault(key, []).append(ok)

@@ -971,6 +971,9 @@ def add_suspects(p):
                    help="instead: deal N cards drawn uniformly over the whole"
                         " scored population - entry 45's unbiased stratum,"
                         " which a round only trickles 20 of")
+    p.add_argument("--keep", type=int, metavar="N",
+                   help="instead: deal N cards from the latest round's 100,000"
+                        " surest keeps and N/3 from everything it scores >= 0.5")
     p.add_argument("--recover", action="store_true",
                    help="instead: re-embed into `emb_retired` the labelled"
                         " images an older `retire` orphaned (entry 44)")
@@ -989,6 +992,8 @@ def cmd_suspects(db, args):
 
     if args.uniform:
         return suspects.draw_uniform(db, args.uniform)
+    if args.keep:
+        return suspects.draw_keep(db, args.keep, args.keep // 3, args.seed)
     if args.recover:
         return suspects.recover_vectors(db)
     if args.retire:

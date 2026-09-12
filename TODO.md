@@ -87,8 +87,13 @@ booked pass):
   distribution, not whether the specific top-N a model points to is clean, and
   should not have been read as a prediction of the fire-set cut. **v19, ~500
   more training cards later and no code change, recovered to 142/150, lb
-  0.8976** - still short of BAR but more than half the gap closed. **v20 is
-  dealt (410 cards) and unanswered.** The per-block-penalty idea (a separate
+  0.8976** - still short of BAR but more than half the gap closed. **Five
+  uncertainty rounds later `:top` is 108/110 twice running, lb 0.9359 - one
+  miss fewer certifies** (§ 14ct); four of them overwrote `v23.json` before
+  the naming fix. The middle is miscalibrated towards keep (decks drawn at
+  p≈0.5 come back 71-80% reject), and `:keep` (the 100k lowest scores) plus
+  `:rejectable` (everything >= 0.5) now ride every round to measure the side
+  a retire must not touch. The per-block-penalty idea (a separate
   effective penalty for the 22 scalars against the 1,152 embedding columns) is
   **tested and ruled out** (§ 14cs): flat AUC and top-5% precision across `w`
   in {1, 10, 100, 300}, no better than the plain shared-`C` fit. It is not the

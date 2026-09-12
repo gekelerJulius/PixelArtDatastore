@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14ct`**.
+question it answers, under the next free id: **`14cu`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -160,6 +160,7 @@ re-embed and it moved 0.0004.
 | 14cq | **The vector beats the scalars by +0.0232 AUC at n=754, both together beat the vector by +0.0011 (all CIs exclude zero), and cutting near-duplicate leakage widens the gap to +0.0440** — *its finding 2 is superseded by 14cr: at n=803 that +0.0011 straddles zero* |
 | 14cr | **The combined rule holds at n=803 (+0.0216 over the scalars) but the concat margin does not resolve; the deck was spending 200 cards a round on bands that are 40/40 reject, and the crossover is at corpus rank ~560k-840k** |
 | 14cs | **v17 retired (4,492, lb 0.9700); v18's real fire-set cut failed (lb 0.7269) despite winning the proxy AUC, v19 recovered half the gap on cards alone, and the per-block penalty sub-item is tested and ruled out - the uniform-stratum AUC should never have been read as a prediction of the fire-set cut** |
+| 14ct | **Uncertainty rounds took `:top` from 96/108 to 108/110 (lb 0.9359, one card from BAR); the model is ~25 points short on rejects where it says 0.5 (71-80% rejected), so its errors lean towards keep; four rounds overwrote `v23.json` (fixed); `:keep`/`:rejectable` strata added** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 

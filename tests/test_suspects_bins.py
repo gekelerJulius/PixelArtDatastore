@@ -40,9 +40,27 @@ def _key(s):
     """Mirrors `tally`'s pooling key exactly, so a drift between them fails here."""
     if ":rank:" in s:
         return f"rank:{s.split(':')[2]}"
-    if s.endswith(":uncertain"):
-        return "uncertain"
+    if s.endswith((":uncertain", ":keep", ":rejectable")):
+        return s.split(":")[-1]
     return ":".join(s.split(":")[:2])
+
+
+def test_tally_pools_keep_side_cards_across_rounds():
+    assert _key("v23:keep") == _key("v24:keep") == "keep"
+    assert _key("v23:rejectable") == _key("v24:rejectable") == "rejectable"
+
+
+def test_keep_strata_take_the_lowest_scores_and_the_whole_reject_side(monkeypatch):
+    monkeypatch.setattr(suspects, "KEEP_POOL", 50)
+    s = np.linspace(0, 1, 1_000)
+    s[:5] = -1                  # no vector: must not read as the surest keep
+    fresh = np.ones(1_000, bool)
+    fresh[10] = False           # answered already
+    (_, keep, _), (_, rej, _) = suspects._keep_strata("v1", s, fresh)
+    assert len(keep) == 50 and fresh[keep].all() and (s[keep] >= 0).all()
+    left = np.setdiff1d(np.flatnonzero(fresh & (s >= 0)), keep)
+    assert s[keep].max() <= s[left].min()
+    assert set(rej) == set(np.flatnonzero(s >= 0.5))
 
 
 def test_tally_pools_a_rank_bin_across_rounds_but_not_a_top_row():
