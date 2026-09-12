@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14cr`**.
+question it answers, under the next free id: **`14cs`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -157,7 +157,8 @@ re-embed and it moved 0.0004.
 | 14cn | **The drawing, not the canvas: `opaque_area` is worth 2.15x the fire set at equal precision, and AUC nearly hid it** |
 | 14co | **The loop reaches 0.83% of the rejectable corpus; below rank ~300k the ranking carries no detectable signal, and retiring deletes the vector and orphans the label** — *its recovery route is corrected by 14cp* |
 | 14cp | **The snapshot already named the file, so recovery is a join by name; the vector is kept at retire, and the embedding does not yet beat the scalars** — *its entry-45 verdict is superseded by 14cq* |
-| 14cq | **The vector beats the scalars by +0.0232 AUC at n=754, both together beat the vector by +0.0011 (all CIs exclude zero), and cutting near-duplicate leakage widens the gap to +0.0440** |
+| 14cq | **The vector beats the scalars by +0.0232 AUC at n=754, both together beat the vector by +0.0011 (all CIs exclude zero), and cutting near-duplicate leakage widens the gap to +0.0440** — *its finding 2 is superseded by 14cr: at n=803 that +0.0011 straddles zero* |
+| 14cr | **The combined rule holds at n=803 (+0.0216 over the scalars) but the concat margin does not resolve; the deck was spending 200 cards a round on bands that are 40/40 reject, and the crossover is at corpus rank ~560k-840k** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 

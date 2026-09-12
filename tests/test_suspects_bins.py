@@ -14,10 +14,14 @@ def test_bins_are_rank_decades_of_what_is_left():
     """Edges clamp to the pool, and a short pool drops the bins past its end."""
     edges = lambda n: [[a, n if b is None else min(b, n)]              # noqa: E731
                        for a, b in zip(suspects.RANK_BINS, suspects.RANK_BINS[1:]) if a < n]
-    assert edges(1_234_215)[0] == [0, 1_000]
-    assert edges(1_234_215)[-1] == [300_000, 1_234_215]
+    # The edges moved on 2026-09-12 (§ 14cr): the five bins above rank 100,000
+    # were 40/40 reject every round, so the cards went to the crossover the
+    # uniform stratum located, around rank 560,000-840,000. The property under
+    # test is unchanged - clamp to the pool, drop the bins past its end.
+    assert edges(1_402_272)[0] == [0, 100_000]
+    assert edges(1_402_272)[-1] == [900_000, 1_402_272]
     # a pool smaller than the later edges keeps only the bins that start inside it
-    assert edges(2_500) == [[0, 1_000], [1_000, 2_500]]
+    assert edges(2_500) == [[0, 2_500]]
     assert all(a < b for a, b in edges(1_234_215)), "no empty or inverted bin"
 
 

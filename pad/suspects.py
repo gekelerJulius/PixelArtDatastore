@@ -88,7 +88,19 @@ MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
 # bin dominates and the uniform random stratum already estimates - 51/160 =
 # [0.247, 0.397] of 1.23M. Pinning that to +-5% is ~3,000 uniform labels, so it
 # stays a trickle and retirement is reported in absolute images.
-RANK_BINS = (0, 1_000, 3_000, 10_000, 30_000, 100_000, 300_000, None)   # None = to the end
+# Re-cut on 2026-09-12 for the combined rule (§ 14cr). The old edges spent
+# five bins - 200 cards a round - above rank 100,000, and every one of them
+# came back 40/40 reject at v9..v17: saturated, zero information, and exactly
+# the "known likely rejects" a person does not need to see again. The uniform
+# stratum says where the answer is actually in doubt: reject rate holds at
+# 85-100% to the 40th percentile, falls to 56.2% in the 40-50th and 12.5% in
+# the 50-60th, so the crossover is around rank 560,000-840,000 and that is
+# where the cards go. One bin is kept above 100,000 as a control.
+# Changing these changes `tally`'s pooling keys, so the old `rank:1000` ..
+# `rank:30000` rows stop accumulating and the new ones start at n=0. That is
+# correct - a bin is a question and these are different questions - but the
+# tally table will look like it regressed for a few rounds.
+RANK_BINS = (0, 100_000, 300_000, 500_000, 700_000, 900_000, None)   # None = to the end
 BIN_CARDS = 40      # 40 clean is lb 0.912; a bin at the bar tops up over rounds
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
@@ -191,6 +203,38 @@ def nearest(db, refs, ids, chunk=50_000):
         np.savez(COS, ids=k, cos=np.array([got[i][0] for i in k], np.float32),
                  near=np.array([got[i][1] for i in k], np.int32), refs_at=at)
     return {i: (c, paths[j]) for i, (c, j) in got.items()}
+
+
+def vectors(db, ids, chunk=500):
+    """{image_id: vector} from the live table and the retired one.
+
+    Both tables store the same L2-normalised float32 that `embed._norm` wrote.
+    `emb_retired` is the half that matters: a rejected image's vector lives
+    there and nowhere else, and it is the positive class every fit here needs
+    (entry 44). A historical card's snapshot never carried its vector and never
+    will, so this join by id is how a frozen rule is replayed on one.
+    """
+    got = {}
+    ids = sorted(ids)
+    # A store built without the vector tables is not an error here: a
+    # scalar-only rule replays on a card with no vector exactly as it always
+    # did, and a vector rule still fails loudly further on (`score` raises when
+    # `vdim` is set and `vec` is None). Without this guard `certify` began
+    # dying in the offline suite, which CLAUDE.md requires stay runnable while
+    # the pipeline holds the card - and the fix belongs here, not in the tests.
+    have = {n for n, in db.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN"
+        " ('emb_image', 'emb_retired')")}
+    for tbl in ("emb_image", "emb_retired"):
+        if tbl not in have:
+            continue
+        for k in range(0, len(ids), chunk):
+            part = ids[k:k + chunk]
+            for i, e in db.execute(
+                    f"SELECT image_id, embedding FROM {tbl} WHERE image_id IN"
+                    f" ({','.join('?' * len(part))})", part):
+                got.setdefault(i, np.frombuffer(e, np.float32))
+    return got
 
 
 def _features(db, refs):
@@ -371,12 +415,40 @@ def _freeze(pipe, names):
             "coef": lr.coef_[0].tolist(), "b": float(lr.intercept_[0])}
 
 
-def score(m, z, cos):
-    """P(reject) under frozen model m, for arrays or one card's scalars."""
+def score(m, z, cos, vec=None):
+    """P(reject) under frozen model m, for arrays or one card's scalars.
+
+    `vec` is the image's 1152-d embedding, required by a model that froze with
+    one (`vdim`) and ignored by every earlier scalar-only round. The scalar
+    block keeps its original standardise-then-dot arithmetic rather than being
+    folded into `_linear`'s form: every v1..v17 rule is replayed through here
+    to decide what it retires, and a reassociated sum can move a score across
+    `m["t"]` in the last bit. Reproducing those byte-for-byte is worth the
+    branch.
+    """
+    ns = len(m["names"])
     x = np.column_stack([np.atleast_1d(np.asarray(z[n], float)) for n in m["names"][:-1]]
                         + [np.atleast_1d(np.asarray(cos, float))])
-    t = ((x - m["mean"]) / m["scale"]) @ np.asarray(m["coef"]) + m["b"]
+    t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"]
+    if m.get("vdim"):
+        if vec is None:
+            raise ValueError(f"model has vdim={m['vdim']} and needs a vector;"
+                             " pass one from suspects.vectors()")
+        w, c = _linear(m)
+        t = t + np.atleast_2d(np.asarray(vec, float)) @ w[ns:] + c
     return 1 / (1 + np.exp(-t))
+
+
+def _linear(m):
+    """(weights, constant) with the scaler folded in, for the vector block.
+
+    ((v - mean)/scale) @ coef is v @ (coef/scale) - (mean/scale) @ coef, so a
+    chunk of vectors is one matvec and never needs a standardised copy of
+    itself. That is the whole reason the corpus pass fits in memory: 1.4M x
+    1152 float32 is 6.4 GB resident and this touches one chunk at a time.
+    """
+    w = np.asarray(m["coef"]) / np.asarray(m["scale"])
+    return w, -float(np.asarray(m["mean"])[len(m["names"]):] @ w[len(m["names"]):])
 
 
 def fit(db):
@@ -391,11 +463,12 @@ def fit(db):
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
 
-    cards, y = [], []
-    for v, ok in db.execute(
-            "SELECT p.value, v.ok FROM image_probes p"
+    cards, y, ids = [], [], []
+    for i, v, ok in db.execute(
+            "SELECT p.image_id, p.value, v.ok FROM image_probes p"
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
             " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id", (ATTR,)):
+        ids.append(i)
         cards.append(json.loads(v))
         y.append(int(ok == 0))
     # DERIVED is recomputed from each card's raw rather than read from its z:
@@ -404,14 +477,32 @@ def fit(db):
     names = sorted(set(cards[0]["z"]) - SKIP - {DERIVED}) + [DERIVED, "cos"]
     need = [n for n in names[:-2]] + ["area", "alpha_ratio"]
     keep = [k for k, c in enumerate(cards) if all(c["raw"].get(n) is not None for n in need)]
+    # The vector is fetched by id and never read from the snapshot, because no
+    # card ever wrote one. A card whose image and whose `emb_retired` row are
+    # both gone drops out rather than being imputed: a zero vector is 1,152
+    # columns of "average" on a block the scaler has no median for, and the
+    # positive class is exactly the retired images (entry 44).
+    vec = vectors(db, [ids[k] for k in keep])
+    lost = [k for k in keep if ids[k] not in vec]
+    keep = [k for k in keep if ids[k] in vec]
+    if lost:
+        print(f"  {len(lost)} answered cards have no vector and are dropped")
     X = np.array([[cards[k]["z"][n] for n in names[:-2]] +
                   [float(_opaque(cards[k]["raw"]["area"], cards[k]["raw"]["alpha_ratio"])),
                    cards[k]["cos"]] for k in keep])
     y = np.array(y)[keep]
+    # 22 scalars then 1,152 vector components, in that order, and `score` and
+    # `_linear` both slice on len(names) to find the seam. Concatenated rather
+    # than stacked or ensembled: `emb_iso` and `cos` are already functions of
+    # the vector, so a meta-learner over two fitted scores would be fitting
+    # that correlation on the rows that decide the answer (§ 14cq).
+    V = np.stack([vec[ids[k]] for k in keep])
+    X = np.hstack([X, V])
     pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
     auc = cross_val_score(pipe, X, y, scoring="roc_auc",
                           cv=StratifiedKFold(5, shuffle=True, random_state=0)).mean()
-    return {**_freeze(pipe.fit(X, y), names), "n": len(y), "rejected": int(y.sum()),
+    return {**_freeze(pipe.fit(X, y), names), "vdim": int(V.shape[1]),
+            "n": len(y), "rejected": int(y.sum()),
             "auc_cv": float(auc)}, float(auc)
 
 
@@ -425,7 +516,58 @@ def rule(name):
     if name in RULES:
         return RULES[name]
     m = json.loads((MODELS / f"{name}.json").read_text())
-    return lambda z, raw, cos: score(m, z, cos) >= m["t"]
+    return lambda z, raw, cos, vec=None: score(m, z, cos, vec) >= m["t"]
+
+
+def score_all(db, m, ids, z, names, cos, mask, chunk=20_000):
+    """P(reject) for every row `mask` selects, -1 elsewhere.
+
+    The one place that knows a vector model cannot be scored in a single call
+    over the corpus. The scalar half is one matrix for all rows; the vector
+    half is a matvec per chunk against `_linear`'s folded weights, so nothing
+    bigger than `chunk` x 1152 is ever resident - 1.4M x 1152 float32 would be
+    6.4 GB. A row whose vector is missing stays -1 and therefore never fires:
+    54 live images of 1,402,272 have no `emb_image` row (§ 14cr).
+    """
+    s = np.full(len(ids), -1.0)
+    rows = np.flatnonzero(mask)
+    zz = {n: z[rows, names.index(n)] for n in m["names"][:-1]}
+    if not m.get("vdim"):
+        s[rows] = score(m, zz, cos[rows])
+        return s
+    ns = len(m["names"])
+    w, c = _linear(m)
+    x = np.column_stack([zz[n] for n in m["names"][:-1]] + [cos[rows]])
+    t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"] + c
+    for k in range(0, len(rows), chunk):
+        part = rows[k:k + chunk]
+        vec = vectors(db, [int(ids[r]) for r in part])
+        got = [(j, vec[int(ids[r])]) for j, r in enumerate(part) if int(ids[r]) in vec]
+        if got:
+            j = np.array([a for a, _ in got])
+            s[part[j]] = 1 / (1 + np.exp(-(t[k + j] + np.stack([v for _, v in got]) @ w[ns:])))
+        print(f"\r  scored {min(k + chunk, len(rows)):,}/{len(rows):,}", end="", flush=True)
+    print()
+    return s
+
+
+def fire_mask(db, name, ids, z, names, raw, cos, ok):
+    """Boolean mask over `ids`: where rule `name` fires, inside `ok`.
+
+    `certify` and `_eligible` both asked `rule(name)(...)` straight across the
+    corpus, which a vector model cannot answer in one call; without this they
+    would each have grown the same chunked branch.
+
+    Not named `fires`: `certify` binds that as a local (`row.keys() |
+    gone.keys()`), which makes the name local for the whole body and shadows
+    this at the one call site that needs it most.
+    """
+    if name in RULES:
+        return ok & RULES[name](dict(zip(names, z.T)), dict(zip(names, raw.T)), cos)
+    m = json.loads((MODELS / f"{name}.json").read_text())
+    if not m.get("vdim"):
+        return ok & rule(name)(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos)
+    return ok & (score_all(db, m, ids, z, names, cos, ok) >= m["t"])
 
 
 def pending(db):
@@ -463,8 +605,7 @@ def next_round(db):
               f"held-out AUC {auc:.3f}", flush=True)
         ids, z, names, raw, near, ok = _features(db, freeze(db))
         cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-        s = np.full(len(ids), -1.0)
-        s[ok] = score(m, {n: z[ok, names.index(n)] for n in m["names"][:-1]}, cos[ok])
+        s = score_all(db, m, ids, z, names, cos, ok)
         order = np.argsort(-s)
         m.update(t=float(s[order[TOP_FIRE - 1]]), at=time.time())
         # Not anyone already answered: their verdict trained this fit, and an
@@ -502,8 +643,13 @@ def next_round(db):
         return name, added
 
 
-def _fires(rule, card):
-    """Does `rule` fire on one snapshotted card?"""
+def _fires(rule, card, vec=None):
+    """Does `rule` fire on one snapshotted card?
+
+    `vec` is the card image's embedding, which the snapshot does not hold and
+    a vector-carrying rule requires; `certify` fetches it by id from
+    `emb_retired`, the table that outlives the image.
+    """
     raw = {k: np.nan if x is None else x for k, x in card["raw"].items()}
     z = card["z"]
     if DERIVED not in z and raw.get("area") is not None:
@@ -514,7 +660,13 @@ def _fires(rule, card):
         # names include DERIVED raises KeyError there - unattended, in a
         # gpu-job subprocess whose output goes to DEVNULL.
         z = {**z, DERIVED: float(_opaque(raw["area"], raw["alpha_ratio"]))}
-    return bool(np.all(rule(z, raw, card["cos"])))
+    # The vector is passed only when there is one, so a rule written as
+    # (z, raw, cos) - every `RULES` entry and every hand-written predicate -
+    # keeps working untouched. A vector-carrying rule handed no vector still
+    # fails loudly rather than scoring on a short row: `score` raises when
+    # `vdim` is set and `vec` is None.
+    args = (z, raw, card["cos"]) + ((vec,) if vec is not None else ())
+    return bool(np.all(rule(*args)))
 
 
 def certify(db, name, n=TOP_CARDS, seed=0):
@@ -540,11 +692,11 @@ def certify(db, name, n=TOP_CARDS, seed=0):
         # too small to give (§ 14cm). No predicate: the group is a column.
         key = name[len("group:"):]
         live = np.flatnonzero(ok & np.isin(ids, list(group_ids(db, key))))
-        fired = lambda card: card.get("group") == key      # noqa: E731
+        fired = lambda card, vec=None: card.get("group") == key      # noqa: E731
     else:
         pred = rule(name)
-        live = np.flatnonzero(ok & pred(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos))
-        fired = lambda card: _fires(pred, card)            # noqa: E731
+        live = np.flatnonzero(fire_mask(db, name, ids, z, names, raw, cos, ok))
+        fired = lambda card, vec=None: _fires(pred, card, vec)       # noqa: E731
     row = {int(ids[r]): r for r in live}
     # An image this deck retired has left `stats`, but its snapshot still says
     # whether the rule fires on it; without these the fire set would lose
@@ -552,10 +704,14 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     # ponytail: images retired by anything else since the freeze (an /outliers
     # reject, a proved copy) are not recovered, so certify soon after a rule is
     # written rather than weeks later.
-    gone = {i: v for i, v in db.execute(
+    # Fetched before the filter, not inside it: a vector rule needs each
+    # retired card's embedding to say whether it fires, and `emb_retired` is
+    # the only table that still has it.
+    left = db.execute(
         "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
-        " AND image_id NOT IN (SELECT id FROM images)", (ATTR,))
-        if fired(json.loads(v))}
+        " AND image_id NOT IN (SELECT id FROM images)", (ATTR,)).fetchall()
+    gv = vectors(db, [i for i, _ in left])
+    gone = {i: v for i, v in left if fired(json.loads(v), gv.get(i))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
     now = time.time()
@@ -714,7 +870,7 @@ def _eligible(db, name):
     m = json.loads((MODELS / f"{name}.json").read_text())
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-    fire = ok & rule(name)(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos)
+    fire = fire_mask(db, name, ids, z, names, raw, cos, ok)
     seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
     added = dict(db.execute("SELECT id, added_at FROM images"))
     out, judged, late = [], 0, 0
