@@ -1802,13 +1802,17 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         label_queue.cache_clear()
         ids = take()
     if not ids and (fresh := label_queue(mode, focus, worklist_stamp())):
-        # Every queue's SQL already excludes what has been answered, so an id it
-        # still offers cannot legitimately be in JUDGED: that set is this
-        # process's memory, and a reject-then-undo leaves an entry behind. The
-        # deck then reads "queue empty" over a card it simply cannot see, and
-        # the suspects round refuses to deal because `pending()` disagrees -
-        # wedged until someone restarts the server, with nothing saying why.
+        # Every queue's SQL already excludes what has been answered, and joins
+        # against `images` - a row `retire` actually moved is gone from there,
+        # so an id still offered here cannot legitimately be in JUDGED or
+        # HIDDEN either: both are this process's memory, and a reject-then-undo
+        # (JUDGED) or a `retire_copies` match that missed the byte-for-byte set
+        # (HIDDEN) leaves an entry behind. The deck then reads "queue empty"
+        # over a card it simply cannot see, and the suspects round refuses to
+        # deal because `pending()` disagrees - wedged until someone restarts
+        # the server, with nothing saying why (one card of v23's did, 2026-09-12).
         JUDGED.difference_update(fresh)
+        HIDDEN.difference_update(fresh)
         ids = take()
     return label_details(ids)
 
