@@ -315,12 +315,14 @@ def draw(db, seed=0):
 def draw_uniform(db, n=450, seed=0):
     """Deal n cards drawn uniformly over the whole scored population.
 
-    Entry 45's binding constraint is the size of the unbiased stratum, not the
-    model: the paired interval on embedding-minus-scalars is ±0.031 at the 272
-    random cards answered, and resolving the +0.0193 observed needs n≈700
+    Entry 45's binding constraint was the size of the unbiased stratum, not the
+    model: the paired interval on embedding-minus-scalars was ±0.031 at the 272
+    random cards then answered, and resolving the +0.0193 observed needed n≈700
     (§ 14cp). A round trickles `RANDOM_CARDS` = 20 of these, which is 23 rounds
-    for the same number, so this deals them in one draw. The same cards are
-    what entry 43's base rate wants ~3,000 of, so nothing here is spent twice.
+    for the same number, so this deals them in one draw. It did its job - 450
+    drawn and answered took the held-out stratum to 754 and the difference came
+    out clear of zero (§ 14cq) - and it stays for the next such question, the
+    nearest being entry 43's base rate, which wants ~3,000 of the same cards.
 
     The stratum is `uniform:random`. It ends in `:random` because that suffix
     is what every consumer keys on - `tally`, the label census and

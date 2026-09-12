@@ -41,8 +41,13 @@ The split is a projection of the one ordering, not a second ranking.
   its way out, and `--recover` re-embedded the 4,829 already orphaned, so the
   labelled set is 4,584 rejects against the 4 it had. The six-field fingerprint
   it was going to cost was never needed - the card snapshot named the file all
-  along. **Entry 45 is measured and does not pass:** the embedding is +0.0193
-  [-0.0109, +0.0512] over the scalars, and 450 more uniform cards decide it.
+  along. **Entry 45's comparison passes** (§ 14cq): the 450 uniform cards were
+  drawn and answered, and at n=754 the vector is **+0.0232 [+0.0078, +0.0390]**
+  over the scalars - excluding zero, at the n § 14cp predicted. The winner is
+  **both together**, +0.0011 [+0.0001, +0.0021] over the vector alone, so the
+  scalars are not redundant and are not dropped. Cutting near-duplicate leakage
+  out of the held-out set *widens* the gap to +0.0440, so it was flattering the
+  scalars. Nothing is wired: the rule entry 43 certifies is still the scalars.
 * **The instruments.** Answer key 2,621 answers; `/pairs` 304 verdicts (174
   copy, 76 recolour, 32 different, 22 frame); caption ruler 866 `gt-opus`
   subjects plus ~50 verdicts per captioner.
@@ -70,40 +75,48 @@ booked pass):
 
 # Runs without the card
 
-## 45. An instrument over the embedding, validated on the whole corpus
+## 45. Add the vector to the rule the loop certifies, beside the scalars
 
-* **Status quo** — measured, and it does **not** pass (§ 14cp). Entry 44 landed,
-  so the labels have vectors again: **4,584 rejects and 499 keeps**, against 4
-  and 484 before it. Trained on the biased strata and read on the unbiased
-  random stratum alone, paired on the identical 5,079 cards, the 1152-d
-  embedding reads **0.8984** against the 22 scalars' **0.8791** - a difference
-  of **+0.0193, 95% CI [-0.0109, +0.0512]**, which straddles zero. Not "no
-  difference": the sample cannot resolve an effect smaller than ±0.0512, which
-  is two and a half times the effect it is looking for.
-  **The cards that decide it are dealt** (2026-09-12): `pad suspects --uniform
-  450` put 450 uniform cards in the queue, which now holds **993 unanswered, of
-  which 470 are unbiased**. Answering them takes the held-out stratum from 272
-  to ~742 and the interval's half-width from ±0.031 to ~±0.019, which is the
-  observed effect. So this entry is waiting on a person, not on code or card -
-  and the same answers are the base-rate sample entry 43 wants.
-* **Improvement** — resolve that difference. It is a labels question, not a
-  model one: the interval's half-width is ±0.031 at the **272** random cards
-  held out, and getting it under the observed +0.0193 needs n≈**700** - about
-  450 more uniform cards. Yardstick: the same paired bootstrap in
-  `probes/suspects_embed.py`, excluding zero. Retirement still goes through
-  entry 43's two looks at lb >= 0.95: a better ranking changes what is worth
-  asking about, never the bar.
-* **Code ready** — yes. `probes/suspects_embed.py` is the whole comparison and
-  `pad suspects --recover` keeps the label set whole as the loop retires.
+* **Status quo** — the comparison is **done and it passes** (§ 14cq), and none
+  of it is wired. On 754 held-out uniform cards: 22 scalars **0.9198**, the
+  1152-d vector **0.9430**, both concatenated **0.9441**. Every paired interval
+  excludes zero - vector over scalars **+0.0232 [+0.0078, +0.0390]**, both over
+  the vector **+0.0011 [+0.0001, +0.0021]**. So the vector wins and the scalars
+  still carry something it does not; § 14cn measured that directly when
+  `opaque_area` was worth 2.15x the fire set at equal precision. Cutting
+  near-duplicate leakage widens the gap to +0.0440 rather than closing it.
+  Meanwhile `suspects.fit`/`freeze`/`next_round` still rank on the scalars
+  alone, which is the weakest of the three.
+* **Improvement** — fit the loop on both feature sets. What § 14cq licenses is
+  *trying* it, not a predicted reach: AUC is global, the loop fires at
+  `TOP_FIRE=5000`, and 754 uniform cards hold ~3 from that region, so nothing
+  measured here speaks to precision at the cut. Yardstick, in order: (1) the
+  frozen model's fire set at equal certified precision, against v16's 5,000 -
+  measurable the round it freezes, and the only number that says whether
+  § 14co's **0.83% of the rejectable corpus** moves; (2) entry 43's bar is
+  unchanged, two looks at lb >= 0.95, because a better ranking changes what is
+  worth asking about and never the bar. Sub-item, an hour on data in hand: the
+  +0.0011 is measured under one shared `C` across 1,174 columns, which lands at
+  the vector's 0.001 and penalises 22 scalars at the strength 1,152 dimensions
+  demand. A per-block penalty can only raise that margin, and would say how much
+  the shared penalty is currently costing.
+* **Code ready** — partial, and the shape of the change is known.
+  `probes/suspects_embed.py` holds the fit and the honest evaluation. What it
+  does not do is live in `suspects.py`: `_features` builds the scalar matrix,
+  and `freeze` stores coefficients in the snapshot, so a 1152-d model changes
+  what a frozen version *is* - every `v<N>` row, the certify path that replays
+  it, and `orphans`/`draw_uniform`, which read those snapshots. Scoring the
+  corpus is one matmul, but **1.4M × 1152 float32 is 6.4 GB**, so the pass
+  chunks like `dupes.vectors` does rather than loading the table.
   **`emb_retired` is never pruned and must not be**: its row is the only join a
   historical label still has to its image, `restore` re-adds under a *new* id
-  and so cannot rebuild it, and the table is 4,829 rows against a 1.4M corpus.
+  and so cannot rebuild it, and the table is 5,810 rows against a 1.4M corpus.
   A tidy-up pass that drops "vectors with no image" would delete exactly the
-  training set this entry is about.
-* **Time** — no card worth counting: the vectors are stored, training is a
-  minute. The cost is ~450 random-stratum cards, which the deck already deals at
-  20 a round - or one deliberate uniform draw, on the same sample entry 43
-  prices at ~3,000 for pinning the base rate. Both bars come off one draw.
+  training set this entry rests on.
+* **Time** — half a day for the snapshot change and the certify replay, an hour
+  for the per-block test. No card worth counting: the vectors are stored and
+  training is a minute. The cost is the next certification's cards, which the
+  loop deals anyway.
 
 ## 16. Duplicates are tracked and worked last, never retired on a cutoff
 

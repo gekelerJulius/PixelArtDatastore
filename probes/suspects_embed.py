@@ -13,13 +13,17 @@ The comparison has one honest form and this is it:
     asks "does this separate the corpus", rather than `fit`'s `auc_cv`, which
     asks "does this separate cards" on a 90.6%-positive sample and answers
     0.975 to a different question.
-  * **Both models are scored on the identical cards**, so the difference is
-    paired and neither is read on what it fitted. A card enters only if it has
-    both a vector and a complete scalar snapshot.
-  * **The difference carries a bound, not two point estimates side by side.**
+  * **All three arms are scored on the identical cards**, so every difference
+    is paired and none is read on what it fitted. A card enters only if it has
+    both a vector and a complete scalar snapshot. The third arm is the two
+    feature sets concatenated: they are not rivals by nature - `emb_iso` and
+    `cos` are already functions of the vector, and the 22 scalars measure
+    palette, grid and alpha that a semantic embedding has no reason to carry -
+    so "which one" is only half the question and "both" is the other half.
+  * **Each difference carries a bound, not point estimates side by side.**
     CLAUDE.md's rule: "no significant difference" is not a result until it has
     one. The interval is a paired bootstrap over the held-out cards - resampled
-    once per iteration and both models scored on that same resample, so the
+    once per iteration and every arm scored on that same resample, so the
     correlation between them is kept rather than assumed away.
 
 This is only askable because entry 44 kept the vectors. Before it, 4,592 of
@@ -68,7 +72,10 @@ def cards(db):
             continue
         d = json.loads(v)
         st = str(d.get("stratum") or "")
-        out[i] = (int(ok == 0), st.endswith(":random"), d)
+        # the oldest uniform stratum is the bare name `random`, dealt before the
+        # deck versioned its strata; `endswith(":random")` alone dropped its 20
+        # cards into *training*, which is not the held-out set this claims
+        out[i] = (int(ok == 0), st == "random" or st.endswith(":random"), d)
     return out
 
 
@@ -132,7 +139,12 @@ def fitted(Xtr, ytr, Xte, seed=SEED):
     grid = GridSearchCV(
         make_pipeline(StandardScaler(),
                       LogisticRegression(max_iter=5000)),
-        {"logisticregression__C": [0.001, 0.01, 0.1, 1.0, 10.0]},
+        # The grid runs to 1e-5 because both vector-carrying arms picked 0.001
+        # when that was the bottom of it, and a best parameter sitting on an
+        # edge is a search that stopped at its own boundary. Extending it two
+        # decades reproduced the run byte-for-byte - 0.001 is the optimum, not
+        # the edge - so the wider grid buys nothing now and stays as the check.
+        {"logisticregression__C": [1e-5, 1e-4, 0.001, 0.01, 0.1, 1.0, 10.0]},
         scoring="roc_auc",
         cv=StratifiedKFold(5, shuffle=True, random_state=seed))
     grid.fit(Xtr, ytr)
@@ -166,35 +178,76 @@ def main(_=None):
           f" snapshot; held out {int(rnd.sum())} unbiased random"
           f" ({int(y[rnd].sum())} reject / {int((y[rnd] == 0).sum())} keep)")
 
-    se, ce = fitted(Xe[~rnd], y[~rnd], Xe[rnd])
-    ss, cs = fitted(Xs[~rnd], y[~rnd], Xs[rnd])
+    # The third arm is a plain concatenation, not a stack or an ensemble. The
+    # two feature sets are not independent - `emb_iso` and `cos` are already
+    # functions of the vector - so a meta-learner over two fitted scores would
+    # be fitting the correlation on the same rows that decide the answer.
+    # StandardScaler puts the 1152 vector components and the 22 scalars on one
+    # scale and the shared C penalises them together. This arm wins: +0.0011
+    # over the vector alone, small but clear of zero, so the scalars are not
+    # redundant beside a semantic embedding (§ 14cq, and § 14cn measured the
+    # same thing when `opaque_area` was worth 2.15x the fire set). The shared C
+    # bounds that margin from below, not above - it lands at the vector's 0.001,
+    # 1000x the scalars' own, so 22 columns are penalised at the strength 1,152
+    # demand; a per-block penalty could only raise +0.0011. Entry 45's sub-item.
+    arms = {"22 scalars + cos": Xs,
+            "1152-d embedding": Xe,
+            "both, concatenated": np.hstack([Xs, Xe])}
     yt = y[rnd]
-    ae, as_ = auc(yt, se), auc(yt, ss)
-    print(f"\n{'':22} {'held-out AUC':>12}   C")
-    print(f"  {'1152-d embedding':20} {ae:12.4f}   {ce}")
-    print(f"  {'22 scalars + cos':20} {as_:12.4f}   {cs}")
-    print(f"  {'difference':20} {ae - as_:+12.4f}")
+    s, c = {}, {}
+    for k, X in arms.items():
+        s[k], c[k] = fitted(X[~rnd], y[~rnd], X[rnd])
+    print(f"\n{'':24} {'held-out AUC':>12}   {'C':>6}  width")
+    for k, X in arms.items():
+        print(f"  {k:22} {auc(yt, s[k]):12.4f}   {c[k]:>6}  {X.shape[1]:5,}")
 
-    # paired: one resample of the cards per iteration, both models read on it,
-    # so the two AUCs move together exactly as much as the models agree
+    # paired: one resample of the cards per iteration, every arm read on that
+    # same resample, so the AUCs move together exactly as much as the models
+    # agree. Three arms means three pairwise differences off one resample loop
+    # - computing them separately would give each its own resampling noise.
+    pairs = [("1152-d embedding", "22 scalars + cos"),
+             ("both, concatenated", "22 scalars + cos"),
+             ("both, concatenated", "1152-d embedding")]
     rng = np.random.default_rng(SEED)
-    d = []
+    d = {p: [] for p in pairs}
     for _ in range(BOOT):
         b = rng.integers(0, len(yt), len(yt))
         if yt[b].sum() in (0, len(b)):
             continue
-        d.append(auc(yt[b], se[b]) - auc(yt[b], ss[b]))
-    lo, hi = np.percentile(d, [2.5, 97.5])
-    print(f"  paired bootstrap 95% CI on the difference: [{lo:+.4f}, {hi:+.4f}]"
-          f"  ({len(d)} resamples)")
-    if lo <= 0 <= hi:
-        # a bar without its bound is decoration, and an interval that straddles
-        # zero is not "no difference" until the effect it could have hidden is
-        # stated (CLAUDE.md; § 14bh)
-        print(f"  straddles zero: this sample could not detect a difference"
-              f" smaller than +-{max(abs(lo), abs(hi)):.4f} AUC")
-    else:
-        print("  excludes zero")
+        a = {k: auc(yt[b], v[b]) for k, v in s.items()}
+        for p in pairs:
+            d[p].append(a[p[0]] - a[p[1]])
+    print(f"\n  paired bootstrap 95% CI, {len(d[pairs[0]])} resamples:")
+    for p in pairs:
+        lo, hi = np.percentile(d[p], [2.5, 97.5])
+        point = auc(yt, s[p[0]]) - auc(yt, s[p[1]])
+        note = "excludes zero"
+        if lo <= 0 <= hi:
+            # a bar without its bound is decoration, and an interval that
+            # straddles zero is not "no difference" until the effect it could
+            # have hidden is stated (CLAUDE.md; § 14bh)
+            note = f"straddles zero, MDE +-{max(abs(lo), abs(hi)):.4f}"
+        print(f"    {p[0]:22} - {p[1]:22} {point:+.4f}"
+              f"  [{lo:+.4f}, {hi:+.4f}]  {note}")
+
+    # Variant leakage, and it is not symmetric between the arms. A copy,
+    # recolour or animation frame sits at p50 cosine 0.98980 from its sibling
+    # (§ 13), so a held-out card whose variant was trained on is nearly free
+    # for the vector arm to score and much less so for the 22 scalars - the
+    # exact shape of the trap CLAUDE.md records for wd's 0.8546 pooled against
+    # 0.3382 on the non-circular subset. 96,084 live suspects say train/test
+    # variant pairs are not hypothetical. Both matrices are L2-normalised
+    # already, so the nearest training neighbour is one matmul.
+    mx = (Xe[rnd] @ Xe[~rnd].T).max(1)
+    print(f"\n  nearest training-card cosine over the held-out set:"
+          f" p50 {np.median(mx):.4f}, max {mx.max():.4f}")
+    print(f"  {'cut':>5} {'n':>5} " + " ".join(f"{k:>20}" for k in arms))
+    for t in (1.01, 0.99, 0.98, 0.95):
+        k = mx < t
+        if k.sum() < 30 or yt[k].sum() in (0, int(k.sum())):
+            continue
+        print(f"  {t:>5} {int(k.sum()):>5} " +
+              " ".join(f"{auc(yt[k], s[n][k]):20.4f}" for n in arms))
 
 
 if __name__ == "__main__":
