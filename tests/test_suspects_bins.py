@@ -71,8 +71,8 @@ def test_uncertainty_draw_favours_scores_nearest_half():
     fresh = np.ones(10_000, bool)
     fresh[::3] = False          # already-answered cards are excluded
     fresh_idx = np.flatnonzero(fresh)
-    near = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
-    pool = near[:50]
+    unsure = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
+    pool = unsure[:50]
     assert fresh[pool].all()
     # the 50 closest fresh scores to 0.5 beat every fresh score left out
     assert np.abs(s[pool] - 0.5).max() <= np.abs(s[np.setdiff1d(fresh_idx, pool)] - 0.5).min()

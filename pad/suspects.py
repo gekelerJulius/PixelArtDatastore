@@ -658,8 +658,12 @@ def next_round(db):
         # row, so a card the uncertainty draw would also want must not be
         # pulled out of the cohort the two-pass protocol reads.
         fresh_idx = np.flatnonzero(fresh)
-        near = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
-        strata += [(f"{name}:uncertain", near[:UNCERTAIN_POOL], UNCERTAIN_CARDS)]
+        # Not `near`: that name is already the near-duplicate lookup `_features`
+        # returned, which `_deal`/`_card` read below (`near[i][0]`/`near[i][1]`);
+        # reusing it here clobbered that dict with an index array and crashed
+        # v21's deal with an out-of-bounds `near[i]`.
+        unsure = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
+        strata += [(f"{name}:uncertain", unsure[:UNCERTAIN_POOL], UNCERTAIN_CARDS)]
         strata += [(f"{name}:random", fresh_idx, RANDOM_CARDS)]
         for stratum, pool, k in strata:
             k = min(k, len(pool))
