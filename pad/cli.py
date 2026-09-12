@@ -967,12 +967,21 @@ def add_suspects(p):
     p.add_argument("--round", action="store_true",
                    help="fit on every answer so far and deal the next deck;"
                         " /label?q=suspects runs this itself when it empties")
+    p.add_argument("--retire", metavar="RULE",
+                   help="instead: list the live images RULE fires on, if it has"
+                        " cleared the bar on both looks (default: only list)")
+    p.add_argument("--apply", action="store_true",
+                   help="with --retire: retire exactly the ids that listing"
+                        " wrote, undone by `pad restore --reason"
+                        " reject_suspect:RULE`")
 
 
 def cmd_suspects(db, args):
     """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
     from . import suspects
 
+    if args.retire:
+        return suspects.retire_fires(db, args.retire, args.apply)
     if args.round:
         suspects.next_round(db)
     elif args.certify:

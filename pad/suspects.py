@@ -2,8 +2,9 @@
 
 Entry 35 measured one ranking at its top (§ 14ck). This calibrates rules
 against a person's keep/reject, to an exact 95% lower bound on precision of
-0.95 - two-sided, as `dupes.low` reads it, so 72 clean cards and not 59. Nothing
-here retires anything by rule.
+0.95 - two-sided, as `dupes.low` reads it, so 72 clean cards and not 59. Only a
+rule that has cleared that bar on *both* of its independent looks retires
+anything (`retire_fires`), and then only the ids a dry run already wrote out.
 
 The pilot spread cards over depth bands of each tail to find where precision
 falls off; its strata are not the images a cutoff would take, so a binomial
@@ -564,3 +565,102 @@ def tally(db):
         out.append((s.replace("https://opengameart.org/content/", "oga/"),
                     len(oks), oks.count(0), float(lo), float(hi)))
     return sorted(out, key=lambda r: -r[2] / r[1])
+
+
+def _certified(rows, name):
+    """Has rule `name` cleared BAR on both of its independent looks?
+
+    The module docstring's two-pass protocol, as a pure function over `tally`
+    rows so the gate is testable without a store. Both looks are named exactly
+    as `tally` builds them - note the space in `certify:<name> fresh`, and that
+    the cohort's *other* row is biased upward by the deck answers that placed
+    the rule, so it is deliberately not the key read here. Both `.get` default
+    to 0: a misspelled rule, or a cohort nobody ever drew, fails closed rather
+    than reading as certified.
+    """
+    lo = {s: v for s, _, _, v, _ in rows}
+    return (lo.get(f"{name}:top", 0.0) >= BAR and
+            lo.get(f"certify:{name} fresh", 0.0) >= BAR)
+
+
+def _eligible(db, name):
+    """(ids, judged, late) - the live images rule `name` may retire.
+
+    Three exclusions, each of which can only ever shrink the set:
+      - anyone a person has answered. That covers `notpix` for free: the third
+        answer is a *keep* that writes its category as a second verdict, so the
+        filter which spares a keep spares it, and no separate case is needed.
+      - anything ingested after the model froze. The two bounds are about the
+        fire set as it stood at `at`; an image added since was never in the
+        population they are statements about.
+      - `_features`' own `ok`, the population every rule here is defined on,
+        which the deck and `certify` already share.
+    """
+    m = json.loads((MODELS / f"{name}.json").read_text())
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
+    cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
+    fire = ok & rule(name)(dict(zip(names, z.T)), dict(zip(names, raw.T)), cos)
+    seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
+    added = dict(db.execute("SELECT id, added_at FROM images"))
+    out, judged, late = [], 0, 0
+    for i in ids[np.flatnonzero(fire)]:
+        i = int(i)
+        if i in seen:
+            judged += 1
+        elif (added.get(i) or 0) > m["at"]:
+            late += 1
+        else:
+            out.append(i)
+    return sorted(out), judged, late
+
+
+def retire_fires(db, name, apply=False):
+    """List, then retire, the live images a twice-certified rule fires on.
+
+    Two invocations on purpose, and the list on disk is the reason. The fire
+    set moves under you - every answer the deck takes retires part of it, and
+    it shrank 3,904 -> 3,642 inside one session - so enumerating again at apply
+    time would retire a different set than the one a person read and approved.
+    The dry run writes the ids; `--apply` reads that file back and retires
+    those, re-checking only that each is still live and still unanswered,
+    which can subtract from the approved set but never add to it.
+
+    `reason` is `reject_suspect:<name>`, which no other reason in `rejects`
+    shares a prefix with, so `pad restore --reason 'reject_suspect:<name>'` is
+    an exact undo of this and nothing else.
+    """
+    from . import ingest
+
+    if not _certified(tally(db), name):
+        raise RuntimeError(
+            f"{name} has not cleared {BAR} on both looks ({name}:top and "
+            f"certify:{name} fresh); it retires nothing")
+    path = MODELS / f"{name}.retire.txt"
+    if not apply:
+        ids, judged, late = _eligible(db, name)
+        path.write_text("\n".join(map(str, ids)) + "\n")
+        print(f"{name}: {len(ids):,} images to retire, listed in {path}\n"
+              f"  excluded, a person judged it:   {judged:,}\n"
+              f"  excluded, ingested post-freeze: {late:,}\n"
+              f"re-run with --apply to retire exactly these")
+        return len(ids)
+    if not path.exists():
+        raise RuntimeError(f"no list at {path}; run without --apply first")
+    ids = [int(x) for x in path.read_text().split()]
+    reason = f"{ATTR}:{name}"
+    n = skipped = 0
+    for k, i in enumerate(ids):
+        row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
+        if row is None or db.execute(
+                "SELECT 1 FROM verdicts WHERE image_id = ? AND model = ?",
+                (i, ATTR)).fetchone():
+            skipped += 1
+            continue
+        ingest.retire(db, row, reason)      # commits per row: see CLAUDE.md
+        n += 1
+        if k % 200 == 0:
+            print(f"\r  retired {n:,}/{len(ids):,}", end="", flush=True)
+    print(f"\r{n:,} images retired as '{reason}'"
+          f"{f', {skipped:,} skipped (gone or since answered)' if skipped else ''}\n"
+          f"undo: pad restore --reason '{reason}'")
+    return n
