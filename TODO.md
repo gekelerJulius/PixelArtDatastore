@@ -97,7 +97,13 @@ booked pass):
   effective penalty for the 22 scalars against the 1,152 embedding columns) is
   **tested and ruled out** (§ 14cs): flat AUC and top-5% precision across `w`
   in {1, 10, 100, 300}, no better than the plain shared-`C` fit. It is not the
-  bottleneck the column-count argument suggested.
+  bottleneck the column-count argument suggested. **The target grew a train
+  tier (2026-09-13, § 14cu)**: kept set at most 2% bad, read on uniform cards.
+  The logistic cannot reach it cheaply (top 50% rejected still leaves 5.1% bad
+  and loses 15.6% of good), and HistGradientBoosting on the same features is
+  +0.021 AUC [+0.010, +0.032] with log loss 0.326 against 0.516 - the next
+  code step is swapping the head, which `_freeze`/`score_all` assume is linear.
+  DINOv3 vectors added nothing measurable (gbm 0.955 vs 0.953).
 * **Improvement** — a person asked to improve the model corpus-wide rather than
   keep spending the deck on one cutoff (2026-09-12): rank-band dealing
   (`RANK_BINS`) is retired in favour of `UNCERTAIN_CARDS` = 280 drawn wherever
