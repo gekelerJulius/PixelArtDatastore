@@ -89,6 +89,11 @@ booked pass):
   asking about, never the bar.
 * **Code ready** — yes. `probes/suspects_embed.py` is the whole comparison and
   `pad suspects --recover` keeps the label set whole as the loop retires.
+  **`emb_retired` is never pruned and must not be**: its row is the only join a
+  historical label still has to its image, `restore` re-adds under a *new* id
+  and so cannot rebuild it, and the table is 4,829 rows against a 1.4M corpus.
+  A tidy-up pass that drops "vectors with no image" would delete exactly the
+  training set this entry is about.
 * **Time** — no card worth counting: the vectors are stored, training is a
   minute. The cost is ~450 random-stratum cards, which the deck already deals at
   20 a round - or one deliberate uniform draw, on the same sample entry 43

@@ -1009,21 +1009,35 @@ name: **4,742 of 4,829 orphans resolve**, with no wrong match available to make.
 The fingerprint was never needed; `refind` stays in the probe as the record of
 the wrong turn, its numbers not re-derived.
 
-The residue is 87 and fully explained: **64** cards whose snapshot has no path
-(`_card` writes `row and row["path"]`, so an image already retired when the card
-was drawn stores `None`), and **23** whose path is not in `rejects` because
-`restore` brought the file back under a new id - the same severing entry 44
-names, seen from the other side.
+The residue of the *path* join is 87 and fully explained: **64** cards whose
+snapshot has no path (`_card` writes `row and row["path"]`, so an image already
+retired when the card was drawn stores `None`), and **23** whose path is not in
+`rejects` because `restore` brought the file back under a new id - the same
+severing entry 44 names, seen from the other side.
+
+**All 87 recovered anyway, and that is the sharper form of the finding.** The
+recovery keys on `derived/<id>.png`, which `clean` names by the id the label
+already carries, so it needs no path at all: 4,829 of 4,829, with the path only
+ever a fallback. The label was never as far from its file as § 14co made it -
+first the snapshot named the file, and underneath that the *id* did.
 
 **2. What the repair cost and returned.** `ingest.retire` now writes the vector
 to `emb_retired` immediately before `embed.forget`, and `--recover` re-embedded
 the backlog: **4,829 of 4,829, nothing failed to decode**, ~80s of card. It
-embeds `derived/<id>.png`, not the original, when that file survives - all 4,742
-do, because `retire` deletes rows and never files. This matters more than it
-looks: `embed.run_images` stores `COALESCE(clean_path, path)`, so every vector in
-`emb_image` is of the *cleaned* file, and a positive class embedded from
-originals would have differed from its negatives by the cleaner rather than by
-what a person judged - a confound an AUC cannot tell from signal.
+embeds `derived/<id>.png`, not the original - **4,829 of 4,829 took that branch
+and none took the original-file fallback**, because `retire` deletes rows and
+never files. This matters more than it looks: `embed.run_images` stores
+`COALESCE(clean_path, path)`, so every vector in `emb_image` is of the *cleaned*
+file, and a positive class embedded from originals would have differed from its
+negatives by the cleaner rather than by what a person judged - a confound an AUC
+cannot tell from signal. Counted rather than assumed, because assuming it is how
+it would have got through.
+
+The width is checked the same way: `emb_retired` holds one distinct
+`length(embedding)`, **4608** = 1152 float32, identical to `emb_image`. A plain
+BLOB column has no `FLOAT[1152]` to reject a mismatch the way a vec0 table
+would, so a wrong-width or wrong-model vector would train and score without
+complaint.
 
 | labelled cards with a vector | reject | keep |
 |---|---|---|
