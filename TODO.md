@@ -75,49 +75,41 @@ booked pass):
 
 # Runs without the card
 
-## 45. Deal the combined rule's first round and certify it
+## 45. Take the combined rule's round loop to certification
 
-* **Status quo** — the rule is **wired** as of 2026-09-12 (§ 14cr) and no round
-  has been dealt on it yet, so v17 is still the live rule and still ranks on 22
-  scalars alone. On 803 held-out uniform cards the combined model reads
-  **0.9443** against the scalars' 0.9217, **+0.0227 [+0.0088, +0.0365]**. Its
-  margin over the vector alone (+0.0010 [−0.0000, +0.0020]) does **not** resolve
-  at this n, which withdraws § 14cq's finding 2; both feature sets are kept
-  anyway, because the concatenation is >= the embedding at every leakage cut and
-  the scalars are already in every snapshot. `RANK_BINS` was re-cut in the same
-  change: five of seven bins sat above rank 100,000 and came back 40/40 reject
-  every round from v9 to v17, while the uniform stratum puts the crossover at
-  corpus rank ~560,000-840,000.
-* **Improvement** — v18 is dealt (410 cards, 2026-09-12); take it through both
-  looks. Yardstick, in order: (1) **`v18:top`'s certified precision at the same
-  5,000**, against v17's. Note what this cannot be: `TOP_FIRE` is a fixed *size*,
-  so v18 fires on exactly 5,000 by construction and the fire *count* is not a
-  result - an earlier draft of this entry had it as the yardstick and was wrong.
-  The deeper cut § 14cr predicts (point-estimate 100% precision to the top 5% =
-  **70,113 images**) is a separate experiment: it needs `TOP_FIRE` raised and a
-  re-freeze, which is only worth doing once v18:top clears the bar with room.
-  (2) entry 43's bar is unchanged - two looks at lb >= 0.95 - because a
-  better ranking changes what is worth asking about and never the bar. Sub-item,
-  an hour on data in hand: the concat margin is measured under one shared `C`
-  across 1,174 columns, which lands at the vector's 0.001 and so penalises 22
-  scalars at the strength 1,152 dimensions demand; a per-block penalty can only
-  raise it, and would say what the shared penalty costs. That is also the
-  cheapest route to resolving the margin § 14cr could not.
-* **Code ready** — yes. `pad suspects --round` fits on both feature sets,
-  freezes `vdim`, scores the corpus chunked and deals the re-cut bands. The
-  corpus pass is a matvec per 20,000 rows against `_linear`'s folded weights, so
-  it never materialises **1.4M × 1152 float32 = 6.4 GB**; it is CPU and runs
-  beside the pipeline. Every v1..v17 replays bit-for-bit under the new slicing,
-  asserted in `tests/test_suspects_vector.py`, because those models are what
-  `retire_fires` acts on. **`emb_retired` is never pruned and must not be**: its
-  row is the only join a historical label still has to its image, `restore`
-  re-adds under a *new* id and so cannot rebuild it, and it is 7,131 rows
-  against a 1.4M corpus. A tidy-up pass that drops "vectors with no image" would
-  delete exactly the training set this entry rests on.
-* **Time** — half a day for the snapshot change and the certify replay, an hour
-  for the per-block test. No card worth counting: the vectors are stored and
-  training is a minute. The cost is the next certification's cards, which the
-  loop deals anyway.
+* **Status quo** — **v17 (scalars-only) is retired**: 4,492 images, both looks
+  clear (149/149 lb 0.9755, 121/121 lb 0.9700), 2026-09-12
+  (§ 14cs). `pad restore --reason 'reject_suspect:v17'` undoes it. The combined
+  rule (scalars + 1,152-d embedding) is wired but has not yet certified a
+  round of its own: **v18 failed its first look** (120/150, lb 0.7269) despite
+  winning the § 14cr/14cs proxy comparison (+0.0165 AUC over scalars, excludes
+  zero) - that comparison measures rank quality over the whole uniform
+  distribution, not whether the specific top-N a model points to is clean, and
+  should not have been read as a prediction of the fire-set cut. **v19, ~500
+  more training cards later and no code change, recovered to 142/150, lb
+  0.8976** - still short of BAR but more than half the gap closed. **v20 is
+  dealt (410 cards) and unanswered.** The per-block-penalty idea (a separate
+  effective penalty for the 22 scalars against the 1,152 embedding columns) is
+  **tested and ruled out** (§ 14cs): flat AUC and top-5% precision across `w`
+  in {1, 10, 100, 300}, no better than the plain shared-`C` fit. It is not the
+  bottleneck the column-count argument suggested.
+* **Improvement** — keep dealing and answering rounds; v18→v19 is the only
+  lever measured so far that has actually moved the real number, and it cost
+  no code. Yardstick unchanged from before: a round's `v<N>:top` clearing lb >=
+  0.95 on its first look, then its `certify:v<N> fresh` second look also
+  clearing it (entry 43's two-look protocol; a better ranking changes what is
+  worth asking about, never the bar). Once a combined round certifies deeper
+  than v17's 5,000, the § 14cr prediction (top 5% = 70,113 images at 100%
+  point-estimate precision) is worth testing by raising `TOP_FIRE` and
+  re-freezing - not before, since nothing has cleared the current cut yet.
+* **Code ready** — yes, unchanged. `pad suspects --round` fits on both feature
+  sets, freezes `vdim`, scores the corpus chunked (124.1s / 1.34M rows, § 14cr
+  finding 7) and deals the re-cut bands. Every v1..v19 replays bit-for-bit
+  under the vector slicing (`tests/test_suspects_vector.py`), which is what
+  `retire_fires` acts on. **`emb_retired` is never pruned and must not be**:
+  the join a historical label has to its image, not rebuildable by `restore`.
+* **Time** — human labelling only from here (410 cards/round); no code work is
+  indicated until either a round certifies or the convergence stalls.
 
 ## 16. Duplicates are tracked and worked last, never retired on a cutoff
 
