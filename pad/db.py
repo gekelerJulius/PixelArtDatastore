@@ -236,6 +236,32 @@ CREATE TABLE IF NOT EXISTS rejects (
     relation TEXT
 );
 
+-- The image vector of a row that has been retired. `ingest.retire` writes it
+-- here immediately before `embed.forget` drops every live vector it owns,
+-- because a reject is the only place a reject classifier's positive class can
+-- come from and `forget` had already destroyed 4,592 of 5,110 labelled cards'
+-- (docs/measured/pixels-and-sheets.md § 14co). The 22 outlier scalars survive in the
+-- suspects snapshot, which is why `suspects.fit` still works; the 1152-d
+-- vector did not, so the loop could refit its own instrument forever and never
+-- upgrade to a richer representation on anything it had already rejected.
+--
+-- Deliberately NOT `emb_image`, and deliberately not a vec0 table.
+-- `dupes.vectors()` loads emb_image with no join to `images`, so
+-- `outliers.isolation` (which writes the `emb_iso` this rule itself reads),
+-- `dupes.veto`/`rescore`/`semantic`, `finetune` and browse's `/similar` and
+-- KPI would all silently begin scoring retired images - a retired image would
+-- become its own nearest neighbour forever, which is the failure
+-- `notpix.like_rejects` already documents. A plain table is outside
+-- `embed.forget`'s IMAGE_MODELS set, so nothing that exists changes behaviour
+-- by its arrival.
+CREATE TABLE IF NOT EXISTS emb_retired (
+    -- no REFERENCES: the images row is gone by construction, which is the
+    -- whole point of the table
+    image_id  INTEGER PRIMARY KEY,
+    embedding BLOB NOT NULL,   -- float32, byte-for-byte as emb_image stored it
+    at        REAL NOT NULL
+);
+
 -- every url the scraper has already considered, so a re-run resumes instead of
 -- re-downloading. Here rather than in scrape.py, where it was created on the
 -- first harvest() call: `pad status` counts it on a store that has never

@@ -175,3 +175,55 @@ def test_retire_leaves_no_row_that_keeps_a_stage_pending(tmp):
 
     from pad import neighbors
     assert not con.execute(neighbors.PENDING).fetchall(), "still pending forever"
+
+
+def test_retire_keeps_the_vector_it_forgets(tmp):
+    """Entry 44, both halves: the vector survives the retirement, and nothing
+    that reads the corpus can see that it did.
+
+    `embed.forget` is right to clear `emb_image` - `dupes.vectors()` loads that
+    table with no join to `images`, so a row left behind would make a retired
+    image its own nearest neighbour forever. But forget was *all* that
+    happened, and it destroyed 4,592 of 5,110 labelled suspect cards' vectors
+    before this existed, leaving 4 positives against 484 keeps
+    (docs/measured/pixels-and-sheets.md § 14co). The images a reject classifier needs as its
+    positive class are exactly the ones retirement deletes, so both assertions
+    are the point: kept, and kept somewhere inert.
+
+    On a fresh store, because the invariant is only exact here - the live
+    corpus carries 251 `emb_image` rows with no image, one batched embed pass
+    that raced a retirement, which is older than this change and not its.
+    """
+    from pad import dupes, embed
+
+    a = np.zeros((16, 16, 4), np.uint8); a[..., 3] = 255; a[0, 0] = [9, 9, 9, 255]
+    b = np.zeros((16, 16, 4), np.uint8); b[..., 3] = 255; b[1, 1] = [7, 7, 7, 255]
+    make(tmp, "gone.png", a)
+    make(tmp, "stays.png", b)
+    con = connect(":memory:")
+    dead = ingest.add(con, f"{tmp}/gone.png")
+    live = ingest.add(con, f"{tmp}/stays.png")
+    dim = embed.IMAGE_MODELS["siglip2"][1]
+    kept = np.full(dim, 0.5, np.float32)
+    embed.store(con, "emb_image", [dead, live],
+                np.stack([kept, np.full(dim, 0.25, np.float32)]))
+
+    row = con.execute("SELECT * FROM images WHERE id=?", (dead,)).fetchone()
+    ingest.retire(con, row, "manual")
+
+    got = con.execute("SELECT embedding FROM emb_retired WHERE image_id=?",
+                      (dead,)).fetchone()
+    assert got, "the vector was forgotten with the row"
+    assert np.array_equal(np.frombuffer(got[0], np.float32), kept), "and not intact"
+    # retiring n images leaves n rows in emb_retired while the corpus loader
+    # returns exactly the live count - entry 44's yardstick, as a test not a run
+    assert con.execute("SELECT count(*) FROM emb_retired").fetchone()[0] == 1
+    ids, _ = dupes.vectors(con, device="cpu")
+    assert ids.tolist() == [live], "a retired image is still in the corpus"
+
+    # retiring twice must not fail on the id it already wrote: `pad restore`
+    # re-adds under a new id, and the old row is the historical label's only
+    # join, so it is never deleted either.
+    ingest.retire(con, con.execute(
+        "SELECT * FROM images WHERE id=?", (live,)).fetchone(), "manual")
+    assert con.execute("SELECT count(*) FROM emb_retired").fetchone()[0] == 2

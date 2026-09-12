@@ -115,16 +115,24 @@ def honest_auc(db):
 def orphans(db):
     """(labelled, retired, with_vector, reject_rate_with_vector).
 
-    `ingest.retire` calls `embed.forget`, so a retired card keeps its 22
-    scalars (they are in the snapshot) and loses its 1152-d vector. Because
-    the loop retires what it rejects, the cards that still *have* a vector are
-    almost all keeps - which is why an embedding cannot be trained on this
-    history at all. It is not a null result, it is an empty positive class.
+    `ingest.retire` called `embed.forget` and nothing else, so a retired card
+    kept its 22 scalars (they are in the snapshot) and lost its 1152-d vector.
+    Because the loop retires what it rejects, the cards that still had one were
+    almost all keeps: 488 of 5,110, 99.2% of them keeps. Not a null result, an
+    empty positive class.
+
+    **Fixed on 2026-09-12, and this now reads the repair** (§ 14cp): `retire`
+    writes the vector to `emb_retired` on its way out, and `pad suspects
+    --recover` re-embedded the 4,829 already orphaned. Counting only
+    `emb_image` here would report the old catastrophe forever - the table this
+    reads is the whole difference between "the positive class is gone" and
+    4,584 positives.
     """
     rows = db.execute(
         "SELECT DISTINCT p.image_id, v.ok,"
         "   p.image_id IN (SELECT id FROM images),"
         "   EXISTS (SELECT 1 FROM emb_image e WHERE e.image_id = p.image_id)"
+        "   OR EXISTS (SELECT 1 FROM emb_retired r WHERE r.image_id = p.image_id)"
         " FROM image_probes p"
         " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
         " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%'", (suspects.ATTR,)).fetchall()
@@ -135,6 +143,14 @@ def orphans(db):
 
 def refind(db):
     """(unique_correct, wrong, ambiguous, missing) for the recovery fingerprint.
+
+    **Superseded, and kept only as the record of a wrong turn** (§ 14cp). This
+    was written because § 14co read the snapshot as holding "`cos`, `near`,
+    `p`, `raw`, `stratum` and no locator". It holds `path` as well - `_card`
+    has always written it, and `suspects.py`'s own docstring says why: "The
+    path is what lets a future head re-embed a rejected card's file." So the
+    orphaned label rejoins its file by name, 4,742 of 4,829, with no wrong
+    matches at all, and none of the arithmetic below was needed.
 
     A retired card's label is keyed by `image_id`; `rejects` is keyed by path
     and holds no id; the snapshot holds no path or sha; and `retire` deletes
@@ -218,9 +234,9 @@ def main(which="all"):
         n, retired, vec, rate = orphans(db)
         print("\n=== 4. what retirement destroys ===")
         print(f"  labelled cards {n:,}; retired {retired:,};"
-              f" still holding a vector {vec:,}")
+              f" holding a vector {vec:,} (emb_image or emb_retired)")
         print(f"  reject rate among those with a vector: {rate:.3f}"
-              f"  <- the positive class is gone")
+              f"  <- {'the positive class is gone' if rate < 0.5 else 'the positive class is back (§ 14cp)'}")
         hit, wrong, amb, miss = refind(db)
         tot = hit + wrong + amb + miss
         print(f"  recovery fingerprint on {tot} live cards:"

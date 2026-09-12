@@ -34,6 +34,7 @@ The path is what lets a future head re-embed a rejected card's file.
 """
 import fcntl
 import json
+import os
 import time
 
 import numpy as np
@@ -565,6 +566,79 @@ def tally(db):
         out.append((s.replace("https://opengameart.org/content/", "oga/"),
                     len(oks), oks.count(0), float(lo), float(hi)))
     return sorted(out, key=lambda r: -r[2] / r[1])
+
+
+def orphans(db):
+    """{image_id: file to embed} for every labelled card whose image is gone.
+
+    Entry 44(2). The card's snapshot already names its file - `_card` writes
+    `path` for exactly this reason, and the module docstring says so - which
+    makes this a join by name. § 14co priced a six-field fingerprint at 70.5%
+    with one wrong match in 515 having missed that field; it is not needed and
+    is not used. 4,742 of 4,829 orphans resolve, and the number that decides
+    entry 45 - the unbiased random stratum - comes back 97 of 98.
+
+    The *cleaned* file when it is still there, not the original.
+    `embed.run_images` stores `COALESCE(clean_path, path)`, so every vector in
+    `emb_image` is of the derived PNG, and `clean` names that `<id>.png` - the
+    id this row is keyed by. A positive class embedded from originals would
+    differ from its negatives by the cleaner rather than by what a person
+    judged, which is a confound the AUC could not tell from signal. All 4,742
+    survive: `retire` deletes rows, never files.
+    """
+    from .clean import DERIVED as derived
+
+    have = {i for i, in db.execute("SELECT image_id FROM emb_retired")}
+    # the attr filter materialised per branch, never as an OR beside a
+    # json_extract: the 622k `outline` rows hold non-JSON and SQLite raises
+    # `malformed JSON` over the whole query (§ 14co)
+    rows = db.execute(
+        "SELECT image_id, value FROM image_probes"
+        "  WHERE attr = ?1 AND image_id NOT IN (SELECT id FROM images)"
+        " UNION ALL"
+        " SELECT image_id, value FROM image_probes"
+        "  WHERE attr LIKE 'certify:%' AND image_id NOT IN (SELECT id FROM images)",
+        (ATTR,))
+    want = {}
+    for i, v in rows:
+        if i in have or i in want:
+            continue
+        clean = os.path.join(derived, f"{i}.png")
+        p = json.loads(v).get("path")
+        if os.path.exists(clean):
+            want[i] = clean
+        elif p and os.path.exists(p):
+            want[i] = p
+    return want
+
+
+def recover_vectors(db, batch=32, model_name="siglip2"):
+    """Re-embed what `retire` orphaned into `emb_retired`. Returns the count.
+
+    Idempotent and resumable: `orphans` skips anything already recovered and
+    the write commits per batch, so an interrupted pass costs one batch. It
+    reports every batch because five minutes of silence is indistinguishable
+    from a lock wait from outside.
+    """
+    from . import embed
+
+    want = orphans(db)
+    if not want:
+        return 0
+    by_path = {p: i for i, p in want.items()}
+    print(f"recovering {len(want):,} orphaned vectors", flush=True)
+    done = 0
+    for paths, vecs in embed.image_batches(list(by_path), batch, model_name=model_name):
+        db.executemany(
+            "INSERT OR REPLACE INTO emb_retired (image_id, embedding, at) VALUES (?,?,?)",
+            [(by_path[p], v.astype(np.float32).tobytes(), time.time())
+             for p, v in zip(paths, vecs)])
+        db.commit()
+        done += len(paths)
+        print(f"\r  {done:,}/{len(want):,}", end="", flush=True)
+    print(f"\r{done:,} vectors recovered into emb_retired"
+          f"{f'; {len(want) - done:,} would not decode' if done < len(want) else ''}")
+    return done
 
 
 def _certified(rows, name):

@@ -25,7 +25,7 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-09-11)
+## Where this stands (2026-09-12)
 
 * **The corpus is 1,234,215** (15:47). Entry 16's restore brought back 277,508
   images, and since then every proved copy has been retired, whether it was
@@ -37,6 +37,12 @@ The split is a projection of the one ordering, not a second ranking.
 * **Entry 35 is done:** a person rejected 91 of the top 100 [0.836, 0.958]
   (§ 14ck). **Entry 39's gate passed, weakly** (§ 14cg). **Entry 42 is
   declined:** the merge gain does not clear zero (§ 14ch).
+* **Entry 44 is done** (§ 14cp): `retire` writes the vector to `emb_retired` on
+  its way out, and `--recover` re-embedded the 4,829 already orphaned, so the
+  labelled set is 4,584 rejects against the 4 it had. The six-field fingerprint
+  it was going to cost was never needed - the card snapshot named the file all
+  along. **Entry 45 is measured and does not pass:** the embedding is +0.0193
+  [-0.0109, +0.0512] over the scalars, and 450 more uniform cards decide it.
 * **The instruments.** Answer key 2,621 answers; `/pairs` 304 verdicts (174
   copy, 76 recolour, 32 different, 22 frame); caption ruler 866 `gt-opus`
   subjects plus ~50 verdicts per captioner.
@@ -58,43 +64,35 @@ booked pass):
   pairs became 54 and "clears chance" became "clears the majority" (§ 14cg).
 * A filter on a column an audit wrote is only as complete as the audit; where
   a proof is cheap, filter on the proof (§ 14ci).
+* Read the row before pricing a probabilistic join. The snapshot had held the
+  path since the day it was written, and a 70.5% fingerprint was specified,
+  measured and nearly booked around a field nobody re-read (§ 14cp).
 
 # Runs without the card
 
-## 44. Retiring deletes the vector and orphans the label
+## 45. An instrument over the embedding, validated on the whole corpus
 
-* **Status quo** — `ingest.retire` calls `embed.forget`, so a retired image
-  loses its 1152-d vector: 0 of v9's 3,642 keep one. Of 5,110 labelled suspect
-  cards, 4,595 are retired and vector-less, and the 488 that still hold a vector
-  are **99.2% keeps** - about four positives in the whole trainable set, so an
-  embedding trained on this history has an empty positive class, not a weak one
-  (§ 14co). The 22 scalars survive in the card snapshot, which is why `fit`
-  still works: the loop can refit its current instrument forever and can never
-  upgrade it on anything already retired. The label is cut from its file as
-  well - snapshots and `verdicts` are keyed by `image_id`, `rejects` by path
-  with no id column, and `retire` deletes the `images` row that joined them;
-  `restore` calls `add()`, which assigns a new id, so it does not rejoin them.
-* **Improvement** — (1) keep the vector at retire, in a plain
-  `emb_retired(image_id PRIMARY KEY, embedding BLOB, at REAL)`. **Not in
-  `emb_image`:** `dupes.vectors()` loads that table with no join to `images`, so
-  `outliers.isolation` (which writes `emb_iso`, a feature this rule itself
-  reads), `dupes.veto`/`rescore`/`semantic`, `finetune` and browse's `/similar`
-  and KPI would all silently begin scoring retired images. A plain table is
-  outside `forget`'s `IMAGE_MODELS` set, so nothing that exists changes
-  behaviour. (2) Recover what is recoverable of the 4,580 already orphaned.
-  Yardsticks: for (1), retiring n images leaves n rows in `emb_retired` while
-  `dupes.vectors(db)` returns exactly the live count - a test, not a run; for
-  (2), the share of orphans resolving to exactly one `rejects` path, against the
-  **70.5%** the same six-field fingerprint reaches on the live cards where the
-  answer is known, and its 1-in-515 wrong match is why a resolved id is
-  confirmed before it is trusted (§ 14co).
-* **Code ready** — no. The fingerprint and the two ruled-out routes (a temporal
-  join on `at`, 42.4% unique; `(area, n_colors)` alone, 82 of 515) are measured
-  in `probes/suspects_instrument.py`.
-* **Time** — about an hour for (1), and it is urgent in the only sense that
-  counts: every retire until it lands forecloses that image permanently. For
-  (2), ~13 min of CPU for 7,387 `features.extract`, then ~75s of card to
-  re-embed what resolves (61.5 img/s, § 14v).
+* **Status quo** — measured, and it does **not** pass (§ 14cp). Entry 44 landed,
+  so the labels have vectors again: **4,584 rejects and 499 keeps**, against 4
+  and 484 before it. Trained on the biased strata and read on the unbiased
+  random stratum alone, paired on the identical 5,079 cards, the 1152-d
+  embedding reads **0.8984** against the 22 scalars' **0.8791** - a difference
+  of **+0.0193, 95% CI [-0.0109, +0.0512]**, which straddles zero. Not "no
+  difference": the sample cannot resolve an effect smaller than ±0.0512, which
+  is two and a half times the effect it is looking for.
+* **Improvement** — resolve that difference. It is a labels question, not a
+  model one: the interval's half-width is ±0.031 at the **272** random cards
+  held out, and getting it under the observed +0.0193 needs n≈**700** - about
+  450 more uniform cards. Yardstick: the same paired bootstrap in
+  `probes/suspects_embed.py`, excluding zero. Retirement still goes through
+  entry 43's two looks at lb >= 0.95: a better ranking changes what is worth
+  asking about, never the bar.
+* **Code ready** — yes. `probes/suspects_embed.py` is the whole comparison and
+  `pad suspects --recover` keeps the label set whole as the loop retires.
+* **Time** — no card worth counting: the vectors are stored, training is a
+  minute. The cost is ~450 random-stratum cards, which the deck already deals at
+  20 a round - or one deliberate uniform draw, on the same sample entry 43
+  prices at ~3,000 for pinning the base rate. Both bars come off one draw.
 
 ## 16. Duplicates are tracked and worked last, never retired on a cutoff
 
@@ -420,33 +418,6 @@ subreddits loses when a whole class is held out (§ 4e).
   worst, per captioner, or 1,200 more `gt-opus` subjects. No card.
 
 # Needs the GPU
-
-## 45. An instrument over the embedding, validated on the whole corpus
-
-* **Status quo** — the rule is 22 hand-built scalars and its five certified
-  rules reach **0.83%** of the rejectable corpus (4,212 eligible against
-  427,562-589,873, § 14co). Its ranking carries no detectable signal below rank
-  ~300k: that bin is 0.300 [0.243, 0.362] against a base rate of 0.361 [0.304,
-  0.420], the intervals overlap, and it holds 78% of the corpus. The fit has
-  never seen the interior - 90.6% of its 5,487 labels are positive and only
-  **280** are unbiased - and the 1,404,707 stored `emb_image` vectors reach it
-  as just two scalars, `emb_iso` and `cos`.
-* **Improvement** — a classifier over the 1152-d vector, trained on the labels
-  entry 44 preserves and scored over the whole corpus rather than a tail.
-  Yardstick: **held-out AUC on the unbiased random stratum against the scalars'
-  0.8719** on those same 280 cards (§ 14co), both models blind to that stratum
-  in training, so the comparison is paired and neither is scored on what it
-  fitted. Retirement still goes through entry 43's two looks at lb >= 0.95: a
-  better ranking changes what is worth asking about, never the bar.
-* **Code ready** — no, and blocked on entry 44 - the positive class does not
-  exist until vectors are kept. The honest baseline and the scoring split are
-  in `probes/suspects_instrument.py`.
-* **Time** — the vectors are already stored, so training is minutes and scoring
-  1.4M rows is a matmul. The cost is labels, and they are the point: decks drawn
-  uniformly over the whole corpus rather than the tails, which is the same
-  sample that takes the base rate off its current ±0.058 (entry 43 prices the
-  uniform half at ~3,000 cards) and the only sample that can validate an
-  instrument meant to work in the interior.
 
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 

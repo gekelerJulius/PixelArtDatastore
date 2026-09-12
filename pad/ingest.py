@@ -42,6 +42,21 @@ def retire(db, row, reason):
     from .db import vec_table
 
     vec_table(db, "emb_text", 1024)    # may not exist yet; the deletes need it
+    # Keep the image vector before `forget` drops it. A retired image is the
+    # only place a reject classifier's positive class can come from, and this
+    # ran for months without it: 4,592 of 5,110 labelled suspect cards lost
+    # theirs, leaving 4 positives against 484 keeps (§ 14co). Here and not
+    # inside `forget`, whose other caller is `clean.py` dropping a *live*
+    # image's vector so a re-cleaned file re-embeds - that one must not
+    # preserve anything. See db.py for why this is not `emb_image`.
+    #
+    # INSERT OR REPLACE over a SELECT that is allowed to match nothing: an
+    # image retired before it was ever embedded has no row, and re-retiring a
+    # restored one must not fail on the id it already wrote.
+    vec_table(db, embed.table_of("siglip2"), embed.IMAGE_MODELS["siglip2"][1])
+    db.execute("INSERT OR REPLACE INTO emb_retired (image_id, embedding, at)"
+               " SELECT image_id, embedding, ? FROM emb_image WHERE image_id = ?",
+               (time.time(), row["id"]))
     embed.forget(db, row["id"])        # every image-vector table there is
     _reject(db, row["path"], reason, row["source"], row["meta"], row["sha256"])
     # no FK cascade is enabled and vec0 tables have none anyway, so every
