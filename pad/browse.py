@@ -1801,6 +1801,15 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if len(ids) < n:                      # the cached list is spent
         label_queue.cache_clear()
         ids = take()
+    if not ids and (fresh := label_queue(mode, focus, worklist_stamp())):
+        # Every queue's SQL already excludes what has been answered, so an id it
+        # still offers cannot legitimately be in JUDGED: that set is this
+        # process's memory, and a reject-then-undo leaves an entry behind. The
+        # deck then reads "queue empty" over a card it simply cannot see, and
+        # the suspects round refuses to deal because `pending()` disagrees -
+        # wedged until someone restarts the server, with nothing saying why.
+        JUDGED.difference_update(fresh)
+        ids = take()
     return label_details(ids)
 
 
@@ -2142,6 +2151,10 @@ def label_stats(focus=None, until="", mode="subject"):
                            [{"k": s, "n": n, "neg": g, "lo": lo, "hi": hi}
                             for s, n, g, lo, hi in suspects.tally(db)]
                            if mode == "suspects" else []),
+            # What `suspects.next_round` counts, which is not what the deck can
+            # show: the round will not deal while this is above zero, so an
+            # empty deck with a pending card is a stall and must say so.
+            "pending": suspects.pending(db) if mode == "suspects" else 0,
             "tags": bench.tag_precision(db),
             "media": [{"medium": m, "n": k} for m, k in db.execute(
                 "SELECT human_medium, count(*) FROM images WHERE human_medium"
@@ -2156,6 +2169,11 @@ LABEL_JS = r"""
 // is what made a session cost more attention than it was worth.
 let Q = [], later = [], cur = null, skipped = [], last = null,
     sess = 0, streak = 0, best = 0, t0 = 0, pre = new Image();
+// What `suspects.pending` counts, refreshed by tally(). It starts at 0 rather
+// than unknown on purpose: the first render happens before any stats have
+// arrived, so the empty state must read as "done" until something says
+// otherwise, and tally() re-renders it when the two disagree.
+let PENDING = 0;
 // which queue this page is working: 'subject' is the ruler entry 14 grows,
 // 'notpix' is entry 13's review band. One view, because the keystrokes are
 // the same ones and the phone is the same phone.
@@ -2314,9 +2332,13 @@ function render() {
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
       ? 'Every candidate has an answer. <code>pad reject-like</code> ranks a fresh set.'
       : QMODE === 'suspects'
-      ? 'Every card has an answer, so the next round is being fitted on them and '
-        + 'dealt - a few minutes. Reload then; <code>logs/pad-job-suspects-round.log</code> '
-        + 'says where it is.'
+      ? (PENDING > 0
+         ? PENDING + ' card' + (PENDING > 1 ? 's' : '') + ' still unanswered that this '
+           + 'deck cannot see, so the next round will not deal. Reload once; if it '
+           + 'persists, <code>./restart-browse.sh</code>.'
+         : 'Every card has an answer, so the next round is being fitted on them and '
+           + 'dealt - a few minutes. Reload then; <code>logs/pad-job-suspects-round.log</code> '
+           + 'says where it is.')
       : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
@@ -2450,6 +2472,11 @@ async function tally() {
   const s = await (await fetch('/label/stats.json?q=' + QMODE + '&focus='
     + encodeURIComponent(FOCUS || '') + '&until=' + encodeURIComponent(UNTIL))).json();
   $('#judged').textContent = s.images.toLocaleString() + ' images judged';
+  // an empty deck rendered before the first stats call says "every card has an
+  // answer"; this is where that turns out to be false, so re-render it
+  const was = PENDING;
+  PENDING = s.pending || 0;
+  if (!cur && PENDING !== was) render();
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';

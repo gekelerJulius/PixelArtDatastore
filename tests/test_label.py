@@ -364,6 +364,31 @@ def test_not_pixel_art_is_a_keep_that_records_why(store, monkeypatch):
     assert store.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 0
 
 
+def test_a_stale_judged_entry_cannot_wedge_the_deck(store):
+    """A card the queue still offers is never legitimately in JUDGED.
+
+    JUDGED is this process's memory and a reject-then-undo leaves an entry
+    behind. Every queue's SQL already excludes what has been answered, so an id
+    it still returns is stale by construction - and without this the deck reads
+    "queue empty" over a card it cannot see while `suspects.pending` disagrees,
+    so the round refuses to deal and nothing says why. It wedged on a live
+    store (#3106391, 2026-09-12) until the server was restarted.
+    """
+    import json
+
+    from pad import suspects
+
+    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
+                  (json.dumps({"stratum": "v9:rank:30000"}),))
+    store.commit()
+    browse.label_queue.cache_clear()
+    browse.JUDGED.add(1)                       # what the undo left behind
+    assert suspects.pending(store) == 1, "the round counts it..."
+    assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [1], \
+        "...so the deck must be able to show it"
+    assert 1 not in browse.JUDGED, "and the stale entry is gone, not worked around"
+
+
 def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
         store, monkeypatch):
     import json
