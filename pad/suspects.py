@@ -312,6 +312,45 @@ def draw(db, seed=0):
     return _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng))
 
 
+def draw_uniform(db, n=450, seed=0):
+    """Deal n cards drawn uniformly over the whole scored population.
+
+    Entry 45's binding constraint is the size of the unbiased stratum, not the
+    model: the paired interval on embedding-minus-scalars is ±0.031 at the 272
+    random cards answered, and resolving the +0.0193 observed needs n≈700
+    (§ 14cp). A round trickles `RANDOM_CARDS` = 20 of these, which is 23 rounds
+    for the same number, so this deals them in one draw. The same cards are
+    what entry 43's base rate wants ~3,000 of, so nothing here is spent twice.
+
+    The stratum is `uniform:random`. It ends in `:random` because that suffix
+    is what every consumer keys on - `tally`, the label census and
+    `probes/suspects_embed` all read it as unbiased with no change. It is
+    deliberately *not* `v<N>:random`: `probes/suspects_instrument.profile`
+    reads those as a per-round series to test the base rate for drift, and a
+    450-card lump inside one round's point would swamp that regression.
+
+    Uniform over `ok`, the population every rule here is defined on, minus
+    anyone already answered (their verdict is in the fit already) and anyone
+    already holding a card (`_insert` would drop them, and a draw that silently
+    lands short is worse than one that never picked them).
+    """
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
+    spent = {i for i, in db.execute(
+        "SELECT image_id FROM verdicts WHERE model = ?1"
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))}
+    pool = np.flatnonzero(ok & ~np.isin(ids, list(spent)))
+    if not len(pool):
+        print("nothing left to draw from")
+        return 0
+    rng = np.random.default_rng(seed)
+    k = min(n, len(pool))
+    picks = {int(r): ("uniform:random", k / len(pool))
+             for r in rng.choice(pool, k, replace=False)}
+    added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng))
+    print(f"uniform draw: {added} cards from {len(pool):,} unanswered and uncarded")
+    return added
+
+
 def _deal(db, picks, ids, z, names, raw, near, attr, rng, **extra):
     """image_probes rows for {row: (stratum, p)}, in a shuffled order: a run of
     one stratum trains the eye."""

@@ -967,6 +967,10 @@ def add_suspects(p):
     p.add_argument("--round", action="store_true",
                    help="fit on every answer so far and deal the next deck;"
                         " /label?q=suspects runs this itself when it empties")
+    p.add_argument("--uniform", type=int, metavar="N",
+                   help="instead: deal N cards drawn uniformly over the whole"
+                        " scored population - entry 45's unbiased stratum,"
+                        " which a round only trickles 20 of")
     p.add_argument("--recover", action="store_true",
                    help="instead: re-embed into `emb_retired` the labelled"
                         " images an older `retire` orphaned (entry 44)")
@@ -983,6 +987,8 @@ def cmd_suspects(db, args):
     """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
     from . import suspects
 
+    if args.uniform:
+        return suspects.draw_uniform(db, args.uniform)
     if args.recover:
         return suspects.recover_vectors(db)
     if args.retire:

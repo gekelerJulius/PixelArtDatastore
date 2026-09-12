@@ -80,6 +80,12 @@ booked pass):
   of **+0.0193, 95% CI [-0.0109, +0.0512]**, which straddles zero. Not "no
   difference": the sample cannot resolve an effect smaller than ±0.0512, which
   is two and a half times the effect it is looking for.
+  **The cards that decide it are dealt** (2026-09-12): `pad suspects --uniform
+  450` put 450 uniform cards in the queue, which now holds **993 unanswered, of
+  which 470 are unbiased**. Answering them takes the held-out stratum from 272
+  to ~742 and the interval's half-width from ±0.031 to ~±0.019, which is the
+  observed effect. So this entry is waiting on a person, not on code or card -
+  and the same answers are the base-rate sample entry 43 wants.
 * **Improvement** — resolve that difference. It is a labels question, not a
   model one: the interval's half-width is ±0.031 at the **272** random cards
   held out, and getting it under the observed +0.0193 needs n≈**700** - about
