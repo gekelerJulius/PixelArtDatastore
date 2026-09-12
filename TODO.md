@@ -93,16 +93,24 @@ booked pass):
   **tested and ruled out** (§ 14cs): flat AUC and top-5% precision across `w`
   in {1, 10, 100, 300}, no better than the plain shared-`C` fit. It is not the
   bottleneck the column-count argument suggested.
-* **Improvement** — keep dealing and answering rounds; v18→v19 is the only
-  lever measured so far that has actually moved the real number, and it cost
-  no code. Yardstick unchanged from before: a round's `v<N>:top` clearing lb >=
-  0.95 on its first look, then its `certify:v<N> fresh` second look also
-  clearing it (entry 43's two-look protocol; a better ranking changes what is
-  worth asking about, never the bar). Once a combined round certifies deeper
-  than v17's 5,000, the § 14cr prediction (top 5% = 70,113 images at 100%
-  point-estimate precision) is worth testing by raising `TOP_FIRE` and
-  re-freezing - not before, since nothing has cleared the current cut yet.
-* **Code ready** — yes, unchanged. `pad suspects --round` fits on both feature
+* **Improvement** — a person asked to improve the model corpus-wide rather than
+  keep spending the deck on one cutoff (2026-09-12): rank-band dealing
+  (`RANK_BINS`) is retired in favour of `UNCERTAIN_CARDS` = 280 drawn wherever
+  the *current* fit's fresh score sits nearest 0.5, corpus-wide, instead of a
+  fixed rank band anchored to a crossover that goes stale every time the
+  ranking changes. `TOP_CARDS` shrank 150 -> 110 (still one-miss tolerant: clean
+  lb 0.9670, one miss lb 0.9504) since the deck is no longer top-heavy. v20 was
+  already dealt under the old scheme before this change and stays valid
+  training data either way; v21 onward deals the new mix. Yardstick unchanged:
+  a round's `v<N>:top` clearing lb >= 0.95 on its first look, then
+  `certify:v<N> fresh` clearing it too (entry 43's two-look protocol - a better
+  ranking changes what is worth asking about, never the bar). v18->v19 is still
+  the only lever measured so far that has actually moved that number, and it
+  cost no code; watch whether the uncertainty draw moves it faster than plain
+  accumulation did. Once a round certifies deeper than v17's 5,000, the § 14cr
+  prediction (top 5% = 70,113 images at 100% point-estimate precision) is worth
+  testing by raising `TOP_FIRE` and re-freezing - not before.
+* **Code ready** — yes. `pad suspects --round` fits on both feature
   sets, freezes `vdim`, scores the corpus chunked (124.1s / 1.34M rows, § 14cr
   finding 7) and deals the re-cut bands. Every v1..v19 replays bit-for-bit
   under the vector slicing (`tests/test_suspects_vector.py`), which is what

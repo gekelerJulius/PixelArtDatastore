@@ -13,8 +13,9 @@ and no cosine cutoff can pass, and that a logistic over all of them ranks best
 held out (§ 14cl). So the deck became a loop, `next_round`:
 
   fit the logistic on every answer so far, freeze it as v<N> with a threshold
-  at its top TOP_FIRE, and deal a deck: mostly a uniform sample of that fire
-  set, a middle band, and uniform random cards.
+  at its top TOP_FIRE, and deal a deck: a certification sample of that fire
+  set, cards drawn wherever the fresh score sits nearest 0.5, and uniform
+  random cards.
 
 A person rejects what they would reject anyway, so the filtering happens by
 hand while the rule learns. The top band doubles as the certification: it is a
@@ -25,6 +26,14 @@ of several rounds is the luckiest of several looks, so a rule is only a
 candidate once it clears the bar twice: the round after a first pass also
 carries `certify:v<N>`, a fresh draw for the *unchanged* rule, read on its
 `fresh` row.
+
+The rest of the deck used to be fixed rank bands (`RANK_BINS`), chasing a
+crossover measured once against one model's ranking. That goes stale the
+moment a round changes the ranking, and it never spoke to corpus-wide
+accuracy - only to one cutoff's precision. `UNCERTAIN_CARDS` (2026-09-12)
+draws instead wherever the *current* fit is least sure, corpus-wide, which
+follows the boundary as it moves and spends cards on the model's actual
+weak points rather than one historical band.
 
 Two things are snapshotted rather than read later, because `ingest.retire`
 deletes them: the image's `stats` row and its vector's cosine. A card's
@@ -70,38 +79,35 @@ BANDS = (0, 300, 3000, 30000)
 # images scored later.
 TOP_FIRE = 5_000
 # lb 0.95 two-sided is 72/72 clean, 109/110 with one miss, 140/142 with two.
-# 100 was the first four rounds' size and it cannot pass at the precision they
-# read: 99/100 is 0.9455. At 150 one miss is 0.9634 and two are 0.9527.
-TOP_CARDS = 150
+# Shrunk from 150 on 2026-09-12: the deck stopped being top-heavy (see
+# UNCERTAIN_CARDS below), so the certification cohort only needs to keep its
+# one-miss tolerance, not its old margin for two - 110/110 clean is 0.9670,
+# 109/110 is 0.9504.
+TOP_CARDS = 110
 MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
 
-# Rank decades over the *whole* live score order, not score quantiles: the
-# scores are so top-heavy that deciles put ~99.6% of the corpus in one bin and
-# spend the deck on mass already known to be mostly keeps. Every decade of the
-# ranking gets its own cards, so precision is measured where a deeper cut would
-# actually move rather than only at the top.
-#
-# The point is a per-bin precision, which is what "retire a lot and wrongly
-# retire almost nothing" needs: a bin is eligible when its own lower bound
-# clears BAR, so the misses concentrate in the marginal bins by construction.
-# Corpus recall needs the denominator sum(N_b * p_b) instead, which the bottom
-# bin dominates and the uniform random stratum already estimates - 51/160 =
-# [0.247, 0.397] of 1.23M. Pinning that to +-5% is ~3,000 uniform labels, so it
-# stays a trickle and retirement is reported in absolute images.
-# Re-cut on 2026-09-12 for the combined rule (§ 14cr). The old edges spent
-# five bins - 200 cards a round - above rank 100,000, and every one of them
-# came back 40/40 reject at v9..v17: saturated, zero information, and exactly
-# the "known likely rejects" a person does not need to see again. The uniform
-# stratum says where the answer is actually in doubt: reject rate holds at
-# 85-100% to the 40th percentile, falls to 56.2% in the 40-50th and 12.5% in
-# the 50-60th, so the crossover is around rank 560,000-840,000 and that is
-# where the cards go. One bin is kept above 100,000 as a control.
-# Changing these changes `tally`'s pooling keys, so the old `rank:1000` ..
-# `rank:30000` rows stop accumulating and the new ones start at n=0. That is
-# correct - a bin is a question and these are different questions - but the
-# tally table will look like it regressed for a few rounds.
+# RANK_BINS/BIN_CARDS are retired from dealing as of 2026-09-12 but stay
+# defined: `tally` still pools historical `v<N>:rank:<a>` rows under them
+# (tests/test_suspects_bins.py), and § 14cr/14cs cite the edges. They fixed a
+# problem that no longer exists - the crossover a fixed rank band chases moves
+# every time the ranking model changes, so a static edge answers last round's
+# question. UNCERTAIN_CARDS below asks the live model where *it* is unsure,
+# which follows the boundary instead of guessing where it used to be.
 RANK_BINS = (0, 100_000, 300_000, 500_000, 700_000, 900_000, None)   # None = to the end
 BIN_CARDS = 40      # 40 clean is lb 0.912; a bin at the bar tops up over rounds
+
+# Corpus-wide uncertainty sampling, replacing the rank bins above. A person
+# asked to improve the model everywhere, not just certify one cutoff (2026-
+# 09-12) - the old deck spent 240 of its 410 cards on rank bands anchored to a
+# crossover measured once, which goes stale as soon as a round changes the
+# ranking. Scoring every fresh image and drawing where |p - 0.5| is smallest
+# instead follows wherever the *current* model's boundary actually sits, so
+# every card buys information regardless of which corpus rank it lands at.
+# UNCERTAIN_POOL is wider than the card count so the draw is a uniform sample
+# of "near the boundary" rather than literally the single closest points,
+# which would repeat near-identical cards round to round as scores barely move.
+UNCERTAIN_POOL = 1_400
+UNCERTAIN_CARDS = 280
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
@@ -644,25 +650,17 @@ def next_round(db):
         fresh = ok & ~np.isin(ids, list(seen))
         fire = np.flatnonzero(fresh & (s >= m["t"]))
         m["fires"] = len(fire)
-        # Fresh rows in score order: the bins index into this, so a bin is a
-        # rank decade of what nobody has answered rather than of the corpus.
-        ranked = order[fresh[order]]
-        # Frozen *with* the model, and above the write for that reason: N_b is
-        # the weight a bin's precision carries in sum(N_b * p_b), which is the
-        # corpus recall in absolute images, and the pool it was clamped to is
-        # long gone by the time that sum is read. v9 was dealt with this
-        # assignment below the write and has no `bins` key at all.
-        m["bins"] = [[a, len(ranked) if b is None else min(b, len(ranked))]
-                     for a, b in zip(RANK_BINS, RANK_BINS[1:]) if a < len(ranked)]
         (MODELS / f"{name}.json").write_text(json.dumps(m))
         rng = np.random.default_rng(len(done) + 1)
         picks = {}
         strata = [(f"{name}:top", fire, TOP_CARDS)]
         # `:top` first and setdefault keeps it: it is the rule's certification
-        # row and the two-pass protocol reads it by that name, so the bins that
-        # overlap the fire set must not take those cards out of it.
-        strata += [(f"{name}:rank:{a}", ranked[a:b], BIN_CARDS) for a, b in m["bins"]]
-        strata += [(f"{name}:random", np.flatnonzero(fresh), RANDOM_CARDS)]
+        # row, so a card the uncertainty draw would also want must not be
+        # pulled out of the cohort the two-pass protocol reads.
+        fresh_idx = np.flatnonzero(fresh)
+        near = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
+        strata += [(f"{name}:uncertain", near[:UNCERTAIN_POOL], UNCERTAIN_CARDS)]
+        strata += [(f"{name}:random", fresh_idx, RANDOM_CARDS)]
         for stratum, pool, k in strata:
             k = min(k, len(pool))
             for r in rng.choice(pool, k, replace=False):
@@ -776,9 +774,16 @@ def tally(db):
             # A rank bin pools across rounds: v9:rank:1000 and v10:rank:1000 are
             # the same question, and kept apart each bin restarts at n=40 every
             # round and none of them ever reaches a bound worth retiring on.
+            # `:uncertain` pools the same way from 2026-09-12: "cards near the
+            # live boundary" is one evolving question, not a new one each round.
             # Every other stratum stays per-round - a `v<N>:top` row *is* one
             # rule's precision and pooling those would average two rules.
-            key = f"rank:{s.split(':')[2]}" if ":rank:" in s else ":".join(s.split(":")[:2])
+            if ":rank:" in s:
+                key = f"rank:{s.split(':')[2]}"
+            elif s.endswith(":uncertain"):
+                key = "uncertain"
+            else:
+                key = ":".join(s.split(":")[:2])
             by.setdefault(key, []).append(ok)
             continue
         by.setdefault(a, []).append(ok)
