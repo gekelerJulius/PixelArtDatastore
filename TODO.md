@@ -149,13 +149,30 @@ embedding at any n (§ 14bk) and is entry 39's.
   measured beside it and not taken (-0.030 recall). Blur and anti-aliasing
   proper are unmeasured and now behind a harder gate: a 1.2M-image pass that
   must beat `n_colors`, `edge_density` and `pixel_scale` incrementally.
-  Not written: the step that retires a rule's fire set once both looks pass -
-  **v6 has now passed twice and is the first rule eligible**, and the person
-  says go first either way. Also undecided, and coupled: the 22-feature model
-  is a *different rule* whose certification starts from zero, so dealing v9
-  spends v6's standing. A rule retires its 5,000 and no more, against
-  287k-549k rejectable images in the corpus: the loop is the instrument, not
-  the cure.
+  **v6 cleared both looks and was allowed to lapse unretired** (the person's
+  call, 2026-09-12): dealing v9 spends its standing, and the 4,568 images it
+  fires on are caught by the fuller model anyway. So the step that retires a
+  rule's fire set is still unwritten and now less urgent - a rule retires its
+  5,000 and no more, against **305k-490k rejectable images corpus-wide**
+  (pooled random strata, 51/160 = 0.319 [0.247, 0.397]). The loop is the
+  instrument, not the cure.
+  **The deck now samples everywhere, not just the top** (2026-09-12): the
+  strata are rank decades of the fresh score order (`RANK_BINS`, 1k/3k/10k/
+  30k/100k/300k/end) at 40 cards each, which is 450 a round against 190, and a
+  bin pools across rounds because 40 never reaches a bound. Score quantiles
+  were the obvious choice and are useless here - the scores are top-heavy
+  enough that deciles put ~99.6% of the corpus in one bin. Retirement then goes
+  per bin on that bin's own lower bound, which is what puts the false deletions
+  in the marginal bins by construction rather than by hope. Corpus recall as a
+  *fraction* is a different budget - sum(N_b * p_b), dominated by the bottom
+  bin - and pinning it to +-5% is ~3,000 uniform labels, so random stays a
+  20-card trickle and retirement is reported in absolute images.
+  **A third answer on the card**, `p` (2026-09-12): not pixel art, but keep -
+  a photograph, a UI screenshot, a diagram the generator or entry 13's
+  detector can learn from. It counts as a keep, so a bin that would retire one
+  fails its bound; the category lands under `reject_suspect:notpix` and
+  deliberately *not* under `is_pixel_art = 0`, which the subject and tags
+  queues both read as "stop asking about this".
 * **Time** — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify

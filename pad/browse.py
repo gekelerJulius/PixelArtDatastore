@@ -1883,7 +1883,7 @@ def label_details(ids):
     return items
 
 
-def reject_like_save(id_, keep, now, model="reject_like"):
+def reject_like_save(id_, keep, now, model="reject_like", notpix=False):
     """Entry 35's one answer: keep, or reject into `rejects`.
 
     Both directions are a verdict row, because precision needs its denominator;
@@ -1895,6 +1895,13 @@ def reject_like_save(id_, keep, now, model="reject_like"):
     with writer() as db:
         db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
                    " VALUES (?, ?, ?, ?)", (id_, model, int(keep), now))
+        # Not `is_pixel_art`: that verdict is a "stop asking" flag - the subject
+        # and tags queues both exclude an image that holds it with ok = 0 - and
+        # these are kept precisely because they are worth labelling. Its own
+        # name records the category and changes nothing that already reads.
+        if notpix:
+            db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?, ?, 0, ?)", (id_, model + ":notpix", now))
         db.commit()
     if not keep:
         reject_image(id_)
@@ -1930,9 +1937,11 @@ def label_save(d):
     """Write one image's verdicts (and the typed subject, when there is one)."""
     id_, now = int(d["id"]), time.time()
     if d.get("mode") == "rejectlike":
-        return reject_like_save(id_, bool(d.get("keep")), now)
+        return reject_like_save(id_, bool(d.get("keep")), now,
+                                notpix=bool(d.get("notpix")))
     if d.get("mode") == "suspects":
-        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect")
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect",
+                                bool(d.get("notpix")))
     with writer() as db:
         wrong = set(d.get("wrong") or [])
         # one value per image, not a verdict per class: "what is this" has one
@@ -2290,6 +2299,10 @@ function render() {
   $('#classes').hidden = !cur || (cur.kind !== 'medium' && cur.kind !== 'attr');
   $('#write').hidden = !cur || cur.kind !== 'subject';
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
+  // row 0 is otherwise unconditional, and "not pixel art" is an answer only a
+  // keep-or-reject card can take
+  document.querySelectorAll('.junkonly').forEach(
+    b => { b.hidden = !cur || cur.kind !== 'junk'; });
   if (!cur) {
     setShot(null);
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
@@ -2328,23 +2341,26 @@ function render() {
 // One answer, in the shape label_save already takes: a caption question is a
 // verdict on the models behind that one line, a tag question is one tag chip,
 // a class question is the single value `human_medium` holds.
-function payload(c, ans) {
+function payload(c, ans, notpix) {
   const b = { id: c.it.id, mode: QMODE, focus: FOCUS, shown: [], wrong: [],
               tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
   else if (c.kind === 'attr') { b.attr = c.attr; b.value = ans; }
-  else if (c.kind === 'junk') b.keep = ans;
+  else if (c.kind === 'junk') { b.keep = ans; if (notpix) b.notpix = true; }
   else b.medium = ans;      // label_save settles is_pixel_art from it
   return b;
 }
 // what undo has to take back. 'gt-human' is not a verdict row at all - it is
 // the caption the subject card wrote - and label_undo knows that.
-const written = c => c.kind === 'caption' ? c.p.models
+const JUNKM = QMODE === 'suspects' ? 'reject_suspect' : 'reject_like';
+// ...and the extra row belongs to the *answer*, not the card: only the notpix
+// press writes it, so undo has to be told which press it is taking back.
+const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? ['tag:' + c.t]
                    : c.kind === 'subject' ? ['gt-human']
-                   : c.kind === 'junk' ? [QMODE === 'suspects' ? 'reject_suspect' : 'reject_like']
+                   : c.kind === 'junk' ? (notpix ? [JUNKM, JUNKM + ':notpix'] : [JUNKM])
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -2353,7 +2369,7 @@ function bar() {
     + 'streak <b>' + streak + '</b>' + (best > streak ? ' (best ' + best + ')' : '');
 }
 
-async function commit(ans) {
+async function commit(ans, notpix) {
   // a class or subject question carries its own answer; yes/no is not one, and
   // `enter` reaches here from the keyboard whatever card is up.
   if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
@@ -2363,8 +2379,8 @@ async function commit(ans) {
   // the card itself, not just its id: undo used to re-ask `questions()`, which
   // shuffles, so correcting an attribute handed back a *different* attribute of
   // the same image and the wrong answer stayed written.
-  last = { id: c.it.id, models: written(c), card: c, was: was };
-  written(c).forEach(m => { c.it.answered[m] = 1; });
+  last = { id: c.it.id, models: written(c, notpix), card: c, was: was };
+  last.models.forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
   if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
@@ -2376,7 +2392,8 @@ async function commit(ans) {
   // The response is checked, because the card is already gone: a 500 or a
   // dropped LAN used to lose the verdict silently and the image came back a
   // session later looking like a queue that repeats itself.
-  const r = await fetch('/label/save', { method: 'POST', body: JSON.stringify(payload(c, ans)) })
+  const r = await fetch('/label/save',
+                        { method: 'POST', body: JSON.stringify(payload(c, ans, notpix)) })
                   .catch(() => null);
   if (!r || !r.ok) {
     Q.push(c); last = null; sess--; streak = 0; bar();   // the back: cur is Q[0]
@@ -2386,6 +2403,7 @@ async function commit(ans) {
   }
   fill();
   if (c.kind === 'junk' && !ans) toast('#' + c.it.id + ' rejected · u puts it back');
+  else if (notpix) toast('#' + c.it.id + ' kept, marked not pixel art');
   // the tally is a bench pass plus the notpix precision table, so it is not
   // worth a round trip per keystroke at 30+ answers a minute
   if (sess % 5 === 0) tally();
@@ -2464,6 +2482,9 @@ const drop = id => {                        // every card of one image, gone
 const ACT = {
   yes: () => commit(true),
   no: () => commit(false),
+  // a keep that says why: the image stays, and the round it was dealt in counts
+  // it against the bin's precision exactly as any other keep
+  notpix: () => commit(true, true),
   write: () => commit($('#subj').value),
   skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
                            bar(); render(); fill(); } },
@@ -2665,6 +2686,12 @@ ACTIONS = [
     ("skip", "s", "skip", 0, ""),
     ("retire", "shift+X", "reject", 0, "danger"),
     ("undo", "u", "undo", 0, ""),
+    # Row 0 and deliberately plain: the rare card that is not pixel art at all
+    # but is worth keeping anyway - a photograph, a UI screenshot, a diagram the
+    # generator or the notpix detector can learn from. It answers *keep*, so the
+    # stratum counts it in its denominator and a bin that would retire it fails
+    # its bound; the second row records what it is under `<model>:notpix`.
+    ("notpix", "p", "not pixel art", 0, "junkonly"),
     ("no", "n", "&#10005;&nbsp; No", 1, "big no yesno"),
     ("yes", "y", "&#10003;&nbsp; Yes", 1, "big yes yesno"),
 ]

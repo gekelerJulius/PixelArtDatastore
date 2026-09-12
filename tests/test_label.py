@@ -334,6 +334,36 @@ def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
                          ).fetchone()[0] == 1
 
 
+def test_not_pixel_art_is_a_keep_that_records_why(store, monkeypatch):
+    """`p` on a suspects card: nothing retires, the bin counts it as a keep, and
+    the marker is its own model name.
+
+    Not `is_pixel_art = 0` - the subject and tags queues both exclude an image
+    holding that, and these are kept *because* they are worth labelling: a
+    photograph or a UI screenshot the generator and the notpix detector can
+    learn from. Counting it as a keep is what makes a bin that would retire it
+    fail its own bound instead of silently taking it.
+    """
+    import json
+
+    from pad import suspects
+
+    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
+                  (json.dumps({"stratum": "v9:rank:1000"}),))
+    store.commit()
+    gone = []
+    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i))
+    browse.label_save({"id": 1, "mode": "suspects", "keep": True, "notpix": True})
+    assert gone == [], "a not-pixel-art answer never retires"
+    assert set(map(tuple, store.execute("SELECT model, ok FROM verdicts"))) == {
+        ("reject_suspect", 1), ("reject_suspect:notpix", 0)}
+    # the bin sees one answered and none rejected: `tally` joins on the bare
+    # model name, so the marker row cannot leak into a precision denominator
+    assert [r[:3] for r in suspects.tally(store)] == [("rank:1000", 1, 0)]
+    browse.label_undo(1, ["reject_suspect", "reject_suspect:notpix"], None)
+    assert store.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 0
+
+
 def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
         store, monkeypatch):
     import json
