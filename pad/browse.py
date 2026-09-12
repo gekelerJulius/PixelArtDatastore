@@ -1702,6 +1702,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         "                GROUP BY image_id HAVING count(*) >= 3),"
         "     ans AS (SELECT image_id, count(*) n, sum(ok) ok FROM verdicts"
         "              WHERE model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
+        "                AND model NOT LIKE '%:notpix'"
         "              GROUP BY image_id),"
         # every verdict, tags included: a card answered is a card answered, and
         # the point of `warm` is not to show the image again today
@@ -2024,12 +2025,17 @@ def label_save(d):
         # the same predicate label_queue() selects on, asked of one row
         done = db.execute(
             "SELECT (SELECT count(*) FROM verdicts WHERE image_id=?1"
-            "         AND model NOT LIKE 'tag:%' AND model <> 'is_pixel_art')"
+            "         AND model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
+            # `<model>:notpix` rides along with a keep and is not a caption
+            # answered: counting it would halve the captions these images owe
+            # the ruler, and they are kept precisely to go on labelling them.
+            "         AND model NOT LIKE '%:notpix')"
             "       >= (SELECT count(*) FROM captions WHERE image_id=?1"
             "            AND model NOT LIKE 'gt-%')"
             "   AND (SELECT human_medium FROM images WHERE id=?1) IS NOT NULL"
             "   AND (coalesce((SELECT sum(ok) FROM verdicts WHERE image_id=?1"
             "                   AND model NOT LIKE 'tag:%'"
+            "                   AND model NOT LIKE '%:notpix'"
             "                   AND model <> 'is_pixel_art'), 1) > 0"
             "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?1"
             "                 AND model = 'gt-human'))",
@@ -2483,8 +2489,12 @@ const ACT = {
   yes: () => commit(true),
   no: () => commit(false),
   // a keep that says why: the image stays, and the round it was dealt in counts
-  // it against the bin's precision exactly as any other keep
-  notpix: () => commit(true, true),
+  // it against the bin's precision exactly as any other keep.
+  // The card check is not the button's - row 0 generates a *keystroke* too, and
+  // `p` unguarded reached `commit(true, ...)` on a caption or tag card, where
+  // the yes/no guard passes and the payload is a plain yes. Two keys from `u`,
+  // and it would have written silent accepts into the subject ruler.
+  notpix: () => { if (cur && cur.kind === 'junk') commit(true, true); },
   write: () => commit($('#subj').value),
   skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
                            bar(); render(); fill(); } },
