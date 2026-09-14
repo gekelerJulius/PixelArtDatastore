@@ -488,49 +488,6 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 # Needs the GPU
 
-## 52. The same model on pixels: a very small DINOv3, frozen and LoRA, at 384 without downscaling
-
-* **Status quo** — every head reads SigLIP2 at 384, so a large image is
-  downscaled before any head sees it. Pixel-level tasks score worst: edges
-  0.44, dither 0.761. Two image-side attempts found nothing on reject:
-  - frozen DINOv3-L added nothing: 0.955 against 0.953, interval about ±0.011
-    (§ 14cu);
-  - a LoRA on SigLIP2 lost: −0.012 [−0.027, +0.002] after memorising 10k cards
-    (§ 14cv).
-
-  Neither was tried at native pixel scale or on any other task.
-* **Improvement** — the owner's design (2026-09-14): entry 51's tasks and both
-  heads, on two more representations.
-  - **Model:** the smallest DINOv3, `facebook/dinov3-vits16-pretrain-lvd1689m`
-    (21M). `dinov3-convnext-tiny-pretrain-lvd1689m` (29M) is the alternative
-    if ViT-S loses.
-  - **Input:** a fixed 384x384 from the cleaned file. A side over 384 is
-    **centre-cropped, never downscaled**, so pixels stay pixels. A smaller
-    image is upscaled nearest-neighbour as `embed._open` does, then padded.
-    Known cost: a crop can miss the subject of a large sheet or scene, so
-    report per task how many labels are cropped.
-  - **Arms:** (1) frozen features; (2) a LoRA with one output per task, as in
-    `probes/suspects_finetune.py`.
-
-  At 21M a fold is cheap enough to fix § 14cv's flaw: vectors for the stacked
-  LightGBM's training side come from out-of-fold fine-tunes, not from the tower
-  that memorised them. Same yardsticks and adoption as entry 51, read against
-  its stored-SigLIP2 arm. Efficiency is scored too:
-  - the corpus img/s beside `nvidia-smi` (CLAUDE.md);
-  - that a fine-tuned tower means re-embedding the corpus per retrain, while
-    both round loops refit a head in ~24s. So a win ships as a frozen snapshot
-    between rounds.
-* **Code ready** — yes: `probes/pixels_dino.py` (the crop, the frozen embed,
-  the nested multi-task LoRA) on entry 51's harness (`probes/multitask.py
-  --extra`, § 14df), read against it by `probes/multitask_compare.py`. The
-  frozen arm has run: no task clears zero against SigLIP2 alone (reject +0.0007
-  [-0.0005, +0.0019]; dither's single-task MLP +0.0201 [-0.0000, +0.0403]), and
-  edges inside r/PixelArt reads 0.582 against a 0.570 majority on 235. The
-  nested LoRA arm (1 seed, the owner's call) is running.
-* **Time** — measured: the frozen embed is 477 img/s over the 19,640
-  labelled files; one LoRA epoch 101 img/s at 99% of the card, so a tower on
-  ~7.5k rows is ~4 min and the 30 nested towers ~2h.
-
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 
 * **Status quo** — tags on every image at `thresh=0.35`, names only; on honest
@@ -680,3 +637,4 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 53 | `notpix` recomputes a column `medium` already has | § 14de — 1.2e-07 apart; the stage is retired and the stale column repaired |
 | 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
 | 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |
+| 52 | DINOv3-S on unscaled pixels, frozen and nested LoRA | § 14dh — LoRA ties frozen on every task, its heads lose; frozen +0.0009 pixel-art AUC; not adopted |

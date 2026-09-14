@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14dh`**.
+question it answers, under the next free id: **`14di`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -83,6 +83,7 @@ re-embed and it moved 0.0004.
 | 14bi | The image tower's kill-gate: family violations 40.0% -> 26.7% for -0.0103 tag AUC (issued as a second `14bd`) |
 | 14bg | Retrieval cannot see the image tower (±0.034), the duplicate cosine can: 0.4505 -> 0.8393 held out — **its pair count corrected by § 14bj** |
 | 14df | Entry 51: no per-image task gains from another task's labels (reject ±0.0015 AUC); the shared MLP loses reject by 0.0055 |
+| 14dh | Entry 52: DINOv3-S on unscaled pixels - LoRA ties frozen on every task (reject ±0.003 AUC), its own heads lose, frozen adds +0.0009 pixel-art AUC; not adopted |
 
 ## Duplicates and families — [duplicates.md](duplicates.md)
 
