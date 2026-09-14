@@ -239,13 +239,13 @@ def writer():
 
 
 def reject_image(id_):
-    """Human verdict: move this image, and every file with its bytes, to
+    """Human verdict: move this image, its byte copies and its recolours to
     `rejects` with the manual reason. Returns how many rows went."""
     with writer() as db:
         row = db.execute("SELECT * FROM images WHERE id=?", (id_,)).fetchone()
         if not row:
             return 0
-        ids = ingest.retire_copies(db, row, MANUAL)
+        ids = ingest.retire_family(db, row, MANUAL)
     HIDDEN.update(ids)
     return len(ids)
 
@@ -809,6 +809,13 @@ class H(BaseHTTPRequestHandler):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
                 row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
                         (int(parts[1]),))
+                if not row and parts[0] == "f":
+                    # a re-dealt card whose image was retired: its snapshot
+                    # path, and only one `rejects` names, as /r insists
+                    row = q("SELECT r.path FROM image_probes p JOIN rejects r"
+                            " ON r.path = json_extract(p.value, '$.path')"
+                            " WHERE p.image_id = ? AND p.attr = 'reject_suspect:again'",
+                            (int(parts[1]),))
                 blob = (thumb(row[0][0], THUMB, THUMB_MIN) if parts[0] == "t"
                         else thumb(row[0][0], 1024)) if row else None
                 if not blob:
@@ -1353,7 +1360,8 @@ QUEUE_N = 400
 # Every deck this view can serve. Anything else in `?q=` is the subject deck:
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
-MODES = ("subject", "members", "attrs", "tags", "notpix", "rejectlike", "suspects")
+MODES = ("subject", "members", "attrs", "tags", "notpix", "rejectlike", "suspects", "again",
+         "holdout")
 
 # The facet deck's stratification. A row sits in one cell per axis; the cell's
 # entitlement is its quota share of the deck and its spend is the answers
@@ -1682,13 +1690,32 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # answers all of them
         ids = [r[0] for r in q(
             "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
-            " WHERE (p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
-            " AND NOT EXISTS (SELECT 1 FROM verdicts v"
-            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect')"
+            " WHERE ((p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect'))"
+            # an old keep asked again (`suspects.draw_reask`), shuffled in by
+            # its conf: a person asked for a few per session, not their own deck
+            "  OR (p.attr = 'reject_suspect:again' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again'))"
             " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
         if not ids:
             suspects_round()
         return ids
+    if mode == "again":
+        # the self-agreement deck's re-dealt cards (§ 14cw). No join to `images`: most of them were
+        # rejected the first time, so their image is retired and lives on as a
+        # snapshot path in `rejects` (`again_details`)
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            " AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id"
+            "   AND v.model = 'reject_suspect:again') ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode == "holdout":
+        # the model search's test deck: fresh images, so live ones only
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'reject_suspect:holdout' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
+            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -1806,7 +1833,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         # against `images` - a row `retire` actually moved is gone from there,
         # so an id still offered here cannot legitimately be in JUDGED or
         # HIDDEN either: both are this process's memory, and a reject-then-undo
-        # (JUDGED) or a `retire_copies` match that missed the byte-for-byte set
+        # (JUDGED) or a `retire_family` match that missed the byte-for-byte set
         # (HIDDEN) leaves an entry behind. The deck then reads "queue empty"
         # over a card it simply cannot see, and the suspects round refuses to
         # deal because `pending()` disagrees - wedged until someone restarts
@@ -1814,7 +1841,38 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         JUDGED.difference_update(fresh)
         HIDDEN.difference_update(fresh)
         ids = take()
-    return label_details(ids)
+    items = (again_details if mode == "again" else label_details)(ids)
+    if mode == "suspects" and ids:
+        # A re-ask rides in this deck but is answered as AGAIN: it must not
+        # retire, and its verdict must not overwrite the first. Flagged here and
+        # nowhere visible - the card renders as any fresh one, or it is not blind.
+        ph = ",".join("?" * len(ids))
+        again = {r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            f" AND p.image_id IN ({ph}) AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again')", ids)}
+        for it in items:
+            it["again"] = it["id"] in again
+    return items
+
+
+def again_details(ids):
+    """The re-dealt cards, built the same way whether the image is live or
+    retired. A card that renders differently once its image is gone - no
+    cleaned file, a 404 size, a different route - tells the person what they
+    answered the first time, and the second look is then not blind."""
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    snap = {i: (json.loads(v), src) for i, v, src in q(
+        "SELECT p.image_id, p.value, coalesce(i.source, r.source) FROM image_probes p"
+        " LEFT JOIN images i ON i.id = p.image_id"
+        " LEFT JOIN rejects r ON r.path = json_extract(p.value, '$.path')"
+        f" WHERE p.attr = 'reject_suspect:again' AND p.image_id IN ({ph})", ids)}
+    return [{"id": i, "source": snap[i][1] or "", "size": "", "props": [], "tags": [],
+             "medium": None, "attrs": {}, "settled": [], "task": [], "answered": {},
+             "gt": False, "path": snap[i][0].get("path"), "like": None}
+            for i in ids if i in snap]
 
 
 def label_details(ids):
@@ -1897,7 +1955,7 @@ def label_details(ids):
     return items
 
 
-def reject_like_save(id_, keep, now, model="reject_like", notpix=False):
+def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=True):
     """Entry 35's one answer: keep, or reject into `rejects`.
 
     Both directions are a verdict row, because precision needs its denominator;
@@ -1917,7 +1975,7 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False):
             db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
                        " VALUES (?, ?, 0, ?)", (id_, model + ":notpix", now))
         db.commit()
-    if not keep:
+    if not keep and retire:
         reject_image(id_)
     JUDGED.add(id_)
     return True
@@ -1926,8 +1984,8 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False):
 def reject_like_undo(id_, path, attr="reject_like"):
     """Take back a keep, or put a rejected image back. Returns its id now.
 
-    A reject went through `retire_copies`, so undoing one is `ingest.restore`
-    of that path and its byte copies, which re-adds each file under a new id.
+    A reject went through `retire_family`, so undoing one is `ingest.restore`
+    of that path, its byte copies and its recolours, each under a new id.
     The candidate row and the verdict are keyed by the old id: the probe row
     moves to the new one and the verdict goes, so the card comes back
     unanswered and the page asks for it under the id it has now.
@@ -1955,6 +2013,13 @@ def label_save(d):
                                 notpix=bool(d.get("notpix")))
     if d.get("mode") == "suspects":
         return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect",
+                                bool(d.get("notpix")))
+    if d.get("mode") == "again":
+        # a measurement, never an action: see suspects.AGAIN
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:again",
+                                bool(d.get("notpix")), retire=False)
+    if d.get("mode") == "holdout":
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:holdout",
                                 bool(d.get("notpix")))
     with writer() as db:
         wrong = set(d.get("wrong") or [])
@@ -2075,7 +2140,7 @@ def label_undo(id_, models=None, path=None):
     One card writes one verdict now, so undo has to be that narrow: undoing an
     image wholesale would silently discard the four answers given before it.
     """
-    if models in (["reject_like"], ["reject_suspect"]):
+    if models in (["reject_like"], ["reject_suspect"], ["reject_suspect:holdout"]):
         return reject_like_undo(id_, path, models[0])
     with writer() as db:
         if models:
@@ -2159,6 +2224,15 @@ def label_stats(focus=None, until="", mode="subject"):
             # show: the round will not deal while this is above zero, so an
             # empty deck with a pending card is a stall and must say so.
             "pending": suspects.pending(db) if mode == "suspects" else 0,
+            "again": ([{"k": s, "n": n, "agree": k, "lo": lo, "hi": hi, "kr": kr, "rk": rk}
+                       for s, n, k, lo, hi, kr, rk in suspects.again_tally(db)]
+                      if mode == "again" else []),
+            # a count and never a rate: the rate is the test, read once at the end
+            "holdout": (list(db.execute(
+                "SELECT count(v.ok), count(*) FROM image_probes p LEFT JOIN verdicts v"
+                " ON v.image_id = p.image_id AND v.model = p.attr"
+                " WHERE p.attr = 'reject_suspect:holdout'").fetchone())
+                        if mode == "holdout" else None),
             "tags": bench.tag_precision(db),
             "media": [{"medium": m, "n": k} for m, k in db.execute(
                 "SELECT human_medium, count(*) FROM images WHERE human_medium"
@@ -2188,7 +2262,9 @@ const $ = s => document.querySelector(s);
 // the default - but a repair that invented a palette is only visible against
 // the original, and reaching it used to mean editing the url.
 let useClean = true;
-const shotSrc = it => '/f/' + it.id + (useClean ? '?clean=1' : '');
+// ...except on a re-dealt card: a retired image has no cleaned file, so the
+// toggle would show every first-time reject differently from every keep
+const shotSrc = it => '/f/' + it.id + (useClean && QMODE !== 'again' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
 // element itself and honours neither `contextmenu` preventDefault nor
@@ -2222,7 +2298,7 @@ function questions(it) {
     return it.like ? [{ it: it, kind: 'junk' }] : [];
   // the suspects deck asks the same, with no reject beside it: the rules it
   // calibrates never see one either, and a reference image primes the answer
-  if (QMODE === 'suspects')
+  if (QMODE === 'suspects' || QMODE === 'again' || QMODE === 'holdout')
     return [{ it: it, kind: 'junk' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
@@ -2312,6 +2388,8 @@ const ASK = {
        '<img class="likeref" alt="" src="' + c.it.like.src + '">',
        'the manual reject it sits closest to &middot; cos '
        + c.it.like.cos.toFixed(3)]
+    : QMODE === 'again'
+    ? ['keep this image? &nbsp;<b>no</b> is recorded; nothing moves', '', '']
     : ['keep this image? &nbsp;<b>no</b> moves it to rejects', '', ''],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
@@ -2343,6 +2421,11 @@ function render() {
          : 'Every card has an answer, so the next round is being fitted on them and '
            + 'dealt - a few minutes. Reload then; <code>logs/pad-job-suspects-round.log</code> '
            + 'says where it is.')
+      : QMODE === 'again'
+      ? 'Every re-dealt card has its second answer. <code>pad suspects --again 200</code> '
+        + 'deals more.'
+      : QMODE === 'holdout'
+      ? 'Every test card has an answer. The frozen model is scored on them once.'
       : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'attrs'
@@ -2374,7 +2457,8 @@ function render() {
 // verdict on the models behind that one line, a tag question is one tag chip,
 // a class question is the single value `human_medium` holds.
 function payload(c, ans, notpix) {
-  const b = { id: c.it.id, mode: QMODE, focus: FOCUS, shown: [], wrong: [],
+  // a re-ask in the suspects deck saves as the again deck does: no retire
+  const b = { id: c.it.id, mode: c.it.again ? 'again' : QMODE, focus: FOCUS, shown: [], wrong: [],
               tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
@@ -2386,13 +2470,16 @@ function payload(c, ans, notpix) {
 }
 // what undo has to take back. 'gt-human' is not a verdict row at all - it is
 // the caption the subject card wrote - and label_undo knows that.
-const JUNKM = QMODE === 'suspects' ? 'reject_suspect' : 'reject_like';
+const JUNKM = QMODE === 'suspects' ? 'reject_suspect'
+            : QMODE === 'again' ? 'reject_suspect:again'
+            : QMODE === 'holdout' ? 'reject_suspect:holdout' : 'reject_like';
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
 const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? ['tag:' + c.t]
                    : c.kind === 'subject' ? ['gt-human']
-                   : c.kind === 'junk' ? (notpix ? [JUNKM, JUNKM + ':notpix'] : [JUNKM])
+                   : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(
+                       c.it.again ? 'reject_suspect:again' : JUNKM)
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -2434,7 +2521,8 @@ async function commit(ans, notpix) {
     return;
   }
   fill();
-  if (c.kind === 'junk' && !ans) toast('#' + c.it.id + ' rejected · u puts it back');
+  if (c.kind === 'junk' && !ans && QMODE !== 'again' && !c.it.again)
+    toast('#' + c.it.id + ' rejected · u puts it back');
   else if (notpix) toast('#' + c.it.id + ' kept, marked not pixel art');
   // the tally is a bench pass plus the notpix precision table, so it is not
   // worth a round trip per keystroke at 30+ answers a minute
@@ -2484,7 +2572,16 @@ async function tally() {
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
-  $('#tally').innerHTML = (QMODE === 'rejectlike' || QMODE === 'suspects'
+  $('#tally').innerHTML = (QMODE === 'holdout'
+    ? row('test deck', s.holdout[0] + ' of ' + s.holdout[1] + ' answered',
+          'scored once, on the frozen model')
+    : QMODE === 'again'
+    // § 14cw: agreement with the first answer, per half, and which way it flipped
+    ? s.again.map(p => row(esc(p.k), (p.agree / p.n).toFixed(3) + ' agree <span class="sub">['
+        + p.lo.toFixed(3) + ', ' + p.hi.toFixed(3) + ']</span>',
+        p.n + ' answered <span class="sub">' + p.kr + ' keep&rarr;reject, '
+        + p.rk + ' reject&rarr;keep</span>'))
+    : QMODE === 'rejectlike' || QMODE === 'suspects'
     // entry 35's yardstick: the fraction rejected inside the top k, its exact
     // interval, and how much of that k is answered - a partial read says so.
     // The suspects deck sends one row per axis:side in the same shape.
@@ -2505,7 +2602,7 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(QMODE === 'rejectlike' || QMODE === 'suspects' ? []
+  ).concat(['rejectlike', 'suspects', 'again', 'holdout'].includes(QMODE) ? []
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
@@ -2768,7 +2865,9 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=tags", "tags"),
                      ("/label?q=notpix", "is it pixel art?"),
                      ("/label?q=rejectlike", "like a reject?"),
-                     ("/label?q=suspects", "reject suspects")))
+                     ("/label?q=suspects", "reject suspects"),
+                     ("/label?q=again", "suspects again"),
+                     ("/label?q=holdout", "suspects test deck")))
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in
@@ -2820,7 +2919,19 @@ def label_view(mode="subject", focus="", until=""):
       <button data-act="write">save subject <small>enter</small></button></div>
     <div class="actbar">{rows}</div>
     <div class="sub" id="judged"></div>
-    <details{' open' if mode in ("rejectlike", "suspects") else ''}>
+    <details{' open' if mode in ("rejectlike", "suspects", "again", "holdout") else ''}>
+      {'''<p class="hint"><b>Suspects test deck.</b> Random images nobody
+      has answered, set aside before the model search started: no candidate
+      trains on them, and only the frozen winner is scored on them, once.
+      Answer exactly as in the suspects deck - <kbd>n</kbd> rejects for real,
+      <kbd>u</kbd> undoes. The tally shows a count and not a rate on
+      purpose.</p>''' if mode == "holdout" else ''}
+      {'''<p class="hint"><b>Suspects again.</b> Cards you already answered
+      in the suspects deck, dealt a second time without your first answer:
+      half drawn at random, half where the model is least sure. Answer as if
+      new. <kbd>n</kbd> records a reject and moves nothing - this deck
+      measures how often a person agrees with themselves, which is the
+      ceiling every suspects model is chasing.</p>''' if mode == "again" else ''}
       <summary>how this queue is scored</summary>
       {'''<p class="hint"><b>Like a reject?</b> Every card is an image
       <code>pad reject-like</code> ranked close to one a person already threw
@@ -2831,8 +2942,9 @@ def label_view(mode="subject", focus="", until=""):
       25, 50 and 100 were junk - the precision of the ranking, which is the
       whole question.</p>''' if mode == "rejectlike" else ''}
       {'''<p class="hint"><b>Reject suspects.</b> Each round fits a model on
-      every answer so far and deals its most likely rejects, a middle band and
-      a few random images - shuffled, and not told which. Would you reject it?
+      every answer so far and deals bands where it thinks the reject and train
+      tiers end, a sample of each tier and a few random images - shuffled, and
+      not told which. Would you reject it?
       <kbd>y</kbd> keeps, <kbd>n</kbd> rejects for real, <kbd>u</kbd> undoes.
       When the deck is empty the next round is dealt by itself. A
       <code>v&lt;N&gt;:top</code> row is that round's rule's precision; it

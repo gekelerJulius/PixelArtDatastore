@@ -35,6 +35,18 @@ draws instead wherever the *current* fit is least sure, corpus-wide, which
 follows the boundary as it moves and spends cards on the model's actual
 weak points rather than one historical band.
 
+From 2026-09-13 the deck serves three tiers instead of one cutoff: a train tier
+at most TRAIN_BAD bad, a reject tier whose lowest EDGE_SHARE is at least
+EDGE_BAD bad, and the middle kept but never trained on. Every card carries its
+rank in the round's population, and a card drawn uniformly from a rank range is
+unbiased at that rank, so `_tiers` reads both cuts off one decreasing curve of
+P(bad | rank). Each round probes three sizes around each cut (`_probe_strata`),
+spaced by how far the cut last moved; `:train` confirms the train tier, and
+`:top` is dealt only once the reject tier has held its size two rounds running.
+A few old keeps are asked again (`draw_reask`) into a soft label. No two cards
+in a deal share a recolour family, and no card is a recolour of one already
+dealt.
+
 Two things are snapshotted rather than read later, because `ingest.retire`
 deletes them: the image's `stats` row and its vector's cosine. A card's
 features and path are written into its `image_probes` row when it is drawn -
@@ -72,7 +84,8 @@ RANDOM_CARDS = 20   # uniform over the population: keeps the fit off one pattern
 # retired with their stats rows.
 BANDS = (0, 300, 3000, 30000)
 
-# A round's rule fires on its top TOP_FIRE by score. A size and not a score:
+# v1..v28's rule fired on its top TOP_FIRE by score until `_tiers` replaced it
+# (probes/suspects_lgbm_rate.py still reads it). A size and not a score:
 # a probability from a fit on a few hundred tail-heavy cards is not calibrated,
 # and a fixed size keeps each round's certification about the same question.
 # The threshold it lands on is frozen with the model, so the rule transfers to
@@ -118,6 +131,42 @@ UNCERTAIN_CARDS = 280
 KEEP_POOL = 100_000
 KEEP_CARDS = 40
 REJECTABLE_CARDS = 40
+
+# The three tiers a person set on 2026-09-13: a train tier whose kept set is at
+# most TRAIN_BAD bad; a reject tier a round may retire once its `:top` clears
+# BAR on both looks; and the middle, kept but never trained on. Both are sizes
+# read off P(bad | rank) (`_tiers`), so they move with the model - a fixed rank
+# (TOP_FIRE) and 0.5 do not, and the test deck's 0.5 kept a set 11.2% bad (§ 14cw).
+TRAIN_BAD = 0.02
+# The pooled `:train` bound that confirms it. Not TRAIN_BAD: a tier that reads
+# 1.8% needs more than 5,000 cards to bound under 2% (§ 14cz).
+TRAIN_UB = 0.03
+# Where the reject tier ends (a person, 2026-09-13): its lowest EDGE_SHARE by
+# count must be EDGE_BAD bad on its own, so nothing near the cut is a coin toss.
+# The old cut - 99% over the uniform cards above it - placed no cut in three
+# rounds of four, and `:rejectedge` came back 90/90 at both the 5,000 it fell
+# back to and v27's 62,170: the tier is nearer 430,000 (§ 14da).
+EDGE_SHARE = 0.05
+EDGE_BAD = 0.90
+TIER_FLOOR = 1_000   # the smallest size a probe asks about, so a tier read as 0 can grow
+PROBE_CARDS = 40     # per band, three bands at each cut
+# Probe bands sit this far apart in size: as far as the cut last moved, so a cut
+# still jumping is bracketed wide and a settled one sharpens. Never 0 - the
+# search does not stop (a person's choice). At most 25%: at 50% the first live
+# deal put a reject band at scores 0.10-0.18, a question already answered.
+STEP_MIN, STEP_MAX = 0.05, 0.25
+STABLE = 0.10        # `:top` waits until the reject tier moves less than this two rounds running
+# From 2026-09-14, after v31's tier was retired, a person put the deck on the
+# train cut: no `:top` and no reject bands, and their cards go to `:train`. The
+# bound is what holds that tier back - 542 pooled cards confirm at most 1.48%
+# rejected, 1,000 confirm 1.9%, 1,300 a full 2% (§ 14dc) - so cards are the lever.
+REJECT_SEARCH = False
+TRAIN_CARDS = 330    # uniform up to the curve's train ceiling, pooled by `_train_share`
+TIER_RANDOM_CARDS = 60
+# Old keeps asked again, a few per deck rather than 2,100 at once (the person's
+# request). Oldest answer first: 7 of 19 first answers from 2026-09-11 flipped
+# against 27 of 181 from 09-12, and 30 of 34 flips went keep -> reject (§ 14cw).
+REASK_CARDS = 40
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
@@ -261,7 +310,7 @@ def _features(db, refs):
     embedded (the cosine needs a vector), every raw feature measured (`scores`
     imputes a missing one as the median, which is "average", not "unknown" -
     2.6% of rows lack the colour stats), and not a byte copy of a frozen
-    reject - that is already a policy (ingest.retire_copies), and 40 of entry
+    reject - that is already a policy (ingest.retire_family), and 40 of entry
     35's top 100 were exactly that, so a rule certified on them would be
     measuring the policy.
     """
@@ -399,7 +448,7 @@ def draw_uniform(db, n=450, seed=0):
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     spent = {i for i, in db.execute(
         "SELECT image_id FROM verdicts WHERE model = ?1"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))}
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
     pool = np.flatnonzero(ok & ~np.isin(ids, list(spent)))
     if not len(pool):
         print("nothing left to draw from")
@@ -413,13 +462,61 @@ def draw_uniform(db, n=450, seed=0):
     return added
 
 
-def _deal(db, picks, ids, z, names, raw, near, attr, rng, **extra):
+def _deal(db, picks, ids, z, names, raw, near, attr, rng, pos=None, **extra):
     """image_probes rows for {row: (stratum, p)}, in a shuffled order: a run of
-    one stratum trains the eye."""
+    one stratum trains the eye. `pos` (row -> rank from the top of the round's
+    scored population) is written as `rank`, where `fit` reads it back."""
     now = time.time()
     order = rng.permutation(len(picks))
     return [(i, attr, v, float(k), "siglip2", now) for k, (r, (s, p)) in zip(order, picks.items())
-            for i, v in [_card(db, ids, r, z, names, raw, near, stratum=s, p=p, **extra)]]
+            for i, v in [_card(db, ids, r, z, names, raw, near, stratum=s, p=p,
+                               **({} if pos is None else {"rank": int(pos[r])}), **extra)]]
+
+
+# The round head from v24 on: LightGBM, tuned by the model search of 2026-09-13
+# (`probes/suspects_search.py`) on out-of-fold log loss over the uniform cards,
+# with near-duplicates of each test fold kept off its training side. Against
+# the logistic head every round to v23 used, three fold seeds: AUC 0.936 ->
+# 0.958, log loss 0.460 -> 0.279, good images kept under a 2% bad cap 0.584 ->
+# 0.704. Tuned rather than LightGBM's defaults, which rank as well (AUC 0.960)
+# but score log loss 0.363 - and this loop reads the probability itself, not
+# only its order: `:uncertain` is |s - 0.5| and `:rejectable` is s >= 0.5.
+LGBM = {"learning_rate": 0.0643767887407855, "n_estimators": 233, "num_leaves": 8,
+        "colsample_bytree": 0.2906438408395834, "min_child_samples": 31,
+        "reg_lambda": 0.9217979207986217, "subsample": 0.8, "subsample_freq": 1,
+        "random_state": 0, "verbose": -1}
+# A uniform card counts three times a biased one in the fit. The search chose it
+# over 1 and 10: the biased strata over-sample the top of the fire set, and the
+# uniform cards are the population a train tier is cut from.
+UNIFORM_WEIGHT = 3.0
+_BOOSTERS = {}
+
+
+def _booster(m):
+    """The frozen text model, parsed once per process: `certify` scores retired
+    snapshots one card at a time, and a parse per card is the whole cost."""
+    if m["booster"] not in _BOOSTERS:
+        import lightgbm as lgb
+        _BOOSTERS[m["booster"]] = lgb.Booster(model_str=m["booster"])
+    return _BOOSTERS[m["booster"]]
+
+
+def _freeze_lgbm(clf, names):
+    """A fitted LightGBM sklearn model as LightGBM's own text format, inside the round's
+    JSON. Text rather than a pickle, for `_freeze`'s reason: a pickle is tied to
+    the Python classes that wrote it, while the text model is LightGBM's stable
+    interchange and is read back by later releases. The version is recorded for
+    the day one does not."""
+    import lightgbm
+    return {"kind": "lgbm", "names": list(names), "booster": clf.booster_.model_to_string(),
+            "lightgbm": lightgbm.__version__}
+
+
+def _uniform(db):
+    """Ids of answered cards dealt from a `:random` stratum, the unbiased ones."""
+    return {i for i, in db.execute(
+        "SELECT DISTINCT image_id FROM image_probes WHERE (attr = ?1 OR attr LIKE 'certify:%')"
+        " AND json_extract(value, '$.stratum') LIKE '%:random'", (ATTR,))}
 
 
 def _freeze(pipe, names):
@@ -445,11 +542,14 @@ def score(m, z, cos, vec=None):
     ns = len(m["names"])
     x = np.column_stack([np.atleast_1d(np.asarray(z[n], float)) for n in m["names"][:-1]]
                         + [np.atleast_1d(np.asarray(cos, float))])
+    if m.get("vdim") and vec is None:
+        raise ValueError(f"model has vdim={m['vdim']} and needs a vector;"
+                         " pass one from suspects.vectors()")
+    # a `kind: lgbm` round (v24 on) is the booster over the same columns
+    if m.get("kind") == "lgbm":
+        return _booster(m).predict(np.hstack([x, np.atleast_2d(np.asarray(vec, float))]))
     t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"]
     if m.get("vdim"):
-        if vec is None:
-            raise ValueError(f"model has vdim={m['vdim']} and needs a vector;"
-                             " pass one from suspects.vectors()")
         w, c = _linear(m)
         t = t + np.atleast_2d(np.asarray(vec, float)) @ w[ns:] + c
     return 1 / (1 + np.exp(-t))
@@ -473,20 +573,73 @@ def fit(db):
     Only this deck's cards: `/label?q=rejectlike` kept its keeps' stats rows
     and retired its rejects', so pooling it would teach "has features" as
     "kept" (§ 14cl).
+
+    The label is soft - the share of a card's answers that rejected it - so
+    LightGBM fits cross-entropy, which on a 0/1 label is the binary objective
+    bit for bit on `LGBM` (tests/test_suspects_lgbm.py), so the tuned params
+    stand. The folds are fitted by hand because sklearn's AUC scorer wants 0/1
+    labels: the AUC is read on cards whose answers agree, and the same
+    out-of-fold scores place the old uniform cards on `_tiers`' curve (`cal`,
+    which `next_round` pops before the model is written).
     """
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import StratifiedKFold
+
+    # The head is `LGBM` from v24; v1..v23 froze `_pipe()` and still replay
+    # through `_freeze`'s numbers.
+    import lightgbm as lgb
+
+    X, y, ids, names = _training(db)
+    uni = np.isin(ids, list(_uniform(db)))
+    w = np.where(uni, UNIFORM_WEIGHT, 1.0)
+    head = lambda: lgb.LGBMRegressor(**LGBM, objective="cross_entropy")      # noqa: E731
+    oof = np.empty(len(y))
+    for tr, te in StratifiedKFold(5, shuffle=True, random_state=0).split(X, np.rint(2 * y)):
+        oof[te] = head().fit(X[tr], y[tr], sample_weight=w[tr]).predict(X[te])
+    hard = (y == 0) | (y == 1)
+    auc = float(roc_auc_score(y[hard], oof[hard]))
+    # Where each card sits on `_tiers`' curve: how many images ranked below it
+    # at the deal (`_placed`). A uniform card from before ranks were written
+    # has only its out-of-fold score, which `next_round` no longer reads - kept
+    # for probes/suspects_positions.py (§ 14dc). Every other card is left out.
+    # It was drawn on an old model's score, and a curve fitted with those read
+    # 0.71 bad on uniform cards whose answers said 0.54 (probes/suspects_calib.py, § 14da).
+    at = dict(db.execute(
+        "SELECT image_id, json_extract(value, '$.of') - json_extract(value, '$.rank')"
+        " FROM image_probes WHERE attr = ? AND json_extract(value, '$.rank') >= 0", (ATTR,)))
+    below = np.array([at.get(i, np.nan) for i in ids], float)
+    use = ~np.isnan(below) | uni
+    final = head().fit(X, y, sample_weight=w)
+    return {**_freeze_lgbm(final, names), "vdim": int(X.shape[1] - len(names)),
+            "n": len(y), "rejected": float(y.sum()), "auc_cv": auc,
+            "cal": (below[use], oof[use], y[use])}, auc
+
+
+def _pipe():
     from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import StratifiedKFold, cross_val_score
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
+    return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
 
+
+def _training(db):
+    """(X, y, image ids, scalar names) over every answered card, as `fit` reads them.
+
+    `y` is the share of the card's answers that rejected it, its re-ask (AGAIN)
+    included: a second look that disagrees leaves 0.5, which a person asked to
+    have read as genuinely ambiguous rather than overwritten by the newer answer
+    (2026-09-13). An image in a cohort as well as the deck repeats each verdict
+    once per card row, which leaves the mean alone.
+    """
     cards, y, ids = [], [], []
-    for i, v, ok in db.execute(
-            "SELECT p.image_id, p.value, v.ok FROM image_probes p"
-            " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
-            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id", (ATTR,)):
+    for i, v, bad in db.execute(
+            "SELECT p.image_id, p.value, avg(v.ok = 0) FROM image_probes p"
+            " JOIN verdicts v ON v.image_id = p.image_id AND v.model IN (?1, ?2)"
+            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id"
+            " HAVING max(v.model = ?1)", (ATTR, AGAIN)):
         ids.append(i)
         cards.append(json.loads(v))
-        y.append(int(ok == 0))
+        y.append(float(bad))
     # DERIVED is recomputed from each card's raw rather than read from its z:
     # every card drawn before it existed carries area and alpha_ratio but no
     # opaque_area, and dropping those would throw away the whole history.
@@ -513,13 +666,118 @@ def fit(db):
     # the vector, so a meta-learner over two fitted scores would be fitting
     # that correlation on the rows that decide the answer (§ 14cq).
     V = np.stack([vec[ids[k]] for k in keep])
-    X = np.hstack([X, V])
-    pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
-    auc = cross_val_score(pipe, X, y, scoring="roc_auc",
-                          cv=StratifiedKFold(5, shuffle=True, random_state=0)).mean()
-    return {**_freeze(pipe.fit(X, y), names), "vdim": int(V.shape[1]),
-            "n": len(y), "rejected": int(y.sum()),
-            "auc_cv": float(auc)}, float(auc)
+    return np.hstack([X, V]), y, [ids[k] for k in keep], names
+
+
+# Entry 47: a card answered a second time, blind, under its own model name -
+# `verdicts` is keyed (image_id, model), so under ATTR it would overwrite the
+# first answer it is being compared with. It retires nothing either way: the
+# question is how often a person agrees with themselves, and acting on the
+# second answer would make the two looks different questions.
+AGAIN = f"{ATTR}:again"
+
+# The test deck for the model search of 2026-09-13: uniform cards dealt before
+# any candidate is trained and scored exactly once, on the frozen winner. The
+# 970 uniform cards in the deck cannot be that - every head so far was chosen
+# on them. Its verdicts are their own model, so `fit` never joins them, and
+# every draw below leaves these images out, so no round deals one back into
+# the training deck. A reject retires as the suspects deck does: the snapshot
+# and `emb_retired` keep what scoring needs.
+HOLDOUT = f"{ATTR}:holdout"
+
+
+def holdout_ids(db):
+    return {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (HOLDOUT,))}
+
+
+def draw_holdout(db, n=600, seed=0):
+    """Deal the test deck: n cards uniform over `ok`, minus anything a person
+    already answered or holds a card for in this deck or its test deck."""
+    ids, z, names, raw, near, ok = _features(db, freeze(db))
+    spent = {i for i, in db.execute(
+        "SELECT image_id FROM verdicts WHERE model = ?1"
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1 OR attr = ?2"
+        "   OR attr LIKE 'certify:%'", (ATTR, HOLDOUT))}
+    pool = np.flatnonzero(ok & ~np.isin(ids, list(spent)))
+    rng = np.random.default_rng(seed)
+    k = min(n, len(pool))
+    picks = {int(r): ("holdout:random", k / len(pool)) for r in rng.choice(pool, k, replace=False)}
+    added = _insert(db, _deal(db, picks, ids, z, names, raw, near, HOLDOUT, rng))
+    print(f"test deck: {added} cards from {len(pool):,}; answer them at /label?q=holdout")
+    return added
+
+
+def draw_again(db, uniform=100, uncertain=100, seed=0):
+    """Re-deal answered cards: `uniform` from the unbiased `:random` strata and
+    `uncertain` from where an out-of-fold fit scores 0.4-0.6.
+
+    Out-of-fold, not the latest frozen round: that round was fitted on these
+    very answers, so in-sample it scores them away from 0.5 and the band it
+    calls uncertain is the one its own label already decided.
+    """
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+    X, y, ids, _ = _training(db)
+    print(f"out-of-fold scores over {len(y):,} answered cards", flush=True)
+    # the logistic takes classes, and `_training`'s label is soft since re-asks
+    p = cross_val_predict(_pipe(), X, y >= 0.5, method="predict_proba",
+                          cv=StratifiedKFold(5, shuffle=True, random_state=0))[:, 1]
+    snap = {}
+    for i, v, s in db.execute(
+            "SELECT image_id, value, json_extract(value, '$.stratum') FROM image_probes"
+            " WHERE attr = ?1 OR attr LIKE 'certify:%'", (ATTR,)):
+        snap.setdefault(i, [json.loads(v), False])[1] |= (s or "").endswith(":random")
+    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (AGAIN,))}
+    live = {i for i, in db.execute("SELECT id FROM images")}
+    gone = {r for r, in db.execute("SELECT path FROM rejects")}
+    # a card the deck cannot show is one the second look cannot answer: a
+    # retired image is served from `rejects` by its snapshot path, and 7 in 400
+    # were restored under a new id or retired under a path that moved
+    showable = {i for i in ids if i not in have and i in snap
+                and (i in live or snap[i][0].get("path") in gone)}
+    score = dict(zip(ids, p))
+    rng = np.random.default_rng(seed)
+    pools = [("again:uniform", sorted(i for i in showable if snap[i][1]), uniform),
+             ("again:uncertain", sorted(i for i in showable if 0.4 <= score[i] <= 0.6), uncertain)]
+    picks = {}
+    for stratum, pool, k in pools:
+        pool = [i for i in pool if i not in picks]
+        for i in rng.choice(pool, min(k, len(pool)), replace=False):
+            picks[int(i)] = stratum
+        print(f"  {stratum}: {min(k, len(pool))} of {len(pool):,}")
+    now, order = time.time(), rng.permutation(len(picks))
+    rows = [(i, AGAIN, json.dumps({"stratum": s, "path": snap[i][0].get("path"),
+                                   "oof": float(score[i])}), float(k), "siglip2", now)
+            for k, (i, s) in zip(order, picks.items())]
+    added = _insert(db, rows)
+    print(f"{added} cards re-dealt; answer them at /label?q=again")
+    return added
+
+
+def agreement(rows):
+    """[(stratum, answered, agreed, lo, hi, kept then rejected, rejected then kept)]
+    from (stratum, first ok, second ok), with the exact interval on agreement."""
+    from scipy.stats import binomtest
+
+    by = {}
+    for s, a, b in rows:
+        by.setdefault(s, []).append((a, b))
+        by.setdefault("again:all", []).append((a, b))
+    out = []
+    for s, ab in sorted(by.items()):
+        k = sum(a == b for a, b in ab)
+        lo, hi = binomtest(k, len(ab)).proportion_ci()
+        out.append((s, len(ab), k, float(lo), float(hi),
+                    sum(a > b for a, b in ab), sum(a < b for a, b in ab)))
+    return out
+
+
+def again_tally(db):
+    return agreement(db.execute(
+        "SELECT json_extract(p.value, '$.stratum'), v1.ok, v2.ok FROM image_probes p"
+        " JOIN verdicts v1 ON v1.image_id = p.image_id AND v1.model = ?1"
+        " JOIN verdicts v2 ON v2.image_id = p.image_id AND v2.model = ?2"
+        " WHERE p.attr = ?2", (ATTR, AGAIN)).fetchall())
 
 
 def models():
@@ -552,9 +810,13 @@ def score_all(db, m, ids, z, names, cos, mask, chunk=20_000):
         s[rows] = score(m, zz, cos[rows])
         return s
     ns = len(m["names"])
-    w, c = _linear(m)
     x = np.column_stack([zz[n] for n in m["names"][:-1]] + [cos[rows]])
-    t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"] + c
+    if m.get("kind") == "lgbm":
+        part = lambda q, V: _booster(m).predict(np.hstack([x[q], V]))        # noqa: E731
+    else:
+        w, c = _linear(m)
+        t = ((x - m["mean"][:ns]) / m["scale"][:ns]) @ np.asarray(m["coef"][:ns]) + m["b"] + c
+        part = lambda q, V: 1 / (1 + np.exp(-(t[q] + V @ w[ns:])))          # noqa: E731
     # A range scan, not `vectors()`: 20,000 vectors take 1.07s this way against
     # 23.20s through the `IN (...)` form, and `emb_retired` accounts for 0.01s
     # of that - the whole 21.6x is the query shape, which is the same trap
@@ -591,7 +853,7 @@ def score_all(db, m, ids, z, names, cos, mask, chunk=20_000):
             got = [(want[i], v) for i, v in vectors(db, list(want)).items()]
         if got:
             q = np.array([a for a, _ in got])
-            s[rows[q]] = 1 / (1 + np.exp(-(t[q] + np.stack([v for _, v in got]) @ w[ns:])))
+            s[rows[q]] = part(q, np.stack([v for _, v in got]))
         print(f"\r  scored {min(k + chunk, len(pos)):,}/{len(pos):,}", end="", flush=True)
     print()
     return s
@@ -640,61 +902,268 @@ def next_round(db):
             print(f"{n} cards still unanswered")
             return None
         done = models()
-        first = {s: lo for s, _, _, lo, _ in tally(db)}
+        rows = tally(db)
+        first = {s: lo for s, _, _, lo, _ in rows}
         if done and first.get(f"{done[-1]}:top", 0) >= BAR:
             fires, added = certify(db, done[-1], TOP_CARDS, seed=len(done))
             print(f"{done[-1]} passed once; its second look: {added} cards from {fires:,}")
 
         m, auc = fit(db)
+        below, _, y = m.pop("cal")
         # One past the highest, not a count: v21 and v22 were renamed `.crashed`
         # after their deals failed, `models()` stopped seeing them, and four
         # rounds in a row came out as `v23` - each overwriting the last one's
         # frozen model (2026-09-12).
         name = f"v{int(done[-1][1:]) + 1 if done else 1}"
-        print(f"{name}: fitted on {m['n']} cards ({m['rejected']} rejected), "
+        print(f"{name}: fitted on {m['n']} cards ({m['rejected']:.0f} rejected), "
               f"held-out AUC {auc:.3f}", flush=True)
         ids, z, names, raw, near, ok = _features(db, freeze(db))
         cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
         s = score_all(db, m, ids, z, names, cos, ok)
-        order = np.argsort(-s)
-        m.update(t=float(s[order[TOP_FIRE - 1]]), at=time.time())
         # Not anyone already answered: their verdict trained this fit, and an
         # automatic filter would never act on an image a person has judged.
         seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
-        fresh = ok & ~np.isin(ids, list(seen))
-        fire = np.flatnonzero(fresh & (s >= m["t"]))
-        m["fires"] = len(fire)
+        seen |= holdout_ids(db)     # a test card dealt here would be trained on
+        family = _families(db, ids)
+        fresh = ok & ~np.isin(ids, list(seen)) & ~_spent(db, ids, family)
+        # `s >= 0` because `score_all` leaves -1 on a row with no vector
+        by = np.flatnonzero(fresh & (s >= 0))
+        by = by[np.argsort(-s[by], kind="stable")]
+        n = len(by)
+        pos = np.full(len(ids), -1)
+        pos[by] = np.arange(n)
+        share, live = _placed(below, n)
+        # The curve's train size is only a ceiling. v29-v30 read it at 46% of the
+        # population while the `:train` cards drawn there were 7/220 bad, and the
+        # 40-50% share alone 11-15%: an average of 2% over a curve lets the tier
+        # run into bands a person rejects one in eight of. The pooled cards set it.
+        tier, ceiling = _tiers(1 - share[live], y[live], n)
+        cards = np.array(db.execute(
+            "SELECT json_extract(p.value, '$.of') - json_extract(p.value, '$.rank'), v.ok"
+            " FROM image_probes p JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
+            " WHERE p.attr = ?1 AND json_extract(p.value, '$.stratum') LIKE '%:train'"
+            " AND json_extract(p.value, '$.rank') >= 0", (ATTR,)).fetchall(), dtype=float).reshape(-1, 2)
+        share, tn, tb, ub, sure = _train_share(_placed(cards[:, 0], n)[0], cards[:, 1], ceiling / max(n, 1))
+        train = int(share * n)
+        meta = {v: json.loads((MODELS / f"{v}.json").read_text()) for v in done[-2:]}
+        last = meta[done[-1]] if done else {}
+        sizes = [meta[v].get("tier") for v in done[-2:]]
+        stable = len(sizes) == 2 and _moved(tier, sizes[1]) < STABLE and _moved(sizes[1], sizes[0]) < STABLE
+        # a certified round at about this size already answers `:top`'s
+        # question; its own `--retire` is the action, not another 220 cards
+        held = next((v for v in reversed(done) if _certified(rows, v) and
+                     _moved(tier, json.loads((MODELS / f"{v}.json").read_text()).get("tier")) < STABLE),
+                    None) if stable else None
+        steps = _step(tier, last.get("tier")), _step(train, last.get("train"))
+        m.update(t=float(s[by[tier - 1]]) if tier else 1.01, t_train=float(s[by[n - train]]) if train else -1.0,
+                 tier=tier, train=train, train_ceiling=ceiling, train_confirmed=sure, of=n, steps=steps,
+                 fires=tier, at=time.time())
         (MODELS / f"{name}.json").write_text(json.dumps(m))
         rng = np.random.default_rng(len(done) + 1)
-        strata = [(f"{name}:top", fire, TOP_CARDS)]
-        # `:top` first and setdefault keeps it: it is the rule's certification
-        # row, so a card the uncertainty draw would also want must not be
+        # `:top` first, so `_pick` keeps it whole: it is the reject tier's
+        # certification row, and a card a probe would also want must not be
         # pulled out of the cohort the two-pass protocol reads.
-        fresh_idx = np.flatnonzero(fresh)
-        # Not `near`: that name is already the near-duplicate lookup `_features`
-        # returned, which `_deal`/`_card` read below (`near[i][0]`/`near[i][1]`);
-        # reusing it here clobbered that dict with an index array and crashed
+        strata = [(f"{name}:top", by[:tier], TOP_CARDS)] if stable and not held and REJECT_SEARCH else []
+        # over the ceiling, not the set size: the cards are what may widen it,
+        # and a pool that tracked the size could only ever confirm or shrink it
+        # ponytail: pooled unweighted, which leans to the clean bottom once the
+        # pools stop covering the same share - 45% at v29, 87% at v36, where it
+        # read 1.41% against 1.60% weighted (§ 14dc, probes/suspects_train_weighted.py);
+        # weight by 1/coverage if that gap nears TRAIN_UB
+        strata += [(f"{name}:train", by[n - ceiling:], TRAIN_CARDS), (f"{name}:random", by, TIER_RANDOM_CARDS)]
+        strata += _probe_strata(name, by, tier, train, *steps,
+                                sides=("rband", "tband") if REJECT_SEARCH else ("tband",))
+        picks = _pick(strata, rng, family)
+        # Not `near` for any pool above: that name is the near-duplicate lookup
+        # `_features` returned, which `_card` reads, and clobbering it crashed
         # v21's deal with an out-of-bounds `near[i]`.
-        unsure = fresh_idx[np.argsort(np.abs(s[fresh_idx] - 0.5))]
-        strata += [(f"{name}:uncertain", unsure[:UNCERTAIN_POOL], UNCERTAIN_CARDS)]
-        strata += _keep_strata(name, s, fresh)
-        strata += [(f"{name}:random", fresh_idx, RANDOM_CARDS)]
-        picks = _pick(strata, rng)
-        added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng, model=name))
-        print(f"{name}: threshold {m['t']:.4f}, fires on {len(fire):,} unanswered images; "
-              f"{added} cards dealt")
+        added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng, pos=pos, model=name, of=n))
+        again = draw_reask(db, REASK_CARDS, added, rng)
+        print(f"{name}: reject tier {tier:,} of {n:,} (s >= {m['t']:.4f}), train tier {train:,}"
+              f" (s <= {m['t_train']:.4f}); probes {steps[0]:.0%} / {steps[1]:.0%} apart; "
+              + ("the reject search is paused (REJECT_SEARCH)" if not REJECT_SEARCH else
+                 f"{held} is already certified at this size" if held else
+                 "`:top` dealt" if stable else "not stable two rounds yet, so no `:top`"))
+        print(f"  train tier from pooled :train cards: {tb}/{tn} rejected, ub {ub:.3f} - "
+              + ("confirmed" if sure else f"NOT confirmed (ub > {TRAIN_UB}): widest at <= {TRAIN_BAD:.0%}")
+              + f"; the curve's ceiling is {ceiling:,}")
+        print(f"{name}: {added} cards dealt, {again} old keeps asked again")
         return name, added
 
 
-def _pick(strata, rng):
+def _pick(strata, rng, family=None):
     """{row: (stratum, p)} drawn from [(stratum, pool, cards)]; an earlier
-    stratum keeps a row both would take."""
-    picks = {}
+    stratum keeps a row both would take, and the later one draws another.
+
+    `family` ({row: shape_sha}) allows one card per recolour family per deal:
+    the edge pools are the rows nearest one score, and a family's members sit at
+    nearly the same score, so without it one sprite in eight colours was eight
+    cards with one answer (a person: colour never decides a keep).
+    """
+    picks, taken = {}, set()
     for stratum, pool, k in strata:
-        k = min(k, len(pool))
-        for r in rng.choice(pool, k, replace=False):
-            picks.setdefault(int(r), (stratum, k / len(pool)))
+        k, got = min(k, len(pool)), 0
+        for r in rng.permutation(pool):
+            if got == k:
+                break
+            r = int(r)
+            f = family.get(r) if family else None
+            if r in picks or (f is not None and f in taken):
+                continue
+            picks[r] = (stratum, k / len(pool))
+            got += 1
+            if f is not None:
+                taken.add(f)
     return picks
+
+
+def _tiers(x, y, n, edge=EDGE_SHARE, edge_bad=EDGE_BAD, bad=TRAIN_BAD):
+    """(reject tier size, train tier size) over a population of `n` ranked
+    from the top, from cards at rank fraction `x` answered `y` in [0, 1].
+
+    The curve is isotonic - P(bad) never rises further down the ranking - and
+    a card drawn uniformly from any rank range is unbiased at its rank, which
+    is why `fit` hands over only those. The reject tier is the largest whose
+    lowest `edge` share averages at least `edge_bad`; the train tier the largest
+    bottom whose mean is at most `bad`, never reaching into the reject tier.
+    """
+    from sklearn.isotonic import IsotonicRegression
+
+    if not n or not len(x):
+        return 0, 0
+    f = IsotonicRegression(increasing=False, out_of_bounds="clip").fit(x, y).predict(
+        (np.arange(n) + 0.5) / n)
+    cum = np.concatenate([[0.0], np.cumsum(f)])
+    size = np.arange(1, n + 1)
+    w = np.maximum(1, (edge * size).astype(int))
+    fine = np.flatnonzero((cum[size] - cum[size - w]) / w >= edge_bad)
+    tier = int(fine[-1] + 1) if len(fine) else 0
+    fine = np.flatnonzero((np.cumsum(f[::-1]) / size)[:n - tier] <= bad)
+    return tier, int(fine[-1] + 1) if len(fine) else 0
+
+
+def _placed(below, n):
+    """(share of today's `n` images below each card, whether that spot still exists)
+    for cards dealt with `below` images under them.
+
+    A count from the bottom, not the share of its own round: retiring a
+    certified reject tier takes ~40% of the population off the top, which
+    leaves every count below it true and would read a card at 40% of its round
+    as 40% of what is left. A card the retire took has more below it than
+    exist, and drops out. An unranked card (NaN) drops out too: placed by its
+    score among today's images, every old uniform card the tier took would sit
+    above all of them at x = 0 (§ 14dc).
+    ponytail: exact only for removals from the top; recolours `retire_family`
+    takes lower down, and each round's answered cards, move a count by that many
+    """
+    share = np.asarray(below, float) / max(n, 1)
+    return share, share <= 1         # NaN compares False
+
+
+def _moved(new, old):
+    """A size's relative move; infinite from nothing, so it is never stable."""
+    return abs(new / old - 1) if old else float("inf")
+
+
+def _step(new, old):
+    """How far apart a cut's probe bands sit: as far as it last moved."""
+    return float(np.clip(_moved(new, old), STEP_MIN, STEP_MAX))
+
+
+def _probe_strata(name, by, tier, train, d_tier, d_train, edge=EDGE_SHARE, cards=PROBE_CARDS,
+                  sides=("rband", "tband")):
+    """[(stratum, pool, cards)]: each tier rule's own band at three candidate
+    sizes around its estimate, `by` being the scored rows from the top.
+
+    The band is what the rule reads - a reject tier's lowest `edge` share, a
+    train tier's highest - so an answered band is the rule's answer at that
+    size, and both neighbours bracket the estimate for the next round. Named by
+    size, which `tally` keeps apart. A candidate never reaches into the other
+    tier: a train band there was dealt at reject scores of 0.96-0.98.
+    """
+    n, out = len(by), []
+    for side, size, d, other in (("rband", tier, d_tier, train), ("tband", train, d_train, tier)):
+        if side not in sides:
+            continue
+        top = max(n - other, 1)
+        for c in sorted({int(min(max(k, TIER_FLOOR), top, n)) for k in (size / (1 + d), size, size * (1 + d))}):
+            w = max(1, int(edge * c))
+            out.append((f"{name}:{side}:{c}", by[c - w:c] if side == "rband" else by[n - c:n - c + w], cards))
+    return out
+
+
+def _train_share(share, ok, cap, bad=TRAIN_BAD, ub_max=TRAIN_UB):
+    """(share, cards, rejected, upper bound, confirmed): the widest bottom
+    share of the population, at most `cap`, whose pooled `:train` cards - each
+    at its own round's bottom share `share`, answered `ok` - are at most `bad`
+    rejected with an exact upper bound at most `ub_max`. Until some share
+    clears both, the widest at most `bad`, unconfirmed (a person, 2026-09-13)."""
+    from scipy.stats import beta
+
+    keep = share <= cap
+    order = np.argsort(share[keep], kind="stable")
+    b, rejected = share[keep][order], (ok[keep][order] == 0)
+    if not len(b):
+        return 0.0, 0, 0, 1.0, False
+    k, m = np.cumsum(rejected), np.arange(1, len(b) + 1)
+    # Clopper-Pearson, what `binomtest(...).proportion_ci()` gives one at a time
+    ub = np.where(k < m, beta.ppf(0.975, k + 1, np.maximum(m - k, 1)), 1.0)
+    end = np.r_[b[1:] != b[:-1], True]      # a share's last card, so ties count whole
+    for sure in (True, False):
+        fine = np.flatnonzero(end & (k / m <= bad) & (ub <= ub_max if sure else True))
+        if len(fine):
+            i = fine[-1]
+            return float(b[i]), int(m[i]), int(k[i]), float(ub[i]), sure
+    return 0.0, 0, 0, 1.0, False
+
+
+def _families(db, ids):
+    """{row: shape_sha} for the rows of `ids` in a recolour family, with
+    `variants.group`'s flat-colour guard."""
+    sha = dict(db.execute("SELECT id, shape_sha FROM images WHERE shape_sha <> ''"
+                          " AND coalesce(true_colors, n_colors) > 1"))
+    return {r: sha[i] for r, i in enumerate(np.asarray(ids).tolist()) if i in sha}
+
+
+def _spent(db, ids, family):
+    """Mask over `ids`: recolours of an image holding a card in this deck, its
+    test deck or its re-asks. Its answer is already given - colour never decides
+    a keep - so dealing one wastes the card, and a rule must not retire one a
+    person kept."""
+    held = {s for s, in db.execute(
+        "SELECT DISTINCT i.shape_sha FROM image_probes p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr IN (?1, ?2, ?3) OR p.attr LIKE 'certify:%'", (ATTR, AGAIN, HOLDOUT))}
+    held -= {None, ""}
+    return np.array([family.get(r) in held for r in range(len(ids))], bool)
+
+
+def draw_reask(db, n, span, rng):
+    """Deal `n` kept cards again as AGAIN cards, oldest answer first, shuffled
+    among a deck whose own cards hold `conf` 0..span-1. Returns how many.
+
+    A keep only: every reject is retired, and 30 of 34 flips went keep -> reject.
+    Blind, because a kept image is live and renders as any fresh card does. The
+    answer never retires anything (see AGAIN): `_training` averages it with the
+    first, so a disagreement is read as ambiguity, not overwritten.
+
+    A reject band's keeps go first, as `again:rband`: they are the images a
+    retire at that size takes, and only a second look tells a keeper (kept
+    twice) from a 0.5 the owner is content to lose. The old keeps' 141/367
+    flips cannot say which, since they sit anywhere in the ranking (2026-09-13).
+    """
+    rows = db.execute(
+        "SELECT v.image_id, p.value, json_extract(p.value, '$.stratum') LIKE '%:rband:%' AS edge"
+        " FROM verdicts v JOIN images i ON i.id = v.image_id"
+        " JOIN image_probes p ON p.image_id = v.image_id AND p.attr = ?1"
+        " WHERE v.model = ?1 AND v.ok = 1 AND NOT EXISTS (SELECT 1 FROM image_probes q"
+        "   WHERE q.image_id = v.image_id AND q.attr = ?2)"
+        " ORDER BY edge DESC, v.at LIMIT ?3", (ATTR, AGAIN, n)).fetchall()
+    now = time.time()
+    return _insert(db, [(i, AGAIN, json.dumps({"stratum": "again:rband" if edge else "again:keep",
+                                               "band": json.loads(v).get("stratum") if edge else None,
+                                               "path": json.loads(v).get("path")}),
+                         float(rng.uniform(0, max(span, 1))), "siglip2", now)
+                        for i, v, edge in rows])
 
 
 def _keep_strata(name, s, fresh, keep=KEEP_CARDS, rejectable=REJECTABLE_CARDS):
@@ -722,7 +1191,7 @@ def draw_keep(db, keep=300, rejectable=100, seed=0):
     # `_insert` and the draw would land short without saying so
     spent = {i for i, in db.execute(
         "SELECT image_id FROM verdicts WHERE model = ?1"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))}
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
     fresh = ok & ~np.isin(ids, list(spent))
     rng = np.random.default_rng(seed)
     strata = _keep_strata(name, s, fresh, keep, rejectable)
@@ -801,12 +1270,21 @@ def certify(db, name, n=TOP_CARDS, seed=0):
         "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
         " AND image_id NOT IN (SELECT id FROM images)", (ATTR,)).fetchall()
     gv = vectors(db, [i for i, _ in left])
-    gone = {i: v for i, v in left if fired(json.loads(v), gv.get(i))}
+    # A retired card with no `emb_retired` row cannot say whether a vector rule
+    # fires, so it drops out as it does from `_training`: 3 of 10,518 had none
+    # and `score` raised on the first, killing v26's second look unattended.
+    blind = name in RULES or name.startswith("group:") or \
+        not json.loads((MODELS / f"{name}.json").read_text()).get("vdim")
+    gone = {i: v for i, v in left if (blind or i in gv) and fired(json.loads(v), gv.get(i))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
     now = time.time()
     rows = []
-    for k, i in enumerate(np.random.default_rng(seed).permutation(sorted(fires - have))[:n]):
+    # not a test card: its cohort verdict would be under ATTR, and trained on;
+    # nor a recolour of a card, which `next_round` and `_eligible` leave out
+    spent = _spent(db, ids, _families(db, ids))
+    pool = sorted(fires - have - holdout_ids(db) - set(ids[spent].tolist()))
+    for k, i in enumerate(np.random.default_rng(seed).permutation(pool)[:n]):
         i = int(i)
         v = (_card(db, ids, row[i], z, names, raw, near, fires=len(fires))[1]
              if i in row else gone[i])
@@ -825,9 +1303,9 @@ def tally(db):
     """
     from scipy.stats import binomtest
 
-    by = {}
-    for a, s, ok, piloted in db.execute(
-            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok, EXISTS (SELECT 1"
+    by, froze = {}, {}
+    for a, s, ok, when, piloted in db.execute(
+            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok, v.at, EXISTS (SELECT 1"
             "   FROM image_probes q WHERE q.image_id = p.image_id AND q.attr = ?1)"
             " FROM image_probes p"
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
@@ -842,7 +1320,10 @@ def tally(db):
             # tail is reached across rounds, never inside one.
             # Every other stratum stays per-round - a `v<N>:top` row *is* one
             # rule's precision and pooling those would average two rules.
-            if ":rank:" in s:
+            # a probe band is one size's question, so the size stays in the key
+            if ":rband:" in s or ":tband:" in s:
+                key = s
+            elif ":rank:" in s:
                 key = f"rank:{s.split(':')[2]}"
             elif s.endswith((":uncertain", ":keep", ":rejectable")):
                 key = s.split(":")[-1]
@@ -851,7 +1332,13 @@ def tally(db):
             by.setdefault(key, []).append(ok)
             continue
         by.setdefault(a, []).append(ok)
-        if not piloted:     # see certify: a deck answer helped place the rule
+        # A round trains on every answered cohort card as well as the deck, so
+        # an answer given before it froze placed it too: 6 of certify:v26
+        # fresh's 86 were older cohorts' rejects, all counted as independent.
+        if a not in froze:
+            f = MODELS / f"{a[len('certify:'):]}.json"
+            froze[a] = json.loads(f.read_text())["at"] if f.is_file() else None
+        if not piloted and (froze[a] is None or when > froze[a]):
             by.setdefault(f"{a} fresh", []).append(ok)
     out = []
     for s, oks in by.items():
@@ -957,9 +1444,10 @@ def _eligible(db, name):
     """(ids, judged, late) - the live images rule `name` may retire.
 
     Three exclusions, each of which can only ever shrink the set:
-      - anyone a person has answered. That covers `notpix` for free: the third
-        answer is a *keep* that writes its category as a second verdict, so the
-        filter which spares a keep spares it, and no separate case is needed.
+      - anyone a person has answered, or a recolour of an image holding a card
+        (`_spent`, the population `next_round` certified). That covers `notpix`
+        for free: the third answer is a *keep* that writes its category as a
+        second verdict, so the filter which spares a keep spares it.
       - anything ingested after the model froze. The two bounds are about the
         fire set as it stood at `at`; an image added since was never in the
         population they are statements about.
@@ -970,12 +1458,19 @@ def _eligible(db, name):
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
     fire = fire_mask(db, name, ids, z, names, raw, cos, ok)
-    seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
+    # Answered on any reject deck, or holding a card about to be: v34's 410
+    # unanswered cards reach into v31's tier, and the test deck's 256 live
+    # images are keeps under HOLDOUT. v31's apply took 117 images a person had
+    # kept on `/label?q=rejectlike` when this read only ATTR (2026-09-14).
+    seen = {i for i, in db.execute(
+        "SELECT image_id FROM verdicts WHERE model LIKE 'reject%'"
+        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
+    spent = _spent(db, ids, _families(db, ids))
     added = dict(db.execute("SELECT id, added_at FROM images"))
     out, judged, late = [], 0, 0
-    for i in ids[np.flatnonzero(fire)]:
-        i = int(i)
-        if i in seen:
+    for r in np.flatnonzero(fire):
+        i = int(ids[r])
+        if i in seen or spent[r]:
             judged += 1
         elif (added.get(i) or 0) > m["at"]:
             late += 1
@@ -997,7 +1492,8 @@ def retire_fires(db, name, apply=False):
 
     `reason` is `reject_suspect:<name>`, which no other reason in `rejects`
     shares a prefix with, so `pad restore --reason 'reject_suspect:<name>'` is
-    an exact undo of this and nothing else.
+    an exact undo of the images the rule fired on, and `'reject_suspect:<name>:
+    recolour of %'` of the recolours `ingest.retire_family` took with them.
     """
     from . import ingest
 
@@ -1020,17 +1516,20 @@ def retire_fires(db, name, apply=False):
     reason = f"{ATTR}:{name}"
     n = skipped = 0
     for k, i in enumerate(ids):
+        # before the skip, not after it: v31's apply printed nothing for minutes
+        # while recolours an earlier id took made every 200th id a skip
+        if k % 200 == 0:
+            print(f"\r  retired {n:,} from {k + 1:,}/{len(ids):,}", end="", flush=True)
         row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
         if row is None or db.execute(
-                "SELECT 1 FROM verdicts WHERE image_id = ? AND model = ?",
-                (i, ATTR)).fetchone():
+                "SELECT 1 FROM verdicts WHERE image_id = ? AND model LIKE 'reject%'",
+                (i,)).fetchone():
             skipped += 1
             continue
-        ingest.retire(db, row, reason)      # commits per row: see CLAUDE.md
-        n += 1
-        if k % 200 == 0:
-            print(f"\r  retired {n:,}/{len(ids):,}", end="", flush=True)
-    print(f"\r{n:,} images retired as '{reason}'"
+        # commits per row (CLAUDE.md); a later id already taken as an earlier
+        # one's recolour is gone by its turn and counts as skipped
+        n += len(ingest.retire_family(db, row, reason))
+    print(f"\r{n:,} images retired as '{reason}' or its recolours"
           f"{f', {skipped:,} skipped (gone or since answered)' if skipped else ''}\n"
-          f"undo: pad restore --reason '{reason}'")
+          f"undo: pad restore --reason '{reason}', then --reason '{reason}: recolour of %'")
     return n

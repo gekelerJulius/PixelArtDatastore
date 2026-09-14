@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14cv`**.
+question it answers, under the next free id: **`14dd`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -162,6 +162,14 @@ re-embed and it moved 0.0004.
 | 14cs | **v17 retired (4,492, lb 0.9700); v18's real fire-set cut failed (lb 0.7269) despite winning the proxy AUC, v19 recovered half the gap on cards alone, and the per-block penalty sub-item is tested and ruled out - the uniform-stratum AUC should never have been read as a prediction of the fire-set cut** |
 | 14ct | **Uncertainty rounds took `:top` from 96/108 to 108/110 (lb 0.9359, one card from BAR); the model is ~25 points short on rejects where it says 0.5 (71-80% rejected), so its errors lean towards keep; four rounds overwrote `v23.json` (fixed); `:keep`/`:rejectable` strata added** |
 | 14cu | **Train tier (kept set <= 2% bad) on uniform cards: the logistic leaves 5.1% bad at a 50% cut and loses 15.6% of good; HistGradientBoosting on the same features is +0.021 AUC [+0.010, +0.032], log loss 0.326 vs 0.516; DINOv3-L vectors add nothing measurable (0.955 vs 0.953, interval ~+-0.011)** |
+| 14cv | **Model search on 11,444 cards, near-duplicates guarded, three fold seeds: tuned LightGBM is AUC 0.958 / log loss 0.279 / 70.4% good kept at 2% bad against the logistic's 0.936 / 0.460 / 58.4%, and is the round head from v24 (1.6 min corpus pass); a LoRA fine-tune of SigLIP2 loses on its fold-0 kill-gate, AUC -0.012 [-0.027, +0.002]** |
+| 14cw | **The frozen LightGBM on the 600-card test deck: AUC 0.994, 90.2% [80.2%, 95.3%] good kept at 2% bad (0.993 without near-copies of training cards), but 11.2% bad at its own p < 0.5; the owner agrees with their own earlier answer 87/100 on uniform cards, and flips 30 to 4 towards reject** |
+| 14cx | **The three-tier deck: cuts off uniform out-of-fold scores (v25: train s <= 0.095, no 99% reject cut yet), soft labels from re-asked keeps, one card per recolour family; a reject now takes its recolours, and the 128,650 live recolours of the 22,035 earlier rejects were retired (v25 shelved for it, v26 dealt)** |
+| 14cy | **v26 answered: `:top` 110/110 and `:rejectedge` 90/90 (the top 5,000 was far too tight), `:train` 2/110 [0.2%, 6.4%], a third of old keeps now rejected; v27 places a 99% reject cut firing on 62,170; the auto round had died in `certify` on 3 retired cards with no vector** |
+| 14cz | **v27 answered: `:top` 110/110 on a 62,170-image tier, `:train` 2/110 again (4/220 pooled); `certify:<round> fresh` had counted answers that trained the round - v26 still certifies at 80/80 lb 0.955, dry run 2,768; v28 lost the reject cut** |
+| 14dc | **v31's reject tier is retired (v32 missed its second look by 0.00006): at the cut 4 of 10 lost keeps were real keepers on a second look, at 500k 10 of 11; card places count from the bottom so a retire does not move them; `_eligible` had let the holdout's keeps and unanswered cards through, and the apply still took 117 `rejectlike` keeps (112 restored from prerepair.db); 516,479 rows retired; the deck moves to the train cut, and v36's train tier is 578,456 of 663,428 (1.60% weighted, ub 2.63%), parked 13k under its ceiling** |
+| 14db | **The curve's train size is only a ceiling: at 46% the `:train` cards were 7/220 bad and the 40-50% share 11-15%; the pooled cards now set the tier, 331k (0/133, ub 0.027) against the curve's 533k** |
+| 14da | **Tier cuts as sizes on one isotonic P(bad \| rank) curve: non-uniform cards read the upper half a third too bad (0.71-0.77 vs 0.54), uniform cards put the reject tier at 428k and the train tier at 543k of 1.2M; rounds probe each rule's band at three sizes** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 

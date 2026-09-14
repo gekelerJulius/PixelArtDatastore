@@ -27,13 +27,22 @@ The split is a projection of the one ordering, not a second ranking.
 
 ## Where this stands (2026-09-12)
 
+* **The suspects loop is parked at v36** (2026-09-14, § 14dc). Of the 663,428
+  images it scored:
+  - 578,456 are the train tier: <= 2% bad, ub 2.4%; 1.60% weighted, ub 2.63%.
+  - 84,634 are middle.
+
+  516,479 more were retired as v31's reject tier, and 40/40 of them were
+  re-read as bad. Pushing the train tier to its 591,628 ceiling adds at most
+  2%, so entry 46 waits behind entry 50, which gives the tier its first reader.
 * **The corpus is 1,234,215** (15:47). Entry 16's restore brought back 277,508
   images, and since then every proved copy has been retired, whether it was
   restored or already there (§ 14ci, § 14cj). What still pends is `./status.py`.
 * **A duplicate is worked last, never retired on a cutoff.** 96,084 suspects
   sort last in `dupes.last()` after the veto re-scored every edge. `--apply`
   retires only equal bytes, or equal cleaned pixels whose original files decode
-  equal. A person's reject takes its byte copies with it.
+  equal. A person's reject takes its byte copies and its recolours with it
+  (`ingest.retire_family`, 2026-09-13), sparing any file a person kept.
 * **Entry 35 is done:** a person rejected 91 of the top 100 [0.836, 0.958]
   (§ 14ck). **Entry 39's gate passed, weakly** (§ 14cg). **Entry 42 is
   declined:** the merge gain does not clear zero (§ 14ch).
@@ -75,103 +84,30 @@ booked pass):
 
 # Runs without the card
 
-## 47. How often does a person agree with their own answer?
+## 50. The train tier has no reader
 
-* **Status quo** — no suspects card has ever been answered twice, so the
-  ceiling every model here is chasing is unknown. Two embedders as different as
-  SigLIP2 and DINOv3-L plateau at the same head AUC (0.953 / 0.955, § 14cu),
-  which is what a label-noise ceiling would look like. `verdicts` is keyed
-  `(image_id, model)`, so a second answer under the same model *overwrites* the
-  first.
-* **Improvement** — re-deal ~200 already-answered cards blind: ~100 uniform
-  cards and ~100 from where the fit scores 0.4-0.6, answered under their own
-  model name (e.g. `reject_suspect:again`). Yardstick: self-agreement with an
-  exact interval, on each half separately. It decides how 46 and 49 are judged
-  (no head beats the person), and whether the train tier's 2% cap is reached by
-  classifying the borderline or by *holding* it.
-* **Code ready** — no: a draw that picks answered cards, and a save path that
-  writes the second answer under the other model rather than over the first.
-* **Time** — ~2h of code, ~15 minutes of labelling. No card.
-
-## 46. Swap the suspects head for gradient boosting
-
-* **Status quo** — every round fits `StandardScaler` + `LogisticRegression`;
-  `_freeze` stores it as plain numbers and `score_all` scores the corpus as a
-  chunked matvec, so both assume a linear model. On uniform cards it scores AUC
-  0.932, log loss 0.516, and is nearly binary: rejecting the top 50% still
-  leaves 5.1% bad and loses 15.6% of good images (§ 14cu).
-* **Improvement** — `HistGradientBoostingClassifier` on the same features:
-  +0.021 AUC [+0.010, +0.032] paired, log loss 0.326 (§ 14cu,
-  `probes/suspects_heads.py`). Yardstick: that probe's paired AUC and log loss
-  on the uniform cards, then the next rounds' `:top` lb and `:keep` clean share.
-  Every round, every tier and entry 48 read this ranking.
-* **Code ready** — partial: the head exists in the probe. The round loop needs
-  a persisted non-linear model (`_freeze`'s plain numbers were chosen so old
-  rules replay after sklearn upgrades - a pickled booster does not, so pin the
-  version beside the file or keep v1..v23 on the linear path), and
-  `score_all` needs a chunked `predict_proba`. Its corpus rate is unmeasured:
-  time 100k rows before booking the pass.
-* **Time** — ~half a day. CPU only.
-
-## 45. Take the combined rule's round loop to certification
-
-* **Status quo** — **v17 (scalars-only) is retired**: 4,492 images, both looks
-  clear (149/149 lb 0.9755, 121/121 lb 0.9700), 2026-09-12
-  (§ 14cs). `pad restore --reason 'reject_suspect:v17'` undoes it. The combined
-  rule (scalars + 1,152-d embedding) is wired but has not yet certified a
-  round of its own: **v18 failed its first look** (120/150, lb 0.7269) despite
-  winning the § 14cr/14cs proxy comparison (+0.0165 AUC over scalars, excludes
-  zero) - that comparison measures rank quality over the whole uniform
-  distribution, not whether the specific top-N a model points to is clean, and
-  should not have been read as a prediction of the fire-set cut. **v19, ~500
-  more training cards later and no code change, recovered to 142/150, lb
-  0.8976** - still short of BAR but more than half the gap closed. **Five
-  uncertainty rounds later `:top` is 108/110 twice running, lb 0.9359 - one
-  miss fewer certifies** (§ 14ct); four of them overwrote `v23.json` before
-  the naming fix. The middle is miscalibrated towards keep (decks drawn at
-  p≈0.5 come back 71-80% reject), and `:keep` (the 100k lowest scores) plus
-  `:rejectable` (everything >= 0.5) now ride every round to measure the side
-  a retire must not touch. The per-block-penalty idea (a separate
-  effective penalty for the 22 scalars against the 1,152 embedding columns) is
-  **tested and ruled out** (§ 14cs): flat AUC and top-5% precision across `w`
-  in {1, 10, 100, 300}, no better than the plain shared-`C` fit. It is not the
-  bottleneck the column-count argument suggested. **The target grew a train
-  tier (2026-09-13, § 14cu)**: kept set at most 2% bad, read on uniform cards.
-  The logistic cannot reach it cheaply (top 50% rejected still leaves 5.1% bad
-  and loses 15.6% of good), and HistGradientBoosting on the same features is
-  +0.021 AUC [+0.010, +0.032] with log loss 0.326 against 0.516 - the next
-  code step is swapping the head, which `_freeze`/`score_all` assume is linear.
-  DINOv3 vectors added nothing measurable (gbm 0.955 vs 0.953).
-* **Improvement** — a person asked to improve the model corpus-wide rather than
-  keep spending the deck on one cutoff (2026-09-12): rank-band dealing
-  (`RANK_BINS`) is retired in favour of `UNCERTAIN_CARDS` = 280 drawn wherever
-  the *current* fit's fresh score sits nearest 0.5, corpus-wide, instead of a
-  fixed rank band anchored to a crossover that goes stale every time the
-  ranking changes. `TOP_CARDS` shrank 150 -> 110 (still one-miss tolerant: clean
-  lb 0.9670, one miss lb 0.9504) since the deck is no longer top-heavy. v20 was
-  already dealt under the old scheme before this change and stays valid
-  training data either way; v21 onward deals the new mix. Yardstick unchanged:
-  a round's `v<N>:top` clearing lb >= 0.95 on its first look, then
-  `certify:v<N> fresh` clearing it too (entry 43's two-look protocol - a better
-  ranking changes what is worth asking about, never the bar). v18->v19 is still
-  the only lever measured so far that has actually moved that number, and it
-  cost no code; watch whether the uncertainty draw moves it faster than plain
-  accumulation did. Once a round certifies deeper than v17's 5,000, the § 14cr
-  prediction (top 5% = 70,113 images at 100% point-estimate precision) is worth
-  testing by raising `TOP_FIRE` and re-freezing - not before.
-* **Code ready** — yes. `pad suspects --round` fits on both feature
-  sets, freezes `vdim`, scores the corpus chunked (124.1s / 1.34M rows, § 14cr
-  finding 7) and deals the re-cut bands. Every v1..v19 replays bit-for-bit
-  under the vector slicing (`tests/test_suspects_vector.py`), which is what
-  `retire_fires` acts on. **`emb_retired` is never pruned and must not be**:
-  the join a historical label has to its image, not rebuildable by `restore`.
-* **Time** — human labelling only from here (410 cards/round); no code work is
-  indicated until either a round certifies or the convergence stalls.
+* **Status quo** — v36 froze a train tier of 578,456 of the 663,428 images it
+  scored: 14/990 pooled cards rejected, 1.60% weighted, ub 2.63% (§ 14dc). It
+  exists only as `t_train` in `v36.json`. Nothing downstream reads it, so the
+  training set is still "every live image". 25,832 live images sit outside the
+  scored population: 4,888 answered (4,864 keeps), the holdout, and rows with
+  no vector.
+* **Improvement** — `pad suspects --train v36` lists the tier the way
+  `--retire` lists fires: live images whose frozen score is <= `t_train`, plus
+  the person's keeps, minus the holdout. It is written once beside the model,
+  like `v9.retire.txt`, so a later round cannot move the set under a training
+  run. Images ingested after v36 are listed apart: the bound was read on the
+  population v36 scored, not on them. Yardstick: the listed fresh count equals
+  v36's `train`, 578,456, less what was retired or answered since.
+* **Code ready** — partial: `score_all` scores a frozen round, and
+  `retire_fires` has the list-then-apply shape. The listing is not written.
+* **Time** — an hour. No card.
 
 ## 48. Does a tier wipe out a style? Clusters that empty out
 
 * **Status quo** — nothing measures *which* images a tier drops, only how many.
-  `image_facets.style` is filled on ~5k of 1.39M images, so it cannot answer.
+  v36's train tier leaves out 84,972 of the 663,428 it scored (§ 14dc).
+  `image_facets.style` is filled on ~5k images, so it cannot answer.
 * **Improvement** — the owner's neighbourhood idea (2026-09-13): good images
   dropped at random are noise; good images dropped together, with their whole
   neighbourhood, are a style lost. `MiniBatchKMeans` with ~1,000 clusters over
@@ -180,8 +116,8 @@ booked pass):
   clusters, the share a person would keep - a photo cluster *should* empty, a
   kept one is the loss. Its bar is set when the first numbers exist. SigLIP2
   groups by content more than rendering, the known weakness of the proxy.
-* **Code ready** — no. Runs on the logistic's tiers today, and should be re-run
-  once 46 lands.
+* **Code ready** — no. Read it on v36's frozen scores, the tier entry 50
+  lists.
 * **Time** — ~half a day. The clustering pass over 1.39M x 1152 is unmeasured:
   time it on 100k first.
 
@@ -508,25 +444,32 @@ subreddits loses when a whole class is held out (§ 4e).
 * **Time** — ~800 verdicts on the best-placed captioner and ~1,200 on the
   worst, per captioner, or 1,200 more `gt-opus` subjects. No card.
 
+## 46. Push the train tier to its ceiling (parked at v36)
+
+* **Status quo** — the LightGBM head is in the round loop (§ 14cv, § 14cw), and
+  v31's reject tier is retired: 516,479 rows, 40/40 re-read bad (§ 14dc). The
+  loop is parked at v36 on the owner's call (2026-09-14). Of 663,428 scored:
+  - train tier 578,456 (87.2%);
+  - middle 84,634;
+  - an uncertified 338-image reject tier.
+
+  The curve's ceiling is 591,628, so this entry can still add at most 13,172
+  images, 2.0% of the population. `REJECT_SEARCH` is off: past ~480k, 10-22% of
+  band cards were real keepers on a second look, above the crossfire the owner
+  accepts.
+* **Improvement** — the tier up to the ceiling, still confirmed. Yardstick per
+  round: the train tier's move while `train_confirmed` holds, and `:tband`
+  answers against 2%. Loose ends that ride along:
+  - `_train_share` pools unweighted: 1.41% against 1.60% weighted at 578k
+    (`probes/suspects_train_weighted.py`). Weight it if that gap nears the 3% ub.
+  - v34's 5 reject-band keeps have not been asked again.
+  - 5 wrongly retired `rejectlike` keeps have no recoverable path.
+* **Code ready** — yes: `pad suspects --round`, dealt when `/label?q=suspects`
+  empties. v36's deck is dealt and unanswered (510 cards, plus 40 re-asks), so
+  resuming means answering it.
+* **Time** — labelling only, about two rounds (~1,100 cards). No card.
+
 # Needs the GPU
-
-## 49. Fine-tune an image model for the suspects head, only if 46-47 leave a gap
-
-* **Status quo** — the head reads frozen vectors, and a second frozen embedder
-  did not help: DINOv3-L appended to SigLIP2 moved gbm 0.953 -> 0.955, inside
-  the ~+-0.011 AUC this card count can resolve (§ 14cu). A 384px resize may be
-  discarding the pixel detail (blur, JPEG, fake pixel grids) that separates the
-  borderline.
-* **Improvement** — LoRA on the SigLIP2 vision tower over the ~9.2k card files,
-  scored like `probes/suspects_heads.py` (five folds over the uniform cards).
-  Yardstick: paired AUC over entry 46's head, which must clear ~+0.011 to be
-  visible at 974 uniform cards, read against entry 47's self-agreement - a gap
-  smaller than the person's own disagreement is not worth closing.
-* **Code ready** — partial: `pad/finetune.py` has the LoRA machinery (for the
-  contrastive embedder), and `probes/suspects_embed_cards.py` maps answered
-  cards to files. The classification head and folds are not written.
-* **Time** — ~a day of code; roughly an hour of card for five folds
-  (unmeasured), plus a SigLIP-rate corpus pass to score with it.
 
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 
@@ -666,3 +609,6 @@ subreddits loses when a whole class is held out (§ 4e).
 | 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — 0 stale cells left |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — -0.1233 subject |
 | 42 | Eagle2.5 as a stage below 32px | § 14ch — declined: the merge gains +0.037 [-0.005, +0.079], not clear of zero |
+| 45 | Take the combined rule's round loop to certification | § 14cs-§ 14dc — v31 certified on two looks, 516,479 retired |
+| 47 | How often does a person agree with their own answer? | § 14cw, § 14cx — stricter over time; re-asks feed a soft label |
+| 49 | Fine-tune an image model for the suspects head | § 14cv — the LoRA fine-tune of the tower loses |

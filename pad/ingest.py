@@ -117,21 +117,59 @@ def unusable(db, id_, why):
     return "retired"
 
 
-def retire_copies(db, row, reason):
-    """`retire` for a person's reject: this image and every live file with its
-    bytes. Returns the ids retired.
+# the merged-recolour candidates `retire_family` decodes: an image's `dupes`
+# rows average 44 and reach 3,678, and a person's reject runs inside a click
+MERGED_CANDIDATES = 50
+RELATED = {"copy", "recolour", "recolour-merged"}
 
-    The reject button is a judgement about an image, and a byte-identical file
-    under another path is the same image - § 14cf found 40 of the reject-like
-    ranking's top 100 were exactly that, left behind by a button that retired
-    one row. Bytes and not pixels, because `restore(copies=True)` has to find
-    the set again and `rejects` keeps the sha256 and nothing about the pixels.
+
+def retire_family(db, row, reason):
+    """`retire` for a reject that judges the drawing: this image, every live
+    file with its bytes, and every recolour of it. Returns the ids retired.
+
+    Bytes: a byte-identical file under another path is the same image - § 14cf
+    found 40 of the reject-like ranking's top 100 were exactly that, left behind
+    by a button that retired one row. Recolours, from 2026-09-13: a person said
+    a colour never changes whether they keep an image, and `variants` proves
+    the relation instead of guessing it - equal `shape_sha` is the drawing up to
+    a palette bijection, and `variants.relation` proves the kind that merges two
+    shades, pairwise, against this image's same-size `dupes` rows nearest first.
+
+    A member a person answered keep on any reject deck stays: their answer about
+    that file outranks the family's. The byte copies keep `reason`, so
+    `restore(copies=True)` finds them by sha256 as before; a recolour's reason
+    is `<reason>: recolour of <path>`, because `rejects` keeps nothing about
+    the pixels to find it by.
     """
-    rows = db.execute("SELECT * FROM images WHERE id = ? OR sha256 = ?",
-                      (row["id"], row["sha256"])).fetchall()
-    for r in rows:
-        retire(db, r, reason)
-    return [r["id"] for r in rows]
+    from . import variants
+
+    fam = ("SELECT * FROM images WHERE sha256 = ? OR (shape_sha = ? AND shape_sha <> ''"
+           " AND coalesce(true_colors, n_colors) > 1)")
+    rows = {r["id"]: r for r in db.execute(fam, (row["sha256"], row["shape_sha"] or ""))}
+    mine = row["clean_path"] or row["path"]
+    for c in db.execute(
+            "SELECT i.*, max(coalesce(d.cos, 0)) near FROM (SELECT b o, cos FROM dupes WHERE a = ?1"
+            "   UNION ALL SELECT a, cos FROM dupes WHERE b = ?1) d JOIN images i ON i.id = d.o"
+            # `+`: on the bare columns sqlite drives the join from idx_dims,
+            # every image of that size in the corpus per click
+            " WHERE +i.width = ?2 AND +i.height = ?3 GROUP BY i.id ORDER BY near DESC LIMIT ?4",
+            (row["id"], row["width"], row["height"], MERGED_CANDIDATES)).fetchall():
+        theirs = c["clean_path"] or c["path"]
+        if c["id"] not in rows and (variants.relation(mine, theirs)[0]
+                                    or variants.relation(theirs, mine)[0]) in RELATED:
+            rows |= {r["id"]: r for r in db.execute(fam, (c["sha256"], c["shape_sha"] or ""))}
+            rows.setdefault(c["id"], c)
+    kept = {i for i, in db.execute(
+        "SELECT image_id FROM verdicts WHERE ok = 1 AND model LIKE 'reject%'"
+        f" AND image_id IN ({','.join('?' * len(rows))})", list(rows))} if rows else set()
+    retire(db, row, reason)
+    out = [row["id"]]
+    for i, r in rows.items():
+        if i != row["id"] and i not in kept:
+            retire(db, r, reason if r["sha256"] == row["sha256"]
+                   else f"{reason}: recolour of {row['path']}")
+            out.append(i)
+    return out
 
 
 def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None,
@@ -152,7 +190,9 @@ def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None
     itself retired and so could never be audited.
 
     `copies` widens `path` to every row of that reason with the same bytes,
-    which is what `retire_copies` took and so what undoing it brings back.
+    and to the recolours retired as `<like>: recolour of <path>` - what
+    `retire_family` took, and so what undoing it brings back. `like` has to be
+    the literal reason there, which is how both of its callers pass it.
 
     A duplicate's edge goes into `dupe_edges` in the same transaction that
     deletes its rejects row: the reason is the only place the keeper is named,
@@ -168,12 +208,15 @@ def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None
     if relation_not:
         w += " AND (relation IS NULL OR relation NOT LIKE ?)"
         args.append(relation_not)
-    if path:
-        if copies:
-            w += " AND (path = ? OR sha256 = (SELECT sha256 FROM rejects WHERE path = ?))"
-            args.append(str(path))
-        else:
-            w += " AND path = ?"
+    if path and copies:
+        # ponytail: the `reason = ?` arm scans `rejects` (0.54s over 659,268
+        # rows) because nothing indexes reason; an undo click can afford it,
+        # and an index there is DDL plus a migration
+        w = (f"({w} AND (path = ? OR sha256 = (SELECT sha256 FROM rejects WHERE path = ?)))"
+             " OR reason = ?")
+        args += [str(path), str(path), f"{like}: recolour of {path}"]
+    elif path:
+        w += " AND path = ?"
         args.append(str(path))
 
     def one(r, feats):

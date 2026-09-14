@@ -1538,3 +1538,441 @@ cheap ceiling is measured before the expensive model is built:
   proxy.
 * **49 - a fine-tuned image model**, only if 46-47 leave a gap between the head
   and the person's own agreement.
+
+## 14cv. The model search on 11,444 cards: tuned LightGBM goes into the round loop, and a LoRA fine-tune of the tower loses (2026-09-13)
+
+Every answered suspects card at the time (11,444 with a vector, 970 of them
+uniform, 44.1% reject), after a 600-card session. Requirements agreed with the
+owner beforehand: the train tier's number (good kept with the kept set <= 2%
+bad), a fine-tune allowed, the winner must replay in `pad suspects --round`, and
+a fresh 600-card test deck (`suspects.HOLDOUT`, `/label?q=holdout`) that no
+candidate sees and that only the frozen winner is scored on, once.
+
+**Protocol changes over 14cu** (`probes/suspects_search.py`). Three fold seeds,
+because one 5-fold split moves kept@2% by tens of points on its own. And every
+biased card at cosine >= 0.97 to a test card leaves that fold's training side -
+289-430 a fold, mostly pack siblings - so these numbers are conservative against
+14cu's (hgb 0.958 there, 0.955 here, same head). LightGBM tuned by Optuna, 60
+trials on log loss over a *separate* fold seed, including the uniform cards'
+weight in the fit.
+
+| head | AUC | log loss | good kept at 2% bad | at 5% | AUC vs hgb, paired 95% |
+|---|---|---|---|---|---|
+| logistic (v1..v23) | 0.936 | 0.460 | 58.4% | 84.1% | |
+| HistGradientBoosting (14cu) | 0.955 | 0.309 | 70.6% | 86.3% | |
+| LightGBM, defaults | 0.960 | 0.363 | 72.7% | 88.6% | +0.004 [+0.001, +0.008] |
+| **LightGBM, tuned** (233 trees, 8 leaves, uniform x3) | 0.958 | **0.279** | 70.4% | 88.3% | +0.003 [-0.001, +0.007] |
+| MLP | 0.945 | 0.501 | 66.5% | 85.4% | -0.011 [-0.018, -0.004] |
+| rank blend, tuned + MLP | 0.955 | | 65.1% | 86.2% | |
+
+The boosted heads tie on ranking - the default's +0.004 is a thirtieth of the
+distance from the logistic - and tuned wins calibration by 0.08 log loss, which
+the round loop reads directly (`:uncertain` is |s - 0.5|, `:rejectable` s >= 0.5).
+It is the head from v24 on: `suspects.LGBM`, frozen as LightGBM's text model in
+the round JSON, v1..v23 still on the linear path (`tests/test_suspects_lgbm.py`).
+Its corpus pass is 14,169 rows/s against v23's 14,189 on the same 100,000 rows
+(`probes/suspects_lgbm_rate.py`, cores 8-19) - the vector fetch is the cost, not
+the head - so 1.6 min over 1,331,300 rows; fit 24s; no ties among the top 375.
+
+**The fine-tune is ruled out on its kill-gate** (`probes/suspects_finetune.py`,
+`probes/suspects_finetune_gate.py`). LoRA r=16 on SigLIP2 so400m's vision
+q/k/v/out/fc1/fc2 over the cleaned card files, linear head, bf16, batch 32,
+4 epochs picked on a 10% slice of the training cards: 8.8 img/s at 100% / 195W /
+7.3 GB, 77 min for one fold, so 6.5h booked for five. Fold 0 of seed 0 (194
+uniform test cards) first:
+
+| fold 0 | AUC | log loss |
+|---|---|---|
+| tuned LightGBM, stored SigLIP2 vector | 0.953 | 0.295 |
+| tuned LightGBM, fine-tuned vector | 0.941 | 0.362 |
+| the fine-tuned tower's own head | 0.947 | 0.309 |
+
+Paired, fine-tuned against stored: AUC -0.012 [-0.027, +0.002]. The upper bound
+is a fifth of the +0.011 entry 49 required to be visible at all, so the other
+four folds were cancelled. The likely mechanism is in the log: training loss
+reached 0.01 while inner-validation loss stopped improving after epoch 1
+(0.1670, 0.1498, 0.1594, 0.1524) - 10k cards memorised by a 400M-parameter tower
+- and the boosted head is then refit on vectors of the very cards the tower
+memorised, which read cleaner than any test card's. A fine-tune that would
+answer this properly needs vectors for the head's training side produced
+out-of-fold as well, which is five fine-tunes per fold; not booked at this label
+count.
+
+## 14cw. The frozen winner on the test deck, and the owner against their own earlier answers (2026-09-13)
+
+Both decks answered in one sitting: the 200 `again` cards in 3.1 min, then the
+600 test cards in 8.5 min. The winner of § 14cv was frozen
+(`probes/suspects_holdout.py --freeze`, 11,444 cards) before any test card had
+an answer, and scored once (`--score`):
+
+| test deck, 600 uniform cards, 57.3% reject | |
+|---|---|
+| AUC | 0.994 |
+| log loss | 0.149 |
+| good kept with the kept set <= 2% bad | 90.2% of 256 [80.2%, 95.3%] |
+| at <= 5% bad | 94.5% [90.3%, 97.7%] |
+| kept set at the model's own p < 0.5 | 285 cards, 11.2% bad [7.8%, 15.5%] |
+
+**This is above what the search predicted**: its 70.4% at 2% sits under this
+interval, and AUC 0.994 against 0.958. Training cards seen twice are not the
+cause - the deck was dealt minus answered images but not minus their
+near-copies, and without the 171 cards at cos >= 0.97 to a training card it is
+still AUC 0.993 on 429 (42.9% reject).
+
+**The self-agreement deck (entry 47, `suspects.again_tally`) says the labels
+moved, one way:**
+
+| again | agreed | 95% exact | kept, then rejected | rejected, then kept |
+|---|---|---|---|---|
+| uniform | 87 / 100 | [78.8%, 92.9%] | 11 | 2 |
+| uncertain (out-of-fold 0.4-0.6) | 79 / 100 | [69.7%, 86.5%] | 19 | 2 |
+| all | 166 / 200 | [77.1%, 87.9%] | 30 | 4 |
+
+On the same 100 uniform cards the reject share went 50% -> 59%; the flips are
+30 to 4 towards reject (sign test p = 6e-6; uniform alone 11 to 2, p = 0.022).
+So the disagreement is mostly a stricter standard, not noise. That is the
+likeliest reading of the gap above: the search's 970 uniform test cards carry
+answers from every session, including the more lenient ones, while the test
+deck was answered entirely under today's standard. It is an inference, not a
+measurement - nothing here separates it from the deck simply being easier.
+
+Two consequences. The model agrees with today's answers at p < 0.5 on 565 of
+600 (94.2%) - more than the owner does with their own earlier answers on
+uniform cards - and 32 of its 35 misses are *kept* rejects, the direction the
+older lenient labels pull it. And the train tier cannot use 0.5 as its cut: that
+kept set is 11.2% bad against a 2% cap, so the cutoff has to be read off a
+`:keep` deck, not off this one, which is now spent.
+
+## 14cx. The three-tier deck, soft labels from re-asks, and a reject takes its recolours (2026-09-13)
+
+Requirements the owner set after § 14cw: a **train tier** at most 2% bad (read on
+uniform cards), a **reject tier** a round retires once `:top` clears lb 0.95 on
+both looks, and a **middle** kept but never trained on. Their answers have got
+stricter (§ 14cw), so old keeps are asked again a few per deck and averaged
+into a soft label rather than overwritten. And a colour never decides a keep,
+so a reject takes its recolours.
+
+**What changed** (`pad/suspects.py`, `pad/ingest.py`, `pad/browse.py`):
+
+* `fit` trains LightGBM on the share of a card's answers that rejected it
+  (`objective="cross_entropy"`, identical to the binary head on 0/1 labels -
+  `tests/test_suspects_lgbm.py`). Its out-of-fold scores on the uniform cards
+  place both cuts (`_cuts`): the widest low-score prefix at most 2% bad, the
+  widest high-score prefix at least 99% bad (above BAR, because `:top`
+  certifies at one miss in 110), each over at least 30 cards.
+* A round's deck: `:top` 110 (uniform over the reject tier, the certification),
+  `:train` 110 (uniform over the train tier), `:trainedge` and `:rejectedge` 90
+  each (the 1,400 rows nearest each cut), `:random` 60, and 40 `again:keep`
+  re-asks, oldest answer first, blind among the deck's cards and never retiring.
+  No two cards share a recolour family, and no card is a recolour of an image
+  already holding one; `certify` and `_eligible` use the same population.
+* `ingest.retire_family` replaces `retire_copies`: byte copies, equal
+  `shape_sha`, and shade-merging recolours proved by `variants.relation`
+  against the 50 nearest same-size `dupes` rows. A file a person kept stays.
+  Undo is `restore(copies=True)`, which also takes `<reason>: recolour of <path>`.
+
+**v25**, the first such round: 11,444 cards, AUC 0.979 on cards whose answers
+agree, **train cut s <= 0.0950**, and **no reject cut** - no top prefix of 30+
+uniform cards is 99% rejects - so the reject tier fell back to the top 5,000
+(s >= 0.9992, 4,992 unanswered). 460 cards dealt in 460 distinct families, plus
+40 re-asks; v24's 490 unanswered cards were shelved as
+`reject_suspect:shelved` (renamed, not deleted). The corpus pass took ~20
+minutes on cores 8-19 beside the running pipeline, against 1.6 on an idle box
+(§ 14cv).
+
+**The backlog of recolours** (`pad variants --rejected manual_review
+'reject_suspect:v%'`, dry run): **128,650 live recolours of 4,783 of the 22,035
+earlier rejects** - 125,976 of 4,500 manual, 1,622 of 197 from v9, 1,052 of 86
+from v17. Per reject p50 23, p90 46, max 220; the top 100 rejects hold 11,916.
+128,603 are OpenGameArt, mostly LPC layers (hair, clothes, bows) in every
+palette; ten rejects drawn at random showed recolours only. An undercount: the
+reject's original file is signed against live cleaned files, and merged
+recolours are not found for a reject whose `dupes` rows are gone. Not applied -
+TODO 50.
+
+**Applied the same day, on the owner's go** (TODO 50 closed): all 128,650
+retired in 206s as `<reason>: recolour of <path>`; the live corpus is 1,264,920.
+It took 103 of v25's 460 unanswered cards with it - 53 of its 110 `:top`, 46 of
+90 `:rejectedge`, 4 of 60 `:random` - because a round's recolour exclusion
+(`_spent`) only knows families with a live member. A `:top` of 57 cannot clear
+lb 0.95 even clean, and nobody had answered a card, so v25 and its 40 re-asks
+were shelved and v26 dealt on the corpus as it now stands.
+
+## 14cy. v26 answered: the train tier holds, and the reject tier was set far too tight (2026-09-13)
+
+v26's 460 cards and 40 re-asks, read by `suspects.tally` / `again_tally`
+(exact two-sided 95% intervals):
+
+| stratum | rejected | interval |
+|---|---|---|
+| `v26:top` (s >= 0.9993, 4,999 fires) | 110/110 | [0.967, 1.00] |
+| `v26:rejectedge` (1,400 nearest that cut) | 90/90 | [0.960, 1.00] |
+| `v26:random` | 21/60 | [0.23, 0.48] |
+| `v26:trainedge` (1,400 nearest s = 0.095) | 10/90 | [0.05, 0.19] |
+| `v26:train` (s <= 0.095) | 2/110 | [0.002, 0.064] |
+| `again:keep` (oldest keeps, blind) | 13/40 | kept 27 [0.51, 0.81] |
+
+The train tier reads 1.8% bad against the 2% target, but its upper bound is
+6.4%: 110 cards cannot tell 2% from 5%, and `:train` accumulates over rounds for
+that. Its edge is five times dirtier, so the cut sits where the bad share
+turns. The reject edge was as clean as the top, so the top 5,000 was a fallback
+set far tighter than it needed to be. A third of the oldest keeps are rejects
+now, which is the strictness drift § 14cw measured, and they now train as 0.5.
+
+**v27** (fitted on 11,900 cards, 9,619 rejected; 15 dropped for no vector):
+AUC 0.982. The uniform cards place both cuts for the first time: train
+s <= 0.0982, reject s >= 0.9966, **which fires on 62,170 unanswered images**
+against v26's 4,999. That is twelve times the tier on one round's answers, so
+it is not trusted until its own `:top` and a `certify:v27 fresh` both clear
+lb 0.95.
+
+**The round loop's unattended failure.** v26's `:top` cleared the bar, so the
+label page's automatic round drew its second look first, and `certify` raised
+`model has vdim=1152 and needs a vector`: 3 of the 10,518 retired cards have no
+`emb_retired` row. The job's output goes to DEVNULL and a crashing round is
+relaunched every ten minutes, so this would have repeated silently. `certify`
+now drops those cards, as `_training` does
+(`tests/test_label.py::test_certify_of_a_vector_round_skips_a_retired_card_with_no_vector`).
+Re-run by hand: `certify:v26` drew 110 of its 4,945 fires, and v27 dealt 460
+cards and 40 re-asks.
+
+## 14cz. v27 answered: the big tier holds its first look, v26 certifies, and the fresh row had a leak (2026-09-13)
+
+v27's 460 cards and 40 re-asks, read by `suspects.tally` / `again_tally`
+(exact two-sided 95% intervals):
+
+| stratum | rejected | interval |
+|---|---|---|
+| `v27:top` (s >= 0.9966, 62,170 fires) | 110/110 | [0.967, 1.00] |
+| `v27:rejectedge` | 90/90 | [0.960, 1.00] |
+| `v27:random` | 26/60 | [0.31, 0.57] |
+| `v27:trainedge` (nearest s = 0.098) | 8/90 | [0.04, 0.17] |
+| `v27:train` (s <= 0.098) | 2/110 | [0.002, 0.064] |
+| `v26:train` + `v27:train` pooled | 4/220 | [0.005, 0.046] |
+| `again:keep`, this deck's 40 | 12/40 | [0.17, 0.47]; 0 of 80 went reject -> keep |
+
+Twelve times the tier held its first look as cleanly as v26's 4,999. The train
+tier is 1.8% bad for the second round running; pooled, its upper bound is 4.6%.
+A tier that truly reads 1.8% cannot be bounded under 2% at deck scale - 5,000
+cards still give 2.2% - so the yardstick that `:train` can actually reach is
+"under 3%" (about 1,000 cards, 2.8%), or a cut moved lower.
+
+**The fresh row counted answers that trained the rule.** `_training` reads
+every answered `certify:` card, but `tally` only excluded a cohort card from
+`fresh` when it also held a deck card. An answer from an older cohort, given
+before the round froze, trained the round and then counted as its independent
+second look: 6 of `certify:v26 fresh`'s 86, all rejects, and 4 of the first 5
+of `certify:v27 fresh`. `tally` now also leaves out any answer older than the
+round's `at` (`tests/test_label.py::test_a_round_cohorts_fresh_row_leaves_out_answers_given_before_it_froze`).
+Corrected, `certify:v26 fresh` is 80/80, lb 0.955 against 0.958, and earlier
+rounds' rows shrink too (v14 110 -> 96, v17 121 -> 97) without any falling
+under 0.95 that was not under it already.
+
+**v26 is certified** on both looks (110/110 lb 0.967, 80/80 lb 0.955).
+`pad suspects --retire v26` would retire 2,768 images (516 excluded as judged,
+0 ingested after the freeze), and waits on the owner's `--apply`.
+
+**The loop ran unattended this time.** After the deck emptied the label page
+started the round itself: `certify:v27` drew 110 of 64,652 fires, 18 answered
+cards had no vector and dropped, and **v28** fitted on 12,437 cards (9,940
+rejected), AUC 0.983, train cut s <= 0.077 - but no reject cut: too few uniform
+cards sit above a 99% line, so it fell back to the top 5,000 (s >= 0.9993,
+4,833 fires). The cut is re-placed every fit from the same few uniform cards,
+so the reject tier swings between 5k and 62k round to round; `v27:top` and
+`certify:v27 fresh` are what decide whether the wide one is kept.
+
+## 14da. The tiers are sizes on one curve, and the reject tier is nearer 430,000 (2026-09-13)
+
+`:rejectedge` came back 90/90 at both 4,999 (v26) and 62,170 (v27), so both
+cuts sat deep inside the tier. The owner set the rules and asked for a search
+that finds both cuts automatically:
+- **Reject cut:** the tier's lowest 5% by count must be ≥90% bad on its own. Retiring still needs BAR on both looks.
+- **Train cut:** the widest tier ≤2% bad, confirmed by pooled `:train` with an upper bound ≤3%.
+- **Search:** it never stops. `:top` waits until the tier size has moved <10% two rounds running.
+
+**Which cards may place a cut.** `probes/suspects_calib.py` fits isotonic
+P(bad | out-of-fold score) three ways and reads it on the 1,089 uniform cards:
+
+| fitted on | Brier | score 0.39-0.89: predicted / answered |
+|---|---|---|
+| raw out-of-fold score | 0.0680 | 0.721 / 0.541 |
+| every non-uniform card | 0.0715 | 0.767 / 0.541 |
+| all cards, uniform 3x (in-sample) | 0.0659 | 0.706 / 0.541 |
+| uniform cards only, cross-fitted | **0.0650** | - |
+
+The deck's other strata were drawn on old models' scores, and on the upper half
+they read a third too bad. A card drawn uniformly from a rank range is unbiased
+at its rank, whatever the range. So every card now records its `rank` and the
+population size `of`, and `fit` hands `_tiers` only cards that carry a rank,
+plus the old uniform cards placed by their out-of-fold score.
+
+**What the uniform cards say today**, under v28 over 1,197,317 fresh images:
+
+| tier | size | cut |
+|---|---|---|
+| reject | 428,423 | s >= 0.953 |
+| train | 543,480 | s <= 0.086 |
+| middle | 225,414 | - |
+
+The curve is coarse steps: P(bad) 0.951 from 20% to 30% of the ranking, then
+0.778 at 40%. The size is an estimate for the probes to settle, not a
+certification.
+
+**The search** (`next_round`) deals, per cut, the rule's own band at three sizes.
+- **Spacing:** the estimate, one step below and one above. The step is as far as the cut last moved, clipped to 5-25%.
+- **No overlap:** neither tier's candidates reach into the other.
+- **Why 25%:** the first live try at 50% put a reject band at scores 0.10-0.18 and a train band at 0.96-0.98.
+
+Answered bands enter the same curve, so the next estimate moves toward them.
+The rest of the deck:
+- `:train` uniform over the train tier;
+- `:random`;
+- 40 re-asks;
+- `:top` only once the size is stable and no certified round already sits within 10% of it.
+
+`_cuts`, `TOP_FIRE`'s fallback and the two edge strata are gone
+(`tests/test_suspects_tiers.py`).
+
+## 14db. The curve's train size is a ceiling, and the pooled cards set the tier (2026-09-13)
+
+After v29 and v30 were answered, the reject cut is bracketed. Its edge bands
+were 38-40/40 bad at every size from 344k to 480k, and 27/40 at 538k. The
+estimate went 430k, then 455k, then 476k, so v31 dealt `:top`.
+
+The train cut was not bracketed. The curve put it at 532-533k, 46% of the
+population, and nothing in the loop checked it against the pooled bound, which
+was printed and never used. Every answered card that carries a rank, grouped by
+share from the bottom:
+
+| share from the bottom | cards | bad |
+|---|---|---|
+| 0-20% | 105 | 0% |
+| 20-35% | 125 | 1.6% |
+| 35-40% | 46 | 2.2% |
+| 40-45% | 144 | 11.1% |
+| 45-50% | 53 | 15.1% |
+
+`:train` over the whole 46% was 7/220 bad, ub 0.064. That fails the 2% point,
+not only the bound. A 2% mean over a decreasing curve lets the tier run into
+bands a person rejects one card in eight of.
+
+**The fix.** `_train_share` sorts the pooled `:train` cards by their own
+round's bottom share and takes the widest share whose cumulative rate is ≤2%
+with a Clopper-Pearson upper bound ≤3%. The curve's size caps it. Until some
+share confirms, it takes the widest ≤2%, marked unconfirmed. `:train` is dealt
+up to the ceiling, not the set size, so the cards can widen the tier as well as
+shrink it.
+
+On the answered cards the widest confirmed share is **28.4%: 331,015 of
+1,166,927, 0/133 bad, ub 0.027**. The widest share at ≤2% sits higher, at 40%
+with 3/193, but its bound of 0.045 does not confirm it. The tier grows as cards
+accumulate: at the 1.1% the bottom 35% reads, the bound falls under 3% at
+about 300 cards there (3/300 is 0.029), against 175 today. Since a pool dealt
+up to 46% puts about three in four cards below 35%, that is about 165 more
+`:train` cards, a round and a half.
+
+The pooling is unweighted, which is fair only while each round's `:train` pool
+covers about the same share. So far those were 44.8-45.7%
+(`tests/test_suspects_tiers.py`).
+
+## 14dc. v31's reject tier is retired, and a card's place counts from the bottom (2026-09-14)
+
+**Which tier.** v32's second look is 108/109 fresh, lb 0.94994, short of 0.95
+by 0.00006, so `retire_fires` refuses it. v31 is certified at the same size:
+`:top` 110/110 and `certify:v31 fresh` 109/109, both lb 0.967. Three more reads
+agree:
+
+- v31's own edge band was 38/40.
+- `:random` cards inside their round's tier, v29-v33, kept 0 of 122 (ub 3.0%).
+- `:top` plus `certify` on v31-v32 kept 1 of 439 (ub 1.3%).
+
+**Who is in the crossfire.** Every keep in a reject band from v29-v33 was asked
+again, blind (v34's 5 band keeps have not been yet):
+
+| bands | cards | keeps | kept twice | flipped | real keepers per card |
+|---|---|---|---|---|---|
+| 430k-481k (at the cut) | 414 | 18 | 9 | 7 | 9/414, 2.2% [1.0, 4.1] |
+| ~500k | 131 | 21 | 14 | 4 | 14/131, 10.7% [6, 17] |
+| 538k | 40 | 13 | 9 | 4 | 9/40, 22.5% [11, 38] |
+
+v33's 13 band keeps, asked after the retire, moved the cut's row from 4/320
+(1.3%) to 9/414: 5 of its 6 keeps at 458k-481k were kept again. The tier the
+retire took ends at 456k, so these are the cards just past its edge.
+
+At the cut about half the losses are ambiguous. Past it they are real keepers. Counting a
+0.5 as half would move no band across 90%: the 500k bands read 34-35.5/40.
+
+**Positions.** A card stored its place as `rank/of`, a share of its round's
+population. Retiring ~40% off the top would read a card at 40% of its round as
+40% of what is left. `_placed` counts from the bottom instead, which a retire at
+the top leaves true. Cards the retire took drop out. So do the 1,150 unranked
+uniform cards: placed by score among today's images, every one the tier took
+would sit at x = 0. Dropping them before the retire, `probes/suspects_positions.py`:
+
+- reject tier 470,216 -> 476,015 (+1.2%);
+- train ceiling 558,690 -> 567,499;
+- train tier 520,142 either way (8/542, ub 0.029).
+
+**Two holes in `_eligible`.** It excluded only answers under `reject_suspect`,
+so it would have retired the holdout's 256 live images (all keeps, answered
+under `:holdout`) and the tier's share of v34's 410 unanswered cards. Both are
+now excluded.
+
+**The retire.** The dry run lists 455,804 images and excludes 8,139 that a
+person judged. 239 listed images hold only old `reject_suspect:shelved` cards,
+never dealt. 57,093 byte copies and recolours go along, less the 4 with a keep
+on a reject deck.
+
+The apply retired 516,479 rows: 49,058 under the rule's reason and 467,421 as
+"recolour of" another listed image. Most of the 410,759 "skipped" listed ids
+were already taken that way, and every listed id is gone. 60,675 were outside
+the list.
+
+- **It took 117 images a person had kept on `/label?q=rejectlike`.** `_eligible`
+  and the apply-time re-check read only `reject_suspect` answers. Both now read
+  any `reject%` verdict.
+- **The restore.** `rejects` keeps no id, so the paths came from
+  `prerepair.db` (09-08), matched to rows under exactly `reject_suspect:v31`.
+  112 are back, with their verdicts and cards moved to the new ids, plus 73 byte
+  copies and recolours. The other 5 were ingested after that backup, and
+  `dupe_edges` names no path for them, so they stay retired.
+- **13 of v34's 120 reject-band cards** went as recolours of listed images. The
+  `_spent` guard covers `shape_sha` families only, not the pairwise merged
+  relation.
+
+40 cards drawn uniformly from the list, with paths captured while the images
+were live, were dealt as `again:retired:v31`: **40 of 40 rejected again**, a
+one-sided 95% lower bound of 92.8% bad over the whole retired list.
+
+**The train cut.** `REJECT_SEARCH` is off and `TRAIN_CARDS` is 330. The train
+tier went 510,130 (v34) -> 533,210 (v35, 11/655) -> 578,456 of 663,428 (v36,
+14/990, ub 0.024). The curve's ceiling is 591,628.
+
+v36's tier ends at v35's highest `:train` card (87.2%), and only 26 cards sit
+above 80%. v26-v28's 330 cards are unranked and drop out. Older rounds reach
+78-83% of today's population, so the unweighted pool leans to the clean bottom.
+Weighting each card by the population it stands for
+(`probes/suspects_train_weighted.py`) gives 1.60% at 578k, with Kish n_eff 937
+and ub 2.63%, against 1.41% unweighted. The bias is real but small, and the
+tier passes either way. The fresh `v35:tband:559870` read 0/40.
+
+What stops the tier now is how far up the cards reach, not the bound: each
+round's `:train` deck reaches the previous tier. Expect the next round to end
+at or below the 591k ceiling.
+
+**Parked at v36.** On 2026-09-14 the owner called the tiers good enough to use
+and left the rest of the train cut for later. v36 scored 663,428 images:
+
+| tier | images | share |
+|---|---|---|
+| train | 578,456 | 87.2% |
+| middle | 84,634 | 12.8% |
+| reject, neither certified nor retired | 338 | 0.05% |
+
+Another 25,832 live images sit outside that population. 4,864 of them are
+person keeps; the rest are the holdout and rows with no vector.
+
+The ceiling caps what more rounds can add at 13,172 images, 2.0%. v36's deck
+(510 cards, plus 40 re-asks) is dealt and unanswered, so resuming the loop means
+answering it (TODO 46). Nothing reads the tier yet (TODO 50), and nothing has
+checked which styles the 84,972 it leaves out take with them (TODO 48).

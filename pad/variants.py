@@ -439,6 +439,66 @@ def audit_summary(db):
                    ("unauditable: the keeper was itself retired", null - pending)]
 
 
+def _signed(path):
+    try:
+        return signature(path)
+    except Exception:           # unreadable now: it cannot have a family either
+        return None
+
+
+def rejected_families(db, likes, apply=False):
+    """The live recolours of images already rejected under any reason LIKE one
+    of `likes`.
+
+    `ingest.retire_family` takes a reject's recolours from 2026-09-13 on; this
+    is the same rule over the rejects made before it. Two invocations, as
+    `suspects.retire_fires`: the dry run returns and writes (id, reason, reject
+    path) rows to `<store>/recolours.tsv`, and `apply` retires exactly those ids
+    still live and still not kept by a person - it can subtract, never add.
+
+    Exact recolours only. The shade-merging kind is found through a reject's
+    `dupes` rows, and `retire` deleted those. And a reject's *original* file is
+    what gets signed, where a live row's `shape_sha` is of its cleaned one, so
+    a family whose files `clean` rescaled is missed: an undercount, never a
+    wrong member.
+    """
+    from . import db as dbmod
+    from .ingest import retire
+
+    out = dbmod.STORE / "recolours.tsv"
+    kept = ("SELECT 1 FROM verdicts WHERE image_id = ? AND ok = 1"
+            " AND model LIKE 'reject%'")
+    if apply:
+        n = 0
+        for line in out.read_text().splitlines():
+            i, reason, path = line.split("\t")
+            row = db.execute("SELECT * FROM images WHERE id = ?", (int(i),)).fetchone()
+            if row is None or db.execute(kept, (int(i),)).fetchone():
+                continue
+            retire(db, row, f"{reason}: recolour of {path}")
+            n += 1
+            if n % 500 == 0:
+                print(f"\r  retired {n:,}", end="", flush=True)
+        print()
+        return n
+    rejects = db.execute(
+        f"SELECT path, reason FROM rejects WHERE ({' OR '.join(['reason LIKE ?'] * len(likes))})"
+        " AND reason NOT LIKE '%: recolour of %'", list(likes)).fetchall()
+    shapes = {}
+    for k, ((path, reason), sig) in enumerate(zip(rejects, tmap(_signed, [p for p, _ in rejects]))):
+        if sig and sig[1] and sig[2] > 1:
+            shapes.setdefault(sig[1], (reason, path))
+        if k % 2000 == 0:
+            print(f"\r  signed {k:,}/{len(rejects):,} rejects", end="", flush=True)
+    print()
+    rows = [(i, *shapes[s]) for i, s in db.execute(
+                "SELECT id, shape_sha FROM images WHERE shape_sha <> ''"
+                " AND coalesce(true_colors, n_colors) > 1")
+            if s in shapes and not db.execute(kept, (i,)).fetchone()]
+    out.write_text("".join(f"{i}\t{r}\t{p}\n" for i, r, p in rows))
+    return rows
+
+
 def relation(pa, pb):
     """The exact relation between two image files, or None when there is none.
 

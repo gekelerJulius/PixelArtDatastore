@@ -43,6 +43,41 @@ def _connect(path):
     return db
 
 
+def test_a_reask_rides_in_the_suspects_deck_and_never_retires(store):
+    """`suspects.draw_reask` deals an old keep again under its own model. The
+    suspects deck serves it among fresh cards, flagged so the page saves it as
+    the again deck does: a reject there is a second answer, not a retirement."""
+    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', '{}', 1, 'siglip2', 0)")
+    store.execute("INSERT INTO image_probes VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
+    store.execute("INSERT INTO verdicts VALUES (2, 'reject_suspect', 1, 0)")
+    store.execute("INSERT INTO image_probes VALUES"
+                  " (2, 'reject_suspect:again', '{\"stratum\": \"again:keep\"}', 0.5, 'siglip2', 0)")
+    store.commit()
+    items = {it["id"]: it for it in browse.label_items(9, mode="suspects")}
+    assert set(items) == {1, 2} and items[2]["again"] and not items[1]["again"]
+
+    browse.label_save({"id": 2, "mode": "again", "keep": False})
+    assert store.execute("SELECT ok FROM verdicts WHERE image_id = 2"
+                         " AND model = 'reject_suspect:again'").fetchone()[0] == 0
+    assert store.execute("SELECT 1 FROM images WHERE id = 2").fetchone()
+    browse.label_queue.cache_clear()
+    assert [it["id"] for it in browse.label_items(9, mode="suspects")] == [1]
+
+
+def test_a_reject_bands_keeps_are_asked_again_first(store):
+    import numpy as np
+    from pad import suspects
+    for i, s, at in ((1, "v1:train", 0), (2, "v1:rband:400", 5), (3, "v1:random", 1)):
+        store.execute("INSERT INTO image_probes VALUES (?, 'reject_suspect', ?, 0, 'siglip2', 0)",
+                      (i, f'{{"stratum": "{s}"}}'))
+        store.execute("INSERT INTO verdicts VALUES (?, 'reject_suspect', 1, ?)", (i, at))
+    store.commit()
+    assert suspects.draw_reask(store, 2, 10, np.random.default_rng(0)) == 2
+    got = dict(store.execute("SELECT image_id, json_extract(value, '$.stratum') FROM image_probes"
+                             " WHERE attr = 'reject_suspect:again'").fetchall())
+    assert got == {2: "again:rband", 1: "again:keep"}
+
+
 def test_queue_and_merge(store):
     items = browse.label_items(9)
     # the hash draw, not id order: the sample is the § 2c one, reproducibly
@@ -419,6 +454,34 @@ def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
     assert suspects.draw(store) == 0, "a second draw re-asks nothing"
 
 
+def test_certify_of_a_vector_round_skips_a_retired_card_with_no_vector(
+        store, monkeypatch, tmp_path):
+    """v26's second look died on the first retired card `emb_retired` had lost."""
+    import json
+
+    import numpy as np
+
+    from pad import suspects
+
+    store.execute("INSERT INTO image_probes VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
+                  (json.dumps({"cos": 0.8, "z": {}, "raw": {}}),))
+    store.commit()
+    (tmp_path / "v9.json").write_text(json.dumps({"vdim": 2, "t": 0.5}))
+    monkeypatch.setattr(suspects, "MODELS", tmp_path)
+    monkeypatch.setattr(suspects, "freeze", lambda db: None)
+    monkeypatch.setattr(suspects, "_features", lambda db, refs: (
+        np.array([1]), np.zeros((1, 0)), [], np.zeros((1, 0)), {}, np.array([False])))
+    monkeypatch.setattr(suspects, "fire_mask", lambda *a: np.array([False]))
+    monkeypatch.setattr(suspects, "vectors", lambda db, ids: {})
+
+    def rule(z, raw, cos, vec=None):
+        if vec is None:
+            raise ValueError("needs a vector")
+        return True
+    monkeypatch.setattr(suspects, "rule", lambda name: rule)
+    assert suspects.certify(store, "v9", n=5) == (0, 0)
+
+
 def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
         store, monkeypatch):
     """A cohort is its own attr, so a live pilot card joins it instead of being
@@ -459,6 +522,26 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     store.execute("INSERT INTO verdicts VALUES (1, 'reject_suspect', 1, 0)")
     rows = [r[:3] for r in suspects.tally(store)]
     assert ("certify:dom", 2, 1) in rows and ("certify:dom fresh", 1, 0) in rows
+
+
+def test_a_round_cohorts_fresh_row_leaves_out_answers_given_before_it_froze(
+        store, monkeypatch, tmp_path):
+    """`_training` reads every cohort answer, so one given before v9 froze
+    trained v9 even with no deck card beside it."""
+    import json
+
+    from pad import suspects
+
+    monkeypatch.setattr(suspects, "MODELS", tmp_path)
+    (tmp_path / "v9.json").write_text(json.dumps({"at": 100.0}))
+    card = json.dumps({"stratum": "certify"})
+    store.executemany("INSERT INTO image_probes VALUES (?, 'certify:v9', ?, 0, 'siglip2', 0)",
+                      [(1, card), (2, card)])
+    store.executemany("INSERT INTO verdicts VALUES (?, 'reject_suspect', 0, ?)",
+                      [(1, 50.0), (2, 200.0)])
+    store.commit()
+    rows = [r[:3] for r in suspects.tally(store)]
+    assert ("certify:v9", 2, 2) in rows and ("certify:v9 fresh", 1, 1) in rows
 
 
 def test_a_group_certifies_like_a_rule_including_the_cards_it_retired(store, monkeypatch):

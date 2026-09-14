@@ -285,11 +285,51 @@ def test_a_manual_reject_takes_its_byte_copies_and_undo_brings_them_back(tmp):
     db.commit()
 
     row = db.execute("SELECT * FROM images WHERE id=?", (one,)).fetchone()
-    assert sorted(ingest.retire_copies(db, row, "manual_review")) == [one, two]
+    assert sorted(ingest.retire_family(db, row, "manual_review")) == [one, two]
     assert [r[0] for r in db.execute("SELECT id FROM images")] == [other]
 
     got = dict(ingest.restore(db, "manual_review", path=str(tmp / "one.png"), copies=True))
     assert set(got) == {str(tmp / "one.png"), str(tmp / "two.png")} and all(got.values())
+    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 0
+
+
+def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
+    """2026-09-13: a colour never decides a keep, so a reject takes the drawing
+    in every palette - the bijective kind by `shape_sha`, the shade-merging kind
+    by `variants.relation` against a `dupes` candidate - except a file a person
+    answered keep. Undo brings the family back, not the one file."""
+    from pad import variants
+    from pad.db import connect
+
+    db = connect(tmp / "r.db")
+    rng = np.random.default_rng(6)
+    idx = rng.integers(0, 4, (16, 16))
+    base = np.array([[200, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 255],
+                     [9, 9, 9, 255]], np.uint8)
+    noise = rng.integers(0, 255, (16, 16, 4), dtype=np.uint8)
+    noise[..., 3] = 255
+    files = {"one": base[idx], "swap": base[[1, 2, 3, 0]][idx], "kept": base[::-1][idx],
+             "merged": base[[0, 0, 2, 3]][idx], "other": noise}
+    ids = {}
+    for name, im in files.items():
+        Image.fromarray(im).save(tmp / f"{name}.png")
+        ids[name] = ingest.add(db, tmp / f"{name}.png")
+        db.execute("UPDATE images SET shape_sha = ? WHERE id = ?",
+                   (variants.signature(tmp / f"{name}.png")[1], ids[name]))
+    db.execute("INSERT INTO dupes (a, b, method, score, cos) VALUES (?, ?, 'dhash', 0, 0.99)",
+               (ids["merged"], ids["one"]))
+    db.execute("INSERT INTO verdicts VALUES (?, 'reject_suspect', 1, 0)", (ids["kept"],))
+    db.commit()
+
+    row = db.execute("SELECT * FROM images WHERE id=?", (ids["one"],)).fetchone()
+    assert sorted(ingest.retire_family(db, row, "manual_review")) == sorted(
+        ids[n] for n in ("one", "swap", "merged"))
+    assert {r[0] for r in db.execute("SELECT id FROM images")} == {ids["kept"], ids["other"]}
+    reasons = dict(db.execute("SELECT path, reason FROM rejects").fetchall())
+    assert reasons[str(tmp / "swap.png")] == f"manual_review: recolour of {row['path']}"
+
+    got = dict(ingest.restore(db, "manual_review", path=row["path"], copies=True))
+    assert len(got) == 3 and all(got.values())
     assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 0
 
 

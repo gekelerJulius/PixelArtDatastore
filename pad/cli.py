@@ -117,6 +117,13 @@ def add_variants(p):
     p.add_argument("--audit", action="store_true",
                    help="instead: say what each already-retired duplicate"
                         " actually was, against the row that kept it")
+    p.add_argument("--rejected", metavar="REASON", nargs="+",
+                   help="instead: list the live recolours of images rejected"
+                        " under any of these SQL LIKEs (e.g. manual_review"
+                        " 'reject_suspect:v%%') to <store>/recolours.tsv,"
+                        " retiring nothing")
+    p.add_argument("--apply", action="store_true",
+                   help="with --rejected: retire exactly the ids that listing wrote")
 
 
 def cmd_variants(db, args):
@@ -128,6 +135,19 @@ def cmd_variants(db, args):
     """
     from . import variants
 
+    if args.rejected:
+        got = variants.rejected_families(db, args.rejected, args.apply)
+        if args.apply:
+            print(f"{got:,} recolours retired; undo: pad restore --reason '%: recolour of %'")
+            return
+        by = {}
+        for _, reason, path in got:
+            by.setdefault(reason, set()).add(path)
+        print(f"{len(got):,} live recolours of {sum(map(len, by.values())):,} rejects,"
+              " listed in <store>/recolours.tsv; --apply retires them")
+        for reason, paths in sorted(by.items(), key=lambda kv: -len(kv[1])):
+            print(f"  {sum(r == reason for _, r, _ in got):9,} of {len(paths):7,} rejects  {reason}")
+        return
     if args.audit:
         n = variants.audit(db, args.limit,
                            progress=lambda k: print(f"\r  audited {k:,}   ",
@@ -974,6 +994,13 @@ def add_suspects(p):
     p.add_argument("--keep", type=int, metavar="N",
                    help="instead: deal N cards from the latest round's 100,000"
                         " surest keeps and N/3 from everything it scores >= 0.5")
+    p.add_argument("--again", type=int, metavar="N",
+                   help="instead: re-deal N answered cards blind, half uniform"
+                        " and half where an out-of-fold fit scores 0.4-0.6, to"
+                        " /label?q=again (self-agreement, § 14cw)")
+    p.add_argument("--holdout", type=int, metavar="N",
+                   help="instead: deal N uniform cards as the model search's"
+                        " untouched test deck, to /label?q=holdout")
     p.add_argument("--recover", action="store_true",
                    help="instead: re-embed into `emb_retired` the labelled"
                         " images an older `retire` orphaned (entry 44)")
@@ -994,6 +1021,14 @@ def cmd_suspects(db, args):
         return suspects.draw_uniform(db, args.uniform)
     if args.keep:
         return suspects.draw_keep(db, args.keep, args.keep // 3, args.seed)
+    if args.again:
+        suspects.draw_again(db, args.again // 2, args.again - args.again // 2, args.seed)
+        for s, n, k, lo, hi, kr, rk in suspects.again_tally(db):
+            print(f"  {s:<18} {k}/{n} agree [{lo:.3f}, {hi:.3f}]"
+                  f"  keep->reject {kr}, reject->keep {rk}")
+        return
+    if args.holdout:
+        return suspects.draw_holdout(db, args.holdout, args.seed)
     if args.recover:
         return suspects.recover_vectors(db)
     if args.retire:
