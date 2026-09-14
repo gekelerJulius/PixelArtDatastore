@@ -534,21 +534,6 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   captioners to drop colour (fixed-weight models, colour-defined subjects, and
   a leak is worse than a gap).
 
-## 2. Which Florence-2 task token?
-
-* **Status quo** — `caption.florence` sends `<MORE_DETAILED_CAPTION>`, 97
-  ms/img. `<CAPTION>` measured on 648 `opus` subjects (§ 14dk): same subj@12
-  (0.330, equivalent within +-0.037) at 61 ms/img, 1.6x; its +0.017 align
-  cosine is the text tower's 64-token truncation, not a better caption.
-* **Improvement** — only a rate on new rows, unless the merge does as well from
-  11 words as from 86. Yardstick: `merged` subj@12 on `opus` with the florence2
-  source swapped for `<CAPTION>`, paired - the half § 14dk did not ask.
-* **Code ready** — yes for the token (one argument); the merge arm is
-  `probes/attrs_arms.py`'s shape with the caption replaced in the prompt.
-* **Time** — ~15 minutes of card for the merge arm. A switch on existing rows
-  is 11.7h of re-caption plus `align` and `embed-text`, and moves `GATE`'s
-  scale: the owner's go, not a default.
-
 ## 7. CapFilt round two: fine-tune the captioner
 
 * **Status quo** — the captioner nearly every image has is an out-of-domain
@@ -618,3 +603,4 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 52 | DINOv3-S on unscaled pixels, frozen and nested LoRA | § 14dh — LoRA ties frozen on every task, its heads lose; frozen +0.0009 pixel-art AUC; not adopted |
 | 4 | Promote `neighbours` to a primary source | § 14di — -0.164 [-0.217, -0.114] against `merged` where it fires; last resort stays |
 | 15 | What a merge call has to cost | § 14dj — literals first 1.12x and +0.023 subject, shipped; the schema split 1.19x at -0.011, declined |
+| 2 | Which Florence-2 task token? | § 14dk, § 14do — `<CAPTION>` ties alone at 1.6x, but the merge loses -0.026 [-0.046, -0.008] from it; the detailed token stays |

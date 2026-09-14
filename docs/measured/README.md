@@ -67,6 +67,7 @@ re-embed and it moved 0.0004.
 | 14ch | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** — declined as a stage |
 | 14di | Entry 4: neighbour keywords lose to `merged` by -0.164 [-0.217, -0.114] where they fire; promotion -0.116; the below-GATE region is n=1 on `opus` |
 | 14dk | Entry 2: `<CAPTION>` ties on subject within ±0.037 at 1.6x the rate; its +0.017 align cos is length, not quality; the merge arm is unread |
+| 14do | Entry 2: the merge from `<CAPTION>` names fewer subjects, -0.026 [-0.046, -0.008]; the detailed token stays |
 
 ## The embedder — [embedder.md](embedder.md)
 
