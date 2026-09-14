@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14di`**.
+question it answers, under the next free id: **`14dm`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -65,6 +65,8 @@ re-embed and it moved 0.0004.
 | 14bv | One qwen3-vl call does not replace four stages: -0.1233 [-0.1833, -0.0633] subject |
 | 14cd | Five challengers on their own slots: Eagle2.5 ties pooled and flips by size; WeMM, Qwen3.8-27B, Spark-X2.5, LocateAnything lose |
 | 14ch | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** — declined as a stage |
+| 14di | Entry 4: neighbour keywords lose to `merged` by -0.164 [-0.217, -0.114] where they fire; promotion -0.116; the below-GATE region is n=1 on `opus` |
+| 14dk | Entry 2: `<CAPTION>` ties on subject within ±0.037 at 1.6x the rate; its +0.017 align cos is length, not quality; the merge arm is unread |
 
 ## The embedder — [embedder.md](embedder.md)
 
@@ -84,6 +86,7 @@ re-embed and it moved 0.0004.
 | 14bg | Retrieval cannot see the image tower (±0.034), the duplicate cosine can: 0.4505 -> 0.8393 held out — **its pair count corrected by § 14bj** |
 | 14df | Entry 51: no per-image task gains from another task's labels (reject ±0.0015 AUC); the shared MLP loses reject by 0.0055 |
 | 14dh | Entry 52: DINOv3-S on unscaled pixels - LoRA ties frozen on every task (reject ±0.003 AUC), its own heads lose, frozen adds +0.0009 pixel-art AUC; not adopted |
+| 14dl | Entry 37's kill-gate: `emb_pixel_img` moves `GATE` 0.115 -> 0.105, puts the median recolour at 0.983 under `VETO` 0.99, and is equivalent on reject/pixel-art heads (±0.0017 AUC) |
 
 ## Duplicates and families — [duplicates.md](duplicates.md)
 
@@ -192,6 +195,7 @@ re-embed and it moved 0.0004.
 | 14cc | llama.cpp at master is 2.7% slower; the venv upgrade is flat and vector-identical |
 | 14dd | `dither` and `aa` decoded the same file twice: one stage is 1.35x, answers identical |
 | 14de | `notpix` recomputed what `medium` already had (1.2e-07 apart) — and `stats.notpix` is stale on 28.5% of rows since the § 14l re-embed |
+| 14dj | Entry 15: literals-first prompt 1.12x and +0.023 [+0.006, +0.042] subject — adopted; no-schema 1.19x, -0.011 [-0.028, +0.005] — declined |
 
 ## Bookkeeping — [bookkeeping.md](bookkeeping.md)
 

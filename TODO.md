@@ -508,29 +508,19 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 * **Status quo** — trained and unused. It takes the duplicate cosine on proved
   pairs from 0.4505 to 0.8393 held out (§ 14bg) and retrieval cannot see it.
-* **Improvement** — the corpus judged by a tower that separates families a
-  third better. Yardstick: the five thresholds calibrated on siglip2 cosines,
-  re-read rather than assumed - `notpix.FLOOR`, the duplicate `VETO` (now what
-  `dupes.last` and `propose` read), the outlier scores, `groups.sheetness`,
-  `align.GATE`/`ARTIST_GATE` (§ 4c is the worked example).
-* **Code ready** — partial: `pad embed` routes by name; the recalibration is
-  unwritten.
-* **Time** — ~6.1h of card for 1.35M images at 61.5 img/s, plus hours
-  re-reading thresholds - **on a few thousand E-core embeddings first**
-  (`probes/dupes_sep.py` does one of them in ~40 minutes with the pipeline up).
-
-## 4. Promote `neighbours` from last resort to a primary source
-
-* **Status quo** — fires on 1.7% of the corpus, only where every source is
-  below `GATE`. At k=16, 44.9% of images have a neighbour whose own text names
-  their subject, against qwen3-vl's 38.9% (§ 2g); a model-free vote tops out at
-  0.412 precision.
-* **Improvement** — subject accuracy on `opus` for the images it fires on,
-  against captioning them, at a stated cost per image.
-* **Code ready** — partial: a threshold move, plus re-measuring coverage on
-  the collapsed neighbour texts (0.9 similarity since 2026-09-02).
-* **Time** — a measurement and a threshold. After entry 37 if that reaches the
-  image tower: the ceiling is a property of `emb_image`. Keep `QUORUM`.
+  **The kill-gate is read (§ 14dl):** no per-image head moves (reject +-0.0017,
+  pixel art +-0.0007 AUC, the SEEN four blind), `GATE`'s method gives 0.105
+  against siglip2's 0.115, `ARTIST_GATE` is noise at n=123 on both, `FLOOR`
+  binds nowhere on either, and the median recolour rises to 0.983 against a
+  0.99 `VETO`.
+* **Improvement** — only the duplicate cosine. Yardstick for a go: `VETO`
+  re-read on pixel_img so the recolour share it vetoes matches today's, on the
+  `/pairs` proved set.
+* **Code ready** — yes for the measurement (`probes/pixel_img_gate.py`,
+  `probes/dupes_sep.py`, `probes/multitask.py --replace`); the re-embed routes
+  by name. **Waiting on the owner's go** for the cutover.
+* **Time** — ~6.1h of card for the image table at 61.5 img/s, plus `VETO`,
+  `GATE` and `SHEETNESS_MIN` rewritten and `dupes` re-scored.
 
 ## 17. Does a family member need its own merged caption?
 
@@ -545,31 +535,20 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   captioners to drop colour (fixed-weight models, colour-defined subjects, and
   a leak is worse than a gap).
 
-## 15. What a merge call has to cost, on the rows that keep it
-
-* **Status quo** — `attrs` is 127 calls/min on qwen3-vl (§ 14ai); the backlog
-  it once shortened is days, not weeks.
-* **Improvement** — arm 3, moving `attrs.PROMPT`'s literals ahead of its
-  interpolations (~21% of the call, a prompt edit), and arm 4, the schema split
-  (ceiling ~1.4x). Yardstick: subj@12 on `opus` via `attrs.run(blind=True)`,
-  paired, calls/min under concurrency.
-* **Code ready** — partial: `attrs.build_prompt` builds the real prompt with
-  no model; `PAD_LLM` points an arm at another port.
-* **Time** — 15 minutes of card to confirm the split under a live grammar, ~2h
-  per arm. Qwen3.8-27B and Spark-X2.5-4B were measured as reconcilers and lost
-  (0.365, 0.259 against 0.444, § 14cd); vLLM helps only a model that fits in
-  12GB.
-
 ## 2. Which Florence-2 task token?
 
-* **Status quo** — `caption.florence` sends `<MORE_DETAILED_CAPTION>`;
-  `caption.PROMPT` never reaches it. On the 150 hardest images `<CAPTION>` won
-  at half the cost (74ms against 145ms) - measured on failures only.
-* **Improvement** — throughput and maybe accuracy. Yardstick: `<CAPTION>` for a
-  few hundred random rows, scored by `align` against the stored caption.
-* **Code ready** — yes: one argument.
-* **Time** — hours for the comparison; the change is a re-caption of the corpus
-  plus the `align` and `embed-text` passes behind it.
+* **Status quo** — `caption.florence` sends `<MORE_DETAILED_CAPTION>`, 97
+  ms/img. `<CAPTION>` measured on 648 `opus` subjects (§ 14dk): same subj@12
+  (0.330, equivalent within +-0.037) at 61 ms/img, 1.6x; its +0.017 align
+  cosine is the text tower's 64-token truncation, not a better caption.
+* **Improvement** — only a rate on new rows, unless the merge does as well from
+  11 words as from 86. Yardstick: `merged` subj@12 on `opus` with the florence2
+  source swapped for `<CAPTION>`, paired - the half § 14dk did not ask.
+* **Code ready** — yes for the token (one argument); the merge arm is
+  `probes/attrs_arms.py`'s shape with the caption replaced in the prompt.
+* **Time** — ~15 minutes of card for the merge arm. A switch on existing rows
+  is 11.7h of re-caption plus `align` and `embed-text`, and moves `GATE`'s
+  scale: the owner's go, not a default.
 
 ## 7. CapFilt round two: fine-tune the captioner
 
@@ -638,3 +617,5 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
 | 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |
 | 52 | DINOv3-S on unscaled pixels, frozen and nested LoRA | § 14dh — LoRA ties frozen on every task, its heads lose; frozen +0.0009 pixel-art AUC; not adopted |
+| 4 | Promote `neighbours` to a primary source | § 14di — -0.164 [-0.217, -0.114] against `merged` where it fires; last resort stays |
+| 15 | What a merge call has to cost | § 14dj — literals first 1.12x and +0.023 subject, shipped; the schema split 1.19x at -0.011, declined |

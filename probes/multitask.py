@@ -53,12 +53,15 @@ def device():
     return os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def load(db, extra=None):
+def load(db, extra=None, replace=False):
     """Every labelled image once, with its features and a label per task it has.
 
     `extra` names an npz in the store (ids, D) whose vectors join F and Z beside
     SigLIP2's: entry 52 reads its representations against this arm on the same
-    folds. A row it lacks is NaN to the boosters and 0 - the mean - to the MLP."""
+    folds. A row it lacks is NaN to the boosters and 0 - the mean - to the MLP.
+    With `replace` the vectors stand in for SigLIP2's instead, prompt cosines
+    included, while the folds and near-copy exclusion stay on SigLIP2 - entry
+    37's question of every head at once, on the same test rows."""
     t0 = time.time()
     X, y, ids, names = suspects._training(db)
     ns = len(names)
@@ -102,7 +105,14 @@ def load(db, extra=None):
           f" {int(np.isnan(S).all(1).sum()):,} with none ({time.time() - t0:.0f}s)", flush=True)
 
     m = medium.load(medium.models()[-1])
-    C = V @ m["text"].T
+    Vf = V
+    if extra and replace:
+        e = np.load(dbmod.STORE / extra)
+        at = {int(i): k for k, i in enumerate(e["ids"])}
+        assert all(int(i) in at for i in U), "--replace needs a vector for every row"
+        Vf = e["D"][[at[int(i)] for i in U]].astype(np.float32)
+        Vf /= np.linalg.norm(Vf, axis=1, keepdims=True)
+    C = Vf @ m["text"].T
     info = {r[0]: r[1:] for r in db.execute("SELECT id, shape_sha, variant_id, source FROM images")}
     shape = np.array([(info.get(int(i)) or ("",))[0] or f"i{i}" for i in U])
     variant = np.array([f"v{v}" if (v := (info.get(int(i)) or (0, None))[1]) is not None else f"i{i}"
@@ -114,10 +124,10 @@ def load(db, extra=None):
 
     rows = {t: np.array([row[i] for i in sorted(lab[t]) if i in row]) for t in TASKS}
     ys = {t: np.array([lab[t][int(U[r])] for r in rows[t]]) for t in TASKS}
-    F = np.hstack([S, C, V])
+    F = np.hstack([S, C, Vf])
     miss = np.isnan(S)
-    Z = np.hstack([np.nan_to_num(S), miss[:, miss.any(0)], C, V])
-    if extra:
+    Z = np.hstack([np.nan_to_num(S), miss[:, miss.any(0)], C, Vf])
+    if extra and not replace:
         e = np.load(dbmod.STORE / extra)
         at = {int(i): k for k, i in enumerate(e["ids"])}
         D = np.full((len(U), e["D"].shape[1]), np.nan, np.float32)
@@ -127,7 +137,7 @@ def load(db, extra=None):
         F = np.hstack([F, D])
         Z = np.hstack([Z, np.nan_to_num(D)])
     Z = ((Z - Z.mean(0)) / (Z.std(0) + 1e-6)).astype(np.float32)
-    return {"ids": U, "V": V, "S": S, "C": C, "F": F, "Z": Z, "ns": ns, "uni": uni,
+    return {"ids": U, "V": V, "Vf": Vf, "S": S, "C": C, "F": F, "Z": Z, "ns": ns, "uni": uni,
             "shape": shape, "variant": variant, "source": source,
             "dither": np.array([dith.get(int(i)) or 0.0 for i in U]),
             "rows": rows, "y": ys}
@@ -222,9 +232,9 @@ def base(d, t, tr, te):
     y = dict(zip(d["rows"][t], d["y"][t]))
     ytr = np.array([y[r] for r in tr])
     if t == "reject":
-        X = np.hstack([d["S"], d["V"]])
+        X = np.hstack([d["S"], d["Vf"]])
         return out(t, gbm(t, X[tr], ytr, weights(d, tr)), X[te])
-    CV = np.hstack([d["C"], d["V"]])
+    CV = np.hstack([d["C"], d["Vf"]])
     if t == "pixel":
         return medium._pix_head().fit(CV[tr], ytr).predict_proba(CV[te])[:, 1]
     if t == "kind":
@@ -236,7 +246,7 @@ def base(d, t, tr, te):
     m = GridSearchCV(make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)),
                      {"logisticregression__C": facets.CGRID},
                      cv=StratifiedGroupKFold(4, shuffle=True, random_state=1))
-    return m.fit(d["V"][tr], ytr, groups=d["variant"][tr]).predict(d["V"][te])
+    return m.fit(d["Vf"][tr], ytr, groups=d["variant"][tr]).predict(d["Vf"][te])
 
 
 def mlp(d, t, nets, solo=False, steps=2000, batch=256, hidden=512, seed=0):
@@ -357,11 +367,13 @@ def main():
     ap.add_argument("--tasks", nargs="*", default=list(TASKS))
     ap.add_argument("--steps", type=int, default=2000)
     ap.add_argument("--extra")
+    ap.add_argument("--replace", action="store_true")
     args = ap.parse_args()
     db = dbmod.connect()
     t0 = time.time()
-    d = load(db, args.extra)
-    out_path = OUT.with_name(f"multitask_{args.extra[:-4]}.json") if args.extra else OUT
+    d = load(db, args.extra, args.replace)
+    out_path = (OUT.with_name(f"multitask_{args.extra[:-4]}{'_replace' if args.replace else ''}.json")
+                if args.extra else OUT)
     for t in TASKS:
         y = d["y"][t]
         desc = f"{int((y >= 0.5).sum())} yes" if t in BINARY else ", ".join(
