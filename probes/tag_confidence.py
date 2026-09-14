@@ -23,6 +23,12 @@ clear it on the deck, the answer is "there is no usable threshold", and entry
 
     ./gpu-job.sh tagconf env -u PYTHONPATH PYTHONPATH=. .venv/bin/python -m probes.tag_confidence --draw
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python -m probes.tag_confidence --tally
+
+`--share` is the half the tally cannot give (§ 14dm): the deck is dealt to fill
+bands, so it says what a 0.50 cut keeps and nothing about how much of what ships
+today it drops. That needs every tag on a hash sample of the corpus, re-scored.
+
+    ./gpu-job.sh tagshare env -u PYTHONPATH PYTHONPATH=. .venv/bin/python -m probes.tag_confidence --share
 """
 import argparse
 import json
@@ -42,6 +48,7 @@ PER_CARD = 6            # chips on one image, so a band is not one image's opini
 PER_TAG = 3             # per (band, tag): "no humans" would otherwise fill the top band
 SAMPLE = 3000
 BAR = 0.844
+SHIPPED = 0.35          # caption.tagger's thresh
 
 
 def band(p):
@@ -166,16 +173,56 @@ def tally(db):
     print(f"lowest threshold whose lower bound clears {BAR}: {usable}")
 
 
+def share(db, cut=0.5):
+    """What a `cut` drops of the tags shipped at SHIPPED, on SAMPLE images in
+    the § 2c hash order over the whole corpus - no pixel-art filter, because
+    the re-tag would not have one either."""
+    from pad import bench
+    pool = [i for i, in db.execute(
+        "SELECT id FROM images WHERE clean_path IS NOT NULL"
+        " ORDER BY (id * 2654435761) % 1000003 LIMIT ?", (SAMPLE,))]
+    with bench.card() as smi:
+        t0 = time.time()
+        scored = tag(db, pool)
+        secs = time.time() - t0
+    print(f"{len(scored):,} images tagged, {len(scored) / secs:.1f} img/s"
+          f" | card {smi.get('util', 0):.0f}% {smi.get('watts', 0):.0f}W")
+
+    # the wiring check: SHIPPED on the fresh scores reproduces the stored rows
+    stored = dict(db.execute("SELECT image_id, text FROM captions WHERE model = 'wd-tagger'"
+                             " AND image_id IN (%s)" % ",".join(str(i) for i, _ in scored)))
+    both = [(len([t for t in stored[i].split(",") if t.strip()]), sum(p >= SHIPPED for p in s.values()))
+            for i, s in scored if i in stored]
+    print(f"  wiring: {len(both):,} with a stored row, tags/image stored {np.mean([a for a, _ in both]):.2f}"
+          f" vs fresh {np.mean([b for _, b in both]):.2f}, equal on {np.mean([a == b for a, b in both]):.3f}")
+
+    n = np.array([sum(p >= SHIPPED for p in s.values()) for _, s in scored])
+    k = np.array([sum(SHIPPED <= p < cut for p in s.values()) for _, s in scored])
+    rng = np.random.default_rng(0)
+    bs = [k[j].sum() / n[j].sum() for j in (rng.integers(0, len(n), len(n)) for _ in range(2000))]
+    lo, hi = np.percentile(bs, [2.5, 97.5])
+    print(f"  shipped at {SHIPPED}: {n.sum():,} tags, {n.mean():.2f}/image;"
+          f" {cut} drops {k.sum():,} = {k.sum() / n.sum():.3f} [{lo:.3f}, {hi:.3f}] (by image)")
+    print(f"  images with no tag left: {np.mean(n == 0):.3f} at {SHIPPED}, {np.mean(n - k == 0):.3f} at {cut}")
+    rows = [x for x in judged(db) if SHIPPED <= x[2] < cut]
+    p, plo, phi = interval(rows)
+    print(f"  the dropped band is right {p:.3f} [{plo:.3f}, {phi:.3f}] of the time (n {len(rows)}):"
+          f" ~{k.sum() * p:,.0f} right and ~{k.sum() * (1 - p):,.0f} wrong tags dropped per {len(scored):,} images")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--draw", action="store_true")
     ap.add_argument("--tally", action="store_true")
+    ap.add_argument("--share", action="store_true")
     args = ap.parse_args()
     db = dbmod.connect()
     if args.draw:
         draw(db)
     if args.tally:
         tally(db)
+    if args.share:
+        share(db)
 
 
 if __name__ == "__main__":

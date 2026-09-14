@@ -488,21 +488,19 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 # Needs the GPU
 
-## 12. wd-tagger is not a labeller, and its threshold is unmeasured
+## 12. Raise the wd-tagger cut to 0.50, or keep 0.35
 
 * **Status quo** — tags on every image at `thresh=0.35`, names only; on honest
-  input it names the subject 0.140 [0.117, 0.164] and corroborates at 0.509
-  (§ 14j), and its confidence is a prior, not evidence (§ 14u). **Measured per
-  band (§ 14dg):** 0.60-0.72 below the cut, 0.739 in [0.35, 0.50), 0.845
-  [0.805, 0.879] for everything kept today; no lower cut is usable.
-* **Improvement** — the one candidate left: a 0.50 cut, whose kept precision
-  0.877 [0.844, 0.908] reaches the 0.844 bar exactly, not over it. Yardstick
-  still unread: the share of shipped tags it drops, corpus-weighted.
-* **Code ready** — yes for the cut (`caption.tagger`'s `thresh`); the corpus
-  share needs the band counts of a re-scored sample, which `--draw` did not
-  keep. **Waiting on the owner's go** for any re-tag.
-* **Time** — ~6h of card to re-tag at a new cut; minutes to count the share on
-  the 3,000-image sample again.
+  input it names the subject 0.140 [0.117, 0.164] (§ 14j), and its confidence
+  is a prior, not evidence (§ 14u). Per band (§ 14dg): 0.60-0.72 below the cut,
+  0.739 in [0.35, 0.50); no lower cut is usable.
+* **Improvement** — a 0.50 cut raises kept precision 0.845 -> 0.877 [0.844,
+  0.908] (deck-weighted) and drops 0.255 [0.250, 0.259] of shipped tags, 0.739
+  of them right (§ 14dm): ~3.6 right tags lost per ~1.3 wrong ones removed per
+  image, ~2.5M right tags corpus-wide. The measured trade argues for keeping 0.35.
+* **Code ready** — yes (`caption.tagger`'s `thresh`). **Waiting on the owner's
+  go** either way.
+* **Time** — ~6h of card to re-tag; none to close it.
 
 ## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
 

@@ -122,6 +122,7 @@ re-embed and it moved 0.0004.
 | 14x | § 14p's `tags` column, re-collected on a draw that reproduces |
 | 14z | The neighbour vote is worth +0.078; the re-embed was worth nothing |
 | 14dg | Entry 12: wd-tagger precision per confidence band - 0.60-0.72 below the 0.35 cut, 0.845 at it, 0.877 [0.844, 0.908] at 0.50; no usable lower cut |
+| 14dm | Entry 12: a 0.50 cut drops 0.255 [0.250, 0.259] of shipped tags, 0.739 of them right - ~3.6 right lost per ~1.3 wrong removed, per image |
 
 ## The SEEN attributes — [attributes.md](attributes.md)
 
