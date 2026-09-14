@@ -62,7 +62,7 @@ def test_an_attribute_save_commits(tmp_path, monkeypatch):
     the `db.commit()` at the bottom; the attribute branch returns early, so it
     has to carry its own. Without it the POST answers 200 and writes nothing,
     which is the one failure mode a labelling session cannot see."""
-    from pad import browse, db as dbmod
+    from pad import browse, browse_label, db as dbmod
 
     path = tmp_path / "t.db"
     dbmod.connect(str(path), migrate=True).close()
@@ -70,7 +70,7 @@ def test_an_attribute_save_commits(tmp_path, monkeypatch):
     # `connect(path=DB_PATH)` binds its default at definition, so patching the
     # module attribute leaves every write pointed at the live corpus. This test
     # wrote a row into it once, finding that out.
-    monkeypatch.setattr(browse, "writer",
+    monkeypatch.setattr(browse_label, "writer",
                         lambda: contextlib.closing(dbmod.connect(str(path))))
     # no `images` row: connect() leaves PRAGMA foreign_keys at 0, and what is
     # under test is the commit, not the reference.
@@ -86,22 +86,22 @@ def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
     itself: without it `label_items` never sees the list run short, never clears
     the cache, and hands back the same twelve answered images - the view reads
     "queue empty" after about one image's worth of cards, with 400k left."""
-    from pad import browse, db as dbmod
+    from pad import browse, browse_label, db as dbmod
 
     path = tmp_path / "t.db"
     dbmod.connect(str(path), migrate=True).close()
-    monkeypatch.setattr(browse, "writer",
+    monkeypatch.setattr(browse_label, "writer",
                         lambda: contextlib.closing(dbmod.connect(str(path))))
-    monkeypatch.setattr(browse, "JUDGED", set())
+    monkeypatch.setattr(browse_label, "JUDGED", set())
 
     for i, attr in enumerate(facets.ASKED, 1):
         browse.label_save({"id": 7, "mode": "attrs", "attr": attr,
                            "value": facets.values(attr)[0]})
         # only the last one finishes the image; a part-answered one must come
         # back carrying the questions it has left
-        assert (7 in browse.JUDGED) == (i == len(facets.ASKED))
+        assert (7 in browse_label.JUDGED) == (i == len(facets.ASKED))
     browse.label_undo(7, ["attr:" + next(iter(facets.ASKED))])
-    assert 7 not in browse.JUDGED
+    assert 7 not in browse_label.JUDGED
 
 
 def test_probe_abstains_below_the_operating_point():

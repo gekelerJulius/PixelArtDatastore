@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14dd`**.
+question it answers, under the next free id: **`14df`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -187,6 +187,8 @@ re-embed and it moved 0.0004.
 | 14aa | The conditional unload is 3.5s a chunk, 1.50% of the stage |
 | 14ai | `attrs` is 127 calls/min (the caption-only prompt is 2.04x); `viewpoint` is a constant; entry 8's cut is dead |
 | 14cc | llama.cpp at master is 2.7% slower; the venv upgrade is flat and vector-identical |
+| 14dd | `dither` and `aa` decoded the same file twice: one stage is 1.35x, answers identical |
+| 14de | `notpix` recomputed what `medium` already had (1.2e-07 apart) — and `stats.notpix` is stale on 28.5% of rows since the § 14l re-embed |
 
 ## Bookkeeping — [bookkeeping.md](bookkeeping.md)
 

@@ -17,7 +17,11 @@ import ast
 import re
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parent.parent / "pad" / "browse.py"
+# every module of the split browse (TODO entry 54, 2026-09-14), parsed as one
+# tree: a link in `browse_label` reaches a filter in `browse_views`, so this
+# rule is about the app and not about a file.
+PAD = Path(__file__).resolve().parent.parent / "pad"
+SRCS = sorted(PAD.glob("browse*.py"))
 
 # Parameters no view declares and every page honours.
 GLOBAL = {
@@ -139,7 +143,8 @@ def _reachable(name, funcs, seen=()):
 
 
 def test_every_param_has_a_control():
-    tree = ast.parse(SRC.read_text())
+    tree = ast.Module(body=[n for f in SRCS for n in ast.parse(f.read_text()).body],
+                      type_ignores=[])
     funcs, dicts, links = _view_funcs(tree), _dicts(tree), _links(tree)
     # a helper is judged through its caller, which is what renders the bar
     callees = {n.func.id for f in funcs.values() for n in ast.walk(f)

@@ -275,11 +275,11 @@ def test_every_runner_works_suspected_duplicates_last():
     costs nothing and runs offline."""
     import inspect
 
-    from pad import aa, align, caption, clean, dither, embed, groups, neighbors
-    from pad import notpix, outliers, variants
+    from pad import align, caption, clean, embed, groups, neighbors, pixels
+    from pad import medium, notpix, outliers, variants
 
-    runners = (clean.run, outliers.run, variants.fill, dither.run, aa.run,
-               embed.run_images, groups.run, notpix.run, caption.run, align.pending,
+    runners = (clean.run, outliers.run, variants.fill, pixels.run,
+               embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
                if "dupes.last(" not in inspect.getsource(f)]

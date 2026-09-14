@@ -10,7 +10,7 @@ tool is a ruler nobody has to re-litigate.
 import inspect
 import pytest
 
-from pad import bench, browse
+from pad import bench, browse, browse_label
 from pad import db as dbmod
 
 
@@ -19,7 +19,7 @@ def store(tmp_path, monkeypatch):
     path = str(tmp_path / "t.db")
     monkeypatch.setattr(dbmod, "connect", lambda p=path: _connect(p))
     browse.label_queue.cache_clear()
-    browse.JUDGED.clear()
+    browse_label.JUDGED.clear()
     d = _connect(path)
     for i in (1, 2, 3):
         d.execute(
@@ -311,7 +311,7 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     assert items[0]["like"]["cos"] == 0.97 and "%2Frej%2Fb.png" in items[0]["like"]["src"]
 
     gone = []
-    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i) or store.execute(
+    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i) or store.execute(
         "DELETE FROM images WHERE id=?", (i,)) and store.commit())
     browse.label_save({"id": 2, "mode": "rejectlike", "keep": False})
     browse.label_save({"id": 1, "mode": "rejectlike", "keep": True})
@@ -356,7 +356,7 @@ def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
     assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [2, 1, 3]
 
     gone = []
-    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i))
+    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i))
     browse.label_save({"id": 2, "mode": "suspects", "keep": False})
     browse.label_save({"id": 1, "mode": "suspects", "keep": True})
     assert gone == [2]
@@ -387,7 +387,7 @@ def test_not_pixel_art_is_a_keep_that_records_why(store, monkeypatch):
                   (json.dumps({"stratum": "v9:rank:1000"}),))
     store.commit()
     gone = []
-    monkeypatch.setattr(browse, "reject_image", lambda i: gone.append(i))
+    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i))
     browse.label_save({"id": 1, "mode": "suspects", "keep": True, "notpix": True})
     assert gone == [], "a not-pixel-art answer never retires"
     assert set(map(tuple, store.execute("SELECT model, ok FROM verdicts"))) == {
@@ -417,11 +417,11 @@ def test_a_stale_judged_entry_cannot_wedge_the_deck(store):
                   (json.dumps({"stratum": "v9:rank:30000"}),))
     store.commit()
     browse.label_queue.cache_clear()
-    browse.JUDGED.add(1)                       # what the undo left behind
+    browse_label.JUDGED.add(1)                       # what the undo left behind
     assert suspects.pending(store) == 1, "the round counts it..."
     assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [1], \
         "...so the deck must be able to show it"
-    assert 1 not in browse.JUDGED, "and the stale entry is gone, not worked around"
+    assert 1 not in browse_label.JUDGED, "and the stale entry is gone, not worked around"
 
 
 def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
@@ -576,3 +576,32 @@ def test_a_group_certifies_like_a_rule_including_the_cards_it_retired(store, mon
     assert suspects.certify(store, f"group:{url}", n=5) == (3, 0), "a top-up re-asks nothing"
     # the tally trims the submission prefix: the label is read in a table cell
     assert ("certify:group:oga/pack", 1, 1) in [r[:3] for r in suspects.tally(store)]
+
+
+def test_every_medium_has_a_definition_on_the_page():
+    from pad.attrs import MEDIA, MEDIA_MEANS
+    assert list(MEDIA_MEANS) == MEDIA
+    assert "what each medium means" in browse.label_view("medium")
+
+
+def test_the_medium_deck_writes_the_kind_and_a_p_press_can_carry_one(store, monkeypatch):
+    """`medium.next_round`'s cards are answered into `human_medium`, the column
+    its fit reads; and a `p` in the suspects deck with a chip writes the same
+    column, which undo takes back with the keep."""
+    monkeypatch.setattr(browse_label, "deal_round", lambda cmd: None)
+    store.execute("INSERT INTO image_probes VALUES (1, 'medium:card', '{}', 0, 'siglip2', 0)")
+    store.execute("INSERT INTO image_probes VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
+    store.commit()
+    assert [i["id"] for i in browse.label_items(9, mode="medium")] == [1]
+    browse.label_save({"id": 1, "mode": "medium", "medium": "photograph"})
+    assert store.execute("SELECT human_medium FROM images WHERE id = 1").fetchone()[0] == "photograph"
+    assert store.execute("SELECT ok FROM verdicts WHERE image_id = 1"
+                         " AND model = 'is_pixel_art'").fetchone()[0] == 0
+    browse.label_queue.cache_clear()
+    assert browse.label_items(9, mode="medium") == []
+
+    browse.label_save({"id": 2, "mode": "suspects", "keep": True, "notpix": True,
+                       "medium": "3d render"})
+    assert store.execute("SELECT human_medium FROM images WHERE id = 2").fetchone()[0] == "3d render"
+    browse.label_undo(2, ["reject_suspect", "reject_suspect:notpix"], None)
+    assert store.execute("SELECT human_medium FROM images WHERE id = 2").fetchone()[0] is None

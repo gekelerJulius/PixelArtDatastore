@@ -4,7 +4,7 @@ Every view is a pure function from query args to HTML, so this needs no server
 and no browser — but it does need real rows, because what it is guarding is
 that a schema or column rename does not silently blank a page.
 """
-from pad import browse
+from pad import browse, browse_views
 
 
 def test_views_render(db):
@@ -78,7 +78,7 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
         "  '[\"tree\"]', '{\"tags\":[\"tree\"],\"author\":\"pixelrobot\","
         "   \"title\":\"a robot\"}')")
     con.commit()
-    monkeypatch.setattr(browse, "q",
+    monkeypatch.setattr(browse_views, "q",
                         lambda sql, p=(): con.execute(sql, p).fetchall())
 
     ids = lambda a: {r["id"] for r in browse.search(a)[0]}   # noqa: E731
@@ -88,13 +88,14 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author
 
 
-def test_static_serves_only_the_two_stylesheets():
+def test_static_serves_only_the_named_files():
     """The one place a url names a file. Everything else this server hands out
     is named by the database, and a path join here would undo that."""
-    assert browse.static("app.css").startswith(b"/* pad's own layer")
-    assert browse.static("pico.min.css")[:9] == b"@charset "
+    assert browse.static("app.css")[0].startswith(b"/* pad's own layer")
+    assert browse.static("pico.min.css")[0][:9] == b"@charset "
+    assert browse.static("label.js")[1] == "text/javascript"
     for bad in ("../db.py", "/etc/passwd", "app.css/../../db.py", ""):
-        assert browse.static(bad) is None, bad
+        assert browse.static(bad) == (None, None), bad
 
 
 def test_every_tab_reaches_a_route_that_renders(db):
@@ -170,7 +171,7 @@ def test_thumb_bounds(tmp_path):
 
     from PIL import Image
 
-    from pad import browse
+    from pad import browse, browse_views
 
     def served(w, h):
         p = tmp_path / f"{w}x{h}.png"

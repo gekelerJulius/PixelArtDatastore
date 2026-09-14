@@ -107,6 +107,20 @@ def fit(im: Image.Image) -> Image.Image:
     return im
 
 
+def small(im: Image.Image, cap: int) -> np.ndarray:
+    """`im` as an int16 RGB array, at most `cap` on its long side.
+
+    NEAREST for `fit`'s reason, and int16 because every caller subtracts two
+    pixels. Shared so that one decode can answer several local measurements:
+    dither and aa are one stage because of it (pad/pixels.py).
+    """
+    if max(im.size) > cap:
+        f = cap / max(im.size)
+        im = im.resize((max(4, int(im.width * f)), max(4, int(im.height * f))),
+                       Image.NEAREST)
+    return np.asarray(im, np.int16)
+
+
 def _as_uint32(a: np.ndarray) -> np.ndarray:
     """RGBA pixels -> one uint32 each, so np.unique stays fast on big images."""
     return a.astype(np.uint32).dot(np.array([1 << 24, 1 << 16, 1 << 8, 1], np.uint32))

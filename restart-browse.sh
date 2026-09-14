@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Restart the review UI on the current code. Run it after editing browse.py or
-# app.css: the server holds the page in the process (the HTML, the CSS and the
-# JS are all built by `pad browse`, and `static()` reads the stylesheet once),
-# so a reload in the browser re-serves the *old* view and the change looks like
-# it did not work.
+# Restart the review UI on the current code. Run it after editing browse.py:
+# the server holds the HTML in the process, so a reload in the browser re-serves
+# the *old* view and the change looks like it did not work. app.css, label.js
+# and pair.js are read off disk per request by `static()` and need only a
+# reload - but the html around them does not, so anything that touches both
+# still wants this.
 #
 #   ./restart-browse.sh              # localhost only
 #   ./restart-browse.sh --host 0.0.0.0   # ...and the LAN, for a phone

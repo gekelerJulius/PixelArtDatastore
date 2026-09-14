@@ -29,6 +29,53 @@ PERSPECTIVES = ["side view", "top-down", "isometric", "front-facing", "three-qua
 MEDIA = ["pixel art", "digital painting", "vector or flat illustration",
          "line art or sketch", "3d render", "photograph", "screenshot",
          "user interface or text", "unclear"]
+# What a person means by each value, shown beside the chips in /label. The
+# medium kind exists to condition style transfer in the generator, so a label
+# names how the pixels *look*, not the tool that made them - and a flaw in real
+# pixel art (mixed pixel sizes, a stray gradient) is a quality question for the
+# suspects deck, not a different medium. The hard cases are the ones that came
+# up while labelling; add to them rather than deciding the same one twice.
+MEDIA_RULES = [
+    "Taken with a camera? photograph - even when it shows pixel art.",
+    "A deliberate pixel grid you could redraw cell by cell? pixel art - even "
+    "inside a screenshot, scaled up, or JPEG-damaged.",
+    "A capture of a program or game? screenshot when a scene or viewport fills "
+    "it, user interface or text when menus, panels, code or text do.",
+    "Otherwise: the technique that covers most of the frame.",
+]
+MEDIA_MEANS = {
+    "pixel art": ("a visible, deliberate grid of hand-placed pixels",
+                  "sprites, tilesets, pixel fonts, a pixel-art game's screenshot, "
+                  "an Aseprite canvas that fills the frame, pixel art with a smooth "
+                  "text overlay, isometric pixel art that looks 3D, mixed-resolution "
+                  "pixel art (bad, but pixel art)"),
+    "digital painting": ("painted look: soft brushes, blending, rendered light",
+                         "concept art, painted or shaded anime illustration, scanned "
+                         "oil or watercolour, AI 'pixel style' with no consistent grid, "
+                         "noise or shader textures"),
+    "vector or flat illustration": ("clean smooth edges and flat fills, little shading",
+                                    "logos, smooth icons and emoji, flat mobile-game "
+                                    "assets, infographic-style art"),
+    "line art or sketch": ("lines carry the drawing, little or no fill",
+                           "pencil or ink sketches, lineart, doodles, a lightly "
+                           "coloured sketch, hand-drawn maps"),
+    "3d render": ("rendered 3D geometry, outside a program window",
+                  "clay or plain-white renders, wireframe or subdivision shots "
+                  "cropped to the model, low-poly, voxel (MagicaVoxel) renders, "
+                  "turnarounds"),
+    "photograph": ("taken by a camera",
+                   "photos of perler beads, cross-stitch or a screen, a tattoo, "
+                   "a pixelated photo (the filter does not change the medium)"),
+    "screenshot": ("a capture of a non-pixel-art game or program showing a scene",
+                   "3D or painted game footage with its HUD, a low-res or "
+                   "pixel-shaded 3D game, a Blender/Unity viewport with its panels, "
+                   "a level editor"),
+    "user interface or text": ("interface, text or data is the content",
+                               "code and IDEs, node graphs, menus, forms, web pages, "
+                               "tweets and patch notes, charts, ASCII art"),
+    "unclear": ("the medium cannot be told",
+                "too small or cropped to judge, a collage with no dominant part"),
+}
 # Every list below ends in an escape hatch on purpose. Constrained decoding
 # makes the model return one of these values whatever it thinks, so without a
 # way to say "none" it must pick a real one: a sword sprite on a black

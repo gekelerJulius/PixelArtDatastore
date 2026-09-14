@@ -44,11 +44,10 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 1 | `clean` | CPU | `clean_path IS NULL` | `clean.run` |
 | 2 | `stats` | CPU | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
 | 2b | `sign` | CPU | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
-| 2c | `dither` | CPU | cleaned, `stats.dither IS NULL` | `dither.run` |
-| 2d | `aa` | CPU | cleaned, `stats.aa IS NULL` | `aa.run` |
+| 2c | `pixels` | CPU | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
-| 6 | `notpix` | GPU | embedded but `stats.notpix IS NULL` | `notpix.run` |
+| 6 | `medium` | GPU | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
 | 7 | `caption-florence2` | GPU | cleaned, no florence2 caption | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption | `caption.run` |
 | 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
@@ -65,7 +64,7 @@ that left the list" below. The numbers are stable identifiers cited from the
 prose and from `docs/measured/README.md`, so the survivors keep theirs.
 
 The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 2b, 2c, 2d, 4 and the GPU lane 3, 6–13,
+global sequence: the CPU lane works 1, 2, 2b, 2c, 4 and the GPU lane 3, 6–13,
 at the same time. `sign` is numbered 2b rather than 3 because the numbers here are
 cited from the prose below and from `docs/measured/README.md`; a stage inserted in the
 middle takes a letter, as the sections in that file do.
@@ -137,20 +136,30 @@ A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
 one colour is the same for every such image, and it grouped 79 unrelated tiles
 into one family before the guard existed.
 
-### 2c / 2d. `dither` and `aa` — the two SEEN attributes arithmetic can answer
+### 2c. `pixels` — the two SEEN attributes arithmetic can answer
 
-8.6ms and 9.6ms an image, one decode and one numpy pass each, so they sit with
-the other cheap CPU work. `dither.score` counts 2x2 checkerboards of two
-similar colours; `aa.score` counts pixels whose colour is a *mixture* of their
-two opposite neighbours - the exact complement, since dithering fakes an
-intermediate tone out of two pure pixels and anti-aliasing writes it directly.
-`stats.dither` is a purity instrument (0.761 [0.668, 0.844] over 8,122 rows at
->= 0.056, docs/measured/attributes.md § 14at) and `stats.aa`'s useful tail is the negative
-one (`hard pixels` at 0.957 over coverage 0.30, § 14al).
+`dither.of` counts 2x2 checkerboards of two similar colours; `aa.of` counts
+pixels whose colour is a *mixture* of their two opposite neighbours - the exact
+complement, since dithering fakes an intermediate tone out of two pure pixels
+and anti-aliasing writes it directly. `stats.dither` is a purity instrument
+(0.761 [0.668, 0.844] over 8,122 rows at >= 0.056, docs/measured/attributes.md
+§ 14at) and `stats.aa`'s useful tail is the negative one (`hard pixels` at 0.957
+over coverage 0.30, § 14al).
 
-They are stages rather than one-off passes for the same reason `sign` is: each
-one orders a `/label` sub-deck, so a row the scraper adds and nothing has
-scored is *invisible* to that deck rather than merely late.
+**One stage and not two, since 2026-09-14.** Both are a local relation between
+neighbouring pixels of the same file, so the only thing two stages bought was a
+second `Image.open` + `convert` + downscale - and the decode is the whole cost.
+Merged: **29.8ms an image against 22.0ms, 1.35x** on 400 uniform live images,
+with both columns identical to the last bit on 120 of them
+(`probes/pixels_decode.py`). The two caps differ (aa reads 512, dither 1200) and
+that stays exactly as measured: `features.small` downscales the one decoded
+array twice, which is free beside a second decode. `pad/pixels.py` is the stage;
+the scoring functions stay in `dither.py` and `aa.py`, which is where their
+rejected alternatives are written down.
+
+It is a stage rather than a one-off pass for the same reason `sign` is: it
+orders two `/label` sub-decks, so a row the scraper adds and nothing has scored
+is *invisible* to those decks rather than merely late.
 
 ### 3. `embed-image` — SigLIP2 vectors
 
@@ -198,19 +207,43 @@ would keep the rows and their stale derived work. `probes/cells_stale.py` is
 the check — every cell file's mtime against its parent's `clean_path`, and it
 should read 0.
 
-### 6. `notpix` — "is this actually pixel art?"
+### 6. `medium` — pixel art, or which kind of not
 
-Cheap enough to sit right behind the embedders: one text-tower load, then a dot
-product per image against vectors that already exist. Score is
-`max(cos to a not-pixel-art phrase) − max(cos to a pixel-art phrase)` — photos,
-3D screenshots and smooth digital paintings score positive.
+`pad/medium.py`: a LightGBM over the prompt list's 122 cosines plus the vector
+gives P(pixel art), and a multinomial logistic names the `attrs.MEDIA` kind -
+the conditioning tag generation.md's anneal wants. r/PixelArt held out whole,
+0.828 zero-shot -> 0.948 (§ 4f). Two `image_probes` rows per image,
+`medium:pixel` and `medium:kind`.
 
-A ranking, not a verdict, and nothing is retired for it: `/label?q=notpix` asks
-a person what the worst-scoring images *are* and writes `images.human_medium`,
-which `attrs` reads as a fact (TODO entry 13). Deliberately not a classifier: a
-probe over the same vectors loses to this prompt list when a whole negative
-class is held out (§ 4e). Placed here so a fresh scrape is ranked for review as soon as it
-is embedded.
+**`notpix` was a stage here and is folded into this one** (2026-09-14, § 14de).
+Its score is `max(cos to a not-pixel-art phrase) − max(cos to a pixel-art
+phrase)` over the same stored vectors, and `prompts()` opens with exactly those
+two lists, so `medium.notpix_of` is the same arithmetic on the same floats:
+1.2e-07 apart over 3,000 rows. `medium.score` writes `stats.notpix` in the
+chunk it already had the number in, the column keeps its own scale (five
+readers are calibrated on it - `notpix.FLOOR`, the attrs deck's gate,
+`/label?q=notpix`'s order, dither's stipple footprint and generation.md), and
+`pad notpix` stays a command for a store with no round to score with.
+
+That merge found the column stale on 28.5% of rows, by up to 0.064 - more than
+`notpix.FLOOR` - because `emb_image` was re-embedded as one encoder (§ 14l) and
+nothing clears a column whose pending set is `notpix IS NULL`. **The general
+rule it cost: a pass that rewrites a stored input must clear every column
+computed from it in the same edit**, the way `clean` clears `stats`, `align`
+and `dupes.cos`. Repaired by `pad notpix --redo`, and by every future round.
+
+`medium` is still a ranking, not a verdict, and nothing is retired for it:
+`/label?q=notpix` and `/label?q=medium` ask a person what the worst-scoring
+images *are* and write `images.human_medium`, which `attrs` reads as a fact
+(TODO entry 13).
+
+The stage only scores what arrived since the last round, with the round frozen
+in `<store>/medium_models/`, so no tower loads. Rounds are dealt by
+`pad medium --round`, which `/label?q=medium` launches when its deck is
+answered out: fit on every `human_medium` / `is_pixel_art` / suspects keep and
+`p`, rescore the corpus, deal cards where either head is unsure, per kind still
+under 100 answers, and uniform. The query gates on some round having scored,
+so a store without one pends nothing.
 
 ### 7. `caption-florence2` — the fast captioner
 

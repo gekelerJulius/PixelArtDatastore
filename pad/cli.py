@@ -766,7 +766,7 @@ def cmd_verify(db, args):
 def add_search(p):
     p.add_argument("query")
     p.add_argument("-k", type=int, default=10)
-    p.add_argument("--on", choices=["emb_image", "emb_naflex", "emb_text"],
+    p.add_argument("--on", choices=["emb_image", "emb_text"],
                    default="emb_image",
                    help="match the phrase against pixels (SigLIP2) or descriptions")
 
@@ -1051,6 +1051,40 @@ def cmd_suspects(db, args):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 
 
+def add_medium(p):
+    p.add_argument("--round", action="store_true",
+                   help="fit on every answer so far, rescore the corpus and deal"
+                        " the next deck; /label?q=medium runs this itself when it empties")
+    p.add_argument("--fit", action="store_true",
+                   help="instead: fit and print the held-out report, writing nothing")
+
+
+def cmd_medium(db, args):
+    """Pixel art or which medium: the held-out report, or the next round."""
+    from . import medium
+
+    if args.fit:
+        m = medium.fit(db)
+    elif args.round and (got := medium.next_round(db)):
+        m = medium.load(got[0])
+    else:
+        m = None
+    if m:
+        r = m["report"]
+        print(f"fitted on {m['n']:,} answers, {m['not_pixel']:,} not pixel art;"
+              f" kinds {m['counts']}")
+        print(f"  P(pixel art), family folds: AUC {r['auc']:.4f}")
+        for s, v in r["sources"].items():
+            print(f"  {s:<24} held out: AUC {v['auc']:.4f} (zero-shot {v['zero_shot']:.4f}),"
+                  f" {v['not_pixel']}/{v['n']} not pixel art")
+        print(f"  kind, family folds: balanced accuracy {r['kind_balanced']:.3f}")
+        for k, (hit, n) in r["kind_recall"].items():
+            print(f"    {k:<30} {hit}/{n}")
+    print("label them in pad browse at /label?q=medium")
+    for s, n, other, right in medium.tally(db):
+        print(f"  {s:<32} {n} answered, {other} not pixel art, round's kind right {right}/{n}")
+
+
 def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
@@ -1108,6 +1142,7 @@ COMMANDS = {
     "notpix":   (cmd_notpix, add_notpix),
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
+    "medium":   (cmd_medium, add_medium),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),

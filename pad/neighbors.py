@@ -215,8 +215,8 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
     # the matmul's 1.9GB has to be back on the card's free list before the first
     # ask(): llama-server needs the card to itself at -ngl 99, and
     # every row comes back 500 "upstream command exited prematurely" if it is not.
-    from .pipeline import _free_vram
-    _free_vram()
+    from . import embed
+    embed.free_vram()
     # every flagged image, not only the ones that got neighbour texts: an image
     # whose neighbours are all untitled (or which has no vector left, because it
     # was retired out from under its align rows) yields no text, and skipping it

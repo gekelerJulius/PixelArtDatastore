@@ -41,8 +41,10 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is **1,234,215**
-images (2026-09-11; `./status.py` has today's) on one 4070, so a stage's
+**Throughput is a requirement, not a nice-to-have.** The corpus is **689,529**
+live images (2026-09-14; `./status.py` has today's, and it halved when v31's
+reject tier was retired - an older count in a comment is the corpus a rate was
+measured on) on one 4070, so a stage's
 per-image cost decides whether it can run at all: 0.145s/image is 50 hours,
 4.65s/image is 66 days. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
@@ -138,23 +140,30 @@ because every stage commits per row or per small batch.
   `add_<name>(parser)` for its flags, wired in the `COMMANDS` dict. Adding a
   command means adding those two functions and one dict entry, nothing else.
   Commands do presentation only; the work lives in the module they import.
-* `pad/browse.py` renders HTML; it does not hold a stylesheet. Pico.css is
-  vendored in `pad/static/` and `app.css` beside it is our layer - both served
-  by `browse.static()`, which is a membership test over two names because
-  everything else this server hands out is named by the database. Colours go
-  through the tokens at the top of `app.css`, never as literals: both themes
-  come from the same file.
-* **Nothing in `browse.py` is reachable only by typing a url.** Every query
+* **`browse.py` is the server; the views are `browse_util` -> `browse_views`
+  -> `browse_review` -> `browse_dash` -> `browse_label`, in that dependency
+  order.** `browse.py` re-exports all of them, so every caller still says
+  `browse.<name>` - but a `monkeypatch.setattr` must name the owning module,
+  because a function resolves its helpers in its own globals.
+* `browse*.py` render HTML; they hold neither a stylesheet nor a script.
+  Pico.css is vendored in `pad/static/`, `app.css` beside it is our layer, and
+  `label.js` / `pair.js` / `cut.js` / `dupe.js` are the review pages'
+  behaviour - all six served by `browse.static()`, which is a membership test
+  over six names because everything else this server hands out is named by the
+  database. Colours go through the tokens at the top of `app.css`, never as
+  literals: both themes come from the same file.
+* **Nothing in the browse modules is reachable only by typing a url.** Every query
   parameter a view branches on gets a control in its filter bar or a link that
   arrives with it set; `?st=` and `?fam=` were live filters nothing in the app
-  could produce. `tests/test_browse_reachable.py` walks the source for this and
-  is offline, so it costs nothing to keep passing - a new parameter means a new
-  `sel()`, `check()` or `scoped()` in the same edit.
-* **Run `./restart-browse.sh` after changing `browse.py` or `app.css`.** The
-  page lives in the running process - the HTML, the JS and the stylesheet are
-  all built or read once by `pad browse` - so a reload in the browser re-serves
-  the *old* view, and the change reads as one that did not work. It takes a
-  second and every stage the server touches is read-only.
+  could produce. `tests/test_browse_reachable.py` walks the source of every
+  `browse*.py` as one tree and is offline, so it costs nothing to keep passing
+  - a new parameter means a new `sel()`, `check()` or `scoped()` in the same
+  edit.
+* **Run `./restart-browse.sh` after changing a `browse*.py`.** The page's HTML
+  lives in the running process, so a reload in the browser re-serves the *old*
+  view and the change reads as one that did not work. `app.css`, `label.js` and
+  `pair.js` come off disk per request and need only a reload. It takes a second
+  and every stage the server touches is read-only.
 * **A probe whose number is quoted lives in `probes/`; everything else is
   `scratchpad/`, which is untracked.** `docs/measured/` cites the script that
   produced each figure, so those scripts are the evidence and cannot sit in a

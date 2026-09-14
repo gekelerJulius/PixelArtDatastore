@@ -22,8 +22,7 @@ on photographs, so that footprint is only reachable behind the notpix gate.
 import numpy as np
 from PIL import Image
 
-from . import dupes
-from .util import imap
+from .features import small
 
 # |dRGB|_1 between the two alternating colours. A checkerboard of two *unrelated*
 # colours is a chequered floor tile, not dithering; the whole point of dithering
@@ -38,14 +37,10 @@ FAILED = -1.0
 MAX_SIDE = 1200
 
 
-def score(path):
-    """Fraction of 2x2 windows that are a near-colour checkerboard."""
-    im = Image.open(path).convert("RGB")
-    if max(im.size) > MAX_SIDE:
-        f = MAX_SIDE / max(im.size)
-        im = im.resize((max(4, int(im.width * f)), max(4, int(im.height * f))),
-                       Image.NEAREST)
-    a = np.asarray(im, dtype=np.int16)
+def of(a):
+    """Fraction of 2x2 windows that are a near-colour checkerboard, over an
+    int16 RGB array (`features.small`). The array form is what lets one decode
+    answer this and `aa` together - see pad/pixels.py."""
     if min(a.shape[:2]) < 2:
         return 0.0
     tl, tr, bl, br = a[:-1, :-1], a[:-1, 1:], a[1:, :-1], a[1:, 1:]
@@ -53,39 +48,6 @@ def score(path):
                   & (np.abs(tl - tr).sum(-1) <= NEAR)).mean())
 
 
-# one predicate, read by the scheduler and by run() below: a stage whose
-# "pending" is written twice is a stage that eventually disagrees with itself.
-WHERE = ("clean_path IS NOT NULL AND NOT EXISTS"
-         " (SELECT 1 FROM stats s WHERE s.image_id = i.id AND s.dither IS NOT NULL)")
-PENDING = "SELECT id FROM images i WHERE " + WHERE
-
-
-def _job(args):
-    id_, path = args
-    try:
-        return id_, score(path)
-    except Exception:
-        return id_, FAILED
-
-
-def run(db, limit=None, commit_every=256):
-    """Score every image with no `stats.dither` yet. Resumable; yields (id, v)."""
-    rows = db.execute(
-        "SELECT id, COALESCE(clean_path, path) p FROM images i WHERE " + WHERE
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
-    # upsert: `stats` already holds twelve measured columns for these rows and a
-    # REPLACE would blank them.
-    sql = ("INSERT INTO stats (image_id, dither) VALUES (?,?)"
-           " ON CONFLICT(image_id) DO UPDATE SET dither=excluded.dither")
-    batch = []
-    for id_, v in imap(_job, [(r["id"], r["p"]) for r in rows], chunksize=16):
-        batch.append((id_, v))
-        if len(batch) >= commit_every:      # buffered, for outliers.run's reason:
-            db.executemany(sql, batch)      # holding the write lock across the
-            db.commit()                     # pool's wait is `database is locked`
-            batch.clear()                   # in the other lane and the scraper.
-        yield id_, v
-    if batch:
-        db.executemany(sql, batch)
-        db.commit()
+def score(path):
+    """`of` over one file, for a probe or a test with no stage around it."""
+    return of(small(Image.open(path).convert("RGB"), MAX_SIDE))

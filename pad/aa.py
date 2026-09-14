@@ -26,8 +26,7 @@ the other 17 combinations rather than by the AUC it produced.
 import numpy as np
 from PIL import Image
 
-from . import dupes
-from .util import imap
+from .features import small
 
 # t along the segment: a mixture, not one of the two endpoints repeated.
 LO, HI = 0.15, 0.85
@@ -43,14 +42,9 @@ MAX_SIDE = 512    # a local property, so a 4000px sheet is read small. 104.5
                   # img/s measured at this cap, which is 2.8h corpus-wide.
 
 
-def score(path):
-    """Fraction of pixels lying between their two opposite neighbours."""
-    im = Image.open(path).convert("RGB")
-    if max(im.size) > MAX_SIDE:
-        f = MAX_SIDE / max(im.size)
-        im = im.resize((max(4, int(im.width * f)), max(4, int(im.height * f))),
-                       Image.NEAREST)
-    a = np.asarray(im, np.int16)
+def of(a):
+    """Fraction of pixels lying between their two opposite neighbours, over an
+    int16 RGB array (`features.small`); see dither.of for why it takes one."""
     if min(a.shape[:2]) < 3:
         return 0.0
     out = 0.0
@@ -69,37 +63,6 @@ def score(path):
     return out
 
 
-# one predicate, read by the scheduler and by run() below - dither.py's reason.
-WHERE = ("clean_path IS NOT NULL AND NOT EXISTS"
-         " (SELECT 1 FROM stats s WHERE s.image_id = i.id AND s.aa IS NOT NULL)")
-PENDING = "SELECT id FROM images i WHERE " + WHERE
-
-
-def _job(args):
-    id_, path = args
-    try:
-        return id_, score(path)
-    except Exception:
-        return id_, FAILED
-
-
-def run(db, limit=None, commit_every=256):
-    """Score every image with no `stats.aa` yet. Resumable; yields (id, v)."""
-    rows = db.execute(
-        "SELECT id, COALESCE(clean_path, path) p FROM images i WHERE " + WHERE
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
-    # upsert, not REPLACE: `stats` holds thirteen other measured columns here.
-    sql = ("INSERT INTO stats (image_id, aa) VALUES (?,?)"
-           " ON CONFLICT(image_id) DO UPDATE SET aa=excluded.aa")
-    batch = []
-    for id_, v in imap(_job, [(r["id"], r["p"]) for r in rows], chunksize=16):
-        batch.append((id_, v))
-        if len(batch) >= commit_every:
-            db.executemany(sql, batch)
-            db.commit()
-            batch.clear()
-        yield id_, v
-    if batch:
-        db.executemany(sql, batch)
-        db.commit()
+def score(path):
+    """`of` over one file, for a probe or a test with no stage around it."""
+    return of(small(Image.open(path).convert("RGB"), MAX_SIDE))

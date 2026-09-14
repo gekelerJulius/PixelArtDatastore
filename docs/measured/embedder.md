@@ -323,6 +323,70 @@ Nothing is retired on this, and the bar for doing so is higher than it looks:
 `id`** — so retiring an image drops its row in `emb_image` and a reversal costs
 a re-ingest and a re-embed, not a row move.
 
+## 4f. A learned head over the prompt cosines beats the prompt formula with sources held out (2026-09-14)
+
+§ 4e's probe had three subreddits of negatives. By 2026-09-14 a person had
+labelled not-pixel-art across every source: 424 `p` answers in the suspects
+decks, whose cards were drawn on the outlier axes and never on `notpix`, so
+they are the non-circular set. Against the 4,482 keeps in the same decks
+(`probes/medium_gate.py`):
+
+| held out whole | cards (not pixel art) | zero-shot `notpix` | logistic, vector | LightGBM, 24 prompt cosines + vector |
+|---|---|---|---|---|
+| r/PixelArt | 1,874 (63) | 0.828 | 0.914 | **0.948** |
+| r/IndieDev | 381 (211) | 0.704 | 0.837 | **0.890** |
+| r/gamedevscreens | 182 (105) | 0.711 | 0.826 | **0.881** |
+| hf:opengameart | 611 (25) | 0.978 | 0.968 | 0.976 |
+
+Family folds pooled: 0.953 zero-shot, 0.984 LightGBM (bootstrap 95%
+0.981-0.988) - flattered by lpc's 1,542 all-positive cards, which is why the
+source rows are the result. Adding 14 file scalars (`pixel_scale`, colours,
+`aa`, `dither`, ...) moved r/PixelArt 0.948 -> 0.952, inside the seed spread,
+so the head does without them and without § 4e's format shortcut.
+
+§ 4e's objection does not reach this: the features are still the prompt list's
+cosines, and a logistic over those 24 alone reaches 0.934 on r/PixelArt. What
+was wrong was the fixed max-minus-max, not the prompts.
+
+Which kind, on `human_medium` (`probes/medium_kinds.py`): the nearest MEDIA name
+zero-shot is 0.53 balanced accuracy; a multinomial logistic on the vector, 5-fold
+over the five kinds with 30+ labels, 0.877. Those labels came mostly from the
+notpix queue, so it says a few dozen answers per kind suffice, not what the rate
+is. With all seven kinds and family folds (`pad medium --fit`, 2026-09-14):
+0.632, and the gap is exactly the starved kinds - digital painting 3/10,
+screenshot 0/5, vector 4/7, against 3d render 112/118 and UI/text 107/114.
+Hence the medium deck deals a stratum per kind under 100 answers.
+
+## 4g. More prompts help the kind head a little; the file scalars help neither (2026-09-14)
+
+After the v1 deck: 5,645 labelled, 937 not pixel art, 497 with a kind
+(`probes/medium_features.py`). 122 prompts = notpix's 24, every kind name,
+one-liner and example in `attrs.MEDIA_MEANS`, and 36 hard cases. The 35
+scalars are `outliers.AXES` plus `pixel_scale`, native size, `true_colors`,
+`was_lossy`, `aa`, `dither`, `sheet`, format and aspect. Paired bootstrap 95%
+against v1's features:
+
+| features | P(pixel art) AUC, family folds | kind balanced acc., logistic |
+|---|---|---|
+| 24 cosines + vector (v1) | 0.9870 | 0.708 |
+| 122 cosines + vector | 0.9871 [-0.0004, +0.0011] | 0.721 [-0.002, +0.034] |
+| 24 cosines + vector + scalars | 0.9875 [-0.0000, +0.0014] | 0.706 [-0.019, +0.029] |
+| 122 cosines + vector + scalars | 0.9869 [-0.0003, +0.0013] | 0.727 [+0.000, +0.040] |
+
+The binary head is equivalent within +-0.0024 AUC on every set, a tenth of
+what a held-out source costs it (r/IndieDev 0.919 vs 0.987 pooled). Per held
+out source the scalars moved r/gamedevscreens 0.886 -> 0.904 in one set and
+not in the other, so one fit each is noise. On the kind head the scalars'
+share over 122 prompts is +0.006, inside the seed spread (0.707-0.729): they
+stay out, since they would put a join over two tables on every scored chunk.
+The prompts stay in - free once frozen. A logistic over the vector could
+already form any cosine, so what they add is a prior through the scaler, not
+information. LightGBM as the kind head: 0.712 on 122 + vector, no better.
+
+What moved the kind head was labels: 0.632 -> 0.708 on identical features,
+from the v1 deck. Weakest still: vector/flat 7/19, screenshot 22/38, digital
+painting 21/36.
+
 ## 14l. `emb_image` is two encoders, not one (2026-09-05)
 
 Found while collecting entry 11's per-source breakdown, by the § 5 habit of

@@ -21,14 +21,15 @@ pixilart, image search — [docs/sources.md](docs/sources.md)) and walk a fixed
 sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → sign → dither → aa → embed-image → split
-       → notpix → caption-florence2 → caption-wd-tagger → align
+scrape → ingest → clean → stats → sign → pixels → embed-image → split
+       → medium → caption-florence2 → caption-wd-tagger → align
        → embed-text → artist-focus → neighbours → attrs
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
 grid, `sign` hashes each image twice so a recolour is provably the same drawing,
-`dither` and `aa` answer two SEEN attributes in arithmetic, the two `caption`
+`pixels` answers two SEEN attributes in arithmetic off one decode, `medium`
+says whether the image is pixel art at all, the two `caption`
 stages run a captioner and a tagger, `align` scores every caption against the
 image itself, `artist-focus` keeps the part of the artist's post that is about
 the picture, `neighbours` asks the nearest images' artists when nothing is
@@ -63,7 +64,7 @@ the originals. Only a proved pixel-identical copy is ever retired
 | `pad/features.py` | Deterministic features — everything knowable without a model |
 | `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID |
 | `pad/clean.py` | Undo lossy compression, recover the native pixel grid |
-| `pad/dither.py`, `pad/aa.py` | The two hand-written attribute detectors |
+| `pad/dither.py`, `pad/aa.py` | The two hand-written attribute detectors; `pad/pixels.py` is the one stage that runs both off one decode |
 | `pad/groups.py` | Sprite-sheet detection and cutting |
 | `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, `GROUP BY` for families, one `attrs` call per family |
 | `pad/dupes.py` | Hash and embedding pairs, their veto, and `dupe_edges` — the path-keyed duplicate graph every runner orders on (`dupes.last`) |
@@ -72,12 +73,13 @@ the originals. Only a proved pixel-identical copy is ever retired
 | `pad/align.py` | Does a caption describe the image? A SigLIP2 cosine over stored vectors |
 | `pad/attrs.py` | `focus` distils the artist's words; `run` reconciles every caption into `merged` |
 | `pad/neighbors.py` | For images nothing describes: keywords a quorum of their nearest neighbours' artists agree on |
-| `pad/notpix.py` | "Is this pixel art at all?" zero-shot, and `reject-like`, the ranking by cosine to a manual reject |
+| `pad/notpix.py` | The zero-shot prompt lists behind `stats.notpix` (a command now, not a stage — `medium` writes the column), and `reject-like`, the ranking by cosine to a manual reject |
+| `pad/medium.py` | P(pixel art), which `attrs.MEDIA` kind, and `stats.notpix`, all off one pass over stored vectors; rounds dealt to `/label?q=medium` |
 | `pad/outliers.py` | Per-image statistics and robust z-scores |
 | `pad/scrape.py` | Every source; a new one is a generator of dicts |
 | `pad/bench.py`, `pad/verify.py` | Score embedders and captioners on labelled sprites; rank tag verifiers on a negative control |
 | `pad/finetune.py` | LoRA over both SigLIP2 towers → `emb_pixel`, `emb_pixel_img` |
-| `pad/browse.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/app.css`): the grid, `/label`'s decks, `/pairs`, `/cuts`, sheets, outliers, rejects. No url-only features — `tests/test_browse_reachable.py` |
+| `pad/browse*.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/`): `browse` is the server and the facade, then `browse_util` (shell and helpers), `browse_views` (the read-only pages), `browse_review` (`/pairs`, `/cuts`), `browse_dash` (aggregates), `browse_label` (the nine decks). No url-only features — `tests/test_browse_reachable.py` |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
 | `pad/util.py` | The shared worker pool and `tmap` |
 | `probes/` | The scripts behind every quoted number, with the files they wrote; work in progress lives in the untracked `scratchpad/` |
@@ -114,6 +116,7 @@ the originals. Only a proved pixel-identical copy is ever retired
 
 # the review UI, detached - re-run after editing browse.py or app.css
 ./restart-browse.sh                 # --host 0.0.0.0 by default, for a phone
+                                    # (app.css and pad/static/*.js need only a reload)
 
 # nightly snapshot at 04:30 (pad-backup.timer); one on demand
 ./backup-db.sh                      # VACUUM INTO + zstd, prunes past 72G

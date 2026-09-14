@@ -1,0 +1,660 @@
+"""The two review queues that are not `/label`: `/pairs` and `/cuts`.
+
+Both ask a person one question per card and write a verdict - a pair's relation
+(`pair_verdicts`), a sheet's cut (`attributes`) - and neither moves an image.
+`browse.py` is the server and the module docstring.
+"""
+from functools import lru_cache
+import collections
+import io
+import itertools
+import json
+import time
+import urllib.parse
+
+from PIL import Image
+import numpy as np
+
+from . import db as dbmod
+from . import variants
+from .groups import MIN_STRONG_CELLS as CUT_WEAK
+
+from .browse_util import e, q, reject_image, shell, writer
+
+from .browse_views import dupe_calibration
+
+
+# --------------------------------------------------------- pair review
+#
+# The queue is drawn from *both* sides of the retirement boundary: the
+# strongest pairs the cut-off spared, and a deterministic sample of the ones it
+# took. Only one side is visible in `dupes` - retiring a pair deletes its rows -
+# so the retired half is reconstructed from `rejects`, whose reason names the
+# keeper and whose file is still on disk.
+PAIR_N = 300
+
+
+@lru_cache(maxsize=2)
+def pair_queue(draw="boundary"):
+    """[{side, a, b, apath, bpath, cos}] near the boundary, both sides of it.
+
+    `draw="uniform"` is entry 16's audit and a different population: every
+    retirement, sampled evenly, rather than the strongest surviving pairs
+    interleaved with one retirement per keeper. The 12% of retirements that
+    were not duplicates at all (docs/measured/duplicates.md § 14bk) was measured on the
+    boundary draw, where the threshold is weakest by construction - so it says
+    nothing yet about the pass as a whole, and only this draw can.
+    """
+    if draw == "uniform":
+        return uniform_retirements()
+    kept = [{"side": "kept", "a": r[0], "b": r[1], "apath": r[2], "bpath": r[3],
+             "cos": r[4]}
+            for r in q("SELECT d.a, d.b, coalesce(ia.clean_path, ia.path),"
+                       " coalesce(ib.clean_path, ib.path), d.cos FROM dupes d"
+                       " JOIN images ia ON ia.id=d.a JOIN images ib ON ib.id=d.b"
+                       " WHERE d.method='dhash' AND d.cos > 0.98"
+                       " ORDER BY d.cos DESC LIMIT ?", (PAIR_N,))]
+    # the same deterministic hash order the label queue uses, so this is a
+    # sample of the retired set rather than whatever `rejects` lists first.
+    #
+    # The keeper's *original* file, not its cleaned one: a retired image never
+    # reached the clean stage, and comparing a repaired native-grid PNG against
+    # a raw upload reports "different canvas" for every pair. Like for like, or
+    # the exact test answers a question nobody asked.
+    gone = [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+             "bpath": r[0], "cos": None, "raw": True}
+            # round-robin over the keeper, not straight down the hash order:
+            # one keeper can have 34 duplicates, and they came out consecutive,
+            # so the page showed the same left-hand image for a page and a half
+            # and read as a queue that had stopped moving.
+            for r in q("WITH p AS (SELECT r.path, i.id, i.path ipath,"
+                       "   ROW_NUMBER() OVER (PARTITION BY i.id"
+                       "     ORDER BY r.path) rn,"
+                       "   (i.id * 2654435761) % 1000003 h"
+                       "  FROM rejects r JOIN images i"
+                       "    ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+                       "  WHERE r.reason LIKE 'duplicate of %')"
+                       " SELECT path, id, ipath FROM p ORDER BY rn, h LIMIT ?",
+                       (PAIR_N,))]
+    # interleaved, not concatenated: a session that only ever reaches the top of
+    # one list measures one side of the boundary and calls it the boundary.
+    out = []
+    for k, g in itertools.zip_longest(kept, gone):
+        out += [x for x in (k, g) if x]
+    return out
+
+
+def uniform_retirements():
+    """Every retirement, in a fixed permutation. One row per *retired image*,
+    not one per keeper.
+
+    The permutation rather than `ORDER BY random()`: an audit accumulates over
+    days and restarts, and a fresh random draw each time makes the sample the
+    process's, not the corpus's. Multiplying the rowid by a large odd constant
+    is the same trick `/label` and `/cuts` already draw with.
+    """
+    return [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+             "bpath": r[0], "cos": None, "raw": True}
+            for r in q("SELECT r.path, i.id, i.path FROM rejects r JOIN images i"
+                       "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
+                       " WHERE r.reason LIKE 'duplicate of %'"
+                       " ORDER BY (r.rowid * 2654435761) % 1000003 LIMIT ?",
+                       (PAIR_N,))]
+
+
+def pair_audit(draw="uniform"):
+    """Entry 16's yardstick over whatever this deck is drawing: how often the
+    retired image was not a copy, and how often it was not a duplicate at all.
+
+    Both with exact intervals, because the number that matters is the *upper*
+    end - 9 different sprites in 83 is a rate whose top end decides whether
+    `pad restore --relation` is a fix or an over-reaction.
+    """
+    from scipy.stats import binomtest
+
+    from . import dupes as dupmod
+
+    keys = {tuple(sorted((it["apath"], it["bpath"])))
+            for it in pair_queue(draw) if it["side"] == "retired"}
+    got = collections.Counter(
+        k for key, k in dupmod.judged(dbmod.connect()).items() if key in keys)
+    n = sum(got[k] for k in dupmod.KINDS)
+    if not n:
+        return {"n": 0, "draw": draw}
+    def ci(k):
+        lo, hi = binomtest(k, n).proportion_ci()
+        return {"k": k, "rate": k / n, "lo": float(lo), "hi": float(hi)}
+    return {"n": n, "draw": draw, "notcopy": ci(n - got["copy"]),
+            "notdupe": ci(got["frame"] + got["different"]),
+            "counts": {k: got[k] for k in dupmod.KINDS}}
+
+
+def pair_items(n=8, skip=(), draw="boundary"):
+    """The next `n` pairs to judge, each with what the exact test already says."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    done = dupmod.judged(db)
+    queue = pair_queue(draw)
+    # `reject both` records no verdict, so `done` cannot hide what it retired -
+    # and the queue itself is cached for the life of the process. What it does
+    # do is delete the images row, so liveness of the ids is the check: it
+    # covers a pair retired from any other view too, and it is one query.
+    # Not by path: `apath` is the *cleaned* file and `rejects` keys on the
+    # original, so a repaired image would never match itself.
+    ids = tuple({i for it in queue for i in (it["a"], it["b"]) if i})
+    live = {r[0] for r in db.execute(
+        "SELECT id FROM images WHERE id IN (%s)" % ",".join("?" * len(ids)),
+        ids)} if ids else set()
+    out = []
+    for it in queue:
+        key = tuple(sorted((it["apath"], it["bpath"])))
+        if key in done or key in skip or len(out) >= n:
+            continue
+        if any(i not in live for i in (it["a"], it["b"]) if i):
+            continue
+        kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
+        out.append({**it, "auto": kind, "dpix": dpix, "dalpha": dalpha,
+                    "key": "|".join(key)})
+    return out
+
+
+def pair_src(it, side):
+    """The url that shows one side of a pair. A retired image has no id.
+
+    Shows whichever file the comparison used, so what the reviewer sees is what
+    the exact test read.
+    """
+    id_ = it["a"] if side == "a" else it["b"]
+    if id_ is not None:
+        return f"/f/{id_}" + ("" if it.get("raw") else "?clean=1")
+    path = it["apath"] if side == "a" else it["bpath"]
+    return "/r?size=900&path=" + urllib.parse.quote(path, safe="")
+
+
+def pair_save(d):
+    from . import dupes as dupmod
+
+    a, b = d["key"].split("|")
+    if d["kind"] == "reject":
+        # deliberately writes no pair_verdicts row: that matrix scores what
+        # `variants.relation()` said about a pair, and "neither of these is
+        # worth keeping" is not an answer to the question it asks. A retired
+        # image drops out of the queue on its own - `retire` deletes the dupes
+        # rows, and the retired half of the queue joins through `images`.
+        for id_ in d.get("ids") or ():
+            reject_image(int(id_))
+        return True
+    with writer() as db:
+        dupmod.judge(db, a, b, d["kind"], d.get("auto"))
+    return True
+
+
+def pair_stats():
+    """The confusion matrix, and the cosine table it also feeds."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    cells, prec = dupmod.agreement(db)
+    # `low` and `left` are the entry-16 yardstick, not decoration: a class is
+    # measured when its *lower bound* clears BAR, and 32 of 32 reads 1.000 at a
+    # bound of 0.891. `left` is what that costs in cards, so the queue can say
+    # how far it has to go instead of leaving it to be worked out from n.
+    return {"audit": pair_audit(),
+            "cells": [{"auto": a, "said": k, "n": v} for (a, k), v in cells.items()],
+            "prec": [{"auto": a, "n": n, "prec": pr, "low": lo, "left": left}
+                     for a, (n, pr, lo, left) in prec.items()],
+            "kinds": list(dupmod.KINDS),
+            "bar": dupmod.BAR,
+            "n": sum(v for v in cells.values()),
+            "cal": dupe_calibration()}
+
+
+
+# One row, four relations, and the key that fires each. The order is the order
+# they cost the corpus: a copy is the only one that is surplus, and `different`
+# is a pair the detector should not have proposed at all.
+PAIR_ACTIONS = [
+    ("copy", "c", "the same image", "yes"),
+    ("recolour", "r", "same drawing, different colours", ""),
+    ("frame", "f", "same subject, another frame or pose", ""),
+    ("different", "d", "two different images", "no"),
+]
+
+
+def pairs_view(args):
+
+    btns = "".join(
+        f'<button data-kind="{k}" class="big"><b>{k}</b>'
+        f"<small>{e(face)} &middot; {key}</small></button>"
+        for k, key, face, _ in PAIR_ACTIONS)
+    draw = "uniform" if (args.get("draw") or [""])[0] == "uniform" else "boundary"
+    # the switch, not a url to know about: `?draw=` fails
+    # tests/test_browse_reachable.py without it, which is the rule
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
+        for k, u, n in (("boundary", "/pairs", "at the boundary"),
+                        ("uniform", "/pairs?draw=uniform", "audit: any retirement")))
+    ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
+           "sample of the ones already retired" if draw == "boundary" else
+           "retirements drawn evenly from the whole pass, not from the "
+           "boundary - entry 16's audit")
+    body = f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div class="goal"><span id="audit" class="sub"></span></div>
+<div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
+<div id="pairwrap">
+  <div class="pairdeck">
+    <figure><img id="ia"><figcaption class="sub">left</figcaption></figure>
+    <figure><img id="ib"><figcaption class="sub">right</figcaption></figure>
+  </div>
+  <div class="sub" id="meta"></div>
+  <div id="auto" class="autoline"></div>
+  <div class="actbar"><div class="row">{btns}</div>
+    <div class="row"><button data-act="skip">skip &middot; s</button>
+      <button data-act="reject" class="danger">reject both &middot; shift+X
+        <small>neither is worth keeping</small></button></div></div>
+</div>
+<details open>
+  <summary>does the exact test agree with you?</summary>
+  <p class="hint">Rows are what <code>variants.relation()</code> proved,
+  columns what you said. <b>copy</b> and <b>recolour</b> are proofs, so
+  anything off the diagonal there is a bug rather than a difference of
+  opinion. <code>undecided</code> is the half no test can reach &mdash; that
+  row is the measurement, and it is the only one labels can supply.</p>
+  <p class="hint"><b>at worst</b> is the 95% lower bound on that precision and
+  it is the column the bar is read off: a class is measured when it clears
+  <b>0.98</b>, and 32 of 32 is a point estimate of 1.000 with a bound of 0.891.
+  <b>cards left</b> is what closing that gap costs in cards if none of them
+  disagrees &mdash; 183 from nothing, because the bound on a clean run is
+  0.025<sup>1/n</sup> and nothing else. A class that has already missed shows a
+  larger number, and there the misses are the thing to read rather than a count
+  to label past. <code>recolour-merged</code> is a recolour whose colour map
+  merged two shades, so answering <b>recolour</b> agrees with it.</p>
+  <div class="scroll"><table class="tbl" id="matrix"></table></div>
+  <p class="note" id="calnote"></p>
+  <p class="hint">Only <b>copy</b> counts as a duplicate for the cosine
+  cut-off. A recolour is a second drawing of the same thing in different
+  colours &mdash; the best positive pair the embedder fine-tune will ever get,
+  and a different answer to the colour half of what <code>attrs</code>
+  conditions on. Retiring one is one stage deleting another stage's training
+  data. The relation buttons move nothing; they measure. <b>reject both</b> is
+  the exception, and it is a judgement about the art rather than the pair -
+  both images go to <code>rejects</code> under <code>manual_review</code>,
+  which <code>pad restore</code> reverses.</p>
+</details>
+<script>const DRAW = {json.dumps(draw)};</script><script src="/static/pair.js"></script>"""
+    return shell("pad pairs", "/pairs", body, args, cls="label")
+
+
+# --------------------------------------------------------------------- /cuts
+#
+# Entry 38. The re-clean changed `images.sheet` in all three directions, and
+# the flips *to* sheet are the half that cuts artworks into cells. The flip
+# rate is measured to a tenth of a point (docs/measured/pixels-and-sheets.md § 14bp) and says
+# nothing at all about whether a flip is *right*: 36% of the new sheets in the
+# negatives group are `_weak` lattices passed on a 0.02 sheetness margin, which
+# is banner, comic strip and poster-collage shape. This asks a person, one
+# image at a time, with the cut drawn where the detector found it.
+#
+# No pass is booked off this page. It writes an answer key and reports the
+# precision with its exact lower bound; the bound times the group size is the
+# number the decision is actually made on - how many artworks a booked pass
+# would cut up.
+
+CUT_ATTR = "sheet_cut"      # in `attributes`: the human answer key, no new DDL
+# id, then what the detector proposed. Written by probes/sheet_dry.py, which
+# defaults it into the store for exactly this reason.
+CUT_FLIPS = "sheet_flips.csv"
+# `grid` is not a shade of the other two. A sheet cut on the wrong lattice
+# costs junk cells - two sprites in one, or one sprite in four - and a drawing
+# cut at all costs the drawing; the pass is booked on the second number, so
+# folding them together would hide the one that decides it. #2122786 is the
+# case: really a sheet, proposed 6x13, cells holding more than one element.
+CUT_ACTIONS = [
+    ("sheet", "y", "a sheet, and this is the cut", "yes"),
+    ("grid", "b", "a sheet, but not this grid", ""),
+    ("art", "n", "one artwork: do not cut", "no"),
+    ("unclear", "u", "cannot tell from this", ""),
+]
+
+
+# Entry 38's remainder, asked on the same page because it is the same eye and
+# the same key: 388 of the 1,245 surviving sheets propose a *different* grid
+# than the one on disk, and ~163 of those are `dims()`' floor rather than a
+# real disagreement (docs/measured/pixels-and-sheets.md § 14br). A re-cut retires its cells'
+# captions, vectors and attrs and remakes them, so a re-cut onto the grid that
+# is already there is pure waste - which is why this question is two grids side
+# by side and not one, and why it is a separate attr and a separate queue.
+REGRID_ATTR = "sheet_regrid"
+REGRID_FILE = "sheet_regrid.csv"     # written by probes/sheet_regrid.py
+REGRID_ACTIONS = [
+    ("recut", "r", "the proposed cut is better", "yes"),
+    ("keep", "k", "the cut on disk is as good or better", "no"),
+    ("unclear", "u", "cannot tell from this", ""),
+]
+@lru_cache(maxsize=1)
+def regrid_queue():
+    """The surviving sheets whose repaired pixels propose a different grid.
+
+    Same shape as `cut_queue`, and `disk` instead of `was`: the question is not
+    "is this a sheet" (it is, and it is already cut) but "is the proposed cut
+    better than the one that exists".
+    """
+    path = dbmod.STORE / REGRID_FILE
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines()[1:]:
+        id_, disk, new = line.strip().split(",")
+        r, c = (int(x) for x in new.split("x"))
+        out.append({"id": int(id_), "disk": disk, "grid": new, "cells": r * c,
+                    "weak": min(r, c) == 1 or r * c < CUT_WEAK})
+    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    return out
+
+
+@lru_cache(maxsize=1)
+def cut_queue():
+    """The proposed cuts, hash-ordered: [{id, was, grid, cells}].
+
+    Only the flips *to* a grid. A flip the other way creates nothing and is
+    already applied (§ 14bp), so asking about it would spend the reviewer's
+    hour on the half of the entry that was never in doubt.
+    """
+    path = dbmod.STORE / CUT_FLIPS
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines()[1:]:
+        id_, was, new = line.strip().split(",")
+        if "x" not in new:
+            continue
+        r, c = (int(x) for x in new.split("x"))
+        out.append({"id": int(id_), "was": was, "grid": new, "cells": r * c,
+                    # the shape the detector is known to still get wrong, and
+                    # the reason this page exists rather than a booked pass
+                    "weak": min(r, c) == 1 or r * c < CUT_WEAK})
+    # the same deterministic hash order /label draws in: straight down the csv
+    # is id order, which is upload order, which is one scrape at a time.
+    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    return out
+
+
+def cut_items(n=6, skip=(), mode="new"):
+    """The next `n` proposals with no answer yet, and what to show for each."""
+    from . import groups
+
+    db = dbmod.connect()
+    attr = CUT_ATTR if mode == "new" else REGRID_ATTR
+    done = {r[0] for r in db.execute(
+        "SELECT image_id FROM attributes WHERE attr=?", (attr,))}
+    out = []
+    for it in (cut_queue() if mode == "new" else regrid_queue()):
+        if it["id"] in done or it["id"] in skip:
+            continue
+        row = db.execute("SELECT id, source, native_w, native_h, clean_path"
+                         " FROM images WHERE id=?", (it["id"],)).fetchone()
+        if not row or not row["clean_path"]:
+            continue                  # retired or unrecleaned since the census
+        # the vector lookup, not the pixels: this endpoint must not decode six
+        # images to draw a list, and /cut/<id>.png is about to decode this one.
+        score = groups.sheetness(db, it["id"])
+        out.append({**it, "src": f"/cut/{it['id']}.png",
+                    "plain": f"/f/{it['id']}?clean=1", "source": row["source"],
+                    "disk_src": f"/cutdisk/{it['id']}.png",
+                    "w": row["native_w"], "h": row["native_h"], "score": score})
+        if len(out) >= n:
+            break
+    return out
+
+
+@lru_cache(maxsize=64)
+def cut_png(id_):
+    """The image with its proposed cut drawn on it, or None if it is not one.
+
+    Recomputes the verdict rather than trusting the csv: the csv is a census
+    taken at a moment, and a row re-cleaned since then must not be judged
+    against a cut nothing would make any more.
+    """
+    from . import groups
+
+    db = dbmod.connect()
+    row = db.execute("SELECT id, source, clean_path FROM images WHERE id=?",
+                     (id_,)).fetchone()
+    if not row or not row["clean_path"]:
+        return None
+    try:
+        a = np.asarray(Image.open(row["clean_path"]).convert("RGBA"))
+    except Exception:
+        return None
+    grid = groups.verdict(db, row, a)
+    if not isinstance(grid, tuple):
+        return None
+    buf = io.BytesIO()
+    groups.overlay(a, grid).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@lru_cache(maxsize=64)
+def cutdisk_png(id_, size=900):
+    """The cut that is *on disk*: this sheet's cells, laid back out at their own
+    (row, col) with a gutter between them.
+
+    Not `groups.overlay` of the old grid, because the old grid is stored
+    nowhere - `split` keeps `meta.cell`, not the boxes it cut on, and the pixels
+    that grid was computed from were overwritten by the re-clean. The cells are
+    the honest half of the comparison anyway: they are exactly what a re-cut
+    would retire. A gap is a cell `split()` dropped as blank or repeated, which
+    is also the floor `dims()` reads too small (docs/measured/pixels-and-sheets.md § 14br).
+    """
+    db = dbmod.connect()
+    cells = []
+    for r in db.execute(
+            "SELECT coalesce(clean_path, path) p, json_extract(meta,'$.cell') c"
+            " FROM images WHERE json_extract(meta,'$.sheet_of')=?", (id_,)):
+        try:
+            cells.append((json.loads(r["c"]), Image.open(r["p"]).convert("RGBA")))
+        except Exception:
+            continue                        # a retired or unreadable cell
+    cells = [(c, im) for c, im in cells if c]
+    if not cells:
+        return None
+    rows = max(c[0] for c, _ in cells) + 1
+    cols = max(c[1] for c, _ in cells) + 1
+    w = max(im.width for _, im in cells)
+    h = max(im.height for _, im in cells)
+    f = max(1, size // max(w * cols, h * rows))     # integer, like the gallery
+    g = max(2, f)                                   # the gutter, and the grid
+    sheet = Image.new("RGBA", (cols * (w * f + g) + g, rows * (h * f + g) + g),
+                      (255, 45, 149, 255))          # the same pink as overlay()
+    for (r_, c_), im in cells:
+        im = im.resize((im.width * f, im.height * f), Image.NEAREST)
+        # onto an opaque tile first: a sprite is mostly transparent, and pasted
+        # straight onto the pink the grid lines would run through the art
+        tile = Image.new("RGBA", (w * f, h * f), (26, 26, 30, 255))
+        tile.paste(im, (0, 0), im)
+        sheet.paste(tile, (g + c_ * (w * f + g), g + r_ * (h * f + g)))
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def cut_save(d):
+    """One human answer per image, in the table that already holds them."""
+    attr = CUT_ATTR if d.get("mode", "new") == "new" else REGRID_ATTR
+    with writer() as db:
+        db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
+                   " VALUES (?,?,?,?)",
+                   (int(d["id"]), attr, d["kind"], time.time()))
+        # `writer()` is closing(), not a transaction: without this the save
+        # answers 200 and writes nothing.
+        db.commit()
+    return True
+
+
+def cut_stats():
+    """Precision per group, its exact lower bound, and what that costs.
+
+    `unclear` is not a trial: it is the reviewer saying the question was not
+    answerable from the image, and counting it either way would be answering
+    for them. It is reported separately because a lot of it means the queue is
+    asking the wrong thing.
+    """
+    from scipy.stats import binomtest
+
+    queue = cut_queue()
+    was = {it["id"]: it["was"] for it in queue}
+    rows = collections.Counter(it["was"] for it in queue)
+    cells = collections.Counter()
+    weak = collections.Counter()
+    for it in queue:
+        cells[it["was"]] += it["cells"]
+        weak[it["was"]] += it["weak"]
+    got = collections.defaultdict(collections.Counter)
+    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (CUT_ATTR,)):
+        if r[0] in was:
+            got[was[r[0]]][r[1]] += 1
+    out = []
+    for g in ("suspected", "not"):
+        c = got[g]
+        k, n = c["sheet"], c["sheet"] + c["grid"] + c["art"]
+        # float(): scipy hands back np.float64 and json.dumps refuses it
+        lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+        # two failure modes, two bounds. `worst` is every row a booked pass
+        # gets wrong; `worst_art` only the drawings it cuts up, which is the
+        # unrecoverable half and the one entry 38 is booked on.
+        art = float(binomtest(k + c["grid"], n).proportion_ci()[0]) if n else None
+        out.append({"was": g, "rows": rows[g], "cells": cells[g],
+                    "weak": weak[g], "n": n, "k": k, "unclear": c["unclear"],
+                    "bad": c["grid"], "prec": k / n if n else None, "low": lo,
+                    "worst": None if lo is None else int(round((1 - lo) * rows[g])),
+                    "worst_art": None if art is None else int(round((1 - art) * rows[g]))})
+    return {"groups": out, "judged": sum(sum(c.values()) for c in got.values()),
+            "total": len(queue)}
+
+
+def regrid_stats():
+    """How many of the 388 proposed re-cuts are worth their cells.
+
+    `keep` is not a failure of the detector - a re-cut that lands on the grid
+    already on disk is *correct* and still pure waste, because it retires the
+    cells' captions, vectors and attrs to remake the same pixels. So the number
+    the entry is read off is the share worth doing and its exact lower bound
+    against the whole queue: `worth` re-cuts to book, `waste` cells' worth of
+    caption and vector to spend for nothing if all 388 are booked blind.
+    """
+    from scipy.stats import binomtest
+
+    queue = regrid_queue()
+    ids = {it["id"] for it in queue}
+    cells = {it["id"]: it["cells"] for it in queue}
+    got, keep_cells = collections.Counter(), 0
+    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (REGRID_ATTR,)):
+        if r[0] in ids:
+            got[r[1]] += 1
+            keep_cells += cells[r[0]] if r[1] == "keep" else 0
+    k, n = got["recut"], got["recut"] + got["keep"]
+    lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+    return {"total": len(queue), "cells": sum(cells.values()),
+            "judged": n + got["unclear"], "n": n, "recut": k,
+            "keep": got["keep"], "unclear": got["unclear"],
+            "share": k / n if n else None, "low": lo,
+            "worth": None if lo is None else int(round(lo * len(queue))),
+            "waste": None if not n else int(round((1 - k / n) * len(queue)))}
+
+
+
+
+def cuts_view(args):
+    mode = "regrid" if (args.get("q") or [""])[0] == "regrid" else "new"
+    btns = "".join(
+        f'<button data-kind="{k}" class="big {cls}"><b>{k}</b>'
+        f"<small>{e(face)} &middot; {key}</small></button>"
+        for k, key, face, cls in (CUT_ACTIONS if mode == "new" else REGRID_ACTIONS))
+    src, probe = ((CUT_FLIPS, "sheet_dry") if mode == "new"
+                  else (REGRID_FILE, "sheet_regrid"))
+    warn = "" if (dbmod.STORE / src).exists() else (
+        f'<p class="hint">No <code>{src}</code> in the store yet &mdash;'
+        f' run <code>.venv/bin/python -m probes.{probe}</code> (minutes of'
+        ' one core, read-only) to build the list.</p>')
+    ask = ("every image the re-clean turned into a sheet, with the cut drawn"
+           " where the detector found it" if mode == "new" else
+           "the cut on disk, left, against the cut the repaired pixels propose")
+    deck = ('<figure><img id="disk"><figcaption class="sub">the cells on disk'
+            " &mdash; gaps are cells <code>split()</code> dropped"
+            "</figcaption></figure>" if mode == "regrid" else "")
+    # the same segmented switch /label carries, and for the same reason: `?q=`
+    # is a property of this view's work, not a url to know about
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if k == mode else ""}">{n}</a>'
+        for k, u, n in (("new", "/cuts", "is it a sheet?"),
+                        ("regrid", "/cuts?q=regrid", "is it the right cut?")))
+    body = f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
+{warn}
+<div id="cutwrap">
+  <div class="cutdeck">{deck}<figure><img id="img">
+    <figcaption class="sub">press <b>g</b> to see it without the grid</figcaption>
+  </figure></div>
+  <div class="sub" id="meta"></div>
+  <div id="auto" class="autoline"></div>
+  <div class="actbar"><div class="row">{btns}</div>
+    <div class="row"><button data-act="skip">skip &middot; s</button>
+      <button data-act="grid">grid on / off &middot; g</button></div></div>
+</div>
+<details open>
+  <summary>what these answers decide</summary>
+  {REGRID_HELP if mode == "regrid" else CUT_HELP}
+  <div class="scroll"><table class="tbl" id="matrix"></table></div>
+</details>
+<script>const MODE = {json.dumps(mode)};</script><script src="/static/cut.js"></script>"""
+    return shell("pad cuts", "/cuts", body, args, cls="label")
+
+
+CUT_HELP = """<p class="hint">Nothing on this page moves an image. It writes one row per
+  answer into <code>attributes</code> under <code>{CUT_ATTR}</code>, and the
+  table below is the yardstick entry 38 is gated on: <b>precision</b> is how
+  often a proposed cut is the right cut, <b>at worst</b> its
+  exact 95% lower bound, <b>rows wrong</b> that bound against the whole group,
+  and <b>artworks cut</b> the same for the drawings alone &mdash; how many
+  drawings a booked pass would cut into cells if the true rate is as bad as
+  the answers still allow. A sheet on the wrong lattice (<b>b</b>) counts
+  against the cut but not against that last number: it makes junk cells, which
+  a re-cut fixes, not a drawing in 30 pieces. That is the number the
+  pass is booked or refused on, because the trade this detector already made
+  once is that a missed sheet is recoverable and an artwork cut into 30 pieces
+  is garbage in the corpus forever.</p>
+  <p class="hint"><b>weak</b> is the share of the group decided by the
+  embedding rather than by geometry &mdash; a 1xN strip or a 2x2, passed on a
+  0.02 sheetness margin. If the two groups' precisions differ, that column is
+  the reason, and the cheap pass is the one with less of it.</p>"""
+
+# The re-grid queue is a different trade and the page has to say so: the cut is
+# not in doubt here, the *cost of redoing it* is.
+REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
+  writes one row per answer under <code>sheet_regrid</code>, and the question is
+  not whether this is a sheet &mdash; it is one, and it is already cut. It is
+  whether the cut the repaired pixels propose is <i>better than the one on
+  disk</i>. <code>pad split --redo</code> retires every cell it replaces, taking
+  its captions, vectors and <code>attrs</code> with it, so a re-cut that lands
+  on the grid already there is correct and still pure waste: <b>wasted
+  re-cuts</b> is that share over the whole queue, <b>worth cutting</b> its exact
+  95% lower bound. About two in five are expected to be waste before a single
+  answer is given &mdash; <code>dims()</code> reads the cut from the cells that
+  survived and <code>split()</code> drops the blank and repeated ones, so a
+  sheet with one empty frame reads as a smaller grid than it was cut on
+  (docs/measured/README.md &sect; 14br).</p>"""
+
+
+# Ordering is always "most similar first" now. It used to flip with the method
+# and with whether a cosine floor was set, which made sense while the table
+# still held pairs above the veto - the borderline was somewhere in the middle
+# of it. `pad dupes --apply` deletes the rows of every pair it retires, so

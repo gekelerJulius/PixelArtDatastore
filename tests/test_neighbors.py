@@ -85,7 +85,7 @@ def test_a_flagged_image_with_no_vector_still_leaves_the_pending_set(mem, monkey
     this stage with nothing for the kNN to match. Skipping it left it pending
     for ever, which starves every stage below it.
     """
-    monkeypatch.setattr("pad.pipeline._free_vram", lambda: None)
+    monkeypatch.setattr("pad.embed.free_vram", lambda: None)
     monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: "tree golem")
     for i in (1, 4):                      # 4 has no neighbour above FLOOR
         mem.execute("INSERT INTO align VALUES (?,'florence2',0.01)", (i,))

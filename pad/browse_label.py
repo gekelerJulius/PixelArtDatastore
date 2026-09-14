@@ -1,0 +1,1130 @@
+"""`/label`: one image, one question, one keystroke.
+
+The nine decks, their queues, what each answer writes, and the undo for it.
+`browse.py` is the server and the module docstring.
+"""
+from functools import lru_cache
+from pathlib import Path
+import json
+import math
+import os
+import time
+import urllib.parse
+
+
+from . import db as dbmod
+from . import facets
+from . import ingest
+from . import variants
+
+from .browse_util import HIDDEN, MANUAL, e, q, reject_image, shell, writer
+
+
+
+# --------------------------------------------------------------- labelling
+
+# The proposals, in the order they are shown. Short first, so the eye lands on
+# something readable: this is not a ranking of the models, it is how long each
+# one takes to read. 'title' is the author's own words (artist_text, or the raw
+# meta title when the focus pass has not run).
+PROPOSERS = ["title", "dataset", "qwen3-vl", "merged", "joycaption",
+             "wd-tagger", "florence2"]
+QUEUE_N = 400
+# Every deck this view can serve. Anything else in `?q=` is the subject deck:
+# `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
+# silently served a differently-drawn queue under the old name.
+MODES = ("subject", "members", "attrs", "tags", "notpix", "medium", "rejectlike", "suspects",
+         "again", "holdout")
+
+# The facet deck's stratification. A row sits in one cell per axis; the cell's
+# entitlement is its quota share of the deck and its spend is the answers
+# already in it, so `spend / entitlement` summed over the axes is how starved
+# this row's neighbourhood is. Smallest first (docs/measured/attributes.md § 14av).
+#
+# Two quota rules, because the axes answer different questions. **Provenance
+# axes get sqrt of the candidate count**: opengameart's 390k rows stay ahead of
+# r/blender's 110 without taking 40% of every deck, which is what a corpus-level
+# prevalence needs and what round-robin over `source` got wrong by a factor of
+# six on `outline` (§ 14au). **Score and probe axes get a flat quota**: those
+# cells exist to resolve P(answer | score), and a bin holding a million rows is
+# no more informative there than one holding four hundred (§ 14aq).
+#
+# A NULL cell is never a free ride. Every expression names a cell for every row
+# - 'ditherz' for "the detector scored zero", 'p?' for "no probe" - because a
+# missing axis would otherwise subtract a term and make the row cheaper: 214 of
+# 400 cards came back scoreless on the cut that used NULL.
+BIN = ("CASE WHEN st.{c} > 0 THEN '{c}' || max(0, min(15,"
+       " cast((log10(st.{c}) + 4) * 4 AS int))) ELSE '{c}z' END")
+AXES = (("src", "coalesce(i.source, '?')", "sqrt"),
+        ("pal", "'c' || min(15, cast(log2(max(2, coalesce(i.true_colors,"
+                " i.n_colors, 2))) AS int))", "sqrt"),
+        ("bdi", BIN.format(c="dither"), "flat"),
+        ("baa", BIN.format(c="aa"), "flat"),
+        ("prb", "coalesce('p' || cast(pr.conf * 10 AS int), 'p?')", "flat"))
+# The hash prefilter. The draw only ever serves QUEUE_N rows and orders by the
+# same hash inside a cell anyway, so taking a fifth of the corpus costs nothing
+# and is 5x off the five window sorts: 3.8s against 19s.
+SLICE = 200000
+# The hand-written override, read at the front of the attributes deck:
+# `<image id><tab><attribute>` per line, in the order they are to be asked.
+# `#` starts a comment. Set PAD_WORKLIST to point somewhere else.
+WORKLIST = Path(os.environ.get("PAD_WORKLIST")
+                or dbmod.DB_PATH.parent / "worklist.tsv")
+
+
+@lru_cache(maxsize=4)
+def _worklist(stamp):
+    """The file parsed, keyed by (mtime, size) so an edit is picked up.
+
+    `stamp is None` means there is no file, which is the normal state and not
+    an error."""
+    out = {}
+    if stamp is None:
+        return out
+    for line in WORKLIST.read_text().splitlines():
+        bits = line.split("#")[0].split()
+        # a line naming an attribute nothing asks is skipped rather than
+        # raised: the file is written by hand and by one-liners, and a typo
+        # must not take the whole deck down mid-session.
+        if len(bits) == 2 and bits[0].isdigit() and bits[1] in facets.ASKED:
+            out.setdefault(int(bits[0]), []).append(bits[1])
+    return out
+
+
+def worklist():
+    """{image_id: [attr, ...]} to ask first, in file order.
+
+    The draw is a stratified sample over a million rows and a quota has no way
+    to express "these 183, this question, now" - which is the one thing a
+    person picking rows out by hand always wants. So the deck reads a list
+    instead of growing a branch: the `edges@v2` images whose question changed
+    under them (docs/measured/attributes.md § 14ap) are a file, and the next re-ask is
+    another file rather than another special case in the SQL.
+
+    Re-read whenever it changes, because a session runs for hours and whatever
+    produced the list may write it again. Nothing has to remove a finished row:
+    an entry drops out as soon as its attribute has an answer, so a spent list
+    is an empty override rather than a stale one.
+    """
+    return _worklist(worklist_stamp())
+
+
+def worklist_stamp():
+    """The file's identity, or None. Also `label_queue`'s cache key: the draw
+    is memoised per (mode, focus) and the head is computed inside it, so
+    without this an edit is invisible until the cached 400 run short - which is
+    hours, and the docstring above promises the opposite."""
+    try:
+        st = WORKLIST.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def worklist_head(focus=None):
+    """The override's ids that still have a question left, in file order."""
+    wl = worklist()
+    if not wl:
+        return []
+    ph = ",".join(str(i) for i in wl)
+    held = {}
+    # live rows only, and their answers in one pass: a retired or mistyped id
+    # would otherwise sit at the head of every fetch for the rest of the
+    # session, handing back one card fewer each time and nothing to say why.
+    for r in q(f"SELECT i.id, a.attr FROM images i LEFT JOIN attributes a"
+               f" ON a.image_id = i.id WHERE i.id IN ({ph})"):
+        held.setdefault(r[0], set()).add(r[1])
+    # `held` is keyed by every id the join found, so its keys are the live
+    # ones: a retired id has no row and must be dropped, not treated as an
+    # image holding no answers. It read as the latter, and 6 rejects out of the
+    # first list sat at the head of every fetch handing back one card fewer.
+    return [i for i, attrs in wl.items() if i in held
+            and any(a not in held[i] for a in attrs
+                    if not focus or a == focus)]
+
+
+# ids with nothing left to ask about, answered in this process. label_queue()
+# is one 1.5M-row scan, so it is cached for the process and this is what keeps
+# the cached list honest. It is *not* "answered once": a card settles one
+# question, and an image with four left has to come back or the queue would
+# empty itself after one keystroke per image.
+JUDGED = set()
+
+
+# Where entry 13's review queue starts. `notpix.FLOOR` (+0.049) is documented
+# as a floor under any rule and catches 17% of real negatives; r/PixelArt sits
+# at p50 -0.045 / p95 +0.002, so a queue at 0.000 catches 77% of them while
+# flagging 6% of that source (docs/measured/embedder.md § 4e). It is a review queue and
+# not a cutoff: what comes back from it is the precision the cutoff needs.
+NOTPIX_QUEUE = 0.0
+
+
+ROUND_AT = {}
+
+
+def deal_round(cmd):
+    """An answered-out deck deals its next round: `pad <cmd> --round`, for the
+    suspects deck (TODO entry 43) and the medium deck.
+
+    Through gpu-job.sh rather than as a child: this server lives in its own
+    scope, and `restart-browse.sh` would take a round down with it. The round
+    locks and re-checks for unanswered cards itself, so asking twice is
+    harmless; the ten minutes only stop a crashing round being relaunched on
+    every poll of an empty queue.
+    """
+    import subprocess
+    import sys
+
+    if time.time() - ROUND_AT.get(cmd, 0.0) < 600:
+        return
+    ROUND_AT[cmd] = time.time()
+    root = Path(__file__).parent.parent
+    subprocess.Popen(
+        [str(root / "gpu-job.sh"), f"{cmd}-round", "taskset", "-c", "8-19", "env",
+         "PAD_DEVICE=cpu", "OMP_NUM_THREADS=12", sys.executable, "-m", "pad", cmd,
+         "--round"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@lru_cache(maxsize=16)  # one entry per queue in the switch below, per focus
+def label_queue(mode="subject", focus=None, stamp=None):
+    """Unjudged image ids, in the § 2c draw order, round-robin over sources.
+
+    The same deterministic hash the montage sampling used
+    (docs/measured/README.md, "Growing the hand-labelled set"), so labels written here
+    extend the existing 826 instead of forming a second sample with its own
+    weighting.
+
+    Judged means "somebody answered *every* question about it": the view asks
+    one thing per card, so an image with a verdict on two of its five captions
+    still has three questions left and has to come back. Only a `no` on
+    `is_pixel_art` takes a row out for good - nothing is arguing about the
+    captions on a photograph. The count is over caption verdicts against the
+    caption count, plus `human_medium`; a tag question rides along on an image
+    the other two brought back rather than holding it in the queue on its own.
+
+    Restricted to images carrying a third caption beyond the two every image
+    has: a verdict on a row whose only proposals are florence2 and wd-tagger
+    scores nothing anyone is arguing about, and the qwen3-vl pass is filling
+    that in as it runs. That is a bias towards the slices entry 0 has reached,
+    and it is the point.
+
+    mode="members" is the subject queue restricted to non-representative
+    members of a variant family - entry 17's question, which cannot be asked
+    of the ruler as drawn: 102 of the 866 `opus` rows are in a family at all
+    and 5 are members (docs/measured/duplicates.md § 13d), and manufacturing the arm
+    costs 0.96s a row. It is the same draw and the same questions, so what it
+    collects pools with everything else entry 14 gathers; all it changes is
+    where the labels land.
+
+    mode="attrs" is not that draw at all: it is the facet answer key, drawn by
+    the AXES deficit above, and everything it writes is a stratum row. It used
+    to be five decks - the § 2c one plus `?q=<facet>` plus two score-first
+    sub-decks - and they are one query now.
+
+    Both are preceded by `worklist()`, if there is one: an explicit list of
+    (image, attribute) the deck asks before it draws anything.
+
+    `focus` is that draw narrowed to one attribute (`?q=attrs&focus=edges`),
+    which is the single-attribute deck back without a second query: the
+    candidates become the rows lacking *that* answer, and the spend term counts
+    *that* attribute's answers. Pooling was wrong the moment a column was
+    short: an image answered on `dither` paid off its `edges` cell too, so the
+    deck read a starved neighbourhood as fed and served it nothing.
+
+    mode="notpix" is the other queue: worst-scoring first from `stats.notpix`,
+    for entry 13. Deliberately *not* the § 2c draw - it is a different question
+    ("is this pixel art at all", one `n` keystroke) asked of a deliberately
+    biased sample, and mixing the two would poison the subject ruler with 400
+    photographs. The third-caption restriction goes for the same reason:
+    nothing in this queue is arguing about a caption.
+    """
+    if mode == "attrs":
+        # The SEEN attributes' answer key (facets.ASKED), drawn by the deficit
+        # over AXES above rather than by the § 2c hash. The hash draw is still
+        # in here - it is the within-cell order - but the cells decide what gets
+        # asked, because the § 2c draw is round-robin over `source` and that
+        # spent 87% of the corpus's entitlement on 13% of it (§ 14au).
+        #
+        # **Every label this deck writes is a stratum row.** So was every label
+        # the score-first and balanced sub-decks wrote; what changes is that
+        # there is no unstratified deck left to pool with, and a corpus number
+        # off these answers is the per-cell rate reweighted by the corpus
+        # histogram, never the raw count. All five axes are stored columns, so
+        # the stratum stays exactly reconstructible - that is the whole reason
+        # the draw is allowed to be this opinionated.
+        #
+        # The four facets share one draw and one set of cells: the card asks
+        # every question the image still lacks, because the cost of a label is
+        # the decode and the look and not the keystroke, so their coverage moves
+        # together and a per-attribute axis would buy resolution nothing spends.
+        #
+        # Three exclusions the subject ruler does not need: whole sheets, which
+        # are provenance rather than a training unit and have no viewpoint of
+        # their own; known non-pixel-art, which nothing here is arguing about;
+        # and family members, because a recolour inherits its representative's
+        # answers the way `variants.SHARED` already works.
+        #
+        # `notpix < 0` is the bottom 90% of that score: "anti-aliased" is
+        # trivially true of a photograph, and 5 of the 12 first anti-aliased
+        # answers were >20k colours. The gate takes 14% -> 5% unclear on `edges`
+        # for 18% of the rows, and is deliberately not the is_pixel_art verdict,
+        # which exists for 75 images.
+        # One attribute or all four, in the two places the draw asks about
+        # them: what counts as unanswered, and what counts as spent.
+        only = f"'{focus}'" if focus else facets.ask_sql()
+        cols = ", ".join(f"{e} {k}" for k, e, _ in AXES)
+        frm = ("  FROM images i LEFT JOIN stats st ON st.image_id = i.id"
+               "  LEFT JOIN image_probes pr ON pr.image_id = i.id"
+               "   AND pr.attr = 'outline'")
+        cand = (
+            f"SELECT i.id id, {cols}{frm}"
+            "  LEFT JOIN (SELECT image_id, count(*) n FROM attributes"
+            f"              WHERE attr IN ({only}) GROUP BY 1) a"
+            "         ON a.image_id = i.id"
+            " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
+            "   AND coalesce(st.notpix, 1) < 0.0"
+            f"  AND {variants.not_inherited('i')}"
+            # ...minus what this row's group already answers (facets.SETTLED):
+            # under a focus that is `0 < 1 - 1`, which drops the group from the
+            # deck outright. An image of a settled group that carries a *hand*
+            # answer to the settled attribute loses one question early, because
+            # this counts it twice - 44 rows of 248,798, against a second count
+            # subquery in a CTE referenced sixteen times.
+            f"  AND coalesce(a.n, 0) < {1 if focus else len(facets.ASKED)}"
+            f"      - ({facets.settled_sql('i.source', focus)})"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
+        lab = (f"SELECT i.id id, {cols}{frm}"
+               "  JOIN attributes a ON a.image_id = i.id"
+               f" WHERE a.attr IN ({only}) AND a.value <> 'unclear'")
+        # MATERIALIZED is load-bearing: `cand` is referenced sixteen times and
+        # sqlite re-runs the whole scan for each reference without it, which is
+        # 3.8s against minutes.
+        cte = [f"cand AS MATERIALIZED ({cand})", f"lab AS MATERIALIZED ({lab})"]
+        for k, _, w in AXES:
+            e = "sqrt(count(*))" if w == "sqrt" else "1.0"
+            cte += [f"q_{k} AS (SELECT {k} c, {e} e FROM cand GROUP BY 1)",
+                    f"t_{k} AS (SELECT sum(e) s FROM q_{k})",
+                    f"l_{k} AS (SELECT {k} c, count(*) n FROM lab GROUP BY 1)"]
+        # `+ row_number()` is what keeps a cell level *within* one deck: on the
+        # stored count alone every empty cell ties and the hash then serves them
+        # in proportion to cell size, which is the unbiased draw again with
+        # extra steps.
+        need = " + ".join(
+            f"(coalesce(l_{k}.n, 0) + row_number() OVER (PARTITION BY c.{k}"
+            f"   ORDER BY (c.id * 2654435761) % 1000003)) * t_{k}.s / q_{k}.e"
+            for k, _, _ in AXES)
+        joins = "".join(f" JOIN q_{k} ON q_{k}.c = c.{k} JOIN t_{k}"
+                        f" LEFT JOIN l_{k} ON l_{k}.c = c.{k}" for k, _, _ in AXES)
+        # the override first, the draw behind it. Not merged into the SQL: a
+        # hand-picked row has no business competing with a quota, and keeping
+        # the list out of the query is what lets it be a file somebody edits
+        # while the deck is open.
+        head = worklist_head(focus)
+        drawn = [r[0] for r in q(
+            "SELECT id FROM (WITH " + ", ".join(cte)
+            + f" SELECT id, {need} k FROM cand c{joins}) ORDER BY k LIMIT ?",
+            (QUEUE_N,))]
+        return head + [i for i in drawn if i not in set(head)]
+    if mode == "tags":
+        # the tag count is read out of wd-tagger's own comma list rather than
+        # from a table of tags, because there is no such table: the chips have
+        # always split that one caption. Comparing it against the `tag:%`
+        # verdict count is what "has a tag left to judge" means, and it is a
+        # scalar per row instead of a split-and-compare in Python over 400 rows.
+        return [r[0] for r in q(
+            "WITH t AS (SELECT image_id, length(x) - length(replace(x, ',', '')) + 1 n"
+            "             FROM (SELECT image_id, trim(text, ' ,') x FROM captions"
+            "                    WHERE model = 'wd-tagger') WHERE x <> '')"
+            " SELECT i.id FROM images i JOIN t ON t.image_id = i.id"
+            " WHERE i.clean_path IS NOT NULL"
+            "   AND (SELECT count(*) FROM verdicts v WHERE v.image_id = i.id"
+            "         AND v.model LIKE 'tag:%') < t.n"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            # the same § 2c draw as every other queue here, so per-tag precision
+            # measured from this deck pools with the 450 verdicts entry 14's
+            # labelling already produced as a side effect.
+            " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
+    if mode == "rejectlike":
+        # entry 35: `pad reject-like`'s ranking, closest to a manual reject
+        # first, minus what has an answer. Not a sample and not meant to be one:
+        # the yardstick is precision at the top of exactly this order, so the
+        # deck serves it in that order and nothing else.
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'reject_like' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
+            " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
+    if mode == "suspects":
+        # every round and `--certify` cohort, in the shuffled order each wrote
+        # as `conf`; an image in two cohorts is one card, because one verdict
+        # answers all of them
+        ids = [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE ((p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect'))"
+            # an old keep asked again (`suspects.draw_reask`), shuffled in by
+            # its conf: a person asked for a few per session, not their own deck
+            "  OR (p.attr = 'reject_suspect:again' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again'))"
+            " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
+        if not ids:
+            deal_round("suspects")
+        return ids
+    if mode == "medium":
+        # `medium.next_round`'s cards, in the shuffled order it wrote as conf.
+        # Answered means `human_medium` is set, however it got set - the fit
+        # reads that column, so an image a chip elsewhere named is not asked twice.
+        ids = [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'medium:card' AND i.human_medium IS NULL"
+            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+        if not ids:
+            deal_round("medium")
+        return ids
+    if mode == "again":
+        # the self-agreement deck's re-dealt cards (§ 14cw). No join to `images`: most of them were
+        # rejected the first time, so their image is retired and lives on as a
+        # snapshot path in `rejects` (`again_details`)
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            " AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id"
+            "   AND v.model = 'reject_suspect:again') ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode == "holdout":
+        # the model search's test deck: fresh images, so live ones only
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'reject_suspect:holdout' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
+            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode == "notpix":
+        return [r[0] for r in q(
+            "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
+            " WHERE s.notpix >= ? AND i.clean_path IS NOT NULL AND NOT EXISTS"
+            "   (SELECT 1 FROM verdicts v WHERE v.image_id = s.image_id"
+            "     AND v.model = 'is_pixel_art')"
+            " ORDER BY s.notpix DESC LIMIT ?", (NOTPIX_QUEUE, QUEUE_N))]
+    return [r[0] for r in q(
+        "WITH multi AS (SELECT image_id, count(*) n FROM captions"
+        "                WHERE model NOT LIKE 'gt-%'"
+        "                GROUP BY image_id HAVING count(*) >= 3),"
+        "     ans AS (SELECT image_id, count(*) n, sum(ok) ok FROM verdicts"
+        "              WHERE model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
+        "                AND model NOT LIKE '%:notpix'"
+        "              GROUP BY image_id),"
+        # every verdict, tags included: a card answered is a card answered, and
+        # the point of `warm` is not to show the image again today
+        "     seen AS (SELECT image_id, max(at) at FROM verdicts GROUP BY image_id),"
+        "     cand AS (SELECT i.id, coalesce(s.at, 0) > ?1 warm,"
+        "                     ROW_NUMBER() OVER (PARTITION BY i.source"
+        "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
+        "                FROM images i JOIN multi m ON m.image_id = i.id"
+        "                LEFT JOIN ans a ON a.image_id = i.id"
+        "                LEFT JOIN seen s ON s.image_id = i.id"
+        "               WHERE i.clean_path IS NOT NULL"
+        + ("" if mode != "members" else f" AND {variants.member('i')}") +
+        "                 AND (coalesce(a.n, 0) < m.n OR i.human_medium IS NULL"
+        # every proposal called wrong and no typed subject is an image with no
+        # label at all - the one thing this queue must not leave behind. The
+        # correlated EXISTS is reached only for that handful (a.ok = 0 is false
+        # the moment any caption was accepted), so it costs nothing per row.
+        "                      OR (a.ok = 0 AND NOT EXISTS"
+        "                          (SELECT 1 FROM captions c WHERE c.image_id = i.id"
+        "                            AND c.model = 'gt-human')))"
+        "                 AND NOT EXISTS"
+        "                     (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+        "                       AND v.model = 'is_pixel_art' AND v.ok = 0))"
+        # answered-today last. An image needs several visits to be done, but
+        # the draw order is stable, so the ones just answered sat at the head of
+        # the next queue too: a reload replayed the deck that was just judged,
+        # only asking the other half of it. A day is long enough that a repeat
+        # is a fresh look rather than the same card again.
+        " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?2",
+        (time.time() - 86400, QUEUE_N))]
+
+
+def mode_of(q):
+    """A `?q=` value as a deck name, defaulting to the subject queue. Unknown
+    names are not 404s and not their own deck: `?q=dither` outlived its sub-deck
+    and went on serving a differently-drawn queue under a name nothing here
+    recognised. Takes the string rather than `args` so it stays out of the
+    reachability walk, which reads every function taking `args` as a view."""
+    return q if q in MODES else "subject"
+
+
+def focus_of(name):
+    """`?focus=` as an attribute name, or None for the joint draw.
+
+    Checked against `facets.ASKED` rather than trusted: it is interpolated into
+    the deck's SQL (an `attr LIKE` and two `IN` lists), which a bound parameter
+    cannot do inside a CTE built by name.
+    """
+    return name if name in facets.ASKED else None
+
+
+def focus_need(focus, until):
+    """What the override is waiting for: {attr, value, target, have, met}.
+
+    A *per-value* target, because the shortage is a class and not a total:
+    `edges` holds 67 `hard pixels` against 6 `anti-aliased`, so "300 more edges
+    answers" would spend most of them re-confirming the majority class
+    (docs/measured/attributes.md § 14al). `until=anti-aliased:100` says what the deck is
+    actually for, and the moment it is met the focus lapses and the joint draw
+    comes back on its own - an override nobody remembers to switch off is the
+    stratification quietly disabled.
+
+    No `until`, or one naming a value this attribute does not have, is a focus
+    with no end but the control that set it. Not an error: `?focus=edges` alone
+    is the single-attribute deck, which is the other half of what this is for.
+    """
+    if not focus:
+        return None
+    value, _, n = (until or "").rpartition(":")
+    out = {"attr": focus, "value": None, "target": 0, "have": 0, "met": False}
+    if value not in facets.values(focus) or not n.isdigit():
+        return out
+    have = q("SELECT count(*) FROM attributes WHERE attr = ? AND value = ?",
+             (focus, value))[0][0]
+    return {**out, "value": value, "target": int(n), "have": have,
+            "met": have >= int(n)}
+
+
+def label_focus(focus, until):
+    """(effective focus, what it is waiting for) for one request.
+
+    Takes the two strings rather than `args` for `mode_of`'s reason: a function
+    taking `args` is a view to the reachability walk, and this one renders
+    nothing. `label_view` is what puts both controls in the filter bar.
+    """
+    need = focus_need(focus_of(focus), until)
+    return (None if not need or need["met"] else need["attr"]), need
+
+
+def label_items(n=10, skip=(), mode="subject", focus=None):
+    """The next `n` images to judge, with every proposal about each."""
+    def take():
+        return [i for i in label_queue(mode, focus, worklist_stamp())
+                if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
+    ids = take()
+    if len(ids) < n:                      # the cached list is spent
+        label_queue.cache_clear()
+        ids = take()
+    if not ids and (fresh := label_queue(mode, focus, worklist_stamp())):
+        # Every queue's SQL already excludes what has been answered, and joins
+        # against `images` - a row `retire` actually moved is gone from there,
+        # so an id still offered here cannot legitimately be in JUDGED or
+        # HIDDEN either: both are this process's memory, and a reject-then-undo
+        # (JUDGED) or a `retire_family` match that missed the byte-for-byte set
+        # (HIDDEN) leaves an entry behind. The deck then reads "queue empty"
+        # over a card it simply cannot see, and the suspects round refuses to
+        # deal because `pending()` disagrees - wedged until someone restarts
+        # the server, with nothing saying why (one card of v23's did, 2026-09-12).
+        JUDGED.difference_update(fresh)
+        HIDDEN.difference_update(fresh)
+        ids = take()
+    items = (again_details if mode == "again" else label_details)(ids)
+    if mode == "suspects" and ids:
+        # A re-ask rides in this deck but is answered as AGAIN: it must not
+        # retire, and its verdict must not overwrite the first. Flagged here and
+        # nowhere visible - the card renders as any fresh one, or it is not blind.
+        ph = ",".join("?" * len(ids))
+        again = {r[0] for r in q(
+            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            f" AND p.image_id IN ({ph}) AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again')", ids)}
+        for it in items:
+            it["again"] = it["id"] in again
+    return items
+
+
+def again_details(ids):
+    """The re-dealt cards, built the same way whether the image is live or
+    retired. A card that renders differently once its image is gone - no
+    cleaned file, a 404 size, a different route - tells the person what they
+    answered the first time, and the second look is then not blind."""
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    snap = {i: (json.loads(v), src) for i, v, src in q(
+        "SELECT p.image_id, p.value, coalesce(i.source, r.source) FROM image_probes p"
+        " LEFT JOIN images i ON i.id = p.image_id"
+        " LEFT JOIN rejects r ON r.path = json_extract(p.value, '$.path')"
+        f" WHERE p.attr = 'reject_suspect:again' AND p.image_id IN ({ph})", ids)}
+    return [{"id": i, "source": snap[i][1] or "", "size": "", "props": [], "tags": [],
+             "medium": None, "attrs": {}, "settled": [], "task": [], "answered": {},
+             "gt": False, "path": snap[i][0].get("path"), "like": None}
+            for i in ids if i in snap]
+
+
+def label_details(ids):
+    """Everything the /label view shows about `ids`, in that order."""
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    caps = {}
+    for c in q(f"SELECT image_id, model, text FROM captions"
+               f" WHERE image_id IN ({ph}) AND model NOT LIKE 'gt-%'", ids):
+        caps.setdefault(c[0], []).append((c[1], c[2]))
+    # what the browser must not ask again. The queue hands back part-judged
+    # images now, so this is what keeps a repeat on a *different* question.
+    ans = {}
+    for v in q(f"SELECT image_id, model, ok FROM verdicts WHERE image_id IN ({ph})",
+               ids):
+        ans.setdefault(v[0], {})[v[1]] = v[2]
+    # the fourth question is only asked where every proposal was called wrong,
+    # so the browser needs the verdicts themselves, not just which models have
+    # one - and it must not ask twice for a subject already typed.
+    gt = {r[0] for r in q(f"SELECT image_id FROM captions WHERE model = 'gt-human'"
+                          f" AND image_id IN ({ph})", ids)}
+    wl = worklist()
+    attrs_held = {}
+    for a in q(f"SELECT image_id, attr, value FROM attributes"
+               f" WHERE image_id IN ({ph})", ids):
+        attrs_held.setdefault(a[0], {})[a[1]] = a[2]
+    # the reject each candidate sits closest to, served by /r, which only
+    # hands out paths `rejects` names - so a probe row cannot choose a file
+    like = {r[0]: {"src": "/r?size=512&path=" + urllib.parse.quote(r[1], safe=""),
+                   "cos": r[2]}
+            for r in q(f"SELECT image_id, value, conf FROM image_probes"
+                       f" WHERE attr = 'reject_like' AND image_id IN ({ph})", ids)}
+    items = []
+    for r in q(f"SELECT id, path, source, width, height, native_w, native_h, meta,"
+               f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
+        meta = json.loads(r["meta"] or "{}")
+        title = r["artist_text"] or meta.get("title") or ""
+        props = caps.get(r["id"], []) + ([("title", title)] if title.strip() else [])
+        props.sort(key=lambda p: (PROPOSERS.index(p[0]) if p[0] in PROPOSERS
+                                  else len(PROPOSERS), p[0]))
+        # two sources that wrote the same words are one thing to read and one
+        # decision: most scrapers stamp `description` with the title verbatim
+        # (§ 7), and `dataset` is often that same string again. The verdict
+        # still lands on every model behind the line.
+        seen = {}
+        for m, t in props:
+            seen.setdefault(" ".join(t.lower().split()), []).append((m, t))
+        # wd-tagger's line is a comma list, and it stays in `props` as a line
+        # as well as coming back split: the two are different questions. The
+        # line asks "does this name the subject", which is what bench.verdicts
+        # scores; the chips ask which individual tags are wrong, which is the
+        # per-tag precision entry 12 wants and could otherwise only get by
+        # re-running the tagger for confidences (~3h of card).
+        tags = [t.strip() for t in
+                dict(caps.get(r["id"], [])).get("wd-tagger", "").split(",")]
+        items.append({
+            "id": r["id"], "source": r["source"],
+            "size": f'{r["native_w"] or r["width"]}x{r["native_h"] or r["height"]}',
+            "props": [{"models": [m for m, _ in g], "text": g[0][1]}
+                      for g in seen.values()],
+            "tags": [t for t in tags if t],
+            "medium": r["human_medium"],
+            "attrs": attrs_held.get(r["id"], {}),
+            # not merged into `attrs`: a settled answer is the group's, not this
+            # image's, and an explicit worklist entry still gets asked.
+            "settled": facets.settled(r["source"]),
+            # what the override asked for about this image, if anything: the
+            # card asks that and skips the shuffle over what is missing.
+            "task": wl.get(r["id"], []),
+            "answered": ans.get(r["id"], {}),
+            "gt": r["id"] in gt,
+            # a rejected card's undo re-adds this file, under a new id
+            "path": r["path"],
+            "like": like.get(r["id"]),
+        })
+    # the id order of the IN clause is not the queue order, and the queue order
+    # is the sample
+    items.sort(key=lambda it: ids.index(it["id"]))
+    return items
+
+
+def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=True,
+                     medium=None):
+    """Entry 35's one answer: keep, or reject into `rejects`.
+
+    Both directions are a verdict row, because precision needs its denominator;
+    and a reject is the real `reject_image`, not a flag - the deck is the grid's
+    reject button with a keep beside it. The verdict stays under the id the
+    image had, which `retire` deliberately leaves alone, so the rank and the
+    answer outlive the retirement they caused (`notpix.reject_precision`).
+    """
+    with writer() as db:
+        db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                   " VALUES (?, ?, ?, ?)", (id_, model, int(keep), now))
+        # Not `is_pixel_art`: that verdict is a "stop asking" flag - the subject
+        # and tags queues both exclude an image that holds it with ok = 0 - and
+        # these are kept precisely because they are worth labelling. Its own
+        # name records the category and changes nothing that already reads.
+        if notpix:
+            db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?, ?, 0, ?)", (id_, model + ":notpix", now))
+        # ...and which medium it is, when the `p` press was followed by a chip:
+        # the kind head's labels are `human_medium`, and a `p` without one
+        # teaches only the binary half (medium.labels)
+        if notpix and medium:
+            db.execute("UPDATE images SET human_medium=? WHERE id=?", (medium, id_))
+        db.commit()
+    if not keep and retire:
+        reject_image(id_)
+    JUDGED.add(id_)
+    return True
+
+
+def reject_like_undo(id_, path, attr="reject_like"):
+    """Take back a keep, or put a rejected image back. Returns its id now.
+
+    A reject went through `retire_family`, so undoing one is `ingest.restore`
+    of that path, its byte copies and its recolours, each under a new id.
+    The candidate row and the verdict are keyed by the old id: the probe row
+    moves to the new one and the verdict goes, so the card comes back
+    unanswered and the page asks for it under the id it has now.
+    """
+    with writer() as db:
+        db.execute("DELETE FROM verdicts WHERE image_id=? AND model=?", (id_, attr))
+        db.commit()
+        if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
+            for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
+                if new and p == path:
+                    db.execute("UPDATE image_probes SET image_id=? WHERE image_id=?"
+                               " AND attr=?", (new, id_, attr))
+                    db.commit()
+                    HIDDEN.discard(id_)
+                    id_ = new
+    JUDGED.discard(id_)
+    return id_
+
+
+def label_save(d):
+    """Write one image's verdicts (and the typed subject, when there is one)."""
+    id_, now = int(d["id"]), time.time()
+    kind = d.get("medium")
+    if d.get("mode") == "rejectlike":
+        return reject_like_save(id_, bool(d.get("keep")), now,
+                                notpix=bool(d.get("notpix")), medium=kind)
+    if d.get("mode") == "suspects":
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect",
+                                bool(d.get("notpix")), medium=kind)
+    if d.get("mode") == "again":
+        # a measurement, never an action: see suspects.AGAIN
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:again",
+                                bool(d.get("notpix")), retire=False, medium=kind)
+    if d.get("mode") == "holdout":
+        return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:holdout",
+                                bool(d.get("notpix")), medium=kind)
+    with writer() as db:
+        wrong = set(d.get("wrong") or [])
+        # one value per image, not a verdict per class: "what is this" has one
+        # answer. It also settles is_pixel_art below, so the two cannot disagree.
+        klass = d.get("medium")
+        if klass:
+            db.execute("UPDATE images SET human_medium=? WHERE id=?", (klass, id_))
+        if d.get("attr"):
+            # one row per (image, attribute); re-answering overwrites, which is
+            # what `undo` and a corrected answer both need.
+            db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
+                       " VALUES (?,?,?,?)", (id_, d["attr"], d["value"], now))
+            # `writer()` is contextlib.closing, not a transaction: it closes the
+            # connection and never commits, so an early return out of this block
+            # is a save that answers 200 and writes nothing. It did, once.
+            db.commit()
+            # ...and the early return also skips the JUDGED bookkeeping at the
+            # bottom, which is what keeps the 400-id cached queue honest. Without
+            # it `label_items` never sees the list run short, never clears the
+            # cache, and hands back the same twelve answered images forever: the
+            # deck reads "queue empty" after about one image's worth of cards,
+            # with 400k left to ask about.
+            # the facet deck asks every question the image lacks, so its card
+            # is done only when all of them are answered. When a deck asked one
+            # attribute this had to be special-cased or the 400-id cached queue
+            # handed the same twelve images back forever - the bug the comment
+            # above is about, arriving by another door.
+            # ...and under a focus the card *is* the image: the deck only
+            # serves rows lacking that one attribute, so an image still missing
+            # the other three has nothing left to ask here. Judged by the
+            # all-four rule it would stay out of JUDGED, the cached 400 would
+            # never run short, and the same twelve images would come back -
+            # the bug above, arriving by a third door.
+            held = {r[0] for r in db.execute(
+                "SELECT attr FROM attributes WHERE image_id=?", (id_,))}
+            task = worklist().get(id_)
+            # a settled attribute is never asked, so it can never be held:
+            # counting it as outstanding leaves the row out of JUDGED forever
+            # and the cached 400 hands back the same twelve images - the bug the
+            # comments above are about, arriving by a fourth door.
+            src = db.execute("SELECT source FROM images WHERE id=?",
+                             (id_,)).fetchone()
+            need = len(facets.ASKED) - len(facets.settled(src[0] if src else ""))
+            done = (all(a in held for a in task) if task
+                    else bool(d.get("focus"))
+                    or len(held & set(facets.ASKED)) >= need)
+            JUDGED.add(id_) if done else JUDGED.discard(id_)
+            return True
+        if d.get("mode") in ("notpix", "medium"):
+            # one verdict and only one - the medium deck included, which is
+            # drawn where a model is unsure and is no ruler sample either. `enter` here means "yes, this is pixel art"
+            # rather than "those captions are right": the review band is drawn
+            # worst-score-first and a caption verdict from it would go straight
+            # into the ruler entry 14 is building out of a sample chosen to be
+            # unrepresentative. Both directions are written because precision needs
+            # a denominator, not just the negatives.
+            rows = [(id_, "is_pixel_art",
+                     0 if (d.get("notpix") or (klass and klass != "pixel art")) else 1,
+                     now)]
+        else:
+            rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
+            # untouched is right, which is the whole reason the chips are cheap to
+            # work: a tag row costs a tap only when the tagger is wrong. Written
+            # only from the subject queue - the notpix band is drawn worst-score
+            # first, so asserting a photograph's twelve tags correct because nobody
+            # tapped them would be inventing a precision number, not measuring one.
+            badtags = set(d.get("badtags") or [])
+            rows += [(id_, "tag:" + t, 0 if t in badtags else 1, now)
+                     for t in (d.get("tags") or [])]
+            if d.get("notpix") or (klass and klass != "pixel art"):
+                rows.append((id_, "is_pixel_art", 0, now))
+            elif klass:
+                rows.append((id_, "is_pixel_art", 1, now))
+        db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?,?,?,?)", rows)
+        text = (d.get("text") or "").strip()
+        if text:
+            db.execute("INSERT OR REPLACE INTO captions(image_id, model, text, created_at)"
+                       " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
+        db.commit()
+        # the same predicate label_queue() selects on, asked of one row
+        done = db.execute(
+            "SELECT (SELECT count(*) FROM verdicts WHERE image_id=?1"
+            "         AND model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
+            # `<model>:notpix` rides along with a keep and is not a caption
+            # answered: counting it would halve the captions these images owe
+            # the ruler, and they are kept precisely to go on labelling them.
+            "         AND model NOT LIKE '%:notpix')"
+            "       >= (SELECT count(*) FROM captions WHERE image_id=?1"
+            "            AND model NOT LIKE 'gt-%')"
+            "   AND (SELECT human_medium FROM images WHERE id=?1) IS NOT NULL"
+            "   AND (coalesce((SELECT sum(ok) FROM verdicts WHERE image_id=?1"
+            "                   AND model NOT LIKE 'tag:%'"
+            "                   AND model NOT LIKE '%:notpix'"
+            "                   AND model <> 'is_pixel_art'), 1) > 0"
+            "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?1"
+            "                 AND model = 'gt-human'))",
+            (id_,)).fetchone()[0]
+        # the tags deck writes no caption verdict, so `done` above is false for
+        # every one of its cards. Its own predicate is the one label_queue()
+        # selects on - no tag left unjudged - and without it the 400-id cache
+        # never sees the list run short. See the attribute branch above for the
+        # shape of that bug.
+        if d.get("mode") == "tags":
+            done = (db.execute(
+                "SELECT (SELECT length(trim(text, ' ,'))"
+                "         - length(replace(trim(text, ' ,'), ',', '')) + 1"
+                "         FROM captions WHERE image_id=?1 AND model='wd-tagger')"
+                "       - (SELECT count(*) FROM verdicts WHERE image_id=?1"
+                "           AND model LIKE 'tag:%')", (id_,)).fetchone()[0] or 0) <= 0
+        JUDGED.add(id_) if (done or d.get("mode") in ("notpix", "medium")) else JUDGED.discard(id_)
+        return True
+
+
+def label_undo(id_, models=None, path=None):
+    """Take back one answer - or, with no models named, everything about it.
+
+    One card writes one verdict now, so undo has to be that narrow: undoing an
+    image wholesale would silently discard the four answers given before it.
+    """
+    if models in (["reject_like"], ["reject_suspect"], ["reject_suspect:holdout"]):
+        return reject_like_undo(id_, path, models[0])
+    with writer() as db:
+        if models:
+            ph = ",".join("?" * len(models))
+            db.execute(f"DELETE FROM verdicts WHERE image_id=? AND model IN ({ph})",
+                       [id_, *models])
+            if "gt-human" in models:      # the typed subject is a caption row
+                db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
+                           (id_,))
+            # a `p` press may have carried a kind chip (reject_like_save)
+            if "is_pixel_art" in models or any(m.endswith(":notpix") for m in models):
+                db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+            # an attribute answer is not a verdict row; `written()` names it
+            # "attr:<name>" so one undo path can carry both.
+            for m in models:
+                if m.startswith("attr:"):
+                    db.execute("DELETE FROM attributes WHERE image_id=? AND attr=?",
+                               (id_, m[5:]))
+        else:
+            db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
+            db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
+                       (id_,))
+            db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+        db.commit()
+    JUDGED.discard(int(id_))
+    return True
+
+
+# Entry 14's bar: the ruler is the limiting instrument at +/-0.035, which is the
+# size of every difference this backlog argues about, and +/-0.022 is what
+# roughly 2,000 verdicts buys. Read here rather than left to arithmetic on the
+# page, because "how many more" is the only question a labelling session asks.
+CI_TARGET = 0.022
+
+
+def label_stats(focus=None, until="", mode="subject"):
+    """The live tally: per-model human accuracy, and how much ruler exists.
+
+    `focus`/`until` ride along so the override's progress updates on the same
+    five-answer beat as everything else: "am I done yet" is the one question a
+    session under a target asks, and it is a count, not a bench pass.
+    """
+    from . import bench
+    db = dbmod.connect()
+    n = db.execute("SELECT count(DISTINCT image_id) FROM verdicts").fetchone()[0]
+    gt = db.execute("SELECT count(*) FROM captions WHERE model IN"
+                    " ('gt-opus','gt-human')").fetchone()[0]
+    from . import medium, notpix, suspects
+    return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
+            "worklist": len(worklist_head(label_focus(focus, until)[0])),
+            "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
+                "SELECT attr, value, count(*) FROM attributes"
+                " GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
+            # `left` is entry 14's "am I done yet", the same question /pairs
+            # answers for its proved relations: at a fixed accuracy a Wald half-
+            # width falls as 1/sqrt(n), so reaching CI_TARGET costs
+            # n*(ci/target)^2 verdicts *of this model*. An estimate, and the
+            # only kind available - the accuracy it is computed at is itself
+            # what is being measured.
+            "target": CI_TARGET,
+            "models": [{"model": m, "acc": a, "ci": c, "n": k,
+                        "left": max(0, math.ceil(k * (c / CI_TARGET) ** 2) - k)}
+                       for m, a, c, k in bench.verdicts(db)],
+            # entry 13's whole point: the precision of the notpix ranking at
+            # each candidate cutoff, updating as the queue is worked.
+            "notpix": [{"at": c, "n": k, "neg": g, "prec": pr}
+                       for c, k, g, pr in notpix.precision(db)],
+            # entry 35's: of the top k of the reject-like ranking, how many a
+            # person rejected, with the exact interval. Only for that deck:
+            # every deck polls this on its five-answer beat, and the query
+            # scans `image_probes`, whose key leads with the image and not the
+            # attribute, so the subject ruler would pay it thirty times a minute
+            # for a table it never shows.
+            "rejectlike": ([{"k": f"top {k}", "n": n, "neg": g, "lo": lo, "hi": hi}
+                            for k, n, g, lo, hi in notpix.reject_precision(db)]
+                           if mode == "rejectlike" else
+                           # a pilot read per axis:side, not a certification
+                           [{"k": s, "n": n, "neg": g, "lo": lo, "hi": hi}
+                            for s, n, g, lo, hi in suspects.tally(db)]
+                           if mode == "suspects" else []),
+            # What `suspects.next_round` counts, which is not what the deck can
+            # show: the round will not deal while this is above zero, so an
+            # empty deck with a pending card is a stall and must say so.
+            "pending": (suspects.pending(db) if mode == "suspects" else
+                        medium.pending(db) if mode == "medium" else 0),
+            "medium": ([{"k": s, "n": n, "other": o, "right": r}
+                        for s, n, o, r in medium.tally(db)] if mode == "medium" else []),
+            "again": ([{"k": s, "n": n, "agree": k, "lo": lo, "hi": hi, "kr": kr, "rk": rk}
+                       for s, n, k, lo, hi, kr, rk in suspects.again_tally(db)]
+                      if mode == "again" else []),
+            # a count and never a rate: the rate is the test, read once at the end
+            "holdout": (list(db.execute(
+                "SELECT count(v.ok), count(*) FROM image_probes p LEFT JOIN verdicts v"
+                " ON v.image_id = p.image_id AND v.model = p.attr"
+                " WHERE p.attr = 'reject_suspect:holdout'").fetchone())
+                        if mode == "holdout" else None),
+            "tags": bench.tag_precision(db),
+            "media": [{"medium": m, "n": k} for m, k in db.execute(
+                "SELECT human_medium, count(*) FROM images WHERE human_medium"
+                " IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]}
+
+
+
+
+# Every action the view has, once: the key that triggers it, the button face,
+# and the row it sits in. The keyboard and the touch bar are generated from
+# this, so a phone cannot end up with fewer actions than a desktop - which is
+# what "nothing hidden behind a keypress" means here.
+ACTIONS = [
+    ("skip", "s", "skip", 0, ""),
+    ("retire", "shift+X", "reject", 0, "danger"),
+    ("undo", "u", "undo", 0, ""),
+    # Row 0 and deliberately plain: the rare card that is not pixel art at all
+    # but is worth keeping anyway - a photograph, a UI screenshot, a diagram the
+    # generator or the notpix detector can learn from. It answers *keep*, so the
+    # stratum counts it in its denominator and a bin that would retire it fails
+    # its bound; the second row records what it is under `<model>:notpix`.
+    ("notpix", "p", "not pixel art", 0, "junkonly"),
+    ("no", "n", "&#10005;&nbsp; No", 1, "big no yesno"),
+    ("yes", "y", "&#10003;&nbsp; Yes", 1, "big yes yesno"),
+]
+
+
+def label_view(mode="subject", focus="", until=""):
+    # attrs.MEDIA itself, not a copy: the chips write `human_medium` and attrs
+    # reads it back as a fact, so a value the enum does not have would be a
+    # fact the model is forbidden to repeat.
+    from .attrs import MEDIA, MEDIA_MEANS, MEDIA_RULES
+    media = json.dumps(MEDIA)
+    means = json.dumps({k: v[0] for k, v in MEDIA_MEANS.items()})
+    glossary = ("<ol>" + "".join(f"<li>{e(r)}</li>" for r in MEDIA_RULES) + "</ol><dl>"
+                + "".join(f"<dt><b>{e(k)}</b> &mdash; {e(m)}</dt><dd>{e(x)}</dd>"
+                          for k, (m, x) in MEDIA_MEANS.items()) + "</dl>")
+    asked = json.dumps(facets.ASKED)
+    live, need = label_focus(focus, until)
+    here = "/label" if mode == "subject" else f"/label?q={mode}"
+    # `enter` is a second way to say yes; everything else is exactly the key
+    # printed on its button.
+    keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS}
+                      | {"Enter": "yes"})
+    rows = ""
+    for r in (0, 1):
+        btns = "".join(
+            f'<button data-act="{a}" class="{cls}">{face}'
+            f"<small>{e(key)}</small></button>"
+            for a, key, face, row, cls in ACTIONS if row == r)
+        rows += f'<div class="row">{btns}</div>'
+    # the queue switch lives here rather than in the top bar: it is a property
+    # of this view's work, and `?q=notpix` was previously a url you had to know
+    queues = "".join(
+        f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
+        for u, n in (("/label", "subject ruler"),
+                     ("/label?q=attrs", "attributes"),
+                     ("/label?q=members", "recolour members"),
+                     ("/label?q=tags", "tags"),
+                     ("/label?q=notpix", "is it pixel art?"),
+                     ("/label?q=medium", "which medium?"),
+                     ("/label?q=rejectlike", "like a reject?"),
+                     ("/label?q=suspects", "reject suspects"),
+                     ("/label?q=again", "suspects again"),
+                     ("/label?q=holdout", "suspects test deck")))
+    # The override, as controls rather than as a url you have to know: `focus`
+    # narrows the deck to one attribute and `until` says when that stops. Both
+    # are one <form>, so the bar is the only way to set them and the walk in
+    # tests/test_browse_reachable.py sees the names it needs.
+    #
+    # The value list belongs to the attribute (`edges` has four, `dither`
+    # three), so it is rebuilt in the browser from ASKED, which this page
+    # already holds; the two halves are combined into the single `until`
+    # parameter on submit rather than being two parameters that only mean
+    # anything together.
+    vals = "".join(f'<option value="{e(v)}"{" selected" if need and v == need["value"] else ""}>'
+                   f"{e(v)}</option>"
+                   for v in facets.values(live or "edges"))
+    attrs_opts = "".join(
+        f'<option value="{e(a)}"{" selected" if a == live else ""}>{e(a)}</option>'
+        for a in facets.ASKED)
+    focus_bar = f"""<form class="f wide" id="focusform">
+    <input type="hidden" name="q" value="attrs">
+    <span>focus</span>
+    <span class="segbits">
+      <select name="focus"><option value="">all four</option>{attrs_opts}</select>
+      <span class="sub">until</span>
+      <select id="uv"><option value="">no target</option>{vals}</select>
+      <input id="un" type="number" min="1" step="10"
+             value="{(need and need['target']) or 100}">
+      <!-- what `apply` writes; also what names `until` to the reachability
+           walk in tests/test_browse_reachable.py -->
+      <input type="hidden" name="until" value="{e(until)}">
+      <button type="button" class="btn" data-act="focus">apply</button>
+    </span></form>""" if mode == "attrs" else ""
+    body = f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg scroll">{queues}</span></span>
+  <span class="f"><span>showing</span><span class="seg" id="which">
+    <button data-src="clean" class="on">cleaned</button>
+    <button data-src="orig">original file</button></span></span>
+  {focus_bar}
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+  {'<span id="focusbar" class="sub"></span>' if mode == "attrs" else ""}
+</div>
+<div class="lab">
+  <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
+  <div class="side" id="side">
+    <div class="sub" id="meta"></div>
+    <div id="ask"></div>
+    <div class="chips" id="classes" hidden></div>
+    <div id="write" hidden><input id="subj" placeholder="what is it? e.g. a knight with a red shield"
+      autocomplete="off" autocapitalize="off" spellcheck="false"
+      enterkeyhint="done" inputmode="text">
+      <button data-act="write">save subject <small>enter</small></button></div>
+    <div class="actbar">{rows}</div>
+    <div class="sub" id="judged"></div>
+    <details{' open' if mode == "medium" else ''}>
+      <summary>what each medium means</summary>
+      <div class="hint">The first rule that fits decides.{glossary}</div>
+    </details>
+    <details{' open' if mode in ("rejectlike", "suspects", "again", "holdout") else ''}>
+      {'''<p class="hint"><b>Suspects test deck.</b> Random images nobody
+      has answered, set aside before the model search started: no candidate
+      trains on them, and only the frozen winner is scored on them, once.
+      Answer exactly as in the suspects deck - <kbd>n</kbd> rejects for real,
+      <kbd>u</kbd> undoes. The tally shows a count and not a rate on
+      purpose.</p>''' if mode == "holdout" else ''}
+      {'''<p class="hint"><b>Suspects again.</b> Cards you already answered
+      in the suspects deck, dealt a second time without your first answer:
+      half drawn at random, half where the model is least sure. Answer as if
+      new. <kbd>n</kbd> records a reject and moves nothing - this deck
+      measures how often a person agrees with themselves, which is the
+      ceiling every suspects model is chasing.</p>''' if mode == "again" else ''}
+      <summary>how this queue is scored</summary>
+      {'''<p class="hint"><b>Like a reject?</b> Every card is an image
+      <code>pad reject-like</code> ranked close to one a person already threw
+      away, closest first, with that reject shown beside it. <kbd>y</kbd>,
+      <kbd>enter</kbd> or a swipe right keeps it; <kbd>n</kbd> or a swipe left
+      moves it to <code>rejects</code>, and <kbd>u</kbd> puts the last one
+      back. Both answers are kept, so the table reads what fraction of the top
+      25, 50 and 100 were junk - the precision of the ranking, which is the
+      whole question.</p>''' if mode == "rejectlike" else ''}
+      {'''<p class="hint"><b>Reject suspects.</b> Each round fits a model on
+      every answer so far and deals bands where it thinks the reject and train
+      tiers end, a sample of each tier and a few random images - shuffled, and
+      not told which. Would you reject it?
+      <kbd>y</kbd> keeps, <kbd>n</kbd> rejects for real, <kbd>u</kbd> undoes.
+      When the deck is empty the next round is dealt by itself. A
+      <code>v&lt;N&gt;:top</code> row is that round's rule's precision; it
+      retires nothing by itself until it has cleared 0.95 twice.</p>''' if mode == "suspects" else ''}
+      <p class="hint">One image, one question, one answer &mdash;
+      <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
+      and left for no. The class question is answered by its chip
+      (<kbd>1</kbd>&hellip;<kbd>9</kbd>). Images come back later carrying a
+      different question, so every field fills in without any card asking for
+      more than one decision. An image whose every caption you rejected comes
+      back once more asking you to type what it is &mdash; nothing else on it
+      says, and that typed line is what a future captioner is scored
+      against.</p>
+      <p class="hint">{('The deck asks <b>' + e(live) + '</b> and nothing else.'
+                        if live else 'The deck asks whichever of the four this'
+                        ' image is missing, one question a card.')}
+      Ahead of it comes the worklist at <code>{e(WORKLIST)}</code> if that file
+      exists &mdash; one <code>&lt;image id&gt;&#9;&lt;attribute&gt;</code> per
+      line, asked in that order, before anything is drawn. An entry disappears
+      once it has an answer, so a finished list is an empty override and
+      nothing has to tidy it up.</p>
+      <p class="hint">The class is a label, never a filter: a photograph here
+      becomes a labelled photograph, not a deleted one, and <code>attrs</code>
+      is handed the answer instead of guessing it. A tag question is per-tag
+      precision, which nothing else measures.</p>
+      <p class="hint">Verdicts are per caption, so a captioner's accuracy here
+      is measured directly instead of through <code>subject_hit</code>'s word
+      match, and caption length cannot buy it a point.</p>
+      <p class="hint">In the table, the bold figure after &plusmn; is the 95%
+      interval's half-width and <code>+n</code> is roughly how many more
+      verdicts <em>of that model</em> it takes to pull that interval in to
+      &plusmn;<b>{CI_TARGET}</b> &mdash; the width at which two captioners can
+      be told apart at all, since every difference this backlog argues about is
+      about the size of the interval today. An estimate: the width falls as
+      1/&radic;n at a fixed accuracy, and the accuracy is the thing being
+      measured. The interval is the exact binomial one rather than Wald, which
+      reports &plusmn;0.000 for a model that went 0 for 3 and made it the
+      best-measured row on the page.</p>
+    </details>
+    <table id="tally" class="tbl"></table>
+  </div>
+</div>
+<script>const MEDIA = {media};
+const MEANS = {means};
+const ASKED = {asked};
+const KEYS = {keys};
+// the *effective* override, not what the url asked for: `label_focus` has
+// already dropped it if its target is met, so the page never decides that twice
+let FOCUS = {json.dumps(live)};
+const UNTIL = {json.dumps(until)};
+</script><script src="/static/label.js"></script>"""
+    args = {"q": [mode]} | ({"focus": [live], "until": [until]} if live else {})
+    return shell("pad label", here, body, args, cls="label")

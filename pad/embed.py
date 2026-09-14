@@ -73,6 +73,29 @@ def _load(kind):
     return _loaded[kind]
 
 
+def free_vram():
+    """Drop our own torch weights before handing the card to llama.cpp.
+
+    The caching allocator returns to the pool on empty_cache(), but the loaded
+    model itself does not: embed-text left 3.9GB of Qwen3-Embedding resident,
+    llama-server needs the card to itself for the LLM stages' model at -ngl 99
+    (`qwen-daily` then, `qwen3-vl` since § 14g), and every focus row came back
+    500 "upstream command exited prematurely" for two hours.
+
+    Here and not in pipeline.py, where it was: `neighbors.run` has to call it
+    between its own matmul and the first `ask()`, and a stage module importing
+    the scheduler is the one edge in the module graph that points backwards
+    (docs/architecture.md § 2). It is the weights this module loads.
+    """
+    import gc
+
+    from . import caption
+    caption._loaded.clear()
+    _loaded.clear()
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
 def _norm(x):
     x = getattr(x, "pooler_output", x)  # transformers 5 wraps features in an output object
     return (x / x.norm(dim=-1, keepdim=True)).float().cpu().numpy()

@@ -100,7 +100,9 @@ CREATE INDEX IF NOT EXISTS idx_sheet_of ON images(json_extract(meta,'$.sheet_of'
 -- they shrink towards empty as the backlog clears, so "is there work left"
 -- stops being a 400k-row scan and becomes a lookup on a near-empty index.
 CREATE INDEX IF NOT EXISTS idx_unclean ON images(id) WHERE clean_path IS NULL;
-CREATE INDEX IF NOT EXISTS idx_unfaceted ON images(id) WHERE style IS NULL;
+-- `idx_unfaceted` was here, on `style IS NULL`. It is in DROPPED below: the
+-- facet half of `attrs` has been paused since § 12d, so that predicate is true
+-- of all but 3,209 rows and the "partial" index was the whole table.
 
 -- one row per (image, captioner): the ensemble keeps every opinion
 CREATE TABLE IF NOT EXISTS captions (
@@ -417,12 +419,23 @@ ADDED_COLUMNS = (("stats", "noise REAL"),
                  ("images", "characters TEXT"), ("images", "items TEXT"),
                  ("images", "scenery TEXT"))
 
+# DDL to remove from a store that already has it. `CREATE ... IF NOT EXISTS` has
+# no inverse, so deleting a statement from SCHEMA above leaves it in place on
+# every existing file forever; naming it here is what makes a removal reach one.
+# Each runs inside `pad migrate` and must be idempotent (`IF EXISTS`).
+DROPPED = (
+    # true of all but 3,209 rows once the facet half of `attrs` was paused, so
+    # it indexed the whole of `images` under the name of a pending set nothing
+    # reads any more (TODO entry 41, 2026-09-14)
+    "DROP INDEX IF EXISTS idx_unfaceted",
+)
+
 # Whatever the DDL in this file currently says, as one number. Editing SCHEMA,
 # VIEWS or ADDED_COLUMNS changes it, which is what makes the migration run
 # again; nothing has to be bumped by hand. Masked to fit sqlite's signed 32-bit
 # user_version.
 SCHEMA_VERSION = zlib.crc32(
-    (SCHEMA + VIEWS + repr(ADDED_COLUMNS)).encode()) & 0x7FFFFFFF
+    (SCHEMA + VIEWS + repr(ADDED_COLUMNS) + repr(DROPPED)).encode()) & 0x7FFFFFFF
 
 _schema_done = set()
 
@@ -505,6 +518,8 @@ def connect(path=DB_PATH, migrate=False):
                    " WHERE shape_sha IS NULL")
         db.execute("CREATE INDEX IF NOT EXISTS idx_unfocused ON images(id)"
                    " WHERE artist_text IS NULL")
+        for stmt in DROPPED:        # last: a drop must not race a create above
+            db.execute(stmt)
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         db.commit()
     _schema_done.add(path)

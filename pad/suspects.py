@@ -780,6 +780,39 @@ def again_tally(db):
         " WHERE p.attr = ?2", (ATTR, AGAIN)).fetchall())
 
 
+def open_round(models_dir, lock_path, pending, models):
+    """(lockfile, next round name, rounds so far) for a round loop, or None.
+
+    The shell `suspects.next_round` and `medium.next_round` both need, and the
+    third one entry 51's harness would be. It is here rather than in a module
+    of its own because `medium` already reaches into this one for `_pick`,
+    `_insert`, `_families`, `fetch` and `_booster`.
+
+    The caller keeps the lock for the whole round (`with lock:`), which is the
+    point of handing it back: a deal that takes minutes must not let a second
+    `/label` request start another one.
+
+    **The name is one past the highest, never a count.** v21 and v22 were
+    renamed `.crashed` after their deals failed, `models()` stopped seeing
+    them, and four rounds in a row came out as `v23`, each overwriting the last
+    one's frozen model (2026-09-12).
+    """
+    models_dir.mkdir(exist_ok=True)
+    lock = open(lock_path, "w")     # noqa: SIM115 - the caller closes it
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        print("a round is already being drawn")
+        return None
+    if n := pending():
+        lock.close()
+        print(f"{n} cards still unanswered")
+        return None
+    done = models()
+    return lock, f"v{int(done[-1][1:]) + 1 if done else 1}", done
+
+
 def models():
     """Round names in order: v1, v2, ..."""
     return sorted((p.stem for p in MODELS.glob("v*.json")), key=lambda s: int(s[1:]))
@@ -835,28 +868,37 @@ def score_all(db, m, ids, z, names, cos, mask, chunk=20_000):
     pos = np.argsort(ids[rows])
     for k in range(0, len(pos), chunk):
         want = {int(ids[rows[q]]): q for q in pos[k:k + chunk]}
-        lo, hi = min(want), max(want)
-        # Dense in id space, and the cutoff is measured rather than guessed: the
-        # range scan reads the whole span at ~100,000 rows/s (109,497 in 1.10s)
-        # while the IN form manages ~870 ids/s (20,000 in 22.93s), so the scan
-        # wins until the span is ~115x the chunk. 40x keeps that with margin.
-        # A first attempt used 4x and gave most of the win away - corpus chunks
-        # span 23,000-109,000 ids for 20,000 rows, because the early id range is
-        # heavily retired, and all three measured 20.9-23.8x in the scan's
-        # favour. The guard is for the scattered caller, where 5,000 random ids
-        # span the whole 3.1M table (620x) and the scan loses 39.1s to 7.1s.
-        if hi - lo < 40 * len(want):
-            got = [(want[i], np.frombuffer(e, np.float32)) for i, e in db.execute(
-                "SELECT image_id, embedding FROM emb_image WHERE image_id BETWEEN ? AND ?"
-                " ORDER BY image_id", (lo, hi)) if i in want]
-        else:
-            got = [(want[i], v) for i, v in vectors(db, list(want)).items()]
+        got = [(want[i], v) for i, v in fetch(db, want).items()]
         if got:
             q = np.array([a for a, _ in got])
             s[rows[q]] = part(q, np.stack([v for _, v in got]))
         print(f"\r  scored {min(k + chunk, len(pos)):,}/{len(pos):,}", end="", flush=True)
     print()
     return s
+
+
+def fetch(db, ids):
+    """{image_id: vector} for one chunk of ids, by whichever query suits its spread.
+
+    Dense in id space, and the cutoff is measured rather than guessed: the
+    range scan reads the whole span at ~100,000 rows/s (109,497 in 1.10s)
+    while the IN form manages ~870 ids/s (20,000 in 22.93s), so the scan
+    wins until the span is ~115x the chunk. 40x keeps that with margin.
+    A first attempt used 4x and gave most of the win away - corpus chunks
+    span 23,000-109,000 ids for 20,000 rows, because the early id range is
+    heavily retired, and all three measured 20.9-23.8x in the scan's
+    favour. The guard is for the scattered caller, where 5,000 random ids
+    span the whole 3.1M table (620x) and the scan loses 39.1s to 7.1s.
+    """
+    want = set(map(int, ids))
+    if not want:
+        return {}
+    lo, hi = min(want), max(want)
+    if hi - lo < 40 * len(want):
+        return {i: np.frombuffer(e, np.float32) for i, e in db.execute(
+            "SELECT image_id, embedding FROM emb_image WHERE image_id BETWEEN ? AND ?"
+            " ORDER BY image_id", (lo, hi)) if i in want}
+    return vectors(db, list(want))
 
 
 def fire_mask(db, name, ids, z, names, raw, cos, ok):
@@ -891,17 +933,11 @@ def next_round(db):
     """Fit, freeze as the next v<N>, and deal its deck. Returns (name, cards),
     or None when a round is already running or cards are still unanswered -
     so the label page can ask for one every time its deck is empty."""
-    MODELS.mkdir(exist_ok=True)
-    with open(LOCK, "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("a round is already being drawn")
-            return None
-        if n := pending(db):
-            print(f"{n} cards still unanswered")
-            return None
-        done = models()
+    got = open_round(MODELS, LOCK, lambda: pending(db), models)
+    if not got:
+        return None
+    lock, name, done = got
+    with lock:
         rows = tally(db)
         first = {s: lo for s, _, _, lo, _ in rows}
         if done and first.get(f"{done[-1]}:top", 0) >= BAR:
@@ -910,11 +946,6 @@ def next_round(db):
 
         m, auc = fit(db)
         below, _, y = m.pop("cal")
-        # One past the highest, not a count: v21 and v22 were renamed `.crashed`
-        # after their deals failed, `models()` stopped seeing them, and four
-        # rounds in a row came out as `v23` - each overwriting the last one's
-        # frozen model (2026-09-12).
-        name = f"v{int(done[-1][1:]) + 1 if done else 1}"
         print(f"{name}: fitted on {m['n']} cards ({m['rejected']:.0f} rejected), "
               f"held-out AUC {auc:.3f}", flush=True)
         ids, z, names, raw, near, ok = _features(db, freeze(db))

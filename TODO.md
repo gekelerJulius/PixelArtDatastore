@@ -25,7 +25,7 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-09-12)
+## Where this stands (2026-09-14)
 
 * **The suspects loop is parked at v36** (2026-09-14, § 14dc). Of the 663,428
   images it scored:
@@ -35,9 +35,14 @@ The split is a projection of the one ordering, not a second ranking.
   516,479 more were retired as v31's reject tier, and 40/40 of them were
   re-read as bad. Pushing the train tier to its 591,628 ceiling adds at most
   2%, so entry 46 waits behind entry 50, which gives the tier its first reader.
-* **The corpus is 1,234,215** (15:47). Entry 16's restore brought back 277,508
-  images, and since then every proved copy has been retired, whether it was
-  restored or already there (§ 14ci, § 14cj). What still pends is `./status.py`.
+* **The corpus is 689,529 live and 1,363,600 in `rejects`** (2026-09-14), the
+  first time the retired half is the larger one - v31's reject tier took
+  516,294 with it and a reject takes its recolours (652,403 rows carry one).
+  Entry 16's restore had brought back 277,508, and since then every proved copy
+  has been retired, whether it was restored or already there (§ 14ci, § 14cj).
+  Nothing was deleted to get here, so `pad restore --reason` still inverts any
+  of it. The per-source breakdown is docs/dataset.md § Scale; what still pends
+  is `./status.py`.
 * **A duplicate is worked last, never retired on a cutoff.** 96,084 suspects
   sort last in `dupes.last()` after the veto re-scored every edge. `--apply`
   retires only equal bytes, or equal cleaned pixels whose original files decode
@@ -62,6 +67,13 @@ The split is a projection of the one ordering, not a second ranking.
   subjects plus ~50 verdicts per captioner.
 * **The measurement log is split by question** into `docs/measured/`, with an
   index that marks every correction.
+* **Three stages became two** (2026-09-14). `dither` + `aa` are one `pixels`
+  stage off one decode, 1.35x for identical answers (§ 14dd); `notpix` is
+  folded into `medium`, which computed its score as a by-product all along
+  (§ 14de) - and that merge found `stats.notpix` stale on 28.5% of rows since
+  the § 14l re-embed, now repaired. `emb_naflex` (5.5 GB) and `idx_unfaceted`
+  are dropped, and `browse.py` is five modules with its javascript in
+  `pad/static/`.
 
 **The method lessons, one line each** (each cost a wrong conclusion or a
 booked pass):
@@ -78,6 +90,9 @@ booked pass):
   pairs became 54 and "clears chance" became "clears the majority" (§ 14cg).
 * A filter on a column an audit wrote is only as complete as the audit; where
   a proof is cheap, filter on the proof (§ 14ci).
+* A pending set over the columns a stage *writes* is only resumable while its
+  *inputs* are immutable: the re-embed left `stats.notpix` wrong on 28.5% of
+  rows and unable to re-pend (§ 14de).
 * Read the row before pricing a probabilistic join. The snapshot had held the
   path since the day it was written, and a 70.5% fingerprint was specified,
   measured and nearly booked around a field nobody re-read (§ 14cp).
@@ -102,6 +117,61 @@ booked pass):
 * **Code ready** — partial: `score_all` scores a frozen round, and
   `retire_fires` has the list-then-apply shape. The listing is not written.
 * **Time** — an hour. No card.
+
+## 51. One model for every per-image judgement: the harness, on stored SigLIP2
+
+* **Status quo** — six per-image tasks, each a separate head. Scored against
+  what a person answered:
+
+  | task | labels | head today | score |
+  |---|---|---|---|
+  | reject | ~18.3k suspects cards | LightGBM over 21 z-scores, cosine and vector | AUC 0.994 on the test deck (§ 14cw) |
+  | pixel art | 5,645 | `medium.py`, LightGBM | AUC 0.987 |
+  | kind | 497 | `medium.py`, logistic | balanced accuracy 0.729 (§ 4g) |
+  | outline | 226 | NaFlex probe | 0.791 |
+  | viewpoint | 333, 35 of them `perspective` | probe | +0.021 over its baseline, not shipped (§ 14ak) |
+  | dither | 890 | `stats.dither` | 0.761 |
+  | edges | 571 | per-source rules | 0.44 in r/PixelArt against a 0.568 majority |
+
+  No head reads another task's labels, except `medium` taking suspects keeps
+  and `p`.
+* **Improvement** — the owner's idea (2026-09-14). One model with an output per
+  task might gain from correlations between labels: a `p` keep is a
+  not-pixel-art kind, and 3D renders are `perspective`. Excluded on purpose:
+  - arithmetic, which is exact (pixel_scale, colours, aa, noise);
+  - relations between two images (pairs, dupes);
+  - verdicts on a caption rather than the image;
+  - the sheet cut, which is geometry, and has 260 of 262 answers "sheet".
+
+  Two heads over the same stored features (SigLIP2 vector, the suspects
+  scalars, medium's 122 prompt cosines):
+  - (a) per-task LightGBM with the other tasks' out-of-fold predictions stacked
+    in;
+  - (b) a shared MLP trunk with one output per task and a loss masked where a
+    task has no label.
+
+  Each head is scored per task against today's head, paired, with a 95%
+  interval, on today's protocol for that task:
+  - reject: `probes/suspects_search.py`'s folds, 3 seeds, near-copies of the
+    test side removed; AUC and log loss. The test deck is spent (§ 14cw), so
+    none is re-quoted.
+  - medium: family folds (`probes/medium_features.py`).
+  - SEEN: `facets._fit`'s variant-grouped folds, strict and lenient
+    (`facets.agree`).
+
+  Also report the corpus scoring rate and each task's label count, since some
+  may need more cards (the owner expects it). **Adoption is the owner's call
+  per task once results exist.** A clear gain on one task or on efficiency is
+  enough; a task that gets worse keeps its current head. This arm is also the
+  baseline entry 52 is read against.
+* **Code ready** — partial:
+  - fold, interval and near-copy code in `probes/suspects_search.py` and
+    `probes/medium_features.py`;
+  - labels in `suspects._training`, `medium.labels` and `attributes`.
+
+  Not written: one loader joining those per image with a missing-label mask,
+  the stacked arm, and the MLP.
+* **Time** — about a day. Minutes of CPU or card: every input is stored.
 
 ## 48. Does a tier wipe out a style? Clusters that empty out
 
@@ -359,10 +429,10 @@ embedding at any n (§ 14bk) and is entry 39's.
 * **Time** — 2 to 3 days, as one cutover window with the pipeline stopped and
   `./backup-db.sh` first; additive would leave both shapes alive.
 
-In the same window, because they need the same lock: drop `idx_unfaceted`
-(its `style IS NULL` predicate is now true of all but 3,209 rows), and add an
-ANN index if `/similar` is ever wanted interactively (brute force is ~14s idle,
-280s with both lanes up). Do **not** tall-ify `stats`' twelve measurement axes:
+In the same window, because it needs the same lock: an ANN index if `/similar`
+is ever wanted interactively (brute force is ~14s idle, 280s with both lanes
+up). `idx_unfaceted` is already gone (2026-09-14, via the new `db.DROPPED`) and
+so is `emb_naflex`, 5.5 GB for a stage retired five days earlier. Do **not** tall-ify `stats`' twelve measurement axes:
 the robust z-scores read them as one vector.
 
 ## 30. The attribute answer key, and the instruments to score against it
@@ -413,23 +483,25 @@ nothing on sprites (§ 14n, § 14p, § 14cd). SAM3.1 is unmeasured: it needs a
 hand-written key map, and the run that seemed to score it scored random
 weights.
 
-## 13. `notpix` names a class, and nothing is retired for it
+## 13. Medium tags: the starved kinds, by the medium deck
 
-* **Status quo** — `FLOOR` (+0.049) catches 17% of real negatives; about
-  15,000 photographs, renders and UI grabs sit in `reddit:PixelArt` alone
-  (§ 4e). 370 `is_pixel_art` verdicts exist.
-* **Improvement** — the column becomes a label: `/label?q=notpix` asks what the
-  worst-scoring images *are* and writes `images.human_medium`, which `attrs`
-  reads as fact. Yardstick: precision of the ranking at each candidate cutoff,
-  printed live by `notpix.precision`.
-* **Code ready** — yes for the queue; not written: the wider `NOT_PIXEL` list
-  the scrape exposed, re-scored on § 4e's yardstick (one CPU pass over stored
-  vectors).
-* **Time** — a person, then an hour.
+* **Status quo** — `pad/medium.py` (2026-09-14): P(pixel art) at 0.948 on
+  r/PixelArt held out against notpix's 0.828 (§ 4f), and a kind head at 0.632
+  balanced accuracy over seven kinds - 3d render 112/118 and UI/text 107/114,
+  but digital painting 3/10, screenshot 0/5, vector 4/7.
+* **Improvement** — every kind to 100 answers, which is what the deck's kind
+  strata deal toward. Yardstick: per-kind recall under family folds
+  (`pad medium --fit`) and the round's top kind against the answers on
+  `:random` cards (`medium.tally`). A kind under `MIN_KIND` has no column and
+  nothing finds it - the zero-shot cosine to its MEDIA name is the fallback if
+  one stalls.
+* **Code ready** — yes: `/label?q=medium` deals its own rounds, and `p` in the
+  suspects decks now takes a kind chip.
+* **Time** — a person: ~340 cards a round, a few minutes of CPU between them.
 
 Decided 2026-09-03: a photograph in a pixel art corpus is a labelled
-photograph. The prompt list stays open-set - a probe trained on three
-subreddits loses when a whole class is held out (§ 4e).
+photograph. Decided 2026-09-14: one medium per image, from `attrs.MEDIA`
+unchanged, so the ~690 older `human_medium` answers stay training data.
 
 ## 14. The ruler is the limiting instrument, not the models
 
@@ -470,6 +542,49 @@ subreddits loses when a whole class is held out (§ 4e).
 * **Time** — labelling only, about two rounds (~1,100 cards). No card.
 
 # Needs the GPU
+
+## 52. The same model on pixels: a very small DINOv3, frozen and LoRA, at 384 without downscaling
+
+* **Status quo** — every head reads SigLIP2 at 384, so a large image is
+  downscaled before any head sees it. Pixel-level tasks score worst: edges
+  0.44, dither 0.761. Two image-side attempts found nothing on reject:
+  - frozen DINOv3-L added nothing: 0.955 against 0.953, interval about ±0.011
+    (§ 14cu);
+  - a LoRA on SigLIP2 lost: −0.012 [−0.027, +0.002] after memorising 10k cards
+    (§ 14cv).
+
+  Neither was tried at native pixel scale or on any other task.
+* **Improvement** — the owner's design (2026-09-14): entry 51's tasks and both
+  heads, on two more representations.
+  - **Model:** the smallest DINOv3, `facebook/dinov3-vits16-pretrain-lvd1689m`
+    (21M). `dinov3-convnext-tiny-pretrain-lvd1689m` (29M) is the alternative
+    if ViT-S loses.
+  - **Input:** a fixed 384x384 from the cleaned file. A side over 384 is
+    **centre-cropped, never downscaled**, so pixels stay pixels. A smaller
+    image is upscaled nearest-neighbour as `embed._open` does, then padded.
+    Known cost: a crop can miss the subject of a large sheet or scene, so
+    report per task how many labels are cropped.
+  - **Arms:** (1) frozen features; (2) a LoRA with one output per task, as in
+    `probes/suspects_finetune.py`.
+
+  At 21M a fold is cheap enough to fix § 14cv's flaw: vectors for the stacked
+  LightGBM's training side come from out-of-fold fine-tunes, not from the tower
+  that memorised them. Same yardsticks and adoption as entry 51, read against
+  its stored-SigLIP2 arm. Efficiency is scored too:
+  - the corpus img/s beside `nvidia-smi` (CLAUDE.md);
+  - that a fine-tuned tower means re-embedding the corpus per retrain, while
+    both round loops refit a head in ~24s. So a win ships as a frozen snapshot
+    between rounds.
+* **Code ready** — partial:
+  - the LoRA loop and card-file loader (`probes/suspects_finetune.py`);
+  - the registry shape (`embed.IMAGE_MODELS` has `dinov3` L);
+  - every labelled card has a cleaned file (11,459 of 11,459, `suspects.orphans`).
+
+  Not written: the crop preprocessing, the multi-task loss, and the ViT-S
+  registry entry.
+* **Time** — after 51's harness. Unmeasured: time one epoch on 1,000 cards
+  first. With the pipeline stopped (`./gpu-job.sh`), the ~25k labelled files
+  are minutes frozen and likely under an hour per LoRA fold at 21M.
 
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 
@@ -612,3 +727,6 @@ subreddits loses when a whole class is held out (§ 4e).
 | 45 | Take the combined rule's round loop to certification | § 14cs-§ 14dc — v31 certified on two looks, 516,479 retired |
 | 47 | How often does a person agree with their own answer? | § 14cw, § 14cx — stricter over time; re-asks feed a soft label |
 | 49 | Fine-tune an image model for the suspects head | § 14cv — the LoRA fine-tune of the tower loses |
+| 53 | `notpix` recomputes a column `medium` already has | § 14de — 1.2e-07 apart; the stage is retired and the stale column repaired |
+| 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
+| 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |

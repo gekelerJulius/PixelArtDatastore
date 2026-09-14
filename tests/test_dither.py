@@ -2,7 +2,7 @@
 import numpy as np
 from PIL import Image
 
-from pad import dither
+from pad import aa, dither, pixels
 
 
 def _png(tmp_path, a, name):
@@ -27,5 +27,5 @@ def test_a_far_checkerboard_is_a_tiled_floor_and_not_dithering():
 
 def test_failures_leave_the_pending_set(tmp_path):
     """A row that cannot be decoded must not starve every stage below it."""
-    assert dither._job((7, str(tmp_path / "nope.png"))) == (7, dither.FAILED)
+    assert pixels._job((7, str(tmp_path / "nope.png"))) == (7, dither.FAILED, aa.FAILED)
     assert dither.FAILED < 0        # and sorts below every real answer

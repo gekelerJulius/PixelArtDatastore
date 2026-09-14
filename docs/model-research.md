@@ -135,7 +135,7 @@ something.
    whether a winner can become a stage.
 3. **Licence.** Research-only weights cap what the corpus can ever be. Record
    it in the ledger even when benching anyway.
-4. **Cost per image, times the corpus** (1,234,215 on 2026-09-11). 0.145
+4. **Cost per image, times the corpus** (689,529 live on 2026-09-14). 0.145
    s/image is 50 hours; 4.65 s/image is 66 days. A rate is not a measurement without `nvidia-smi` beside it — the
    caption server sat at 85 img/min and 45% utilisation for two weeks and was
    200 img/min for a flag change (§ 14f).

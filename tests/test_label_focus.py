@@ -8,7 +8,7 @@ bug the override exists to fix, wearing the face of a working feature.
 """
 import pytest
 
-from pad import browse, facets
+from pad import browse, browse_label, facets
 
 
 def test_focus_is_validated_by_name():
@@ -29,7 +29,7 @@ def test_until_needs_a_value_this_attribute_has():
 
 
 def test_focus_lapses_when_its_target_is_met(monkeypatch):
-    monkeypatch.setattr(browse, "q", lambda *a, **k: [(7,)])
+    monkeypatch.setattr(browse_label, "q", lambda *a, **k: [(7,)])
     assert browse.label_focus("edges", "anti-aliased:7")[0] is None
     assert browse.label_focus("edges", "anti-aliased:8")[0] == "edges"
     assert browse.label_focus("edges", "")[0] == "edges"
@@ -39,14 +39,14 @@ def test_worklist_is_parsed_and_bad_lines_are_skipped(tmp, monkeypatch):
     f = tmp / "worklist.tsv"
     f.write_text("# a comment\n\n7\tedges\n7\tviewpoint\n"
                  "8 dither\n9\tnot_an_attribute\nnope\tedges\n")
-    monkeypatch.setattr(browse, "WORKLIST", f)
-    browse._worklist.cache_clear()
+    monkeypatch.setattr(browse_label, "WORKLIST", f)
+    browse_label._worklist.cache_clear()
     assert browse.worklist() == {7: ["edges", "viewpoint"], 8: ["dither"]}
     # an edit is picked up mid-session: the file is written by whatever built
     # the list, and a deck open for hours must not serve yesterday's
     f.write_text("11\tedges\n")
     assert browse.worklist() == {11: ["edges"]}
-    monkeypatch.setattr(browse, "WORKLIST", tmp / "gone.tsv")
+    monkeypatch.setattr(browse_label, "WORKLIST", tmp / "gone.tsv")
     assert browse.worklist() == {}
 
 
@@ -56,8 +56,8 @@ def test_worklist_drops_ids_that_are_not_live(db, tmp, monkeypatch):
     # nothing to say why. 6 of the first list were rejects.
     f = tmp / "worklist.tsv"
     f.write_text("999999999\tedges\n")
-    monkeypatch.setattr(browse, "WORKLIST", f)
-    browse._worklist.cache_clear()
+    monkeypatch.setattr(browse_label, "WORKLIST", f)
+    browse_label._worklist.cache_clear()
     assert browse.worklist_head() == []
 
 
@@ -79,8 +79,8 @@ def test_worklist_leads_the_deck_and_names_the_question(db, tmp, monkeypatch):
         pytest.skip("every image has a dither answer")
     f = tmp / "worklist.tsv"
     f.write_text(f"{row[0]}\tdither\n")
-    monkeypatch.setattr(browse, "WORKLIST", f)
-    browse._worklist.cache_clear()
+    monkeypatch.setattr(browse_label, "WORKLIST", f)
+    browse_label._worklist.cache_clear()
     browse.label_queue.cache_clear()
     ids = browse.label_queue("attrs")
     assert ids[0] == row[0]

@@ -2,7 +2,7 @@
 import numpy as np
 from PIL import Image
 
-from pad import aa, dither
+from pad import aa, dither, pixels
 
 
 def _png(tmp, arr, name):
@@ -43,5 +43,5 @@ def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
 
 
 def test_a_failed_decode_leaves_the_pending_set(tmp_path):
-    assert aa._job((7, str(tmp_path / "nope.png"))) == (7, aa.FAILED)
+    assert pixels._job((7, str(tmp_path / "nope.png"))) == (7, dither.FAILED, aa.FAILED)
     assert aa.FAILED < 0        # and sorts below every real answer

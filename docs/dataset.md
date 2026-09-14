@@ -96,14 +96,29 @@ AUC 0.978 on pixelgpt, 0.925 on knownworld); a floor under any `notpix` rule
 captions, `merged` included; and embedder selection on more than one set. Not
 yet used: knownworld's `_b` / `_03` suffixes as labelled variant pairs.
 
-## Scale, 2026-09-11
+## Scale, 2026-09-14
 
-**1,234,215 images**: `hf:opengameart` 601,766, `reddit:PixelArt` 257,328,
-`hf:lpc-4view` 249,182 (56,590 until `groups.SOURCE_GRIDS` cut 48,032 packed
-turnarounds into cells, § 14ag), `reddit:IndieDev` 42,609,
-`reddit:gamedevscreens` 22,598. **627,273 in `rejects`**: 384,008 proved copies
-(§ 14cj),
-166,361 cells of sheets re-cut or unsplit, 38,343 too small, 19,160 by source,
-14,524 blank, 2,034 placeholders, 1,709 inverted exports. Licences are per
-source and several are unknown — [sources.md](sources.md) before
-redistributing anything.
+**689,529 live images**: `reddit:PixelArt` 251,248, `hf:lpc-4view` 250,811
+(56,590 until `groups.SOURCE_GRIDS` cut 48,032 packed turnarounds into cells,
+§ 14ag), `hf:opengameart` 71,969, `reddit:IndieDev` 42,172,
+`reddit:gamedevscreens` 22,366, `freepixel` 15,076, `pixelgpt` 12,892, then a
+tail of eleven under 7,000.
+
+**1,363,600 in `rejects`**, which is now the larger half and is the point of
+the table: nothing was deleted to get here. 652,403 recolours and 384,008
+proved copies (§ 14cj) - retired as members of a family, never on a cosine
+(§ 14by) - 527,102 by a certified suspects rule (516,294 of them v31's reject
+tier, § 14dc; the recolour rows overlap this count, since a reject takes its
+family with it), 166,361 cells of sheets re-cut or unsplit, 38,343 too small,
+25,241 blank, 19,160 by source, 16,884 by hand, 2,034 placeholders, 1,709
+inverted exports. `hf:opengameart` shrank from 601,766 that way and is the
+slice to read § 14cj and § 14dc against.
+
+`library.db` is 39 GB, dominated by three vec0 tables (`emb_text` and
+`emb_image` ~7 GB each, `emb_retired` 3.3 GB and growing with every retire by
+design, § 14cp) and by `rejects` at 6.8 GB. `emb_naflex` was a fourth at 5.5 GB
+and was dropped on 2026-09-14, its stage having been retired on 2026-09-09 with
+no consumer.
+
+Licences are per source and several are unknown — [sources.md](sources.md)
+before redistributing anything.

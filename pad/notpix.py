@@ -11,11 +11,13 @@ a smooth digital painting than like a sprite. It is a ranking, not a verdict,
 and nothing is retired for it: `/label?q=notpix` asks a person what each image
 at the top *is* and writes `images.human_medium` (TODO entry 13).
 
-Deliberately not a classifier, and now measured rather than assumed: three
-subreddits were scraped as honest negatives and a logistic probe over the same
-vectors *loses* to this prompt list on half of them when the whole class is
-held out (docs/measured/embedder.md § 4e). Fifteen enumerated negatives stay open-set;
-a probe trained on three sources knows three. Zero-shot AUC 0.92-0.95 per class.
+Not a classifier itself. § 4e kept it zero-shot because a probe trained on three
+scraped subreddits lost to this prompt list on two of four held-out classes.
+Once a person had labelled negatives across every source, a head over *these
+prompts'* cosines plus the vector beat it with whole sources held out -
+r/PixelArt 0.828 -> 0.948 (§ 4f) - and that head is `pad/medium.py`, which
+also names the kind. This column stays for the readers written against its
+scale, and its prompt lists are the medium head's first 24 features.
 """
 import numpy as np
 

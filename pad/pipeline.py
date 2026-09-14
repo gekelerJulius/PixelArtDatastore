@@ -127,26 +127,15 @@ def _stats(db, n):
     return sum(1 for _ in outliers.run(db, limit=n))
 
 
-def dither_pending():
-    """dither.PENDING - see neighbours_pending() below."""
-    from .dither import PENDING
+def pixels_pending():
+    """pixels.PENDING - see neighbours_pending() below."""
+    from .pixels import PENDING
     return PENDING
 
 
-def _dither(db, n):
-    from . import dither
-    return sum(1 for _ in dither.run(db, limit=n))
-
-
-def aa_pending():
-    """aa.PENDING - see neighbours_pending() below."""
-    from .aa import PENDING
-    return PENDING
-
-
-def _aa(db, n):
-    from . import aa
-    return sum(1 for _ in aa.run(db, limit=n))
+def _pixels(db, n):
+    from . import pixels
+    return sum(1 for _ in pixels.run(db, limit=n))
 
 
 def _sign(db, n):
@@ -173,9 +162,9 @@ def _embed(kind):
     return run
 
 
-def _notpix(db, n):
-    from . import notpix
-    return max((done for done, _ in notpix.run(db, limit=n)), default=0)
+def _medium(db, n):
+    from . import medium
+    return max((done for done, _ in medium.run(db, limit=n)), default=0)
 
 
 # an image whose source gave it a title already has the one description that
@@ -214,23 +203,6 @@ def _align(db, n):
     # limit=256 was the only reason it never materialised.
     return max((done for done, _ in align.run(db, limit=n * 8, batch=512)),
                default=0)
-
-
-def _free_vram():
-    """Drop our own torch weights before handing the card to llama.cpp.
-
-    The caching allocator returns to the pool on empty_cache(), but the loaded
-    model itself does not: embed-text left 3.9GB of Qwen3-Embedding resident,
-    llama-server needs the card to itself for the LLM stages' model at -ngl 99
-    (`qwen-daily` then, `qwen3-vl` since § 14g), and every focus row came back
-    500 "upstream command exited prematurely" for two hours.
-    """
-    from . import caption, embed
-    caption._loaded.clear()
-    embed._loaded.clear()
-    import gc, torch
-    gc.collect()
-    torch.cuda.empty_cache()
 
 
 # True while llama-swap holds the ~9GB qwen3-vl the LLM stages share. They no
@@ -299,8 +271,8 @@ FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
 
 
 def _focus(db, n):
-    from . import attrs
-    _free_vram()
+    from . import attrs, embed
+    embed.free_vram()
     global _llm_resident
     _llm_resident = True
     return _drain(attrs.focus(db, limit=n, where=FOCUS_READY))
@@ -319,8 +291,8 @@ def _neighbours(db, n):
 
 
 def _attrs(db, n):
-    from . import attrs
-    _free_vram()
+    from . import attrs, embed
+    embed.free_vram()
     global _llm_resident
     _llm_resident = True
     return _drain(attrs.run(db, limit=n, unload_after=False))
@@ -346,16 +318,13 @@ STAGES = [
     # manual `pad variants` pass because the scraper keeps arriving - a family
     # found once a quarter is a family that has already been paid for twice.
     ("sign", CPU, variants.PENDING, _sign),
-    # 8.6ms an image (116/s, one decode and one numpy pass), so it sits with the
-    # other cheap CPU work. It is a stage rather than a one-off pass because the
-    # deck it orders (`/label?q=dither`) has to keep working as the scraper
-    # arrives - an unscored row is invisible to the sub-deck, not merely late.
-    ("dither", CPU, dither_pending(), _dither),
-    # 9.6ms an image, and the same argument as `dither` above: it orders
-    # `/label?q=edges`, so an unscored row is invisible to that deck rather
-    # than late. Read small (aa.MAX_SIDE), so a sheet costs no more than a
-    # sprite.
-    ("aa", CPU, aa_pending(), _aa),
+    # 18.2ms an image as two stages, 13.2ms as one (probes/pixels_decode.py):
+    # `dither` and `aa` are opposite questions about the same pixels and the
+    # decode was being paid twice. It is a stage rather than a one-off pass
+    # because the two decks it orders (`/label?q=dither`, `/label?q=edges`)
+    # have to keep working as the scraper arrives - an unscored row is
+    # invisible to a sub-deck, not merely late.
+    ("pixels", CPU, pixels_pending(), _pixels),
     ("embed-image", GPU,
      "SELECT id FROM images WHERE clean_path IS NOT NULL"
      " AND id NOT IN (SELECT image_id FROM emb_image)",
@@ -377,22 +346,46 @@ STAGES = [
     # So it was a full second encoder pass over 1.18M images, ~5.3h and 5.4GB
     # of vec0, re-run in its entirety after every re-clean and re-split (entry
     # 34 re-pended 216,887 rows on it; entry 38 another 150,664), to serve one
-    # view that `emb_image` serves. The vectors already written are kept -
-    # nothing here deletes a measurement - and `--on emb_naflex` still answers
-    # for the rows that have one. `IMAGE_MODELS["naflex"]` stays, so a bench
-    # can still score it. Re-add this entry if a consumer appears.
-    # cheap: one text-tower load, then a dot product per image against vectors
-    # embed-image has already computed. Sits right behind it so a fresh scrape
-    # is ranked for not-pixel-art review as soon as it is embedded.
-    # `IN images` because `notpix.run` has it: 251 `emb_image` rows whose image
-    # is gone (ids 2678243-2678498, no `emb_retired` copy) pended here and ran
-    # 0 rows every 3s from 18:14 to 23:39 on 2026-09-12, while 310k caption
-    # rows waited below. Same 1.3s probe either way.
-    ("notpix", GPU,
+    # view that `emb_image` serves. The vectors it had already written were
+    # kept for five days and then dropped (the owner's call, 2026-09-14):
+    # 647,895 of them, 5.5 GB, 14% of library.db and of every nightly backup
+    # (the drop itself took 2.7s; the pages come back to the file, and the
+    # backup shrinks on its next `VACUUM INTO`), read by
+    # nothing, and `pad embed --on naflex` rebuilds them in ~6h if a consumer
+    # ever appears. `IMAGE_MODELS["naflex"]` stays, so a bench can still score
+    # the model. Re-add this entry if a consumer does appear.
+    # `notpix` was here, a GPU stage of its own, and it is retired into the one
+    # below it (TODO entry 53, 2026-09-14). `medium._x` builds `V @ PROMPTS.T`
+    # whose first 24 columns are notpix.PIXEL then notpix.NOT_PIXEL in order, so
+    # `medium.notpix_of` *is* `notpix.score_vectors` on the same vectors -
+    # `medium.evaluate` had been reading it off those columns to report the
+    # zero-shot baseline all along. Running it twice bought a second text-tower
+    # load and ~45 min of card a pass for the same number: `medium.notpix_of`
+    # against `notpix.score_vectors` loaded now is max 1.2e-07 over 3,000 rows,
+    # which is float32 epsilon (probes/notpix_merge.py, § 14de). `medium.score`
+    # writes `stats.notpix` now, the column keeps its own scale, and
+    # `pad notpix` stays for a store with no round.
+    #
+    # The same probe found the column *stale* on 28.5% of rows, by up to 0.064
+    # - more than `notpix.FLOOR` - because `emb_image` was re-embedded as one
+    # encoder (§ 14l) and nothing clears a column whose pending set is
+    # `notpix IS NULL`. Folding the write in here repairs it: a round rescores
+    # the whole corpus. `pad notpix --redo` is the same repair without one.
+    #
+    # The learned successor: the latest frozen round over vectors embed-image
+    # already wrote, no tower loaded. The EXISTS is what keeps a store with no
+    # round from pending rows its runner has nothing to score with - the stall
+    # the `IN images` comment below records, arriving by another door. `IN
+    # images` because `notpix.run` had it: 251 `emb_image` rows whose image was
+    # gone (ids 2678243-2678498, no `emb_retired` copy) pended and ran 0 rows
+    # every 3s from 18:14 to 23:39 on 2026-09-12, while 310k caption rows
+    # waited below.
+    ("medium", GPU,
      "SELECT image_id FROM emb_image WHERE image_id NOT IN"
-     " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)"
-     " AND image_id IN (SELECT id FROM images)",
-     _notpix),
+     " (SELECT image_id FROM image_probes WHERE attr = 'medium:pixel')"
+     " AND image_id IN (SELECT id FROM images)"
+     " AND EXISTS (SELECT 1 FROM image_probes WHERE attr = 'medium:pixel')",
+     _medium),
     ("caption-florence2", GPU,
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'florence2')",
@@ -479,7 +472,6 @@ def pending_iter(db):
     from .db import vec_table
 
     vec_table(db, "emb_image", 1152)   # the queries reference these
-    vec_table(db, "emb_naflex", 1152)
     vec_table(db, "emb_text", 1024)
     for name, _, sql, _ in STAGES:
         yield name, _count(db, sql)
@@ -526,7 +518,7 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
             pass
         # loaded weights stay resident here on purpose: this branch expects to
         # get the card back shortly. The LLM stages, which do not, call
-        # _free_vram() instead.
+        # embed.free_vram() instead.
         #
         # ...but those same stages must not be *blocked* here, because what is
         # holding the card is llama-swap holding the 9GB model they are about to
