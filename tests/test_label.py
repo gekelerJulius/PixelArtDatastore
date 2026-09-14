@@ -605,3 +605,26 @@ def test_the_medium_deck_writes_the_kind_and_a_p_press_can_carry_one(store, monk
     assert store.execute("SELECT human_medium FROM images WHERE id = 2").fetchone()[0] == "3d render"
     browse.label_undo(2, ["reject_suspect", "reject_suspect:notpix"], None)
     assert store.execute("SELECT human_medium FROM images WHERE id = 2").fetchone()[0] is None
+
+
+def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(store):
+    """Entry 12's chips reach below the stage's 0.35 cut. Answered as `tag:`
+    they would read as the shipped tags' precision; as `tagc:` they are only
+    this deck's, and the card leaves the queue once every sampled chip has one."""
+    import json
+    store.execute("INSERT INTO image_probes VALUES (1, 'tagconf:card', ?, 0.1, 'wd-tagger', 0)",
+                  (json.dumps({"tags": {"frog": 0.9, "hat": 0.1}}),))
+    store.execute("INSERT INTO image_probes VALUES (2, 'outline', 'outlined', 0.8, 'siglip2', 0)")
+    store.commit()
+    assert browse.label_queue("tagconf") == [1]
+    (it,) = browse.label_items(5, mode="tagconf")
+    assert it["tags"] == ["frog", "hat"] and it["props"] == []
+    browse.label_save({"id": 1, "mode": "tagconf", "tags": ["hat"], "badtags": ["hat"]})
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("tagconf") == [1]                  # one chip still unjudged
+    browse.label_save({"id": 1, "mode": "tagconf", "tags": ["frog"], "badtags": []})
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("tagconf") == []
+    got = dict(store.execute("SELECT model, ok FROM verdicts WHERE image_id = 1").fetchall())
+    assert got == {"tagc:hat": 0, "tagc:frog": 1}
+    assert bench.tag_precision(store)[0]["n"] == 0

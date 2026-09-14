@@ -535,13 +535,17 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 * **Status quo** — tags on every image at `thresh=0.35`, names only; on honest
   input it names the subject 0.140 [0.117, 0.164] and corroborates at 0.509
-  (§ 14j), and its confidence is a prior, not evidence (§ 14u).
-* **Improvement** — precision per confidence band against hand labels, or a
-  stated "there is no usable threshold". Settled already: `image_tags` must not
-  surface these as subject evidence; `bench.agreement` may count them.
-* **Code ready** — partial: the confidence column is not written.
-* **Time** — a column, a migration, ~6h of card to re-tag, and a measurement -
-  for one number, which is why it sits here.
+  (§ 14j), and its confidence is a prior, not evidence (§ 14u). **Measured per
+  band (§ 14dg):** 0.60-0.72 below the cut, 0.739 in [0.35, 0.50), 0.845
+  [0.805, 0.879] for everything kept today; no lower cut is usable.
+* **Improvement** — the one candidate left: a 0.50 cut, whose kept precision
+  0.877 [0.844, 0.908] reaches the 0.844 bar exactly, not over it. Yardstick
+  still unread: the share of shipped tags it drops, corpus-weighted.
+* **Code ready** — yes for the cut (`caption.tagger`'s `thresh`); the corpus
+  share needs the band counts of a re-scored sample, which `--draw` did not
+  keep. **Waiting on the owner's go** for any re-tag.
+* **Time** — ~6h of card to re-tag at a new cut; minutes to count the share on
+  the 3,000-image sample again.
 
 ## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
 

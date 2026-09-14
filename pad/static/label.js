@@ -18,6 +18,9 @@ const KINDS = () => MEDIA.filter(m => m !== 'pixel art');
 // 'notpix' is entry 13's review band. One view, because the keystrokes are
 // the same ones and the phone is the same phone.
 const QMODE = new URLSearchParams(location.search).get('q') || 'subject';
+// entry 12's deck answers the same chips under its own prefix: its tags reach
+// below the stage's cut and must not pool with the shipped tags' precision
+const TAGP = QMODE === 'tagconf' ? 'tagc:' : 'tag:';
 
 const $ = s => document.querySelector(s);
 // which file the deck shows. The stages all read the cleaned image, so that is
@@ -87,8 +90,8 @@ function questions(it) {
   // the tags deck asks tags and nothing else: it is a different draw from the
   // subject ruler (no three-caption requirement), so a caption verdict
   // collected here would not pool with it.
-  if (QMODE === 'tags')
-    return it.tags.filter(t => !('tag:' + t in a))
+  if (QMODE === 'tags' || QMODE === 'tagconf')
+    return it.tags.filter(t => !(TAGP + t in a))
              .map(t => ({ it: it, kind: 'tag', t: t }));
   // the fourth question, and the only one that is typed: every proposal about
   // this image has been called wrong, so nothing on it says what it is. It is
@@ -253,7 +256,7 @@ const JUNKM = QMODE === 'suspects' ? 'reject_suspect'
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
 const written = (c, notpix) => c.kind === 'caption' ? c.p.models
-                   : c.kind === 'tag' ? ['tag:' + c.t]
+                   : c.kind === 'tag' ? [TAGP + c.t]
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(
                        c.it.again ? 'reject_suspect:again' : JUNKM)

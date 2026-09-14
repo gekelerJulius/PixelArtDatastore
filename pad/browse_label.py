@@ -34,7 +34,7 @@ QUEUE_N = 400
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
 MODES = ("subject", "members", "attrs", "tags", "notpix", "medium", "rejectlike", "suspects",
-         "again", "holdout")
+         "again", "holdout", "tagconf")
 
 # The facet deck's stratification. A row sits in one cell per axis; the cell's
 # entitlement is its quota share of the deck and its spend is the answers
@@ -347,6 +347,18 @@ def label_queue(mode="subject", focus=None, stamp=None):
             # measured from this deck pools with the 450 verdicts entry 14's
             # labelling already produced as a side effect.
             " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
+    if mode == "tagconf":
+        # entry 12's deck (probes/tag_confidence.py): chips drawn to fill
+        # wd-tagger probability bands, below the stage's 0.35 cut as well. The
+        # cards are materialised first so `json_each` never sees another attr's
+        # value: the 622k `outline` rows are not JSON, and SQLite raises on them.
+        return [r[0] for r in q(
+            "WITH c AS MATERIALIZED (SELECT image_id, value FROM image_probes"
+            "                         WHERE attr = 'tagconf:card')"
+            " SELECT c.image_id FROM c JOIN images i ON i.id = c.image_id"
+            " WHERE (SELECT count(*) FROM verdicts v WHERE v.image_id = c.image_id"
+            "         AND v.model LIKE 'tagc:%') < (SELECT count(*) FROM json_each(c.value, '$.tags'))"
+            " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
     if mode == "rejectlike":
         # entry 35: `pad reject-like`'s ranking, closest to a manual reject
         # first, minus what has an answer. Not a sample and not meant to be one:
@@ -526,6 +538,15 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         HIDDEN.difference_update(fresh)
         ids = take()
     items = (again_details if mode == "again" else label_details)(ids)
+    if mode == "tagconf" and ids:
+        # the sampled chips replace the caption's: the question is the tagger
+        # at a probability, and the other proposals are not on this card
+        ph = ",".join("?" * len(ids))
+        chips = {i: list(json.loads(v)["tags"]) for i, v in q(
+            "SELECT image_id, value FROM image_probes WHERE attr = 'tagconf:card'"
+            f" AND image_id IN ({ph})", ids)}
+        for it in items:
+            it["tags"], it["props"] = chips.get(it["id"], []), []
     if mode == "suspects" and ids:
         # A re-ask rides in this deck but is answered as AGAIN: it must not
         # retire, and its verdict must not overwrite the first. Flagged here and
@@ -779,7 +800,11 @@ def label_save(d):
             # first, so asserting a photograph's twelve tags correct because nobody
             # tapped them would be inventing a precision number, not measuring one.
             badtags = set(d.get("badtags") or [])
-            rows += [(id_, "tag:" + t, 0 if t in badtags else 1, now)
+            # `tagc:` for entry 12's deck: its chips reach below the stage's cut,
+            # and as `tag:` a 0.08 tag judged wrong would read in
+            # bench.tag_precision as a shipped tag's precision falling
+            prefix = "tagc:" if d.get("mode") == "tagconf" else "tag:"
+            rows += [(id_, prefix + t, 0 if t in badtags else 1, now)
                      for t in (d.get("tags") or [])]
             if d.get("notpix") or (klass and klass != "pixel art"):
                 rows.append((id_, "is_pixel_art", 0, now))
@@ -822,6 +847,12 @@ def label_save(d):
                 "         FROM captions WHERE image_id=?1 AND model='wd-tagger')"
                 "       - (SELECT count(*) FROM verdicts WHERE image_id=?1"
                 "           AND model LIKE 'tag:%')", (id_,)).fetchone()[0] or 0) <= 0
+        if d.get("mode") == "tagconf":
+            done = db.execute(
+                "SELECT (SELECT count(*) FROM json_each((SELECT value FROM image_probes"
+                "          WHERE image_id = ?1 AND attr = 'tagconf:card'), '$.tags'))"
+                "       <= (SELECT count(*) FROM verdicts WHERE image_id = ?1"
+                "            AND model LIKE 'tagc:%')", (id_,)).fetchone()[0]
         JUDGED.add(id_) if (done or d.get("mode") in ("notpix", "medium")) else JUDGED.discard(id_)
         return True
 
@@ -993,7 +1024,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=rejectlike", "like a reject?"),
                      ("/label?q=suspects", "reject suspects"),
                      ("/label?q=again", "suspects again"),
-                     ("/label?q=holdout", "suspects test deck")))
+                     ("/label?q=holdout", "suspects test deck"),
+                     ("/label?q=tagconf", "tag confidence")))
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in

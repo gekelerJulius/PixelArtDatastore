@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14dg`**.
+question it answers, under the next free id: **`14dh`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -117,6 +117,7 @@ re-embed and it moved 0.0004.
 | 14u | wd-tagger's confidence is a tag prior, not evidence (0.3382 on the non-circular subset); the `tags` draw was never seedable |
 | 14x | § 14p's `tags` column, re-collected on a draw that reproduces |
 | 14z | The neighbour vote is worth +0.078; the re-embed was worth nothing |
+| 14dg | Entry 12: wd-tagger precision per confidence band - 0.60-0.72 below the 0.35 cut, 0.845 at it, 0.877 [0.844, 0.908] at 0.50; no usable lower cut |
 
 ## The SEEN attributes — [attributes.md](attributes.md)
 
