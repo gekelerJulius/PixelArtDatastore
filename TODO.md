@@ -486,6 +486,63 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   resuming means answering it.
 * **Time** — labelling only, about two rounds (~1,100 cards). No card.
 
+## 56. Animation sequences: ordered frames out of sheets and GIFs (low priority)
+
+* **Status quo** - nothing records an animation as an ordered sequence.
+  `groups.split` writes 266,111 sheet cells in 59,322 sheets with `meta.cell
+  = [row, col]`, but it drops a cell whose bytes repeat an earlier one, so a
+  ping-pong idle loses its return frames and any held frame. Nothing marks
+  which rows are animations and which are tilesets. The 72,760 GIFs (plus 440
+  WebP) are one image each: `groups.frames` only counts their frames, and
+  neither the frames nor their `duration`s are stored.
+* **Improvement** - training data for downstream animation generation, if it
+  is ever wanted. A deterministic proposal:
+  - a sheet row is a sequence when its cells share one size and consecutive
+    cells differ by a small, non-zero share of pixels;
+  - its frame order and repeats are read back from the parent sheet, which is
+    kept;
+  - a GIF with `n_frames > 1` gives its frames and durations directly.
+  Yardstick: a person checks 100 proposed sequences, and the lower bound of
+  "a real animation, in the right order" is at least 0.80 before a corpus
+  pass is priced. Entry 39's frame/different verdicts are free negatives.
+* **Code ready** - partial: `groups.frames`, the cell grid, and the kept
+  parent sheet. The sequence table (entry 41's relation shape), the row
+  detector and the GIF frame extraction are not written.
+* **Time** - ~2 days of work, CPU only. Time GIF extraction on 1,000 files
+  first; the rate is unmeasured.
+
+## 57. Tile and sprite geometry in the `pixels` stage (low priority)
+
+* **Status quo** - no column says whether an image tiles, what its tile unit
+  is, or where the subject sits. Captions almost never say "seamless".
+* **Improvement** - four facts from the decode `pixels` already does
+  (§ 14dd):
+  - a seamless score (opposite edges compared across the wrap);
+  - the tile unit (8/16/32/64 from `native_w`/`native_h`);
+  - the subject's bounding box;
+  - the share of the canvas it fills, from alpha.
+  Yardstick: a person checks 300 images flagged seamless for precision, and
+  the stage's rate is measured before and after on the same 400 rows
+  (probes/pixels_decode.py).
+* **Code ready** - no. `pixels.COLS` is the slot. New `stats` columns mean
+  a `pad migrate`, and a wider pending predicate re-pends all 689k rows:
+  ~4.2h of CPU at today's rate.
+* **Time** - ~half a day, then the CPU pass.
+
+## 58. Known-palette match (low priority, likely a small population)
+
+* **Status quo** - `true_palette` is stored and never compared to anything.
+* **Improvement** - tag an image with the published palette it uses
+  (PICO-8, NES, Game Boy, DB16/DB32, Endesga-32, AAP-64, ... from Lospec's
+  list), as a filter and a colour label the captions never state. The
+  owner's prior is that palettes here are individual, so the entry is its
+  kill-gate: on 5,000 uniform rows, the share with >= 90% of their colours
+  inside one known palette, with tolerance for JPEG damage. Under ~2%, it
+  closes.
+* **Code ready** - no; a numpy pass over a stored column, plus the palette
+  list as a data file.
+* **Time** - ~2h, no card.
+
 # Needs the GPU
 
 ## 17. Does a family member need its own merged caption?
