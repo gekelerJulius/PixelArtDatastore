@@ -155,31 +155,26 @@ ARTIST_LAST = """1. The models below. What the artist said has been scored again
    about a different picture. Use it only for a detail no model mentions, and
    never let it override a subject a model names."""
 
+# Every literal first, every interpolation after, so consecutive prompts share
+# a long prefix and llama.cpp's slot skips its prefill: 762 -> 502 prompt tokens
+# a call, 126.5 -> 141.3 calls/min, and subj@12 +0.023 [+0.006, +0.042] on 648
+# hand-written subjects rather than the cost the reorder was expected to carry
+# (docs/measured/throughput.md § 14dj, probes/attrs_arms.py keeps the old text).
 PROMPT = """Several sources describe the same pixel art image and they
-disagree. Resolve every disagreement by trusting them in this order:
-
-{artist_rule}
-{sources}
+disagree. Resolve every disagreement by trusting them in the order given below.
 
 Describe only what the sources support: never invent a detail of your own, and
 never state what the image does *not* contain.
 
 Commit to a subject. The sources will disagree about what the image depicts -
 that is why they are ranked. Take the subject named by the highest-ranked
-source above that names one, and write it as a plain statement. Do NOT retreat to "two shapes",
+source that names one, and write it as a plain statement. Do NOT retreat to "two shapes",
 "an abstract arrangement" or "several objects" merely because the sources
 disagree: a named subject that turns out wrong is more useful than a
 description of coloured rectangles, which is true of every image here. Only if
 no source names any subject at all should you describe shapes and colours.
 
-Measured facts (authoritative, never contradict these):
-{facts}
-
-What the artist said:
-{source}
-
-Model descriptions, most trustworthy first:
-{captions}
+The measured facts below are authoritative: never contradict them.
 
 Write the caption as a plain description of the image: never mention the
 sources, the artist or this instruction, and never quote a hex colour code.
@@ -189,6 +184,20 @@ illustration, sketches and screenshots too, and they are wanted as themselves.
 Say what the image actually is, never "pixel art" by default.
 
 {fields}
+
+The trust order:
+
+{artist_rule}
+{sources}
+
+Measured facts:
+{facts}
+
+What the artist said:
+{source}
+
+Model descriptions, most trustworthy first:
+{captions}
 """
 
 # What the merge is asked to return, and the whole of the redesign in two
@@ -579,7 +588,7 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
 SKIP = [m for m in os.environ.get("PAD_ATTRS_SKIP", "").split(",") if m]
 
 
-def build_prompt(db, row, blind=False, fields=None):
+def build_prompt(db, row, blind=False, fields=None, template=None):
     """The prompt `run` sends for one image. Module level so a measurement can
     build the real thing without a model behind it - what fraction of these
     tokens is a fixed prefix decides whether prompt caching is worth anything
@@ -628,7 +637,9 @@ def build_prompt(db, row, blind=False, fields=None):
     acos = db.execute("SELECT cos FROM align WHERE image_id=? AND source='artist'",
                       (row["id"],)).fetchone()
     trusted = blind or acos is None or acos[0] >= ARTIST_GATE
-    return PROMPT.format(
+    # `template` is for a measurement of another ordering of the same pieces
+    # (probes/attrs_arms.py's pre-§ 14dj prompt); the stage always sends PROMPT
+    return (template or PROMPT).format(
         facts=facts, captions="\n".join(f"[{m}] {t}" for m, t in caps),
         sources=sources, source=source_text(None if blind else row),
         fields=fields or FIELDS_CAPTION,

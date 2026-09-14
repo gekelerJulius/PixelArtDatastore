@@ -217,7 +217,7 @@ def test_the_subject_rule_does_not_contradict_the_demotion():
     body = attrs.PROMPT.format(artist_rule=attrs.ARTIST_LAST, sources="", facts="",
                                source="", captions="", fields=attrs.FIELDS_CAPTION)
     assert "subject named by the artist" not in body
-    assert "highest-ranked\nsource above that names one" in body
+    assert "highest-ranked\nsource that names one" in body
 
 
 def test_raw_text_keeps_each_value_once():
