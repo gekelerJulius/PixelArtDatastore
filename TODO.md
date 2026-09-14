@@ -118,61 +118,6 @@ booked pass):
   `retire_fires` has the list-then-apply shape. The listing is not written.
 * **Time** — an hour. No card.
 
-## 51. One model for every per-image judgement: the harness, on stored SigLIP2
-
-* **Status quo** — six per-image tasks, each a separate head. Scored against
-  what a person answered:
-
-  | task | labels | head today | score |
-  |---|---|---|---|
-  | reject | ~18.3k suspects cards | LightGBM over 21 z-scores, cosine and vector | AUC 0.994 on the test deck (§ 14cw) |
-  | pixel art | 5,645 | `medium.py`, LightGBM | AUC 0.987 |
-  | kind | 497 | `medium.py`, logistic | balanced accuracy 0.729 (§ 4g) |
-  | outline | 226 | NaFlex probe | 0.791 |
-  | viewpoint | 333, 35 of them `perspective` | probe | +0.021 over its baseline, not shipped (§ 14ak) |
-  | dither | 890 | `stats.dither` | 0.761 |
-  | edges | 571 | per-source rules | 0.44 in r/PixelArt against a 0.568 majority |
-
-  No head reads another task's labels, except `medium` taking suspects keeps
-  and `p`.
-* **Improvement** — the owner's idea (2026-09-14). One model with an output per
-  task might gain from correlations between labels: a `p` keep is a
-  not-pixel-art kind, and 3D renders are `perspective`. Excluded on purpose:
-  - arithmetic, which is exact (pixel_scale, colours, aa, noise);
-  - relations between two images (pairs, dupes);
-  - verdicts on a caption rather than the image;
-  - the sheet cut, which is geometry, and has 260 of 262 answers "sheet".
-
-  Two heads over the same stored features (SigLIP2 vector, the suspects
-  scalars, medium's 122 prompt cosines):
-  - (a) per-task LightGBM with the other tasks' out-of-fold predictions stacked
-    in;
-  - (b) a shared MLP trunk with one output per task and a loss masked where a
-    task has no label.
-
-  Each head is scored per task against today's head, paired, with a 95%
-  interval, on today's protocol for that task:
-  - reject: `probes/suspects_search.py`'s folds, 3 seeds, near-copies of the
-    test side removed; AUC and log loss. The test deck is spent (§ 14cw), so
-    none is re-quoted.
-  - medium: family folds (`probes/medium_features.py`).
-  - SEEN: `facets._fit`'s variant-grouped folds, strict and lenient
-    (`facets.agree`).
-
-  Also report the corpus scoring rate and each task's label count, since some
-  may need more cards (the owner expects it). **Adoption is the owner's call
-  per task once results exist.** A clear gain on one task or on efficiency is
-  enough; a task that gets worse keeps its current head. This arm is also the
-  baseline entry 52 is read against.
-* **Code ready** — partial:
-  - fold, interval and near-copy code in `probes/suspects_search.py` and
-    `probes/medium_features.py`;
-  - labels in `suspects._training`, `medium.labels` and `attributes`.
-
-  Not written: one loader joining those per image with a missing-label mask,
-  the stacked arm, and the MLP.
-* **Time** — about a day. Minutes of CPU or card: every input is stored.
-
 ## 48. Does a tier wipe out a style? Clusters that empty out
 
 * **Status quo** — nothing measures *which* images a tier drops, only how many.
@@ -575,16 +520,16 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   - that a fine-tuned tower means re-embedding the corpus per retrain, while
     both round loops refit a head in ~24s. So a win ships as a frozen snapshot
     between rounds.
-* **Code ready** — partial:
-  - the LoRA loop and card-file loader (`probes/suspects_finetune.py`);
-  - the registry shape (`embed.IMAGE_MODELS` has `dinov3` L);
-  - every labelled card has a cleaned file (11,459 of 11,459, `suspects.orphans`).
-
-  Not written: the crop preprocessing, the multi-task loss, and the ViT-S
-  registry entry.
-* **Time** — after 51's harness. Unmeasured: time one epoch on 1,000 cards
-  first. With the pipeline stopped (`./gpu-job.sh`), the ~25k labelled files
-  are minutes frozen and likely under an hour per LoRA fold at 21M.
+* **Code ready** — yes: `probes/pixels_dino.py` (the crop, the frozen embed,
+  the nested multi-task LoRA) on entry 51's harness (`probes/multitask.py
+  --extra`, § 14df), read against it by `probes/multitask_compare.py`. The
+  frozen arm has run: no task clears zero against SigLIP2 alone (reject +0.0007
+  [-0.0005, +0.0019]; dither's single-task MLP +0.0201 [-0.0000, +0.0403]), and
+  edges inside r/PixelArt reads 0.582 against a 0.570 majority on 235. The
+  nested LoRA arm (1 seed, the owner's call) is running.
+* **Time** — measured: the frozen embed is 477 img/s over the 19,640
+  labelled files; one LoRA epoch 101 img/s at 99% of the card, so a tower on
+  ~7.5k rows is ~4 min and the 30 nested towers ~2h.
 
 ## 12. wd-tagger is not a labeller, and its threshold is unmeasured
 
@@ -727,6 +672,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 45 | Take the combined rule's round loop to certification | § 14cs-§ 14dc — v31 certified on two looks, 516,479 retired |
 | 47 | How often does a person agree with their own answer? | § 14cw, § 14cx — stricter over time; re-asks feed a soft label |
 | 49 | Fine-tune an image model for the suspects head | § 14cv — the LoRA fine-tune of the tower loses |
+| 51 | One model for every per-image judgement, on stored SigLIP2 | § 14df — no task gains from another's labels; the shared MLP loses reject by 0.0055 |
 | 53 | `notpix` recomputes a column `medium` already has | § 14de — 1.2e-07 apart; the stage is retired and the stale column repaired |
 | 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
 | 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |
