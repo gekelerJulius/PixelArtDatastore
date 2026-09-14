@@ -87,6 +87,7 @@ re-embed and it moved 0.0004.
 | 14df | Entry 51: no per-image task gains from another task's labels (reject ±0.0015 AUC); the shared MLP loses reject by 0.0055 |
 | 14dh | Entry 52: DINOv3-S on unscaled pixels - LoRA ties frozen on every task (reject ±0.003 AUC), its own heads lose, frozen adds +0.0009 pixel-art AUC; not adopted |
 | 14dl | Entry 37's kill-gate: `emb_pixel_img` moves `GATE` 0.115 -> 0.105, puts the median recolour at 0.983 under `VETO` 0.99, and is equivalent on reject/pixel-art heads (±0.0017 AUC) |
+| 14dn | Entry 37: VETO re-read held out (§ 14dl ignored --heldout) - 0.9947 on proved pairs, 0.9969 on the band; at today's recolour share moved pairs clearing it fall 12.1% -> 1.1% |
 
 ## Duplicates and families — [duplicates.md](duplicates.md)
 

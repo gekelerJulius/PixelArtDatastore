@@ -59,12 +59,14 @@ import numpy as np
 
 from pad import db as _db
 from pad import embed
+from pad.dupes import VETO
 from pad.finetune import MARGIN_MOD
 
 # what relation() proves, and what it rules out. Everything else is an unknown
 # and scores in neither arm - see report().
 POSITIVE = ("copy", "recolour", "recolour-merged")
 NEGATIVE = ("different", "moved")
+RECOLOUR = ("recolour", "recolour-merged")
 
 
 def _band_pairs(db, n, seed=0, heldout=False, strat=True):
@@ -111,9 +113,17 @@ def _band_pairs(db, n, seed=0, heldout=False, strat=True):
     return out
 
 
-def _pairs(db, n, seed=0):
-    """{class: [(id_a, id_b), ...]} proved from the signatures."""
+def _pairs(db, n, seed=0, heldout=False):
+    """{class: [(id_a, id_b), ...]} proved from the signatures.
+
+    `heldout` was accepted by the CLI and ignored here until § 14dm, so § 14dl's
+    "--pop proved --heldout" recolours were drawn from all 11,691 proved
+    signatures - 98% of them families pixel_img trained on - and its recolour
+    placement was the training objective's. 230 signatures are held out.
+    """
     rng = np.random.default_rng(seed)
+    held = (f" AND (variant_id IS NULL OR variant_id % {MARGIN_MOD} = 0)"
+            if heldout else "")
     out = {}
     # one pair per signature, not every pair in it: a 400-copy group would
     # otherwise be the whole sample. min/max over id is the same two rows for a
@@ -123,7 +133,7 @@ def _pairs(db, n, seed=0):
                               " AND min(pix_sha) <> max(pix_sha)")):
         rows = db.execute(
             "SELECT min(id) a, max(id) b FROM images"
-            f" WHERE {col} IS NOT NULL AND clean_path IS NOT NULL"
+            f" WHERE {col} IS NOT NULL AND clean_path IS NOT NULL{held}"
             f" GROUP BY {col} HAVING count(*) > 1{extra}"
             f" LIMIT {n * 4}").fetchall()
         pick = rng.permutation(len(rows))[:n]
@@ -140,8 +150,8 @@ def _pairs(db, n, seed=0):
             " AND (x.variant_id IS NULL OR x.variant_id <> y.variant_id)"
             " AND (x.pix_sha IS NULL OR x.pix_sha <> y.pix_sha)"
             " AND (x.shape_sha IS NULL OR x.shape_sha <> y.shape_sha)"
-            " AND x.id IN (SELECT id FROM images ORDER BY random() LIMIT ?)"
-            " AND y.id IN (SELECT id FROM images ORDER BY random() LIMIT ?)"
+            f" AND x.id IN (SELECT id FROM images WHERE 1{held} ORDER BY random() LIMIT ?)"
+            f" AND y.id IN (SELECT id FROM images WHERE 1{held} ORDER BY random() LIMIT ?)"
             f" LIMIT {n}", (n * 3, n * 3)).fetchall()]
     return out
 
@@ -210,15 +220,34 @@ def arms(cos):
             sum(len(c) for k, c in cos.items() if grade(k) is None))
 
 
+def recolours(cos):
+    return np.concatenate([cos[k] for k in RECOLOUR if len(cos.get(k, []))] or [np.array([])])
+
+
+def matched(old, new, veto=VETO, boot=2000, seed=0):
+    """(share of `old` at or above `veto`, the cut on `new` that keeps that
+    share, its 95% interval) - `old` and `new` the same pairs in the same order.
+
+    Entry 37's yardstick for carrying `VETO`: the cut that vetoes today's share
+    of recolours. Paired resampling, so one draw is the same recolours on both
+    towers; the interval is wide at 230 held-out pairs, and it is the number.
+    """
+    old, new = np.asarray(old), np.asarray(new)
+    cut = lambda o, n: float(np.quantile(n, 1 - np.mean(o >= veto)))
+    rng = np.random.default_rng(seed)
+    bs = [cut(old[j], new[j]) for j in (rng.integers(0, len(old), len(old)) for _ in range(boot))]
+    return float(np.mean(old >= veto)), cut(old, new), tuple(np.percentile(bs, [2.5, 97.5]))
+
+
 def report(name, cos):
     print(f"\n{name}")
-    print(f"  {'class':<12} {'n':>4}  {'p25':>8} {'p50':>8} {'p75':>8}")
+    print(f"  {'class':<12} {'n':>4}  {'p25':>8} {'p50':>8} {'p75':>8}  >= {VETO}")
     for k, c in cos.items():
         if not len(c):
             print(f"  {k:<12} {0:>4}")
             continue
         p25, p50, p75 = np.percentile(c, [25, 50, 75])
-        print(f"  {k:<12} {len(c):>4}  {p25:>8.5f} {p50:>8.5f} {p75:>8.5f}")
+        print(f"  {k:<12} {len(c):>4}  {p25:>8.5f} {p50:>8.5f} {p75:>8.5f}  {np.mean(c >= VETO):.3f}")
     # the two questions, in the order they matter to a stage. `dupes` vetoes a
     # candidate on related-vs-not; § 13's claim is the other one, that no
     # threshold tells a copy from a recolour from a frame.
@@ -251,15 +280,32 @@ def main(argv=None):
     db = _db.connect()
     pairs = (_band_pairs(db, a.n, heldout=a.heldout, strat=not a.no_strat)
              if a.pop == "band"
-             else _pairs(db, a.n))
+             else _pairs(db, a.n, heldout=a.heldout))
     ids = sorted({i for p in pairs.values() for pair in p for i in pair})
     print(f"{sum(len(p) for p in pairs.values())} pairs, {len(ids)} images: "
           + ", ".join(f"{k} {len(p)}" for k, p in pairs.items()), flush=True)
 
-    report("emb_image (stored, SigLIP2)", cosines(pairs, stored(db, ids)))
+    old = stored(db, ids)
+    new = {}
     for m in [x for x in a.models.split(",") if x]:
-        print(f"\nembedding {len(ids)} images with {m}...", flush=True)
-        report(f"{m} (fresh)", cosines(pairs, fresh(db, ids, m)))
+        print(f"embedding {len(ids)} images with {m}...", flush=True)
+        new[m] = fresh(db, ids, m)
+    # one pair set for every tower, so `matched` resamples the same recolours
+    # on each: a pair missing a vector anywhere is dropped everywhere
+    pairs = {k: [(x, y) for x, y in p if all(x in v and y in v for v in (old, *new.values()))]
+             for k, p in pairs.items()}
+    base = cosines(pairs, old)
+    report("emb_image (stored, SigLIP2)", base)
+    for m, vecs in new.items():
+        cos = cosines(pairs, vecs)
+        report(f"{m} (fresh)", cos)
+        share, cut, (lo, hi) = matched(recolours(base), recolours(cos))
+        print(f"\n  VETO carried: siglip2 has {share:.3f} of {len(recolours(base))} recolours at >= {VETO};"
+              f" the same share on {m} is >= {cut:.5f} [{lo:.5f}, {hi:.5f}]")
+        for k in cos:
+            if len(cos[k]):
+                print(f"    {k:<16} siglip2 >= {VETO} {np.mean(base[k] >= VETO):.3f}"
+                      f"   {m} >= {cut:.5f} {np.mean(cos[k] >= cut):.3f}")
 
 
 if __name__ == "__main__":

@@ -504,21 +504,22 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 ## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
 
-* **Status quo** — trained and unused. It takes the duplicate cosine on proved
-  pairs from 0.4505 to 0.8393 held out (§ 14bg) and retrieval cannot see it.
-  **The kill-gate is read (§ 14dl):** no per-image head moves (reject +-0.0017,
-  pixel art +-0.0007 AUC, the SEEN four blind), `GATE`'s method gives 0.105
-  against siglip2's 0.115, `ARTIST_GATE` is noise at n=123 on both, `FLOOR`
-  binds nowhere on either, and the median recolour rises to 0.983 against a
-  0.99 `VETO`.
-* **Improvement** — only the duplicate cosine. Yardstick for a go: `VETO`
-  re-read on pixel_img so the recolour share it vetoes matches today's, on the
-  `/pairs` proved set.
-* **Code ready** — yes for the measurement (`probes/pixel_img_gate.py`,
-  `probes/dupes_sep.py`, `probes/multitask.py --replace`); the re-embed routes
-  by name. **Waiting on the owner's go** for the cutover.
-* **Time** — ~6.1h of card for the image table at 61.5 img/s, plus `VETO`,
-  `GATE` and `SHEETNESS_MIN` rewritten and `dupes` re-scored.
+* **Status quo** — trained and unused. Kill-gate read (§ 14dl): no per-image
+  head moves (reject +-0.0017, pixel art +-0.0007 AUC), `GATE` 0.115 -> 0.105,
+  `ARTIST_GATE` noise at n=123, `FLOOR` binds on neither. `VETO` re-read held
+  out (§ 14dn): 0.9947 [0.9934, 0.9966] on proved pairs and **0.9969 [0.9966,
+  0.9972] on the band `propose` reads**; carried unchanged, 0.99 would make 90%
+  of band recolours suspects.
+* **Improvement** — a cleaner suspect list: at today's recolour share, moved
+  pairs (frames, other sprites) clearing the veto fall 12.1% -> 1.1% on the
+  held-out band, exact-relation AUC 0.924 against 0.493. Yardstick for keeping
+  it: the same read on the re-scored `dupes` table, with copies at the veto on
+  more than § 14dn's 4.
+* **Code ready** — measurement yes (`probes/dupes_sep.py`,
+  `probes/pixel_img_gate.py`); the cutover is a re-embed by name, `VETO`
+  0.997, `GATE` 0.105, `SHEETNESS_MIN` 0.0181 and `dupes` re-scored. **Waiting
+  on the owner's go.**
+* **Time** — ~6.1h of card for the image table at 61.5 img/s, then the re-score.
 
 ## 17. Does a family member need its own merged caption?
 

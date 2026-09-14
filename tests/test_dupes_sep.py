@@ -40,3 +40,16 @@ def test_auc_and_its_interval():
     assert h - l > 0.3
 
     assert np.isnan(dupes_sep.auc(hi, [])[0])
+
+
+def test_matched_cut_carries_the_share_not_the_value():
+    """Entry 37: a tower that moves every recolour up must move VETO with it."""
+    old = np.linspace(0.95, 1.0, 101)
+    share, cut, (lo, hi) = dupes_sep.matched(old, old + 0.005, veto=0.99, boot=200)
+    assert abs(share - 0.2) < 0.02
+    assert abs(cut - 0.995) < 0.001
+    assert lo <= cut <= hi
+    # a monotone squash keeps the same pairs above the cut
+    new = old ** 8
+    share, cut, _ = dupes_sep.matched(old, new, veto=0.99, boot=50)
+    assert abs(np.mean(new >= cut) - share) < 0.02
