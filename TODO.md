@@ -488,39 +488,6 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 # Needs the GPU
 
-## 12. Raise the wd-tagger cut to 0.50, or keep 0.35
-
-* **Status quo** — tags on every image at `thresh=0.35`, names only; on honest
-  input it names the subject 0.140 [0.117, 0.164] (§ 14j), and its confidence
-  is a prior, not evidence (§ 14u). Per band (§ 14dg): 0.60-0.72 below the cut,
-  0.739 in [0.35, 0.50); no lower cut is usable.
-* **Improvement** — a 0.50 cut raises kept precision 0.845 -> 0.877 [0.844,
-  0.908] (deck-weighted) and drops 0.255 [0.250, 0.259] of shipped tags, 0.739
-  of them right (§ 14dm): ~3.6 right tags lost per ~1.3 wrong ones removed per
-  image, ~2.5M right tags corpus-wide. The measured trade argues for keeping 0.35.
-* **Code ready** — yes (`caption.tagger`'s `thresh`). **Waiting on the owner's
-  go** either way.
-* **Time** — ~6h of card to re-tag; none to close it.
-
-## 37. Cut the corpus over to `emb_pixel_img`, or decide not to
-
-* **Status quo** — trained and unused. Kill-gate read (§ 14dl): no per-image
-  head moves (reject +-0.0017, pixel art +-0.0007 AUC), `GATE` 0.115 -> 0.105,
-  `ARTIST_GATE` noise at n=123, `FLOOR` binds on neither. `VETO` re-read held
-  out (§ 14dn): 0.9947 [0.9934, 0.9966] on proved pairs and **0.9969 [0.9966,
-  0.9972] on the band `propose` reads**; carried unchanged, 0.99 would make 90%
-  of band recolours suspects.
-* **Improvement** — a cleaner suspect list: at today's recolour share, moved
-  pairs (frames, other sprites) clearing the veto fall 12.1% -> 1.1% on the
-  held-out band, exact-relation AUC 0.924 against 0.493. Yardstick for keeping
-  it: the same read on the re-scored `dupes` table, with copies at the veto on
-  more than § 14dn's 4.
-* **Code ready** — measurement yes (`probes/dupes_sep.py`,
-  `probes/pixel_img_gate.py`); the cutover is a re-embed by name, `VETO`
-  0.997, `GATE` 0.105, `SHEETNESS_MIN` 0.0181 and `dupes` re-scored. **Waiting
-  on the owner's go.**
-* **Time** — ~6.1h of card for the image table at 61.5 img/s, then the re-score.
-
 ## 17. Does a family member need its own merged caption?
 
 * **Status quo** — a non-representative member gets no `attrs` call; it keeps
@@ -604,3 +571,5 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 4 | Promote `neighbours` to a primary source | § 14di — -0.164 [-0.217, -0.114] against `merged` where it fires; last resort stays |
 | 15 | What a merge call has to cost | § 14dj — literals first 1.12x and +0.023 subject, shipped; the schema split 1.19x at -0.011, declined |
 | 2 | Which Florence-2 task token? | § 14dk, § 14do — `<CAPTION>` ties alone at 1.6x, but the merge loses -0.026 [-0.046, -0.008] from it; the detailed token stays |
+| 12 | Raise the wd-tagger cut to 0.50 | § 14dg, § 14dm — declined 2026-09-15: 0.50 drops a quarter of the shipped tags and three in four of those are right; 0.35 stays |
+| 37 | Cut the corpus over to `emb_pixel_img` | § 14dl, § 14dn — declined 2026-09-15: no per-image head moves, and the one gain (a tenth of the false duplicate suspects at `VETO` 0.997) does not buy ~6.1h of card plus a `dupes` re-score. The adapter stays in `STORE` |
