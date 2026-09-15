@@ -7,6 +7,7 @@ that many seconds instead of showing a standing count.
 import collections
 import contextlib
 import datetime
+import glob
 import re
 import subprocess
 import time
@@ -84,11 +85,15 @@ def procs():
         # the cgroup numbers only belong to the process actually in the scope.
         for proc in found:
             age = datetime.timedelta(seconds=int(time.time() - proc.info["create_time"]))
-            scoped = f"{unit}.scope" in cgroup_of(proc.pid)
-            cur = prop(unit, "MemoryCurrent") if scoped else None
-            yield (unit, proc.pid, str(age),
+            # the scope the process is really in: run-all.sh gives each scrape
+            # host its own (pad-scrape-pixilart, ...), and matching the bare
+            # `pad-scrape.scope` flagged all three UNSCOPED and two DUPLICATE
+            m = re.search(rf"/({unit}(?:-[\w-]+)?)\.scope", cgroup_of(proc.pid))
+            scoped, name = bool(m), m.group(1) if m else unit
+            cur = prop(name, "MemoryCurrent") if scoped else None
+            yield (name, proc.pid, str(age),
                    None if cur is None else cur / 2**20, peak_rss_mb(proc.pid),
-                   prop(unit, "MemoryMax") if scoped else None, scoped)
+                   prop(name, "MemoryMax") if scoped else None, scoped)
 
 
 def cgroup_of(pid):
@@ -157,12 +162,51 @@ def human(minutes):
     return f"{minutes / 1440:.0f}d"
 
 
+# TODO entry 60's yardstick: a source landing fewer gated images an hour than
+# this, or failing more urls than it lands, is fixed or stopped.
+SCRAPE_BAR = 100
+
+
+def scrapers(con, hours=24):
+    """Per source over the last `hours`: live images landed an hour, the share
+    medium's gate passes, the gated images an hour that implies, and urls that
+    did not land (a download error, a duplicate, an unusable file). `seen`
+    rather than the logs for the counts, because the arctic chain logs five
+    sources into one file; the logs keep the failures' kinds."""
+    from . import medium
+    t0 = time.time() - hours * 3600
+    q = ("SELECT i.source, count(*), max(i.added_at) - min(i.added_at), count(p.conf), sum(p.conf >= :g)"
+         " FROM images i LEFT JOIN image_probes p ON p.image_id = i.id AND p.attr = :a"
+         " WHERE i.added_at > :t AND i.source NOT IN ('local') GROUP BY 1")
+    fails = dict(con.execute("SELECT source, sum(image_id IS NULL) FROM seen"
+                             " WHERE at > ? AND source NOT LIKE '%:%walked' AND source NOT LIKE '%:page'"
+                             " GROUP BY 1", (t0,)).fetchall())
+    print(f"scrapers ({hours}h)        landed/h  gate  gated/h  not landed", flush=True)
+    for src, n, span, scored, ok in sorted(con.execute(q, {"g": medium.GATE, "a": medium.PIX, "t": t0}),
+                                            key=lambda r: -r[1]):
+        # over its own span: the arctic chain finishes one sub and starts the
+        # next, and a finished sub over the whole window reads as LOW
+        h = max(span / 3600, 1)
+        share = ok / scored if scored else None
+        gated = n / h * share if share is not None else None
+        bad = fails.get(src, 0)
+        flag = ("  LOW" if gated is not None and gated < SCRAPE_BAR else "") + \
+               ("  FAILING" if bad > n else "")
+        print(f"  {src:24} {n / h:8.0f}  " + (f"{share:4.0%}  {gated:7.0f}" if share is not None
+                                              else "   ?        ?") + f"  {bad:10}{flag}", flush=True)
+    print("  failures by kind, from each log's last progress line:")
+    for log in sorted(glob.glob("logs/pad-scrape*.log")):
+        last = sh(f"grep -E 'failed [{{]' {log} | tail -1")
+        if last:
+            print(f"    {log[5:-4]:22} {last.strip()}", flush=True)
+
+
 def report(con, window=0):
     """Print the whole dashboard. `window` > 0 samples throughput over it."""
     seen_units = set()
     for unit, pid, age, cur, hwm, cap, scoped in procs():
         if not pid:
-            print(f"{unit:14} " + ("not running (one pass per start)"
+            print(f"{unit:21} " + ("not running (one pass per start)"
                                    if unit in ONESHOT else "DOWN"), flush=True)
             continue
         # "no accounting" is a normal state (a scope started outside
@@ -172,7 +216,7 @@ def report(con, window=0):
         flag = ("" if scoped else "  UNSCOPED (no memory cap)") + (
             "  DUPLICATE" if unit in seen_units else "")
         seen_units.add(unit)
-        print(f"{unit:14} pid {pid}  up {age}  cgroup {used} / {cap}"
+        print(f"{unit:21} pid {pid}  up {age}  cgroup {used} / {cap}"
               f"  (peak rss {hwm:.0f} MB){flag}", flush=True)
 
     # An OOM inside a scope kills only the job; CONSTRAINT_NONE took the machine
@@ -217,6 +261,7 @@ def report(con, window=0):
             rate = rates.get(name, 0)
             line(name, n, rate or None,
                  f"  eta {human(n / rate)}" if n and rate else "")
+        scrapers(con)   # last: a scan of the day's images, ~3s
         return
 
     before = pipeline.pending(con)

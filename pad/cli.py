@@ -11,6 +11,7 @@ and every import is inside the function on purpose: `pad stats` must not pay for
 loading torch, and torch is 4 seconds.
 """
 import argparse
+import collections
 import time
 
 from .db import DB_PATH, connect
@@ -808,6 +809,8 @@ SCRAPERS = {
     "pixilart":     lambda s, a, db: (s.pixilart(db), "pixilart", None),
     "pixeljoint":   lambda s, a, db: (s.pixeljoint(db), "pixeljoint", None),
     "spriters":     lambda s, a, db: (s.spriters(db), "spriters", None),
+    "pixeljoint-recheck": lambda s, a, db: (s.pixeljoint_recheck(db), "pixeljoint", None),
+    "spriters-recheck":   lambda s, a, db: (s.spriters_recheck(db), "spriters", None),
     "itch":         lambda s, a, db: (s.itch(pages=a.pages), "itch", None),
     "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
                                       f"reddit:{a.sub}", None),
@@ -817,6 +820,7 @@ SCRAPERS = {
     "reddit-authors": lambda s, a, db: (s.reddit_authors(db), "reddit-authors", None),
     "oga":          None,   # hf_oga: its own path into ingest
     "lpc":          None,   # hf_lpc: likewise
+    "retry":        None,   # scrape.retry: one harvest per source it re-asks
 }
 EASY = ["lpc", "oga", "freepixel", "searx"]   # the sources with no anti-bot in the way
 
@@ -838,6 +842,10 @@ def _scrape_jobs(scrape, db, args):
                 yield f"arctic:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.arctic(db, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
+        elif name == "retry":
+            for source, items in scrape.retry(db):
+                yield f"retry:{source}", lambda s=source, i=items: scrape.harvest(
+                    db, i, s, limit=args.limit, workers=args.workers, again=True)
         else:
             items, source, license = SCRAPERS[name](scrape, args, db)
             yield name, lambda i=items, s=source, l=license: scrape.harvest(
@@ -849,15 +857,17 @@ def cmd_scrape(db, args):
     from . import scrape
 
     for name, gen in _scrape_jobs(scrape, db, args):
-        added = failed = 0
+        added, failed = 0, collections.Counter()
         for what, id_, err in gen():
-            failed += err is not None
-            added += id_ is not None
             if err:
+                # by kind, so `pad status` can read failures off the last line
+                failed[getattr(getattr(err, "response", None), "status_code", None)
+                       or type(err).__name__] += 1
                 print(f"  !! {what}: {err}", flush=True)
-            elif id_ and added % 100 == 0:
-                print(f"  {name}: {added} added", flush=True)
-        print(f"{name}: {added} new images, {failed} failed", flush=True)
+            added += id_ is not None
+            if id_ and added % 100 == 0:
+                print(f"  {name}: {added} added, failed {dict(failed.most_common())}", flush=True)
+        print(f"{name}: {added} new images, failed {dict(failed.most_common())}", flush=True)
 
 
 # --- the pipeline and its dashboards ----------------------------------------

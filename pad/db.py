@@ -268,8 +268,12 @@ CREATE TABLE IF NOT EXISTS emb_retired (
 -- re-downloading. Here rather than in scrape.py, where it was created on the
 -- first harvest() call: `pad status` counts it on a store that has never
 -- scraped, and a dashboard must not fall over on an empty corpus.
+-- err is a failed download's kind (a status code, or the exception's class),
+-- item the walk's own record of it and tries how often it was asked, so
+-- `pad scrape retry` can re-ask a timeout with its title a day later.
 CREATE TABLE IF NOT EXISTS seen (
-    url TEXT PRIMARY KEY, source TEXT, image_id INTEGER, at REAL);
+    url TEXT PRIMARY KEY, source TEXT, image_id INTEGER, at REAL,
+    err TEXT, item TEXT, tries INTEGER);
 
 -- per-image colour/structure statistics, for outlier review. One nullable row
 -- per image: a row with NULLs means "measured and failed", so it is not retried.
@@ -417,7 +421,8 @@ ADDED_COLUMNS = (("stats", "noise REAL"),
                  ("images", "medium TEXT"), ("images", "time_of_day TEXT"),
                  ("images", "setting TEXT"), ("images", "mood TEXT"),
                  ("images", "characters TEXT"), ("images", "items TEXT"),
-                 ("images", "scenery TEXT"))
+                 ("images", "scenery TEXT"), ("seen", "err TEXT"),
+                 ("seen", "item TEXT"), ("seen", "tries INTEGER"))
 
 # DDL to remove from a store that already has it. `CREATE ... IF NOT EXISTS` has
 # no inverse, so deleting a statement from SCHEMA above leaves it in place on

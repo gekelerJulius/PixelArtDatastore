@@ -12,8 +12,11 @@ everything through gluetun/mullvad when an IP gets rate limited.
 
 See docs/sources.md for what each source covers and its licence situation.
 """
+import contextlib
 import hashlib
 import html.parser
+import io
+import itertools
 import json
 import os
 import re
@@ -23,9 +26,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from . import db, features, ingest
 from .util import tmap
@@ -46,7 +51,12 @@ DELAY = 1.5                    # seconds between requests to the same host
 # dumb static CDNs, no anti-bot and no rate limit worth respecting at this size
 FAST_HOSTS = {"i.redd.it": 0.15, "preview.redd.it": 0.15, "external-preview.redd.it": 0.15,
               "img.itch.zone": 0.3, "freepixel.art": 0.3,
-              "art.pixilart.com": 0.3, "artr2.pixilart.com": 0.3,
+              # Cloudflare's edge serves these from cache (cf-cache-status HIT,
+              # a year's max-age), so 0.1s does not reach Pixilart's origin
+              "art.pixilart.com": 0.1, "artr2.pixilart.com": 0.1,
+              # the API is the origin: one listing page a second is what the
+              # 0.1s image rate needs at 11 artworks a page, and no faster
+              "www.pixilart.com": 1.0,
               # not CDNs: one page and one image per artwork, so at 1.5s the
               # 165k Pixeljoint ids are 138h and Spriters' sheets days more
               "pixeljoint.com": 0.7, "www.spriters-resource.com": 0.75}
@@ -128,8 +138,48 @@ DEAD_AFTER = 5
 _fails, _oks = {}, {}
 
 
+class DeadHost(httpx.ConnectError):
+    """Skipped without a request, so it does not count as a retry's ask."""
+
+# A refusal is a limit on *us* - not on the url - when it is a 429/503, or the
+# fifth 403 in a row from one host. It holds every worker off that host (a
+# per-request sleep let the other workers keep hitting it), for Retry-After or
+# 30s doubling to 15 minutes, and a success walks it back one step. A host that
+# has already answered PATIENT_AFTER times is a crawl target, so a limit there
+# is waited out indefinitely rather than recorded as a failed url or a walked
+# page; a stranger's host still gives up after `retries`, because one that
+# always refuses would otherwise hold a worker forever. The owner's bar
+# (2026-09-15): slow is fine, a banned IP is not.
+COOL_BASE, COOL_MAX = 30, 900
+REFUSED_RUN = 5
+PATIENT_AFTER = 100
+_strikes, _refused = {}, {}
+
+
+def _answered(host):
+    _oks[host] = _oks.get(host, 0) + 1
+    _strikes[host] = max(_strikes.get(host, 0) - 1, 0)
+    _refused[host] = 0
+
+
+def _limited(host, code, headers=None):
+    """True if `code` reads as a rate limit on us; if so the host is cooled."""
+    if code == 403:
+        _refused[host] = _refused.get(host, 0) + 1
+    if code not in (429, 503) and not (code == 403 and _refused[host] >= REFUSED_RUN):
+        return False
+    n = _strikes[host] = _strikes.get(host, 0) + 1
+    ra = str((headers or {}).get("retry-after", ""))
+    wait = min(int(ra) if ra.isdigit() else COOL_BASE * 2 ** (n - 1), COOL_MAX)
+    with _throttle_lock:
+        _last[host] = max(_last.get(host, 0), time.time() + wait)
+    print(f"  cooling {host}: {code}, {wait}s (strike {n})", flush=True)
+    return True
+
+
 def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
-    """Raw bytes, polite and with exponential backoff on 429/5xx."""
+    """Raw bytes, polite, with a host-wide cool-down on a rate limit and
+    exponential backoff on other failures."""
     host = urllib.parse.urlparse(url).netloc
     # a reddit permalink can contain non-ascii; http headers are latin-1 only
     headers = HEADERS | ({"Referer": urllib.parse.quote(referer, safe=":/?#[]@!$&'()*+,;=%")}
@@ -137,8 +187,9 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
     if accept:                # i.redd.it content-negotiates: ask for text/html
         headers["Accept"] = accept   # and it hands back the post page, not the png
     if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
-        raise httpx.ConnectError(f"{host}: dead host, skipped")
-    for attempt in range(retries):
+        raise DeadHost(f"{host}: dead host, skipped")
+    attempt = 0
+    while True:
         throttle(host, delay)
         if host in CF_HOSTS:
             headers["User-Agent"], headers["Cookie"] = _cf_session(host)
@@ -147,41 +198,59 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
             r = c.get(url, headers=headers, timeout=timeout)
             if r.status_code == 403 and host in CF_HOSTS and attempt < retries - 1:
                 _cf_session(host, renew=True)     # the clearance expired
+                attempt += 1
                 continue
             r.raise_for_status()
-            _oks[host] = _oks.get(host, 0) + 1
+            _answered(host)
             return r.content
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
+            limited = _limited(host, code, e.response.headers)
             # an exhausted 429 is the one sign of a limited IP: the host moves
             # to the VPN for the rest of the run (owner, 2026-09-15). Not reddit,
             # which refuses Mullvad outright (docs/sources.md).
-            if (code == 429 and attempt == retries - 1 and BLOCK_PROXY
+            if (code == 429 and attempt >= retries - 1 and BLOCK_PROXY
                     and not host.endswith(("reddit.com", "redd.it"))):
                 _blocked.add(host)
-            # 403/404/410 is an answer, not a hiccup: retrying it only spends
-            # the throttle again on a url the host will keep refusing
-            if code in (403, 404, 410) or attempt == retries - 1:
-                _fails[host] = _fails.get(host, 0) + 1
-                raise
+            if not (limited and _oks.get(host, 0) >= PATIENT_AFTER):
+                # 403/404/410 is an answer, not a hiccup: retrying it only spends
+                # the throttle again on a url the host will keep refusing
+                if code in (403, 404, 410) or attempt >= retries - 1:
+                    _fails[host] = _fails.get(host, 0) + 1
+                    raise
+                if not limited:
+                    time.sleep(2 ** attempt * 3)   # backoff: 3s, 6s
         except Exception:
-            if attempt == retries - 1:
+            if attempt >= retries - 1:
                 _fails[host] = _fails.get(host, 0) + 1
                 raise
-        time.sleep(2 ** attempt * 3)   # backoff: 3s, 6s
+            time.sleep(2 ** attempt * 3)
+        attempt += 1
 
 
-def get_text(url, cf=False, **kw):
-    """HTML for a page. cf=True goes through flaresolverr (Cloudflare)."""
+def get_text(url, cf=False, retries=3, **kw):
+    """HTML for a page. cf=True goes through flaresolverr (Cloudflare), whose
+    own 200 wraps the site's status - so a limit there is read off the
+    solution and cools the site's host, not the local container."""
     if not cf:
-        return get(url, **kw).decode("utf-8", "replace")
-    throttle("flaresolverr", 2.0)
+        return get(url, retries=retries, **kw).decode("utf-8", "replace")
+    host = urllib.parse.urlparse(url).netloc
     body = json.dumps({"cmd": "request.get", "url": url,
                        "maxTimeout": 60000}).encode()
-    req = urllib.request.Request(FLARESOLVERR, body,
-                                 {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as r:  # local container, no proxy
-        return json.loads(r.read())["solution"]["response"]
+    for attempt in itertools.count():
+        throttle(host, 0)                  # waits out a cool-down, nothing else
+        throttle("flaresolverr", 2.0)
+        req = urllib.request.Request(FLARESOLVERR, body,
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:  # local container, no proxy
+            s = json.loads(r.read())["solution"]
+        code = s.get("status") or 200
+        if code < 400:
+            _answered(host)
+            return s["response"]
+        if not (_limited(host, code, s.get("headers")) and _oks.get(host, 0) >= PATIENT_AFTER) \
+                and attempt >= retries - 1:
+            raise urllib.error.HTTPError(url, code, "via flaresolverr", None, None)
 
 
 class _Imgs(html.parser.HTMLParser):
@@ -213,10 +282,40 @@ def parse(page_html, base=""):
 # --- storage ----------------------------------------------------------------
 
 EXT = ingest.EXT_RE   # one extension list, defined in ingest
+# Most Spriters misses were zips of sheets (26 of 30 sampled); five opened held
+# 12 to 231 pngs in 0.1 to 12MB. An archive lands member by member, and what is
+# not pixel art in one is the reject and variant stages' to sort (owner,
+# 2026-09-15).
+ARCHIVE = re.compile(r"\.(zip)\b", re.I)
+
+
+def _ext(url):
+    path = urllib.parse.urlparse(url).path
+    m = EXT.search(path) or ARCHIVE.search(path)
+    return m and m.group(1).lower()
+
+
+class NoImage(Exception):
+    """An archive with no image in it: an answer, like a 404."""
+
+
+def _features(blob):
+    """features.extract, or None for ingest.add to retry and record why."""
+    try:
+        with Image.open(io.BytesIO(blob)) as im:   # header only, no decode
+            big = im.width * im.height > BIG_PIXELS
+    except Exception:
+        big = False   # extract() will fail on it too, and record why
+    try:
+        with _big_decode if big else contextlib.nullcontext():
+            return features.extract(None, blob)
+    except Exception:
+        return None
 
 
 def _fetch(it):
-    """Download one item and extract its features. Errors come back as values: a
+    """Download one item and extract its features: (item, [(member, blob,
+    feats)], err), member "" for a plain image. Errors come back as values: a
     dead url in a 250k-url archive must not stop the crawl, and must not stop its
     worker either.
 
@@ -227,20 +326,80 @@ def _fetch(it):
     downloads do. Failure is not fatal: feats=None makes ingest.add retry it and
     record the real reason.
     """
-    try:
+    def download(it):
         # a dead host must fail fast: the archive is full of them and the
         # default timeout is sized for slow-but-alive servers
-        blob = get(it["url"], referer=it.get("page") or None,
+        return get(it["url"], referer=it.get("page") or None,
                    accept=IMAGE_ACCEPT, timeout=15, retries=2)
-    except Exception as e:
-        return it, None, None, e
+
     try:
-        return it, blob, features.extract(None, blob), None
-    except Exception:
-        return it, blob, None, None
+        try:
+            blob = download(it)
+        except httpx.HTTPStatusError as e:
+            # a guessed url an item can correct (`resolve`): asked only on a
+            # 404, so the guesses that land cost no extra request. A link that
+            # is neither an image nor an archive keeps the original miss.
+            url = e.response.status_code == 404 and it.get("resolve") and it["resolve"](it)
+            ext = url and _ext(url)
+            if not ext or url == it["url"]:
+                raise
+            it = it | {"url": url, "_ext": ext}
+            blob = download(it)
+        if it["_ext"] != "zip":
+            return it, [("", blob, _features(blob))], None
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            parts = [(name, b, _features(b)) for name, b in _zip_images(zf)]
+        if not parts:
+            raise NoImage(it["url"])
+        return it, parts, None
+    except Exception as e:
+        return it, [], e
 
 
-def harvest(db, items, source, license=None, limit=None, dest=None, workers=1):
+# One oversized decode at a time. extract() peaks near 40 bytes/px, sized for a
+# pipeline worker process with its own RLIMIT - but these are threads in one
+# scope: an r/IndieDev post of eleven 7016x9921 jpegs (69.6MP, just over
+# MAX_PIXELS so `thumbnail` cannot draft them) put 8 of them in flight at
+# ~2.8GB each and oom-killed the 8G arctic scrape in 25s, on every restart
+# (2026-09-15). At 12MP the other workers' share stays under 4GB.
+# ponytail: a lock, not a byte budget; if a burst of 12MP images alone trips a
+# cap, weigh by pixels with a Condition.
+BIG_PIXELS = 12_000_000
+_big_decode = threading.Lock()
+
+
+# Until 2026-09-15 `seen` recorded a timeout exactly like a 404, and a url once
+# in `seen` is never asked again, so every transient failure was lost for good.
+# An answer stays final; anything else is asked again after a day.
+PERMANENT = ("404", "410", "NoImage")
+RETRY_AFTER, RETRY_TRIES = 86400, 3
+
+
+def _kind(err):
+    code = getattr(getattr(err, "response", None), "status_code", None)
+    return str(code) if code else type(err).__name__
+
+
+def retry(db):
+    """(source, items) for the failed downloads that are due: not an answer,
+    last asked a day or more ago, asked fewer than RETRY_TRIES times. A row
+    from before `seen.item` existed is asked bare, without its title."""
+    rows = db.execute(
+        "SELECT source, url, item FROM seen WHERE image_id IS NULL AND err IS NOT NULL"
+        f" AND err NOT IN ({','.join('?' * len(PERMANENT))}) AND coalesce(tries, 1) < ? AND at < ?"
+        " ORDER BY source", (*PERMANENT, RETRY_TRIES, time.time() - RETRY_AFTER)).fetchall()
+    print(f"retry: {len(rows)} urls", flush=True)
+    for source, group in itertools.groupby(rows, key=lambda r: r[0]):
+        items = []
+        for _, url, item in group:
+            it = json.loads(item) if item else {"url": url}
+            if it.get("resolve"):
+                it["resolve"] = globals()[it["resolve"]]
+            items.append(it)
+        yield source, items
+
+
+def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, again=False):
     """Download, ingest and remember. Yields (url, image_id_or_None, error).
 
     workers > 1 overlaps the downloads and the feature extraction; every db
@@ -248,37 +407,65 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1):
     reddit archive links to a decade of hosts that no longer resolve, and each
     dead one costs a timeout) — and, since the extraction moved onto the workers
     too, worth it even against one host, where throttle() used to be the limit.
+    again=True also asks urls `seen` holds as failed, which is `retry`'s pass.
     """
     dest = Path(dest or DATA / source.replace(":", "_"))
     dest.mkdir(parents=True, exist_ok=True)
 
+    # A url is only in `seen` once it lands, so a listing that repeats an
+    # artwork within the workers' read-ahead fetched it twice, and the second
+    # copy's INSERT OR REPLACE wrote image_id NULL over the first: 1,836 of
+    # 2,000 Pixilart `seen` rows on 2026-09-15. The window only has to cover
+    # what is in flight.
+    recent = {}
+
     def fresh():
         for it in items:
-            m = EXT.search(urllib.parse.urlparse(it["url"]).path)
-            if m and not db.execute("SELECT 1 FROM seen WHERE url=?",
-                                    (it["url"],)).fetchone():
-                yield it | {"_ext": m.group(1).lower()}
+            ext = _ext(it["url"])
+            if not ext or it["url"] in recent:
+                continue
+            row = db.execute("SELECT image_id FROM seen WHERE url=?", (it["url"],)).fetchone()
+            if row and not (again and row[0] is None):
+                continue
+            recent[it["url"]] = None
+            if len(recent) > 4096:
+                del recent[next(iter(recent))]
+            yield it | {"_ext": ext}
 
     n = 0
-    for it, blob, feats, err in tmap(_fetch, fresh(), workers, ahead=4) if workers > 1 \
+    for it, parts, err in tmap(_fetch, fresh(), workers, ahead=4) if workers > 1 \
             else map(_fetch, fresh()):
         url, id_ = it["url"], None
-        if blob is not None:
+        stem = hashlib.sha1(url.encode()).hexdigest()
+        meta = {k: v for k, v in it.items() if k not in ("url", "_ext", "resolve") and v}
+        for member, blob, feats in parts:
             try:
-                p = dest / (hashlib.sha1(url.encode()).hexdigest() + "." + it["_ext"])
+                # a member keeps its archive's sha1 in front, so the url still
+                # names every file it landed
+                p = dest / (f"{stem}!{re.sub(r'[^\w.-]+', '_', member)[-120:]}" if member
+                            else f"{stem}.{it['_ext']}")
                 if not p.exists():   # a re-run must never clobber a live file
                     p.write_bytes(blob)
-                meta = {k: v for k, v in it.items()
-                        if k not in ("url", "_ext") and v}
-                id_ = ingest.add(db, p, source, it.get("license") or license,
-                                 meta=json.dumps(meta) if meta else None, feats=feats)
-                # id_ is None => this path is already an images row, so the file
+                m = meta | ({"member": member} if member else {})
+                new = ingest.add(db, p, source, it.get("license") or license,
+                                 meta=json.dumps(m) if m else None, feats=feats)
+                id_ = id_ or new
+                # new is None => this path is already an images row, so the file
                 # is the one that row points at. Deleting it here is how a re-run
                 # wiped data/lpc; never unlink a path the db references.
+                db.commit()   # per member: a 231-png archive is not one transaction
             except Exception as e:
                 err = e
-        db.execute("INSERT OR REPLACE INTO seen VALUES (?,?,?,?)",
-                   (url, source, id_, time.time()))
+        item = err and json.dumps(meta | {"url": url, "license": it.get("license") or license,
+                                          "resolve": getattr(it.get("resolve"), "__name__", None)})
+        # coalesce: a repeat that fails must not unland a url that landed
+        db.execute("INSERT INTO seen (url, source, image_id, at, err, item, tries)"
+                   " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT(url) DO UPDATE SET"
+                   " image_id = coalesce(excluded.image_id, seen.image_id), at = excluded.at,"
+                   " err = excluded.err, item = excluded.item, tries = coalesce(seen.tries, 1) + ?",
+                   (url, source, id_, time.time(), err and _kind(err), item,
+                    # a dead host skipped without a request has not been asked
+                    0 if isinstance(err, DeadHost) else 1))
         db.commit()   # short transactions: the pipeline writes to this db too
         n += 1
         yield url, id_, err
@@ -709,7 +896,8 @@ def _walked(db, key):
 
 def _walk(db, key, source):
     if db:
-        db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, NULL, ?)", (key, source, time.time()))
+        db.execute("INSERT OR REPLACE INTO seen (url, source, image_id, at) VALUES (?, ?, NULL, ?)",
+                   (key, source, time.time()))
         db.commit()
 
 
@@ -787,20 +975,36 @@ def reddit_authors(db):
 # The gallery html is rendered by script and carried 5 full-size urls a page,
 # which is why the html scraper found 40 images. The site's app reads
 # /api/w/gallery/<sort>/<page> (github.com/gekelerJulius/pixilart_api_backend):
-# 11 artworks a page with title, user, likes and the full-size url. Cloudflare
-# fronts it and, unlike Spriters, a reused cf_clearance cookie is refused from
-# httpx, so every page goes through flaresolverr; the images come off the CDN
-# directly. Page 1 comes back as the app's html rather than JSON, so a miss
-# skips a page and only a run of them ends a listing.
+# 11 artworks a page with title, user, likes and the full-size url; no parameter
+# makes a page longer. Cloudflare fronts it and refuses flaresolverr's
+# cf_clearance from httpx - on its TLS fingerprint, because curl_cffi
+# impersonating Chrome carries the same cookie: 5 of 5 pages at 0.17s, where a
+# flaresolverr page took 0.85s behind a 2.0s throttle (2026-09-15). That was
+# 3.3 artworks/s with the CDN at 0.3s binding too; both at FAST_HOSTS' rates are
+# ~3x. flaresolverr now only earns the cookie, once per expiry.
 PIXILART_API = "https://www.pixilart.com/api/w/gallery/{}/{}"
 
 
+_impersonated = []
+
+
 def _cf_json(url, tries=3):
+    from curl_cffi import requests as curl
+    host = urllib.parse.urlparse(url).netloc
+    if not _impersonated:   # one consumer: harvest reads its items on one thread
+        _impersonated.append(curl.Session(impersonate="chrome"))
+    renew = False
     for _ in range(tries):
         try:
-            doc = get_text(url, cf=True)
-            m = re.search(r"<pre[^>]*>(.*)</pre>", doc, re.S)
-            return json.loads(html.unescape(m.group(1)) if m else doc)
+            throttle(host)
+            ua, cookie = _cf_session(host, renew=renew)
+            r = _impersonated[0].get(url, timeout=20, headers={
+                "User-Agent": ua, "Cookie": cookie, "Accept": "application/json"})
+            if r.status_code == 200:
+                _answered(host)
+                return r.json()
+            renew = r.status_code == 403         # the clearance expired
+            _limited(host, r.status_code, r.headers)
         except Exception:
             time.sleep(5)
     return None
@@ -818,28 +1022,39 @@ def _pixilart_items(d):
                    "license": "unknown (pixilart user upload)"}
 
 
-def pixilart(db=None, sorts=("popular", "new"), pages=None, misses=10):
-    """Every artwork in each gallery listing, walked to its end.
+PIXILART_TOP = 10 ** 9
 
-    ponytail: pages are remembered by number, and `new` shifts by a few pages a
-    day as art arrives, so a resumed walk can miss the few artworks that slid
-    across a page edge. Walking by artwork id would fix that if the API has one.
+
+def pixilart(db=None):
+    """Every public artwork, newest first.
+
+    The API ignores the sort in its path and answers page p with the 11 public
+    artworks whose id is below p (2026-09-15: page 31000 -> ids 30997..30954,
+    31001 -> 31000..30955). Walking p up by one advanced one artwork per 2.2s
+    flaresolverr page: 31,290 pages reached id 31k of 33,476,758, still in 2015.
+    Asking next for the lowest id just returned tiles the ids with no overlap
+    and no gap. A run walks down until it meets the previous run's first page,
+    then resumes below the previous run's lowest.
     """
-    for sort in sorts:
-        miss = 0
-        for page in range(1, (pages or 10 ** 8) + 1):
-            url = PIXILART_API.format(sort, page)
-            if _walked(db, url):
-                continue
-            items = list(_pixilart_items(_cf_json(url)))
-            if not items:
-                miss += 1
-                if miss >= misses:
-                    break
-                continue
-            miss = 0
-            yield from items
-            _walk(db, url, "pixilart:page")
+    walked = sorted((int(u.rsplit("/", 1)[1]) for (u,) in db.execute(
+        "SELECT url FROM seen WHERE source = 'pixilart:id-walked'")), reverse=True) if db else []
+    last_top = next((p for p in walked if p != PIXILART_TOP), None)
+    q = PIXILART_TOP
+    # pages 1-2 answer with the app's html; the oldest artworks are ids 3-8
+    while q > 2:
+        if last_top is not None and q <= last_top:
+            q, last_top = walked[-1], None   # the rest down to here is walked
+            continue
+        url = PIXILART_API.format("new", q)
+        d = _cf_json(url)
+        if not isinstance(d, dict) or not isinstance(d.get("art"), list):
+            time.sleep(60)      # not an answer, and a skipped page is a gap: ask again
+            continue
+        yield from _pixilart_items(d)
+        _walk(db, url, "pixilart:id-walked")
+        if not d["art"]:
+            return
+        q = min(a["id"] for a in d["art"])
 
 
 # --- Pixeljoint: every artwork page, newest first ---------------------------
@@ -849,7 +1064,12 @@ PIXELJOINT = "https://pixeljoint.com"
 
 
 def _pixeljoint_item(doc, page):
-    m = re.search(r"id=['\"]mainimg['\"][^>]*src=['\"]([^'\"]+)", doc)
+    # 12,899 of the first 51,984 pages carry no `mainimg` and were walked with
+    # nothing; og:image names the artwork on all 20 of those sampled, and equals
+    # `mainimg` on 10 of 10 pages that have both. /files/icons/ keeps a
+    # site-wide share image from standing in for a missing artwork.
+    m = re.search(r"id=['\"]mainimg['\"][^>]*src=['\"]([^'\"]+)", doc) or \
+        re.search(r"property=['\"]og:image['\"] content=['\"]([^'\"]*/files/icons/[^'\"]+)", doc)
     if not m:
         return None
     t = re.search(r"<title>(.*?) @ PixelJoint", doc)
@@ -864,15 +1084,36 @@ def pixeljoint(db=None, top=None):
                                       get_text(PIXELJOINT + "/pixels/new_icons.asp?q=1"))))
     for i in range(top, 0, -1):
         page = f"{PIXELJOINT}/pixelart/{i}.htm"
-        if _walked(db, page):
-            continue
-        try:
-            it = _pixeljoint_item(get_text(page, delay=1.0), page)
-        except Exception:
-            it = None           # a deleted artwork 404s; the walk goes on
-        if it:
-            yield it
-        _walk(db, page, "pixeljoint:page")
+        if not _walked(db, page):
+            yield from _pixeljoint_page(db, page, "pixeljoint:page")
+
+
+def _pixeljoint_page(db, page, walked_as):
+    try:
+        it = _pixeljoint_item(get_text(page, delay=1.0), page)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code not in (404, 410):
+            return              # not an answer: left unwalked, a restart asks again
+        it = None               # a deleted artwork 404s; the walk goes on
+    except Exception:
+        return
+    if it:
+        yield it
+    _walk(db, page, walked_as)
+
+
+def pixeljoint_recheck(db):
+    """The walked pages that landed nothing, asked once more. Until 2026-09-15
+    the parser knew only `mainimg`, so a quarter of the walk was marked done
+    with its artwork unread. `-walked` keeps a rechecked page out of status's
+    not-landed count and out of a rerun."""
+    got = {p for t in ("images", "rejects") for (p,) in db.execute(
+        f"SELECT json_extract(meta, '$.page') FROM {t} WHERE source = 'pixeljoint'")}
+    pages = [u for (u,) in db.execute("SELECT url FROM seen WHERE source = 'pixeljoint:page'")
+             if u not in got]
+    print(f"pixeljoint-recheck: {len(pages)} pages", flush=True)
+    for page in pages:
+        yield from _pixeljoint_page(db, page, "pixeljoint:recheck-walked")
 
 
 # --- The Spriters Resource: ripped game sheets ------------------------------
@@ -895,16 +1136,55 @@ SPRITERS_LATE = ("gamecube", "nintendo_64", "wii", "wii_u", "nintendo_switch", "
 SPRITERS_ICON = re.compile(r'src="/media/asset_icons/(\d+)/(\d+)\.(\w+)[^"]*"\s+alt="([^"]*)"')
 
 
+def _spriters_real(it):
+    """The download link the asset page names, for a guess that 404'd."""
+    stem = re.escape(urllib.parse.urlparse(it["url"]).path.rsplit(".", 1)[0])
+    m = re.search(stem + r"\.\w+", get_text(it["page"]))
+    return m and SPRITERS + m.group(0)
+
+
 def _spriters_assets(doc, plat, game):
-    for folder, aid, ext, alt in SPRITERS_ICON.findall(doc):
-        # An animated gif icon usually fronts a png sheet (10-Yard Fight's
-        # 553039: icon .gif, sheet .png; 50 of the first 51 gif guesses 404'd),
-        # so png is asked first and the gif only as the fallback. A png that
-        # exists and a gif that 404s costs one request, not an asset page each.
-        for e in dict.fromkeys(("png", ext)):
-            yield {"url": f"{SPRITERS}/media/assets/{folder}/{aid}.{e}", "title": html.unescape(alt),
-                   "page": f"{SPRITERS}/{plat}/{game}/asset/{aid}/", "platform": plat,
-                   "license": "unknown (game rip)"}
+    for folder, aid, _, alt in SPRITERS_ICON.findall(doc):
+        # The icon's extension says nothing about the sheet's: a gif icon
+        # usually fronts a png (2,873 of 2,979), and 11,515 of the first 71,807
+        # assets missed on png-then-icon guesses - of 30 sampled, 26 were zips
+        # and 4 gifs behind png icons. So png is guessed, which lands ~84% for
+        # one request, and a 404 reads the asset page once for the real link.
+        yield {"url": f"{SPRITERS}/media/assets/{folder}/{aid}.png", "title": html.unescape(alt),
+               "page": f"{SPRITERS}/{plat}/{game}/asset/{aid}/", "platform": plat,
+               "license": "unknown (game rip)", "resolve": _spriters_real}
+
+
+def spriters_recheck(db):
+    """Every asset whose guesses all missed before `_spriters_real` existed,
+    resolved off its asset page (which answers without the game in the path).
+    What comes back depends on the asset's age: 30 random misses were 26 zips
+    and 4 gifs a png icon hid, and 267 of the lowest 277 ids landed, nearly all
+    gifs whose png guess alone was ever asked. The first pass walked the zips
+    past before archives landed, so a page counts as rechecked only under
+    `spriters:zip-walked`."""
+    miss, hit = set(), set()
+    for url, id_ in db.execute("SELECT url, image_id FROM seen WHERE source = 'spriters'"):
+        m = re.search(r"/media/assets/\d+/(\d+)\.\w+$", url)
+        if m:
+            (hit if id_ else miss).add(m.group(1))
+    todo = sorted(miss - hit, key=int)
+    print(f"spriters-recheck: {len(todo)} assets", flush=True)
+    for aid in todo:
+        page = f"{SPRITERS}/asset/{aid}/"
+        if db.execute("SELECT 1 FROM seen WHERE url = ? AND source = 'spriters:zip-walked'",
+                      (page,)).fetchone():
+            continue
+        try:
+            doc = get_text(page)
+        except Exception:
+            continue            # not an answer: a rerun asks again
+        m = re.search(rf"/media/assets/\d+/{aid}\.\w+", doc)
+        t = re.search(r"<title>(.*?)(?: - The Spriters Resource)?</title>", doc, re.S)
+        if m and _ext(m.group(0)):
+            yield {"url": SPRITERS + m.group(0), "title": html.unescape(t.group(1).strip()) if t else "",
+                   "page": page, "license": "unknown (game rip)"}
+        _walk(db, page, "spriters:zip-walked")
 
 
 def spriters(db=None):

@@ -23,6 +23,58 @@ def png():
     return buf.getvalue()
 
 
+def archive(files):
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_harvest_retries_what_was_not_an_answer(tmp, monkeypatch):
+    """A timeout is asked again a day later with its title, until RETRY_TRIES;
+    a 404 never is; a zip lands every image in it."""
+    def two(c):
+        buf = io.BytesIO()
+        im = Image.new("RGB", (16, 16), c)
+        im.putpixel((0, 0), (0, 0, 0))
+        im.save(buf, "PNG")
+        return buf.getvalue()
+
+    flaky = {"a"}
+
+    def fake(url, **kw):
+        name = url.rsplit("/", 1)[1].split(".")[0]
+        if name in flaky or name == "d":
+            raise scrape.httpx.ReadTimeout("slow")
+        if name == "b":
+            req = scrape.httpx.Request("GET", url)
+            raise scrape.httpx.HTTPStatusError("404", request=req, response=scrape.httpx.Response(404, request=req))
+        return archive({"x/1.png": two((255, 0, 0)), "x/2.png": two((0, 0, 255))}) if url.endswith(".zip") \
+            else two((0, 255, 0))
+    monkeypatch.setattr(scrape, "get", fake)
+    db = connect(tmp / "t.db")
+    items = [{"url": f"https://x.test/{n}", "title": n} for n in ("a.png", "b.png", "c.zip", "d.png")]
+    got = {u: (i, e) for u, i, e in scrape.harvest(db, items, "t", dest=tmp / "d")}
+    assert got["https://x.test/c.zip"][0] and got["https://x.test/b.png"][1]
+    assert sorted(json.loads(m)["member"] for (m,) in db.execute("SELECT meta FROM images")) == ["x/1.png", "x/2.png"]
+
+    assert list(scrape.retry(db)) == [], "not a day old yet"
+    for attempt in (2, 3):
+        db.execute("UPDATE seen SET at = at - 2 * ?", (scrape.RETRY_AFTER,))
+        (source, again), = scrape.retry(db)
+        assert source == "t" and sorted(it["url"].rsplit("/", 1)[1] for it in again) == \
+            (["a.png", "d.png"] if attempt == 2 else ["d.png"]), "a 404 is an answer"
+        flaky.clear()
+        list(scrape.harvest(db, again, source, dest=tmp / "d", again=True))
+        assert db.execute("SELECT tries FROM seen WHERE url LIKE '%d.png'").fetchone()[0] == attempt
+    assert json.loads(db.execute("SELECT i.meta FROM images i JOIN seen s ON s.image_id = i.id"
+                                 " WHERE s.url LIKE '%a.png'").fetchone()[0])["title"] == "a.png"
+    db.execute("UPDATE seen SET at = at - 2 * ?", (scrape.RETRY_AFTER,))
+    assert list(scrape.retry(db)) == [], "asked RETRY_TRIES times"
+
+
 def test_parse():
     imgs, hrefs = scrape.parse(
         '<a href="/browse/cats"><img data-lazy_src="cdn/a.png" alt="A cat"></a>'
@@ -219,12 +271,30 @@ def test_new_source_parsers(monkeypatch):
     assert it["url"] == "https://pixeljoint.com/files/icons/full/20260911_2.gif"
     assert it["title"] == "NeoPop Robert Redford"
     assert scrape._pixeljoint_item("<html>deleted</html>", "p") is None
+    og = '<meta property="og:image" content="https://pixeljoint.com/files/icons/full/dame.gif" />'
+    assert scrape._pixeljoint_item(og, "p")["url"] == "https://pixeljoint.com/files/icons/full/dame.gif"
+    assert scrape._pixeljoint_item(og.replace("files/icons/full", "img"), "p") is None
 
     game = ('<img src="/media/asset_icons/47/50365.png?updated=1755472996" '
             'alt="Mario &amp; Luigi - Super Mario Bros." loading="lazy">')
     sheet, = scrape._spriters_assets(game, "nes", "supermariobros")
     assert sheet["url"] == "https://www.spriters-resource.com/media/assets/47/50365.png"
     assert sheet["title"] == "Mario & Luigi - Super Mario Bros."
+
+    # a png guess that 404s is corrected off the asset page, to a gif or a zip
+    def missing(url, **kw):
+        if url.endswith(".png"):
+            req = scrape.httpx.Request("GET", url)
+            raise scrape.httpx.HTTPStatusError("404", request=req, response=scrape.httpx.Response(404, request=req))
+        return archive({"sheets/a.png": png(), "readme.txt": b"x"}) if url.endswith(".zip") else png()
+    monkeypatch.setattr(scrape, "get", missing)
+    it = sheet | {"_ext": "png"}
+    for real, members in (("gif", [""]), ("zip", ["sheets/a.png"])):
+        monkeypatch.setattr(scrape, "get_text", lambda u: f'<a href="/media/assets/47/50365.{real}?updated=1">'
+                                                          '<img src="/media/assets/47/9.gif">')
+        got, parts, err = scrape._fetch(it)
+        assert err is None and got["_ext"] == real and got["url"].endswith("." + real)
+        assert [m for m, _, _ in parts] == members
 
     calls = []
 
@@ -239,3 +309,64 @@ def test_new_source_parsers(monkeypatch):
     items = list(scrape.arctic(sub="pico8", after=None))
     assert len(items) == 101 and calls[0] == "2005-01-01", calls
     assert calls[1] == str(1600000000 + 99 - 1), "page 2 must start a second before page 1's last post"
+
+
+def test_pixilart_walks_every_id_once_and_resumes_below(tmp, monkeypatch):
+    """Page p is the 11 public ids below p; a rerun takes only what is new."""
+    ids = list(range(3, 400, 3))
+
+    def fake(url):
+        p = int(url.rsplit("/", 1)[1])
+        return {"art": [{"id": i, "image_url": f"https://art.pixilart.com/{i}.png"}
+                        for i in sorted((i for i in ids if i < p), reverse=True)[:11]]}
+    monkeypatch.setattr(scrape, "_cf_json", fake)
+    db = connect(tmp / "t.db")
+    got = [it["url"] for it in scrape.pixilart(db)]
+    assert sorted(got) == sorted(f"https://art.pixilart.com/{i}.png" for i in ids) and len(got) == len(ids)
+
+    ids += [400, 401, 405]        # posted since; the rerun takes them, then jumps below
+    again = [it["url"] for it in scrape.pixilart(db)]
+    assert again[:3] == [f"https://art.pixilart.com/{i}.png" for i in (405, 401, 400)]
+    assert len(again) < 3 + 2 * 11, "a rerun must not re-walk the ids it already has"
+
+
+def test_rate_limit_cools_the_host_and_a_crawl_target_waits_it_out(monkeypatch):
+    """A 429 holds every worker off the host (via `_last`, which throttle reads)
+    instead of sleeping one request; a host that has answered PATIENT_AFTER times
+    is waited out rather than failed; a stranger's still gives up; a lone 403 is
+    an answer and a run of them is a limit."""
+    import httpx
+
+    replies = []
+
+    def handler(request):
+        return httpx.Response(replies.pop(0) if replies else 200, content=b"x",
+                              headers={"retry-after": "7"})
+
+    monkeypatch.setattr(scrape, "_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(scrape.time, "sleep", lambda *_: None)
+    for name in ("_fails", "_oks", "_strikes", "_refused", "_last"):
+        monkeypatch.setattr(scrape, name, {})
+    monkeypatch.setattr(scrape, "BLOCK_PROXY", "")
+
+    scrape._oks["t.test"] = scrape.PATIENT_AFTER
+    replies[:] = [429] * 6                         # more than `retries`
+    before = time.time()
+    assert scrape.get("https://t.test/a", delay=0, retries=3) == b"x"
+    assert scrape._last["t.test"] >= before + 7, "Retry-After must hold the host"
+    assert scrape._strikes["t.test"] == 5, "six strikes, one walked back by the success"
+
+    replies[:] = [429] * 6
+    with pytest.raises(httpx.HTTPStatusError):
+        scrape.get("https://s.test/a", delay=0, retries=3)
+
+    replies[:] = [403]
+    with pytest.raises(httpx.HTTPStatusError):
+        scrape.get("https://t.test/gone", delay=0)
+    assert scrape._strikes["t.test"] == 5, "a lone 403 is not a limit"
+    replies[:] = [403] * (scrape.REFUSED_RUN - 2)
+    for _ in replies[:]:
+        with pytest.raises(httpx.HTTPStatusError):
+            scrape.get("https://t.test/gone", delay=0)
+    replies[:] = [403]
+    assert scrape.get("https://t.test/b", delay=0) == b"x", "the fifth 403 in a row is waited out"

@@ -404,11 +404,14 @@ GATE = 0.05
 GATE_CARDS = 110
 
 
-def _gated(db):
-    """Live images the gate holds back that no person has answered."""
+def _gated(db, before=None):
+    """Live images the gate holds back that no person has answered; with
+    `before`, only those ingested and scored by then."""
+    at = "" if before is None else " AND i.added_at <= :t AND p.at <= :t"
     return [i for i, in db.execute(
         "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr = ? AND p.conf < ? AND i.human_medium IS NULL", (PIX, GATE))]
+        " WHERE p.attr = :a AND p.conf < :g AND i.human_medium IS NULL" + at,
+        {"a": PIX, "g": GATE, "t": before})]
 
 
 def deal_gate(db, n=GATE_CARDS, seed=0):
@@ -435,10 +438,14 @@ def retire_gate(db, apply=False):
     """Retire everything the gate holds back, once its cards bound the share
     that is not pixel art at suspects.BAR. Returns (answered, not pixel art,
     lower bound, retired)."""
-    got = [hm for v, hm in db.execute(
-        "SELECT p.value, i.human_medium FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr = ? AND i.human_medium IS NOT NULL AND i.human_medium <> 'unclear'", (CARD,))
-        if json.loads(v)["stratum"].endswith(":gate")]
+    got, dealt = [], 0.0
+    for v, hm, at in db.execute(
+            "SELECT p.value, i.human_medium, p.at FROM image_probes p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = ?", (CARD,)):
+        if json.loads(v)["stratum"].endswith(":gate"):
+            dealt = max(dealt, at)
+            if hm is not None and hm != "unclear":
+                got.append(hm)
     n, k = len(got), sum(h != PIXEL for h in got)
     lo = dupes.low(k, n) or 0.0
     if lo < suspects.BAR or not apply:
@@ -446,7 +453,11 @@ def retire_gate(db, apply=False):
     from . import ingest
     keep = {i for i, (y, _) in labels(db).items() if y == 1}
     done = 0
-    for i in _gated(db):
+    # Only the population the cards were drawn from. The scrapers kept feeding
+    # the gate after the deal: 4,088 of 20,258 held back on 2026-09-15 arrived
+    # later (Arctic's IndieDev and gamedevscreens, Spriters' game rips), and 60
+    # more were re-scored. The bound says nothing about those; a later deal does.
+    for i in _gated(db, before=dealt):
         row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
         if row and i not in keep:
             ingest.retire(db, row, f"medium:{models()[-1]}:gate, {k}/{n} gate cards not pixel art")

@@ -35,8 +35,14 @@ start() {  # name, MemoryMax, cmd...
       rc=$?
       # 128+SIGTERM: stop-all.sh (or a plain systemctl stop) asked for this, so
       # the loop has to end too - otherwise the wrapper cheerfully restarts the
-      # job the operator just stopped. An oom-kill is SIGKILL/137 and restarts.
-      [ "$rc" = 143 ] && { echo "$unit stopped"; break; }
+      # job the operator just stopped. An oom-kill is SIGKILL/137 and restarts -
+      # but only for the process the kernel picked: systemd then fails the scope
+      # and SIGTERMs the rest, so a `bash -c "a && b"` chain exits 143 too. That
+      # read as a stop and left pad-scrape down for twelve hours (2026-09-15).
+      # the sleep: systemd-run returns before journald has the oom line, and
+      # the first version of this check ran too early and still read a stop
+      [ "$rc" = 143 ] && sleep 3 && ! journalctl --user -u "$unit.scope" --since -2min -q -g oom-kill | grep -q . \
+        && { echo "$unit stopped"; break; }
       echo "$unit exited $rc; restarting in 60s"; sleep 60
     done' bash "$unit" "$max" "$@" >> "logs/$unit.log" 2>&1 < /dev/null &
   disown
@@ -94,7 +100,21 @@ start pad-pipeline 32G $PY -m pad run
 # step is resumable, so a restart re-pages cheaply off `seen`.
 start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
   && $PY -m pad scrape reddit-authors --workers 8 && $PY -m pad scrape arctic --sub fanart --workers 8"
-# different hosts, so separate jobs: each is throttled per host on its own
-start pad-scrape-pixilart 4G $PY -m pad scrape pixilart --workers 4
-start pad-scrape-pixeljoint 4G $PY -m pad scrape pixeljoint --workers 2
-start pad-scrape-spriters 4G $PY -m pad scrape spriters --workers 2
+# different hosts, so separate jobs: each is throttled per host on its own.
+# A walk that reaches its end exits 0, which used to end the job for good and
+# leave everything posted afterwards unasked; the loop re-walks, and a re-walk
+# skips what `seen` holds. The rechecks re-ask what the old parsers walked past
+# (2026-09-15) and skip what they already re-asked.
+# 8 workers: the CDN is throttled at 0.1s now, and feature extraction (~108ms
+# an image) rides on the workers
+start pad-scrape-pixilart 4G bash -c "while $PY -m pad scrape pixilart --workers 8; do sleep 21600; done"
+start pad-scrape-pixeljoint 4G bash -c "$PY -m pad scrape pixeljoint-recheck --workers 2 \
+  && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
+start pad-scrape-spriters 4G bash -c "$PY -m pad scrape spriters-recheck --workers 2 \
+  && while $PY -m pad scrape spriters --workers 2; do sleep 86400; done"
+# A download that failed for any reason but an answer (404, 410, an archive with
+# no image) is asked again a day later, up to scrape.RETRY_TRIES asks (owner,
+# 2026-09-15). Its own job, because the walks above run for days before their
+# loops come round. It shares their hosts, which doubles a host's rate only for
+# the urls retry holds: under 100 a day in the 2026-09-15 logs.
+start pad-scrape-retry 2G bash -c "while $PY -m pad scrape retry --workers 4; do sleep 86400; done"

@@ -99,32 +99,18 @@ booked pass):
 
 # Runs without the card
 
-## 59. The medium gate's 110 cards are unanswered
+## 62. `embed-image` starves while llama-server holds the card
 
-* **Status quo** — `pipeline.GATE` holds back from the captioners every image
-  under P(pixel art) 0.05 (16,293 live on 2026-09-15) and nothing retires them.
-  Out of fold 2.3% of that cut was pixel art, held-out r/PixelArt 5.0%.
-* **Improvement** — answer the `v2:gate` cards at /label?q=medium, then
-  `pad medium --retire-gate`. Yardstick: the exact 95% lower bound on the
-  not-pixel-art share against `suspects.BAR` (0.95); below it, nothing goes and
-  the gate stays a skip.
-* **Code ready** — yes: `medium.deal_gate`, `medium.retire_gate`, dealt.
-* **Time** — ~15 min of labelling.
-
-## 60. Scraper yield per source, measured rather than assumed
-
-* **Status quo** — five crawls run at once since 2026-09-15 (arctic chain,
-  pixilart, pixeljoint, spriters). Known leaks: a Spriters gif icon now tries
-  the png sheet first (50 of 51 gif guesses had 404'd); Pixilart listings repeat
-  artworks, and a repeat in flight rewrites `seen.image_id` to NULL, so `seen`
-  undercounts what landed; Pixilart's page 1 always misses and a run of 10
-  misses ends a listing; Pixeljoint at 0.7s a request is ~64h.
-* **Improvement** — per source: new live images an hour, the share the gate
-  passes, and failures by kind from the logs. Yardstick: a source that yields
-  under ~100 gated images an hour, or whose failures exceed its images, gets
-  fixed or stopped.
-* **Code ready** — no; one SQL over `images.added_at` x `image_probes` and a
-  log grep.
+* **Status quo** — `step()` asks `gpu_busy()`; with llama-server holding
+  10.4 GB only `LLM_ONLY` (`artist-focus`, `attrs`) stay eligible, so
+  `_evict_llm` never runs and `embed-image` waits. On 2026-09-15 split,
+  arrival and suspects - which the captioners' `GATE` needs - sat from 10:10
+  with ~102k pending until a restart evicted the model at 23:17; after it
+  `embed-image` drained at 435/min.
+* **Improvement** — evict llama-swap when a non-LLM GPU stage has work and the
+  holder is our own llama-server. Yardstick: `embed-image` pending never grows
+  for an hour while `attrs` has work.
+* **Code ready** — no; `pipeline.step` and `_evict_llm` exist.
 * **Time** — 1h.
 
 ## 50. The train tier has no reader
@@ -658,3 +644,6 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 2 | Which Florence-2 task token? | § 14dk, § 14do — `<CAPTION>` ties alone at 1.6x, but the merge loses -0.026 [-0.046, -0.008] from it; the detailed token stays |
 | 12 | Raise the wd-tagger cut to 0.50 | § 14dg, § 14dm — declined 2026-09-15: 0.50 drops a quarter of the shipped tags and three in four of those are right; 0.35 stays |
 | 37 | Cut the corpus over to `emb_pixel_img` | § 14dl, § 14dn — declined 2026-09-15: no per-image head moves, and the one gain (a tenth of the false duplicate suspects at `VETO` 0.997) does not buy ~6.1h of card plus a `dupes` re-score. The adapter stays in `STORE` |
+| 59 | Answer the medium gate's cards and retire what they bound | § 14dp — 104/104 not pixel art, lb 0.965; 16,439 retired, only the population the cards were drawn from |
+| 60 | Scraper yield per source | § 14dp — every source clears 100 gated/h but Pixilart (384/h, a quarter of a page new); rate limits now cool the whole host, and `pad status` reads it daily |
+| 61 | Scrapers never retried a transient failure, and walked past zips | § 14dq — `seen.err` + `pad scrape retry` a day later; zips land per member; Pixilart 3.0x on curl_cffi |
