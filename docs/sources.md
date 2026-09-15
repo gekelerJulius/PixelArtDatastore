@@ -20,11 +20,21 @@ near-duplicates are left for `pad dupes` to judge.
 | `freepixel` | freepixel.art/browse, every category page | CC0 | plain HTTP, server-rendered, alt text = pack name |
 | `searx` | general web image search through the local SearXNG container (Google/Bing/DDG images behind one JSON endpoint) | unknown | `format=json`, paged |
 | `searx-things` | `"<thing> pixel art"` over a ~150-noun list, for when one query repeats itself | unknown | same |
-| `pixilart` | pixilart.com galleries (popular / rising / new) | unknown, user uploads | flaresolverr (Cloudflare); the listing carries the full-size art url, so one hop per page |
+| `pixilart` | pixilart.com, every gallery listing (popular, then new) walked to its end | unknown, user uploads | its app's JSON API `/api/w/gallery/<sort>/<page>` through flaresolverr, 11 artworks a page; images straight off the CDN |
+| `pixeljoint` | pixeljoint.com, every artwork page by id, newest first (~165k) | unknown, user uploads | plain http, `id='mainimg'` on `/pixelart/<id>.htm` |
+| `spriters` | The Spriters Resource, every platform (pixel-era first, 3D-era last), every sheet | game rips | Cloudflare, but the cf_clearance cookie flaresolverr earns is honoured from httpx (`scrape.CF_HOSTS`); sheets land whole and `split` cuts them |
+| `arctic` | Arctic Shift, the pushshift archive kept current: `--sub all` is the dump subs' catch-up plus new pixel subs, `--sub fanart` the game fan-art subs | unknown, user posts | JSON API, no auth, 100 posts a request |
+| `reddit-authors` | every post, in any sub, by an author with 5+ live images and 90%+ kept | unknown, user posts | Arctic Shift by author; medium and the suspects tier gate what is not pixel art |
 | `itch` | itch.io free pixel-art asset packs | free, terms vary per project | flaresolverr; listing → project page → full-size screenshots + title + description |
 | `reddit` | r/PixelArt and friends, every image post incl. galleries | unknown, user posts | headless Chromium via playwright, see below |
 
 `all-easy` runs `lpc, oga, freepixel, searx` — the ones with no anti-bot in the way.
+
+Licensing is not a filter here: this is a private research corpus, and the
+owner's instruction (2026-09-15) is to take every pixel art image there is.
+What is *not* pixel art, not good enough, or a copy is the pipeline's job
+(pipeline.md, `GATE`), not the scraper's. `run-all.sh` runs the four crawls
+above as separate jobs, one per host.
 
 ## Anti-blocking
 
@@ -39,7 +49,10 @@ Ordered by how much they cost us, cheapest first:
    `PAD_FLARESOLVERR`.
 3. **SearXNG** (already running on :8081) instead of hitting Google/Bing
    directly. Override with `PAD_SEARX`.
-4. **VPN, only if an IP actually gets limited.** `PAD_PROXY=http://<host>:8888`
+4. **A host that exhausts its 429 retries moves to gluetun on its own**
+   (`PAD_BLOCK_PROXY`, default :8889) for the rest of the run - reddit's hosts
+   excepted, for the reason below.
+5. **VPN for everything, only if an IP actually gets limited.** `PAD_PROXY=http://<host>:8888`
    routes every outbound request through a proxy. The `arr-gluetun`
    (mullvad/wireguard) container on this machine can be that proxy, but its
    HTTP proxy is currently off — set `HTTPPROXY=on` and publish `8888` on it,
@@ -105,6 +118,11 @@ Then: `PAD_PROXY=http://127.0.0.1:8889 pad scrape reddit-dump --sub PixelArt --w
 
 `r/PixelArt` alone is **293,398 image urls across 245,988 posts** (2012-2025),
 against 759 posts from the live scraper.
+
+The dumps are exhausted - every pass after the first logged 0 new - and end on
+2025-12-31. `arctic` serves the same records to the day and by author, so it
+replaced this route in `run-all.sh`; `scrape._post_items` is shared, so a post
+reads the same from either.
 
 Two things the dump forces:
 

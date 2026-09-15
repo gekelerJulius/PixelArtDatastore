@@ -802,14 +802,19 @@ def add_scrape(p):
 # The two HF datasets arrive as zips on disk rather than a url at a time, so
 # they bypass `harvest` and appear as a generator of (name, id, err) directly.
 SCRAPERS = {
-    "searx":        lambda s, a: (s.searx(a.query, a.pages), f"searx:{a.query}", None),
-    "searx-things": lambda s, a: (s.searx_things(a.pages), "searx:things", None),
-    "freepixel":    lambda s, a: (s.freepixel(), "freepixel", "CC0"),
-    "pixilart":     lambda s, a: (s.pixilart(pages=a.pages), "pixilart", None),
-    "itch":         lambda s, a: (s.itch(pages=a.pages), "itch", None),
-    "reddit":       lambda s, a: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
-                                  f"reddit:{a.sub}", None),
-    "reddit-dump":  lambda s, a: (s.reddit_dump(a.dump, a.sub), f"reddit:{a.sub}", None),
+    "searx":        lambda s, a, db: (s.searx(a.query, a.pages), f"searx:{a.query}", None),
+    "searx-things": lambda s, a, db: (s.searx_things(a.pages), "searx:things", None),
+    "freepixel":    lambda s, a, db: (s.freepixel(), "freepixel", "CC0"),
+    "pixilart":     lambda s, a, db: (s.pixilart(db), "pixilart", None),
+    "pixeljoint":   lambda s, a, db: (s.pixeljoint(db), "pixeljoint", None),
+    "spriters":     lambda s, a, db: (s.spriters(db), "spriters", None),
+    "itch":         lambda s, a, db: (s.itch(pages=a.pages), "itch", None),
+    "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
+                                      f"reddit:{a.sub}", None),
+    "reddit-dump":  lambda s, a, db: (s.reddit_dump(a.dump, a.sub), f"reddit:{a.sub}", None),
+    # --sub all: scrape.ARCTIC_SUBS in order; fanart: scrape.FANART_SUBS
+    "arctic":       lambda s, a, db: (s.arctic(db, a.sub), f"reddit:{a.sub}", None),
+    "reddit-authors": lambda s, a, db: (s.reddit_authors(db), "reddit-authors", None),
     "oga":          None,   # hf_oga: its own path into ingest
     "lpc":          None,   # hf_lpc: likewise
 }
@@ -828,8 +833,13 @@ def _scrape_jobs(scrape, db, args):
                 yield f"reddit-dump:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.reddit_dump(args.dump, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
+        elif name == "arctic" and args.sub in ("all", "fanart"):
+            for sub in scrape.ARCTIC_SUBS if args.sub == "all" else scrape.FANART_SUBS:
+                yield f"arctic:{sub}", lambda sub=sub: scrape.harvest(
+                    db, scrape.arctic(db, sub), f"reddit:{sub}",
+                    limit=args.limit, workers=args.workers)
         else:
-            items, source, license = SCRAPERS[name](scrape, args)
+            items, source, license = SCRAPERS[name](scrape, args, db)
             yield name, lambda i=items, s=source, l=license: scrape.harvest(
                 db, i, s, l, limit=args.limit, workers=args.workers)
 
@@ -977,6 +987,8 @@ def cmd_rejectlike(db, args):
 
 
 def add_suspects(p):
+    p.add_argument("--tiers", action="store_true",
+                   help="write every pending image's tier under the latest round (the pipeline's stage)")
     p.add_argument("--seed", type=int, default=0, help="the draw's random seed")
     p.add_argument("--certify", metavar="RULE",
                    help="instead of the pilot, a uniform draw from where rule"
@@ -1016,6 +1028,8 @@ def add_suspects(p):
 def cmd_suspects(db, args):
     """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
     from . import suspects
+    if args.tiers:
+        return print(f"{suspects.tiers(db):,} tiers written")
 
     if args.uniform:
         return suspects.draw_uniform(db, args.uniform)
@@ -1052,6 +1066,11 @@ def cmd_suspects(db, args):
 
 
 def add_medium(p):
+    p.add_argument("--gate-deck", type=int, metavar="N",
+                   help="deal N uniform cards over what medium.GATE holds back")
+    p.add_argument("--retire-gate", action="store_true",
+                   help="report the gate cards' bound; retires the held-back images with --apply")
+    p.add_argument("--apply", action="store_true", help="with --retire-gate")
     p.add_argument("--round", action="store_true",
                    help="fit on every answer so far, rescore the corpus and deal"
                         " the next deck; /label?q=medium runs this itself when it empties")
@@ -1062,6 +1081,13 @@ def add_medium(p):
 def cmd_medium(db, args):
     """Pixel art or which medium: the held-out report, or the next round."""
     from . import medium
+    if args.gate_deck:
+        return medium.deal_gate(db, args.gate_deck)
+    if args.retire_gate:
+        n, k, lo, done = medium.retire_gate(db, args.apply)
+        print(f"gate cards: {k}/{n} not pixel art, 95% lower bound {lo:.3f} against"
+              f" {medium.suspects.BAR}; retired {done:,}")
+        return
 
     if args.fit:
         m = medium.fit(db)

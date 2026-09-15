@@ -47,9 +47,11 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 2c | `pixels` | CPU | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
+| 4b | `arrival` | CPU | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
+| 4c | `suspects` | CPU | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
 | 6 | `medium` | GPU | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
-| 7 | `caption-florence2` | GPU | cleaned, no florence2 caption | `caption.run` |
-| 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption | `caption.run` |
+| 7 | `caption-florence2` | GPU | cleaned, no florence2 caption, **passes `GATE`** | `caption.run` |
+| 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption, **passes `GATE`** | `caption.run` |
 | 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
 | 10 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
 | 11 | `artist-focus` | GPU | captioned, no `merged` caption, `artist_text IS NULL` | `attrs.focus` |
@@ -206,6 +208,36 @@ cells and gives the new ones fresh ids: overwriting the cell files in place
 would keep the rows and their stale derived work. `probes/cells_stale.py` is
 the check — every cell file's mtime against its parent's `clean_path`, and it
 should read 0.
+
+### 4b, 4c and `GATE` — what the captioners are not spent on
+
+The owner's rule (2026-09-15): the scrapers take everything, and the card is
+spent only on what is probably good pixel art. Every stage below the
+captioners reads a caption, so `pipeline.GATE` sits on the two captioners and
+holds an image back from all of them until three checks have run and passed:
+
+* **medium** says P(pixel art) >= `medium.GATE` (0.05), or a person said pixel
+  art. Out of fold on 6,663 answers 0.05 flags 965, 2.3% of them pixel art,
+  and catches 65% of the rest; held out whole, r/PixelArt 5.0%. That is why it
+  is a skip: `pad medium --gate-deck` deals uniform `:gate` cards over what it
+  holds back, and `pad medium --retire-gate --apply` retires only once they
+  bound the not-pixel-art share at `suspects.BAR`.
+* **suspects** (4c) put it in the latest round's train tier, or a person kept
+  it, or it could not be scored. `suspects.tiers` writes the tier of each
+  arrival; `next_round` rewrites every image's, which is what moves an image
+  across the gate. An arrival has no `emb_iso` - that pass is manual and
+  corpus-wide - so `suspects._iso` computes it against the corpus vectors,
+  read once per process.
+* **arrival** (4b) has looked, and it is not a suspected duplicate. A proved
+  copy is retired as `dedupe` does; a phash neighbour at cosine >= `VETO` with
+  an older keeper gets a `dupe_edges` row, and `last()` then holds it back. A
+  `/pairs` answer of `frame` or `different` releases it. Rows that existed
+  before this stage carry `baseline`.
+
+Nothing here is a retirement except the proved copy, and nothing strands: each
+check is a row a stage writes, and the gate is SQL over those rows, so a new
+round or a person's answer re-pends an image with no bookkeeping. Within the
+captioners and `attrs`, work is ordered by P(pixel art), highest first.
 
 ### 6. `medium` — pixel art, or which kind of not
 

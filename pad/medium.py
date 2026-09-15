@@ -392,3 +392,66 @@ def tally(db):
         s[1] += hm != PIXEL
         s[2] += hm == c["kind"]
     return [(k, *v) for k, v in sorted(by.items())]
+
+
+# --- the gate: what the captioners skip, and when it may be retired ----------
+# P(pixel art) under which an image skips the captioners (owner, 2026-09-15).
+# Family-grouped out-of-fold on 6,663 answers, 0.05 flags 965 of which 22 (2.3%)
+# were pixel art and catches 65% of the not-pixel-art; held out whole, r/PixelArt
+# 5.0%, r/IndieDev 1.7%, hf:opengameart 10% of a 68-image cut. So a skip, and
+# not a retirement, until `:gate` cards say otherwise (retire_gate).
+GATE = 0.05
+GATE_CARDS = 110
+
+
+def _gated(db):
+    """Live images the gate holds back that no person has answered."""
+    return [i for i, in db.execute(
+        "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr = ? AND p.conf < ? AND i.human_medium IS NULL", (PIX, GATE))]
+
+
+def deal_gate(db, n=GATE_CARDS, seed=0):
+    """Uniform cards over what the gate holds back: the cohort `retire_gate`
+    reads, dealt into the medium deck under the latest round's `:gate`."""
+    name = models()[-1]
+    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (CARD,))}
+    have |= set(labels(db))
+    pool = [i for i in _gated(db) if i not in have]
+    rng = np.random.default_rng(seed)
+    pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
+    p = dict(db.execute(f"SELECT image_id, conf FROM image_probes WHERE attr = ? AND image_id IN"
+                        f" ({','.join(map(str, map(int, pick))) or 'NULL'})", (PIX,)))
+    now = time.time()
+    added = suspects._insert(db, [
+        (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
+                                   "pix": p.get(int(i)), "kind": "gate"}), float(k), "siglip2", now)
+        for k, i in zip(rng.permutation(len(pick)), pick)])
+    print(f"{name}: {added} gate cards from {len(pool):,} held-back images")
+    return added
+
+
+def retire_gate(db, apply=False):
+    """Retire everything the gate holds back, once its cards bound the share
+    that is not pixel art at suspects.BAR. Returns (answered, not pixel art,
+    lower bound, retired)."""
+    got = [hm for v, hm in db.execute(
+        "SELECT p.value, i.human_medium FROM image_probes p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr = ? AND i.human_medium IS NOT NULL AND i.human_medium <> 'unclear'", (CARD,))
+        if json.loads(v)["stratum"].endswith(":gate")]
+    n, k = len(got), sum(h != PIXEL for h in got)
+    lo = dupes.low(k, n) or 0.0
+    if lo < suspects.BAR or not apply:
+        return n, k, lo, 0
+    from . import ingest
+    keep = {i for i, (y, _) in labels(db).items() if y == 1}
+    done = 0
+    for i in _gated(db):
+        row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
+        if row and i not in keep:
+            ingest.retire(db, row, f"medium:{models()[-1]}:gate, {k}/{n} gate cards not pixel art")
+            done += 1
+            if done % 500 == 0:
+                db.commit()
+    db.commit()
+    return n, k, lo, done

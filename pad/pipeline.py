@@ -23,7 +23,7 @@ import queue
 import threading
 import time
 
-from . import variants
+from . import dupes, medium, suspects, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
@@ -47,7 +47,10 @@ def _count(db, sql, *args):
 # llama-swap, which is the process holding it.
 LLM_ONLY = {"artist-focus", "attrs"}
 
-BATCH_FLOOR = {"align": 2048}
+# `arrival` rebuilds a faiss index over every phash per call (~1s) and
+# `suspects` re-reads the round, the refs and the cosine cache, so neither is
+# worth waking for a trickle of four.
+BATCH_FLOOR = {"align": 2048, "arrival": 256, "suspects": 512}
 
 # Stages known to have had a full chunk of work left. The probe below is not
 # free: `id NOT IN (SELECT image_id FROM emb_image)` has to materialise 400k ids
@@ -150,6 +153,39 @@ def _sign(db, n):
 # With the lanes running at once it can, so the dependency is stated instead of
 # being a side effect of the ordering.
 CLEANED = "clean_path IS NOT NULL"
+
+# What the captioners are spent on (owner, 2026-09-15). Everything below them
+# reads a caption - align, embed-text, artist-focus, neighbours, attrs - so
+# holding an image back here holds it back from all of them. It waits for the
+# three checks, and passes all of them:
+#  * medium says pixel art at P >= medium.GATE, or a person said so;
+#  * the latest suspects round put it in its train tier, or a person kept it,
+#    or it could not be scored (suspects.tier_of);
+#  * `dupes.arrive` has looked, and it is not a suspected duplicate.
+# A skip, never a retirement: a new round rewrites the probe rows this reads,
+# and a /pairs answer lifts `last()`, so an image re-pends by SQL alone.
+GATE = (
+    "(i.human_medium = 'pixel art' OR (coalesce(i.human_medium, 'unclear') = 'unclear'"
+    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
+    f"   AND p.attr = '{medium.PIX}' AND p.conf >= {medium.GATE})))"
+    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
+    f"   AND p.attr = '{suspects.TIER}' AND p.value IN ({','.join(repr(t) for t in suspects.PASS)}))"
+    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
+    f"   AND p.attr = '{dupes.ARRIVAL}')"
+    f" AND NOT {dupes.last('i.path')}")
+# ...and the likeliest pixel art first, after the originals (`dupes.last`).
+BY_PIXEL = (f"(SELECT -p.conf FROM image_probes p WHERE p.image_id = {{}}"
+            f" AND p.attr = '{medium.PIX}')")
+
+
+def _arrival(db, n):
+    return dupes.arrive(db, limit=n * 8)
+
+
+def _tiers(db, n):
+    # 64 chunks a call: the fixed half (corpus medians, the refs, the round) is
+    # seconds, the per-row half is not
+    return suspects.tiers(db, limit=n * 64)
 
 
 def _embed(kind):
@@ -295,7 +331,7 @@ def _attrs(db, n):
     embed.free_vram()
     global _llm_resident
     _llm_resident = True
-    return _drain(attrs.run(db, limit=n, unload_after=False))
+    return _drain(attrs.run(db, limit=n, unload_after=False, order=BY_PIXEL.format("images.id")))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -338,6 +374,11 @@ STAGES = [
     ("split", CPU,
      "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
      " AND " + SPLIT_READY, _split),
+    # the gate's two CPU checks, behind embed-image because both read the
+    # vector: a proved copy retired and a near one marked before anything is
+    # spent on it, then the latest suspects round's tier (see GATE)
+    ("arrival", CPU, dupes.ARRIVAL_PENDING, _arrival),
+    ("suspects", CPU, suspects.TIERS_PENDING, _tiers),
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every
@@ -388,8 +429,9 @@ STAGES = [
      _medium),
     ("caption-florence2", GPU,
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'florence2')",
-     _caption("florence2")),
+     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'florence2')"
+     " AND " + GATE,
+     _caption("florence2", order=BY_PIXEL.format("i.id") + ", i.id", where=CLEANED + " AND " + GATE)),
     # 16ms an image (60/s, compiled), so by cost this belongs ahead of
     # florence2's 145ms - it is behind it because of a dependency, not a price.
     # `attrs` and `artist-focus` pend on "has any caption", and a row holding
@@ -398,8 +440,8 @@ STAGES = [
     ("caption-wd-tagger", GPU,
      "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model ="
-     " 'wd-tagger')",
-     _caption("wd-tagger")),
+     " 'wd-tagger') AND " + GATE,
+     _caption("wd-tagger", order=BY_PIXEL.format("i.id") + ", i.id", where=CLEANED + " AND " + GATE)),
     # grounding: every source's subject against the image, in the space
     # embed-image already filled. Same cost profile as notpix - one text
     # forward per distinct phrase, then a dot product - and it is what decides

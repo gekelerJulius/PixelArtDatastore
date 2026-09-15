@@ -250,6 +250,11 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
                          (pipeline.FOCUS_READY, "artist_text IS NULL")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
+    # the gate is in both the captioners' pending sets and the rows they run on
+    for name in ("caption-florence2", "caption-wd-tagger"):
+        assert pipeline.GATE in sql[name], name
+    d.execute(f"SELECT id FROM images i WHERE ({pipeline.CLEANED} AND {pipeline.GATE})"
+              f" ORDER BY {pipeline.BY_PIXEL.format('i.id')}").fetchall()
 
 
 def test_evict_llm_only_for_stages_that_want_the_card(monkeypatch):
@@ -277,14 +282,50 @@ def test_every_runner_works_suspected_duplicates_last():
 
     from pad import align, caption, clean, embed, groups, neighbors, pixels
     from pad import medium, notpix, outliers, variants
+    from pad import dupes as dupes_mod
+    from pad import suspects
 
     runners = (clean.run, outliers.run, variants.fill, pixels.run,
                embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
-               embed.run_texts, attrs.focus, neighbors.flagged, attrs.run)
+               embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
+               dupes_mod.arrive, suspects.tiers)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
-               if "dupes.last(" not in inspect.getsource(f)]
+               if "dupes.last(" not in (src := inspect.getsource(f))
+               and not (f.__module__ == "pad.dupes" and "{last()}" in src)]
     assert not missing, missing
     # ...and it is still SQL once interpolated into the stage queries it orders
     d = dbmod.connect(":memory:")
     from pad import dupes
     d.execute(f"SELECT id FROM images i ORDER BY {dupes.last()}").fetchall()
+
+
+def test_the_gate_lets_through_only_what_passes_all_three_checks():
+    """medium, the suspects tier and the arrival check, each able to hold an
+    image back on its own, and a person's answer outranking both models."""
+    from pad import dupes, medium, suspects
+
+    d = dbmod.connect(":memory:")
+    for i in range(1, 7):
+        d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height,"
+                  " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash,"
+                  " dhash) VALUES (?, ?, ?, 't', 0, 8, 8, 1, 2, '[]', 0, 0.0, 'PNG', 1, 0, 0)",
+                  (i, f"/x/{i}.png", str(i)))
+    probes = {1: (0.9, "train", "clear"),      # passes
+              2: (0.01, "train", "clear"),     # medium holds it
+              3: (0.9, "middle", "clear"),     # suspects holds it
+              4: (0.9, "train", None),         # not checked for duplicates yet
+              5: (0.01, "kept", "clear"),      # a person said pixel art
+              6: (0.9, "unscored", "suspect")}  # a suspected duplicate
+    for i, (p, tier, arr) in probes.items():
+        d.execute("INSERT INTO image_probes VALUES (?, ?, 'v', ?, 's', 0)", (i, medium.PIX, p))
+        d.execute("INSERT INTO image_probes VALUES (?, ?, ?, 0, 's', 0)", (i, suspects.TIER, tier))
+        if arr:
+            d.execute("INSERT INTO image_probes VALUES (?, ?, ?, 0, 's', 0)", (i, dupes.ARRIVAL, arr))
+    d.execute("UPDATE images SET human_medium = 'pixel art' WHERE id = 5")
+    d.execute("INSERT INTO dupe_edges VALUES ('/x/6.png', 1, '/x/1.png', NULL, 0.999, 'arrival', 0)")
+    got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]
+    assert got == [1, 5], got
+    assert suspects.tier_of(0.1, True, False, 0.95, 0.17) == "train"
+    assert suspects.tier_of(0.5, True, False, 0.95, 0.17) == "middle"
+    assert suspects.tier_of(0.99, True, True, 0.95, 0.17) == "kept"
+    assert suspects.tier_of(-1, True, False, 0.95, 0.17) == "unscored"

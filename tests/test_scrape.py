@@ -197,3 +197,45 @@ def test_get_retry_and_status_rules(monkeypatch):
         scrape.get("https://h.test/200", delay=0)
     assert seen == [], "dead host must not be contacted at all"
     print("  get: 403/404/410 final, 5xx retried, dead hosts skipped")
+
+
+def test_new_source_parsers(monkeypatch):
+    """Pixilart's API record, a Pixeljoint artwork page, a Spriters game page,
+    and Arctic Shift's paging - offline, off fragments of the real responses."""
+    d = {"status": "success", "art": [
+        {"title": "ak-47", "image_url": "https://art.pixilart.com/2755ff093428936.png",
+         "url": "/art/ak-47-2755ff093428936", "likes_count": 3, "user": {"username": "x"}},
+        {"title": "no image"}]}
+    got = list(scrape._pixilart_items(d))
+    assert [g["url"] for g in got] == ["https://art.pixilart.com/2755ff093428936.png"]
+    assert got[0]["author"] == "x" and got[0]["page"].endswith("/art/ak-47-2755ff093428936")
+    # the search endpoint wraps each artwork in an activity
+    act = {"activity": [{"art": d["art"][0], "url": "/art/ak"}]}
+    assert len(list(scrape._pixilart_items(act))) == 1
+
+    page = ("<title>NeoPop Robert Redford @ PixelJoint.com</title>"
+            "<img id='mainimg' src=\"/files/icons/full/20260911_2.gif\" alt='x'>")
+    it = scrape._pixeljoint_item(page, "p")
+    assert it["url"] == "https://pixeljoint.com/files/icons/full/20260911_2.gif"
+    assert it["title"] == "NeoPop Robert Redford"
+    assert scrape._pixeljoint_item("<html>deleted</html>", "p") is None
+
+    game = ('<img src="/media/asset_icons/47/50365.png?updated=1755472996" '
+            'alt="Mario &amp; Luigi - Super Mario Bros." loading="lazy">')
+    sheet, = scrape._spriters_assets(game, "nes", "supermariobros")
+    assert sheet["url"] == "https://www.spriters-resource.com/media/assets/47/50365.png"
+    assert sheet["title"] == "Mario & Luigi - Super Mario Bros."
+
+    calls = []
+
+    def fake_get(url, **kw):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        calls.append(q["after"])
+        n = 100 if len(calls) == 1 else 1
+        return json.dumps({"data": [{"id": str(i), "created_utc": 1600000000 + i, "subreddit": "pico8",
+                                     "url": f"https://i.redd.it/{len(calls)}_{i}.png"}
+                                    for i in range(n)]}).encode()
+    monkeypatch.setattr(scrape, "get", fake_get)
+    items = list(scrape.arctic(sub="pico8", after=None))
+    assert len(items) == 101 and calls[0] == "2005-01-01", calls
+    assert calls[1] == str(1600000000 + 99 - 1), "page 2 must start a second before page 1's last post"

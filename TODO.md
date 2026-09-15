@@ -99,6 +99,34 @@ booked pass):
 
 # Runs without the card
 
+## 59. The medium gate's 110 cards are unanswered
+
+* **Status quo** — `pipeline.GATE` holds back from the captioners every image
+  under P(pixel art) 0.05 (16,293 live on 2026-09-15) and nothing retires them.
+  Out of fold 2.3% of that cut was pixel art, held-out r/PixelArt 5.0%.
+* **Improvement** — answer the `v2:gate` cards at /label?q=medium, then
+  `pad medium --retire-gate`. Yardstick: the exact 95% lower bound on the
+  not-pixel-art share against `suspects.BAR` (0.95); below it, nothing goes and
+  the gate stays a skip.
+* **Code ready** — yes: `medium.deal_gate`, `medium.retire_gate`, dealt.
+* **Time** — ~15 min of labelling.
+
+## 60. Scraper yield per source, measured rather than assumed
+
+* **Status quo** — five crawls run at once since 2026-09-15 (arctic chain,
+  pixilart, pixeljoint, spriters). Known leaks: a Spriters gif icon now tries
+  the png sheet first (50 of 51 gif guesses had 404'd); Pixilart listings repeat
+  artworks, and a repeat in flight rewrites `seen.image_id` to NULL, so `seen`
+  undercounts what landed; Pixilart's page 1 always misses and a run of 10
+  misses ends a listing; Pixeljoint at 0.7s a request is ~64h.
+* **Improvement** — per source: new live images an hour, the share the gate
+  passes, and failures by kind from the logs. Yardstick: a source that yields
+  under ~100 gated images an hour, or whose failures exceed its images, gets
+  fixed or stopped.
+* **Code ready** — no; one SQL over `images.added_at` x `image_probes` and a
+  log grep.
+* **Time** — 1h.
+
 ## 50. The train tier has no reader
 
 * **Status quo** — v36 froze a train tier of 578,456 of the 663,428 images it

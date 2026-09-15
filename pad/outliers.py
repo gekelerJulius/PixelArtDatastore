@@ -277,34 +277,49 @@ def _robust(x):
     return med, (scale or np.inf)     # inf -> a constant axis scores every image 0
 
 
-def scores(db, where="1"):
+def _matrix(db, where):
+    """(ids, x log-scaled where the axis is heavy-tailed, raw, names)."""
+    names = list(AXES)
+    sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
+           f" FROM images i JOIN stats s ON s.image_id = i.id WHERE ({where})")
+    rows = db.execute(sql).fetchall()
+    ids = np.array([r[0] for r in rows], dtype=np.int64)
+    x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],
+                 np.float64).reshape(len(rows), len(names))
+    raw = x.copy()          # what the viewer shows; x below becomes log-scaled
+    for j, k in enumerate(names):
+        if AXES[k][1]:                # heavy-tailed by nature: score the exponent
+            x[:, j] = np.log10(np.maximum(x[:, j], 1e-9))
+    return ids, x, raw, names
+
+
+def robust(db):
+    """{axis: (median, scale) or None} over every image with stats. A few new
+    rows z-scored among themselves would sit at their own median, so a stage
+    scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
+    _, x, _, names = _matrix(db, "1")
+    return {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j]) for j, k in enumerate(names)}
+
+
+def scores(db, where="1", ref=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
     "unusual". Score counts only the part of each |z| past MILD, added in
     quadrature: extreme on one axis and mildly odd on many both surface.
+    `ref` is `robust(db)`: z against the corpus rather than against `where`.
     """
-    names = list(AXES)
-    sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
-           f" FROM images i JOIN stats s ON s.image_id = i.id WHERE ({where})")
-    rows = db.execute(sql).fetchall()
-    if not rows:
+    ids, x, raw, names = _matrix(db, where)
+    if not len(ids):
         return (np.empty(0, int), np.empty(0), np.empty((0, len(names))), names,
                 np.empty((0, len(names))))
-    ids = np.array([r[0] for r in rows])
-    x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],
-                 np.float64)
-    raw = x.copy()          # what the viewer shows; x below becomes log-scaled
-    for j, k in enumerate(names):
-        if AXES[k][1]:                # heavy-tailed by nature: score the exponent
-            x[:, j] = np.log10(np.maximum(x[:, j], 1e-9))
-
     z = np.zeros_like(x)
-    for j in range(x.shape[1]):
+    for j, k in enumerate(names):
         col = x[:, j]
-        if np.isnan(col).all():       # an axis nothing has been computed for yet
+        got = ref[k] if ref is not None else None if np.isnan(col).all() else _robust(col)
+        if got is None:               # an axis nothing has been computed for yet
             continue
-        med, scale = _robust(col)
+        med, scale = got
         z[:, j] = np.clip(np.nan_to_num((col - med) / scale), -Z_MAX, Z_MAX)
     return ids, np.sqrt((np.maximum(np.abs(z) - MILD, 0) ** 2).sum(1)), z, names, raw
 

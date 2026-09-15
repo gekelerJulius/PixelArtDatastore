@@ -87,6 +87,14 @@ start pad-pipeline 32G $PY -m pad run
 # locked`, and harvest() commits per url, so a restart resumes from the `seen`
 # table rather than starting over. It exits 0 when the last dump is exhausted,
 # which ends the loop.
-# --sub all walks every *_submissions.zst in the dump directory; the previous
-# run finished PixelArt alone and then correctly exited, which read as "DOWN".
-start pad-scrape 8G $PY -m pad scrape reddit-dump --sub all --workers 8
+# The dumps are exhausted (every pass since logged 0 new), so reddit now comes
+# from Arctic Shift: the dump subs' 2026 catch-up and the new pixel subs, then
+# every post by a known-good author, then the fan-art subs (owner, 2026-09-15).
+# One chain, because all three share one API host and its rate limit; each
+# step is resumable, so a restart re-pages cheaply off `seen`.
+start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
+  && $PY -m pad scrape reddit-authors --workers 8 && $PY -m pad scrape arctic --sub fanart --workers 8"
+# different hosts, so separate jobs: each is throttled per host on its own
+start pad-scrape-pixilart 4G $PY -m pad scrape pixilart --workers 4
+start pad-scrape-pixeljoint 4G $PY -m pad scrape pixeljoint --workers 2
+start pad-scrape-spriters 4G $PY -m pad scrape spriters --workers 2

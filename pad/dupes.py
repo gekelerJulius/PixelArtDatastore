@@ -687,3 +687,63 @@ def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
         for a, b, s in zip(ids[(r[keep] + i).cpu().numpy()], ids[c[keep].cpu().numpy()],
                            top[r[keep], j[keep]].float().cpu().numpy()):
             yield (int(a), int(b), float(s)) if a < b else (int(b), int(a), float(s))
+
+
+# --- arrivals: the scraper keeps adding, and nobody runs `pad dupes` for it ---
+# The owner's rule (2026-09-15): a proved copy is retired as `dedupe` always
+# did, and a near-duplicate suspect gets its `dupe_edges` row and skips the
+# captioners (pipeline.GATE), which is `last()` as a WHERE for new rows only -
+# a person's `different`/`frame` in /pairs releases it the way it releases a
+# suspect from the ordering. Backfilled rows say 'baseline': the corpus before
+# this existed had its own passes (TODO entry 16), which this does not redo.
+ARRIVAL = "dupes:arrival"
+ARRIVAL_PENDING = ("SELECT id FROM images i WHERE shape_sha IS NOT NULL"
+                   " AND id IN (SELECT image_id FROM emb_image)"
+                   " AND NOT EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
+                   f" AND p.attr = '{ARRIVAL}')")
+
+
+def arrive(db, limit=None, threshold=8, k=32):
+    """Check each pending arrival against everything older. Returns rows done.
+
+    `near`'s candidates and the veto's cosine, the same two instruments the
+    corpus pass uses, restricted to edges whose keeper is the *older* image: a
+    later arrival finds this one when its own turn comes.
+    """
+    import faiss
+
+    from . import suspects
+
+    ids = [r[0] for r in db.execute(ARRIVAL_PENDING + f" ORDER BY {last()}"
+                                    + (f" LIMIT {int(limit)}" if limit else ""))]
+    if not ids:
+        return 0
+    inn = ",".join(map(str, ids))
+    dedupe(db, apply=True, where=f"i.id IN ({inn})")
+    live = dict(db.execute(f"SELECT id, path FROM images WHERE id IN ({inn})"))
+    rows = db.execute("SELECT id, phash FROM images WHERE phash IS NOT NULL").fetchall()
+    all_ids = np.array([r[0] for r in rows])
+    codes = np.ascontiguousarray(np.array([r[1] for r in rows], np.int64).view(np.uint8).reshape(-1, 8))
+    index = faiss.IndexBinaryFlat(64)
+    index.add(codes)
+    row_of = {int(i): j for j, i in enumerate(all_ids)}
+    mine = [i for i in live if i in row_of]
+    cand = {}
+    if mine:
+        dist, nbr = index.search(codes[[row_of[i] for i in mine]], k + 1)
+        for r, i in enumerate(mine):
+            cand[i] = [int(all_ids[n]) for d, n in zip(dist[r], nbr[r])
+                       if d <= threshold and n >= 0 and int(all_ids[n]) < i]
+    vec = suspects.vectors(db, set(cand) | {c for cs in cand.values() for c in cs})
+    now, edges, probes = time.time(), [], []
+    for i, path in live.items():
+        best = max(((float(vec[i] @ vec[c]), c) for c in cand.get(i, ()) if i in vec and c in vec),
+                   default=(0.0, None))
+        if best[0] >= VETO:
+            edges.append((path, best[1], best[1], best[0], now))
+        probes.append((i, ARRIVAL, "suspect" if best[0] >= VETO else "clear", best[0], "siglip2", now))
+    db.executemany("INSERT OR IGNORE INTO dupe_edges (path, keeper_id, keeper, relation, cos, origin, at)"
+                   " VALUES (?, ?, (SELECT path FROM images WHERE id = ?), NULL, ?, 'arrival', ?)", edges)
+    db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)", probes)
+    db.commit()
+    return len(ids)

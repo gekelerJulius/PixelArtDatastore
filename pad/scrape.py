@@ -46,7 +46,10 @@ DELAY = 1.5                    # seconds between requests to the same host
 # dumb static CDNs, no anti-bot and no rate limit worth respecting at this size
 FAST_HOSTS = {"i.redd.it": 0.15, "preview.redd.it": 0.15, "external-preview.redd.it": 0.15,
               "img.itch.zone": 0.3, "freepixel.art": 0.3,
-              "art.pixilart.com": 0.3, "artr2.pixilart.com": 0.3}
+              "art.pixilart.com": 0.3, "artr2.pixilart.com": 0.3,
+              # not CDNs: one page and one image per artwork, so at 1.5s the
+              # 165k Pixeljoint ids are 138h and Spriters' sheets days more
+              "pixeljoint.com": 0.7, "www.spriters-resource.com": 0.75}
 _last = {}
 _throttle_lock = threading.Lock()
 
@@ -87,6 +90,36 @@ def throttle(host, delay=DELAY):
 
 IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 
+# Hosts behind Cloudflare that honour a cf_clearance cookie from another
+# client: flaresolverr solves the challenge once and httpx carries the cookie
+# with flaresolverr's own User-Agent, which the clearance is bound to. One
+# browser round trip per expiry instead of one per page and one per sheet -
+# and flaresolverr cannot return an image's bytes at all.
+CF_HOSTS = {"www.spriters-resource.com"}
+_cf, _cf_lock = {}, threading.Lock()
+BLOCK_PROXY = os.environ.get("PAD_BLOCK_PROXY", "http://127.0.0.1:8889")
+_blocked, _bclient = set(), []
+
+
+def _cf_session(host, renew=False):
+    """(User-Agent, Cookie header) earned by flaresolverr for `host`."""
+    with _cf_lock:
+        if renew or host not in _cf:
+            body = json.dumps({"cmd": "request.get", "url": f"https://{host}/",
+                               "maxTimeout": 60000}).encode()
+            req = urllib.request.Request(FLARESOLVERR, body, {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                s = json.loads(r.read())["solution"]
+            _cf[host] = (s["userAgent"], "; ".join(f"{c['name']}={c['value']}" for c in s["cookies"]))
+        return _cf[host]
+
+
+def _blocked_client():
+    with _client_lock:
+        if not _bclient:
+            _bclient.append(httpx.Client(proxy=BLOCK_PROXY, follow_redirects=True))
+    return _bclient[0]
+
 # A 2012 reddit post links to hosts that died a decade ago. Retrying each dead
 # url three times with backoff costs ~20s and buys nothing, and the archive has
 # thousands of them. Once a host has failed this often without ever answering,
@@ -107,15 +140,28 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
         raise httpx.ConnectError(f"{host}: dead host, skipped")
     for attempt in range(retries):
         throttle(host, delay)
+        if host in CF_HOSTS:
+            headers["User-Agent"], headers["Cookie"] = _cf_session(host)
         try:
-            r = client().get(url, headers=headers, timeout=timeout)
+            c = _blocked_client() if host in _blocked else client()
+            r = c.get(url, headers=headers, timeout=timeout)
+            if r.status_code == 403 and host in CF_HOSTS and attempt < retries - 1:
+                _cf_session(host, renew=True)     # the clearance expired
+                continue
             r.raise_for_status()
             _oks[host] = _oks.get(host, 0) + 1
             return r.content
         except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            # an exhausted 429 is the one sign of a limited IP: the host moves
+            # to the VPN for the rest of the run (owner, 2026-09-15). Not reddit,
+            # which refuses Mullvad outright (docs/sources.md).
+            if (code == 429 and attempt == retries - 1 and BLOCK_PROXY
+                    and not host.endswith(("reddit.com", "redd.it"))):
+                _blocked.add(host)
             # 403/404/410 is an answer, not a hiccup: retrying it only spends
             # the throttle again on a url the host will keep refusing
-            if e.response.status_code in (403, 404, 410) or attempt == retries - 1:
+            if code in (403, 404, 410) or attempt == retries - 1:
                 _fails[host] = _fails.get(host, 0) + 1
                 raise
         except Exception:
@@ -302,32 +348,6 @@ def freepixel(base="https://freepixel.art"):
                 continue
             yield i | {"page": cat, "license": "CC0",
                        "title": i["alt"], "category": cat.rsplit("/", 1)[-1]}
-
-
-PIXILART_ART = re.compile(r"https://art(?:r\d)?\.pixilart\.com/(?:original/)?([a-z0-9]+)\.(png|gif)")
-PIXILART_SLUG = re.compile(r"/art/([a-z0-9-]+?)-([a-z0-9]+)(?:\?|\")")
-
-
-def pixilart(sorts=("popular", "rising", "new"), pages=10):
-    """pixilart.com galleries. Cloudflare, so everything goes via flaresolverr.
-
-    The listing already carries the full-size art url, so one hop per page.
-    """
-    for sort in sorts:
-        for page in range(1, pages + 1):
-            url = f"https://www.pixilart.com/gallery?sort={sort}&page={page}"
-            try:
-                doc = get_text(url, cf=True)
-            except Exception:
-                break
-            titles = {h: s.replace("-", " ") for s, h in PIXILART_SLUG.findall(doc)}
-            hits = {m.group(0): m.group(1) for m in PIXILART_ART.finditer(doc)
-                    if "/thumb/" not in m.group(0) and "/sizes/" not in m.group(0)}
-            if not hits:
-                break
-            for art_url, h in hits.items():
-                yield {"url": art_url, "title": titles.get(h, ""), "page": url,
-                       "license": "unknown (pixilart user upload)"}
 
 
 def itch(listing="https://itch.io/game-assets/free/tag-pixel-art", pages=10):
@@ -654,19 +674,256 @@ def reddit_dump(path=None, sub="PixelArt"):
                 p = json.loads(line)
             except Exception:
                 continue            # a truncated tail must not lose the file
-            if p.get("removed_by_category"):
-                continue
-            if p.get("subreddit", sub) in SKIP_SUBS:
-                continue
-            meta = {"title": p.get("title", ""), "author": p.get("author", ""),
-                    "score": p.get("score"), "created": p.get("created_utc"),
-                    "flair": p.get("link_flair_text") or "",
-                    "description": (p.get("selftext") or "")[:2000],
-                    "sub": p.get("subreddit", sub), "post_id": p.get("id", ""),
-                    "page": "https://www.reddit.com" + (p.get("permalink") or ""),
-                    "license": "unknown (reddit user post)"}
-            for u in dict.fromkeys(_dump_images(p)):
-                yield {"url": u} | meta
+            yield from _post_items(p, sub)
     finally:
         proc.stdout.close()
         proc.terminate()
+
+
+def _post_items(p, sub=None):
+    """One pushshift-shaped submission record as harvest items. The dump and
+    Arctic Shift serve the same record, so both go through here."""
+    if p.get("removed_by_category") or p.get("subreddit", sub) in SKIP_SUBS:
+        return
+    meta = {"title": p.get("title", ""), "author": p.get("author", ""),
+            "score": p.get("score"), "created": p.get("created_utc"),
+            "flair": p.get("link_flair_text") or "",
+            "description": (p.get("selftext") or "")[:2000],
+            "sub": p.get("subreddit", sub), "post_id": p.get("id", ""),
+            "page": "https://www.reddit.com" + (p.get("permalink") or ""),
+            "license": "unknown (reddit user post)"}
+    for u in dict.fromkeys(_dump_images(p)):
+        yield {"url": u} | meta
+
+
+# --- walk bookkeeping -------------------------------------------------------
+# A listing page, a game page or an author is recorded in `seen` under a key
+# that is not an image url, so a restarted crawl skips what it already walked
+# instead of re-fetching 165k Pixeljoint pages. harvest's `fresh()` only asks
+# `seen` about image urls, so the keys never collide with a download.
+
+def _walked(db, key):
+    row = db and db.execute("SELECT at FROM seen WHERE url = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def _walk(db, key, source):
+    if db:
+        db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?, NULL, ?)", (key, source, time.time()))
+        db.commit()
+
+
+# --- Arctic Shift: the pushshift archive, kept current ------------------------
+# The torrent dump ends 2025-12-31; this API serves the same records up to the
+# day and answers by subreddit *or* by author, which the dump cannot. No auth,
+# 100 posts a request, `x-ratelimit-reset` when pushed.
+ARCTIC = "https://arctic-shift.photon-reddit.com/api/posts/search"
+# The dump's subs first (catch-up from 2026-01-01), then pixel-art subs never
+# scraped, then game fan-art subs, whose posts are mostly screenshots and memes
+# that medium gates out (owner, 2026-09-15). Order is crawl order.
+ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "gamedevscreens", "IndieDev",
+               "PixelArtTutorials", "aseprite", "pico8", "gbstudio", "Playdate", "PixelDungeon",
+               "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies", "Unity2D",
+               "RPGMaker", "gamemaker")
+FANART_SUBS = ("Terraria", "StardewValley", "Undertale", "Deltarune")
+NEGATIVE_SUBS = ("itookapicture", "DigitalArt", "blender")   # docs/sources.md
+
+
+def newest(db, source):
+    """Epoch of the newest post already stored for `source`, live or retired.
+    CAST, because the live scraper stored ISO strings (they cast to the year
+    and lose to any dump epoch, which is what the catch-up wants)."""
+    q = "SELECT max(CAST(json_extract(meta, '$.created') AS INTEGER)) FROM {} WHERE source = ?"
+    return max((db.execute(q.format(t), (source,)).fetchone()[0] or 0) for t in ("images", "rejects"))
+
+
+def arctic(db=None, sub=None, author=None, after=None):
+    """Every submission of `sub` (or by `author`) after `after`, oldest first."""
+    q = {"subreddit": sub} if sub else {"author": author}
+    if after is None:
+        after = newest(db, f"reddit:{sub}") - 86400 if db and sub else 0
+    # 'after' must be a valid date: 0 is refused, so "from the beginning" is a date
+    after = int(after) if after and after > 0 else None
+    while True:
+        url = ARCTIC + "?" + urllib.parse.urlencode(
+            q | {"sort": "asc", "limit": 100, "after": after or "2005-01-01"})
+        posts = json.loads(get(url, accept="application/json", retries=5)).get("data") or []
+        for p in posts:
+            yield from _post_items(p, sub)
+        if len(posts) < 100:
+            return
+        # one second back: posts sharing the last second would otherwise be lost
+        # past the page edge; `seen` absorbs the repeats
+        last = int(posts[-1]["created_utc"]) - 1
+        after = last if last > (after or 0) else (after or 0) + 1
+
+
+def good_authors(db, min_live=5, keep=0.9):
+    """Reddit authors whose posts a person or a rule kept: at least `min_live`
+    live images and `keep` of what they posted still live. A relation reject
+    (copy, unsplit parent) is not a verdict on the author, so it is not counted.
+    Most prolific first."""
+    q = ("SELECT json_extract(meta, '$.author') a, count(*) FROM {} WHERE source LIKE 'reddit:%'"
+         " AND source NOT IN (" + ",".join(f"'reddit:{s}'" for s in NEGATIVE_SUBS) + ") {} GROUP BY a")
+    live = dict(db.execute(q.format("images", "")))
+    bad = dict(db.execute(q.format("rejects", "AND relation IS NULL AND reason NOT LIKE 'unsplit%'"
+                                              " AND reason NOT LIKE 'duplicate%'")))
+    return sorted((a for a, n in live.items() if a and a != "[deleted]" and n >= min_live
+                   and n / (n + bad.get(a, 0)) >= keep), key=lambda a: -live[a])
+
+
+def reddit_authors(db):
+    """Every post, in any subreddit, by an author `good_authors` names.
+    Re-walks an author from a day before their last walk, so a rerun is the
+    new posts only."""
+    for a in good_authors(db):
+        key = f"arctic:author:{a}"
+        at = _walked(db, key)
+        yield from arctic(author=a, after=at - 86400 if at else None)
+        _walk(db, key, "reddit-authors:walked")
+
+
+# --- Pixilart: its own JSON API -----------------------------------------------
+# The gallery html is rendered by script and carried 5 full-size urls a page,
+# which is why the html scraper found 40 images. The site's app reads
+# /api/w/gallery/<sort>/<page> (github.com/gekelerJulius/pixilart_api_backend):
+# 11 artworks a page with title, user, likes and the full-size url. Cloudflare
+# fronts it and, unlike Spriters, a reused cf_clearance cookie is refused from
+# httpx, so every page goes through flaresolverr; the images come off the CDN
+# directly. Page 1 comes back as the app's html rather than JSON, so a miss
+# skips a page and only a run of them ends a listing.
+PIXILART_API = "https://www.pixilart.com/api/w/gallery/{}/{}"
+
+
+def _cf_json(url, tries=3):
+    for _ in range(tries):
+        try:
+            doc = get_text(url, cf=True)
+            m = re.search(r"<pre[^>]*>(.*)</pre>", doc, re.S)
+            return json.loads(html.unescape(m.group(1)) if m else doc)
+        except Exception:
+            time.sleep(5)
+    return None
+
+
+def _pixilart_items(d):
+    for a in (d or {}).get("art") or (d or {}).get("activity") or []:
+        a = a.get("art", a) if isinstance(a.get("art"), dict) else a
+        u = a.get("full_image_url") or a.get("image_url")
+        if u:
+            yield {"url": u, "title": a.get("title") or "", "description": a.get("description") or "",
+                   "author": (a.get("user") or {}).get("username", ""), "score": a.get("likes_count"),
+                   "views": a.get("views"), "created": a.get("created_at"),
+                   "page": "https://www.pixilart.com" + a["url"] if a.get("url") else "",
+                   "license": "unknown (pixilart user upload)"}
+
+
+def pixilart(db=None, sorts=("popular", "new"), pages=None, misses=10):
+    """Every artwork in each gallery listing, walked to its end.
+
+    ponytail: pages are remembered by number, and `new` shifts by a few pages a
+    day as art arrives, so a resumed walk can miss the few artworks that slid
+    across a page edge. Walking by artwork id would fix that if the API has one.
+    """
+    for sort in sorts:
+        miss = 0
+        for page in range(1, (pages or 10 ** 8) + 1):
+            url = PIXILART_API.format(sort, page)
+            if _walked(db, url):
+                continue
+            items = list(_pixilart_items(_cf_json(url)))
+            if not items:
+                miss += 1
+                if miss >= misses:
+                    break
+                continue
+            miss = 0
+            yield from items
+            _walk(db, url, "pixilart:page")
+
+
+# --- Pixeljoint: every artwork page, newest first ---------------------------
+# Plain http, no Cloudflare, ids to ~165k. The gallery listing stops at 84
+# pages, so the id space is the complete index: one page per id, ~0.8s each.
+PIXELJOINT = "https://pixeljoint.com"
+
+
+def _pixeljoint_item(doc, page):
+    m = re.search(r"id=['\"]mainimg['\"][^>]*src=['\"]([^'\"]+)", doc)
+    if not m:
+        return None
+    t = re.search(r"<title>(.*?) @ PixelJoint", doc)
+    return {"url": urllib.parse.urljoin(PIXELJOINT, m.group(1)), "page": page,
+            "title": html.unescape(t.group(1)) if t else "",
+            "license": "unknown (pixeljoint user upload)"}
+
+
+def pixeljoint(db=None, top=None):
+    if top is None:
+        top = max(map(int, re.findall(r"pixelart/(\d+)\.htm",
+                                      get_text(PIXELJOINT + "/pixels/new_icons.asp?q=1"))))
+    for i in range(top, 0, -1):
+        page = f"{PIXELJOINT}/pixelart/{i}.htm"
+        if _walked(db, page):
+            continue
+        try:
+            it = _pixeljoint_item(get_text(page, delay=1.0), page)
+        except Exception:
+            it = None           # a deleted artwork 404s; the walk goes on
+        if it:
+            yield it
+        _walk(db, page, "pixeljoint:page")
+
+
+# --- The Spriters Resource: ripped game sheets ------------------------------
+# Every page and every sheet is behind Cloudflare, but here the cf_clearance
+# cookie flaresolverr earns is honoured from httpx (`CF_HOSTS`), so only the
+# challenge goes through the browser. Sheets land whole; `split` cuts them.
+SPRITERS = "https://www.spriters-resource.com"
+# pixel-era platforms first, 3D-era last (owner, 2026-09-15); any platform the
+# nav lists that is not named here follows these in the nav's own order
+SPRITERS_FIRST = ("nes", "snes", "game_boy_gbc", "game_boy_advance", "sega_genesis", "master_system",
+                  "game_gear", "arcade", "neo_geo_ngcd", "neo_geo_pocket", "turbografx_16", "pc_computer",
+                  "ms_dos", "ds_dsi", "mobile", "browser_games", "custom_edited", "playstation", "saturn",
+                  "sega_cd", "sega_32x", "virtual_boy", "wonderswan_wsc", "commodore_64", "amiga_amiga_cd32",
+                  "msx", "msx2", "zx_spectrum", "amstrad_cpc", "atari_2600", "atari_7800", "lynx", "psp",
+                  "3ds", "pokemon_mini", "sharp_x68000", "pc_fx", "pico", "thumby")
+SPRITERS_NOT = {"browse", "comments", "contact", "random", "stats", "user_login", "user_staff"}
+SPRITERS_LATE = ("gamecube", "nintendo_64", "wii", "wii_u", "nintendo_switch", "playstation_2",
+                 "playstation_3", "playstation_4", "playstation_5", "playstation_vita", "xbox",
+                 "xbox_360", "xbox_one", "dreamcast")
+SPRITERS_ICON = re.compile(r'src="/media/asset_icons/(\d+)/(\d+)\.(\w+)[^"]*"\s+alt="([^"]*)"')
+
+
+def _spriters_assets(doc, plat, game):
+    for folder, aid, ext, alt in SPRITERS_ICON.findall(doc):
+        # An animated gif icon usually fronts a png sheet (10-Yard Fight's
+        # 553039: icon .gif, sheet .png; 50 of the first 51 gif guesses 404'd),
+        # so png is asked first and the gif only as the fallback. A png that
+        # exists and a gif that 404s costs one request, not an asset page each.
+        for e in dict.fromkeys(("png", ext)):
+            yield {"url": f"{SPRITERS}/media/assets/{folder}/{aid}.{e}", "title": html.unescape(alt),
+                   "page": f"{SPRITERS}/{plat}/{game}/asset/{aid}/", "platform": plat,
+                   "license": "unknown (game rip)"}
+
+
+def spriters(db=None):
+    nav = list(dict.fromkeys(re.findall(r'href="/([a-z0-9_]+)/"', get_text(SPRITERS + "/nes/"))))
+    plats = [p for p in SPRITERS_FIRST if p in nav] + \
+            [p for p in nav if p not in SPRITERS_FIRST + SPRITERS_LATE and p not in SPRITERS_NOT] + \
+            [p for p in SPRITERS_LATE if p in nav]
+    for plat in plats:
+        for letter in "0ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            try:
+                doc = get_text(f"{SPRITERS}/{plat}/{letter}/")
+            except Exception:
+                continue
+            for game in dict.fromkeys(re.findall(rf'href="/{plat}/([a-z0-9_]+)/"', doc)):
+                page = f"{SPRITERS}/{plat}/{game}/"
+                if len(game) == 1 or _walked(db, page):
+                    continue
+                try:
+                    yield from _spriters_assets(get_text(page), plat, game)
+                except Exception:
+                    continue
+                _walk(db, page, "spriters:page")

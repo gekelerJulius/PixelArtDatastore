@@ -61,7 +61,7 @@ import time
 import numpy as np
 
 from . import db as dbmod
-from . import outliers
+from . import dupes, outliers
 
 ATTR = MODEL = "reject_suspect"     # image_probes.attr and verdicts.model
 REFS = dbmod.STORE / "suspect_refs.npz"
@@ -990,6 +990,9 @@ def next_round(db):
                  tier=tier, train=train, train_ceiling=ceiling, train_confirmed=sure, of=n, steps=steps,
                  fires=tier, at=time.time())
         (MODELS / f"{name}.json").write_text(json.dumps(m))
+        # every scored image's tier under this round, which is what moves an
+        # image across pipeline.GATE: the captioners pend on the rewritten row
+        write_tiers(db, name, m, ids, s, ok)
         rng = np.random.default_rng(len(done) + 1)
         # `:top` first, so `_pick` keeps it whole: it is the reject tier's
         # certification row, and a card a probe would also want must not be
@@ -1564,3 +1567,114 @@ def retire_fires(db, name, apply=False):
           f"{f', {skipped:,} skipped (gone or since answered)' if skipped else ''}\n"
           f"undo: pad restore --reason '{reason}', then --reason '{reason}: recolour of %'")
     return n
+
+
+# --- the pipeline's half: every image's tier under the latest round ---------
+# A round froze its two cuts and wrote nothing per image, so an arrival had no
+# score at all until someone dealt the next round. The owner's gate
+# (2026-09-15): an image outside the train tier skips the captioners, and a
+# later round that moves it in makes it pend again, because the gate is SQL
+# over the row `next_round` rewrites.
+TIER = "suspects:tier"
+PASS = ("train", "kept", "unscored")    # the tiers the captioners work
+# `shape_sha`: sign has run, so `dupes.arrive` has had its chance to retire a
+# copy first; a stats row: every scalar feature but emb_iso, which `_iso` fills.
+TIERS_PENDING = ("SELECT id FROM images i WHERE shape_sha IS NOT NULL"
+                 " AND id IN (SELECT image_id FROM emb_image)"
+                 " AND EXISTS (SELECT 1 FROM stats s WHERE s.image_id = i.id)"
+                 " AND NOT EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
+                 f" AND p.attr = '{TIER}')")
+_CORPUS = {}
+
+
+def tier_of(s, ok, kept, t, t_train):
+    """One image's tier. A person's keep outranks the model, and no score is
+    not evidence either way, so neither is held back."""
+    if kept:
+        return "kept"
+    if not ok or s < 0:
+        return "unscored"
+    return "train" if s <= t_train else "reject" if s >= t else "middle"
+
+
+def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
+    kept = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?"
+                                   " GROUP BY image_id HAVING min(ok) = 1", (ATTR,))}
+    now, rows = time.time(), []
+    for j, i in enumerate(map(int, ids)):
+        rows.append((i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
+                     float(s[j]), name, now))
+        if len(rows) == chunk or j == len(ids) - 1:
+            db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+            db.commit()
+            rows = []
+
+
+def _iso(db, ids, k=8, chunk=1024):
+    """`outliers.isolation`'s emb_iso for rows that have none, against the
+    corpus as it was when this process first asked. That pass is corpus-wide
+    and manual (2.2h), and an arrival has no value until it runs - which left
+    every arrival `unscored` and the gate open.
+
+    ponytail: the corpus matrix is read once per process (~104s, 3.2 GB) and
+    goes stale by whatever arrives after; an image's isolation barely moves
+    with a few thousand neighbours more, and a restart refreshes it.
+    """
+    if not ids:
+        return
+    if "v" not in _CORPUS:
+        got = [(i, np.frombuffer(e, np.float32)) for i, e in db.execute(
+            "SELECT image_id, embedding FROM emb_image")]
+        _CORPUS["ids"] = np.array([i for i, _ in got])
+        _CORPUS["v"] = np.stack([v for _, v in got])
+        print(f"  suspects: {len(got):,} corpus vectors for emb_iso", flush=True)
+    cid, cv = _CORPUS["ids"], _CORPUS["v"]
+    pos = {int(i): j for j, i in enumerate(cid)}
+    vec = vectors(db, ids)
+    have = [i for i in ids if i in vec]
+    for a in range(0, len(have), chunk):
+        part = have[a:a + chunk]
+        sim = np.stack([vec[i] for i in part]) @ cv.T
+        for r, i in enumerate(part):
+            if i in pos:
+                sim[r, pos[i]] = -2         # not its own neighbour
+        top = np.partition(sim, -k, axis=1)[:, -k:]
+        db.executemany("UPDATE stats SET emb_iso = ? WHERE image_id = ?",
+                       [(float(1 - t.mean()), i) for i, t in zip(part, top)])
+        db.commit()
+
+
+def tiers(db, limit=None):
+    """Write the tier of every pending image; returns how many. One call
+    takes all of them: the fixed half (corpus medians, frozen refs, the round)
+    is what costs, and it is the same for ten rows or ten thousand."""
+    done = models()
+    if not done:
+        return 0
+    name = done[-1]
+    m = json.loads((MODELS / f"{name}.json").read_text())
+    pend = [r[0] for r in db.execute(TIERS_PENDING + f" ORDER BY {dupes.last('i.path')}"
+                                     + (f" LIMIT {int(limit)}" if limit else ""))]
+    if not pend:
+        return 0
+    if "ref" not in _CORPUS:
+        _CORPUS["ref"] = outliers.robust(db)
+    _iso(db, [i for i, in db.execute(
+        f"SELECT image_id FROM stats WHERE emb_iso IS NULL AND image_id IN ({','.join(map(str, pend))})")])
+    ids, _, z, names, raw = outliers.scores(db, f"i.id IN ({','.join(map(str, pend))})", _CORPUS["ref"])
+    refs = freeze(db)
+    near = nearest(db, refs, ids)
+    sha = dict(db.execute(f"SELECT id, sha256 FROM images WHERE id IN ({','.join(map(str, pend))})"))
+    measured = ~np.isnan(raw[:, [j for j, n in enumerate(names) if n not in SKIP]]).any(1)
+    if {"area", "alpha_ratio"} <= set(names):       # as `_features` builds it
+        col = _opaque(raw[:, names.index("area")], raw[:, names.index("alpha_ratio")])
+        names, z = names + [DERIVED], np.column_stack([z, col])
+    ok = measured & np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
+    cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
+    s = score_all(db, m, ids, z, names, cos, ok)
+    write_tiers(db, name, m, ids, s, ok)
+    # a pending row `scores` did not return has no stats row any more; it
+    # still has to leave the pending set
+    rest = sorted(set(pend) - set(map(int, ids)))
+    write_tiers(db, name, m, rest, np.full(len(rest), -1.0), np.zeros(len(rest), bool))
+    return len(pend)
