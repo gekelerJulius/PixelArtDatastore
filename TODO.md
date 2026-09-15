@@ -99,19 +99,21 @@ booked pass):
 
 # Runs without the card
 
-## 62. `embed-image` starves while llama-server holds the card
+## 64. `clean` writes its PNGs at compression 6 (owner's call)
 
-* **Status quo** — `step()` asks `gpu_busy()`; with llama-server holding
-  10.4 GB only `LLM_ONLY` (`artist-focus`, `attrs`) stay eligible, so
-  `_evict_llm` never runs and `embed-image` waits. On 2026-09-15 split,
-  arrival and suspects - which the captioners' `GATE` needs - sat from 10:10
-  with ~102k pending until a restart evicted the model at 23:17; after it
-  `embed-image` drained at 435/min.
-* **Improvement** — evict llama-swap when a non-LLM GPU stage has work and the
-  holder is our own llama-server. Yardstick: `embed-image` pending never grows
-  for an hour while `attrs` has work.
-* **Code ready** — no; `pipeline.step` and `_evict_llm` exist.
-* **Time** — 1h.
+* **Status quo** — `clean` saves the derived PNG at Pillow's default
+  `compress_level=6`: 12.34ms of encode an image and 34.3 KB on disk, measured
+  over 160 live images (2026-09-16, § 14dr). The encode is the largest single
+  cost left in the stage (72.9ms an image over a random pending sample).
+* **Improvement** — `compress_level=1` is 6.87ms and 44.4 KB: 5.5ms an image,
+  ~7.5% of `clean`, against **+29% of the derived tree** (and every later stage
+  decodes it 0.35ms faster). At 1.37M images that is ~14 GB more of the 269 GB
+  free. Level 0 is 1.4 MB an image and is not a candidate. Yardstick: the
+  owner's, because it is disk against throughput and nothing measures that for
+  them.
+* **Code ready** — yes, one keyword in `clean._restore_to`.
+* **Time** — 5 minutes, plus a `--redo` pass if the existing files are to be
+  rewritten (they need not be: the level is per file).
 
 ## 50. The train tier has no reader
 
@@ -647,3 +649,5 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 59 | Answer the medium gate's cards and retire what they bound | § 14dp — 104/104 not pixel art, lb 0.965; 16,439 retired, only the population the cards were drawn from |
 | 60 | Scraper yield per source | § 14dp — every source clears 100 gated/h but Pixilart (384/h, a quarter of a page new); rate limits now cool the whole host, and `pad status` reads it daily |
 | 61 | Scrapers never retried a transient failure, and walked past zips | § 14dq — `seen.err` + `pad scrape retry` a day later; zips land per member; Pixilart 3.0x on curl_cffi |
+| 62 | `embed-image` starves while llama-server holds the card | § 14dr — the card reading busy hid every card-hungry stage, so `_evict_llm` never ran; `step` now takes back a card our own LLM holds |
+| 63 | The pipeline's lanes, chunks and per-image costs for a 10k images/min scrape | § 14dr — four lanes with round-robin in the CPU pair, `medium` off the card, 14 pool workers, 8-chunk calls, `stats` 2.05x on OpenCV's median |

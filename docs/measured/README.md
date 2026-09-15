@@ -201,6 +201,7 @@ re-embed and it moved 0.0004.
 | 14dj | Entry 15: literals-first prompt 1.12x and +0.023 [+0.006, +0.042] subject — adopted; no-schema 1.19x, -0.011 [-0.028, +0.005] — declined |
 | 14dp | Entries 59/60: the medium gate retired 16,439 on 104/104 cards (lb 0.965), its cohort only; every scraper clears 100 gated/h but Pixilart's repeating listing (384/h) |
 | 14dq | Entry 61: transient failures retried a day later (749 backfilled from the logs); Spriters zips land ~149 images apiece; Pixilart 3.0x on curl_cffi with no cool-down |
+| 14dr | Entries 62/63: four lanes with turns in the CPU pair, `medium` off the card, 14 pool workers at one thread each, `stats` 2.05x identical on OpenCV's median, `embed-image` 47->60 img/s on prep threads; CPU idle 55% -> 6.6% and the captioners' gate open |
 
 ## Bookkeeping — [bookkeeping.md](bookkeeping.md)
 

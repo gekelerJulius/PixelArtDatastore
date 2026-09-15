@@ -107,9 +107,13 @@ def _at_least(db, sql, n, name=None):
     return got >= n
 
 
+# `clean`, `stats`, `pixels` and `sign` take 8 chunks a call, as `_align` and
+# `_embed` do: each runner's own pending SELECT (0.3s for clean, ~1.2s for the
+# NOT IN over `stats`) is paid per call whatever the LIMIT, and with each lane
+# holding nothing else a longer call delays no stage above it.
 def _clean(db, n):
     from . import clean
-    return sum(1 for _ in clean.run(db, limit=n))
+    return sum(1 for _ in clean.run(db, limit=n * 8))
 
 
 # split's own precondition, and the one the runner is handed: `groups.run`
@@ -127,7 +131,7 @@ def _split(db, n):
 
 def _stats(db, n):
     from . import outliers
-    return sum(1 for _ in outliers.run(db, limit=n))
+    return sum(1 for _ in outliers.run(db, limit=n * 8))
 
 
 def pixels_pending():
@@ -138,11 +142,11 @@ def pixels_pending():
 
 def _pixels(db, n):
     from . import pixels
-    return sum(1 for _ in pixels.run(db, limit=n))
+    return sum(1 for _ in pixels.run(db, limit=n * 8))
 
 
 def _sign(db, n):
-    ids = variants.fill(db, limit=n)
+    ids = variants.fill(db, limit=n * 8)
     variants.attach(db, ids)
     return len(ids)
 
@@ -193,14 +197,21 @@ def _embed(kind):
         from . import embed
         if kind == "text":
             return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
+        # 8 chunks at a time, as _align does: the runner's pending SELECT is
+        # 2.15s whatever the LIMIT (the NOT IN over 1.37M vectors, 2026-09-16),
+        # and at 256 rows that was the card idle ~2s of every ~6s - nvidia-smi
+        # read 100% / 0% in step with the chunks. It is the GPU lane's first
+        # stage, so a longer chunk delays nothing above it.
         return max((done for done, *_ in embed.run_images(
-            db, limit=n, where=CLEANED, model_name=kind)), default=0)
+            db, limit=n * 8, where=CLEANED, model_name=kind)), default=0)
     return run
 
 
 def _medium(db, n):
     from . import medium
-    return max((done for done, _ in medium.run(db, limit=n)), default=0)
+    # 8 chunks, for embed-image's reason: 2.25s of SELECT against ~2.8s of
+    # scoring at 256 rows, 2.12s at 2048
+    return max((done for done, _ in medium.run(db, limit=n * 8)), default=0)
 
 
 # an image whose source gave it a title already has the one description that
@@ -335,17 +346,45 @@ def _attrs(db, n):
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
-# a lane; the two lanes run concurrently, because a CPU stage and a GPU stage
+# a lane; the lanes run concurrently, because a CPU stage and a GPU stage
 # never contend for the same resource. Serialising them left half the machine
 # idle both ways: `clean` alone needs ~50% of wall time just to keep up with the
 # scraper, and the card sat out every minute of it.
-CPU, GPU = "cpu", "gpu"
+#
+# The CPU half is three lanes, not one. One lane is one stage at a time, so a
+# scraping burst parked everything behind `clean`: on 2026-09-15 the Spriters
+# zips landed 108k images in ten minutes, `clean` held the lane with 318k
+# pending, and `stats`, `sign`, `pixels`, `split`, `arrival` and `suspects` sat
+# at 110k-227k each with the machine 55% idle - and those last three are the
+# gate every captioner waits on. `measure` shares clean's worker pool, so the
+# lanes divide the pool rather than each wanting one; `vec` is the three that
+# need the image's vector, and work on it in this process rather than on files.
+CPU, MEASURE, VEC, GPU = "cpu", "measure", "vec", "gpu"
+
+# Cheap-first is a rule about *batches*, and it starves a lane whose cheapest
+# stage is fed forever. With the scrapers arriving at ~10k images/min, `stats`
+# held the measure lane for good and `pixels` reached 507,631 pending having
+# never run; `split` held the vec lane and `arrival`/`suspects` - the two checks
+# the captioners' GATE waits on - sat at 114,207 (2026-09-16). These lanes take
+# turns instead: their stages are milliseconds apiece and share one worker pool,
+# so the order between them buys nothing that fairness does not.
+# The GPU lane keeps strict priority: there an alternation is a model swap, and
+# BATCH_FLOOR exists because those cost more than the chunk (§ 10b).
+ROUND_ROBIN = {MEASURE, VEC}
+_turn = {}
+
+
+def _rotate(stages, lane):
+    """`stages` starting after whichever of them ran last in this lane."""
+    names = [st[0] for st in stages]
+    i = names.index(_turn[lane]) + 1 if _turn.get(lane) in names else 0
+    return stages[i:] + stages[:i]
 STAGES = [
     ("clean", CPU, "SELECT id FROM images WHERE clean_path IS NULL", _clean),
     # `s.noise IS NOT NULL OR s.brightness IS NULL` and not bare existence: a
     # new stats column leaves every old row pending until it is refilled, while
     # an all-NULL failure row stays done. See outliers.run.
-    ("stats", CPU, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
+    ("stats", MEASURE, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
      " (SELECT 1 FROM stats s WHERE s.image_id = i.id"
      "    AND (s.noise IS NOT NULL OR s.brightness IS NULL))", _stats),
     # 1.0ms an image of pure decode, and the cheapest thing that can save an
@@ -353,14 +392,14 @@ STAGES = [
     # is a recolour of something already answered. It is here rather than as a
     # manual `pad variants` pass because the scraper keeps arriving - a family
     # found once a quarter is a family that has already been paid for twice.
-    ("sign", CPU, variants.PENDING, _sign),
+    ("sign", MEASURE, variants.PENDING, _sign),
     # 18.2ms an image as two stages, 13.2ms as one (probes/pixels_decode.py):
     # `dither` and `aa` are opposite questions about the same pixels and the
     # decode was being paid twice. It is a stage rather than a one-off pass
     # because the two decks it orders (`/label?q=dither`, `/label?q=edges`)
     # have to keep working as the scraper arrives - an unscored row is
     # invisible to a sub-deck, not merely late.
-    ("pixels", CPU, pixels_pending(), _pixels),
+    ("pixels", MEASURE, pixels_pending(), _pixels),
     ("embed-image", GPU,
      "SELECT id FROM images WHERE clean_path IS NOT NULL"
      " AND id NOT IN (SELECT image_id FROM emb_image)",
@@ -371,14 +410,14 @@ STAGES = [
     # far ahead of caption, which is the expensive stage a sheet's cells must be
     # cut before. An image the embed stage could not do never reaches this
     # query, so nothing can pend here forever.
-    ("split", CPU,
+    ("split", VEC,
      "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
      " AND " + SPLIT_READY, _split),
     # the gate's two CPU checks, behind embed-image because both read the
     # vector: a proved copy retired and a near one marked before anything is
     # spent on it, then the latest suspects round's tier (see GATE)
-    ("arrival", CPU, dupes.ARRIVAL_PENDING, _arrival),
-    ("suspects", CPU, suspects.TIERS_PENDING, _tiers),
+    ("arrival", VEC, dupes.ARRIVAL_PENDING, _arrival),
+    ("suspects", VEC, suspects.TIERS_PENDING, _tiers),
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every
@@ -421,7 +460,13 @@ STAGES = [
     # gone (ids 2678243-2678498, no `emb_retired` copy) pended and ran 0 rows
     # every 3s from 18:14 to 23:39 on 2026-09-12, while 310k caption rows
     # waited below.
-    ("medium", GPU,
+    # On no lane's card: `medium.predict` is `V @ prompts.T`, a LightGBM booster
+    # and a logistic head, all numpy over vectors read out of sqlite - the text
+    # tower it needs was paid for when the round was frozen. It sat on the GPU
+    # lane behind `embed-image` anyway, so with the scrapers arriving it never
+    # ran (167,680 pending, 2026-09-16) and it is the gate's third check: nothing
+    # can be captioned until it has answered. Here it is one of `vec`'s turns.
+    ("medium", VEC,
      "SELECT image_id FROM emb_image WHERE image_id NOT IN"
      " (SELECT image_id FROM image_probes WHERE attr = 'medium:pixel')"
      " AND image_id IN (SELECT id FROM images)"
@@ -501,7 +546,7 @@ STAGES = [
     # Run it deliberately, on a sample, with UNTITLED_FIRST:
     #   pad caption joycaption --limit 5000 --untitled-first
 ]
-LANES = (CPU, GPU)
+LANES = (CPU, MEASURE, VEC, GPU)
 
 
 
@@ -553,7 +598,14 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     Returns (stage_name, items_done) or None when everything is complete.
     """
     stages = [st for st in STAGES if lane in (None, st[1])]
-    if skip_if_busy and any(st[1] == GPU for st in stages) and gpu_busy():
+    # ...unless what holds the card is the model our own LLM stages loaded. Then
+    # the busy card is ours to take back, and `_evict_llm` below does that the
+    # moment a card-hungry stage is picked. Without this clause nothing
+    # card-hungry was ever picked, so nothing evicted: on 2026-09-15 embed-image,
+    # and behind it split, arrival, suspects and so the captioners' gate, sat
+    # from 10:10 until a restart at 23:17 with ~102k pending (TODO entry 62).
+    if skip_if_busy and not _llm_resident and any(st[1] == GPU for st in stages) \
+            and gpu_busy():
         try:                          # give back what we can while we wait
             import torch; torch.cuda.empty_cache()
         except Exception:
@@ -575,12 +627,17 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     # nothing has a full batch, so the cheapest stage with anything at all -
     # which is what drains the last few rows and reaches `idle`.
     err = None
+    if lane in ROUND_ROBIN:
+        stages = _rotate(stages, lane)
     for threshold in (min(min_batch, chunk), 1):
         for (name, st_lane, sql, runner) in stages:
             want = max(threshold, BATCH_FLOOR.get(name, 0)) if threshold > 1 \
                 else threshold
             memo = name in _has_work
             if _at_least(db, sql, want, name):
+                # the turn is spent by being picked, not by succeeding: a stage
+                # whose chunk raises must not keep the lane on the next step
+                _turn[st_lane] = name
                 _evict_llm(st_lane, name)
                 try:
                     done = runner(db, chunk)

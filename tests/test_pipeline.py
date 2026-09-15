@@ -151,7 +151,7 @@ def test_every_stage_query_is_valid_sql():
     d = dbmod.connect(":memory:")
     pipeline.pending(d)          # creates the vec0 tables the queries reference
     for name, lane, sql, _ in pipeline.STAGES:
-        assert lane in (CPU, GPU), name
+        assert lane in pipeline.LANES, name
         d.execute(f"SELECT count(*) FROM ({sql})")   # raises on a bad query
 
 
@@ -188,11 +188,55 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
     monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_llm_resident", False)   # someone else's job
     assert pipeline.step(None, chunk=256)[0] == "artist-focus"
     assert ran == ["focus"]
     # and with nothing but card-hungry stages left, it still waits
     monkeypatch.setattr(pipeline, "STAGES", stages[:1])
     assert pipeline.step(None, chunk=256) == ("waiting-for-gpu", 0)
+
+
+def test_our_own_llm_on_the_card_is_evicted_for_a_stage_above_it(monkeypatch):
+    """TODO entry 62: the model focus/attrs loaded made the card read busy, which
+    hid embed-image, so `_evict_llm` never ran and the lane stayed on attrs for
+    13 hours while the captioners' gate starved."""
+    ran, unloads = [], []
+    stages = [("embed-image", pipeline.GPU, "SELECT 1",
+               lambda db, n: (ran.append("embed"), 1)[1]),
+              ("attrs", pipeline.GPU, "SELECT 1", lambda db, n: (ran.append("attrs"), 1)[1])]
+    monkeypatch.setattr(pipeline, "STAGES", stages)
+    monkeypatch.setattr(pipeline, "_has_work", set())
+    monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
+    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_llm_resident", True)
+    monkeypatch.setattr(attrs, "unload", lambda: unloads.append(1))
+    assert pipeline.step(None, chunk=256)[0] == "embed-image"
+    assert ran == ["embed"] and unloads == [1] and not pipeline._llm_resident
+
+
+def test_the_cpu_lanes_take_turns_and_the_gpu_lane_does_not(monkeypatch):
+    """Cheap-first starves a lane whose cheapest stage is fed forever: `stats`
+    held the measure lane while `pixels` reached 507,631 pending having never
+    run. The GPU lane keeps strict priority, where alternating is a model swap."""
+    ran = []
+
+    def stage(name, lane):
+        return (name, lane, "SELECT 1", lambda db, n: (ran.append(name), 1)[1])
+
+    monkeypatch.setattr(pipeline, "STAGES", [
+        stage("stats", pipeline.MEASURE), stage("sign", pipeline.MEASURE),
+        stage("pixels", pipeline.MEASURE),
+        stage("embed-image", pipeline.GPU), stage("medium", pipeline.GPU)])
+    monkeypatch.setattr(pipeline, "_has_work", set())
+    monkeypatch.setattr(pipeline, "_turn", {})
+    monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
+    for _ in range(4):
+        pipeline.step(None, chunk=256, skip_if_busy=False, lane=pipeline.MEASURE)
+    assert ran == ["stats", "sign", "pixels", "stats"]
+    ran.clear()
+    for _ in range(3):
+        pipeline.step(None, chunk=256, skip_if_busy=False, lane=pipeline.GPU)
+    assert ran == ["embed-image"] * 3
 
 
 def test_a_dead_endpoint_gives_the_lane_back_after_eight_rows():

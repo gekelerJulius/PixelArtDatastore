@@ -59,7 +59,7 @@ the originals. Only a proved pixel-identical copy is ever retired
 |---|---|
 | `pad/cli.py` | Every command: one `cmd_<name>` each, dispatched by `COMMANDS` |
 | `pad/db.py` | The schema, in full, with a comment per non-obvious column |
-| `pad/pipeline.py` | The scheduler: stage list, priorities, the two lanes |
+| `pad/pipeline.py` | The scheduler: stage list, priorities, the four lanes |
 | `pad/ingest.py` | The only way a row enters or leaves `images` (`add`, `retire`, `restore`) |
 | `pad/features.py` | Deterministic features — everything knowable without a model |
 | `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID |

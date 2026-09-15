@@ -82,7 +82,7 @@ flowchart TD
 | ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | was the worst of them — the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock, and the TTL stays for the three above |
 
 The only true precondition written down as such is `CLEANED`
-(`clean_path IS NOT NULL`), stated on every GPU stage because the two lanes run
+(`clean_path IS NOT NULL`), stated on every GPU stage because the lanes run
 concurrently. Everything else is enforced by ordering alone.
 
 ## 2. Module dependencies
@@ -211,8 +211,8 @@ one of them is how the incidents in `docs/measured/` happened.
 3. **Nothing is deleted.** `ingest.retire` → `rejects`, reversible by
    `pad restore`. `retire-captions` for captions written from pixels that no
    longer exist.
-4. **Transactions are per row or per small batch.** Four writers share one
-   SQLite file (scraper, both lanes, browser).
+4. **Transactions are per row or per small batch.** Six writers share one
+   SQLite file (scraper, the four lanes, browser).
 5. **A facet is never copied onto a family member.** Inheritance is the
    `image_facets` view, so `images.style` keeps meaning "what attrs computed
    for *this* image" and a family split is a no-op.

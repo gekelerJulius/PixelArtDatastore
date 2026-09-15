@@ -49,14 +49,21 @@ start() {  # name, MemoryMax, cmd...
   echo "$unit started"
 }
 
-# 6 workers x 4 GB cap each (RLIMIT_AS inside), plus the parent: 32G, not 24G.
+# 6 workers x 4 GB cap each (RLIMIT_DATA inside), plus the parent: 32G, not 24G.
 # The run of oom-kills that made this look too small was caption.prepare
 # decoding uncleaned 200-megapixel originals without a ceiling - the parent
 # reached 44 GB of anon, and no cap on this line was ever going to be the fix.
 # With that capped the parent peaks at 4.4 GB for the same chunk, but 24G was
 # still tight enough that four consecutive runs reported exactly "24.0G memory
 # peak": that is page cache being reclaimed at the wall, on a 93G box with 83G
-# available. 32G is headroom for both lanes at once and still a bound.
+# available. 32G was headroom for two lanes at once; with four lanes and a
+# 14-worker pool it is 64G (owner, 2026-09-16). The parent is what needs it,
+# not the workers: they hold 5.2 GB between them while it held 21-35 GB of anon
+# - the embed prefetch, faiss and the per-chunk arrays of three more lanes - and
+# at 48G the scope hit its wall 2,733 times in 25 minutes (`memory.events`
+# max), reclaiming page cache each time. No oom-kill, but that is throughput
+# spent on reclaim. 64G plus the scrapers' 22G still leaves the desktop 7G and
+# whatever of the 31G of page cache the kernel gives back.
 # `pad run` now works its CPU and GPU stages in two concurrent lanes, so the
 # clean workers and the resident torch models are live at the same time rather
 # than taking turns. MemoryCurrent reads ~18G and MemoryPeak ~20G against this
@@ -65,7 +72,14 @@ start() {  # name, MemoryMax, cmd...
 # once. Hitting MemoryMax reclaims that cache long before it kills anything, and
 # ManagedOOMPreference=omit already keeps oomd from acting on the PSI. 8G of
 # real footprint is what to compare against the cap.
-export PAD_CLEAN_WORKERS=6 PAD_CLEAN_WORKER_GB=4
+# 14 workers, not 6 (2026-09-16): the six were pinned at 94% each while the
+# machine read 55% idle across its 20 cores, with 318k images pending `clean`.
+# Two CPU lanes now draw on the one pool (pipeline.STAGES), the GPU lane's parent
+# takes ~1.2 cores and the scrapers ~2; the workers run at nice 5 so the desktop
+# and llama-server win any contest. The cap moves with them: 14 x the 4 GB
+# RLIMIT is a worst case no chunk has approached (a worker's RSS reads 0.2-1.2
+# GB), and the ceiling below carries the rest.
+export PAD_CLEAN_WORKERS=14 PAD_CLEAN_WORKER_GB=4
 # expandable segments keep the caching allocator from fragmenting VRAM across
 # the embed/caption stages; gpu_busy() already yields the card to anyone else.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
@@ -86,7 +100,7 @@ d = sqlite3.connect(DB_PATH, timeout=300)
 print("wal_checkpoint", d.execute("pragma wal_checkpoint(TRUNCATE)").fetchone())
 PY
 
-start pad-pipeline 32G $PY -m pad run
+start pad-pipeline 64G $PY -m pad run
 # The restart loop this used to carry inline now lives in start(), where it is
 # outside the scope and therefore survives an oom-kill. The scrape needs it for
 # the same reason it always did: it has died on a transient `database is

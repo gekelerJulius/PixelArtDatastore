@@ -152,7 +152,7 @@ ADAPTERS = {"wemm": (_vlm_prep, _vlm_forward)}
 
 
 @torch.inference_mode()
-def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
+def image_batches(paths, batch=32, workers=8, model_name="siglip2"):
     """Yields (paths, L2-normalised vectors) a batch at a time.
 
     Decoding and preprocessing are two thirds of this stage - measured at 0.71s
@@ -160,6 +160,10 @@ def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
     ran on the same thread as the forward pass, so the card sat idle for both.
     Threads prepare the next batches while the GPU works on this one; PIL and
     the processor's numpy both release the GIL, so they actually overlap.
+
+    8 threads, not 4: over 1,500 live images with the pipeline stopped, 4 is
+    47.1 img/s and 8 is 60.1, with 12 (60.0) and 16 (59.6) flat - so 4 threads
+    were the ceiling on this stage, not the card (2026-09-16, § 14dr).
     """
     model, proc = _load(model_name)
     make, forward = ADAPTERS.get(model_name, (_default_prep, _default_forward))
@@ -174,7 +178,11 @@ def image_batches(paths, batch=32, workers=4, model_name="siglip2"):
         return ([p for p, _ in got], make(proc, [im for _, im in got]))
 
     chunks = (paths[i:i + batch] for i in range(0, len(paths), batch))
-    for chunk, px in tmap(prep, chunks, workers):
+    # ahead=1, so the prefetch holds `workers` batches and not `workers * 2`:
+    # `prepare` allows 2048x2048, i.e. 12.6 MB an image, so at 8 threads the
+    # default queued 512 decoded images - GBs of the parent's anon, for a queue
+    # the card empties one batch at a time.
+    for chunk, px in tmap(prep, chunks, workers, ahead=1):
         if px is None:
             continue
         px = px.to(DEVICE, model.dtype)

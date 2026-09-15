@@ -108,7 +108,11 @@ def measure(path) -> dict:
     px = rgb[opaque] if opaque.any() else rgb.reshape(-1, 3)
 
     luma = px @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-    mx, mn = px.max(1), px.min(1)
+    # elementwise over the channels, not `px.max(1)`: numpy's reduce along a
+    # 3-wide axis is a generic loop per pixel, and this and the edge max below
+    # were 3.6ms an image against 0.9, bit-identical on 100 live images
+    r, g, b = px[:, 0], px[:, 1], px[:, 2]
+    mx, mn = np.maximum(np.maximum(r, g), b), np.minimum(np.minimum(r, g), b)
     sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0.0)
     lo, hi = np.percentile(luma, [2, 98])
 
@@ -120,7 +124,12 @@ def measure(path) -> dict:
     hue_conc = float(np.hypot((w * rg).sum(), (w * yb).sum()) / max(w.sum(), 1e-6))
 
     # edges over the whole grid including alpha, so a hard cutout counts as edge
-    d = [np.abs(np.diff(a.astype(np.int16), axis=ax)).max(-1).ravel() for ax in (0, 1)]
+    s = a.astype(np.int16)
+    d = []
+    for ax in (0, 1):
+        e = np.abs(np.diff(s, axis=ax))
+        d.append(np.maximum(np.maximum(e[..., 0], e[..., 1]),
+                            np.maximum(e[..., 2], e[..., 3])).ravel())
     d = np.concatenate([x for x in d if x.size]) if any(x.size for x in d) else np.zeros(1)
 
     # Per-pixel noise: how far the median pixel sits from its own 3x3 median.
@@ -135,12 +144,18 @@ def measure(path) -> dict:
     # which is 28 CPU-hours corpus-wide against 1.8. A single centre window is
     # not enough - 618033 is two game capsules side by side and its centre
     # lands on the clean seam between them (1 against 7 over the frame).
-    from scipy.ndimage import median_filter
+    # OpenCV's 3x3 median, not scipy's rank filter: 0.29ms an image against
+    # 13.8 over the nine windows (2026-09-16, 150 random rows), and every one of
+    # 672 windows equal - scipy's `reflect` border at width 1 is the edge pixel
+    # itself, which is OpenCV's replicate. It was the largest single cost of
+    # `stats`, which is the most expensive stage after `clean`.
+    import cv2
+    cv2.setNumThreads(1)   # one image per pool worker; its own pool only contends
     W, res = 192, []
     for y in sorted(set(np.linspace(0, max(a.shape[0] - W, 0), 3).astype(int))):
         for x in sorted(set(np.linspace(0, max(a.shape[1] - W, 0), 3).astype(int))):
-            win = a[y:y + W, x:x + W, :3].astype(np.int16)
-            res.append(np.abs(win - median_filter(win, size=(3, 3, 1))).ravel())
+            win = np.ascontiguousarray(a[y:y + W, x:x + W, :3])
+            res.append(np.abs(win.astype(np.int16) - cv2.medianBlur(win, 3)).ravel())
     noise = float(np.median(np.concatenate(res)))
 
     packed = _as_uint32(a[opaque] if opaque.any() else a.reshape(-1, 4))

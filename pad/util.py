@@ -24,7 +24,7 @@ WORKERS = min(int(os.environ.get("PAD_CLEAN_WORKERS", 6)), os.cpu_count() or 2)
 WORKER_RSS_GB = float(os.environ.get("PAD_CLEAN_WORKER_GB", 4))
 # Long enough that the pool outlives a slow GPU stage between two CPU chunks -
 # which is the whole reason this module exists - but not forever, so a run that
-# has moved on to hours of captioning gives the six interpreters back.
+# has moved on to hours of captioning gives the interpreters back.
 IDLE_TIMEOUT = 900
 
 
@@ -35,6 +35,9 @@ def _limit_worker():
     # mappings - an address-space limit would trip on those before allocating a
     # byte. RLIMIT_DATA counts the anonymous memory the arrays actually use.
     resource.setrlimit(resource.RLIMIT_DATA, (cap, cap))
+    # below the desktop, the scrapers and llama-server's CPU threads: the pool
+    # is sized to every core, so it is the one thing that should give way
+    os.nice(5)
 
 
 def pool():
@@ -48,8 +51,16 @@ def pool():
     worker and the next call just works. Measured identical to the hand-rolled
     pool on reuse: 6 pids across 4 chunks either way, same overhead.
     """
+    # One thread per worker for the libraries that start a pool per core. A job
+    # is one image, so OpenBLAS's and OpenCV's 20 threads apiece were only
+    # oversubscription - 39 threads a worker - and their stacks count against
+    # RLIMIT_DATA: when the pool went to 14 on 2026-09-16, 13 workers segfaulted
+    # in `import cv2` in the first minute, one of them logging OpenBLAS's
+    # `pthread_create failed ... Resource temporarily unavailable`.
     return get_reusable_executor(max_workers=WORKERS, initializer=_limit_worker,
-                                 timeout=IDLE_TIMEOUT)
+                                 timeout=IDLE_TIMEOUT,
+                                 env={"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
+                                      "OPENCV_FOR_THREADS_NUM": "1"})
 
 
 def imap(fn, jobs, chunksize=1):

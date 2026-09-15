@@ -29,11 +29,16 @@ Three rules govern the order:
   floored stage is also the scheduler's most expensive probe - it sits between
   1 and its floor for a long time, and answers neither "yes" nor "zero" - which
   is why `_empty` below caches "fewer than n" and not just a zero.
-* **Two lanes.** CPU stages and GPU stages never contend for the same
+* **Four lanes.** CPU stages and GPU stages never contend for the same
   resource, so they run in parallel threads (`lanes()`), each with its own
   sqlite connection. Serially, half the machine sat idle either way: `clean`
   alone needs ~50% of wall time to keep up with the scraper, and the card sat
-  out every minute of it.
+  out every minute of it. The CPU half is three lanes of its own - `cpu`
+  (`clean`), `measure` (`stats`, `sign`, `pixels`) and `vec` (`split`,
+  `arrival`, `suspects`, the three that read the image's vector) - because
+  one lane is one stage at a time, and a scraping burst parked the whole gate
+  behind `clean` with the machine 55% idle (docs/measured/throughput.md
+  § 14dr). `cpu` and `measure` share one 14-worker pool.
 
 ## The stages
 
@@ -41,15 +46,15 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 
 | # | Stage | Lane | Pending when | Runner |
 |---|-------|------|--------------|--------|
-| 1 | `clean` | CPU | `clean_path IS NULL` | `clean.run` |
-| 2 | `stats` | CPU | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
-| 2b | `sign` | CPU | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
-| 2c | `pixels` | CPU | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
+| 1 | `clean` | cpu | `clean_path IS NULL` | `clean.run` |
+| 2 | `stats` | measure | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
+| 2b | `sign` | measure | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
+| 2c | `pixels` | measure | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
-| 4 | `split` | CPU | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
-| 4b | `arrival` | CPU | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
-| 4c | `suspects` | CPU | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
-| 6 | `medium` | GPU | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
+| 4 | `split` | vec | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
+| 4b | `arrival` | vec | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
+| 4c | `suspects` | vec | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
+| 6 | `medium` | vec | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
 | 7 | `caption-florence2` | GPU | cleaned, no florence2 caption, **passes `GATE`** | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption, **passes `GATE`** | `caption.run` |
 | 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
@@ -65,10 +70,12 @@ Within every stage, a suspected duplicate is worked after the originals — see
 that left the list" below. The numbers are stable identifiers cited from the
 prose and from `docs/measured/README.md`, so the survivors keep theirs.
 
-The two lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: the CPU lane works 1, 2, 2b, 2c, 4 and the GPU lane 3, 6–13,
-at the same time. `sign` is numbered 2b rather than 3 because the numbers here are
-cited from the prose below and from `docs/measured/README.md`; a stage inserted in the
+The lanes interleave, so the numbers are priority *within* a lane, not a
+global sequence: `cpu` works 1, `measure` 2, 2b, 2c, `vec` 4, 4b, 4c and the
+GPU lane 3, 7–13, all at the same time (6, `medium`, is on `vec`: it
+reads vectors and needs no card). `sign` is numbered 2b rather than 3
+because the numbers here are cited from the prose below and from
+`docs/measured/README.md`; a stage inserted in the
 middle takes a letter, as the sections in that file do.
 
 ### 1. `clean` — undo lossy damage, recover the native grid

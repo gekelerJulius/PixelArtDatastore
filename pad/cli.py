@@ -878,13 +878,15 @@ def add_run(p):
     p.add_argument("--ignore-busy", action="store_true",
                    help="use the GPU even while something else is on it")
     p.add_argument("--serial", action="store_true",
-                   help="one stage at a time, instead of a CPU and a GPU lane concurrently")
+                   help="one stage at a time, instead of the lanes concurrently")
     # for the hours when an ad-hoc job holds the card: `gpu_busy` makes the GPU
     # lane wait, but the LLM stages are deliberately exempt from it (they talk
     # to llama-swap, which is what holds the card), so they would swap a 9GB
     # model in and out under a running caption pass. --lane cpu keeps the cheap
     # stages draining without that fight.
-    p.add_argument("--lane", choices=["cpu", "gpu"], help="run only one lane")
+    # (pipeline.LANES, spelled out: importing pipeline here would load it for
+    # every command's --help)
+    p.add_argument("--lane", choices=["cpu", "measure", "vec", "gpu"], help="run only one lane")
 
 
 def cmd_run(db, args):
@@ -903,9 +905,8 @@ def cmd_run(db, args):
             if name == "idle":
                 break
         return
-    # the CPU stages and the GPU stages have no resource in common, so they run
-    # in parallel; `db` here is only the one that printed the counts above —
-    # each lane opens its own.
+    # the lanes run in parallel (pipeline.STAGES says why there are four); `db`
+    # here is unused by them - each lane opens its own.
     names = [args.lane] if args.lane else pipeline.LANES
     for lane, name, n in pipeline.lanes(args.chunk, skip_if_busy=busy, names=names):
         print(f"{time.strftime('%H:%M:%S')}  [{lane}] {name}: {n}", flush=True)
