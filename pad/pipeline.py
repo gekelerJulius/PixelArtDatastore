@@ -23,12 +23,26 @@ import queue
 import threading
 import time
 
-from . import dupes, medium, suspects, variants
+from . import dupes, groups, medium, suspects, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
 # workers, or a model loaded into VRAM). Under it, the stage waits.
 MIN_BATCH = 64
+
+# The chunk multipliers below are all one measurement: a stage whose pending set
+# is an anti-join against a side table (`stats`, `emb_image`, `image_probes`)
+# scans `images` from id 1, and the done prefix is the corpus. At 689k rows that
+# select was ~1-2s; at 6.60M (2026-09-18) it is **3.2-8.3s and rises with every
+# image ingested** - `stats` 3.8s, `pixels` 3.5s, `split` 4.2s, `arrival` 5.8s,
+# `suspects` 7.9s, `embed-image` 8.3s (probes/pending_plans.py and
+# probes/lane_rates.py, docs/measured/bookkeeping.md § 14dw). It is flat in LIMIT - 4.92s at 2048
+# rows against 5.42s at 64 - so the only lever that costs nothing is a longer
+# chunk. Each multiplier below is set so the select is under ~6% of the stage at
+# today's measured rate; they are not arbitrary and re-tuning one means
+# re-measuring that rate. The real fix is a marker column with a partial index,
+# the shape `idx_unclean` already has for `clean` (0.00s probe at the same
+# corpus size) - TODO entry 70.
 
 
 def _count(db, sql, *args):
@@ -107,10 +121,11 @@ def _at_least(db, sql, n, name=None):
     return got >= n
 
 
-# `clean`, `stats`, `pixels` and `sign` take 8 chunks a call, as `_align` and
-# `_embed` do: each runner's own pending SELECT (0.3s for clean, ~1.2s for the
-# NOT IN over `stats`) is paid per call whatever the LIMIT, and with each lane
-# holding nothing else a longer call delays no stage above it.
+# Every runner takes several chunks a call: its own pending SELECT is paid per
+# call whatever the LIMIT (see the note at the top), and with each lane holding
+# nothing else a longer call delays no stage above it. `clean` keeps 8 - it is
+# the one CPU stage with an index for its pending set (`idx_unclean`, 0.00s),
+# so all it amortises is `dupes.last`'s 1.2s ordering over 1.1M pending rows.
 def _clean(db, n):
     from . import clean
     return sum(1 for _ in clean.run(db, limit=n * 8))
@@ -126,12 +141,24 @@ SPLIT_READY = "id IN (SELECT image_id FROM emb_image)"
 
 def _split(db, n):
     from . import groups
-    return sum(1 for _ in groups.run(db, limit=n, where=SPLIT_READY))
+    # 8 chunks: 23.2 rows/s measured standalone, so the scheduler's 256 was 11s
+    # of cutting behind a 4.2s select - 27% of the stage.
+    return sum(1 for _ in groups.run(db, limit=n * 8, where=SPLIT_READY))
 
 
 def _stats(db, n):
     from . import outliers
-    return sum(1 for _ in outliers.run(db, limit=n * 8))
+    # 32 chunks: 64.8 rows/s standalone, 4.9s of select - 13% of the stage at 8.
+    return sum(1 for _ in outliers.run(db, limit=n * 32))
+
+
+def _frames(db, n):
+    from . import groups
+    # 128 chunks. The pending query is ~6.5s whatever the LIMIT - the ORDER BY
+    # `dupes.last` sorts the whole pending set through three correlated
+    # subqueries before it takes any of it - against ~0.3ms a file of work, so
+    # at the scheduler's 256 this stage would be 99% its own SELECT.
+    return sum(1 for _ in groups.count_frames(db, limit=n * 128))
 
 
 def pixels_pending():
@@ -142,7 +169,9 @@ def pixels_pending():
 
 def _pixels(db, n):
     from . import pixels
-    return sum(1 for _ in pixels.run(db, limit=n * 8))
+    # 32 chunks: the cheapest per-row stage on the lane at 185.7 rows/s, so its
+    # 3.5s select was 24% of it at 8.
+    return sum(1 for _ in pixels.run(db, limit=n * 32))
 
 
 def _sign(db, n):
@@ -183,7 +212,8 @@ BY_PIXEL = (f"(SELECT -p.conf FROM image_probes p WHERE p.image_id = {{}}"
 
 
 def _arrival(db, n):
-    return dupes.arrive(db, limit=n * 8)
+    # 16 chunks: 42.6 rows/s standalone against a 5.8s select.
+    return dupes.arrive(db, limit=n * 16)
 
 
 def _tiers(db, n):
@@ -197,13 +227,14 @@ def _embed(kind):
         from . import embed
         if kind == "text":
             return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
-        # 8 chunks at a time, as _align does: the runner's pending SELECT is
-        # 2.15s whatever the LIMIT (the NOT IN over 1.37M vectors, 2026-09-16),
-        # and at 256 rows that was the card idle ~2s of every ~6s - nvidia-smi
-        # read 100% / 0% in step with the chunks. It is the GPU lane's first
-        # stage, so a longer chunk delays nothing above it.
+        # 32 chunks at a time. The runner's pending SELECT is flat in LIMIT and
+        # was 2.15s over 1.37M vectors (2026-09-16); at 6.60M images and 8.3s
+        # (2026-09-18) a chunk of 8 x 256 was 33s of card behind 8s of sqlite,
+        # and at 256 the card was idle ~2s of every ~6s - nvidia-smi read
+        # 100% / 0% in step with the chunks. It is the GPU lane's first stage,
+        # so a longer chunk delays nothing above it.
         return max((done for done, *_ in embed.run_images(
-            db, limit=n * 8, where=CLEANED, model_name=kind)), default=0)
+            db, limit=n * 32, where=CLEANED, model_name=kind)), default=0)
     return run
 
 
@@ -393,6 +424,11 @@ STAGES = [
     # manual `pad variants` pass because the scraper keeps arriving - a family
     # found once a quarter is a family that has already been paid for twice.
     ("sign", MEASURE, variants.PENDING, _sign),
+    # the cheapest stage in the pipeline: one header read, no decode, no
+    # dependency on `clean`. It is what makes "the animations" a set that SQL
+    # can name - 5.6% of rows are GIF and 48% of the bytes, and every stage
+    # indexes frame 0 of them (docs/measured/bookkeeping.md § 14dv).
+    ("frames", MEASURE, groups.FRAMES_PENDING, _frames),
     # 18.2ms an image as two stages, 13.2ms as one (probes/pixels_decode.py):
     # `dither` and `aa` are opposite questions about the same pixels and the
     # decode was being paid twice. It is a stage rather than a one-off pass

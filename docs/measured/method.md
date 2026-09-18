@@ -87,8 +87,8 @@ because checkpointing was the feature being smoke-tested.
 an `--mmproj`, so the endpoint `attrs` already calls is multimodal. It was
 tested first for that reason and lost on both axes (§2). `qwen3-vl`
 (Qwen3-VL-8B-Instruct, Q8_0 + F16 mmproj, ~10GB in
-`/home/juli/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
-third entry in `/home/juli/Projects/locag/config/llama-swap.yaml` — with
+`/home/juli/llm/models/Qwen3-VL-8B-Instruct`) is the one that won, and is now a
+third entry in `/home/juli/llm/llama-swap.yaml` — with
 `-ngl 99 -c 8192 --cache-ram 0`, which is § 14f and worth 2.35x; it ran on
 auto-fit for its first two weeks and that left a third of the layers on the
 CPU. Restart that service with `systemctl --user restart llama-swap.service`,

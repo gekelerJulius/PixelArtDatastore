@@ -249,16 +249,21 @@ def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
     """
     import torch
 
-    from .dupes import chunk_sim, vectors
+    from .dupes import chunk_sim, sim_rows, vectors
 
     ids, v = vectors(db, table)
     if len(ids) <= k:
         return 0
+    # sized from a byte budget: 1024 was 1.4 GB of fp16 matrix at the 690k rows
+    # this was written against and 6.1 GB at 2.99M, which is past what the card
+    # *or* the fallback has spare.
+    chunk = min(chunk, sim_rows(len(ids)))
     for i in range(0, len(ids), chunk):
         def mean_of_top(sim, i=i):
-            sim = sim.float()
+            # the k values, not the matrix: the matmul already ran in fp16, so
+            # an up-cast of the whole chunk buys no precision and doubles it
             sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
-            return sim.topk(k, dim=1).values.mean(1).cpu().numpy()
+            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
 
         # inside chunk_sim's guard, not after it: the .float() doubles the
         # matrix and the topk allocates again, and a full card there aborted

@@ -13,9 +13,9 @@ import numpy as np
 from . import db as dbmod
 from . import outliers as out
 
-from .browse_util import complete_ids, e, q, scoring, shell, thumb, touch
+from .browse_util import complete_ids, e, q, scoring, shell, srcs_list, thumb, touch
 
-from .browse_views import REJECT_KIND
+from .browse_views import REJECT_KIND, reject_kinds
 
 from .browse_review import cut_png, cut_queue
 
@@ -164,7 +164,8 @@ def timeline(hours=96):
 def clear_caches():
     touch()
     for f in (scoring, sample, totals, timeline, pending_counts, palette_top,
-              dash_rows, label_rows, complete_ids, cut_queue):
+              dash_rows, label_rows, complete_ids, cut_queue,
+              srcs_list, reject_kinds):
         f.cache_clear()
     thumb.cache_clear()
     cut_png.cache_clear()

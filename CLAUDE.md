@@ -58,7 +58,7 @@ said 45% and 135W of a 200W cap — its llama-swap entry was auto-fitting a thir
 of the layers onto the CPU. `-ngl 99 -c 8192 --cache-ram 0` was 200 img/min for
 no code at all (docs/measured/throughput.md § 14f). A stage that owns the GPU and does not
 saturate it is doing work somewhere else, and a stable number is not evidence
-of a ceiling. The flags live in `/home/juli/Projects/locag/config/llama-swap.yaml`
+of a ceiling. The flags live in `/home/juli/llm/llama-swap.yaml`
 for the LLM stages, so a slow stage here can have its cause in another repo:
 read `logs/llama-server.log`'s `print_timing` lines against `nvidia-smi` before
 concluding the model is the limit. That check found the same thing again on the
@@ -104,9 +104,29 @@ equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
 (§ 14cj). A person's reject takes the file's byte copies with it
 (`ingest.retire_copies`).
 
-**Never delete an image, a row, or a file.** Rejection means moving the row to
+**Never delete an image or a row.** Rejection means moving the row to
 `rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
-too-aggressive rule is otherwise unrecoverable, and several have been.
+too-aggressive rule is otherwise unrecoverable, and several have been. The
+file's bytes are the exception and only through `pad purge`: what makes a
+rejection reversible is the row, the url inside its `meta` and the vector in
+`emb_retired`, not the copy on disk, and 1.47M of those copies were 130 GB of
+a 91%-full nvme (§ 14ds). `derived/` goes the same way - it is one `clean`
+re-run - but a *live* image's file is never touched by anything.
+
+**A derived file that would be a copy of the original is not written.** `clean`
+writes one only when it changed the pixels; otherwise `clean_path = path`, the
+state an unreadable file has always landed in. 71% of `derived/` was a **1.01x
+re-encode** of a file already on disk - 2.66M files, 326.5 GB of a 1.34 TB
+store - and the rest is lossless **WebP**, 0.34x the PNG and *faster* to read
+back (§ 14dt). Two rules come out of that pass and are easy to undo by
+accident. `exact=True` on every WebP write, or libwebp zeroes the RGB under
+fully transparent pixels and 4% of the `variants` hashes silently move. And a
+row cannot tell you whether its original was capped - `images.width` is already
+post-`fit` - so anything deciding that a path is safe to hand to
+`variants.signature` or `groups.cells`, which open it *without* `fit`, asks
+`Image.open(path).size` and not the row. Byte-identical originals share an
+inode (`pad purge --link`, 107.9 GB): no row moves, and `rsync -H` keeps it.
+The three passes together were **518 GB** of a 1.34 TB store.
 
 **Keep [TODO.md](TODO.md) current, best entry first.** It is the backlog and
 the record of what was already tried: finish something and delete its entry,
@@ -195,6 +215,19 @@ because every stage commits per row or per small batch.
   (docs/measured/duplicates.md § 13c). Run the plan over the queries a new column
   introduces before the pass, not after it. The fix is usually a predicate,
   not an index: an index is DDL, a migration, and minutes of exclusive lock.
+* **`ORDER BY` on a blob column materialises every blob, in our memory.**
+  `temp_store=MEMORY` is set in db.py, so SQLite's sorter is ours: `SELECT
+  image_id, embedding FROM emb_image ORDER BY image_id` built 14.5 GB of sorter
+  for a 7.3 GB matrix, and no profile of the Python side shows it. Order the
+  *ids* in one statement and read the blobs unordered in a second, placing each
+  row in the slot its id already claimed. The same shape as the rule above:
+  **the whole corpus is a memory budget now, not a constant.** `dupes.vectors`
+  is the one loader for a vector table and `dupes.chunk_sim` the one matmul -
+  both fp16, both with a CPU fallback - and a stage that writes its own instead
+  gets the ceiling the corpus passed two million images ago. `suspects._iso` had
+  both and was oom-killed 21 times in a day at `MemoryMax=64G`; through them it
+  peaks at 10.5 GB (docs/measured/bookkeeping.md § 14du).
+
 * **A slow stage is guilty until the scheduler is cleared, and the standalone
   rate is how you clear it.** `embed-text` ran at 53.8 rows/s in the pipeline
   and **147** in a six-chunk loop of the identical code with nothing around it;

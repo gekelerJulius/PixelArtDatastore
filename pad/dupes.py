@@ -594,20 +594,49 @@ def dedupe(db, apply=False, where="1", progress=None):
     return len(final)
 
 
-def vectors(db, table="emb_image", device=None):
+def vectors(db, table="emb_image", device=None, where=None):
     """(ids, L2-normalised vectors on the best device) from a vec0 table.
+
+    `where` is a SQL predicate over image_id, for a caller that wants a sample
+    rather than the corpus: decoding 5.6M blobs to keep 200k of them is 40
+    minutes of CPU for a probe that needs one (probes/pca_gate.py). It is
+    interpolated, so it is for our own code, never for anything user-supplied.
 
     One loader: dupes and outliers.isolation both want the whole matrix
     resident, and they had two copies of this that could drift on dtype.
     """
     import torch
 
-    rows = db.execute(f"SELECT image_id, embedding FROM {table} ORDER BY image_id").fetchall()
-    if not rows:
+    # filled row by row into one preallocated fp16 array, not fetchall + join +
+    # copy: that held the blobs, their concatenation and a float32 copy alive at
+    # once, which is 3x the matrix - 41 GB at 3.15M x 1152 - and is the larger
+    # half of why the pipeline was oom-killed inside `suspects._iso` at
+    # MemoryMax=64G (docs/measured/bookkeeping.md § 14du). The return dtype was
+    # always fp16, so casting on assignment loses nothing and halves what is
+    # resident.
+    # ids first, blobs second, and the blobs unordered: `ORDER BY image_id` over
+    # the embedding column makes SQLite's sorter materialise every blob, and
+    # `temp_store=MEMORY` means it does so in ours - 14.5 GB of sorter on top of
+    # the matrix, which is most of the 21.1 GB this measured before. Ordering
+    # 8-byte ids costs nothing and the row's slot is then known before it is read.
+    filt = f" WHERE {where}" if where else ""
+    order = {i: j for j, i in enumerate(
+        i for i, in db.execute(
+            f"SELECT image_id FROM {table}{filt} ORDER BY image_id"))}
+    n = len(order)
+    if not n:
         return np.empty(0, np.int64), None
-    ids = np.array([r[0] for r in rows])
-    v = torch.from_numpy(np.frombuffer(b"".join(r[1] for r in rows), np.float32)
-                         .reshape(len(rows), -1).copy())
+    dim = len(db.execute(f"SELECT embedding FROM {table} LIMIT 1").fetchone()[0]) // 4
+    ids = np.fromiter(order, np.int64, n)
+    # zeros, not empty: a row retired between the two scans leaves its slot
+    # unwritten, and a zero vector is cosine 0 to everything - a non-neighbour -
+    # where uninitialised memory is a wrong emb_iso for whoever it lands beside.
+    v = np.zeros((n, dim), np.float16)
+    for i, e in db.execute(f"SELECT image_id, embedding FROM {table}{filt}"):
+        j = order.get(i)
+        if j is not None:          # arrived after the id scan; this is a snapshot
+            v[j] = np.frombuffer(e, np.float32)
+    v = torch.from_numpy(v)
     # PAD_DEVICE, and a fallback, for the same reason embed.DEVICE exists: this
     # runs while the pipeline holds the card, and a full 12GB is not a reason to
     # abort a pass that CPU can finish. It was one - two tests in the offline
@@ -621,6 +650,16 @@ def vectors(db, table="emb_image", device=None):
             raise
         print(f"  vectors: {e.__class__.__name__} on cuda, falling back to cpu")
         return ids, v.to("cpu", torch.float16)
+
+
+def sim_rows(n, budget=2 << 30):
+    """Query rows per chunk that keep one `rows x n` fp16 matrix inside `budget`.
+
+    A constant chunk makes the matrix scale with the corpus: 1024 was 1.4 GB at
+    the 690k rows it was written for and 6.1 GB at 2.99M, and `chunk_sim`'s
+    fallback then buys nothing because the CPU has no more room for it either.
+    """
+    return max(1, budget // (2 * max(n, 1)))
 
 
 def chunk_sim(v, i, chunk, then=None):
@@ -647,7 +686,11 @@ def chunk_sim(v, i, chunk, then=None):
 
     while True:
         try:
-            sim = v[i:i + chunk] @ v.T
+            # `i` may be an index array instead of a start offset: `suspects._iso`
+            # scores a scattered subset of the same corpus, and the guard below is
+            # the whole reason to come through here for it. numpy, not a tensor, so
+            # it still indexes `v` after the fallback moves it off the card.
+            sim = (v[i] if hasattr(i, "__len__") else v[i:i + chunk]) @ v.T
             return (then(sim) if then else sim), v
         except (torch.OutOfMemoryError, RuntimeError) as e:
             if v.device.type != "cuda":

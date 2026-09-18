@@ -13,9 +13,12 @@ It names 222,804 images of the 245,645 the pass rewrote (docs/measured/pixels-an
 already had. That list is what `pad retire-captions --ids` was given.
 
 The snapshot has to be unpacked first (it is zstd, and it is a plain database
-once unpacked):
+once unpacked). The 09-08 one it was run on is gone - it was pruned by the cap,
+and the 26 GB unpacked copy went with the 2026-09-16 disk sweep (§ 14ds), so
+this reruns only against a snapshot that still exists on the external disk:
 
-    zstd -d backups/library-20260908-0438.db.zst -o prerepair.db
+    zstd -d /media/juli/Extern/PixelArtDatastore-backups/library-<stamp>.db.zst \
+         -o "$PAD_STORE/prerepair.db"
     .venv/bin/python -m probes.repair_changed prerepair.db [out.txt]
 """
 import sys

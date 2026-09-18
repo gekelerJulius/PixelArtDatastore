@@ -34,7 +34,21 @@ QUEUE_N = 400
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
 MODES = ("subject", "members", "attrs", "tags", "notpix", "medium", "rejectlike", "suspects",
-         "again", "holdout", "tagconf")
+         "again", "holdout", "tagconf", "pref")
+
+# The personal-preference deck: one discrete score per image, written to
+# `attributes` under `pref`. Deliberately *not* in `facets.ASKED` - it is a
+# taste, not an attribute of the image, and nothing scores an instrument
+# against it yet. `notpix` is the sixth answer, the same escape hatch the
+# suspects deck has: an image that is not pixel art is not on this scale at
+# all, and forcing a 1-5 onto it would teach the preference model the wrong
+# thing. It still leaves the deck, which is why it writes a `pref` row.
+PREF = ("1", "2", "3", "4", "5")
+PREF_MEANS = {"1": "trash - rejected on sight, and this card retires it",
+              "2": "weak - would not train on it",
+              "3": "fine - ordinary, keep",
+              "4": "good - the kind of thing I want more of",
+              "5": "favourite - generate images like this"}
 
 # The facet deck's stratification. A row sits in one cell per axis; the cell's
 # entitlement is its quota share of the deck and its spend is the answers
@@ -412,6 +426,27 @@ def label_queue(mode="subject", focus=None, stamp=None):
             " WHERE p.attr = 'reject_suspect:holdout' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode == "pref":
+        # Uniform over live images, by rejection sampling on the id space: 4,000
+        # random ids joined on the primary key is 7ms, where `ORDER BY random()`
+        # over 4.75M rows is 6.5s - and every id being equally likely makes the
+        # draw uniform over the live set, which is the whole point of a taste
+        # sample. A fresh 400 every time the cached deck runs out, so the queue
+        # refills itself without a reload.
+        #
+        # `member` rather than `not_inherited`: a recolour inherits its
+        # representative's facets, but half the corpus is unsigned and
+        # `not_inherited` excludes those too - which would have made the sample
+        # a sample of the signed half.
+        return [r[0] for r in q(
+            "WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i < 4000),"
+            "  p AS (SELECT DISTINCT abs(random()) % (SELECT max(id) + 1 FROM images) id"
+            "          FROM r)"
+            " SELECT i.id FROM p JOIN images i ON i.id = p.id"
+            " WHERE i.clean_path IS NOT NULL"
+            f"  AND NOT {variants.member('i')}"
+            "   AND NOT EXISTS (SELECT 1 FROM attributes a WHERE a.image_id = i.id"
+            "                    AND a.attr = 'pref') LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
@@ -692,6 +727,54 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
     return True
 
 
+def pref_save(id_, value, now, medium=None):
+    """One preference score, 1-5, or `notpix` for "not on this scale".
+
+    The score is the row: `attributes` survives a retire (nothing cascades, see
+    ingest.retire), so a 1 keeps its label under the id it had while the image
+    itself moves to `rejects` - which is what makes the trash tier readable
+    later without re-asking. A 1 retires the family, the same action the
+    suspects deck's `n` takes, so byte copies and recolours go with it.
+    """
+    if value not in PREF and value != "notpix":
+        return False
+    with writer() as db:
+        db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
+                   " VALUES (?, 'pref', ?, ?)", (id_, value, now))
+        if value == "notpix":
+            # the same pair the suspects deck writes: the category, and the kind
+            # chip if one was pressed. Not `is_pixel_art = 0`, which other
+            # queues read as "stop asking about this image".
+            db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?, 'pref:notpix', 0, ?)", (id_, now))
+            if medium:
+                db.execute("UPDATE images SET human_medium=? WHERE id=?", (medium, id_))
+        db.commit()
+    if value == "1":
+        reject_image(id_)
+    JUDGED.add(id_)
+    return True
+
+
+def pref_undo(id_, path):
+    """Take back a score - and put the image back when the score was a 1."""
+    with writer() as db:
+        db.execute("DELETE FROM attributes WHERE image_id=? AND attr='pref'", (id_,))
+        db.execute("DELETE FROM verdicts WHERE image_id=? AND model='pref:notpix'",
+                   (id_,))
+        db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
+        db.commit()
+        if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
+            for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
+                if new and p == path:
+                    # the score was keyed by the old id and is already gone;
+                    # the card comes back under the id it has now
+                    HIDDEN.discard(id_)
+                    id_ = new
+    JUDGED.discard(id_)
+    return id_
+
+
 def reject_like_undo(id_, path, attr="reject_like"):
     """Take back a keep, or put a rejected image back. Returns its id now.
 
@@ -730,6 +813,8 @@ def label_save(d):
         # a measurement, never an action: see suspects.AGAIN
         return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:again",
                                 bool(d.get("notpix")), retire=False, medium=kind)
+    if d.get("mode") == "pref":
+        return pref_save(id_, d.get("value"), now, medium=kind)
     if d.get("mode") == "holdout":
         return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:holdout",
                                 bool(d.get("notpix")), medium=kind)
@@ -863,6 +948,8 @@ def label_undo(id_, models=None, path=None):
     One card writes one verdict now, so undo has to be that narrow: undoing an
     image wholesale would silently discard the four answers given before it.
     """
+    if models == ["attr:pref"]:
+        return pref_undo(id_, path)
     if models in (["reject_like"], ["reject_suspect"], ["reject_suspect:holdout"]):
         return reject_like_undo(id_, path, models[0])
     with writer() as db:
@@ -1025,7 +1112,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=suspects", "reject suspects"),
                      ("/label?q=again", "suspects again"),
                      ("/label?q=holdout", "suspects test deck"),
-                     ("/label?q=tagconf", "tag confidence")))
+                     ("/label?q=tagconf", "tag confidence"),
+                     ("/label?q=pref", "my score 1-5")))
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in
@@ -1111,6 +1199,15 @@ def label_view(mode="subject", focus="", until=""):
       When the deck is empty the next round is dealt by itself. A
       <code>v&lt;N&gt;:top</code> row is that round's rule's precision; it
       retires nothing by itself until it has cleared 0.95 twice.</p>''' if mode == "suspects" else ''}
+      {'''<p class="hint"><b>My score.</b> A uniform random live image,
+      scored <kbd>1</kbd>&hellip;<kbd>5</kbd> on how much you want the
+      generator to make things like it - style, subject, colour, all of it in
+      one number. <b>1 rejects the image for real</b>, taking its byte copies
+      and recolours with it; <kbd>u</kbd> puts it back. <kbd>p</kbd> is the
+      escape hatch for something that is not pixel art at all: it leaves the
+      deck with no score rather than being squeezed onto the scale. The deck
+      draws a fresh 400 whenever it runs out, so it never ends.</p>'''
+       if mode == "pref" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
       and left for no. The class question is answered by its chip
@@ -1152,6 +1249,8 @@ def label_view(mode="subject", focus="", until=""):
 <script>const MEDIA = {media};
 const MEANS = {means};
 const ASKED = {asked};
+const PREF = {json.dumps(list(PREF))};
+const PREFM = {json.dumps(PREF_MEANS)};
 const KEYS = {keys};
 // the *effective* override, not what the url asked for: `label_focus` has
 // already dropped it if its target is met, so the page never decides that twice

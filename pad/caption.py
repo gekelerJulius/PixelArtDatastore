@@ -367,7 +367,7 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32,
 
 # A GGUF challenger is served by a llama-server this bench starts itself
 # (probes/serve-gguf.sh), on a port of its own. Deliberately not an entry in
-# /home/juli/Projects/locag/config/llama-swap.yaml: that config serves three
+# /home/juli/llm/llama-swap.yaml: that config serves three
 # live stages, and editing it to score a candidate restarts all three and
 # swaps the card's contents. One slot, because these are the models being
 # measured *because* they barely fit - PAD_GGUF_PARALLEL when one has room.

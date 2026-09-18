@@ -61,6 +61,8 @@ function questions(it) {
   // entry 35's deck asks one thing: keep this, or reject it like the one beside it
   if (QMODE === 'rejectlike')
     return it.like ? [{ it: it, kind: 'junk' }] : [];
+  // the preference deck: one image, one score, nothing else on the card
+  if (QMODE === 'pref') return [{ it: it, kind: 'pref' }];
   // the suspects deck asks the same, with no reject beside it: the rules it
   // calibrates never see one either, and a reference image primes the answer
   if (QMODE === 'suspects' || QMODE === 'again' || QMODE === 'holdout')
@@ -156,6 +158,9 @@ const ASK = {
     : QMODE === 'again'
     ? ['keep this image? &nbsp;<b>no</b> is recorded; nothing moves', '', '']
     : ['keep this image? &nbsp;<b>no</b> moves it to rejects', '', ''],
+  pref: c => ['how much do you want more like this?', '',
+              '1 trash (rejects it) &middot; 3 fine &middot; 5 favourite &middot; '
+              + '<b>p</b> not pixel art'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -167,13 +172,14 @@ const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag'
 
 function render() {
   cur = Q[0];
-  $('#classes').hidden = !cur || (cur.kind !== 'medium' && cur.kind !== 'attr' && !kindPick);
+  $('#classes').hidden = !cur || (cur.kind !== 'medium' && cur.kind !== 'attr'
+                                  && cur.kind !== 'pref' && !kindPick);
   $('#write').hidden = !cur || cur.kind !== 'subject';
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
   // row 0 is otherwise unconditional, and "not pixel art" is an answer only a
   // keep-or-reject card can take
   document.querySelectorAll('.junkonly').forEach(
-    b => { b.hidden = !cur || cur.kind !== 'junk'; });
+    b => { b.hidden = !cur || (cur.kind !== 'junk' && cur.kind !== 'pref'); });
   if (!cur) {
     setShot(null);
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
@@ -191,6 +197,9 @@ function render() {
         + 'deals more.'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
+      : QMODE === 'pref'
+      ? 'The draw came back empty, which means every random id it tried is already '
+        + 'scored. Reload.'
       : QMODE === 'notpix'
       ? 'Nothing left scoring above the notpix review band.'
       : QMODE === 'medium'
@@ -217,6 +226,7 @@ function render() {
     + (a[2] ? '<div class="sub">' + a[2] + '</div>' : '');
   if (cur.kind === 'subject') { $('#subj').value = ''; $('#subj').focus(); }
   const chips = kindPick ? KINDS()
+              : cur.kind === 'pref' ? PREF
               : cur.kind === 'medium' ? MEDIA
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (kindPick)
@@ -224,8 +234,11 @@ function render() {
       + '<div class="sub">a chip, or <b>p</b> again to keep it without one</div>';
   if (chips)
     $('#classes').innerHTML = chips.map((m, i) =>
-      '<span class="chip" data-class="' + esc(m) + '" title="' + esc(MEANS[m] || '') + '"><small>'
-      + (i + 1) + '</small>' + esc(m) + '</span>').join('');
+      '<span class="chip" data-class="' + esc(m) + '" title="'
+      + esc(MEANS[m] || PREFM[m] || '') + '"><small>'
+      + (i + 1) + '</small>'
+      + esc(cur.kind === 'pref' ? (PREFM[m] || m).split(' ')[0] : m)
+      + '</span>').join('');
   if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
 }
 
@@ -240,6 +253,11 @@ function payload(c, ans, notpix) {
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
   else if (c.kind === 'attr') { b.attr = c.attr; b.value = ans; }
+  // the score is `value`; `p` sends value='notpix' and the kind chip as medium
+  else if (c.kind === 'pref') {
+    b.value = notpix ? 'notpix' : ans;
+    if (typeof notpix === 'string') b.medium = notpix;
+  }
   else if (c.kind === 'junk') {
     b.keep = ans;
     if (notpix) b.notpix = true;
@@ -260,6 +278,7 @@ const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(
                        c.it.again ? 'reject_suspect:again' : JUNKM)
+                   : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -283,6 +302,7 @@ async function commit(ans, notpix) {
   last.models.forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
+  if (c.kind === 'pref') c.it.attrs.pref = ans;
   if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
   Q.shift(); sess++; streak++; best = Math.max(best, streak);
   t0 = t0 || Date.now();
@@ -302,7 +322,9 @@ async function commit(ans, notpix) {
     return;
   }
   fill();
-  if (c.kind === 'junk' && !ans && QMODE !== 'again' && !c.it.again)
+  if (c.kind === 'pref' && ans === '1')
+    toast('#' + c.it.id + ' scored 1 and rejected · u puts it back');
+  else if (c.kind === 'junk' && !ans && QMODE !== 'again' && !c.it.again)
     toast('#' + c.it.id + ' rejected · u puts it back');
   else if (notpix) toast('#' + c.it.id + ' kept, marked not pixel art');
   // the tally is a bench pass plus the notpix precision table, so it is not
@@ -353,7 +375,16 @@ async function tally() {
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
-  $('#tally').innerHTML = (QMODE === 'holdout'
+  $('#tally').innerHTML = (QMODE === 'pref'
+    // the histogram is in s.attrs already (one GROUP BY the page always asks
+    // for), so the score deck's table costs no extra query
+    ? (h => PREF.concat('notpix').map(v => row(
+        v === 'notpix' ? 'not pixel art' : v + ' ' + (PREFM[v] || '').split(' ')[0],
+        (h[v] || 0) + ' scored',
+        h.n ? ((h[v] || 0) / h.n * 100).toFixed(1) + '%' : '')))(
+        s.attrs.filter(a => a.attr === 'pref')
+         .reduce((o, a) => (o[a.value] = a.n, o.n = (o.n || 0) + a.n, o), {}))
+    : QMODE === 'holdout'
     ? row('test deck', s.holdout[0] + ' of ' + s.holdout[1] + ' answered',
           'scored once, on the frozen model')
     : QMODE === 'again'
@@ -387,7 +418,7 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(['rejectlike', 'suspects', 'again', 'holdout'].includes(QMODE) ? []
+  ).concat(['rejectlike', 'suspects', 'again', 'holdout', 'pref'].includes(QMODE) ? []
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
@@ -410,8 +441,12 @@ const ACT = {
   // The first press asks which medium (medium.labels trains the kind head on
   // it); a second press is the old one-keystroke keep with no kind.
   notpix: () => {
-    if (!cur || cur.kind !== 'junk') return;
-    if (kindPick) return commit(true, true);
+    if (!cur || (cur.kind !== 'junk' && cur.kind !== 'pref')) return;
+    // a second press saves without a kind, as it always did. The preference
+    // card carries no yes/no, so its answer is the string 'notpix' and
+    // `commit`'s guard reads it as a card that brings its own answer.
+    if (kindPick) return cur.kind === 'pref' ? commit('notpix', true)
+                                             : commit(true, true);
     kindPick = true; render();
   },
   write: () => commit($('#subj').value),
@@ -447,6 +482,7 @@ const ACT = {
         toast('undone'); sess = Math.max(0, sess - 1); streak = 0; bar(); tally(); });
     u.models.forEach(m => { delete c.it.answered[m]; });
     if (c.kind === 'attr') delete c.it.attrs[c.attr];
+    if (c.kind === 'pref') delete c.it.attrs.pref;
     c.it.medium = u.was.medium; c.it.gt = u.was.gt;
     Q.unshift(c); render();
   },
@@ -464,7 +500,9 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
   const c = e.target.closest('[data-class]');
-  if (c) return kindPick ? commit(true, c.dataset.class)   // a keep, with its kind
+  if (c) return kindPick ? (cur && cur.kind === 'pref'
+                             ? commit('notpix', c.dataset.class)
+                             : commit(true, c.dataset.class))  // a keep, with its kind
                          : commit(c.dataset.class);        // a class chip *is* the answer
 });
 
@@ -478,10 +516,13 @@ document.addEventListener('keydown', e => {
     return;
   }
   const keyed = kindPick ? KINDS()
+              : cur.kind === 'pref' ? PREF
               : cur.kind === 'medium' ? MEDIA
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
-    return kindPick ? commit(true, keyed[+e.key - 1]) : commit(keyed[+e.key - 1]);
+    return !kindPick ? commit(keyed[+e.key - 1])
+         : cur.kind === 'pref' ? commit('notpix', keyed[+e.key - 1])
+         : commit(true, keyed[+e.key - 1]);
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 

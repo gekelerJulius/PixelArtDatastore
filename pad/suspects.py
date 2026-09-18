@@ -1420,9 +1420,12 @@ def orphans(db):
     for i, v in rows:
         if i in have or i in want:
             continue
-        clean = os.path.join(derived, f"{i}.png")
+        # both extensions: derived is lossless WebP since the storage pass, and
+        # a retired image's row is gone, so clean_path cannot be read for it
+        clean = next((c for c in (os.path.join(derived, f"{i}.{e}")
+                                  for e in ("webp", "png")) if os.path.exists(c)), None)
         p = json.loads(v).get("path")
-        if os.path.exists(clean):
+        if clean:
             want[i] = clean
         elif p and os.path.exists(p):
             want[i] = p
@@ -1610,37 +1613,55 @@ def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
             rows = []
 
 
-def _iso(db, ids, k=8, chunk=1024):
+def _iso(db, ids, k=8):
     """`outliers.isolation`'s emb_iso for rows that have none, against the
     corpus as it was when this process first asked. That pass is corpus-wide
     and manual (2.2h), and an arrival has no value until it runs - which left
     every arrival `unscored` and the gate open.
 
-    ponytail: the corpus matrix is read once per process (~104s, 3.2 GB) and
-    goes stale by whatever arrives after; an image's isolation barely moves
-    with a few thousand neighbours more, and a restart refreshes it.
+    Through `dupes.vectors` and `chunk_sim`, not a second numpy copy of them:
+    this had its own loader and its own matmul, and at 2.99M x 1152 the pair
+    peaked near 40 GB and was oom-killed at MemoryMax=64G every five minutes
+    (docs/measured/bookkeeping.md § 14du). Both guards live in those two
+    functions - fp16, a card that falls back to the CPU, and a chunk sized from
+    a byte budget instead of a constant - and every one of them was missing
+    here. `pend` requires an `emb_image` row, so these ids *are* rows of that
+    matrix and `chunk_sim` can score them by index.
+
+    ponytail: the corpus matrix is read once per process and goes stale by
+    whatever arrives after; an image's isolation barely moves with a few
+    thousand neighbours more, and a restart refreshes it.
     """
+    import torch
+
+    from .dupes import chunk_sim, sim_rows, vectors
+
     if not ids:
         return
     if "v" not in _CORPUS:
-        got = [(i, np.frombuffer(e, np.float32)) for i, e in db.execute(
-            "SELECT image_id, embedding FROM emb_image")]
-        _CORPUS["ids"] = np.array([i for i, _ in got])
-        _CORPUS["v"] = np.stack([v for _, v in got])
-        print(f"  suspects: {len(got):,} corpus vectors for emb_iso", flush=True)
-    cid, cv = _CORPUS["ids"], _CORPUS["v"]
-    pos = {int(i): j for j, i in enumerate(cid)}
-    vec = vectors(db, ids)
-    have = [i for i in ids if i in vec]
-    for a in range(0, len(have), chunk):
-        part = have[a:a + chunk]
-        sim = np.stack([vec[i] for i in part]) @ cv.T
-        for r, i in enumerate(part):
-            if i in pos:
-                sim[r, pos[i]] = -2         # not its own neighbour
-        top = np.partition(sim, -k, axis=1)[:, -k:]
+        _CORPUS["ids"], _CORPUS["v"] = vectors(db, "emb_image")
+        print(f"  suspects: {len(_CORPUS['ids']):,} corpus vectors for emb_iso", flush=True)
+    cid = _CORPUS["ids"]
+    if len(cid) <= k:
+        return
+    # `vectors` returns them ORDER BY image_id, so the rows an id owns are a
+    # searchsorted away; an id with no row in the matrix has no isolation to
+    # write and is dropped rather than scored against the wrong row.
+    want = np.array(sorted(ids), np.int64)
+    j = np.searchsorted(cid, want)
+    hit = (j < len(cid)) & (cid[np.clip(j, 0, len(cid) - 1)] == want)
+    want, j = want[hit], j[hit]
+    chunk = sim_rows(len(cid))
+    for a in range(0, len(j), chunk):
+        part, rows = want[a:a + chunk], j[a:a + chunk]
+
+        def mean_of_top(sim, rows=rows):
+            sim[torch.arange(len(rows)), torch.as_tensor(rows, device=sim.device)] = -2  # self
+            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
+
+        near, _CORPUS["v"] = chunk_sim(_CORPUS["v"], rows, chunk, mean_of_top)
         db.executemany("UPDATE stats SET emb_iso = ? WHERE image_id = ?",
-                       [(float(1 - t.mean()), i) for i, t in zip(part, top)])
+                       [(float(1 - b), int(i)) for i, b in zip(part, near)])
         db.commit()
 
 

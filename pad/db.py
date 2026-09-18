@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS images (
     -- filled by the clean stage: the artwork as opposed to the file
     sheet       INTEGER,           -- NULL unexamined, 0 not a sheet, -1 suspected
                                   -- (a grid, but not trusted), n cells cut
+    -- frames in the original container: 1 still, n animated, NULL not looked at
+    -- yet. From `path`, never `clean_path`: `clean` writes one frame and the
+    -- count is a fact about the file that arrived. Nothing else knew which rows
+    -- are animations - `cmd_group`'s `animation` group had written 0 rows ever -
+    -- and 48% of our bytes are GIF (docs/measured/bookkeeping.md § 14dv).
+    n_frames    INTEGER,
     clean_path  TEXT,
     native_w    INTEGER,
     native_h    INTEGER,
@@ -422,7 +428,8 @@ ADDED_COLUMNS = (("stats", "noise REAL"),
                  ("images", "setting TEXT"), ("images", "mood TEXT"),
                  ("images", "characters TEXT"), ("images", "items TEXT"),
                  ("images", "scenery TEXT"), ("seen", "err TEXT"),
-                 ("seen", "item TEXT"), ("seen", "tries INTEGER"))
+                 ("seen", "item TEXT"), ("seen", "tries INTEGER"),
+                 ("images", "n_frames INTEGER"))
 
 # DDL to remove from a store that already has it. `CREATE ... IF NOT EXISTS` has
 # no inverse, so deleting a statement from SCHEMA above leaves it in place on
@@ -523,6 +530,8 @@ def connect(path=DB_PATH, migrate=False):
                    " WHERE shape_sha IS NULL")
         db.execute("CREATE INDEX IF NOT EXISTS idx_unfocused ON images(id)"
                    " WHERE artist_text IS NULL")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_uncounted ON images(id)"
+                   " WHERE n_frames IS NULL")
         for stmt in DROPPED:        # last: a drop must not race a create above
             db.execute(stmt)
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

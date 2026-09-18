@@ -37,7 +37,7 @@ grounded, and `attrs` reconciles the lot into one description — once per
 recolour family. Every stage, what makes it pending and why it sits where it
 does: [docs/pipeline.md](docs/pipeline.md).
 
-Three ideas carry most of the design:
+Four ideas carry most of the design:
 
 **Nothing is a queue.** "What needs doing" is SQL over the columns each stage
 writes (`clean_path IS NULL`, `id NOT IN (SELECT image_id FROM emb_image)`, …),
@@ -45,8 +45,18 @@ so there is no daemon and no state: kill the pipeline mid-chunk and the next
 start resumes where it was.
 
 **Nothing is deleted.** A rejected image moves to `rejects` with everything
-needed to put it back, and the file stays on disk; `pad restore` inverts any
-rejection.
+needed to put it back - source, sha256, the url in `meta`, and the SigLIP2
+vector, which `retire` copies into `emb_retired` on the way out; `pad restore`
+inverts any rejection. The file's *bytes* are the one part of that which is
+re-fetchable, and `pad purge` unlinks them when the disk needs it
+([§ 14ds](docs/measured/bookkeeping.md) - 174 GB the first time).
+
+**Nothing is stored twice.** `clean` writes a derived file only when it changed
+the pixels - otherwise `clean_path` is the original - and what it does write is
+lossless WebP, which is a third of the PNG and quicker for every stage below to
+read. Byte-identical originals share an inode. That was 518 GB of a 1.34 TB
+store, and none of it was a judgement about an image
+([§ 14dt](docs/measured/bookkeeping.md)).
 
 **Nothing is retired on a threshold.** A near-duplicate is a relation, not a
 surplus image: it is an edge in `dupe_edges`, and every stage works it after

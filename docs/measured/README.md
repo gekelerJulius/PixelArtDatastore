@@ -11,7 +11,7 @@ the code, TODO.md and the other docs cite it, so it is never renumbered,
 moved between ids or deleted. A number that turns out wrong is corrected by a
 *later* section, and the correction is marked in the table below - **read the
 marker before quoting**. A new section goes at the end of the file whose
-question it answers, under the next free id: **`14dp`**.
+question it answers, under the next free id: **`14dw`**.
 
 One renumbering exists and is the only one: `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**. The
@@ -213,3 +213,10 @@ re-embed and it moved 0.0004.
 | 11 | The audit's three leftovers, closed |
 | 14bu | Entry 41's fact table: 20.3M rows, 0.5 GB, one minute of insert |
 | 14cb | The offline suite grabbed the card again, one line below the fix |
+| 14ds | 174 GB of a full disk was rejections' bytes, not their rows; `derived/` was 52% orphans and `rejects.meta` 2.0 GB of repeated prose; backups moved off the nvme |
+| 14dt | 71% of `derived/` was a 1.01x re-encode of the original (326.5 GB); lossless WebP is 0.34x and *faster* to read, but `exact=True` or 4% of the `variants` hashes move; 105,495 originals were the same bytes twice (107.9 GB); 518 GB in all — retires entry 64 |
+| 14du | `suspects._iso` oom-killed the pipeline 21x in a day: one 13.8 GB corpus matrix read three times, plus 14.5 GB of SQLite sorter that `ORDER BY` on a blob column builds in `temp_store=MEMORY`. 40 GB -> 10.5 GB peak; `dupes.sim_rows` sizes the chunk from a budget, not a constant |
+| 14dv | every stage reads a GIF's frame 0 and nothing else, and 53% of animated GIFs have a frame below 0.95 cosine from it (21% below 0.80, where random corpus pairs sit at p50 0.62). A better *single* frame is worth +0.017 and is not the fix; GIF is 48% of our bytes and 11.2M unindexed frames |
+| 14dw | every pending set that is an anti-join scans the 5.67M-row done prefix of `images`: 3.2-8.3s a probe at 6.60M rows, where the four stages with a partial index cost 0.00s. `EXCEPT` is worse and `id DESC` starves re-pends; chunk multipliers buy back 10-25% of five stages, a marker column (entry 73, docs/redesign.md § 5) is the fix with a bound. The clean pool saturates at 8 workers, not 14 |
+| 14dx | the viewer is slow because `images` is 828 B a row and 5.5 GB wide, so every filter it offers is a full scan: `srcs_list()` was **22.4s on every grid render**, `/rejects` 45.2s, the dashboard's `pending_counts()` 169.5s. Two caches were the whole no-DDL fix; the rest is entries 70-72 |
+| 14dy | `docs/redesign.md` § 6's PCA-to-256 gate **fails**: recall@16 0.7339 against 0.98, and \|dcos\| p50 0.0942 against 0.01 on a threshold whose whole range is 0.001 wide. `halfvec(1152)` alone; the centring confound is noted, not chased. The probe's own first run read all 5.6M vectors to use 200k |

@@ -384,7 +384,7 @@ better split of a model that does not fit.
 ### The models
 
 Four merge models, same rows, same prompt, one request in flight. The two
-challengers were downloaded for this and are still at `/home/juli/models/`.
+challengers were downloaded for this and are still at `/home/juli/llm/models/`.
 
 | model | resident | calls/min | prefill | decode | util / power | VRAM |
 |---|---|---|---|---|---|---|
@@ -824,7 +824,7 @@ confounded with a cold first chunk. Both readings are the same measurement; the
 loads-per-chunk count is what says which arm is which, and it is unambiguous.
 
 **Count loads from a byte offset, not with `grep -c`.**
-`/home/juli/Projects/locag/logs/llama-server.log` rotates, and the first pass
+`/home/juli/llm/logs/llama-server.log` rotates, and the first pass
 reported **-13** loads across an arm because of it.
 
 **Repro** (~13 minutes of card, and it writes real `attrs` rows):

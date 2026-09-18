@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Serve one GGUF challenger on port 8099 for the length of a bench, then stop.
 #
-# Not an entry in /home/juli/Projects/locag/config/llama-swap.yaml: that config
+# Not an entry in /home/juli/llm/llama-swap.yaml: that config
 # serves three live stages off one resident model, and adding a candidate to it
 # restarts all three and swaps the card's contents. This is the same
 # llama-server behind its own port, so `caption.gguf` (PAD_GGUF_HOST) talks to
@@ -14,7 +14,7 @@
 # rebuild. A third build of the same commit is 40 minutes for nothing; this
 # note is here because that mistake was made once.
 #
-#   probes/serve-gguf.sh ~/models/Spark-X2.5-4B/Spark-X2.5-4B-Q8_0.gguf -- \
+#   probes/serve-gguf.sh ~/llm/models/Spark-X2.5-4B/Spark-X2.5-4B-Q8_0.gguf -- \
 #       .venv/bin/python -m pad bench caption spark-x2.5-4b --set opus -n 200
 #
 # Anything after `--` runs against the server and its exit code is this

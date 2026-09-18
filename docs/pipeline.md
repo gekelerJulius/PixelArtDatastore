@@ -34,7 +34,7 @@ Three rules govern the order:
   sqlite connection. Serially, half the machine sat idle either way: `clean`
   alone needs ~50% of wall time to keep up with the scraper, and the card sat
   out every minute of it. The CPU half is three lanes of its own - `cpu`
-  (`clean`), `measure` (`stats`, `sign`, `pixels`) and `vec` (`split`,
+  (`clean`), `measure` (`stats`, `sign`, `frames`, `pixels`) and `vec` (`split`,
   `arrival`, `suspects`, the three that read the image's vector) - because
   one lane is one stage at a time, and a scraping burst parked the whole gate
   behind `clean` with the machine 55% idle (docs/measured/throughput.md
@@ -49,6 +49,7 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 1 | `clean` | cpu | `clean_path IS NULL` | `clean.run` |
 | 2 | `stats` | measure | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
 | 2b | `sign` | measure | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
+| 2b2 | `frames` | measure | `images.n_frames IS NULL` (no other precondition) | `groups.count_frames` |
 | 2c | `pixels` | measure | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
 | 4 | `split` | vec | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
@@ -144,6 +145,34 @@ arriving, and an unsigned recolour is waved straight through to an 0.96s call by
 A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
 one colour is the same for every such image, and it grouped 79 unrelated tiles
 into one family before the guard existed.
+
+### 2b2. `frames` — how many pictures are actually in the file
+
+One container-header read per row into `images.n_frames`: 1 for a still, n for
+an animation, and the read is from `path`, never `clean_path` - `clean` writes
+one frame, so the cleaned file cannot answer this about itself.
+
+The cheapest stage in the pipeline and the only one with no precondition at all.
+Per format on 2,900 live files (`probes/frame_rate.py`): **PNG 0.17ms, JPEG
+0.44, GIF 0.85, WebP 2.66** - so no format is skipped on the strength of
+`images.format`, because an APNG is a PNG and 0.17ms is cheaper than being wrong
+about which rows those are. With six threads the work is 0.06ms a row and the
+stage is 74% its own pending query, which is why its chunk is 128x the
+scheduler's: the `ORDER BY dupes.last` sorts the whole pending set through three
+correlated subqueries before taking any of it, **~6.5s whatever the LIMIT**.
+4.5M rows is ~19 minutes of the stage's own time - but the measure lane is
+round-robin, so one chunk lands per rotation (~3 min observed beside `stats`,
+`sign` and `pixels`) and the backlog drains over hours. That is the lane
+working as intended: this stage has 4.5M rows pending and cheap-first would
+otherwise hold the lane against three stages the captioners' GATE waits on.
+
+Why a column at all: 5.6% of live rows are GIF and **48% of the corpus by byte**,
+every stage indexes frame 0, and 53% of animated GIFs have a frame below 0.95
+cosine from the one we indexed (docs/measured/bookkeeping.md § 14dv, TODO entry
+66). Nothing could *name* those rows - `cmd_group` wrote an `animation` group
+keyed on `group_id IS NULL`, a slot copy/variant grouping had already spent, and
+had written 0 rows in the corpus's life. That half of `cmd_group` is deleted;
+`n_frames > 1` is the test and it is an index seek.
 
 ### 2c. `pixels` — the two SEEN attributes arithmetic can answer
 

@@ -99,21 +99,31 @@ booked pass):
 
 # Runs without the card
 
-## 64. `clean` writes its PNGs at compression 6 (owner's call)
+## 73. The Postgres redesign: finish the cutover
 
-* **Status quo** — `clean` saves the derived PNG at Pillow's default
-  `compress_level=6`: 12.34ms of encode an image and 34.3 KB on disk, measured
-  over 160 live images (2026-09-16, § 14dr). The encode is the largest single
-  cost left in the stage (72.9ms an image over a random pending sample).
-* **Improvement** — `compress_level=1` is 6.87ms and 44.4 KB: 5.5ms an image,
-  ~7.5% of `clean`, against **+29% of the derived tree** (and every later stage
-  decodes it 0.35ms faster). At 1.37M images that is ~14 GB more of the 269 GB
-  free. Level 0 is 1.4 MB an image and is not a candidate. Yardstick: the
-  owner's, because it is disk against throughput and nothing measures that for
-  them.
-* **Code ready** — yes, one keyword in `clean._restore_to`.
-* **Time** — 5 minutes, plus a `--redo` pass if the existing files are to be
-  rewritten (they need not be: the level is per file).
+* **Status quo** - `docs/redesign.md` is agreed and step 1 is landed: the
+  schema, the ETL, the Alembic baseline and two of the three yardstick probes
+  exist and the offline suite covers the ETL's invented ids. Nothing reads
+  Postgres. Every module still opens `sqlite3` directly, so the 60.3 GB store,
+  the 3.2-8.3s pending scans (§ 14dw), the 22.4s source dropdown and the ~340s
+  cold dashboard (§ 14dx) are all still what the pipeline runs on. This entry
+  replaces 70, 71, 72 and 41, which were its four symptoms.
+* **Improvement** - the three-day window in `docs/redesign.md`, whose
+  yardsticks are stated there and are the ones this is judged on: § 14dw's
+  table under **0.1s** a probe with no `Seq Scan on images`
+  (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**, `/similar` under
+  **100ms** at recall@16 >= 0.98, a cold dashboard under **1s**, the merged
+  `measure` stage at or above **1.08x** the pair it replaces, and row counts
+  plus 10,000 sampled ids identical per column (`pad etl --stage verify`).
+* **Code ready** - partial, and the parts are in the order they are needed.
+  Blocked on one root step that is not ours to run (`setup-postgres.sh`:
+  install, `mkfs` on the second NVMe, tune). Then: the PCA gate
+  (`probes/pca_gate.py`, minutes, gates hours of HNSW), a rehearsal of the ETL
+  on a `VACUUM INTO` copy, and day 3 - the switchover itself, which is every
+  `db.execute` in `pad/` and is the bulk of the remaining work.
+* **Time** - the window is 3 days with everything stopped; day 3 is most of it.
+  No card except the PCA gate's few minutes.
+
 
 ## 50. The train tier has no reader
 
@@ -133,6 +143,62 @@ booked pass):
 * **Code ready** — partial: `score_all` scores a frozen round, and
   `retire_fires` has the list-then-apply shape. The listing is not written.
 * **Time** — an hour. No card.
+
+## 67. The preference score has no reader, and no model predicts it
+
+* **Status quo** - `/label?q=pref` writes one discrete score per image to
+  `attributes` (`attr='pref'`, value `1`-`5` or `notpix`, 2026-09-17). A `1`
+  retires the image through `retire_family`; the label survives the retirement,
+  because nothing cascades out of `attributes` (ingest.retire). Nothing reads
+  the column: no training set is filtered by it and no model predicts it.
+* **Improvement** - two consumers, in order:
+  - the anneal set: `pad pref --list 5` written once beside the round it was
+    read in, the way `suspects --train` lists a tier, so a later session cannot
+    move the set under a training run;
+  - a head on the stored SigLIP2 vectors predicting the score, fitted exactly
+    as the suspects head is (`suspects.fit`, LightGBM, family folds).
+  Yardstick for the head: Spearman against held-out hand scores, and the
+  precision of its top decile as "a 4 or a 5" - it has to beat the corpus base
+  rate of 4/5 by its own lower bound before anything downstream reads it.
+* **Code ready** - partial: the deck and the column exist; the listing and the
+  head are not written. `suspects.py` is the template for both.
+* **Time** - ~2h for the listing, ~half a day for the head. No card for the
+  fit; the vectors are stored.
+
+## 68. How many preference scores are enough, and does the person agree with themselves?
+
+* **Status quo** - the deck is a uniform random draw over live images with a
+  cleaned file (rejection sampling on the id space, 7ms a draw), so the scores
+  *are* a corpus sample and the histogram is an unbiased estimate of the
+  corpus's score distribution. Nothing bounds either that histogram or the
+  person's self-agreement, and § 14cw already measured that the suspects deck's
+  answers drift stricter over time - a 1-5 scale has more room to drift than a
+  keep/reject does.
+* **Improvement** - (1) the count at which each bin's share is known to +-2%,
+  which is the number a session should be planned against, and (2) a re-ask
+  deck in the shape `?q=again` already has: a slice of scored images dealt back
+  blind, scored again, read as exact agreement and as mean absolute difference
+  on the 1-5 scale. Yardstick: if |second - first| is above ~0.5 on average,
+  the scale is finer than the judgement and 1-5 should collapse to three
+  levels before any head is fitted on it.
+* **Code ready** - no. `suspects.draw_reask` and `again_tally` are the shape;
+  the deck's `?q=again` plumbing is reusable almost as it stands.
+* **Time** - ~3h plus the labelling. No card.
+
+## 69. Decompose the preference score into what it is made of (low priority)
+
+* **Status quo** - one number carries style, subject, colour and execution at
+  once, which is what makes it cheap to give and opaque to explain. `attrs`
+  already computes the facets a decomposition would use, and `image_facets` is
+  where they are read.
+* **Improvement** - once entry 67's head works, ask what it learned: the
+  score's partial dependence on each `attrs` facet, and per-facet mean scores
+  with intervals. Only then, if the single number is measurably ambiguous
+  (entry 68's self-agreement is the test), a second deck asking two or three
+  sub-scores. Deliberately behind both: a sub-score deck triples the cost of a
+  card and nothing yet says the single number is insufficient.
+* **Code ready** - no.
+* **Time** - ~a day, after 67 and 68.
 
 ## 48. Does a tier wipe out a style? Clusters that empty out
 
@@ -166,7 +232,7 @@ booked pass):
   lasts about as long as those suspects take in `stats`. Yardstick: originals
   pending behind a suspect in another stage of the same lane, from
   `probes/dupes_last.py`. (2) A threshold and N-way groups set by a person in
-  `/pairs`, stored as entry 41's `membership`.
+  `/pairs`, stored as entry 73's `membership` (docs/redesign.md § 4).
 * **Code ready** — no for either.
 * **Time** — an hour for 1, a day for 2.
 
@@ -353,49 +419,6 @@ embedding at any n (§ 14bk) and is entry 39's.
 * **Time** — a person working `/pairs` until ~100 more frame/different verdicts
   exist, then a minute of card.
 
-## 41. One schema for facts, one for relations
-
-* **Status quo** — "what is true about this image" lives in four shapes (ten
-  paused columns on `images`, wide `stats`, the tall `attributes` and
-  `image_probes`, and `facets.measured()` stored nowhere) and "these two are
-  related" in six (`pix_sha`/`shape_sha`, `variant_id`, `group_id`,
-  `images.sheet`, `meta.$.sheet_of`, and now `dupe_edges`; architecture.md
-  § 3, § 4). A new `stats` axis is an `ALTER TABLE`, a hand-edited pending
-  predicate and a refill; wd-tagger's tags - the one axis on every image - are a
-  comma list the `/label` draw cannot `GROUP BY`.
-* **Improvement** — two tables in the shape `captions` and `align` already
-  chose:
-
-  ```sql
-  CREATE TABLE image_facts (image_id INTEGER NOT NULL, attr TEXT NOT NULL,
-      value TEXT NOT NULL, conf REAL, source TEXT NOT NULL, at REAL NOT NULL,
-      PRIMARY KEY (image_id, attr, source));
-  CREATE TABLE membership (image_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
-      PRIMARY KEY (image_id, group_id));
-  ```
-
-  `image_facts` absorbs `attributes` (`source='human'`), `image_probes`, the
-  paused columns, `stats.dither`/`aa`/`notpix` and the tags (`attr='tag'`);
-  `membership` takes sheet, variant and animation groups and deletes
-  `meta.$.sheet_of`. `dupe_edges` stays a pair table - a suspicion is not a
-  membership - and grouping it is entry 16's third part. **Yardsticks:**
-  nothing moves (row counts per (attr, source) and `image_tags` identical on
-  10,000 sampled images); no new scan class (`EXPLAIN QUERY PLAN` over every
-  rewritten query, on a copy, first); `/label`'s draw no slower than 3.8s per
-  400 cards.
-* **Code ready** — no, but priced (§ 14bu): 20.3M rows, 0.5 GB, one minute of
-  insert, every read an index. The read paths to rewrite: `image_facets`,
-  `image_tags`, the `stats` pending predicates, `facets.probe`/`_fit`,
-  `outliers.run`, `variants.SHARED`, `/label` and `/outliers`.
-* **Time** — 2 to 3 days, as one cutover window with the pipeline stopped and
-  `./backup-db.sh` first; additive would leave both shapes alive.
-
-In the same window, because it needs the same lock: an ANN index if `/similar`
-is ever wanted interactively (brute force is ~14s idle, 280s with both lanes
-up). `idx_unfaceted` is already gone (2026-09-14, via the new `db.DROPPED`) and
-so is `emb_naflex`, 5.5 GB for a stage retired five days earlier. Do **not** tall-ify `stats`' twelve measurement axes:
-the robust z-scores read them as one vector.
-
 ## 30. The attribute answer key, and the instruments to score against it
 
 * **Status quo** — `facets.py` sorts every attribute by who can answer it:
@@ -418,7 +441,7 @@ the robust z-scores read them as one vector.
 **Next, in order.** (1) ~150 more `edges` cards inside `reddit:PixelArt` only;
 yardstick three-class accuracy there beating 0.568 with its lower bound, re-read
 by `probes/edges_v3.py`. If it stays at 0.44, `edges` is a group column and this
-entry closes on the four rules. (2) The tag axis as a table (entry 41's
+entry closes on the four rules. (2) The tag axis as a table (entry 73's
 `attr='tag'`): 32 tags separate `viewpoint` at p<0.01 and the 47 `source` tags
 score `edges` at 0.673. (3) One more non-top-first label in `dither`'s
 0.18-0.32 bin. (4) Further `outline` labels are worth most in
@@ -508,9 +531,11 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   `groups.split` writes 266,111 sheet cells in 59,322 sheets with `meta.cell
   = [row, col]`, but it drops a cell whose bytes repeat an earlier one, so a
   ping-pong idle loses its return frames and any held frame. Nothing marks
-  which rows are animations and which are tilesets. The 72,760 GIFs (plus 440
-  WebP) are one image each: `groups.frames` only counts their frames, and
-  neither the frames nor their `duration`s are stored.
+  which rows are animations and which are tilesets. The 211,643 GIFs (2026-09-17; 72,760
+  when this was written) are one image each: `groups.frames` only counts their frames, and
+  neither the frames nor their `duration`s are stored. (The GIF count is
+  now 211,643 and what frame 0 costs the *index* is measured in § 14dv and
+  entry 66; this entry is the generative-sequence half only.)
 * **Improvement** - training data for downstream animation generation, if it
   is ever wanted. A deterministic proposal:
   - a sheet row is a sequence when its cells share one size and consecutive
@@ -522,7 +547,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   "a real animation, in the right order" is at least 0.80 before a corpus
   pass is priced. Entry 39's frame/different verdicts are free negatives.
 * **Code ready** - partial: `groups.frames`, the cell grid, and the kept
-  parent sheet. The sequence table (entry 41's relation shape), the row
+  parent sheet. The sequence table (entry 73's relation shape), the row
   detector and the GIF frame extraction are not written.
 * **Time** - ~2 days of work, CPU only. Time GIF extraction on 1,000 files
   first; the rate is unmeasured.
@@ -559,7 +584,66 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   list as a data file.
 * **Time** - ~2h, no card.
 
+## 65. A purged rejection cannot be restored from its url (low priority)
+
+* **Status quo** - `pad purge` unlinks the file behind 1.47M rejections
+  (§ 14ds). The row, the `meta.url` and the `emb_retired` vector all stay, but
+  `ingest.restore` only re-reads the path: a purged one fails
+  `features.extract` and lands back in `rejects` as `unreadable:`. 87-100% of
+  rows per bucket carry a url or a post page.
+* **Improvement** - restore fetches the url first when the file is gone, so
+  the review tiers stay as reversible as the rule says they are. Yardstick:
+  the share of a 200-row sample of `manual_review` whose url still serves the
+  same `sha256` - under ~50% and the url is not the backup it looks like, and
+  the entry closes in favour of never purging that tier.
+* **Code ready** - partial: `scrape.py` already fetches and `restore` already
+  has the row in hand; it is one branch plus the sample.
+* **Time** - ~1h, no card. Nothing needs it until someone restores one.
+
 # Needs the GPU
+
+## 66. Every stage reads a GIF's frame 0, and 48% of our bytes are the frames it skips
+
+* **Status quo** - 211,643 live GIFs, **478.8 GB, 48% of the corpus by byte**,
+  97.5% of them animated at a median 14 frames and a mean 54.4. Every stage
+  opens the path and never seeks, so ~11.2M frames are embedded, hashed,
+  captioned, tagged and tier-scored as whatever frame 0 happens to be. It is
+  not a representative frame: **53% of animated GIFs have a frame below 0.95
+  cosine from it, 21% below 0.80**, where two unrelated corpus images sit at
+  p50 0.6208 (§ 14dv). A caption reading "a knight standing" for a sword swing
+  is the visible half; the invisible half is a `variants` hash and an
+  `emb_image` vector that describe one twentieth of the file. Nothing even
+  records which rows are animations: `cmd_group` would write an `animation`
+  group and has never run - 0 rows - and cannot as written, because it filters
+  `group_id IS NULL` and that slot is already spent on copy/variant grouping.
+  **Done (2026-09-17): `images.n_frames` and the `frames` stage.** The rest of
+  this entry stands; the set is now nameable.
+* **Improvement** - three pieces, cheapest first, and the first is the
+  precondition for the rest:
+  - ~~a frame count on the row~~ - **done.** `images.n_frames`, filled by the
+    `frames` stage from `path` (never `clean_path`, which is frame 0). 0.26ms
+    a row including its pending query, ~19 min for the 4.5M backlog
+    (`probes/frame_rate.py`). `cmd_group`'s dead animation half was deleted
+    with it, so there is one answer to "is this an animation" and it is an
+    index seek.
+  - **caption and `attrs` from a contact sheet**, not frame 0: one montage of
+    k evenly-spaced frames per GIF, which is *one* image to the VLM and
+    therefore the same card cost as today. This is the piece that fixes the
+    caption, and `clean`/`derived` is where the montage would already live.
+  - **the embedding**, which is the open question. A better *single* frame is
+    ruled out: the medoid is worth +0.0172 mean cos against a ±0.005
+    equivalence band (§ 14dv), so 7.6 h of card buys 5.5% of the gap. What is
+    left is k vectors per GIF - honest, and it breaks the one-row-one-vector
+    assumption `dupes`, `outliers.isolation` and `suspects` are all built on.
+  Yardstick: a person reads 100 captions written from a montage against the
+  same 100 from frame 0, and prefers the montage on at least 0.80 lower bound.
+  Price nothing else until that clears - it is 100 cards and no migration.
+* **Code ready** - partial: the column and its stage are live,
+  `probes/gif_frame0.py` and `probes/gif_frames.py` are the measurement. The
+  montage builder and the caption path are not written.
+* **Time** - ~3 h for the montage and the 100-card deck. The embedding half is not ready to price. Supersedes the
+  indexing half of entry 56, which stays for the generative-sequence half.
+
 
 ## 17. Does a family member need its own merged caption?
 
@@ -638,6 +722,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 49 | Fine-tune an image model for the suspects head | § 14cv — the LoRA fine-tune of the tower loses |
 | 51 | One model for every per-image judgement, on stored SigLIP2 | § 14df — no task gains from another's labels; the shared MLP loses reject by 0.0055 |
 | 53 | `notpix` recomputes a column `medium` already has | § 14de — 1.2e-07 apart; the stage is retired and the stale column repaired |
+| 64 | `clean`'s PNG compression level | § 14dt — the wrong knob: lossless WebP is 0.34x *and* faster to read, and 71% of `derived/` should not have existed at all |
 | 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
 | 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |
 | 52 | DINOv3-S on unscaled pixels, frozen and nested LoRA | § 14dh — LoRA ties frozen on every task, its heads lose; frozen +0.0009 pixel-art AUC; not adopted |

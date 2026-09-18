@@ -162,9 +162,11 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         lossy = im.format in ("JPEG", "MPO", "WEBP")
         if merge_dist is None:
             merge_dist = merge_distance(im)   # reads the table, before any resize
+        was = im.size
         # same cap and same downscale as ingest, so the derived PNG matches the
         # width/height the row already carries
         a = np.asarray(features.fit(im).convert("RGBA"))
+        capped = im.size != was   # fit() shrank it: the original is not the artwork
 
     # tolerance exists only to survive compression noise. Applied to a lossless
     # file it invents a grid that isn't there, and the block median then mixes
@@ -188,6 +190,14 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         "scale": k, "true_colors": len(colors),
         "true_palette": json.dumps([f"#{c:08x}" for c in colors[:32].tolist()]),
         "was_lossy": int(lossy), "merge_dist": round(merge_dist, 1),
+        # nothing happened: no palette rebuild, no grid to collapse, no cap. The
+        # derived PNG would be a re-encode of the file we already have, and
+        # 2.66M of them were 327 GB of the store's 1.34 TB - 71% of derived/.
+        # `clean_path = path` is the state an unreadable file already lands in,
+        # so every reader (COALESCE(clean_path, path), and the two that skip
+        # fit() - variants.signature, groups.cells - which is why `capped`
+        # is part of the test) is already correct for it.
+        "noop": not lossy and k == 1 and not capped,
     }
 
 
@@ -198,16 +208,42 @@ DERIVED = str(db.STORE / "derived")   # absolute: `db` is shadowed by the arg in
 KD_THREADS = max(1, (os.cpu_count() or 2) // WORKERS)   # don't oversubscribe
 
 
+# WebP lossless, not PNG: 0.373x the bytes on the same 300 derived files
+# (133 GB -> 48 GB over the corpus) and *faster* to read back, 3.8ms against
+# 4.3ms, because every stage below decodes a third of the file. `exact` is the
+# whole trap - without it libwebp zeroes the RGB under fully transparent pixels,
+# which is visually nothing and changes 4% of the `variants.signature` hashes
+# (8/200 sampled, every one of them only under alpha=0). It costs no bytes and
+# no time. WEBP_MAX is libwebp's own ceiling; 639 derived images are over it and
+# stay PNG rather than failing the stage.
+WEBP_MAX = 16383
+WEBP = {"lossless": True, "quality": 100, "method": 2, "exact": True}
+
+
+def _ext(w, h):
+    return "png" if max(w, h) > WEBP_MAX else "webp"
+
+
+def _save(img, out):
+    """Write `img` to `out + '.tmp'`, in whatever format `out` is named for."""
+    ext = out.rsplit(".", 1)[1]
+    img.save(out + ".tmp", ext.upper(), **(WEBP if ext == "webp" else {}))
+
+
 def _restore_to(args):
-    """Worker: clean one file and write its PNG. Returns (id, info, error)."""
+    """Worker: clean one file and write it. Returns (id, info, error)."""
     id_, path, out = args
     try:
         img, info = restore(path)
+        if info["noop"]:
+            return id_, info, None
+        out += "." + _ext(*img.size)
         # tmp + rename, not a direct save: a crash between the write and the
         # row's commit left 79 truncated PNGs that every later stage then failed
         # to open forever. After a rename the final path is whole or absent.
-        img.save(out + ".tmp", "PNG")   # named, not inferred: ".tmp" is not a format
+        _save(img, out)
         os.replace(out + ".tmp", out)
+        info["out"] = out
     except (Exception, MemoryError) as e:   # RLIMIT_AS hit -> keep the original
         # with_traceback(None), or the returned exception keeps restore()'s frames
         # alive - and their locals are the several float32 copies of the image
@@ -251,8 +287,9 @@ def run(db, limit=None, where="1", root=None, redo=False):
     ).fetchall()
     if not rows:
         return
-    jobs = [(r["id"], r["path"], os.path.join(root, f"{r['id']}.png")) for r in rows]
+    jobs = [(r["id"], r["path"], os.path.join(root, str(r["id"]))) for r in rows]
     was = {r["id"]: r["native_w"] for r in rows}
+    row_path = {r["id"]: r["path"] for r in rows}
     for id_, info, err in imap(_restore_to, jobs):
         if err is not None:
             # an unreadable file must not be retried forever: the pipeline picks
@@ -265,7 +302,8 @@ def run(db, limit=None, where="1", root=None, redo=False):
         db.execute(
             "UPDATE images SET clean_path=?, native_w=?, native_h=?, true_colors=?,"
             " true_palette=?, was_lossy=? WHERE id=?",
-            (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
+            (row_path[id_] if info["noop"] else info["out"],
+             info["native_w"], info["native_h"],
              info["true_colors"], info["true_palette"], info["was_lossy"], id_))
         # ...and what it is, is whether these pixels differ from the ones the
         # rest of the store was computed from. cmd_clean reports it, so a

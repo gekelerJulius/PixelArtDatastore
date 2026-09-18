@@ -368,3 +368,435 @@ with the card at 11.6 GB.
 The lesson is the one § 14bd's fix also carries: a guard belongs around the
 *peak*, and the peak of a similarity pass is not the matmul that produces the
 matrix but the reduction that reads it.
+
+## 14ds. 174 GB of a full disk was rejections' bytes, not their rows (2026-09-16)
+
+The nvme was at **91% (339 GB free of 3.6 TB)** with the four-lane scrape
+landing 10k/min, so the question was which of the store's 3.1 TB is held by
+something already judged. Measured over 1,465,805 `rejects` rows and
+4,669,872 `derived/` files, by `os.path.getsize` per path:
+
+| What | Files | On disk |
+|---|---|---|
+| deterministic rejections (duplicate 58.9, source 19.9, blank 6.6, unsplit/too small/placeholder/unreadable/npy 0.3) | 722,529 | **85.9 GB** |
+| review rejections (medium 39.4, reject_suspect 2.4, manual_review 0.8) | 743,276 | **44.0 GB** |
+| `derived/*.png` no live `clean_path` names | 2,435,466 | **42.3 GB** |
+| `rejects.meta` json over the deterministic tier | 599,985 rows | 2.0 GB |
+
+Two things are worth reading off that table. **The tiers are inverted from
+what they cost.** 527k `reject_suspect` rows are 2.4 GB and 16k `medium:` rows
+are 39.4 GB - the classifier's tier is sheet cells at 24x24, and the medium
+gate's is 1080p screenshots off r/IndieDev. A row count is not a disk figure.
+And **52% of `derived/` was garbage**: `retire` deletes the images row and
+`clean.py` names its output by that id, so every retirement since the cleaner
+landed leaked a PNG that nothing can ever open again.
+
+**Nothing here is a row.** What makes a rejection reversible is the `rejects`
+row - `source`, `sha256`, `meta` - the url inside `meta` (87-100% of rows carry
+`meta.url` or `meta.page`), and, for anything retired after § 14co's fix, the
+SigLIP2 vector `ingest.retire` copies into `emb_retired` (**753,681 vectors**,
+3.4 GB, the reject classifier's whole positive class). The file is the one part
+of that which is re-fetchable, so the file is the part `pad purge` unlinks.
+`derived/` is not even that - it is one `clean` re-run, ~0.1s.
+
+A purged path also needs no special case in `restore`: `features.extract`
+fails on the missing file and `add` writes it straight back to `rejects` as
+`unreadable:`, so it never becomes an images row pointing at nothing. The
+missing half is re-downloading from `meta.url` first, and it is not written
+until someone actually needs to restore one.
+
+`rejects` was **6.9 GB of the 39 GB database** - second only to the two vector
+tables (10.7 and 7.3) and larger than `images` (3.5). Most of it is one
+opengameart `description`/`tags` blob repeated once per file in the zip;
+keeping only what finds the file again (url, page, post_id, title, author, id,
+license) is 2.0 GB of json over 599,985 rows, returned by the VACUUM.
+
+Backups moved to the external disk in the same pass: 8 daily snapshots were
+**68 GB** beside the file they back up, which is not a backup of the device.
+Now every other day, cap 32 GB, 4 snapshots, on `/media/juli/Extern` - with a
+mount check, because the failure mode of a missing external is a directory
+created on `/` and 7 GB written into it nightly, silently.
+
+The VACUUM that returns the freed pages is **22 minutes** on this file
+(38.2 GB -> 32.5 GB) and writes the whole rewrite through the WAL first, so it
+wants the database's size again in free space and leaves a 35 GB WAL that only
+`wal_checkpoint(TRUNCATE)` gives back - the pipeline has to be stopped for both.
+
+**Result: 339 GB free -> 633 GB.** Repro:
+
+```bash
+env -u PYTHONPATH .venv/bin/python -m pad purge --tier deterministic review --derived --meta
+```
+
+## 14dt. 71% of `derived/` was a re-encode of a file we already had (2026-09-17)
+
+The store is 1.34 TB and the database is 3% of it: `data/` 880 GB (3.45M
+originals), `derived/` 460 GB (3.57M cleaned files), `library.db` 42 GB. So the
+question "what does an image cost" is a question about the two file trees, and
+§ 14ds had already swept the rejections out of them. What was left was the
+*live* corpus, and most of it was spent twice.
+
+**The re-encodes.** `clean` writes `restore()`'s output for every row, and for
+most rows `restore()` has nothing to do: the file is lossless, `pixel_scale` is
+1, and it is under `features.MAX_PIXELS`, so what comes back out is what went
+in. Measured on 400 random rows of that class, the derived PNG was **1.01x the
+original it was copied from** - 52.8 MB against 52.4. Exactly, over the whole
+store: **2,661,329 files, 326.5 GB**, 71% of `derived/` and 24% of everything.
+
+`clean_path = path` is the fix and it is not a new state - `clean.run`'s error
+path has always landed there, and `browse_dash` counts `clean_path <> path` as
+"repaired" rather than counting cleaned rows. Checked before applying it: on 60
+random already-cleaned rows, `Image.open(original).convert("RGBA")` was
+pixel-identical to the stored derived PNG for every row the test called a
+no-op, and `restore()` still reproduced all 60 exactly.
+
+**One thing the row cannot answer.** `images.width` is already post-`fit`, so a
+row whose original was *capped* looks equal to its own derived file - and
+`variants.signature` and `groups.cells` open `clean_path` **without** going
+through `fit`, so pointing those at a 40 Mpx original is the memory failure
+`caption.py` documents. `Image.open(path).size` settles it in a header read, no
+decode, and it is in `purge.copies` for that reason and no other.
+
+**The other half: PNG was the wrong container.** The 907,452 derived files that
+*are* a real repair keep their pixels somewhere, so they were re-encoded rather
+than dropped. Lossless WebP against the PNG it replaces, 300 random derived
+files:
+
+| | bytes | decode | encode |
+|---|---|---|---|
+| PNG (Pillow default) | 40.1 MB | 4.3 ms | 28 ms |
+| WebP lossless `method=2` | **13.7 MB** (0.34x) | **3.8 ms** | 63 ms |
+| WebP lossless `method=6` | 12.6 MB | — | 1377 ms |
+
+It is smaller *and* faster to read, because every stage below decodes a third
+of the file; the 35 ms of extra encode is paid only by the 25% of images
+`clean` rewrites, against `restore()`'s own 72.9 ms (§ 14dr). This retires
+entry 64, which was asking whether to trade 29% of the derived tree for 5.5 ms
+of `compress_level`: the container was worth more than the level.
+
+**`exact=True` is not optional, and nothing would have failed without it.**
+libwebp's lossless mode zeroes the RGB under fully transparent pixels - the
+image looks identical and every alpha is preserved, but the RGBA array is not
+the one that went in. **8 of 200** sampled derived files changed that way, and
+each of those is a `variants.signature` hash (`pix_sha`, `shape_sha`) that
+would have silently moved, i.e. a copy family that quietly stops being one.
+With `exact=True` it is 0 of 200, at **no cost in bytes or time** (13.7 MB
+either way, 68.1 ms against 68.3). libwebp's own ceiling is 16383 px a side;
+639 derived images are over it and stay PNG.
+
+**And 105,495 originals were the same bytes twice.** 143,871 `sha256` groups
+have more than one live row, and every group was on its own inode (200/200
+sampled). That is not `pad dupes --apply`'s question: no row moves and no
+judgement is made, the paths simply share an inode, which is what they already
+were. **107.9 GB.** The row count is a third of the 301,755 surplus rows the
+query predicted and the byte total is within 5% of it, which is the same fact
+twice: two thirds of the duplicated *rows* live inside a zip
+(`...zip!member.png`), where there is no file to link and the members are small
+- the bytes were always in the 105k standalone files. It is safe because nothing here writes an original in place, and it makes
+`purge.files` more correct rather than less - a rejected path's bytes go when
+the last live row lets go of them. `purge.links` compares the **files**, not
+the stored `sha256`: a wrong hash would overwrite one image with another, and
+that is the one operation in this store with no way back. Backups need
+`rsync -H`.
+
+**Result: `derived/` 460 GB -> 52 GB, `data/` 880 GB -> 780 GB, the disk
+2.3 TB used -> 1.8 TB.** 518 GB, and not one of them was a judgement about an
+image: 326.5 GB of files that were copies of files we had, 83.7 GB of the wrong
+container, 107.9 GB of the same inode written twice. The per-image cost of the
+corpus fell from ~370 KB to ~225 KB, which is what decides how many more of
+them fit.
+
+| pass | files | freed |
+|---|---|---|
+| `--copies` | 2,661,329 | **326.5 GB** |
+| `--recompress` | 881,452 | **83.7 GB** |
+| `--link` | 105,495 | **107.9 GB** |
+
+Repro:
+
+```bash
+env -u PYTHONPATH .venv/bin/python -m pad purge --copies --recompress --link --apply
+```
+
+
+## 14du. The pipeline's five-minute OOM loop was one matrix read three times (2026-09-17)
+
+`pad-pipeline` had been killed at `MemoryMax=64G` twenty-one times in twenty-four
+hours, every one of them inside `suspects._iso`. The `ponytail:` comment on that
+function quoted its own ceiling — "the corpus matrix is read once per process
+(~104s, 3.2 GB)" — and the corpus had passed it: **3,150,189 vectors x 1152
+float32 is 13.8 GB**, and nothing in the function was sized for that.
+
+It was three separate copies of one matrix, and the fix was to stop having a
+second implementation at all. `outliers.isolation` computes the same axis over
+the same table, through `dupes.vectors` and `dupes.chunk_sim`, which carry every
+guard `_iso` was missing: fp16, a card that falls back to the CPU, and `then=`
+so the `topk` runs inside the guard rather than one line outside it. `_iso` had
+its own numpy loader and its own `@ cv.T`. `pend` already requires an
+`emb_image` row, so those ids *are* rows of that matrix and `chunk_sim` can take
+them by index — one `hasattr(i, "__len__")` in the slice it was already doing.
+
+Three things were wrong and only the first was the one being looked for:
+
+* **`np.stack` over a list of 3.15M `frombuffer` views** held the views and the
+  stacked copy at once: 27.6 GB before anything was computed.
+* **`dupes.vectors` was worse, and it is the shared loader.** `fetchall()` held
+  the blobs (14.5 GB), `b"".join` their concatenation (another 14.5), and
+  `.copy()` a float32 matrix (13.8) — **41 GB for a return value that was always
+  fp16.** Filling one preallocated fp16 array from the cursor is 7.3 GB.
+* **`ORDER BY image_id` on the embedding column made SQLite materialise every
+  blob in its sorter**, and `temp_store=MEMORY` (db.py) means in ours. That was
+  14.5 GB that no profile of the Python side would ever show: measured, the
+  rewritten loader still peaked at **21.1 GB** for a 7.3 GB array. Ordering the
+  *ids* costs nothing, and the second scan then knows each row's slot before it
+  reads it. A row retired between the two scans leaves its slot as zeros, which
+  is cosine 0 to everything — a non-neighbour — where `np.empty` would have been
+  a wrong `emb_iso` for whoever it landed beside.
+
+The fourth was a constant. `chunk=1024` was written against 690k rows, where a
+chunk x N fp16 matrix is 1.4 GB; at 3.15M it is 6.1 GB, and `chunk_sim`'s
+fallback buys nothing because the CPU has no more room for it than the card.
+`dupes.sim_rows(n)` sizes it from a byte budget instead — 359 rows at today's
+corpus — and both callers use it. `sim.float()` before the `topk` went with it:
+the matmul already ran in fp16, so up-casting the whole chunk bought no
+precision and doubled it. `.values.float()` after is the same number.
+
+Measured on the live store, `PAD_DEVICE=cpu`, peak RSS:
+
+| | corpus load | one chunk | topk |
+|---|---|---|---|
+| before | 21.1 GB | 21.1 | 21.1 |
+| after | **7.9 GB** | 9.5 | **10.5** |
+
+...against ~40 GB on top of torch for the original, which is the number that met
+the 64 GB cap. Only the 7.9 GB still scales with the corpus, and it is the matrix
+itself; everything above it is now a budget.
+
+`emb_iso` recomputed on 400 rows that already had one differs by a mean of
+**-0.0008** and at most 0.026, which is drift and not arithmetic: those values
+were written by the corpus-wide pass at a smaller corpus, and more neighbours is
+exactly a slightly *less* isolated image. `_iso` now agrees with
+`outliers.isolation` where it used to disagree with it — both are fp16 through
+the same loader.
+
+**Result: 279/279 tests pass, the pipeline has been up through two 16,384-row
+`suspects` chunks with a 3,156,497-vector load in each, peak RSS 19.4 GB of
+64 GB, no kill.** The lesson is the one the entry's own stale comment already
+told: a `ponytail:` ceiling quoted in a comment is a claim with a date on it, and
+this one had been false for a million images.
+
+
+## 14dv. No single frame represents an animation, and GIF is 48% of our bytes (2026-09-17)
+
+`GIF` is **211,643 live images and 478.8 GB** — 5.6% of the corpus by row and
+**48% of it by byte**, at 2.26 MB per file against 0.12 MB for a PNG. Every
+stage in this repo opens a path with `Image.open` and never seeks, so all of it
+— `features.extract`, `clean.restore`, `variants.signature`, `groups.cells`,
+`embed._open`, `caption.prepare` — reads **frame 0 and nothing else**.
+
+Sampled 600 GIFs (`probes/gif_frames.py`): **97.5% are animated**, median 14
+frames, mean 54.4, p90 137, max 1478. That is roughly **11.2M frames** the
+corpus has paid for on disk and never looked at. Frame 0 is at least a whole
+picture — Pillow composites onto the canvas, so 0.0% are empty and 0.2%
+half-drawn; the blank-intro pathology does not exist here.
+
+It is not a *representative* picture, which is the question that matters.
+SigLIP2 cosine from frame 0 to five other frames, evenly spaced, 200 animated
+GIFs (`probes/gif_frame0.py`), against the scale this repo already calibrated —
+`dupes.VETO` 0.99 is where a pair is a recolour of one drawing, and two images
+drawn at random from this corpus sit at p50 **0.6208**, p90 0.7438, p99 0.8473:
+
+| | p10 | p50 | p90 |
+|---|---|---|---|
+| mean cos to frame 0 | 0.8053 | 0.9690 | 0.9974 |
+| **worst frame** | **0.7123** | 0.9457 | 0.9952 |
+
+**53% of animated GIFs have a frame below 0.95 from frame 0, 34.5% below 0.90,
+and 21% below 0.80** — below the 95th percentile of two *unrelated* corpus
+images. For a fifth of them, at least one frame is about as unlike what we
+indexed as a randomly chosen other drawing.
+
+**The kill-gate says a better single frame is not the fix.** Re-picking each
+GIF's representative as the medoid frame — the one closest to all the others —
+is worth **+0.0172** mean cosine (0.9317 -> 0.9488), and frame 0 is already the
+medoid 20.5% of the time. That is 5.5% of the 0.31 gap between frame 0 and a
+random image, against the ±0.005 band the llama.cpp swap was cleared in
+(throughput.md § 14s): real, and not what a 1.7M-image pass (k=6 over every
+GIF, 7.6 h of card at 61.5 img/s) is for. Even the medoid sits at 0.9488, so it
+misses the 0.71 frames exactly as frame 0 does. **The spread is the finding, not
+the offset.** An animation is several pictures and no one of them is it.
+
+Nothing in the store knows which images these are. `groups.frames()` counts
+frames from the container header and `cmd_group` would write an `animation`
+group row, but **it has never been run: 0 animation rows** against 137,298
+`copy`, 192,190 `sheet` and 58,555 `variant`. As written it cannot be: it
+filters `group_id IS NULL`, and `group_id` is one slot already spent on the
+copy/variant grouping for most of the corpus. There is no frame-count column.
+
+Nothing was changed here. The measurement is the deliverable, and it reframes
+the storage question § 14dt left open — those 478.8 GB do not re-encode smaller
+(Pillow's lossless animated WebP was 0.999x on a 144 MB sample, and `gif2webp`
+is not installed), but they are not dead weight either: they are 11.2M frames
+already bought and not yet indexed.
+
+## 14dw. Every pending set that is an anti-join scans the corpus, and the corpus is now 6.60M (2026-09-18)
+
+The scrapers' 10k/min pass took `images` from 689,529 live rows to **6,595,032**
+rows, and the scheduler's probes moved with it. `_at_least` asks each stage
+whether it has work; for a stage whose pending set is an anti-join against a
+side table there is no index that can answer it, so sqlite scans `images` from
+id 1 through every row that is already done. That prefix is the corpus:
+`min(id)` of the `stats` pending set is **5,673,349** of 9,270,301, so 5.67M
+rows of `SCAN i` + a primary-key probe into `stats` are walked before the first
+pending row is reached.
+
+Measured with the pipeline stopped (`probes/pending_plans.py`, `EXPLAIN QUERY PLAN`
+plus the probe at LIMIT 64):
+
+| stage | plan | probe |
+|---|---|---|
+| clean | `SCAN images USING INDEX idx_unclean` | **0.00s** |
+| sign | `SEARCH images USING INDEX idx_shape_sha` | 0.01s |
+| frames | `SCAN i USING INDEX idx_uncounted` | 0.00s |
+| artist-focus | `SCAN i USING INDEX idx_unfocused` | 0.06s |
+| medium | vec0 scan + list subquery | 3.20s |
+| pixels | `SCAN i` + correlated `stats` | 3.49s |
+| stats | `SCAN i` + correlated `stats` | 3.80s |
+| split | `SEARCH images` + `SCAN emb_image` | 4.15s |
+| align | `SCAN emb_image` + correlated | 5.10s |
+| arrival | `SCAN emb_image` + correlated | 5.75s |
+| suspects | `SCAN emb_image` + correlated | 7.91s |
+| embed-image | `SCAN images` + `SCAN emb_image` | **8.33s** |
+
+The four stages with a **partial index on a NULL marker** cost nothing at the
+same corpus size; every stage without one costs seconds and will cost more
+tomorrow. This is the same lesson as § 13c (`pad variants` spent 4h47m on a
+694k-row scan apiece) at ten times the scale.
+
+Two rewrites were tried and are ruled out. `EXCEPT` in place of the correlated
+`NOT EXISTS` is **worse** - 8.75s against 5.42s for `stats`, 10.44s against
+9.78s for `embed-image` - because it materialises the whole right side before
+answering. `ORDER BY id DESC` is 0.41s against 3.57s, since the pending rows are
+the newest ids, but it inverts `dupes.last` and would starve every re-pended
+old row, which is the starvation rule.
+
+**What was changed: the chunk multipliers, because the select is flat in LIMIT**
+(`stats` 4.92s at 2048 rows against 5.42s at 64 - it is the prefix walk, not the
+rows). Standalone stage rates with the pipeline stopped and 14 pool workers
+(`probes/lane_rates.py`, 90s a stage):
+
+| stage | rows/s | chunk was | select share | chunk now |
+|---|---|---|---|---|
+| clean | 41.9 (107 on a second run) | 8 x 256 | 1.2s of `dupes.last` ordering | 8 (unchanged) |
+| stats | 64.8 | 8 x 256 | 13% | **32** |
+| sign | 157.0 | 8 x 256 | indexed | 8 (unchanged) |
+| pixels | 185.7 | 8 x 256 | **24%** | **32** |
+| split | 23.2 | 256 | **27%** | **8** |
+| arrival | 42.6 | 8 x 256 | 11% | **16** |
+| embed-image | 61.5 (§ 14v) | 8 x 256 | **20%** | **32** |
+
+That buys back 10-25% of five stages for one line apiece and buys nothing
+permanent: the select grows with the corpus and the multiplier does not. The
+fix with a bound is a marker column per stage with the partial index `clean`
+already has - TODO entry 70.
+
+**And the pool is not the problem.** `clean` is the binding CPU stage at
+~37-44ms of single-core work an image (`probes/clean_cost.py`: 200 rows in
+runner order, 1,085 KiB mean file, 54% noop; `pixel_scale` 20%, the block median
+16%, `_unique_hash` 15%, WebP encode 11%, decode 8%). The pool's curve over the
+same 400 rows (`probes/clean_scaling.py`) is 22.5 rows/s at 1 worker, 76.6 at 4,
+107.7 at 8, **120.7 at 14 and 120.4 at 20** - it saturates at about 8, on memory
+bandwidth rather than cores, so the 14 in `run-all.sh` is right and 20 would buy
+nothing. Per-row `UPDATE` + `commit` in the parent is 0.01ms and is not worth
+batching.
+
+## 14dx. The web viewer's cost is `images` being 5.5 GB wide, and every filter it offers is a full scan of it (2026-09-18)
+
+`images` is 42 columns and **828 bytes a row** on the last 20,000 rows (`meta`
+328, `palette` 176, `path` 127, `sha256` 64), so at 6,656,273 rows the table is
+**5.5 GB** against a 128 MB page cache. That one number explains every figure
+below: SQLite either walks an index of a few hundred MB or it reads 5.5 GB off
+an nvme that is 79% full and shared with the pipeline. `SELECT count(*) FROM
+images` is 0.05s because it goes through an index; every question the filter
+bar asks does not.
+
+Measured with `probes/browse_cost.py` against the live store with the pipeline
+running, which is the condition the viewer is used in:
+
+| call | cost | why |
+|---|---|---|
+| grid page 0, no filter | 0.16s | `ORDER BY id DESC LIMIT 60` on the pk |
+| grid page 100 | 0.16s | OFFSET is not the problem it looks like |
+| `srcs_list()` — **on every grid render** | **22.4s** | `GROUP BY source`, no index on `source` |
+| grid `?src=` | 3.8s | same missing index |
+| grid `?sort=big` | 4.5s | `ORDER BY width*height` is an expression; `idx_dims` can only cover it when nothing else is selected (0.55s for `id` alone) |
+| grid `?sort=colours` | 4.5s | no index on `n_colors` |
+| grid `?q=knight` | 8.4-11.6s | the documented LIKE scan, now over 8x the corpus it was written for |
+| `/rejects` page 1 | 45.2s | `SELECT * FROM rejects ORDER BY at DESC`, no index on `at`, and `SELECT *` so no index could cover it |
+| `reject_kinds()` | 5.2s | `GROUP BY` an expression over 1.5M rejects |
+| `scoring()` | 43.0s | `outliers.scores()` over every `stats` row — the docstring still says "393k rows x 20 axes ... about a second of numpy" |
+| `dash_rows()` | 43.5s | six corpus-wide `GROUP BY`s |
+| `label_rows()` | 32.9s | |
+| `palette_top()` | 23.3s | `json_each` over 6.66M rows |
+| `timeline()` | 16.4s | |
+| `totals()` | 11.8s | |
+| `pending_counts()` | **169.5s** | `pipeline.pending()`, i.e. § 14dw's anti-joins, once each |
+| `/i/<id>` detail | 0.00s | |
+| `/dupes`, `/groups` | 0.48s, 0.26s | indexed, and the shape everything else should have |
+
+Two of these were uncached and rendered per request, which is why the gallery
+got slower than the dashboards it feeds: **`srcs_list()` and the rejects
+dropdown are now `lru_cache(maxsize=1)`** and join `clear_caches()`, so
+`?refresh=1` still picks up a new source. That is 22.4s off every grid page and
+5.2s off every rejects page for two decorators, and it is the whole of what
+could be fixed without DDL — everything left in the table is a missing index
+(entry 71) or a corpus-wide aggregate that no longer fits the shape it was
+written in (entry 72).
+
+`pending_counts()` is the same defect as § 14dw seen from the other end: the
+dashboard's single largest cost is the pipeline's, and entry 70 retires both.
+
+## 14dy. PCA to 256 dims is not a neighbour set: recall@16 0.734 against a 0.98 gate (2026-09-18)
+
+`docs/redesign.md` § 6 offered pgvector two shapes: `halfvec(1152)` indexed
+directly, or a 256-dim projection indexed instead, with the full vectors kept
+as a column for re-ranking. The second halves the HNSW build and quarters the
+index, so it was worth asking - but only ahead of the build, which is the
+kill-gate rule, so the yardstick was written into `probes/pca_gate.py` before
+the run: **recall@16 >= 0.98** against the exact fp32 neighbours over 500
+queries, and **|cos_pca - cos_full| <= 0.01** on each query's nearest pair,
+the number `dupes` and `variants` actually cut on.
+
+On 200,000 vectors sampled across the whole insertion history:
+
+| | measured | gate |
+|---|---|---|
+| explained variance (256 of 1152) | 0.8805 | — |
+| recall@16 | **0.7339** | >= 0.98 |
+| \|dcos\|, nearest pair, p50 / p99 / max | **0.0942** / 0.3046 / 0.3715 | <= 0.01 |
+
+Not close on either, and the second is the one that decides it: a p50 error of
+0.0942 is nine times the tolerance, on a threshold (`dupes.VETO = 0.99`) whose
+entire working range is 0.001 either side of 0.99. A projection that moves the
+median pair by 0.09 has no cut left to make.
+
+So `halfvec(1152)` alone, which is what `pad/pg.py` already builds, and § 6's
+alternative is closed rather than pending. The cost of being wrong here was an
+HNSW build over 5.6M vectors and a re-index afterwards; the cost of asking was
+three minutes on a sample.
+
+**What this does not show.** PCA centres before it projects, and cosine is not
+invariant under a translation of the origin - so some of that 0.0942 is the
+mean subtraction rather than the 896 discarded dimensions. An uncentred
+projection (a truncated SVD of the raw matrix) is the honest retry and was not
+run: it gates nothing right now, because 1152-dim `halfvec` is the design
+either way. It becomes worth an hour only if the HNSW index turns out to be
+the thing that does not fit.
+
+**And the probe's first run was 40 minutes of the wrong work.** It called
+`dupes.vectors(d)`, which loads the corpus - 5,625,803 blobs, 26 GB of fp32 -
+and then sampled 200,000 of them in memory. `dupes.vectors` now takes a
+`where=` predicate over `image_id` and the probe passes a stride, so the sample
+is drawn in SQL. Same rule as § 14dw, one level down: the corpus is a budget
+now, and a probe that reads all of it to use 3.6% of it is a probe nobody will
+run twice.

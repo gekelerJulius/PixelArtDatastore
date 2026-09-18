@@ -6,6 +6,7 @@ Nothing here writes except through `rej_button`, which every view shares.
 import io
 import json
 import urllib.parse
+from functools import lru_cache
 
 from PIL import Image
 import numpy as np
@@ -137,6 +138,14 @@ REJECT_KIND = ("CASE WHEN reason LIKE 'duplicate of %' THEN 'duplicate'"
                " ELSE substr(reason, 1, instr(reason || ':', ':') - 1) END")
 
 
+@lru_cache(maxsize=1)
+def reject_kinds():
+    """The `rejected because` dropdown. 5.2s of GROUP BY over 1.5M rejects with
+    no index on the expression, and it was rendered per request beside a page
+    that only needs 60 rows (probes/browse_cost.py)."""
+    return q(f"SELECT {REJECT_KIND}, count(*) FROM rejects GROUP BY 1 ORDER BY 2 DESC")
+
+
 def rejects(args):
     """What the ingest filter threw away, so a bad rule is visible rather than
     silent. The files are still on disk, so they can still be looked at."""
@@ -147,7 +156,7 @@ def rejects(args):
     n = q(f"SELECT count(*) FROM rejects WHERE {w}", p)[0][0]
     rows = q(f"SELECT * FROM rejects WHERE {w} ORDER BY at DESC LIMIT {PAGE} OFFSET"
              f" {page * PAGE}", p)
-    by = q(f"SELECT {KIND}, count(*) FROM rejects GROUP BY 1 ORDER BY 2 DESC")
+    by = reject_kinds()
     kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
         f'<div class="cell"{ar(*imgsize(r["path"]))}><img loading="lazy"'

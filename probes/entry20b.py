@@ -10,7 +10,7 @@ import os, time
 import numpy as np
 from pad import db as padb, attrs
 
-LOG = "/home/juli/Projects/locag/logs/llama-server.log"
+LOG = "/home/juli/llm/logs/llama-server.log"
 N, PAIRS = 64, 6
 
 def loads_since(off):

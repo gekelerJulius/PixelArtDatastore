@@ -89,6 +89,59 @@ def cmd_reject(db, args):
     print(f"moved {len(rows)} rows to `rejects` (files untouched)")
 
 
+def add_purge(p):
+    p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
+                   help="unlink the image files behind rejects of this tier")
+    p.add_argument("--derived", action="store_true",
+                   help="also drop derived/*.png no live clean_path names")
+    p.add_argument("--copies", action="store_true",
+                   help="also drop the derived/*.png that are a re-encode of an"
+                        " unchanged original, pointing clean_path at it instead")
+    p.add_argument("--recompress", action="store_true",
+                   help="also rewrite the derived files clean really produced"
+                        " as lossless WebP (0.373x, and faster to read back)")
+    p.add_argument("--link", action="store_true",
+                   help="also point byte-identical originals at one inode"
+                        " (no row moves; `rsync -H` to keep it in a backup)")
+    p.add_argument("--meta", action="store_true",
+                   help="also strip the post's prose from deterministic"
+                        " rejects' meta (needs a VACUUM to return the space)")
+    p.add_argument("--apply", action="store_true",
+                   help="without this it only says what it would free")
+
+
+def cmd_purge(db, args):
+    """Free the disk a rejection no longer needs. Rows are never touched."""
+    from . import purge
+
+    total = 0
+    for tier in args.tier or ():
+        n, b = purge.files(db, tier, args.apply)
+        total += b
+        print(f"{tier:14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.derived:
+        n, b = purge.derived(db, args.apply)
+        total += b
+        print(f"{'derived':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.copies:
+        n, b = purge.copies(db, args.apply)
+        total += b
+        print(f"{'copies':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.recompress:
+        n, b = purge.recompress(db, args.apply)
+        total += b
+        print(f"{'recompress':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.link:
+        n, b = purge.links(db, args.apply)
+        total += b
+        print(f"{'link':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.meta:
+        n, b = purge.meta(db, args.apply)
+        total += b
+        print(f"{'meta':14} {n:>9,} rows   {b / 2**30:>7.1f} GB of json")
+    print(f"{'freed' if args.apply else 'would free'} {total / 2**30:.1f} GB")
+
+
 def add_restore(p):
     p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
     p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
@@ -438,26 +491,19 @@ def add_group(p):
 
 
 def cmd_group(db, args):
-    """Find animations and variant clusters.
+    """Find variant clusters.
 
-    Sheets are `pad split`'s job, and it groups what it cuts.
+    Sheets are `pad split`'s job, and it groups what it cuts. Animations are
+    `images.n_frames`, filled by the `frames` stage: this wrote them as a
+    one-member `animation` group per image, keyed on `group_id IS NULL` - a
+    single slot copy/variant grouping had already spent - and so had written 0
+    rows in the corpus's life.
     """
     from . import groups
 
-    anims = 0
-    for row in db.execute("SELECT id, path FROM images WHERE group_id IS NULL"):
-        frames = groups.frames(row["path"])
-        if len(frames) > 1:
-            cur = db.execute("INSERT INTO groups (kind, size) VALUES ('animation', ?)",
-                             (len(frames),))
-            db.execute("UPDATE images SET group_id=? WHERE id=?",
-                       (cur.lastrowid, row["id"]))
-            anims += 1
-    db.commit()
     clusters = groups.cluster_variants(db, args.lo, args.hi)
     n = groups.record(db, clusters, "variant")
-    print(f"{anims} animations, {n} variant groups "
-          f"({sum(len(v) for v in clusters.values())} images)")
+    print(f"{n} variant groups ({sum(len(v) for v in clusters.values())} images)")
 
 
 # --- review and quality -----------------------------------------------------
@@ -958,6 +1004,28 @@ def _has_table(db, name):
                            (name,)).fetchone())
 
 
+def add_etl(p):
+    p.add_argument("--stage", default="core",
+                   choices=("schema", "core", "vectors", "verify", "all"))
+    p.add_argument("--pg", help="override PAD_PG")
+    p.add_argument("--sample", type=int, default=10_000)
+
+
+def cmd_etl(db, args):
+    """Load the SQLite store into Postgres (docs/redesign.md, days 1-2).
+
+    `db` is unused: the ETL opens the sqlite file read-only itself, because the
+    one thing it must not do is write to the rollback.
+    """
+    from . import etl, pg
+    bad = etl.run(args.stage, url=args.pg or pg.URL)
+    for row in bad[:40]:
+        print("  ", *row)
+    if bad:
+        print(f"{len(bad)} difference(s)")
+    return 1 if bad else 0
+
+
 def cmd_migrate(db, args):
     """Bring the store's schema up to what pad/db.py says, and nothing else.
 
@@ -1163,10 +1231,12 @@ def cmd_retire_captions(db, args):
 
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
+    "etl":      (cmd_etl, add_etl),
     "ingest":   (cmd_ingest, add_ingest),
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),
     "restore":  (cmd_restore, add_restore),
+    "purge":    (cmd_purge, add_purge),
     "dupes":    (cmd_dupes, add_dupes),
     "variants": (cmd_variants, add_variants),
     "clean":    (cmd_clean, add_clean),

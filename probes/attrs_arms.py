@@ -29,7 +29,7 @@ import numpy as np
 from pad import attrs, bench, util
 from pad import db as dbmod
 
-LOG = os.path.expanduser("~/Projects/locag/logs/llama-server.log")
+LOG = os.path.expanduser("~/llm/logs/llama-server.log")
 WARM = 12
 
 # attrs.PROMPT until § 14dj adopted the `order` arm: the quoted base arm

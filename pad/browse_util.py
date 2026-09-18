@@ -491,7 +491,15 @@ def empty(msg):
     return f'<div class="card wide"><p class="hint">{msg}</p></div>'
 
 
+@lru_cache(maxsize=1)
 def srcs_list():
+    """The source dropdown, cached like every other corpus-wide aggregate here.
+
+    `images.source` has no index, so this GROUP BY is a full scan: **22.4s at
+    6.66M rows** (probes/browse_cost.py), and it is rendered by the filter bar
+    on every grid and outlier page - it was the largest single cost of loading
+    the gallery, larger than the query the page is about. 35 distinct sources
+    change about once a month; `?refresh=1` picks a new one up."""
     return [("", "all sources")] + [(r[0], r[0]) for r in
                                     q("SELECT source FROM images GROUP BY 1"
                                       " ORDER BY count(*) DESC")]

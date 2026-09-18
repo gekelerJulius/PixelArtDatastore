@@ -52,6 +52,46 @@ def frames(path):
         return [0]     # unreadable here is not this stage's problem to report
 
 
+# One predicate, read by the scheduler and by count_frames() below. No
+# `clean_path IS NOT NULL`: this reads the original container, so it depends on
+# nothing and 0.17-0.85ms a file is cheaper than the query that orders it.
+FRAMES_PENDING = "SELECT id FROM images i WHERE n_frames IS NULL"
+
+
+def count_frames(db, limit=None, commit_every=256):
+    """Fill `images.n_frames` from the file. Resumable; yields (id, frames).
+
+    A column and not `cmd_group`'s `animation` group, which it replaces: that
+    wrote to `group_id`, a single slot already spent on copy/variant grouping,
+    and had written 0 rows ever. `n_frames > 1` is now the whole test, and it is
+    an index seek rather than 4.5M `Image.open`s every time something wants the
+    animations (docs/measured/bookkeeping.md § 14dv).
+
+    Measured per format on 2,900 live files: PNG 0.17ms, JPEG 0.44, GIF 0.85,
+    WebP 2.66 - the whole corpus is ~15 minutes single-threaded, so every format
+    is read rather than trusting `images.format` to rule animation out. An APNG
+    is a PNG and this is cheaper than being wrong about which ones.
+    """
+    from .util import tmap
+
+    rows = db.execute(
+        f"SELECT id, path FROM images i WHERE n_frames IS NULL"
+        f" ORDER BY {dupes.last('i.path')}"
+        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+    batch = []
+    for row, n in zip(rows, tmap(lambda r: len(frames(r["path"])), rows, workers=6)):
+        batch.append((n, row["id"]))
+        if len(batch) >= commit_every:      # buffered, as pixels.run is: holding
+            db.executemany(                 # the write lock across the pool's
+                "UPDATE images SET n_frames=? WHERE id=?", batch)   # wait is
+            db.commit()                     # `database is locked` in the other
+            batch.clear()                   # lane and in the scraper.
+        yield row["id"], n
+    if batch:
+        db.executemany("UPDATE images SET n_frames=? WHERE id=?", batch)
+        db.commit()
+
+
 def _bands(mask):
     """Runs of False (content) separated by runs of True (background lines)."""
     out, start = [], None
