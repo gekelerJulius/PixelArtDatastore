@@ -322,7 +322,7 @@ TABLES = [
 ]
 
 
-def _resolvable(rows, cols, known, name, log):
+def _resolvable(rows, cols, known, name, log, skips=None):
     """Drop rows whose image id names an image that exists nowhere, and say how many.
 
     Measured 2026-09-18 on the real store: `verdicts` 5,245 of 24,066 (21.8%),
@@ -356,6 +356,8 @@ def _resolvable(rows, cols, known, name, log):
         yield r
     if n:
         log(f"  {name}: {n:,} rows skipped, image id not in the store")
+        if skips is not None:
+            skips[name] = n
     if b:
         log(f"  {name}: {b:,} reps blanked, image id not in the store")
 
@@ -370,8 +372,14 @@ def core(conn, src, log=print):
         if have:
             log(f"  {name}: {have:,} already, skipped")
             continue
+        skips = {}
         copy(conn, name, cols,
-             _resolvable(rows(src, ids, log), cols, known, name, log), log)
+             _resolvable(rows(src, ids, log), cols, known, name, log, skips), log)
+        for t, n in skips.items():
+            conn.execute(sa.text(
+                "INSERT INTO etl_skips (table_name, n, at) VALUES (:t, :n, now())"
+                " ON CONFLICT (table_name) DO UPDATE SET n = :n, at = now()"),
+                {"t": t, "n": n})
         conn.commit()
     return ids
 
@@ -449,12 +457,20 @@ SAMPLED = ("path", "sha256", "source", "width", "height", "pixel_scale", "n_colo
 def verify(conn, src, n=10_000, log=print):
     """Row counts per table and sampled-value equality per column. Returns bad."""
     bad = []
+    # A deficit the ETL *chose* is not a mismatch. `core` writes what
+    # `_resolvable` dropped - rows naming an image that exists nowhere - and the
+    # first real migration's four "MISMATCH" lines were exactly those four
+    # numbers, so verify subtracts them and only complains about the remainder.
+    skipped = dict(conn.execute(sa.text("SELECT table_name, n FROM etl_skips")).all())
     for table, sql in COUNTS.items():
         want = src.execute(sql).fetchone()[0]
         got = conn.execute(sa.text(f"SELECT count(*) FROM {table}")).scalar()
-        log(f"  {table}: {got:,} vs {want:,} {'ok' if got == want else 'MISMATCH'}")
-        if got != want:
-            bad.append((table, got, want))
+        drop = skipped.get(table, 0)
+        note = f" ({drop:,} orphans skipped)" if drop else ""
+        ok = got + drop == want
+        log(f"  {table}: {got:,} vs {want:,}{note} {'ok' if ok else 'MISMATCH'}")
+        if not ok:
+            bad.append((table, got + drop, want))
     ids = [i for i, in src.execute(
         "SELECT id FROM images ORDER BY random() LIMIT ?", (n,))]
     cols = ", ".join(SAMPLED)
@@ -462,6 +478,7 @@ def verify(conn, src, n=10_000, log=print):
         f"SELECT id, {cols} FROM images WHERE id IN ({','.join('?' * len(ids))})", ids)}
     got = {r[0]: tuple(r[1:]) for r in conn.execute(
         sa.text(f"SELECT id, {cols} FROM images WHERE id = ANY(:ids)"), {"ids": ids})}
+    n_counts = len(bad)
     for i, w in want.items():
         g = got.get(i)
         if g is None:
@@ -474,7 +491,7 @@ def verify(conn, src, n=10_000, log=print):
             if (a != b) and not (a is None and b is None):
                 bad.append((f"images.{col}", i, f"{a!r} != {b!r}"))
     log(f"  sampled {len(want):,} ids x {len(SAMPLED)} columns:"
-        f" {len(bad)} difference(s)")
+        f" {len(bad) - n_counts} difference(s)")
     return bad
 
 

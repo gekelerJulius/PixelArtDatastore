@@ -369,6 +369,19 @@ INDEXES = [f"CREATE INDEX IF NOT EXISTS idx_pend_{s.replace('-', '_')}"
 
 # Built after the bulk load, never before: HNSW over 6.6M rows costs hours and
 # an index maintained through a COPY costs more. See docs/redesign.md, day 2.
+# What the ETL deliberately did not carry, so `verify` can tell a deficit it
+# chose from one it caused. Every count here is a row whose image id names an
+# image that exists nowhere - a hard delete from before § 1 made ids immutable -
+# and without this table verify reports four MISMATCHes on a migration that is
+# exactly right, which is the shape of an alarm nobody reads twice.
+etl_skips = sa.Table(
+    "etl_skips", meta,
+    sa.Column("table_name", sa.Text, primary_key=True),
+    sa.Column("n", sa.BigInteger, nullable=False),
+    _ts("at", nullable=False),
+)
+
+
 VECTOR_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_emb_image_hnsw ON emb_image"
     " USING hnsw (v halfvec_cosine_ops)",
