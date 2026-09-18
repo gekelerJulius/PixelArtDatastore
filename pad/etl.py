@@ -114,10 +114,19 @@ def retired_ids(src, tol=0.5):
     return out
 
 
-def id_map(src):
-    """path -> id for every image in the store, live or not."""
+def id_map(src, log=print):
+    """path -> id for every image in the store, live or not.
+
+    This is 8.7M paths and several minutes of it, so it says where it is: the
+    first run of the ETL was ten silent minutes here, which is exactly the
+    shape CLAUDE.md's "a phase that prints nothing" rule is about.
+    """
     ids = {p: i for i, p in src.execute("SELECT id, path FROM images")}
-    minted, old = reject_ids(src), retired_ids(src)
+    log(f"  id_map: {len(ids):,} live paths; minting for rejects")
+    minted = reject_ids(src)
+    log(f"  id_map: {len(minted):,} rejects; pairing retired vectors")
+    old = retired_ids(src)
+    log(f"  id_map: {len(old):,} retired ids recovered")
     live = set(ids.values())
     for path, new in minted.items():
         # prefer the id the row actually had: it is free (the images row is
@@ -209,7 +218,7 @@ def _core_rows(src, ids, log):
                *[None] * 12)
 
 
-def _side_rows(src, ids):
+def _side_rows(src, ids, log=print):
     for r in _chunks(src, "SELECT id, palette, true_palette, meta, artist_text FROM images"):
         yield (r["id"], r["palette"], r["true_palette"], r["meta"], r["artist_text"])
     for r in _chunks(src, "SELECT path, meta FROM rejects"):
@@ -236,14 +245,20 @@ def _facts_rows(src):
         for f in facets:
             if r[f] is not None:
                 yield (r["id"], f, "attrs", r[f], None, _ts(r["added_at"]))
-    # wd-tagger's comma list stops being a caption row and becomes tags, which
-    # is what makes /label's draw able to GROUP BY them at all.
+
+
+def _tag_rows(src):
+    """wd-tagger's comma list stops being a caption row and becomes tags.
+
+    That is what lets /label's draw GROUP BY them at all. One row per tag, and
+    `dict.fromkeys` because the tagger repeats itself within a single list.
+    """
     for r in _chunks(src, "SELECT image_id, text, created_at FROM captions"
                           " WHERE model = 'wd-tagger'"):
         at = _ts(r["created_at"])
         for tag in dict.fromkeys(t.strip() for t in (r["text"] or "").split(",")):
             if tag:
-                yield (r["image_id"], "tag", "wd-tagger", tag, None, at)
+                yield (r["image_id"], tag, "wd-tagger", at)
 
 
 def _edges_rows(src, ids):
@@ -281,6 +296,8 @@ TABLES = [
         tuple(r) for r in _chunks(src, f"SELECT {', '.join(STATS)} FROM stats"))),
     ("image_facts", ("image_id", "attr", "source", "value", "conf", "at"),
      lambda src, ids, log: _facts_rows(src)),
+    ("image_tags", ("image_id", "tag", "source", "at"),
+     lambda src, ids, log: _tag_rows(src)),
     ("captions", ("image_id", "model", "text", "created_at"), lambda src, ids, log: (
         (r["image_id"], r["model"], r["text"], _ts(r["created_at"]))
         for r in _chunks(src, "SELECT * FROM captions"))),
@@ -305,16 +322,56 @@ TABLES = [
 ]
 
 
+def _resolvable(rows, cols, known, name, log):
+    """Drop rows whose image id names an image that exists nowhere, and say how many.
+
+    Measured 2026-09-18 on the real store: `verdicts` 5,245 of 24,066 (21.8%),
+    `image_probes` 59,071, `seen` 44,698, `stats` 1. These are dangling ids -
+    neither a live image nor a rejected path - left by hard deletes from before
+    § 1 made ids immutable, and the foreign keys here are the first thing that
+    has ever asked about them.
+
+    Not a deletion: the SQLite store keeps every one, and it is what the nightly
+    backup holds. There is simply no row for the reference to point at, and
+    dropping the constraint to admit them would discard the guarantee this
+    migration is for.
+    """
+    at = [i for i, c in enumerate(cols) if c in ("image_id", "a_id", "b_id")]
+    # `groups.rep` is nullable and re-elected by `pad variants`, so a group
+    # whose representative is one of the vanished ids keeps its row and its
+    # members and loses only the stale election. Dropping it would discard real
+    # membership over a derived column.
+    blank = [i for i, c in enumerate(cols) if c == "rep"]
+    n = b = 0
+    for r in rows:
+        if any(r[i] is not None and r[i] not in known for i in at):
+            n += 1
+            continue
+        if any(r[i] is not None and r[i] not in known for i in blank):
+            r = list(r)
+            for i in blank:
+                if r[i] not in known:
+                    r[i] = None
+            b += 1
+        yield r
+    if n:
+        log(f"  {name}: {n:,} rows skipped, image id not in the store")
+    if b:
+        log(f"  {name}: {b:,} reps blanked, image id not in the store")
+
+
 def core(conn, src, log=print):
     """Everything but the vectors. Skips a table that already has rows."""
-    ids = id_map(src)
+    ids = id_map(src, log)
+    known = set(ids.values())
     log(f"ids: {len(ids):,} paths")
     for name, cols, rows in TABLES:
         have = conn.execute(sa.text(f"SELECT count(*) FROM {name}")).scalar()
         if have:
             log(f"  {name}: {have:,} already, skipped")
             continue
-        copy(conn, name, cols, rows(src, ids, log), log)
+        copy(conn, name, cols,
+             _resolvable(rows(src, ids, log), cols, known, name, log), log)
         conn.commit()
     return ids
 

@@ -97,14 +97,17 @@ def test_n_frames_is_not_null_after_the_stage_is_deleted(tmp_path):
     assert next(etl._core_rows(d, etl.id_map(d), lambda *_: None))[n] == 1
 
 
-def test_tagger_captions_become_tag_facts(tmp_path):
+def test_tagger_captions_become_tag_rows(tmp_path):
     d = _store(tmp_path)
     _image(d, 1, "/a.png")
     d.execute("INSERT INTO captions VALUES (1, 'wd-tagger', '1girl, sword, 1girl', ?)",
               (time.time(),))
     d.commit()
-    tags = [r[3] for r in etl._facts_rows(d) if r[1] == "tag"]
-    assert tags == ["1girl", "sword"], "deduplicated, order kept"
+    rows = list(etl._tag_rows(d))
+    assert [r[1] for r in rows] == ["1girl", "sword"], "deduplicated, order kept"
+    assert {r[2] for r in rows} == {"wd-tagger"}
+    # and they are out of image_facts entirely: they collided on its key
+    assert not [r for r in etl._facts_rows(d) if r[1] == "tag"]
 
 
 def test_edges_drop_a_self_pair_and_keep_the_rest(tmp_path):
@@ -130,3 +133,30 @@ def test_every_pending_set_is_a_predicate_over_the_core_alone(stage):
                                                                    "is", "not",
                                                                    "null", "state"):
             assert word in cols, f"{stage} names {word}, which is not a core column"
+
+
+def test_tables_dispatch_arity():
+    """Every TABLES row-builder takes (src, ids, log).
+
+    `_side_rows` took two and the offline suite passed anyway: the builders are
+    generators, so a wrong signature is a TypeError at first `next()`, which is
+    inside `copy()` and 24 minutes into a real run. Check the signature instead.
+    """
+    import inspect
+    from pad import etl
+    for name, _cols, rows in etl.TABLES:
+        inspect.signature(rows).bind(None, None, None)   # raises if it doesn't fit
+
+
+def test_unknown_group_rep_is_blanked_not_dropped():
+    """A stale rep costs the election, not the group.
+
+    `groups.rep` is nullable and re-elected by `pad variants`; the membership
+    rows are the irreplaceable half. Found by the ETL's first full run, where
+    rep 2,195,701 named an image that exists nowhere.
+    """
+    from pad import etl
+    rows = [(1, "variant", 999), (2, "variant", 7)]
+    out = list(etl._resolvable(rows, ("id", "kind", "rep"), {7}, "groups",
+                               lambda *a: None))
+    assert out == [[1, "variant", None], (2, "variant", 7)]

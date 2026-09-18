@@ -136,7 +136,7 @@ image_stats = sa.Table(
 # (image, attr, source) triples: a human's answer and a probe's answer to the
 # same question have to coexist and be scored against each other, which is
 # exactly what a column cannot express. Absorbs `attributes`, `image_probes`,
-# the ten paused facet columns and wd-tagger's tags.
+# the ten paused facet columns. Tags are not here: see `image_tags`.
 image_facts = sa.Table(
     "image_facts", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -145,6 +145,23 @@ image_facts = sa.Table(
     sa.Column("source", sa.Text, primary_key=True),   # 'human'|'probe:siglip2'|'attrs'|'wd-tagger'
     sa.Column("value", sa.Text, nullable=False),
     sa.Column("conf", sa.Float),
+    _ts("at", nullable=False),
+)
+
+# A tag set is not a fact. A fact is one value per (image, attr, source) -
+# `suspects:tier = 3` - and all 10.4M probe rows measure at exactly 1.00 rows
+# per (image, attr, model). wd-tagger writes 19.1 tags per image, 14,216,670
+# rows over 746,155 images, which is more than every other fact combined; in
+# `image_facts` they collide on its primary key, carry an always-NULL `conf`,
+# and force every single-valued write to DELETE before INSERT to avoid
+# accumulating contradictory answers. Its own table keeps that upsert clean and
+# gives /label's GROUP BY a narrow one to scan (2026-09-18; redesign.md § 3).
+image_tags = sa.Table(
+    "image_tags", meta,
+    sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
+              primary_key=True),
+    sa.Column("tag", sa.Text, primary_key=True),
+    sa.Column("source", sa.Text, primary_key=True),
     _ts("at", nullable=False),
 )
 
@@ -220,9 +237,16 @@ pair_verdicts = sa.Table(
     _ts("at", nullable=False),
 )
 
+# `url` is the dedupe key but cannot be the primary key: a url has no length
+# bound and btree's is 2704 bytes. One row of 3,572,787 is over it (a 4,613-char
+# reddit preview url; p50 is 47), and it failed the COPY outright. The key is
+# `md5(url)` as a unique index instead - fixed width, so no url can ever be
+# unindexable - and the scraper's dedupe check and ON CONFLICT both go through
+# it. An md5 collision would silently skip one fetch; at 3.5M urls that is
+# ~10^-27, against a defect that has already happened once.
 seen = sa.Table(
     "seen", meta,
-    sa.Column("url", sa.Text, primary_key=True),
+    sa.Column("url", sa.Text, nullable=False),
     sa.Column("source", sa.Text),
     sa.Column("image_id", sa.BigInteger),
     _ts("at"),
@@ -324,7 +348,17 @@ INDEXES = [f"CREATE INDEX IF NOT EXISTS idx_pend_{s.replace('-', '_')}"
     f"CREATE INDEX IF NOT EXISTS idx_live_added ON images (source, added_at DESC) WHERE {LIVE}",
     "CREATE INDEX IF NOT EXISTS idx_retired ON images (retired_at DESC)"
     " WHERE state <> 'live'",
-    "CREATE INDEX IF NOT EXISTS idx_facts_attr ON image_facts (attr, value, image_id)",
+    # A fact value is a facet answer: p50 6 bytes, p99 22, over the 10.4M rows
+    # the ETL carries in. Eleven of them are over btree's 2704-byte limit and
+    # one is 5,618 - a probe that returned a paragraph instead of an answer -
+    # and an unqualified index here fails the COPY outright. Partial keeps the
+    # rows (they are still facts, still readable, still aggregated by
+    # `dash_facts`) and indexes the 99.8% that are answers, so a lookup by
+    # value carries the same predicate.
+    "CREATE INDEX IF NOT EXISTS idx_facts_attr ON image_facts (attr, value, image_id)"
+    " WHERE length(value) <= 200",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_seen_url ON seen (md5(url))",
+    "CREATE INDEX IF NOT EXISTS idx_tag ON image_tags (tag, image_id)",
     "CREATE INDEX IF NOT EXISTS idx_cap_model ON captions (model, image_id)",
     "CREATE INDEX IF NOT EXISTS idx_align_cos ON align (source, cos)",
     "CREATE INDEX IF NOT EXISTS idx_dupe_b ON dupe_edges (b_id)",
