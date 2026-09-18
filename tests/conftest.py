@@ -1,15 +1,28 @@
 """Shared fixtures.
 
-Two kinds of test live here. Most build their own images and their own
-in-memory db, so they run anywhere. A few need the real corpus — the palette
-recovery tests are only meaningful against sprites whose true palette is known,
-and no synthetic fixture substitutes for 40 real ones. Those take the `db` or
-`rows` fixture, which marks them `store` and skips them when there is no store
-to read, so `pytest` still passes on a fresh checkout.
+Three kinds of test live here.
+
+Most build their own images and their own throwaway store, and take `store`:
+a scratch Postgres database built once per session from `pg.create_all` and
+truncated between tests. It replaces `connect(":memory:")`, which Postgres has
+no equivalent of - truncating empty tables is cheaper than the DDL anyway, so
+this is faster than the thing it replaces. "Offline" still means what CLAUDE.md
+says it means: no GPU and no corpus. It does now mean a local Postgres, and
+these skip without one rather than failing.
+
+A few need the real corpus - the palette recovery tests are only meaningful
+against sprites whose true palette is known, and no synthetic fixture
+substitutes for 40 real ones. Those take `db` or `rows`, which marks them
+`store` and skips them when there is nothing to read.
 """
+import os
+
 import pytest
 
-from pad.db import DB_PATH, connect
+from pad import pg
+from pad.db import connect
+
+SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
 
 
 @pytest.fixture
@@ -18,12 +31,47 @@ def tmp(tmp_path):
     return tmp_path
 
 
+@pytest.fixture(scope="session")
+def _scratch():
+    """The scratch database, built once. Skips if there is no server."""
+    import psycopg
+    try:
+        admin = psycopg.connect("postgresql://juli@/postgres", autocommit=True)
+    except psycopg.OperationalError as e:
+        pytest.skip(f"no postgres to test against: {e}")
+    with admin:
+        if not admin.execute("SELECT 1 FROM pg_database WHERE datname='pad_test'").fetchone():
+            admin.execute("CREATE DATABASE pad_test")
+    eng = pg.engine(url=SCRATCH.replace("postgresql://", "postgresql+psycopg://"))
+    with eng.begin() as c:
+        # vectors=False: an HNSW index over an empty table is pure build cost
+        # per session and no test measures a plan.
+        pg.create_all(c, vectors=False)
+    eng.dispose()
+    return SCRATCH
+
+
+@pytest.fixture
+def store(_scratch):
+    """An empty store. Every table truncated, ids restarted."""
+    conn = connect(_scratch)
+    names = [r[0] for r in conn.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname='public'"
+        " AND tablename <> 'alembic_version'")]
+    conn.execute(f"TRUNCATE {', '.join(names)} RESTART IDENTITY CASCADE")
+    conn.commit()
+    yield conn
+    conn.close()
+
+
 @pytest.fixture
 def db():
-    """A connection to the live image store, or skip."""
-    if not DB_PATH.exists():
-        pytest.skip(f"no image store at {DB_PATH} (set PAD_STORE)")
-    return connect()
+    """A connection to the live store, or skip."""
+    import psycopg
+    try:
+        return connect()
+    except psycopg.OperationalError as e:
+        pytest.skip(f"no live store (set PAD_PG): {e}")
 
 
 @pytest.fixture
@@ -31,17 +79,19 @@ def rows(db):
     """40 pixelgpt sprites, whose metadata records the palette they were drawn
     with. Ground truth for the clean stage, and used as nothing else."""
     got = db.execute(
-        "SELECT path, meta, pixel_scale FROM images WHERE source='pixelgpt'"
-        " AND meta IS NOT NULL ORDER BY id LIMIT 40").fetchall()
+        "SELECT i.path, s.meta, i.pixel_scale FROM images i"
+        " JOIN image_side s ON s.image_id = i.id WHERE i.source='pixelgpt'"
+        " AND s.meta IS NOT NULL ORDER BY i.id LIMIT 40").fetchall()
     if not got:
         pytest.skip("no pixelgpt rows in the store")
     return got
 
 
 def pytest_collection_modifyitems(items):
-    """Anything asking for the live store is marked `store` automatically, so
-    `pytest -m 'not store'` is the offline suite and no test file has to
-    remember to say so."""
+    """Anything asking for the live corpus is marked `store` automatically, so
+    `pytest -m \'not store\'` is the offline suite and no test file has to
+    remember to say so. `store` the *fixture* is a scratch database and is
+    deliberately not in this set - it needs no corpus."""
     for item in items:
         if {"db", "rows"} & set(getattr(item, "fixturenames", ())):
             item.add_marker("store")

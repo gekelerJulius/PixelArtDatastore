@@ -411,6 +411,84 @@ MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
                 "dash_timeline": "(d)", "dash_facts": "(attr, value, source)"}
 
 
+# --- views ------------------------------------------------------------------
+#
+# The facet half of `attrs` is deleted (§ 8), so these two are read surfaces
+# over `image_facts` rather than anything a stage writes.
+
+FACETS = ("style", "medium", "perspective", "time_of_day", "setting", "mood",
+          "objects", "characters", "items", "scenery")
+# A recolour inherits only what a palette cannot change. `time_of_day`, `mood`
+# and `setting` are exactly what a palette *does* change - a blue recolour
+# reads as night - so they stay NULL on a member of a `variant` family and
+# transfer only in a `copy` one, where the pixels are identical.
+COLOURED = ("time_of_day", "mood", "setting")
+# `mood` is a facet and not a tag: it is a vibe, not a thing depicted.
+SCALAR_FACETS = ("style", "medium", "perspective", "setting", "time_of_day")
+LIST_FACETS = {"objects": "object", "characters": "character",
+               "items": "item", "scenery": "scenery"}
+
+_PIVOT = ("SELECT image_id, "
+          + ", ".join(f"max(value) FILTER (WHERE attr = '{f}') AS {f}" for f in FACETS)
+          + " FROM image_facts WHERE source = 'attrs' GROUP BY image_id")
+
+# One family per image, and it has to be one: an image can be a sheet's cell
+# *and* a recolour, which is why `membership` replaced two columns, but only a
+# variant or copy family says anything about facets.
+_FAMILY = ("SELECT DISTINCT ON (m.image_id) m.image_id, g.id, g.kind, g.rep"
+           " FROM membership m JOIN groups g ON g.id = m.group_id"
+           " WHERE g.kind IN ('variant', 'copy') ORDER BY m.image_id, g.kind")
+
+VIEWS = {
+    # What each image's facets are, including the ones it inherits. `attrs`
+    # ran once per family (`groups.rep`) and the other members read the answer
+    # through here - one copy, never a second write, so an inherited value
+    # stays distinguishable from a computed one and a family split is a no-op
+    # rather than a silent wrong answer.
+    "image_facets":
+        "SELECT i.id AS image_id, g.id AS family, g.kind AS family_kind, "
+        + ", ".join(
+            f"coalesce(f.{c}, CASE WHEN g.kind = 'copy' THEN r.{c} END) AS {c}"
+            if c in COLOURED else f"coalesce(f.{c}, r.{c}) AS {c}"
+            for c in FACETS)
+        + ", (f.style IS NULL AND r.style IS NOT NULL) AS inherited"
+          f" FROM images i LEFT JOIN ({_PIVOT}) f ON f.image_id = i.id"
+          f" LEFT JOIN ({_FAMILY}) g ON g.image_id = i.id"
+          f" LEFT JOIN ({_PIVOT}) r ON r.image_id = g.rep AND g.rep <> i.id",
+
+    # The content axes as one (image_id, kind, tag) surface, so "give me every
+    # robot" is one query that cannot accidentally match provenance: `author`,
+    # `title` and `url` are deliberately absent, because a LIKE over the meta
+    # blob returns the work of an artist called pixelrobot for "robot", which
+    # is how this started. Ask for those by name (`meta->>'author'`) when you
+    # actually want provenance.
+    #
+    # Named `content_tags` and not `image_tags` because the latter is a table
+    # now - wd-tagger's 14.2M rows, § 3 - and this is the union of it with the
+    # facets. It is built on `image_facets`, so an inherited facet is a tag
+    # here for free.
+    "content_tags":
+        "SELECT image_id, 'tag' AS kind, tag FROM image_tags"
+        " UNION ALL "
+        "SELECT image_id, 'source', j FROM image_side s,"
+        " LATERAL jsonb_array_elements_text(s.meta->'tags') j"
+        " WHERE jsonb_typeof(s.meta->'tags') = 'array'"
+        + "".join(
+            f" UNION ALL SELECT image_id, '{c}', {c} FROM image_facets"
+            f" WHERE {c} IS NOT NULL" for c in SCALAR_FACETS)
+        # The four list facets are JSON arrays inside a TEXT value. `OFFSET 0`
+        # is the fence that keeps the cast behind the filter: without it the
+        # planner is free to run `::jsonb` over a row the WHERE would have
+        # dropped, and one unparseable value then fails the whole scan.
+        + "".join(
+            f" UNION ALL SELECT image_id, '{k}', j FROM"
+            f" (SELECT image_id, {c} v FROM image_facets"
+            f"  WHERE {c} LIKE '[%' OFFSET 0) _{c},"
+            f" LATERAL jsonb_array_elements_text(_{c}.v::jsonb) j"
+            for c, k in LIST_FACETS.items()),
+}
+
+
 def engine(url=URL, **kw):
     return sa.create_engine(url, future=True, **kw)
 
@@ -421,6 +499,8 @@ def create_all(conn, vectors=True):
     meta.create_all(conn)
     for stmt in INDEXES:
         conn.execute(sa.text(stmt))
+    for name, body in VIEWS.items():
+        conn.execute(sa.text(f"CREATE OR REPLACE VIEW {name} AS {body}"))
     for name, body in MATVIEWS.items():
         conn.execute(sa.text(f"CREATE MATERIALIZED VIEW IF NOT EXISTS {name} AS {body}"))
         conn.execute(sa.text(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{name}"
