@@ -385,6 +385,11 @@ etl_skips = sa.Table(
 VECTOR_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_emb_image_hnsw ON emb_image"
     " USING hnsw (v halfvec_cosine_ops)",
+    # 746k rows looked small enough to scan, and it is not: a 16-NN query over
+    # emb_text measured 650ms median with no index, which is a viewer keystroke.
+    # The table is 2GB, so the build is minutes against emb_image's twenty.
+    "CREATE INDEX IF NOT EXISTS idx_emb_text_hnsw ON emb_text"
+    " USING hnsw (v halfvec_cosine_ops)",
 ]
 
 # Corpus-wide aggregates, refreshed hourly by a pipeline phase. The owner's
