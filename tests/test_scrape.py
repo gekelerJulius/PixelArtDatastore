@@ -195,7 +195,7 @@ def test_parallel_harvest(tmp):
 
     old, scrape.get = scrape.get, fake_get
     try:
-        d = db.scratch()
+        d = scratch()
         items = [{"url": f"https://h{i}.test/{'bad' if i % 3 else 'a'}{i}.png"}
                  for i in range(9)]
         got = list(scrape.harvest(d, iter(items), "par", dest=tmp / "par", workers=4))

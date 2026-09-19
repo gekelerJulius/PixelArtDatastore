@@ -103,11 +103,16 @@ def add(db, path, **cols):
     side = {k: cols.pop(k) for k in ("palette", "true_palette", "meta", "artist_text")
             if k in cols}
     row = BLANK | {"path": str(path)} | cols
-    row.setdefault("added_at", None)
+    # `added_at` defaults to the server's clock, but a caller that passes one
+    # means it - the gate tests turn on which rows predate a deal.
+    if row.get("added_at") == "now()":
+        row.pop("added_at")
     keys = [k for k in row if k != "added_at"]
+    at = "?" if "added_at" in row else "now()"
     sql = (f"INSERT INTO images ({','.join(keys)}, added_at)"
-           f" VALUES ({','.join('?' * len(keys))}, now()) RETURNING id")
-    id_ = db.execute(sql, [row[k] for k in keys]).fetchone()[0]
+           f" VALUES ({','.join('?' * len(keys))}, {at}) RETURNING id")
+    args = [row[k] for k in keys] + ([row["added_at"]] if at == "?" else [])
+    id_ = db.execute(sql, args).fetchone()[0]
     if side:
         names = list(side)
         db.execute(f"INSERT INTO image_side (image_id, {','.join(names)})"

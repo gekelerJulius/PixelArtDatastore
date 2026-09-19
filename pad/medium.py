@@ -41,7 +41,7 @@ from collections import Counter
 import numpy as np
 
 from . import db as dbmod
-from . import dupes, notpix, suspects
+from . import dupes, notpix, pg, suspects
 
 PIX, KIND, CARD = "medium:pixel", "medium:kind", "medium:card"
 MODELS = dbmod.STORE / "medium_models"
