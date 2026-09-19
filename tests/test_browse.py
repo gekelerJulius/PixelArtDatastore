@@ -4,6 +4,8 @@ Every view is a pure function from query args to HTML, so this needs no server
 and no browser — but it does need real rows, because what it is guarding is
 that a schema or column rename does not silently blank a page.
 """
+
+from _store import scratch
 from pad import browse, browse_views
 
 
@@ -65,7 +67,7 @@ def test_dashboards_render(db):
 
 def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     """A tag filter must not match an author, a URL or a caption."""
-    con = browse.dbmod.connect(":memory:")
+    con = browse.scratch()
     con.execute(
         "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
         " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"

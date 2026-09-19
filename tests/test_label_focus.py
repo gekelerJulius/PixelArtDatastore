@@ -66,14 +66,14 @@ def test_focused_deck_asks_only_what_is_missing(db):
     if not ids:
         pytest.skip("no candidates for the edges deck")
     held = ",".join(str(int(i)) for i in ids)
-    assert db.execute("SELECT count(*) FROM attributes WHERE attr='edges'"
+    assert db.execute("SELECT count(*) FROM image_facts WHERE attr='edges'"
                       f" AND image_id IN ({held})").fetchone()[0] == 0
 
 
 def test_worklist_leads_the_deck_and_names_the_question(db, tmp, monkeypatch):
     row = db.execute(
         "SELECT i.id FROM images i WHERE i.clean_path IS NOT NULL AND NOT EXISTS"
-        " (SELECT 1 FROM attributes a WHERE a.image_id = i.id AND a.attr='dither')"
+        " (SELECT 1 FROM image_facts a WHERE a.image_id = i.id AND a.attr='dither')"
         " LIMIT 1").fetchone()
     if not row:
         pytest.skip("every image has a dither answer")

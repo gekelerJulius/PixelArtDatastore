@@ -1,4 +1,6 @@
 """Parser and harvest bookkeeping. No network: `get` is replaced by a stub."""
+
+from _store import scratch
 import io
 import json
 import tempfile
@@ -54,7 +56,7 @@ def test_harvest_retries_what_was_not_an_answer(tmp, monkeypatch):
         return archive({"x/1.png": two((255, 0, 0)), "x/2.png": two((0, 0, 255))}) if url.endswith(".zip") \
             else two((0, 255, 0))
     monkeypatch.setattr(scrape, "get", fake)
-    db = connect(tmp / "t.db")
+    db = scratch()
     items = [{"url": f"https://x.test/{n}", "title": n} for n in ("a.png", "b.png", "c.zip", "d.png")]
     got = {u: (i, e) for u, i, e in scrape.harvest(db, items, "t", dest=tmp / "d")}
     assert got["https://x.test/c.zip"][0] and got["https://x.test/b.png"][1]
@@ -90,7 +92,7 @@ def test_harvest(tmp):
     calls = []
     real_get, scrape.get = scrape.get, lambda url, **kw: calls.append(url) or png()
     try:
-        db = connect(tmp / "t.db")
+        db = scratch()
         items = [{"url": "https://x.test/a.png", "title": "A", "page": "https://x.test/"},
                  {"url": "https://x.test/b.png", "title": "B"},
                  {"url": "https://x.test/page.html", "title": "not an image"}]
@@ -110,7 +112,7 @@ def test_harvest(tmp):
         assert len(calls) == before, "re-downloaded a url already seen"
         print("  harvest: metadata stored, non-images skipped, urls fetched once")
 
-        db2 = connect(tmp / "t2.db")
+        db2 = scratch()
         many = [{"url": f"https://x.test/{i}.png"} for i in range(10)]
         assert len(list(scrape.harvest(db2, many, "t", limit=3, dest=tmp / "e"))) == 3
         print("  harvest: --limit stops the crawl")
@@ -193,7 +195,7 @@ def test_parallel_harvest(tmp):
 
     old, scrape.get = scrape.get, fake_get
     try:
-        d = db.connect(tmp / "p.db")
+        d = db.scratch()
         items = [{"url": f"https://h{i}.test/{'bad' if i % 3 else 'a'}{i}.png"}
                  for i in range(9)]
         got = list(scrape.harvest(d, iter(items), "par", dest=tmp / "par", workers=4))
@@ -320,7 +322,7 @@ def test_pixilart_walks_every_id_once_and_resumes_below(tmp, monkeypatch):
         return {"art": [{"id": i, "image_url": f"https://art.pixilart.com/{i}.png"}
                         for i in sorted((i for i in ids if i < p), reverse=True)[:11]]}
     monkeypatch.setattr(scrape, "_cf_json", fake)
-    db = connect(tmp / "t.db")
+    db = scratch()
     got = [it["url"] for it in scrape.pixilart(db)]
     assert sorted(got) == sorted(f"https://art.pixilart.com/{i}.png" for i in ids) and len(got) == len(ids)
 

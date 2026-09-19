@@ -1,5 +1,7 @@
 """Outlier scoring: the planted oddity must come out on top, and an ordinary
 image must not be dragged up with it."""
+
+from _store import scratch
 import numpy as np
 from PIL import Image
 
@@ -13,19 +15,17 @@ def corpus(d, n=60, odd_at=7):
     for i in range(n):
         odd = i == odd_at
         d.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
-            " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash)"
-            " VALUES (?,?,'x',0,?,?,1,?,'[]',0,0.0,'PNG',?,0,0)",
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), ?, ?, 1, ?, false, 0.0, 'PNG', ?, 0, 0)",
             (i, f"/{i}", 900 if odd else 32, 9 if odd else 32,
              2 if odd else 20 + i % 5, 90 if odd else 2000))
         d.execute(
-            f"INSERT INTO stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})",
+            f"INSERT INTO image_stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})",
             [i] + [0.01 if odd else 0.5 + rng.normal(0, 0.01) for _ in COLS])
     d.commit()
 
 
 def test_the_planted_oddity_ranks_first():
-    d = dbmod.connect(":memory:")
+    d = scratch()
     corpus(d)
     ids, score, z, names, _ = scores(d)
 

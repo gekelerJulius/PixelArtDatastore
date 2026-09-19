@@ -1,5 +1,6 @@
 """Deterministic duplicate detection: exact bytes, then perceptual-hash distance."""
 import datetime
+import itertools
 import os
 
 import numpy as np
@@ -575,6 +576,11 @@ def dedupe(db, apply=False, where="1", progress=None):
     return len(final)
 
 
+# a server-side cursor's name is unique per session, and two loads in one
+# process is normal (dupes then outliers).
+_CUR = itertools.count()
+
+
 def vectors(db, table="emb_image", device=None, where=None):
     """(ids, L2-normalised vectors on the best device) from a halfvec table.
 
@@ -600,7 +606,14 @@ def vectors(db, table="emb_image", device=None, where=None):
     # our own `temp_store=MEMORY` - 14.5 GB on top of the matrix - and an
     # ORDER BY here is the server's problem and is not paid at all: the slot
     # comes from the id map built in the first pass, as before.
-    filt = f" WHERE {where}" if where else ""
+    # `state = 'live'` is this loader's job now. Under the old schema a retired
+    # image's vector was moved to `emb_retired`, so this table held only live
+    # rows by construction; ids are immutable now and the vector stays put, so
+    # a retired row left in the matrix would be its own nearest neighbour
+    # forever. A semi-join against a 6.6M-row table, not an EXISTS per row.
+    filt = " WHERE " + " AND ".join(
+        ["image_id IN (SELECT id FROM images WHERE state = 'live')"]
+        + ([where] if where else []))
     order = {i: j for j, i in enumerate(
         i for i, in db.execute(
             f"SELECT image_id FROM {table}{filt} ORDER BY image_id"))}
@@ -608,12 +621,12 @@ def vectors(db, table="emb_image", device=None, where=None):
     if not n:
         return np.empty(0, np.int64), None
     ids = np.fromiter(order, np.int64, n)
-    dim = len(db.execute(f"SELECT v FROM {table} LIMIT 1").fetchone()[0])
+    dim = db.execute(f"SELECT vector_dims(v) FROM {table} LIMIT 1").fetchone()[0]
     # zeros, not empty: a row retired between the two scans leaves its slot
     # unwritten, and a zero vector is cosine 0 to everything - a non-neighbour -
     # where uninitialised memory is a wrong emb_iso for whoever it lands beside.
     v = np.zeros((n, dim), np.float16)
-    cur = db.cursor()
+    cur = db.cursor(f"vectors_{next(_CUR)}")
     cur.itersize = 50_000
     for i, e in cur.execute(f"SELECT image_id, v FROM {table}{filt}"):
         j = order.get(i)

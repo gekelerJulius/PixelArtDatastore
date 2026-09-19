@@ -1,4 +1,6 @@
 """The vocabulary the answer key and every classifier share."""
+
+from _store import scratch
 import contextlib
 import sqlite3
 
@@ -47,13 +49,13 @@ def test_every_question_lets_the_answerer_decline():
 def test_the_answer_key_holds_one_answer_per_image_and_attribute():
     """What `verdicts` cannot do: it is (image, model, ok) and this is
     categorical. Re-answering has to overwrite, which is what undo needs."""
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.scratch()
     db.execute("CREATE TABLE attributes (image_id INTEGER, attr TEXT,"
                " value TEXT, at REAL, PRIMARY KEY (image_id, attr))")
     for v in ("side view", "top-down"):
-        db.execute("INSERT OR REPLACE INTO attributes VALUES (?,?,?,?)",
+        db.execute("INSERT INTO image_facts VALUES (?,?,?,?)",
                    (1, "viewpoint", v, 0.0))
-    assert db.execute("SELECT value FROM attributes").fetchall() == [("top-down",)]
+    assert db.execute("SELECT value FROM image_facts").fetchall() == [("top-down",)]
 
 
 def test_an_attribute_save_commits(tmp_path, monkeypatch):
@@ -77,7 +79,7 @@ def test_an_attribute_save_commits(tmp_path, monkeypatch):
     browse.label_save({"id": 1, "mode": "attrs", "attr": "viewpoint",
                        "value": "side view"})
     db = dbmod.connect(str(path))
-    assert [r[0] for r in db.execute("SELECT value FROM attributes")] == ["side view"]
+    assert [r[0] for r in db.execute("SELECT value FROM image_facts")] == ["side view"]
 
 
 def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
@@ -105,7 +107,7 @@ def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
 
 
 def test_probe_abstains_below_the_operating_point():
-    """The whole point of `image_probes` is the rows it does *not* write.
+    """The whole point of `image_facts` is the rows it does *not* write.
 
     § 14af's finding is that a conditioning column ships on precision at a
     coverage, so the one behaviour worth a test is that `cov` is honoured

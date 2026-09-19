@@ -35,9 +35,11 @@ The split is a projection of the one ordering, not a second ranking.
   516,479 more were retired as v31's reject tier, and 40/40 of them were
   re-read as bad. Pushing the train tier to its 591,628 ceiling adds at most
   2%, so entry 46 waits behind entry 50, which gives the tier its first reader.
-* **The corpus is 689,529 live and 1,363,600 in `rejects`** (2026-09-14), the
+* **The corpus is 689,529 live and 1,363,600 retired** (2026-09-14), the
   first time the retired half is the larger one - v31's reject tier took
   516,294 with it and a reject takes its recolours (652,403 rows carry one).
+  Since 2026-09-19 "retired" is `state <> 'live'` on the same row rather than a
+  second table, so those ids are still the ids they always were.
   Entry 16's restore had brought back 277,508, and since then every proved copy
   has been retired, whether it was restored or already there (§ 14ci, § 14cj).
   Nothing was deleted to get here, so `pad restore --reason` still inverts any
@@ -99,30 +101,31 @@ booked pass):
 
 # Runs without the card
 
-## 73. The Postgres redesign: finish the cutover
+## 73. The Postgres redesign: re-measure against its own yardsticks
 
-* **Status quo** - `docs/redesign.md` is agreed and step 1 is landed: the
-  schema, the ETL, the Alembic baseline and two of the three yardstick probes
-  exist and the offline suite covers the ETL's invented ids. Nothing reads
-  Postgres. Every module still opens `sqlite3` directly, so the 60.3 GB store,
-  the 3.2-8.3s pending scans (§ 14dw), the 22.4s source dropdown and the ~340s
-  cold dashboard (§ 14dx) are all still what the pipeline runs on. This entry
-  replaces 70, 71, 72 and 41, which were its four symptoms.
-* **Improvement** - the three-day window in `docs/redesign.md`, whose
-  yardsticks are stated there and are the ones this is judged on: § 14dw's
+* **Status quo** - the window is closed (`docs/redesign.md`, 2026-09-19). The
+  store is PostgreSQL 17 + pgvector, every module reads it, and § 8's stage
+  changes landed with it: 17 stages are 15, `frames` is one getattr inside
+  `features.extract`, `stats`+`pixels` are `measure`, and `attrs`' facet half
+  is deleted. `rejects`, `emb_retired`, `dupes`, `attributes` and
+  `image_probes` are gone as tables. What has **not** been re-measured is the
+  thing the window was spent on: § 14dw's pending probes, § 14dx's viewer
+  costs, and `probes/lane_rates.py` per stage. One number is in
+  (`probes/hnsw_recall.py`: recall@16 0.9912 at 16.7ms p50, against the gate
+  of 0.98 and 100ms); the rest are unread.
+* **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's
   table under **0.1s** a probe with no `Seq Scan on images`
-  (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**, `/similar` under
-  **100ms** at recall@16 >= 0.98, a cold dashboard under **1s**, the merged
-  `measure` stage at or above **1.08x** the pair it replaces, and row counts
-  plus 10,000 sampled ids identical per column (`pad etl --stage verify`).
-* **Code ready** - partial, and the parts are in the order they are needed.
-  Blocked on one root step that is not ours to run (`setup-postgres.sh`:
-  install, `mkfs` on the second NVMe, tune). Then: the PCA gate
-  (`probes/pca_gate.py`, minutes, gates hours of HNSW), a rehearsal of the ETL
-  on a `VACUUM INTO` copy, and day 3 - the switchover itself, which is every
-  `db.execute` in `pad/` and is the bulk of the remaining work.
-* **Time** - the window is 3 days with everything stopped; day 3 is most of it.
-  No card except the PCA gate's few minutes.
+  (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**
+  (`probes/browse_cost.py`, which could not be ported before day 3 because it
+  calls the view functions), a cold dashboard under **1s**, the merged
+  `measure` stage at or above **1.08x** the pair it replaces, and
+  `probes/lane_rates.py` unchanged or better on every stage. A row that misses
+  is a plan to read, not a number to accept.
+* **Code ready** - `probes/pending_plans_pg.py` exists and runs;
+  `probes/browse_cost.py` and `probes/lane_rates.py` need porting, which is an
+  hour each now that the view functions are Postgres. `pad etl --stage verify`
+  still answers the row-count half.
+* **Time** - half a day, no card except `lane_rates`' one chunk per stage.
 
 
 ## 50. The train tier has no reader

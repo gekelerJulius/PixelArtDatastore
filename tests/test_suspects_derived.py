@@ -5,6 +5,8 @@ corpus z matrix that `score` reads back. They were briefly two different
 quantities - one z-scored, one raw log - which a frozen scaler would have
 applied to the wrong scale and no test would have caught.
 """
+
+from _store import scratch
 import numpy as np
 
 from pad import suspects
@@ -67,7 +69,7 @@ def test_features_appends_the_column_when_both_axes_are_there(monkeypatch):
     import sqlite3
 
     from pad import db as dbmod
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.scratch()
     db.row_factory = sqlite3.Row
     db.executescript(dbmod.SCHEMA)
     _stub(monkeypatch, ["area", "alpha_ratio"], [[10_000, 0.0], [10_000, 0.9]])
@@ -83,7 +85,7 @@ def test_features_skips_the_column_when_an_axis_is_missing(monkeypatch):
     import sqlite3
 
     from pad import db as dbmod
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.scratch()
     db.row_factory = sqlite3.Row
     db.executescript(dbmod.SCHEMA)
     _stub(monkeypatch, ["dom_share"], [[1.0], [0.2]])

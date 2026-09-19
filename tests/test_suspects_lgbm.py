@@ -8,6 +8,8 @@ what a certified rule retires.
 
 Offline: the vectors live in an in-memory table shaped like `emb_image`.
 """
+
+from _store import scratch
 import sqlite3
 
 import lightgbm as lgb
@@ -78,7 +80,7 @@ def test_score_all_matches_score_across_chunks(build):
     X, y = _data()
     m, _ = build(X, y)
     ids = np.random.default_rng(1).permutation(np.arange(100, 100 + len(X)))
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.scratch()
     db.execute("CREATE TABLE emb_image (image_id INTEGER PRIMARY KEY, embedding BLOB)")
     missing = int(ids[3])
     db.executemany("INSERT INTO emb_image VALUES (?, ?)",

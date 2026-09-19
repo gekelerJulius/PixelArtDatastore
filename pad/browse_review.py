@@ -397,7 +397,7 @@ def cut_items(n=6, skip=(), mode="new"):
     db = dbmod.connect()
     attr = CUT_ATTR if mode == "new" else REGRID_ATTR
     done = {r[0] for r in db.execute(
-        "SELECT image_id FROM attributes WHERE attr=?", (attr,))}
+        "SELECT image_id FROM image_facts WHERE attr=?", (attr,))}
     out = []
     for it in (cut_queue() if mode == "new" else regrid_queue()):
         if it["id"] in done or it["id"] in skip:

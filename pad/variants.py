@@ -109,7 +109,7 @@ def fill(db, limit=None, progress=None):
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
-    sql = (PENDING + f" ORDER BY {dupes.last('images.id')}"
+    sql = (PENDING + f" ORDER BY {dupes.last()}"
            + (f" LIMIT {int(limit)}" if limit else ""))
     rows = db.execute(sql).fetchall()
     done, signed = 0, []
@@ -162,8 +162,14 @@ SHARED = ("style", "medium", "perspective", "objects", "characters",
 # electing the newcomer would discard 0.96s and then pay it again for the same
 # facets.
 REP_ORDER = (
-    " ORDER BY (style IS NOT NULL) DESC,"
-    " (artist_text IS NOT NULL AND artist_text <> '') DESC,"
+    # style and artist_text moved off `images` in the redesign - the facets to
+    # image_facts (read through image_facets) and the wide text to image_side -
+    # so the two cheap column tests became two EXISTS. Both are id-keyed
+    # lookups and the surrounding query already picks one row.
+    " ORDER BY EXISTS (SELECT 1 FROM image_facts f"
+    "   WHERE f.image_id = images.id AND f.attr = 'style') DESC,"
+    " EXISTS (SELECT 1 FROM image_side s WHERE s.image_id = images.id"
+    "   AND s.artist_text IS NOT NULL AND s.artist_text <> '') DESC,"
     " coalesce((SELECT max(cos) FROM align a WHERE a.image_id = images.id), -2) DESC,"
     " coalesce(native_w * native_h, width * height) DESC,"
     " coalesce(true_colors, n_colors) DESC, id ASC")

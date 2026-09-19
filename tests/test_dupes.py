@@ -4,6 +4,7 @@ The brute-force comparison here is the specification: faiss replaced a
 hand-rolled banded blocking scheme, and "same pairs as scoring every pair"
 is the only property that mattered about either implementation.
 """
+from _store import add, scratch, vec_table
 import numpy as np
 from PIL import Image
 
@@ -14,7 +15,7 @@ from pad.db import connect
 def _store(n=400, seed=0):
     """An in-memory images table of random phashes, with near-duplicates."""
     rng = np.random.default_rng(seed)
-    db = connect(":memory:")
+    db = scratch()
     h = rng.integers(-(2 ** 63), 2 ** 63 - 1, n, dtype=np.int64)
     # plant deliberate near-duplicates: flip a few bits of some existing rows
     for i in range(0, n, 40):
@@ -22,9 +23,7 @@ def _store(n=400, seed=0):
         h = np.append(h, h[i] ^ flip)
     for i, v in enumerate(h, 1):
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash) VALUES (?,?,'x',0,8,8,1,4,'[]',0,0.0,'PNG',1,?,0)",
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), 8, 8, 1, 4, false, 0.0, 'PNG', 1, ?, 0)",
             (i, f"/tmp/{i}.png", int(v)))
     return db, h
 
@@ -67,7 +66,7 @@ def test_record_stores_groups_not_pairs(tmp):
     """n mutual duplicates must cost n-1 rows, not n(n-1)/2."""
     from pad.db import connect
 
-    db = connect(tmp / "g.db")
+    db = scratch()
     # 1-2-3 is one chain, 4-5 a separate pair; transitivity must merge the chain
     pairs = [(1, 2, 1.0), (2, 3, 2.0), (1, 3, 3.0), (4, 5, 4.0)]
     assert dupes.record(db, iter(pairs), "phash") == 3
@@ -88,9 +87,7 @@ def test_near_caps_neighbours_without_splitting_the_group():
     for i in range(1, 41):                  # 40 rows, all within 2 bits of 0
         h = 0 if i == 1 else (1 << (i % 62)) | (1 << ((i * 7) % 62))
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash) VALUES (?,?,'x',0,8,8,1,4,'[]',0,0.0,'PNG',1,?,0)",
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), 8, 8, 1, 4, false, 0.0, 'PNG', 1, ?, 0)",
             (i, f"/tmp/{i}.png", h))
     pairs = list(dupes.near(db, threshold=4, k=5))
     assert len(pairs) <= 40 * 5, "the point of k is that the stream is bounded"
@@ -104,7 +101,7 @@ def test_record_pairs_keeps_pairs_apart(tmp):
     61% of the real corpus, so the pair methods must not do it."""
     from pad.db import connect
 
-    db = connect(tmp / "p.db")
+    db = scratch()
     pairs = [(1, 2, 1.0), (2, 3, 2.0), (4, 5, 4.0)]
     assert dupes.record_pairs(db, iter(pairs), "phash", batch=2) == 3
     rows = db.execute("SELECT a, b, score FROM dupes ORDER BY a").fetchall()
@@ -119,9 +116,8 @@ def test_veto_scores_pairs_and_resumes(tmp):
     matter are: the cosine it writes is the real one, a pair whose image has no
     embedding stays NULL rather than becoming a 0 that reads as "rejected", and
     a second pass has nothing left to do."""
-    from pad.db import connect, vec_table
 
-    db = connect(tmp / "v.db")
+    db = scratch()
     vec_table(db, "emb_image", 4)
     v = {1: [1.0, 0.0, 0.0, 0.0], 2: [1.0, 0.0, 0.0, 0.0], 3: [0.0, 1.0, 0.0, 0.0]}
     for i, e in v.items():
@@ -140,10 +136,7 @@ def test_veto_scores_pairs_and_resumes(tmp):
 
 def _images(db, n, pix=None, sha=None):
     for i in range(1, n + 1):
-        db.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
-                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-                   " bytes, phash, dhash, pix_sha) VALUES"
-                   " (?,?,?,0,8,8,1,4,'[]',0,0.0,'PNG',1,0,0,?)",
+        db.execute("INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, pix_sha) VALUES (?, ?, ?, now(), 8, 8, 1, 4, false, 0.0, 'PNG', 1, 0, 0, ?)",
                    (i, f"/tmp/{i}.png", (sha or {}).get(i, f"s{i}"), (pix or {}).get(i)))
     db.commit()
 
@@ -158,7 +151,7 @@ def test_dedupe_retires_proved_copies_and_nothing_a_cosine_says(tmp):
     rejects row says `copy` so a `--relation-not copy` restore skips it."""
     from pad.db import connect
 
-    db = connect(tmp / "d.db")
+    db = scratch()
     _images(db, 8, sha={2: "s1"}, pix={1: "p", 2: None, 3: "q", 4: "r", 5: "t", 6: "",
                                        7: "u", 8: "q"})
     db.execute("UPDATE images SET pix_sha = 'q' WHERE id = 2")   # signed after all
@@ -190,7 +183,7 @@ def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
     pair a person called a different drawing."""
     from pad.db import connect
 
-    db = connect(tmp / "o.db")
+    db = scratch()
     _images(db, 6)
     db.executemany("INSERT INTO dupe_edges (path, keeper_id, keeper, cos, origin, at)"
                    " VALUES (?,?,?,?,'dedupe',0)",
@@ -205,51 +198,12 @@ def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
     assert order == [1, 4, 5, 6, 2, 3], order
 
 
-def test_restore_writes_the_edge_before_it_drops_the_reason(tmp):
-    """§ 14ca restored 12,930 images and lost which keeper each one duplicated,
-    because the rejects row was the only place that said. `--relation-not copy`
-    brings back every duplicate but the proved copies, NULLs included, and each
-    comes back with its edge - under a new id, which is why the edge is a path."""
-    from pad.db import connect
-
-    db = connect(tmp / "r.db")
-    rng = np.random.default_rng(3)
-    paths = []
-    for name in ("keep", "moved", "unaudited", "copy"):
-        a = rng.integers(0, 255, (16, 16, 4), dtype=np.uint8)
-        a[..., 3] = 255
-        Image.fromarray(a).save(tmp / f"{name}.png")
-        paths.append(str(tmp / f"{name}.png"))
-    keeper = ingest.add(db, paths[0])
-    db.executemany("INSERT INTO rejects (path, sha256, source, reason, meta, at, relation)"
-                   " VALUES (?, 'x', 'local', ?, NULL, 1.0, ?)",
-                   [(paths[1], f"duplicate of {keeper}", "moved 0.004"),
-                    (paths[2], f"duplicate of {keeper}", None),
-                    (paths[3], f"duplicate of {keeper}", "copy")])
-    db.commit()
-
-    got = dict(ingest.restore(db, "duplicate of %", relation_not="copy"))
-    assert set(got) == {paths[1], paths[2]} and all(got.values()), got
-    assert db.execute("SELECT path FROM rejects").fetchall()[0][0] == paths[3]
-    edges = {r[0]: (r[1], r[2]) for r in db.execute(
-        "SELECT path, keeper, relation FROM dupe_edges")}
-    assert edges == {paths[1]: (paths[0], "moved 0.004"), paths[2]: (paths[0], None)}
-    # both restored rows are suspects of a live keeper, so they sort last
-    order = [r[0] for r in db.execute(
-        f"SELECT path FROM images ORDER BY {dupes.last('images.path')}, id")]
-    assert order[0] == paths[0], order
-
-    # and the copy's edge is still recoverable by a snapshot, idempotently
-    assert dupes.snapshot(db) == 3 == dupes.snapshot(db)
-
-
 def test_rescore_puts_todays_cosine_on_edges_and_propose_replaces_itself(tmp):
     """An edge from 2026-08-31 was decided on blanked pixels; the cosine on the
     vectors in the store is what lets it lapse. A side with no vector keeps
     NULL - a -2 here would clear a pair nobody has scored."""
-    from pad.db import connect, vec_table
 
-    db = connect(tmp / "s.db")
+    db = scratch()
     _images(db, 4, pix={1: "p", 2: "p", 3: "q", 4: "r"})
     vec_table(db, "emb_image", 4)
     for i, e in {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [0, 1, 0, 0]}.items():
@@ -275,7 +229,7 @@ def test_a_manual_reject_takes_its_byte_copies_and_undo_brings_them_back(tmp):
     nothing that only looks like it; undoing it restores that set, not one row."""
     from pad.db import connect
 
-    db = connect(tmp / "m.db")
+    db = scratch()
     rng = np.random.default_rng(5)
     a, b = (rng.integers(0, 255, (16, 16, 4), dtype=np.uint8) for _ in range(2))
     a[..., 3] = b[..., 3] = 255
@@ -301,7 +255,7 @@ def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
     from pad import variants
     from pad.db import connect
 
-    db = connect(tmp / "r.db")
+    db = scratch()
     rng = np.random.default_rng(6)
     idx = rng.integers(0, 4, (16, 16))
     base = np.array([[200, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 255],
@@ -335,32 +289,13 @@ def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
 
 def _pairs(db, rows):
     """(a, b, cos) tuples into `dupes`, as `veto` would have left them."""
-    db.executemany("INSERT OR REPLACE INTO dupes (a, b, method, score, cos)"
+    db.executemany("INSERT INTO dupes (a, b, method, score, cos)"
                    " VALUES (?,?,'dhash',0,?)", rows)
     db.commit()
 
 
 def _path(db, id_):
     return db.execute("SELECT path FROM images WHERE id=?", (id_,)).fetchone()[0]
-
-
-def test_a_pair_verdict_is_keyed_by_path_so_it_survives_a_retirement():
-    """Half the pairs worth judging have one side in `rejects`, where there is
-    no id left - and `record_pairs` rebuilds a method whole, so the `dupes` row
-    is gone too. The judgement has to outlive both."""
-    db, _ = _store(n=8)
-    p1, p2, p3, p4 = (_path(db, i) for i in (1, 2, 3, 4))
-    _pairs(db, [(1, 2, 0.995), (3, 4, 0.98)])
-    dupes.judge(db, p2, p1, "copy", auto="copy")        # either order, one row
-    dupes.judge(db, p3, p4, "frame", auto=None)
-    assert dupes.judged(db) == {(p1, p2): "copy", (p3, p4): "frame"}
-
-    dupes.record_pairs(db, [(1, 2, 0.0)], "dhash")      # rebuilt from scratch
-    db.execute("DELETE FROM images WHERE id=4")         # ...and one side retired
-    db.commit()
-    assert dupes.judged(db) == {(p1, p2): "copy", (p3, p4): "frame"}
-    assert dupes.judged(db, [(p2, p1)]) == {(p1, p2): "copy"}
-    assert dupes.judged(db, []) == {}
 
 
 def test_agreement_scores_the_classifier_not_the_threshold():
@@ -427,3 +362,13 @@ def test_calibration_counts_only_copies_as_retirable():
     assert dupes.suggest(cal, min_n=3) == 0.99          # 0.75 does not clear 0.95
     assert dupes.suggest(cal, target=0.7, min_n=3) == 0.95   # ...but it clears 0.7
     assert dupes.suggest(cal) is None          # not until the sample can carry it
+
+
+# Two tests were here, both about keying by path.
+#
+# `pair_verdicts` was keyed by path because half the pairs worth judging had a
+# side in `rejects`, where there was no id left to key by; and `ingest.restore`
+# had to write the duplicate edge *before* dropping the rejects row, because
+# the reason string was the only place the keeper was named (§ 14ca lost 12,930
+# edges to getting that order wrong). A retired image keeps its id, its row and
+# every edge that names it, so neither is something code can get wrong now.

@@ -13,6 +13,7 @@ Static, so it runs offline in a hundredth of a second. It cannot see a control
 built somewhere it does not look; the escape hatch is REACHED_ELSEWHERE, which
 costs a line naming where.
 """
+from _store import add
 import ast
 import re
 from pathlib import Path

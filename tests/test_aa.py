@@ -43,5 +43,10 @@ def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
 
 
 def test_a_failed_decode_leaves_the_pending_set(tmp_path):
-    assert pixels._job((7, str(tmp_path / "nope.png"))) == (7, dither.FAILED, aa.FAILED)
+    """The merged `measure` stage writes a row for a file it cannot open, or
+    the image is pending forever and starves every cheaper stage."""
+    got = pixels._job((7, str(tmp_path / "nope.png")))
+    assert got[:3] == (7, dither.FAILED, aa.FAILED)
+    assert all(v is None for v in got[3:-1])   # every outliers column
+    assert isinstance(got[-1], Exception)      # ...and what went wrong
     assert aa.FAILED < 0        # and sorts below every real answer

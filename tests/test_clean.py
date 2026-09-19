@@ -142,10 +142,10 @@ def test_pool_run(tmp):
         p = os.path.join(tmp, f"{i}.png")
         I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)
                     .reshape(64, 64, 3)).resize((256, 256), I.NEAREST).save(p)
-        d.execute("INSERT INTO images (id, path) VALUES (?,?)", (i, p))
+        d.execute("INSERT INTO images (id, path) VALUES (?, ?)", (i, p))
     bad = os.path.join(tmp, "bad.png")
     open(bad, "w").write("not an image")
-    d.execute("INSERT INTO images (id, path) VALUES (?,?)", (99, bad))
+    d.execute("INSERT INTO images (id, path) VALUES (?, ?)", (99, bad))
     out = list(clean.run(d, root=os.path.join(tmp, "derived")))
     assert len(out) == 6, out
     assert sum(e is not None for _, _, e in out) == 1, out

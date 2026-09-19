@@ -4,6 +4,8 @@ Both are places where a silent mistake reads as a result: a sampler that keeps
 near-empty tiles trains on backgrounds, and a margin with `min`/`max` crossed
 reports a fixed model.
 """
+
+from _store import scratch
 import numpy as np
 import torch
 
@@ -15,16 +17,13 @@ def store(d, rows):
     """rows: (id, variant_id, alpha_ratio)."""
     for i, v, alpha in rows:
         d.execute(
-            "INSERT INTO images (id, path, clean_path, sha256, added_at, width,"
-            " height, pixel_scale, n_colors, palette, has_alpha, alpha_ratio,"
-            " format, bytes, phash, dhash, variant_id)"
-            " VALUES (?,?,?,'x',0,32,32,1,8,'[]',1,?,'PNG',9,0,0,?)",
+            "INSERT INTO images (id, path, clean_path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, variant_id) VALUES (?, ?, ?, 'x', now(), 32, 32, 1, 8, true, ?, 'PNG', 9, 0, 0, ?)",
             (i, f"/{i}", f"/c{i}", alpha, v))
     d.commit()
 
 
 def test_families_drops_near_empty_and_caps_big_ones():
-    d = dbmod.connect(":memory:")
+    d = scratch()
     # variant 1: inked, two members -> one pair. variant 2: 99% transparent,
     # which is 45% of the real family population and pure background gradient.
     # variant 3: inked and large, so the cap has to bite.
@@ -42,7 +41,7 @@ def test_families_drops_near_empty_and_caps_big_ones():
 
 def test_families_reserves_the_margin_slice():
     """Whatever the sampler trains on, the metric's families are not in it."""
-    d = dbmod.connect(":memory:")
+    d = scratch()
     store(d, [(1, MARGIN_MOD, 0.5), (2, MARGIN_MOD, 0.5),
               (3, MARGIN_MOD + 1, 0.5), (4, MARGIN_MOD + 1, 0.5)])
     out = families(d, held=False)

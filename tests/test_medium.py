@@ -1,22 +1,20 @@
 """The medium round on a store built here: labels, fit, score, deal, resume."""
+from _store import add, scratch, vec_table
 import numpy as np
 
 from pad import embed, medium
-from pad.db import connect, vec_table
+from pad.db import connect
 
 DIM = 1152
 
 
 def _image(db, i, source="s", medium_=None):
-    db.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height,"
-               " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format, bytes,"
-               " phash, dhash, clean_path, human_medium, shape_sha) VALUES"
-               " (?,?,'x',?,0,8,8,1,4,'[]',0,0.0,'PNG',1,0,0,?,?,'')",
+    db.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path, human_medium, shape_sha) VALUES (?, ?, 'x', ?, now(), 8, 8, 1, 4, false, 0.0, 'PNG', 1, 0, 0, ?, ?, '')",
                (i, f"/{i}.png", source, f"/{i}.png", medium_))
 
 
 def test_labels_take_the_strongest_answer():
-    db = connect(":memory:")
+    db = scratch()
     for i, hm in ((1, None), (2, None), (3, "3d render"), (4, "unclear"), (5, None)):
         _image(db, i, medium_=hm)
     db.executemany("INSERT INTO verdicts VALUES (?,?,?,0)", [
@@ -36,7 +34,7 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     monkeypatch.setattr(embed, "query_text", staticmethod(
         lambda s: np.eye(DIM, dtype=np.float32)[:len(s)]))
 
-    db = connect(":memory:")
+    db = scratch()
     vec_table(db, "emb_image", DIM)
 
     def add(i, kind, label):
@@ -56,12 +54,12 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     assert name == "v1" and cards > 0
     m = medium.load("v1")
     assert m["kinds"] == ["3d render", "photograph"] and m["report"]["auc"] > 0.95
-    got = dict(db.execute("SELECT image_id, value FROM image_probes WHERE attr = ?", (medium.KIND,)))
+    got = dict(db.execute("SELECT image_id, value FROM image_facts WHERE attr = ?", (medium.KIND,)))
     assert len(got) == 400
     # the unlabelled half is named right from its cluster
     assert sum(got[i] == kinds[i % 5] for i in range(251, 401)) >= 145
     # no card for an image a person already answered
-    carded = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (medium.CARD,))}
+    carded = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (medium.CARD,))}
     labelled = set(medium.labels(db))
     assert carded and not carded & labelled
     assert medium.pending(db) == cards
@@ -71,5 +69,5 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     add(401, "photograph", label=False)
     db.commit()
     assert list(medium.run(db)) == [(1, 1)]
-    assert db.execute("SELECT value FROM image_probes WHERE image_id = 401 AND attr = ?",
+    assert db.execute("SELECT value FROM image_facts WHERE image_id = 401 AND attr = ?",
                       (medium.KIND,)).fetchone()[0] == "photograph"

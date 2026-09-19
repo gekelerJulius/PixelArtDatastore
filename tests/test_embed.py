@@ -1,4 +1,6 @@
 """The text tower's batching. Offline: the model and tokenizer are stubbed."""
+
+from _store import scratch
 import numpy as np
 
 from pad import embed
@@ -39,13 +41,10 @@ def test_query_text_chunks_and_keeps_order(monkeypatch):
 def _store_with(images):
     """An in-memory store holding `images` = [(id, path)], no vectors."""
     from pad.db import connect
-    d = connect(":memory:")
+    d = scratch()
     for i, p in images:
         d.execute(
-            "INSERT INTO images (id, path, clean_path, sha256, added_at, width,"
-            " height, pixel_scale, n_colors, palette, has_alpha, alpha_ratio,"
-            " format, bytes, phash, dhash)"
-            " VALUES (?,?,?,?,0,32,32,1,8,'[]',0,0.0,'PNG',99,0,0)",
+            "INSERT INTO images (id, path, clean_path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, ?, ?, now(), 32, 32, 1, 8, false, 0.0, 'PNG', 99, 0, 0)",
             (i, p, p, f"sha{i}"))
     d.commit()
     return d
@@ -170,10 +169,7 @@ def test_redo_does_not_retire_a_row_that_fails_to_decode(monkeypatch):
 
     d.execute("DELETE FROM images WHERE id=2")
     d.execute(
-        "INSERT INTO images (id, path, clean_path, sha256, added_at, width,"
-        " height, pixel_scale, n_colors, palette, has_alpha, alpha_ratio,"
-        " format, bytes, phash, dhash)"
-        " VALUES (3,?,?,'sha3',0,32,32,1,8,'[]',0,0.0,'PNG',99,0,0)",
+        "INSERT INTO images (id, path, clean_path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (3, ?, ?, 'sha3', now(), 32, 32, 1, 8, false, 0.0, 'PNG', 99, 0, 0)",
         ("bad.png", "bad.png"))
     d.commit()
     list(embed.run_images(d, batch=2))

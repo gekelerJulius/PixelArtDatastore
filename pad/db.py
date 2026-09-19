@@ -88,8 +88,11 @@ class Conn:
             cur.executemany(_sql(query, True), seq)
         return cur
 
-    def cursor(self):
-        return self.pg.cursor()
+    def cursor(self, name=None):
+        # A name makes it a server-side cursor, which is the only way to read a
+        # table larger than memory: psycopg buffers the whole result set
+        # otherwise, and `dupes.vectors` reads 15 GB of halfvec.
+        return self.pg.cursor(name) if name else self.pg.cursor()
 
     def commit(self):
         self.pg.commit()

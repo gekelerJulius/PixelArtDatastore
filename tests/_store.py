@@ -1,0 +1,120 @@
+"""A throwaway store for a test that builds its own rows.
+
+`scratch()` was what every one of these used, and Postgres has no
+equivalent: there is one server and one database per session. `scratch()` hands
+back a connection to it with every table empty, which is the same guarantee for
+less time than the DDL took - truncating empty tables is microseconds.
+
+It is a module and not a fixture because half the callers are plain helper
+functions (`_db(...)`, `store(...)`) that tests call directly, and threading a
+fixture through them would be a bigger diff than the thing it tests.
+"""
+import os
+
+import pytest
+
+from pad import pg
+from pad.db import connect
+
+# conftest points PAD_PG here before `pad` is imported, so a module that
+# connects on its own reaches this database and never the live one.
+URL = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
+_built = []
+_open = []
+
+
+def scratch():
+    """An empty store, or skip the test if there is no server to build it in."""
+    import psycopg
+
+    if not _built:
+        try:
+            admin = psycopg.connect("postgresql://juli@/postgres", autocommit=True)
+        except psycopg.OperationalError as e:
+            pytest.skip(f"no postgres to test against: {e}")
+        with admin:
+            if not admin.execute("SELECT 1 FROM pg_database"
+                                 " WHERE datname='pad_test'").fetchone():
+                admin.execute("CREATE DATABASE pad_test")
+        eng = pg.engine(url=URL.replace("postgresql://", "postgresql+psycopg://"))
+        with eng.begin() as c:
+            # vectors=False: an HNSW index over an empty table is build cost
+            # per session and no test measures a plan.
+            pg.create_all(c, vectors=False)
+        eng.dispose()
+        _built.append(True)
+    while _open:
+        try:
+            _open.pop().close()
+        except Exception:
+            pass
+    db = connect(URL)
+    _open.append(db)
+    # ...and anything else still attached. A test that failed part-way through
+    # a write leaves a connection idle in an aborted transaction holding row
+    # locks, and TRUNCATE wants ACCESS EXCLUSIVE, so it waits - forever, on a
+    # holder inside this same process. Under SQLite an abandoned `:memory:`
+    # connection simply vanished with its database. This is a test database
+    # and nothing else may ever be connected to it.
+    db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+               " WHERE datname = current_database() AND pid <> pg_backend_pid()")
+    names = [r[0] for r in db.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname='public'"
+        " AND tablename <> 'alembic_version'")]
+    db.execute(f"TRUNCATE {', '.join(names)} RESTART IDENTITY CASCADE")
+    # ...and the vector tables back to their declared width: a test that wants
+    # 4-d vectors rebuilds them narrow (`vec_table` below) and the next test
+    # must not inherit that.
+    for name, dim in (("emb_image", pg.DIM), ("emb_text", 1024)):
+        vec_table(db, name, dim)
+    db.commit()
+    return db
+
+
+def vec_table(db, name, dim):
+    """The vector table at `dim`. Tests use 4-d vectors; the store uses 1152.
+
+    Under sqlite-vec this was `db.vec_table`, which every caller needed because
+    a vec0 table could not be declared up front - the dimension came from the
+    model. pgvector's is a column type, so the store's tables are in the schema
+    and only a test ever changes their width.
+    """
+    db.execute(f"DROP TABLE IF EXISTS {name} CASCADE")
+    db.execute(f"CREATE TABLE {name} (image_id bigint PRIMARY KEY"
+               f" REFERENCES images(id) ON DELETE CASCADE,"
+               f" v halfvec({dim}) NOT NULL,"
+               f" at timestamptz NOT NULL DEFAULT now())")
+    db.commit()
+
+
+# The NOT NULL columns of a row nothing has measured, so a test that cares
+# about three columns can write three.
+BLANK = dict(sha256="", source="test", added_at="now()", width=8, height=8,
+             pixel_scale=1, n_colors=2, has_alpha=False, alpha_ratio=0.0,
+             format="PNG", bytes=1, phash=0, dhash=0, n_frames=1)
+
+
+def add(db, path, **cols):
+    """One image row, with whatever columns the test cares about. Returns its id."""
+    side = {k: cols.pop(k) for k in ("palette", "true_palette", "meta", "artist_text")
+            if k in cols}
+    row = BLANK | {"path": str(path)} | cols
+    row.setdefault("added_at", None)
+    keys = [k for k in row if k != "added_at"]
+    sql = (f"INSERT INTO images ({','.join(keys)}, added_at)"
+           f" VALUES ({','.join('?' * len(keys))}, now()) RETURNING id")
+    id_ = db.execute(sql, [row[k] for k in keys]).fetchone()[0]
+    if side:
+        names = list(side)
+        db.execute(f"INSERT INTO image_side (image_id, {','.join(names)})"
+                   f" VALUES (?{',?' * len(names)})", [id_, *side.values()])
+    return id_
+
+
+def fact(db, id_, attr, value, source="attrs"):
+    """One `image_facts` row. The facets left `images` in the redesign, so a
+    test that used to set a column now writes one of these."""
+    db.execute("INSERT INTO image_facts (image_id, attr, source, value, at)"
+               " VALUES (?, ?, ?, ?, now())"
+               " ON CONFLICT (image_id, attr, source) DO UPDATE"
+               " SET value = EXCLUDED.value", (id_, attr, source, value))

@@ -4,6 +4,8 @@ No live model — `ask` is the seam. What is worth pinning here is the three
 things that are not the happy path: a short title must not cost a call, NONE
 must become "" rather than the word NONE, and "" must not read as "not done".
 """
+
+from _store import scratch
 import json
 
 import pytest
@@ -16,7 +18,7 @@ LONG = ("Been grinding on my roguelike for eight months, solo dev, and the comba
 
 
 def store(meta):
-    db = connect(":memory:")
+    db = scratch()
     db.execute(
         "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
         " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
@@ -81,34 +83,6 @@ def test_source_text_prefers_the_focused_words(monkeypatch):
     assert attrs.source_text(None) == attrs.NOTHING
 
 
-def test_run_writes_every_facet_it_declares(monkeypatch):
-    """The JSON schema and the UPDATE must not drift apart.
-
-    They are edited in different places for the same reason (a new conditioning
-    field), and a mismatch is a KeyError that only shows up once a live model
-    has answered - hours into a pass, on a stage that costs 4.6s an image.
-    """
-    db = store({"title": "A goblin"})
-    db.execute("INSERT INTO captions VALUES (1,'florence2','A green goblin.',0)")
-    db.commit()
-    answer = {k: ([] if v.get("type") == "array" else
-                  (v["enum"][-1] if "enum" in v else "x"))
-              for k, v in attrs.SCHEMA["properties"].items()}
-    monkeypatch.setattr(attrs, "ask", lambda *a, **k: answer)
-    monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
-    # facets=True is the path this guards; the pipeline runs facets=False now
-    # (attrs.FIELDS_CAPTION), but --facets still has to write every column it
-    # declares or the drift is a KeyError hours into a pass.
-    out = [f for _, f, err in attrs.run(db, facets=True) if err is None]
-    assert len(out) == 1
-    row = db.execute("SELECT style, medium, perspective, time_of_day, setting,"
-                     " mood, objects, characters, items, scenery FROM images"
-                     " WHERE id=1").fetchone()
-    assert all(v is not None for v in row)
-    assert db.execute("SELECT text FROM captions WHERE model='merged'"
-                      ).fetchone()[0] == "x"
-
-
 def test_the_caption_run_writes_a_caption_and_leaves_the_facet_columns_alone(
         monkeypatch):
     """The default since 2026-09-06. The ten fields are paused, not deleted:
@@ -129,24 +103,12 @@ def test_the_caption_run_writes_a_caption_and_leaves_the_facet_columns_alone(
     assert not [f for _, f, err in attrs.run(db) if err is None]
 
 
-def test_every_enum_can_say_nothing():
-    """Constrained decoding forces a value, so each list needs an escape hatch.
-
-    Without one a sword sprite on a black background acquires a time of day.
-    """
-    for field in ("medium", "perspective", "time_of_day", "setting"):
-        vals = attrs.SCHEMA["properties"][field]["enum"]
-        assert any(v in ("unclear", "not applicable",
-                         "no setting - isolated subject", "flat/no perspective")
-                   for v in vals), field
-
-
 def test_focus_asks_once_per_distinct_text(monkeypatch, tmp_path):
     """The pack post that names 58k assets must cost one call, not 58k."""
     import sqlite3
     from pad import attrs
 
-    db = sqlite3.connect(":memory:")
+    db = sqlite3.scratch()
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, meta TEXT,"
                " artist_text TEXT)")
@@ -232,3 +194,9 @@ def test_raw_text_keeps_each_value_once():
     # a genuinely different description still survives
     meta2 = json.dumps({"title": "Nature deer", "description": "A stag in a forest"})
     assert attrs.raw_text(meta2).count("\n") == 1
+
+
+# Two tests of the facet half were here: that `run` writes every facet it
+# declares, and that every enum can answer "not applicable". That half is
+# deleted (redesign § 8) - it had answered 1,991 rows of 6,716,808, and
+# `time_of_day` was "not applicable" on 98% of them. The prompt is in git.

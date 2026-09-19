@@ -1,4 +1,5 @@
 """Grounding scores. Offline: the text tower is stubbed, the geometry is not."""
+from _store import scratch, vec_table
 import numpy as np
 import pytest
 
@@ -22,8 +23,8 @@ def test_tagger_keeps_its_whole_list():
 # and skips it without a live corpus. This one is in-memory and offline.
 @pytest.fixture
 def mem(monkeypatch):
-    d = dbmod.connect(":memory:")
-    dbmod.vec_table(d, "emb_image", 4)
+    d = scratch()
+    vec_table(d, "emb_image", 4)
     d.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
               " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
               " bytes, phash, dhash, artist_text) VALUES"

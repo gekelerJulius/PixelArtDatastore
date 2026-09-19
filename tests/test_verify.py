@@ -5,6 +5,7 @@ reading: a scorer that is silent on most rows and a scorer that is wrong on
 them both land at AUC 0.5, and telling them apart is the only reason `decided`
 exists.
 """
+from _store import scratch, vec_table
 import numpy as np
 
 from pad import verify
@@ -66,17 +67,14 @@ def test_the_neighbour_scorer_reads_the_neighbours_tags_not_its_own():
     """Entry 26. Image 1's tag row must never reach its own score, or the true
     word wins by construction the way `family` would."""
     import numpy as np
-    from pad.db import connect, vec_table
 
-    db = connect(":memory:")
+    db = scratch()
     vec_table(db, "emb_image", 4)
     # 2 and 3 sit on top of 1; 4 is orthogonal and stays below neighbors.FLOOR
     for i, v, tag in ((1, [1, 0, 0, 0], "a red sword"), (2, [1, 0, 0, 0], "a tree"),
                       (3, [.9, .44, 0, 0], "a tree"), (4, [0, 0, 0, 1], "a tree")):
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash) VALUES (?,?,'x',0,8,8,1,2,'[]',0,0,'png',1,0,0)",
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), 8, 8, 1, 2, false, 0, 'png', 1, 0, 0)",
             (i, f"/{i}.png"))
         u = np.array(v, np.float32)
         db.execute("INSERT INTO emb_image VALUES (?,?)",

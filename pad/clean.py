@@ -189,7 +189,7 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         "native_w": small.shape[1], "native_h": small.shape[0],
         "scale": k, "true_colors": len(colors),
         "true_palette": json.dumps([f"#{c:08x}" for c in colors[:32].tolist()]),
-        "was_lossy": int(lossy), "merge_dist": round(merge_dist, 1),
+        "was_lossy": bool(lossy), "merge_dist": round(merge_dist, 1),
         # nothing happened: no palette rebuild, no grid to collapse, no cap. The
         # derived PNG would be a re-encode of the file we already have, and
         # 2.66M of them were 327 GB of the store's 1.34 TB - 71% of derived/.
@@ -281,9 +281,9 @@ def run(db, limit=None, where="1", root=None, redo=False):
         db.execute(f"UPDATE images SET clean_path=NULL WHERE ({where})")
         db.commit()
     rows = db.execute(
-        f"SELECT id, path, native_w FROM images WHERE ({where})"
+        f"SELECT id, path, native_w FROM images i WHERE ({where})"
         f" AND {pg.pending('clean')}"
-        f" ORDER BY {dupes.last('images.id')}"
+        f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

@@ -26,7 +26,7 @@ def test_only_the_recomputable_ones_move(tmp):
 
     # ...and the documented one-liner puts them back
     d.execute("ATTACH DATABASE ? AS bak", (out,))
-    d.execute("INSERT OR IGNORE INTO captions SELECT * FROM bak.captions")
+    d.execute("INSERT INTO captions SELECT * FROM bak.captions")
     d.commit()
     assert d.execute("SELECT count(*) FROM captions").fetchone()[0] == 12
     print("  4 of 12 captions retired and restored; gt-* and dataset never moved")

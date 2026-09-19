@@ -163,7 +163,9 @@ def extract(path, data=None) -> dict:
         "pixel_scale": pixel_scale(a),
         "n_colors": len(colors),
         "palette": json.dumps([f"#{c >> 8:06x}{c & 0xFF:02x}" for c in top.tolist()]),
-        "has_alpha": int((alpha < 255).any()),
+        # a bool, not the 0/1 it was: the column is BOOLEAN now and psycopg
+        # does not coerce a smallint into one
+        "has_alpha": bool((alpha < 255).any()),
         "alpha_ratio": float((alpha == 0).mean()),
         "format": fmt or "",
         "bytes": len(data),

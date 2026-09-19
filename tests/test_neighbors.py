@@ -1,14 +1,15 @@
 """The quorum rule: what several artists agree on, never what one of them said."""
+from _store import scratch, vec_table
 import numpy as np
 import pytest
 
 from pad import neighbors
-from pad.db import connect, vec_table
+from pad.db import connect
 
 
 @pytest.fixture
 def mem():
-    db = connect(":memory:")
+    db = scratch()
     vec_table(db, "emb_image", 4)
     # 1 and 2 point the same way, 3 nearly so, 4 the other way entirely
     vecs = {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [.9, .44, 0, 0], 4: [0, 0, 0, 1]}

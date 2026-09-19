@@ -4,6 +4,8 @@ Every image here is built in the test: what is being checked is that a palette
 bijection cannot move `shape_sha` and that anything else can, which is a
 property of the encoding rather than of any particular corpus.
 """
+
+from _store import add, fact, scratch
 import numpy as np
 import pytest
 from PIL import Image
@@ -73,15 +75,12 @@ def test_a_different_canvas_is_its_own_answer(draw, tmp_path):
 def test_fill_is_resumable_and_a_broken_file_leaves_the_pending_set(draw, tmp_path):
     """A row that can never be computed has to leave the pending set, or the
     cheapest stage with work never finishes and starves everything below it."""
-    db = connect(":memory:")
+    db = scratch()
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"not a png")
     for i, p in enumerate((draw("a"), draw("b", PAL[[1, 0, 3, 2]]), str(bad)), 1):
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash, clean_path) VALUES"
-            " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?)", (i, p, p))
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path) VALUES (?, ?, 'x', now(), 16, 16, 1, 4, false, 0, 'PNG', 1, 0, 0, ?)", (i, p, p))
     db.commit()
     assert len(variants.fill(db, limit=1)) == 1
     assert len(variants.fill(db)) == 2
@@ -90,11 +89,11 @@ def test_fill_is_resumable_and_a_broken_file_leaves_the_pending_set(draw, tmp_pa
 
     got = variants.group(db)
     assert got["variant"] == 1 and got["copy"] == 0
-    fam = db.execute("SELECT variant_id, count(*) FROM images"
-                     " WHERE variant_id IS NOT NULL GROUP BY 1").fetchall()
+    fam = db.execute("SELECT group_id, count(*) FROM membership"
+                     " GROUP BY 1").fetchall()
     assert [tuple(r) for r in fam] == [(fam[0][0], 2)], "the recolour pair, and only it"
     # the unreadable row carries "" and must not join a family with the others
-    assert db.execute("SELECT variant_id FROM images WHERE id=3").fetchone()[0] is None
+    assert not db.execute("SELECT 1 FROM membership WHERE image_id=3").fetchone()
 
 
 def test_an_integer_upscale_is_still_the_same_drawing(draw, tmp_path):
@@ -122,39 +121,27 @@ def test_the_audit_and_the_selective_restore_agree_on_a_class(draw, tmp_path):
     bringing back a recolour is the point, bringing back a true copy is not."""
     from pad import ingest, variants as v
 
-    db = connect(":memory:")
+    db = scratch()
     keeper, rec, cop = draw("keep"), draw("rec", PAL[[1, 0, 3, 2]]), draw("cop")
-    db.execute(
-        "INSERT INTO images (id, path, sha256, added_at, width, height,"
-        " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-        " bytes, phash, dhash) VALUES (7,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0)",
-        (keeper,))
-    for p in (rec, cop):
-        ingest._reject(db, p, "duplicate of 7", "s", None)
+    add(db, keeper, id=7, width=16, height=16, n_colors=4)
+    # the retirement is a state plus the edge that says what it was retired
+    # against - the edge is what the audit joins, and it is keyed by id now.
+    for id_, p in ((8, rec), (9, cop)):
+        add(db, p, id=id_, width=16, height=16, n_colors=4,
+            state="rejected", reason="duplicate of 7")
+        db.execute("INSERT INTO dupe_edges (a_id, b_id, origin, at)"
+                   " VALUES (?, 7, 'apply', now())", (id_,))
     db.commit()
 
     assert v.audit(db) == 2
-    got = dict(db.execute("SELECT path, relation FROM rejects"))
-    assert got[rec] == "recolour" and got[cop] == "copy"
+    got = dict(db.execute("SELECT a_id, relation FROM dupe_edges"))
+    assert got[8] == "recolour" and got[9] == "copy"
     assert v.audit(db) == 0, "an audited row must leave the pending set"
 
     back = [p for p, id_ in ingest.restore(db, "duplicate%", "recolour")]
     assert back == [rec], "only the class asked for"
-    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 1
-
-
-def test_a_retirement_whose_keeper_is_gone_is_counted_not_guessed(draw):
-    """17% of this corpus's retirements point at a keeper that was itself
-    retired later. There is nothing left to compare them with, and reporting
-    them as 'not audited yet' would say the pass is unfinished forever."""
-    from pad import ingest, variants as v
-
-    db = connect(":memory:")
-    ingest._reject(db, draw("orphan"), "duplicate of 999", "s", None)
-    db.commit()
-    assert v.audit(db) == 0
-    assert dict(v.audit_summary(db))[
-        "unauditable: the keeper was itself retired"] == 1
+    assert db.execute("SELECT count(*) FROM images WHERE state <> 'live'"
+                      ).fetchone()[0] == 1
 
 
 def test_a_flat_colour_has_no_shape_and_forms_no_family(tmp_path):
@@ -173,26 +160,29 @@ def test_a_flat_colour_has_no_shape_and_forms_no_family(tmp_path):
     assert v.signature(red)[1] == "" and v.signature(blue)[1] == ""
     assert v.signature(red)[0] != v.signature(blue)[0], "still different pixels"
 
-    db = connect(":memory:")
+    db = scratch()
     for i, p in enumerate((red, blue), 1):
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash, clean_path, true_colors) VALUES"
-            " (?,?,'x',0,8,8,1,1,'[]',0,0,'PNG',1,0,0,?,1)", (i, p, p))
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path, true_colors) VALUES (?, ?, 'x', now(), 8, 8, 1, 1, false, 0, 'PNG', 1, 0, 0, ?, 1)", (i, p, p))
     db.commit()
     variants.fill(db)
     assert variants.group(db)["variant"] == 0
 
 
+# The ten facet names, which are `image_facts` rows with source='attrs' now
+# and were columns on `images` (redesign § 8). `image_facets` pivots them back.
+FACETS = ("style", "medium", "perspective", "time_of_day", "setting", "mood",
+          "objects", "characters", "items", "scenery")
+
+
 def _img(db, id_, path, **kw):
-    cols = dict(id=id_, path=path, sha256="x", added_at=0, width=16, height=16,
-                pixel_scale=1, n_colors=4, palette="[]", has_alpha=0,
-                alpha_ratio=0, format="PNG", bytes=1, phash=0, dhash=0,
-                clean_path=path, true_colors=4)
-    cols.update(kw)
-    db.execute(f"INSERT INTO images ({','.join(cols)}) VALUES"
-               f" ({','.join('?' * len(cols))})", list(cols.values()))
+    facets = {k: kw.pop(k) for k in list(kw) if k in FACETS}
+    add(db, path, id=id_, width=16, height=16, n_colors=4,
+        clean_path=path, true_colors=4, **kw)
+    for attr, value in facets.items():
+        db.execute(
+            "INSERT INTO image_facts (image_id, attr, source, value, at)"
+            " VALUES (?, ?, 'attrs', ?, now())", (id_, attr, value))
 
 
 def test_facets_are_inherited_through_the_view_and_never_copied(draw):
@@ -202,7 +192,7 @@ def test_facets_are_inherited_through_the_view_and_never_copied(draw):
     sibling did" indistinguishable, which is what makes a re-run untargetable
     and a family split silently wrong.
     """
-    db = connect(":memory:")
+    db = scratch()
     a, b = draw("a"), draw("b", PAL[[1, 0, 3, 2]])
     _img(db, 1, a, artist_text="a goblin", style="8-bit sprite", medium="pixel art",
          objects='["goblin"]', time_of_day="night", mood="grim")
@@ -219,16 +209,17 @@ def test_facets_are_inherited_through_the_view_and_never_copied(draw):
     assert got["style"] == "8-bit sprite", "a palette cannot change the style"
     assert got["time_of_day"] is None, "...but it is exactly what it can change"
     # and the member's own row is untouched, so the two stay distinguishable
-    assert db.execute("SELECT style FROM images WHERE id=2").fetchone()[0] is None
+    assert not db.execute("SELECT 1 FROM image_facts WHERE image_id=2"
+                          " AND attr='style'").fetchone()
     assert db.execute(
-        "SELECT inherited FROM image_facets WHERE image_id=2").fetchone()[0] == 1
+        "SELECT inherited FROM image_facets WHERE image_id=2").fetchone()[0]
     # the inherited style is findable through the tag surface too
-    assert db.execute("SELECT count(*) FROM image_tags WHERE image_id=2"
+    assert db.execute("SELECT count(*) FROM content_tags WHERE image_id=2"
                       " AND kind='style'").fetchone()[0] == 1
 
 
 def test_a_copy_inherits_everything_a_recolour_does_not(draw):
-    db = connect(":memory:")
+    db = scratch()
     a, b = draw("a"), draw("a2")          # identical pixels
     _img(db, 1, a, style="s", time_of_day="night", mood="grim", setting="forest")
     _img(db, 2, b)
@@ -242,15 +233,16 @@ def test_a_copy_inherits_everything_a_recolour_does_not(draw):
 
 def test_a_member_is_not_pending_for_attrs(draw):
     """The compute saving, as a clause over the columns the stage writes."""
-    db = connect(":memory:")
+    db = scratch()
     _img(db, 1, draw("a"))
     _img(db, 2, draw("b", PAL[[1, 0, 3, 2]]))
     for i in (1, 2):
-        db.execute("INSERT INTO captions VALUES (?,'florence2','a thing',0)", (i,))
+        db.execute("INSERT INTO captions VALUES (?,'florence2','a thing',now())", (i,))
     db.commit()
     variants.fill(db)
     variants.group(db)
-    sql = ("SELECT id FROM images i WHERE style IS NULL AND EXISTS"
+    sql = ("SELECT id FROM images i WHERE NOT EXISTS (SELECT 1 FROM image_facts f"
+           "  WHERE f.image_id = i.id AND f.attr = 'style') AND EXISTS"
            " (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
            + variants.not_inherited())
     assert [r[0] for r in db.execute(sql)] == [1], "the rep only"
@@ -289,14 +281,11 @@ def test_attach_finds_the_family_a_row_arrives_into(draw, tmp_path):
     and what it has to preserve is `not_inherited`: exactly one member of a
     family is ever offered to the expensive stage.
     """
-    db = connect(":memory:")
+    db = scratch()
 
     def add(id_, path):
         db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash, clean_path) VALUES"
-            " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?)", (id_, path, path))
+            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path) VALUES (?, ?, 'x', now(), 16, 16, 1, 4, false, 0, 'PNG', 1, 0, 0, ?)", (id_, path, path))
         db.commit()
         return variants.attach(db, variants.fill(db))
 
@@ -305,7 +294,7 @@ def test_attach_finds_the_family_a_row_arrives_into(draw, tmp_path):
     assert add(1, draw("a")) == 0, "one image is not a family"
     assert add(2, draw("b", PAL[[2, 3, 0, 1]])) == 1, "a recolour of #1"
     assert add(3, draw("c", PAL[[1, 0, 3, 2]])) == 1, "joins the family that exists"
-    assert db.execute("SELECT size FROM groups").fetchone()[0] == 3
+    assert db.execute("SELECT count(*) FROM membership").fetchone()[0] == 3
     assert db.execute(pending).fetchone()[0] == 1, "one member, not three"
 
     # the rep does not move when a member arrives: it has already been answered
@@ -330,15 +319,13 @@ def test_a_family_elects_the_member_that_has_already_been_answered(draw):
     facets a second time - which is the whole thing this mechanism exists to
     stop.
     """
-    db = connect(":memory:")
+    db = scratch()
     for i, (path, style) in enumerate(
             ((draw("keeper"), "16-bit"), (draw("back", PAL[[1, 0, 3, 2]]), None)), 1):
-        db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash, clean_path, style, artist_text) VALUES"
-            " (?,?,'x',0,16,16,1,4,'[]',0,0,'PNG',1,0,0,?,?,'a cat')",
-            (i, path, path, style))
+        add(db, path, id=i, width=16, height=16, n_colors=4, clean_path=path,
+            artist_text="a cat")
+        if style:
+            fact(db, i, "style", style)
     db.commit()
     variants.attach(db, variants.fill(db))
     assert db.execute("SELECT rep FROM groups").fetchone()[0] == 1
@@ -349,7 +336,7 @@ def test_a_family_elects_the_member_that_has_already_been_answered(draw):
 def test_member_is_not_the_negation_of_not_inherited(draw):
     """Entry 17's /label queue asks for family members only, and an unsigned
     row is not one: it has no family *yet*. `NOT not_inherited()` returns it."""
-    db = connect(":memory:")
+    db = scratch()
     _img(db, 1, draw("a"))
     _img(db, 2, draw("b", PAL[[1, 0, 3, 2]]))
     _img(db, 3, draw("c"))            # left unsigned below
@@ -364,3 +351,9 @@ def test_member_is_not_the_negation_of_not_inherited(draw):
         "SELECT id FROM images i WHERE NOT " + variants.not_inherited())]
     assert members == [2]
     assert 3 in loose and 3 not in members
+
+
+# `test_a_retirement_whose_keeper_is_gone_is_counted_not_guessed` was here:
+# `audit_summary` had to report those apart, because a keeper that had itself
+# been retired left its edge unjoinable and the retirement unauditable. Its row
+# is still there now, so the case does not exist - see `variants.audit`.

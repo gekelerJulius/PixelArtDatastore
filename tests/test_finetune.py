@@ -1,4 +1,6 @@
 """Training-pair selection. Offline: no model, no store, only the filter."""
+
+from _store import scratch
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ from pad import db as dbmod, finetune
 
 @pytest.fixture
 def mem(tmp_path, monkeypatch):
-    d = dbmod.connect(":memory:")
+    d = scratch()
     for i in range(1, 6):
         d.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio,"

@@ -4,6 +4,7 @@ A trickle into a cheap stage must not preempt a large backlog in an expensive
 one — that is what pinned the real pipeline to `clean` for 387 of 400
 consecutive chunks while 289k images waited to be embedded.
 """
+from _store import add, scratch, vec_table
 import pytest
 
 from pad import attrs
@@ -13,7 +14,7 @@ from pad.pipeline import CPU, GPU, MIN_BATCH, _at_least, _count, step
 
 CHEAP_SQL = "SELECT id FROM images WHERE clean_path IS NULL"
 DEAR_SQL = ("SELECT id FROM images i WHERE NOT EXISTS"
-            " (SELECT 1 FROM stats s WHERE s.image_id = i.id)")
+            " (SELECT 1 FROM image_stats s WHERE s.image_id = i.id)")
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def sched(monkeypatch):
     Returning a full `n` unconditionally is what would hide a stale `_has_work`
     entry, so the fake has to be honest about running dry.
     """
-    d = dbmod.connect(":memory:")
+    d = scratch()
     seen = []
 
     def runner(name, sql):
@@ -43,9 +44,7 @@ def sched(monkeypatch):
     def add(n, cleaned):
         for i in range(n):
             d.execute(
-                "INSERT INTO images (path, sha256, added_at, width, height, pixel_scale,"
-                " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
-                " clean_path) VALUES (?,'x',0,8,8,1,2,'[]',0,0.0,'PNG',1,0,0,?)",
+                "INSERT INTO images (path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path) VALUES (?, 'x', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0, ?)",
                 (f"/{len(seen)}-{i}-{cleaned}-{d.total_changes}", "/c" if cleaned else None))
         d.commit()
 
@@ -76,7 +75,7 @@ def test_a_stage_that_pends_but_runs_nothing_does_not_starve_the_ones_below(sche
     stages[0] = ("cheap", CPU, CHEAP_SQL, lambda db, n: 0)   # ...its runner disagrees
     assert step(d, chunk=256, skip_if_busy=False) == ("dear", 256), seen
 
-    d.execute("INSERT INTO stats (image_id) SELECT id FROM images")
+    d.execute("INSERT INTO image_stats (image_id) SELECT id FROM images")
     d.commit()
     pipeline._has_work.clear()
     pipeline._empty.clear()
@@ -123,7 +122,7 @@ def test_tail_drains_to_idle(sched):
     add(MIN_BATCH, cleaned=False)                   # "cheap" is now worth starting
     pipeline._empty.clear()                         # ...as EMPTY_TTL does: "cheap"
     step(d, chunk=256, skip_if_busy=False)          # answered short on the step above
-    d.execute("INSERT INTO stats (image_id) SELECT id FROM images")   # dear: done
+    d.execute("INSERT INTO image_stats (image_id) SELECT id FROM images")   # dear: done
     d.commit()
     step(d, chunk=256, skip_if_busy=False)
     d.execute("UPDATE images SET clean_path='/c'")  # nothing left at all
@@ -148,7 +147,7 @@ def test_a_lane_only_runs_its_own_stages(sched):
 def test_every_stage_query_is_valid_sql():
     """The real STAGES list, not a fake: a typo in a pending-work query would
     otherwise only surface when that stage's turn came, hours in."""
-    d = dbmod.connect(":memory:")
+    d = scratch()
     pipeline.pending(d)          # creates the vec0 tables the queries reference
     for name, lane, sql, _ in pipeline.STAGES:
         assert lane in pipeline.LANES, name
@@ -285,8 +284,8 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     claimed to wait for one. A stage scheduled on one set and working another is
     not resumable, it is just busy.
     """
-    d = dbmod.connect(":memory:")
-    dbmod.vec_table(d, "emb_image", 4)
+    d = scratch()
+    vec_table(d, "emb_image", 4)
     sql = dict((name, s) for name, _, s, _ in pipeline.STAGES)
     assert pipeline.SPLIT_READY in sql["split"]
     assert pipeline.FOCUS_READY in sql["artist-focus"]
@@ -338,7 +337,7 @@ def test_every_runner_works_suspected_duplicates_last():
                and not (f.__module__ == "pad.dupes" and "{last()}" in src)]
     assert not missing, missing
     # ...and it is still SQL once interpolated into the stage queries it orders
-    d = dbmod.connect(":memory:")
+    d = scratch()
     from pad import dupes
     d.execute(f"SELECT id FROM images i ORDER BY {dupes.last()}").fetchall()
 
@@ -348,11 +347,9 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     image back on its own, and a person's answer outranking both models."""
     from pad import dupes, medium, suspects
 
-    d = dbmod.connect(":memory:")
+    d = scratch()
     for i in range(1, 7):
-        d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height,"
-                  " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash,"
-                  " dhash) VALUES (?, ?, ?, 't', 0, 8, 8, 1, 2, '[]', 0, 0.0, 'PNG', 1, 0, 0)",
+        d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, ?, 't', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0)",
                   (i, f"/x/{i}.png", str(i)))
     probes = {1: (0.9, "train", "clear"),      # passes
               2: (0.01, "train", "clear"),     # medium holds it
@@ -361,10 +358,10 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
               5: (0.01, "kept", "clear"),      # a person said pixel art
               6: (0.9, "unscored", "suspect")}  # a suspected duplicate
     for i, (p, tier, arr) in probes.items():
-        d.execute("INSERT INTO image_probes VALUES (?, ?, 'v', ?, 's', 0)", (i, medium.PIX, p))
-        d.execute("INSERT INTO image_probes VALUES (?, ?, ?, 0, 's', 0)", (i, suspects.TIER, tier))
+        d.execute("INSERT INTO image_facts VALUES (?, ?, 'v', ?, 's', 0)", (i, medium.PIX, p))
+        d.execute("INSERT INTO image_facts VALUES (?, ?, ?, 0, 's', 0)", (i, suspects.TIER, tier))
         if arr:
-            d.execute("INSERT INTO image_probes VALUES (?, ?, ?, 0, 's', 0)", (i, dupes.ARRIVAL, arr))
+            d.execute("INSERT INTO image_facts VALUES (?, ?, ?, 0, 's', 0)", (i, dupes.ARRIVAL, arr))
     d.execute("UPDATE images SET human_medium = 'pixel art' WHERE id = 5")
     d.execute("INSERT INTO dupe_edges VALUES ('/x/6.png', 1, '/x/1.png', NULL, 0.999, 'arrival', 0)")
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]

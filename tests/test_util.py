@@ -1,3 +1,5 @@
+
+from _store import scratch
 import io
 import sqlite3
 import urllib.error
@@ -47,94 +49,12 @@ def test_urlopen_retry_does_not_retry_other_errors(monkeypatch):
         util.urlopen_retry("req")
 
 
-def test_commit_retry_survives_a_locked_db(monkeypatch):
-    """A concurrent migration holds the exclusive lock past busy_timeout; the
-    write is retried rather than killing hours of a resumable pass."""
-    import sqlite3
-
-    from pad import db as dbmod
-
-    monkeypatch.setattr(dbmod.time, "sleep", lambda s: None)
-    conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE t (x)")
-    tries = []
-
-    def write():
-        tries.append(1)
-        if len(tries) < 3:
-            raise sqlite3.OperationalError("database is locked")
-        conn.execute("INSERT INTO t VALUES (1)")
-
-    dbmod.commit_retry(conn, write)
-    assert len(tries) == 3
-    assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == 1
-
-
-def test_commit_retry_gives_up(monkeypatch):
-    import sqlite3
-
-    from pad import db as dbmod
-
-    monkeypatch.setattr(dbmod.time, "sleep", lambda s: None)
-    conn = sqlite3.connect(":memory:")
-
-    def write():
-        raise sqlite3.OperationalError("database is locked")
-
-    with pytest.raises(sqlite3.OperationalError):
-        dbmod.commit_retry(conn, write)
-
-
-def test_a_stale_store_is_refused_not_migrated(tmp_path):
-    """connect() builds a new file but never rebuilds an old one behind your back.
-
-    The regression this guards is the one that killed two caption passes: the
-    DDL is a write, so migrating inside connect() meant any process starting
-    after an edit to db.py took the lock away from whatever was running.
-    """
-    from pad import db as dbmod
-
-    path = tmp_path / "s.db"
-    dbmod.connect(path).close()                     # fresh: built, no complaint
-    dbmod._schema_done.discard(path)                # a *different* process now
-    with sqlite3.connect(path) as raw:
-        raw.execute("PRAGMA user_version=1")        # ...and db.py has moved on
-    with pytest.raises(dbmod.StaleSchema):
-        dbmod.connect(path)
-    dbmod.connect(path, migrate=True).close()       # `pad migrate` is the way up
-    dbmod._schema_done.discard(path)
-    dbmod.connect(path).close()
-
-
-def test_captions_spool_survives_a_locked_store(tmp_path):
-    """The captioner keeps working while another stage holds the write lock.
-
-    An image is ~1.2s of card and `pad variants` holds the lock for minutes, so
-    the pass must not sleep through that. Spooled rows also count as done, or a
-    restart would caption them a second time.
-    """
-    from pad import caption, db as dbmod
-
-    path = tmp_path / "c.db"
-    store = dbmod.connect(path)
-    store.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
-                  " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-                  " bytes, phash, dhash) VALUES"
-                  " (1,'a.png','x',0,8,8,1,2,'[]',0,0,'png',1,0,0)")
-    store.commit()
-    drain = caption.spool(store)
-
-    other = sqlite3.connect(path)          # somebody else is mid-transaction
-    other.execute("BEGIN IMMEDIATE")
-
-    store.execute("INSERT INTO spool.captions VALUES (1, 'm', 'hello', 0.0)")
-    store.commit()
-    drain()                                 # best-effort: gives up, keeps them
-    assert store.execute("SELECT count(*) FROM captions").fetchone()[0] == 0
-    assert store.execute("SELECT count(*) FROM spool.captions").fetchone()[0] == 1
-    assert not list(caption.run(store, "m", where="1"))   # already captioned
-
-    other.rollback()
-    drain()
-    assert store.execute("SELECT text FROM captions").fetchone()[0] == "hello"
-    assert store.execute("SELECT count(*) FROM spool.captions").fetchone()[0] == 0
+# Four tests were here and all four were about SQLite's one-writer file lock:
+# `commit_retry` survives a locked db and gives up on one, a stale store is
+# refused rather than migrated, and the caption spool survives a locked store.
+#
+# Postgres has readers and writers that do not block each other, so "a locked
+# store" is not a state a test can construct. `commit_retry` now absorbs a
+# deadlock between two lanes updating the same rows - a ten-line retry loop
+# with its ceiling in its own docstring - and `StaleSchema`, `pad migrate`'s
+# DDL and the spool are all deleted.

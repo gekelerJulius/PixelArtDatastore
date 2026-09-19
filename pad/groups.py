@@ -526,7 +526,7 @@ def run(db, limit=None, where="1", redo=False):
     rows = db.execute(
         "SELECT id, path, clean_path, source, license FROM images"
         f" WHERE {todo} AND clean_path IS NOT NULL AND ({where})"
-        f" ORDER BY {dupes.last('images.id')}"
+        f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     for row in rows:
         try:

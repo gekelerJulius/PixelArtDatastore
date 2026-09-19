@@ -17,12 +17,20 @@ substitutes for 40 real ones. Those take `db` or `rows`, which marks them
 """
 import os
 
+# **Before pad is imported.** `pg.URL` is read from the environment once, at
+# import, and a module that calls `db.connect()` with no url gets it - so
+# without this an offline test reaches the *live* store. Two ways that bites:
+# a `variants.group` or an `outliers.scores` in a test runs over 6.6M rows and
+# looks like a hang (it did), and a test that writes would write there. It
+# could not happen under SQLite, where the default was a file path that no
+# test's `:memory:` connection shared.
+SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
+os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
+
 import pytest
 
 from pad import pg
 from pad.db import connect
-
-SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
 
 
 @pytest.fixture

@@ -7,6 +7,7 @@ sources wrote the same words) and that undo leaves nothing behind — an
 irreversible label is worse than a missing one, since the whole point of the
 tool is a ruler nobody has to re-litigate.
 """
+from _store import add
 import inspect
 import pytest
 
@@ -47,10 +48,10 @@ def test_a_reask_rides_in_the_suspects_deck_and_never_retires(store):
     """`suspects.draw_reask` deals an old keep again under its own model. The
     suspects deck serves it among fresh cards, flagged so the page saves it as
     the again deck does: a reject there is a second answer, not a retirement."""
-    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', '{}', 1, 'siglip2', 0)")
-    store.execute("INSERT INTO image_probes VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
+    store.execute("INSERT INTO image_facts VALUES (1, 'reject_suspect', '{}', 1, 'siglip2', 0)")
+    store.execute("INSERT INTO image_facts VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
     store.execute("INSERT INTO verdicts VALUES (2, 'reject_suspect', 1, 0)")
-    store.execute("INSERT INTO image_probes VALUES"
+    store.execute("INSERT INTO image_facts VALUES"
                   " (2, 'reject_suspect:again', '{\"stratum\": \"again:keep\"}', 0.5, 'siglip2', 0)")
     store.commit()
     items = {it["id"]: it for it in browse.label_items(9, mode="suspects")}
@@ -68,12 +69,12 @@ def test_a_reject_bands_keeps_are_asked_again_first(store):
     import numpy as np
     from pad import suspects
     for i, s, at in ((1, "v1:train", 0), (2, "v1:rband:400", 5), (3, "v1:random", 1)):
-        store.execute("INSERT INTO image_probes VALUES (?, 'reject_suspect', ?, 0, 'siglip2', 0)",
+        store.execute("INSERT INTO image_facts VALUES (?, 'reject_suspect', ?, 0, 'siglip2', 0)",
                       (i, f'{{"stratum": "{s}"}}'))
         store.execute("INSERT INTO verdicts VALUES (?, 'reject_suspect', 1, ?)", (i, at))
     store.commit()
     assert suspects.draw_reask(store, 2, 10, np.random.default_rng(0)) == 2
-    got = dict(store.execute("SELECT image_id, json_extract(value, '$.stratum') FROM image_probes"
+    got = dict(store.execute("SELECT image_id, json_extract(value, '$.stratum') FROM image_facts"
                              " WHERE attr = 'reject_suspect:again'").fetchall())
     assert got == {2: "again:rband", 1: "again:keep"}
 
@@ -182,7 +183,7 @@ def test_the_notpix_queue_writes_one_verdict_and_only_one(store):
     `bench.verdicts` reports. `enter` here means "yes, this is pixel art".
     """
     from pad import notpix
-    store.execute("INSERT INTO stats(image_id, notpix) VALUES (1, 0.31), (2, -0.20)")
+    store.execute("INSERT INTO image_stats(image_id, notpix) VALUES (1, 0.31), (2, -0.20)")
     store.commit()
     browse.label_queue.cache_clear()
 
@@ -285,7 +286,7 @@ def test_the_facet_deck_spreads_over_its_axes(store):
             f" bytes, phash, dhash, clean_path, shape_sha) VALUES ({i},"
             f" '/y/{i}.png', 'h', 'src{i % 2}', 0, 32, 32, 1, 8, '[]', 0, 0,"
             f" 'PNG', 1, 0, 0, '/y/{i}.png', 's{i}')")
-    store.executemany("INSERT OR REPLACE INTO stats(image_id, notpix, dither, aa)"
+    store.executemany("INSERT INTO image_stats(image_id, notpix, dither, aa)"
                       " VALUES (?, -0.1, ?, ?)",
                       [(i, 0.01 * i, 0.02 * i) for i, in
                        store.execute("SELECT id FROM images")])
@@ -302,7 +303,7 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     retires; and undoing one restores the file under a new id with its rank."""
     from pad import ingest, notpix
 
-    store.executemany("INSERT INTO image_probes VALUES (?, 'reject_like', ?, ?, 'siglip2', 0)",
+    store.executemany("INSERT INTO image_facts VALUES (?, 'reject_like', ?, ?, 'siglip2', 0)",
                       [(1, "/rej/a.png", 0.91), (2, "/rej/b.png", 0.97), (3, "/rej/a.png", 0.80)])
     store.commit()
     browse.label_queue.cache_clear()
@@ -323,14 +324,11 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     def restore(db, like, path=None, copies=False):
         assert path == "/x/2.png" and copies, "undo brings the byte copies back too"
         # what ingest.add would leave: the same file, a new id, nothing derived
-        db.execute("INSERT INTO images(id, path, sha256, source, added_at, width, height,"
-                   " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-                   " bytes, phash, dhash) VALUES (7, ?, 'h', 'src0', 0, 32, 32, 1, 8,"
-                   " '[]', 0, 0, 'PNG', 1, 0, 0)", (path,))
+        db.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (7, ?, 'h', 'src0', now(), 32, 32, 1, 8, false, 0, 'PNG', 1, 0, 0)", (path,))
         yield path, 7
     monkeypatch.setattr(ingest, "restore", restore)
     assert browse.label_undo(2, ["reject_like"], "/x/2.png") == 7
-    assert store.execute("SELECT image_id FROM image_probes WHERE value='/rej/b.png'"
+    assert store.execute("SELECT image_id FROM image_facts WHERE value='/rej/b.png'"
                          ).fetchone()[0] == 7
     assert store.execute("SELECT count(*) FROM verdicts WHERE image_id=2").fetchone()[0] == 0
     browse.label_queue.cache_clear()
@@ -346,7 +344,7 @@ def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
     from pad import suspects
 
     card = lambda s: json.dumps({"stratum": s})
-    store.executemany("INSERT INTO image_probes VALUES (?, ?, ?, ?, 'siglip2', 0)",
+    store.executemany("INSERT INTO image_facts VALUES (?, ?, ?, ?, 'siglip2', 0)",
                       [(1, "reject_suspect", card("dom_share:high:0"), 2),
                        (2, "reject_suspect", card("dom_share:high:1"), 1),
                        (3, "reject_suspect", card("random"), 3),
@@ -365,7 +363,7 @@ def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
     assert [r[:3] for r in suspects.tally(store)] == [("dom_share:high", 2, 1)]
     assert browse.label_undo(1, ["reject_suspect"], None) == 1
     assert store.execute("SELECT count(*) FROM verdicts").fetchone()[0] == 1
-    assert store.execute("SELECT count(*) FROM image_probes WHERE attr='reject_like'"
+    assert store.execute("SELECT count(*) FROM image_facts WHERE attr='reject_like'"
                          ).fetchone()[0] == 1
 
 
@@ -383,7 +381,7 @@ def test_not_pixel_art_is_a_keep_that_records_why(store, monkeypatch):
 
     from pad import suspects
 
-    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
+    store.execute("INSERT INTO image_facts VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
                   (json.dumps({"stratum": "v9:rank:1000"}),))
     store.commit()
     gone = []
@@ -413,7 +411,7 @@ def test_a_stale_judged_entry_cannot_wedge_the_deck(store):
 
     from pad import suspects
 
-    store.execute("INSERT INTO image_probes VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
+    store.execute("INSERT INTO image_facts VALUES (1, 'reject_suspect', ?, 1, 'siglip2', 0)",
                   (json.dumps({"stratum": "v9:rank:30000"}),))
     store.commit()
     browse.label_queue.cache_clear()
@@ -447,7 +445,7 @@ def test_the_suspects_draw_takes_both_tails_skips_byte_copies_and_only_adds(
 
     assert suspects.draw(store) == 2
     cards = {r[0]: json.loads(r[1]) for r in store.execute(
-        "SELECT image_id, value FROM image_probes WHERE attr = 'reject_suspect'")}
+        "SELECT image_id, value FROM image_facts WHERE attr = 'reject_suspect'")}
     assert {i: c["stratum"] for i, c in cards.items()} == {
         1: "dom_share:high:0", 2: "dom_share:low:0"}
     assert cards[1]["z"] == {"dom_share": 5.0} and cards[1]["cos"] == 0.9
@@ -463,7 +461,7 @@ def test_certify_of_a_vector_round_skips_a_retired_card_with_no_vector(
 
     from pad import suspects
 
-    store.execute("INSERT INTO image_probes VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
+    store.execute("INSERT INTO image_facts VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
                   (json.dumps({"cos": 0.8, "z": {}, "raw": {}}),))
     store.commit()
     (tmp_path / "v9.json").write_text(json.dumps({"vdim": 2, "t": 0.5}))
@@ -496,7 +494,7 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     snap = lambda zv: json.dumps({"stratum": "dom_share:high:0", "cos": 0.8,
                                   "z": {"dom_share": zv}, "raw": {"dom_share": None}})
     # 1 holds a pilot card and is live; 99 was a pilot card rejected and retired
-    store.executemany("INSERT INTO image_probes VALUES (?, 'reject_suspect', ?, 0,"
+    store.executemany("INSERT INTO image_facts VALUES (?, 'reject_suspect', ?, 0,"
                       " 'siglip2', 0)", [(1, snap(5.0)), (99, snap(7.0))])
     store.execute("INSERT INTO verdicts VALUES (99, 'reject_suspect', 0, 0)")
     store.commit()
@@ -514,7 +512,7 @@ def test_certify_samples_its_rules_fire_set_and_keeps_a_retired_pilot_reject(
     assert suspects.certify(store, "dom", n=5) == (2, 0), "a top-up re-asks nothing"
     assert ("certify:dom", 1, 1) in [r[:3] for r in suspects.tally(store)]
     # a certify card with no pilot card beside it still reaches the queue...
-    store.execute("DELETE FROM image_probes WHERE image_id = 1 AND attr = 'reject_suspect'")
+    store.execute("DELETE FROM image_facts WHERE image_id = 1 AND attr = 'reject_suspect'")
     store.commit()
     browse.label_queue.cache_clear()
     assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [1]
@@ -535,7 +533,7 @@ def test_a_round_cohorts_fresh_row_leaves_out_answers_given_before_it_froze(
     monkeypatch.setattr(suspects, "MODELS", tmp_path)
     (tmp_path / "v9.json").write_text(json.dumps({"at": 100.0}))
     card = json.dumps({"stratum": "certify"})
-    store.executemany("INSERT INTO image_probes VALUES (?, 'certify:v9', ?, 0, 'siglip2', 0)",
+    store.executemany("INSERT INTO image_facts VALUES (?, 'certify:v9', ?, 0, 'siglip2', 0)",
                       [(1, card), (2, card)])
     store.executemany("INSERT INTO verdicts VALUES (?, 'reject_suspect', 0, ?)",
                       [(1, 50.0), (2, 200.0)])
@@ -558,7 +556,7 @@ def test_a_group_certifies_like_a_rule_including_the_cards_it_retired(store, mon
     url = "https://opengameart.org/content/pack"
     store.execute("UPDATE images SET meta = ?", (json.dumps({"url": url}),))
     store.execute("UPDATE images SET sha256 = 'rejected' WHERE id = 3")   # a byte copy
-    store.execute("INSERT INTO image_probes VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
+    store.execute("INSERT INTO image_facts VALUES (99, 'reject_suspect', ?, 0, 'siglip2', 0)",
                   (json.dumps({"group": url, "cos": 0.8, "stratum": "v1:top",
                                "z": {"dom_share": 7.0}, "raw": {"dom_share": None}}),))
     store.execute("INSERT INTO verdicts VALUES (99, 'reject_suspect', 0, 0)")
@@ -589,8 +587,8 @@ def test_the_medium_deck_writes_the_kind_and_a_p_press_can_carry_one(store, monk
     its fit reads; and a `p` in the suspects deck with a chip writes the same
     column, which undo takes back with the keep."""
     monkeypatch.setattr(browse_label, "deal_round", lambda cmd: None)
-    store.execute("INSERT INTO image_probes VALUES (1, 'medium:card', '{}', 0, 'siglip2', 0)")
-    store.execute("INSERT INTO image_probes VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
+    store.execute("INSERT INTO image_facts VALUES (1, 'medium:card', '{}', 0, 'siglip2', 0)")
+    store.execute("INSERT INTO image_facts VALUES (2, 'reject_suspect', '{}', 0, 'siglip2', 0)")
     store.commit()
     assert [i["id"] for i in browse.label_items(9, mode="medium")] == [1]
     browse.label_save({"id": 1, "mode": "medium", "medium": "photograph"})
@@ -612,9 +610,9 @@ def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(sto
     they would read as the shipped tags' precision; as `tagc:` they are only
     this deck's, and the card leaves the queue once every sampled chip has one."""
     import json
-    store.execute("INSERT INTO image_probes VALUES (1, 'tagconf:card', ?, 0.1, 'wd-tagger', 0)",
+    store.execute("INSERT INTO image_facts VALUES (1, 'tagconf:card', ?, 0.1, 'wd-tagger', 0)",
                   (json.dumps({"tags": {"frog": 0.9, "hat": 0.1}}),))
-    store.execute("INSERT INTO image_probes VALUES (2, 'outline', 'outlined', 0.8, 'siglip2', 0)")
+    store.execute("INSERT INTO image_facts VALUES (2, 'outline', 'outlined', 0.8, 'siglip2', 0)")
     store.commit()
     assert browse.label_queue("tagconf") == [1]
     (it,) = browse.label_items(5, mode="tagconf")
