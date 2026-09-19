@@ -208,9 +208,9 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # scores one of them on its own (`gt:knownworld`).
         rows = db.execute(
             "SELECT i.id, COALESCE(i.clean_path, i.path) p, c.text,"
-            " COALESCE(json_extract(i.meta,'$.gt_class'),"
-            "          json_extract(i.meta,'$.family'), '?') cls"
-            " FROM images i JOIN captions c ON c.image_id=i.id"
+            " COALESCE(s.meta->>'gt_class', s.meta->>'family', '?') cls"
+            " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
+            " JOIN captions c ON c.image_id=i.id"
             " AND c.model='dataset' WHERE i.source LIKE ? ORDER BY i.id",
             (source[3:] or "%",)).fetchall()
         rng = np.random.default_rng(0)
@@ -225,20 +225,22 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # 24x24 icons and bad at 128px characters shows up as the gap between
         # this and pixelgpt.
         rows = db.execute(
-            "SELECT id, COALESCE(clean_path, path) p, meta FROM images"
-            " WHERE source='hf:lpc-4view' AND clean_path IS NOT NULL"
-            " ORDER BY id LIMIT ?", (n,)).fetchall()
-        truth = [json.loads(r["meta"])["text"] for r in rows]
+            "SELECT i.id, COALESCE(i.clean_path, i.path) p, s.meta FROM images i"
+            " JOIN image_side s ON s.image_id = i.id"
+            " WHERE i.source='hf:lpc-4view' AND i.clean_path IS NOT NULL"
+            " ORDER BY i.id LIMIT ?", (n,)).fetchall()
+        truth = [r["meta"]["text"] for r in rows]
         # the body phrase is the class: "male dark-elf", "female human"
         lab = np.array([(re.search(r"with (\S+ \S+) body", t) or [None, "?"])[1]
                         for t in truth])
         return [r["id"] for r in rows], [r["p"] for r in rows], truth, lab, lab
     rows = db.execute(
-        "SELECT i.id, COALESCE(i.clean_path, i.path) p, i.meta, c.text FROM images i"
+        "SELECT i.id, COALESCE(i.clean_path, i.path) p, s.meta, c.text FROM images i"
+        " JOIN image_side s ON s.image_id = i.id"
         " JOIN captions c ON c.image_id = i.id AND c.model = 'dataset'"
         " WHERE i.source = ? ORDER BY i.id", (source,)).fetchall()
-    rows = [r for r in rows if json.loads(r["meta"]).get("split") == split][:n]
-    meta = [json.loads(r["meta"]) for r in rows]
+    rows = [r for r in rows if (r["meta"] or {}).get("split") == split][:n]
+    meta = [r["meta"] for r in rows]
     return ([r["id"] for r in rows], [r["p"] for r in rows], [r["text"] for r in rows],
             np.array([m["family"] for m in meta]), np.array([m["category"] for m in meta]))
 
@@ -352,7 +354,8 @@ def tag_precision(db, top=12):
     Returns overall first, then the `top` most-judged tags.
     """
     rows = db.execute(
-        "SELECT substr(model, 5) tag, count(*) n, sum(ok) k FROM verdicts"
+        "SELECT substr(model, 5) tag, count(*) n, count(*) FILTER (WHERE ok) k"
+        " FROM verdicts"
         " WHERE model LIKE 'tag:%' GROUP BY 1 ORDER BY 2 DESC").fetchall()
     n = sum(r["n"] for r in rows)
     out = [{"tag": "(all tags)", "n": n,
@@ -382,7 +385,7 @@ def verdicts(db, source=None):
     same clicks in `pad browse`'s /label view.
     """
     rows = db.execute(
-        "SELECT v.model, count(*) n, sum(v.ok) k FROM verdicts v"
+        "SELECT v.model, count(*) n, count(*) FILTER (WHERE v.ok) k FROM verdicts v"
         + (" JOIN images i ON i.id=v.image_id AND i.source=?" if source else "")
         # `is_pixel_art` is a class, not a caption; `tag:%` is one wd-tagger
         # tag rather than its whole line, and `dupe:%` is about a *pair* of
@@ -445,8 +448,8 @@ def by_source(db, models, n=EVAL_N, source="opus"):
     """
     ids, _, truth, lab, _ = evalset(db, n, source=source)
     got = {m: dict(db.execute(
-        "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
-        f" ({','.join(map(str, ids))})", (m,))) for m in models}
+        "SELECT image_id, text FROM captions WHERE model=?"
+        " AND image_id = ANY(?)", (m, list(ids)))) for m in models}
     idx = collections.defaultdict(list)
     for k, s in enumerate(lab):
         idx[s].append(k)
@@ -498,8 +501,8 @@ def captioners(db, models, n=EVAL_N, source="pixelgpt", cosine=False):
             for _ in attrs.run(db, where=where, redo=True, blind=True):
                 pass
         got = dict(db.execute(
-            "SELECT image_id, text FROM captions WHERE model=? AND image_id IN"
-            f" ({','.join(map(str, ids))})", (m,)))
+            "SELECT image_id, text FROM captions WHERE model=?"
+            " AND image_id = ANY(?)", (m, list(ids))))
         cands = [got.get(i, "") for i in ids]
         yield m, _score(cands, truth, fam, sum(map(bool, cands)) / len(ids), cosine)
 

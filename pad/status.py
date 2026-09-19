@@ -174,19 +174,25 @@ def scrapers(con, hours=24):
     rather than the logs for the counts, because the arctic chain logs five
     sources into one file; the logs keep the failures' kinds."""
     from . import medium
-    t0 = time.time() - hours * 3600
-    q = ("SELECT i.source, count(*), max(i.added_at) - min(i.added_at), count(p.conf), sum(p.conf >= :g)"
-         " FROM images i LEFT JOIN image_probes p ON p.image_id = i.id AND p.attr = :a"
-         " WHERE i.added_at > :t AND i.source NOT IN ('local') GROUP BY 1")
-    fails = dict(con.execute("SELECT source, sum(image_id IS NULL) FROM seen"
-                             " WHERE at > ? AND source NOT LIKE '%:%walked' AND source NOT LIKE '%:page'"
-                             " GROUP BY 1", (t0,)).fetchall())
+    import datetime
+
+    t0 = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+    # `pix_conf` on the core, not a join to the facts: the same read as the
+    # captioners' gate, and one index scan rather than 6.6M lookups (pg.py).
+    q = ("SELECT source, count(*),"
+         " extract(epoch FROM max(added_at) - min(added_at)),"
+         " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?)"
+         " FROM images WHERE added_at > ? AND source <> 'local' GROUP BY 1")
+    fails = dict(con.execute(
+        "SELECT source, count(*) FILTER (WHERE image_id IS NULL) FROM seen"
+        " WHERE at > ? AND source NOT LIKE '%:%walked' AND source NOT LIKE '%:page'"
+        " GROUP BY 1", (t0,)).fetchall())
     print(f"scrapers ({hours}h)        landed/h  gate  gated/h  not landed", flush=True)
-    for src, n, span, scored, ok in sorted(con.execute(q, {"g": medium.GATE, "a": medium.PIX, "t": t0}),
-                                            key=lambda r: -r[1]):
+    for src, n, span, scored, ok in sorted(con.execute(q, (medium.GATE, t0)),
+                                           key=lambda r: -r[1]):
         # over its own span: the arctic chain finishes one sub and starts the
         # next, and a finished sub over the whole window reads as LOW
-        h = max(span / 3600, 1)
+        h = max((span or 0) / 3600, 1)
         share = ok / scored if scored else None
         gated = n / h * share if share is not None else None
         bad = fails.get(src, 0)
@@ -239,7 +245,7 @@ def report(con, window=0):
         d = f"  ({delta:+.0f}/min)" if delta is not None else ""
         print(f"  {name:18} {n:>9}{d}{eta}", flush=True)
 
-    total = con.execute("SELECT count(*) FROM images").fetchone()[0]
+    total = con.execute("SELECT count(*) FROM images WHERE state='live'").fetchone()[0]
     seen = con.execute("SELECT count(*) FROM seen").fetchone()[0]
 
     # Everything above is milliseconds; the pending counts are ~1s a stage over
@@ -269,7 +275,7 @@ def report(con, window=0):
     con = dbmod.connect()   # WAL: a fresh connection to see the writers' commits
     after = pipeline.pending(con)
     rate = {n: (c - dict(before)[n]) * 60 / window for n, c in after}
-    total2 = con.execute("SELECT count(*) FROM images").fetchone()[0]
+    total2 = con.execute("SELECT count(*) FROM images WHERE state='live'").fetchone()[0]
     seen2 = con.execute("SELECT count(*) FROM seen").fetchone()[0]
 
     print("counts")

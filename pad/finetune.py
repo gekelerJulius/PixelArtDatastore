@@ -49,8 +49,9 @@ NEGATIVES = 32
 
 # pixelgpt ships its own split and bench.evalset already defaults to `test`, so
 # the yardstick costs nothing to keep honest - it only has to be excluded here.
-HELD_OUT = """SELECT id FROM images WHERE source='knownworld'
-    OR (source='pixelgpt' AND json_extract(meta,'$.split') IN ('test','validation'))"""
+HELD_OUT = """SELECT i.id FROM images i LEFT JOIN image_side s ON s.image_id = i.id
+    WHERE i.source='knownworld'
+    OR (i.source='pixelgpt' AND s.meta->>'split' IN ('test','validation'))"""
 
 # pixelgpt's artist_text is a copy of its own dataset caption - attrs.focus
 # distils whatever raw_text() hands it, and for that source the only field is
@@ -61,12 +62,13 @@ HELD_OUT = """SELECT id FROM images WHERE source='knownworld'
 # 19,969 duplicates back in.
 SOURCES = {
     "dataset": "SELECT image_id, text FROM captions WHERE model='dataset'",
-    "artist": "SELECT id, artist_text FROM images WHERE artist_text <> ''"
-              " AND source <> 'pixelgpt'",
-    "title": "SELECT id, json_extract(meta,'$.title') FROM images"
-             " WHERE NULLIF(json_extract(meta,'$.title'),'') IS NOT NULL",
-    "alt": "SELECT id, json_extract(meta,'$.alt') FROM images"
-           " WHERE NULLIF(json_extract(meta,'$.alt'),'') IS NOT NULL",
+    "artist": "SELECT s.image_id, s.artist_text FROM image_side s"
+              " JOIN images i ON i.id = s.image_id"
+              " WHERE s.artist_text <> '' AND i.source <> 'pixelgpt'",
+    "title": "SELECT image_id, meta->>'title' FROM image_side"
+             " WHERE NULLIF(meta->>'title','') IS NOT NULL",
+    "alt": "SELECT image_id, meta->>'alt' FROM image_side"
+           " WHERE NULLIF(meta->>'alt','') IS NOT NULL",
 }
 
 # One validation pass costs ~30s on 800 images, against ~4s/step of training,
@@ -136,7 +138,7 @@ PAIR_SCALE, PAIR_BIAS = 40.0, -38.0
 # trained on - and they cannot come from HELD_OUT either: knownworld and
 # pixelgpt's test split hold **6** families between them, which is a coin toss
 # rather than a metric. So this run holds out its own, by a deterministic slice
-# of `variant_id` (~2% of 55,285 families) that `families()` drops and
+# of `the family group id` (~2% of 55,285 families) that `families()` drops and
 # `marginset()` keeps.
 MARGIN_MOD = 50
 # ...and the background it is scored against is a fixed slice of the id space
@@ -194,9 +196,9 @@ def score(db, rows, batch=512):
     ti = {t: n for n, t in enumerate(texts)}
 
     iid, iv = [], []
-    for r in db.execute("SELECT image_id, embedding FROM emb_image"):
+    for r in db.execute("SELECT image_id, v FROM emb_image"):
         iid.append(r[0])
-        iv.append(np.frombuffer(r[1], np.float32))
+        iv.append(r[1].to_numpy().astype(np.float32))
     pos = {v: n for n, v in enumerate(iid)}
     rows = [r for r in rows if r[0] in pos]
 
@@ -253,9 +255,11 @@ def families(db, ink_min=INK_MIN, cap=FAM_CAP, held=True):
     """
     skip = {r[0] for r in db.execute(HELD_OUT)} if held else set()
     rows = db.execute(
-        "SELECT variant_id, id, clean_path, 1.0 - alpha_ratio FROM images"
-        " WHERE variant_id IS NOT NULL AND clean_path IS NOT NULL"
-        f" AND variant_id % {MARGIN_MOD} <> 0").fetchall()
+        "SELECT m.group_id, i.id, i.clean_path, 1.0 - i.alpha_ratio FROM images i"
+        " JOIN membership m ON m.image_id = i.id"
+        " JOIN groups g ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+        f" WHERE i.clean_path IS NOT NULL AND m.group_id % {MARGIN_MOD} <> 0"
+    ).fetchall()
     fam = {}
     for v, i, path, ink in rows:
         if i not in skip:
@@ -268,8 +272,8 @@ def families(db, ink_min=INK_MIN, cap=FAM_CAP, held=True):
         for k in range(min(cap, len(members) - 1)):
             (_, ia, pa), (_, ib, pb) = members[k], members[k + 1]
             out.append((ia, pa, ib, pb))
-    # Shuffled here, not left in variant_id order: `--limit` slices the front of
-    # this list, and variant_id runs with ingest, so an unshuffled prefix is one
+    # Shuffled here, not left in group id order: `--limit` slices the front of
+    # this list, and group id runs with ingest, so an unshuffled prefix is one
     # source. The kill-gate run is a limited one by definition, so the bug would
     # land exactly where it is least visible - a smoke test still passes, and
     # the number that comes back is about `hf:lpc-4view` rather than the corpus.
@@ -288,9 +292,10 @@ def marginset(db, n=150, background=1200, seed=1):
     rng = np.random.default_rng(seed)
     fam = {}
     for v, i, path in db.execute(
-            "SELECT variant_id, id, clean_path FROM images WHERE clean_path"
-            " IS NOT NULL AND variant_id IS NOT NULL"
-            f" AND variant_id % {MARGIN_MOD} = 0"):
+            "SELECT m.group_id, i.id, i.clean_path FROM images i"
+            " JOIN membership m ON m.image_id = i.id"
+            " JOIN groups g ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+            f" WHERE i.clean_path IS NOT NULL AND m.group_id % {MARGIN_MOD} = 0"):
         fam.setdefault(v, []).append((i, path))
     fam = [m for m in fam.values() if len(m) >= 2]
     fam = [fam[i] for i in rng.permutation(len(fam))[:n]]
@@ -685,9 +690,9 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     anchor = {}
     if drift:
         want = {i for r in rows for i in (r[0], r[2])}
-        for i, blob in db.execute("SELECT image_id, embedding FROM emb_image"):
+        for i, blob in db.execute("SELECT image_id, v FROM emb_image"):
             if i in want:
-                anchor[i] = np.frombuffer(blob, np.float32)
+                anchor[i] = blob.to_numpy().astype(np.float32)
         print(f"  drift anchor: {len(anchor)} of {len(want)} images have a base vector")
 
     model = get_peft_model(model, LoraConfig(
