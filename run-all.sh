@@ -84,21 +84,10 @@ export PAD_CLEAN_WORKERS=14 PAD_CLEAN_WORKER_GB=4
 # the embed/caption stages; gpu_busy() already yields the card to anyone else.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
-# Backfill the WAL before the writers start. A reader that outlives its snapshot
-# starves autocheckpoint (default 1000 pages) at whatever frame it holds, and the
-# wal-index it leaves behind is searched newest-first: one leaked script held frame
-# 188 for six hours, the WAL reached 868,469 frames, and
-# `COUNT(*) FROM images WHERE clean_path IS NOT NULL` went from 0.62s to 89.87s -
-# the whole startup census from 19.6s to 986s. Backfilling took 1.2s once the
-# reader let go. Best-effort: TRUNCATE needs every reader gone, so a restart with
-# the browser up gets PASSIVE's backfill and not the shrink, which is the half
-# that matters.
-$PY - <<'PY' || true
-import sqlite3
-from pad.db import DB_PATH
-d = sqlite3.connect(DB_PATH, timeout=300)
-print("wal_checkpoint", d.execute("pragma wal_checkpoint(TRUNCATE)").fetchone())
-PY
+# The WAL backfill that was here went with the SQLite file (docs/redesign.md).
+# Postgres checkpoints on its own schedule and no reader can starve it: a long
+# snapshot holds dead tuples off vacuum, which is a different problem with a
+# different tool (`pg_stat_activity`, `idle_in_transaction_session_timeout`).
 
 start pad-pipeline 64G $PY -m pad run
 # The restart loop this used to carry inline now lives in start(), where it is
