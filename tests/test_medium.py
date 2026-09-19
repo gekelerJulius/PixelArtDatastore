@@ -17,7 +17,7 @@ def test_labels_take_the_strongest_answer():
     db = scratch()
     for i, hm in ((1, None), (2, None), (3, "3d render"), (4, "unclear"), (5, None)):
         _image(db, i, medium_=hm)
-    db.executemany("INSERT INTO verdicts VALUES (?,?,?,0)", [
+    db.executemany("INSERT INTO verdicts VALUES (?,?,?,now())", [
         (1, "reject_suspect", 1),                                        # a keep: pixel art
         (2, "reject_suspect", 1), (2, "reject_suspect:notpix", 0),       # `p`: not, no kind
         (3, "reject_suspect", 1), (3, "reject_suspect:notpix", 0),       # `p` with a chip

@@ -1,6 +1,6 @@
 """Training-pair selection. Offline: no model, no store, only the filter."""
 
-from _store import scratch
+from _store import add, scratch
 import numpy as np
 import pytest
 
@@ -11,10 +11,7 @@ from pad import db as dbmod, finetune
 def mem(tmp_path, monkeypatch):
     d = scratch()
     for i in range(1, 6):
-        d.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
-                  " pixel_scale, n_colors, palette, has_alpha, alpha_ratio,"
-                  " format, bytes, phash, dhash) VALUES"
-                  f" ({i},'p{i}','x',0,8,8,1,2,'[]',0,0,'png',1,0,0)")
+        add(d, f"p{i}", id=i, palette="[]")
     monkeypatch.setattr(finetune, "CACHE", tmp_path / "pairs.npz")
     return d
 

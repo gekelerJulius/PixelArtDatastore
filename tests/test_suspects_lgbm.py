@@ -83,7 +83,7 @@ def test_score_all_matches_score_across_chunks(build):
     db = sqlite3.scratch()
     db.execute("CREATE TABLE emb_image (image_id INTEGER PRIMARY KEY, embedding BLOB)")
     missing = int(ids[3])
-    db.executemany("INSERT INTO emb_image VALUES (?, ?)",
+    db.executemany("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
                    [(int(i), X[k, NS:].astype(np.float32).tobytes())
                     for k, i in enumerate(ids) if i != missing])
     mask = np.ones(len(X), bool)

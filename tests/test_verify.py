@@ -77,9 +77,9 @@ def test_the_neighbour_scorer_reads_the_neighbours_tags_not_its_own():
             "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), 8, 8, 1, 2, false, 0, 'png', 1, 0, 0)",
             (i, f"/{i}.png"))
         u = np.array(v, np.float32)
-        db.execute("INSERT INTO emb_image VALUES (?,?)",
+        db.execute("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
                    (i, (u / np.linalg.norm(u)).tobytes()))
-        db.execute("INSERT INTO captions VALUES (?,'wd-tagger',?,0)", (i, tag))
+        db.execute("INSERT INTO captions VALUES (?,'wd-tagger',?,now())", (i, tag))
     db.commit()
 
     t, f = verify.neighbour(db, [(1, "/1.png", "tree", "sword")], device="cpu")

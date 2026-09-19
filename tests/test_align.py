@@ -1,5 +1,6 @@
 """Grounding scores. Offline: the text tower is stubbed, the geometry is not."""
-from _store import scratch, vec_table
+from pgvector import HalfVector
+from _store import NOW, add, scratch, vec_table
 import numpy as np
 import pytest
 
@@ -25,17 +26,15 @@ def test_tagger_keeps_its_whole_list():
 def mem(monkeypatch):
     d = scratch()
     vec_table(d, "emb_image", 4)
-    d.execute("INSERT INTO images (id, path, sha256, added_at, width, height,"
-              " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-              " bytes, phash, dhash, artist_text) VALUES"
-              " (1,'a','x',0,8,8,1,2,'[]',0,0,'png',1,0,0,'a red eye'),"
-              " (2,'b','x',0,8,8,1,2,'[]',0,0,'png',1,0,0,NULL)")
-    d.executemany("INSERT INTO captions VALUES (?,?,?,0)",
+    # `align` pends on embedded_at, not on "has a caption" (pg.PENDING)
+    add(d, "a", id=1, palette="[]", artist_text="a red eye", embedded_at=NOW)
+    add(d, "b", id=2, palette="[]", embedded_at=NOW)
+    d.executemany("INSERT INTO captions VALUES (?,?,?,now())",
                   [(1, "florence2", "The image is a drawing of a red flower."),
                    (2, "florence2", "A knight.")])
     for i in (1, 2):
-        d.execute("INSERT INTO emb_image VALUES (?,?)",
-                  (i, np.array([1, 0, 0, 0], np.float32).tobytes()))
+        d.execute("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
+                  (i, HalfVector([1, 0, 0, 0])))
     d.commit()
     # every phrase maps to the same unit vector, so cos is a known 1.0
     monkeypatch.setattr(embed, "query_text",
@@ -60,12 +59,19 @@ def test_an_image_with_nothing_to_score_never_enters_the_pending_set(mem):
     # image is unscored", so an image holding nothing but `merged` has no
     # unscored source and never enters the set; it used to get in on "has a
     # caption" and need a `none` row written to get back out again.
+    #
+    # The set is a stamp column now (`aligned_at`, redesign § 5), so it *does*
+    # enter - every embedded row does - and the property that matters moves to
+    # the other half of the same rule: one pass stamps it and it is gone, with
+    # no `none` row and no second visit. Leaving it is the starvation bug.
     mem.execute("UPDATE captions SET model='merged' WHERE image_id = 2")
-    mem.execute("UPDATE images SET artist_text = '' WHERE id = 2")
+    mem.execute("INSERT INTO image_side (image_id, artist_text) VALUES (2, '')"
+                " ON CONFLICT (image_id) DO UPDATE SET artist_text = ''")
     mem.commit()
-    assert 2 not in [r[0] for r in align.pending(mem)]
     list(align.run(mem))
     assert not align.pending(mem)
+    assert not mem.execute("SELECT 1 FROM align WHERE image_id = 2"
+                           " AND source = 'none'").fetchone()
 
 
 def test_a_source_that_arrives_later_is_still_scored(mem):
@@ -77,8 +83,14 @@ def test_a_source_that_arrives_later_is_still_scored(mem):
     """
     list(align.run(mem))
     assert not align.pending(mem)
-    mem.execute("INSERT INTO captions VALUES (1,'wd-tagger','goblin, sword',0)")
-    mem.execute("UPDATE images SET artist_text='A goblin.' WHERE id = 2")
+    # ...and clearing `aligned_at` is how a new source re-pends the row now:
+    # `caption.run` and `attrs.focus` do it in the transaction that writes the
+    # source, which is what these two statements stand in for.
+    mem.execute("INSERT INTO captions VALUES (1,'wd-tagger','goblin, sword',now())")
+    mem.execute("INSERT INTO image_side (image_id, artist_text)"
+                " VALUES (2, 'A goblin.') ON CONFLICT (image_id)"
+                " DO UPDATE SET artist_text = 'A goblin.'")
+    mem.execute("UPDATE images SET aligned_at = NULL WHERE id IN (1, 2)")
     mem.commit()
     assert {r[0] for r in align.pending(mem)} == {1, 2}
     list(align.run(mem))

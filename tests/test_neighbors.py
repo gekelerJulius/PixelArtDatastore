@@ -1,6 +1,7 @@
 """The quorum rule: what several artists agree on, never what one of them said."""
-from _store import scratch, vec_table
+from _store import NOW, add, scratch, vec_table
 import numpy as np
+from pgvector import HalfVector
 import pytest
 
 from pad import neighbors
@@ -15,14 +16,10 @@ def mem():
     vecs = {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [.9, .44, 0, 0], 4: [0, 0, 0, 1]}
     for i, v in vecs.items():
         v = np.array(v, np.float32)
-        db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height,"
-            " pixel_scale, n_colors, palette, has_alpha, alpha_ratio, format,"
-            " bytes, phash, dhash, meta) VALUES"
-            " (?,?,'x',0,8,8,1,2,'[]',0,0,'png',1,0,0,?)",
-            (i, f"/{i}.png", '{"title": "a tree golem"}'))
-        db.execute("INSERT INTO emb_image VALUES (?,?)",
-                   (i, (v / np.linalg.norm(v)).tobytes()))
+        add(db, f"/{i}.png", id=i, palette="[]", embedded_at=NOW,
+            meta='{"title": "a tree golem"}')
+        db.execute("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
+                   (i, HalfVector(v / np.linalg.norm(v))))
     db.commit()
     return db
 
@@ -90,10 +87,12 @@ def test_a_flagged_image_with_no_vector_still_leaves_the_pending_set(mem, monkey
     monkeypatch.setattr("pad.attrs.ask", lambda *a, **k: "tree golem")
     for i in (1, 4):                      # 4 has no neighbour above FLOOR
         mem.execute("INSERT INTO align VALUES (?,'florence2',0.01)", (i,))
+        # the stage pends on the stamp align writes, not on the align row
+        mem.execute("UPDATE images SET aligned_at = now() WHERE id = ?", (i,))
     mem.execute("DELETE FROM emb_image WHERE image_id=4")   # cleaned since
     mem.commit()
 
     got = dict((i, kw) for i, kw, err in neighbors.run(mem, device="cpu"))
     assert set(got) == {1, 4}, got
     assert got[4] == "", "no neighbours to quote is an answer, and is stored"
-    assert not mem.execute(neighbors.PENDING).fetchall()
+    assert not neighbors.flagged(mem)

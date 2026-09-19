@@ -168,8 +168,10 @@ def run(db, limit=None, where="true", batch=2048, redo=False):
             "SELECT image_id, v FROM emb_image WHERE image_id = ANY(?)", (chunk,))}
         rows = [(int(i_), src, float(img[i_] @ vecs[p]))
                 for i_, src, p in want if i_ in img]
-        scored = {r[0] for r in rows}
-        rows += [(int(i_), "none", None) for i_ in chunk if i_ not in scored]
+        # the `none` row went with the stamp: it existed only to get a row with
+        # nothing to score back *out* of a pending set defined as "has an
+        # unscored source". `aligned_at` says that now, in one column rather
+        # than in a placeholder row per unscoreable image.
         db.executemany("INSERT INTO align (image_id, source, cos) VALUES (?,?,?)"
                        " ON CONFLICT (image_id, source) DO UPDATE"
                        " SET cos = EXCLUDED.cos", rows)

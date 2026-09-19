@@ -1,4 +1,5 @@
 """The scoring pass: does it read the vectors back, score them and store them."""
+from pgvector import HalfVector
 from _store import scratch, vec_table
 import numpy as np
 
@@ -19,7 +20,7 @@ def test_scores_stores_and_resumes(monkeypatch):
     for i, v in enumerate([pixel, photo, (pixel + photo) / np.sqrt(2)], 1):
         db.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', 't', now(), 8, 8, 1, 4, false, 0.0, 'PNG', 1, 0, 0)", (i, f"/{i}.png"))
         db.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?,?)",
-                   (i, v.astype(np.float32).tobytes()))
+                   (i, HalfVector(v)))
 
     assert list(notpix.run(db)) == [(3, 3)]
     got = dict(db.execute("SELECT image_id, notpix FROM image_stats"))

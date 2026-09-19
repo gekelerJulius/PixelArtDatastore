@@ -87,6 +87,10 @@ def vec_table(db, name, dim):
     db.commit()
 
 
+# A timestamp for a test that wants a stage's stamp column set. Passed as a
+# parameter, so it cannot be the SQL `now()`.
+NOW = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+
 # The NOT NULL columns of a row nothing has measured, so a test that cares
 # about three columns can write three.
 BLANK = dict(sha256="", source="test", added_at="now()", width=8, height=8,

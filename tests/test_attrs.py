@@ -5,7 +5,7 @@ things that are not the happy path: a short title must not cost a call, NONE
 must become "" rather than the word NONE, and "" must not read as "not done".
 """
 
-from _store import scratch
+from _store import NOW, add, scratch
 import json
 
 import pytest
@@ -19,14 +19,13 @@ LONG = ("Been grinding on my roguelike for eight months, solo dev, and the comba
 
 def store(meta):
     db = scratch()
-    db.execute(
-        "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
-        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
-        " shape_sha, meta)"
-        # signed, because `attrs` will not spend 8.4s on a row nobody has
-        # checked for a family yet (variants.not_inherited)
-        " VALUES (1,'/a.png','x',0,16,16,1,4,'[]',0,0,'PNG',10,0,0,'sig',?)",
-        (json.dumps(meta),))
+    # signed, because `attrs` will not spend 8.4s on a row nobody has
+    # checked for a family yet (variants.not_inherited)
+    # has_meta and cap_wd_at are what `artist-focus` pends on (pg.PENDING)
+    add(db, "/a.png", id=1, width=16, height=16, n_colors=4, bytes=10,
+        shape_sha="sig", palette="[]", meta=json.dumps(meta),
+        has_meta=True, cap_wd_at=NOW)
+    db.commit()
     return db
 
 
@@ -66,7 +65,7 @@ def test_none_becomes_empty_and_the_row_still_leaves_the_pending_set(monkeypatch
     assert out == [""]
     # "" is an answer, NULL is "not looked at yet" - the stage's pending query
     # is artist_text IS NULL, so confusing the two would loop this row forever.
-    row = db.execute("SELECT artist_text FROM images WHERE id=1").fetchone()
+    row = db.execute("SELECT artist_text FROM image_side WHERE image_id=1").fetchone()
     assert row["artist_text"] == ""
     assert list(attrs.focus(db)) == []
 
@@ -74,11 +73,11 @@ def test_none_becomes_empty_and_the_row_still_leaves_the_pending_set(monkeypatch
 def test_source_text_prefers_the_focused_words(monkeypatch):
     db = store({"title": LONG})
     run(db, monkeypatch)
-    row = db.execute("SELECT meta, artist_text FROM images WHERE id=1").fetchone()
+    row = db.execute("SELECT meta, artist_text FROM image_side WHERE image_id=1").fetchone()
     assert attrs.source_text(row) == "A goblin."
     # and an empty one reads as "the artist said nothing", not as the raw text
-    db.execute("UPDATE images SET artist_text=''")
-    row = db.execute("SELECT meta, artist_text FROM images WHERE id=1").fetchone()
+    db.execute("UPDATE image_side SET artist_text=''")
+    row = db.execute("SELECT meta, artist_text FROM image_side WHERE image_id=1").fetchone()
     assert attrs.source_text(row) == attrs.NOTHING
     assert attrs.source_text(None) == attrs.NOTHING
 
@@ -90,14 +89,15 @@ def test_the_caption_run_writes_a_caption_and_leaves_the_facet_columns_alone(
     and a row this run touches must not acquire a `style` - the pending set is
     keyed on the merged caption precisely so it does not have to."""
     db = store({"title": "A goblin"})
-    db.execute("INSERT INTO captions VALUES (1,'florence2','A green goblin.',0)")
+    db.execute("INSERT INTO captions VALUES (1,'florence2','A green goblin.',now())")
     db.commit()
     monkeypatch.setattr(attrs, "ask", lambda *a, **k: {"caption": "a goblin"})
     monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
     assert len([f for _, f, err in attrs.run(db) if err is None]) == 1
     assert db.execute("SELECT text FROM captions WHERE model='merged'"
                       ).fetchone()[0] == "a goblin"
-    assert db.execute("SELECT style FROM images WHERE id=1").fetchone()[0] is None
+    assert not db.execute("SELECT 1 FROM image_facts WHERE image_id=1"
+                          " AND attr='style'").fetchone()
     # ...and the row is no longer pending, which is the half that starves the
     # pipeline when it is wrong
     assert not [f for _, f, err in attrs.run(db) if err is None]
@@ -105,19 +105,14 @@ def test_the_caption_run_writes_a_caption_and_leaves_the_facet_columns_alone(
 
 def test_focus_asks_once_per_distinct_text(monkeypatch, tmp_path):
     """The pack post that names 58k assets must cost one call, not 58k."""
-    import sqlite3
     from pad import attrs
 
-    db = sqlite3.scratch()
-    db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, meta TEXT,"
-               " artist_text TEXT)")
-    # what dupes.last() orders on; every runner reads it now (TODO entry 16)
-    db.execute("CREATE TABLE dupe_edges (path TEXT, keeper TEXT, cos REAL)")
-    db.execute("CREATE TABLE pair_verdicts (a TEXT, b TEXT, kind TEXT)")
+    db = scratch()
     long = "A pack of goblin sprites for my roguelike. " * 4
-    db.executemany("INSERT INTO images (id, meta) VALUES (?,?)",
-                   [(i, json.dumps({"title": long})) for i in range(5)])
+    for i in range(5):
+        add(db, f"/p{i}.png", id=i + 1, meta=json.dumps({"title": long}),
+            has_meta=True, cap_wd_at=NOW)
+    db.commit()
 
     calls = []
     monkeypatch.setattr(attrs, "ask",
@@ -148,11 +143,11 @@ def test_a_low_align_artist_is_demoted_below_the_models(monkeypatch):
     monkeypatch.setattr(attrs, "unload", lambda *a, **k: None)
     answer = {k: ([] if v.get("type") == "array" else
                   (v["enum"][-1] if "enum" in v else "x"))
-              for k, v in attrs.SCHEMA["properties"].items()}
+              for k, v in attrs.CAPTION_SCHEMA["properties"].items()}
     monkeypatch.setattr(attrs, "ask", lambda p, *a, **k: (seen.append(p), answer)[1])
     for cos, wanted in ((0.30, attrs.ARTIST_FIRST), (0.01, attrs.ARTIST_LAST)):
         db = store({"title": "Candle in the clouds"})
-        db.execute("INSERT INTO captions VALUES (1,'florence2','A white hand.',0)")
+        db.execute("INSERT INTO captions VALUES (1,'florence2','A white hand.',now())")
         db.execute("INSERT INTO align VALUES (1,'artist',?)", (cos,))
         db.commit()
         seen.clear()
