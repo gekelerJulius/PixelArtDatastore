@@ -180,7 +180,7 @@ def scrapers(con, hours=24):
     # `pix_conf` on the core, not a join to the facts: the same read as the
     # captioners' gate, and one index scan rather than 6.6M lookups (pg.py).
     q = ("SELECT source, count(*),"
-         " extract(epoch FROM max(added_at) - min(added_at)),"
+         " extract(epoch FROM max(added_at) - min(added_at))::float8,"
          " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?)"
          " FROM images WHERE added_at > ? AND source <> 'local' GROUP BY 1")
     fails = dict(con.execute(

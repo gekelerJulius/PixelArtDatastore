@@ -112,7 +112,11 @@ booked pass):
   thing the window was spent on: § 14dw's pending probes, § 14dx's viewer
   costs, and `probes/lane_rates.py` per stage. One number is in
   (`probes/hnsw_recall.py`: recall@16 0.9912 at 16.7ms p50, against the gate
-  of 0.98 and 100ms); the rest are unread.
+  of 0.98 and 100ms); the rest are unread. Two more are taken but not clean:
+  the cold dashboard read **12.6s** against its 1s gate, measured while two
+  `pg_dump`s were saturating the disk, and `dupes.last()` as an ORDER BY costs
+  **1.66s** a stage call where the pending count it decorates is 0.06s. Both
+  want a re-measure on a quiet box before they are treated as the number.
 * **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's
   table under **0.1s** a probe with no `Seq Scan on images`
   (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**
