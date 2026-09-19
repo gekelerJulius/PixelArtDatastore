@@ -113,7 +113,7 @@ def test_redo_replaces_in_place_and_never_deletes(monkeypatch):
 
 def _vecs(d):
     return {r[0]: r[1] for r in
-            d.execute("SELECT image_id, embedding FROM emb_image")}
+            d.execute("SELECT image_id, v FROM emb_image")}
 
 
 def test_redo_inserts_a_row_that_never_had_a_vector(monkeypatch):

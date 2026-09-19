@@ -310,9 +310,9 @@ def run_images(db, batch=32, limit=None, where="true", model_name="siglip2",
     # suspected duplicates last (TODO entry 16) - but not under `redo`, whose
     # resume point is the highest id committed and is only safe in pure id
     # order. A re-run replaces vectors that exist, so it pends nothing anyway.
-    order = "id" if redo is not None else f"{dupes.last()}, id"
+    order = "id" if redo is not None else f"{dupes.last('i.id')}, id"
     rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) path FROM images"
+        f"SELECT i.id, COALESCE(i.clean_path, i.path) path FROM images i"
         f" WHERE ({where}) AND {pg.LIVE} AND {pend} ORDER BY {order}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
