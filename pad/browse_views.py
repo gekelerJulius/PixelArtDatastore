@@ -24,7 +24,7 @@ from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
-    where, p = ["1"], []
+    where, p = ["true"], []
     if args.get("src"):
         where.append("source = ?"); p.append(args["src"][0])
     if args.get("style"):

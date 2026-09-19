@@ -254,7 +254,7 @@ def _restore_to(args):
     return id_, info, None
 
 
-def run(db, limit=None, where="1", root=None, redo=False):
+def run(db, limit=None, where="true", root=None, redo=False):
     """Clean every image that has not been cleaned yet. Resumable.
 
     Writes a lossless PNG of the artwork at its native resolution and points

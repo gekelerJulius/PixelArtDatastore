@@ -146,7 +146,7 @@ def sources(db, ids):
         yield r[0], "artist", r[1]
 
 
-def run(db, limit=None, where="1", batch=2048, redo=False):
+def run(db, limit=None, where="true", batch=2048, redo=False):
     """Score every source of every pending image against the image. Resumable.
 
     Yields (done, total). One row per (image, source) in `align`; an image with

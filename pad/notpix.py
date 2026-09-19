@@ -82,7 +82,7 @@ def score_vectors(vecs, pos, neg):
     return (vecs @ neg.T).max(1) - (vecs @ pos.T).max(1)
 
 
-def run(db, limit=None, where="1", batch=8192, redo=False):
+def run(db, limit=None, where="true", batch=8192, redo=False):
     """Score every embedded image that has no score yet. Yields (done, total)."""
     pos, neg = embed.query_text(PIXEL), embed.query_text(NOT_PIXEL)
     rows = db.execute(

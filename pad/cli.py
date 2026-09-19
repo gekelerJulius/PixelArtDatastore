@@ -251,7 +251,7 @@ def add_dupes(p):
                                     " to recover edges and keeper paths from")
     p.add_argument("--dedupe", action="store_true",
                    help="only retire proved copies, without re-finding pairs")
-    p.add_argument("--where", default="1",
+    p.add_argument("--where", default="true",
                    help="with --dedupe: only these images may be retired")
     p.add_argument("--apply", action="store_true",
                    help="retire every image whose bytes, or whose original"
@@ -317,7 +317,7 @@ def _dedupe(db, dupes, args):
 
 def add_clean(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
                    help="re-clean rows already cleaned (after a detector change);"
                         " pair it with --where, e.g. 'native_w < width'")
@@ -327,7 +327,7 @@ def cmd_clean(db, args):
     """Restore native resolution and palette."""
     from . import clean
 
-    if args.redo and args.where.strip() == "1" and not args.limit:
+    if args.redo and args.where.strip() == "true" and not args.limit:
         # --redo drops the stored vectors of every row it touches, so the
         # corpus-wide form of it is days of CPU and a re-embed of 1M images.
         raise SystemExit("--redo needs a --where (or a --limit) to scope it")
@@ -346,7 +346,7 @@ def cmd_clean(db, args):
 
 def add_split(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
                    help="re-examine images already checked (after a detector change)")
 
@@ -414,7 +414,7 @@ def cmd_embed(db, args):
 def add_caption(p):
     p.add_argument("backend")
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1", help="SQL filter over the images table")
+    p.add_argument("--where", default="true", help="SQL filter over the images table")
     p.add_argument("--redo", nargs="?", type=float, const=-1.0,
                    help="re-caption images this backend has already seen."
                         " Takes the epoch cutoff it resumes on: rows captioned"
@@ -453,7 +453,7 @@ def cmd_caption(db, args):
 def add_attrs(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
                    help="re-reconcile images that already have a merged caption")
     p.add_argument("--facets", action="store_true",
@@ -473,7 +473,7 @@ def cmd_attrs(db, args):
 def add_focus(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
                    help="re-distil images that already have artist_text")
 
@@ -512,7 +512,7 @@ def cmd_group(db, args):
 
 def add_notpix(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true", help="rescore images already scored")
     p.add_argument("--top", type=int, default=0, help="print the N worst offenders")
 
@@ -540,7 +540,7 @@ def add_align(p):
     # 2048 phrases x 64 tokens is a 2.6 GiB activation: fine when align has the
     # card to itself, OOM while a captioner holds a few GB of it.
     p.add_argument("--batch", type=int, default=2048)
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true", help="rescore images already scored")
     p.add_argument("--top", type=int, default=0,
                    help="print the N worst-grounded captions")
@@ -586,7 +586,7 @@ def cmd_neighbours(db, args):
 
 def add_outliers(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--iso", action="store_true",
                    help="also recompute embedding isolation over the whole corpus")
     p.add_argument("--top", type=int, default=0, help="print the N worst offenders")

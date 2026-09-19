@@ -5,6 +5,7 @@ hand-rolled banded blocking scheme, and "same pairs as scoring every pair"
 is the only property that mattered about either implementation.
 """
 from _store import add, scratch, vec_table
+from pgvector import HalfVector
 import numpy as np
 from PIL import Image
 
@@ -67,11 +68,13 @@ def test_record_stores_groups_not_pairs(tmp):
     from pad.db import connect
 
     db = scratch()
+    _images(db, 5)                     # an edge is a foreign key now
     # 1-2-3 is one chain, 4-5 a separate pair; transitivity must merge the chain
     pairs = [(1, 2, 1.0), (2, 3, 2.0), (1, 3, 3.0), (4, 5, 4.0)]
     assert dupes.record(db, iter(pairs), "phash") == 3
 
-    rows = db.execute("SELECT a, b, score FROM dupes ORDER BY b").fetchall()
+    rows = db.execute("SELECT a_id, b_id, score FROM dupe_edges"
+                      " ORDER BY b_id").fetchall()
     assert [(r[0], r[1]) for r in rows] == [(1, 2), (1, 3), (4, 5)], rows
     assert rows[0][2] == 1.0, "score of the edge that joined the image"
     print("  record: transitive groups, one row per duplicate, lowest id keeps")
@@ -102,9 +105,11 @@ def test_record_pairs_keeps_pairs_apart(tmp):
     from pad.db import connect
 
     db = scratch()
+    _images(db, 5)                     # an edge is a foreign key now
     pairs = [(1, 2, 1.0), (2, 3, 2.0), (4, 5, 4.0)]
     assert dupes.record_pairs(db, iter(pairs), "phash", batch=2) == 3
-    rows = db.execute("SELECT a, b, score FROM dupes ORDER BY a").fetchall()
+    rows = db.execute("SELECT a_id, b_id, score FROM dupe_edges"
+                      " ORDER BY a_id").fetchall()
     assert [tuple(r) for r in rows] == [(1, 2, 1.0), (2, 3, 2.0), (4, 5, 4.0)]
 
     # both directions of one pair are one row, and a rerun replaces, not appends
@@ -118,15 +123,16 @@ def test_veto_scores_pairs_and_resumes(tmp):
     a second pass has nothing left to do."""
 
     db = scratch()
+    _images(db, 9)
     vec_table(db, "emb_image", 4)
     v = {1: [1.0, 0.0, 0.0, 0.0], 2: [1.0, 0.0, 0.0, 0.0], 3: [0.0, 1.0, 0.0, 0.0]}
     for i, e in v.items():
-        db.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?, ?)",
-                   (i, np.array(e, np.float32).tobytes()))
+        db.execute("INSERT INTO emb_image (image_id, v) VALUES (?, ?)",
+                   (i, HalfVector(e)))
     dupes.record_pairs(db, iter([(1, 2, 0.0), (1, 3, 4.0), (1, 9, 8.0)]), "phash")
 
     assert dupes.veto(db) == 3
-    got = dict(db.execute("SELECT b, cos FROM dupes").fetchall())
+    got = dict(db.execute("SELECT b_id, cos FROM dupe_edges").fetchall())
     assert got[2] == 1.0 and abs(got[3]) < 1e-3, got
     # -2, not NULL and not 0.0: it must fail every `cos >= cut` filter and it
     # must leave the pending set, or the pass re-reads it forever
@@ -166,13 +172,17 @@ def test_dedupe_retires_proved_copies_and_nothing_a_cosine_says(tmp):
     assert dupes.dedupe(db, where="id = 3") == 1
 
     assert dupes.dedupe(db, apply=True) == 2
-    left = [r[0] for r in db.execute("SELECT id FROM images ORDER BY id")]
+    left = [r[0] for r in db.execute(
+        "SELECT id FROM images WHERE state = 'live' ORDER BY id")]
     assert left == [1, 4, 5, 6, 7, 8], left
-    got = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path, reason, relation FROM rejects")}
-    assert got == {"/tmp/2.png": ("duplicate of 1", "copy"),
-                   "/tmp/3.png": ("duplicate of 1", "copy")}, got
-    edge = {r[0]: r[1] for r in db.execute("SELECT path, keeper FROM dupe_edges")}
-    assert edge == {"/tmp/2.png": "/tmp/1.png", "/tmp/3.png": "/tmp/1.png"}, edge
+    got = {r[0]: r[1] for r in db.execute(
+        "SELECT id, reason FROM images WHERE state <> 'live'")}
+    assert got == {2: "duplicate of 1", 3: "duplicate of 1"}, got
+    # the relation lives on the edge now, not on a rejects column, and the edge
+    # names the keeper by id - which is how it survives the keeper's own retirement
+    edge = {(r[0], r[1]): r[2] for r in db.execute(
+        "SELECT a_id, b_id, relation FROM dupe_edges WHERE origin = 'apply'")}
+    assert edge == {(2, 1): "copy", (3, 1): "copy"}, edge
     assert dupes.dedupe(db, apply=True) == 0
 
 
@@ -185,17 +195,21 @@ def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
 
     db = scratch()
     _images(db, 6)
-    db.executemany("INSERT INTO dupe_edges (path, keeper_id, keeper, cos, origin, at)"
-                   " VALUES (?,?,?,?,'dedupe',0)",
-                   [("/tmp/2.png", 1, "/tmp/1.png", None),     # suspect
-                    ("/tmp/3.png", 91, None, None),            # suspect: keeper unnamed
-                    ("/tmp/4.png", 92, "/gone.png", None),     # keeper retired
-                    ("/tmp/5.png", 1, "/tmp/1.png", 0.50),     # cleared by the cosine
-                    ("/tmp/6.png", 1, "/tmp/1.png", None)])    # cleared by a person
-    dupes.judge(db, "/tmp/6.png", "/tmp/1.png", "different")
+    # 4's keeper is retired rather than gone: an id is forever, so "the keeper
+    # has no row" is not a state any more and the clause that checked for it
+    # went with it. The remaining three cases are the ones `last` still has to
+    # tell apart.
+    db.execute("UPDATE images SET state = 'rejected' WHERE id = 3")
+    db.executemany("INSERT INTO dupe_edges (a_id, b_id, cos, origin, at)"
+                   " VALUES (?,?,?,'dedupe',now())",
+                   [(1, 2, None),        # suspect
+                    (3, 4, None),        # suspect: a keeper that is itself retired
+                    (1, 5, 0.50),        # cleared by the cosine
+                    (1, 6, None)])       # cleared by a person
+    dupes.judge(db, 1, 6, "different")
     order = [r[0] for r in db.execute(
-        f"SELECT id FROM images ORDER BY {dupes.last('images.path')}, id")]
-    assert order == [1, 4, 5, 6, 2, 3], order
+        f"SELECT id FROM images ORDER BY {dupes.last('images.id')}, id")]
+    assert order == [1, 3, 5, 6, 2, 4], order
 
 
 def test_rescore_puts_todays_cosine_on_edges_and_propose_replaces_itself(tmp):
@@ -207,15 +221,15 @@ def test_rescore_puts_todays_cosine_on_edges_and_propose_replaces_itself(tmp):
     _images(db, 4, pix={1: "p", 2: "p", 3: "q", 4: "r"})
     vec_table(db, "emb_image", 4)
     for i, e in {1: [1, 0, 0, 0], 2: [1, 0, 0, 0], 3: [0, 1, 0, 0]}.items():
-        db.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?, ?)",
-                   (i, np.array(e, np.float32).tobytes()))
-    db.executemany("INSERT INTO dupe_edges (path, keeper_id, keeper, origin, at)"
-                   " VALUES (?, 1, '/tmp/1.png', 'dedupe', 0)",
-                   [("/tmp/3.png",), ("/tmp/4.png",)])
+        db.execute("INSERT INTO emb_image (image_id, v) VALUES (?, ?)",
+                   (i, HalfVector(e)))
+    # an edge is keyed by id now, so a retired keeper is still joinable
+    db.executemany("INSERT INTO dupe_edges (a_id, b_id, origin, at)"
+                   " VALUES (?, 1, 'dedupe', now())", [(3,), (4,)])
     db.commit()
     assert dupes.rescore(db) == 1
-    cos = dict(db.execute("SELECT path, cos FROM dupe_edges").fetchall())
-    assert abs(cos["/tmp/3.png"]) < 1e-6 and cos["/tmp/4.png"] is None, cos
+    cos = dict(db.execute("SELECT a_id, cos FROM dupe_edges").fetchall())
+    assert abs(cos[3]) < 1e-6 and cos[4] is None, cos
 
     _pairs(db, [(1, 2, 0.999), (3, 4, 0.2)])
     assert dupes.propose(db) == 1 == dupes.propose(db)
@@ -240,11 +254,13 @@ def test_a_manual_reject_takes_its_byte_copies_and_undo_brings_them_back(tmp):
 
     row = db.execute("SELECT * FROM images WHERE id=?", (one,)).fetchone()
     assert sorted(ingest.retire_family(db, row, "manual_review")) == [one, two]
-    assert [r[0] for r in db.execute("SELECT id FROM images")] == [other]
+    assert [r[0] for r in db.execute(
+        "SELECT id FROM images WHERE state = 'live'")] == [other]
 
     got = dict(ingest.restore(db, "manual_review", path=str(tmp / "one.png"), copies=True))
     assert set(got) == {str(tmp / "one.png"), str(tmp / "two.png")} and all(got.values())
-    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM images WHERE state <> 'live'"
+                      ).fetchone()[0] == 0
 
 
 def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
@@ -270,27 +286,32 @@ def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
         ids[name] = ingest.add(db, tmp / f"{name}.png")
         db.execute("UPDATE images SET shape_sha = ? WHERE id = ?",
                    (variants.signature(tmp / f"{name}.png")[1], ids[name]))
-    db.execute("INSERT INTO dupes (a, b, method, score, cos) VALUES (?, ?, 'dhash', 0, 0.99)",
+    db.execute("INSERT INTO dupe_edges (a_id, b_id, origin, score, cos, at)"
+               " VALUES (?, ?, 'dhash', 0, 0.99, now())",
                (ids["merged"], ids["one"]))
-    db.execute("INSERT INTO verdicts VALUES (?, 'reject_suspect', 1, 0)", (ids["kept"],))
+    db.execute("INSERT INTO verdicts VALUES (?, 'reject_suspect', true, now())",
+               (ids["kept"],))
     db.commit()
 
     row = db.execute("SELECT * FROM images WHERE id=?", (ids["one"],)).fetchone()
     assert sorted(ingest.retire_family(db, row, "manual_review")) == sorted(
         ids[n] for n in ("one", "swap", "merged"))
-    assert {r[0] for r in db.execute("SELECT id FROM images")} == {ids["kept"], ids["other"]}
-    reasons = dict(db.execute("SELECT path, reason FROM rejects").fetchall())
+    assert {r[0] for r in db.execute("SELECT id FROM images WHERE state = 'live'")
+            } == {ids["kept"], ids["other"]}
+    reasons = dict(db.execute("SELECT path, reason FROM images"
+                              " WHERE state <> 'live'").fetchall())
     assert reasons[str(tmp / "swap.png")] == f"manual_review: recolour of {row['path']}"
 
     got = dict(ingest.restore(db, "manual_review", path=row["path"], copies=True))
     assert len(got) == 3 and all(got.values())
-    assert db.execute("SELECT count(*) FROM rejects").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM images WHERE state <> 'live'"
+                      ).fetchone()[0] == 0
 
 
 def _pairs(db, rows):
-    """(a, b, cos) tuples into `dupes`, as `veto` would have left them."""
-    db.executemany("INSERT INTO dupes (a, b, method, score, cos)"
-                   " VALUES (?,?,'dhash',0,?)", rows)
+    """(a, b, cos) tuples as `veto` would have left them: one table now."""
+    db.executemany("INSERT INTO dupe_edges (a_id, b_id, origin, score, cos, at)"
+                   " VALUES (?,?,'dhash',0,?,now())", rows)
     db.commit()
 
 
@@ -298,12 +319,18 @@ def _path(db, id_):
     return db.execute("SELECT path FROM images WHERE id=?", (id_,)).fetchone()[0]
 
 
+# `ps` was a list of paths; a pair verdict is keyed by id now (`pair_verdicts`),
+# which is what makes it survive a retirement.
+def _ids(db, n):
+    return list(range(1, n + 1))
+
+
 def test_agreement_scores_the_classifier_not_the_threshold():
     """`copy` and `recolour` are provable, so a disagreement there is a bug in
     variants.relation(); `frame` and `different` have no test, which is what
     the labels are for."""
     db, _ = _store(n=12)
-    ps = [_path(db, i) for i in range(1, 9)]
+    ps = _ids(db, 8)
     for a, b, auto, said in ((0, 1, "recolour", "recolour"),
                              (2, 3, "recolour", "recolour"),
                              (4, 5, "recolour", "frame"),      # a miss
@@ -326,7 +353,7 @@ def test_recolour_merged_is_scored_as_the_recolour_it_claims():
     `recolour` agreed with it - scoring it against its own name reported three
     correct answers as an unscored class."""
     db, _ = _store(n=8)
-    ps = [_path(db, i) for i in range(1, 5)]
+    ps = _ids(db, 4)
     dupes.judge(db, ps[0], ps[1], "recolour", auto="recolour-merged")
     dupes.judge(db, ps[2], ps[3], "frame", auto="recolour-merged")
     _, prec = dupes.agreement(db)
@@ -348,7 +375,7 @@ def test_calibration_counts_only_copies_as_retirable():
     """A recolour is not a duplicate (see variants.py), so a cut-off that
     retires one is wrong however similar the pair is."""
     db, _ = _store(n=12)
-    ps = {i: _path(db, i) for i in range(1, 9)}
+    ps = {i: i for i in range(1, 9)}
     _pairs(db, [(1, 2, 0.9995), (3, 4, 0.9992), (5, 6, 0.986), (7, 8, 0.9955)])
     for (a, b), kind in (((1, 2), "copy"), ((3, 4), "copy"),
                          ((5, 6), "recolour"), ((7, 8), "copy")):

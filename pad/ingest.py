@@ -219,8 +219,12 @@ def restore(db, like="unreadable:%", relation=None, relation_not=None, path=None
         w.append("(e.relation IS NULL OR e.relation NOT LIKE ?)")
         args.append(relation_not)
     if path and copies:
-        w.append("(i.path = ? OR i.sha256 = (SELECT sha256 FROM images WHERE path = ?)"
-                 " OR i.reason = ?)")
+        # the recolour arm sits *outside* the reason filter, not beside the
+        # other two: a recolour's reason is `<reason>: recolour of <path>`, so
+        # it does not match the `reason LIKE <reason>` every other row does.
+        w = [f"(({' AND '.join(w)}) AND (i.path = ? OR i.sha256 ="
+             "   (SELECT sha256 FROM images WHERE path = ?))"
+             " OR (i.state <> 'live' AND i.reason = ?))"]
         args += [str(path), str(path), f"{like}: recolour of {path}"]
     elif path:
         w.append("i.path = ?")

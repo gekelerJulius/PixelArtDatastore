@@ -501,7 +501,7 @@ BACKENDS = {
 # pending set are all answers to a question nobody asks any more.
 
 
-def run(db, backend, limit=None, where="1", order="i.id",
+def run(db, backend, limit=None, where="true", order="i.id",
         redo=None):
     """Caption every image this backend hasn't seen yet. Resumable.
 

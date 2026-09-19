@@ -514,7 +514,7 @@ def same_pixels(a, b):
     return p.shape == q.shape and np.array_equal(p, q)
 
 
-def dedupe(db, apply=False, where="1", progress=None):
+def dedupe(db, apply=False, where="true", progress=None):
     """Retire every image whose bytes, or whose source file's pixels, equal a
     lower id's. Returns how many are (or, without `apply`, would be) retired.
 

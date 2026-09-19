@@ -279,7 +279,7 @@ def forget(db, image_id):
             db.execute(f"UPDATE images SET {stamp}=NULL WHERE id=?", (image_id,))
 
 
-def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
+def run_images(db, batch=32, limit=None, where="true", model_name="siglip2",
                redo=None):
     """Embed every image without a vector yet. Resumable; yields (done, total, last_id).
 
@@ -344,7 +344,7 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
                 ingest.unusable(db, id_, "cannot decode")
 
 
-def run_texts(db, batch=16, limit=None, where="1"):
+def run_texts(db, batch=16, limit=None, where="true"):
     """Embed one description per image: the reconciled caption if attrs has
     written one, otherwise every captioner's text concatenated."""
     from . import pg

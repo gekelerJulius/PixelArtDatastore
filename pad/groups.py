@@ -503,7 +503,7 @@ def verdict(db, row, a):
     return grid
 
 
-def run(db, limit=None, where="1", redo=False):
+def run(db, limit=None, where="true", redo=False):
     """Find and split every sheet not looked at yet. Yields (id, cells cut).
 
     Resumable on images.sheet: NULL is unexamined, 0 is "not a sheet" (or is a

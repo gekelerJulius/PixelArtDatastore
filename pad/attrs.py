@@ -495,7 +495,7 @@ def _attempt(fn):
     return go
 
 
-def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
+def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLEL):
     """Distil the artist's words down to the part that is about the artwork.
 
     Writes `image_side.artist_text`, which source_text() then puts in the prompt

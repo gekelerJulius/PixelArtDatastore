@@ -280,7 +280,7 @@ def robust(db):
     return {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j]) for j, k in enumerate(names)}
 
 
-def scores(db, where="1", ref=None):
+def scores(db, where="true", ref=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
