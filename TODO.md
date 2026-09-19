@@ -113,12 +113,17 @@ booked pass):
   costs, and `probes/lane_rates.py` per stage. One number is in
   (`probes/hnsw_recall.py`: recall@16 0.9912 at 16.7ms p50, against the gate
   of 0.98 and 100ms); the rest are unread. Two more are taken but not clean:
-  the cold dashboard read **12.6s** against its 1s gate, and **14.5s** on the
-  re-measure with nothing else on the disk - so the two `pg_dump`s that were
-  running the first time were not the cause and the view itself is (the other
-  three pages are 0.14s or less), and `dupes.last()` as an ORDER BY costs
-  **1.66s** a stage call where the pending count it decorates is 0.06s. Both
-  want a re-measure on a quiet box before they are treated as the number.
+  `dupes.last()` as an ORDER BY costs **1.66s** a stage call where the pending
+  count it decorates is 0.06s, and wants a re-measure on a quiet box before it
+  is treated as the number. The dashboard's 12.6s/14.5s is **answered**
+  (2026-09-19): the four `dash_*` materialized views had **no refresher at
+  all** - `pg.refresh_matviews` had no caller - so they were empty from
+  creation and every panel behind them drew a blank chart. `pad dashviews`
+  plus a `run-all.sh` job refreshes them hourly, three more views (`dash_tags`,
+  `dash_meta`, `dash_palette`) took the clouds' 8.5s of per-load scanning, and
+  the page is **6.8s** warm. What is left is `pending_counts()`, live by
+  design and ~6s of it (`attrs` alone 2.08s); fifteen independent counts on
+  fifteen connections is the obvious next cut, and the 1s gate needs it.
 * **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's
   table under **0.1s** a probe with no `Seq Scan on images`
   (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**

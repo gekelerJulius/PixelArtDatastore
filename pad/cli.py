@@ -1003,6 +1003,26 @@ def cmd_stats(db, args):
         "SELECT count(*) FROM image_facets WHERE style IS NOT NULL").fetchone()[0])
 
 
+def cmd_dashviews(db, args):
+    """Refresh the dashboard's materialized views.
+
+    Its own command and its own job in run-all.sh, not a pipeline stage: the
+    stage list is driven by pending-set SQL over columns a stage writes, and
+    "an hour has passed" is not that. It is also why these four views were
+    *empty* from the day they were created - `refresh_matviews` had no caller
+    at all, so the dashboard read 0 sources, 0 rejects and an empty facet
+    cloud, and every panel behind them was a blank chart nobody could tell
+    from a quiet corpus (2026-09-19). Fifteen seconds an hour, CONCURRENTLY,
+    so readers never block.
+    """
+    from . import pg
+    for name in pg.MATVIEWS:
+        t = time.time()
+        db.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {name}")
+        db.commit()
+        print(f"{name}: {time.time() - t:.1f}s", flush=True)
+
+
 # --- wiring -----------------------------------------------------------------
 
 def _has_table(db, name):
@@ -1255,6 +1275,7 @@ COMMANDS = {
     "browse":   (cmd_browse, add_browse),
     "status":   (cmd_status, add_status),
     "stats":    (cmd_stats, None),
+    "dashviews": (cmd_dashviews, None),
 }
 
 

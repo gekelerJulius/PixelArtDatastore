@@ -417,11 +417,18 @@ VECTOR_INDEXES = [
     " USING hnsw (v halfvec_cosine_ops)",
 ]
 
-# Corpus-wide aggregates, refreshed hourly by a pipeline phase. The owner's
+# Corpus-wide aggregates, refreshed hourly by `pad dashviews` (a run-all.sh
+# job, not a pipeline stage: "an hour has passed" is not a pending set). The
+# comment here said "a pipeline phase" and no such phase was ever written, so
+# every one of these was empty from the day it was created and the dashboard
+# drew blank charts off it until 2026-09-19. The owner's
 # "approximate and up to an hour stale" is what makes this three lines instead
 # of the counter tables entry 72 was weighing; `pending_counts()` is the
 # exception and stays live, because it is now a handful of near-empty index
 # lookups and pipeline progress must not be an hour old.
+# every 20th id. The dashboard's own sample, here because these views are its
+# sampled panels precomputed; `browse_dash.SAMPLE` is this number.
+DASH_SAMPLE = 20
 MATVIEWS = {
     "dash_sources": f"SELECT source, count(*) n, max(added_at) last FROM images"
                     f" WHERE {LIVE} GROUP BY source",
@@ -435,12 +442,42 @@ MATVIEWS = {
                      " count(*) FROM images WHERE retired_at IS NOT NULL GROUP BY 1, 2"
                      " UNION ALL SELECT 'captioned', date_trunc('hour', created_at),"
                      " count(*) FROM captions GROUP BY 1, 2",
-    "dash_facts":   "SELECT attr, value, source, count(*) n FROM image_facts"
-                    " GROUP BY attr, value, source",
+    # `md5(value)` is a column here so the unique index below can be on one:
+    # CONCURRENTLY refuses an expression index, and a plain btree on `value`
+    # dies at 2,864 bytes against btree's 2,704 maximum, because a minority of
+    # `image_facts.value` (every `suspects` card) is a JSON object. Same bound
+    # and same fix as `seen`'s ON CONFLICT (md5(url)).
+    "dash_facts":   "SELECT attr, value, source, md5(value) vkey, count(*) n"
+                    " FROM image_facts GROUP BY attr, value, source, vkey",
+    # The three clouds the dashboard used to scan for on every load: 1.9s,
+    # 1.0s, 1.8s, 2.7s and 3.0s of aggregate that is the same answer for an
+    # hour. Objects are counted over the whole corpus and source tags on the
+    # sample, which is what the page already asked for - a source tag is one
+    # row per (image, tag) and objects are one per image.
+    "dash_tags":   "SELECT kind, tag, count(*) n FROM content_tags"
+                   f" WHERE kind = 'object' OR image_id % {DASH_SAMPLE} = 0"
+                   " GROUP BY 1, 2",
+    # sampled, and deliberately: a jsonb read over 6.6M meta blobs is seconds,
+    # and the ranking of 20 taxonomy families does not move on a 5% sample.
+    "dash_meta":   "SELECT 'family' k, meta->>'family' v, count(*) n"
+                   f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
+                   " AND meta->>'family' IS NOT NULL GROUP BY 1, 2"
+                   " UNION ALL SELECT 'author', meta->>'author', count(*)"
+                   f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
+                   " AND meta->>'author' IS NOT NULL"
+                   " AND meta->>'author' <> '[deleted]' GROUP BY 1, 2",
+    # sampled for a harder reason: unsampled this is a LATERAL over every
+    # stored palette, 11.0M rows and 56.8s, for a chart of 48 colours.
+    "dash_palette": "SELECT j colour, count(*) n FROM image_side s,"
+                    " LATERAL jsonb_array_elements_text("
+                    "   coalesce(s.true_palette, s.palette)) j"
+                    f" WHERE s.image_id % {DASH_SAMPLE} = 0 GROUP BY 1",
 }
 # CONCURRENTLY needs a unique index on the view, or it refuses to refresh.
 MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
-                "dash_timeline": "(kind, d)", "dash_facts": "(attr, value, source)"}
+                "dash_timeline": "(kind, d)", "dash_facts": "(attr, vkey, source)",
+                "dash_tags": "(kind, tag)", "dash_meta": "(k, v)",
+                "dash_palette": "(colour)"}
 
 
 # A cast that returns NULL instead of raising. `image_facts.value` is TEXT
@@ -568,6 +605,18 @@ def create_all(conn, vectors=True):
     for name, body in VIEWS.items():
         conn.execute(sa.text(f"CREATE OR REPLACE VIEW {name} AS {body}"))
     for name, body in MATVIEWS.items():
+        # IF NOT EXISTS never re-reads the body, so editing one above would
+        # leave an old view standing and its new unique index unbuildable
+        # ("column vkey does not exist", which is how this was found). A
+        # matview holds nothing that is not re-derivable, so the cheap
+        # migration is to drop the one whose columns no longer match.
+        # pg_attribute, not information_schema.columns: a materialized view
+        # is not in the SQL standard and information_schema does not list one.
+        cols = {r[0] for r in conn.execute(sa.text(
+            "SELECT attname FROM pg_attribute WHERE attnum > 0"
+            " AND attrelid = to_regclass(:n)"), {"n": name})}
+        if cols and not set(MATVIEW_KEYS[name].strip("()").split(", ")) <= cols:
+            conn.execute(sa.text(f"DROP MATERIALIZED VIEW IF EXISTS {name}"))
         conn.execute(sa.text(f"CREATE MATERIALIZED VIEW IF NOT EXISTS {name} AS {body}"))
         conn.execute(sa.text(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{name}"
                              f" ON {name} {MATVIEW_KEYS[name]}"))

@@ -254,8 +254,8 @@ is what `pad/pg.py` builds; there is no reduced table and no re-rank step.
 
 ### 7. The viewer
 
-Every corpus-wide aggregate becomes a materialized view refreshed hourly by a
-pipeline phase — the owner's choice of approximate and up to an hour stale is
+Every corpus-wide aggregate becomes a materialized view refreshed hourly — the
+owner's choice of approximate and up to an hour stale is
 what makes this a three-line answer instead of the counter tables entry 72
 was weighing:
 
@@ -264,6 +264,18 @@ was weighing:
 
 `srcs_list`, `reject_kinds`, `totals`, `timeline`, `palette_top`, `dash_rows`,
 `label_rows`, `scoring` all become selects over a view with a handful of rows.
+
+**What the port got wrong here, found 2026-09-19.** "A pipeline phase" was
+never written: `pg.refresh_matviews` had no caller anywhere, so all four views
+held whatever the `CREATE MATERIALIZED VIEW` populated them with on an empty
+schema — nothing. The dashboard read 0 sources, 0 rejects and an empty facet
+cloud for the whole window and none of it looked like an error. It is a
+`run-all.sh` job now (`pad dashviews`, hourly), beside the scraper walks,
+because "an hour has passed" is not a pending set and so cannot be a stage.
+Three more views (`dash_tags`, `dash_meta`, `dash_palette`) took the clouds
+the port had left as per-load scans: the cold page was **14.5s** against its 1s
+gate and is **6.8s**, of which ~6s is `pending_counts()`, which is live on
+purpose.
 The `lru_cache` decorators, `clear_caches()` and `?refresh=1` all disappear;
 so does the rule that `./restart-browse.sh` costs 340s of recomputation.
 

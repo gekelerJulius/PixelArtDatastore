@@ -11,6 +11,7 @@ import urllib.parse
 import numpy as np
 
 from . import db as dbmod
+from . import pg
 from . import outliers as out
 
 from .browse_util import complete_ids, e, q, scoring, shell, srcs_list, thumb, touch
@@ -32,7 +33,7 @@ from .browse_review import cut_png, cut_queue
 
 PAL = ["#7ab7ff", "#ffb454", "#8fd47b", "#ff8fa3", "#c39bff", "#5ad0c4", "#e0d060",
        "#ff9a76", "#9aa7ff", "#6fbf8f"]
-SAMPLE = 20            # every 20th id: 62k rows, the shape of 1.2M
+SAMPLE = pg.DASH_SAMPLE  # every 20th id: 62k rows, the shape of 1.2M
 
 _cid = iter(range(1, 10**6))
 
@@ -142,9 +143,9 @@ def totals():
                "                  OR cap_florence2_at IS NOT NULL) capped"
                " FROM images WHERE state = 'live'")[0])
     d["srcs"] = q("SELECT count(*) FROM dash_sources")[0][0]
-    d["rejects"] = q("SELECT coalesce(sum(n), 0) FROM dash_states"
+    d["rejects"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_states"
                      " WHERE state <> 'live'")[0][0]
-    d["faceted"] = q("SELECT coalesce(sum(n), 0) FROM dash_facts"
+    d["faceted"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_facts"
                      " WHERE attr = 'style'")[0][0]
     d.update(dict(q("SELECT (SELECT count(*) FROM captions) caps,"
                     " (SELECT count(*) FROM groups) groups")[0]))
@@ -199,11 +200,7 @@ def pending_counts():
 
 def palette_top(n=48):
     """The corpus palette: the colours that appear in most images' top-colour lists."""
-    rows = q("SELECT j, count(*) c FROM image_side s,"
-             " LATERAL jsonb_array_elements_text("
-             "   coalesce(s.true_palette, s.palette)) j"
-             f" WHERE s.image_id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC"
-             f" LIMIT {n}")
+    rows = q("SELECT colour, n FROM dash_palette ORDER BY n DESC LIMIT ?", (n,))
     return [(r[0], r[1]) for r in rows]
 
 
@@ -228,7 +225,7 @@ def dash_rows():
         "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8'"
                     " ELSE pixel_scale::text END, count(*) FROM images"
                     f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC"),
-        "reasons": q(f"SELECT {REJECT_KIND}, sum(n) FROM dash_states"
+        "reasons": q(f"SELECT {REJECT_KIND}, sum(n)::bigint FROM dash_states"
                      " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
 
@@ -244,21 +241,16 @@ def label_rows():
     return {
         "styles": facet("style", 25),
         "persp": facet("perspective", 200),
-        "objs": q("SELECT tag, count(*) c FROM content_tags WHERE kind = 'object'"
-                  " GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
-        "tags": q(f"SELECT tag, count(*) c FROM content_tags WHERE kind = 'source'"
-                  f" AND image_id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 60"),
-        # sampled: a jsonb read over 6.6M meta blobs is seconds, and the
-        # ranking of 20 taxonomy families does not move on a 5% sample.
-        "fam": q("SELECT meta->>'family', count(*) c FROM image_side"
-                 f" WHERE image_id % {SAMPLE} = 0 AND meta->>'family'"
-                 " IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        "objs": q("SELECT tag, n FROM dash_tags WHERE kind = 'object'"
+                  " ORDER BY n DESC LIMIT 40"),
+        "tags": q("SELECT tag, n FROM dash_tags WHERE kind = 'source'"
+                  " ORDER BY n DESC LIMIT 60"),
+        "fam": q("SELECT v, n FROM dash_meta WHERE k = 'family'"
+                 " ORDER BY n DESC LIMIT 20"),
         # provenance, deliberately not part of any content query: an author
         # called "pixelrobot" is not a robot. See SCOPES in search().
-        "authors": q("SELECT meta->>'author' a, count(*) c FROM image_side"
-                     f" WHERE image_id % {SAMPLE} = 0 AND meta->>'author'"
-                     " IS NOT NULL AND meta->>'author' <> '[deleted]'"
-                     " GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
+        "authors": q("SELECT v, n FROM dash_meta WHERE k = 'author'"
+                     " ORDER BY n DESC LIMIT 40"),
         "models": q("SELECT model, count(*) n, avg(length(text))::float8 len,"
             " min(length(text)),"
                     " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),

@@ -156,7 +156,7 @@ def reject_kinds():
     (probes/browse_cost.py). It is a read of `dash_states`, which is every
     (state, reason) pair already counted, so the cache goes with it (§ 7).
     """
-    return q(f"SELECT {REJECT_KIND}, sum(n) FROM dash_states"
+    return q(f"SELECT {REJECT_KIND}, sum(n)::bigint FROM dash_states"
              " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC")
 
 

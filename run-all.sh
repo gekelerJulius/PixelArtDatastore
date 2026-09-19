@@ -121,3 +121,9 @@ start pad-scrape-spriters 4G bash -c "$PY -m pad scrape spriters-recheck --worke
 # loops come round. It shares their hosts, which doubles a host's rate only for
 # the urls retry holds: under 100 a day in the 2026-09-15 logs.
 start pad-scrape-retry 2G bash -c "while $PY -m pad scrape retry --workers 4; do sleep 86400; done"
+# The dashboard's four materialized views. Its own job for the same reason the
+# retry walk is: "an hour has passed" is not a pending set, so it cannot be a
+# pipeline stage. They had no refresher at all until 2026-09-19 and had been
+# empty since creation - the dashboard read 0 sources and 0 rejects and drew
+# blank charts. ~15s an hour, CONCURRENTLY, so no reader blocks.
+start pad-dashviews 2G bash -c "while $PY -m pad dashviews; do sleep 3600; done"
