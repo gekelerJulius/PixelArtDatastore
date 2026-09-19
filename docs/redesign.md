@@ -6,7 +6,19 @@ landed in the same pass. It supersedes TODO entries 70, 71, 72 and 41, which
 are the four symptoms it was the treatment for.
 
 The SQLite file is untouched at `<store>/library.db` and is the rollback until
-it is deleted deliberately. Nothing writes it.
+it is deleted deliberately. Nothing writes it. `backup-db.sh` dumps Postgres
+now (`pg_dump -Fc -Z3`) and the nightly timer runs it unchanged.
+
+The offline suite is **254 passed** (2026-09-19), against 158 when the port
+started. Twelve of those failures were defects rather than stale tests, and
+they are the reason the suite was ported rather than retired: `dupes.last()`
+matched `b_id` and so worked every *original* last (entry 16 exactly
+backwards); `artist-focus` pended rows its runner would not take; a deck draw
+overwrote the snapshot an answer was given against; `ingest.restore` lost a
+recolour's arm and brought back one row of three; `medium` used `pg` without
+importing it; and seven were columns the type system caught - `ok` is BOOLEAN
+and four `at` columns are timestamptz, where sqlite took 0/1 and an epoch
+float.
 
 What was done, in order: `setup-postgres.sh` (root, once); `pad/pg.py` (the
 schema and every pending predicate over it); `pad/etl.py` + `pad etl` (the
