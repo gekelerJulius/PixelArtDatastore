@@ -1,6 +1,6 @@
 """The vocabulary the answer key and every classifier share."""
 
-from _store import scratch
+from _store import NOW, URL, add, scratch
 import contextlib
 import sqlite3
 
@@ -49,13 +49,14 @@ def test_every_question_lets_the_answerer_decline():
 def test_the_answer_key_holds_one_answer_per_image_and_attribute():
     """What `verdicts` cannot do: it is (image, model, ok) and this is
     categorical. Re-answering has to overwrite, which is what undo needs."""
-    db = sqlite3.scratch()
-    db.execute("CREATE TABLE attributes (image_id INTEGER, attr TEXT,"
-               " value TEXT, at REAL, PRIMARY KEY (image_id, attr))")
+    from pad import pg
+
+    db = scratch()
+    add(db, "/a.png", id=1)
     for v in ("side view", "top-down"):
-        db.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?,?,?,?)",
-                   (1, "viewpoint", v, 0.0))
-    assert db.execute("SELECT value FROM image_facts").fetchall() == [("top-down",)]
+        db.execute(pg.FACT, (1, "viewpoint", "human", v, None, NOW))
+    assert [tuple(r) for r in db.execute(
+        "SELECT value FROM image_facts")] == [("top-down",)]
 
 
 def test_an_attribute_save_commits(tmp_path, monkeypatch):
@@ -66,19 +67,16 @@ def test_an_attribute_save_commits(tmp_path, monkeypatch):
     which is the one failure mode a labelling session cannot see."""
     from pad import browse, browse_label, db as dbmod
 
-    path = tmp_path / "t.db"
-    dbmod.connect(str(path), migrate=True).close()
-    # `browse.writer` is what has to be redirected, not `dbmod.DB_PATH`:
-    # `connect(path=DB_PATH)` binds its default at definition, so patching the
-    # module attribute leaves every write pointed at the live corpus. This test
-    # wrote a row into it once, finding that out.
+    db = scratch()
+    add(db, "/a.png", id=1)      # image_facts is a foreign key now
+    db.commit()
+    # `browse.writer` is what has to be redirected: `connect()` binds its
+    # default at definition, so patching a module attribute leaves every write
+    # pointed at the live corpus. This test wrote a row into it once.
     monkeypatch.setattr(browse_label, "writer",
-                        lambda: contextlib.closing(dbmod.connect(str(path))))
-    # no `images` row: connect() leaves PRAGMA foreign_keys at 0, and what is
-    # under test is the commit, not the reference.
+                        lambda: contextlib.closing(dbmod.connect(URL)))
     browse.label_save({"id": 1, "mode": "attrs", "attr": "viewpoint",
                        "value": "side view"})
-    db = dbmod.connect(str(path))
     assert [r[0] for r in db.execute("SELECT value FROM image_facts")] == ["side view"]
 
 
@@ -90,10 +88,11 @@ def test_a_finished_image_is_marked_judged(tmp_path, monkeypatch):
     "queue empty" after about one image's worth of cards, with 400k left."""
     from pad import browse, browse_label, db as dbmod
 
-    path = tmp_path / "t.db"
-    dbmod.connect(str(path), migrate=True).close()
+    db = scratch()
+    add(db, "/7.png", id=7)
+    db.commit()
     monkeypatch.setattr(browse_label, "writer",
-                        lambda: contextlib.closing(dbmod.connect(str(path))))
+                        lambda: contextlib.closing(dbmod.connect(URL)))
     monkeypatch.setattr(browse_label, "JUDGED", set())
 
     for i, attr in enumerate(facets.ASKED, 1):

@@ -179,7 +179,7 @@ def test_verdict_is_run_without_the_writes():
     still a sheet that unsplits and re-cuts, retiring every cell and giving the
     new ones fresh ids, which is the cost the sample was measuring.
     """
-    conn = sqlite3.scratch()    # no emb_image: sheetness abstains
+    conn = scratch()    # no emb_image: sheetness abstains
     row = {"id": 1, "source": "test"}
     a = opaque_sheet(4, 4)
     assert groups.verdict(conn, row, a) == detect_sheet(a)
@@ -201,7 +201,7 @@ def test_verdict_is_run_without_the_writes():
 def test_split_and_unsplit_round_trip(tmp):
     """A split lands three drawn cells in one group, is idempotent on a redo,
     and unsplit takes them back out of the corpus."""
-    d = _db.scratch()
+    d = scratch()
     a = opaque_sheet(2, 2, skip=[(1, 1)])
     p = os.path.join(tmp, "s.png")
     Image.fromarray(a).save(p)
@@ -234,7 +234,7 @@ def test_the_embedding_can_veto_a_weak_grid(tmp):
     if not groups.PROMPTS.exists():
         import pytest
         pytest.skip("no cached sheet prompt vectors; run `pad split` once")
-    d = _db.scratch()
+    d = scratch()
     a = opaque_sheet(2, 2, skip=[(1, 1)])
     p = os.path.join(tmp, "s.png")
     Image.fromarray(a).save(p)
@@ -323,7 +323,7 @@ def test_regrid_queue_and_the_cut_on_disk(tmp_path, monkeypatch):
     browse.regrid_queue.cache_clear()
 
     # the mosaic: two cells of a 1x2 cut, back at their own (row, col)
-    d = sqlite3.scratch()
+    d = scratch()
     d.row_factory = sqlite3.Row
     d.execute("CREATE TABLE images (id INTEGER, path TEXT, clean_path TEXT,"
               " meta TEXT)")

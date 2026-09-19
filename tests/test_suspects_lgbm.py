@@ -9,7 +9,8 @@ what a certified rule retires.
 Offline: the vectors live in an in-memory table shaped like `emb_image`.
 """
 
-from _store import scratch
+from pgvector import HalfVector
+from _store import add, scratch, vec_table
 import sqlite3
 
 import lightgbm as lgb
@@ -80,17 +81,24 @@ def test_score_all_matches_score_across_chunks(build):
     X, y = _data()
     m, _ = build(X, y)
     ids = np.random.default_rng(1).permutation(np.arange(100, 100 + len(X)))
-    db = sqlite3.scratch()
-    db.execute("CREATE TABLE emb_image (image_id INTEGER PRIMARY KEY, embedding BLOB)")
+    db = scratch()
+    for i in ids:
+        add(db, f"/{i}.png", id=int(i))
+    vec_table(db, "emb_image", X.shape[1] - NS)
     missing = int(ids[3])
     db.executemany("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
-                   [(int(i), X[k, NS:].astype(np.float32).tobytes())
+                   [(int(i), HalfVector(X[k, NS:]))
                     for k, i in enumerate(ids) if i != missing])
+    db.commit()
     mask = np.ones(len(X), bool)
     mask[10] = False
     s = suspects.score_all(db, m, ids, X[:, :2], ["f0", "f1"], X[:, 2], mask, chunk=7)
+    # against what the store holds, not against X: a halfvec column is fp16,
+    # so the round trip is lossy by construction (redesign § 6) and asserting
+    # otherwise would be measuring the cast. What this test is about is that
+    # chunking and a shuffled id order do not move a score.
     want = suspects.score(m, {"f0": X[:, 0], "f1": X[:, 1]}, X[:, 2],
-                          X[:, NS:].astype(np.float32))
+                          X[:, NS:].astype(np.float16).astype(np.float32))
     assert s[10] == -1 and s[3] == -1
     keep = np.ones(len(X), bool)
     keep[[3, 10]] = False
