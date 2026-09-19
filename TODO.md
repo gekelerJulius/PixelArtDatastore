@@ -113,8 +113,10 @@ booked pass):
   costs, and `probes/lane_rates.py` per stage. One number is in
   (`probes/hnsw_recall.py`: recall@16 0.9912 at 16.7ms p50, against the gate
   of 0.98 and 100ms); the rest are unread. Two more are taken but not clean:
-  the cold dashboard read **12.6s** against its 1s gate, measured while two
-  `pg_dump`s were saturating the disk, and `dupes.last()` as an ORDER BY costs
+  the cold dashboard read **12.6s** against its 1s gate, and **14.5s** on the
+  re-measure with nothing else on the disk - so the two `pg_dump`s that were
+  running the first time were not the cause and the view itself is (the other
+  three pages are 0.14s or less), and `dupes.last()` as an ORDER BY costs
   **1.66s** a stage call where the pending count it decorates is 0.06s. Both
   want a re-measure on a quiet box before they are treated as the number.
 * **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's

@@ -134,6 +134,15 @@ def _blocked_client():
 # url three times with backoff costs ~20s and buys nothing, and the archive has
 # thousands of them. Once a host has failed this often without ever answering,
 # stop paying the retry and the throttle for it.
+#
+# A skip still counts as that url's ask (`tries + 1` below), and the first
+# version of this did not: `DeadHost` is not in PERMANENT, so 2,362 dead
+# reddit:aseprite urls came back due every single day and `./status.py` read
+# the source as FAILING forever (2026-09-19). The host *was* asked - five real
+# connection failures are what marked it dead, and _fails/_oks are per-process,
+# so every run re-derives that from live requests. A host that comes back
+# answers one of those five, clears itself through _answered(), and the urls
+# that still have tries left are asked for real.
 DEAD_AFTER = 5
 _fails, _oks = {}, {}
 
@@ -470,9 +479,7 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                    " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (md5(url)) DO UPDATE SET"
                    " image_id = coalesce(EXCLUDED.image_id, seen.image_id), at = EXCLUDED.at,"
                    " err = EXCLUDED.err, item = EXCLUDED.item, tries = coalesce(seen.tries, 1) + ?",
-                   (url, source, id_, _at(time.time()), err and _kind(err), item,
-                    # a dead host skipped without a request has not been asked
-                    0 if isinstance(err, DeadHost) else 1))
+                   (url, source, id_, _at(time.time()), err and _kind(err), item, 1))
         db.commit()   # short transactions: the pipeline writes to this db too
         n += 1
         yield url, id_, err

@@ -81,6 +81,24 @@ def test_harvest_retries_what_was_not_an_answer(tmp, monkeypatch):
     assert list(scrape.retry(db)) == [], "asked RETRY_TRIES times"
 
 
+def test_a_dead_host_skip_still_spends_the_url_s_tries(tmp, monkeypatch):
+    """`DeadHost` is not an answer, so without this the row is due again every
+    day forever: 2,362 reddit:aseprite urls churned nightly and ./status.py
+    read the source as FAILING (2026-09-19). The host is asked for real -
+    DEAD_AFTER live connection failures are what mark it, per process - so the
+    skip is that url's ask and spends a try like any other."""
+    monkeypatch.setattr(scrape, "get",
+                        lambda url, **kw: (_ for _ in ()).throw(scrape.DeadHost("gone")))
+    db = scratch()
+    items = [{"url": "https://dead.test/x.png"}]
+    for attempt in range(1, scrape.RETRY_TRIES + 1):
+        list(scrape.harvest(db, items, "t", dest=tmp / "d", again=attempt > 1))
+        assert db.execute("SELECT tries FROM seen").fetchone()[0] == attempt
+        db.execute("UPDATE seen SET at = at - 2 * ? * interval '1 second'",
+                   (scrape.RETRY_AFTER,))
+    assert list(scrape.retry(db)) == [], "a dead host stops being due"
+
+
 def test_parse():
     imgs, hrefs = scrape.parse(
         '<a href="/browse/cats"><img data-lazy_src="cdn/a.png" alt="A cat"></a>'
