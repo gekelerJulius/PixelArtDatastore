@@ -460,10 +460,11 @@ def cutdisk_png(id_, size=900):
     db = dbmod.connect()
     cells = []
     for r in db.execute(
-            "SELECT coalesce(clean_path, path) p, json_extract(meta,'$.cell') c"
-            " FROM images WHERE json_extract(meta,'$.sheet_of')=?", (id_,)):
+            "SELECT coalesce(i.clean_path, i.path) p, s.meta->'cell' c"
+            " FROM images i JOIN image_side s ON s.image_id = i.id"
+            " WHERE s.meta->>'sheet_of' = ?", (str(id_),)):
         try:
-            cells.append((json.loads(r["c"]), Image.open(r["p"]).convert("RGBA")))
+            cells.append((r["c"], Image.open(r["p"]).convert("RGBA")))
         except Exception:
             continue                        # a retired or unreadable cell
     cells = [(c, im) for c, im in cells if c]

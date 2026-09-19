@@ -521,11 +521,14 @@ def run(db, limit=None, where="true", redo=False):
     # invisible to a pipeline splitting concurrently, which is otherwise a
     # second writer working the same queue. Cells are excluded by parentage —
     # they carry sheet=0 and must never be re-examined as sheets of their own.
-    todo = ("sheet IS NOT NULL AND json_extract(meta,'$.sheet_of') IS NULL"
-            if redo else "sheet IS NULL")
+    todo = ("i.sheet IS NOT NULL AND NOT EXISTS (SELECT 1 FROM image_side s"
+            # jsonb_exists, not the `?` operator: db._sql rewrites a bare `?`
+            # into a placeholder, and that is what it is for everywhere else.
+            "   WHERE s.image_id = i.id AND jsonb_exists(s.meta, 'sheet_of'))"
+            if redo else "i.sheet IS NULL")
     rows = db.execute(
-        "SELECT id, path, clean_path, source, license FROM images"
-        f" WHERE {todo} AND clean_path IS NOT NULL AND ({where})"
+        "SELECT i.id, i.path, i.clean_path, i.source, i.license FROM images i"
+        f" WHERE {todo} AND i.clean_path IS NOT NULL AND ({where})"
         f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     for row in rows:

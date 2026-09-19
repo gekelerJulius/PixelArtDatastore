@@ -5,7 +5,7 @@ and no browser — but it does need real rows, because what it is guarding is
 that a schema or column rename does not silently blank a page.
 """
 
-from _store import scratch
+from _store import add, fact, scratch
 from pad import browse, browse_views
 
 
@@ -67,18 +67,16 @@ def test_dashboards_render(db):
 
 def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     """A tag filter must not match an author, a URL or a caption."""
-    con = browse.scratch()
-    con.execute(
-        "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
-        " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash,"
-        " source, style, objects, meta) VALUES"
-        " (1,'a.png','x',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
-        "  '[\"robot\"]', '{\"tags\":[\"space\"],\"author\":\"nobody\"}'),"
-        " (2,'b.png','y',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
-        "  '[\"tree\"]', '{\"tags\":[\"robot\"],\"author\":\"pixelrobot\"}'),"
-        " (3,'c.png','z',0,16,16,1,4,'[]',0,0,'png',1,0,0,'s','flat',"
-        "  '[\"tree\"]', '{\"tags\":[\"tree\"],\"author\":\"pixelrobot\","
-        "   \"title\":\"a robot\"}')")
+    con = scratch()
+    rows = [(1, '{"tags":["space"],"author":"nobody"}', '["robot"]'),
+            (2, '{"tags":["robot"],"author":"pixelrobot"}', '["tree"]'),
+            (3, '{"tags":["tree"],"author":"pixelrobot","title":"a robot"}',
+             '["tree"]')]
+    for id_, meta, objects in rows:
+        add(con, f"{chr(96 + id_)}.png", id=id_, source="s", width=16, height=16,
+            n_colors=4, palette="[]", meta=meta)
+        fact(con, id_, "style", "flat")
+        fact(con, id_, "objects", objects)
     con.commit()
     monkeypatch.setattr(browse_views, "q",
                         lambda sql, p=(): con.execute(sql, p).fetchall())

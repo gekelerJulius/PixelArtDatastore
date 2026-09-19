@@ -62,16 +62,25 @@ def search(args):
     term = (args.get("q") or [""])[0].strip()
     if term:
         # the text fields of meta, never the whole blob: see SCOPES above. The
-        # blob LIKE stays as an AND-prefilter (it can only ever be wider than
-        # the three extracts), so json_extract runs on the few thousand rows
-        # that could match instead of all 1.2M — 21s down to 2s.
-        a = f"?{len(p) + 1}"
-        where.append(f"(style LIKE {a} OR objects LIKE {a} OR path LIKE {a}"
-                     f" OR (meta LIKE {a} AND (json_extract(meta,'$.title') LIKE {a}"
-                     f" OR json_extract(meta,'$.description') LIKE {a}"
-                     f" OR json_extract(meta,'$.caption_normalized') LIKE {a}))"
+        # blob LIKE prefilter is gone with it - `meta` is jsonb, so `->>` is a
+        # key lookup rather than a parse of the whole document, and the LIKE it
+        # was standing in front of cost 21s over 1.2M rows only as a text scan.
+        #
+        # One `?` repeated rather than sqlite's `?N`: db._sql rewrites a bare
+        # `?` and nothing else, so a numbered parameter arrives as `%s1`.
+        a = "?"
+        # the facets moved to image_facts, so what was two column LIKEs is one
+        # anti-key lookup over the values the pivot reads.
+        where.append(f"(EXISTS (SELECT 1 FROM image_facts f"
+                     f"   WHERE f.image_id = images.id"
+                     f"     AND f.attr IN ('style', 'objects') AND f.value LIKE {a})"
+                     f" OR path LIKE {a}"
+                     f" OR EXISTS (SELECT 1 FROM image_side s"
+                     f"   WHERE s.image_id = images.id AND (s.meta->>'title' LIKE {a}"
+                     f"     OR s.meta->>'description' LIKE {a}"
+                     f"     OR s.meta->>'caption_normalized' LIKE {a}))"
                      f" OR id IN (SELECT image_id FROM captions WHERE text LIKE {a}))")
-        p.append(f"%{term}%")
+        p += [f"%{term}%"] * 6
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]

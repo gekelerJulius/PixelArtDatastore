@@ -10,6 +10,7 @@ An LPC character sheet is the case that broke the pitch: ink bands wobble a
 pixel either side, the min-diff pitch read 62 for a real 64, and the grid walked
 off true until every cell held halves of two sprites.
 """
+from pgvector import HalfVector
 from _store import add, scratch, vec_table
 import io
 import json
@@ -211,21 +212,28 @@ def test_split_and_unsplit_round_trip(tmp):
 
     ids = split(d, row, a, detect_sheet(a), root=str(tmp))
     assert len(ids) == 3, "three drawn cells, the empty one dropped"
-    gid = d.execute("SELECT group_id FROM images WHERE id=?", (pid,)).fetchone()[0]
+    # `group_id` was a column beside `variant_id`; membership is its own table
+    # now, so a sheet and a recolour family are the same shape (redesign § 4).
+    gid = d.execute("SELECT group_id FROM membership WHERE image_id=?",
+                    (pid,)).fetchone()[0]
     assert [r[0] for r in d.execute(
-        f"SELECT group_id FROM images WHERE id IN ({','.join('?' * 3)})", ids)] == [gid] * 3
-    assert d.execute("SELECT kind, size FROM groups WHERE id=?", (gid,)).fetchone()[:] \
-        == ("sheet", 3)
+        f"SELECT group_id FROM membership WHERE image_id IN ({','.join('?' * 3)})",
+        ids)] == [gid] * 3
+    assert d.execute("SELECT kind FROM groups WHERE id=?", (gid,)).fetchone()[0] == "sheet"
+    assert d.execute("SELECT count(*) FROM membership WHERE group_id=?",
+                     (gid,)).fetchone()[0] == 4      # the sheet and its three cells
     assert split(d, row, a, detect_sheet(a), root=str(tmp)) == ids, "redo is idempotent"
-    cell = d.execute("SELECT meta FROM images WHERE id=?", (ids[0],)).fetchone()[0]
-    assert json.loads(cell)["sheet_of"] == pid
+    cell = d.execute("SELECT meta FROM image_side WHERE image_id=?",
+                     (ids[0],)).fetchone()[0]
+    assert cell["sheet_of"] == pid
 
     # a tightened detector must take its old cells back out of the corpus
     assert unsplit(d, pid) == 3
-    assert d.execute("SELECT count(*) FROM images WHERE group_id=?",
+    assert d.execute("SELECT count(*) FROM membership WHERE group_id=?",
                      (gid,)).fetchone()[0] == 0
     assert d.execute("SELECT count(*) FROM groups WHERE id=?", (gid,)).fetchone()[0] == 0
-    assert d.execute("SELECT count(*) FROM rejects").fetchone()[0] == 3
+    assert d.execute("SELECT count(*) FROM images WHERE state <> 'live'"
+                     ).fetchone()[0] == 3
     assert unsplit(d, pid) == 0, "nothing left to unsplit"
 
 
@@ -243,11 +251,11 @@ def test_the_embedding_can_veto_a_weak_grid(tmp):
 
     pos, _ = groups._prompt_vectors()
     vec_table(d, "emb_image", pos.shape[1])
-    d.execute("INSERT INTO emb_image (image_id, embedding) VALUES (?, ?)",
-              (pid, (-pos[0]).astype(np.float32).tobytes()))   # as unlike a sheet
+    d.execute("INSERT INTO emb_image (image_id, v) VALUES (?, ?)",
+              (pid, HalfVector(-pos[0])))          # as unlike a sheet
     assert list(groups.run(d, where=f"id={pid}")) == [(pid, SUSPECT)]
-    assert d.execute("SELECT count(*) FROM images WHERE"
-                     " json_extract(meta,'$.sheet_of')=?", (pid,)).fetchone()[0] == 0
+    assert d.execute("SELECT count(*) FROM image_side WHERE"
+                     " meta->>'sheet_of' = ?", (str(pid),)).fetchone()[0] == 0
 
 
 def test_bg_mask_agrees_with_the_slow_reference():
@@ -324,17 +332,14 @@ def test_regrid_queue_and_the_cut_on_disk(tmp_path, monkeypatch):
 
     # the mosaic: two cells of a 1x2 cut, back at their own (row, col)
     d = scratch()
-    d.row_factory = sqlite3.Row
-    d.execute("CREATE TABLE images (id INTEGER, path TEXT, clean_path TEXT,"
-              " meta TEXT)")
     for c in (0, 1):
         p = tmp_path / f"cell{c}.png"
         a = np.full((8, 8, 4), 200, np.uint8)
         a[..., 3] = 255
         Image.fromarray(a).save(p)
-        d.execute("INSERT INTO images VALUES (?,?,?,?)",
-                  (100 + c, str(p), None,
-                   json.dumps({"sheet_of": 7, "cell": [0, c]})))
+        add(d, str(p), id=100 + c,
+            meta=json.dumps({"sheet_of": 7, "cell": [0, c]}))
+    d.commit()
     monkeypatch.setattr(dbmod, "connect", lambda *a, **k: d)
     browse.cutdisk_png.cache_clear()
     im = Image.open(io.BytesIO(browse.cutdisk_png(7, size=64)))
