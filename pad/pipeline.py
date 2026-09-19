@@ -556,8 +556,27 @@ def pending_iter(db):
 
 
 def pending(db):
-    """(stage, count) for every stage with work left, in priority order."""
-    return list(pending_iter(db))
+    """(stage, count) for every stage with work left, in priority order.
+
+    Fifteen independent counts, on fifteen connections. They share nothing -
+    each is one aggregate over one stage's pending set - and serially they were
+    ~6s of the dashboard's load against the 1s gate docs/redesign.md holds the
+    page to, `attrs` alone 2.08s. One connection cannot help: psycopg runs one
+    statement at a time on it, so the fan-out has to be connections. `db` is
+    therefore unused here and kept only so the signature still reads as a query
+    over the store; the threads take their own from `db.connect()`, which
+    honours PAD_PG the same way. `pending_iter` stays serial on purpose -
+    `pad status` prints a stage the moment its count lands, and in order.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from . import db as dbmod
+
+    def one(st):
+        with dbmod.connect() as conn:
+            return _count(conn, st[2])
+
+    with ThreadPoolExecutor(len(STAGES)) as ex:
+        return [(st[0], n) for st, n in zip(STAGES, ex.map(one, STAGES))]
 
 
 def gpu_busy(reserve_mb=2500):

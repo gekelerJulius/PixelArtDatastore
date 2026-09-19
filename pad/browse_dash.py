@@ -192,7 +192,9 @@ def pending_counts():
     Live and uncached, unlike every other number on this page: pipeline
     progress is the one thing that must not be an hour old, and it is now a
     handful of lookups on partial indexes that shrink towards empty as the
-    backlog clears (§ 7).
+    backlog clears (§ 7). `pipeline.pending` runs them concurrently, so this
+    costs the slowest stage's count and not the sum of fifteen - 6s to 2.1s,
+    and the 2.1s is `attrs` alone.
     """
     from . import pipeline
     return pipeline.pending(dbmod.connect())

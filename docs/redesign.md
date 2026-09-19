@@ -274,8 +274,14 @@ cloud for the whole window and none of it looked like an error. It is a
 because "an hour has passed" is not a pending set and so cannot be a stage.
 Three more views (`dash_tags`, `dash_meta`, `dash_palette`) took the clouds
 the port had left as per-load scans: the cold page was **14.5s** against its 1s
-gate and is **6.8s**, of which ~6s is `pending_counts()`, which is live on
-purpose.
+gate and is **6.8s**. `pending_counts()` is live on purpose and was ~6s of
+that; it runs its fifteen counts on fifteen connections now, so it costs the
+slowest one rather than their sum and the page is **3.8s**. One connection
+could not do it - psycopg runs one statement at a time on it - so the fan-out
+is connections, and `pending_iter()` stays serial because `pad status` prints
+each stage as its count lands. The 1s gate is still unmet and the floor is
+`attrs`' own pending query, 2.08s, which every other count now finishes
+waiting on.
 The `lru_cache` decorators, `clear_caches()` and `?refresh=1` all disappear;
 so does the rule that `./restart-browse.sh` costs 340s of recomputation.
 

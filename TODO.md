@@ -121,9 +121,12 @@ booked pass):
   creation and every panel behind them drew a blank chart. `pad dashviews`
   plus a `run-all.sh` job refreshes them hourly, three more views (`dash_tags`,
   `dash_meta`, `dash_palette`) took the clouds' 8.5s of per-load scanning, and
-  the page is **6.8s** warm. What is left is `pending_counts()`, live by
-  design and ~6s of it (`attrs` alone 2.08s); fifteen independent counts on
-  fifteen connections is the obvious next cut, and the 1s gate needs it.
+  the page is **6.8s** warm. `pending_counts()` then took the next cut and is
+  fifteen counts on fifteen connections rather than one: it is `max` of them
+  now and not `sum`, so the page is **3.8s** warm. The gate is still 1s, and
+  what holds the floor is no longer the fan-out - it is `attrs`' own pending
+  query at **2.08s**, which the whole parallel set now waits on, beside
+  `dash_rows` at 2.7s. § 14dw's index work is the next thing that moves either.
 * **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's
   table under **0.1s** a probe with no `Seq Scan on images`
   (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**
