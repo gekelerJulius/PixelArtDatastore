@@ -306,7 +306,7 @@ LIVE = "state = 'live'"
 # The captioners' gate (pipeline.GATE), as a predicate rather than three
 # correlated EXISTS. `dupes.last` stays an ORDER BY and is not part of it.
 GATE = ("(human_medium = 'pixel art' OR (coalesce(human_medium, 'unclear') = 'unclear'"
-        " AND pix_conf >= {gate})) AND tier = ANY(:pass) AND arrival_at IS NOT NULL")
+        " AND pix_conf >= {conf})) AND tier IN ({tiers}) AND arrival_at IS NOT NULL")
 
 PENDING = {
     "clean":             "clean_path IS NULL",
@@ -335,12 +335,19 @@ GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
 
 
 def pending(stage, gate=None, live=True):
-    """The WHERE for one stage. `gate` is (medium.GATE, suspects.PASS)."""
+    """The WHERE for one stage. `gate` is (medium.GATE, suspects.PASS).
+
+    Interpolated rather than parameterised: callers splice this into a larger
+    statement (an ORDER BY, a LIMIT, a join) and the two numbers in it are
+    module constants, never anything a user typed.
+    """
     w = [PENDING[stage]]
     if live:
         w.insert(0, LIVE)
     if gate and stage in GATED:
-        w.append(GATE.format(gate=gate))
+        conf, tiers = gate
+        w.append(GATE.format(conf=float(conf),
+                             tiers=", ".join(repr(str(t)) for t in tiers)))
     return " AND ".join(w)
 
 

@@ -117,6 +117,14 @@ def connect(url=None, **_):
     # so a `halfvec` comes back as a numpy array and a numpy array can be
     # passed as one. Per connection, because the adapters are per connection.
     register_vector(conn)
+    # pgvector's default ef_search of 40 does not answer the question /similar
+    # asks. On 6.6M rows it is recall@16 **0.9513** against exact, and a query
+    # built from an image's own stored vector does not return that image -
+    # the exact nearest neighbour, at distance 0. 400 is **0.9912**, which
+    # clears docs/redesign.md's 0.98 gate, at 16.7ms p50 and 55.6ms p95
+    # against its 100ms; 800 buys no recall at all and doubles the latency
+    # (probes/hnsw_recall.py, 50 queries, 2026-09-19).
+    conn.execute("SET hnsw.ef_search = 400")
     return Conn(conn)
 
 

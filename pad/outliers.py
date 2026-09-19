@@ -9,12 +9,12 @@ The combination is deliberately not a max: an image that is mildly weird on
 eight axes deserves review as much as one that is extreme on a single axis.
 Only deviation past MILD counts, so ordinary variation contributes nothing.
 """
+import contextlib
+
 import numpy as np
 from PIL import Image
 
-from . import dupes
 from .features import _as_uint32, fit
-from .util import imap
 
 MILD = 2.0          # |z| below this is not evidence of anything
 STRONG = 3.5        # |z| above this is what the viewer calls out per image
@@ -96,9 +96,17 @@ AXES = {
 }
 
 
-def measure(path) -> dict:
-    """Colour and structure statistics for one image. Pure function of the file."""
-    with Image.open(path) as im:
+def measure(path, im=None) -> dict:
+    """Colour and structure statistics for one image. Pure function of the file.
+
+    `im` is an already-open image, for the merged `measure` stage: this and
+    `dither`/`aa` were two stages opening the same file, 16.30ms of decode paid
+    twice against 10.47ms paid once (probes/stats_pixels_decode.py, n=400).
+    `fit` thumbnails in place, so it has to run *after* whatever else wanted
+    the full-size pixels - which is why the caller passes the image and not an
+    array.
+    """
+    with contextlib.nullcontext(im) if im is not None else Image.open(path) as im:
         a = np.asarray(fit(im).convert("RGBA"))   # capped, not refused: see features.fit
 
     rgb = a[..., :3].astype(np.float32) / 255.0
@@ -185,59 +193,10 @@ COLS = ["brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg"
         "noise"]
 
 
-def _measure_job(args):
-    id_, path = args
-    try:
-        return id_, measure(path), None
-    except Exception as e:
-        return id_, None, e.with_traceback(None)   # see clean._restore_to
-
-
-def run(db, limit=None, where="1", commit_every=64):
-    """Measure every image that has no stats row yet. Resumable; yields (id, err)."""
-    rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) p FROM images WHERE ({where}) AND"
-        " clean_path IS NOT NULL AND id NOT IN"
-        # "done" is not "has a row": `noise` was added after the corpus was
-        # measured, so a pre-existing row is still pending. A failure row is
-        # all-NULL and must stay done, or it starves every cheaper stage.
-        " (SELECT image_id FROM stats WHERE noise IS NOT NULL OR brightness IS NULL)"
-        f" ORDER BY {dupes.last('images.id')}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
-    if not rows:
-        return
-    # upsert, not INSERT OR REPLACE: the isolation axes live in the same row and
-    # a re-measure must not blank them.
-    sql = (f"INSERT INTO stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})"
-           " ON CONFLICT(image_id) DO UPDATE SET "
-           + ", ".join(f"{c}=excluded.{c}" for c in COLS))
-    def flush(batch):
-        for id_, st in batch:
-            if st is None:
-                # a row that cannot be measured must not be retried forever, or
-                # it starves every later pipeline stage: park it with NULL
-                # columns.
-                db.execute("INSERT OR REPLACE INTO stats (image_id) VALUES (?)", (id_,))
-            else:
-                db.execute(sql, [id_] + [st[c] for c in COLS])
-        db.commit()
-        batch.clear()
-
-    # Buffer, then write: measuring is milliseconds, so a commit per row was
-    # mostly transaction overhead - but writing each result as it arrived held
-    # the write lock open across imap's wait for the next worker, i.e. for as
-    # long as the slowest image in the batch took. From the other lane and from
-    # the scraper that is `error stats: database is locked`, which is what the
-    # 19:34 one was. The waiting now happens with no transaction open.
-    batch = []
-    for id_, st, err in imap(_measure_job, [(r["id"], r["p"]) for r in rows],
-                             chunksize=16):
-        batch.append((id_, st))
-        if len(batch) >= commit_every:
-            flush(batch)
-        yield id_, err
-    flush(batch)
+# `run` was here: the `stats` stage. It is `pixels.run` now - one decode, one
+# pending predicate, fifteen columns - because both stages opened
+# COALESCE(clean_path, path) and both wrote columns of the same row
+# (redesign § 8). The z-score machinery below is unchanged and is not a stage.
 
 
 def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):

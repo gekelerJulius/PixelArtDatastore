@@ -23,7 +23,7 @@ import queue
 import threading
 import time
 
-from . import dupes, groups, medium, suspects, variants
+from . import dupes, groups, medium, pg, suspects, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
@@ -136,7 +136,7 @@ def _clean(db, n):
 # precondition at all - the stage would count 64 embedded rows as pending and
 # then cut 256 unembedded ones on geometry alone, which is exactly the split
 # `sheetness` was added to stop. One string, used in both places.
-SPLIT_READY = "id IN (SELECT image_id FROM emb_image)"
+SPLIT_READY = "embedded_at IS NOT NULL"
 
 
 def _split(db, n):
@@ -146,31 +146,10 @@ def _split(db, n):
     return sum(1 for _ in groups.run(db, limit=n * 8, where=SPLIT_READY))
 
 
-def _stats(db, n):
-    from . import outliers
-    # 32 chunks: 64.8 rows/s standalone, 4.9s of select - 13% of the stage at 8.
-    return sum(1 for _ in outliers.run(db, limit=n * 32))
-
-
-def _frames(db, n):
-    from . import groups
-    # 128 chunks. The pending query is ~6.5s whatever the LIMIT - the ORDER BY
-    # `dupes.last` sorts the whole pending set through three correlated
-    # subqueries before it takes any of it - against ~0.3ms a file of work, so
-    # at the scheduler's 256 this stage would be 99% its own SELECT.
-    return sum(1 for _ in groups.count_frames(db, limit=n * 128))
-
-
-def pixels_pending():
-    """pixels.PENDING - see neighbours_pending() below."""
-    from .pixels import PENDING
-    return PENDING
-
-
-def _pixels(db, n):
+def _measure(db, n):
     from . import pixels
-    # 32 chunks: the cheapest per-row stage on the lane at 185.7 rows/s, so its
-    # 3.5s select was 24% of it at 8.
+    # 32 chunks. The two stages this replaces were 64.8 and 185.7 rows/s
+    # standalone against 4.9s and 3.5s of select - 13% and 24% of each at 8.
     return sum(1 for _ in pixels.run(db, limit=n * 32))
 
 
@@ -197,18 +176,32 @@ CLEANED = "clean_path IS NOT NULL"
 #  * `dupes.arrive` has looked, and it is not a suspected duplicate.
 # A skip, never a retirement: a new round rewrites the probe rows this reads,
 # and a /pairs answer lifts `last()`, so an image re-pends by SQL alone.
-GATE = (
-    "(i.human_medium = 'pixel art' OR (coalesce(i.human_medium, 'unclear') = 'unclear'"
-    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
-    f"   AND p.attr = '{medium.PIX}' AND p.conf >= {medium.GATE})))"
-    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
-    f"   AND p.attr = '{suspects.TIER}' AND p.value IN ({','.join(repr(t) for t in suspects.PASS)}))"
-    " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
-    f"   AND p.attr = '{dupes.ARRIVAL}')"
-    f" AND NOT {dupes.last()}")
+# The three checks are columns on the core now (`pix_conf`, `tier`,
+# `arrival_at`), where each was a correlated EXISTS over `image_probes` - the
+# gate three GPU stages share, 3.2-8.3s a call each (§ 14dw). The fourth is
+# still an ORDER BY clause used as a WHERE, which is what `last()` is not
+# allowed to be anywhere else: for a *new* row the owner's rule is skip, and a
+# person's `different`/`frame` in /pairs releases it by SQL alone.
+GATE = (pg.GATE.format(conf=medium.GATE,
+                       tiers=", ".join(repr(t) for t in suspects.PASS))
+        + f" AND NOT {dupes.last()}")
 # ...and the likeliest pixel art first, after the originals (`dupes.last`).
-BY_PIXEL = (f"(SELECT -p.conf FROM image_probes p WHERE p.image_id = {{}}"
-            f" AND p.attr = '{medium.PIX}')")
+# `pix_conf` is a column on the core now rather than a correlated subquery
+# over `image_probes`: the gate three GPU stages share was an anti-join per
+# stage per call, 3.2-8.3s each (redesign § 14dw).
+BY_PIXEL = "-i.pix_conf"
+
+
+def _pending(stage):
+    """One stage's pending set as a statement.
+
+    Every predicate in `pg.PENDING` is over bare columns of `images`, so the
+    alias `i` is free for `dupes.last()` and for the gate to hang off.
+    """
+    w = pg.pending(stage)
+    if stage in pg.GATED:
+        w += " AND " + GATE
+    return f"SELECT i.id FROM images i WHERE {w}"
 
 
 def _arrival(db, n):
@@ -247,8 +240,9 @@ def _medium(db, n):
 
 # an image whose source gave it a title already has the one description that
 # outranks every model (see attrs.PROMPT). Spend the slow captioner on the rest.
-UNTITLED_FIRST = ("COALESCE(json_extract(i.meta,'$.title'),"
-                  " json_extract(i.meta,'$.text')) IS NOT NULL, i.id")
+UNTITLED_FIRST = ("EXISTS (SELECT 1 FROM image_side s WHERE s.image_id = i.id"
+                  " AND coalesce(s.meta->>'title', s.meta->>'text') IS NOT NULL)"
+                  ", i.id")
 
 
 def _caption(backend, order="i.id", where=CLEANED):
@@ -259,17 +253,11 @@ def _caption(backend, order="i.id", where=CLEANED):
     return run
 
 
-def neighbours_pending():
-    """neighbors.PENDING. Each stage's pending set is defined in the module that
-    writes it, so the two cannot drift; STAGES below reads them through these."""
-    from .neighbors import PENDING
-    return PENDING
-
-
-def align_unscored():
-    """align.UNSCORED - see neighbours_pending() above."""
-    from .align import UNSCORED
-    return UNSCORED
+# `neighbours_pending`, `align_unscored` and `pixels_pending` were here. Each
+# stage's pending set used to be defined in the module that writes it, and
+# STAGES read them through these so the two could not drift. They are all in
+# `pg.PENDING` now - one predicate per stage, beside the partial index that
+# answers it - which is the same rule with one fewer indirection.
 
 
 def _align(db, n):
@@ -411,49 +399,34 @@ def _rotate(stages, lane):
     i = names.index(_turn[lane]) + 1 if _turn.get(lane) in names else 0
     return stages[i:] + stages[:i]
 STAGES = [
-    ("clean", CPU, "SELECT id FROM images WHERE clean_path IS NULL", _clean),
-    # `s.noise IS NOT NULL OR s.brightness IS NULL` and not bare existence: a
-    # new stats column leaves every old row pending until it is refilled, while
-    # an all-NULL failure row stays done. See outliers.run.
-    ("stats", MEASURE, "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM stats s WHERE s.image_id = i.id"
-     "    AND (s.noise IS NOT NULL OR s.brightness IS NULL))", _stats),
-    # 1.0ms an image of pure decode, and the cheapest thing that can save an
-    # 0.96s one: a row is not offered to `attrs` until this has said whether it
-    # is a recolour of something already answered. It is here rather than as a
-    # manual `pad variants` pass because the scraper keeps arriving - a family
-    # found once a quarter is a family that has already been paid for twice.
+    ("clean", CPU, _pending("clean"), _clean),
     ("sign", MEASURE, variants.PENDING, _sign),
-    # the cheapest stage in the pipeline: one header read, no decode, no
-    # dependency on `clean`. It is what makes "the animations" a set that SQL
-    # can name - 5.6% of rows are GIF and 48% of the bytes, and every stage
-    # indexes frame 0 of them (docs/measured/bookkeeping.md § 14dv).
-    ("frames", MEASURE, groups.FRAMES_PENDING, _frames),
-    # 18.2ms an image as two stages, 13.2ms as one (probes/pixels_decode.py):
-    # `dither` and `aa` are opposite questions about the same pixels and the
-    # decode was being paid twice. It is a stage rather than a one-off pass
-    # because the two decks it orders (`/label?q=dither`, `/label?q=edges`)
-    # have to keep working as the scraper arrives - an unscored row is
-    # invisible to a sub-deck, not merely late.
-    ("pixels", MEASURE, pixels_pending(), _pixels),
-    ("embed-image", GPU,
-     "SELECT id FROM images WHERE clean_path IS NOT NULL"
-     " AND id NOT IN (SELECT image_id FROM emb_image)",
-     _embed("siglip2")),
+    # `frames` was a stage here and is one getattr inside `features.extract`
+    # now (redesign § 8): +0.49ms on a GIF, nothing measurable on PNG or WebP,
+    # 0.027ms an image corpus-wide - against a stage whose ordering SELECT
+    # alone was ~6.5s a call, which is why its chunk multiplier had to be 128.
+    #
+    # `stats` and `pixels` were two entries and are `measure`. Both opened
+    # COALESCE(clean_path, path) and both wrote columns of the same row: the
+    # decode is 16.30ms paid twice against 10.47ms paid once, 1.56x, which is
+    # 1.08x on the combined stage plus one of the two pending scans
+    # (probes/stats_pixels_decode.py). One predicate for both, so adding a
+    # stats column re-pends the `dither`/`aa` decode too - a decode that
+    # column addition was paying anyway.
+    ("measure", MEASURE, _pending("measure"), _measure),
+    ("embed-image", GPU, _pending("embed-image"), _embed("siglip2")),
     # behind embed-image, not ahead of it as it used to be: deciding whether a
     # lattice of gutters is a sheet or a banner needs the image's own vector
     # (groups.sheetness), and geometry alone split one artwork in twenty. Still
     # far ahead of caption, which is the expensive stage a sheet's cells must be
     # cut before. An image the embed stage could not do never reaches this
     # query, so nothing can pend here forever.
-    ("split", VEC,
-     "SELECT id FROM images WHERE sheet IS NULL AND clean_path IS NOT NULL"
-     " AND " + SPLIT_READY, _split),
+    ("split", VEC, _pending("split"), _split),
     # the gate's two CPU checks, behind embed-image because both read the
     # vector: a proved copy retired and a near one marked before anything is
     # spent on it, then the latest suspects round's tier (see GATE)
-    ("arrival", VEC, dupes.ARRIVAL_PENDING, _arrival),
-    ("suspects", VEC, suspects.TIERS_PENDING, _tiers),
+    ("arrival", VEC, _pending("arrival"), _arrival),
+    ("suspects", VEC, _pending("suspects"), _tiers),
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every
@@ -502,53 +475,35 @@ STAGES = [
     # lane behind `embed-image` anyway, so with the scrapers arriving it never
     # ran (167,680 pending, 2026-09-16) and it is the gate's third check: nothing
     # can be captioned until it has answered. Here it is one of `vec`'s turns.
-    ("medium", VEC,
-     "SELECT image_id FROM emb_image WHERE image_id NOT IN"
-     " (SELECT image_id FROM image_probes WHERE attr = 'medium:pixel')"
-     " AND image_id IN (SELECT id FROM images)"
-     " AND EXISTS (SELECT 1 FROM image_probes WHERE attr = 'medium:pixel')",
-     _medium),
-    ("caption-florence2", GPU,
-     "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'florence2')"
-     " AND " + GATE,
-     _caption("florence2", order=BY_PIXEL.format("i.id") + ", i.id", where=CLEANED + " AND " + GATE)),
+    ("medium", VEC, _pending("medium"), _medium),
+    ("caption-florence2", GPU, _pending("caption-florence2"),
+     _caption("florence2", order=BY_PIXEL + ", i.id",
+              where=pg.pending("caption-florence2") + " AND " + GATE)),
     # 16ms an image (60/s, compiled), so by cost this belongs ahead of
     # florence2's 145ms - it is behind it because of a dependency, not a price.
     # `attrs` and `artist-focus` pend on "has any caption", and a row holding
     # nothing but a comma list of tags is not a row either of them should read.
     # Listing the tagger second means no row ever reaches that state.
-    ("caption-wd-tagger", GPU,
-     "SELECT id FROM images i WHERE clean_path IS NOT NULL AND NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model ="
-     " 'wd-tagger') AND " + GATE,
-     _caption("wd-tagger", order=BY_PIXEL.format("i.id") + ", i.id", where=CLEANED + " AND " + GATE)),
+    ("caption-wd-tagger", GPU, _pending("caption-wd-tagger"),
+     _caption("wd-tagger", order=BY_PIXEL + ", i.id",
+              where=pg.pending("caption-wd-tagger") + " AND " + GATE)),
     # grounding: every source's subject against the image, in the space
     # embed-image already filled. Same cost profile as notpix - one text
     # forward per distinct phrase, then a dot product - and it is what decides
     # which rows are worth an expensive model. Behind both captioners because
     # it scores whatever it finds and does not come back for a source that
     # arrived later.
-    ("align", GPU,
-     "SELECT id FROM images i WHERE id IN (SELECT image_id FROM emb_image)"
-     " AND " + align_unscored(),
-     _align),
-    ("embed-text", GPU,
-     "SELECT image_id FROM captions WHERE image_id NOT IN "
-     "(SELECT image_id FROM emb_text) GROUP BY image_id",
-     _embed("text")),
+    ("align", GPU, _pending("align"), _align),
+    ("embed-text", GPU, _pending("embed-text"), _embed("text")),
     # ahead of attrs and gated the same way, so it is only ever run on rows
     # attrs is about to read: it writes the one prompt slot attrs trusts above
     # every captioner, and a row focus has not reached would put the raw devlog
     # back into it. Same model on the same llama-swap, so no swap between them.
-    ("artist-focus", GPU,
-     "SELECT id FROM images i WHERE artist_text IS NULL AND meta IS NOT NULL"
-     " AND " + FOCUS_READY,
-     _focus),
+    ("artist-focus", GPU, _pending("artist-focus"), _focus),
     # only the images align says nothing describes - 1.7% of the corpus. It is
     # ahead of attrs for the same reason artist-focus is: it writes a source
     # attrs reads, and a row attrs has already merged would need redoing.
-    ("neighbours", GPU, neighbours_pending(), _neighbours),
+    ("neighbours", GPU, _pending("neighbours"), _neighbours),
     # ...and only once per variant family. `attrs` is the stage that decides
     # whether this corpus is describable at all - 0.96s a call, 5.4 days for
     # the 484,753 rows that pend on it (docs/measured/throughput.md § 14g; it was 8.4s and
@@ -563,11 +518,7 @@ STAGES = [
     # cheaper than it. Both correlated subqueries take
     # sqlite_autoindex_captions_1 as a covering index; 2.3s for the count over
     # 845,330 rows, the same shape the old clause had.
-    ("attrs", GPU,
-     "SELECT id FROM images i WHERE NOT EXISTS"
-     " (SELECT 1 FROM captions c WHERE c.image_id = i.id AND c.model = 'merged')"
-     " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id) AND "
-     + variants.not_inherited(),
+    ("attrs", GPU, _pending("attrs") + " AND " + variants.not_inherited(),
      _attrs),
     # `caption-joycaption` was here, last, and it is retired as a *stage*. At
     # ~5s an image it held 1,036,009 rows it was never going to finish (68
@@ -592,10 +543,6 @@ def pending_iter(db):
     ~1s a stage over this corpus, so `pad status` prints them one at a time
     rather than making the whole dashboard wait ten seconds for the last one.
     """
-    from .db import vec_table
-
-    vec_table(db, "emb_image", 1152)   # the queries reference these
-    vec_table(db, "emb_text", 1024)
     for name, _, sql, _ in STAGES:
         yield name, _count(db, sql)
 

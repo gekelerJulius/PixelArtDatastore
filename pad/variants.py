@@ -44,7 +44,7 @@ import hashlib
 import numpy as np
 from PIL import Image
 
-from . import dupes
+from . import dupes, pg
 from .db import commit_retry
 from .util import tmap
 
@@ -78,8 +78,18 @@ def signature(path):
     return (hashlib.sha256(dims + flat.tobytes()).hexdigest()[:32], shape, len(vals))
 
 
-PENDING = ("SELECT id, coalesce(clean_path, path) FROM images"
-           " WHERE shape_sha IS NULL AND clean_path IS NOT NULL")
+PENDING = ("SELECT id, coalesce(clean_path, path) FROM images i"
+           f" WHERE {pg.pending('sign')}")
+
+# "in no family of either kind". `variant_id` was a column, beside `group_id`,
+# because a cell cut from a sheet already belongs to that sheet and can be a
+# recolour of another cell at the same time - one column per relation, or the
+# two overwrite each other. `membership` says that without the arbitrary limit
+# of two, and this is the predicate the column was.
+FAMILY_KINDS = ("copy", "variant")
+LOOSE = ("NOT EXISTS (SELECT 1 FROM membership m JOIN groups g"
+         " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+         " WHERE m.image_id = {})")
 
 
 def fill(db, limit=None, progress=None):
@@ -169,9 +179,10 @@ def not_inherited(alias="i"):
     # whole mechanism exists to avoid. It cannot starve the stage - `sign` is
     # cheaper, so the scheduler runs it first, and its precondition
     # (`clean_path IS NOT NULL`) is one every caller of this clause already has.
-    return (f"({alias}.shape_sha IS NOT NULL AND ({alias}.variant_id IS NULL"
-            f" OR {alias}.id = (SELECT g.rep FROM groups g"
-            f"                   WHERE g.id = {alias}.variant_id)))")
+    return (f"({alias}.shape_sha IS NOT NULL AND ({LOOSE.format(alias + '.id')}"
+            f" OR EXISTS (SELECT 1 FROM membership m JOIN groups g"
+            f"   ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+            f"   WHERE m.image_id = {alias}.id AND g.rep = {alias}.id)))")
 
 
 def member(alias="i"):
@@ -179,8 +190,9 @@ def member(alias="i"):
     complement, and *not* its negation: `NOT not_inherited()` also returns the
     unsigned, which are "no family yet", not "a member of one".
     """
-    return (f"({alias}.variant_id IS NOT NULL AND {alias}.id <>"
-            f" (SELECT g.rep FROM groups g WHERE g.id = {alias}.variant_id))")
+    return (f"EXISTS (SELECT 1 FROM membership m JOIN groups g"
+            f"  ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+            f"  WHERE m.image_id = {alias}.id AND g.rep <> {alias}.id)")
 
 
 def group(db, progress=None):
@@ -191,19 +203,18 @@ def group(db, progress=None):
     proposed. Copies are the finer relation, so they are written first and the
     recolour pass only claims images a copy group did not.
 
-    `variant_id`, not `group_id`: a cell cut from a sprite sheet already
-    belongs to that sheet's group, and it can be a recolour of another sheet's
-    cell at the same time. One column per relation, or the two overwrite each
-    other.
+    An image can be in several groups of different kinds at once - a cell cut
+    from a sprite sheet belongs to that sheet *and* can be a recolour of
+    another sheet's cell - which is what `membership` says and what the two
+    columns it replaces could not.
     """
     out = {}
     for kind, col in (("copy", "pix_sha"), ("variant", "shape_sha")):
         def reset():
-            # variant_id is cleared for this kind only, so a re-run of one pass
-            # does not drop the other's memberships. Cleared before the delete,
-            # or there is no way left to find the rows that pointed at it.
-            db.execute("UPDATE images SET variant_id=NULL WHERE variant_id IN"
-                       " (SELECT id FROM groups WHERE kind=?)", (kind,))
+            # this kind only, so a re-run of one pass does not drop the other's
+            # memberships. The membership rows go with the group by cascade,
+            # where a `variant_id` column had to be cleared first or there was
+            # no way left to find the rows pointing at it.
             db.execute("DELETE FROM groups WHERE kind=?", (kind,))
 
         commit_retry(db, reset)
@@ -212,32 +223,37 @@ def group(db, progress=None):
         # after it learned to, and this must hold for the ones already written
         # without re-reading 694k files to fix them.
         fams = db.execute(
-            f"SELECT {col}, count(*) n FROM images WHERE {col} IS NOT NULL"
-            f" AND {col} <> '' AND variant_id IS NULL"
+            f"SELECT {col} FROM images i WHERE {col} IS NOT NULL"
+            f" AND {col} <> '' AND {LOOSE.format('i.id')}"
             f" AND coalesce(true_colors, n_colors) > 1"
-            f" GROUP BY 1 HAVING n > 1 ORDER BY n DESC").fetchall()
-        def one(sha, n):
-            gid = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
-                             (kind, n)).lastrowid
-            db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
-                       f" AND variant_id IS NULL"
-                       f" AND coalesce(true_colors, n_colors) > 1", (gid, sha))
-            # by signature, not by variant_id: nothing indexes variant_id, so
-            # the obvious form is a full scan of 694k rows *per family* - and
+            f" GROUP BY 1 HAVING count(*) > 1").fetchall()
+
+        def one(sha):
+            gid = db.execute("INSERT INTO groups (kind) VALUES (?) RETURNING id",
+                             (kind,)).fetchone()[0]
+            # by signature, not by membership: nothing indexed `variant_id`, so
+            # the obvious form was a full scan of 694k rows *per family* - and
             # REP_ORDER's `max(cos)` subquery is then a correlated lookup into
             # align for every one of them. Measured 2026-09-03: 999ms against
             # 0.4ms, which is 5.25h of the pass against 8s (docs/measured/README.md
-            # § 13c). The rows are the same set - the UPDATE above just wrote
-            # this gid onto exactly the rows with this signature.
-            rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND variant_id=?"
-                             f"{REP_ORDER} LIMIT 1", (sha, gid)).fetchone()
+            # § 13c). `idx_pix_sha` and `idx_shape_sha` are what answer it.
+            db.execute(
+                f"INSERT INTO membership (image_id, group_id)"
+                f" SELECT i.id, ? FROM images i WHERE i.{col} = ?"
+                f" AND {LOOSE.format('i.id')}"
+                f" AND coalesce(i.true_colors, i.n_colors) > 1"
+                f" ON CONFLICT DO NOTHING", (gid, sha))
+            rep = db.execute(
+                f"SELECT id FROM images WHERE {col}=? AND id IN"
+                f" (SELECT image_id FROM membership WHERE group_id=?)"
+                f"{REP_ORDER} LIMIT 1", (sha, gid)).fetchone()
             db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], gid))
 
-        # per batch, not per pass: four writers share this file, and 5,219
-        # families in one transaction holds the write lock for all of them
+        # per batch, not per pass: several writers share this store, and 5,219
+        # families in one transaction holds their rows for all of them
         for k in range(0, len(fams), 200):
             batch = fams[k:k + 200]
-            commit_retry(db, lambda b=batch: [one(sha, n) for sha, n in b])
+            commit_retry(db, lambda b=batch: [one(sha) for sha, in b])
             if progress:
                 progress(kind, k + len(batch), len(fams))
         out[kind] = len(fams)
@@ -272,33 +288,36 @@ def _attach_one(db, id_):
     """One row into its family, if it has one. Returns 0 or 1."""
     for kind, col in (("copy", "pix_sha"), ("variant", "shape_sha")):
         r = db.execute(
-            f"SELECT {col} FROM images WHERE id=? AND variant_id IS NULL"
+            f"SELECT {col} FROM images i WHERE id=? AND {LOOSE.format('i.id')}"
             f" AND {col} IS NOT NULL AND {col} <> ''"
             f" AND coalesce(true_colors, n_colors) > 1", (id_,)).fetchone()
         if not r:
             continue           # already claimed - copies are the finer relation
         sha = r[0]
         gid = db.execute(
-            "SELECT i.variant_id FROM images i JOIN groups g"
-            f"  ON g.id = i.variant_id AND g.kind = ? WHERE i.{col} = ? LIMIT 1",
-            (kind, sha)).fetchone()
+            "SELECT g.id FROM images i JOIN membership m ON m.image_id = i.id"
+            f" JOIN groups g ON g.id = m.group_id AND g.kind = ?"
+            f" WHERE i.{col} = ? LIMIT 1", (kind, sha)).fetchone()
         if gid:
-            db.execute("UPDATE images SET variant_id=? WHERE id=?", (gid[0], id_))
-            db.execute("UPDATE groups SET size = size + 1 WHERE id=?", (gid[0],))
+            db.execute("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
+                       " ON CONFLICT DO NOTHING", (id_, gid[0]))
             return 1
         # no family yet: one forms only if some other loose row shares the
         # signature. A single unmatched image is not a group of one.
         loose = db.execute(
-            f"SELECT count(*) FROM images WHERE {col}=? AND variant_id IS NULL"
+            f"SELECT count(*) FROM images i WHERE {col}=? AND {LOOSE.format('i.id')}"
             f" AND coalesce(true_colors, n_colors) > 1", (sha,)).fetchone()[0]
         if loose < 2:
             continue
-        g = db.execute("INSERT INTO groups (kind, size) VALUES (?,?)",
-                       (kind, loose)).lastrowid
-        db.execute(f"UPDATE images SET variant_id=? WHERE {col}=?"
-                   f" AND variant_id IS NULL"
-                   f" AND coalesce(true_colors, n_colors) > 1", (g, sha))
-        rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND variant_id=?"
+        g = db.execute("INSERT INTO groups (kind) VALUES (?) RETURNING id",
+                       (kind,)).fetchone()[0]
+        db.execute(f"INSERT INTO membership (image_id, group_id)"
+                   f" SELECT i.id, ? FROM images i WHERE i.{col} = ?"
+                   f" AND {LOOSE.format('i.id')}"
+                   f" AND coalesce(i.true_colors, i.n_colors) > 1"
+                   f" ON CONFLICT DO NOTHING", (g, sha))
+        rep = db.execute(f"SELECT id FROM images WHERE {col}=? AND id IN"
+                         f" (SELECT image_id FROM membership WHERE group_id=?)"
                          f"{REP_ORDER} LIMIT 1", (sha, g)).fetchone()   # see group()
         db.execute("UPDATE groups SET rep=? WHERE id=?", (rep[0], g))
         return 1
@@ -368,12 +387,15 @@ def _unscale(A, B):
     return small, big[::k, ::k]
 
 
-# `duplicate of ` is 13 characters; the keeper's id follows it.
 DUPE_REASON = "duplicate of %"
+# The retirement edge, not a reason string. `dupe_edges` held a *path* and the
+# keeper's id had to be parsed back out of `reason` ("duplicate of 12345")
+# because retirement destroyed the id there was to join on. Both sides are ids
+# now, so this is two primary-key joins.
 AUDIT_PENDING = (
-    "SELECT r.path, i.path FROM rejects r JOIN images i"
-    "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
-    f" WHERE r.reason LIKE '{DUPE_REASON}' AND r.relation IS NULL")
+    "SELECT e.a_id, a.path, k.path FROM dupe_edges e"
+    " JOIN images a ON a.id = e.a_id JOIN images k ON k.id = e.b_id"
+    " WHERE e.origin IN ('dedupe', 'apply') AND e.relation IS NULL")
 
 
 def audit(db, limit=None, progress=None):
@@ -383,60 +405,57 @@ def audit(db, limit=None, progress=None):
     a recolour from a different sprite (see the module docstring), so the only
     way to know what the rule took is to look at the files - which are all
     still on disk, because nothing here is ever deleted. Resumable on
-    `rejects.relation`, and pure CPU.
+    `dupe_edges.relation`, and pure CPU.
 
-    A keeper that has itself since been retired leaves its row unjoinable and
-    therefore unauditable; those keep a NULL and are reported as a count rather
-    than being guessed at.
+    A keeper that has itself been retired is still auditable now: its row and
+    its file are both still there. That is the whole of what `state` bought
+    here - it used to leave the edge unjoinable, and 87,714 retirements could
+    never be audited at all.
     """
     sql = AUDIT_PENDING + (f" LIMIT {int(limit)}" if limit else "")
     rows = db.execute(sql).fetchall()
     buf, done = [], 0
 
     def one(r):
-        kind, dpix, _ = relation(r[1], r[0])
+        kind, dpix, _ = relation(r[2], r[1])
         # the undecided half is recorded as what it is - a pair no test can
         # name - with the number /pairs orders it by, rather than as a guess
         return r[0], kind or (f"moved {dpix:.3f}" if dpix is not None else "")
 
-    for path, kind in tmap(one, rows, workers=6):
-        buf.append((kind, path))
+    for id_, kind in tmap(one, rows, workers=6):
+        buf.append((kind, id_))
         if len(buf) >= CHUNK:
-            done += _flush_rejects(db, buf)
+            done += _flush_relations(db, buf)
             buf = []
             if progress:
                 progress(done)
-    done += _flush_rejects(db, buf)
+    done += _flush_relations(db, buf)
     if progress:
         progress(done)
     return done
 
 
-def _flush_rejects(db, buf):
+def _flush_relations(db, buf):
     commit_retry(db, lambda: db.executemany(
-        "UPDATE rejects SET relation=? WHERE path=?", buf))
+        "UPDATE dupe_edges SET relation=? WHERE a_id=?"
+        " AND origin IN ('dedupe', 'apply')", buf))
     return len(buf)
 
 
 def audit_summary(db):
     """[(class, n)] over the retired duplicates, commonest first.
 
-    NULL is two different things and they must not be reported as one: a row
-    the pass has not reached yet, and a row whose keeper has itself since been
-    retired, which cannot be audited at all because there is nothing left to
-    compare it with.
+    The third row this used to carry - "unauditable: the keeper was itself
+    retired" - is gone, and so is the thing it counted.
     """
     rows = [(r[0], r[1]) for r in db.execute(
         "SELECT CASE WHEN relation = '' THEN 'unreadable now'"
         "            WHEN relation LIKE 'moved%' THEN 'no exact answer'"
         "            ELSE relation END k, count(*)"
-        f" FROM rejects WHERE reason LIKE '{DUPE_REASON}'"
+        " FROM dupe_edges WHERE origin IN ('dedupe', 'apply')"
         " AND relation IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]
-    pending = db.execute(f"SELECT count(*) FROM ({AUDIT_PENDING})").fetchone()[0]
-    null = db.execute("SELECT count(*) FROM rejects WHERE reason LIKE"
-                      f" '{DUPE_REASON}' AND relation IS NULL").fetchone()[0]
-    return rows + [("not audited yet", pending),
-                   ("unauditable: the keeper was itself retired", null - pending)]
+    pending = db.execute(f"SELECT count(*) FROM ({AUDIT_PENDING}) _q").fetchone()[0]
+    return rows + [("not audited yet", pending)]
 
 
 def _signed(path):
@@ -456,23 +475,22 @@ def rejected_families(db, likes, apply=False):
     path) rows to `<store>/recolours.tsv`, and `apply` retires exactly those ids
     still live and still not kept by a person - it can subtract, never add.
 
-    Exact recolours only. The shade-merging kind is found through a reject's
-    `dupes` rows, and `retire` deleted those. And a reject's *original* file is
-    what gets signed, where a live row's `shape_sha` is of its cleaned one, so
-    a family whose files `clean` rescaled is missed: an undercount, never a
-    wrong member.
+    Exact recolours only. A reject's *original* file is what gets signed, where
+    a live row's `shape_sha` is of its cleaned one, so a family whose files
+    `clean` rescaled is missed: an undercount, never a wrong member.
     """
     from . import db as dbmod
     from .ingest import retire
 
     out = dbmod.STORE / "recolours.tsv"
-    kept = ("SELECT 1 FROM verdicts WHERE image_id = ? AND ok = 1"
+    kept = ("SELECT 1 FROM verdicts WHERE image_id = ? AND ok"
             " AND model LIKE 'reject%'")
     if apply:
         n = 0
         for line in out.read_text().splitlines():
             i, reason, path = line.split("\t")
-            row = db.execute("SELECT * FROM images WHERE id = ?", (int(i),)).fetchone()
+            row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
+                             (int(i),)).fetchone()
             if row is None or db.execute(kept, (int(i),)).fetchone():
                 continue
             retire(db, row, f"{reason}: recolour of {path}")
@@ -482,7 +500,8 @@ def rejected_families(db, likes, apply=False):
         print()
         return n
     rejects = db.execute(
-        f"SELECT path, reason FROM rejects WHERE ({' OR '.join(['reason LIKE ?'] * len(likes))})"
+        "SELECT path, reason FROM images WHERE state <> 'live' AND"
+        f" ({' OR '.join(['reason LIKE ?'] * len(likes))})"
         " AND reason NOT LIKE '%: recolour of %'", list(likes)).fetchall()
     shapes = {}
     for k, ((path, reason), sig) in enumerate(zip(rejects, tmap(_signed, [p for p, _ in rejects]))):
@@ -492,8 +511,8 @@ def rejected_families(db, likes, apply=False):
             print(f"\r  signed {k:,}/{len(rejects):,} rejects", end="", flush=True)
     print()
     rows = [(i, *shapes[s]) for i, s in db.execute(
-                "SELECT id, shape_sha FROM images WHERE shape_sha <> ''"
-                " AND coalesce(true_colors, n_colors) > 1")
+                "SELECT id, shape_sha FROM images WHERE state = 'live'"
+                " AND shape_sha <> '' AND coalesce(true_colors, n_colors) > 1")
             if s in shapes and not db.execute(kept, (i,)).fetchone()]
     out.write_text("".join(f"{i}\t{r}\t{p}\n" for i, r, p in rows))
     return rows
