@@ -5,7 +5,7 @@ near-empty tiles trains on backgrounds, and a margin with `min`/`max` crossed
 reports a fixed model.
 """
 
-from _store import scratch
+from _store import add, scratch
 import numpy as np
 import torch
 
@@ -14,11 +14,17 @@ from pad.finetune import FAM_CAP, MARGIN_MOD, families, violating
 
 
 def store(d, rows):
-    """rows: (id, variant_id, alpha_ratio)."""
+    """rows: (id, family, alpha_ratio). `variant_id` was a column; a family is
+    a `groups` row with `membership` rows now (redesign § 4)."""
+    fams = {v for _, v, _ in rows}
+    for v in sorted(fams):
+        d.execute("INSERT INTO groups (id, kind) VALUES (?, 'variant')"
+                  " ON CONFLICT (id) DO NOTHING", (v,))
     for i, v, alpha in rows:
-        d.execute(
-            "INSERT INTO images (id, path, clean_path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, variant_id) VALUES (?, ?, ?, 'x', now(), 32, 32, 1, 8, true, ?, 'PNG', 9, 0, 0, ?)",
-            (i, f"/{i}", f"/c{i}", alpha, v))
+        add(d, f"/{i}", id=i, clean_path=f"/c{i}", width=32, height=32,
+            n_colors=8, has_alpha=True, alpha_ratio=alpha, bytes=9)
+        d.execute("INSERT INTO membership (image_id, group_id) VALUES (?,?)",
+                  (i, v))
     d.commit()
 
 

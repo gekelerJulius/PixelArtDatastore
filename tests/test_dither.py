@@ -27,5 +27,11 @@ def test_a_far_checkerboard_is_a_tiled_floor_and_not_dithering():
 
 def test_failures_leave_the_pending_set(tmp_path):
     """A row that cannot be decoded must not starve every stage below it."""
-    assert pixels._job((7, str(tmp_path / "nope.png"))) == (7, dither.FAILED, aa.FAILED)
+    # `stats` and `pixels` are one `measure` stage now (redesign § 8), so a job
+    # carries outliers' columns too - and a failure has to be all-FAILED/NULL
+    # across every one of them, never an exception.
+    got = pixels._job((7, str(tmp_path / "nope.png")))
+    assert got[:3] == (7, dither.FAILED, aa.FAILED)
+    assert all(v is None for v in got[3:-1]), got
+    assert isinstance(got[-1], Exception), "the error is carried, not raised"
     assert dither.FAILED < 0        # and sorts below every real answer

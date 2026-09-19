@@ -5,8 +5,9 @@ reading: a scorer that is silent on most rows and a scorer that is wrong on
 them both land at AUC 0.5, and telling them apart is the only reason `decided`
 exists.
 """
-from _store import scratch, vec_table
+from _store import add, scratch, vec_table
 import numpy as np
+from pgvector import HalfVector
 
 from pad import verify
 
@@ -73,12 +74,10 @@ def test_the_neighbour_scorer_reads_the_neighbours_tags_not_its_own():
     # 2 and 3 sit on top of 1; 4 is orthogonal and stays below neighbors.FLOOR
     for i, v, tag in ((1, [1, 0, 0, 0], "a red sword"), (2, [1, 0, 0, 0], "a tree"),
                       (3, [.9, .44, 0, 0], "a tree"), (4, [0, 0, 0, 1], "a tree")):
-        db.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, 'x', now(), 8, 8, 1, 2, false, 0, 'png', 1, 0, 0)",
-            (i, f"/{i}.png"))
+        add(db, f"/{i}.png", id=i)
         u = np.array(v, np.float32)
         db.execute("INSERT INTO emb_image (image_id, v) VALUES (?,?)",
-                   (i, (u / np.linalg.norm(u)).tobytes()))
+                   (i, HalfVector(u / np.linalg.norm(u))))
         db.execute("INSERT INTO captions VALUES (?,'wd-tagger',?,now())", (i, tag))
     db.commit()
 
