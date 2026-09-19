@@ -67,8 +67,9 @@ def precision(db, cutoffs=(0.0, 0.02, FLOOR)):
     something above that cutoff has been reviewed.
     """
     rows = db.execute(
-        "SELECT s.notpix, v.ok FROM verdicts v JOIN stats s ON s.image_id ="
-        " v.image_id WHERE v.model = 'is_pixel_art' AND s.notpix IS NOT NULL"
+        "SELECT s.notpix, v.ok FROM verdicts v JOIN image_stats s"
+        " ON s.image_id = v.image_id WHERE v.model = 'is_pixel_art'"
+        " AND s.notpix IS NOT NULL"
     ).fetchall()
     for c in cutoffs:
         seen = [r for r in rows if r[0] >= c]
@@ -85,26 +86,23 @@ def run(db, limit=None, where="1", batch=8192, redo=False):
     """Score every embedded image that has no score yet. Yields (done, total)."""
     pos, neg = embed.query_text(PIXEL), embed.query_text(NOT_PIXEL)
     rows = db.execute(
-        "SELECT image_id FROM emb_image WHERE image_id IN"
-        f" (SELECT id FROM images WHERE {where})"
-        + ("" if redo else " AND image_id NOT IN"
-                          " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)")
-        + f" ORDER BY {dupes.last('image_id')}"
+        f"SELECT id FROM images i WHERE state = 'live' AND embedded_at IS NOT NULL"
+        f" AND ({where})"
+        + ("" if redo else " AND NOT EXISTS (SELECT 1 FROM image_stats s"
+                           " WHERE s.image_id = i.id AND s.notpix IS NOT NULL)")
+        + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     ids = [r[0] for r in rows]
     for i in range(0, len(ids), batch):
         chunk = ids[i:i + batch]
-        # read the blobs back by id: vec0 has no way to hand out a filtered scan
-        q = ",".join("?" * len(chunk))
-        got = db.execute(
-            f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})",
-            chunk).fetchall()
-        vecs = np.stack([np.frombuffer(b, np.float32) for _, b in got])
+        got = db.execute("SELECT image_id, v FROM emb_image"
+                         " WHERE image_id = ANY(?)", (chunk,)).fetchall()
+        vecs = np.stack([b.to_numpy().astype(np.float32) for _, b in got])
         s = score_vectors(vecs, pos, neg)
         db.executemany(
-            "INSERT INTO stats (image_id, notpix) VALUES (?, ?)"
-            " ON CONFLICT(image_id) DO UPDATE SET notpix=excluded.notpix",
+            "INSERT INTO image_stats (image_id, notpix) VALUES (?, ?)"
+            " ON CONFLICT (image_id) DO UPDATE SET notpix=EXCLUDED.notpix",
             [(int(i_), float(v)) for (i_, _), v in zip(got, s)])
         db.commit()
         yield min(i + batch, len(ids)), len(ids)
@@ -127,7 +125,7 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
                  chunk=50_000):
     """Rank kept images by cosine to the nearest rejected one. Yields (done, total).
 
-    The top `top` of that ranking go to `image_probes` (attr `reject_like`,
+    The top `top` of that ranking go to `image_facts` (attr `reject_like`,
     conf = the cosine, value = the path of the nearest reject) - a prediction
     table that already has the per-image primary key this needs, so no column
     and no migration. An absent row means "not a candidate", the convention
@@ -150,7 +148,8 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
     from .dupes import vectors
 
     want = [r[0] for r in db.execute(
-        "SELECT path FROM rejects WHERE reason LIKE ?", (reason,))]
+        "SELECT path FROM images WHERE state <> 'live' AND reason LIKE ?",
+        (reason,))]
     if not want:
         return
     # image_batches, not embed.images: a reject whose file no longer decodes
@@ -172,11 +171,14 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
         near[i:i + chunk] = m.indices.cpu().numpy()
         yield min(i + chunk, len(ids)), len(ids)
     keep = np.argsort(-best)[:top]
-    now = time.time()
-    db.execute("DELETE FROM image_probes WHERE attr = ?", (REJECT_ATTR,))
-    db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
-                   [(int(ids[j]), REJECT_ATTR, paths[near[j]], float(best[j]),
-                     model_name, now) for j in keep])
+    import datetime
+    now = datetime.datetime.now(datetime.UTC)
+    from . import pg
+
+    db.execute("DELETE FROM image_facts WHERE attr = ?", (REJECT_ATTR,))
+    db.executemany(pg.FACT,
+                   [(int(ids[j]), REJECT_ATTR, f"probe:{model_name}",
+                     paths[near[j]], float(best[j]), now) for j in keep])
     db.commit()
 
 
@@ -184,18 +186,18 @@ def reject_precision(db, ks=(25, 50, 100)):
     """Entry 35's yardstick: of the top `k` of the ranking, how many a person
     rejected. Yields (k, answered, rejected, lo, hi) with the exact interval.
 
-    Over the ranking as written, retired rows included: `ingest.retire` leaves
-    `image_probes` and `verdicts` in place, so a candidate the deck took out of
-    the corpus still holds its rank and its answer. Precision is `rejected /
+    Over the ranking as written, retired rows included: a retired row keeps
+    its id, so a candidate the deck took out of the corpus still holds its
+    rank and its answer. Precision is `rejected /
     answered` inside the top k - a k nobody has finished is a partial read,
     which is why `answered` rides along instead of being assumed to be k.
     """
     from scipy.stats import binomtest
 
     got = [r[0] for r in db.execute(
-        "SELECT v.ok FROM image_probes p LEFT JOIN verdicts v"
-        " ON v.image_id = p.image_id AND v.model = ?1"
-        " WHERE p.attr = ?1 ORDER BY p.conf DESC", (REJECT_ATTR,))]
+        "SELECT v.ok FROM image_facts p LEFT JOIN verdicts v"
+        " ON v.image_id = p.image_id AND v.model = ?"
+        " WHERE p.attr = ? ORDER BY p.conf DESC", (REJECT_ATTR, REJECT_ATTR))]
     for k in ks:
         top = [ok for ok in got[:k] if ok is not None]
         n, neg = len(top), top.count(0)

@@ -10,7 +10,6 @@ import contextlib
 import io
 import json
 import os
-import sqlite3
 import time
 import urllib.request
 
@@ -487,56 +486,19 @@ BACKENDS = {
 }
 
 
-def spool(db):
-    """Attach the caption spool and return `drain(block=False)`.
-
-    The captioner is the one stage whose work is worth more than the write it
-    ends in: an image is ~1.2s of card, and `pad variants` holds the store's
-    write lock across minutes of computation, so a pass that writes straight to
-    `captions` spends that time asleep in `commit_retry` with the GPU idle - 25
-    minutes of it on 2026-09-03, and two deaths before that. Rows go to a
-    second file instead, which nothing else opens and so is never busy, and
-    move across when the store happens to be free.
-
-    `drain()` is best-effort: busy_timeout drops to 200ms so a locked store
-    costs a fifth of a second rather than five minutes, and the rows simply
-    stay spooled. `drain(block=True)` is the one at each end of a pass, which
-    waits like any other write - and if even that fails, the spool file is
-    still there and the next run hands it over. `run` counts a spooled caption
-    as done, so nothing is captioned twice while it waits.
-    """
-    attached = {r[1] for r in db.execute("PRAGMA database_list")}
-    if "spool" not in attached:     # the pipeline calls run() once per chunk
-        path = db.execute("PRAGMA database_list").fetchone()[2]
-        # "" for a :memory: store, which ATTACH reads as a private temp
-        # database: the tests get a real spool, with no file and no special
-        # case here.
-        db.execute("ATTACH DATABASE ? AS spool",
-                   (f"{path}-captions" if path else "",))
-    db.execute("CREATE TABLE IF NOT EXISTS spool.captions ("
-               " image_id INTEGER NOT NULL, model TEXT NOT NULL,"
-               " text TEXT NOT NULL, created_at REAL NOT NULL,"
-               " PRIMARY KEY (image_id, model))")
-    db.commit()
-
-    def move():
-        db.execute("INSERT OR REPLACE INTO captions"
-                   " SELECT * FROM spool.captions")
-        db.execute("DELETE FROM spool.captions")
-
-    def drain(block=False):
-        if block:
-            return commit_retry(db, move)
-        db.execute("PRAGMA busy_timeout=200")
-        try:
-            move()
-            db.commit()
-        except sqlite3.OperationalError:
-            db.rollback()   # the INSERT is what blocks, so nothing landed
-        finally:
-            db.execute("PRAGMA busy_timeout=300000")
-
-    return drain
+# `spool` was here, and the whole of what it was for is gone. The captioner is
+# the one stage whose work is worth more than the write it ends in - an image
+# is ~1.2s of card - and under SQLite `pad variants` held the store's *file*
+# write lock across minutes of computation, so a pass that wrote straight to
+# `captions` sat asleep in `commit_retry` with the GPU idle: 25 minutes of it
+# on 2026-09-03, and two deaths before that. The answer was a second sqlite
+# file nothing else opened, ATTACHed, drained into the store whenever it
+# happened to be free.
+#
+# Postgres has readers and writers that do not block each other and row-level
+# locks where it does, so the second file, the drain, the best-effort
+# `busy_timeout=200` and the "a spooled caption counts as done" clause in the
+# pending set are all answers to a question nobody asks any more.
 
 
 def run(db, backend, limit=None, where="1", order="i.id",
@@ -549,12 +511,8 @@ def run(db, backend, limit=None, where="1", order="i.id",
     description first, because those are the ones with no better source than a
     model in the first place.
     """
-    drain = spool(db)
-    drain()             # anything a previous run could not hand over. Not
-                        # blocking: a pass has to be able to start while
-                        # another stage holds the lock, which is the point.
     # `redo` re-captions rows this backend has already answered, overwriting
-    # them: the writes are INSERT OR REPLACE, so a fixed captioner needs no new
+    # them: the writes upsert, so a fixed captioner needs no new
     # model name and nothing downstream sees a second source appear. Written
     # for the wd-tagger channel-order fix (docs/measured/captioners.md § 14d), where every
     # stored row is from an R/B-swapped image.
@@ -564,16 +522,18 @@ def run(db, backend, limit=None, where="1", order="i.id",
     # than a bool - a row captioned after it was written by this re-run - so
     # restarting with the same number picks up where the last one died. A
     # cutoff taken from the clock at each start would re-do everything.
-    since = redo if redo else 0
-    pend = (" AND NOT EXISTS (SELECT 1 FROM captions c"
-            " WHERE c.image_id = i.id AND c.model = ? AND c.created_at >= ?)"
-            " AND NOT EXISTS (SELECT 1 FROM spool.captions s"
-            " WHERE s.image_id = i.id AND s.model = ? AND s.created_at >= ?)")
+    # `redo` overrides the stamp: under it "already done" cannot be "has no
+    # stamp", so the epoch cutoff asks `captions` directly. Without it the
+    # pending set is the stage's own column and `where` already carries it.
+    pend, args = "", ()
+    if redo:
+        pend = (" AND NOT EXISTS (SELECT 1 FROM captions c"
+                " WHERE c.image_id = i.id AND c.model = ? AND c.created_at >= ?)")
+        args = (backend, _at(redo))
     rows = db.execute(
         f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
         + pend + f" ORDER BY {dupes.last()}, {order}"
-        + (f" LIMIT {int(limit)}" if limit else ""),
-        (backend, since, backend, since),
+        + (f" LIMIT {int(limit)}" if limit else ""), args
     ).fetchall()
     if not rows:
         return          # nothing pending: don't pay for loading the model to
@@ -593,33 +553,26 @@ def run(db, backend, limit=None, where="1", order="i.id",
             if im is None:
                 # the store may be locked by another stage for minutes; a row
                 # that fails to be retired just stays pending for the next run
-                with contextlib.suppress(sqlite3.OperationalError):
-                    ingest.unusable(db, r["id"], "cannot decode")
+                ingest.unusable(db, r["id"], "cannot decode")
                 continue
             inflight.append(r)
             yield im
 
-    # Written to the spool, never straight to the store: `pad variants` holds
-    # the write lock across minutes of computation, and a GPU hour is worth
-    # more than a row's timeliness. The captions land in a file nothing else
-    # opens, and `drain` moves them over whenever the store is free.
     buf = []
     last = time.time()
 
     def flush():
         nonlocal last
-        commit_retry(db, lambda: db.executemany(
-            "INSERT OR REPLACE INTO spool.captions VALUES (?,?,?,?)", buf))
+        commit_retry(db, lambda: _write(db, backend, buf))
         buf.clear()
-        drain()
         last = time.time()
 
     for text in fn(stream()):
         row = inflight.popleft()
-        buf.append((row["id"], backend, text, time.time()))
+        buf.append((row["id"], text))
         # bounded in seconds, not rows: a fixed 20 rows is 100s of joycaption
-        # and 0.36s of wd-tagger, and at the tagger's rate the spool write plus
-        # drain ran 2.5x a second on the thread the GPU waits on - 52.5 -> 55.0
+        # and 0.36s of wd-tagger, and at the tagger's rate the write ran 2.5x a
+        # second on the thread the GPU waits on - 52.5 -> 55.0
         # img/s once it stopped (docs/measured/throughput.md § 14h). A crash costs the
         # same COMMIT_EVERY seconds of work whatever the backend.
         if time.time() - last >= COMMIT_EVERY:
@@ -627,4 +580,30 @@ def run(db, backend, limit=None, where="1", order="i.id",
         yield row["path"], text
     if buf:
         flush()
-    drain(block=True)
+
+
+# Which core stamp a backend writes. A captioner with no column here is a
+# deliberate pass (`pad caption joycaption --limit n`), not a stage, and a row
+# it captions does not stop pending for one that is.
+STAMP = {"florence2": "cap_florence2_at", "wd-tagger": "cap_wd_at"}
+
+
+def _at(epoch):
+    import datetime
+    return datetime.datetime.fromtimestamp(epoch, datetime.UTC)
+
+
+def _write(db, backend, buf):
+    """One batch of captions, with the stamps they imply."""
+    now = _at(time.time())
+    db.executemany(
+        "INSERT INTO captions (image_id, model, text, created_at)"
+        " VALUES (?,?,?,?) ON CONFLICT (image_id, model) DO UPDATE"
+        " SET text = EXCLUDED.text, created_at = EXCLUDED.created_at",
+        [(i, backend, t, now) for i, t in buf])
+    # the stage stamp, and `aligned_at` off: a new caption is a new source for
+    # `align` to score (see align.UNSCORED). Both in this transaction.
+    if col := STAMP.get(backend):
+        db.executemany(f"UPDATE images SET {col} = ?, aligned_at = NULL"
+                       f" WHERE id = ?", [(now, i) for i, _ in buf])
+    return len(buf)

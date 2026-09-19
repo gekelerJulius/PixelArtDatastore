@@ -127,18 +127,20 @@ def triples(db, n=200, source="opus", seed=0):
 
 def _texts(db, ids):
     """{image_id: {instrument: text}} for the four independent opinions."""
-    q = ",".join("?" * len(ids))
     out = {i: {} for i in ids}
     for r in db.execute(
-            f"SELECT image_id, model, text FROM captions WHERE image_id IN ({q})"
-            f" AND model IN ({','.join('?' * len(INSTRUMENTS))})",
-            list(ids) + list(INSTRUMENTS)):
+            "SELECT image_id, model, text FROM captions WHERE image_id = ANY(?)"
+            " AND model = ANY(?)", (list(ids), list(INSTRUMENTS))):
         out[r[0]][r[1]] = r[2]
-    # not through image_tags: its `source` arm is a json_each over every row in
-    # `images`, and the view has no way to push an id predicate into it.
+    # not through `content_tags`: its `source` arm expands the tag array of
+    # every row in `image_side`, and the view has no way to push an id
+    # predicate into it.
     for r in db.execute(
-            "SELECT i.id, group_concat(j.value, ' ') FROM images i,"
-            f" json_each(i.meta,'$.tags') j WHERE i.id IN ({q}) GROUP BY i.id", ids):
+            "SELECT s.image_id, string_agg(j, ' ') FROM image_side s,"
+            " LATERAL jsonb_array_elements_text(s.meta->'tags') j"
+            " WHERE s.image_id = ANY(?)"
+            " AND jsonb_typeof(s.meta->'tags') = 'array' GROUP BY s.image_id",
+            (list(ids),)):
         out[r[0]]["source"] = r[1]
     return out
 
@@ -182,19 +184,19 @@ def family(db, rows):
     tag's truth. NaN where the image has no family or no sibling has a row.
     """
     ids = [r[0] for r in rows]
-    q = ",".join("?" * len(ids))
-    fam = dict(db.execute("SELECT id, variant_id FROM images"
-                          f" WHERE id IN ({q}) AND variant_id IS NOT NULL", ids))
+    fam = dict(db.execute(
+        "SELECT m.image_id, m.group_id FROM membership m JOIN groups g"
+        " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
+        " WHERE m.image_id = ANY(?)", (ids,)))
     sib = {}
     if fam:
-        # one scan of `images` for the whole batch: variant_id has no index
-        # (db.py records why an index is not the automatic answer), so a
-        # per-image lookup would be a 694k-row scan apiece.
-        g = ",".join("?" * len(set(fam.values())))
+        # one query for the whole batch, through idx_member_group: a per-image
+        # lookup was a 694k-row scan apiece when this was a column with no index
         for v, i, t in db.execute(
-                f"SELECT i.variant_id, i.id, c.text FROM images i JOIN captions c"
-                f" ON c.image_id=i.id AND c.model='wd-tagger'"
-                f" WHERE i.variant_id IN ({g})", sorted(set(fam.values()))):
+                "SELECT m.group_id, i.id, c.text FROM membership m"
+                " JOIN images i ON i.id = m.image_id"
+                " JOIN captions c ON c.image_id = i.id AND c.model='wd-tagger'"
+                " WHERE m.group_id = ANY(?)", (sorted(set(fam.values())),)):
             sib.setdefault(v, []).append((i, t))
     def score(i, w):
         others = [t for j, t in sib.get(fam.get(i), []) if j != i]
@@ -224,11 +226,9 @@ def neighbour(db, rows, k=None, device=None):
     ids = [r[0] for r in rows]
     near = neighbors.topk(db, ids, k or neighbors.K, device=device)
     tags, nb = {}, sorted({n for ns in near.values() for n, _ in ns})
-    for s in range(0, len(nb), 900):          # sqlite's variable limit
-        part = nb[s:s + 900]
-        tags.update(db.execute(
-            "SELECT image_id, text FROM captions WHERE model='wd-tagger'"
-            f" AND text<>'' AND image_id IN ({','.join('?' * len(part))})", part))
+    tags.update(db.execute(
+        "SELECT image_id, text FROM captions WHERE model='wd-tagger'"
+        " AND text<>'' AND image_id = ANY(?)", (nb,)))
     def score(i, w):
         t = [tags[n] for n, _ in near.get(i, ()) if n in tags]
         return float(np.mean([_hit(x, w) for x in t])) if t else float("nan")
@@ -252,9 +252,8 @@ def cosine(db, rows, tower=None):
     from . import align, embed
     tower = tower or align.MODEL
     ids = [r[0] for r in rows]
-    q = ",".join("?" * len(ids))
-    img = {r[0]: np.frombuffer(r[1], np.float32) for r in db.execute(
-        f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})", ids)}
+    img = {r[0]: r[1].to_numpy().astype(np.float32) for r in db.execute(
+        "SELECT image_id, v FROM emb_image WHERE image_id = ANY(?)", (ids,))}
     uniq = sorted({w for r in rows for w in r[2:4]})
     vec = dict(zip(uniq, embed.query_text(uniq, tower)))
     def score(i, w):

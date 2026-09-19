@@ -13,7 +13,6 @@ import urllib.request
 
 from . import dupes, util, variants
 from .align import GATE
-from .db import vec_table
 
 PERSPECTIVES = ["side view", "top-down", "isometric", "front-facing", "three-quarter",
                 "back view", "flat/no perspective", "unclear"]
@@ -94,24 +93,9 @@ CAPTION_SCHEMA = {
     "required": ["caption"],
 }
 
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "caption": {"type": "string"},
-        "style": {"type": "string"},
-        "medium": {"type": "string", "enum": MEDIA},
-        "perspective": {"type": "string", "enum": PERSPECTIVES},
-        "time_of_day": {"type": "string", "enum": TIMES},
-        "setting": {"type": "string", "enum": SETTINGS},
-        "mood": {"type": "string"},
-        "objects": {"type": "array", "items": {"type": "string"}},
-        "characters": {"type": "array", "items": {"type": "string"}},
-        "items": {"type": "array", "items": {"type": "string"}},
-        "scenery": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["caption", "style", "medium", "perspective", "time_of_day",
-                 "setting", "mood", "objects", "characters", "items", "scenery"],
-}
+# `SCHEMA` - the ten-field one - went with FIELDS_FULL. `ask()` defaults to
+# CAPTION_SCHEMA now, which is what every caller was already passing.
+
 
 # The sources are listed most-trustworthy first and the model is told to
 # resolve disagreements in that order. Which order depends on the artist's
@@ -200,52 +184,27 @@ Model descriptions, most trustworthy first:
 {captions}
 """
 
-# What the merge is asked to return, and the whole of the redesign in two
-# constants.
+# What the merge is asked to return.
 #
-# FIELDS_FULL is what ran until 2026-09-06: ten fields, of which `time_of_day`
-# came back "not applicable" 98% of the time, `setting` "no setting - isolated
-# subject" 97%, `medium` "digital painting" 99.1%, and `style` eleven synonyms
-# whose every discriminative word is already in wd-tagger's tags. Only
-# `perspective` carried anything a free instrument could not reproduce
-# (docs/measured/captioners.md § 12d), and nothing here had ever been scored against a
-# human because there was no answer key to score it against.
+# FIELDS_FULL was here: ten fields, of which `time_of_day` came back "not
+# applicable" 98% of the time, `setting` "no setting - isolated subject" 97%,
+# `medium` "digital painting" 99.1%, and `style` eleven synonyms whose every
+# discriminative word is already in wd-tagger's tags. Only `perspective`
+# carried anything a free instrument could not reproduce
+# (docs/measured/captioners.md § 12d), and nothing there had ever been scored
+# against a human because there was no answer key to score it against.
 #
-# FIELDS_CAPTION is what runs now. The caption is the half that is *measured*
-# to be worth its call - +0.111 [+0.065, +0.155] on tier-0 rows (§ 12b) - so it
-# keeps running while the attribute set is rebuilt around `facets.ASKED` and an
-# answer key collected in `/label?q=attrs`. Mood, setting and time of day are
-# not dropped so much as moved into the sentence, where they cost nothing and
-# apply only when they apply, instead of making 97% of the corpus say "not
-# applicable".
+# It had been paused since § 12d and is deleted with the ten columns it wrote
+# (redesign § 8): 1,991 rows of 6,716,808, 0.03%. Those 1,991 are not dropped -
+# the ETL carried them into `image_facts` as 19,910 rows with `source='attrs'`,
+# and `image_facets` reads them there - so reviving this half later is a write
+# to an existing table rather than a migration, and the prompt is in git.
 #
-# The columns and the rows already written are untouched: nothing here deletes
-# a measurement, and `pad attrs --facets` still runs the old shape.
-FIELDS_FULL = """Several fields exist only for images that have them. A single sprite on a
-plain background has no time of day and no terrain - answer "not applicable"
-or "no setting - isolated subject" there, and leave `characters`, `items` or
-`scenery` as an empty list. An empty answer is correct and useful; a guessed
-one is neither.
-
-Every entry in `objects` must be something your own caption describes.
-
-Return JSON:
-- `caption` - two or three sentences describing the image, the reconciled
-  description.
-- `style` - a short phrase, e.g. "8-bit RPG sprite", "1-bit monochrome",
-  "isometric game tile".
-- `medium`, `perspective`, `time_of_day`, `setting` - one of the allowed values.
-- `mood` - two or three words for the vibe, e.g. "bright and playful",
-  "grim dark fantasy". "" if the image does not carry one.
-- `objects` - lowercase singular nouns for what is depicted, most important
-  first, at most six. Things in the picture, never the medium itself: not
-  "pixel art", "sprite" or "background".
-- `characters`, `items`, `scenery` - the same things again, split by what they
-  are: living beings (people, animals, monsters); portable objects, equipment
-  and props; and terrain, architecture and background features. A thing may
-  appear in only one. Do not guess whether a character is friend or foe -
-  nothing in the picture says so."""
-
+# What runs is the caption, which is the half that is *measured* to be worth
+# its call - +0.111 [+0.065, +0.155] on tier-0 rows (§ 12b). Mood, setting and
+# time of day are not dropped so much as moved into the sentence, where they
+# cost nothing and apply only when they apply, instead of making 97% of the
+# corpus say "not applicable".
 FIELDS_CAPTION = """Return JSON:
 - `caption` - two or three sentences describing the image, the reconciled
   description. Say what the image is of and what kind of thing it is; if the
@@ -431,7 +390,7 @@ def unload(host=LLM):
         urllib.request.urlopen(host.removesuffix("/v1") + "/unload", timeout=30).read()
 
 
-def ask(prompt, model=MODEL, host=LLM, schema=SCHEMA, max_tokens=600):
+def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
     body = json.dumps({
         "model": model, "messages": [{"role": "user", "content": prompt}],
         "temperature": 0, "max_tokens": max_tokens,
@@ -537,7 +496,7 @@ def _attempt(fn):
 def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
     """Distil the artist's words down to the part that is about the artwork.
 
-    Writes `images.artist_text`, which source_text() then puts in the prompt
+    Writes `image_side.artist_text`, which source_text() then puts in the prompt
     slot attrs trusts above every captioner. "" means "asked, and the text said
     nothing about the image" - a real and common answer, and distinct from the
     NULL that means this row has not been looked at yet. Either way the row
@@ -546,9 +505,13 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
     Rows are grouped by their text before anything is asked, so a pack post that
     covers 256 sprites in this chunk costs one call and one executemany.
     """
+    from . import pg
+
     rows = db.execute(
-        f"SELECT id, meta FROM images i WHERE ({where}) AND meta IS NOT NULL"
-        + ("" if redo else " AND artist_text IS NULL")
+        "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id"
+        f" WHERE ({where}) AND "
+        + (pg.pending("artist-focus") if not redo
+           else f"{pg.LIVE} AND i.has_meta")
         + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
@@ -572,8 +535,15 @@ def focus(db, limit=None, model=MODEL, where="1", redo=False, workers=PARALLEL):
             for id_ in ids:
                 yield id_, None, err
             continue
-        db.executemany("UPDATE images SET artist_text=? WHERE id=?",
-                       [(out, id_) for id_ in ids])
+        db.executemany(
+            "INSERT INTO image_side (image_id, artist_text) VALUES (?, ?)"
+            " ON CONFLICT (image_id) DO UPDATE SET artist_text = EXCLUDED.artist_text",
+            [(id_, out) for id_ in ids])
+        # the stamp, and `aligned_at` off: artist_text is the one source align
+        # trusts above every model and it arrives three stages after align
+        # first looked (see align.UNSCORED).
+        db.executemany("UPDATE images SET focus_at=?, aligned_at=NULL WHERE id=?",
+                       [(_now(), id_) for id_ in ids])
         db.commit()
         for id_ in ids:
             yield id_, out, None
@@ -646,16 +616,15 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         artist_rule=ARTIST_FIRST if trusted else ARTIST_LAST)
 
 
-def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
-        workers=PARALLEL, order=None, unload_after=True, facets=False):
-    """Reconcile every source for an image into one caption (and, with
-    facets=True, the ten legacy fields - see FIELDS_FULL for why not).
+def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
+        workers=PARALLEL, order=None, unload_after=True):
+    """Reconcile every source for an image into one caption.
 
     Writes the reconciled description back as the `merged` caption, which is
     the one embed.run_texts embeds - so a wrong Florence-2 caption stops being
     what the text search matches on.
 
-    redo=True re-runs images that already have facets: use it after a heavier
+    redo=True re-runs images already merged: use it after a heavier
     captioner (or a scrape that carried titles) has caught up with them.
 
     blind=True hides the artist's words and the source dataset's own caption.
@@ -663,36 +632,31 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
     exactly the two places this function trusts most, so a scored ensemble
     would otherwise be scoring its ability to copy the answer.
     """
-    vec_table(db, "emb_text", 1024)   # may not exist yet; the delete needs it
+    from . import pg
+
     rows = db.execute(
-        f"SELECT id, width, height, n_colors, palette, pixel_scale, meta,"
-        f" artist_text, human_medium"
-        f" FROM images "
-        # pending is "no merged caption", not "no style": the stage writes the
-        # caption now and the facet columns only under --facets, so keying the
-        # pending set on `style` would leave every row immortal - the one thing
-        # a stage in this pipeline must never be (CLAUDE.md, and it has
-        # happened).
-        f"WHERE ({where})"
-        + ("" if redo else
-           " AND NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = images.id"
-           "                  AND c.model = 'merged')")
+        "SELECT i.id, i.width, i.height, i.n_colors, i.pixel_scale,"
+        " i.human_medium, s.palette, s.meta, s.artist_text"
+        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
+        f" WHERE ({where}) AND "
+        # pending is the stage's own stamp. It was "no merged caption" - not
+        # "no style", which would have left every row immortal once the facet
+        # half was paused, the one thing a stage here must never be.
+        + (pg.pending("attrs") if not redo
+           else f"{pg.LIVE} AND i.cap_wd_at IS NOT NULL")
         # the same clause pipeline.STAGES uses, from the same place: a member
         # of a variant family inherits its facets through `image_facets`
         # rather than paying 0.96s for the same answer. --redo still reaches
         # them, because re-running deliberately is not the same as pending.
-        + ("" if redo else " AND " + variants.not_inherited("images"))
-        + " AND id IN (SELECT image_id FROM captions WHERE model != 'merged')"
-        + f" ORDER BY {dupes.last('images.id')}"
+        + ("" if redo else " AND " + variants.not_inherited())
+        + f" ORDER BY {dupes.last()}"
         + (f", {order}" if order else "")
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
-    # every prompt is built here, on this thread, because the sqlite connection
+    # every prompt is built here, on this thread, because the connection
     # belongs to it; only the http call is handed to the pool.
-    fieldblock = FIELDS_FULL if facets else FIELDS_CAPTION
-    prompts = [build_prompt(db, row, blind, fieldblock) for row in rows]
-    asker = _attempt(lambda p: ask(p, model,
-                                   schema=SCHEMA if facets else CAPTION_SCHEMA))
+    prompts = [build_prompt(db, row, blind, FIELDS_CAPTION) for row in rows]
+    asker = _attempt(lambda p: ask(p, model, schema=CAPTION_SCHEMA))
     # try/finally, because the caller does not always reach the end: the
     # pipeline's _drain raises out of this loop after eight consecutive
     # failures, and leaving the merge model resident then means 9GB of card the
@@ -702,19 +666,16 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
             if err is not None:
                 yield row["id"], None, err
                 continue
-            if facets:
-                db.execute(
-                    "UPDATE images SET style=?, medium=?, perspective=?,"
-                    " time_of_day=?, setting=?, mood=?, objects=?, characters=?,"
-                    " items=?, scenery=? WHERE id=?",
-                    (a["style"], a["medium"], a["perspective"], a["time_of_day"],
-                     a["setting"], a["mood"], json.dumps(a["objects"][:6]),
-                     json.dumps(a["characters"][:6]), json.dumps(a["items"][:6]),
-                     json.dumps(a["scenery"][:6]), row["id"]))
-            db.execute("INSERT OR REPLACE INTO captions VALUES (?,'merged',?,?)",
-                       (row["id"], a["caption"], time.time()))
+            now = _now()
+            db.execute("INSERT INTO captions (image_id, model, text, created_at)"
+                       " VALUES (?,'merged',?,?) ON CONFLICT (image_id, model)"
+                       " DO UPDATE SET text=EXCLUDED.text,"
+                       " created_at=EXCLUDED.created_at",
+                       (row["id"], a["caption"], now))
             # the old text vector was built from the raw captions just replaced
             db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
+            db.execute("UPDATE images SET attrs_at=?, text_at=NULL,"
+                       " aligned_at=NULL WHERE id=?", (now, row["id"]))
             db.commit()
             yield row["id"], a, None
     finally:
@@ -724,3 +685,8 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         # A standalone `pad attrs` still has to hand the card back.
         if unload_after:
             unload()
+
+
+def _now():
+    import datetime
+    return datetime.datetime.now(datetime.UTC)

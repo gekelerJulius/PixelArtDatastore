@@ -178,7 +178,7 @@ ASKED = {
 # cards in the `edges` deck - a third of that labelling re-confirming a number
 # already in hand.
 #
-# Nothing here writes to `attributes`. The answer key stays human-only, or the
+# Nothing here writes a `human` fact. The answer key stays human-only, or the
 # next probe scored against it is scored against its own prior; this only
 # removes the question from the deck.
 SETTLED = {"edges": {"hf:lpc-4view": "soft shading only"}}
@@ -281,18 +281,19 @@ def _fit(db, attr, model):
                                          cross_val_predict)
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
-    from pad import embed
+    from pad import embed, pg
 
     key = {r["image_id"]: r["value"] for r in db.execute(
-        "SELECT image_id, value FROM attributes WHERE attr=? AND value!=?",
-        (attr, UNCLEAR))}
+        "SELECT image_id, value FROM image_facts WHERE attr=? AND source='human'"
+        " AND value<>?", (attr, UNCLEAR))}
     tbl = embed.table_of(model)
-    vec = {r["image_id"]: np.frombuffer(r["embedding"], np.float32)
-           for r in db.execute(f"SELECT image_id, embedding FROM {tbl}"
-                               f" WHERE image_id IN (%s)"
-                               % ",".join(map(str, sorted(key))))}
-    fam = dict(db.execute("SELECT id, variant_id FROM images"
-                          " WHERE variant_id IS NOT NULL"))
+    vec = {r["image_id"]: r["v"].to_numpy().astype(np.float32)
+           for r in db.execute(f"SELECT image_id, v FROM {tbl}"
+                               " WHERE image_id = ANY(?)", (sorted(key),))}
+    # the variant family, through `membership` - `variant_id` was a column
+    fam = dict(db.execute(
+        "SELECT m.image_id, m.group_id FROM membership m JOIN groups g"
+        " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"))
     ids = sorted(i for i in key if i in vec)
     y = np.array([key[i] for i in ids])
     # a class the CV cannot put in every fold is not being measured
@@ -327,10 +328,10 @@ def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
     questions at all (§ 14ac). Yields progress lines; a pass this long says
     where it is.
     """
-    import time
+    import datetime
     import numpy as np
     from scipy.stats import binomtest
-    from pad import embed
+    from pad import embed, pg
 
     model = model or {**PROBES, **NOT_SHIPPED}[attr]
     cov = COVERAGE[attr] if cov is None else cov
@@ -365,14 +366,13 @@ def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
         yield f"    {c:<24} {(pred[conf >= thr] == c).mean():.3f} of answered"
     if dry:
         return
-    at, wrote = time.time(), 0
+    at, wrote = datetime.datetime.now(datetime.UTC), 0
     for j in range(0, len(ids), chunk):
         s = slice(j, j + chunk)
-        rows = [(i, attr, v, float(p), model, at)
+        rows = [(i, attr, f"probe:{model}", v, float(p), at)
                 for i, v, p in zip(ids[s], pred[s], conf[s]) if p >= thr]
-        db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
-                       rows)
-        db.commit()          # per batch: four writers share this file
+        db.executemany(pg.FACT, rows)
+        db.commit()          # per batch: several writers share this store
         wrote += len(rows)
         yield f"  wrote {wrote}"
     yield f"{attr}: {wrote} rows of {len(ids)} ({wrote / len(ids):.1%})"
@@ -382,8 +382,9 @@ def _stream(db, tbl, chunk):
     """Vectors in id order, `chunk` at a time. 1.03M x 1152 float32 is 4.8GB
     and this box is already holding a pipeline; nothing here needs them all."""
     import numpy as np
-    cur = db.execute(f"SELECT image_id, embedding FROM {tbl} ORDER BY image_id")
+    cur = db.cursor()
+    cur.itersize = chunk
+    cur.execute(f"SELECT image_id, v FROM {tbl} ORDER BY image_id")
     while rows := cur.fetchmany(chunk):
         yield ([r["image_id"] for r in rows],
-               np.vstack([np.frombuffer(r["embedding"], np.float32)
-                          for r in rows]))
+               np.vstack([r["v"].to_numpy().astype(np.float32) for r in rows]))

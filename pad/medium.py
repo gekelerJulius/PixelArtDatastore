@@ -26,7 +26,7 @@ the test that argument asked for - passed here rather than assumed.
 Beside `stats.notpix`, not over it: the attrs deck's gate, the notpix queue,
 dither, align and generation.md all read that column on its own scale.
 
-Two `image_probes` rows per image: `medium:pixel` (value = the round, conf =
+Two `image_facts` rows per image: `medium:pixel` (value = the round, conf =
 P(pixel art)) and `medium:kind` (value = the likeliest of MEDIA, pixel art
 included; conf = its probability). The deck is `medium:card`, answered at
 /label?q=medium into `images.human_medium` - the column `labels` reads, so an
@@ -48,6 +48,9 @@ MODELS = dbmod.STORE / "medium_models"
 LOCK = dbmod.STORE / "medium_round.lock"
 PIXEL = "pixel art"
 DECKS = ("reject_suspect", "reject_suspect:holdout", "reject_suspect:again")
+# `image_facts.source` for everything this module writes. The model is named in
+# `value` (the round) where it matters; the source says which instrument.
+SOURCE = "probe:siglip2"
 # A kind needs this many answers for a column in the kind head. Screenshot had
 # 5 and vector/flat 7 on 2026-09-14; the kind strata below are how they grow.
 MIN_KIND = 5
@@ -276,7 +279,7 @@ def score(db, m, name, ids, chunk=20_000):
         if part:
             p, q, zs = predict(m, np.stack([got[i] for i in part]))
             kinds, conf = top(m, p, q)
-            now = time.time()
+            now = datetime.datetime.now(datetime.UTC)
             db.executemany(
                 pg.FACT,
                 [(i, PIX, SOURCE, name, float(a), now) for i, a in zip(part, p)]
@@ -375,7 +378,7 @@ def deal(db, m, name, ids, p, q, seed=None):
     strata.append((f"{name}:random", rows, RANDOM_CARDS))
     picks = suspects._pick(strata, rng, family)
     kinds, _ = top(m, p, q)
-    now, order = time.time(), rng.permutation(len(picks))
+    now, order = datetime.datetime.now(datetime.UTC), rng.permutation(len(picks))
     added = suspects._insert(db, [
         (int(ids[r]), CARD, json.dumps({"stratum": s, "p": w, "model": name,
                                         "pix": float(p[r]), "kind": str(kinds[r])}),
@@ -391,7 +394,7 @@ def tally(db):
     are where the model was sent to be wrong."""
     by = {}
     for v, hm in db.execute(
-            "SELECT p.value, i.human_medium FROM image_probes p JOIN images i"
+            "SELECT p.value, i.human_medium FROM image_facts p JOIN images i"
             " ON i.id = p.image_id WHERE p.attr = ? AND i.human_medium IS NOT NULL"
             " AND i.human_medium <> 'unclear'", (CARD,)):
         c = json.loads(v)
@@ -415,25 +418,25 @@ GATE_CARDS = 110
 def _gated(db, before=None):
     """Live images the gate holds back that no person has answered; with
     `before`, only those ingested and scored by then."""
-    at = "" if before is None else " AND i.added_at <= :t AND p.at <= :t"
+    at = "" if before is None else " AND i.added_at <= ? AND p.at <= ?"
     return [i for i, in db.execute(
-        "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr = :a AND p.conf < :g AND i.human_medium IS NULL" + at,
-        {"a": PIX, "g": GATE, "t": before})]
+        "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr = ? AND p.conf < ? AND i.human_medium IS NULL" + at,
+        (PIX, GATE) + ((before, before) if before is not None else ()))]
 
 
 def deal_gate(db, n=GATE_CARDS, seed=0):
     """Uniform cards over what the gate holds back: the cohort `retire_gate`
     reads, dealt into the medium deck under the latest round's `:gate`."""
     name = models()[-1]
-    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (CARD,))}
+    have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
     have |= set(labels(db))
     pool = [i for i in _gated(db) if i not in have]
     rng = np.random.default_rng(seed)
     pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
-    p = dict(db.execute(f"SELECT image_id, conf FROM image_probes WHERE attr = ? AND image_id IN"
-                        f" ({','.join(map(str, map(int, pick))) or 'NULL'})", (PIX,)))
-    now = time.time()
+    p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
+                        " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
+    now = datetime.datetime.now(datetime.UTC)
     added = suspects._insert(db, [
         (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
                                    "pix": p.get(int(i)), "kind": "gate"}), float(k), "siglip2", now)
@@ -446,12 +449,12 @@ def retire_gate(db, apply=False):
     """Retire everything the gate holds back, once its cards bound the share
     that is not pixel art at suspects.BAR. Returns (answered, not pixel art,
     lower bound, retired)."""
-    got, dealt = [], 0.0
+    got, dealt = [], None
     for v, hm, at in db.execute(
-            "SELECT p.value, i.human_medium, p.at FROM image_probes p JOIN images i ON i.id = p.image_id"
+            "SELECT p.value, i.human_medium, p.at FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = ?", (CARD,)):
         if json.loads(v)["stratum"].endswith(":gate"):
-            dealt = max(dealt, at)
+            dealt = at if dealt is None else max(dealt, at)
             if hm is not None and hm != "unclear":
                 got.append(hm)
     n, k = len(got), sum(h != PIXEL for h in got)
@@ -466,7 +469,8 @@ def retire_gate(db, apply=False):
     # later (Arctic's IndieDev and gamedevscreens, Spriters' game rips), and 60
     # more were re-scored. The bound says nothing about those; a later deal does.
     for i in _gated(db, before=dealt):
-        row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
+        row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
+                         (i,)).fetchone()
         if row and i not in keep:
             ingest.retire(db, row, f"medium:{models()[-1]}:gate, {k}/{n} gate cards not pixel art")
             done += 1
