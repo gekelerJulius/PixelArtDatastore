@@ -260,8 +260,8 @@ def reject_image(id_):
 
 
 def q(sql, args=()):
-    # a fresh connection per query: WAL means this is how a reader sees the
-    # pipeline's and scraper's commits, and it costs a millisecond.
+    # a fresh connection per query, so a reader sees the pipeline's and the
+    # scraper's commits. It costs a millisecond.
     return dbmod.connect().execute(sql, args).fetchall()
 
 
@@ -290,8 +290,12 @@ def e(x):
 
 
 def swatches(js):
+    """`palette` is jsonb, so it arrives as a list - but a caller may still
+    hand over the text form, and both are one line."""
+    if isinstance(js, str):
+        js = json.loads(js or "[]")
     out = []
-    for c in json.loads(js or "[]"):
+    for c in (js or []):
         out.append(f'<span class="sw" style="background:{e(c[:7])}" title="{e(c)}"></span>')
     return "".join(out) or "-"
 
@@ -391,16 +395,19 @@ it.</p>
 # a URL containing it, so a tag cloud that linked into the free-text search
 # showed images with nothing robotic in them. Provenance (who made it) and
 # content (what is in it) never share a filter here. The content ones go
-# through db's `image_tags` view, which is the same surface downstream users
+# through pg's `content_tags` view, which is the same surface downstream users
 # get, so the viewer cannot mean something different by "tag" than they do.
 SCOPES = {
-    "tag":    ("tag", "id IN (SELECT image_id FROM image_tags"
+    "tag":    ("tag", "id IN (SELECT image_id FROM content_tags"
                       " WHERE kind = 'source' AND tag = ?)"),
-    "obj":    ("object", "id IN (SELECT image_id FROM image_tags"
+    "obj":    ("object", "id IN (SELECT image_id FROM content_tags"
                          " WHERE kind = 'object' AND tag = ?)"),
-    "st":     ("style", "style = ?"),
-    "fam":    ("family", "json_extract(meta,'$.family') = ?"),
-    "author": ("author", "json_extract(meta,'$.author') = ?"),
+    "st":     ("style", "id IN (SELECT image_id FROM image_facets"
+                        " WHERE style = ?)"),
+    "fam":    ("family", "id IN (SELECT image_id FROM image_side"
+                         " WHERE meta->>'family' = ?)"),
+    "author": ("author", "id IN (SELECT image_id FROM image_side"
+                         " WHERE meta->>'author' = ?)"),
 }
 
 
@@ -418,8 +425,10 @@ def scoped(key, value, text=None):
 
 
 def scoped_list(key, js):
-    """A json list column, each term a filter link."""
-    return ", ".join(scoped(key, v) for v in json.loads(js or "[]")) or "-"
+    """A json list facet, each term a filter link."""
+    if isinstance(js, str):
+        js = json.loads(js or "[]")
+    return ", ".join(scoped(key, v) for v in (js or [])) or "-"
 
 
 # `caption-joycaption` is left out on purpose: it is the sampled second opinion
@@ -434,17 +443,14 @@ SAMPLED = {"caption-joycaption"}
 def complete_ids():
     """Images no stage has work left on: through the pipeline and finished.
 
-    8 seconds, because it is every stage's pending query ANDed together over
-    1.2M rows - a corpus-wide question like scoring(), so it is computed once
-    and `?refresh=1` drops it. Returned as ids rather than a predicate because
+    Every stage's pending query ANDed together - fifteen partial-index probes
+    now rather than the 8 seconds of anti-joins it was. Returned as ids rather than a predicate because
     there are a few hundred of them and an id list is what the filter can then
     apply for free.
     """
     from . import pipeline
 
     db = dbmod.connect()
-    for name, dim in (("emb_image", 1152), ("emb_text", 1024)):
-        dbmod.vec_table(db, name, dim)
     where = " AND ".join(f"id NOT IN ({sql})" for name, _, sql, _ in pipeline.STAGES
                          if name not in SAMPLED)
     # ponytail: an id list in the query. Fine at a few hundred; if the corpus
@@ -491,15 +497,14 @@ def empty(msg):
     return f'<div class="card wide"><p class="hint">{msg}</p></div>'
 
 
-@lru_cache(maxsize=1)
 def srcs_list():
-    """The source dropdown, cached like every other corpus-wide aggregate here.
+    """The source dropdown, off `dash_sources`.
 
-    `images.source` has no index, so this GROUP BY is a full scan: **22.4s at
-    6.66M rows** (probes/browse_cost.py), and it is rendered by the filter bar
-    on every grid and outlier page - it was the largest single cost of loading
-    the gallery, larger than the query the page is about. 35 distinct sources
-    change about once a month; `?refresh=1` picks a new one up."""
+    `images.source` had no index, so this GROUP BY was a full scan: **22.4s at
+    6.66M rows** (probes/browse_cost.py), rendered by the filter bar on every
+    grid and outlier page - the largest single cost of loading the gallery,
+    larger than the query the page is about. It is 35 rows of a materialized
+    view now, up to an hour stale, which is what the owner asked for (§ 7)."""
     return [("", "all sources")] + [(r[0], r[0]) for r in
-                                    q("SELECT source FROM images GROUP BY 1"
-                                      " ORDER BY count(*) DESC")]
+                                    q("SELECT source FROM dash_sources"
+                                      " ORDER BY n DESC")]

@@ -426,14 +426,21 @@ MATVIEWS = {
     "dash_sources": f"SELECT source, count(*) n, max(added_at) last FROM images"
                     f" WHERE {LIVE} GROUP BY source",
     "dash_states":  "SELECT state, reason, count(*) n FROM images GROUP BY state, reason",
-    "dash_timeline": f"SELECT date_trunc('day', added_at) d, count(*) n FROM images"
-                     f" WHERE {LIVE} GROUP BY 1",
+    # Hourly and three series, because that is what the dashboard's one
+    # time chart draws: what the pipeline did lately. A day bucket cannot
+    # answer it and an hourly live query is a scan of 6.6M rows.
+    "dash_timeline": "SELECT 'ingested' kind, date_trunc('hour', added_at) d,"
+                     f" count(*) n FROM images WHERE {LIVE} GROUP BY 1, 2"
+                     " UNION ALL SELECT 'rejected', date_trunc('hour', retired_at),"
+                     " count(*) FROM images WHERE retired_at IS NOT NULL GROUP BY 1, 2"
+                     " UNION ALL SELECT 'captioned', date_trunc('hour', created_at),"
+                     " count(*) FROM captions GROUP BY 1, 2",
     "dash_facts":   "SELECT attr, value, source, count(*) n FROM image_facts"
                     " GROUP BY attr, value, source",
 }
 # CONCURRENTLY needs a unique index on the view, or it refuses to refresh.
 MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
-                "dash_timeline": "(d)", "dash_facts": "(attr, value, source)"}
+                "dash_timeline": "(kind, d)", "dash_facts": "(attr, value, source)"}
 
 
 # A cast that returns NULL instead of raising. `image_facts.value` is TEXT

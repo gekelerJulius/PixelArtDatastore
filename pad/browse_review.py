@@ -16,7 +16,7 @@ from PIL import Image
 import numpy as np
 
 from . import db as dbmod
-from . import variants
+from . import pg, variants
 from .groups import MIN_STRONG_CELLS as CUT_WEAK
 
 from .browse_util import e, q, reject_image, shell, writer
@@ -49,13 +49,14 @@ def pair_queue(draw="boundary"):
         return uniform_retirements()
     kept = [{"side": "kept", "a": r[0], "b": r[1], "apath": r[2], "bpath": r[3],
              "cos": r[4]}
-            for r in q("SELECT d.a, d.b, coalesce(ia.clean_path, ia.path),"
-                       " coalesce(ib.clean_path, ib.path), d.cos FROM dupes d"
-                       " JOIN images ia ON ia.id=d.a JOIN images ib ON ib.id=d.b"
-                       " WHERE d.method='dhash' AND d.cos > 0.98"
+            for r in q("SELECT d.a_id, d.b_id, coalesce(ia.clean_path, ia.path),"
+                       " coalesce(ib.clean_path, ib.path), d.cos FROM dupe_edges d"
+                       " JOIN images ia ON ia.id=d.a_id"
+                       " JOIN images ib ON ib.id=d.b_id"
+                       " WHERE d.origin='dhash' AND d.cos > 0.98"
                        " ORDER BY d.cos DESC LIMIT ?", (PAIR_N,))]
     # the same deterministic hash order the label queue uses, so this is a
-    # sample of the retired set rather than whatever `rejects` lists first.
+    # sample of the retired set rather than whatever comes back first.
     #
     # The keeper's *original* file, not its cleaned one: a retired image never
     # reached the clean stage, and comparing a repaired native-grid PNG against
@@ -67,13 +68,16 @@ def pair_queue(draw="boundary"):
             # one keeper can have 34 duplicates, and they came out consecutive,
             # so the page showed the same left-hand image for a page and a half
             # and read as a queue that had stopped moving.
-            for r in q("WITH p AS (SELECT r.path, i.id, i.path ipath,"
-                       "   ROW_NUMBER() OVER (PARTITION BY i.id"
-                       "     ORDER BY r.path) rn,"
-                       "   (i.id * 2654435761) % 1000003 h"
-                       "  FROM rejects r JOIN images i"
-                       "    ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
-                       "  WHERE r.reason LIKE 'duplicate of %')"
+            # the edge, not the reason string: `dupe_edges` is keyed by id on
+            # both sides now, so the keeper is a join rather than a substr
+            for r in q("WITH p AS (SELECT a.path, k.id, k.path ipath,"
+                       "   ROW_NUMBER() OVER (PARTITION BY k.id"
+                       "     ORDER BY a.path) rn,"
+                       "   (k.id * 2654435761) % 1000003 h"
+                       "  FROM dupe_edges e JOIN images a ON a.id = e.a_id"
+                       "  JOIN images k ON k.id = e.b_id"
+                       "  WHERE e.origin IN ('dedupe', 'apply')"
+                       "    AND a.state <> 'live')"
                        " SELECT path, id, ipath FROM p ORDER BY rn, h LIMIT ?",
                        (PAIR_N,))]
     # interleaved, not concatenated: a session that only ever reaches the top of
@@ -90,15 +94,17 @@ def uniform_retirements():
 
     The permutation rather than `ORDER BY random()`: an audit accumulates over
     days and restarts, and a fresh random draw each time makes the sample the
-    process's, not the corpus's. Multiplying the rowid by a large odd constant
-    is the same trick `/label` and `/cuts` already draw with.
+    process's, not the corpus's. Multiplying the id by a large odd constant is
+    the same trick `/label` and `/cuts` already draw with.
     """
     return [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
-            for r in q("SELECT r.path, i.id, i.path FROM rejects r JOIN images i"
-                       "   ON i.id = CAST(substr(r.reason, 14) AS INTEGER)"
-                       " WHERE r.reason LIKE 'duplicate of %'"
-                       " ORDER BY (r.rowid * 2654435761) % 1000003 LIMIT ?",
+            for r in q("SELECT a.path, k.id, k.path FROM dupe_edges e"
+                       " JOIN images a ON a.id = e.a_id"
+                       " JOIN images k ON k.id = e.b_id"
+                       " WHERE e.origin IN ('dedupe', 'apply')"
+                       "   AND a.state <> 'live'"
+                       " ORDER BY (e.a_id * 2654435761) % 1000003 LIMIT ?",
                        (PAIR_N,))]
 
 
@@ -138,14 +144,14 @@ def pair_items(n=8, skip=(), draw="boundary"):
     queue = pair_queue(draw)
     # `reject both` records no verdict, so `done` cannot hide what it retired -
     # and the queue itself is cached for the life of the process. What it does
-    # do is delete the images row, so liveness of the ids is the check: it
+    # do is retire the images row, so liveness of the ids is the check: it
     # covers a pair retired from any other view too, and it is one query.
-    # Not by path: `apath` is the *cleaned* file and `rejects` keys on the
-    # original, so a repaired image would never match itself.
-    ids = tuple({i for it in queue for i in (it["a"], it["b"]) if i})
+    # Not by path: `apath` is the *cleaned* file, and a repaired image would
+    # never match itself.
+    ids = sorted({i for it in queue for i in (it["a"], it["b"]) if i})
     live = {r[0] for r in db.execute(
-        "SELECT id FROM images WHERE id IN (%s)" % ",".join("?" * len(ids)),
-        ids)} if ids else set()
+        "SELECT id FROM images WHERE state = 'live' AND id = ANY(?)",
+        (ids,))} if ids else set()
     out = []
     for it in queue:
         key = tuple(sorted((it["apath"], it["bpath"])))
@@ -487,9 +493,8 @@ def cut_save(d):
     """One human answer per image, in the table that already holds them."""
     attr = CUT_ATTR if d.get("mode", "new") == "new" else REGRID_ATTR
     with writer() as db:
-        db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
-                   " VALUES (?,?,?,?)",
-                   (int(d["id"]), attr, d["kind"], time.time()))
+        db.execute(pg.FACT, (int(d["id"]), attr, "human", d["kind"], None,
+                             _now()))
         # `writer()` is closing(), not a transaction: without this the save
         # answers 200 and writes nothing.
         db.commit()
@@ -515,7 +520,8 @@ def cut_stats():
         cells[it["was"]] += it["cells"]
         weak[it["was"]] += it["weak"]
     got = collections.defaultdict(collections.Counter)
-    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (CUT_ATTR,)):
+    for r in q("SELECT image_id, value FROM image_facts WHERE attr=?"
+               " AND source='human'", (CUT_ATTR,)):
         if r[0] in was:
             got[was[r[0]]][r[1]] += 1
     out = []
@@ -553,7 +559,8 @@ def regrid_stats():
     ids = {it["id"] for it in queue}
     cells = {it["id"]: it["cells"] for it in queue}
     got, keep_cells = collections.Counter(), 0
-    for r in q("SELECT image_id, value FROM attributes WHERE attr=?", (REGRID_ATTR,)):
+    for r in q("SELECT image_id, value FROM image_facts WHERE attr=?"
+               " AND source='human'", (REGRID_ATTR,)):
         if r[0] in ids:
             got[r[1]] += 1
             keep_cells += cells[r[0]] if r[1] == "keep" else 0
@@ -658,3 +665,7 @@ REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle
 # of it. `pad dupes --apply` deletes the rows of every pair it retires, so
+
+def _now():
+    import datetime
+    return datetime.datetime.now(datetime.UTC)

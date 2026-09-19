@@ -137,23 +137,21 @@ class H(BaseHTTPRequestHandler):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
                 row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
                         (int(parts[1]),))
-                if not row and parts[0] == "f":
-                    # a re-dealt card whose image was retired: its snapshot
-                    # path, and only one `rejects` names, as /r insists
-                    row = q("SELECT r.path FROM image_probes p JOIN rejects r"
-                            " ON r.path = json_extract(p.value, '$.path')"
-                            " WHERE p.image_id = ? AND p.attr = 'reject_suspect:again'",
-                            (int(parts[1]),))
+                # the fallback this used to need - a re-dealt card whose
+                # image row `retire` had destroyed, served by the snapshot
+                # path inside its own fact - is gone with the destruction.
+                # A retired image keeps its id and its row.
                 blob = (thumb(row[0][0], THUMB, THUMB_MIN) if parts[0] == "t"
                         else thumb(row[0][0], 1024)) if row else None
                 if not blob:
                     return self.send_error(404)
                 return self._send(blob, "image/png")
             if parts[0] == "r":
-                # only paths the rejects table names: this is still a file
+                # only paths a retired row names: this is still a file
                 # server, and the query string must not choose the file.
                 path = (args.get("path") or [""])[0]
-                if not q("SELECT 1 FROM rejects WHERE path=?", (path,)):
+                if not q("SELECT 1 FROM images WHERE path=? AND state <> 'live'",
+                         (path,)):
                     return self.send_error(404)
                 size = int((args.get("size") or [THUMB])[0])
                 blob = thumb(path, size, min(THUMB_MIN, size))

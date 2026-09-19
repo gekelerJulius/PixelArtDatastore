@@ -135,15 +135,19 @@ def index(args):
 # own case - 30,617 of the 39,254 groups were one keeper each, and the filter
 # they built was a 9.7 MB page.
 REJECT_KIND = ("CASE WHEN reason LIKE 'duplicate of %' THEN 'duplicate'"
-               " ELSE substr(reason, 1, instr(reason || ':', ':') - 1) END")
+               " ELSE split_part(reason, ':', 1) END")
 
 
-@lru_cache(maxsize=1)
 def reject_kinds():
-    """The `rejected because` dropdown. 5.2s of GROUP BY over 1.5M rejects with
-    no index on the expression, and it was rendered per request beside a page
-    that only needs 60 rows (probes/browse_cost.py)."""
-    return q(f"SELECT {REJECT_KIND}, count(*) FROM rejects GROUP BY 1 ORDER BY 2 DESC")
+    """The `rejected because` dropdown.
+
+    5.2s of GROUP BY over 1.5M rejects with no index on the expression, and it
+    was rendered per request beside a page that only needs 60 rows
+    (probes/browse_cost.py). It is a read of `dash_states`, which is every
+    (state, reason) pair already counted, so the cache goes with it (§ 7).
+    """
+    return q(f"SELECT {REJECT_KIND}, sum(n) FROM dash_states"
+             " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC")
 
 
 def rejects(args):
@@ -151,11 +155,14 @@ def rejects(args):
     silent. The files are still on disk, so they can still be looked at."""
     KIND = REJECT_KIND
     reason = (args.get("reason") or [""])[0]
-    w, p = (f"{KIND} = ?", [reason]) if reason else ("1", [])
+    w, p = ((f"{KIND} = ?", [reason]) if reason else ("true", []))
+    w = f"state <> 'live' AND {w}"
     page = int((args.get("p") or ["0"])[0])
-    n = q(f"SELECT count(*) FROM rejects WHERE {w}", p)[0][0]
-    rows = q(f"SELECT * FROM rejects WHERE {w} ORDER BY at DESC LIMIT {PAGE} OFFSET"
-             f" {page * PAGE}", p)
+    n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
+    # `idx_retired` is a partial index on retired_at over exactly these rows:
+    # page 1 was 45.2s of sorting 1.5M rows with no index on `at` (§ 14dx).
+    rows = q(f"SELECT * FROM images WHERE {w} ORDER BY retired_at DESC"
+             f" LIMIT {PAGE} OFFSET {page * PAGE}", p)
     by = reject_kinds()
     kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
@@ -177,12 +184,16 @@ deleted, <code>pad restore</code> puts them back</span>
 
 
 def detail(id_):
-    r = q("SELECT * FROM images WHERE id=?", (id_,))
+    r = q("SELECT i.*, s.palette, s.true_palette, s.meta, s.artist_text,"
+          " f.style, f.medium, f.perspective, f.time_of_day, f.setting, f.mood,"
+          " f.objects, f.characters, f.items, f.scenery"
+          " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
+          " LEFT JOIN image_facets f ON f.image_id = i.id WHERE i.id=?", (id_,))
     if not r:
         return "<h3>no such image</h3>"
     r = dict(r[0])
     caps = q("SELECT model, text FROM captions WHERE image_id=? ORDER BY model", (id_,))
-    meta = json.loads(r["meta"] or "{}") if r["meta"] else {}
+    meta = r["meta"] or {}
     keys = [k for k in META_FIRST if meta.get(k)] + \
            sorted(k for k in meta if k not in META_FIRST and meta[k] not in (None, "", []))
     rows = [
@@ -209,7 +220,11 @@ def detail(id_):
         (k, scoped_list("obj", r[k])) for k in ("characters", "items", "scenery")
     ] + [
         ("lossy", "recompressed, repaired" if r["was_lossy"] else "-"),
-        ("group", e(r["group_id"] or "-")),
+        ("groups", ", ".join(str(g) for g, in q(
+            "SELECT group_id FROM membership WHERE image_id=? ORDER BY group_id",
+            (id_,))) or "-"),
+        ("state", e(r["state"]) + (f' &mdash; {e(r["reason"])}'
+                                   if r["reason"] else "")),
     ]
     # the grounding score sits on the caption it scores, not in a row of its
     # own: "florence2 0.054" next to "a red flower" is the whole finding, and

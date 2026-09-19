@@ -124,113 +124,140 @@ def sample():
     return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0")
 
 
-@lru_cache(maxsize=1)
 def totals():
-    # one scan of `images` for the six columns it needs: as separate subqueries
-    # this was six full scans of a 1.2M-row table, most of a cold dashboard.
-    d = dict(q("SELECT count(*) img, count(DISTINCT source) srcs, sum(bytes) bytes,"
-               " sum(clean_path IS NOT NULL) cleaned,"
-               " sum(clean_path IS NOT NULL AND clean_path <> path) repaired,"
-               " sum(style IS NOT NULL) faceted FROM images")[0])
-    d.update(dict(q("SELECT (SELECT count(*) FROM stats) measured,"
-                    " (SELECT count(*) FROM captions) caps,"
-                    " (SELECT count(DISTINCT image_id) FROM captions) capped,"
-                    " (SELECT count(*) FROM groups) groups,"
-                    " (SELECT count(*) FROM rejects) rejects")[0]))
-    for t in ("emb_image", "emb_text"):
-        d[t] = q(f"SELECT count(*) FROM {t}")[0][0]
+    """The headline numbers. One scan of `images` and one of the views.
+
+    It was six correlated subqueries over a 1.2M-row table, then one scan of
+    six columns, and it is a read of `dash_sources` plus one pass over the
+    stage stamps - which is why there is no cache on it any more (§ 7).
+    """
+    d = dict(q("SELECT count(*) img, sum(bytes) bytes,"
+               " count(*) FILTER (WHERE clean_path IS NOT NULL) cleaned,"
+               " count(*) FILTER (WHERE clean_path IS NOT NULL"
+               "                  AND clean_path <> path) repaired,"
+               " count(*) FILTER (WHERE measured_at IS NOT NULL) measured,"
+               " count(*) FILTER (WHERE embedded_at IS NOT NULL) emb_image,"
+               " count(*) FILTER (WHERE text_at IS NOT NULL) emb_text,"
+               " count(*) FILTER (WHERE cap_wd_at IS NOT NULL"
+               "                  OR cap_florence2_at IS NOT NULL) capped"
+               " FROM images WHERE state = 'live'")[0])
+    d["srcs"] = q("SELECT count(*) FROM dash_sources")[0][0]
+    d["rejects"] = q("SELECT coalesce(sum(n), 0) FROM dash_states"
+                     " WHERE state <> 'live'")[0][0]
+    d["faceted"] = q("SELECT coalesce(sum(n), 0) FROM dash_facts"
+                     " WHERE attr = 'style'")[0][0]
+    d.update(dict(q("SELECT (SELECT count(*) FROM captions) caps,"
+                    " (SELECT count(*) FROM groups) groups")[0]))
     return d
 
 
-@lru_cache(maxsize=1)
 def timeline(hours=96):
-    """Rows added, rejected and captioned per hour. What the pipeline did lately."""
-    cut = f"strftime('%s','now') - {hours * 3600}"
-    def series(sql):
-        return dict(q(sql))
-    a = series(f"SELECT cast(added_at/3600 AS int), count(*) FROM images"
-               f" WHERE added_at > {cut} GROUP BY 1")
-    r = series(f"SELECT cast(at/3600 AS int), count(*) FROM rejects"
-               f" WHERE at > {cut} GROUP BY 1")
-    c = series(f"SELECT cast(created_at/3600 AS int), count(*) FROM captions"
-               f" WHERE created_at > {cut} GROUP BY 1")
-    keys = sorted(set(a) | set(r) | set(c))
-    labels = [time.strftime("%d %b %H:%M", time.localtime(k * 3600)) for k in keys]
-    return labels, [("ingested", [a.get(k, 0) for k in keys]),
-                    ("rejected", [r.get(k, 0) for k in keys]),
-                    ("captioned", [c.get(k, 0) for k in keys])]
+    """Rows added, rejected and captioned per hour. What the pipeline did lately.
+
+    Three hourly GROUP BYs over `images` and `captions` became one read of
+    `dash_timeline`, which a pipeline phase refreshes (§ 7). Up to an hour
+    stale by construction, which is what the owner asked for.
+    """
+    got = {}
+    for kind, d, n in q("SELECT kind, d, n FROM dash_timeline"
+                        " WHERE d > now() - make_interval(hours => ?)", (hours,)):
+        got.setdefault(kind, {})[d] = n
+    keys = sorted({d for s in got.values() for d in s})
+    labels = [d.astimezone().strftime("%d %b %H:%M") for d in keys]
+    return labels, [(k, [got.get(k, {}).get(d, 0) for d in keys])
+                    for k in ("ingested", "rejected", "captioned")]
 
 
 def clear_caches():
+    """What is left of `?refresh=1`.
+
+    Most of what was cached here is a view read now and needs no cache:
+    `totals`, `timeline`, `dash_rows`, `label_rows`, `srcs_list`,
+    `reject_kinds` and `palette_top` all come off a materialized view or a
+    partial index, and `pending_counts` is fifteen near-empty index lookups
+    where it was eleven seconds of anti-joins (§ 7). What stays is the numpy:
+    `scoring` and `sample` are corpus-wide computations, not queries.
+    """
     touch()
-    for f in (scoring, sample, totals, timeline, pending_counts, palette_top,
-              dash_rows, label_rows, complete_ids, cut_queue,
-              srcs_list, reject_kinds):
+    for f in (scoring, sample, complete_ids, cut_queue):
         f.cache_clear()
     thumb.cache_clear()
     cut_png.cache_clear()
 
 
-@lru_cache(maxsize=1)
 def pending_counts():
     """pipeline.pending(), so the dashboard and `./status.py` cannot disagree.
 
-    ~11s over this corpus (each stage is a NOT IN over a vec0 table), which is
-    why the dashboard fetches it after render instead of blocking on it.
+    Live and uncached, unlike every other number on this page: pipeline
+    progress is the one thing that must not be an hour old, and it is now a
+    handful of lookups on partial indexes that shrink towards empty as the
+    backlog clears (§ 7).
     """
     from . import pipeline
     return pipeline.pending(dbmod.connect())
 
 
-@lru_cache(maxsize=1)
 def palette_top(n=48):
     """The corpus palette: the colours that appear in most images' top-colour lists."""
-    rows = q(f"SELECT j.value, count(*) c FROM images i,"
-             f" json_each(coalesce(i.true_palette, i.palette)) j"
-             f" WHERE i.id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT {n}")
+    rows = q("SELECT j, count(*) c FROM image_side s,"
+             " LATERAL jsonb_array_elements_text("
+             "   coalesce(s.true_palette, s.palette)) j"
+             f" WHERE s.image_id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC"
+             f" LIMIT {n}")
     return [(r[0], r[1]) for r in rows]
 
 
-@lru_cache(maxsize=1)
 def dash_rows():
-    """The dashboard's plain SQL, in one cache: every panel is an aggregate over
-    the whole table, so a warm reload should cost nothing."""
+    """The dashboard's plain SQL. Every panel is an aggregate over the whole
+    table, and the two that scan it (the source list, the reject reasons) read
+    a materialized view instead; the rest are sampled or grouped on a column
+    the core holds."""
     return {
-        "srcs": q("SELECT source, count(*) n, avg(width*height) area,"
-                  " avg(n_colors) col FROM images GROUP BY 1 ORDER BY 2 DESC"),
-        "caps": dict(q("SELECT i.source, count(DISTINCT c.image_id) FROM captions c"
-                       " JOIN images i ON i.id = c.image_id GROUP BY 1")),
+        "srcs": q(f"SELECT i.source, count(*) * {SAMPLE} n,"
+                  " avg(i.width*i.height) area, avg(i.n_colors) col FROM images i"
+                  f" WHERE i.state = 'live' AND i.id % {SAMPLE} = 0"
+                  " GROUP BY 1 ORDER BY 2 DESC"),
+        "caps": dict(q("SELECT i.source, count(*) FROM images i"
+                       " WHERE i.state = 'live' AND (i.cap_wd_at IS NOT NULL"
+                       " OR i.cap_florence2_at IS NOT NULL) GROUP BY 1")),
         "sizes": q("SELECT width || 'x' || height, count(*) c FROM images"
-                   " GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
-        "fmts": q("SELECT format, count(*) FROM images GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
-        "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8' ELSE pixel_scale END,"
-                    " count(*) FROM images GROUP BY 1 ORDER BY 2 DESC"),
-        "reasons": q(f"SELECT {REJECT_KIND}, count(*)"
-                     " FROM rejects GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
+                   f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        "fmts": q("SELECT format, count(*) FROM images"
+                  f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
+        "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8'"
+                    " ELSE pixel_scale::text END, count(*) FROM images"
+                    f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC"),
+        "reasons": q(f"SELECT {REJECT_KIND}, sum(n) FROM dash_states"
+                     " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
 
 
-@lru_cache(maxsize=1)
 def label_rows():
+    """The content panels. The facet counts come off `dash_facts`, which is
+    every (attr, value, source) triple already counted; `content_tags` is what
+    the object and tag clouds read, so the viewer's "tag" is the same surface
+    downstream users get."""
+    def facet(attr, limit):
+        return q("SELECT value, n FROM dash_facts WHERE attr = ?"
+                 " AND source = 'attrs' ORDER BY n DESC LIMIT ?", (attr, limit))
     return {
-        "styles": q("SELECT style, count(*) c FROM images WHERE style IS NOT NULL"
-                    " GROUP BY 1 ORDER BY 2 DESC LIMIT 25"),
-        "persp": q("SELECT perspective, count(*) FROM images WHERE perspective IS NOT NULL"
-                   " GROUP BY 1 ORDER BY 2 DESC"),
-        "objs": q("SELECT j.value, count(*) c FROM images i, json_each(i.objects) j"
-                  " WHERE i.objects IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
-        "tags": q(f"SELECT j.value, count(*) c FROM images i, json_each(i.meta,'$.tags') j"
-                  f" WHERE i.id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 60"),
-        # sampled like the tags: json_extract over 1.2M meta blobs is 4s, and
-        # the ranking of 20 taxonomy families does not move on a 5% sample.
-        "fam": q(f"SELECT json_extract(meta,'$.family'), count(*) c FROM images"
-                 f" WHERE id % {SAMPLE} = 0 AND json_extract(meta,'$.family')"
-                 f" IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        "styles": facet("style", 25),
+        "persp": facet("perspective", 200),
+        "objs": q("SELECT tag, count(*) c FROM content_tags WHERE kind = 'object'"
+                  " GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
+        "tags": q(f"SELECT tag, count(*) c FROM content_tags WHERE kind = 'source'"
+                  f" AND image_id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 60"),
+        # sampled: a jsonb read over 6.6M meta blobs is seconds, and the
+        # ranking of 20 taxonomy families does not move on a 5% sample.
+        "fam": q("SELECT meta->>'family', count(*) c FROM image_side"
+                 f" WHERE image_id % {SAMPLE} = 0 AND meta->>'family'"
+                 " IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
         # provenance, deliberately not part of any content query: an author
         # called "pixelrobot" is not a robot. See SCOPES in search().
-        "authors": q(f"SELECT json_extract(meta,'$.author') a, count(*) c FROM images"
-                     f" WHERE id % {SAMPLE} = 0 AND a IS NOT NULL AND a <> '[deleted]'"
-                     f" GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
+        "authors": q("SELECT meta->>'author' a, count(*) c FROM image_side"
+                     f" WHERE image_id % {SAMPLE} = 0 AND meta->>'author'"
+                     " IS NOT NULL AND meta->>'author' <> '[deleted]'"
+                     " GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
         "models": q("SELECT model, count(*) n, avg(length(text)) len, min(length(text)),"
                     " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),
         "lens": [r[0] for r in q("SELECT length(text) FROM captions WHERE image_id % 7 = 0")],

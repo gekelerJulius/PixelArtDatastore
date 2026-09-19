@@ -8,12 +8,13 @@ from pathlib import Path
 import json
 import math
 import os
+import datetime
 import time
 import urllib.parse
 
 
 from . import db as dbmod
-from . import facets
+from . import facets, pg
 from . import ingest
 from . import variants
 
@@ -140,16 +141,17 @@ def worklist_head(focus=None):
     wl = worklist()
     if not wl:
         return []
-    ph = ",".join(str(i) for i in wl)
+    ids = list(wl)
     held = {}
     # live rows only, and their answers in one pass: a retired or mistyped id
     # would otherwise sit at the head of every fetch for the rest of the
     # session, handing back one card fewer each time and nothing to say why.
-    for r in q(f"SELECT i.id, a.attr FROM images i LEFT JOIN attributes a"
-               f" ON a.image_id = i.id WHERE i.id IN ({ph})"):
+    for r in q("SELECT i.id, f.attr FROM images i LEFT JOIN image_facts f"
+               " ON f.image_id = i.id AND f.source = 'human'"
+               " WHERE i.state = 'live' AND i.id = ANY(?)", (ids,)):
         held.setdefault(r[0], set()).add(r[1])
     # `held` is keyed by every id the join found, so its keys are the live
-    # ones: a retired id has no row and must be dropped, not treated as an
+    # ones: a retired id is filtered out and must be dropped, not treated as an
     # image holding no answers. It read as the latter, and 6 rejects out of the
     # first list sat at the head of every fetch handing back one card fewer.
     return [i for i, attrs in wl.items() if i in held
@@ -287,13 +289,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # them: what counts as unanswered, and what counts as spent.
         only = f"'{focus}'" if focus else facets.ask_sql()
         cols = ", ".join(f"{e} {k}" for k, e, _ in AXES)
-        frm = ("  FROM images i LEFT JOIN stats st ON st.image_id = i.id"
-               "  LEFT JOIN image_probes pr ON pr.image_id = i.id"
+        frm = ("  FROM images i LEFT JOIN image_stats st ON st.image_id = i.id"
+               "  LEFT JOIN image_facts pr ON pr.image_id = i.id"
                "   AND pr.attr = 'outline'")
         cand = (
             f"SELECT i.id id, {cols}{frm}"
-            "  LEFT JOIN (SELECT image_id, count(*) n FROM attributes"
-            f"              WHERE attr IN ({only}) GROUP BY 1) a"
+            "  LEFT JOIN (SELECT image_id, count(*) n FROM image_facts"
+            f"              WHERE source = 'human' AND attr IN ({only})"
+            "               GROUP BY 1) a"
             "         ON a.image_id = i.id"
             " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
             "   AND coalesce(st.notpix, 1) < 0.0"
@@ -307,14 +310,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
             f"  AND coalesce(a.n, 0) < {1 if focus else len(facets.ASKED)}"
             f"      - ({facets.settled_sql('i.source', focus)})"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
-            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            "                    AND v.model = 'is_pixel_art' AND NOT v.ok)"
             f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
         lab = (f"SELECT i.id id, {cols}{frm}"
-               "  JOIN attributes a ON a.image_id = i.id"
+               "  JOIN image_facts a ON a.image_id = i.id AND a.source = 'human'"
                f" WHERE a.attr IN ({only}) AND a.value <> 'unclear'")
         # MATERIALIZED is load-bearing: `cand` is referenced sixteen times and
-        # sqlite re-runs the whole scan for each reference without it, which is
-        # 3.8s against minutes.
+        # the planner inlines a CTE by default, re-running the whole scan for
+        # each reference - 3.8s against minutes.
         cte = [f"cand AS MATERIALIZED ({cand})", f"lab AS MATERIALIZED ({lab})"]
         for k, _, w in AXES:
             e = "sqrt(count(*))" if w == "sqrt" else "1.0"
@@ -337,9 +340,9 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # while the deck is open.
         head = worklist_head(focus)
         drawn = [r[0] for r in q(
-            "SELECT id FROM (WITH " + ", ".join(cte)
-            + f" SELECT id, {need} k FROM cand c{joins}) ORDER BY k LIMIT ?",
-            (QUEUE_N,))]
+            "WITH " + ", ".join(cte)
+            + f" SELECT id FROM (SELECT id, {need} k FROM cand c{joins}) _d"
+            " ORDER BY k LIMIT ?", (QUEUE_N,))]
         return head + [i for i in drawn if i not in set(head)]
     if mode == "tags":
         # the tag count is read out of wd-tagger's own comma list rather than
@@ -349,14 +352,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # scalar per row instead of a split-and-compare in Python over 400 rows.
         return [r[0] for r in q(
             "WITH t AS (SELECT image_id, length(x) - length(replace(x, ',', '')) + 1 n"
-            "             FROM (SELECT image_id, trim(text, ' ,') x FROM captions"
-            "                    WHERE model = 'wd-tagger') WHERE x <> '')"
+            "             FROM (SELECT image_id, btrim(text, ' ,') x FROM captions"
+            "                    WHERE model = 'wd-tagger') _x WHERE x <> '')"
             " SELECT i.id FROM images i JOIN t ON t.image_id = i.id"
             " WHERE i.clean_path IS NOT NULL"
             "   AND (SELECT count(*) FROM verdicts v WHERE v.image_id = i.id"
             "         AND v.model LIKE 'tag:%') < t.n"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
-            "                    AND v.model = 'is_pixel_art' AND v.ok = 0)"
+            "                    AND v.model = 'is_pixel_art' AND NOT v.ok)"
             # the same § 2c draw as every other queue here, so per-tag precision
             # measured from this deck pools with the 450 verdicts entry 14's
             # labelling already produced as a side effect.
@@ -364,14 +367,15 @@ def label_queue(mode="subject", focus=None, stamp=None):
     if mode == "tagconf":
         # entry 12's deck (probes/tag_confidence.py): chips drawn to fill
         # wd-tagger probability bands, below the stage's 0.35 cut as well. The
-        # cards are materialised first so `json_each` never sees another attr's
-        # value: the 622k `outline` rows are not JSON, and SQLite raises on them.
+        # cards are materialised first, and the cast is `pad_json`: the 622k
+        # `outline` rows are not JSON, and a bare `::jsonb` fails the scan.
         return [r[0] for r in q(
-            "WITH c AS MATERIALIZED (SELECT image_id, value FROM image_probes"
+            "WITH c AS MATERIALIZED (SELECT image_id, value FROM image_facts"
             "                         WHERE attr = 'tagconf:card')"
             " SELECT c.image_id FROM c JOIN images i ON i.id = c.image_id"
             " WHERE (SELECT count(*) FROM verdicts v WHERE v.image_id = c.image_id"
-            "         AND v.model LIKE 'tagc:%') < (SELECT count(*) FROM json_each(c.value, '$.tags'))"
+            "         AND v.model LIKE 'tagc:%')"
+            "       < jsonb_array_length(pad_json(c.value)->'tags')"
             " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
     if mode == "rejectlike":
         # entry 35: `pad reject-like`'s ranking, closest to a manual reject
@@ -379,7 +383,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # the yardstick is precision at the top of exactly this order, so the
         # deck serves it in that order and nothing else.
         return [r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = 'reject_like' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
             " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
@@ -388,7 +392,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # as `conf`; an image in two cohorts is one card, because one verdict
         # answers all of them
         ids = [r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE ((p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect'))"
@@ -405,24 +409,24 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # Answered means `human_medium` is set, however it got set - the fit
         # reads that column, so an image a chip elsewhere named is not asked twice.
         ids = [r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = 'medium:card' AND i.human_medium IS NULL"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
         if not ids:
             deal_round("medium")
         return ids
     if mode == "again":
-        # the self-agreement deck's re-dealt cards (§ 14cw). No join to `images`: most of them were
-        # rejected the first time, so their image is retired and lives on as a
-        # snapshot path in `rejects` (`again_details`)
+        # the self-agreement deck's re-dealt cards (§ 14cw). No join to
+        # `images` and no state filter: most of them were rejected the first
+        # time, and the point is to ask about them again
         return [r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            "SELECT p.image_id FROM image_facts p WHERE p.attr = 'reject_suspect:again'"
             " AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id"
             "   AND v.model = 'reject_suspect:again') ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
     if mode == "holdout":
         # the model search's test deck: fresh images, so live ones only
         return [r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p JOIN images i ON i.id = p.image_id"
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = 'reject_suspect:holdout' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
@@ -439,17 +443,16 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # `not_inherited` excludes those too - which would have made the sample
         # a sample of the signed half.
         return [r[0] for r in q(
-            "WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i < 4000),"
-            "  p AS (SELECT DISTINCT abs(random()) % (SELECT max(id) + 1 FROM images) id"
-            "          FROM r)"
+            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
+            "                  ::bigint id FROM generate_series(1, 4000))"
             " SELECT i.id FROM p JOIN images i ON i.id = p.id"
-            " WHERE i.clean_path IS NOT NULL"
+            " WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
             f"  AND NOT {variants.member('i')}"
-            "   AND NOT EXISTS (SELECT 1 FROM attributes a WHERE a.image_id = i.id"
+            "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = i.id"
             "                    AND a.attr = 'pref') LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
-            "SELECT s.image_id FROM stats s JOIN images i ON i.id = s.image_id"
+            "SELECT s.image_id FROM image_stats s JOIN images i ON i.id = s.image_id"
             " WHERE s.notpix >= ? AND i.clean_path IS NOT NULL AND NOT EXISTS"
             "   (SELECT 1 FROM verdicts v WHERE v.image_id = s.image_id"
             "     AND v.model = 'is_pixel_art')"
@@ -458,20 +461,21 @@ def label_queue(mode="subject", focus=None, stamp=None):
         "WITH multi AS (SELECT image_id, count(*) n FROM captions"
         "                WHERE model NOT LIKE 'gt-%'"
         "                GROUP BY image_id HAVING count(*) >= 3),"
-        "     ans AS (SELECT image_id, count(*) n, sum(ok) ok FROM verdicts"
+        "     ans AS (SELECT image_id, count(*) n,"
+        "                     count(*) FILTER (WHERE ok) ok FROM verdicts"
         "              WHERE model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
         "                AND model NOT LIKE '%:notpix'"
         "              GROUP BY image_id),"
         # every verdict, tags included: a card answered is a card answered, and
         # the point of `warm` is not to show the image again today
         "     seen AS (SELECT image_id, max(at) at FROM verdicts GROUP BY image_id),"
-        "     cand AS (SELECT i.id, coalesce(s.at, 0) > ?1 warm,"
+        "     cand AS (SELECT i.id, s.at > ? warm,"
         "                     ROW_NUMBER() OVER (PARTITION BY i.source"
         "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
         "                FROM images i JOIN multi m ON m.image_id = i.id"
         "                LEFT JOIN ans a ON a.image_id = i.id"
         "                LEFT JOIN seen s ON s.image_id = i.id"
-        "               WHERE i.clean_path IS NOT NULL"
+        "               WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
         + ("" if mode != "members" else f" AND {variants.member('i')}") +
         "                 AND (coalesce(a.n, 0) < m.n OR i.human_medium IS NULL"
         # every proposal called wrong and no typed subject is an image with no
@@ -483,14 +487,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
         "                            AND c.model = 'gt-human')))"
         "                 AND NOT EXISTS"
         "                     (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
-        "                       AND v.model = 'is_pixel_art' AND v.ok = 0))"
+        "                       AND v.model = 'is_pixel_art' AND NOT v.ok))"
         # answered-today last. An image needs several visits to be done, but
         # the draw order is stable, so the ones just answered sat at the head of
         # the next queue too: a reload replayed the deck that was just judged,
         # only asking the other half of it. A day is long enough that a repeat
         # is a fresh look rather than the same card again.
-        " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?2",
-        (time.time() - 86400, QUEUE_N))]
+        " SELECT id FROM cand ORDER BY warm NULLS FIRST, rn, id LIMIT ?",
+        (_now() - datetime.timedelta(days=1), QUEUE_N))]
 
 
 def mode_of(q):
@@ -533,8 +537,8 @@ def focus_need(focus, until):
     out = {"attr": focus, "value": None, "target": 0, "have": 0, "met": False}
     if value not in facets.values(focus) or not n.isdigit():
         return out
-    have = q("SELECT count(*) FROM attributes WHERE attr = ? AND value = ?",
-             (focus, value))[0][0]
+    have = q("SELECT count(*) FROM image_facts WHERE attr = ? AND value = ?"
+             " AND source = 'human'", (focus, value))[0][0]
     return {**out, "value": value, "target": int(n), "have": have,
             "met": have >= int(n)}
 
@@ -578,7 +582,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         # at a probability, and the other proposals are not on this card
         ph = ",".join("?" * len(ids))
         chips = {i: list(json.loads(v)["tags"]) for i, v in q(
-            "SELECT image_id, value FROM image_probes WHERE attr = 'tagconf:card'"
+            "SELECT image_id, value FROM image_facts WHERE attr = 'tagconf:card'"
             f" AND image_id IN ({ph})", ids)}
         for it in items:
             it["tags"], it["props"] = chips.get(it["id"], []), []
@@ -588,7 +592,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         # nowhere visible - the card renders as any fresh one, or it is not blind.
         ph = ",".join("?" * len(ids))
         again = {r[0] for r in q(
-            "SELECT p.image_id FROM image_probes p WHERE p.attr = 'reject_suspect:again'"
+            "SELECT p.image_id FROM image_facts p WHERE p.attr = 'reject_suspect:again'"
             f" AND p.image_id IN ({ph}) AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again')", ids)}
         for it in items:
@@ -603,12 +607,12 @@ def again_details(ids):
     answered the first time, and the second look is then not blind."""
     if not ids:
         return []
-    ph = ",".join("?" * len(ids))
+    ids = list(ids)
     snap = {i: (json.loads(v), src) for i, v, src in q(
-        "SELECT p.image_id, p.value, coalesce(i.source, r.source) FROM image_probes p"
+        "SELECT p.image_id, p.value, i.source FROM image_facts p"
         " LEFT JOIN images i ON i.id = p.image_id"
-        " LEFT JOIN rejects r ON r.path = json_extract(p.value, '$.path')"
-        f" WHERE p.attr = 'reject_suspect:again' AND p.image_id IN ({ph})", ids)}
+        " WHERE p.attr = 'reject_suspect:again' AND p.image_id = ANY(?)",
+        (list(ids),))}
     return [{"id": i, "source": snap[i][1] or "", "size": "", "props": [], "tags": [],
              "medium": None, "attrs": {}, "settled": [], "task": [], "answered": {},
              "gt": False, "path": snap[i][0].get("path"), "like": None}
@@ -619,37 +623,39 @@ def label_details(ids):
     """Everything the /label view shows about `ids`, in that order."""
     if not ids:
         return []
-    ph = ",".join("?" * len(ids))
+    ids = list(ids)
     caps = {}
-    for c in q(f"SELECT image_id, model, text FROM captions"
-               f" WHERE image_id IN ({ph}) AND model NOT LIKE 'gt-%'", ids):
+    for c in q("SELECT image_id, model, text FROM captions"
+               " WHERE image_id = ANY(?) AND model NOT LIKE 'gt-%'", (ids,)):
         caps.setdefault(c[0], []).append((c[1], c[2]))
     # what the browser must not ask again. The queue hands back part-judged
     # images now, so this is what keeps a repeat on a *different* question.
     ans = {}
-    for v in q(f"SELECT image_id, model, ok FROM verdicts WHERE image_id IN ({ph})",
-               ids):
+    for v in q("SELECT image_id, model, ok FROM verdicts WHERE image_id = ANY(?)",
+               (ids,)):
         ans.setdefault(v[0], {})[v[1]] = v[2]
     # the fourth question is only asked where every proposal was called wrong,
     # so the browser needs the verdicts themselves, not just which models have
     # one - and it must not ask twice for a subject already typed.
-    gt = {r[0] for r in q(f"SELECT image_id FROM captions WHERE model = 'gt-human'"
-                          f" AND image_id IN ({ph})", ids)}
+    gt = {r[0] for r in q("SELECT image_id FROM captions WHERE model = 'gt-human'"
+                          " AND image_id = ANY(?)", (ids,))}
     wl = worklist()
     attrs_held = {}
-    for a in q(f"SELECT image_id, attr, value FROM attributes"
-               f" WHERE image_id IN ({ph})", ids):
+    for a in q("SELECT image_id, attr, value FROM image_facts"
+               " WHERE source = 'human' AND image_id = ANY(?)", (ids,)):
         attrs_held.setdefault(a[0], {})[a[1]] = a[2]
     # the reject each candidate sits closest to, served by /r, which only
-    # hands out paths `rejects` names - so a probe row cannot choose a file
+    # hands out paths a retired row names - so a fact row cannot choose a file
     like = {r[0]: {"src": "/r?size=512&path=" + urllib.parse.quote(r[1], safe=""),
                    "cos": r[2]}
-            for r in q(f"SELECT image_id, value, conf FROM image_probes"
-                       f" WHERE attr = 'reject_like' AND image_id IN ({ph})", ids)}
+            for r in q("SELECT image_id, value, conf FROM image_facts"
+                       " WHERE attr = 'reject_like' AND image_id = ANY(?)", (ids,))}
     items = []
-    for r in q(f"SELECT id, path, source, width, height, native_w, native_h, meta,"
-               f" artist_text, human_medium FROM images WHERE id IN ({ph})", ids):
-        meta = json.loads(r["meta"] or "{}")
+    for r in q("SELECT i.id, i.path, i.source, i.width, i.height, i.native_w,"
+               " i.native_h, s.meta, s.artist_text, i.human_medium FROM images i"
+               " LEFT JOIN image_side s ON s.image_id = i.id"
+               " WHERE i.id = ANY(?)", (ids,)):
+        meta = r["meta"] or {}
         title = r["artist_text"] or meta.get("title") or ""
         props = caps.get(r["id"], []) + ([("title", title)] if title.strip() else [])
         props.sort(key=lambda p: (PROPOSERS.index(p[0]) if p[0] in PROPOSERS
@@ -706,14 +712,14 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
     answer outlive the retirement they caused (`notpix.reject_precision`).
     """
     with writer() as db:
-        db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+        db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
                    " VALUES (?, ?, ?, ?)", (id_, model, int(keep), now))
         # Not `is_pixel_art`: that verdict is a "stop asking" flag - the subject
         # and tags queues both exclude an image that holds it with ok = 0 - and
         # these are kept precisely because they are worth labelling. Its own
         # name records the category and changes nothing that already reads.
         if notpix:
-            db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+            db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
                        " VALUES (?, ?, 0, ?)", (id_, model + ":notpix", now))
         # ...and which medium it is, when the `p` press was followed by a chip:
         # the kind head's labels are `human_medium`, and a `p` without one
@@ -730,7 +736,7 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
 def pref_save(id_, value, now, medium=None):
     """One preference score, 1-5, or `notpix` for "not on this scale".
 
-    The score is the row: `attributes` survives a retire (nothing cascades, see
+    The score is the row: a fact survives a retire (an id is forever, see
     ingest.retire), so a 1 keeps its label under the id it had while the image
     itself moves to `rejects` - which is what makes the trash tier readable
     later without re-asking. A 1 retires the family, the same action the
@@ -739,13 +745,12 @@ def pref_save(id_, value, now, medium=None):
     if value not in PREF and value != "notpix":
         return False
     with writer() as db:
-        db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
-                   " VALUES (?, 'pref', ?, ?)", (id_, value, now))
+        db.execute(pg.FACT, (id_, "pref", "human", value, None, now))
         if value == "notpix":
             # the same pair the suspects deck writes: the category, and the kind
             # chip if one was pressed. Not `is_pixel_art = 0`, which other
             # queues read as "stop asking about this image".
-            db.execute("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
+            db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
                        " VALUES (?, 'pref:notpix', 0, ?)", (id_, now))
             if medium:
                 db.execute("UPDATE images SET human_medium=? WHERE id=?", (medium, id_))
@@ -759,42 +764,38 @@ def pref_save(id_, value, now, medium=None):
 def pref_undo(id_, path):
     """Take back a score - and put the image back when the score was a 1."""
     with writer() as db:
-        db.execute("DELETE FROM attributes WHERE image_id=? AND attr='pref'", (id_,))
+        db.execute("DELETE FROM image_facts WHERE image_id=? AND attr='pref'", (id_,))
         db.execute("DELETE FROM verdicts WHERE image_id=? AND model='pref:notpix'",
                    (id_,))
         db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
         db.commit()
-        if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
-            for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
-                if new and p == path:
-                    # the score was keyed by the old id and is already gone;
-                    # the card comes back under the id it has now
-                    HIDDEN.discard(id_)
-                    id_ = new
+        if path:
+            # the id does not change: it survives retirement now, so the card
+            # keeps its fact row and its score rather than needing them moved
+            for _ in ingest.restore(db, MANUAL, path=path, copies=True):
+                pass
+            HIDDEN.discard(id_)
     JUDGED.discard(id_)
     return id_
 
 
 def reject_like_undo(id_, path, attr="reject_like"):
-    """Take back a keep, or put a rejected image back. Returns its id now.
+    """Take back a keep, or put a rejected image back. Returns its id.
 
     A reject went through `retire_family`, so undoing one is `ingest.restore`
-    of that path, its byte copies and its recolours, each under a new id.
-    The candidate row and the verdict are keyed by the old id: the probe row
-    moves to the new one and the verdict goes, so the card comes back
-    unanswered and the page asks for it under the id it has now.
+    of that path, its byte copies and its recolours. The id does not change -
+    it could not survive a retirement before, so this had to move the card's
+    fact row onto the new id and then ask for the card under it (§ 14ca lost
+    12,930 edges to exactly that). Now the verdict alone goes, and the card
+    comes back unanswered under the id it always had.
     """
     with writer() as db:
         db.execute("DELETE FROM verdicts WHERE image_id=? AND model=?", (id_, attr))
         db.commit()
-        if path and not db.execute("SELECT 1 FROM images WHERE id=?", (id_,)).fetchone():
-            for p, new in ingest.restore(db, MANUAL, path=path, copies=True):
-                if new and p == path:
-                    db.execute("UPDATE image_probes SET image_id=? WHERE image_id=?"
-                               " AND attr=?", (new, id_, attr))
-                    db.commit()
-                    HIDDEN.discard(id_)
-                    id_ = new
+        if path:
+            for _ in ingest.restore(db, MANUAL, path=path, copies=True):
+                pass
+            HIDDEN.discard(id_)
     JUDGED.discard(id_)
     return id_
 
@@ -828,8 +829,7 @@ def label_save(d):
         if d.get("attr"):
             # one row per (image, attribute); re-answering overwrites, which is
             # what `undo` and a corrected answer both need.
-            db.execute("INSERT OR REPLACE INTO attributes(image_id, attr, value, at)"
-                       " VALUES (?,?,?,?)", (id_, d["attr"], d["value"], now))
+            db.execute(pg.FACT, (id_, d["attr"], "human", d["value"], None, now))
             # `writer()` is contextlib.closing, not a transaction: it closes the
             # connection and never commits, so an early return out of this block
             # is a save that answers 200 and writes nothing. It did, once.
@@ -852,7 +852,8 @@ def label_save(d):
             # never run short, and the same twelve images would come back -
             # the bug above, arriving by a third door.
             held = {r[0] for r in db.execute(
-                "SELECT attr FROM attributes WHERE image_id=?", (id_,))}
+                "SELECT attr FROM image_facts WHERE image_id=?"
+                " AND source='human'", (id_,))}
             task = worklist().get(id_)
             # a settled attribute is never asked, so it can never be held:
             # counting it as outstanding leaves the row out of JUDGED forever
@@ -895,31 +896,33 @@ def label_save(d):
                 rows.append((id_, "is_pixel_art", 0, now))
             elif klass:
                 rows.append((id_, "is_pixel_art", 1, now))
-        db.executemany("INSERT OR REPLACE INTO verdicts(image_id, model, ok, at)"
-                       " VALUES (?,?,?,?)", rows)
+        db.executemany("INSERT INTO verdicts(image_id, model, ok, at)"
+                       " VALUES (?,?,?,?) ON CONFLICT (image_id, model)"
+                   " DO UPDATE SET ok=EXCLUDED.ok, at=EXCLUDED.at", rows)
         text = (d.get("text") or "").strip()
         if text:
-            db.execute("INSERT OR REPLACE INTO captions(image_id, model, text, created_at)"
+            db.execute("INSERT INTO captions(image_id, model, text, created_at)"
                        " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
         db.commit()
         # the same predicate label_queue() selects on, asked of one row
         done = db.execute(
-            "SELECT (SELECT count(*) FROM verdicts WHERE image_id=?1"
+            "SELECT (SELECT count(*) FROM verdicts WHERE image_id=?"
             "         AND model NOT LIKE 'tag:%' AND model <> 'is_pixel_art'"
             # `<model>:notpix` rides along with a keep and is not a caption
             # answered: counting it would halve the captions these images owe
             # the ruler, and they are kept precisely to go on labelling them.
             "         AND model NOT LIKE '%:notpix')"
-            "       >= (SELECT count(*) FROM captions WHERE image_id=?1"
+            "       >= (SELECT count(*) FROM captions WHERE image_id=?"
             "            AND model NOT LIKE 'gt-%')"
-            "   AND (SELECT human_medium FROM images WHERE id=?1) IS NOT NULL"
-            "   AND (coalesce((SELECT sum(ok) FROM verdicts WHERE image_id=?1"
+            "   AND (SELECT human_medium FROM images WHERE id=?) IS NOT NULL"
+            "   AND (coalesce((SELECT count(*) FILTER (WHERE ok) FROM verdicts"
+            "                   WHERE image_id=?"
             "                   AND model NOT LIKE 'tag:%'"
             "                   AND model NOT LIKE '%:notpix'"
             "                   AND model <> 'is_pixel_art'), 1) > 0"
-            "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?1"
+            "     OR EXISTS (SELECT 1 FROM captions WHERE image_id=?"
             "                 AND model = 'gt-human'))",
-            (id_,)).fetchone()[0]
+            (id_,) * 5).fetchone()[0]
         # the tags deck writes no caption verdict, so `done` above is false for
         # every one of its cards. Its own predicate is the one label_queue()
         # selects on - no tag left unjudged - and without it the 400-id cache
@@ -927,17 +930,19 @@ def label_save(d):
         # shape of that bug.
         if d.get("mode") == "tags":
             done = (db.execute(
-                "SELECT (SELECT length(trim(text, ' ,'))"
-                "         - length(replace(trim(text, ' ,'), ',', '')) + 1"
-                "         FROM captions WHERE image_id=?1 AND model='wd-tagger')"
-                "       - (SELECT count(*) FROM verdicts WHERE image_id=?1"
-                "           AND model LIKE 'tag:%')", (id_,)).fetchone()[0] or 0) <= 0
+                "SELECT (SELECT length(btrim(text, ' ,'))"
+                "         - length(replace(btrim(text, ' ,'), ',', '')) + 1"
+                "         FROM captions WHERE image_id=? AND model='wd-tagger')"
+                "       - (SELECT count(*) FROM verdicts WHERE image_id=?"
+                "           AND model LIKE 'tag:%')",
+                (id_, id_)).fetchone()[0] or 0) <= 0
         if d.get("mode") == "tagconf":
             done = db.execute(
-                "SELECT (SELECT count(*) FROM json_each((SELECT value FROM image_probes"
-                "          WHERE image_id = ?1 AND attr = 'tagconf:card'), '$.tags'))"
-                "       <= (SELECT count(*) FROM verdicts WHERE image_id = ?1"
-                "            AND model LIKE 'tagc:%')", (id_,)).fetchone()[0]
+                "SELECT jsonb_array_length(pad_json((SELECT value FROM image_facts"
+                "          WHERE image_id = ? AND attr = 'tagconf:card'))->'tags')"
+                "       <= (SELECT count(*) FROM verdicts WHERE image_id = ?"
+                "            AND model LIKE 'tagc:%')",
+                (id_, id_)).fetchone()[0]
         JUDGED.add(id_) if (done or d.get("mode") in ("notpix", "medium")) else JUDGED.discard(id_)
         return True
 
@@ -954,9 +959,8 @@ def label_undo(id_, models=None, path=None):
         return reject_like_undo(id_, path, models[0])
     with writer() as db:
         if models:
-            ph = ",".join("?" * len(models))
-            db.execute(f"DELETE FROM verdicts WHERE image_id=? AND model IN ({ph})",
-                       [id_, *models])
+            db.execute("DELETE FROM verdicts WHERE image_id=? AND model = ANY(?)",
+                       (id_, list(models)))
             if "gt-human" in models:      # the typed subject is a caption row
                 db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
                            (id_,))
@@ -967,8 +971,8 @@ def label_undo(id_, models=None, path=None):
             # "attr:<name>" so one undo path can carry both.
             for m in models:
                 if m.startswith("attr:"):
-                    db.execute("DELETE FROM attributes WHERE image_id=? AND attr=?",
-                               (id_, m[5:]))
+                    db.execute("DELETE FROM image_facts WHERE image_id=?"
+                               " AND attr=? AND source='human'", (id_, m[5:]))
         else:
             db.execute("DELETE FROM verdicts WHERE image_id=?", (id_,))
             db.execute("DELETE FROM captions WHERE image_id=? AND model='gt-human'",
@@ -1002,8 +1006,8 @@ def label_stats(focus=None, until="", mode="subject"):
     return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
             "worklist": len(worklist_head(label_focus(focus, until)[0])),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
-                "SELECT attr, value, count(*) FROM attributes"
-                " GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
+                "SELECT attr, value, count(*) FROM image_facts"
+                " WHERE source = 'human' GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
             # `left` is entry 14's "am I done yet", the same question /pairs
             # answers for its proved relations: at a fixed accuracy a Wald half-
             # width falls as 1/sqrt(n), so reaching CI_TARGET costs
@@ -1021,7 +1025,7 @@ def label_stats(focus=None, until="", mode="subject"):
             # entry 35's: of the top k of the reject-like ranking, how many a
             # person rejected, with the exact interval. Only for that deck:
             # every deck polls this on its five-answer beat, and the query
-            # scans `image_probes`, whose key leads with the image and not the
+            # scans `image_facts`, whose key leads with the image and not the
             # attribute, so the subject ruler would pay it thirty times a minute
             # for a table it never shows.
             "rejectlike": ([{"k": f"top {k}", "n": n, "neg": g, "lo": lo, "hi": hi}
@@ -1043,7 +1047,7 @@ def label_stats(focus=None, until="", mode="subject"):
                       if mode == "again" else []),
             # a count and never a rate: the rate is the test, read once at the end
             "holdout": (list(db.execute(
-                "SELECT count(v.ok), count(*) FROM image_probes p LEFT JOIN verdicts v"
+                "SELECT count(v.ok), count(*) FROM image_facts p LEFT JOIN verdicts v"
                 " ON v.image_id = p.image_id AND v.model = p.attr"
                 " WHERE p.attr = 'reject_suspect:holdout'").fetchone())
                         if mode == "holdout" else None),
@@ -1259,3 +1263,6 @@ const UNTIL = {json.dumps(until)};
 </script><script src="/static/label.js"></script>"""
     args = {"q": [mode]} | ({"focus": [live], "until": [until]} if live else {})
     return shell("pad label", here, body, args, cls="label")
+
+def _now():
+    return datetime.datetime.now(datetime.UTC)

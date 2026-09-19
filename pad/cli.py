@@ -14,7 +14,7 @@ import argparse
 import collections
 import time
 
-from .db import DB_PATH, connect
+from .db import connect
 
 
 # --- ingest and curation ----------------------------------------------------
@@ -59,15 +59,16 @@ def cmd_filter(db, args):
 
     from . import features, ingest
 
-    hits = [(r, w) for r in db.execute("SELECT * FROM images").fetchall()
+    hits = [(r, w) for r in db.execute(
+                "SELECT * FROM images WHERE state='live'").fetchall()
             if (w := features.reject(r))]
     print(Counter(w for _, w in hits) or "nothing to filter")
     if not args.apply:
-        print(f"{len(hits)} rows; --apply to move them to `rejects`")
+        print(f"{len(hits)} rows; --apply to retire them")
         return
     for r, why in hits:
         ingest.retire(db, r, why)
-    print(f"moved {len(hits)} rows to `rejects` (files untouched)")
+    print(f"retired {len(hits)} rows (nothing deleted; `pad restore` reverses it)")
 
 
 def add_reject(p):
@@ -80,13 +81,14 @@ def cmd_reject(db, args):
     """Retire images matching a SQL filter."""
     from . import ingest
 
-    rows = db.execute(f"SELECT * FROM images WHERE ({args.where})").fetchall()
+    rows = db.execute(f"SELECT * FROM images WHERE state='live'"
+                      f" AND ({args.where})").fetchall()
     if not args.apply:
-        print(f"{len(rows)} rows match; --apply to move them to `rejects`")
+        print(f"{len(rows)} rows match; --apply to retire them")
         return
     for r in rows:
         ingest.retire(db, r, args.reason)
-    print(f"moved {len(rows)} rows to `rejects` (files untouched)")
+    print(f"retired {len(rows)} rows (nothing deleted; `pad restore` reverses it)")
 
 
 def add_purge(p):
@@ -216,7 +218,7 @@ def cmd_variants(db, args):
                               progress=lambda k: print(f"\r  signed {k:,}   ", end="",
                                                        flush=True)))
         print(f"\r{n:,} images signed        ")
-    left = db.execute(f"SELECT count(*) FROM ({variants.PENDING})").fetchone()[0]
+    left = db.execute(f"SELECT count(*) FROM ({variants.PENDING}) _q").fetchone()[0]
     if left:
         # grouping on a partly-signed corpus splits families, so say so rather
         # than writing groups that a later pass silently changes
@@ -229,8 +231,8 @@ def cmd_variants(db, args):
     print("\r" + " " * 40 + "\r", end="")
     for kind, n in got.items():
         members = db.execute(
-            "SELECT count(*) FROM images WHERE variant_id IN"
-            " (SELECT id FROM groups WHERE kind=?)", (kind,)).fetchone()[0]
+            "SELECT count(*) FROM membership m JOIN groups g ON g.id = m.group_id"
+            " WHERE g.kind=?", (kind,)).fetchone()[0]
         print(f"{kind:8} {n:,} groups, {members:,} images")
 
 
@@ -522,11 +524,12 @@ def cmd_notpix(db, args):
     for done, total in notpix.run(db, args.limit, args.where, redo=args.redo):
         print(f"  scored {done}/{total}", flush=True)
     for r in db.execute(
-            "SELECT s.notpix, i.source, COALESCE(i.clean_path, i.path) p FROM stats s"
+            "SELECT s.notpix, i.source, COALESCE(i.clean_path, i.path) p"
+            " FROM image_stats s"
             " JOIN images i ON i.id = s.image_id WHERE s.notpix IS NOT NULL"
             " ORDER BY s.notpix DESC LIMIT ?", (args.top,)):
         print(f"  {r[0]:+.4f}  {r[1]:<24} {r[2]}")
-    print(f"reject with: pad reject \"id IN (SELECT image_id FROM stats"
+    print(f"reject with: pad reject \"id IN (SELECT image_id FROM image_stats"
           f" WHERE notpix > <cutoff>)\" --reason 'not pixel art' --apply\n"
           f"  keep the cutoff above notpix.FLOOR ({notpix.FLOOR:+.3f}); below it"
           " the rule retires images known to be pixel art")
@@ -556,7 +559,7 @@ def cmd_align(db, args):
         print(f"  {r[0]:+.4f}  {r[1]:<12} {r[2]:<8} {r[3]}")
     n, = db.execute("SELECT count(*) FROM (SELECT image_id FROM align"
                     " WHERE cos IS NOT NULL GROUP BY image_id"
-                    " HAVING max(cos) < ?)", (align.GATE,)).fetchone()
+                    " HAVING max(cos) < ?) _q", (align.GATE,)).fetchone()
     print(f"  {n} images below the gate (cos < {align.GATE}: no source describes"
           " them) - review at /?ungrounded=1")
 
@@ -742,7 +745,7 @@ def cmd_bench(db, args):
     # bench.card samples nvidia-smi while it does - a stage that owns the GPU
     # and does not saturate it is doing its work somewhere else (§ 14f).
     n = len(bench.evalset(db, args.n, source=args.evalset)[1])
-    corpus = db.execute("SELECT count(*) FROM images").fetchone()[0]
+    corpus = db.execute("SELECT count(*) FROM images WHERE state='live'").fetchone()[0]
     rows = fn(db, args.models.split(","), args.n, source=args.evalset, **kw)
     while True:
         with bench.card() as smi:
@@ -823,10 +826,12 @@ def cmd_search(db, args):
     from . import embed
 
     for image_id, dist in embed.search(db, args.query, args.k, args.on):
-        row = db.execute("SELECT path, objects FROM images WHERE id=?",
-                         (image_id,)).fetchone()
-        # sqlite-vec returns L2 distance between unit vectors; cosine = 1 - d^2/2
-        print(f"{1 - dist ** 2 / 2:.3f}  {row['path']}  {row['objects'] or ''}")
+        row = db.execute(
+            "SELECT i.path, f.objects FROM images i"
+            " LEFT JOIN image_facets f ON f.image_id = i.id WHERE i.id=?",
+            (image_id,)).fetchone()
+        # `<=>` is cosine *distance*, so the similarity is 1 - it
+        print(f"{1 - dist:.3f}  {row['path']}  {row['objects'] or ''}")
 
 
 # --- scraping ---------------------------------------------------------------
@@ -985,23 +990,23 @@ def add_status(p):
 def cmd_stats(db, args):
     """Corpus totals."""
     row = db.execute(
-        "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors) c, "
-        "sum(pixel_scale > 1) upscaled FROM images").fetchone()
+        "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors) c,"
+        " count(*) FILTER (WHERE pixel_scale > 1) upscaled"
+        " FROM images WHERE state='live'").fetchone()
     print(f"{row['n'] or 0} images, {row['mb'] or 0:.1f} MB, "
           f"avg {row['c'] or 0:.0f} colours, {row['upscaled'] or 0} upscaled")
     for m, c in db.execute("SELECT model, count(*) FROM captions GROUP BY model"):
         print(f"  captions[{m}]: {c}")
-    for m, c in db.execute("SELECT method, count(*) FROM dupes GROUP BY method"):
+    for m, c in db.execute("SELECT origin, count(*) FROM dupe_edges GROUP BY 1"):
         print(f"  dupes[{m}]: {c}")
     print("  facets:", db.execute(
-        "SELECT count(*) FROM images WHERE style IS NOT NULL").fetchone()[0])
+        "SELECT count(*) FROM image_facets WHERE style IS NOT NULL").fetchone()[0])
 
 
 # --- wiring -----------------------------------------------------------------
 
 def _has_table(db, name):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
-                           (name,)).fetchone())
+    return db.execute("SELECT to_regclass(?)", (name,)).fetchone()[0] is not None
 
 
 def add_etl(p):
@@ -1027,15 +1032,16 @@ def cmd_etl(db, args):
 
 
 def cmd_migrate(db, args):
-    """Bring the store's schema up to what pad/db.py says, and nothing else.
+    """Show the schema revision. Alembic is what moves it.
 
-    The only command that writes DDL. It used to happen inside `connect()`, so
-    the first process to start after an edit to db.py rebuilt five indexes over
-    694k rows while three other writers waited on the lock - which is how a
-    12-hour caption pass died twice in one day. Run it with the pipeline
-    stopped; every other command now refuses a stale store instead.
+    This used to be the only command that wrote DDL, because the DDL lived in
+    `pad/db.py` and `connect()` would otherwise rebuild five indexes over 694k
+    rows while three other writers waited on the file lock - which is how a
+    12-hour caption pass died twice in one day. `alembic upgrade head` is the
+    command now, and a revision is a file in `alembic/versions/`.
     """
-    print(f"schema {db.execute('PRAGMA user_version').fetchone()[0]}")
+    v = db.execute("SELECT version_num FROM alembic_version").fetchone()
+    print(f"schema {v[0] if v else 'unstamped'}; `alembic upgrade head` to move it")
 
 
 # subcommand -> (runner, flag declarer or None). The help text is the runner's
@@ -1054,10 +1060,10 @@ def cmd_rejectlike(db, args):
 
     for done, total in notpix.like_rejects(db, args.reason, args.keep):
         print(f"  scored {done}/{total}", flush=True)
-    n = db.execute("SELECT count(*) FROM image_probes WHERE attr = ?",
+    n = db.execute("SELECT count(*) FROM image_facts WHERE attr = ?",
                    (notpix.REJECT_ATTR,)).fetchone()[0]
     for r in db.execute(
-            "SELECT p.conf, i.source, COALESCE(i.clean_path, i.path) FROM image_probes p"
+            "SELECT p.conf, i.source, COALESCE(i.clean_path, i.path) FROM image_facts p"
             " JOIN images i ON i.id = p.image_id WHERE p.attr = ?"
             " ORDER BY p.conf DESC LIMIT ?", (notpix.REJECT_ATTR, args.top)):
         print(f"  {r[0]:.4f}  {r[1]:<24} {r[2]}")
@@ -1092,9 +1098,6 @@ def add_suspects(p):
     p.add_argument("--holdout", type=int, metavar="N",
                    help="instead: deal N uniform cards as the model search's"
                         " untouched test deck, to /label?q=holdout")
-    p.add_argument("--recover", action="store_true",
-                   help="instead: re-embed into `emb_retired` the labelled"
-                        " images an older `retire` orphaned (entry 44)")
     p.add_argument("--retire", metavar="RULE",
                    help="instead: list the live images RULE fires on, if it has"
                         " cleared the bar on both looks (default: only list)")
@@ -1122,8 +1125,6 @@ def cmd_suspects(db, args):
         return
     if args.holdout:
         return suspects.draw_holdout(db, args.holdout, args.seed)
-    if args.recover:
-        return suspects.recover_vectors(db)
     if args.retire:
         return suspects.retire_fires(db, args.retire, args.apply)
     if args.round:
@@ -1136,7 +1137,7 @@ def cmd_suspects(db, args):
         # realised, not planned: an image in two strata counts once, so a
         # cell can come out thinner than its WEIGHT
         for s, n in db.execute(
-                "SELECT json_extract(value, '$.stratum'), count(*) FROM image_probes"
+                "SELECT pad_json(value)->>'stratum', count(*) FROM image_facts"
                 " WHERE attr = ? GROUP BY 1 ORDER BY 1", (suspects.ATTR,)):
             print(f"  {s:<24} {n} cards")
     print("label them in pad browse at /label?q=suspects")
@@ -1194,39 +1195,29 @@ def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
                         " pixels actually changed")
-    p.add_argument("--out", help="where to move them (default:"
-                                 " <store>/retired-captions-<stamp>.db)")
     p.add_argument("--apply", action="store_true", help="without this, count only")
 
 
 def cmd_retire_captions(db, args):
     """Move captions written from pixels that no longer exist out of the way."""
-    import time
-
-    from . import db as dbmod
     from . import ingest
 
     ids = [int(x) for x in open(args.ids) if x.strip()]
-    n = 0
-    for i in range(0, len(ids), 5000):
-        part = ids[i:i + 5000]
-        q = ",".join("?" * len(part))
-        n += db.execute(f"SELECT count(*) FROM captions WHERE image_id IN ({q})"
-                        " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
-                        part).fetchone()[0]
+    n = db.execute("SELECT count(*) FROM captions WHERE image_id = ANY(?)"
+                   " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
+                   (ids,)).fetchone()[0]
     print(f"{len(ids):,} images, {n:,} model-written captions"
           " (gt-* and dataset stay)")
     if not args.apply:
         return print("dry run; pass --apply to move them")
-    out = args.out or str(dbmod.STORE / f"retired-captions-{time.strftime('%Y%m%d-%H%M')}.db")
     moved = 0
-    for done, moved in ingest.retire_captions(db, ids, out):
+    for done, moved in ingest.retire_captions(db, ids):
         if done % 50000 < 5000:
             print(f"  {done:,}/{len(ids):,} images, {moved:,} captions moved",
                   flush=True)
-    print(f"moved {moved:,} captions to {out}\n"
-          "  restore with: ATTACH '<file>' AS bak;"
-          " INSERT OR IGNORE INTO captions SELECT * FROM bak.captions;")
+    print(f"moved {moved:,} captions to `captions_retired`\n"
+          "  restore with: INSERT INTO captions SELECT * FROM captions_retired"
+          " ON CONFLICT DO NOTHING;")
 
 
 COMMANDS = {
@@ -1269,7 +1260,8 @@ COMMANDS = {
 
 def parser():
     ap = argparse.ArgumentParser(prog="pad")
-    ap.add_argument("--db", default=DB_PATH)
+    # the connection string, not a file. PAD_PG is the default (pg.URL).
+    ap.add_argument("--db", default=None, metavar="URL")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, (run, declare) in COMMANDS.items():
         p = sub.add_parser(name, help=(run.__doc__ or "").strip().split("\n")[0],
@@ -1283,7 +1275,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    args.run(connect(args.db, migrate=args.cmd == "migrate"), args)
+    args.run(connect(args.db), args)
 
 
 if __name__ == "__main__":
