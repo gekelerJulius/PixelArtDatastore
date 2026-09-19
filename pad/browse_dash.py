@@ -214,7 +214,8 @@ def dash_rows():
     the core holds."""
     return {
         "srcs": q(f"SELECT i.source, count(*) * {SAMPLE} n,"
-                  " avg(i.width*i.height) area, avg(i.n_colors) col FROM images i"
+                  " avg(i.width*i.height)::float8 area, avg(i.n_colors)::float8 col"
+                  " FROM images i"
                   f" WHERE i.state = 'live' AND i.id % {SAMPLE} = 0"
                   " GROUP BY 1 ORDER BY 2 DESC"),
         "caps": dict(q("SELECT i.source, count(*) FROM images i"
@@ -258,7 +259,8 @@ def label_rows():
                      f" WHERE image_id % {SAMPLE} = 0 AND meta->>'author'"
                      " IS NOT NULL AND meta->>'author' <> '[deleted]'"
                      " GROUP BY 1 ORDER BY 2 DESC LIMIT 40"),
-        "models": q("SELECT model, count(*) n, avg(length(text)) len, min(length(text)),"
+        "models": q("SELECT model, count(*) n, avg(length(text))::float8 len,"
+            " min(length(text)),"
                     " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),
         "lens": [r[0] for r in q("SELECT length(text) FROM captions WHERE image_id % 7 = 0")],
     }

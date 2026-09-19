@@ -990,7 +990,7 @@ def add_status(p):
 def cmd_stats(db, args):
     """Corpus totals."""
     row = db.execute(
-        "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors) c,"
+        "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors)::float8 c,"
         " count(*) FILTER (WHERE pixel_scale > 1) upscaled"
         " FROM images WHERE state='live'").fetchone()
     print(f"{row['n'] or 0} images, {row['mb'] or 0:.1f} MB, "
