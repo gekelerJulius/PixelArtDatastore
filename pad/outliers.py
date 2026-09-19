@@ -202,7 +202,7 @@ def run(db, limit=None, where="1", commit_every=64):
         # measured, so a pre-existing row is still pending. A failure row is
         # all-NULL and must stay done, or it starves every cheaper stage.
         " (SELECT image_id FROM stats WHERE noise IS NOT NULL OR brightness IS NULL)"
-        f" ORDER BY {dupes.last('images.path')}"
+        f" ORDER BY {dupes.last('images.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

@@ -89,7 +89,7 @@ def run(db, limit=None, where="1", batch=8192, redo=False):
         f" (SELECT id FROM images WHERE {where})"
         + ("" if redo else " AND image_id NOT IN"
                           " (SELECT image_id FROM stats WHERE notpix IS NOT NULL)")
-        + f" ORDER BY {dupes.last('(SELECT path FROM images WHERE id = image_id)')}"
+        + f" ORDER BY {dupes.last('image_id')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     ids = [r[0] for r in rows]

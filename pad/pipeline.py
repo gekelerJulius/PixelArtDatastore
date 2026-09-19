@@ -205,7 +205,7 @@ GATE = (
     f"   AND p.attr = '{suspects.TIER}' AND p.value IN ({','.join(repr(t) for t in suspects.PASS)}))"
     " AND EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
     f"   AND p.attr = '{dupes.ARRIVAL}')"
-    f" AND NOT {dupes.last('i.path')}")
+    f" AND NOT {dupes.last()}")
 # ...and the likeliest pixel art first, after the originals (`dupes.last`).
 BY_PIXEL = (f"(SELECT -p.conf FROM image_probes p WHERE p.image_id = {{}}"
             f" AND p.attr = '{medium.PIX}')")

@@ -135,6 +135,12 @@ def extract(path, data=None) -> dict:
     # file twice, and ingest is the one stage that touches every scraped file
     with Image.open(io.BytesIO(data)) as im:
         fmt = im.format
+        # `frames` was a stage, and it is one getattr inside a decode this
+        # function already pays: +0.49ms on a GIF and nothing measurable on
+        # PNG or WebP (probes/frames_in_extract.py), which over a corpus 5.6%
+        # GIF is 0.027ms an image - against a stage whose ordering SELECT
+        # alone cost ~6.5s a call (redesign § 8).
+        n_frames = getattr(im, "n_frames", 1)
         # capped before the convert, so the RGBA copy is already small. Every
         # feature below - width and height included - describes the image at
         # this size, so the row stays internally consistent; the original file
@@ -161,6 +167,7 @@ def extract(path, data=None) -> dict:
         "alpha_ratio": float((alpha == 0).mean()),
         "format": fmt or "",
         "bytes": len(data),
+        "n_frames": n_frames,
         # imagehash gives unsigned 64-bit; shift into sqlite's signed INTEGER range
         "phash": int(str(ph), 16) - (1 << 63),
         "dhash": int(str(dh), 16) - (1 << 63),

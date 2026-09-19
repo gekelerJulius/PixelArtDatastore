@@ -174,6 +174,17 @@ captions = sa.Table(
     _ts("created_at", nullable=False),
 )
 
+# Where `pad recaption --retire` parks the captions of a re-clean. Same shape
+# as `captions`, and one INSERT ... SELECT brings a row back: "never delete"
+# applies to a caption too, and this used to be an ATTACHed second sqlite file.
+captions_retired = sa.Table(
+    "captions_retired", meta,
+    sa.Column("image_id", sa.BigInteger, primary_key=True),
+    sa.Column("model", sa.Text, primary_key=True),
+    sa.Column("text", sa.Text, nullable=False),
+    _ts("created_at", nullable=False),
+)
+
 verdicts = sa.Table(
     "verdicts", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -224,6 +235,13 @@ dupe_edges = sa.Table(
               primary_key=True),
     sa.Column("origin", sa.Text, primary_key=True),  # dedupe|apply|veto|sha256|phash|clip|text
     sa.Column("relation", sa.Text),
+    # Two numbers, because they are two opinions. `score` is what the method
+    # that proposed the pair thought of it (a hash similarity); `cos` is the
+    # embedder's, written by `dupes.veto`, and `dupes.VETO` is a threshold on
+    # that scale and no other. The ETL wrote `coalesce(cos, score)` into one
+    # column, which read fine - both are in [0, 1] - and silently emptied
+    # veto's pending set, because that set is "cos IS NULL" (revision 0002).
+    sa.Column("score", sa.Float),
     sa.Column("cos", sa.Float),
     _ts("at", nullable=False),
 )

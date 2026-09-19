@@ -75,7 +75,7 @@ def flagged(db, limit=None):
     assert str(GATE) in PENDING, "PENDING has drifted from align.GATE"
     return [r[0] for r in db.execute(
         PENDING + " ORDER BY "
-        + dupes.last("(SELECT path FROM images WHERE id = a.image_id)")
+        + dupes.last('a.image_id')
         + ", max(a.cos)"
         + (f" LIMIT {int(limit)}" if limit else ""))]
 

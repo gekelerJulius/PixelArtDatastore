@@ -1674,7 +1674,7 @@ def tiers(db, limit=None):
         return 0
     name = done[-1]
     m = json.loads((MODELS / f"{name}.json").read_text())
-    pend = [r[0] for r in db.execute(TIERS_PENDING + f" ORDER BY {dupes.last('i.path')}"
+    pend = [r[0] for r in db.execute(TIERS_PENDING + f" ORDER BY {dupes.last()}"
                                      + (f" LIMIT {int(limit)}" if limit else ""))]
     if not pend:
         return 0

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from . import dupes, ingest
-from .db import STORE, vec_table
+from .db import STORE
 from .util import tmap
 
 # name -> (repo, dim). The key is also the vector table's suffix, so adding a
@@ -217,41 +217,39 @@ def texts(strings, batch=16):
     return np.vstack(out) if out else np.empty((0, 0), np.float32)
 
 
+# Which core timestamp a vector table stamps. The stage's pending set is that
+# column being NULL, and it is written in the same statement as the vector, so
+# there is no second site to miss (pg.py, redesign § 5).
+STAMP = {"emb_image": "embedded_at", "emb_text": "text_at"}
+
+
 def store(db, table, ids, vecs, replace=False):
-    """Write one vector per id. `replace` overwrites rows that already have one.
+    """Write one vector per id, and stamp the stage column in the same statement.
 
-    `INSERT OR REPLACE` does **not** work on a vec0 table - sqlite-vec v0.1.9
-    raises "UNIQUE constraint failed on emb_image primary key" rather than
-    replacing, so the clause has been a plain INSERT for as long as it has been
-    written that way, and nothing noticed because the only caller selected rows
-    with no vector. `UPDATE ... SET embedding` does work, and is what entry 22's
-    re-embed needs: a row keeps a valid vector at every moment, so the corpus is
-    never blind and a wholesale `DELETE FROM emb_image` is not the price of
-    re-encoding it.
-
-    The default path is left as an INSERT rather than routed through the same
-    code: it runs per batch over 845,414 rows and has no row to update.
+    `replace` is vestigial and kept only so callers read the same: an upsert
+    overwrites either way. It used to matter because `INSERT OR REPLACE` did
+    not work on a vec0 table at all - sqlite-vec v0.1.9 raised "UNIQUE
+    constraint failed" rather than replacing - so entry 22's re-embed needed a
+    separate `UPDATE ... SET embedding` path to keep every row holding a valid
+    vector at every moment. ON CONFLICT is that property for free.
     """
-    vec_table(db, table, vecs.shape[1])
-    rows = [(int(i), v.astype(np.float32).tobytes()) for i, v in zip(ids, vecs)]
-    if replace:
-        n = db.executemany(f"UPDATE {table} SET embedding = ? WHERE image_id = ?",
-                           [(b, i) for i, b in rows]).rowcount
-        if n != len(rows):
-            # `redo` over an id range can still meet a row that never had a
-            # vector - a failed decode healed since, or a scrape landing inside
-            # the range - so the remainder is inserted rather than dropped.
-            q = ",".join("?" * len(rows))
-            have = {r[0] for r in db.execute(
-                f"SELECT image_id FROM {table} WHERE image_id IN ({q})",
-                [i for i, _ in rows])}
-            rows = [(i, b) for i, b in rows if i not in have]
-        else:
-            rows = []
-    if rows:
-        db.executemany(
-            f"INSERT INTO {table} (image_id, embedding) VALUES (?, ?)", rows)
+    from pgvector import HalfVector
+
+    rows = [(int(i), HalfVector(v.astype(np.float16)), _now())
+            for i, v in zip(ids, vecs)]
+    db.executemany(
+        f"INSERT INTO {table} (image_id, v, at) VALUES (?, ?, ?)"
+        " ON CONFLICT (image_id) DO UPDATE SET v = EXCLUDED.v, at = EXCLUDED.at",
+        rows)
+    if stamp := STAMP.get(table):
+        db.executemany(f"UPDATE images SET {stamp} = ? WHERE id = ?",
+                       [(at, i) for i, _, at in rows])
     db.commit()
+
+
+def _now():
+    import datetime
+    return datetime.datetime.now(datetime.UTC)
 
 
 def table_of(model_name):
@@ -263,16 +261,22 @@ def table_of(model_name):
 def forget(db, image_id):
     """Drop every image vector for one image, whichever models have seen it.
 
-    Listed rather than discovered: a vec0 table brings shadow tables along
-    (emb_image_chunks and friends) and `LIKE 'emb_%'` would delete into them.
-    A table that does not exist is skipped rather than created - creating one
-    needs the sqlite-vec extension loaded, and there is nothing to delete.
+    One caller: `clean` dropping a *live* image's vector so a re-cleaned file
+    re-embeds. `ingest.retire` used to call it too and had to copy the vector
+    into `emb_retired` first, because a retired image is the only place a
+    reject classifier's positive class comes from - a retired row keeps its
+    vector now, so neither the copy nor the table exists.
+
+    The stamp goes with the vector: they are one statement in `store` and they
+    have to be one here, or the row has no vector and never pends for another.
     """
-    want = {table_of(name) for name in IMAGE_MODELS}
-    for (tbl,) in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-        if tbl in want:
-            db.execute(f"DELETE FROM {tbl} WHERE image_id=?", (image_id,))
+    for name in IMAGE_MODELS:
+        tbl = table_of(name)
+        if db.execute("SELECT to_regclass(?)", (tbl,)).fetchone()[0] is None:
+            continue
+        db.execute(f"DELETE FROM {tbl} WHERE image_id=?", (image_id,))
+        if stamp := STAMP.get(tbl):
+            db.execute(f"UPDATE images SET {stamp}=NULL WHERE id=?", (image_id,))
 
 
 def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
@@ -281,9 +285,9 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
 
     `redo` re-embeds rows that already have a vector, which is what entry 22
     needs: 37.5% of `emb_image` was written before `_open`'s nearest-neighbour
-    upscale existed, pending is "has no row", so nothing would ever revisit
-    them (docs/measured/embedder.md § 14l). **Nothing is deleted for it.** `store` is
-    INSERT OR REPLACE, so the row is overwritten in place - the only thing the
+    upscale existed, pending is "has no stamp", so nothing would ever revisit
+    them (docs/measured/embedder.md § 14l). **Nothing is deleted for it.** `store` upserts,
+    so the row is overwritten in place - the only thing the
     old `DELETE FROM emb_image` bought was making the rows pend, at the cost of
     leaving `dupes`, `notpix`, `align`, `neighbours` and `pad search` blind for
     the 3.8 hours of the pass (§ 14v).
@@ -294,21 +298,22 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
     order and `store` commits per batch, so restarting with the last id this
     yielded picks up exactly where it stopped. `redo=0` is the whole corpus.
     """
+    from . import pg
+
     tbl = table_of(model_name)
-    vec_table(db, tbl, IMAGE_MODELS[model_name][1])
-    # NOT IN, not NOT EXISTS: the correlated form asks the vec0 virtual table one
-    # question per image, and sqlite-vec answers each by walking its chunks -
-    # 10.0s to find 256 pending rows out of 673k. As a list subquery it reads the
-    # id column once into a transient index: same answer, 0.57s.
-    pend = (f"id > {int(redo)}" if redo is not None
-            else f"id NOT IN (SELECT image_id FROM {tbl})")
+    # The anti-join is gone: the pending set is a predicate over `images`
+    # alone with a partial index over exactly it (redesign § 5). Under the old
+    # store this clause was `NOT IN (SELECT image_id FROM emb_image)` and
+    # 0.57s a call - and the correlated form nobody was allowed to write was
+    # 10.0s, because sqlite-vec answered each question by walking its chunks.
+    pend = f"id > {int(redo)}" if redo is not None else pg.PENDING["embed-image"]
     # suspected duplicates last (TODO entry 16) - but not under `redo`, whose
     # resume point is the highest id committed and is only safe in pure id
     # order. A re-run replaces vectors that exist, so it pends nothing anyway.
-    order = "id" if redo is not None else f"{dupes.last('images.path')}, id"
+    order = "id" if redo is not None else f"{dupes.last()}, id"
     rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) path FROM images WHERE ({where}) AND"
-        f" {pend} ORDER BY {order}"
+        f"SELECT id, COALESCE(clean_path, path) path FROM images"
+        f" WHERE ({where}) AND {pg.LIVE} AND {pend} ORDER BY {order}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     # one prefetching pass over the whole chunk, not a fresh one per batch:
@@ -342,16 +347,22 @@ def run_images(db, batch=32, limit=None, where="1", model_name="siglip2",
 def run_texts(db, batch=16, limit=None, where="1"):
     """Embed one description per image: the reconciled caption if attrs has
     written one, otherwise every captioner's text concatenated."""
-    vec_table(db, "emb_text", 1024)
+    from . import pg
+
     # the reconciled `merged` caption wins outright where attrs has produced
     # one: concatenating it with the raw captions would put the very
     # hallucinations it resolved back into the vector.
+    #
+    # Driven from `images` and not from `captions`: the pending set is a
+    # predicate on the core (`text_at IS NULL` and some captioner has run) with
+    # a partial index over it, where it used to be a GROUP BY anti-join over
+    # 2.7M caption rows - one of the scan class this redesign is about.
     rows = db.execute(
-        "SELECT image_id, COALESCE(max(CASE WHEN model='merged' THEN text END),"
-        " group_concat(text, ' ')) FROM captions "
-        f"WHERE image_id NOT IN (SELECT image_id FROM emb_text) AND ({where})"
-        " GROUP BY image_id"
-        f" ORDER BY {dupes.last('(SELECT path FROM images WHERE id = image_id)')}"
+        "SELECT i.id, COALESCE(max(c.text) FILTER (WHERE c.model = 'merged'),"
+        " string_agg(c.text, ' ')) FROM images i JOIN captions c"
+        f" ON c.image_id = i.id WHERE ({where}) AND {pg.LIVE}"
+        f" AND {pg.PENDING['embed-text']} GROUP BY i.id"
+        f" ORDER BY {dupes.last('i.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     for i in range(0, len(rows), batch):
@@ -395,8 +406,14 @@ def query_text(strings, model_name="siglip2"):
 def search(db, query, k=10, table="emb_image"):
     name = table.removeprefix("emb_")
     name = "siglip2" if name == "image" else name
+    from pgvector import HalfVector
+
     vecs = texts([query]) if table == "emb_text" else query_text([query], name)
+    q = HalfVector(vecs[0].astype(np.float16))
+    # `<=>` is cosine distance and the HNSW index is built for exactly it. The
+    # ef_search that makes the answer the one it claims to be is set in
+    # `db.connect`; see probes/hnsw_recall.py for why the default is not it.
     return db.execute(
-        f"SELECT image_id, distance FROM {table} WHERE embedding MATCH ? AND k=? "
-        "ORDER BY distance", (vecs[0].tobytes(), k)
+        f"SELECT image_id, v <=> ? AS distance FROM {table}"
+        " ORDER BY v <=> ? LIMIT ?", (q, q, k)
     ).fetchall()

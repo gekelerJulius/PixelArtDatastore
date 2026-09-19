@@ -99,7 +99,7 @@ def fill(db, limit=None, progress=None):
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
-    sql = (PENDING + f" ORDER BY {dupes.last('images.path')}"
+    sql = (PENDING + f" ORDER BY {dupes.last('images.id')}"
            + (f" LIMIT {int(limit)}" if limit else ""))
     rows = db.execute(sql).fetchall()
     done, signed = 0, []

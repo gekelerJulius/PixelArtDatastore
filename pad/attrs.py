@@ -683,7 +683,7 @@ def run(db, limit=None, model=MODEL, where="1", redo=False, blind=False,
         # them, because re-running deliberately is not the same as pending.
         + ("" if redo else " AND " + variants.not_inherited("images"))
         + " AND id IN (SELECT image_id FROM captions WHERE model != 'merged')"
-        + f" ORDER BY {dupes.last('images.path')}"
+        + f" ORDER BY {dupes.last('images.id')}"
         + (f", {order}" if order else "")
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()

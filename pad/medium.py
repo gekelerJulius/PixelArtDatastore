@@ -301,7 +301,7 @@ def run(db, limit=None):
     rows = db.execute(
         "SELECT image_id FROM emb_image WHERE image_id IN (SELECT id FROM images)"
         " AND image_id NOT IN (SELECT image_id FROM image_probes WHERE attr = ?)"
-        f" ORDER BY {dupes.last('(SELECT path FROM images WHERE id = image_id)')}"
+        f" ORDER BY {dupes.last('image_id')}"
         + (f" LIMIT {int(limit)}" if limit else ""), (PIX,)).fetchall()
     for d, t, *_ in score(db, load(done[-1]), done[-1], [r[0] for r in rows]):
         yield d, t

@@ -282,7 +282,7 @@ def run(db, limit=None, where="1", root=None, redo=False):
         db.commit()
     rows = db.execute(
         f"SELECT id, path, native_w FROM images WHERE ({where}) AND clean_path IS NULL"
-        f" ORDER BY {dupes.last('images.path')}"
+        f" ORDER BY {dupes.last('images.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:

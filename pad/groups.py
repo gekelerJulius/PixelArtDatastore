@@ -76,7 +76,7 @@ def count_frames(db, limit=None, commit_every=256):
 
     rows = db.execute(
         f"SELECT id, path FROM images i WHERE n_frames IS NULL"
-        f" ORDER BY {dupes.last('i.path')}"
+        f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     batch = []
     for row, n in zip(rows, tmap(lambda r: len(frames(r["path"])), rows, workers=6)):
@@ -548,7 +548,7 @@ def run(db, limit=None, where="1", redo=False):
     rows = db.execute(
         "SELECT id, path, clean_path, source, license, meta FROM images"
         f" WHERE {todo} AND clean_path IS NOT NULL AND ({where})"
-        f" ORDER BY {dupes.last('images.path')}"
+        f" ORDER BY {dupes.last('images.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     for row in rows:
         try:

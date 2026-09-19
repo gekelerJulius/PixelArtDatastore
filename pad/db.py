@@ -109,9 +109,14 @@ class Conn:
 
 def connect(url=None, **_):
     """One connection to the store. `url` overrides PAD_PG, as `path` did."""
+    from pgvector.psycopg import register_vector
+
     from . import pg
     conn = psycopg.connect(url or _dsn(pg.URL), row_factory=_row_factory,
                            autocommit=False)
+    # so a `halfvec` comes back as a numpy array and a numpy array can be
+    # passed as one. Per connection, because the adapters are per connection.
+    register_vector(conn)
     return Conn(conn)
 
 
