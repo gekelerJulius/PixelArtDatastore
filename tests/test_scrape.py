@@ -60,20 +60,24 @@ def test_harvest_retries_what_was_not_an_answer(tmp, monkeypatch):
     items = [{"url": f"https://x.test/{n}", "title": n} for n in ("a.png", "b.png", "c.zip", "d.png")]
     got = {u: (i, e) for u, i, e in scrape.harvest(db, items, "t", dest=tmp / "d")}
     assert got["https://x.test/c.zip"][0] and got["https://x.test/b.png"][1]
-    assert sorted(json.loads(m)["member"] for (m,) in db.execute("SELECT meta FROM images")) == ["x/1.png", "x/2.png"]
+    assert sorted(m["member"] for (m,) in db.execute(
+        "SELECT meta FROM image_side")) == ["x/1.png", "x/2.png"]
 
     assert list(scrape.retry(db)) == [], "not a day old yet"
     for attempt in (2, 3):
-        db.execute("UPDATE seen SET at = at - 2 * ?", (scrape.RETRY_AFTER,))
+        db.execute("UPDATE seen SET at = at - 2 * ? * interval '1 second'",
+                   (scrape.RETRY_AFTER,))
         (source, again), = scrape.retry(db)
         assert source == "t" and sorted(it["url"].rsplit("/", 1)[1] for it in again) == \
             (["a.png", "d.png"] if attempt == 2 else ["d.png"]), "a 404 is an answer"
         flaky.clear()
         list(scrape.harvest(db, again, source, dest=tmp / "d", again=True))
         assert db.execute("SELECT tries FROM seen WHERE url LIKE '%d.png'").fetchone()[0] == attempt
-    assert json.loads(db.execute("SELECT i.meta FROM images i JOIN seen s ON s.image_id = i.id"
-                                 " WHERE s.url LIKE '%a.png'").fetchone()[0])["title"] == "a.png"
-    db.execute("UPDATE seen SET at = at - 2 * ?", (scrape.RETRY_AFTER,))
+    assert db.execute("SELECT x.meta FROM image_side x JOIN seen s"
+                      " ON s.image_id = x.image_id"
+                      " WHERE s.url LIKE '%a.png'").fetchone()[0]["title"] == "a.png"
+    db.execute("UPDATE seen SET at = at - 2 * ? * interval '1 second'",
+                   (scrape.RETRY_AFTER,))
     assert list(scrape.retry(db)) == [], "asked RETRY_TRIES times"
 
 
@@ -101,10 +105,12 @@ def test_harvest(tmp):
         assert [g[0] for g in got] == ["https://x.test/a.png",
                                        "https://x.test/b.png"], got
         assert all(err is None for _, _, err in got), got
-        rows = db.execute("SELECT source, license, meta FROM images ORDER BY id").fetchall()
+        rows = db.execute("SELECT i.source, i.license, s.meta FROM images i"
+                          " JOIN image_side s ON s.image_id = i.id"
+                          " ORDER BY i.id").fetchall()
         assert len(rows) == 2 and rows[0]["source"] == "test"
         assert rows[0]["license"] == "CC0"
-        assert json.loads(rows[0]["meta"])["title"] == "A"
+        assert rows[0]["meta"]["title"] == "A"
 
         # second pass: every url is in `seen`, so nothing is fetched twice
         before = len(calls)

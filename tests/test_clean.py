@@ -4,6 +4,7 @@ restore() only ever reads the image file. PixelGPT's manifest is used purely as
 a yardstick here — it is never an input — so the blind section below exercises
 exactly the same code path that runs on a scraped JPEG with no metadata.
 """
+from _store import add, scratch, vec_table
 import json
 import os
 
@@ -121,31 +122,18 @@ def test_oversize(tmp):
 
 def test_pool_run(tmp):
     """run() must write every row through the pool, bad files included."""
-    import sqlite3
     from PIL import Image as I
-    d = sqlite3.connect(os.path.join(tmp, "t.db"))
-    d.row_factory = sqlite3.Row
-    d.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT, clean_path TEXT,"
-              " native_w INT, native_h INT, true_colors INT, true_palette TEXT,"
-              " was_lossy INT, pix_sha TEXT, shape_sha TEXT)")
-    d.execute("CREATE TABLE emb_image (image_id INT)")
-    # a re-clean invalidates what was measured off the old pixels, so run()
-    # touches these two and the variant signatures as well as the vector tables
-    d.execute("CREATE TABLE stats (image_id INT)")
-    d.execute("CREATE TABLE align (image_id INT)")
-    d.execute("CREATE TABLE dupes (a INT, b INT, cos REAL)")
-    d.execute("INSERT INTO dupes VALUES (1, 7, 0.999), (8, 9, 0.999)")
-    # what dupes.last() orders on; every runner reads it now (TODO entry 16)
-    d.execute("CREATE TABLE dupe_edges (path TEXT, keeper TEXT, cos REAL)")
-    d.execute("CREATE TABLE pair_verdicts (a TEXT, b TEXT, kind TEXT)")
+    d = scratch()
+    vec_table(d, "emb_image", 4)
     for i in range(5):
         p = os.path.join(tmp, f"{i}.png")
         I.fromarray((np.arange(64 * 64 * 3) % 7 * 36).astype(np.uint8)
                     .reshape(64, 64, 3)).resize((256, 256), I.NEAREST).save(p)
-        d.execute("INSERT INTO images (id, path) VALUES (?, ?)", (i, p))
+        add(d, p, id=i + 1)
     bad = os.path.join(tmp, "bad.png")
     open(bad, "w").write("not an image")
-    d.execute("INSERT INTO images (id, path) VALUES (?, ?)", (99, bad))
+    add(d, bad, id=99)
+    d.commit()
     out = list(clean.run(d, root=os.path.join(tmp, "derived")))
     assert len(out) == 6, out
     assert sum(e is not None for _, _, e in out) == 1, out
@@ -153,13 +141,19 @@ def test_pool_run(tmp):
             .fetchone()[0] == 0
     assert d.execute("SELECT clean_path FROM images WHERE id=99").fetchone()[0] == bad
     d.execute("UPDATE images SET pix_sha='x', shape_sha='x'")
+    # a re-clean invalidates what was measured off the old pixels, so run()
+    # drops the signatures, the stats and the cosines of the pairs it touches.
+    # One table now: `dupes` and `dupe_edges` were two (redesign § 4), and an
+    # edge is a foreign key, so both sides are rows that exist.
+    d.executemany("INSERT INTO dupe_edges (a_id, b_id, origin, cos, at)"
+                  " VALUES (?,?,'dhash',0.999,now())", [(1, 2), (5, 99)])
     assert list(clean.run(d, where="id < 5", root=os.path.join(tmp, "derived"),
                           redo=True))
     assert d.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL")\
-            .fetchone()[0] == 5, "a redo must drop the signatures it invalidates"
-    assert d.execute("SELECT cos FROM dupes WHERE a=1").fetchone()[0] is None, \
+            .fetchone()[0] == 4, "a redo must drop the signatures it invalidates"
+    assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=1").fetchone()[0] is None, \
         "a redo must un-score the pairs whose vector it just dropped"
-    assert d.execute("SELECT cos FROM dupes WHERE a=8").fetchone()[0] == 0.999
+    assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=5").fetchone()[0] == 0.999
     assert not list(clean.run(d, root=os.path.join(tmp, "derived")))  # resumable
     print(f"  pool run: 5 cleaned + 1 unreadable, {clean.WORKERS} workers")
 
