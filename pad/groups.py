@@ -52,44 +52,11 @@ def frames(path):
         return [0]     # unreadable here is not this stage's problem to report
 
 
-# One predicate, read by the scheduler and by count_frames() below. No
-# `clean_path IS NOT NULL`: this reads the original container, so it depends on
-# nothing and 0.17-0.85ms a file is cheaper than the query that orders it.
-FRAMES_PENDING = "SELECT id FROM images i WHERE n_frames IS NULL"
-
-
-def count_frames(db, limit=None, commit_every=256):
-    """Fill `images.n_frames` from the file. Resumable; yields (id, frames).
-
-    A column and not `cmd_group`'s `animation` group, which it replaces: that
-    wrote to `group_id`, a single slot already spent on copy/variant grouping,
-    and had written 0 rows ever. `n_frames > 1` is now the whole test, and it is
-    an index seek rather than 4.5M `Image.open`s every time something wants the
-    animations (docs/measured/bookkeeping.md § 14dv).
-
-    Measured per format on 2,900 live files: PNG 0.17ms, JPEG 0.44, GIF 0.85,
-    WebP 2.66 - the whole corpus is ~15 minutes single-threaded, so every format
-    is read rather than trusting `images.format` to rule animation out. An APNG
-    is a PNG and this is cheaper than being wrong about which ones.
-    """
-    from .util import tmap
-
-    rows = db.execute(
-        f"SELECT id, path FROM images i WHERE n_frames IS NULL"
-        f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
-    batch = []
-    for row, n in zip(rows, tmap(lambda r: len(frames(r["path"])), rows, workers=6)):
-        batch.append((n, row["id"]))
-        if len(batch) >= commit_every:      # buffered, as pixels.run is: holding
-            db.executemany(                 # the write lock across the pool's
-                "UPDATE images SET n_frames=? WHERE id=?", batch)   # wait is
-            db.commit()                     # `database is locked` in the other
-            batch.clear()                   # lane and in the scraper.
-        yield row["id"], n
-    if batch:
-        db.executemany("UPDATE images SET n_frames=? WHERE id=?", batch)
-        db.commit()
+# `count_frames` and FRAMES_PENDING were here: the `frames` stage. It is one
+# getattr inside `features.extract` now (redesign § 8) - +0.49ms on a GIF and
+# nothing measurable on PNG or WebP, 0.027ms an image corpus-wide, against a
+# stage whose ordering SELECT alone was ~6.5s a call. `frames()` above stays:
+# `split` still asks how many frames one file has.
 
 
 def _bands(mask):
@@ -372,13 +339,13 @@ def sheetness(db, id_):
     0.02.
     """
     try:
-        row = db.execute("SELECT embedding FROM emb_image WHERE image_id=?",
+        row = db.execute("SELECT v FROM emb_image WHERE image_id=?",
                          (id_,)).fetchone()
     except sqlite3.OperationalError:
         return None            # a store where nothing has been embedded yet
     if row is None:
         return None
-    v = np.frombuffer(row[0], np.float32)
+    v = row[0].to_numpy().astype(np.float32)
     pos, neg = _prompt_vectors()
     return float((v @ pos.T).max() - (v @ neg.T).max())
 
@@ -402,13 +369,15 @@ def split(db, row, a, grid, root=SHEETS):
     from .features import _as_uint32
 
     os.makedirs(root, exist_ok=True)
-    meta = json.loads(row["meta"] or "{}")
+    meta = _meta(db, row["id"])
     # re-splitting the same sheet must land in the same group with the same
     # cells, so `pad split --redo` after a detector change is safe to run
-    old = db.execute("SELECT group_id g FROM images WHERE id=? AND sheet>0",
-                     (row["id"],)).fetchone()
-    gid = (old and old["g"]) or db.execute(
-        "INSERT INTO groups (kind, size) VALUES ('sheet', 0)").lastrowid
+    old = db.execute(
+        "SELECT g.id FROM membership m JOIN groups g ON g.id = m.group_id"
+        " AND g.kind = 'sheet' JOIN images i ON i.id = m.image_id"
+        " WHERE m.image_id = ? AND i.sheet > 0", (row["id"],)).fetchone()
+    gid = old[0] if old else db.execute(
+        "INSERT INTO groups (kind) VALUES ('sheet') RETURNING id").fetchone()[0]
     ids, seen = [], set()
     for r, (y0, y1) in enumerate(grid[0]):
         for c, (x0, x1) in enumerate(grid[1]):
@@ -429,18 +398,24 @@ def split(db, row, a, grid, root=SHEETS):
             if id_:
                 ids.append(id_)
     if not ids:
-        db.execute("DELETE FROM groups WHERE id=?", (gid,))
+        db.execute("DELETE FROM groups WHERE id=?", (gid,))   # membership cascades
         gid = None
-    else:
-        db.execute("UPDATE groups SET size=? WHERE id=?", (len(ids), gid))
     # sheet=0 on the cells: they are cut already, and a cell must never be
     # re-examined as a sheet of its own.
-    db.executemany("UPDATE images SET group_id=?, sheet=0 WHERE id=?",
-                   [(gid, i) for i in ids])
-    db.execute("UPDATE images SET sheet=?, group_id=COALESCE(?, group_id) WHERE id=?",
-               (len(ids), gid, row["id"]))
+    if gid:
+        db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
+                       " ON CONFLICT DO NOTHING",
+                       [(i, gid) for i in ids + [row["id"]]])
+    db.executemany("UPDATE images SET sheet=0 WHERE id=?", [(i,) for i in ids])
+    db.execute("UPDATE images SET sheet=? WHERE id=?", (len(ids), row["id"]))
     db.commit()
     return ids
+
+
+def _meta(db, id_):
+    """One image's `meta`, as a dict. It is in `image_side` now (pg.py § 2)."""
+    r = db.execute("SELECT meta FROM image_side WHERE image_id=?", (id_,)).fetchone()
+    return (r and r[0]) or {}
 
 
 def unsplit(db, id_):
@@ -454,20 +429,23 @@ def unsplit(db, id_):
     """
     from . import ingest
 
-    # `meta->>sheet_of`, not the group: a sheet group is *supposed* to hold one
-    # sheet's cells, and one in the live store held 28k cells off 245 different
-    # sheets, so retiring by group id took 245 innocent sheets apart. The
-    # parentage in meta is written per cell and cannot drift like that.
-    # idx_sheet_of makes the lookup an index seek instead of a table scan.
-    cells = db.execute("SELECT * FROM images"
-                       " WHERE json_extract(meta,'$.sheet_of')=?", (id_,)).fetchall()
+    # `meta->>'sheet_of'`, not the group: a sheet group is *supposed* to hold
+    # one sheet's cells, and one in the live store held 28k cells off 245
+    # different sheets, so retiring by group id took 245 innocent sheets apart.
+    # The parentage in meta is written per cell and cannot drift like that.
+    # `idx_side_meta` (GIN) makes this an index lookup rather than a scan,
+    # where it used to need a hand-built expression index over json_extract.
+    cells = db.execute(
+        "SELECT i.* FROM images i JOIN image_side s ON s.image_id = i.id"
+        " WHERE s.meta @> ? AND i.state = 'live'",
+        (json.dumps({"sheet_of": id_}),)).fetchall()
     if not cells:
         return 0
     for c in cells:
         ingest.retire(db, c, "unsplit: parent is not a sheet")
-    db.execute("DELETE FROM groups WHERE id IN"
-               " (SELECT group_id FROM images WHERE id=? AND group_id IS NOT NULL)", (id_,))
-    db.execute("UPDATE images SET group_id=NULL WHERE id=?", (id_,))
+    db.execute("DELETE FROM groups WHERE id IN (SELECT group_id FROM membership m"
+               " JOIN groups g ON g.id = m.group_id AND g.kind = 'sheet'"
+               " WHERE m.image_id = ?)", (id_,))
     db.commit()
     return len(cells)
 
@@ -546,7 +524,7 @@ def run(db, limit=None, where="1", redo=False):
     todo = ("sheet IS NOT NULL AND json_extract(meta,'$.sheet_of') IS NULL"
             if redo else "sheet IS NULL")
     rows = db.execute(
-        "SELECT id, path, clean_path, source, license, meta FROM images"
+        "SELECT id, path, clean_path, source, license FROM images"
         f" WHERE {todo} AND clean_path IS NOT NULL AND ({where})"
         f" ORDER BY {dupes.last('images.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
@@ -587,10 +565,10 @@ def record(db, clusters, kind):
     """Write clusters to the groups table and stamp members with the group id."""
     n = 0
     for members in clusters.values():
-        cur = db.execute("INSERT INTO groups (kind, size) VALUES (?, ?)",
-                         (kind, len(members)))
-        db.executemany("UPDATE images SET group_id=? WHERE id=?",
-                       [(cur.lastrowid, m) for m in members])
+        gid = db.execute("INSERT INTO groups (kind) VALUES (?) RETURNING id",
+                         (kind,)).fetchone()[0]
+        db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
+                       " ON CONFLICT DO NOTHING", [(m, gid) for m in members])
         n += 1
     db.commit()
     return n

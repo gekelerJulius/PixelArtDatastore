@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
 
-from . import db, dupes, features
+from . import db, dupes, features, pg
 from .util import WORKERS, imap
 
 MAX_SCALE = 64
@@ -281,7 +281,8 @@ def run(db, limit=None, where="1", root=None, redo=False):
         db.execute(f"UPDATE images SET clean_path=NULL WHERE ({where})")
         db.commit()
     rows = db.execute(
-        f"SELECT id, path, native_w FROM images WHERE ({where}) AND clean_path IS NULL"
+        f"SELECT id, path, native_w FROM images WHERE ({where})"
+        f" AND {pg.pending('clean')}"
         f" ORDER BY {dupes.last('images.id')}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
@@ -301,10 +302,17 @@ def run(db, limit=None, where="1", root=None, redo=False):
             continue
         db.execute(
             "UPDATE images SET clean_path=?, native_w=?, native_h=?, true_colors=?,"
-            " true_palette=?, was_lossy=? WHERE id=?",
+            " was_lossy=? WHERE id=?",
             (row_path[id_] if info["noop"] else info["out"],
              info["native_w"], info["native_h"],
-             info["true_colors"], info["true_palette"], info["was_lossy"], id_))
+             info["true_colors"], info["was_lossy"], id_))
+        # `true_palette` is wide and read only by a detail page, so it lives in
+        # `image_side` (pg.py § 2): a filter over 6.6M rows wants the core to
+        # fit in shared_buffers.
+        db.execute("INSERT INTO image_side (image_id, true_palette) VALUES (?, ?)"
+                   " ON CONFLICT (image_id) DO UPDATE"
+                   " SET true_palette = EXCLUDED.true_palette",
+                   (id_, info["true_palette"]))
         # ...and what it is, is whether these pixels differ from the ones the
         # rest of the store was computed from. cmd_clean reports it, so a
         # --redo pass that turns k=10 back into k=1 does not print "0 restored".
@@ -318,8 +326,13 @@ def run(db, limit=None, where="1", root=None, redo=False):
             # k=10 to k=1 is lossless and scale 1, so the first two conditions
             # call it untouched while every stored vector is of other pixels.
             embed.forget(db, id_)
-            db.execute("DELETE FROM stats WHERE image_id=?", (id_,))
+            db.execute("DELETE FROM image_stats WHERE image_id=?", (id_,))
             db.execute("DELETE FROM align WHERE image_id=?", (id_,))
+            # the stamps go with what they stamped, in the same transaction:
+            # a row holding no measurement and no `measured_at` is one the
+            # merged stage will redo, which is the point (pg.py, § 5).
+            db.execute("UPDATE images SET measured_at=NULL, aligned_at=NULL"
+                       " WHERE id=?", (id_,))
             # `dupes.cos` is that same vector's dot product with another one,
             # and `veto`'s pending set is `cos IS NULL`, so leaving it means
             # the table keeps a cosine of pixels that no longer exist and
@@ -330,12 +343,13 @@ def run(db, limit=None, where="1", root=None, redo=False):
             # blank - cosine 1.0000 between unrelated drawings, 0.8673 once
             # cleaned properly (§ 14bz). Both sides are indexed, so this is two
             # index seeks per rewritten row.
-            db.execute("UPDATE dupes SET cos=NULL WHERE a=? OR b=?", (id_, id_))
+            db.execute("UPDATE dupe_edges SET cos=NULL WHERE a_id=? OR b_id=?",
+                       (id_, id_))
             # the variant signatures are hashes of these pixels too, and their
             # pending set is `shape_sha IS NULL` - a re-cleaned row would
             # otherwise keep the signature of the file it no longer is. The
             # family it is already in is *not* dropped here: `_attach_one`
-            # only places rows with `variant_id IS NULL`, so re-placing them
+            # only places rows in no family yet, so re-placing them
             # is `pad variants --group`, which re-elects representatives in
             # one pass instead of leaving families without one.
             db.execute("UPDATE images SET pix_sha=NULL, shape_sha=NULL WHERE id=?",

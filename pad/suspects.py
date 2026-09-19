@@ -49,7 +49,7 @@ dealt.
 
 Two things are snapshotted rather than read later, because `ingest.retire`
 deletes them: the image's `stats` row and its vector's cosine. A card's
-features and path are written into its `image_probes` row when it is drawn -
+features and path are written into its `image_facts` row when it is drawn -
 the table `retire` leaves alone, as `notpix.like_rejects` already relies on.
 The path is what lets a future head re-embed a rejected card's file.
 """
@@ -61,9 +61,9 @@ import time
 import numpy as np
 
 from . import db as dbmod
-from . import dupes, outliers
+from . import dupes, outliers, pg
 
-ATTR = MODEL = "reject_suspect"     # image_probes.attr and verdicts.model
+ATTR = MODEL = "reject_suspect"     # image_facts.attr and verdicts.model
 REFS = dbmod.STORE / "suspect_refs.npz"
 COS = dbmod.STORE / "suspect_cos.npz"
 MODELS = dbmod.STORE / "suspect_models"
@@ -201,16 +201,16 @@ def freeze(db, reason="manual_review", model_name="siglip2"):
 
     Frozen before the deck opens: a reject the deck makes would otherwise join
     the set and score 1.0 against itself. Embeds the *original* file, as
-    `like_rejects` does - `rejects` no longer knows the id its cleaned PNG was
-    named by.
+    `like_rejects` does - the cleaned PNG is what the row's vector is of, and
+    these are the drawings, not our re-encodings of them.
     """
     from . import embed
 
     if REFS.exists():
         z = np.load(REFS)
         return list(z["paths"]), set(z["sha"]), z["vecs"]
-    sha = dict(db.execute("SELECT path, sha256 FROM rejects WHERE reason LIKE ?",
-                          (reason,)).fetchall())
+    sha = dict(db.execute("SELECT path, sha256 FROM images WHERE state <> 'live'"
+                          " AND reason LIKE ?", (reason,)).fetchall())
     paths, vecs = [], []
     for got, v in embed.image_batches(list(sha), model_name=model_name):
         paths += got
@@ -240,16 +240,14 @@ def nearest(db, refs, ids, chunk=50_000):
     want = set(map(int, ids)) - got.keys()
     if want:
         if len(want) > 100_000:     # one scan beats a hundred thousand lookups
-            rows = db.execute("SELECT image_id, embedding FROM emb_image")
+            rows = db.execute("SELECT image_id, v FROM emb_image")
         else:
-            w = sorted(want)
-            rows = (r for k in range(0, len(w), 500) for r in db.execute(
-                "SELECT image_id, embedding FROM emb_image WHERE image_id IN"
-                f" ({','.join('?' * len(w[k:k + 500]))})", w[k:k + 500]))
+            rows = db.execute("SELECT image_id, v FROM emb_image"
+                              " WHERE image_id = ANY(?)", (sorted(want),))
         bid, buf = [], []
 
         def flush():
-            v = np.frombuffer(b"".join(buf), np.float32).reshape(len(buf), -1)
+            v = np.stack(buf).astype(np.float32)
             s = (v / np.linalg.norm(v, axis=1, keepdims=True)) @ rv.T
             got.update(zip(bid, zip(s.max(1).tolist(), s.argmax(1).tolist())))
             print(f"  cosine to frozen rejects: {len(got):,} cached", flush=True)
@@ -259,7 +257,7 @@ def nearest(db, refs, ids, chunk=50_000):
         for i, e in rows:
             if i in want:
                 bid.append(i)
-                buf.append(e)
+                buf.append(e.to_numpy())
                 if len(buf) == chunk:
                     flush()
         if buf:
@@ -271,35 +269,26 @@ def nearest(db, refs, ids, chunk=50_000):
 
 
 def vectors(db, ids, chunk=500):
-    """{image_id: vector} from the live table and the retired one.
+    """{image_id: vector}, retired images included.
 
-    Both tables store the same L2-normalised float32 that `embed._norm` wrote.
-    `emb_retired` is the half that matters: a rejected image's vector lives
-    there and nowhere else, and it is the positive class every fit here needs
-    (entry 44). A historical card's snapshot never carried its vector and never
-    will, so this join by id is how a frozen rule is replayed on one.
+    One table now. `emb_retired` was a second copy of `emb_image` that existed
+    only because `ingest.retire` destroyed the id - and it is the half that
+    mattered here, because a rejected image's vector is the positive class
+    every fit in this file needs (entry 44). A retired row keeps its vector
+    under its own id, so the union it used to take is a plain SELECT.
+
+    A historical card's snapshot never carried its vector and never will, so
+    this lookup by id is how a frozen rule is replayed on one.
     """
-    got = {}
-    ids = sorted(ids)
-    # A store built without the vector tables is not an error here: a
-    # scalar-only rule replays on a card with no vector exactly as it always
-    # did, and a vector rule still fails loudly further on (`score` raises when
-    # `vdim` is set and `vec` is None). Without this guard `certify` began
-    # dying in the offline suite, which CLAUDE.md requires stay runnable while
-    # the pipeline holds the card - and the fix belongs here, not in the tests.
-    have = {n for n, in db.execute(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN"
-        " ('emb_image', 'emb_retired')")}
-    for tbl in ("emb_image", "emb_retired"):
-        if tbl not in have:
-            continue
-        for k in range(0, len(ids), chunk):
-            part = ids[k:k + chunk]
-            for i, e in db.execute(
-                    f"SELECT image_id, embedding FROM {tbl} WHERE image_id IN"
-                    f" ({','.join('?' * len(part))})", part):
-                got.setdefault(i, np.frombuffer(e, np.float32))
-    return got
+    # A store with no vectors is not an error here: a scalar-only rule replays
+    # on a card with no vector exactly as it always did, and a vector rule
+    # still fails loudly further on (`score` raises when `vdim` is set and
+    # `vec` is None). Without this guard `certify` began dying in the offline
+    # suite, which CLAUDE.md requires stay runnable while the pipeline holds
+    # the card - and the fix belongs here, not in the tests.
+    return {i: v.to_numpy().astype(np.float32) for i, v in db.execute(
+        "SELECT image_id, v FROM emb_image WHERE image_id = ANY(?)",
+        (sorted(ids),))}
 
 
 def _features(db, refs):
@@ -314,7 +303,8 @@ def _features(db, refs):
     35's top 100 were exactly that, so a rule certified on them would be
     measuring the policy.
     """
-    iso = db.execute("SELECT avg(emb_iso IS NOT NULL) FROM stats").fetchone()[0] or 0
+    iso = db.execute("SELECT avg((emb_iso IS NOT NULL)::int) FROM image_stats"
+                     ).fetchone()[0] or 0
     if WEIGHT.get("emb_iso") and iso < 0.9:
         # a tail over the filled slice is a tail of that slice: _robust fits
         # the median and scale on whatever is not NaN
@@ -323,7 +313,7 @@ def _features(db, refs):
     ids, _, z, names, raw = outliers.scores(db)
     print(f"  scored {len(ids):,} images", flush=True)
     near = nearest(db, refs, ids)
-    sha = dict(db.execute("SELECT id, sha256 FROM images"))
+    sha = dict(db.execute("SELECT id, sha256 FROM images WHERE state = 'live'"))
     measured = ~np.isnan(raw[:, [j for j, n in enumerate(names) if n not in SKIP]]).any(1)
     # appended after `measured`, not before: it is a function of area and
     # alpha_ratio, which that mask already requires, so it must not narrow the
@@ -354,8 +344,8 @@ def _group(row):
 def group_ids(db, key):
     """The live images in one group."""
     return {i for i, in db.execute(
-        "SELECT id FROM images WHERE coalesce(json_extract(meta, '$.url'),"
-        " json_extract(meta, '$.sub'), source) = ?", (key,))}
+        "SELECT i.id FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
+        " WHERE coalesce(s.meta->>'url', s.meta->>'sub', i.source) = ?", (key,))}
 
 
 def _card(db, ids, r, z, names, raw, near, **extra):
@@ -378,11 +368,18 @@ def _bands(order, cards, rng):
             yield b, rng.choice(cell, k, replace=False), k / len(cell)
 
 
+def _fact(i, attr, value, conf, model, at):
+    """One `image_facts` row. `model` becomes `source`, as `probe:<model>`:
+    `image_probes` had a `model` column and `attributes` had none, and the two
+    tables were one shape with a different opinion about whose answer was
+    whose (redesign § 3)."""
+    return (int(i), attr, f"probe:{model}", value, conf, at)
+
+
 def _insert(db, rows):
-    before = db.total_changes
-    db.executemany("INSERT OR IGNORE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+    n = db.executemany(pg.FACT, [_fact(*r) for r in rows]).rowcount
     db.commit()
-    return db.total_changes - before
+    return n
 
 
 def draw(db, seed=0):
@@ -447,8 +444,8 @@ def draw_uniform(db, n=450, seed=0):
     """
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     spent = {i for i, in db.execute(
-        "SELECT image_id FROM verdicts WHERE model = ?1"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
+        "SELECT image_id FROM verdicts WHERE model = ?"
+        " UNION SELECT image_id FROM image_facts WHERE attr = ?", (ATTR, ATTR))} | holdout_ids(db)
     pool = np.flatnonzero(ok & ~np.isin(ids, list(spent)))
     if not len(pool):
         print("nothing left to draw from")
@@ -463,7 +460,7 @@ def draw_uniform(db, n=450, seed=0):
 
 
 def _deal(db, picks, ids, z, names, raw, near, attr, rng, pos=None, **extra):
-    """image_probes rows for {row: (stratum, p)}, in a shuffled order: a run of
+    """image_facts rows for {row: (stratum, p)}, in a shuffled order: a run of
     one stratum trains the eye. `pos` (row -> rank from the top of the round's
     scored population) is written as `rank`, where `fit` reads it back."""
     now = time.time()
@@ -515,8 +512,8 @@ def _freeze_lgbm(clf, names):
 def _uniform(db):
     """Ids of answered cards dealt from a `:random` stratum, the unbiased ones."""
     return {i for i, in db.execute(
-        "SELECT DISTINCT image_id FROM image_probes WHERE (attr = ?1 OR attr LIKE 'certify:%')"
-        " AND json_extract(value, '$.stratum') LIKE '%:random'", (ATTR,))}
+        "SELECT DISTINCT image_id FROM image_facts WHERE (attr = ? OR attr LIKE 'certify:%')"
+        " AND pad_json(value)->>'stratum' LIKE '%:random'", (ATTR,))}
 
 
 def _freeze(pipe, names):
@@ -605,8 +602,8 @@ def fit(db):
     # It was drawn on an old model's score, and a curve fitted with those read
     # 0.71 bad on uniform cards whose answers said 0.54 (probes/suspects_calib.py, § 14da).
     at = dict(db.execute(
-        "SELECT image_id, json_extract(value, '$.of') - json_extract(value, '$.rank')"
-        " FROM image_probes WHERE attr = ? AND json_extract(value, '$.rank') >= 0", (ATTR,)))
+        "SELECT image_id, (pad_json(value)->>'of')::numeric - (pad_json(value)->>'rank')::numeric"
+        " FROM image_facts WHERE attr = ? AND (pad_json(value)->>'rank')::numeric >= 0", (ATTR,)))
     below = np.array([at.get(i, np.nan) for i in ids], float)
     use = ~np.isnan(below) | uni
     final = head().fit(X, y, sample_weight=w)
@@ -633,10 +630,10 @@ def _training(db):
     """
     cards, y, ids = [], [], []
     for i, v, bad in db.execute(
-            "SELECT p.image_id, p.value, avg(v.ok = 0) FROM image_probes p"
-            " JOIN verdicts v ON v.image_id = p.image_id AND v.model IN (?1, ?2)"
-            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%' GROUP BY p.image_id"
-            " HAVING max(v.model = ?1)", (ATTR, AGAIN)):
+            "SELECT p.image_id, p.value, avg((NOT v.ok)::int) FROM image_facts p"
+            " JOIN verdicts v ON v.image_id = p.image_id AND v.model IN (?, ?)"
+            " WHERE p.attr = ? OR p.attr LIKE 'certify:%' GROUP BY p.image_id"
+            " HAVING max(v.model = ?)", (ATTR, AGAIN)):
         ids.append(i)
         cards.append(json.loads(v))
         y.append(float(bad))
@@ -687,7 +684,7 @@ HOLDOUT = f"{ATTR}:holdout"
 
 
 def holdout_ids(db):
-    return {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (HOLDOUT,))}
+    return {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (HOLDOUT,))}
 
 
 def draw_holdout(db, n=600, seed=0):
@@ -695,9 +692,9 @@ def draw_holdout(db, n=600, seed=0):
     already answered or holds a card for in this deck or its test deck."""
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     spent = {i for i, in db.execute(
-        "SELECT image_id FROM verdicts WHERE model = ?1"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1 OR attr = ?2"
-        "   OR attr LIKE 'certify:%'", (ATTR, HOLDOUT))}
+        "SELECT image_id FROM verdicts WHERE model = ?"
+        " UNION SELECT image_id FROM image_facts WHERE attr = ? OR attr = ?"
+        "   OR attr LIKE 'certify:%'", (ATTR, ATTR, HOLDOUT))}
     pool = np.flatnonzero(ok & ~np.isin(ids, list(spent)))
     rng = np.random.default_rng(seed)
     k = min(n, len(pool))
@@ -724,12 +721,12 @@ def draw_again(db, uniform=100, uncertain=100, seed=0):
                           cv=StratifiedKFold(5, shuffle=True, random_state=0))[:, 1]
     snap = {}
     for i, v, s in db.execute(
-            "SELECT image_id, value, json_extract(value, '$.stratum') FROM image_probes"
-            " WHERE attr = ?1 OR attr LIKE 'certify:%'", (ATTR,)):
+            "SELECT image_id, value, pad_json(value)->>'stratum' FROM image_facts"
+            " WHERE attr = ? OR attr LIKE 'certify:%'", (ATTR,)):
         snap.setdefault(i, [json.loads(v), False])[1] |= (s or "").endswith(":random")
-    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (AGAIN,))}
+    have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (AGAIN,))}
     live = {i for i, in db.execute("SELECT id FROM images")}
-    gone = {r for r, in db.execute("SELECT path FROM rejects")}
+    gone = {r for r, in db.execute("SELECT path FROM images WHERE state <> 'live'")}
     # a card the deck cannot show is one the second look cannot answer: a
     # retired image is served from `rejects` by its snapshot path, and 7 in 400
     # were restored under a new id or retired under a path that moved
@@ -774,10 +771,10 @@ def agreement(rows):
 
 def again_tally(db):
     return agreement(db.execute(
-        "SELECT json_extract(p.value, '$.stratum'), v1.ok, v2.ok FROM image_probes p"
-        " JOIN verdicts v1 ON v1.image_id = p.image_id AND v1.model = ?1"
-        " JOIN verdicts v2 ON v2.image_id = p.image_id AND v2.model = ?2"
-        " WHERE p.attr = ?2", (ATTR, AGAIN)).fetchall())
+        "SELECT pad_json(p.value)->>'stratum', v1.ok, v2.ok FROM image_facts p"
+        " JOIN verdicts v1 ON v1.image_id = p.image_id AND v1.model = ?"
+        " JOIN verdicts v2 ON v2.image_id = p.image_id AND v2.model = ?"
+        " WHERE p.attr = ?", (ATTR, AGAIN)).fetchall())
 
 
 def open_round(models_dir, lock_path, pending, models):
@@ -895,8 +892,8 @@ def fetch(db, ids):
         return {}
     lo, hi = min(want), max(want)
     if hi - lo < 40 * len(want):
-        return {i: np.frombuffer(e, np.float32) for i, e in db.execute(
-            "SELECT image_id, embedding FROM emb_image WHERE image_id BETWEEN ? AND ?"
+        return {i: e.to_numpy().astype(np.float32) for i, e in db.execute(
+            "SELECT image_id, v FROM emb_image WHERE image_id BETWEEN ? AND ?"
             " ORDER BY image_id", (lo, hi)) if i in want}
     return vectors(db, list(want))
 
@@ -923,9 +920,9 @@ def fire_mask(db, name, ids, z, names, raw, cos, ok):
 def pending(db):
     """Cards on live images that nobody has answered yet."""
     return db.execute(
-        "SELECT count(DISTINCT p.image_id) FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE (p.attr = ?1 OR p.attr LIKE 'certify:%') AND NOT EXISTS"
-        "   (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id AND v.model = ?1)",
+        "SELECT count(DISTINCT p.image_id) FROM image_facts p JOIN images i ON i.id = p.image_id"
+        " WHERE (p.attr = ? OR p.attr LIKE 'certify:%') AND NOT EXISTS"
+        "   (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id AND v.model = ?)",
         (ATTR,)).fetchone()[0]
 
 
@@ -970,10 +967,11 @@ def next_round(db):
         # run into bands a person rejects one in eight of. The pooled cards set it.
         tier, ceiling = _tiers(1 - share[live], y[live], n)
         cards = np.array(db.execute(
-            "SELECT json_extract(p.value, '$.of') - json_extract(p.value, '$.rank'), v.ok"
-            " FROM image_probes p JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
-            " WHERE p.attr = ?1 AND json_extract(p.value, '$.stratum') LIKE '%:train'"
-            " AND json_extract(p.value, '$.rank') >= 0", (ATTR,)).fetchall(), dtype=float).reshape(-1, 2)
+            "SELECT (pad_json(p.value)->>'of')::numeric - (pad_json(p.value)->>'rank')::numeric, v.ok"
+            " FROM image_facts p JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?"
+            " WHERE p.attr = ? AND pad_json(p.value)->>'stratum' LIKE '%:train'"
+            " AND (pad_json(p.value)->>'rank')::numeric >= 0",
+            (ATTR, ATTR)).fetchall(), dtype=float).reshape(-1, 2)
         share, tn, tb, ub, sure = _train_share(_placed(cards[:, 0], n)[0], cards[:, 1], ceiling / max(n, 1))
         train = int(share * n)
         meta = {v: json.loads((MODELS / f"{v}.json").read_text()) for v in done[-2:]}
@@ -1155,6 +1153,7 @@ def _families(db, ids):
     """{row: shape_sha} for the rows of `ids` in a recolour family, with
     `variants.group`'s flat-colour guard."""
     sha = dict(db.execute("SELECT id, shape_sha FROM images WHERE shape_sha <> ''"
+                          " AND state = 'live'"
                           " AND coalesce(true_colors, n_colors) > 1"))
     return {r: sha[i] for r, i in enumerate(np.asarray(ids).tolist()) if i in sha}
 
@@ -1165,8 +1164,8 @@ def _spent(db, ids, family):
     a keep - so dealing one wastes the card, and a rule must not retire one a
     person kept."""
     held = {s for s, in db.execute(
-        "SELECT DISTINCT i.shape_sha FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr IN (?1, ?2, ?3) OR p.attr LIKE 'certify:%'", (ATTR, AGAIN, HOLDOUT))}
+        "SELECT DISTINCT i.shape_sha FROM image_facts p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr IN (?, ?, ?) OR p.attr LIKE 'certify:%'", (ATTR, AGAIN, HOLDOUT))}
     held -= {None, ""}
     return np.array([family.get(r) in held for r in range(len(ids))], bool)
 
@@ -1186,12 +1185,12 @@ def draw_reask(db, n, span, rng):
     flips cannot say which, since they sit anywhere in the ranking (2026-09-13).
     """
     rows = db.execute(
-        "SELECT v.image_id, p.value, json_extract(p.value, '$.stratum') LIKE '%:rband:%' AS edge"
+        "SELECT v.image_id, p.value, pad_json(p.value)->>'stratum' LIKE '%:rband:%' AS edge"
         " FROM verdicts v JOIN images i ON i.id = v.image_id"
-        " JOIN image_probes p ON p.image_id = v.image_id AND p.attr = ?1"
-        " WHERE v.model = ?1 AND v.ok = 1 AND NOT EXISTS (SELECT 1 FROM image_probes q"
-        "   WHERE q.image_id = v.image_id AND q.attr = ?2)"
-        " ORDER BY edge DESC, v.at LIMIT ?3", (ATTR, AGAIN, n)).fetchall()
+        " JOIN image_facts p ON p.image_id = v.image_id AND p.attr = ?"
+        " WHERE v.model = ? AND v.ok AND NOT EXISTS (SELECT 1 FROM image_facts q"
+        "   WHERE q.image_id = v.image_id AND q.attr = ?)"
+        " ORDER BY edge DESC, v.at LIMIT ?", (ATTR, ATTR, AGAIN, n)).fetchall()
     now = time.time()
     return _insert(db, [(i, AGAIN, json.dumps({"stratum": "again:rband" if edge else "again:keep",
                                                "band": json.loads(v).get("stratum") if edge else None,
@@ -1224,8 +1223,8 @@ def draw_keep(db, keep=300, rejectable=100, seed=0):
     # as draw_uniform: an image already holding a card would be dropped by
     # `_insert` and the draw would land short without saying so
     spent = {i for i, in db.execute(
-        "SELECT image_id FROM verdicts WHERE model = ?1"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
+        "SELECT image_id FROM verdicts WHERE model = ?"
+        " UNION SELECT image_id FROM image_facts WHERE attr = ?", (ATTR, ATTR))} | holdout_ids(db)
     fresh = ok & ~np.isin(ids, list(spent))
     rng = np.random.default_rng(seed)
     strata = _keep_strata(name, s, fresh, keep, rejectable)
@@ -1298,20 +1297,21 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     # reject, a proved copy) are not recovered, so certify soon after a rule is
     # written rather than weeks later.
     # Fetched before the filter, not inside it: a vector rule needs each
-    # retired card's embedding to say whether it fires, and `emb_retired` is
-    # the only table that still has it.
+    # retired card's embedding to say whether it fires. It is in `emb_image`
+    # under its own id, where it needed a whole second table before § 1.
     left = db.execute(
-        "SELECT image_id, value FROM image_probes WHERE (attr = ? OR attr LIKE 'certify:%')"
-        " AND image_id NOT IN (SELECT id FROM images)", (ATTR,)).fetchall()
+        "SELECT image_id, value FROM image_facts WHERE (attr = ? OR attr LIKE 'certify:%')"
+        " AND image_id IN (SELECT id FROM images WHERE state <> 'live')",
+        (ATTR,)).fetchall()
     gv = vectors(db, [i for i, _ in left])
-    # A retired card with no `emb_retired` row cannot say whether a vector rule
-    # fires, so it drops out as it does from `_training`: 3 of 10,518 had none
-    # and `score` raised on the first, killing v26's second look unattended.
+    # A retired card with no vector cannot say whether a vector rule fires, so
+    # it drops out as it does from `_training`: 3 of 10,518 had none and
+    # `score` raised on the first, killing v26's second look unattended.
     blind = name in RULES or name.startswith("group:") or \
         not json.loads((MODELS / f"{name}.json").read_text()).get("vdim")
     gone = {i: v for i, v in left if (blind or i in gv) and fired(json.loads(v), gv.get(i))}
     fires = row.keys() | gone.keys()
-    have = {i for i, in db.execute("SELECT image_id FROM image_probes WHERE attr = ?", (attr,))}
+    have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (attr,))}
     now = time.time()
     rows = []
     # not a test card: its cohort verdict would be under ATTR, and trained on;
@@ -1322,8 +1322,8 @@ def certify(db, name, n=TOP_CARDS, seed=0):
         i = int(i)
         v = (_card(db, ids, row[i], z, names, raw, near, fires=len(fires))[1]
              if i in row else gone[i])
-        rows.append((i, attr, v, float(k), "siglip2", now))
-    db.executemany("INSERT INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+        rows.append(_fact(i, attr, v, float(k), "siglip2", now))
+    db.executemany(pg.FACT, rows)
     db.commit()
     return len(fires), len(rows)
 
@@ -1339,11 +1339,11 @@ def tally(db):
 
     by, froze = {}, {}
     for a, s, ok, when, piloted in db.execute(
-            "SELECT p.attr, json_extract(p.value, '$.stratum'), v.ok, v.at, EXISTS (SELECT 1"
-            "   FROM image_probes q WHERE q.image_id = p.image_id AND q.attr = ?1)"
-            " FROM image_probes p"
-            " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?1"
-            " WHERE p.attr = ?1 OR p.attr LIKE 'certify:%'", (ATTR,)):
+            "SELECT p.attr, pad_json(p.value)->>'stratum', v.ok, v.at, EXISTS (SELECT 1"
+            "   FROM image_facts q WHERE q.image_id = p.image_id AND q.attr = ?)"
+            " FROM image_facts p"
+            " JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?"
+            " WHERE p.attr = ? OR p.attr LIKE 'certify:%'", (ATTR, ATTR, ATTR)):
         if a == ATTR:
             # A rank bin pools across rounds: v9:rank:1000 and v10:rank:1000 are
             # the same question, and kept apart each bin restarts at n=40 every
@@ -1385,80 +1385,12 @@ def tally(db):
     return sorted(out, key=lambda r: -r[2] / r[1])
 
 
-def orphans(db):
-    """{image_id: file to embed} for every labelled card whose image is gone.
-
-    Entry 44(2). The card's snapshot already names its file - `_card` writes
-    `path` for exactly this reason, and the module docstring says so - which
-    makes this a join by name. § 14co priced a six-field fingerprint at 70.5%
-    with one wrong match in 515 having missed that field; it is not needed and
-    is not used. 4,742 of 4,829 orphans resolve, and the number that decides
-    entry 45 - the unbiased random stratum - comes back 97 of 98.
-
-    The *cleaned* file when it is still there, not the original.
-    `embed.run_images` stores `COALESCE(clean_path, path)`, so every vector in
-    `emb_image` is of the derived PNG, and `clean` names that `<id>.png` - the
-    id this row is keyed by. A positive class embedded from originals would
-    differ from its negatives by the cleaner rather than by what a person
-    judged, which is a confound the AUC could not tell from signal. All 4,742
-    survive: `retire` deletes rows, never files.
-    """
-    from .clean import DERIVED as derived
-
-    have = {i for i, in db.execute("SELECT image_id FROM emb_retired")}
-    # the attr filter materialised per branch, never as an OR beside a
-    # json_extract: the 622k `outline` rows hold non-JSON and SQLite raises
-    # `malformed JSON` over the whole query (§ 14co)
-    rows = db.execute(
-        "SELECT image_id, value FROM image_probes"
-        "  WHERE attr = ?1 AND image_id NOT IN (SELECT id FROM images)"
-        " UNION ALL"
-        " SELECT image_id, value FROM image_probes"
-        "  WHERE attr LIKE 'certify:%' AND image_id NOT IN (SELECT id FROM images)",
-        (ATTR,))
-    want = {}
-    for i, v in rows:
-        if i in have or i in want:
-            continue
-        # both extensions: derived is lossless WebP since the storage pass, and
-        # a retired image's row is gone, so clean_path cannot be read for it
-        clean = next((c for c in (os.path.join(derived, f"{i}.{e}")
-                                  for e in ("webp", "png")) if os.path.exists(c)), None)
-        p = json.loads(v).get("path")
-        if clean:
-            want[i] = clean
-        elif p and os.path.exists(p):
-            want[i] = p
-    return want
-
-
-def recover_vectors(db, batch=32, model_name="siglip2"):
-    """Re-embed what `retire` orphaned into `emb_retired`. Returns the count.
-
-    Idempotent and resumable: `orphans` skips anything already recovered and
-    the write commits per batch, so an interrupted pass costs one batch. It
-    reports every batch because five minutes of silence is indistinguishable
-    from a lock wait from outside.
-    """
-    from . import embed
-
-    want = orphans(db)
-    if not want:
-        return 0
-    by_path = {p: i for i, p in want.items()}
-    print(f"recovering {len(want):,} orphaned vectors", flush=True)
-    done = 0
-    for paths, vecs in embed.image_batches(list(by_path), batch, model_name=model_name):
-        db.executemany(
-            "INSERT OR REPLACE INTO emb_retired (image_id, embedding, at) VALUES (?,?,?)",
-            [(by_path[p], v.astype(np.float32).tobytes(), time.time())
-             for p, v in zip(paths, vecs)])
-        db.commit()
-        done += len(paths)
-        print(f"\r  {done:,}/{len(want):,}", end="", flush=True)
-    print(f"\r{done:,} vectors recovered into emb_retired"
-          f"{f'; {len(want) - done:,} would not decode' if done < len(want) else ''}")
-    return done
+# `orphans` and `recover_vectors` were here: 4,742 labelled cards whose image
+# row had been destroyed by `ingest.retire`, re-embedded from the derived file
+# their snapshot named so the reject classifier had a positive class at all
+# (entry 44(2), § 14co). Both are deleted. A retired row keeps its id, its
+# vector and its `emb_image` row, so a card can never be orphaned again and
+# there is nothing left to recover.
 
 
 def _certified(rows, name):
@@ -1501,7 +1433,7 @@ def _eligible(db, name):
     # kept on `/label?q=rejectlike` when this read only ATTR (2026-09-14).
     seen = {i for i, in db.execute(
         "SELECT image_id FROM verdicts WHERE model LIKE 'reject%'"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?1", (ATTR,))} | holdout_ids(db)
+        " UNION SELECT image_id FROM image_facts WHERE attr = ?", (ATTR, ATTR))} | holdout_ids(db)
     spent = _spent(db, ids, _families(db, ids))
     added = dict(db.execute("SELECT id, added_at FROM images"))
     out, judged, late = [], 0, 0
@@ -1557,7 +1489,8 @@ def retire_fires(db, name, apply=False):
         # while recolours an earlier id took made every 200th id a skip
         if k % 200 == 0:
             print(f"\r  retired {n:,} from {k + 1:,}/{len(ids):,}", end="", flush=True)
-        row = db.execute("SELECT * FROM images WHERE id = ?", (i,)).fetchone()
+        row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
+                         (i,)).fetchone()
         if row is None or db.execute(
                 "SELECT 1 FROM verdicts WHERE image_id = ? AND model LIKE 'reject%'",
                 (i,)).fetchone():
@@ -1582,11 +1515,7 @@ TIER = "suspects:tier"
 PASS = ("train", "kept", "unscored")    # the tiers the captioners work
 # `shape_sha`: sign has run, so `dupes.arrive` has had its chance to retire a
 # copy first; a stats row: every scalar feature but emb_iso, which `_iso` fills.
-TIERS_PENDING = ("SELECT id FROM images i WHERE shape_sha IS NOT NULL"
-                 " AND id IN (SELECT image_id FROM emb_image)"
-                 " AND EXISTS (SELECT 1 FROM stats s WHERE s.image_id = i.id)"
-                 " AND NOT EXISTS (SELECT 1 FROM image_probes p WHERE p.image_id = i.id"
-                 f" AND p.attr = '{TIER}')")
+TIERS_PENDING = f"SELECT id FROM images i WHERE {pg.pending('suspects')}"
 _CORPUS = {}
 
 
@@ -1605,10 +1534,16 @@ def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
                                    " GROUP BY image_id HAVING min(ok) = 1", (ATTR,))}
     now, rows = time.time(), []
     for j, i in enumerate(map(int, ids)):
-        rows.append((i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
-                     float(s[j]), name, now))
+        rows.append(_fact(i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
+                          float(s[j]), name, now))
         if len(rows) == chunk or j == len(ids) - 1:
-            db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)", rows)
+            db.executemany(pg.FACT, rows)
+            # `tier` and `tier_at` are the captioners' gate and this stage's
+            # pending set: a predicate a partial index can answer has to live
+            # on the row it filters, so the fact is written twice and both in
+            # this transaction (pg.py).
+            db.executemany("UPDATE images SET tier=?, tier_at=? WHERE id=?",
+                           [(r[3], r[5], r[0]) for r in rows])
             db.commit()
             rows = []
 
@@ -1660,7 +1595,7 @@ def _iso(db, ids, k=8):
             return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
 
         near, _CORPUS["v"] = chunk_sim(_CORPUS["v"], rows, chunk, mean_of_top)
-        db.executemany("UPDATE stats SET emb_iso = ? WHERE image_id = ?",
+        db.executemany("UPDATE image_stats SET emb_iso = ? WHERE image_id = ?",
                        [(float(1 - b), int(i)) for i, b in zip(part, near)])
         db.commit()
 
@@ -1681,7 +1616,7 @@ def tiers(db, limit=None):
     if "ref" not in _CORPUS:
         _CORPUS["ref"] = outliers.robust(db)
     _iso(db, [i for i, in db.execute(
-        f"SELECT image_id FROM stats WHERE emb_iso IS NULL AND image_id IN ({','.join(map(str, pend))})")])
+        f"SELECT image_id FROM image_stats WHERE emb_iso IS NULL AND image_id IN ({','.join(map(str, pend))})")])
     ids, _, z, names, raw = outliers.scores(db, f"i.id IN ({','.join(map(str, pend))})", _CORPUS["ref"])
     refs = freeze(db)
     near = nearest(db, refs, ids)

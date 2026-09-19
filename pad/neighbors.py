@@ -50,19 +50,12 @@ FLOOR = 0.15
 # shipped its own captions; a raw title is the fallback and is often noise
 # ("Am I improving?"), which is what QUORUM is for.
 NEIGHBOUR_TEXT = """SELECT i.id, COALESCE(
-    NULLIF(i.artist_text, ''),
+    NULLIF(s.artist_text, ''),
     (SELECT c.text FROM captions c WHERE c.image_id = i.id AND c.model = 'dataset'),
-    NULLIF(json_extract(i.meta, '$.title'), ''),
-    NULLIF(json_extract(i.meta, '$.alt'), ''))
-  FROM images i WHERE i.id IN ({q})"""
-
-
-# The stage's pending set. GATE is inlined rather than formatted in because
-# pipeline.STAGES is a module-level literal and this has to be a plain string
-# by the time it is built.
-PENDING = """SELECT a.image_id FROM align a WHERE a.image_id NOT IN
-    (SELECT image_id FROM captions WHERE model = 'neighbours')
-  GROUP BY a.image_id HAVING max(a.cos) < 0.109"""
+    NULLIF(s.meta->>'title', ''),
+    NULLIF(s.meta->>'alt', ''))
+  FROM images i LEFT JOIN image_side s ON s.image_id = i.id
+  WHERE i.id = ANY(?)"""
 
 
 def flagged(db, limit=None):
@@ -70,11 +63,18 @@ def flagged(db, limit=None):
 
     The population this exists for: max(cos) over the sources is what align
     ranks on, and below GATE a caption is more likely wrong than right.
+
+    The stage's pending set is `neigh_at IS NULL` on the core; the gate itself
+    stays a HAVING over `align`, because "every source below the cut" is a
+    statement about a set of rows and not about one column.
     """
+    from . import pg
     from .align import GATE
-    assert str(GATE) in PENDING, "PENDING has drifted from align.GATE"
+
     return [r[0] for r in db.execute(
-        PENDING + " ORDER BY "
+        "SELECT a.image_id FROM align a JOIN images i ON i.id = a.image_id"
+        f" WHERE {pg.pending('neighbours')} GROUP BY a.image_id, i.id"
+        f" HAVING max(a.cos) < {GATE} ORDER BY "
         + dupes.last('a.image_id')
         + ", max(a.cos)"
         + (f" LIMIT {int(limit)}" if limit else ""))]
@@ -139,11 +139,9 @@ def texts(db, neighbours):
     ids = sorted({n for ns in neighbours.values() for n, _ in ns})
     if not ids:
         return {}
-    have = {}
-    for s in range(0, len(ids), 900):     # sqlite's variable limit
-        part = ids[s:s + 900]
-        have.update({r[0]: r[1] for r in db.execute(
-            NEIGHBOUR_TEXT.format(q=",".join("?" * len(part))), part) if r[1]})
+    # one array parameter, not 900-id chunks: the chunking was sqlite's
+    # variable limit and Postgres has no equivalent - an array is one binding.
+    have = {r[0]: r[1] for r in db.execute(NEIGHBOUR_TEXT, (ids,)) if r[1]}
     return {i: _independent(have[n] for n, _ in ns
                             if n in have and have[n].strip())
             for i, ns in neighbours.items()}
@@ -229,7 +227,15 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
         if err is not None:
             yield i, None, err
             continue
-        db.execute("INSERT OR REPLACE INTO captions VALUES (?,'neighbours',?,?)",
-                   (i, kw, time.time()))
+        import datetime
+        now = datetime.datetime.now(datetime.UTC)
+        db.execute("INSERT INTO captions (image_id, model, text, created_at)"
+                   " VALUES (?,'neighbours',?,?) ON CONFLICT (image_id, model)"
+                   " DO UPDATE SET text=EXCLUDED.text,"
+                   " created_at=EXCLUDED.created_at", (i, kw, now))
+        # a new caption is a new source for `align` to score, so the stamp it
+        # stamps comes off in the same transaction (see align.UNSCORED)
+        db.execute("UPDATE images SET neigh_at=?, aligned_at=NULL WHERE id=?",
+                   (now, i))
         db.commit()
         yield i, kw, None

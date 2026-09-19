@@ -436,6 +436,18 @@ MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
                 "dash_timeline": "(d)", "dash_facts": "(attr, value, source)"}
 
 
+# A cast that returns NULL instead of raising. `image_facts.value` is TEXT
+# because most facts are one word, and a minority (every `suspects` card) hold
+# a JSON object - so a bare `value::jsonb` is a query that works until it
+# reaches the 622k `outline` rows, where it fails the whole scan rather than
+# one row. IMMUTABLE, so it can sit in an index or a view.
+FUNCTIONS = ["""
+CREATE OR REPLACE FUNCTION pad_json(t text) RETURNS jsonb
+  LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+  BEGIN RETURN t::jsonb; EXCEPTION WHEN others THEN RETURN NULL; END $$
+"""]
+
+
 # --- views ------------------------------------------------------------------
 #
 # The facet half of `attrs` is deleted (§ 8), so these two are read surfaces
@@ -514,6 +526,21 @@ VIEWS = {
 }
 
 
+# One statement for every writer of a categorical claim. `image_probes` and
+# `attributes` were two tables with the same shape and a different opinion
+# about whose answer was whose; `source` is that distinction, as data
+# ('human' | 'probe:<model>' | 'attrs' | 'wd-tagger').
+FACT = ("INSERT INTO image_facts (image_id, attr, source, value, conf, at)"
+        " VALUES (?,?,?,?,?,?) ON CONFLICT (image_id, attr, source)"
+        " DO UPDATE SET value = EXCLUDED.value, conf = EXCLUDED.conf,"
+        " at = EXCLUDED.at")
+
+# ...and one for a tag. Tags are not facts: a fact is one value per triple and
+# a tag set is 19.1 of them, so they collide on that key (§ 3).
+TAG = ("INSERT INTO image_tags (image_id, tag, source, at) VALUES (?,?,?,?)"
+       " ON CONFLICT (image_id, tag, source) DO UPDATE SET at = EXCLUDED.at")
+
+
 def engine(url=URL, **kw):
     return sa.create_engine(url, future=True, **kw)
 
@@ -523,6 +550,8 @@ def create_all(conn, vectors=True):
     conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
     meta.create_all(conn)
     for stmt in INDEXES:
+        conn.execute(sa.text(stmt))
+    for stmt in FUNCTIONS:
         conn.execute(sa.text(stmt))
     for name, body in VIEWS.items():
         conn.execute(sa.text(f"CREATE OR REPLACE VIEW {name} AS {body}"))

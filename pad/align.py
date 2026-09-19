@@ -108,21 +108,22 @@ def phrase(model, text):
 # attrs.focus, three stages *later* - had 15 rows in the whole table against
 # 21,175 images that have artist_text. The one source attrs trusts above every
 # model was structurally the one source align could never see.
-UNSCORED = """(EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id
-        AND c.model <> 'merged' AND NOT EXISTS
-        (SELECT 1 FROM align a WHERE a.image_id = i.id AND a.source = c.model))
-   OR (i.artist_text <> '' AND NOT EXISTS
-        (SELECT 1 FROM align a WHERE a.image_id = i.id AND a.source = 'artist')))"""
+# ...which `aligned_at` cannot say by itself, so the stamp is cleared by
+# whoever adds a source: `caption.run` and `attrs.focus` both clear it in the
+# transaction that writes the caption or the artist text. That is the same
+# rule as every other stamp (pg.py § 5) applied backwards - a new *input*
+# re-pends the row, where a new output stamps it.
+UNSCORED = "aligned_at IS NULL"
 
 
-def pending(db, limit=None, redo=False, where="1"):
+def pending(db, limit=None, redo=False, where="true"):
     """Images with an image vector and a source nothing has scored yet."""
+    from . import pg
+
     return db.execute(
-        "SELECT id FROM images i WHERE"
-        f" ({where}) AND id IN (SELECT image_id FROM emb_image)"
-        # NOT IN rather than a correlated NOT EXISTS, for the reason db.py
-        # records: the correlated form asks the vec0 table one question per row.
-        + ("" if redo else f" AND {UNSCORED}")
+        f"SELECT id FROM images i WHERE ({where}) AND "
+        + (pg.pending("align") if not redo
+           else f"{pg.LIVE} AND embedded_at IS NOT NULL")
         + f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
@@ -135,14 +136,13 @@ def sources(db, ids):
     a real answer there (the post said nothing about the picture) and simply
     yields no row, which is also what "no artist text at all" does.
     """
-    q = ",".join("?" * len(ids))
     for r in db.execute(
-            f"SELECT image_id, model, text FROM captions WHERE image_id IN ({q})"
-            " AND model <> 'merged'", ids):
+            "SELECT image_id, model, text FROM captions WHERE image_id = ANY(?)"
+            " AND model <> 'merged'", (ids,)):
         yield r[0], r[1], phrase(r[1], r[2])
     for r in db.execute(
-            f"SELECT id, artist_text FROM images WHERE id IN ({q})"
-            " AND artist_text IS NOT NULL AND artist_text <> ''", ids):
+            "SELECT image_id, artist_text FROM image_side WHERE image_id = ANY(?)"
+            " AND artist_text IS NOT NULL AND artist_text <> ''", (ids,)):
         yield r[0], "artist", r[1]
 
 
@@ -164,14 +164,22 @@ def run(db, limit=None, where="1", batch=2048, redo=False):
         # ones (a tagger that found nothing, a repeated title) encoded once
         uniq = sorted({p for _, _, p in want})
         vecs = dict(zip(uniq, embed.query_text(uniq, MODEL))) if uniq else {}
-        q = ",".join("?" * len(chunk))
-        img = {r[0]: np.frombuffer(r[1], np.float32) for r in db.execute(
-            f"SELECT image_id, embedding FROM emb_image WHERE image_id IN ({q})",
-            chunk)}
+        img = {r[0]: r[1].to_numpy().astype(np.float32) for r in db.execute(
+            "SELECT image_id, v FROM emb_image WHERE image_id = ANY(?)", (chunk,))}
         rows = [(int(i_), src, float(img[i_] @ vecs[p]))
                 for i_, src, p in want if i_ in img]
         scored = {r[0] for r in rows}
         rows += [(int(i_), "none", None) for i_ in chunk if i_ not in scored]
-        db.executemany("INSERT OR REPLACE INTO align VALUES (?,?,?)", rows)
+        db.executemany("INSERT INTO align (image_id, source, cos) VALUES (?,?,?)"
+                       " ON CONFLICT (image_id, source) DO UPDATE"
+                       " SET cos = EXCLUDED.cos", rows)
+        # the stamp in the same transaction as the scores it stands for
+        db.executemany("UPDATE images SET aligned_at=? WHERE id=?",
+                       [(_now(), int(i_)) for i_ in chunk])
         db.commit()
         yield min(i + batch, len(ids)), len(ids)
+
+
+def _now():
+    import datetime
+    return datetime.datetime.now(datetime.UTC)

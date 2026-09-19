@@ -34,6 +34,7 @@ answer is the next round's training data with no copy.
 """
 import json
 import re
+import datetime
 import time
 from collections import Counter
 
@@ -102,9 +103,8 @@ def labels(db):
     `label_save` writes it as is_pixel_art = 0, which is not what it means.
     """
     got = {}
-    ph = ",".join("?" * len(DECKS))
-    for i, in db.execute(f"SELECT image_id FROM verdicts WHERE model IN ({ph})"
-                         " GROUP BY image_id HAVING min(ok) = 1", DECKS):
+    for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ANY(?)"
+                         " GROUP BY image_id HAVING bool_and(ok)", (list(DECKS),)):
         got[i] = (1, None)
     for i, ok in db.execute("SELECT image_id, ok FROM verdicts WHERE model = 'is_pixel_art'"):
         got[i] = (int(ok), None)
@@ -277,15 +277,24 @@ def score(db, m, name, ids, chunk=20_000):
             p, q, zs = predict(m, np.stack([got[i] for i in part]))
             kinds, conf = top(m, p, q)
             now = time.time()
-            db.executemany("INSERT OR REPLACE INTO image_probes VALUES (?,?,?,?,?,?)",
-                           [(i, PIX, name, float(a), "siglip2", now) for i, a in zip(part, p)]
-                           + [(i, KIND, str(v), float(c), "siglip2", now)
-                              for i, v, c in zip(part, kinds, conf)])
-            # upsert: `stats` holds thirteen other measured columns for these rows
             db.executemany(
-                "INSERT INTO stats (image_id, notpix) VALUES (?,?)"
-                " ON CONFLICT(image_id) DO UPDATE SET notpix=excluded.notpix",
+                pg.FACT,
+                [(i, PIX, SOURCE, name, float(a), now) for i, a in zip(part, p)]
+                + [(i, KIND, SOURCE, str(v), float(c), now)
+                   for i, v, c in zip(part, kinds, conf)])
+            # upsert: `image_stats` holds fourteen other measured columns
+            db.executemany(
+                "INSERT INTO image_stats (image_id, notpix) VALUES (?,?)"
+                " ON CONFLICT (image_id) DO UPDATE SET notpix=EXCLUDED.notpix",
                 [(int(i), float(v)) for i, v in zip(part, zs)])
+            # `pix_conf` is the captioners' gate (pg.GATE) and `medium_at` is
+            # this stage's pending set. A predicate a partial index can answer
+            # has to live on the row it filters, so the fact is written twice -
+            # once as a fact, once as the column that filters by it - and both
+            # in this transaction.
+            db.executemany(
+                "UPDATE images SET pix_conf=?, medium_at=? WHERE id=?",
+                [(float(a), now, i) for i, a in zip(part, p)])
             db.commit()
         else:
             p, q = np.empty(0), np.empty((0, len(m["kinds"])))
@@ -299,10 +308,9 @@ def run(db, limit=None):
     if not done:
         return
     rows = db.execute(
-        "SELECT image_id FROM emb_image WHERE image_id IN (SELECT id FROM images)"
-        " AND image_id NOT IN (SELECT image_id FROM image_probes WHERE attr = ?)"
-        f" ORDER BY {dupes.last('image_id')}"
-        + (f" LIMIT {int(limit)}" if limit else ""), (PIX,)).fetchall()
+        f"SELECT id FROM images i WHERE {pg.pending('medium')}"
+        f" ORDER BY {dupes.last()}"
+        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
     for d, t, *_ in score(db, load(done[-1]), done[-1], [r[0] for r in rows]):
         yield d, t
 
@@ -310,8 +318,8 @@ def run(db, limit=None):
 def pending(db):
     """Cards on live images with no medium answered yet."""
     return db.execute(
-        "SELECT count(*) FROM image_probes p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr = ? AND i.human_medium IS NULL", (CARD,)).fetchone()[0]
+        "SELECT count(*) FROM image_facts f JOIN images i ON i.id = f.image_id"
+        " WHERE f.attr = ? AND i.human_medium IS NULL", (CARD,)).fetchone()[0]
 
 
 def next_round(db):
@@ -326,8 +334,8 @@ def next_round(db):
         (MODELS / f"{name}.json").write_text(json.dumps(m))
         m = load(name)
         ids = [r[0] for r in db.execute(
-            "SELECT image_id FROM emb_image WHERE image_id IN (SELECT id FROM images)"
-            " ORDER BY image_id")]
+            "SELECT id FROM images WHERE state = 'live'"
+            " AND embedded_at IS NOT NULL ORDER BY id")]
         got, P, Q = [], [], []
         t0 = time.time()
         for d, t, part, p, q in score(db, m, name, ids):
@@ -344,7 +352,7 @@ def deal(db, m, name, ids, p, q, seed=None):
     rng = np.random.default_rng(len(models()) if seed is None else seed)
     seen = set(labels(db)) | {i for i, in db.execute(
         "SELECT id FROM images WHERE human_medium IS NOT NULL"
-        " UNION SELECT image_id FROM image_probes WHERE attr = ?", (CARD,))}
+        " UNION SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
     family = suspects._families(db, ids)
     # a recolour's medium is its family's: one answer settles all of them
     held = {f for r, f in family.items() if int(ids[r]) in seen}
