@@ -358,10 +358,10 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
               5: (0.01, "kept", "clear"),      # a person said pixel art
               6: (0.9, "unscored", "suspect")}  # a suspected duplicate
     for i, (p, tier, arr) in probes.items():
-        d.execute("INSERT INTO image_facts VALUES (?, ?, 'v', ?, 's', 0)", (i, medium.PIX, p))
-        d.execute("INSERT INTO image_facts VALUES (?, ?, ?, 0, 's', 0)", (i, suspects.TIER, tier))
+        d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, 'v', ?, 'probe:s', to_timestamp(0))", (i, medium.PIX, p))
+        d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, ?, 0, 'probe:s', to_timestamp(0))", (i, suspects.TIER, tier))
         if arr:
-            d.execute("INSERT INTO image_facts VALUES (?, ?, ?, 0, 's', 0)", (i, dupes.ARRIVAL, arr))
+            d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, ?, 0, 'probe:s', to_timestamp(0))", (i, dupes.ARRIVAL, arr))
     d.execute("UPDATE images SET human_medium = 'pixel art' WHERE id = 5")
     d.execute("INSERT INTO dupe_edges VALUES ('/x/6.png', 1, '/x/1.png', NULL, 0.999, 'arrival', 0)")
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]

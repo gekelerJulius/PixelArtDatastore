@@ -54,6 +54,7 @@ the table `retire` leaves alone, as `notpix.like_rejects` already relies on.
 The path is what lets a future head re-embed a rejected card's file.
 """
 import fcntl
+import datetime
 import json
 import os
 import time
@@ -337,7 +338,8 @@ def _group(row):
     submission, the subreddit, else the source. The submission and not the
     source, because `hf:opengameart` holds both the packs a person rejects
     half of and the ones they want (§ 14cm)."""
-    m = json.loads(row["meta"] or "{}")
+    # jsonb, so psycopg hands back a dict and there is nothing to parse
+    m = row["meta"] or {}
     return m.get("url") or m.get("sub") or row["source"]
 
 
@@ -351,7 +353,9 @@ def group_ids(db, key):
 def _card(db, ids, r, z, names, raw, near, **extra):
     """(image_id, value) for row r: its features, as `retire` will not keep them."""
     i = int(ids[r])
-    row = db.execute("SELECT path, source, meta FROM images WHERE id = ?", (i,)).fetchone()
+    row = db.execute("SELECT i.path, i.source, s.meta FROM images i"
+                     " LEFT JOIN image_side s ON s.image_id = i.id"
+                     " WHERE i.id = ?", (i,)).fetchone()
     return i, json.dumps({
         **extra, "path": row and row["path"], "group": row and _group(row),
         "cos": near[i][0], "near": near[i][1],
@@ -368,6 +372,10 @@ def _bands(order, cards, rng):
             yield b, rng.choice(cell, k, replace=False), k / len(cell)
 
 
+def _now():
+    return datetime.datetime.now(datetime.UTC)
+
+
 def _fact(i, attr, value, conf, model, at):
     """One `image_facts` row. `model` becomes `source`, as `probe:<model>`:
     `image_probes` had a `model` column and `attributes` had none, and the two
@@ -377,7 +385,7 @@ def _fact(i, attr, value, conf, model, at):
 
 
 def _insert(db, rows):
-    n = db.executemany(pg.FACT, [_fact(*r) for r in rows]).rowcount
+    n = db.executemany(pg.FACT_KEEP, [_fact(*r) for r in rows]).rowcount
     db.commit()
     return n
 
@@ -463,7 +471,7 @@ def _deal(db, picks, ids, z, names, raw, near, attr, rng, pos=None, **extra):
     """image_facts rows for {row: (stratum, p)}, in a shuffled order: a run of
     one stratum trains the eye. `pos` (row -> rank from the top of the round's
     scored population) is written as `rank`, where `fit` reads it back."""
-    now = time.time()
+    now = _now()
     order = rng.permutation(len(picks))
     return [(i, attr, v, float(k), "siglip2", now) for k, (r, (s, p)) in zip(order, picks.items())
             for i, v in [_card(db, ids, r, z, names, raw, near, stratum=s, p=p,
@@ -742,7 +750,7 @@ def draw_again(db, uniform=100, uncertain=100, seed=0):
         for i in rng.choice(pool, min(k, len(pool)), replace=False):
             picks[int(i)] = stratum
         print(f"  {stratum}: {min(k, len(pool))} of {len(pool):,}")
-    now, order = time.time(), rng.permutation(len(picks))
+    now, order = _now(), rng.permutation(len(picks))
     rows = [(i, AGAIN, json.dumps({"stratum": s, "path": snap[i][0].get("path"),
                                    "oof": float(score[i])}), float(k), "siglip2", now)
             for k, (i, s) in zip(order, picks.items())]
@@ -923,7 +931,7 @@ def pending(db):
         "SELECT count(DISTINCT p.image_id) FROM image_facts p JOIN images i ON i.id = p.image_id"
         " WHERE (p.attr = ? OR p.attr LIKE 'certify:%') AND NOT EXISTS"
         "   (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id AND v.model = ?)",
-        (ATTR,)).fetchone()[0]
+        (ATTR, ATTR)).fetchone()[0]
 
 
 def next_round(db):
@@ -1191,7 +1199,7 @@ def draw_reask(db, n, span, rng):
         " WHERE v.model = ? AND v.ok AND NOT EXISTS (SELECT 1 FROM image_facts q"
         "   WHERE q.image_id = v.image_id AND q.attr = ?)"
         " ORDER BY edge DESC, v.at LIMIT ?", (ATTR, ATTR, AGAIN, n)).fetchall()
-    now = time.time()
+    now = _now()
     return _insert(db, [(i, AGAIN, json.dumps({"stratum": "again:rband" if edge else "again:keep",
                                                "band": json.loads(v).get("stratum") if edge else None,
                                                "path": json.loads(v).get("path")}),
@@ -1312,7 +1320,7 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     gone = {i: v for i, v in left if (blind or i in gv) and fired(json.loads(v), gv.get(i))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (attr,))}
-    now = time.time()
+    now = _now()
     rows = []
     # not a test card: its cohort verdict would be under ATTR, and trained on;
     # nor a recolour of a card, which `next_round` and `_eligible` leave out
@@ -1371,7 +1379,11 @@ def tally(db):
         # fresh's 86 were older cohorts' rejects, all counted as independent.
         if a not in froze:
             f = MODELS / f"{a[len('certify:'):]}.json"
-            froze[a] = json.loads(f.read_text())["at"] if f.is_file() else None
+            # the model card's `at` is epoch seconds; `when` is a verdicts
+            # timestamptz, and psycopg hands that back as a datetime.
+            froze[a] = (datetime.datetime.fromtimestamp(
+                json.loads(f.read_text())["at"], datetime.UTC)
+                if f.is_file() else None)
         if not piloted and (froze[a] is None or when > froze[a]):
             by.setdefault(f"{a} fresh", []).append(ok)
     out = []
@@ -1531,8 +1543,8 @@ def tier_of(s, ok, kept, t, t_train):
 
 def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
     kept = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?"
-                                   " GROUP BY image_id HAVING min(ok) = 1", (ATTR,))}
-    now, rows = time.time(), []
+                                   " GROUP BY image_id HAVING bool_and(ok)", (ATTR,))}
+    now, rows = _now(), []
     for j, i in enumerate(map(int, ids)):
         rows.append(_fact(i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
                           float(s[j]), name, now))

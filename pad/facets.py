@@ -191,8 +191,10 @@ def settled(source):
 
 def settled_sql(col="i.source", focus=None):
     """How many of the asked attributes `col`'s group answers, as SQL."""
+    # ::int on each term: an IN is a boolean here, and summing booleans is a
+    # sqlite idiom Postgres will not do.
     return " + ".join(
-        "(%s IN (%s))" % (col, ", ".join("'%s'" % s for s in sorted(g)))
+        "(%s IN (%s))::int" % (col, ", ".join("'%s'" % s for s in sorted(g)))
         for a, g in SETTLED.items() if a in ASKED and focus in (None, a)) or "0"
 
 

@@ -65,11 +65,22 @@ def _sql(query, has_params):
 
     psycopg only interpolates when parameters are passed, so a bare `LIKE
     '%x'` is safe and one carrying a parameter beside it is not - which is a
-    real query here (`variants.recoloured_rejects`). ponytail: a `?` inside a
-    string literal would be rewritten too; there are none, and a parameter is
-    the reason a literal would ever hold one.
+    real query here (`variants.recoloured_rejects`).
+
+    A `?` inside a string literal is left alone. There *are* two - the label a
+    row with no source carries in `browse_label.AXES` and in `bench.py` - and
+    rewriting them produced a query with five placeholders and one parameter,
+    which is a failure a long way from its cause. The `%` doubling above is
+    deliberately not scoped this way: psycopg reads a `%` inside a literal too.
     """
-    return (query.replace("%", "%%") if has_params else query).replace("?", "%s")
+    if has_params:
+        query = query.replace("%", "%%")
+    out, lit = [], False
+    for ch in query:
+        if ch == "'":
+            lit = not lit
+        out.append("%s" if ch == "?" and not lit else ch)
+    return "".join(out)
 
 
 class Conn:

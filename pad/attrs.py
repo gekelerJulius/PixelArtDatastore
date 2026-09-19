@@ -308,7 +308,9 @@ def raw_text(meta):
     de-duplication is right on its own terms and it is what took `focus` from
     crashing on two rows in three to running.
     """
-    d = json.loads(meta or "{}")
+    # jsonb: psycopg hands back a dict. A caller that still passes text (the
+    # gt tree's sidecar) gets parsed, so both doors work.
+    d = json.loads(meta) if isinstance(meta, str) else (meta or {})
     out, seen = [], set()
     for k in SOURCE_FIELDS:
         v = str(d.get(k) or "").strip()
@@ -592,7 +594,7 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
                 f"{row['height'] // row['pixel_scale']}, upscaled "
                 f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
              + f"\n- {row['n_colors']} distinct colours"
-             + f"\n- dominant colours: {', '.join(json.loads(row['palette'])[:6])}"
+             + f"\n- dominant colours: {', '.join((row['palette'] or [])[:6])}"
              # a person looked at this one and said what it is, so `medium`
              # is not a question here. It goes in the measured-facts block
              # rather than the sources block because that is what it is: the

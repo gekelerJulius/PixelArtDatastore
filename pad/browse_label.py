@@ -68,10 +68,10 @@ PREF_MEANS = {"1": "trash - rejected on sight, and this card retires it",
 # - 'ditherz' for "the detector scored zero", 'p?' for "no probe" - because a
 # missing axis would otherwise subtract a term and make the row cheaper: 214 of
 # 400 cards came back scoreless on the cut that used NULL.
-BIN = ("CASE WHEN st.{c} > 0 THEN '{c}' || max(0, min(15,"
+BIN = ("CASE WHEN st.{c} > 0 THEN '{c}' || greatest(0, least(15,"
        " cast((log10(st.{c}) + 4) * 4 AS int))) ELSE '{c}z' END")
 AXES = (("src", "coalesce(i.source, '?')", "sqrt"),
-        ("pal", "'c' || min(15, cast(log2(max(2, coalesce(i.true_colors,"
+        ("pal", "'c' || least(15, cast(log(2.0, greatest(2, coalesce(i.true_colors,"
                 " i.n_colors, 2))) AS int))", "sqrt"),
         ("bdi", BIN.format(c="dither"), "flat"),
         ("baa", BIN.format(c="aa"), "flat"),
@@ -332,7 +332,9 @@ def label_queue(mode="subject", focus=None, stamp=None):
             f"(coalesce(l_{k}.n, 0) + row_number() OVER (PARTITION BY c.{k}"
             f"   ORDER BY (c.id * 2654435761) % 1000003)) * t_{k}.s / q_{k}.e"
             for k, _, _ in AXES)
-        joins = "".join(f" JOIN q_{k} ON q_{k}.c = c.{k} JOIN t_{k}"
+        # CROSS JOIN t_{k}, spelled out: it is a one-row total and sqlite took
+        # a bare `JOIN` with no ON as one. Postgres does not.
+        joins = "".join(f" JOIN q_{k} ON q_{k}.c = c.{k} CROSS JOIN t_{k}"
                         f" LEFT JOIN l_{k} ON l_{k}.c = c.{k}" for k, _, _ in AXES)
         # the override first, the draw behind it. Not merged into the SQL: a
         # hand-picked row has no business competing with a quota, and keeping
@@ -375,7 +377,8 @@ def label_queue(mode="subject", focus=None, stamp=None):
             " SELECT c.image_id FROM c JOIN images i ON i.id = c.image_id"
             " WHERE (SELECT count(*) FROM verdicts v WHERE v.image_id = c.image_id"
             "         AND v.model LIKE 'tagc:%')"
-            "       < jsonb_array_length(pad_json(c.value)->'tags')"
+            "       < (SELECT count(*) FROM jsonb_object_keys("
+            "                   pad_json(c.value)->'tags'))"
             " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
     if mode == "rejectlike":
         # entry 35: `pad reject-like`'s ranking, closest to a manual reject
@@ -469,7 +472,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # every verdict, tags included: a card answered is a card answered, and
         # the point of `warm` is not to show the image again today
         "     seen AS (SELECT image_id, max(at) at FROM verdicts GROUP BY image_id),"
-        "     cand AS (SELECT i.id, s.at > ? warm,"
+        "     cand AS (SELECT i.id, coalesce(s.at, 'epoch') > ? warm,"
         "                     ROW_NUMBER() OVER (PARTITION BY i.source"
         "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
         "                FROM images i JOIN multi m ON m.image_id = i.id"
@@ -493,7 +496,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # the next queue too: a reload replayed the deck that was just judged,
         # only asking the other half of it. A day is long enough that a repeat
         # is a fresh look rather than the same card again.
-        " SELECT id FROM cand ORDER BY warm NULLS FIRST, rn, id LIMIT ?",
+        " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?",
         (_now() - datetime.timedelta(days=1), QUEUE_N))]
 
 
@@ -713,14 +716,14 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
     """
     with writer() as db:
         db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                   " VALUES (?, ?, ?, ?)", (id_, model, int(keep), now))
+                   " VALUES (?, ?, ?, ?)", (id_, model, bool(keep), now))
         # Not `is_pixel_art`: that verdict is a "stop asking" flag - the subject
         # and tags queues both exclude an image that holds it with ok = 0 - and
         # these are kept precisely because they are worth labelling. Its own
         # name records the category and changes nothing that already reads.
         if notpix:
             db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                       " VALUES (?, ?, 0, ?)", (id_, model + ":notpix", now))
+                       " VALUES (?, ?, false, ?)", (id_, model + ":notpix", now))
         # ...and which medium it is, when the `p` press was followed by a chip:
         # the kind head's labels are `human_medium`, and a `p` without one
         # teaches only the binary half (medium.labels)
@@ -751,7 +754,7 @@ def pref_save(id_, value, now, medium=None):
             # chip if one was pressed. Not `is_pixel_art = 0`, which other
             # queues read as "stop asking about this image".
             db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                       " VALUES (?, 'pref:notpix', 0, ?)", (id_, now))
+                       " VALUES (?, 'pref:notpix', false, ?)", (id_, now))
             if medium:
                 db.execute("UPDATE images SET human_medium=? WHERE id=?", (medium, id_))
         db.commit()
@@ -802,7 +805,7 @@ def reject_like_undo(id_, path, attr="reject_like"):
 
 def label_save(d):
     """Write one image's verdicts (and the typed subject, when there is one)."""
-    id_, now = int(d["id"]), time.time()
+    id_, now = int(d["id"]), _now()
     kind = d.get("medium")
     if d.get("mode") == "rejectlike":
         return reject_like_save(id_, bool(d.get("keep")), now,
@@ -876,10 +879,10 @@ def label_save(d):
             # unrepresentative. Both directions are written because precision needs
             # a denominator, not just the negatives.
             rows = [(id_, "is_pixel_art",
-                     0 if (d.get("notpix") or (klass and klass != "pixel art")) else 1,
+                     not (d.get("notpix") or (klass and klass != "pixel art")),
                      now)]
         else:
-            rows = [(id_, m, 0 if m in wrong else 1, now) for m in (d.get("shown") or [])]
+            rows = [(id_, m, m not in wrong, now) for m in (d.get("shown") or [])]
             # untouched is right, which is the whole reason the chips are cheap to
             # work: a tag row costs a tap only when the tagger is wrong. Written
             # only from the subject queue - the notpix band is drawn worst-score
@@ -890,12 +893,12 @@ def label_save(d):
             # and as `tag:` a 0.08 tag judged wrong would read in
             # bench.tag_precision as a shipped tag's precision falling
             prefix = "tagc:" if d.get("mode") == "tagconf" else "tag:"
-            rows += [(id_, prefix + t, 0 if t in badtags else 1, now)
+            rows += [(id_, prefix + t, t not in badtags, now)
                      for t in (d.get("tags") or [])]
             if d.get("notpix") or (klass and klass != "pixel art"):
-                rows.append((id_, "is_pixel_art", 0, now))
+                rows.append((id_, "is_pixel_art", False, now))
             elif klass:
-                rows.append((id_, "is_pixel_art", 1, now))
+                rows.append((id_, "is_pixel_art", True, now))
         db.executemany("INSERT INTO verdicts(image_id, model, ok, at)"
                        " VALUES (?,?,?,?) ON CONFLICT (image_id, model)"
                    " DO UPDATE SET ok=EXCLUDED.ok, at=EXCLUDED.at", rows)
@@ -938,8 +941,9 @@ def label_save(d):
                 (id_, id_)).fetchone()[0] or 0) <= 0
         if d.get("mode") == "tagconf":
             done = db.execute(
-                "SELECT jsonb_array_length(pad_json((SELECT value FROM image_facts"
-                "          WHERE image_id = ? AND attr = 'tagconf:card'))->'tags')"
+                "SELECT (SELECT count(*) FROM jsonb_object_keys(pad_json("
+                "     (SELECT value FROM image_facts WHERE image_id = ?"
+                "       AND attr = 'tagconf:card'))->'tags'))"
                 "       <= (SELECT count(*) FROM verdicts WHERE image_id = ?"
                 "            AND model LIKE 'tagc:%')",
                 (id_, id_)).fetchone()[0]

@@ -118,3 +118,24 @@ def fact(db, id_, attr, value, source="attrs"):
                " VALUES (?, ?, ?, ?, now())"
                " ON CONFLICT (image_id, attr, source) DO UPDATE"
                " SET value = EXCLUDED.value", (id_, attr, source, value))
+
+
+def probe(db, *rows):
+    """`image_probes`-shaped rows, written where that table went.
+
+    The redesign folded `image_probes` and `attributes` into `image_facts`,
+    which keeps the model as `source` ('probe:<model>') rather than as a column
+    of its own. `suspects._fact` is the one translation and this is it applied
+    to a test's literal - (image_id, attr, value, conf, model, at), with `at`
+    as the epoch seconds these tests were written against.
+    """
+    import datetime
+
+    from pad import pg
+    from pad.suspects import _fact
+
+    def at(t):
+        return (datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+                if isinstance(t, (int, float)) else t)
+
+    db.executemany(pg.FACT, [_fact(*r[:5], at(r[5])) for r in rows])

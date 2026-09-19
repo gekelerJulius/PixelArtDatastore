@@ -542,6 +542,11 @@ FACT = ("INSERT INTO image_facts (image_id, attr, source, value, conf, at)"
         " DO UPDATE SET value = EXCLUDED.value, conf = EXCLUDED.conf,"
         " at = EXCLUDED.at")
 
+# ...and the same statement for a writer that must never overwrite: a deck
+# draw is additive by contract, because the value it would replace is the
+# snapshot somebody's answer was given against (`suspects.draw`).
+FACT_KEEP = FACT[:FACT.index(" DO UPDATE")] + " DO NOTHING"
+
 # ...and one for a tag. Tags are not facts: a fact is one value per triple and
 # a tag set is 19.1 of them, so they collide on that key (§ 3).
 TAG = ("INSERT INTO image_tags (image_id, tag, source, at) VALUES (?,?,?,?)"

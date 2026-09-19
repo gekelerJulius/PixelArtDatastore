@@ -53,7 +53,7 @@ def test_the_answer_key_holds_one_answer_per_image_and_attribute():
     db.execute("CREATE TABLE attributes (image_id INTEGER, attr TEXT,"
                " value TEXT, at REAL, PRIMARY KEY (image_id, attr))")
     for v in ("side view", "top-down"):
-        db.execute("INSERT INTO image_facts VALUES (?,?,?,?)",
+        db.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?,?,?,?)",
                    (1, "viewpoint", v, 0.0))
     assert db.execute("SELECT value FROM image_facts").fetchall() == [("top-down",)]
 

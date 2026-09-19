@@ -120,7 +120,8 @@ def meta(db, apply=False, chunk=20_000):
             print(f"  {n:,} rows, {saved / 2**30:.1f} GB of json", flush=True)
     if apply and todo:
         commit_retry(db, lambda t=todo: db.executemany(
-            "UPDATE rejects SET meta=? WHERE path=?", t))
+            "UPDATE image_side SET meta=? WHERE image_id ="
+            " (SELECT id FROM images WHERE path=?)", t))
     return n, saved
 
 
