@@ -5,6 +5,7 @@ one — that is what pinned the real pipeline to `clean` for 387 of 400
 consecutive chunks while 289k images waited to be embedded.
 """
 from _store import add, scratch, vec_table
+import itertools
 import pytest
 
 from pad import attrs
@@ -41,11 +42,13 @@ def sched(monkeypatch):
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_empty", {})
 
+    rows = itertools.count()          # `path` is unique; this is the token
+
     def add(n, cleaned):
         for i in range(n):
             d.execute(
                 "INSERT INTO images (path, sha256, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash, clean_path) VALUES (?, 'x', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0, ?)",
-                (f"/{len(seen)}-{i}-{cleaned}-{d.total_changes}", "/c" if cleaned else None))
+                (f"/{len(seen)}-{i}-{cleaned}-{next(rows)}", "/c" if cleaned else None))
         d.commit()
 
     return d, stages, seen, add
@@ -289,9 +292,12 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     sql = dict((name, s) for name, _, s, _ in pipeline.STAGES)
     assert pipeline.SPLIT_READY in sql["split"]
     assert pipeline.FOCUS_READY in sql["artist-focus"]
-    # and the runners' own queries accept them: sqlite parses what it is given
+    # and the runners' own queries accept them. `artist_text` is on image_side
+    # now, which is what the runner joins.
     for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
-                         (pipeline.FOCUS_READY, "artist_text IS NULL")):
+                         (pipeline.FOCUS_READY, "NOT EXISTS (SELECT 1 FROM"
+                          " image_side s WHERE s.image_id = i.id"
+                          " AND s.artist_text IS NOT NULL)")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
     # the gate is in both the captioners' pending sets and the rows they run on
     for name in ("caption-florence2", "caption-wd-tagger"):
@@ -328,7 +334,9 @@ def test_every_runner_works_suspected_duplicates_last():
     from pad import dupes as dupes_mod
     from pad import suspects
 
-    runners = (clean.run, outliers.run, variants.fill, pixels.run,
+    # `outliers.run` is gone: its measure half merged into `pixels.run`, which
+    # is the `measure` stage (redesign § 8).
+    runners = (clean.run, variants.fill, pixels.run,
                embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
                dupes_mod.arrive, suspects.tiers)
@@ -351,19 +359,22 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     for i in range(1, 7):
         d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, ?, 't', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0)",
                   (i, f"/x/{i}.png", str(i)))
-    probes = {1: (0.9, "train", "clear"),      # passes
-              2: (0.01, "train", "clear"),     # medium holds it
-              3: (0.9, "middle", "clear"),     # suspects holds it
-              4: (0.9, "train", None),         # not checked for duplicates yet
-              5: (0.01, "kept", "clear"),      # a person said pixel art
-              6: (0.9, "unscored", "suspect")}  # a suspected duplicate
-    for i, (p, tier, arr) in probes.items():
-        d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, 'v', ?, 'probe:s', to_timestamp(0))", (i, medium.PIX, p))
-        d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, ?, 0, 'probe:s', to_timestamp(0))", (i, suspects.TIER, tier))
-        if arr:
-            d.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (?, ?, ?, 0, 'probe:s', to_timestamp(0))", (i, dupes.ARRIVAL, arr))
+    # three columns on the core now, not three correlated subqueries over
+    # `image_probes`: the gate three GPU stages share was an anti-join per
+    # stage per call (redesign § 14dw).
+    probes = {1: (0.9, "train", True),       # passes
+              2: (0.01, "train", True),      # medium holds it
+              3: (0.9, "middle", True),      # suspects holds it
+              4: (0.9, "train", False),      # not checked for duplicates yet
+              5: (0.01, "kept", True),       # a person said pixel art
+              6: (0.9, "unscored", True)}    # a suspected duplicate
+    for i, (p, tier, arrived) in probes.items():
+        d.execute("UPDATE images SET pix_conf=?, tier=?,"
+                  " arrival_at = CASE WHEN ? THEN now() END WHERE id=?",
+                  (p, tier, arrived, i))
     d.execute("UPDATE images SET human_medium = 'pixel art' WHERE id = 5")
-    d.execute("INSERT INTO dupe_edges VALUES ('/x/6.png', 1, '/x/1.png', NULL, 0.999, 'arrival', 0)")
+    d.execute("INSERT INTO dupe_edges (a_id, b_id, origin, cos, at)"
+              " VALUES (6, 1, 'arrival', 0.999, now())")   # 6 is the suspect
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]
     assert got == [1, 5], got
     assert suspects.tier_of(0.1, True, False, 0.95, 0.17) == "train"

@@ -433,7 +433,11 @@ def last(id_="i.id"):
     and `from_rejects`, which mined a rejects reason for the id it had
     destroyed, are gone with it.
     """
-    return (f"EXISTS (SELECT 1 FROM dupe_edges e WHERE e.b_id = {id_}"
+    # `a_id` is the suspect and `b_id` the image it is suspected of copying -
+    # `arrive` writes (new, older) and `dedupe` writes (retired, keeper), and
+    # the old edge keyed the suspect's path. Ordering on `b_id` would work the
+    # *keepers* last, which is entry 16 backwards.
+    return (f"EXISTS (SELECT 1 FROM dupe_edges e WHERE e.a_id = {id_}"
             f" AND (e.cos IS NULL OR e.cos >= {VETO})"
             " AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
             "      WHERE v.a_id = least(e.a_id, e.b_id)"

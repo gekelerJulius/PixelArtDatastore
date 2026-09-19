@@ -201,6 +201,11 @@ def _pending(stage):
     w = pg.pending(stage)
     if stage in pg.GATED:
         w += " AND " + GATE
+    # `pg.PENDING` is only the indexable half: an EXISTS cannot go in a partial
+    # index's predicate. What the runner adds on top has to be here too, or the
+    # stage pends rows it will not run and never stamps - the starvation rule.
+    if stage in EXTRA:
+        w += " AND " + EXTRA[stage]
     return f"SELECT i.id FROM images i WHERE {w}"
 
 
@@ -334,6 +339,9 @@ def _drain(gen, tolerate=8):
 FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
                "             AND c.model = 'merged')"
                " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
+
+
+EXTRA = {"artist-focus": FOCUS_READY}
 
 
 def _focus(db, n):

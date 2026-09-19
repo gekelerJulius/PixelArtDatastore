@@ -202,10 +202,10 @@ def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
     db.execute("UPDATE images SET state = 'rejected' WHERE id = 3")
     db.executemany("INSERT INTO dupe_edges (a_id, b_id, cos, origin, at)"
                    " VALUES (?,?,?,'dedupe',now())",
-                   [(1, 2, None),        # suspect
-                    (3, 4, None),        # suspect: a keeper that is itself retired
-                    (1, 5, 0.50),        # cleared by the cosine
-                    (1, 6, None)])       # cleared by a person
+                   [(2, 1, None),        # suspect
+                    (4, 3, None),        # suspect: a keeper that is itself retired
+                    (5, 1, 0.50),        # cleared by the cosine
+                    (6, 1, None)])       # cleared by a person
     dupes.judge(db, 1, 6, "different")
     order = [r[0] for r in db.execute(
         f"SELECT id FROM images ORDER BY {dupes.last('images.id')}, id")]
