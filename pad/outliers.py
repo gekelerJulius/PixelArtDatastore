@@ -230,7 +230,7 @@ def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
         near, v = chunk_sim(v, i, chunk, mean_of_top)
         # UPDATE, never INSERT: a stats row is what marks an image as measured,
         # and conjuring one here would make the stats pass skip that image forever.
-        db.executemany(f"UPDATE stats SET {column}=? WHERE image_id=?",
+        db.executemany(f"UPDATE image_stats SET {column}=? WHERE image_id=?",
                        [(float(1 - b), int(a)) for a, b in zip(ids[i:i + chunk], near)])
         db.commit()
         # 2.2h on the E-cores beside the pipeline (177 rows/s, 1.39M rows on
@@ -260,7 +260,7 @@ def _matrix(db, where):
     """(ids, x log-scaled where the axis is heavy-tailed, raw, names)."""
     names = list(AXES)
     sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
-           f" FROM images i JOIN stats s ON s.image_id = i.id WHERE ({where})")
+           f" FROM images i JOIN image_stats s ON s.image_id = i.id WHERE ({where})")
     rows = db.execute(sql).fetchall()
     ids = np.array([r[0] for r in rows], dtype=np.int64)
     x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],

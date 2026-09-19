@@ -386,8 +386,9 @@ def retry(db):
     from before `seen.item` existed is asked bare, without its title."""
     rows = db.execute(
         "SELECT source, url, item FROM seen WHERE image_id IS NULL AND err IS NOT NULL"
-        f" AND err NOT IN ({','.join('?' * len(PERMANENT))}) AND coalesce(tries, 1) < ? AND at < ?"
-        " ORDER BY source", (*PERMANENT, RETRY_TRIES, time.time() - RETRY_AFTER)).fetchall()
+        " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ?"
+        " ORDER BY source",
+        (list(PERMANENT), RETRY_TRIES, _at(time.time() - RETRY_AFTER))).fetchall()
     print(f"retry: {len(rows)} urls", flush=True)
     for source, group in itertools.groupby(rows, key=lambda r: r[0]):
         items = []
@@ -424,7 +425,8 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
             ext = _ext(it["url"])
             if not ext or it["url"] in recent:
                 continue
-            row = db.execute("SELECT image_id FROM seen WHERE url=?", (it["url"],)).fetchone()
+            row = db.execute("SELECT image_id FROM seen WHERE md5(url) = md5(?)",
+                             (it["url"],)).fetchone()
             if row and not (again and row[0] is None):
                 continue
             recent[it["url"]] = None
@@ -459,11 +461,16 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
         item = err and json.dumps(meta | {"url": url, "license": it.get("license") or license,
                                           "resolve": getattr(it.get("resolve"), "__name__", None)})
         # coalesce: a repeat that fails must not unland a url that landed
+        # ON CONFLICT (md5(url)), not (url): a url has no length bound and
+        # btree's is 2704 bytes. One row of 3,572,787 is over it - a 4,613-char
+        # reddit preview url - and it failed the load outright, so the unique
+        # index is on the hash (pg.py). Every read here goes through the same
+        # expression or it is a sequential scan of 3.6M rows on a 10k/min path.
         db.execute("INSERT INTO seen (url, source, image_id, at, err, item, tries)"
-                   " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT(url) DO UPDATE SET"
-                   " image_id = coalesce(excluded.image_id, seen.image_id), at = excluded.at,"
-                   " err = excluded.err, item = excluded.item, tries = coalesce(seen.tries, 1) + ?",
-                   (url, source, id_, time.time(), err and _kind(err), item,
+                   " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (md5(url)) DO UPDATE SET"
+                   " image_id = coalesce(EXCLUDED.image_id, seen.image_id), at = EXCLUDED.at,"
+                   " err = EXCLUDED.err, item = EXCLUDED.item, tries = coalesce(seen.tries, 1) + ?",
+                   (url, source, id_, _at(time.time()), err and _kind(err), item,
                     # a dead host skipped without a request has not been asked
                     0 if isinstance(err, DeadHost) else 1))
         db.commit()   # short transactions: the pipeline writes to this db too
@@ -890,14 +897,16 @@ def _post_items(p, sub=None):
 # `seen` about image urls, so the keys never collide with a download.
 
 def _walked(db, key):
-    row = db and db.execute("SELECT at FROM seen WHERE url = ?", (key,)).fetchone()
+    row = db and db.execute("SELECT at FROM seen WHERE md5(url) = md5(?)",
+                            (key,)).fetchone()
     return row[0] if row else None
 
 
 def _walk(db, key, source):
     if db:
-        db.execute("INSERT OR REPLACE INTO seen (url, source, image_id, at) VALUES (?, ?, NULL, ?)",
-                   (key, source, time.time()))
+        db.execute("INSERT INTO seen (url, source, image_id, at) VALUES (?, ?, NULL, ?)"
+                   " ON CONFLICT (md5(url)) DO UPDATE SET source = EXCLUDED.source,"
+                   " at = EXCLUDED.at", (key, source, _at(time.time())))
         db.commit()
 
 
@@ -921,8 +930,10 @@ def newest(db, source):
     """Epoch of the newest post already stored for `source`, live or retired.
     CAST, because the live scraper stored ISO strings (they cast to the year
     and lose to any dump epoch, which is what the catch-up wants)."""
-    q = "SELECT max(CAST(json_extract(meta, '$.created') AS INTEGER)) FROM {} WHERE source = ?"
-    return max((db.execute(q.format(t), (source,)).fetchone()[0] or 0) for t in ("images", "rejects"))
+    return db.execute(
+        "SELECT max((s.meta->>'created')::bigint) FROM image_side s"
+        " JOIN images i ON i.id = s.image_id WHERE i.source = ?"
+        " AND s.meta->>'created' ~ '^[0-9]+$'", (source,)).fetchone()[0] or 0
 
 
 def arctic(db=None, sub=None, author=None, after=None):
@@ -951,11 +962,14 @@ def good_authors(db, min_live=5, keep=0.9):
     live images and `keep` of what they posted still live. A relation reject
     (copy, unsplit parent) is not a verdict on the author, so it is not counted.
     Most prolific first."""
-    q = ("SELECT json_extract(meta, '$.author') a, count(*) FROM {} WHERE source LIKE 'reddit:%'"
-         " AND source NOT IN (" + ",".join(f"'reddit:{s}'" for s in NEGATIVE_SUBS) + ") {} GROUP BY a")
-    live = dict(db.execute(q.format("images", "")))
-    bad = dict(db.execute(q.format("rejects", "AND relation IS NULL AND reason NOT LIKE 'unsplit%'"
-                                              " AND reason NOT LIKE 'duplicate%'")))
+    q = ("SELECT s.meta->>'author' a, count(*) FROM images i"
+         " JOIN image_side s ON s.image_id = i.id WHERE i.source LIKE 'reddit:%'"
+         " AND i.source NOT IN (" + ",".join(f"'reddit:{x}'" for x in NEGATIVE_SUBS)
+         + ") AND {} GROUP BY a")
+    live = dict(db.execute(q.format("i.state = 'live'")))
+    bad = dict(db.execute(q.format(
+        "i.state <> 'live' AND i.reason NOT LIKE 'unsplit%'"
+        " AND i.reason NOT LIKE 'duplicate%'")))
     return sorted((a for a, n in live.items() if a and a != "[deleted]" and n >= min_live
                    and n / (n + bad.get(a, 0)) >= keep), key=lambda a: -live[a])
 
@@ -1107,8 +1121,9 @@ def pixeljoint_recheck(db):
     the parser knew only `mainimg`, so a quarter of the walk was marked done
     with its artwork unread. `-walked` keeps a rechecked page out of status's
     not-landed count and out of a rerun."""
-    got = {p for t in ("images", "rejects") for (p,) in db.execute(
-        f"SELECT json_extract(meta, '$.page') FROM {t} WHERE source = 'pixeljoint'")}
+    got = {p for (p,) in db.execute(
+        "SELECT s.meta->>'page' FROM image_side s JOIN images i"
+        " ON i.id = s.image_id WHERE i.source = 'pixeljoint'")}
     pages = [u for (u,) in db.execute("SELECT url FROM seen WHERE source = 'pixeljoint:page'")
              if u not in got]
     print(f"pixeljoint-recheck: {len(pages)} pages", flush=True)
@@ -1172,8 +1187,8 @@ def spriters_recheck(db):
     print(f"spriters-recheck: {len(todo)} assets", flush=True)
     for aid in todo:
         page = f"{SPRITERS}/asset/{aid}/"
-        if db.execute("SELECT 1 FROM seen WHERE url = ? AND source = 'spriters:zip-walked'",
-                      (page,)).fetchone():
+        if db.execute("SELECT 1 FROM seen WHERE md5(url) = md5(?)"
+                      " AND source = 'spriters:zip-walked'", (page,)).fetchone():
             continue
         try:
             doc = get_text(page)
@@ -1207,3 +1222,9 @@ def spriters(db=None):
                 except Exception:
                     continue
                 _walk(db, page, "spriters:page")
+
+
+def _at(epoch):
+    """A `seen.at` value. The column is timestamptz; the scraper thinks in epochs."""
+    import datetime
+    return datetime.datetime.fromtimestamp(epoch, datetime.UTC)

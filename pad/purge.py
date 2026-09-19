@@ -4,8 +4,9 @@ The corpus grew past the disk: 1.47M `rejects` rows still held 128 GB of
 image files and `derived/` still held 42 GB of cleaned PNGs for images that
 are not in `images` any more. Nothing here touches a row - "never delete an
 image, a row, or a file" is about the *judgement* being reversible, and what
-makes it reversible is the rejects row (source, meta, sha256), the url inside
-`meta`, and the SigLIP2 vector `ingest.retire` copies into `emb_retired`.
+makes it reversible is the row - which is never deleted now, only marked
+`state <> 'live'` - the url inside its `meta`, and its SigLIP2 vector, which
+stays in `emb_image` under the id the image keeps.
 The bytes on disk are the one part of that which is re-fetchable.
 
 A purged path restores safely without a special case: `ingest.restore` hands
@@ -25,7 +26,7 @@ from .db import STORE, commit_retry
 # blank, it is 6x6, it is a byte-identical copy of a file we kept) - re-deriving
 # the answer costs nothing and nothing downstream wants the pixels. REVIEW
 # rejections are a model's or a person's judgement, so they keep their vector
-# in `emb_retired` as a training negative and their url in `meta`.
+# in `emb_image` as a training negative and their url in `meta`.
 DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
                  "duplicate%", "unsplit%", "source:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
@@ -51,9 +52,8 @@ def files(db, tier, apply=False, report=20_000):
     """
     n = tot = 0
     for (path,) in db.execute(
-            "SELECT path FROM rejects r WHERE (" +
-            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")"
-            " AND NOT EXISTS (SELECT 1 FROM images i WHERE i.path = r.path)",
+            "SELECT path FROM images WHERE state <> 'live' AND (" +
+            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")",
             TIERS[tier]).fetchall():
         try:
             sz = os.path.getsize(path)
@@ -99,24 +99,23 @@ def meta(db, apply=False, chunk=20_000):
     scraper waits out.
     """
     rows = db.execute(
-        "SELECT path, meta FROM rejects WHERE meta IS NOT NULL AND (" +
-        " OR ".join("reason LIKE ?" for _ in DETERMINISTIC) + ")",
+        "SELECT i.path, s.meta FROM images i JOIN image_side s"
+        " ON s.image_id = i.id WHERE i.state <> 'live' AND s.meta IS NOT NULL"
+        " AND (" + " OR ".join("i.reason LIKE ?" for _ in DETERMINISTIC) + ")",
         DETERMINISTIC).fetchall()
     n = saved = 0
     todo = []
-    for path, m in rows:
-        try:
-            d = json.loads(m)
-        except (ValueError, TypeError):
-            continue
+    for path, d in rows:
+        # jsonb, so it arrives as a dict rather than as text to parse
         if not isinstance(d, dict) or d.keys() <= KEEP:
             continue
-        small = json.dumps({k: v for k, v in d.items() if k in KEEP})
-        n, saved = n + 1, saved + len(m) - len(small)
-        todo.append((small, path))
+        small = {k: v for k, v in d.items() if k in KEEP}
+        n, saved = n + 1, saved + len(json.dumps(d)) - len(json.dumps(small))
+        todo.append((json.dumps(small), path))
         if apply and len(todo) >= chunk:
             commit_retry(db, lambda t=todo: db.executemany(
-                "UPDATE rejects SET meta=? WHERE path=?", t))
+                "UPDATE image_side SET meta=? WHERE image_id ="
+                " (SELECT id FROM images WHERE path=?)", t))
             todo = []
             print(f"  {n:,} rows, {saved / 2**30:.1f} GB of json", flush=True)
     if apply and todo:
@@ -149,7 +148,8 @@ def copies(db, apply=False, chunk=5_000, report=100_000):
     rows = db.execute(
         "SELECT id, path, clean_path, width, height FROM images"
         " WHERE clean_path IS NOT NULL AND clean_path <> path"
-        "   AND was_lossy = 0 AND native_w = width AND native_h = height").fetchall()
+        "   AND was_lossy IS FALSE AND native_w = width"
+        "   AND native_h = height").fetchall()
     n = tot = seen = 0
     todo = []
     for r in rows:
@@ -223,7 +223,8 @@ def recompress(db, apply=False, chunk=2_000, report=20_000):
         "SELECT id, clean_path FROM images"
         " WHERE clean_path IS NOT NULL AND clean_path <> path"
         "   AND clean_path LIKE '%.png'"
-        "   AND NOT (was_lossy = 0 AND native_w = width AND native_h = height)"
+        "   AND NOT (was_lossy IS FALSE AND native_w = width"
+        "            AND native_h = height)"
     ).fetchall()
     if not apply:
         n = tot = 0
@@ -253,8 +254,8 @@ def recompress(db, apply=False, chunk=2_000, report=20_000):
 
 def _swap(db, todo):
     old = dict(db.execute(
-        "SELECT id, clean_path FROM images WHERE id IN (%s)"
-        % ",".join(str(i) for i, _ in todo)).fetchall())
+        "SELECT id, clean_path FROM images WHERE id = ANY(?)",
+        ([i for i, _ in todo],)).fetchall())
     commit_retry(db, lambda: db.executemany(
         "UPDATE images SET clean_path = ? WHERE id = ?", [(p, i) for i, p in todo]))
     for i, p in todo:
@@ -288,11 +289,10 @@ def links(db, apply=False, report=20_000):
     import filecmp
 
     rows = db.execute(
-        "SELECT sha256, group_concat(path, char(10)) ps FROM images"
+        "SELECT sha256, array_agg(path) ps FROM images"
         " WHERE path NOT LIKE '%!%' GROUP BY sha256 HAVING count(*) > 1").fetchall()
     n = tot = 0
-    for _, ps in rows:
-        paths = ps.split("\n")
+    for _, paths in rows:
         try:
             keep, kst = paths[0], os.stat(paths[0])
         except OSError:
