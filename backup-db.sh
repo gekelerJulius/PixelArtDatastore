@@ -12,7 +12,21 @@
 #   systemctl --user stop pad-pipeline.scope
 #   createdb pad_restored
 #   pg_restore -d pad_restored -j 8 /media/juli/Extern/.../pad-<stamp>.dump
+#   .venv/bin/python -c 'from pad import pg
+#   with pg.engine("postgresql+psycopg://juli@/pad_restored").connect() as c:
+#       pg.create_all(c, vectors=False); pg.sync_sequences(c); c.commit()'
 #   # then repoint PAD_PG, or: dropdb pad && psql -c 'ALTER DATABASE pad_restored RENAME TO pad'
+#
+# That middle line is not optional and neither half of it is in the dump
+# (2026-09-20, restoring pad-20260919-0432). A dump carries the schema it was
+# taken under, so a `dash_*` matview whose columns have since changed comes
+# back stale with its old unique index - `idx_dash_facts` on (attr, value,
+# source) put a 2,864-byte value in a btree and failed the REFRESH, which is
+# what "errors ignored on restore: 2" was; `create_all`'s column guard drops
+# and rebuilds it. And COPY carries the ids but never advances the identity
+# sequences, so both landed at last_value=1 against max ids of 11.4M and 678k
+# and the first `INSERT ... RETURNING id` would have been a UniqueViolation -
+# the same bug as the ETL's (docs/measured/bookkeeping.md § 14dz), same fix.
 set -euo pipefail
 
 DB="${PAD_PG_DB:-pad}"
