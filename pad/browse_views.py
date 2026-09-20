@@ -304,6 +304,13 @@ def outlier_panel(id_):
 
 # everything at or above VETO is gone and the borderline is simply the top.
 COSINE = ("clip", "text")
+# `score` is the proposer's own number and only a proposing pass writes one
+# (`dupes.EDGE`); the bookkeeping origins - `veto`, `arrival`, `dedupe`,
+# `apply` - are written by `propose()` and the retirement paths with a `cos`
+# and nothing else. Formatting that NULL was a 500 on every one of those tabs,
+# and offering a "hash score" box that filters on it hid every row behind a
+# predicate no row in the origin can satisfy.
+SCORED = ("sha256", "phash", "dhash") + COSINE
 # What the judged-pair filter offers. "to review" is the default because this
 # is a queue: a pair already ruled on tells you nothing new until the ruling
 # changes.
@@ -341,7 +348,7 @@ def dupes_view(args):
     """
     from . import dupes as dupmod
 
-    by = q("SELECT method, count(*) FROM dupes GROUP BY 1 ORDER BY 2 DESC")
+    by = q("SELECT origin, count(*) FROM dupe_edges GROUP BY 1 ORDER BY 2 DESC")
     if not by:
         return shell("pad dupes", "/dupes", '<p class="hint">nothing recorded yet '
                      "&mdash; run <code>python -m pad dupes</code>.</p>")
@@ -354,41 +361,43 @@ def dupes_view(args):
     # -2 is "one side had no embedding", NULL is "not scored yet": neither is a
     # similarity, and both would sort to the same end of a ranking that is
     # entirely about similarity.
-    w, p = ["method=?", "cos IS NOT NULL", "cos > -2"], [method]
+    w, p = ["origin=?", "cos IS NOT NULL", "cos > -2"], [method]
     if cos:
         w.append("cos >= ?")
         p.append(float(cos))
-    if cut:
+    if cut and method in SCORED:
         w.append("score >= ?" if method in COSINE else "score <= ?")
         p.append(float(cut))
     if sheets == "no":
         # nonzero and non-null: 0 is "examined, not a sheet", -1 "suspected",
         # n "cut into n cells" - only the first is safe to keep here
-        w.append("NOT EXISTS (SELECT 1 FROM images i WHERE i.id IN (d.a, d.b)"
-                 " AND ifnull(i.sheet, 0) <> 0)")
+        w.append("NOT EXISTS (SELECT 1 FROM images i"
+                 " WHERE i.id IN (d.a_id, d.b_id) AND coalesce(i.sheet, 0) <> 0)")
     if seen != "all":
+        # by id on both sides now: a verdict outlives a retirement, which is
+        # what `path` was the workaround for (redesign § 1).
         w.append(("NOT " if seen == "todo" else "")
                  + "EXISTS (SELECT 1 FROM pair_verdicts v"
-                   "  JOIN images ia ON ia.path = v.a JOIN images ib ON ib.path = v.b"
-                   "  WHERE (ia.id = d.a AND ib.id = d.b)"
-                   "     OR (ia.id = d.b AND ib.id = d.a))")
+                   "  WHERE (v.a_id = d.a_id AND v.b_id = d.b_id)"
+                   "     OR (v.a_id = d.b_id AND v.b_id = d.a_id))")
     where = " AND ".join(w)
     # PAGE+1 rows instead of a count(*): the filtered count is the only thing on
-    # this page that has to touch all 20M rows of the method (57s for sheets=no,
-    # 7.6s for a cut), and it buys nothing a "next" link does not.
+    # this page that has to touch all 20M rows of the method, and it buys
+    # nothing a "next" link does not.
     n = dict(by).get(method, 0)
-    # the ORDER BY/LIMIT is its own subquery so that idx_dupes_cos drives it and
+    # the ORDER BY/LIMIT is its own subquery so that idx_dupe_rank drives it and
     # the sheet labels are 120 lookups. Joined flat, the planner led with `images`
     # and the first page went from 0.5s to 2.9s.
-    rows = q(f"SELECT d.a, d.b, d.score, d.cos, ifnull(ia.sheet, 0),"
-             f" ifnull(ib.sheet, 0), ia.path, ib.path"
-             f" FROM (SELECT a, b, score, cos FROM dupes d WHERE {where}"
-             f"  ORDER BY cos DESC, a LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
-             f" JOIN images ia ON ia.id = d.a JOIN images ib ON ib.id = d.b"
-             f" ORDER BY d.cos DESC, d.a", p)
+    rows = q(f"SELECT d.a_id, d.b_id, d.score, d.cos, coalesce(ia.sheet, 0),"
+             f" coalesce(ib.sheet, 0)"
+             f" FROM (SELECT a_id, b_id, score, cos FROM dupe_edges d WHERE {where}"
+             f"  ORDER BY cos DESC, a_id LIMIT {PAGE + 1} OFFSET {page * PAGE}) d"
+             f" JOIN images ia ON ia.id = d.a_id JOIN images ib ON ib.id = d.b_id"
+             f" ORDER BY d.cos DESC, d.a_id", p)
     more, rows = len(rows) > PAGE, rows[:PAGE]
-    verdicts = dupmod.judged(dbmod.connect(), [(r[6], r[7]) for r in rows])
-    fmt = (lambda s: f"{s:.4f}") if method in COSINE else (lambda s: f"{s:.0f} bits")
+    verdicts = dupmod.judged(dbmod.connect(), [(r[0], r[1]) for r in rows])
+    unit = (lambda s: f"{s:.4f}") if method in COSINE else (lambda s: f"{s:.0f} bits")
+    fmt = lambda s: unit(s) if s is not None else e(method)  # noqa: E731
     cells = "".join(
         f'<div class="cell pair"><div class="two">'
         f'<a href="/i/{a}" target="_blank"><img loading="lazy" src="/t/{a}"></a>'
@@ -400,12 +409,16 @@ def dupes_view(args):
         f'<span>{fmt(score)} &middot; #{a} vs #{b}'
         f'{" &middot; sheet" if (sa or sb) else ""}</span></div>'
         f'<div class="verdict">'
-        f"{dupe_buttons(a, b, verdicts.get(tuple(sorted((pa, pb)))))}"
+        f"{dupe_buttons(a, b, verdicts.get(tuple(sorted((a, b)))))}"
         f"{rej_button(b)}</div></div>"
-        for a, b, score, c, sa, sb, pa, pb in rows
+        for a, b, score, c, sa, sb in rows
         if a not in HIDDEN and b not in HIDDEN)
 
-    keep = {"method": [method], "judged": [seen], **({"cut": [cut]} if cut else {}),
+    scorebox = (f"""<label class="f"><span>{"min" if method in COSINE else "max"} hash score</span>
+  <input type="number" name="cut" step="1" style="width:7rem" value="{e(cut)}"
+         placeholder="none"></label>""" if method in SCORED else "")
+    keep = {"method": [method], "judged": [seen],
+            **({"cut": [cut]} if cut and method in SCORED else {}),
             **({"cos": [cos]} if cos else {}), **({"sheets": [sheets]} if sheets else {})}
     bar = f"""<form class="filters">
 {sel("method", [(r[0], f"{r[0]} ({r[1]:,})") for r in by], method, "matched by")}
@@ -413,9 +426,7 @@ def dupes_view(args):
 <label class="f"><span>min cosine</span>
   <input type="number" name="cos" step="0.001" min="0" max="1" style="width:7rem"
          value="{e(cos)}" placeholder="none"></label>
-<label class="f"><span>{"min" if method in COSINE else "max"} hash score</span>
-  <input type="number" name="cut" step="1" style="width:7rem" value="{e(cut)}"
-         placeholder="none"></label>
+{scorebox}
 <label title="a sheet's phash describes its grid, not its art, so two unrelated sheets land a few bits apart however tight the threshold is"><input type="checkbox" name="sheets" value="no" {"checked" if sheets == "no" else ""}> hide sheet pairs</label>
 <button class="btn">apply</button>
 {clear_btn("/dupes", args)}
@@ -464,7 +475,7 @@ def dupe_calibration():
         note = ("Not enough judged pairs yet to move anything: a precision over "
                 "a handful of pairs is noise. Keep going.")
     else:
-        n = db.execute("SELECT count(*) FROM dupes WHERE cos >= ?", (pick,)
+        n = db.execute("SELECT count(*) FROM dupe_edges WHERE cos >= ?", (pick,)
                        ).fetchone()[0]
         note = (f"The lowest cut-off still holding 0.95 precision is "
                 f"<b>{pick:.3f}</b>, against <b>{dupmod.VETO}</b> in force. "
@@ -481,14 +492,19 @@ def groups_view(args):
     only way to see that a cut was wrong."""
     page = int((args.get("p") or ["0"])[0])
     kind = (args.get("kind") or [""])[0]
-    w, p = ("kind = ?", [kind]) if kind else ("1", [])
-    n = q(f"SELECT count(*) FROM groups WHERE {w}", p)[0][0]
-    gs = q(f"SELECT id, kind, size FROM groups WHERE {w} ORDER BY id DESC"
+    w, p = ("g.kind = ?", [kind]) if kind else ("TRUE", [])
+    n = q(f"SELECT count(*) FROM groups g WHERE {w}", p)[0][0]
+    # `groups.size` was a stored count and is `membership`'s own count now:
+    # one place says how big a group is, and it cannot go stale.
+    gs = q(f"SELECT g.id, g.kind, (SELECT count(*) FROM membership m"
+           f"   WHERE m.group_id = g.id) AS size"
+           f" FROM groups g WHERE {w} ORDER BY g.id DESC"
            f" LIMIT 12 OFFSET {page * 12}", p)
     kinds = q("SELECT kind, count(*) FROM groups GROUP BY 1 ORDER BY 2 DESC")
     blocks = []
     for g in gs:
-        cells = q("SELECT id FROM images WHERE group_id = ? ORDER BY id LIMIT 24", (g["id"],))
+        cells = q("SELECT image_id FROM membership WHERE group_id = ?"
+                  " ORDER BY image_id LIMIT 24", (g["id"],))
         strip = "".join(f'<a href="/i/{c[0]}" target="_blank">'
                         f'<img loading="lazy" src="/t/{c[0]}"></a>' for c in cells)
         blocks.append(f'<div class="card wide"><h4>{e(g["kind"])} #{g["id"]} &middot; '
@@ -532,24 +548,22 @@ def avg_png(n=400, size=128):
 
 
 def similar(id_, k=13):
-    """Nearest neighbours in SigLIP2 space. A brute-force vec0 scan over 1.2M
-    vectors is ~14s idle and **280s measured with both pipeline lanes at full
-    tilt** (2026-09-09, id 155, 12 neighbours, http 200), so it is a separate
-    fetch the detail page makes on demand rather than part of rendering it.
+    """Nearest neighbours in SigLIP2 space, over the HNSW index.
 
-    `emb_image`, not `emb_naflex`: this view and `pad search --on` were the
-    whole consumer list for a second full-corpus encoder pass (~5.3h a pass,
-    re-run in full after every re-clean and re-split), and `pad search` already
-    defaulted to `emb_image`. The naflex stage is retired and its table is gone
-    since 2026-09-14 - 5.5 GB nothing read - so there is no second option left.
+    It was a brute-force vec0 scan - ~14s idle and **280s with both pipeline
+    lanes at full tilt** (2026-09-09) - which is why it is still a separate
+    fetch the detail page makes on demand. The index answers it approximately:
+    recall@16 0.9912 at 16.7ms p50 with `hnsw.ef_search = 400`, which db.py
+    sets on every connection (probes/hnsw_recall.py).
 
-    An ANN index is the fix if this page is ever wanted interactively, and it is
-    DDL, so it belongs in TODO entry 41's migration window rather than on its
-    own.
+    `state = 'live'` is what keeps a retired image out, now that a retirement
+    keeps its row and its vector instead of moving both to `emb_retired`.
     """
-    rows = q("SELECT image_id, distance FROM emb_image WHERE embedding MATCH"
-             " (SELECT embedding FROM emb_image WHERE image_id = ?) AND k = ?",
-             (id_, k))
+    rows = q("SELECT e.image_id, e.v <=> (SELECT v FROM emb_image WHERE image_id = ?)"
+             " AS distance FROM emb_image e JOIN images i ON i.id = e.image_id"
+             " WHERE i.state = 'live'"
+             " ORDER BY e.v <=> (SELECT v FROM emb_image WHERE image_id = ?)"
+             " LIMIT ?", (id_, id_, k))
     return "".join(
         f'<a href="/i/{r[0]}" target="_blank" title="cosine distance {r[1]:.3f}">'
         f'<img loading="lazy" src="/t/{r[0]}"></a>' for r in rows if r[0] != id_) \

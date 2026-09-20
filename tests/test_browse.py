@@ -182,3 +182,23 @@ def test_thumb_bounds(tmp_path):
     assert served(24, 12) == (168, 84)         # floored, 7x: the next factor up
     assert served(800, 400) == (384, 192)      # capped
     assert served(200, 200) == (200, 200)      # already inside: untouched
+
+
+def test_dupes_renders_an_origin_that_carries_no_score(monkeypatch):
+    """`veto`, `arrival`, `dedupe` and `apply` rows have a `cos` and no `score`.
+
+    Formatting that NULL was a 500 on every one of those tabs - which is four
+    of the six origins the store actually holds - and the "hash score" box
+    filtered on it, so setting it emptied a tab no row in it could satisfy.
+    """
+    con = scratch()
+    ids = [add(con, f"d{i}.png", source="s", width=16, height=16, n_colors=4,
+               state="live") for i in range(2)]
+    con.execute("INSERT INTO dupe_edges (a_id, b_id, origin, cos, at)"
+                " VALUES (?, ?, 'veto', 0.995, now())", tuple(ids))
+    con.commit()
+    monkeypatch.setattr(browse_views, "q",
+                        lambda sql, p=(): con.execute(sql, p).fetchall())
+    page = browse_views.dupes_view({"method": ["veto"], "judged": ["all"]})
+    assert "0.995000" in page                      # the cosine still renders
+    assert "hash score" not in page                # and the dead box is gone
