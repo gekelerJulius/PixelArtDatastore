@@ -25,7 +25,17 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-09-14)
+## Where this stands (2026-09-20)
+
+* **The corpus is 8,012,543 live and 1,842,691 retired** (2026-09-20), twelve
+  times the 689,529 the rules below were written against, and the source mix
+  moved with it: spriters 4.42M, pixilart 2.10M, reddit-authors 474k. Entries
+  74-77 are what that growth changed - sheets stop being cut (4.9M pending, 25
+  days), their 1,428,930 cells are retired, GIFs become keyframe sheets, and
+  the medium gate is armed to retire rather than only to skip (§ 14ea). The
+  owner's call the same day: the 1,921,959 live rows in v36's `tier='reject'`
+  **stay live** until a rule is certified on this population - they skip the
+  captioners and cost only disk.
 
 * **The suspects loop is parked at v36** (2026-09-14, § 14dc). Of the 663,428
   images it scored:
@@ -35,8 +45,8 @@ The split is a projection of the one ordering, not a second ranking.
   516,479 more were retired as v31's reject tier, and 40/40 of them were
   re-read as bad. Pushing the train tier to its 591,628 ceiling adds at most
   2%, so entry 46 waits behind entry 50, which gives the tier its first reader.
-* **The corpus is 689,529 live and 1,363,600 retired** (2026-09-14), the
-  first time the retired half is the larger one - v31's reject tier took
+* **On 2026-09-14 the corpus was 689,529 live and 1,363,600 retired**, the
+  first time the retired half was the larger one - v31's reject tier took
   516,294 with it and a reject takes its recolours (652,403 rows carry one).
   Since 2026-09-19 "retired" is `state <> 'live'` on the same row rather than a
   second table, so those ids are still the ids they always were.
@@ -100,6 +110,132 @@ booked pass):
   measured and nearly booked around a field nobody re-read (§ 14cp).
 
 # Runs without the card
+
+## 74. Sheets stay whole: delete the cut, keep the grid
+
+* **Status quo** - `split` has **4,902,856 rows pending at 137 rows/min: 25
+  days** of the vec lane, the most expensive pending set in the pipeline. What
+  it has bought is **1,428,930 cell rows, 17.8% of the live corpus**, each
+  paying a `clean`, an `embed-image`, two captioners, an `align` and an `attrs`
+  of its own - and each a fragment of an image the corpus already holds, since
+  `groups.run` keeps the parent by design (§ 14ea).
+* **Improvement** - the stage writes what it found and cuts nothing: `sheet` is
+  the number of cells *detected*, and the geometry goes to
+  `image_side.meta.grid = {rows, cols, cw, ch}`, so anything downstream can
+  still cut on demand and a person can still check the detector in `/cuts`.
+  Three things that only a whole sheet gives: the related parts are grouped by
+  construction rather than by a `groups` row, a generative model can learn the
+  sheet as a form, and a re-detection stops being a re-ingest. Yardstick: the
+  stage's standalone rate on 2,000 rows against today's 23.2 rows/s (measured
+  before the pass is booked, per the kill-gate rule), and **0 rows inserted
+  into `images`** by a full pass.
+* **Code ready** - partial: `groups.verdict` is exactly the split-free half and
+  already writes nothing; `tests/test_sheets.py` covers the detector. The
+  deletions (`groups.split`, `unsplit`, `SHEETS`, the `sheet` group kind,
+  `cmd_split`'s cutting flags) and the `meta.grid` write are not done. Keep
+  `SPLIT_READY`: `sheetness` still needs the vector, and geometry alone split
+  one artwork in twenty.
+* **Time** - ~2h, no card. The 25-day pass becomes hours.
+
+## 75. Unsplit the 1,428,930 cells, and take their bytes with them
+
+* **Status quo** - the cells of entry 74 are live rows beside their parents.
+  Their files are `sheets/` (2.9 GB) plus their share of `derived/`, and the
+  sampling weight they carry is a sprite counted twice. `pad purge` on today's
+  corpus is worth **42.8 GB** over all 1,842,691 retired rows - only 374,417 of
+  them still have a file - and non-live `derived/` is already down to 0.1 GB
+  (§ 14ea), so the cells are most of what a purge has left to reclaim.
+* **Improvement** - retire every row whose `image_side.meta` carries
+  `sheet_of`, reason `unsplit: parent is not a sheet` (already a
+  `purge.DETERMINISTIC` prefix), in 20k batches over the GIN index - **not**
+  `groups.unsplit` per parent (60k lookups) and **not** one commit per row.
+  Then two things that are easy to forget and both cost a wrong corpus:
+  `pad variants --group`, because a retired cell may be its family's elected
+  `groups.rep` and `attrs` runs once per family through it; then
+  `pad purge --tier deterministic --apply`. Yardstick: live count falls by
+  1,428,930 to ~6.58M, `df` read before and after, and
+  `pad restore --reason 'unsplit%'` inverts the whole pass.
+* **Code ready** - partial: `ingest.retire`, the reason string and the purge
+  tier all exist; the batched driver does not.
+* **Time** - ~2h wall, no card. Behind 74: retiring cells while the stage still
+  cuts new ones is a treadmill.
+
+## 76. Arm the medium gate to retire, on one deck of 110 cards
+
+* **Status quo** - `medium.GATE = 0.05` is a **skip, not a retirement**: an
+  image under it is held back from the captioners and stays live forever. The
+  one retirement it ever made is entry 59's - 16,439 rows on **104/104** gate
+  cards, lb 0.965 - and deliberately only over the population those cards were
+  drawn from (§ 14dp). Since then the corpus went 689,529 -> 8,012,543 live and
+  the source mix moved under it, so that bound now describes a twelfth of this
+  corpus. **36,471 live scored rows sit under the gate unanswered** (17,262
+  under 0.02); 3,925,794 rows are not scored at all yet, so the set grows as
+  `medium` catches up.
+* **The head is accurate enough, and that is measured, not assumed**
+  (`pad medium --fit`, 2026-09-20, 7,623 answers / 2,021 not pixel art):
+  P(pixel art) **AUC 0.9846** under family folds, and held out by whole source
+  it beats the zero-shot score everywhere - hf:opengameart 0.9782 (0.9770),
+  reddit:PixelArt 0.9611 (0.9211), itch 0.9191 (0.8000), reddit:IndieDev 0.9026
+  (0.8240), reddit:gamedevscreens 0.8935 (0.8417). So what stands between the
+  gate and a retirement is **not the model's accuracy**; it is that no bound
+  has been read on *this* population.
+* **Improvement** - make the gate standing instead of one-off:
+  `pad medium --gate-deck 110`, answer it, `pad medium --retire-gate --apply`,
+  and repeat per round rather than once per corpus. Yardstick: unchanged and
+  already coded - `retire_gate` refuses to fire below `suspects.BAR` (exact
+  two-sided 95% lower bound 0.95, so 72/72 clean or ~93 with one miss) and
+  retires only rows dealt-before, so a cohort that misses costs 110 cards and
+  nothing else. **Two looks before it is standing**, as entry 43 requires of any
+  rule that rejects without asking: the first clean cohort fires once, a second
+  fresh cohort arms it per round. If 0.05 misses, the fallback is 0.02 (17,262
+  rows) and another deck - not a retune of the head.
+* **The labels this needs, and it is the whole ask: 110 + 40 cards.** 110
+  `:gate` cards is the certification. The 40 `:random` cards the next
+  `pad medium --round` deals anyway are worth answering beside them, because
+  the labelled set is where the corpus no longer is: **spriters has 210 labels
+  against 4.42M live rows and pixilart has none against 2.10M** - together 81%
+  of the corpus and neither one big enough in the labels to be held out as a
+  source at all. The gate deck is uniform over what the gate holds back, which
+  is 17,012 spriters rows today, so one deck repairs the larger half of that
+  gap for free. The **kind** head is the weak one (balanced accuracy 0.713;
+  screenshot 52/112, vector 37/61, digital painting 86/152) and needs **no
+  cards for this**: nothing in the retirement reads the kind, only P(pixel
+  art). Those cards belong to entry 13.
+* **Code ready** - **yes, all of it**: `deal_gate`, `retire_gate`,
+  `_gated(before=)`, the `:gate` stratum and `/label?q=medium`.
+* **Time** - one labelling session (~150 cards), minutes of CPU. No card.
+
+## 77. A reject head trained on every retired row, not on 5k cards
+
+* **Status quo** - **1,921,959 live rows sit in v36's `tier='reject'`** and are
+  retired by nothing: they skip the captioners and cost only disk (the owner's
+  call, 2026-09-20 - they stay live until a rule is certified). Meanwhile
+  1,842,691 rows *are* retired and keep their vector under their own id since
+  the state-column redesign, and entry 75 adds ~1.43M more. The suspects head
+  that decides tiers was fit on ~11k hand cards; the retired half of the corpus
+  has never been a training set.
+* **Improvement** - two steps, in order, and the first is what the owner asked
+  for on 2026-09-20:
+  - **a few hundred uniform cards from v36's live reject tier**, to measure how
+    far the model's judgement is from the owner's *on today's corpus* - the
+    same shape as `:top`, read as a disagreement rate with an interval, not as
+    a certification.
+  - then a head fit on the retired rows as positives against the train tier as
+    negatives. **Restrict the positives to judgements** (`manual_review%`,
+    `reject_suspect%`, `medium:%`): `blank`, `too small`, `duplicate` and
+    `unsplit` are rules the head would simply relearn, and they are the
+    majority of the retired half. Yardstick, and it is the § 14u lesson: score
+    it **only** where the label did not come from the rule being scored - a
+    person's `/label` verdicts and a fresh uniform draw - never on
+    `reason LIKE 'reject_suspect%'`, which separates the classes by
+    construction. Before it retires anything it clears entry 43's bar twice.
+* **Code ready** - partial: `suspects.fit`, `write_tiers`, `retire_fires` and
+  the deck are the template and need a different label source, not new
+  machinery. `emb_retired` is gone as a separate table; the vectors are under
+  the rows' own ids.
+* **Time** - ~a day plus the cards. No card for the fit; the vectors are
+  stored. Behind 74-76: unsplitting 1.43M cells and re-cleaning 459k GIFs moves
+  the population any of this would be fit on.
 
 ## 73. The Postgres redesign: the three yardsticks that missed
 
@@ -541,14 +677,15 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 ## 56. Animation sequences: ordered frames out of sheets and GIFs (low priority)
 
 * **Status quo** - nothing records an animation as an ordered sequence.
-  `groups.split` writes 266,111 sheet cells in 59,322 sheets with `meta.cell
-  = [row, col]`, but it drops a cell whose bytes repeat an earlier one, so a
-  ping-pong idle loses its return frames and any held frame. Nothing marks
-  which rows are animations and which are tilesets. The 211,643 GIFs (2026-09-17; 72,760
-  when this was written) are one image each: `groups.frames` only counts their frames, and
-  neither the frames nor their `duration`s are stored. (The GIF count is
-  now 211,643 and what frame 0 costs the *index* is measured in § 14dv and
-  entry 66; this entry is the generative-sequence half only.)
+  `groups.split` wrote 1,428,930 cells with `meta.cell = [row, col]`, dropping
+  any cell whose bytes repeated an earlier one - so a ping-pong idle lost its
+  return frames and any held frame. Entry 74 stops the cutting and entry 75
+  retires those cells, which **helps this entry rather than hurting it**: the
+  order and the repeats are read off the whole sheet and its recorded grid,
+  where a cell row could only ever lose them. Nothing marks which rows are
+  animations and which are tilesets. The 459,069 live animated files are one
+  image each (18,977,937 frames, § 14ea); entry 66's montage indexes them but
+  stores no durations. This entry is the generative-sequence half only.
 * **Improvement** - training data for downstream animation generation, if it
   is ever wanted. A deterministic proposal:
   - a sheet row is a sequence when its cells share one size and consecutive
@@ -615,47 +752,52 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 
 # Needs the GPU
 
-## 66. Every stage reads a GIF's frame 0, and 48% of our bytes are the frames it skips
+## 66. Every stage reads a GIF's frame 0: the montage is specified, on measured keyframes
 
-* **Status quo** - 211,643 live GIFs, **478.8 GB, 48% of the corpus by byte**,
-  97.5% of them animated at a median 14 frames and a mean 54.4. Every stage
-  opens the path and never seeks, so ~11.2M frames are embedded, hashed,
-  captioned, tagged and tier-scored as whatever frame 0 happens to be. It is
-  not a representative frame: **53% of animated GIFs have a frame below 0.95
-  cosine from it, 21% below 0.80**, where two unrelated corpus images sit at
-  p50 0.6208 (§ 14dv). A caption reading "a knight standing" for a sword swing
-  is the visible half; the invisible half is a `variants` hash and an
-  `emb_image` vector that describe one twentieth of the file. Nothing even
-  records which rows are animations: `cmd_group` would write an `animation`
-  group and has never run - 0 rows - and cannot as written, because it filters
-  `group_id IS NULL` and that slot is already spent on copy/variant grouping.
-  **Done (2026-09-17): `images.n_frames` and the `frames` stage.** The rest of
-  this entry stands; the set is now nameable.
-* **Improvement** - three pieces, cheapest first, and the first is the
-  precondition for the rest:
-  - ~~a frame count on the row~~ - **done.** `images.n_frames`, filled by the
-    `frames` stage from `path` (never `clean_path`, which is frame 0). 0.26ms
-    a row including its pending query, ~19 min for the 4.5M backlog
-    (`probes/frame_rate.py`). `cmd_group`'s dead animation half was deleted
-    with it, so there is one answer to "is this an animation" and it is an
-    index seek.
-  - **caption and `attrs` from a contact sheet**, not frame 0: one montage of
-    k evenly-spaced frames per GIF, which is *one* image to the VLM and
-    therefore the same card cost as today. This is the piece that fixes the
-    caption, and `clean`/`derived` is where the montage would already live.
-  - **the embedding**, which is the open question. A better *single* frame is
-    ruled out: the medoid is worth +0.0172 mean cos against a ±0.005
-    equivalence band (§ 14dv), so 7.6 h of card buys 5.5% of the gap. What is
-    left is k vectors per GIF - honest, and it breaks the one-row-one-vector
-    assumption `dupes`, `outliers.isolation` and `suspects` are all built on.
-  Yardstick: a person reads 100 captions written from a montage against the
-  same 100 from frame 0, and prefers the montage on at least 0.80 lower bound.
-  Price nothing else until that clears - it is 100 cards and no migration.
-* **Code ready** - partial: the column and its stage are live,
-  `probes/gif_frame0.py` and `probes/gif_frames.py` are the measurement. The
-  montage builder and the caption path are not written.
-* **Time** - ~3 h for the montage and the 100-card deck. The embedding half is not ready to price. Supersedes the
-  indexing half of entry 56, which stays for the generative-sequence half.
+* **Status quo** - **459,069 live animated files, 18,977,937 frames** (median
+  11, max 54,028), and every stage opens the path without seeking, so all of it
+  is embedded, hashed, captioned, tagged and tier-scored as whatever frame 0
+  happens to be. That is not a representative frame: 53% of animated GIFs have
+  a frame below 0.95 cosine from it, 21% below 0.80, where two unrelated corpus
+  images sit at p50 0.6208 (§ 14dv). `images.n_frames` is filled, so the set is
+  nameable; nothing else about an animation is stored.
+* **Improvement** - **the montage, now fully specified** (§ 14ea,
+  `probes/gif_keyframes.py`, the owner 2026-09-20). A keyframe is a frame
+  differing from the *last kept* frame on at least `MIN_CHANGE = 0.01` of its
+  pixels - one test, which collapses exact repeats as its zero case. Floor 4
+  keyframes (under it the file stays the still it is today, 77.5% pass), cap 32
+  cells sampled evenly with first and last always in (24% are capped), montage
+  in reading order at `cols = ceil(sqrt(n))`. It goes **inside `clean`**, not in
+  a new stage: `clean` already decides "did the pixels change", already writes
+  lossless WebP with `exact=True`, and already points `clean_path` at what it
+  wrote - so there is no second decode, no new pending set and no new lane.
+  `sheet = n` and `meta.grid` are written with it so entry 74's stage never
+  re-examines the montage. Re-pending is
+  `UPDATE images SET clean_path=NULL WHERE n_frames>1 AND state='live'`, and
+  `clean`'s `rewrote` branch correctly drops the vector, the stats, the align
+  rows, the hashes and the dupe cosines - but **not the captions**, every one of
+  which describes frame 0, so `pad retire-captions` over those ids is part of
+  this entry and not an afterthought.
+  Yardstick, unchanged and still the gate: a person reads 100 captions written
+  from a montage against the same 100 from frame 0 and prefers the montage on a
+  0.80 lower bound. 100 cards, no migration, nothing else priced until it
+  clears. Two guards the probe found: coalesce each frame to RGBA or a montage
+  is disposal patches on transparent scraps, and cap the decode by frames *and*
+  pixels - the workers run under `RLIMIT_AS` and a 54,028-frame file is real.
+  A screen recording eating a whole montage needs no new rule: `medium` and the
+  suspects tier already gate it (§ 14ea).
+  The **embedding** half stays open and is not priced here: a better single
+  frame is ruled out (the medoid is +0.0172 mean cos against a +-0.005
+  equivalence band, § 14dv), and k vectors per GIF breaks the one-row-one-vector
+  assumption `dupes`, `outliers.isolation` and `suspects` are built on.
+* **Code ready** - partial: the column, `probes/gif_keyframes.py` (keyframe
+  selection, the even-spaced pick and the montage builder in the shape the
+  stage needs), `probes/gif_frame0.py` and `probes/gif_frames.py`. The `clean`
+  branch, the re-pend and the 100-card deck are not written.
+* **Time** - ~3h of work; **~12 h across the CPU pool** for the pass (684 ms a
+  GIF on one core, 87 h of one core) and ~2 h of card to re-embed. ~356,000
+  GIFs become sheets at ~17.6 cells each. Supersedes the indexing half of entry
+  56, which stays for the generative-sequence half.
 
 
 ## 17. Does a family member need its own merged caption?

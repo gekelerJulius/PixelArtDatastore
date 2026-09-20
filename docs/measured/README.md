@@ -89,6 +89,7 @@ re-embed and it moved 0.0004.
 | 14dh | Entry 52: DINOv3-S on unscaled pixels - LoRA ties frozen on every task (reject ±0.003 AUC), its own heads lose, frozen adds +0.0009 pixel-art AUC; not adopted |
 | 14dl | Entry 37's kill-gate: `emb_pixel_img` moves `GATE` 0.115 -> 0.105, puts the median recolour at 0.983 under `VETO` 0.99, and is equivalent on reject/pixel-art heads (±0.0017 AUC) |
 | 14dn | Entry 37: VETO re-read held out (§ 14dl ignored --heldout) - 0.9947 on proved pairs, 0.9969 on the band; at today's recolour share moved pairs clearing it fall 12.1% -> 1.1% |
+| 14eb | **The medium head at 7,623 answers: P(pixel art) AUC 0.9846 family-folded and beats zero-shot on every held-out source - but `spriters` has 210 labels against 4.42M rows and `pixilart` none against 2.10M, so the number is read on the corpus this project used to be** |
 
 ## Duplicates and families — [duplicates.md](duplicates.md)
 
@@ -179,6 +180,7 @@ re-embed and it moved 0.0004.
 | 14dc | **v31's reject tier is retired (v32 missed its second look by 0.00006): at the cut 4 of 10 lost keeps were real keepers on a second look, at 500k 10 of 11; card places count from the bottom so a retire does not move them; `_eligible` had let the holdout's keeps and unanswered cards through, and the apply still took 117 `rejectlike` keeps (112 restored from prerepair.db); 516,479 rows retired; the deck moves to the train cut, and v36's train tier is 578,456 of 663,428 (1.60% weighted, ub 2.63%), parked 13k under its ceiling** |
 | 14db | **The curve's train size is only a ceiling: at 46% the `:train` cards were 7/220 bad and the 40-50% share 11-15%; the pooled cards now set the tier, 331k (0/133, ub 0.027) against the curve's 533k** |
 | 14da | **Tier cuts as sizes on one isotonic P(bad \| rank) curve: non-uniform cards read the upper half a third too bad (0.71-0.77 vs 0.54), uniform cards put the reject tier at 428k and the train tier at 543k of 1.2M; rounds probe each rule's band at three sizes** |
+| 14ea | **Cutting sheets costs 25 days of the vec lane and 1.43M cell rows (17.8% of the corpus); a GIF's keyframes are a sheet nobody has, and `MIN_CHANGE` moves the montage by <= 0.9 cells over a fourfold range - the cap decides, not the threshold** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 

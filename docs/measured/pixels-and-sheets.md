@@ -1976,3 +1976,77 @@ The ceiling caps what more rounds can add at 13,172 images, 2.0%. v36's deck
 (510 cards, plus 40 re-asks) is dealt and unanswered, so resuming the loop means
 answering it (TODO 46). Nothing reads the tier yet (TODO 50), and nothing has
 checked which styles the 84,972 it leaves out take with them (TODO 48).
+
+## 14ea. Cutting sheets costs 25 days and 1.43M rows; a GIF's keyframes are a sheet we do not have, and the threshold that picks them barely matters (2026-09-20)
+
+Three questions asked together, because they are one decision: what a sprite
+sheet should be in this corpus. The corpus is **8,012,543 live and 1,842,691
+retired** as this is written, against the 689,529 of § 14dc six days earlier -
+so every share below is on a corpus twelve times the one the cutting rules were
+written for.
+
+**What cutting costs.** `split` has **4,902,856 rows pending at 137 rows/min -
+25 days of the vec lane**, the most expensive pending set in the pipeline. What
+it has bought is **1,428,930 cell rows**, 17.8% of the live corpus, each of
+which then pays a `clean`, an `embed-image`, two captioners, an `align` and an
+`attrs` of its own. The parent is kept by design (`groups.run`: "sixteen
+character portraits in a grid" is a true caption for it), so every one of those
+cells is a fragment of an image the corpus already holds - and the
+over-weighting that creates is the same sampling problem a recolour causes,
+without the recolour's second answer to the colour question.
+
+The owner's call (2026-09-20): **leave sheets whole**. The grid is still
+detected and recorded, so nothing downstream loses the ability to cut on
+demand; the related parts of a sheet are grouped by construction rather than by
+a `groups` row; and a generative model trained on this corpus can learn the
+sheet as a form, which it cannot learn from cells. `groups.verdict` is already
+the half of the stage that decides without writing.
+
+**What the cells' bytes are worth, and what a purge is worth on today's
+corpus.** `pad purge` dry run: of 1,842,691 retired rows only **374,417 still
+have a file at all - 42.2 GB** (deterministic tier) plus 0.6 GB (review tier);
+the rest are zip members or were purged in § 14ds. Derived files behind non-live
+rows are **1,952 files, 0.1 GB**: already clean. So on this corpus purging is
+worth ~43 GB, not the 174 GB of § 14ds, and the disk (3.0 TB of 3.6 TB used,
+`data/` 1.9 TB, `derived/` 155 GB, `sheets/` 2.9 GB) is live originals. The
+cells' own files are `sheets/` 2.9 GB plus their share of `derived/`.
+
+**GIFs: 459,069 live animated files, 18,977,937 frames, and every stage reads
+frame 0** (§ 14dv priced what that costs the index). Median 11 frames, max
+54,028. A keyframe here is a frame differing from the *last kept* frame on at
+least `MIN_CHANGE` of its pixels - one test, which collapses exact repeats as
+its zero case. `probes/gif_keyframes.py` on 200 uniform live animated rows,
+three thresholds each (492s, 2.46s a gif for all three):
+
+| `MIN_CHANGE` | p50 | p75 | p90 | >= 4 keyframes | capped at 32 | cells/gif |
+|---|---|---|---|---|---|---|
+| 0.005 | 9 | 36 | 91 | 80.5% | 27.0% | 18.0 |
+| 0.01  | 9 | 30 | 85 | 77.5% | 24.0% | 17.6 |
+| 0.02  | 8 | 25 | 81 | 73.0% | 21.5% | 17.1 |
+
+**The threshold is not where the value is, and that is a bound, not a
+shrug**: over a fourfold range the montage moves by **<= 0.9 cells (5%)** and
+the share of GIFs that become sheets at all by **<= 7.5 points**. The cap
+decides far more - 24% of GIFs hit 32 cells, and at p90 = 85 keyframes a capped
+montage summarises rather than represents. `MIN_CHANGE = 0.01` is taken as the
+middle of a range whose ends do not differ meaningfully, and is not tuned
+further. Floor 4 and cap 32 are the owner's (2026-09-20).
+
+Two things the montages showed that the percentiles did not. Coalescing is
+right - each cell is a full canvas, not a disposal patch, which was the one
+failure that would have produced 355k montages of transparent scraps quietly.
+And **a screen recording eats a whole montage**: id 3302367 is 172 frames of
+gameplay, 29 of them keyframes at 0.02, all near-identical. That needs no new
+detector - `medium` scores "is this pixel art" and the suspects tier gates the
+captioners, so a recording's montage inherits the skip its still already has.
+
+An earlier run of the same probe at cap 16 put 32.0% of GIFs over the cap and
+1,796 cells across 163 of 200 GIFs; the cap was raised to 32 on that number.
+
+At 77.5% of 459,069 GIFs and ~17.6 cells each, this is **~356,000 new sheets**
+for ~12 h across the CPU pool (684 ms a GIF single-core at one threshold, 87 h
+of one core) plus ~2 h of card to re-embed what re-cleans. The captions of
+those rows describe frame 0 and have to be retired with the pass
+(`pad retire-captions`), which `clean`'s rewrite branch does *not* do for
+itself - it drops the vector, the stats, the align rows and the hashes, and
+leaves the captions where they are.
