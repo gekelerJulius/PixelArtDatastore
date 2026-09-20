@@ -322,7 +322,8 @@ def pending(db):
     """Cards on live images with no medium answered yet."""
     return db.execute(
         "SELECT count(*) FROM image_facts f JOIN images i ON i.id = f.image_id"
-        " WHERE f.attr = ? AND i.human_medium IS NULL", (CARD,)).fetchone()[0]
+        " WHERE f.attr = ? AND i.human_medium IS NULL AND i.state = 'live'",
+        (CARD,)).fetchone()[0]
 
 
 def next_round(db):

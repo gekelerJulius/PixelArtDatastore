@@ -414,6 +414,11 @@ def label_queue(mode="subject", focus=None, stamp=None):
         ids = [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = 'medium:card' AND i.human_medium IS NULL"
+            # a card whose image has since been retired - by the gate, by a
+            # dupe, or by the person pressing reject on the card itself, which
+            # writes no `human_medium` - was dealt forever: 83 of one 210-card
+            # deck, rendering "0x0" because a retired row is unmeasured.
+            " AND i.state = 'live'"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
         if not ids:
             deal_round("medium")
