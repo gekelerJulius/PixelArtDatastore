@@ -1,36 +1,32 @@
 /* pad's own layer on top of pico.min.css.
  *
- * Pico supplies typography, forms, buttons, tables and the light/dark
+ * Pico supplies typography, forms, buttons, tables and the dark-theme
  * machinery; everything here is either a token feeding Pico or a component
  * Pico has no opinion about (the sprite grid, the dashboard cards, the
  * labelling deck).
  *
- * Themes: our tokens are declared per scheme on :root, and the --pico-*
- * mapping is declared on `body` rather than :root on purpose. Pico's own
- * theme rules are `:root:not([data-theme=light])`, which outranks anything we
- * could say on :root; a value set directly on body beats an inherited one
- * whatever its specificity, so this is the one place the mapping is safe.
+ * One theme, dark: this is a tool for looking at pixel art, and a second
+ * palette is a second set of contrasts to keep honest for no reader who
+ * wanted it. `head()` pins `data-theme=dark` so Pico serves its dark rules
+ * whatever the OS says.
+ *
+ * The --pico-* mapping is declared on `body` rather than :root on purpose.
+ * Pico's own theme rules are `:root:not([data-theme=light])`, which outranks
+ * anything we could say on :root; a value set directly on body beats an
+ * inherited one whatever its specificity, so this is the one place the
+ * mapping is safe.
+ *
+ * Every foreground token clears 4.5:1 on --bg, --panel and --panel2 (the
+ * worst is --bad on --panel2 at 5.14). A new one is checked the same way.
  */
 :root {
-  --bg:#14151a; --panel:#1c1e25; --panel2:#22242c; --line:#2a2d38;
-  --fg:#dde1e8; --dim:#8b90a0; --accent:#6aa9f5; --accent-ink:#0d1017;
-  --good:#6dd39a; --bad:#f0637a; --warn:#ffb454;
-  --chk1:#2c2f36; --chk2:#24262c; --shadow:0 1px 2px #0006;
-  --r:8px;
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    --bg:#f4f6f9; --panel:#fff; --panel2:#eef1f5; --line:#dde2ea;
-    --fg:#1b1e24; --dim:#5f6673; --accent:#1667d6; --accent-ink:#fff;
-    --good:#12894f; --bad:#c22b46; --warn:#a35c00;
-    --chk1:#e6eaf0; --chk2:#f6f8fa; --shadow:0 1px 2px #0000000f;
-  }
-}
-:root[data-theme="light"] {
-  --bg:#f4f6f9; --panel:#fff; --panel2:#eef1f5; --line:#dde2ea;
-  --fg:#1b1e24; --dim:#5f6673; --accent:#1667d6; --accent-ink:#fff;
-  --good:#12894f; --bad:#c22b46; --warn:#a35c00;
-  --chk1:#e6eaf0; --chk2:#f6f8fa; --shadow:0 1px 2px #0000000f;
+  --bg:#16171a; --panel:#1e2025; --panel2:#26282e; --line:#33363e;
+  --fg:#f0f1f3; --dim:#9aa0ab;
+  --accent:#d9a443; --accent-soft:#f0c46e; --accent-ink:#1a1408;
+  --good:#6fcb97; --bad:#f0707f; --warn:#e3a34b;
+  --brand-2:#4e5360; --brand-3:#7a8091; --brand-4:#c7ccd8;
+  --chk1:#2f3138; --chk2:#26282e; --shadow:0 1px 3px #00000095;
+  --r:9px;
 }
 
 html { font-size: 87.5%; }          /* 14px base: this is a dense data tool */
@@ -68,10 +64,20 @@ body {
   --pico-form-element-spacing-vertical: .38rem;
   --pico-form-element-spacing-horizontal: .6rem;
   --pico-block-spacing-vertical: .8rem;
-  background: var(--bg); color: var(--fg);
+  background-color: var(--bg);
+  /* the glow only, no crosshatch: `.cell` carries no background of its own,
+     so a repeating diagonal shows through every gutter of the sprite grid
+     and competes with the art the grid exists to show. */
+  background-image:
+    radial-gradient(720px 460px at 94% -80px,
+      color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%);
+  color: var(--fg);
 }
 main { padding: 0 14px 40px; }
-h3 { margin: 22px 0 8px; font-size: 1.1rem; }
+h3 { margin: 28px 0 12px; font-size: 1.15rem; font-weight: 700; letter-spacing: .015em; }
+h3::before { content:""; display:inline-block; width:11px; height:11px; margin-right:13px;
+             background:var(--accent); vertical-align:-2px;
+             clip-path:polygon(0 0, 100% 0, 100% 100%); opacity:.95; }
 h4 { margin: 0 0 8px; font-size: .85rem; color: var(--dim); font-weight: 600;
      letter-spacing: .03em; text-transform: uppercase; }
 p { margin-bottom: .6rem; }
@@ -84,9 +90,19 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
   align-items: center; padding: 7px 14px; background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
-.brand { font-weight: 700; letter-spacing: .06em; color: var(--fg);
-         text-decoration: none; flex: 0 0 auto; }
+
+.topbar::before { content:""; position: absolute; top: 0; left: 0; right: 0;
+                  height: 2px;
+                  background: linear-gradient(90deg, var(--accent),
+                    var(--accent-soft) 30%, transparent 62%); }
+.brand { display: inline-flex; align-items: center; gap: 11px;
+         font-weight: 700; letter-spacing: .04em; color: var(--fg);
+         text-decoration: none; flex: 0 0 auto; font-size: 1.06rem;
+         white-space: nowrap; }
 .brand:hover { text-decoration: none; }
+.brand-name { font-weight: 700; letter-spacing: .04em; }
+.brand-mark { width: 25px; height: 25px; flex: 0 0 auto;
+              filter: drop-shadow(0 1px 3px #000000a6); }
 /* nine views is more than fits a phone: the strip scrolls rather than
    collapsing behind a menu, so every view stays one swipe away and none of
    them is hidden behind knowing it exists. */
@@ -95,12 +111,18 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
 .tabs { display: flex; justify-content: flex-start; gap: 3px; flex: 1 1 auto;
         overflow-x: auto; scrollbar-width: none; margin: 0; padding: 0; }
 .tabs::-webkit-scrollbar { display: none; }
-.tabs a { flex: 0 0 auto; padding: 6px 11px; border-radius: 6px;
-          color: var(--dim); text-decoration: none; white-space: nowrap; }
-.tabs a:hover { background: var(--panel2); color: var(--fg);
-                text-decoration: none; }
-.tabs a.on { background: var(--accent); color: var(--accent-ink);
-             font-weight: 600; }
+.tabs a { flex: 0 0 auto; padding: 7px 12px; border-radius: 6px;
+          color: var(--dim); text-decoration: none; white-space: nowrap;
+          position: relative; }
+.tabs a:hover { background: var(--panel2); color: var(--fg); text-decoration: none; }
+.tabs a.on { background: color-mix(in srgb, var(--accent) 15%, transparent);
+             color: var(--fg); font-weight: 600; }
+.tabs a::after { content:""; position: absolute; left: 13px; right: 13px;
+                 bottom: 3px; height: 2px; border-radius: 2px;
+                 background: var(--accent);
+                 transform: scaleX(0); transform-origin: center;
+                 opacity: 0; transition: transform .18s ease, opacity .18s; }
+.tabs a.on::after { transform: scaleX(1); opacity: 1; }
 /* a scrolling strip with no scrollbar looks like a strip that ends. Below
    900px nine tabs always overflow, so the right edge fades unconditionally
    there and the swipe is discoverable - which is the whole point of the strip
@@ -313,17 +335,26 @@ button.icon, a.icon, .btn {
 /* ------------------------------------------------------- cards & tables */
 .cards { display: grid; gap: 12px; align-items: start;
          grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
-.card { background: var(--panel); border: 1px solid var(--line);
-        border-radius: var(--r); padding: 12px 14px; box-shadow: var(--shadow);
+.card { position: relative; background: var(--panel); border: 1px solid var(--line);
+        border-radius: var(--r); padding: 13px 15px; box-shadow: var(--shadow);
         min-width: 0; }
+.card::before { content:""; position: absolute; top: 0; left: 0; right: 0;
+                height: 2px; border-radius: var(--r) var(--r) 0 0;
+                background: linear-gradient(90deg, var(--accent),
+                  color-mix(in srgb, var(--accent) 55%, var(--accent-soft)) 30%,
+                  transparent 72%); }
 .card.wide { grid-column: 1 / -1; }
 .card.half { grid-column: span 1; }
 @media (min-width: 1000px) { .card.half { grid-column: span 1; } }
 .kpis { display: grid; gap: 10px; margin-top: 12px;
         grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
-.kpi { background: var(--panel); border: 1px solid var(--line);
-       border-radius: var(--r); padding: 10px 13px; }
-.kpi b { display: block; font-size: 1.45rem; font-weight: 600; line-height: 1.25; }
+.kpi { position: relative; background: var(--panel); border: 1px solid var(--line);
+       border-radius: var(--r); padding: 11px 14px; }
+.kpi::before { content:""; position: absolute; top: 14px; left: 0;
+               width: 2px; height: 20px; border-radius: 1px;
+               background: var(--accent); opacity: .9; }
+.kpi b { display: block; font-size: 1.5rem; font-weight: 700;
+         line-height: 1.25; letter-spacing: -.01em; }
 .kpi span { font-size: .72rem; color: var(--dim); }
 .note { color: var(--dim); font-size: .78rem; margin: 6px 0 0; }
 .hint { color: var(--dim); max-width: 64em; font-size: .88rem; }

@@ -41,7 +41,7 @@ HIDDEN = set()
 META_FIRST = ["title", "description", "caption_normalized", "tags", "category",
               "author", "score", "flair", "page", "sub", "created"]
 
-# Pico supplies the typography, forms, buttons and the light/dark machinery;
+# Pico supplies the typography, forms, buttons and the dark-theme machinery;
 # app.css is our layer on top of it (the sprite grid, the cards, the labelling
 # deck). Served from here rather than a CDN: Chart.js already degrades to blank
 # canvases offline, and a layout that does the same would make the tool
@@ -92,7 +92,7 @@ VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
 
 
 def nav(here="", args=None):
-    """The top bar: every view, the cache control and the theme switch.
+    """The top bar: every view and the cache control.
 
     One definition, so the views cannot drift - and nothing in this app is
     reachable only by knowing a url to type. The tabs scroll sideways on a
@@ -102,11 +102,18 @@ def nav(here="", args=None):
     tabs = "".join(f'<a href="{u}" class="{"on" if u == here else ""}"'
                    f'{" aria-current=\"page\"" if u == here else ""}>{e(n)}</a>'
                    for u, n in VIEWS)
-    return (f'<header class="topbar"><a class="brand" href="/">pad</a>'
+    mark = (
+        '<svg class="brand-mark" viewBox="0 0 24 24" width="25" height="25" '
+        'aria-hidden="true">'
+        '<path d="M3 12 L12 3 L12 12 Z" fill="var(--accent)"/>'
+        '<path d="M12 3 L21 12 L12 12 Z" fill="var(--brand-4)"/>'
+        '<path d="M21 12 L12 21 L12 12 Z" fill="var(--brand-3)"/>'
+        '<path d="M12 21 L3 12 L12 12 Z" fill="var(--brand-2)"/></svg>')
+    return (f'<header class="topbar">'
+            f'<a class="brand" href="/">{mark}'
+            '<span class="brand-name">pad</span></a>'
             f'<nav class="tabs">{tabs}</nav>'
-            f'<span class="tools">{refresh_btn(here, args)}'
-            '<button class="icon" id="theme" title="switch light / dark">'
-            '&#9680;</button></span></header>')
+            f'<span class="tools">{refresh_btn(here, args)}</span></header>')
 
 
 CHARTJS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
@@ -126,22 +133,24 @@ def touch():
 def head(title):
     """Everything before the top bar: stylesheets, theme, Chart.js.
 
-    The theme is applied from localStorage *before* the body paints. Read
-    after, it is a white flash on a tool that is used in the dark.
+    One theme, dark, pinned before the body paints: Pico's dark rules are
+    `:root:not([data-theme=light])` under a `prefers-color-scheme` query, so
+    an OS set to light would otherwise serve Pico's light palette under our
+    dark tokens. Set after the paint it is a white flash on a tool that is
+    used in the dark.
     """
     return (f"<title>{e(title)}</title>"
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<meta name="color-scheme" content="dark light">'
+            '<meta name="color-scheme" content="dark">'
             '<link rel="stylesheet" href="/static/pico.min.css">'
             '<link rel="stylesheet" href="/static/app.css">'
-            "<script>try{var t=localStorage.getItem('pad-theme');"
-            "if(t)document.documentElement.dataset.theme=t}catch(e){}</script>"
+            "<script>document.documentElement.dataset.theme='dark'</script>"
             f'<script src="{CHARTJS}"></script><script>if(window.Chart){{'
-            # the chart palette comes from the same tokens the page does, so
-            # the axes stay legible when the theme flips
+            # the chart axes read the same tokens the page does, so retuning
+            # the palette in app.css does not leave them behind
             "var c=getComputedStyle(document.documentElement);"
-            "Chart.defaults.color=c.getPropertyValue('--dim')||'#8b90a0';"
-            "Chart.defaults.borderColor=c.getPropertyValue('--line')||'#262932';"
+            "Chart.defaults.color=c.getPropertyValue('--dim')||'#9aa0ab';"
+            "Chart.defaults.borderColor=c.getPropertyValue('--line')||'#33363e';"
             "Chart.defaults.font.family='system-ui,sans-serif';"
             "Chart.defaults.plugins.tooltip.displayColors=false;}</script>")
 
@@ -172,9 +181,9 @@ def shell(title, here, body, args=None, cls=""):
             f'<div id="toast"></div>{SCRIPT}')
 
 
-# One delegated listener for the whole app: the reject buttons (the grid is 60
-# cells deep, so per-button handlers are 60 closures for one behaviour) and the
-# theme switch. Wrapped, because /label defines its own `toast` and `$`.
+# One delegated listener for the whole app: the reject buttons. The grid is 60
+# cells deep, so per-button handlers are 60 closures for one behaviour.
+# Wrapped, because /label defines its own `toast` and `$`.
 SCRIPT = """<script>
 (function () {
   const toast = m => { const t = document.getElementById('toast');
@@ -183,15 +192,6 @@ SCRIPT = """<script>
 
   const on = document.querySelector('.tabs a.on');
   if (on) on.scrollIntoView({inline: 'center', block: 'nearest'});
-
-  const theme = document.getElementById('theme');
-  if (theme) theme.addEventListener('click', () => {
-    const d = document.documentElement;
-    const now = d.dataset.theme ||
-      (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-    d.dataset.theme = now === 'dark' ? 'light' : 'dark';
-    try { localStorage.setItem('pad-theme', d.dataset.theme); } catch (e) {}
-  });
 
   document.addEventListener('click', e => {
     const b = e.target.closest('.rej');

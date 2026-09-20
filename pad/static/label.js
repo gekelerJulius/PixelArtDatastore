@@ -537,7 +537,7 @@ function slide(dx) {
   pane.style.transition = dx ? 'none' : 'transform .18s';
   pane.style.transform = dx ? 'translateX(' + dx + 'px) rotate(' + dx / 45 + 'deg)' : '';
   ghost.textContent = dx > 0 ? '✓' : '✕';
-  ghost.style.color = dx > 0 ? '#8ff0c0' : '#ffb3bb';
+  ghost.style.color = dx > 0 ? '#7ee0a8' : '#ff93a4';
   ghost.style.opacity = Math.min(1, Math.abs(dx) / 90);
 }
 

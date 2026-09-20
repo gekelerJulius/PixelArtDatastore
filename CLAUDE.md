@@ -171,7 +171,11 @@ because every stage commits per row or per small batch.
   behaviour - all six served by `browse.static()`, which is a membership test
   over six names because everything else this server hands out is named by the
   database. Colours go through the tokens at the top of `app.css`, never as
-  literals: both themes come from the same file.
+  literals. **One theme, dark**, pinned by `head()` before the body paints:
+  Pico's own dark rules are `:root:not([data-theme=light])` behind a
+  `prefers-color-scheme` query, so an OS set to light served Pico's light
+  palette *under* our dark tokens, and set after the paint it is a white flash
+  on a tool used in the dark. The light half is deleted, not disabled.
 * **Nothing in the browse modules is reachable only by typing a url.** Every query
   parameter a view branches on gets a control in its filter bar or a link that
   arrives with it set; `?st=` and `?fam=` were live filters nothing in the app

@@ -31,8 +31,13 @@ from .browse_review import cut_png, cut_queue
 #   1.2M and costs 2% of the read.
 # * results are cached per process behind `?refresh=1`, like scoring().
 
-PAL = ["#7ab7ff", "#ffb454", "#8fd47b", "#ff8fa3", "#c39bff", "#5ad0c4", "#e0d060",
-       "#ff9a76", "#9aa7ff", "#6fbf8f"]
+# Categorical, so the constraint is that any two are told apart side by side,
+# not that the set is pretty: these walk the hue circle from the gold accent
+# at min pairwise CIE76 dE 22.9, every swatch at 4.85:1 or better on --panel.
+# The all-warm set this replaced held three teals inside dE 9 of each other
+# and two pinks inside 5.2, and stacked series in /dash read as one band.
+PAL = ["#d9a443", "#6fb8d9", "#8fd06a", "#e0798f", "#9b7ae0", "#4fc9b0",
+       "#e6884a", "#8fa0e8", "#c9cf5a", "#d97fc4"]
 SAMPLE = pg.DASH_SAMPLE  # every 20th id: 62k rows, the shape of 1.2M
 
 _cid = iter(range(1, 10**6))
@@ -336,7 +341,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
     '<div class="scroll"><table class="tbl"><tr><th>stage</th><th>images pending</th><th></th></tr>' +
     d.map(s => `<tr><td>${{s[0]}}</td><td class="n">${{s[1].toLocaleString()}}</td>` +
       `<td width="60%"><div class="bar"><i style="width:${{100 * s[1] / max}}%;` +
-      `background:${{s[1] ? '#ffb454' : '#8fd47b'}}"></i></div></td></tr>`).join('') +
+      `background:${{s[1] ? '#d9a443' : '#67b88a'}}"></i></div></td></tr>`).join('') +
     '</table></div><p class="note">Priority order, cheapest first, exactly as ' +
     '<code>pad run</code> sees it: each row is a SQL query over the columns that ' +
     'stage writes, so a stage at zero has genuinely no work left. Bars are ' +
