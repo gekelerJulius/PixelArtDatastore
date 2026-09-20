@@ -96,25 +96,33 @@ the originals. Only a proved pixel-identical copy is ever retired
 
 ## Further reading
 
-* **[TODO.md](TODO.md)** — what to do next, best value per hour first, each
-  with the yardstick that decides it.
+* **[TODO.md](TODO.md)** — what to do next, best value per hour first: the
+  ranking, one line per entry. The entries themselves are one file each under
+  [todo/](todo/), with the yardstick that decides them, and finished ones keep
+  their number in `todo/done/`.
 * **[docs/architecture.md](docs/architecture.md)** — what depends on what: the
   data flow with its backward edges, the module graph, the storage shapes, the
   invariants, what each stage costs, and which half of propose-then-verify
   survived. Read before moving a stage.
-* **[docs/pipeline.md](docs/pipeline.md)** — every stage and the scheduling
-  details worth knowing.
+* **[docs/pipeline.md](docs/pipeline.md)** — the stage order, the lanes and
+  the scheduling details worth knowing; each stage's own page is one file
+  under [docs/pipeline/](docs/pipeline/).
 * **[docs/measured/](docs/measured/README.md)** — every number measured on this
-  corpus, filed by question, with the rules each wrong conclusion taught.
-  Read before trusting a model or a threshold.
+  corpus, with the rules each wrong conclusion taught. Read before trusting a
+  model or a threshold. Three levels: this map of topics, each topic's list of
+  its sections with a one-line claim apiece, and one file per measurement at
+  `docs/measured/<topic>/<§ id>-<slug>.md`, so a grep for an id lands on the
+  section and not in the middle of a thousand lines.
 * **[docs/model-research.md](docs/model-research.md)** — the model slots, the
-  command that scores a challenger in each, and every model looked at.
+  command that scores a challenger in each, and every model looked at
+  ([docs/model-research/](docs/model-research/)).
 * **[docs/dataset.md](docs/dataset.md)** — what a row, a side table and the
   ground-truth slices are, and how to query by content.
 * **[docs/sources.md](docs/sources.md)** — each scraper, its licence, and the
   anti-blocking setup.
 * **[docs/generation.md](docs/generation.md)** — the design for the generative
-  models this corpus is for. Nothing there is built.
+  models this corpus is for, a file per section under
+  [docs/generation/](docs/generation/). Nothing there is built.
 
 ## Common tasks
 

@@ -128,7 +128,10 @@ post-`fit` - so anything deciding that a path is safe to hand to
 inode (`pad purge --link`, 107.9 GB): no row moves, and `rsync -H` keeps it.
 The three passes together were **518 GB** of a 1.34 TB store.
 
-**Keep [TODO.md](TODO.md) current, best entry first.** It is the backlog and
+**Keep [TODO.md](TODO.md) current, best entry first.** It is the ranking and
+nothing else: each entry is its own file under `todo/`, and a finished one
+moves to `todo/done/` keeping its number, so editing an entry never touches
+another's words. It is the backlog and
 the record of what was already tried: finish something and delete its entry,
 learn something that changes an entry's worth and move it, rule something out
 and replace it with a measurement in `docs/measured/README.md`. "Best" is expected
@@ -188,6 +191,16 @@ because every stage commits per row or per small batch.
   view and the change reads as one that did not work. `app.css`, `label.js` and
   `pair.js` come off disk per request and need only a reload. It takes a second
   and every stage the server touches is read-only.
+* **One document is one topic, and a long one is a directory.**
+  `docs/measured/` is three levels - the topic map, each topic's list of its
+  sections with a one-line claim apiece, and one file per measurement at
+  `<topic>/<id>-<slug>.md` - and `pipeline.md`, `redesign.md`,
+  `generation.md` and `model-research.md` have the same shape: the parent
+  file is the index, its parts are files beside it. Citations name the parent
+  and the section (`docs/measured/embedder.md § 14ee`), so the parent keeps
+  listing every id it owns. Same reason as the TODO split: a grep for an id
+  lands on a short file, and two of us can write up different measurements
+  without either losing the other's words.
 * **A probe whose number is quoted lives in `probes/`; everything else is
   `scratchpad/`, which is untracked.** `docs/measured/` cites the script that
   produced each figure, so those scripts are the evidence and cannot sit in a
