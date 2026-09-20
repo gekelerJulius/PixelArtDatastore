@@ -1,4 +1,10 @@
-"""The anti-aliasing score, on images built here rather than drawn from the store."""
+"""The per-pixel `measure` stage: the two hand-written attribute detectors
+(`aa` and `dither`) and what `pixels._job` writes when a file cannot be
+decoded.
+
+`pad/pixels.py` runs both detectors off one decode, so these tests are one
+file. (Consolidated from `test_aa.py` and `test_dither.py`, which each held a
+copy of the same failed-decode test.)"""
 import numpy as np
 from PIL import Image
 
@@ -42,11 +48,31 @@ def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
     assert aa.score(p) < 0.01
 
 
+def test_a_near_checkerboard_scores_and_a_flat_fill_does_not(tmp_path):
+    y, x = np.mgrid[:64, :64]
+    two = np.where(((x + y) % 2)[..., None], [40, 60, 90], [70, 90, 120])
+    assert dither.score(_png(tmp_path, two, "d.png")) > 0.9
+    assert dither.score(_png(tmp_path, np.full((64, 64, 3), 128), "f.png")) == 0.0
+
+
+def test_a_far_checkerboard_is_a_tiled_floor_and_not_dithering():
+    """NEAR is the whole feature: dithering is two colours the eye averages."""
+    y, x = np.mgrid[:64, :64]
+    far = np.where(((x + y) % 2)[..., None], [0, 0, 0], [255, 255, 255])
+    assert np.abs(far[0, 0] - far[0, 1]).sum() > dither.NEAR
+
+
 def test_a_failed_decode_leaves_the_pending_set(tmp_path):
     """The merged `measure` stage writes a row for a file it cannot open, or
-    the image is pending forever and starves every cheaper stage."""
+    the image is pending forever and starves every cheaper stage.
+
+    `stats` and `pixels` are one `measure` stage now (redesign § 8), so a job
+    carries outliers' columns too - and a failure has to be all-FAILED/NULL
+    across every one of them, never an exception.
+    """
     got = pixels._job((7, str(tmp_path / "nope.png")))
     assert got[:3] == (7, dither.FAILED, aa.FAILED)
     assert all(v is None for v in got[3:-1])   # every outliers column
     assert isinstance(got[-1], Exception)      # ...and what went wrong
-    assert aa.FAILED < 0        # and sorts below every real answer
+    # both detector constants sort below every real answer
+    assert aa.FAILED < 0 and dither.FAILED < 0

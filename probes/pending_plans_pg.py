@@ -14,7 +14,11 @@ import sqlalchemy as sa
 
 from pad import pg
 
-GATE, PASS = 0.5, ["train"]        # medium.GATE, suspects.PASS at the time of writing
+# the live constants, not a copy: pending()'s gate is (medium.GATE, suspects.PASS)
+# and a stale literal here measures a predicate the pipeline does not run.
+from pad import medium, suspects
+
+GATE = (medium.GATE, suspects.PASS)
 
 bad = []
 with pg.engine().connect() as c:
@@ -22,9 +26,9 @@ with pg.engine().connect() as c:
         where = pg.pending(stage, gate=GATE)
         sql = f"SELECT id FROM images WHERE {where} LIMIT 64"
         plan = "\n".join(r[0] for r in c.execute(
-            sa.text("EXPLAIN (ANALYZE, BUFFERS) " + sql), {"pass": PASS}))
+            sa.text("EXPLAIN (ANALYZE, BUFFERS) " + sql)))
         t = time.monotonic()
-        n = len(c.execute(sa.text(sql), {"pass": PASS}).fetchall())
+        n = len(c.execute(sa.text(sql)).fetchall())
         dt = time.monotonic() - t
         scan = "Seq Scan on images" in plan
         flag = "  SEQ SCAN" if scan else ("  SLOW" if dt > 0.1 else "")

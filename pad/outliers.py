@@ -66,7 +66,7 @@ AXES = {
     "dom_share":    ("s.dom_share", 0, "share of the single most common colour",
                      "no dominant colour: busy, photographic images",
                      "mostly one background with a speck of art"),
-    "aspect":       ("1.0 * i.width / i.height", 1, "width/height",
+    "aspect":       ("1.0 * i.width / NULLIF(i.height, 0)", 1, "width/height",
                      "tall strips: character sheets, vertical banners",
                      "wide strips: palette bars, horizontal banners, film strips"),
     "area":         ("1.0 * i.width * i.height", 1, "pixel count of the stored file",
@@ -82,7 +82,7 @@ AXES = {
     "alpha_ratio":  ("i.alpha_ratio", 0, "fraction of fully transparent pixels",
                      "fully opaque images (the norm)",
                      "a speck of art on a huge empty canvas"),
-    "bytes_px":     ("1.0 * i.bytes / (i.width * i.height)", 1, "file bytes per pixel",
+    "bytes_px":     ("1.0 * i.bytes / NULLIF(i.width * i.height, 0)", 1, "file bytes per pixel",
                      "hard-recompressed files: expect artefacts",
                      "uncompressed or noisy files, often not pixel art"),
     "emb_iso":      ("s.emb_iso", 0, "1 - mean cosine to its 8 nearest neighbours in "
@@ -276,7 +276,7 @@ def robust(db):
     """{axis: (median, scale) or None} over every image with stats. A few new
     rows z-scored among themselves would sit at their own median, so a stage
     scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
-    _, x, _, names = _matrix(db, "1")
+    _, x, _, names = _matrix(db, "true")   # not "1": Postgres wants a boolean
     return {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j]) for j, k in enumerate(names)}
 
 

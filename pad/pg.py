@@ -625,6 +625,28 @@ def create_all(conn, vectors=True):
             conn.execute(sa.text(stmt))
 
 
+def sync_sequences(conn):
+    """Point every identity sequence past the largest id in its table.
+
+    A COPY that carries its own ids - which the ETL does, because an id is
+    forever (§ 1) - never advances the sequence behind it. `images_id_seq` sat
+    at 559 against a max id of 11,361,925 and `groups_id_seq` at 1,426 against
+    678,096, so the first `INSERT ... RETURNING id` after the cutover raised a
+    UniqueViolation instead of writing a row (`variants.attach`, found by
+    probes/lane_rates.py). Idempotent, and cheap: two sequences, one max()
+    apiece over a primary key.
+    """
+    for seq, table, col in conn.execute(sa.text(
+            "SELECT s.relname, t.relname, a.attname FROM pg_class s"
+            " JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass"
+            " JOIN pg_class t ON t.oid = d.refobjid"
+            " JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid"
+            " WHERE s.relkind = 'S'")).fetchall():
+        conn.execute(sa.text(
+            f'SELECT setval(\'{seq}\', greatest((SELECT coalesce(max("{col}"), 0)'
+            f' FROM "{table}"), 1))'))
+
+
 def refresh_matviews(conn):
     for name in MATVIEWS:
         conn.execute(sa.text(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {name}"))

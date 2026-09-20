@@ -507,6 +507,11 @@ def run(stage="core", url=pg.URL, sqlite_path=None, log=print):
             ids = core(conn, src, log)
         if stage in ("vectors", "all"):
             vectors(conn, src, ids, log)
+        if stage in ("core", "vectors", "all"):
+            # after the COPY, never before it: the ids it carries are what the
+            # sequences have to clear.
+            pg.sync_sequences(conn)
+            conn.commit()
         if stage in ("verify", "all"):
             return verify(conn, src, log=log)
     return []

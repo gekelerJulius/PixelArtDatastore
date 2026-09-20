@@ -101,46 +101,42 @@ booked pass):
 
 # Runs without the card
 
-## 73. The Postgres redesign: re-measure against its own yardsticks
+## 73. The Postgres redesign: the three yardsticks that missed
 
-* **Status quo** - the window is closed (`docs/redesign.md`, 2026-09-19). The
-  store is PostgreSQL 17 + pgvector, every module reads it, and § 8's stage
-  changes landed with it: 17 stages are 15, `frames` is one getattr inside
-  `features.extract`, `stats`+`pixels` are `measure`, and `attrs`' facet half
-  is deleted. `rejects`, `emb_retired`, `dupes`, `attributes` and
-  `image_probes` are gone as tables. What has **not** been re-measured is the
-  thing the window was spent on: § 14dw's pending probes, § 14dx's viewer
-  costs, and `probes/lane_rates.py` per stage. One number is in
-  (`probes/hnsw_recall.py`: recall@16 0.9912 at 16.7ms p50, against the gate
-  of 0.98 and 100ms); the rest are unread. Two more are taken but not clean:
-  `dupes.last()` as an ORDER BY costs **1.66s** a stage call where the pending
-  count it decorates is 0.06s, and wants a re-measure on a quiet box before it
-  is treated as the number. The dashboard's 12.6s/14.5s is **answered**
-  (2026-09-19): the four `dash_*` materialized views had **no refresher at
-  all** - `pg.refresh_matviews` had no caller - so they were empty from
-  creation and every panel behind them drew a blank chart. `pad dashviews`
-  plus a `run-all.sh` job refreshes them hourly, three more views (`dash_tags`,
-  `dash_meta`, `dash_palette`) took the clouds' 8.5s of per-load scanning, and
-  the page is **6.8s** warm. `pending_counts()` then took the next cut and is
-  fifteen counts on fifteen connections rather than one: it is `max` of them
-  now and not `sum`, so the page is **3.8s** warm. The gate is still 1s, and
-  what holds the floor is no longer the fan-out - it is `attrs`' own pending
-  query at **2.08s**, which the whole parallel set now waits on, beside
-  `dash_rows` at 2.7s. § 14dw's index work is the next thing that moves either.
-* **Improvement** - the yardsticks as `docs/redesign.md` states them: § 14dw's
-  table under **0.1s** a probe with no `Seq Scan on images`
-  (`probes/pending_plans_pg.py`), § 14dx's under **0.5s**
-  (`probes/browse_cost.py`, which could not be ported before day 3 because it
-  calls the view functions), a cold dashboard under **1s**, the merged
-  `measure` stage at or above **1.08x** the pair it replaces, and
-  `probes/lane_rates.py` unchanged or better on every stage. A row that misses
-  is a plan to read, not a number to accept.
-* **Code ready** - `probes/pending_plans_pg.py` exists and runs;
-  `probes/browse_cost.py` and `probes/lane_rates.py` need porting, which is an
-  hour each now that the view functions are Postgres. `pad etl --stage verify`
-  still answers the row-count half.
-* **Time** - half a day, no card except `lane_rates`' one chunk per stage.
-
+* **Status quo** - the re-measure is **done** (`docs/measured/bookkeeping.md`
+  § 14dz, 2026-09-19): five yardsticks, **two pass, three miss**, and running
+  the probes is what found two bugs the offline suite cannot see. The pending
+  probes' clock passes everywhere (0.1ms-39.1ms against a 100ms gate, where
+  SQLite was 3.2-8.3s) but the **plan fails on the three gated stages** -
+  `idx_pend_caption_florence2`, `_wd_tagger` and `attrs` cover the stage's own
+  predicate and nothing in `pg.GATE`, so the planner takes four parallel
+  workers over `images`: 25,895 buffers for 64 rows. The viewer is under 0.5s
+  on everything except `?q=knight` (**12.05s**, the documented LIKE scan over
+  `captions`/`image_facts`/`meta->>`) and `scoring()` (**66.2s** once per
+  process, 4,969,547 rows x 20 axes, and the first hit on `/outliers` *and*
+  every detail page). `/similar` is **0.03s** against 14s idle and 280s loaded.
+  The dashboard is 3.8s warm against a 1s gate, held up by `dash_rows` 2.78s
+  and `pending_counts` 2.79s. The merged `measure` is 50.8 rows/s against the
+  pair's 48.0, **1.06x against a 1.08x gate**, on a baseline measured on
+  another store and a corpus twelve times smaller - a miss that cannot be
+  settled without the code the merge deleted. Two bugs fixed on the way: five
+  view functions raised rather than rendering (`scoring`, `similar`,
+  `dupes_view`, `groups_view`, `dupe_calibration`), so the entire review half
+  of the viewer had been a 500 since the cutover, and the ETL's COPY never
+  advanced the identity sequences, so the first `INSERT ... RETURNING id`
+  after it died on `groups_pkey` - `pg.sync_sequences` now runs after the
+  vectors stage.
+* **Improvement** - the three that missed, cheapest first. One partial index
+  per gated stage over `(pending predicate AND gate)`, yardstick: no
+  `Seq Scan on images` in `probes/pending_plans_pg.py` and the buffer count
+  under 1,000. A GIN trigram index for `?q=`, yardstick: under 0.5s. Then
+  `scoring()`, which wants a sample or a materialized view rather than 20 axes
+  over five million rows, yardstick: under 1s on first hit. `dash_rows` and
+  `pending_counts` fall out of the first of those.
+* **Code ready** - all three are DDL plus an Alembic revision; the probes that
+  score them all exist and run (`probes/pending_plans_pg.py`,
+  `probes/browse_cost.py`, `probes/lane_rates.py`).
+* **Time** - half a day, no card.
 
 ## 50. The train tier has no reader
 
