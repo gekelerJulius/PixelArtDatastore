@@ -177,6 +177,38 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # sprite was generated *from* rather than a description of the result.
         stem = [re.sub(r"_(\d+|[a-z])$", "", os.path.basename(p)[:-4]) for p in paths]
         return None, paths, [s.replace("-", " ").replace("_", " ") for s in stem], lab, lab
+    if source == "variants":
+        # The label-free embedder set: `variants.py` already proved which live
+        # images are copies/recolours/frames of each other, so the group id IS
+        # the class and nothing needs labelling. 95k families of size >= 2 on
+        # human art, against 143 in the only class-labelled human set left
+        # after the generated sources were retired - and it is the retrieval
+        # question the corpus actually asks (find me the rest of this sheet),
+        # not a taxonomy someone wrote down.
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path, i.path) p, m.group_id g"
+            " FROM membership m JOIN images i ON i.id = m.image_id"
+            " JOIN groups g ON g.id = m.group_id"
+            " WHERE i.state='live' AND i.clean_path IS NOT NULL"
+            " AND g.kind IN ('variant','copy','animation')"
+            " AND m.group_id IN (SELECT m2.group_id FROM membership m2"
+            "  JOIN images i2 ON i2.id=m2.image_id WHERE i2.state='live'"
+            "  AND i2.clean_path IS NOT NULL"
+            "  GROUP BY m2.group_id HAVING count(*) BETWEEN 2 AND 8)"
+            " ORDER BY md5(m.group_id::text), i.id").fetchall()
+        # whole families, in that fixed shuffled order: a truncated family
+        # leaves a singleton whose only correct neighbour is not in the set,
+        # and retrieval() would score it as a miss the embedder cannot win.
+        out, seen = [], None
+        for r in rows:
+            if len(out) >= n and r["g"] != seen:
+                break
+            out.append(r)
+            seen = r["g"]
+        lab = np.array([str(r["g"]) for r in out])
+        # no ground-truth captions: an embedder set only, like the directory one
+        return ([r["id"] for r in out], [r["p"] for r in out],
+                [""] * len(out), lab, lab)
     if source == "opus":
         # The hand-labelled set: 826 subjects written by looking at the image,
         # 40 per source over the 14 sources with >200 images, then a second
@@ -193,7 +225,13 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         rows = db.execute(
             "SELECT i.id, COALESCE(i.clean_path,i.path) p, c.text, i.source"
             " FROM images i JOIN captions c ON c.image_id=i.id"
-            " AND c.model IN ('gt-opus','gt-human') ORDER BY i.id").fetchall()
+            " AND c.model IN ('gt-opus','gt-human')"
+            # live only, and this is not cosmetic: 160 of the 777 hand-labelled
+            # subjects sit on the generated sources retired on 2026-09-20 and
+            # more on purged sheet cells, so without it 73 of a 300-row draw
+            # were paths that no longer exist - and a captioner scored on a
+            # hole is scored on nothing.
+            " WHERE i.state='live' ORDER BY i.id").fetchall()
         rng = np.random.default_rng(0)
         rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
         lab = np.array([r["source"] for r in rows])
@@ -211,7 +249,8 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
             " COALESCE(s.meta->>'gt_class', s.meta->>'family', '?') cls"
             " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
             " JOIN captions c ON c.image_id=i.id"
-            " AND c.model='dataset' WHERE i.source LIKE ? ORDER BY i.id",
+            " AND c.model='dataset' WHERE i.source LIKE ?"
+            " AND i.state='live' ORDER BY i.id",
             (source[3:] or "%",)).fetchall()
         rng = np.random.default_rng(0)
         rows = [rows[i] for i in rng.permutation(len(rows))[:n]]

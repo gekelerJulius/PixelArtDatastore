@@ -713,11 +713,18 @@ def add_bench(p):
     p.add_argument("kind", choices=["embed", "caption"])
     p.add_argument("models", help="comma-separated model names")
     p.add_argument("-n", type=int, default=500)
-    p.add_argument("--set", dest="evalset", default="pixelgpt",
-                   help="'gt' (every image with a ground-truth caption,"
+    p.add_argument("--set", dest="evalset", default=None,
+                   help="default: 'opus' for caption, 'variants' for embed."
+                        " 'variants' (live human-art copy/recolour/animation"
+                        " families, the group id as the class - no labelling,"
+                        " and the only big human-art retrieval set),"
+                        " 'gt' (every image with a ground-truth caption,"
                         " 'gt:<source>' for one of them),"
-                        " 'opus' (868 hand-labelled subjects, the only set"
-                        " labelled in a captioner's own vocabulary),"
+                        " 'opus' (the default: hand-labelled subjects, the"
+                        " only set labelled in a captioner's own vocabulary,"
+                        " and the only one that is human art - the generated"
+                        " sources below are retired and score a benchmark,"
+                        " not the corpus),"
                         " 'pixelgpt', 'lpc', or a directory whose subdirs are"
                         " classes")
     p.add_argument("--by-source", action="store_true",
@@ -735,6 +742,10 @@ def cmd_bench(db, args):
     """Score embedders/captioners on labelled sprites."""
     from . import bench
 
+    # the two kinds need different sets and there is one --set: a captioner is
+    # judged on the hand-written subjects, an embedder on the proved variant
+    # families. `pixelgpt`/`lpc` still work and now score retired rows.
+    args.evalset = args.evalset or ("variants" if args.kind == "embed" else "opus")
     if args.by_source:
         cols = "".join(f"{m:>12}{'cov':>7}" for m in args.models.split(","))
         print(f"{'source':24}{'n':>5}{cols}")

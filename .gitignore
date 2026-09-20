@@ -185,3 +185,6 @@ probes/depshift-*.npy
 
 # run-all.sh/gpu-job.sh write here; *.log above misses gpu-time.txt and friends
 /logs/
+
+# arXiv PDFs read while planning entry 78; 40 MB, and the entry cites the ids
+papers/
