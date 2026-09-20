@@ -33,8 +33,7 @@ flowchart TD
 
     EMBI --> SPLIT[4 split<br/>groups.sheetness]
     CP   --> SPLIT
-    SPLIT --> SH[["images.sheet<br/>meta.sheet_of<br/>group_id -> groups"]]
-    SPLIT ==new image rows==> IMG
+    SPLIT --> SH[["images.sheet<br/>meta.grid"]]
 
     EMBI --> MED[6 medium] --> PRB[(image_probes<br/>medium:pixel, medium:kind)]
     MED --> ST
@@ -183,9 +182,9 @@ Six encodings of overlapping relations:
 |---|---|---|
 | `images.pix_sha` / `shape_sha` equality | copy / recolour | yes — an equivalence relation, so families are a `GROUP BY` |
 | `groups(kind, size, rep)` + `images.variant_id` | copy, variant | yes, derived from the above |
-| `groups(kind)` + `images.group_id` | sheet, animation | mixed: sheets from geometry, animations from a cosine band |
-| `images.sheet` (NULL / 0 / −1 / n) | sheet role | geometry + `groups.sheetness` |
-| `meta.$.sheet_of` (JSON, with an expression index) | cell → parent | the parent link, in a blob |
+| `groups(kind)` + `images.group_id` | animation | from a cosine band. `sheet` groups ended with the cut (entry 74) |
+| `images.sheet` (NULL / 0 / −1 / n) + `meta.grid` | sheet role and its grid | geometry + `groups.sheetness`; nothing is cut |
+| `meta.sheet_of` (JSONB, GIN) | cell → parent, on the retired cells only | the parent link, in a blob |
 | `dupes(a, b, method, score, cos)` | near-duplicate | no — § 13: the cosine cannot tell a copy from a recolour from a frame, all at p50 0.98980 |
 | `dupe_edges(path, keeper, relation, cos)` — **keyed by path** | suspected duplicate: every 2026-08-31 retirement, plus the live pairs at the veto | no — a suspicion every runner works last (`dupes.last`), until today's cosine or a person clears it |
 | `pair_verdicts(a, b, kind)` — **keyed by path** | human verdict | the ground truth for the above |

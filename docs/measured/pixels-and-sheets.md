@@ -2050,3 +2050,14 @@ those rows describe frame 0 and have to be retired with the pass
 (`pad retire-captions`), which `clean`'s rewrite branch does *not* do for
 itself - it drops the vector, the stats, the align rows and the hashes, and
 leaves the captions where they are.
+
+**Done, and the rate went up rather than down** (2026-09-20). `groups.split`,
+`unsplit` and the `sheet` group kind are deleted; `groups.record_grid` writes
+`images.sheet` = cells detected and `image_side.meta.grid = {rows, cols, cw,
+ch}`. `probes/split_rate.py` over 2,000 live embedded rows: **32.8 rows/s**
+against the 23.2 the cutting stage ran at (pipeline.py `_split`), and **0 rows
+inserted into `images`** - the two halves of entry 74's yardstick. The 4.2 s
+ordering select is now the stage's own cost, so the chunk size there is worth
+re-measuring before it is trusted again. A redo over 50 rows still holding
+`sheet > 0` returned all 50 as sheets with their grids written, which is the
+check that the detector itself did not move.

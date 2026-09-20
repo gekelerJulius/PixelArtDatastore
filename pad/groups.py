@@ -5,9 +5,7 @@ Three different mechanisms, because they are three different relationships:
 frames come from the file container, sheet cells from image geometry, and
 variants from embedding similarity below the duplicate threshold.
 """
-import hashlib
 import json
-import os
 import sqlite3
 
 import numpy as np
@@ -350,104 +348,59 @@ def sheetness(db, id_):
     return float((v @ pos.T).max() - (v @ neg.T).max())
 
 
-SHEETS = str(_db.STORE / "sheets")   # absolute: `db` is shadowed by the arg below
+def record_grid(db, id_, grid):
+    """Write what the detector found: `images.sheet` = cells, and the geometry
+    in `image_side.meta.grid` so anything downstream can cut on demand.
 
-
-def split(db, row, a, grid, root=SHEETS):
-    """Cut a detected sheet into its cells and ingest each as its own image.
-
-    The cells become ordinary images rows — they clean, embed and caption like
-    anything else — tied together by a `sheet` group and carrying the parent's
-    metadata, because the artist's title describes all of them and the merge in
-    attrs.py trusts it above every model.
-
-    Blank and repeated cells are dropped before they are written: a tileset is
-    mostly empty frames and copies of the same tile, and ingest would only
-    reject them one file later as "blank".
+    The cut itself is gone (entry 74). It cost 25 days of pending and 1.43M cell
+    rows, and every one of those was a fragment of an image the corpus already
+    held: a sheet's parts are grouped by being one file, and a generative model
+    can only learn the sheet as a form if the sheet is what it is shown.
     """
-    from . import ingest
-    from .features import _as_uint32
-
-    os.makedirs(root, exist_ok=True)
-    meta = _meta(db, row["id"])
-    # re-splitting the same sheet must land in the same group with the same
-    # cells, so `pad split --redo` after a detector change is safe to run
-    old = db.execute(
-        "SELECT g.id FROM membership m JOIN groups g ON g.id = m.group_id"
-        " AND g.kind = 'sheet' JOIN images i ON i.id = m.image_id"
-        " WHERE m.image_id = ? AND i.sheet > 0", (row["id"],)).fetchone()
-    gid = old[0] if old else db.execute(
-        "INSERT INTO groups (kind) VALUES ('sheet') RETURNING id").fetchone()[0]
-    ids, seen = [], set()
-    for r, (y0, y1) in enumerate(grid[0]):
-        for c, (x0, x1) in enumerate(grid[1]):
-            cell = np.ascontiguousarray(a[y0:y1, x0:x1])
-            if len(np.unique(_as_uint32(cell.reshape(-1, 4)))) <= 1:
-                continue                        # empty frame
-            key = hashlib.sha256(cell.tobytes()).digest()
-            if key in seen:
-                continue                        # the same tile again
-            seen.add(key)
-            p = os.path.join(root, f"{row['id']}_{r}_{c}.png")
-            Image.fromarray(cell).save(p)
-            id_ = ingest.add(db, p, row["source"], row["license"],
-                             json.dumps(meta | {"sheet_of": row["id"], "cell": [r, c]}))
-            if id_ is None:   # already ingested on an earlier split of this sheet
-                known = db.execute("SELECT id FROM images WHERE path=?", (p,)).fetchone()
-                id_ = known and known["id"]
-            if id_:
-                ids.append(id_)
-    if not ids:
-        db.execute("DELETE FROM groups WHERE id=?", (gid,))   # membership cascades
-        gid = None
-    # sheet=0 on the cells: they are cut already, and a cell must never be
-    # re-examined as a sheet of its own.
-    if gid:
-        db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
-                       " ON CONFLICT DO NOTHING",
-                       [(i, gid) for i in ids + [row["id"]]])
-    db.executemany("UPDATE images SET sheet=0 WHERE id=?", [(i,) for i in ids])
-    db.execute("UPDATE images SET sheet=? WHERE id=?", (len(ids), row["id"]))
+    (r0, r1), (c0, c1) = grid[0][0], grid[1][0]
+    n = len(grid[0]) * len(grid[1])
+    db.execute(
+        "INSERT INTO image_side (image_id, meta) VALUES (?, ?)"
+        " ON CONFLICT (image_id) DO UPDATE"
+        " SET meta = coalesce(image_side.meta, '{}'::jsonb) || EXCLUDED.meta",
+        (id_, json.dumps({"grid": {"rows": len(grid[0]), "cols": len(grid[1]),
+                                   "cw": c1 - c0, "ch": r1 - r0}})))
+    db.execute("UPDATE images SET sheet=?, has_meta=true WHERE id=?", (n, id_))
     db.commit()
-    return ids
+    return n
 
 
-def _meta(db, id_):
-    """One image's `meta`, as a dict. It is in `image_side` now (pg.py § 2)."""
-    r = db.execute("SELECT meta FROM image_side WHERE image_id=?", (id_,)).fetchone()
-    return (r and r[0]) or {}
+UNCUT = "unsplit: parent is not a sheet"
 
 
-def unsplit(db, id_):
-    """Retire the cells cut from an image that is no longer judged a sheet.
+def uncut(db, batch=20_000):
+    """Retire every cell the cutting era left behind. Yields the running total.
 
-    The detector gets tighter over time and `pad split --redo` re-examines
-    everything; without this the cells of a since-rejected sheet stay in the
-    corpus forever, which is exactly the garbage the tightening was for. They
-    go through ingest.retire, so the files stay on disk and `pad restore` can
-    bring them back if the judgement was wrong.
+    One UPDATE per batch, not `ingest.retire` per row: the reason string and
+    the state are the only things that change, and 1.43M single-row commits is
+    a day of fsyncs. The reason is the one `purge.DETERMINISTIC` already knows
+    and `pad restore --reason 'unsplit%'` already inverts, so nothing about
+    this pass is new except its size.
+
+    Parentage from `meta`, never from the `sheet` group: one live sheet group
+    held 28k cells off 245 different sheets (see the deleted `unsplit`), and
+    `idx_side_meta` makes the membership test an index lookup.
     """
-    from . import ingest
+    from .ingest import _now
 
-    # `meta->>'sheet_of'`, not the group: a sheet group is *supposed* to hold
-    # one sheet's cells, and one in the live store held 28k cells off 245
-    # different sheets, so retiring by group id took 245 innocent sheets apart.
-    # The parentage in meta is written per cell and cannot drift like that.
-    # `idx_side_meta` (GIN) makes this an index lookup rather than a scan,
-    # where it used to need a hand-built expression index over json_extract.
-    cells = db.execute(
-        "SELECT i.* FROM images i JOIN image_side s ON s.image_id = i.id"
-        " WHERE s.meta @> ? AND i.state = 'live'",
-        (json.dumps({"sheet_of": id_}),)).fetchall()
-    if not cells:
-        return 0
-    for c in cells:
-        ingest.retire(db, c, "unsplit: parent is not a sheet")
-    db.execute("DELETE FROM groups WHERE id IN (SELECT group_id FROM membership m"
-               " JOIN groups g ON g.id = m.group_id AND g.kind = 'sheet'"
-               " WHERE m.image_id = ?)", (id_,))
-    db.commit()
-    return len(cells)
+    done = 0
+    while True:
+        n = db.execute(
+            "UPDATE images SET state='rejected', reason=?, retired_at=?"
+            " WHERE id IN (SELECT i.id FROM images i"
+            "   JOIN image_side s ON s.image_id = i.id"
+            "   WHERE jsonb_exists(s.meta, 'sheet_of') AND i.state = 'live'"
+            f"  LIMIT {int(batch)})", (UNCUT, _now())).rowcount
+        db.commit()
+        if not n:
+            return done
+        done += n
+        yield done
 
 
 def overlay(a, grid, size=900):
@@ -504,14 +457,14 @@ def verdict(db, row, a):
 
 
 def run(db, limit=None, where="true", redo=False):
-    """Find and split every sheet not looked at yet. Yields (id, cells cut).
+    """Judge every image not looked at yet. Yields (id, cells detected).
 
     Resumable on images.sheet: NULL is unexamined, 0 is "not a sheet" (or is a
     cell of one), -1 is "a grid was found but not trusted" — a suspected sheet,
     left whole and labelled as such for whatever is trained on this corpus —
-    and n is the number of cells this image was cut into. The sheet itself
-    stays in the corpus — "sixteen character portraits in a grid" is a true
-    caption for it — with `sheet` marking what it is.
+    and n is the number of cells the grid has. Nothing is cut: the sheet stays
+    one image — "sixteen character portraits in a grid" is a true caption for
+    it — with `sheet` and `meta.grid` marking what it is (entry 74).
     """
     from . import ingest
 
@@ -539,18 +492,11 @@ def run(db, limit=None, where="true", redo=False):
             continue
         grid = verdict(db, row, a)
         if not isinstance(grid, tuple):
-            # a re-examined image may have been split under looser rules
-            unsplit(db, row["id"])
             db.execute("UPDATE images SET sheet=? WHERE id=?", (grid, row["id"]))
             db.commit()
             yield row["id"], grid
             continue
-        # a re-examined sheet may cut on a different grid than last time, and
-        # the cells of the old one are named for their old row and column, so
-        # split() would leave them in the corpus beside the new ones forever.
-        # No-op (one index seek) for a sheet that was never cut.
-        unsplit(db, row["id"])
-        yield row["id"], len(split(db, row, a, grid))
+        yield row["id"], record_grid(db, row["id"], grid)
 
 
 def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):

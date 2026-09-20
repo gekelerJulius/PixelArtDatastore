@@ -180,7 +180,7 @@ re-embed and it moved 0.0004.
 | 14dc | **v31's reject tier is retired (v32 missed its second look by 0.00006): at the cut 4 of 10 lost keeps were real keepers on a second look, at 500k 10 of 11; card places count from the bottom so a retire does not move them; `_eligible` had let the holdout's keeps and unanswered cards through, and the apply still took 117 `rejectlike` keeps (112 restored from prerepair.db); 516,479 rows retired; the deck moves to the train cut, and v36's train tier is 578,456 of 663,428 (1.60% weighted, ub 2.63%), parked 13k under its ceiling** |
 | 14db | **The curve's train size is only a ceiling: at 46% the `:train` cards were 7/220 bad and the 40-50% share 11-15%; the pooled cards now set the tier, 331k (0/133, ub 0.027) against the curve's 533k** |
 | 14da | **Tier cuts as sizes on one isotonic P(bad \| rank) curve: non-uniform cards read the upper half a third too bad (0.71-0.77 vs 0.54), uniform cards put the reject tier at 428k and the train tier at 543k of 1.2M; rounds probe each rule's band at three sizes** |
-| 14ea | **Cutting sheets costs 25 days of the vec lane and 1.43M cell rows (17.8% of the corpus); a GIF's keyframes are a sheet nobody has, and `MIN_CHANGE` moves the montage by <= 0.9 cells over a fourfold range - the cap decides, not the threshold** |
+| 14ea | **Cutting sheets cost 25 days of the vec lane and 1.43M cell rows (17.8% of the corpus); a GIF's keyframes are a sheet nobody has, and `MIN_CHANGE` moves the montage by <= 0.9 cells over a fourfold range - the cap decides, not the threshold. The cut is deleted: 32.8 rows/s and 0 new rows** |
 
 ## Throughput and serving — [throughput.md](throughput.md)
 

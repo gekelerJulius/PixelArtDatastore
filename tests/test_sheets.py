@@ -23,7 +23,7 @@ from PIL import Image
 from pad import db as _db
 from pad import groups, ingest
 from pad.features import _as_uint32
-from pad.groups import SUSPECT, detect_sheet, split, unsplit
+from pad.groups import SUSPECT, detect_sheet, record_grid
 
 
 def sheet(rows, cols, pitch, jitter=(0, 2, -2, 1)):
@@ -199,42 +199,22 @@ def test_verdict_is_run_without_the_writes():
 
 # --- the round trip through the db ------------------------------------------
 
-def test_split_and_unsplit_round_trip(tmp):
-    """A split lands three drawn cells in one group, is idempotent on a redo,
-    and unsplit takes them back out of the corpus."""
+def test_a_detected_sheet_is_recorded_not_cut(tmp):
+    """The stage writes the grid and inserts no rows (entry 74)."""
     d = scratch()
     a = opaque_sheet(2, 2, skip=[(1, 1)])
     p = os.path.join(tmp, "s.png")
     Image.fromarray(a).save(p)
     pid = ingest.add(d, p, "test")
     d.execute("UPDATE images SET clean_path=path WHERE id=?", (pid,))
-    row = d.execute("SELECT * FROM images WHERE id=?", (pid,)).fetchone()
+    before = d.execute("SELECT count(*) FROM images").fetchone()[0]
 
-    ids = split(d, row, a, detect_sheet(a), root=str(tmp))
-    assert len(ids) == 3, "three drawn cells, the empty one dropped"
-    # `group_id` was a column beside `variant_id`; membership is its own table
-    # now, so a sheet and a recolour family are the same shape (redesign § 4).
-    gid = d.execute("SELECT group_id FROM membership WHERE image_id=?",
-                    (pid,)).fetchone()[0]
-    assert [r[0] for r in d.execute(
-        f"SELECT group_id FROM membership WHERE image_id IN ({','.join('?' * 3)})",
-        ids)] == [gid] * 3
-    assert d.execute("SELECT kind FROM groups WHERE id=?", (gid,)).fetchone()[0] == "sheet"
-    assert d.execute("SELECT count(*) FROM membership WHERE group_id=?",
-                     (gid,)).fetchone()[0] == 4      # the sheet and its three cells
-    assert split(d, row, a, detect_sheet(a), root=str(tmp)) == ids, "redo is idempotent"
-    cell = d.execute("SELECT meta FROM image_side WHERE image_id=?",
-                     (ids[0],)).fetchone()[0]
-    assert cell["sheet_of"] == pid
-
-    # a tightened detector must take its old cells back out of the corpus
-    assert unsplit(d, pid) == 3
-    assert d.execute("SELECT count(*) FROM membership WHERE group_id=?",
-                     (gid,)).fetchone()[0] == 0
-    assert d.execute("SELECT count(*) FROM groups WHERE id=?", (gid,)).fetchone()[0] == 0
-    assert d.execute("SELECT count(*) FROM images WHERE state <> 'live'"
-                     ).fetchone()[0] == 3
-    assert unsplit(d, pid) == 0, "nothing left to unsplit"
+    assert list(groups.run(d, where=f"id={pid}")) == [(pid, 4)]
+    assert d.execute("SELECT count(*) FROM images").fetchone()[0] == before
+    assert d.execute("SELECT sheet FROM images WHERE id=?", (pid,)).fetchone()[0] == 4
+    g = d.execute("SELECT meta FROM image_side WHERE image_id=?",
+                  (pid,)).fetchone()[0]["grid"]
+    assert (g["rows"], g["cols"]) == (2, 2) and g["cw"] == g["ch"] == 16
 
 
 def test_the_embedding_can_veto_a_weak_grid(tmp):

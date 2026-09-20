@@ -349,11 +349,22 @@ def add_split(p):
     p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
                    help="re-examine images already checked (after a detector change)")
+    p.add_argument("--uncut", action="store_true",
+                   help="instead: retire every cell cut by the old splitting stage"
+                        " (entry 75). Reversible with `pad restore --reason 'unsplit%%'`")
 
 
 def cmd_split(db, args):
-    """Cut sprite sheets and tilesets into their cells."""
+    """Detect the grid in sprite sheets and tilesets. Nothing is cut."""
     from . import groups
+
+    if args.uncut:
+        done = 0
+        for done in groups.uncut(db):
+            print(f"  {done:,} cells retired", flush=True)
+        print(f"{done:,} cells retired; `pad variants --group` and"
+              f" `pad purge --tier deterministic --apply` are the rest of the pass")
+        return
 
     sheets = cells = seen = suspect = 0
     for _, n in groups.run(db, args.limit, args.where, redo=args.redo):
@@ -361,8 +372,8 @@ def cmd_split(db, args):
         sheets += n > 0
         cells += max(n, 0)
         suspect += n == groups.SUSPECT
-    print(f"{seen} examined, {sheets} sheets cut into {cells} sprites,"
-          f" {suspect} suspected sheets left whole")
+    print(f"{seen} examined, {sheets} sheets holding {cells} cells,"
+          f" {suspect} suspected sheets")
 
 
 def add_embed(p):

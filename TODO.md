@@ -30,8 +30,8 @@ The split is a projection of the one ordering, not a second ranking.
 * **The corpus is 8,012,543 live and 1,842,691 retired** (2026-09-20), twelve
   times the 689,529 the rules below were written against, and the source mix
   moved with it: spriters 4.42M, pixilart 2.10M, reddit-authors 474k. Entries
-  74-77 are what that growth changed - sheets stop being cut (4.9M pending, 25
-  days), their 1,428,930 cells are retired, GIFs become keyframe sheets, and
+  74-77 are what that growth changed - sheets are no longer cut (74, done:
+  32.8 rows/s and 0 new rows), their 1,428,930 cells are retired, GIFs become keyframe sheets, and
   the medium gate is armed to retire rather than only to skip (§ 14ea). The
   owner's call the same day: the 1,921,959 live rows in v36's `tier='reject'`
   **stay live** until a rule is certified on this population - they skip the
@@ -111,32 +111,6 @@ booked pass):
 
 # Runs without the card
 
-## 74. Sheets stay whole: delete the cut, keep the grid
-
-* **Status quo** - `split` has **4,902,856 rows pending at 137 rows/min: 25
-  days** of the vec lane, the most expensive pending set in the pipeline. What
-  it has bought is **1,428,930 cell rows, 17.8% of the live corpus**, each
-  paying a `clean`, an `embed-image`, two captioners, an `align` and an `attrs`
-  of its own - and each a fragment of an image the corpus already holds, since
-  `groups.run` keeps the parent by design (§ 14ea).
-* **Improvement** - the stage writes what it found and cuts nothing: `sheet` is
-  the number of cells *detected*, and the geometry goes to
-  `image_side.meta.grid = {rows, cols, cw, ch}`, so anything downstream can
-  still cut on demand and a person can still check the detector in `/cuts`.
-  Three things that only a whole sheet gives: the related parts are grouped by
-  construction rather than by a `groups` row, a generative model can learn the
-  sheet as a form, and a re-detection stops being a re-ingest. Yardstick: the
-  stage's standalone rate on 2,000 rows against today's 23.2 rows/s (measured
-  before the pass is booked, per the kill-gate rule), and **0 rows inserted
-  into `images`** by a full pass.
-* **Code ready** - partial: `groups.verdict` is exactly the split-free half and
-  already writes nothing; `tests/test_sheets.py` covers the detector. The
-  deletions (`groups.split`, `unsplit`, `SHEETS`, the `sheet` group kind,
-  `cmd_split`'s cutting flags) and the `meta.grid` write are not done. Keep
-  `SPLIT_READY`: `sheetness` still needs the vector, and geometry alone split
-  one artwork in twenty.
-* **Time** - ~2h, no card. The 25-day pass becomes hours.
-
 ## 75. Unsplit the 1,428,930 cells, and take their bytes with them
 
 * **Status quo** - the cells of entry 74 are live rows beside their parents.
@@ -157,8 +131,8 @@ booked pass):
   `pad restore --reason 'unsplit%'` inverts the whole pass.
 * **Code ready** - partial: `ingest.retire`, the reason string and the purge
   tier all exist; the batched driver does not.
-* **Time** - ~2h wall, no card. Behind 74: retiring cells while the stage still
-  cuts new ones is a treadmill.
+* **Time** - ~2h wall, no card. Entry 74 is done (the stage no longer cuts), so
+  this is no longer a treadmill - it is the next thing to run.
 
 ## 76. Arm the medium gate to retire, on one deck of 110 cards
 
@@ -679,7 +653,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 * **Status quo** - nothing records an animation as an ordered sequence.
   `groups.split` wrote 1,428,930 cells with `meta.cell = [row, col]`, dropping
   any cell whose bytes repeated an earlier one - so a ping-pong idle lost its
-  return frames and any held frame. Entry 74 stops the cutting and entry 75
+  return frames and any held frame. Entry 74 stopped the cutting and entry 75
   retires those cells, which **helps this entry rather than hurting it**: the
   order and the repeats are read off the whole sheet and its recorded grid,
   where a cell row could only ever lose them. Nothing marks which rows are
@@ -771,7 +745,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
   a new stage: `clean` already decides "did the pixels change", already writes
   lossless WebP with `exact=True`, and already points `clean_path` at what it
   wrote - so there is no second decode, no new pending set and no new lane.
-  `sheet = n` and `meta.grid` are written with it so entry 74's stage never
+  `sheet = n` and `meta.grid` are written with it so `split` never
   re-examines the montage. Re-pending is
   `UPDATE images SET clean_path=NULL WHERE n_frames>1 AND state='live'`, and
   `clean`'s `rewrote` branch correctly drops the vector, the stats, the align
@@ -869,6 +843,7 @@ unchanged, so the ~690 older `human_medium` answers stay training data.
 | 34 | Re-clean the rows the grid detector damaged | § 14bd, § 14bf — 222,804 changed, 518,374 captions retired |
 | 35 | Walk the reject-like deck | § 14cf, § 14ck — 91 of the top 100 rejected [0.836, 0.958] |
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval blind, `dupes` 0.4505 -> 0.8393 |
+| 74 | Sheets stay whole: delete the cut, keep the grid | § 14ea — 32.8 rows/s against 23.2, 0 rows inserted |
 | 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — 0 stale cells left |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — -0.1233 subject |
 | 42 | Eagle2.5 as a stage below 32px | § 14ch — declined: the merge gains +0.037 [-0.005, +0.079], not clear of zero |

@@ -26,9 +26,10 @@ right now is `./status.py`, and how far along each part is lives in
   family and members inherit the colour-independent ones (`variants.SHARED`).
   `human_medium` is what a person said the image is, and outranks the model.
 * **Structure** — `sheet`: NULL unexamined, 0 not a sheet (or a cell of one),
-  −1 a grid was found and not trusted, n cells cut; cells carry
-  `meta.sheet_of`. `variant_id` → `groups` of kind `copy` / `variant`,
-  `group_id` → `sheet` / `animation`. Sheets stay beside their cells.
+  −1 a grid was found and not trusted, n the cells of the grid, whose geometry
+  is `meta.grid = {rows, cols, cw, ch}`. Sheets are never cut (entry 74); the
+  retired cells of the era that did carry `meta.sheet_of`. `variant_id` →
+  `groups` of kind `copy` / `variant`, `group_id` → `animation`.
 
 ## Side tables
 

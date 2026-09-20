@@ -52,7 +52,7 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 2b2 | `frames` | measure | `images.n_frames IS NULL` (no other precondition) | `groups.count_frames` |
 | 2c | `pixels` | measure | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
 | 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
-| 4 | `split` | vec | `sheet IS NULL`, cleaned **and embedded** | `groups.run` |
+| 4 | `split` | vec | `sheet IS NULL`, cleaned **and embedded** | `groups.run` (detects, never cuts) |
 | 4b | `arrival` | vec | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
 | 4c | `suspects` | vec | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
 | 6 | `medium` | vec | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
@@ -210,40 +210,38 @@ First GPU stage because three later stages are built on it: `notpix`, `dupes`
 and the outlier scores. Changing the `siglip2` repo would silently invalidate
 every stored vector, so challengers are benchmarked under a new name instead.
 
-### 4. `split` — cut sprite sheets into cells
+### 4. `split` — detect the grid in sprite sheets. It does not cut
 
 Finds the background lines, keeps the bands whose size matches the modal one
 (sheets are often annotated; demanding every band be uniform finds no grid at
-all), and extrapolates the pitch to recover cells the mask never revealed. A
-sheet cut into 30 sprites is 30 new images to embed and caption, so this has to
-happen well before the expensive captioners — and it does.
+all), and extrapolates the pitch to recover cells the mask never revealed.
+
+**The cut is gone (entry 74, docs/measured/pixels-and-sheets.md § 14ea).** Cutting
+made a sheet's cells 1.43M new images to clean, embed and caption — 17.8% of
+the live corpus and a 25-day pending set — and every one of them was a fragment
+of an image the corpus already held. A sheet left whole groups its own parts,
+is a form a generative model can learn, and makes a re-detection an UPDATE
+instead of a re-ingest. `groups.record_grid` writes `images.sheet` = cells
+detected and `image_side.meta.grid = {rows, cols, cw, ch}`, so anything
+downstream can still cut on demand and `/cuts` can still ask a person whether
+the grid is right. Measured standalone at **32.8 rows/s** over 2,000 rows
+against 23.2 when it cut, with 0 rows inserted into `images`.
 
 **Behind `embed-image`, not ahead of it as it used to be.** Deciding whether a
 lattice of gutters is a sheet or a banner needs the image's own vector
-(`groups.sheetness`): geometry alone split one artwork in twenty, and the
-failures are all the same shapes — a nameplate banner, a comic strip, a font
-specimen, a poster collage. Geometry now handles anything with a big grid on
-its own, and `_weak` hands the 1×N and 2×2 cases to the embedding.
+(`groups.sheetness`): geometry alone called one artwork in twenty a sheet, and
+the failures are all the same shapes — a nameplate banner, a comic strip, a
+font specimen, a poster collage. Geometry now handles anything with a big grid
+on its own, and `_weak` hands the 1×N and 2×2 cases to the embedding.
 
 Resumable on `images.sheet`: NULL unexamined, 0 not a sheet (or is a cell of
-one), −1 a grid was found but not trusted, n cells cut. The sheet itself stays
-in the corpus — "sixteen character portraits in a grid" is a true caption for
-it. `pad split --redo` re-examines everything after a detector change, and
-`unsplit` takes the cells of a since-rejected sheet back out.
+one), −1 a grid was found but not trusted, n the cells of the grid. `pad split
+--redo` re-examines everything after a detector change, and now costs one
+`UPDATE` per row rather than retiring and re-ingesting a sheet's cells.
 
-**A cell is cut from the parent's `clean_path`, so a cell is downstream of the
-parent's clean and its own clean cannot repair it.** `split` writes each cell
-as a new PNG from the pixels `clean` produced for the sheet; the cell then
-enters the corpus as an ordinary image and cleans *that file*. So a cleaner bug
-fixed later is fixed on the parent and stays baked into every cell already cut
-from it — 15,623 cells were blurred past recognition this way, with captions
-and vectors that were answers about different pictures (docs/measured/pixels-and-sheets.md
-§ 14bw). **Re-cleaning a sheet is therefore not finished until its cells are
-re-cut**, and the re-cut has to go through `--redo`, which retires the old
-cells and gives the new ones fresh ids: overwriting the cell files in place
-would keep the rows and their stale derived work. `probes/cells_stale.py` is
-the check — every cell file's mtime against its parent's `clean_path`, and it
-should read 0.
+The 1,428,930 cells cut before this are retired, not deleted (entry 75), and
+`probes/cells_stale.py` — every cell file's mtime against its parent's
+`clean_path` — is the check that belonged to the cutting era.
 
 ### 4b, 4c and `GATE` — what the captioners are not spent on
 
