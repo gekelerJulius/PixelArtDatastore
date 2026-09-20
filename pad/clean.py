@@ -15,7 +15,7 @@ import os
 from math import gcd
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageSequence
 from scipy.spatial import cKDTree
 
 from . import db, dupes, features, pg
@@ -28,6 +28,23 @@ MIN_MERGE, MAX_MERGE = 6.0, 48.0
 MERGE_BASE, MERGE_SLOPE = 8.5, 0.37   # merge distance as a function of JPEG severity
 WEBP_MERGE = 18.0     # lossy webp carries no quantization table to read
 MAX_PALETTE = 256
+
+# An animation, as one still. Every stage below opens the path without seeking,
+# so a GIF is embedded, hashed, captioned and tier-scored as whatever frame 0
+# happens to be - and 53% of animated GIFs hold a frame below 0.95 cosine from
+# it, 21% below 0.80, where two *unrelated* images sit at p50 0.6208 (§ 14dv).
+# A keyframe is a frame differing from the last kept one on at least MIN_CHANGE
+# of its pixels - one test, which collapses exact repeats as its zero case.
+# Below MIN_KEY the file stays the still it is today (77.5% of files pass it);
+# above MAX_CELLS the montage samples evenly with first and last always in
+# (probes/gif_keyframes.py, entry 66). MAX_READ and MAX_MONTAGE are the two
+# ceilings the workers need: they run under RLIMIT_AS and a 54,028-frame file
+# is real.
+MIN_CHANGE = 0.01
+MIN_KEY = 4
+MAX_CELLS = 25        # the owner, 2026-09-20
+MAX_READ = 400
+MAX_MONTAGE = features.MAX_PIXELS
 # detect_scale keeps several float32 copies of the whole array live at once, so
 # cost is ~40 bytes/pixel: a 20000x20000 canvas from a scraped archive asked for
 # 90 GB and got the pipeline oom-killed. features.fit caps the decode at the one
@@ -152,21 +169,68 @@ def quantize(a, palette):
     return palette[_assign(flat, palette)].astype(np.uint8).reshape(a.shape)
 
 
+def keyframes(im, thr=MIN_CHANGE, max_read=MAX_READ):
+    """The frames of `im` worth keeping, as RGBA arrays.
+
+    Converted per frame, not once: GIF disposal means frame n is a patch over
+    the canvas and the raw frame is transparent everywhere else.
+    """
+    keep, last = [], None
+    for n, fr in enumerate(ImageSequence.Iterator(im)):
+        if n >= max_read:
+            break
+        a = np.asarray(fr.convert("RGBA"))
+        if last is None or (a != last).any(-1).mean() >= thr:
+            keep.append(a)
+            last = a
+    return keep
+
+
+def montage(frames, cap=MAX_CELLS, budget=MAX_MONTAGE):
+    """`frames` laid out in reading order, or None if it would not fit.
+
+    Evenly spaced when there are more than `cap`, first and last always in.
+    """
+    if len(frames) > cap:
+        frames = [frames[i] for i in
+                  np.linspace(0, len(frames) - 1, cap).round().astype(int)]
+    h, w = frames[0].shape[:2]
+    cols = int(np.ceil(np.sqrt(len(frames))))
+    rows = int(np.ceil(len(frames) / cols))
+    if rows * h * cols * w > budget:
+        return None
+    out = np.zeros((rows * h, cols * w, 4), np.uint8)
+    for i, a in enumerate(frames):
+        r, c = divmod(i, cols)
+        # a coalesced frame is canvas-sized, but a truncated gif can differ
+        out[r * h:r * h + a.shape[0], c * w:c * w + a.shape[1]] = a[:h, :w]
+    return Image.fromarray(out), rows, cols, len(frames)
+
+
 def restore(path, tol=FLAT_TOL, merge_dist=None):
     """Returns (cleaned RGBA image at native resolution, info dict).
 
     Uses nothing but the file itself. Lossless sources are only downscaled to
     their native grid; lossy ones additionally get their palette rebuilt.
     """
+    grid = None
     with Image.open(path) as im:
         lossy = im.format in ("JPEG", "MPO", "WEBP")
         if merge_dist is None:
             merge_dist = merge_distance(im)   # reads the table, before any resize
         was = im.size
+        src = im
+        if getattr(im, "n_frames", 1) > 1:
+            keep = keyframes(im)
+            m = montage(keep) if len(keep) >= MIN_KEY else None
+            if m is not None:
+                src, rows, cols, cells = m
+                grid = {"rows": rows, "cols": cols, "cells": cells}
+                was = src.size   # the montage is the artwork now, not the frame
         # same cap and same downscale as ingest, so the derived PNG matches the
         # width/height the row already carries
-        a = np.asarray(features.fit(im).convert("RGBA"))
-        capped = im.size != was   # fit() shrank it: the original is not the artwork
+        a = np.asarray(features.fit(src).convert("RGBA"))
+        capped = src.size != was   # fit() shrank it: the original is not the artwork
 
     # tolerance exists only to survive compression noise. Applied to a lossless
     # file it invents a grid that isn't there, and the block median then mixes
@@ -185,7 +249,7 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     # np.unique(..., axis=0) sorts structured rows and dominates the runtime on
     # large images; packing RGBA into one uint32 is the same answer ~10x faster
     colors = np.unique(features._as_uint32(small.reshape(-1, 4)))
-    return Image.fromarray(small), {
+    img, info = Image.fromarray(small), {
         "native_w": small.shape[1], "native_h": small.shape[0],
         "scale": k, "true_colors": len(colors),
         "true_palette": json.dumps([f"#{c:08x}" for c in colors[:32].tolist()]),
@@ -197,8 +261,15 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         # so every reader (COALESCE(clean_path, path), and the two that skip
         # fit() - variants.signature, groups.cells - which is why `capped`
         # is part of the test) is already correct for it.
-        "noop": not lossy and k == 1 and not capped,
+        "noop": not lossy and k == 1 and not capped and grid is None,
     }
+    if grid is not None:
+        # cell size after fit() and the grid collapse, so `split` never has to
+        # look at the montage again and /image can slice it.
+        grid["cw"] = small.shape[1] // grid["cols"]
+        grid["ch"] = small.shape[0] // grid["rows"]
+        info["grid"] = grid
+    return img, info
 
 
 DERIVED = str(db.STORE / "derived")   # absolute: `db` is shadowed by the arg in run()
@@ -317,7 +388,18 @@ def run(db, limit=None, where="true", root=None, redo=False):
         # rest of the store was computed from. cmd_clean reports it, so a
         # --redo pass that turns k=10 back into k=1 does not print "0 restored".
         info["rewrote"] = bool(info["was_lossy"] or info["scale"] > 1
+                               or "grid" in info
                                or info["native_w"] != (was[id_] or info["native_w"]))
+        if "grid" in info:
+            # the montage *is* a sprite sheet, so record it the way `split`
+            # would and skip the re-examination (groups.record_grid, entry 74).
+            db.execute("UPDATE images SET sheet=?, has_meta=true WHERE id=?",
+                       (info["grid"]["cells"], id_))
+            db.execute(
+                "INSERT INTO image_side (image_id, meta) VALUES (?, ?)"
+                " ON CONFLICT (image_id) DO UPDATE SET meta ="
+                " coalesce(image_side.meta, '{}'::jsonb) || EXCLUDED.meta",
+                (id_, json.dumps({"grid": info["grid"]})))
         if info["rewrote"]:
             # the file it was embedded from is gone - and so is everything
             # else measured off those pixels: `stats` was computed from them

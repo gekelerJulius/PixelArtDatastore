@@ -2072,3 +2072,26 @@ family's elected `groups.rep`: copy 79,834 groups / 274,532 images, variant
 backlog, so that election is provisional and the command is worth re-running.
 The bytes are still on disk: `pad purge --tier deterministic --apply` is the
 only irreversible step in the sequence and has not been run.
+
+**And the bytes are gone.** `pad purge --tier deterministic --apply`
+(2026-09-20) unlinked **722,959 files, 41.5 GB** - the cell files the cutting
+era wrote plus every other deterministic reject that still had one. Checked
+before it ran, because this is the one step here that no row flip inverts: of
+the 1,445,485 deterministic reject paths, **0** are also a live row's `path`
+and **0** are a live row's `clean_path`. The rows, their `meta.url` and their
+vectors are untouched; what was unlinked is re-fetchable and nothing else is.
+
+**The montage is in `clean`, at 25 cells.** `clean.keyframes` /
+`clean.montage` run inside `restore()`, so a GIF is cleaned into its own
+keyframe sheet in the pass that was already going to open it: `MIN_CHANGE
+= 0.01` against the last kept frame, under 4 keyframes it stays the still it
+is today, over **25** (the owner, 2026-09-20, down from the probe's 32) the
+cells are sampled evenly with first and last always in, and `MAX_READ = 400`
+plus a `features.MAX_PIXELS` budget are the two ceilings the `RLIMIT_AS`
+workers need. `run()` writes `sheet` and `meta.grid` with it, the way
+`groups.record_grid` would, so `split` never re-examines a montage. Measured
+over 120 random live GIFs through the real `restore()`: **79.2% become a
+montage** (the probe's keyframe-only figure was 77.5%), **13.9 cells** each,
+**29.5% capped** at 25, 0 errors, **1.80 s/GIF** on one core - 459k GIFs is
+~19 h across the pool, against the 684 ms the probe measured for keyframe
+selection alone.

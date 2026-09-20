@@ -182,3 +182,38 @@ def test_sprite_on_a_big_canvas(tmp):
     up.save(f"{tmp}/sprite5.png")
     assert clean.restore(f"{tmp}/sprite5.png")[1]["scale"] == 5
     print("  sprite on a 91%-background canvas keeps its grid; a 5x upscale is found")
+
+
+def test_animation_becomes_a_keyframe_montage(tmp_path):
+    """Enough distinct frames -> one montage image plus its grid (entry 66)."""
+    import numpy as np
+    from PIL import Image
+    from pad import clean
+
+    frames = []
+    for i in range(6):
+        a = np.zeros((8, 8, 4), np.uint8)
+        a[..., 3] = 255
+        a[i] = [255, 0, 0, 255]          # one row moves: 1/8 of the pixels
+        frames.append(Image.fromarray(a))
+    p = tmp_path / "anim.gif"
+    frames[0].save(p, save_all=True, append_images=frames[1:], loop=0)
+
+    img, info = clean.restore(str(p))
+    assert info["grid"]["cells"] == 6 and not info["noop"]
+    assert (info["grid"]["rows"], info["grid"]["cols"]) == (2, 3)
+    assert img.size == (3 * info["grid"]["cw"], 2 * info["grid"]["ch"])
+
+
+def test_a_still_animation_stays_a_still(tmp_path):
+    """Under MIN_KEY keyframes nothing is built (entry 66)."""
+    import numpy as np
+    from PIL import Image
+    from pad import clean
+
+    a = np.zeros((8, 8, 4), np.uint8)
+    a[..., 3] = 255
+    f = Image.fromarray(a)
+    p = tmp_path / "still.gif"
+    f.save(p, save_all=True, append_images=[f] * 5, loop=0)
+    assert "grid" not in clean.restore(str(p))[1]
