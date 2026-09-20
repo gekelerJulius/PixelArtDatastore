@@ -2061,3 +2061,14 @@ ordering select is now the stage's own cost, so the chunk size there is worth
 re-measuring before it is trusted again. A redo over 50 rows still holding
 `sheet > 0` returned all 50 as sheets with their grids written, which is the
 check that the detector itself did not move.
+
+**And the cells are out** (2026-09-20). `pad split --uncut` (`groups.uncut`,
+one UPDATE per 20k rows) retired 347,864 live cells; the rest of the 1,429,111
+rows carrying `meta.sheet_of` were already non-live from the cut-era unsplits.
+Live 8,012,344 -> 7,666,237, and no live row carries `sheet_of` any more.
+`pad variants --group` afterwards, because a retired cell may have been its
+family's elected `groups.rep`: copy 79,834 groups / 274,532 images, variant
+57,530 / 245,330 - with 3,059,575 images still unsigned behind the `sign`
+backlog, so that election is provisional and the command is worth re-running.
+The bytes are still on disk: `pad purge --tier deterministic --apply` is the
+only irreversible step in the sequence and has not been run.

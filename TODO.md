@@ -111,28 +111,27 @@ booked pass):
 
 # Runs without the card
 
-## 75. Unsplit the 1,428,930 cells, and take their bytes with them
+## 75. The cells are retired; their bytes are not purged yet
 
-* **Status quo** - the cells of entry 74 are live rows beside their parents.
-  Their files are `sheets/` (2.9 GB) plus their share of `derived/`, and the
-  sampling weight they carry is a sprite counted twice. `pad purge` on today's
-  corpus is worth **42.8 GB** over all 1,842,691 retired rows - only 374,417 of
-  them still have a file - and non-live `derived/` is already down to 0.1 GB
-  (§ 14ea), so the cells are most of what a purge has left to reclaim.
-* **Improvement** - retire every row whose `image_side.meta` carries
-  `sheet_of`, reason `unsplit: parent is not a sheet` (already a
-  `purge.DETERMINISTIC` prefix), in 20k batches over the GIN index - **not**
-  `groups.unsplit` per parent (60k lookups) and **not** one commit per row.
-  Then two things that are easy to forget and both cost a wrong corpus:
-  `pad variants --group`, because a retired cell may be its family's elected
-  `groups.rep` and `attrs` runs once per family through it; then
-  `pad purge --tier deterministic --apply`. Yardstick: live count falls by
-  1,428,930 to ~6.58M, `df` read before and after, and
-  `pad restore --reason 'unsplit%'` inverts the whole pass.
-* **Code ready** - partial: `ingest.retire`, the reason string and the purge
-  tier all exist; the batched driver does not.
-* **Time** - ~2h wall, no card. Entry 74 is done (the stage no longer cuts), so
-  this is no longer a treadmill - it is the next thing to run.
+* **Status quo** - done except the purge (2026-09-20). `pad split --uncut`
+  retired **347,864** live cells in 20k batches; the other ~1.08M of the
+  1,429,111 rows carrying `meta.sheet_of` were already non-live from earlier
+  unsplits, so live went **8,012,344 -> 7,666,237** and
+  `jsonb_exists(meta,'sheet_of') AND state='live'` is now **0**. `pad variants
+  --group` re-elected the reps around them: copy 79,834 groups / 274,532
+  images, variant 57,530 / 245,330. It warned that 3,059,575 images are still
+  unsigned - the `sign` backlog, not this pass - so the groups want the same
+  command again once `sign` catches up.
+* **Improvement** - what is left is `pad purge --tier deterministic --apply`,
+  which unlinks the cell files (`sheets/`, 2.9 GB) and the non-live `derived/`
+  (0.1 GB) against a 42.8 GB dry run over all retired rows (§ 14ea). It is the
+  one step here that is not a row flip, so it waits for the owner.
+  Yardstick: `df` before and after. The retire itself inverts with
+  `pad restore --reason 'unsplit%'`; the purge does not - what it unlinks is
+  re-fetchable from the url in `meta` and nothing else.
+* **Code ready** - yes, all of it: `groups.uncut`, `pad split --uncut`, the
+  purge tier.
+* **Time** - the purge is minutes.
 
 ## 76. Arm the medium gate to retire, on one deck of 110 cards
 
