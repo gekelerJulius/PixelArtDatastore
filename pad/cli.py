@@ -1190,6 +1190,13 @@ def cmd_suspects(db, args):
 def add_medium(p):
     p.add_argument("--gate-deck", type=int, metavar="N",
                    help="deal N uniform cards over what medium.GATE holds back")
+    p.add_argument("--gate-cut", type=float, metavar="P",
+                   help="deal (or, with --retire-gate, retire) below this"
+                        " P(pixel art) instead of medium.RETIRE")
+    p.add_argument("--gate-floor", type=float, metavar="P",
+                   help="with --gate-deck: deal a band [P, --gate-cut) rather"
+                        " than a prefix, which is how a cut above the current"
+                        " one gets answers at all")
     p.add_argument("--retire-gate", action="store_true",
                    help="report the gate cards' bound; retires the held-back images with --apply")
     p.add_argument("--apply", action="store_true", help="with --retire-gate")
@@ -1204,11 +1211,18 @@ def cmd_medium(db, args):
     """Pixel art or which medium: the held-out report, or the next round."""
     from . import medium
     if args.gate_deck:
-        return medium.deal_gate(db, args.gate_deck)
+        return medium.deal_gate(db, args.gate_deck, cut=args.gate_cut,
+                                floor=args.gate_floor)
     if args.retire_gate:
-        n, k, lo, done = medium.retire_gate(db, args.apply)
-        print(f"gate cards: {k}/{n} not pixel art, 95% lower bound {lo:.3f} against"
-              f" {medium.suspects.BAR}; retired {done:,}")
+        bands, lost_hi, share, done = medium.retire_gate(db, args.apply,
+                                                         args.gate_cut or medium.RETIRE)
+        print(f"{'band':>13} {'cards':>6} {'pix':>4} {'rate ub':>8} {'pool':>9} {'lost ub':>8}")
+        for lo, hi, n, k, top, pool in bands:
+            print(f"{lo:>5}-{hi:<7} {n:>6} {k:>4} "
+                  + (f"{top:>8.3f} {pool:>9,} {top * pool:>8,.0f}" if n
+                     else f"{'-':>8} {pool:>9,} {'-':>8}"))
+        print(f"pixel art lost at 95% ub: {lost_hi:,.0f} = {share:.2%} of the corpus's,"
+              f" against {medium.LOSS:.0%}; retired {done:,}")
         return
 
     if args.fit:

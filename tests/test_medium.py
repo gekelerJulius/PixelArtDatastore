@@ -1,6 +1,7 @@
 """The medium round on a store built here: labels, fit, score, deal, resume."""
 from pgvector import HalfVector
 from _store import NOW, add, scratch, vec_table
+import json
 import numpy as np
 
 from pad import embed, medium
@@ -24,9 +25,14 @@ def test_labels_take_the_strongest_answer():
         (1, "reject_suspect", True),                                    # a keep: pixel art
         (2, "reject_suspect", True), (2, "reject_suspect:notpix", False),  # `p`: no kind
         (3, "reject_suspect", True), (3, "reject_suspect:notpix", False),  # `p` with a chip
-        (4, "is_pixel_art", False),                                     # 'unclear' is no vote
+        (4, "is_pixel_art", False),          # the old 'unclear' folds to not-pixel-art
         (5, "reject_suspect", False)])                                  # a reject says nothing
-    assert medium.labels(db) == {1: (1, None), 2: (0, None), 3: (0, "3d render")}
+    # the nine-value answer stays the kind head's label; only the binary half
+    # is folded (medium.fold), and the new boundary value is what abstains
+    assert medium.labels(db) == {1: (1, None), 2: (0, None), 3: (0, "3d render"),
+                                 4: (0, "unclear")}
+    db.execute("UPDATE images SET human_medium = ? WHERE id = 4", (medium.BORDER,))
+    assert 4 not in medium.labels(db)
 
 
 def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatch):
@@ -74,3 +80,69 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     assert list(medium.run(db)) == [(1, 1)]
     assert db.execute("SELECT value FROM image_facts WHERE image_id = 401 AND attr = ?",
                       (medium.KIND,)).fetchone()[0] == "photograph"
+
+
+def test_deal_gate_can_deal_a_band_rather_than_a_prefix():
+    """`floor` is what lets a cut above 0.05 be measured: the sub-gate pool is
+    already labelled, so a prefix deal re-asks questions we have answers to."""
+    db = scratch()
+    for i, p in ((1, 0.01), (2, 0.07), (3, 0.15), (4, 0.60)):
+        _image(db, i)
+        db.execute("INSERT INTO image_facts VALUES (?,?,'siglip2','',?,now())",
+                   (i, medium.PIX, p))
+    db.commit()
+    medium.deal_gate(db, n=10, cut=0.2, floor=0.05)
+    carded = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?",
+                                     (medium.CARD,))}
+    assert carded == {2, 3}
+
+
+def _gate_store(pix_per_band):
+    """A store whose `:random` cards say half the corpus is pixel art, and whose
+    `:gate` cards answer `pix_per_band[band]` of 200 as pixel art."""
+    db = scratch()
+    i = 0
+    for lo, hi in list(zip(medium.EDGES, medium.EDGES[1:]))[:4]:
+        for j in range(200):                    # a card, answered
+            i += 1
+            hm = medium.PIXEL if j < pix_per_band.get(lo, 0) else "photograph"
+            _image(db, i, medium_=hm)
+            db.execute("INSERT INTO image_facts VALUES (?,?,'siglip2','',?,now())",
+                       (i, medium.PIX, (lo + hi) / 2))
+            db.execute("INSERT INTO image_facts VALUES (?,?,'siglip2',?,1,now())",
+                       (i, medium.CARD, json.dumps({"stratum": "v1:gate", "kind": "gate",
+                                                    "pix": (lo + hi) / 2})))
+        for _ in range(10):                     # unanswered, so retirable
+            i += 1
+            _image(db, i)
+            db.execute("INSERT INTO image_facts VALUES (?,?,'siglip2','',?,now())",
+                       (i, medium.PIX, (lo + hi) / 2))
+    for j in range(40):                         # the population denominator
+        i += 1
+        _image(db, i, medium_=medium.PIXEL if j < 20 else "photograph")
+        db.execute("INSERT INTO image_facts VALUES (?,?,'siglip2',?,1,now())",
+                   (i, medium.CARD, json.dumps({"stratum": "v1:random", "kind": "random"})))
+    db.commit()
+    return db
+
+
+def test_the_gate_retires_on_recall_and_borderline_is_not_a_cost():
+    # clean bands: the loss is a rounding error against LOSS, so it fires
+    db = _gate_store({})
+    bands, lost_hi, share, done = medium.retire_gate(db, apply=True, cut=0.05)
+    assert [b[0] for b in bands] == [0.0, 0.01, 0.02, 0.03]
+    assert share < medium.LOSS and done == 40      # only the unanswered images
+    assert not medium._gated(db, cut=0.05)
+
+    # borderline is retirable, so it must not count against the budget
+    db = _gate_store({})
+    db.execute("UPDATE images SET human_medium = ? WHERE human_medium = 'photograph'",
+               (medium.BORDER,))
+    db.commit()
+    assert medium.retire_gate(db, cut=0.05)[2] == share
+
+    # a band full of pixel art blows the budget and nothing moves
+    db = _gate_store({0.03: 180})
+    _, _, over, done = medium.retire_gate(db, apply=True, cut=0.05)
+    assert over > medium.LOSS and done == 0
+    assert len(medium._gated(db, cut=0.05)) == 40

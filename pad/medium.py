@@ -47,6 +47,28 @@ PIX, KIND, CARD = "medium:pixel", "medium:kind", "medium:card"
 MODELS = dbmod.STORE / "medium_models"
 LOCK = dbmod.STORE / "medium_round.lock"
 PIXEL = "pixel art"
+# The card is one dimension now, not nine: pixel art, not pixel art, and the
+# band between them (owner, 2026-09-21). The gate is a P(pixel art) threshold,
+# so a nine-way medium was answering a question nothing downstream asked, and
+# splitting the borderline images between "pixel art" and "digital painting"
+# put this head's own error band into two classes as noise. `attrs.MEDIA` is
+# untouched: the nine-value answers already given stay as they are and still
+# train the kind head - `fold` only reads them one-dimensionally.
+NOTPIX = "not pixel art"
+BORDER = "borderline"
+VALUES = [PIXEL, NOTPIX, BORDER]
+
+
+def fold(k):
+    """A `human_medium` value as the 1-D discriminator reads it.
+
+    Everything that is not pixel art and not the boundary is one class. The old
+    `unclear` (115 answers) meant "I cannot tell", never "borderline", so it
+    folds in with the rest rather than seeding the new boundary class with a
+    different question's answers; `BORDER` is a distinct value for that reason
+    and starts empty.
+    """
+    return k if k in (PIXEL, BORDER) else NOTPIX
 DECKS = ("reject_suspect", "reject_suspect:holdout", "reject_suspect:again")
 # `image_facts.source` for everything this module writes. The model is named in
 # `value` (the round) where it matters; the source says which instrument.
@@ -102,8 +124,8 @@ def labels(db):
 
     Weakest first, each later source overriding: a suspects keep says pixel
     art only by default - `p` was one keystroke away - and `human_medium`
-    names the kind outright. 'unclear' removes the image rather than voting:
-    `label_save` writes it as is_pixel_art = 0, which is not what it means.
+    names the kind outright. `fold` reads it one-dimensionally, and the
+    boundary band removes the image rather than voting: it is neither class.
     """
     got = {}
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ANY(?)"
@@ -114,7 +136,9 @@ def labels(db):
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model LIKE '%:notpix'"):
         got[i] = (0, None)
     for i, k in db.execute("SELECT id, human_medium FROM images WHERE human_medium IS NOT NULL"):
-        if k == "unclear":
+        # the raw nine-value answer stays the kind head's label; only the
+        # binary half is folded, so the vocabulary change costs no training row
+        if fold(k) == BORDER:
             got.pop(i, None)
         else:
             got[i] = (int(k == PIXEL), k)
@@ -415,24 +439,52 @@ def tally(db):
 GATE = 0.05
 GATE_CARDS = 110
 
+# The retirement cut, which is a different question from the skip above and is
+# kept as its own constant for that reason: GATE is what the captioners may
+# cheaply miss, RETIRE is what we are willing to lose forever. The owner's
+# criterion is recall, not precision - borderline counts as retirable, so the
+# only cost that matters is strict pixel art - and the budget is LOSS of the
+# corpus's pixel art, quoted on the 95% *upper* bound of each band's rate
+# (2026-09-21). Measured per band over 1,270 answered `:gate` cards: cumulative
+# upper-bound loss is 1.12% at 0.10, 2.84% at 0.20 and 6.29% at 0.35, so 0.35
+# is out and the cut sits between. EDGES must contain RETIRE, because a band is
+# the unit the rate is estimated on.
+RETIRE = 0.15
+LOSS = 0.05
+EDGES = (0.0, 0.01, 0.02, 0.03, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5)
 
-def _gated(db, before=None):
+
+def _gated(db, before=None, cut=None, floor=None):
     """Live images the gate holds back that no person has answered; with
-    `before`, only those ingested and scored by then."""
+    `before`, only those ingested and scored by then.
+
+    `cut` is a tighter threshold than `GATE` for a deal: 263 cards at 0.05
+    bound the not-pixel-art share at 0.881 against suspects.BAR's 0.95, and the
+    same answers re-read at 0.01 are 42/42 clean - short on count, not on
+    cleanliness (2026-09-21). So the fallback entry 76 names is another deck
+    lower down, not a retune of the head."""
     at = "" if before is None else " AND i.added_at <= ? AND p.at <= ?"
+    # `floor` deals a band rather than a prefix: the sub-0.05 pool costs at most
+    # 0.33% of the corpus's pixel art to retire, so the 95%-recall budget is
+    # nowhere near spent and the cut can only be chosen from answers *above*
+    # the current gate (2026-09-21).
+    lo = "" if floor is None else " AND p.conf >= ?"
     return [i for i, in db.execute(
         "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-        " WHERE p.attr = ? AND p.conf < ? AND i.human_medium IS NULL" + at,
-        (PIX, GATE) + ((before, before) if before is not None else ()))]
+        " WHERE p.attr = ? AND p.conf < ? AND i.human_medium IS NULL"
+        " AND i.state = 'live'" + lo + at,
+        (PIX, GATE if cut is None else cut)
+        + ((floor,) if floor is not None else ())
+        + ((before, before) if before is not None else ()))]
 
 
-def deal_gate(db, n=GATE_CARDS, seed=0):
+def deal_gate(db, n=GATE_CARDS, seed=0, cut=None, floor=None):
     """Uniform cards over what the gate holds back: the cohort `retire_gate`
     reads, dealt into the medium deck under the latest round's `:gate`."""
     name = models()[-1]
     have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
     have |= set(labels(db))
-    pool = [i for i in _gated(db) if i not in have]
+    pool = [i for i in _gated(db, cut=cut, floor=floor) if i not in have]
     rng = np.random.default_rng(seed)
     pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
     p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
@@ -440,42 +492,97 @@ def deal_gate(db, n=GATE_CARDS, seed=0):
     now = datetime.datetime.now(datetime.UTC)
     added = suspects._insert(db, [
         (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
-                                   "pix": p.get(int(i)), "kind": "gate"}), float(k), "siglip2", now)
+                                   "pix": p.get(int(i)), "kind": "gate",
+                                   "cut": GATE if cut is None else cut,
+                                   "floor": floor}),
+         float(k), "siglip2", now)
         for k, i in zip(rng.permutation(len(pick)), pick)])
-    print(f"{name}: {added} gate cards from {len(pool):,} held-back images")
+    print(f"{name}: {added} gate cards from {len(pool):,} held-back images"
+          f" below p={GATE if cut is None else cut}"
+          + ("" if floor is None else f" and at or above p={floor}"))
     return added
 
 
-def retire_gate(db, apply=False):
-    """Retire everything the gate holds back, once its cards bound the share
-    that is not pixel art at suspects.BAR. Returns (answered, not pixel art,
-    lower bound, retired)."""
-    got, dealt = [], None
-    for v, hm, at in db.execute(
-            "SELECT p.value, i.human_medium, p.at FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = ?", (CARD,)):
-        if json.loads(v)["stratum"].endswith(":gate"):
-            dealt = at if dealt is None else max(dealt, at)
-            if hm is not None and hm != "unclear":
-                got.append(hm)
-    n, k = len(got), sum(h != PIXEL for h in got)
-    lo = dupes.low(k, n) or 0.0
-    if lo < suspects.BAR or not apply:
-        return n, k, lo, 0
+def gate_loss(db, cut=RETIRE):
+    """What retiring everything under `cut` costs in pixel art.
+
+    Returns (bands, lost, lost_hi, pixpop), where `bands` is one
+    (lo, hi, cards, pixel art, rate_hi, pool) row per EDGES band under `cut`.
+    The `:gate` cards are a stratified sample of the held-back pool, so each
+    band's rate is scaled by that band's live population rather than pooled -
+    pooling would weight 0.0-0.01, where we dealt hardest, like 0.2-0.35, where
+    pixel art is fifty times commoner.
+    """
+    pix = {}                                    # the card's score at deal time
+    for v, hm in db.execute(
+            "SELECT p.value, i.human_medium FROM image_facts p"
+            " JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,)):
+        c = json.loads(v)
+        if c["stratum"].endswith(":gate") and hm is not None and c.get("pix") is not None:
+            pix.setdefault(_band(c["pix"]), []).append(fold(hm))
+    bands, lost, lost_hi = [], 0.0, 0.0
+    for lo, hi in zip(EDGES, EDGES[1:]):
+        if hi > cut:
+            break
+        got = pix.get(lo, [])
+        n, k = len(got), sum(h == PIXEL for h in got)
+        pool, = db.execute(
+            "SELECT count(*) FROM image_facts p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = ? AND p.conf >= ? AND p.conf < ? AND i.state = 'live'",
+            (PIX, lo, hi)).fetchone()
+        top = dupes.high(k, n)
+        bands.append((lo, hi, n, k, top, pool))
+        if n:
+            lost += k / n * pool
+            lost_hi += top * pool
+    return bands, lost, lost_hi, _pixpop(db)
+
+
+def _band(p):
+    """The EDGES band `p` falls in, by its lower edge; None above the last."""
+    return next((lo for lo, hi in zip(EDGES, EDGES[1:]) if lo <= p < hi), None)
+
+
+def _pixpop(db):
+    """How much pixel art the corpus holds, from the uniform `:random` stratum.
+
+    Its cards predate the borderline value, so some of what they call pixel art
+    would now be boundary: this over-counts the denominator and so *understates*
+    every loss share below. A fresh random deal under the current vocabulary is
+    what fixes it (2026-09-21).
+    """
+    got = [fold(hm) for v, hm in db.execute(
+        "SELECT p.value, i.human_medium FROM image_facts p"
+        " JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,))
+        if json.loads(v)["stratum"].endswith(":random") and hm is not None]
+    live, = db.execute("SELECT count(*) FROM images WHERE state = 'live'").fetchone()
+    return sum(h == PIXEL for h in got) / len(got) * live if got else 0.0
+
+
+def retire_gate(db, apply=False, cut=RETIRE):
+    """Retire everything under `cut`, once the gate cards bound the pixel art
+    it costs below LOSS of the corpus's. Returns (bands, lost_hi, share, retired).
+    """
+    bands, lost, lost_hi, pixpop = gate_loss(db, cut)
+    share = lost_hi / pixpop if pixpop else 1.0
+    if share > LOSS or not apply:
+        return bands, lost_hi, share, 0
     from . import ingest
     keep = {i for i, (y, _) in labels(db).items() if y == 1}
     done = 0
-    # Only the population the cards were drawn from. The scrapers kept feeding
-    # the gate after the deal: 4,088 of 20,258 held back on 2026-09-15 arrived
-    # later (Arctic's IndieDev and gamedevscreens, Spriters' game rips), and 60
-    # more were re-scored. The bound says nothing about those; a later deal does.
-    for i in _gated(db, before=dealt):
+    # Every held-back image, not only the ones the deal saw: the bound here is
+    # a rate per band against that band's live population, so an image the
+    # scrapers added after the deal is covered by the same rate. (The old
+    # precision bound was a statement about one dealt pool and was not - hence
+    # the `before=dealt` this replaces.)
+    for i in _gated(db, cut=cut):
         row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
                          (i,)).fetchone()
         if row and i not in keep:
-            ingest.retire(db, row, f"medium:{models()[-1]}:gate, {k}/{n} gate cards not pixel art")
+            ingest.retire(db, row, f"medium:{models()[-1]}:gate p<{cut},"
+                                   f" {share:.1%} of pixel art at 95% ub")
             done += 1
             if done % 500 == 0:
                 db.commit()
     db.commit()
-    return n, k, lo, done
+    return bands, lost_hi, share, done

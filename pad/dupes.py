@@ -90,6 +90,13 @@ def low(k, n, conf=0.95):
     return binomtest(k, n).proportion_ci(confidence_level=conf).low if n else None
 
 
+def high(k, n, conf=0.95):
+    """The upper end of the same interval, or None for n=0. A recall budget is
+    spent against the worst case, so `medium.gate_loss` needs this end."""
+    from scipy.stats import binomtest
+    return binomtest(k, n).proportion_ci(confidence_level=conf).high if n else None
+
+
 def need(k, n, bar=BAR, cap=500):
     """How many further *agreements* it takes for `low(k, n)` to clear `bar`.
 
