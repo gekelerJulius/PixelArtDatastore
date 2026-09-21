@@ -30,3 +30,4 @@ A section id is permanent and cited from the code, so a new section is a new fil
 | [14dk](captioners/14dk-entry-2-caption-names-subject-often.md) | Entry 2: `<CAPTION>` ties on subject within ±0.037 at 1.6x the rate; its +0.017 align cos is length, not quality; the merge arm is unread |
 | [14do](captioners/14do-entry-2-merge-names-fewer-subjects.md) | Entry 2: the merge from `<CAPTION>` names fewer subjects, -0.026 [-0.046, -0.008]; the detailed token stays |
 | [14eg](captioners/14eg-siglip2-cos-image-own-caption-below.md) | SigLIP2 cos(image, its own caption) is *below chance* as a bad-caption gate: AUC 0.378 (2026-09-20) |
+| [14eh](captioners/14eh-best-of-n-works-within-image.md) | **Best-of-n works within an image: +0.196 pick-rate** — § 14eg's AUC asked the across-image question; the colour half was a variance artefact, and content/colour do not separate inside `emb_image` |

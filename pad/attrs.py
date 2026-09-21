@@ -583,7 +583,20 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         (row["id"],)).fetchall()
     drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
     order = rank(drawn)
-    caps.sort(key=lambda c: order.index(c[0]) if c[0] in order else len(order))
+    # The trust order is this image's measured grounding where align has it,
+    # and the static per-size ranking only where it has not. `rank` is a prior
+    # over captioners; align.cos is this image's own answer, and picking the
+    # top-scoring candidate rather than one at random names the right subject
+    # 0.694 of the time against 0.498, +0.196 [+0.138,+0.254] paired over 173
+    # images with a real choice - and +0.211 with `merged` excluded, so it is
+    # not the ensemble's own answer leaking back in (docs/measured/captioners.md
+    # § 14eh, probes/caption_rerank.py). align's "rank images, never sources"
+    # is about its absolute scale across images; within one image, against the
+    # one image vector, the comparison is the one it is calibrated for.
+    cos = dict(db.execute("SELECT source, cos FROM align WHERE image_id = ?"
+                          " AND cos IS NOT NULL", (row["id"],)))
+    caps.sort(key=lambda c: (0, -cos[c[0]]) if c[0] in cos
+              else (1, order.index(c[0]) if c[0] in order else len(order)))
     # only the captioners that actually spoke for this image are described,
     # numbered from 2: the artist's words are always item 1.
     sources = "\n".join(

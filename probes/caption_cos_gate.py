@@ -40,6 +40,7 @@ def main(n=300):
 
     from scipy.stats import mannwhitneyu
     auc = mannwhitneyu(cos[hit == 1], cos[hit == 0]).statistic / ((hit == 1).sum() * (hit == 0).sum())
+    print(f"n={len(keep)}  right {int(hit.sum())}  AUC {auc:.3f}"
           f"  cos {cos.mean():.3f} +- {cos.std():.3f}")
     # what the routing would actually buy: of the worst q%, how many are wrong?
     for q in (0.1, 0.2, 0.3):

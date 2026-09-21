@@ -118,7 +118,6 @@ booked pass):
 # Runs without the card
 
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
-* [83. Rerank sampled captions by the content-only image-text cosine](todo/83-rerank-captions-by-the-content.md) — ~1h of CPU for the gate
 * [76. Arm the medium gate to retire, on one deck of 110 cards](todo/76-arm-the-medium-gate-to.md) — one labelling session (~150 cards), minutes of CPU. No card
 * [77. A reject head trained on every retired row, not on 5k cards](todo/77-a-reject-head-trained-on.md) — ~a day plus the cards
 * [73. The Postgres redesign: the three yardsticks that missed](todo/73-the-postgres-redesign-the-three.md) — half a day, no card

@@ -81,6 +81,12 @@ def drop(V, B):
     return out / np.linalg.norm(out, axis=1, keepdims=True)
 
 
+def keep(V, B):
+    """The complement of `drop`: what is left when only B's span survives."""
+    out = (V @ B.T) @ B
+    return out / np.linalg.norm(out, axis=1, keepdims=True)
+
+
 def paired(a, b, n=2000, seed=0):
     rng = np.random.default_rng(seed)
     d = b - a

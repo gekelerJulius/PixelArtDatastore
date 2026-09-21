@@ -42,3 +42,13 @@
   fit do not, and neither does a loader that streams 7M (vector, text) pairs.
 * **Time** - a day of human work; CPU only, and the text side is cacheable the
   way `finetune.TEXTCACHE` already is.
+
+**2026-09-21 — it is not a caption-discrimination basis.** The 256-axis ridge
+basis was tried as the content half of a caption picker: keeping only its span
+on both the image and the text side gives chance at every rank, +0.011
+[-0.054,+0.072] at 256 axes against a +0.196 full-vector effect on the same
+images (`docs/measured/captioners.md` § 14eh). Expected, in hindsight - it is
+fit to *predict caption text from an image vector*, which is a different
+objective from separating a right caption from a wrong one - but it means this
+entry's worth rests entirely on the cat@1 eval it was built for, and not on
+downstream reuse.
