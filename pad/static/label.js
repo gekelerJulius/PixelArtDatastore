@@ -10,14 +10,19 @@ let Q = [], later = [], cur = null, skipped = [], last = null,
 // arrived, so the empty state must read as "done" until something says
 // otherwise, and tally() re-renders it when the two disagree.
 let PENDING = 0;
-// `p` on a keep-or-reject card, waiting for its kind: the chips replace the
-// yes/no until one is pressed, or `p` again saves it with no kind.
-let kindPick = false;
-const KINDS = () => MEDIA.filter(m => m !== 'pixel art');
+// `p` on a keep-or-reject card is one press again. It used to open a second
+// chip row asking which of nine media it was; the medium question is one
+// dimension now (medium.VALUES), so "not pixel art" is the whole answer and a
+// follow-up chip would ask nothing.
 // which queue this page is working: 'subject' is the ruler entry 14 grows,
 // 'notpix' is entry 13's review band. One view, because the keystrokes are
 // the same ones and the phone is the same phone.
-const QMODE = new URLSearchParams(location.search).get('q') || 'subject';
+const QMODE = new URLSearchParams(location.search).get('q') || 'deck';
+// Which sub-deck *this card* came from. Under the one unified deck (DECKS) the
+// page no longer has one question: the server tags every item with the deck
+// that drew it, and everything that used to branch on QMODE asks the card
+// instead. A `?q=` page has no tags and falls back to the url, unchanged.
+const M = c => (c && (c.deck || (c.it && c.it.deck))) || QMODE;
 // entry 12's deck answers the same chips under its own prefix: its tags reach
 // below the stage's cut and must not pool with the shipped tags' precision
 const TAGP = QMODE === 'tagconf' ? 'tagc:' : 'tag:';
@@ -29,7 +34,8 @@ const $ = s => document.querySelector(s);
 let useClean = true;
 // ...except on a re-dealt card: a retired image has no cleaned file, so the
 // toggle would show every first-time reject differently from every keep
-const shotSrc = it => '/f/' + it.id + (useClean && QMODE !== 'again' ? '?clean=1' : '');
+const shotSrc = it => '/f/' + it.id
+  + (useClean && (it.deck || QMODE) !== 'again' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
 // element itself and honours neither `contextmenu` preventDefault nor
@@ -54,22 +60,23 @@ const shuffle = a => a.sort(() => Math.random() - 0.5);
 // across sessions, which is what lets the queue hand back a part-judged image.
 function questions(it) {
   const a = it.answered, judged = p => p.models.some(m => m in a);
+  const QM = it.deck || QMODE;
   // the notpix band asks one thing only: see label_save, a caption verdict
   // drawn worst-score-first would poison the subject ruler.
-  if (QMODE === 'notpix' || QMODE === 'medium')
+  if (QM === 'notpix' || QM === 'medium' || QM === 'gate' || QM === 'random')
     return [{ it: it, kind: 'medium' }];
   // entry 35's deck asks one thing: keep this, or reject it like the one beside it
-  if (QMODE === 'rejectlike')
+  if (QM === 'rejectlike')
     return it.like ? [{ it: it, kind: 'junk' }] : [];
   // the preference deck: one image, one score, nothing else on the card
-  if (QMODE === 'pref') return [{ it: it, kind: 'pref' }];
+  if (QM === 'pref') return [{ it: it, kind: 'pref' }];
   // the suspects deck asks the same, with no reject beside it: the rules it
   // calibrates never see one either, and a reference image primes the answer
-  if (QMODE === 'suspects' || QMODE === 'again' || QMODE === 'holdout')
+  if (QM === 'suspects' || QM === 'again' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
-  if (QMODE === 'attrs' && it.task && it.task.length) {
+  if (QM === 'attrs' && it.task && it.task.length) {
     const left = it.task.filter(a => !(a in it.attrs));
     if (left.length) return left.map(a => ({ it: it, kind: 'attr', attr: a }));
   }
@@ -79,20 +86,20 @@ function questions(it) {
   // met mid-session the server drops the focus and starts sending joint-draw
   // rows, and a card asking a question this image already answered is a card
   // with nothing on it.
-  if (QMODE === 'attrs' && FOCUS && !(FOCUS in it.attrs)
+  if (QM === 'attrs' && FOCUS && !(FOCUS in it.attrs)
       && !it.settled.includes(FOCUS))
     return [{ it: it, kind: 'attr', attr: FOCUS }];
   // one card per attribute this image has no answer for. Shuffled so a session
   // is not four passes of the same question - the eye calibrates to a repeated
   // question and starts answering the last card rather than this image.
-  if (QMODE === 'attrs')
+  if (QM === 'attrs')
     return shuffle(Object.keys(ASKED)
                      .filter(a => !(a in it.attrs) && !it.settled.includes(a)))
              .map(a => ({ it: it, kind: 'attr', attr: a }));
   // the tags deck asks tags and nothing else: it is a different draw from the
   // subject ruler (no three-caption requirement), so a caption verdict
   // collected here would not pool with it.
-  if (QMODE === 'tags' || QMODE === 'tagconf')
+  if (QM === 'tags' || QM === 'tagconf')
     return it.tags.filter(t => !(TAGP + t in a))
              .map(t => ({ it: it, kind: 'tag', t: t }));
   // the fourth question, and the only one that is typed: every proposal about
@@ -155,7 +162,7 @@ const ASK = {
        '<img class="likeref" alt="" src="' + c.it.like.src + '">',
        'the manual reject it sits closest to &middot; cos '
        + c.it.like.cos.toFixed(3)]
-    : QMODE === 'again'
+    : M(c) === 'again'
     ? ['keep this image? &nbsp;<b>no</b> is recorded; nothing moves', '', '']
     : ['keep this image? &nbsp;<b>no</b> moves it to rejects', '', ''],
   pref: c => ['how much do you want more like this?', '',
@@ -170,16 +177,100 @@ const ASK = {
 const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag'
                            || c.kind === 'junk');
 
+// ------------------------------------------------------------- the arena
+// The answers around the image, at fixed points, as big as the space allows.
+// A layout per question kind rather than one shared set of slots: the deck
+// serves a run of one kind (browse_label.RUN) and announces the switch, so a
+// layout is re-read once per thirty cards and can be the one this question
+// actually wants - two halves for keep/reject, three points for the medium
+// card, a strip for the 1-5 scale. `key` is the keystroke and the button face
+// prints it, so the two input methods cannot drift apart.
+const BTN = (slot, face, key, cls, val, act) => ({ slot, face, key, cls, val, act });
+const UNDO = BTN('tl', 'undo', 'u', 'mini', null, 'undo');
+const SKIP = BTN('tr', 'skip', 's', 'mini', null, 'skip');
+// `retire` is the existing manual_review reject, confirm and all: bad pixel
+// art leaves without anybody claiming it is not pixel art.
+const TRASH = BTN('br', 'reject', 'x', 'mini danger', null, 'retire');
+
+function layout(c) {
+  if (c.kind === 'medium') return [
+    BTN('ml', 'PIXEL<br>ART', 'y', 'ans good', MEDV.pixel),
+    BTN('mr', 'NOT<br>PIXEL ART', 'n', 'ans bad', MEDV.notpix),
+    BTN('bc', 'borderline', 'b', 'ans mid', MEDV.border),
+    UNDO, SKIP, TRASH];
+  if (c.kind === 'junk') return [
+    BTN('ml', 'KEEP', 'y', 'ans good', null, 'yes'),
+    BTN('mr', 'REJECT', 'n', 'ans bad', null, 'no'),
+    BTN('bc', 'not pixel art, keep it', 'p', 'ans mid', null, 'notpix'),
+    UNDO, SKIP];
+  if (c.kind === 'pref') return PREF
+    .map((v, i) => BTN('bc', String(i + 1) + '<br><small class="w">'
+                       + esc((PREFM[v] || v).split(' ')[0]) + '</small>',
+                       String(i + 1), 'ans score', v))
+    .concat([BTN('mr', 'not pixel<br>art', 'p', 'ans mid', null, 'notpix'), UNDO, SKIP]);
+  return null;          // caption, tag, attribute, subject: the side panel
+}
+
+// the arena's letters, rebuilt per card; read before KEYS, because `y` on a
+// medium card is an answer and not a yes
+let CKEY = {};
+
+function big(c) {
+  const L = c && layout(c);
+  document.querySelectorAll('.arena .slot').forEach(s => { s.innerHTML = ''; });
+  $('#arena').classList.toggle('on', !!L);
+  document.querySelector('main.label').classList.toggle('big', !!L);
+  CKEY = {};
+  if (!L) return;
+  for (const b of L) {
+    $('.arena .' + b.slot).insertAdjacentHTML('beforeend',
+      '<button class="bb ' + b.cls + '" '
+      + (b.act ? 'data-act="' + b.act + '"' : 'data-class="' + esc(b.val) + '"')
+      + '><span>' + b.face + '</span><small>' + esc(b.key) + '</small></button>');
+    if (!b.act) CKEY[b.key] = b.val;
+  }
+}
+
+// The run announcement. A switch of question mid-session is the one thing that
+// costs a person their rhythm - they answer the previous question on the new
+// card - so it is not a line of text that changes quietly: the deck stops and
+// says so, once per run, and any key starts it.
+let runDeck = null;
+const ANN = {
+  junk: ['Would you reject this image?', 'KEEP on the left, REJECT on the right. '
+         + 'Reject moves it out of the corpus - u puts it back.'],
+  medium: ['Is this pixel art?', 'Left is pixel art, right is not - and NOT PIXEL ART '
+           + 'rejects it as it labels. borderline is for the band between the two, '
+           + 'and it keeps the image.'],
+  pref: ['How much do you want more like this?', '1 rejects it, 5 is a favourite.'],
+};
+
+function announce(c) {
+  const key = M(c) + ':' + c.kind;
+  if (key === runDeck) return false;
+  const first = runDeck !== null;
+  runDeck = key;
+  if (!first) return false;         // the first card of a session explains itself
+  const a = ANN[c.kind];
+  if (!a) return false;
+  $('#annq').textContent = a[0];
+  $('#annh').textContent = a[1];
+  $('#announce').hidden = false;
+  return true;
+}
+const dismiss = () => { $('#announce').hidden = true; };
+
 function render() {
   cur = Q[0];
-  $('#classes').hidden = !cur || (cur.kind !== 'medium' && cur.kind !== 'attr'
-                                  && cur.kind !== 'pref' && !kindPick);
+  // the arena owns medium/junk/pref now; #classes is the attribute deck's
+  $('#classes').hidden = !cur || cur.kind !== 'attr';
   $('#write').hidden = !cur || cur.kind !== 'subject';
   document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
   // row 0 is otherwise unconditional, and "not pixel art" is an answer only a
   // keep-or-reject card can take
   document.querySelectorAll('.junkonly').forEach(
     b => { b.hidden = !cur || (cur.kind !== 'junk' && cur.kind !== 'pref'); });
+  big(cur);
   if (!cur) {
     setShot(null);
     $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
@@ -209,6 +300,9 @@ function render() {
          : 'Every card has its medium, so the next round is being fitted, scored and '
            + 'dealt - a few minutes. Reload then; <code>logs/pad-job-medium-round.log</code> '
            + 'says where it is.')
+      : QMODE === 'deck'
+      ? 'Every sub-deck is answered out and the random draw came back empty, '
+        + 'which should not happen. Reload.'
       : QMODE === 'attrs'
       ? (FOCUS ? 'Every family representative in the draw has been asked about '
                  + FOCUS + '. Clear the focus for the other three.'
@@ -225,21 +319,16 @@ function render() {
     + (a[1] ? '<div class="q">' + a[1] + '</div>' : '')
     + (a[2] ? '<div class="sub">' + a[2] + '</div>' : '');
   if (cur.kind === 'subject') { $('#subj').value = ''; $('#subj').focus(); }
-  const chips = kindPick ? KINDS()
-              : cur.kind === 'pref' ? PREF
-              : cur.kind === 'medium' ? MEDIA
-              : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
-  if (kindPick)
-    $('#ask').innerHTML = '<div class="chiplab">not pixel art &mdash; which medium?</div>'
-      + '<div class="sub">a chip, or <b>p</b> again to keep it without one</div>';
+  const chips = cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (chips)
     $('#classes').innerHTML = chips.map((m, i) =>
       '<span class="chip" data-class="' + esc(m) + '" title="'
       + esc(MEANS[m] || PREFM[m] || '') + '"><small>'
       + (i + 1) + '</small>'
-      + esc(cur.kind === 'pref' ? (PREFM[m] || m).split(' ')[0] : m)
+      + esc(m)
       + '</span>').join('');
   if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
+  announce(cur);
 }
 
 // One answer, in the shape label_save already takes: a caption question is a
@@ -247,7 +336,7 @@ function render() {
 // a class question is the single value `human_medium` holds.
 function payload(c, ans, notpix) {
   // a re-ask in the suspects deck saves as the again deck does: no retire
-  const b = { id: c.it.id, mode: c.it.again ? 'again' : QMODE, focus: FOCUS, shown: [], wrong: [],
+  const b = { id: c.it.id, mode: c.it.again ? 'again' : M(c), focus: FOCUS, shown: [], wrong: [],
               tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
@@ -268,16 +357,16 @@ function payload(c, ans, notpix) {
 }
 // what undo has to take back. 'gt-human' is not a verdict row at all - it is
 // the caption the subject card wrote - and label_undo knows that.
-const JUNKM = QMODE === 'suspects' ? 'reject_suspect'
-            : QMODE === 'again' ? 'reject_suspect:again'
-            : QMODE === 'holdout' ? 'reject_suspect:holdout' : 'reject_like';
+const JUNKM = c => (m => m === 'suspects' ? 'reject_suspect'
+            : m === 'again' ? 'reject_suspect:again'
+            : m === 'holdout' ? 'reject_suspect:holdout' : 'reject_like')(M(c));
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
 const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? [TAGP + c.t]
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(
-                       c.it.again ? 'reject_suspect:again' : JUNKM)
+                       c.it.again ? 'reject_suspect:again' : JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
@@ -291,7 +380,6 @@ async function commit(ans, notpix) {
   // a class or subject question carries its own answer; yes/no is not one, and
   // `enter` reaches here from the keyboard whatever card is up.
   if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
-  kindPick = false;
   if (cur.kind === 'subject' && !(ans = ans.trim()))
     return toast('type what it is — that is the whole card');
   const c = cur, was = { medium: c.it.medium, gt: c.it.gt };
@@ -324,7 +412,7 @@ async function commit(ans, notpix) {
   fill();
   if (c.kind === 'pref' && ans === '1')
     toast('#' + c.it.id + ' scored 1 and rejected · u puts it back');
-  else if (c.kind === 'junk' && !ans && QMODE !== 'again' && !c.it.again)
+  else if (c.kind === 'junk' && !ans && M(c) !== 'again' && !c.it.again)
     toast('#' + c.it.id + ' rejected · u puts it back');
   else if (notpix) toast('#' + c.it.id + ' kept, marked not pixel art');
   // the tally is a bench pass plus the notpix precision table, so it is not
@@ -393,6 +481,12 @@ async function tally() {
         + p.lo.toFixed(3) + ', ' + p.hi.toFixed(3) + ']</span>',
         p.n + ' answered <span class="sub">' + p.kr + ' keep&rarr;reject, '
         + p.rk + ' reject&rarr;keep</span>'))
+    : QMODE === 'deck'
+    // the one deck reads both tables it is serving cards out of
+    ? s.rejectlike.map(p => row(esc(p.k), p.n
+        ? (p.neg / p.n).toFixed(3) + ' rejected' : 'nothing answered', p.n + ' answered'))
+       .concat(s.medium.map(p => row(esc(p.k), p.n + ' answered',
+         p.other + ' not pixel art')))
     : QMODE === 'rejectlike' || QMODE === 'suspects'
     // entry 35's yardstick: the fraction rejected inside the top k, its exact
     // interval, and how much of that k is answered - a partial read says so.
@@ -440,17 +534,15 @@ const ACT = {
   // and it would have written silent accepts into the subject ruler.
   // The first press asks which medium (medium.labels trains the kind head on
   // it); a second press is the old one-keystroke keep with no kind.
+  // The preference card carries no yes/no, so its answer is the string
+  // 'notpix' and `commit`'s guard reads it as a card that brings its own
+  // answer; a suspects card answers keep, with the category beside it.
   notpix: () => {
     if (!cur || (cur.kind !== 'junk' && cur.kind !== 'pref')) return;
-    // a second press saves without a kind, as it always did. The preference
-    // card carries no yes/no, so its answer is the string 'notpix' and
-    // `commit`'s guard reads it as a card that brings its own answer.
-    if (kindPick) return cur.kind === 'pref' ? commit('notpix', true)
-                                             : commit(true, true);
-    kindPick = true; render();
+    return cur.kind === 'pref' ? commit('notpix', true) : commit(true, true);
   },
   write: () => commit($('#subj').value),
-  skip: () => { if (cur) { kindPick = false; skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
+  skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
                            bar(); render(); fill(); } },
   // the one action here that takes a row out of the corpus, and on a phone it
   // sits a thumb-width from `skip` - hence the confirm the keyboard also gets.
@@ -489,6 +581,9 @@ const ACT = {
 };
 
 document.addEventListener('click', e => {
+  // the announcement eats exactly one click, so the press that dismisses it
+  // cannot also answer the card it is standing in front of
+  if (!$('#announce').hidden) { dismiss(); return; }
   const w2 = e.target.closest('#which [data-src]');
   if (w2) {
     useClean = w2.dataset.src === 'clean';
@@ -500,14 +595,12 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
   const c = e.target.closest('[data-class]');
-  if (c) return kindPick ? (cur && cur.kind === 'pref'
-                             ? commit('notpix', c.dataset.class)
-                             : commit(true, c.dataset.class))  // a keep, with its kind
-                         : commit(c.dataset.class);        // a class chip *is* the answer
+  if (c) return commit(c.dataset.class);   // an answer button *is* the answer
 });
 
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey || !cur) return;
+  if (!$('#announce').hidden) { e.preventDefault(); return dismiss(); }
   // the subject card is the only one with a text field, and while it has the
   // focus every letter belongs to it - `s` must not skip the card being typed
   if (document.activeElement === $('#subj')) {
@@ -515,14 +608,14 @@ document.addEventListener('keydown', e => {
     else if (e.key === 'Escape') $('#subj').blur();
     return;
   }
-  const keyed = kindPick ? KINDS()
-              : cur.kind === 'pref' ? PREF
+  // the arena's own letters first: on a medium card `y` is "pixel art", not
+  // the yes/no `KEYS` still holds for the caption deck
+  if (CKEY[e.key] !== undefined) { e.preventDefault(); return commit(CKEY[e.key]); }
+  const keyed = cur.kind === 'pref' ? PREF
               : cur.kind === 'medium' ? MEDIA
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
-    return !kindPick ? commit(keyed[+e.key - 1])
-         : cur.kind === 'pref' ? commit('notpix', keyed[+e.key - 1])
-         : commit(true, keyed[+e.key - 1]);
+    return commit(keyed[+e.key - 1]);
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 

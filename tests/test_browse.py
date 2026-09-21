@@ -114,7 +114,7 @@ def test_every_tab_reaches_a_route_that_renders(db):
         assert part in ROUTES, f"{name} -> {url} is not a route"
         args = urllib.parse.parse_qs(u.query)
         view = ROUTES[part] or (lambda a: browse.label_view(
-            (a.get("q") or ["subject"])[0]))
+            (a.get("q") or ["deck"])[0]))
         page = view(args)
         assert f'href="{url}" class="on"' in page, f"{url} does not light its tab"
 

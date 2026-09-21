@@ -247,10 +247,12 @@ def test_an_answered_image_waits_a_day_before_it_comes_back(store):
 
 def test_a_retired_deck_name_serves_the_subject_queue_not_a_silent_one():
     """`?q=dither` outlived its sub-deck. An unrecognised name must land on a
-    named deck, never on a differently-drawn queue under the old label."""
+    named deck, never on a differently-drawn queue under the old label. That
+    deck is the unified one now: `/label` is one deck in priority order, and
+    the sub-decks keep their `?q=` names."""
     assert browse.mode_of("attrs") == "attrs"
-    assert browse.mode_of("dither") == "subject"
-    assert browse.mode_of("") == "subject"
+    assert browse.mode_of("dither") == "deck"
+    assert browse.mode_of("") == "deck"
 
 
 def test_every_deck_has_a_link_and_every_link_is_a_deck():
@@ -258,7 +260,7 @@ def test_every_deck_has_a_link_and_every_link_is_a_deck():
     links outlived their branches once already."""
     import re
     src = inspect.getsource(browse.label_view)
-    linked = {m or "subject" for m in re.findall(r'"/label(?:\?q=(\w+))?"', src)}
+    linked = {m or "deck" for m in re.findall(r'"/label(?:\?q=(\w+))?"', src)}
     assert linked == set(browse.MODES), linked ^ set(browse.MODES)
 
 
@@ -617,3 +619,68 @@ def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(sto
     got = dict(store.execute("SELECT model, ok FROM verdicts WHERE image_id = 1").fetchall())
     assert got == {"tagc:hat": 0, "tagc:frog": 1}
     assert bench.tag_precision(store)[0]["n"] == 0
+
+
+def test_the_medium_card_acts_as_it_labels(store):
+    """"not pixel art" is a person's answer, so it retires on the spot - the
+    gate's certified bound is what licenses retiring the *unanswered* rest, not
+    an answered card. The boundary band and pixel art both keep."""
+    from pad import medium
+    # distinct shapes: `reject_image` takes an image's recolours with it
+    # (ingest.retire_family, equal shape_sha), and the fixture's three rows
+    # share one - which would retire all three off the first answer
+    store.executemany("UPDATE images SET shape_sha = ?, sha256 = ? WHERE id = ?",
+                      [(f"s{i}", f"h{i}", i) for i in (1, 2, 3)])
+    store.commit()
+    browse.label_save({"id": 1, "mode": "medium", "medium": medium.NOTPIX})
+    browse.label_save({"id": 2, "mode": "random", "medium": medium.BORDER})
+    browse.label_save({"id": 3, "mode": "medium", "medium": medium.PIXEL})
+    db = connect(URL)
+    state = dict(db.execute("SELECT id, state FROM images WHERE id IN (1,2,3)"))
+    assert state.get(1) != "live" or 1 not in state      # retired out of `images`
+    assert state[2] == "live" and state[3] == "live"
+    assert dict(db.execute("SELECT id, human_medium FROM images"
+                           " WHERE id IN (2,3)")) == {2: medium.BORDER,
+                                                      3: medium.PIXEL}
+    # ...and the retired one keeps its answer under the id it had
+    assert db.execute("SELECT ok FROM verdicts WHERE image_id = 1"
+                      " AND model = 'is_pixel_art'").fetchone()[0] is False
+
+
+def test_the_one_deck_serves_its_sub_decks_in_runs(monkeypatch):
+    """`DECK` in order, a run at a time, every card tagged with where it came
+    from - the tag is what lets one page ask a different question per card."""
+    seen = []
+    def fake(n, skip=(), mode="subject", focus=None):
+        seen.append((mode, n))
+        base = {"gate": 0, "suspects": 100, "medium": 200, "random": 300}[mode]
+        return [{"id": base + i} for i in range(min(n, 45))]
+    monkeypatch.setattr(browse_label, "label_items", fake)
+    got = browse_label.deck_items(40, ())
+    assert [it["deck"] for it in got] == ["gate"] * 30 + ["suspects"] * 10
+    # never more than RUN of one question before the next deck is offered
+    assert all(n <= browse_label.RUN for _, n in seen)
+
+
+def test_a_card_answered_twice_overwrites_instead_of_500ing(store):
+    """The client puts a card back in the deck when a save fails, so a save
+    that cannot repeat is a card that can never leave it (owner, 2026-09-21)."""
+    browse.label_save({"id": 1, "mode": "suspects", "keep": True})
+    browse.label_save({"id": 1, "mode": "suspects", "keep": False})
+    assert store.execute("SELECT ok FROM verdicts WHERE image_id=1"
+                         " AND model='reject_suspect'").fetchone()[0] is False
+
+
+def test_a_retired_image_is_not_dealt_as_a_suspect_or_a_rejectlike(store):
+    """99 suspects cards and 3,228 reject_like ones were images another path
+    had already retired: they render "0x0" and no answer removes them."""
+    store.execute("UPDATE images SET state='rejected' WHERE id=2")
+    store.executemany("INSERT INTO image_facts (image_id, attr, value, conf,"
+                      " source, at) VALUES (?, ?, '', ?, 'p', to_timestamp(0))",
+                      [(1, "reject_suspect", 0.1), (2, "reject_suspect", 0.2),
+                       (1, "reject_like", 0.9), (2, "reject_like", 0.8)])
+    store.commit()
+    browse.label_queue.cache_clear()
+    assert 2 not in browse.label_queue("suspects")
+    assert 2 not in browse.label_queue("rejectlike")
+    assert 1 in browse.label_queue("suspects")

@@ -34,8 +34,15 @@ QUEUE_N = 400
 # Every deck this view can serve. Anything else in `?q=` is the subject deck:
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
-MODES = ("subject", "members", "attrs", "tags", "notpix", "medium", "rejectlike", "suspects",
-         "again", "holdout", "tagconf", "pref")
+MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
+         "rejectlike", "suspects", "again", "holdout", "tagconf", "pref")
+
+# The one deck /label serves unless `?q=` names another: the sub-decks in the
+# order the top of TODO.md wants them answered, each one homogeneous in the
+# question it asks, so a run of one question is what falls out of the order
+# rather than something a shuffle has to be stopped from breaking. `random` is
+# last and never empty - a deck that ends is a deck that stops being opened.
+DECK = ("gate", "suspects", "medium", "random")
 
 # The personal-preference deck: one discrete score per image, written to
 # `attributes` under `pref`. Deliberately *not* in `facets.ASKED` - it is a
@@ -387,7 +394,8 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # deck serves it in that order and nothing else.
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'reject_like' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            " WHERE p.attr = 'reject_like' AND i.state = 'live'"
+            "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
             " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "suspects":
@@ -396,19 +404,31 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # answers all of them
         ids = [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE ((p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
+            # same state filter, same reason, as the medium branch below: a
+            # card whose image was retired by another path renders "0x0" and
+            # could never leave the deck. 99 of the suspects backlog were that.
+            " WHERE i.state = 'live' AND ((p.attr = 'reject_suspect' OR p.attr LIKE 'certify:%')"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect'))"
             # an old keep asked again (`suspects.draw_reask`), shuffled in by
             # its conf: a person asked for a few per session, not their own deck
             "  OR (p.attr = 'reject_suspect:again' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "     WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:again'))"
-            " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
+            # the certification cohorts ahead of the round backlog: they are
+            # what an entry's yardstick is read off, and the backlog is 13k
+            # cards deep, so by `conf` alone a fresh cohort waits behind it
+            " GROUP BY p.image_id"
+            " ORDER BY bool_or(p.attr LIKE 'certify:%') DESC, min(p.conf) LIMIT ?",
+            (QUEUE_N,))]
         if not ids:
             deal_round("suspects")
         return ids
-    if mode == "medium":
+    if mode in ("medium", "gate"):
         # `medium.next_round`'s cards, in the shuffled order it wrote as conf.
+        # `gate` is entry 76's cohort split off as its own sub-deck rather than
+        # ordered first inside this one: under DECK it has to outrank the
+        # suspects backlog, and ordering cannot reach across two decks.
+        only = " AND p.value LIKE '%:gate%'" if mode == "gate" else ""
         # Answered means `human_medium` is set, however it got set - the fit
         # reads that column, so an image a chip elsewhere named is not asked twice.
         ids = [r[0] for r in q(
@@ -418,9 +438,9 @@ def label_queue(mode="subject", focus=None, stamp=None):
             # dupe, or by the person pressing reject on the card itself, which
             # writes no `human_medium` - was dealt forever: 83 of one 210-card
             # deck, rendering "0x0" because a retired row is unmeasured.
-            " AND i.state = 'live'"
+            " AND i.state = 'live'" + only +
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
-        if not ids:
+        if not ids and mode == "medium":
             deal_round("medium")
         return ids
     if mode == "again":
@@ -458,6 +478,18 @@ def label_queue(mode="subject", focus=None, stamp=None):
             f"  AND NOT {variants.member('i')}"
             "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = i.id"
             "                    AND a.attr = 'pref') LIMIT ?", (QUEUE_N,))]
+    if mode == "random":
+        # The fallback under DECK, so the deck never ends. The same uniform
+        # rejection-sampling draw as `pref` above and for the same reason -
+        # `ORDER BY random()` over 4.75M rows is 6.5s - asked the medium
+        # question, which is the one thing every live image can answer and the
+        # one the gate is built out of.
+        return [r[0] for r in q(
+            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
+            "                  ::bigint id FROM generate_series(1, 4000))"
+            " SELECT i.id FROM p JOIN images i ON i.id = p.id"
+            " WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
+            "   AND i.human_medium IS NULL LIMIT ?", (QUEUE_N,))]
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM image_stats s JOIN images i ON i.id = s.image_id"
@@ -511,7 +543,7 @@ def mode_of(q):
     and went on serving a differently-drawn queue under a name nothing here
     recognised. Takes the string rather than `args` so it stays out of the
     reachability walk, which reads every function taking `args` as a view."""
-    return q if q in MODES else "subject"
+    return q if q in MODES else "deck"
 
 
 def focus_of(name):
@@ -562,8 +594,37 @@ def label_focus(focus, until):
     return (None if not need or need["met"] else need["attr"]), need
 
 
+# How many cards of one question kind the unified deck serves before it is
+# allowed to move to the next: a person answering reads the question once and
+# then answers the images, and a deck that alternates makes them re-read it
+# every card. The client announces the switch when `deck` changes.
+RUN = 30
+
+
+def deck_items(n, skip):
+    """`DECK`'s sub-decks in order, each card tagged with the one it came from.
+
+    A run at a time rather than interleaved: the order already groups the
+    questions, and `RUN` only bounds how much of one sub-deck is served before
+    the next is offered anything, so a 13k-card backlog cannot starve the deck
+    below it forever.
+    """
+    out, seen = [], set(skip)
+    for name in DECK:
+        if len(out) >= n:
+            break
+        got = label_items(min(n - len(out), RUN), seen, name)
+        for it in got:
+            it["deck"] = name
+            seen.add(it["id"])
+        out += got
+    return out
+
+
 def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
+    if mode == "deck":
+        return deck_items(n, skip)
     def take():
         return [i for i in label_queue(mode, focus, worklist_stamp())
                 if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
@@ -585,6 +646,11 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         HIDDEN.difference_update(fresh)
         ids = take()
     items = (again_details if mode == "again" else label_details)(ids)
+    if mode == "random":
+        # a random card asks the medium question and nothing else: it carries
+        # no proposals worth judging and is not the subject ruler's draw
+        for it in items:
+            it["props"], it["tags"] = [], []
     if mode == "tagconf" and ids:
         # the sampled chips replace the caption's: the question is the tagger
         # at a probability, and the other proposals are not on this card
@@ -709,6 +775,10 @@ def label_details(ids):
     return items
 
 
+UPSERT = (" ON CONFLICT (image_id, model)"
+          " DO UPDATE SET ok=EXCLUDED.ok, at=EXCLUDED.at")
+
+
 def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=True,
                      medium=None):
     """Entry 35's one answer: keep, or reject into `rejects`.
@@ -720,15 +790,19 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
     answer outlive the retirement they caused (`notpix.reject_precision`).
     """
     with writer() as db:
+        # upsert: a card can be answered twice - the client puts a card back
+        # in the deck when a save fails, so a plain INSERT turned one
+        # constraint error into a card that could never leave the deck
         db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                   " VALUES (?, ?, ?, ?)", (id_, model, bool(keep), now))
+                   " VALUES (?, ?, ?, ?)" + UPSERT, (id_, model, bool(keep), now))
         # Not `is_pixel_art`: that verdict is a "stop asking" flag - the subject
         # and tags queues both exclude an image that holds it with ok = 0 - and
         # these are kept precisely because they are worth labelling. Its own
         # name records the category and changes nothing that already reads.
         if notpix:
             db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                       " VALUES (?, ?, false, ?)", (id_, model + ":notpix", now))
+                       " VALUES (?, ?, false, ?)" + UPSERT,
+                       (id_, model + ":notpix", now))
         # ...and which medium it is, when the `p` press was followed by a chip:
         # the kind head's labels are `human_medium`, and a `p` without one
         # teaches only the binary half (medium.labels)
@@ -759,7 +833,7 @@ def pref_save(id_, value, now, medium=None):
             # chip if one was pressed. Not `is_pixel_art = 0`, which other
             # queues read as "stop asking about this image".
             db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
-                       " VALUES (?, 'pref:notpix', false, ?)", (id_, now))
+                       " VALUES (?, 'pref:notpix', false, ?)" + UPSERT, (id_, now))
             if medium:
                 db.execute("UPDATE images SET human_medium=? WHERE id=?", (medium, id_))
         db.commit()
@@ -812,6 +886,29 @@ def label_save(d):
     """Write one image's verdicts (and the typed subject, when there is one)."""
     id_, now = int(d["id"]), _now()
     kind = d.get("medium")
+    # a random card is a medium card drawn differently; nothing below this line
+    # needs to know where it came from
+    if d.get("mode") in ("random", "gate"):
+        d = dict(d, mode="medium")
+    if d.get("mode") == "medium":
+        # The medium card acts as it labels (owner, 2026-09-21): "not pixel
+        # art" is a person's answer, not a rule's, so it retires on the spot
+        # instead of waiting for `retire_gate` to certify a bound over it - the
+        # bound exists to license retiring the *unanswered* rest. The boundary
+        # band and pixel art keep; bad pixel art goes out through the existing
+        # `retire` action, which claims no medium about it.
+        from .medium import NOTPIX      # module-level would cost every view numpy
+        if kind == NOTPIX:
+            with writer() as db:
+                db.execute("UPDATE images SET human_medium=? WHERE id=?", (kind, id_))
+                db.execute("INSERT INTO verdicts(image_id, model, ok, at)"
+                           " VALUES (?, 'is_pixel_art', false, ?)"
+                           " ON CONFLICT (image_id, model) DO UPDATE"
+                           " SET ok=EXCLUDED.ok, at=EXCLUDED.at", (id_, now))
+                db.commit()
+            reject_image(id_)
+            JUDGED.add(id_)
+            return True
     if d.get("mode") == "rejectlike":
         return reject_like_save(id_, bool(d.get("keep")), now,
                                 notpix=bool(d.get("notpix")), medium=kind)
@@ -1043,14 +1140,15 @@ def label_stats(focus=None, until="", mode="subject"):
                            # a pilot read per axis:side, not a certification
                            [{"k": s, "n": n, "neg": g, "lo": lo, "hi": hi}
                             for s, n, g, lo, hi in suspects.tally(db)]
-                           if mode == "suspects" else []),
+                           if mode in ("suspects", "deck") else []),
             # What `suspects.next_round` counts, which is not what the deck can
             # show: the round will not deal while this is above zero, so an
             # empty deck with a pending card is a stall and must say so.
             "pending": (suspects.pending(db) if mode == "suspects" else
                         medium.pending(db) if mode == "medium" else 0),
             "medium": ([{"k": s, "n": n, "other": o, "right": r}
-                        for s, n, o, r in medium.tally(db)] if mode == "medium" else []),
+                        for s, n, o, r in medium.tally(db)]
+                       if mode in ("medium", "deck") else []),
             "again": ([{"k": s, "n": n, "agree": k, "lo": lo, "hi": hi, "kr": kr, "rk": rk}
                        for s, n, k, lo, hi, kr, rk in suspects.again_tally(db)]
                       if mode == "again" else []),
@@ -1088,18 +1186,29 @@ ACTIONS = [
 
 
 def label_view(mode="subject", focus="", until=""):
-    # attrs.MEDIA itself, not a copy: the chips write `human_medium` and attrs
-    # reads it back as a fact, so a value the enum does not have would be a
-    # fact the model is forbidden to repeat.
-    from .attrs import MEDIA, MEDIA_MEANS, MEDIA_RULES
-    media = json.dumps(MEDIA)
-    means = json.dumps({k: v[0] for k, v in MEDIA_MEANS.items()})
-    glossary = ("<ol>" + "".join(f"<li>{e(r)}</li>" for r in MEDIA_RULES) + "</ol><dl>"
-                + "".join(f"<dt><b>{e(k)}</b> &mdash; {e(m)}</dt><dd>{e(x)}</dd>"
-                          for k, (m, x) in MEDIA_MEANS.items()) + "</dl>")
+    # One dimension, three values (medium.VALUES): the gate is a P(pixel art)
+    # threshold, so this is the question it is actually built out of, and the
+    # boundary band gets a name instead of being split across two classes as
+    # noise. `attrs.MEDIA`'s nine are still what the kind head trains on - the
+    # answers already given keep their value, `medium.fold` reads them.
+    from .medium import VALUES, PIXEL, NOTPIX, BORDER
+    media = json.dumps(VALUES)
+    means = json.dumps({
+        PIXEL: "a visible, deliberate grid of hand-placed pixels",
+        NOTPIX: "anything else - painting, 3d, photo, UI, lineart, vector",
+        BORDER: "between the two: pixel-ish digital art, an anime piece close "
+                "to a grid, a clean upscale. This band is the answer, not a "
+                "failure to decide."})
+    glossary = (
+        "<p>One question, one dimension. <b>not pixel art</b> also rejects the "
+        "image - it is a person's answer, so it acts. <b>pixel art</b> and "
+        "<b>borderline</b> keep it. The small <b>reject</b> throws out bad "
+        "pixel art without claiming it is not pixel art.</p><dl>"
+        + "".join(f"<dt><b>{e(k)}</b></dt><dd>{e(v)}</dd>"
+                  for k, v in json.loads(means).items()) + "</dl>")
     asked = json.dumps(facets.ASKED)
     live, need = label_focus(focus, until)
-    here = "/label" if mode == "subject" else f"/label?q={mode}"
+    here = "/label" if mode == "deck" else f"/label?q={mode}"
     # `enter` is a second way to say yes; everything else is exactly the key
     # printed on its button.
     keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS}
@@ -1115,18 +1224,26 @@ def label_view(mode="subject", focus="", until=""):
     # of this view's work, and `?q=notpix` was previously a url you had to know
     queues = "".join(
         f'<a href="{u}" class="{"on" if u == here else ""}">{n}</a>'
-        for u, n in (("/label", "subject ruler"),
+        for u, n in (("/label", "everything, in priority order"),
+                     ("/label?q=subject", "subject ruler"),
                      ("/label?q=attrs", "attributes"),
                      ("/label?q=members", "recolour members"),
                      ("/label?q=tags", "tags"),
                      ("/label?q=notpix", "is it pixel art?"),
                      ("/label?q=medium", "which medium?"),
+                     ("/label?q=gate", "the gate's cards"),
                      ("/label?q=rejectlike", "like a reject?"),
                      ("/label?q=suspects", "reject suspects"),
                      ("/label?q=again", "suspects again"),
                      ("/label?q=holdout", "suspects test deck"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=pref", "my score 1-5")))
+    # One deck is the page now; these stay as links inside a closed <details>
+    # so a single sub-deck can still be pulled up to inspect or finish, and so
+    # every `?q=` this view branches on keeps the control
+    # tests/test_browse_reachable.py walks the source for.
+    queues = (f'<details class="advanced"><summary>one deck at a time</summary>'
+              f'<span class="seg scroll">{queues}</span></details>')
     # The override, as controls rather than as a url you have to know: `focus`
     # narrows the deck to one attribute and `until` says when that stops. Both
     # are one <form>, so the bar is the only way to set them and the walk in
@@ -1158,7 +1275,7 @@ def label_view(mode="subject", focus="", until=""):
       <button type="button" class="btn" data-act="focus">apply</button>
     </span></form>""" if mode == "attrs" else ""
     body = f"""<div class="filters">
-  <span class="f wide"><span>queue</span><span class="seg scroll">{queues}</span></span>
+  <span class="f wide">{queues}</span>
   <span class="f"><span>showing</span><span class="seg" id="which">
     <button data-src="clean" class="on">cleaned</button>
     <button data-src="orig">original file</button></span></span>
@@ -1166,8 +1283,22 @@ def label_view(mode="subject", focus="", until=""):
   <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
   {'<span id="focusbar" class="sub"></span>' if mode == "attrs" else ""}
 </div>
+<div class="announce" id="announce" hidden><div class="card">
+  <div class="chiplab">new question</div><h2 id="annq"></h2>
+  <p class="sub" id="annh"></p><p class="sub">any key, or click, to start</p></div></div>
 <div class="lab">
+  <!-- The arena: the image in the middle, the answers around it at fixed,
+       far-apart points. A run of one question is 30 cards long (browse_label.RUN),
+       so a layout per question kind costs one re-read per run and buys each
+       one the placement its own answers want - two halves for keep/reject,
+       three points for the medium card. -->
+  <div class="arena" id="arena">
+  <div class="slot tl"></div><div class="slot tc"></div><div class="slot tr"></div>
+  <div class="slot ml"></div>
   <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
+  <div class="slot mr"></div>
+  <div class="slot bl"></div><div class="slot bc"></div><div class="slot br"></div>
+  </div>
   <div class="side" id="side">
     <div class="sub" id="meta"></div>
     <div id="ask"></div>
@@ -1260,6 +1391,8 @@ def label_view(mode="subject", focus="", until=""):
   </div>
 </div>
 <script>const MEDIA = {media};
+const MEDV = {json.dumps({"pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};
+const DECKS = {json.dumps(list(DECK))};
 const MEANS = {means};
 const ASKED = {asked};
 const PREF = {json.dumps(list(PREF))};

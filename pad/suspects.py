@@ -1269,6 +1269,35 @@ def _fires(rule, card, vec=None):
     return bool(np.all(rule(*args)))
 
 
+def _tier_cohort(db, attr, tier, n, seed):
+    """Uniform cards over a live tier (entry 77), read as a disagreement rate.
+
+    A tier is not a rule: it is the column `write_tiers` wrote, so there is no
+    fire set to reconstruct and no snapshot to keep - nothing here is fitted on
+    these cards, only counted. That is why this does not go through `_features`,
+    which is a corpus-wide robust fit and today refuses to run at all until
+    `pad outliers --iso` has filled every row. Same shape as `medium.deal_gate`:
+    an id, a stratum and a shuffled `conf`, which is all the deck queue reads.
+    """
+    pool = [i for i, in db.execute(
+        "SELECT i.id FROM images i WHERE i.state = 'live' AND i.tier = ?"
+        " AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id AND v.model = ?)"
+        " AND NOT EXISTS (SELECT 1 FROM image_facts p WHERE p.image_id = i.id AND p.attr = ?)",
+        (tier, ATTR, attr))]
+    if not pool:
+        return 0, 0
+    rng = np.random.default_rng(seed)
+    pick = rng.choice(pool, min(n, len(pool)), replace=False)
+    now = _now()
+    db.executemany(pg.FACT, [
+        _fact(int(i), attr, json.dumps({"stratum": attr, "tier": tier,
+                                        "p": min(n, len(pool)) / len(pool)}),
+              float(k), "siglip2", now)
+        for k, i in zip(rng.permutation(len(pick)), pick)])
+    db.commit()
+    return len(pool), len(pick)
+
+
 def certify(db, name, n=TOP_CARDS, seed=0):
     """Add up to n cards drawn uniformly from where rule `name` fires.
 
@@ -1284,6 +1313,8 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     the part of the fire set not yet in it.
     """
     attr = f"certify:{name}"
+    if name.startswith("tier:"):
+        return _tier_cohort(db, attr, name[len("tier:"):], n, seed)
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
     if name.startswith("group:"):
