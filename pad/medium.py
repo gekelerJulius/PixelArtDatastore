@@ -183,7 +183,11 @@ def fit(db, report=True):
     X = _x(m, V)
     y = np.array([lab[i][0] for i in ids])
     kind = np.array([lab[i][1] or "" for i in ids])
-    counts = Counter(str(k) for k in kind if k not in ("", PIXEL))
+    # NOTPIX and `unclear` are answers to the 1-D card, not kinds: they became
+    # `human_medium` values on 2026-09-21 and MIN_KIND then let them in as two
+    # catch-all classes, which cost the kind head 0.674 -> 0.467 balanced
+    # accuracy in one round (screenshot 43/140, vector 19/76).
+    counts = Counter(str(k) for k in kind if k not in ("", PIXEL, NOTPIX, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
     pix = _pix_head().fit(X, y)
     head = _kind_head().fit(X[rows], kind[rows])
