@@ -16,7 +16,7 @@ from . import outliers as out
 from .align import GATE
 
 from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, ar, check,
-        clear_btn, complete_ids, e, empty, hot_axes, imgsize, pagerbar, q,
+        clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, imgsize, pagerbar, q,
         rej_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
         swatches)
 
@@ -69,17 +69,28 @@ def search(args):
         # One `?` repeated rather than sqlite's `?N`: db._sql rewrites a bare
         # `?` and nothing else, so a numbered parameter arrives as `%s1`.
         a = "?"
+        # One `id IN (union of branches)`, and every branch a standalone
+        # SELECT, because that is the only shape the trigram indexes can serve.
+        # Written as `EXISTS(...) OR path LIKE ? OR id IN (...)` it was a
+        # Seq Scan of `images` evaluating `path ~~ '%term%'` per row - 4.17s of
+        # a 4.52s query, with the four subplans costing 170ms between them and
+        # `idx_path_trgm` never opened: an OR that mixes a column predicate
+        # with id-lists gives the planner nothing to bitmap together. As a
+        # union each branch is its own Bitmap Index Scan and the outer query is
+        # an id lookup: **0.26s** for the identical 32,344 rows
+        # (docs/measured/bookkeeping.md § 14eh).
+        #
         # the facets moved to image_facts, so what was two column LIKEs is one
-        # anti-key lookup over the values the pivot reads.
-        where.append(f"(EXISTS (SELECT 1 FROM image_facts f"
-                     f"   WHERE f.image_id = images.id"
-                     f"     AND f.attr IN ('style', 'objects') AND f.value LIKE {a})"
-                     f" OR path LIKE {a}"
-                     f" OR EXISTS (SELECT 1 FROM image_side s"
-                     f"   WHERE s.image_id = images.id AND (s.meta->>'title' LIKE {a}"
-                     f"     OR s.meta->>'description' LIKE {a}"
-                     f"     OR s.meta->>'caption_normalized' LIKE {a}))"
-                     f" OR id IN (SELECT image_id FROM captions WHERE text LIKE {a}))")
+        # lookup over the values the pivot reads.
+        where.append(f"id IN ("
+                     f" SELECT image_id FROM image_facts"
+                     f"  WHERE attr IN ('style', 'objects') AND value LIKE {a}"
+                     f" UNION ALL SELECT id FROM images WHERE path LIKE {a}"
+                     f" UNION ALL SELECT image_id FROM image_side"
+                     f"  WHERE meta->>'title' LIKE {a}"
+                     f"     OR meta->>'description' LIKE {a}"
+                     f"     OR meta->>'caption_normalized' LIKE {a}"
+                     f" UNION ALL SELECT image_id FROM captions WHERE text LIKE {a})")
         p += [f"%{term}%"] * 6
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
@@ -290,7 +301,16 @@ def outlier_panel(id_):
     ids, score, z, names, raw, med, index = scoring()
     i = index.get(id_)
     if i is None:
-        return '<tr><td>outliers</td><td><i>not measured yet</i></td></tr>'
+        # Almost every image is outside scoring()'s sample, and this panel wants
+        # one row, not a ranking: score it on its own against the sample's
+        # medians. The whole-corpus matrix this used to read was 66.2s on the
+        # first detail page of every process (docs/measured/bookkeeping.md § 14dz).
+        ref, _, _ = corpus_ref()
+        ids, score, z, names, raw = out.scores(
+            dbmod.connect(), f"i.id = {int(id_)}", ref)
+        if not len(ids):
+            return '<tr><td>outliers</td><td><i>not measured yet</i></td></tr>'
+        i = 0
     hot = hot_axes(z[i], names)
     body = "".join(
         f'<tr><td class="{"z" if abs(v) >= out.STRONG else "zlo"}">{e(n)} {v:+.1f}&sigma;</td>'

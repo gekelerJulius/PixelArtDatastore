@@ -256,11 +256,27 @@ def _robust(x):
     return med, (scale or np.inf)     # inf -> a constant axis scores every image 0
 
 
-def _matrix(db, where):
-    """(ids, x log-scaled where the axis is heavy-tailed, raw, names)."""
+def matrix(db, where, sample=None):
+    """(ids, x log-scaled where the axis is heavy-tailed, raw, names).
+
+    Public because it is the expensive half: a caller that wants both `corpus`
+    and `scores` over the same rows reads it once and passes it to each as
+    `mat`, rather than paying the fetch twice.
+
+    `sample` is a percentage handed to `TABLESAMPLE SYSTEM`, for a caller that
+    wants the corpus's *shape* rather than its rows. It is the only sampling
+    here that is not itself a full scan: `i.id % 200 = 0` has no index it can
+    use and never will, so it read all 10.5M rows to return 33,791 - 0.92s
+    against 0.28s for the same number of rows by page (§ 14eh). SYSTEM samples
+    whole pages, so its rows are clustered by insertion order; at 0.5% that is
+    ~2,900 pages, which is far more independent draws than a median needs.
+    """
     names = list(AXES)
+    ts = f" TABLESAMPLE SYSTEM ({float(sample)})" if sample else ""
+    # driven from `image_stats`, so TABLESAMPLE samples the narrow table and
+    # `images` is reached by primary key. Same rows either way: inner join.
     sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
-           f" FROM images i JOIN image_stats s ON s.image_id = i.id WHERE ({where})")
+           f" FROM image_stats s{ts} JOIN images i ON i.id = s.image_id WHERE ({where})")
     rows = db.execute(sql).fetchall()
     ids = np.array([r[0] for r in rows], dtype=np.int64)
     x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],
@@ -272,15 +288,31 @@ def _matrix(db, where):
     return ids, x, raw, names
 
 
-def robust(db):
+def corpus(db, where="true", mat=None):   # "true", not "1": Postgres wants a boolean
+    """({axis: (median, scale) or None}, the raw per-axis medians, names).
+
+    Both halves off one scan of the matrix, because every caller that wants the
+    scale to z-score against also wants the median to print beside it, and the
+    matrix is the whole cost.
+    """
+    _, x, raw, names = mat if mat is not None else matrix(db, where)
+    ref = {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j])
+           for j, k in enumerate(names)}
+    # per column and guarded: an axis nothing has been measured on yet
+    # (emb_iso before the first --iso run) is all-NaN and nanmedian warns.
+    med = np.array([np.nanmedian(raw[:, j]) if len(raw) and not np.isnan(raw[:, j]).all()
+                    else np.nan for j in range(len(names))])
+    return ref, med, names
+
+
+def robust(db, where="true"):
     """{axis: (median, scale) or None} over every image with stats. A few new
     rows z-scored among themselves would sit at their own median, so a stage
     scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
-    _, x, _, names = _matrix(db, "true")   # not "1": Postgres wants a boolean
-    return {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j]) for j, k in enumerate(names)}
+    return corpus(db, where)[0]
 
 
-def scores(db, where="true", ref=None):
+def scores(db, where="true", ref=None, mat=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
@@ -288,7 +320,7 @@ def scores(db, where="true", ref=None):
     quadrature: extreme on one axis and mildly odd on many both surface.
     `ref` is `robust(db)`: z against the corpus rather than against `where`.
     """
-    ids, x, raw, names = _matrix(db, where)
+    ids, x, raw, names = mat if mat is not None else matrix(db, where)
     if not len(ids):
         return (np.empty(0, int), np.empty(0), np.empty((0, len(names))), names,
                 np.empty((0, len(names))))

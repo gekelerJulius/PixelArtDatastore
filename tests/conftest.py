@@ -29,6 +29,7 @@ os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
 
 import pytest
 
+import _store
 from pad import pg
 from pad.db import connect
 
@@ -68,6 +69,7 @@ def store(_scratch):
         " AND tablename <> 'alembic_version'")]
     conn.execute(f"TRUNCATE {', '.join(names)} RESTART IDENTITY CASCADE")
     conn.commit()
+    _store.drop_caches()     # or a cache outlives the rows it was built from
     yield conn
     conn.close()
 

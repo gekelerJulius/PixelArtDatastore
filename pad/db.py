@@ -139,6 +139,13 @@ def connect(url=None, **_):
     # against its 100ms; 800 buys no recall at all and doubles the latency
     # (probes/hnsw_recall.py, 50 queries, 2026-09-19).
     conn.execute("SET hnsw.ef_search = 400")
+    # ...and commit it, or the connection is `idle in transaction` from the
+    # moment it opens. A session-level SET survives the commit, and nothing
+    # here wants a transaction yet - but `pad browse` holds one connection for
+    # the life of the process, so it held an open snapshot for five hours,
+    # which pins autovacuum and makes every CREATE INDEX CONCURRENTLY wait
+    # forever (revision 0003 hit exactly that).
+    conn.commit()
     return Conn(conn)
 
 

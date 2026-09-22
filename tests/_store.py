@@ -23,6 +23,24 @@ _built = []
 _open = []
 
 
+def drop_caches():
+    """Every process-lifetime cache in the viewer that reads the store.
+
+    They are `lru_cache`d for the life of the process and they read `PAD_PG`,
+    which under pytest is this scratch database - so a cache filled by one test
+    answers for the next one's freshly truncated store.
+    `test_outlier_views_render` was scoring whichever rows the previously
+    collected file had left behind, and passed, skipped or failed by collection
+    order; it took the `db` fixture, so it read as a test of the live corpus
+    and never was one.
+    """
+    from pad import browse_util
+
+    for f in (browse_util.scoring, browse_util.corpus_ref, browse_util._sample,
+              browse_util.complete_ids, browse_util.imgsize, browse_util.thumb):
+        f.cache_clear()
+
+
 def scratch():
     """An empty store, or skip the test if there is no server to build it in."""
     import psycopg
@@ -68,6 +86,7 @@ def scratch():
     for name, dim in (("emb_image", pg.DIM), ("emb_text", 1024)):
         vec_table(db, name, dim)
     db.commit()
+    drop_caches()
     return db
 
 

@@ -300,20 +300,43 @@ def swatches(js):
     return "".join(out) or "-"
 
 
+# Half a percent of `image_stats` pages: ~34k rows. What the sample is for here
+# is a *median* per axis, whose standard error at 34k rows is under a hundredth
+# of the MAD it is divided by, and the corpus version was a 4.97M x 20 fetch at
+# 66.2s (docs/measured/bookkeeping.md § 14dz). What it costs is the reach of
+# `/outliers`, which ranks the sample and nothing else: 34k images is 560 pages
+# of a queue nobody has ever paged past the first ten of.
+SCORE_SAMPLE = 0.5
+
+
+@lru_cache(maxsize=1)
+def _sample():
+    """The axis matrix over every SCORE_SAMPLEth image. One read, two readers.
+
+    `scoring` and `corpus_ref` are the same rows, and the fetch is the whole
+    cost of both, so reading it twice was 9.8s where one read is 0.3s.
+    """
+    return out.matrix(dbmod.connect(), "true", sample=SCORE_SAMPLE)
+
+
+@lru_cache(maxsize=1)
+def corpus_ref():
+    """(scale per axis, raw median per axis, names), off the sample.
+
+    The half a single image needs: with it, one row's z-scores are one
+    primary-key lookup instead of the whole ranking (`outlier_panel`).
+    """
+    return out.corpus(None, mat=_sample())
+
+
 @lru_cache(maxsize=1)
 def scoring():
-    """Whole-corpus z-scores, computed once per process.
+    """Z-scores over the sample, computed once per process.
 
-    393k rows x 20 axes is 60 MB of float and about a second of numpy, but it
-    is a corpus-wide statistic: it cannot be paged, and recomputing it per
-    request would make the view unusable. `?refresh=1` drops the cache after
-    the pipeline has measured more images.
+    `?refresh=1` drops the cache after the pipeline has measured more images.
     """
-    ids, score, z, names, raw = out.scores(dbmod.connect())
-    # per column, not one nanmedian call: an axis nothing has been measured on
-    # yet (emb_iso before the first --iso run) is all-NaN and warns otherwise.
-    med = np.array([np.nanmedian(c) if len(ids) and not np.isnan(c).all() else np.nan
-                    for c in raw.T])
+    ref, med, _ = corpus_ref()
+    ids, score, z, names, raw = out.scores(None, ref=ref, mat=_sample())
     return ids, score, z, names, raw, med, {int(v): i for i, v in enumerate(ids)}
 
 

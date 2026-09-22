@@ -333,6 +333,21 @@ PENDING = {
 # ...of which these three are what the gate holds back (pipeline.GATE).
 GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
 
+# The gate's two literals, copied here rather than imported: an index predicate
+# is frozen DDL, so `medium.GATE` or `suspects.PASS` moving on its own would
+# leave four partial indexes the planner silently stops matching - back to the
+# filter-on-every-row plan, with nothing to notice it. `pad/pg.py` must also
+# stay importable without torch (`pad stats` pays 4s otherwise), and
+# `pad.medium` is not. tests/test_pg_gate.py asserts the two agree, so drift is
+# a test failure and a new Alembic revision rather than a slow stage.
+GATE_CONF = 0.05
+GATE_TIERS = ("train", "kept", "unscored")
+
+
+def gate_sql(conf=GATE_CONF, tiers=GATE_TIERS):
+    return GATE.format(conf=float(conf),
+                       tiers=", ".join(repr(str(t)) for t in tiers))
+
 
 def pending(stage, gate=None, live=True):
     """The WHERE for one stage. `gate` is (medium.GATE, suspects.PASS).
@@ -345,9 +360,7 @@ def pending(stage, gate=None, live=True):
     if live:
         w.insert(0, LIVE)
     if gate and stage in GATED:
-        conf, tiers = gate
-        w.append(GATE.format(conf=float(conf),
-                             tiers=", ".join(repr(str(t)) for t in tiers)))
+        w.append(gate_sql(*gate))
     return " AND ".join(w)
 
 
@@ -357,13 +370,51 @@ def pending(stage, gate=None, live=True):
 # list, HNSW, GIN) or that is clearer as the statement it is. Applied by
 # `create_all` below and by the Alembic baseline.
 #
+# `?q=` is five LIKE '%term%' over four tables, and an unanchored LIKE cannot
+# use a btree at all - 12.05s for `?q=knight` (§ 14dz). pg_trgm's GIN index is
+# the one thing that indexes an infix match, so these are the whole of the
+# viewer's free-text search: no FTS, no tsvector column, no stemming to explain
+# when a search for "knight" misses "knights". `gin_trgm_ops` needs three
+# characters to work with, so a one- or two-letter term still scans; that is
+# the documented ceiling and a debug tool can live with it.
+TRIGRAM = [
+    "CREATE EXTENSION IF NOT EXISTS pg_trgm",
+    "CREATE INDEX IF NOT EXISTS idx_path_trgm ON images USING gin (path gin_trgm_ops)",
+    "CREATE INDEX IF NOT EXISTS idx_cap_text_trgm ON captions USING gin (text gin_trgm_ops)",
+    # no length predicate, unlike idx_facts_attr: btree's 2704-byte key limit is
+    # what that one is working around and GIN indexes trigrams, not the value.
+    "CREATE INDEX IF NOT EXISTS idx_facts_value_trgm ON image_facts"
+    " USING gin (value gin_trgm_ops)",
+] + [f"CREATE INDEX IF NOT EXISTS idx_meta_{k}_trgm ON image_side"
+     f" USING gin ((meta->>'{k}') gin_trgm_ops)"
+     for k in ("title", "description", "caption_normalized")]
+
+
 # One partial index per pending set. They cost nothing to maintain - a row
 # leaves the index when the stage stamps its column - and shrink towards empty
 # as the backlog clears, which is what turns "is there work left" from a
 # 6.6M-row scan into a lookup on a near-empty index.
-INDEXES = [f"CREATE INDEX IF NOT EXISTS idx_pend_{s.replace('-', '_')}"
-           f" ON images (id) WHERE {LIVE} AND {p}"
-           for s, p in PENDING.items()] + [
+def _pend_index(stage, predicate):
+    """The partial index for one pending set, gate included where there is one.
+
+    The gate has to be *in the predicate* and not merely implied by it. Without
+    it the planner matched the index but re-read `human_medium`, `pix_conf`,
+    `tier` and `arrival_at` off the heap for every row it returned, which is a
+    filter that gets more expensive exactly as the backlog drains (§ 14dz).
+    """
+    w = f"{LIVE} AND {predicate}"
+    name = f"idx_pend_{stage.replace('-', '_')}"
+    if stage in GATED:
+        w += f" AND {gate_sql()}"
+        # A new name, not the old one rebuilt: the migration then creates this
+        # one CONCURRENTLY *before* dropping its predecessor, so the four
+        # stages are never a minute without an index, and a build that fails
+        # leaves the old one still serving. Revision 0003.
+        name += "_gated"
+    return f"CREATE INDEX IF NOT EXISTS {name} ON images (id) WHERE {w}"
+
+
+INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [
     "CREATE INDEX IF NOT EXISTS idx_sha ON images (sha256)",
     "CREATE INDEX IF NOT EXISTS idx_dims ON images (width, height)",
     "CREATE INDEX IF NOT EXISTS idx_pix_sha ON images (pix_sha)",
@@ -390,7 +441,8 @@ INDEXES = [f"CREATE INDEX IF NOT EXISTS idx_pend_{s.replace('-', '_')}"
     "CREATE INDEX IF NOT EXISTS idx_dupe_rank ON dupe_edges (origin, cos)",
     "CREATE INDEX IF NOT EXISTS idx_member_group ON membership (group_id)",
     "CREATE INDEX IF NOT EXISTS idx_side_meta ON image_side USING gin (meta)",
-]
+] + TRIGRAM
+
 
 # Built after the bulk load, never before: HNSW over 6.6M rows costs hours and
 # an index maintained through a COPY costs more. See docs/redesign.md, day 2.

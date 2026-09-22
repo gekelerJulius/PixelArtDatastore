@@ -9,7 +9,7 @@ from pad import db as dbmod
 from pad.outliers import COLS, MILD, Z_MAX, measure, scores
 
 
-def corpus(d, n=60, odd_at=7):
+def corpus_rows(d, n=60, odd_at=7):
     """`n` ordinary 32x32 sprites and one 900x9 near-black banner."""
     rng = np.random.default_rng(0)
     for i in range(n):
@@ -26,7 +26,7 @@ def corpus(d, n=60, odd_at=7):
 
 def test_the_planted_oddity_ranks_first():
     d = scratch()
-    corpus(d)
+    corpus_rows(d)
     ids, score, z, names, _ = scores(d)
 
     assert ids[score.argmax()] == 7, sorted(zip(score, ids))[-3:]
@@ -83,3 +83,29 @@ def test_noise_separates_a_grain_overlay_from_a_busy_drawing(tmp):
     # for the clean drawing too, and only higher for the overlay. Ordering the
     # outlier list by it puts a painting and a grain overlay in the same place.
     assert over["entropy"] > flat["entropy"] > 3, (flat["entropy"], over["entropy"])
+
+
+def test_one_row_scored_against_a_sample_matches_scoring_the_whole_corpus():
+    """What `/i/<id>`'s outlier panel does now (browse_views.outlier_panel).
+
+    The panel used to index a corpus-wide matrix - 66.2s on the first detail
+    page of every process (docs/measured/bookkeeping.md § 14dz). Scoring one row
+    against medians taken elsewhere is only the same answer if `ref` really is
+    the whole of what the corpus contributes, so that is what is asserted here
+    rather than that it is fast.
+    """
+    from pad.outliers import corpus, matrix
+
+    d = scratch()
+    corpus_rows(d)
+    ref, med, names = corpus(d)
+    whole_ids, _, whole_z, _, _ = scores(d)
+    one_ids, _, one_z, one_names, _ = scores(d, "i.id = 7", ref)
+
+    assert list(one_ids) == [7] and one_names == names
+    assert np.allclose(one_z[0], whole_z[list(whole_ids).index(7)])
+    # and `mat` is the same read, not a second one: corpus() and scores() over
+    # one prebuilt matrix are what `browse_util._sample` feeds both of.
+    mat = matrix(d, "true")
+    assert np.allclose(corpus(None, mat=mat)[1], med, equal_nan=True)
+    assert np.allclose(scores(None, ref=ref, mat=mat)[2], whole_z)

@@ -14,7 +14,8 @@ from . import db as dbmod
 from . import pg
 from . import outliers as out
 
-from .browse_util import complete_ids, e, q, scoring, shell, srcs_list, thumb, touch
+from .browse_util import (_sample, complete_ids, corpus_ref, e, q, scoring, shell,
+                          srcs_list, thumb, touch)
 
 from .browse_views import REJECT_KIND, reject_kinds
 
@@ -38,7 +39,17 @@ from .browse_review import cut_png, cut_queue
 # and two pinks inside 5.2, and stacked series in /dash read as one band.
 PAL = ["#d9a443", "#6fb8d9", "#8fd06a", "#e0798f", "#9b7ae0", "#4fc9b0",
        "#e6884a", "#8fa0e8", "#c9cf5a", "#d97fc4"]
-SAMPLE = pg.DASH_SAMPLE  # every 20th id: 62k rows, the shape of 1.2M
+SAMPLE = pg.DASH_SAMPLE  # one row in 20: the shape of the corpus, not its rows
+
+# ...taken by page rather than by `id % SAMPLE = 0`, which has no index and is
+# therefore a full scan of `images` to return a twentieth of it: four of
+# `dash_rows`'s six panels were that scan, 0.73-0.92s each and 4.34s for the
+# call (§ 14eh). One in 20 is 5% of pages, so the estimator's multiplier is
+# unchanged. SYSTEM draws whole pages and its rows are clustered by insertion
+# order, which is why the *unsampled* `caps` stays unsampled: these five are
+# shapes and rankings, and a page cluster moves a ranking far less than it
+# moves a total.
+TABLESAMPLE = f"TABLESAMPLE SYSTEM ({100 / SAMPLE})"
 
 _cid = iter(range(1, 10**6))
 
@@ -182,10 +193,11 @@ def clear_caches():
     `reject_kinds` and `palette_top` all come off a materialized view or a
     partial index, and `pending_counts` is fifteen near-empty index lookups
     where it was eleven seconds of anti-joins (§ 7). What stays is the numpy:
-    `scoring` and `sample` are corpus-wide computations, not queries.
+    `scoring`, `corpus_ref` and `sample` are numpy over a sample of the corpus,
+    not queries.
     """
     touch()
-    for f in (scoring, sample, complete_ids, cut_queue):
+    for f in (scoring, corpus_ref, _sample, sample, complete_ids, cut_queue):
         f.cache_clear()
     thumb.cache_clear()
     cut_png.cache_clear()
@@ -219,19 +231,19 @@ def dash_rows():
     return {
         "srcs": q(f"SELECT i.source, count(*) * {SAMPLE} n,"
                   " avg(i.width*i.height)::float8 area, avg(i.n_colors)::float8 col"
-                  " FROM images i"
-                  f" WHERE i.state = 'live' AND i.id % {SAMPLE} = 0"
+                  f" FROM images i {TABLESAMPLE}"
+                  " WHERE i.state = 'live'"
                   " GROUP BY 1 ORDER BY 2 DESC"),
         "caps": dict(q("SELECT i.source, count(*) FROM images i"
                        " WHERE i.state = 'live' AND (i.cap_wd_at IS NOT NULL"
                        " OR i.cap_florence2_at IS NOT NULL) GROUP BY 1")),
-        "sizes": q("SELECT width || 'x' || height, count(*) c FROM images"
-                   f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
-        "fmts": q("SELECT format, count(*) FROM images"
-                  f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
+        "sizes": q(f"SELECT width || 'x' || height, count(*) c FROM images {TABLESAMPLE}"
+                   " GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
+        "fmts": q(f"SELECT format, count(*) FROM images {TABLESAMPLE}"
+                  " GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
         "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8'"
-                    " ELSE pixel_scale::text END, count(*) FROM images"
-                    f" WHERE id % {SAMPLE} = 0 GROUP BY 1 ORDER BY 2 DESC"),
+                    f" ELSE pixel_scale::text END, count(*) FROM images {TABLESAMPLE}"
+                    " GROUP BY 1 ORDER BY 2 DESC"),
         "reasons": q(f"SELECT {REJECT_KIND}, sum(n)::bigint FROM dash_states"
                      " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
