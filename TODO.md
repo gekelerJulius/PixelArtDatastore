@@ -122,7 +122,6 @@ booked pass):
 
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card
-* [77. A reject head trained on every retired row, not on 5k cards](todo/77-a-reject-head-trained-on.md) — ~a day plus the cards
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
 * [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
 * [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; no card. Blocks nothing, but it is a column in build-order step 1 and the diversity yardstick is the one at risk (§ 14em)
