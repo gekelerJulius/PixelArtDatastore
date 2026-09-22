@@ -1187,6 +1187,21 @@ def cmd_suspects(db, args):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 
 
+def add_pref_deck(p):
+    pass
+
+
+def cmd_pref_deck(db, args):
+    """Score every pending card with the weighted taste model, so /label?q=prefhi
+    can draw a deck ordered by predicted score instead of a uniform sample."""
+    from . import pref
+    total = 0
+    for done, n in pref.score(db):
+        total = n
+        print(f"  {done:,}/{n:,}", flush=True)
+    print(f"scored {total:,} pending cards; label them in pad browse at /label?q=prefhi")
+
+
 def add_medium(p):
     p.add_argument("--gate-deck", type=int, metavar="N",
                    help="deal N uniform cards over what medium.GATE holds back")
@@ -1297,6 +1312,7 @@ COMMANDS = {
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
     "medium":   (cmd_medium, add_medium),
+    "pref-deck": (cmd_pref_deck, add_pref_deck),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),

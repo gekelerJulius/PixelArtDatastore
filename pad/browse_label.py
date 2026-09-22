@@ -35,7 +35,7 @@ QUEUE_N = 400
 # `?q=dither` was a live url after its sub-deck was folded into `attrs`, and it
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
-         "rejectlike", "suspects", "again", "holdout", "tagconf", "pref")
+         "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi")
 
 # The one deck /label serves unless `?q=` names another: the sub-decks in the
 # order the top of TODO.md wants them answered, each one homogeneous in the
@@ -478,6 +478,17 @@ def label_queue(mode="subject", focus=None, stamp=None):
             f"  AND NOT {variants.member('i')}"
             "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = i.id"
             "                    AND a.attr = 'pref') LIMIT ?", (QUEUE_N,))]
+    if mode == "prefhi":
+        # `pad pref-deck`'s cards, highest predicted score first: the sample
+        # above answers "what does the deck look like", this answers "where
+        # are the 4s and 5s" - docs/measured/bookkeeping.md § 14el, weighted
+        # ridge is the pick when the job is not missing them.
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = 'pref_pred' AND i.state = 'live'"
+            "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = p.image_id"
+            "                    AND a.attr = 'pref')"
+            " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "random":
         # The fallback under DECK, so the deck never ends. The same uniform
         # rejection-sampling draw as `pref` above and for the same reason -
@@ -890,6 +901,8 @@ def label_save(d):
     # needs to know where it came from
     if d.get("mode") in ("random", "gate"):
         d = dict(d, mode="medium")
+    if d.get("mode") == "prefhi":
+        d = dict(d, mode="pref")
     if d.get("mode") == "medium":
         # The medium card acts as it labels (owner, 2026-09-21): "not pixel
         # art" is a person's answer, not a rule's, so it retires on the spot
@@ -1237,7 +1250,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=again", "suspects again"),
                      ("/label?q=holdout", "suspects test deck"),
                      ("/label?q=tagconf", "tag confidence"),
-                     ("/label?q=pref", "my score 1-5")))
+                     ("/label?q=pref", "my score 1-5"),
+                     ("/label?q=prefhi", "my score, ranked")))
     # One deck is the page now; these stay as links inside a closed <details>
     # so a single sub-deck can still be pulled up to inspect or finish, and so
     # every `?q=` this view branches on keeps the control
@@ -1352,6 +1366,10 @@ def label_view(mode="subject", focus="", until=""):
       deck with no score rather than being squeezed onto the scale. The deck
       draws a fresh 400 whenever it runs out, so it never ends.</p>'''
        if mode == "pref" else ''}
+      {'''<p class="hint"><b>My score, ranked.</b> The same question as
+      <code>pref</code>, but ordered by <code>pad pref-deck</code>'s predicted
+      score, highest first - so this deck buys more 4s and 5s per card shown
+      instead of a uniform sample of them.</p>''' if mode == "prefhi" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
       and left for no. The class question is answered by its chip
