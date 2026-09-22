@@ -39,7 +39,9 @@ over-weighting it causes is a sampling problem (draw one member per group per
 epoch), which is fixable, rather than a storage problem, which after a
 retirement is not.
 """
+import functools
 import hashlib
+import os
 
 import numpy as np
 from PIL import Image
@@ -524,6 +526,30 @@ def rejected_families(db, likes, apply=False):
     return rows
 
 
+@functools.lru_cache(maxsize=16)
+def _decode(path, _stamp):
+    """RGBA array for a path, or None. Cached on (path, mtime, size).
+
+    `relation()` is always called in a loop with one side fixed -
+    `ingest.retire_family` proves one image against up to 50 candidates in both
+    directions, which decoded that one file 100 times. The stamp is what makes
+    caching a path safe: `clean` can rewrite a derived file under the same name.
+    """
+    try:
+        with Image.open(path) as im:
+            return np.asarray(im.convert("RGBA"))
+    except Exception:
+        return None
+
+
+def _rgba(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return _decode(str(path), (st.st_mtime_ns, st.st_size))
+
+
 def relation(pa, pb):
     """The exact relation between two image files, or None when there is none.
 
@@ -534,12 +560,8 @@ def relation(pa, pb):
     a question about the native grid rather than about the colours, and `clean`
     is what answers that.
     """
-    try:
-        with Image.open(pa) as im:
-            A = np.asarray(im.convert("RGBA"))
-        with Image.open(pb) as im:
-            B = np.asarray(im.convert("RGBA"))
-    except Exception:
+    A, B = _rgba(pa), _rgba(pb)
+    if A is None or B is None:
         return None, None, None
     if A.shape != B.shape:
         A, B = _unscale(A, B)

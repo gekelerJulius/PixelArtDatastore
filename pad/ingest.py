@@ -68,7 +68,7 @@ def _side(db, id_, **cols):
         [id_, *cols.values()])
 
 
-def retire(db, row, reason, state="rejected"):
+def retire(db, row, reason, state="rejected", commit=True):
     """Mark an images row rejected. One statement, and `restore` is its inverse.
 
     The one place a kept image becomes a rejected one: `pad filter` and the
@@ -87,10 +87,15 @@ def retire(db, row, reason, state="rejected"):
     is what keeps them out of every pending set and out of /similar. Restore
     is this statement backwards rather than a re-derivation that lost 12,930
     edges last time it ran (§ 14ca).
+
+    `commit=False` is for a bulk pass that commits its own batches - the
+    per-row commit is an fsync, and a 367k-row retire spends hours in them.
+    Anything sharing the store with a running pipeline leaves it True.
     """
     db.execute("UPDATE images SET state=?, reason=?, retired_at=? WHERE id=?",
                (state, reason, _now(), row["id"]))
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def unusable(db, id_, why):
@@ -128,7 +133,7 @@ MERGED_CANDIDATES = 50
 RELATED = {"copy", "recolour", "recolour-merged"}
 
 
-def retire_family(db, row, reason):
+def retire_family(db, row, reason, commit=True):
     """`retire` for a reject that judges the drawing: this image, every live
     file with its bytes, and every recolour of it. Returns the ids retired.
 
@@ -170,12 +175,12 @@ def retire_family(db, row, reason):
     kept = {i for i, in db.execute(
         "SELECT image_id FROM verdicts WHERE ok AND model LIKE 'reject%'"
         f" AND image_id IN ({','.join('?' * len(rows))})", list(rows))} if rows else set()
-    retire(db, row, reason)
+    retire(db, row, reason, commit=commit)
     out = [row["id"]]
     for i, r in rows.items():
         if i != row["id"] and i not in kept:
             retire(db, r, reason if r["sha256"] == row["sha256"]
-                   else f"{reason}: recolour of {row['path']}")
+                   else f"{reason}: recolour of {row['path']}", commit=commit)
             out.append(i)
     return out
 

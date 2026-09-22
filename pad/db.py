@@ -139,6 +139,13 @@ def connect(url=None, **_):
     # against its 100ms; 800 buys no recall at all and doubles the latency
     # (probes/hnsw_recall.py, 50 queries, 2026-09-19).
     conn.execute("SET hnsw.ef_search = 400")
+    # psycopg prepares a statement on its 5th run, and Postgres then swaps in
+    # a generic plan that cannot see the parameters. On skewed columns that is
+    # ruinous: `retire_family`'s candidate query went 0.7ms -> 1,383ms for a
+    # 1200x1200 image, because the generic plan scans every image of that size
+    # instead of the id's two edges - a 344k-row retire at ~100/min. Planning
+    # each run costs well under a millisecond.
+    conn.execute("SET plan_cache_mode = force_custom_plan")
     # ...and commit it, or the connection is `idle in transaction` from the
     # moment it opens. A session-level SET survives the commit, and nothing
     # here wants a transaction yet - but `pad browse` holds one connection for

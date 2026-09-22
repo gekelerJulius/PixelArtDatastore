@@ -5,6 +5,8 @@ bijection cannot move `shape_sha` and that anything else can, which is a
 property of the encoding rather than of any particular corpus.
 """
 
+import os
+
 from _store import add, fact, scratch
 import numpy as np
 import pytest
@@ -357,3 +359,14 @@ def test_member_is_not_the_negation_of_not_inherited(draw):
 # `audit_summary` had to report those apart, because a keeper that had itself
 # been retired left its edge unjoinable and the retirement unauditable. Its row
 # is still there now, so the case does not exist - see `variants.audit`.
+
+
+def test_relation_sees_a_rewritten_file(tmp_path, draw):
+    """`relation` caches decodes, and `clean` rewrites files under their own
+    name - so the cache is keyed on the stat, not the path."""
+    a = draw("a")
+    b = draw("b", cells=np.roll(draw.art, 1, 0))
+    assert variants.relation(a, b)[0] != "copy"
+    Image.fromarray(PAL[draw.art], "RGBA").save(b)          # b is now a copy of a
+    os.utime(b, (0, 0))
+    assert variants.relation(a, b)[0] == "copy"

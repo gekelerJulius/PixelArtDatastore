@@ -22,6 +22,10 @@ HEAD = ".head77.npz"
 SHARE = 0.20
 REASON = f"{suspects.ATTR}:head77:top20"
 LIST = dbmod.STORE / "head77.top20.txt"
+# Rows per commit. The per-row commit `ingest.retire` defaults to is an fsync
+# apiece and was most of a 7h pass; 500 is ~40s of work, which is what a
+# crashed batch costs and what the pipeline waits on for the write lock.
+BATCH = 500
 
 
 def pick(db):
@@ -54,18 +58,27 @@ def main(apply=False):
               f"re-run with --apply to retire exactly these as '{REASON}'")
         return
     ids = [int(x) for x in LIST.read_text().split()]
+    done = {i for i, in db.execute(
+        "SELECT id FROM images WHERE state <> 'live' AND (reason = ? OR reason LIKE ?)",
+        (REASON, f"{REASON}: recolour of %"))}
+    todo = [i for i in ids if i not in done]
+    print(f"{len(ids):,} ids, {len(done):,} already retired -> {len(todo):,} to go", flush=True)
     n = skipped = 0
-    for k, i in enumerate(ids):
-        if k % 200 == 0:
-            print(f"\r  retired {n:,} from {k + 1:,}/{len(ids):,}", end="", flush=True)
-        row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
-                         (i,)).fetchone()
-        if row is None or db.execute(
-                "SELECT 1 FROM verdicts WHERE image_id = ? AND model LIKE 'reject%'",
-                (i,)).fetchone():
-            skipped += 1
-            continue
-        n += len(ingest.retire_family(db, row, REASON))
+    for k in range(0, len(todo), BATCH):
+        chunk = todo[k:k + BATCH]
+        q = ",".join("?" * len(chunk))
+        rows = {r["id"]: r for r in db.execute(
+            f"SELECT * FROM images WHERE id IN ({q}) AND state = 'live'", chunk)}
+        answered = {i for i, in db.execute(
+            f"SELECT image_id FROM verdicts WHERE image_id IN ({q})"
+            "  AND model LIKE 'reject%'", chunk)}
+        for i in chunk:
+            if i not in rows or i in answered:
+                skipped += 1
+                continue
+            n += len(ingest.retire_family(db, rows[i], REASON, commit=False))
+        db.commit()
+        print(f"\r  retired {n:,} from {k + len(chunk):,}/{len(todo):,}", end="", flush=True)
     print(f"\r{n:,} images retired as '{REASON}' or its recolours"
           f"{f', {skipped:,} skipped' if skipped else ''}\n"
           f"undo: pad restore --reason '{REASON}', then --reason '{REASON}: recolour of %'")
