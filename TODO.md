@@ -125,7 +125,6 @@ booked pass):
 * [77. A reject head trained on every retired row, not on 5k cards](todo/77-a-reject-head-trained-on.md) — ~a day plus the cards
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
 * [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
-* [67. The preference score has no reader, and no model predicts it](todo/67-the-preference-score-has-no.md) — ~2h for the listing, ~half a day for the head
 * [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — ~3h plus the labelling
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 67 and 68
 * [48. Does a tier wipe out a style? Clusters that empty out](todo/48-does-a-tier-wipe-out.md) — ~half a day

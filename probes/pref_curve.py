@@ -86,14 +86,52 @@ def curve(X, y, g, sizes, kind="ridge", mask=None, tag=""):
     return out
 
 
+def classes(X, y, g, kind="ridge"):
+    """MAE plus per-class and macro F1 on the rounded prediction.
+
+    MAE alone cannot see the top of the scale: a head that never predicts above
+    3 loses ~0.04 MAE and is useless for picking an anneal set, so the 4 and 5
+    rows are what decide whether the head is worth reading.
+    """
+    from sklearn.metrics import f1_score
+    from sklearn.model_selection import GroupKFold
+    pred = np.zeros(len(y))
+    for tr, te in GroupKFold(n_splits=5).split(X, y, g):
+        pred[te] = np.clip(model(kind).fit(X[tr], y[tr]).predict(X[te]), 1, 5)
+    r = np.rint(pred).astype(int)
+    t = y.astype(int)
+    lab = [1, 2, 3, 4, 5]
+    f1 = f1_score(t, r, labels=lab, average=None, zero_division=0)
+    # stratified-random guess: F1 of predicting each class at its base rate is
+    # its prevalence, so that is the per-class floor to read these against.
+    base = np.array([(t == c).mean() for c in lab])
+    print(f"  {kind}: MAE {np.abs(pred - y).mean():.3f}"
+          f"  macro F1 {f1_score(t, r, labels=lab, average='macro', zero_division=0):.3f}"
+          f" (chance {base.mean():.3f})", flush=True)
+    for c, f, b in zip(lab, f1, base):
+        print(f"    {c}: n={int((t == c).sum()):4d}  pred={int((r == c).sum()):4d}"
+              f"  F1 {f:.3f} (chance {b:.3f})", flush=True)
+    # the rounded label is regression-to-the-mean's worst case; the head is
+    # still usable for an anneal set if its top decile is enriched in 4s and 5s.
+    top = np.argsort(-pred)[:len(pred) // 10]
+    print(f"    top decile: 4|5 {(y[top] >= 4).mean():.3f} against"
+          f" base {(y >= 4).mean():.3f}", flush=True)
+    for c in lab:
+        print(f"    true {c}: " + " ".join(f"{int(((t == c) & (r == k)).sum()):4d}"
+                                           for k in lab), flush=True)
+
+
 def main():
     db = dbmod.connect()
     X, y, g, scored = data(db)
     print(f"  baseline: mean {y.mean():.2f} -> MAE {np.abs(y - y.mean()).mean():.3f};"
           f" median -> MAE {np.abs(y - np.median(y)).mean():.3f}", flush=True)
     print(" scores only:")
-    curve(X, y, g, [100, 200, 400, 600, 825])
-    curve(X, y, g, [825], kind="lgbm")
+    curve(X, y, g, [100, 200, 400, 600, 825, len(y)])
+    curve(X, y, g, [len(y)], kind="lgbm")
+    print(" per class, full deck:")
+    classes(X, y, g)
+    classes(X, y, g, kind="lgbm")
     for r in (1000, 4000):
         Xr, yr, gr, sc = data(db, rejects=r)
         curve(Xr, yr, gr, [int(len(yr) * 0.8)], mask=sc, tag=f"+{r} rejects")
