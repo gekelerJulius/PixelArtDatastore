@@ -14,7 +14,10 @@ parameters — sized to train on one 4070 in weeks, not months.
   12,288 values; the whole point of this model is that the data is tiny.
 * **Conditioning: tags, not free text.** See
   [Conditioning text](#conditioning-text). The sprite model gets the tag prefix
-  and a short subject phrase, not paragraphs.
+  and a short subject phrase, not paragraphs. The text encoder is still
+  unchosen: cross-attention needs per-token features (a T5 or a Qwen3
+  encoder, run at train time), so the pooled Qwen3 vectors the store already
+  holds do not serve it.
 
 ### REPA supervision, from vectors we already have
 

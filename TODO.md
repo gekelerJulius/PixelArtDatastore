@@ -123,11 +123,19 @@ booked pass):
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
+* [89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets](todo/89-cfg-needs-an-unconditional-branch.md) — ~30 min, two design docs
+* [90. REPA needs per-patch targets; `emb_image` holds one pooled vector](todo/90-repa-needs-per-patch-targets.md) — 30 min for the doc; the bench is build step 5's card
 * [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
+* [87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)](todo/87-the-grid-detector-only-sees.md) — ~2h kill-gate on 400 rows, CPU; a re-clean only if it passes
 * [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; no card. Blocks nothing, but it is a column in build-order step 1 and the diversity yardstick is the one at risk (§ 14em)
+* [91. The train/eval split leaks through variant families and dupe edges](todo/91-the-train-eval-split-leaks-through.md) — ~2h, CPU; the leak is countable today
+* [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
+* [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — ~30 min for the doc, ~2h plus 200 cards at build time
 * [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — ~3h plus the labelling
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 67 and 68
 * [48. Does a tier wipe out a style? Clusters that empty out](todo/48-does-a-tier-wipe-out.md) — ~half a day
+* [94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered](todo/94-siglip2-squashes-a-non-square.md) — ~2h plus ~1h of CPU; card only if two gates pass
+* [88. Near-binary alpha on lossless files is never binarized - is there any?](todo/88-near-binary-alpha-on-lossless-files.md) — ~1h kill-gate, CPU
 * [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2
 * [43. A rule that may reject without asking, certified on its own fire set](todo/43-a-rule-that-may-reject.md) — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live pipeline,…
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — a person working `/pairs` until ~100 more frame/different verdicts exist,…

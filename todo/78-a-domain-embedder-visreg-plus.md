@@ -74,6 +74,10 @@
   and not a discriminator**: it is at 0.982 of a ceiling of 1.0, so anything
   under ~0.98 means broken, and anything over it means nothing.
   Benchmark under a new name; `emb_image` is SigLIP2's table.
+  **Not gated by the cheaper-looking version** - a VISReg term at 1-5% of
+  `finetune.py`'s LoRA loss (an outside design review's shape). The supervised
+  half of that loss is what lost twice (§ 14bl, § 14cv); a small regulariser
+  on it failing would say nothing about a model with no label to memorise.
 * **Code ready** — partial. `pad/embed.py`'s model registry takes a new name
   and `bench embed --set variants` scores it today; the augmentation set, the
   VISReg loss and the training loop do not exist. No new dependency: the sketch
