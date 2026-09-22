@@ -28,7 +28,7 @@ The four sets:
 | Set | Contents |
 |---|---|
 | `sprite-pretrain` | everything cleaned and not rejected, no `notpix` cutoff, all styles, style tag present |
-| `sprite-anneal` | `notpix` below threshold, single-subject, `sheet = 0`, alpha preserved |
+| `sprite-anneal` | `notpix` below threshold, single-subject, `sheet = 0`, alpha preserved, and a `pref_pred` quantile cut — the head that writes it put 423 of its top 432 at a true 4-or-5 against a 12.9% base (docs/measured/bookkeeping.md § 14em). Size is the knob, not the threshold, and TODO entry 86 carries the diversity yardstick |
 | `scene` | pixel art only, larger `native_w`, quality-ramped |
 | `refpairs` | (reference, target) tuples from groups, author-matched pairs, crops, and pack pairs — each row tagged with its provenance so the mix can be reweighted |
 
