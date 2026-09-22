@@ -1,30 +1,26 @@
-## 76. Fire the medium gate at 0.15, once 10,800 cards are answered
+# 76. Make the medium gate a standing rule, not the one fire it has been
 
-* **Status quo** - the criterion is rewritten and dry-runs clean, and the
-  only thing between here and 804,296 retirements is a labelling session that
-  is **already dealt**. `medium.RETIRE = 0.15` / `LOSS = 0.05`;
-  `pad medium --retire-gate` reads 127,595 pixel art lost at the 95% upper
-  bound = **2.01% of the corpus's, against a 5% budget**
-  (docs/measured/bookkeeping.md § 14eb). `GATE = 0.05` stays what it was, the
-  captioners' skip, measured for its own question.
-* **Improvement** - retire everything under `RETIRE` and keep the gate
-  standing per round. Yardstick: `gate_loss`'s banded upper bound stays under
-  `LOSS` on the refreshed cards, and the cut is then the **highest** EDGES
-  boundary that still clears - today's 97-card bands cannot tell 0.15 from 0.4,
-  and the difference is ~700k images.
-* **What it is waiting on, and nothing else** - **10,800 `:gate` cards**,
-  dealt 2026-09-21 in nine 0.05-wide bands over 0.05-0.50, 1,200 apiece, at the
-  front of `/label`'s deck (`browse_label.DECK` leads with `gate`). At 1,200 a
-  band the upper bound sits ~1.3 points above the point estimate against ~10 on
-  the 97-card bands; 0.10-0.15's gap alone is 58,272 of the 127,595 currently
-  charged.
-* **Then, in order**: re-read `pad medium --retire-gate` per EDGES boundary and
-  take the highest that clears; **deal 200 fresh `:random` cards** to replace
-  `_pixpop`'s pre-borderline denominator, which over-counts pixel art and so
-  understates every loss share (§ 14eb's open caveat); `--apply`; and a second
-  fresh cohort before it is standing per round, as entry 43 requires of any
-  rule that rejects without asking.
+* **Status quo** - it fired once, at **0.5, not the 0.15 this entry charged**:
+  2,982 answered `:gate` cards put the whole 0.05-0.5 range at 288,572 pixel
+  art lost on the 95% upper bound, **4.52% of the corpus's against a 5%
+  budget**, and `pad medium --retire-gate --gate-cut 0.5 --apply` retired
+  **1,788,820** rows on 2026-09-22 (docs/measured/bookkeeping.md § 14ej).
+  `medium.RETIRE` is 0.5. Live is 5,929,115. What has *not* happened is the
+  two things that turn one authorised fire into a rule that may reject without
+  asking.
+* **Improvement** - the gate runs per round on its own. Yardstick: unchanged,
+  `gate_loss`'s banded upper bound under `LOSS` on **fresh** cards, and the cut
+  is the highest `EDGES` boundary that still clears.
+* **Then, in order**:
+  - **200 fresh `:random` cards.** `_pixpop` is the denominator every loss
+    share is quoted against and it was dealt before `borderline` was an answer,
+    so it counts borderline as pixel art. Every share ever quoted here, the
+    4.52% included, is therefore an understatement of the loss and nobody knows
+    by how much. This is the one step that could retroactively move the verdict.
+  - **A second fresh `:gate` cohort**, scored against the same bar, before the
+    gate stands per round - entry 43's requirement of any rule that rejects
+    without asking. One cohort is a measurement; two is a rule.
 * **Code ready** - **yes, all of it**: `gate_loss`, `retire_gate`, `_pixpop`,
   `deal_gate(cut=, floor=)`, `dupes.high`, the `:gate` stratum,
   `/label?q=medium` and the three-arm test in `tests/test_medium.py`.
-* **Time** - the labelling session, then minutes of CPU. No card.
+* **Time** - two labelling sessions, then minutes of CPU. No card.

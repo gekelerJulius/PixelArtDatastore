@@ -33,7 +33,10 @@ The split is a projection of the one ordering, not a second ranking.
 
 ## Where this stands (2026-09-20)
 
-* **The corpus is 8,012,543 live and 1,842,691 retired** (2026-09-20), twelve
+* **The corpus is 5,929,115 live** (2026-09-22): the medium gate fired at 0.5
+  and took **1,788,820** rows with it for 4.52% of the corpus's pixel art on
+  the 95% upper bound (§ 14ej). It was 8,012,543 live and 1,842,691 retired two
+  days earlier, twelve
   times the 689,529 the rules below were written against, and the source mix
   moved with it: spriters 4.42M, pixilart 2.10M, reddit-authors 474k. Entries
   74-77 are what that growth changed - sheets are no longer cut (74, done:
@@ -118,10 +121,10 @@ booked pass):
 # Runs without the card
 
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
-* [76. Fire the medium gate at 0.15, once 10,800 cards are answered](todo/76-arm-the-medium-gate-to.md) — the cards are dealt and the dry run is clean (2.01% of 5%); the labelling session, then minutes of CPU. No card
+* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card
 * [77. A reject head trained on every retired row, not on 5k cards](todo/77-a-reject-head-trained-on.md) — ~a day plus the cards
-* [73. The Postgres redesign: the three yardsticks that missed](todo/73-the-postgres-redesign-the-three.md) — half a day, no card
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
+* [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
 * [67. The preference score has no reader, and no model predicts it](todo/67-the-preference-score-has-no.md) — ~2h for the listing, ~half a day for the head
 * [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — ~3h plus the labelling
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 67 and 68
@@ -220,4 +223,5 @@ booked pass):
 | 60 | Scraper yield per source | § 14dp — every source clears 100 gated/h but Pixilart (384/h, a quarter of a page new); rate limits now cool the whole host, and `pad status` reads it daily |
 | 61 | Scrapers never retried a transient failure, and walked past zips | § 14dq — `seen.err` + `pad scrape retry` a day later; zips land per member; Pixilart 3.0x on curl_cffi |
 | 62 | `embed-image` starves while llama-server holds the card | § 14dr — the card reading busy hid every card-hungry stage, so `_evict_llm` never ran; `step` now takes back a card our own LLM holds |
+| 73 | The Postgres redesign's three missed yardsticks | § 14eh — the gate in the index predicate (27ms/25,895 buffers -> 0.3ms/8 buffers) and `scoring()` 66.2s -> 0.50s with the detail page's outlier panel at 0.007s both clear their bars; `?q=knight` is 12.05s -> 0.62s against a 0.5s bar, 19x and still short, with the residual bounded and named. `dash_rows` 4.34s -> 2.13s. The fourth (`measure` 1.06x) stays unsettleable |
 | 63 | The pipeline's lanes, chunks and per-image costs for a 10k images/min scrape | § 14dr — four lanes with round-robin in the CPU pair, `medium` off the card, 14 pool workers, 8-chunk calls, `stats` 2.05x on OpenCV's median |

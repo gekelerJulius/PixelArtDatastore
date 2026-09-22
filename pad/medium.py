@@ -449,11 +449,13 @@ GATE_CARDS = 110
 # criterion is recall, not precision - borderline counts as retirable, so the
 # only cost that matters is strict pixel art - and the budget is LOSS of the
 # corpus's pixel art, quoted on the 95% *upper* bound of each band's rate
-# (2026-09-21). Measured per band over 1,270 answered `:gate` cards: cumulative
-# upper-bound loss is 1.12% at 0.10, 2.84% at 0.20 and 6.29% at 0.35, so 0.35
-# is out and the cut sits between. EDGES must contain RETIRE, because a band is
-# the unit the rate is estimated on.
-RETIRE = 0.15
+# (2026-09-21). Measured per band over 2,982 answered `:gate` cards, the whole
+# 0.05-0.5 range costs 288,572 = 4.52% of the corpus's pixel art, so 0.5 is the
+# *highest* EDGES boundary that clears and it is what fired: 1,788,820 retired
+# on 2026-09-22 (docs/measured/bookkeeping.md § 14ej). The 0.15 entry 76 charged
+# was a 97-card artefact - at that width the bands could not tell 0.15 from 0.4.
+# EDGES must contain RETIRE, because a band is the unit the rate is estimated on.
+RETIRE = 0.5
 LOSS = 0.05
 EDGES = (0.0, 0.01, 0.02, 0.03, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5)
 
