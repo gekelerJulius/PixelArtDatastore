@@ -69,7 +69,7 @@ function questions(it) {
   if (QM === 'rejectlike')
     return it.like ? [{ it: it, kind: 'junk' }] : [];
   // the preference deck: one image, one score, nothing else on the card
-  if (QM === 'pref') return [{ it: it, kind: 'pref' }];
+  if (QM === 'pref' || QM === 'prefhi') return [{ it: it, kind: 'pref' }];
   // the suspects deck asks the same, with no reject beside it: the rules it
   // calibrates never see one either, and a reference image primes the answer
   if (QM === 'suspects' || QM === 'again' || QM === 'holdout')
@@ -288,7 +288,7 @@ function render() {
         + 'deals more.'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
-      : QMODE === 'pref'
+      : QMODE === 'pref' || QMODE === 'prefhi'
       ? 'The draw came back empty, which means every random id it tried is already '
         + 'scored. Reload.'
       : QMODE === 'notpix'
@@ -463,7 +463,7 @@ async function tally() {
   focusbar(s);
   const row = (a, b, c) => '<tr><td>' + a + '</td><td>' + b + '</td><td>' + c
     + '</td></tr>';
-  $('#tally').innerHTML = (QMODE === 'pref'
+  $('#tally').innerHTML = (QMODE === 'pref' || QMODE === 'prefhi'
     // the histogram is in s.attrs already (one GROUP BY the page always asks
     // for), so the score deck's table costs no extra query
     ? (h => PREF.concat('notpix').map(v => row(
@@ -512,7 +512,7 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(['rejectlike', 'suspects', 'again', 'holdout', 'pref'].includes(QMODE) ? []
+  ).concat(['rejectlike', 'suspects', 'again', 'holdout', 'pref', 'prefhi'].includes(QMODE) ? []
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 

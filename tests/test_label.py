@@ -653,11 +653,12 @@ def test_the_one_deck_serves_its_sub_decks_in_runs(monkeypatch):
     seen = []
     def fake(n, skip=(), mode="subject", focus=None):
         seen.append((mode, n))
-        base = {"gate": 0, "suspects": 100, "medium": 200, "random": 300}[mode]
+        base = {"prefhi": -100, "gate": 0, "suspects": 100, "medium": 200,
+                "random": 300}[mode]
         return [{"id": base + i} for i in range(min(n, 45))]
     monkeypatch.setattr(browse_label, "label_items", fake)
     got = browse_label.deck_items(40, ())
-    assert [it["deck"] for it in got] == ["gate"] * 30 + ["suspects"] * 10
+    assert [it["deck"] for it in got] == ["prefhi"] * 30 + ["gate"] * 10
     # never more than RUN of one question before the next deck is offered
     assert all(n <= browse_label.RUN for _, n in seen)
 

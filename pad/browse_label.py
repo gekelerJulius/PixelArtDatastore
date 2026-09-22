@@ -42,7 +42,9 @@ MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gat
 # question it asks, so a run of one question is what falls out of the order
 # rather than something a shuffle has to be stopped from breaking. `random` is
 # last and never empty - a deck that ends is a deck that stops being opened.
-DECK = ("gate", "suspects", "medium", "random")
+# `prefhi` leads: § 14el's weighted model buys more 4s and 5s per card than
+# any of the below, and the corpus questions underneath it are not going away.
+DECK = ("prefhi", "gate", "suspects", "medium", "random")
 
 # The personal-preference deck: one discrete score per image, written to
 # `attributes` under `pref`. Deliberately *not* in `facets.ASKED` - it is a
