@@ -86,26 +86,42 @@ def curve(X, y, g, sizes, kind="ridge", mask=None, tag=""):
     return out
 
 
-def classes(X, y, g, kind="ridge"):
+def classes(X, y, g, kind="ridge", weighted=False):
     """MAE plus per-class and macro F1 on the rounded prediction.
 
     MAE alone cannot see the top of the scale: a head that never predicts above
     3 loses ~0.04 MAE and is useless for picking an anneal set, so the 4 and 5
     rows are what decide whether the head is worth reading.
+
+    `weighted` fits with inverse-class-frequency sample weight, so the 43 fives
+    pull the squared-error loss as hard as the 560 ones - a regressor otherwise
+    has no reason to spend accuracy on a class that is 2.7% of the deck.
     """
     from sklearn.metrics import f1_score
     from sklearn.model_selection import GroupKFold
+    lab = [1, 2, 3, 4, 5]
+    t = y.astype(int)
+    w = None
+    if weighted:
+        cnt = np.array([(t == c).sum() for c in lab], dtype=np.float32)
+        w = np.array([1.0 / cnt[c - 1] for c in t])
     pred = np.zeros(len(y))
     for tr, te in GroupKFold(n_splits=5).split(X, y, g):
-        pred[te] = np.clip(model(kind).fit(X[tr], y[tr]).predict(X[te]), 1, 5)
+        mdl = model(kind)
+        if w is None:
+            mdl.fit(X[tr], y[tr])
+        elif kind == "ridge":
+            mdl.fit(X[tr], y[tr], ridgecv__sample_weight=w[tr])
+        else:
+            mdl.fit(X[tr], y[tr], sample_weight=w[tr])
+        pred[te] = np.clip(mdl.predict(X[te]), 1, 5)
     r = np.rint(pred).astype(int)
-    t = y.astype(int)
-    lab = [1, 2, 3, 4, 5]
     f1 = f1_score(t, r, labels=lab, average=None, zero_division=0)
     # stratified-random guess: F1 of predicting each class at its base rate is
     # its prevalence, so that is the per-class floor to read these against.
     base = np.array([(t == c).mean() for c in lab])
-    print(f"  {kind}: MAE {np.abs(pred - y).mean():.3f}"
+    tag = f"{kind}+weighted" if weighted else kind
+    print(f"  {tag}: MAE {np.abs(pred - y).mean():.3f}"
           f"  macro F1 {f1_score(t, r, labels=lab, average='macro', zero_division=0):.3f}"
           f" (chance {base.mean():.3f})", flush=True)
     for c, f, b in zip(lab, f1, base):
@@ -132,6 +148,8 @@ def main():
     print(" per class, full deck:")
     classes(X, y, g)
     classes(X, y, g, kind="lgbm")
+    classes(X, y, g, weighted=True)
+    classes(X, y, g, kind="lgbm", weighted=True)
     for r in (1000, 4000):
         Xr, yr, gr, sc = data(db, rejects=r)
         curve(Xr, yr, gr, [int(len(yr) * 0.8)], mask=sc, tag=f"+{r} rejects")
