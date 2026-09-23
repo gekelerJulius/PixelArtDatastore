@@ -1,48 +1,74 @@
 # 96. Auto-reject arrivals with the combined gate
 
-* **Status quo** - 44.0% of arrivals are bad (393 uniform cards,
-  docs/measured/bookkeeping.md § 14es) and nothing retires them until a person
-  or a one-off fire does. The combined gate is fit and frozen
-  (`.gate_combined.pkl`, arrivals AUC 0.901; at a 0.5% pref>=4 loss it catches
-  48% of arrival bads for 2% of keeps), and **720 band cards are dealt and
-  waiting** at `/label?q=suspects` as `certify:arrivals:band`, 120 per band
-  over the top 0-5 / 5-10 / ... / 25-30% of 200,000 scored arrivals,
-  interleaved. The stratum is in each fact's value
-  (`certify:arrivals:band:<lo>-<hi>`, with the frozen `p`).
-* **Improvement** - a pipeline stage that scores every newly embedded row and
-  retires + purges the ones over the cut. Yardstick, owner's: as much bad as
-  possible without hurting the good, i.e. the cut is the deepest band edge
-  whose cumulative precision and pref>=4 loss both clear, § 14en's method -
-  per band and cumulative precision with entry 43's one-sided 95% bound, and
-  the arrival keep-loss at that cut on the uniform deck. The owner sets the
-  bar from the band table, as for § 14en.
-* **Code ready** - partial. `probes/gate_combined.py` fits, reports and
-  freezes; `score(db, ids)` returns P(bad) for any ids. `probes/gate_deck.py
-  --bands` dealt the deck. Missing: the band read-out, the stage.
-* **Time** - the 720 cards (person), then ~1h for the read-out and ~3h for the
-  stage; no card beyond the stage's own rate (score() is CPU on stored
-  vectors - measure it on 20k before wiring it in).
+* **Status quo** - **v4 is armed on spriters and pixilart** (2026-09-23):
+  `reject.CUT` spriters p >= 0.71, pixilart p >= 0.77, `REASON`
+  `reject_gate:v4 spriters p>=0.71 pixilart p>=0.77`. Out of fold, spriters
+  retires 90% / 62% / 13% / 1.6% / 0 of scores 1-5 (44% of arrivals, 73% of
+  their rejects, 9.2% of their keeps), pixilart 90% / 30% / 13% / 1.5% / 0
+  (36% of its 338 unscored deck keeps). v2 was armed on pixilart at 0.86
+  before it; undo either with `pad restore --reason` on its reason.
+* **Improvement** - a gate for spriters, and a looser pixilart cut. **The
+  yardstick changed 2026-09-23** (the owner): every answer is a score 1-5 - pref
+  as given, a manual reject 1, an image answered both ways 2 - and a gate is
+  accepted when it retires most of 1-2, some of 3 and almost none of 4-5
+  (`probes/gate_five.py`, per source). The 0.897 precision bar is gone.
+* **Code ready** - v3 (`.gate_combined_v3.pkl`, `gate_five.py --freeze`) is
+  v2's recipe fit on the five scores with the 600 spriters cards in it; not
+  armed. Out of fold at 1% 4-5 loss: spriters p >= 0.81 retires 82% of 1s,
+  53% of 2s, 9% of 3s, 0 of 75 4-5s (54% of spriters arrivals' rejects, 2.9%
+  of their keeps); pixilart p >= 0.83 retires 84% / 20% / 6% / 1 of 166. The
+  cut is read off 75 and 166 goods, so two runs of the same fit put the 2%
+  pixilart edge at 0.68 and 0.81: quote the 1% and 5% rows, not 2%.
+  The 600 `prefhi` cards (`gate_deck.py --pref`) are answered and did not
+  test the cut: the 374 ranked spriters 4-5s all sit at out-of-fold p < 0.5
+  (median 0.009), yet they pulled spriters' 1% cut to p >= 0.69 (90% / 65% /
+  12% of 1 / 2 / 3), where 4 of the 77 older goods are lost and arrivals lose
+  7.0% of their keeps. Pixilart's uniform 200 added 9 goods (1% cut 0.795:
+  87% / 26% / 12%, 2 of 201). The 400 near-cut cards (`gate_deck.py
+  --near`, source `gate_near`, all answered 2026-09-23) are v3's held-out
+  test: spriters above p 0.56 hold 4 of 180 at 4, no 5, 8 at 3; pixilart
+  above 0.58 hold no 4-5 in 80. **v4** (`.gate_combined_v4.pkl`, frozen with
+  them in) out of fold at 1% 4-5 loss: spriters p >= 0.723 retires 89% / 61%
+  / 13% / 0.9% / 0 of 1-5 (43% of arrivals, 72% of their rejects, 8.1% of
+  their keeps); pixilart p >= 0.733 retires 92% / 37% / 17% / 1.5% / 0, but
+  also 41% of pixilart's 338 unscored deck keeps. The owner took spriters 0.71 and pixilart 0.77.
+* **Time** - an arrivals deck from v4 (step 4) to read what it retires live.
 
 ## Resume here, in order
 
-1. **Read the bands.** Join the `certify:arrivals:band` facts to their
-   `reject_suspect` verdicts (`:notpix` counts as bad); per stratum n, bad
-   share, lower bound; cumulative from the top. A second look of ~720 cards
-   over the same bands (a new seed in `gate_deck.bands`, so a different
-   sample) before arming, as § 14en had two - the first look picks the cut,
-   the second confirms it on labels it did not choose.
-2. **Refit on the new answers** (`gate_combined.py` re-freezes), and check the
-   bands' precision did not come from the model that dealt them: the 720 are
-   in-sample after the refit, so the cut is read from the *first* freeze's `p`
-   stored in each fact, never from a re-score.
-3. **The stage**, after `embed-image`: pending by SQL (embedded, no gate
-   verdict yet), `dupes.last()` first in its ORDER BY, per-chunk commits, a
-   verdict row per scored image so it leaves the pending set. Retire over the
-   cut via `ingest.retire` with families as head77 did, purge on reject, and
-   **never touch an image a person has answered**. `pad/cli.py` entry for a
-   dry run that prints what the cut would take.
+1. **Settled 2026-09-23: the draws differ.** The blind re-ask
+   (`probes/gate_deck.py --again`, 120 `reject_suspect:again` cards, 40
+   spriters + 20 pixilart per look, shuffled) was answered in one session.
+   Look two's keeps held (12 of 13 spriters, 4 of 5 pixilart), so it was not
+   hurried. Look one's spriters rejects mostly held (31 of 36), and the
+   softening that did happen hit both looks alike (look two 6 of 27; pixilart
+   2 of 18 and 2 of 15), so the standard did not move *between* the looks. In
+   the one session the gap stands: spriters 0.775 bad from look one against
+   0.550 from look two, difference 0.225, 90% CI [0.056, 0.394]. The top
+   band's spriters arrivals changed (whole sheets then, median 1,658px; 534px
+   now), so **look two is the gate's current precision**, and today's standard
+   reads it ~0.1 lower still. Per source in look two: pixilart 0.806 (lb
+   0.750), spriters 0.659 (lb 0.596).
+2. **Look three, read 2026-09-23** (`probes/gate_bands.py
+   certify:arrivals:band3`, 360 cards from v2 at 90 per top-5% band, p edges
+   0.984 / 0.959 / 0.919 / 0.861). Pooled: 0.878 / 0.794 / 0.767 / 0.753
+   cumulative. Per source, cumulative: pixilart 1.000 / 1.000 / 0.959 (lb
+   0.916) / 0.933 (lb 0.891); spriters 0.744 / 0.632 / 0.591 / 0.586. The
+   owner armed pixilart at the 20% edge. Undo is `pad restore --reason
+   'reject_gate:v2 pixilart p>=0.86'`, then the `: recolour of %` form.
+3. **Why spriters is bad** (2026-09-23): not a lack of labels - v2 was fit
+   on 5,289 spriters answers and scores them at AUC 0.922 out of fold (652
+   from arrivals decks: 0.883). The arrivals are what differ: spriters is 38%
+   of arrivals, and look three's spriters keeps are *large, many-colour* images
+   (median 512px, 6,149 colours; rejects 255px, 214), which is the direction
+   every other source calls bad. Most are visual-novel CGs and portraits with
+   expression sheets, and the same kind of image was answered both ways (a
+   Nino Nakano portrait kept, an Ichika Nakano one of the same set rejected).
+   A spriters model can't be more consistent than its labels, so the deck is
+   also the chance to settle a rule for HD game art.
 4. Re-deal a small uniform arrivals deck every few weeks: the source mix moves
-   and this gate was fit on the 14 days before 2026-09-23.
+   (the cut's share went 15% -> 20.3% in nine hours on 2026-09-23).
+   `reject.SINCE` limits retirement to arrivals since 2026-09-09.
 
 Ruled out on the way: embedding before `clean` (§ 14er); the aspect-ratio
 rule (dropped by the owner).

@@ -82,6 +82,7 @@ images = sa.Table(
     sa.Column("pix_conf", sa.Float),        # medium.PIX probability
     sa.Column("tier", sa.Text),             # the latest suspects round's tier
     sa.Column("has_meta", sa.Boolean, nullable=False, server_default="false"),
+    sa.Column("reject_p", sa.Float),        # reject.CUT reads it; the gate's P(bad)
 
     # One timestamp per stage whose pending set was an anti-join. Written in
     # the same statement as the stage's output, so there is no second site to
@@ -92,6 +93,7 @@ images = sa.Table(
     _ts("arrival_at"),
     _ts("tier_at"),
     _ts("medium_at"),
+    _ts("reject_at"),
     # Two captioners, two columns. ponytail: a third captioner is a column and
     # an Alembic revision; a `stage_state` side table would be the anti-join
     # this design exists to delete.
@@ -319,6 +321,10 @@ PENDING = {
     "suspects":          "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
                          " AND measured_at IS NOT NULL AND tier_at IS NULL",
     "medium":            "embedded_at IS NOT NULL AND medium_at IS NULL",
+    # measured too: `reject.features` reads `image_stats`, and a row scored
+    # before `measure` would be judged on NaNs and never rescored
+    "reject":            "embedded_at IS NOT NULL AND measured_at IS NOT NULL"
+                         " AND reject_at IS NULL",
     "caption-florence2": "clean_path IS NOT NULL AND cap_florence2_at IS NULL",
     "caption-wd-tagger": "clean_path IS NOT NULL AND cap_wd_at IS NULL",
     "align":             "embedded_at IS NOT NULL AND aligned_at IS NULL",

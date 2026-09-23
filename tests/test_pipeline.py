@@ -330,7 +330,7 @@ def test_every_runner_works_suspected_duplicates_last():
     import inspect
 
     from pad import align, caption, clean, embed, groups, neighbors, pixels
-    from pad import medium, notpix, outliers, variants
+    from pad import medium, notpix, outliers, reject, variants
     from pad import dupes as dupes_mod
     from pad import suspects
 
@@ -339,7 +339,7 @@ def test_every_runner_works_suspected_duplicates_last():
     runners = (clean.run, variants.fill, pixels.run,
                embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
-               dupes_mod.arrive, suspects.tiers)
+               dupes_mod.arrive, suspects.tiers, reject.run)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
                if not any(k in (src := inspect.getsource(f))
                           for k in ("dupes.last(", "dupes.first("))

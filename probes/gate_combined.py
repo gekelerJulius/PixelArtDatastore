@@ -28,23 +28,21 @@ from the same folds, the usual small optimism of a one-level stack.
 The yardstick is the owner's, not AUC: with the good images - pref 4 and 5 -
 losing at most 0.5 / 1 / 2%, how much of the bad does each gate catch.
 """
-import json
 import sys
 
 import numpy as np
 
 sys.path.insert(0, ".")
 from pad import db as dbmod, medium, suspects  # noqa: E402
+from pad.reject import FROZEN, features, score  # noqa: E402,F401  (moved to pad.reject)
 
 MR = 20_000
 SEED = 0
 V4 = "2026-09-21 13:27"
-FROZEN = ".gate_combined.pkl"
-SCALARS = ("width", "height", "native_w", "native_h", "pixel_scale", "n_colors",
-           "true_colors", "alpha_ratio", "bytes", "n_frames", "sheet")
-STATS = ("brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",
-         "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy",
-         "dom_share", "noise", "dither", "aa")
+# v2 (TODO entry 96): the same fit with look one and two's 1,080 band answers
+# and the 120 re-asks in it, frozen beside v1 so the shadow stage and both
+# looks' readouts stay on the model they measured. `--v2` writes it.
+V2 = (FROZEN.with_name(".gate_combined_v2.pkl"), "probes/gate_combined_v2.npz")
 
 
 def labels(db):
@@ -76,49 +74,7 @@ def labels(db):
     return ans, pref, at, mr
 
 
-def features(db, ids, srcs=None, fmts=None):
-    """Feature matrix; `srcs`/`fmts` pin the categorical codes a frozen model
-    was fit with, because codes built per batch would renumber them."""
-    q = ",".join(f"i.{c}" for c in SCALARS) + "," + ",".join(f"s.{c}" for c in STATS)
-    rows = {r[0]: r for r in db.execute(
-        f"SELECT i.id, i.source, i.format, i.has_alpha, i.was_lossy, {q}, m.meta"
-        " FROM images i LEFT JOIN image_stats s ON s.image_id = i.id"
-        " LEFT JOIN image_side m ON m.image_id = i.id WHERE i.id = ANY(?)", (ids,))}
-    srcs = srcs or sorted({(r[1] or "").split(":")[0] for r in rows.values()})
-    fmts = fmts or sorted({r[2] or "" for r in rows.values()})
-    code = lambda xs, x: xs.index(x) if x in xs else np.nan  # noqa: E731
-    names = (["source", "format", "has_alpha", "was_lossy"] + list(SCALARS) + list(STATS)
-             + ["aspect", "bpp", "likes", "views", "like_rate", "age_d", "desc_len", "tags"])
-    out = np.full((len(ids), len(names)), np.nan, np.float32)
-    for k, i in enumerate(ids):
-        r = rows.get(i)
-        if r is None:
-            continue
-        num = [np.nan if v is None else float(v) for v in r[5:5 + len(SCALARS) + len(STATS)]]
-        w, h = num[0], num[1]
-        m = r[-1] or {}
-        m = json.loads(m) if isinstance(m, str) else m
-        likes, views = m.get("score"), m.get("views")
-        d = m.get("description") or ""
-        age = np.nan
-        if isinstance(m.get("created"), str):
-            import datetime
-            try:
-                age = (datetime.datetime(2026, 9, 1) - datetime.datetime.fromisoformat(
-                    m["created"]).replace(tzinfo=None)).days
-            except ValueError:
-                pass
-        out[k] = ([code(srcs, (r[1] or "").split(":")[0]), code(fmts, r[2] or ""),
-                   float(bool(r[3])), np.nan if r[4] is None else float(r[4])] + num
-                  + [max(w, h) / max(min(w, h), 1), (num[8] or 0) / max(w * h, 1),
-                     np.nan if likes is None else float(likes),
-                     np.nan if views is None else float(views),
-                     np.nan if not views else float(likes or 0) / views, age,
-                     len(d) if m else np.nan, d.count("#") if m else np.nan])
-    return names, out, srcs, fmts
-
-
-def main():
+def main(out=FROZEN, npz="probes/gate_combined.npz"):
     import lightgbm as lgb
     from sklearn.linear_model import LogisticRegression, RidgeCV
     from sklearn.metrics import roc_auc_score
@@ -232,13 +188,14 @@ def main():
              for b in boots if len(set(y[b])) == 2]
         print(f"  arrivals AUC combined - {other}: {np.mean(d):+.4f}"
               f"  95% [{np.quantile(d, .025):+.4f}, {np.quantile(d, .975):+.4f}]")
-    freeze(V[~is_mr], y[~is_mr], Xp[pr >= 1], pr[pr >= 1], base, y, cols, srcs, fmts, mname)
-    np.savez("probes/gate_combined.npz", ids=ids, y=y, mr=is_mr, good=good, late=late,
+    freeze(V[~is_mr], y[~is_mr], Xp[pr >= 1], pr[pr >= 1], base, y, cols, srcs, fmts, mname,
+           out)
+    np.savez(npz, ids=ids, y=y, mr=is_mr, good=good, late=late,
              uni=uni, arr=arr, **{k.split()[0].replace("-", "_") + str(n): v
                          for n, (k, v) in enumerate(arms.items())})
 
 
-def freeze(Va, ya, Xp, pr, base, y, cols, srcs, fmts, mname):
+def freeze(Va, ya, Xp, pr, base, y, cols, srcs, fmts, mname, out=FROZEN):
     """The combined + MR gate as `score` replays it: the two level-1 heads refit
     on every answer, the booster on the out-of-fold stack it was measured on."""
     import joblib
@@ -258,29 +215,9 @@ def freeze(Va, ya, Xp, pr, base, y, cols, srcs, fmts, mname):
                              verbose=-1, n_jobs=8)
     gbm.fit(base, y, categorical_feature=[0, 1])
     joblib.dump({"vec": vec, "pref": rdg, "gbm": gbm, "cols": cols, "srcs": srcs,
-                 "fmts": fmts, "medium": mname}, FROZEN)
-    print(f"froze {FROZEN}")
-
-
-def score(db, ids, fz=None):
-    """P(a person throws it away) for `ids` under the frozen gate; {id: p}."""
-    import joblib
-    fz = fz or joblib.load(FROZEN)
-    vec = suspects.vectors(db, ids)
-    ids = [i for i in ids if i in vec]
-    if not ids:
-        return {}
-    V = np.stack([vec[i] for i in ids]).astype(np.float32)
-    m = medium.load(fz["medium"])
-    p_pix, kinds, notpix = medium.predict(m, V)
-    h = np.load(".head77.npz")
-    head77 = V @ h["coef"][0].astype(np.float32) + float(h["b"][0])
-    _, F, _, _ = features(db, ids, fz["srcs"], fz["fmts"])
-    Xp = medium._x({"text": np.asarray(m["text"], np.float32)}, V)
-    base = np.column_stack([F, p_pix, notpix, kinds, head77,
-                            fz["vec"].decision_function(V), fz["pref"].predict(Xp)])
-    return dict(zip(ids, fz["gbm"].predict_proba(base)[:, 1]))
+                 "fmts": fmts, "medium": mname}, out)
+    print(f"froze {out}")
 
 
 if __name__ == "__main__":
-    main()
+    main(*V2) if "--v2" in sys.argv else main()

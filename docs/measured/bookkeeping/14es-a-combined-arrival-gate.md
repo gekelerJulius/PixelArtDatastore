@@ -56,3 +56,80 @@ the top 30%, 120 cards each, interleaved (`certify:arrivals:band`):
 | P(bad) | 0.973-0.999 | 0.926-0.973 | 0.856-0.926 | 0.769-0.856 | 0.668-0.769 | 0.562-0.668 |
 
 Open: the band answers, which set the cut (TODO entry 96).
+
+### Look one: the band read-out, and the cut the owner took
+
+`probes/gate_bands.py`, 2026-09-23: all 720 answered (`:notpix` is bad, the
+latest verdict per card counts). Per band, entry 43's one-sided 95% bound;
+cumulative from the top, § 14en's stratified normal approximation (equal 5%
+weights); bad caught and keeps lost as shares of all arrival bad / good, off
+the uniform deck's 0.440; pref>=4 lost from the out-of-fold `combined + MR`
+score at the band's p edge, because the band cards carry no pref answer.
+
+| band (top %) | bad | lb95 | p >= | cum. prec | lb95 | bad caught | keeps lost | pref>=4 lost |
+|---|---|---|---|---|---|---|---|---|
+| 0-5 | 112/120 = 0.933 | 0.883 | 0.973 | 0.933 | 0.896 | 10.6% | 0.6% | 0.1% |
+| 5-10 | 107/120 = 0.892 | 0.833 | 0.927 | 0.912 | 0.883 | 20.7% | 1.6% | 0.2% |
+| **10-15** | **104/120 = 0.867** | 0.805 | **0.857** | **0.897** | **0.871** | **30.6%** | **2.8%** | 0.3% |
+| 15-20 | 102/120 = 0.850 | 0.786 | 0.770 | 0.885 | 0.862 | 40.2% | 4.1% | 0.3% |
+| 20-25 | 86/120 = 0.717 | 0.641 | 0.669 | 0.852 | 0.828 | 48.4% | 6.6% | 0.8% |
+| 25-30 | 81/120 = 0.675 | 0.598 | 0.563 | 0.822 | 0.799 | 56.1% | 9.5% | 1.1% |
+
+**No band clears 0.95, the top one included** - the frozen p of 0.973-0.999
+reads 0.933, so the booster is overconfident at its top and only its rank is
+worth quoting, as with head77. Unlike head77's top (0.99+ for its first 1%),
+this gate's precision is flat at 0.85-0.93 over the whole top 20% and then
+drops to 0.72, so there is no clean edge: a cut here is a price, not a
+certification. The 8 keeps in the top band are 7 spriters, 1 pixilart.
+
+The owner took **the top 15%, p >= 0.856** (the look's band floor), on the
+same day: 31% of arrival bad for 2.8% of arrival keeps. Stored as
+`reject.CUT`, a p and not a share, because the share moved within hours: the
+look-two sample, drawn nine hours later from the same 14-day window, put
+p >= 0.856 at **20.3%** of arrivals (7.6 / 6.9 / 5.8% in the three ranges),
+where look one had it at 15%. The window's source mix moves faster than a
+deck is answered, so a cut stated as a quantile would drift with it.
+
+Look two is dealt by look one's p ranges, not quantiles - 360 cards,
+`certify:arrivals:band2`, seed `gate3` - and `gate_bands.py
+certify:arrivals:band2` reads it. The stage (`pad/reject.py`, pipeline `reject`)
+scores in shadow until it confirms.
+
+Two things found on the way. `score()` ran 862 rows/s, and the whole of that
+was `suspects.vectors`' IN form (~870 ids/s); through `suspects.fetch`'s range
+scan the model half is 1,942 rows/s on a 20k chunk (6.7s fetch, 3.6s features
+and model). In the stage, beside the running pipeline, a chunk was 57.5s: 26s
+of it the 20k-row `executemany` that stamps `reject_p`, which as one
+`UPDATE ... FROM unnest()` is gone - **~20s a 20k chunk, ~1,000 rows/s**, so
+the 6.56M corpus is ~1.8h of `vec` lane and a day's arrivals are minutes. And 5
+of the 720 cards score differently now, by up to 0.65: all five were re-cleaned
+hours after the deal, which drops the vector and the stats they were scored on
+- so `clean` now clears `reject_at` with `measured_at`.
+
+## Look two: the cut does not hold
+
+All 360 answered on 2026-09-23, 13:58-14:05 (`gate_bands.py
+certify:arrivals:band2`):
+
+| range | n | bad | lb95 |
+|---|---|---|---|
+| p 0.973-1.0 | 120 | 0.708 | 0.633 |
+| p 0.926-0.973 | 120 | 0.733 | 0.659 |
+| p 0.856-0.926 | 120 | 0.708 | 0.633 |
+
+Cumulative at p >= 0.856: **0.717 (lb 0.678)** against look one's 0.897 over
+the same three ranges, a gap of 0.18 at z ~6 - not the draw. It is flat: the
+top range reads no better than the third, where look one fell 0.933 -> 0.867.
+At 0.717 the cut would cost 10.3% of arrival keeps, not 2.8%.
+
+It is not the arrivals: look two was drawn from the same added days, and both
+sources fell - pixilart 0.889 -> 0.811, **spriters 0.899 -> 0.614**, which is
+most of the gap. Nor the page: every verdict is its own keystroke (no
+same-second bursts over 3), and every card answered twice was a correction
+(56 of 56 flipped). What differs is the keeps. Look one's 15 spriters keeps
+were whole sheets (median long side 1,658px, 22.6k colours); look two's 68 are
+mid-sized (534px, 13.0k colours), the size look one rejected (201-256px
+median for the bads of both). Look two was answered at 1.3s a card against
+look one's 2.1s. Whether the standard for mid-sized spriters images moved
+between the two sessions, or look one under-drew them, these cards cannot
+say; the gate stays in shadow.

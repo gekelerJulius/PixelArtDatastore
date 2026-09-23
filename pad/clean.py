@@ -516,9 +516,11 @@ def run(db, limit=None, where="true", root=None, redo=False):
             db.execute("DELETE FROM align WHERE image_id=?", (id_,))
             # the stamps go with what they stamped, in the same transaction:
             # a row holding no measurement and no `measured_at` is one the
-            # merged stage will redo, which is the point (pg.py, § 5).
-            db.execute("UPDATE images SET measured_at=NULL, aligned_at=NULL"
-                       " WHERE id=?", (id_,))
+            # merged stage will redo, which is the point (pg.py, § 5). The
+            # reject gate's p read both the vector and the stats, and 5 of the
+            # 720 band cards had been re-cleaned under it within hours.
+            db.execute("UPDATE images SET measured_at=NULL, aligned_at=NULL,"
+                       " reject_at=NULL WHERE id=?", (id_,))
             # `dupes.cos` is that same vector's dot product with another one,
             # and `veto`'s pending set is `cos IS NULL`, so leaving it means
             # the table keeps a cosine of pixels that no longer exist and

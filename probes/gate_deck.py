@@ -22,7 +22,7 @@ import json
 import sys
 
 sys.path.insert(0, ".")
-from pad import db as dbmod, pg, suspects  # noqa: E402
+from pad import db as dbmod, pg, reject, suspects  # noqa: E402
 from probes import gate_combined  # noqa: E402
 
 UNIFORM = 400
@@ -32,6 +32,126 @@ SAMPLE = 200_000
 BANDS = ((0, 5), (5, 10), (10, 15), (15, 20), (20, 25), (25, 30))   # top-% of arrivals
 PER_BAND = 120
 BAND_ATTR = "certify:arrivals:band"
+# The second look (TODO entry 96): the owner cut at look one's top 15%, so look
+# two redeals only those three bands, from a new seed and under its own attr so
+# `gate_bands.py` reads the two looks apart. By look one's *p* edges, not by
+# quantile: nine hours after look one the arrivals' top 15% already began at
+# p 0.921 rather than 0.856 - the window's mix moves - and the cut is a p.
+LOOK2 = ("gate3", "certify:arrivals:band2",
+         {"0-5": (0.973, 1.0), "5-10": (0.926, 0.973), "10-15": (0.856, 0.926)})
+
+# The blind re-ask between the looks (TODO entry 96): look two's spriters read
+# 0.614 bad where look one's read 0.899, and only asking both looks' cards
+# again tells a moved standard (look one's rejects now kept) from a draw or a
+# hurried session (the looks' own answers repeat). Spriters carry the gap, so
+# they carry the deck; pixilart, which moved 0.889 -> 0.811, is the control.
+AGAIN = {"spriters": 40, "pixilart": 20}
+
+# Look three (TODO entry 96): v2, refit on both looks' answers, dealt by
+# percentile as look one was, because v2's p keeps none of v1's edges. Four
+# bands of 90: the top 20% at +-0.07 per band, around where a cut would sit.
+LOOK3 = ("gate4", "certify:arrivals:band3", 90, ((0, 5), (5, 10), (10, 15), (15, 20)))
+
+# The spriters deck (TODO entry 96): v2 ranks spriters arrivals at 0.586 even in
+# its top 20%, and look three's keeps and rejects include the same kind of image
+# (visual-novel portraits with expression sheets) answered both ways. Every
+# decile of spriters' own p, not just the top, so a spriters refit sees both ends
+# and every cut's precision can be read.
+SPRITERS = ("gate5", "certify:arrivals:spriters", 60,
+            tuple((lo, lo + 10) for lo in range(0, 100, 10)))
+
+# The five-score deck (TODO entry 96, 2026-09-23): v3's cuts are read off 75
+# spriters and 166 pixilart 4-5s, and two runs of one fit put pixilart's 2% edge
+# at 0.68 and 0.81. The owner asked for spriters 4-5s ranked by the model, then
+# scores wherever labels are thinnest - pixilart, 0.6 answers per 1,000
+# arrivals against spriters' 2.0. Ranked cards find 4-5s but are the easy ones,
+# so the pixilart half is uniform. They ride `prefhi` (1-5 answers) by conf:
+# pref_pred's conf is a predicted score, at most 5, so spriters at 6-7 and
+# pixilart at 5-6 lead the deck until `pad pref-deck` rewrites them.
+PREF = {"spriters": (400, "gate6", True), "pixilart": (200, "gate7", False)}
+
+# The near-cut deck (TODO entry 96, 2026-09-23): the 374 ranked spriters 4-5s
+# all sat at v3 p < 0.5 (median 0.009), so they moved the 1% cut 0.81 -> 0.69
+# without one of them being near it, and the 77 older goods that were say 5% is
+# lost there. Only a 4-5 near the cut measures what the cut loses: cards spread
+# evenly over v3's p range (not the arrivals' density, which is thin up there),
+# asked 1-5 on `prefhi`. Their own source, so `pad pref-deck` never overwrites
+# them and the p they were dealt at stays in the value; conf 7-8 leads the deck.
+NEAR = {"spriters": (300, "gate8", 0.3, 0.95), "pixilart": (100, "gate9", 0.5, 0.9)}
+NEAR_SOURCE = "gate_near"
+
+
+def near(db, sample=100_000, bins=10):
+    import joblib
+    from probes.gate_five import V3
+    fz = joblib.load(V3)
+    now, rows = suspects._now(), []
+    for src, (n, seed, lo, hi) in NEAR.items():
+        ids = arrivals(db, sample, seed, src)
+        have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = 'pref_pred'"
+                                       " AND image_id = ANY(?)", (ids,))}
+        ids = [i for i in ids if i not in have]
+        fam = dict(db.execute("SELECT image_id, family FROM image_facets WHERE image_id = ANY(?)",
+                              (ids,)))
+        p = {}
+        for k in range(0, len(ids), 20_000):
+            p.update(reject.score(db, ids[k:k + 20_000], fz))
+            print(f"  {src}: scored {len(p):,}/{len(ids):,}", flush=True)
+        w = (hi - lo) / bins
+        per, seen, picks = -(-n // bins), set(), []
+        for b in range(bins):
+            got = []
+            for i in (i for i in p if lo + b * w <= p[i] < lo + (b + 1) * w):
+                f = fam.get(i) or -i   # one card per recolour family
+                if f not in seen and len(got) < per:
+                    seen.add(f)
+                    got.append(i)
+            print(f"  {src} p {lo + b * w:.3f}-{lo + (b + 1) * w:.3f}: {len(got)} cards")
+            picks.append(got)
+        # interleaved, so a half-answered deck still covers every bin
+        order = [g[k] for k in range(per) for g in picks if k < len(g)][:n]
+        rows += [(i, "pref_pred", NEAR_SOURCE, json.dumps({"p": round(float(p[i]), 4)}),
+                  8 - k / len(order) - (src == "pixilart") / 2 / len(order), now)
+                 for k, i in enumerate(order)]
+    db.executemany(pg.FACT, rows)
+    db.commit()
+    print(f"dealt {len(rows)} cards; /label?q=prefhi")
+
+
+def pref(db, sample=100_000):
+    import joblib
+    import numpy as np
+    from pad import medium
+    from probes.gate_five import V3
+    fz = joblib.load(V3)
+    text = np.asarray(medium.load(fz["medium"])["text"], np.float32)
+    now, rows = suspects._now(), []
+    for lead, (src, (n, seed, ranked)) in zip((6, 5), PREF.items()):
+        ids = arrivals(db, sample if ranked else n * 3, seed, src)
+        fam = dict(db.execute("SELECT image_id, family FROM image_facets WHERE image_id = ANY(?)",
+                              (ids,)))
+        pred = {}
+        for k in range(0, len(ids), 20_000):
+            vec = suspects.vectors(db, ids[k:k + 20_000])
+            got = [i for i in ids[k:k + 20_000] if i in vec]
+            if got:
+                V = np.stack([vec[i] for i in got]).astype(np.float32)
+                pred.update(zip(got, fz["pref"].predict(medium._x({"text": text}, V))))
+        order = sorted(pred, key=lambda i: -pred[i]) if ranked else [i for i in ids if i in pred]
+        pick, seen = [], set()
+        for i in order:   # one card per recolour family
+            f = fam.get(i) or -i
+            if f not in seen:
+                seen.add(f)
+                pick.append(i)
+            if len(pick) == n:
+                break
+        print(f"  {src}: {len(pick)} cards, predicted score {pred[pick[-1]]:.2f}-{pred[pick[0]]:.2f}")
+        rows += [(i, "pref_pred", "pref_curve", str(round(float(pred[i]), 3)),
+                  lead + 1 - k / n, now) for k, i in enumerate(pick)]
+    db.executemany(pg.FACT, rows)
+    db.commit()
+    print(f"dealt {len(rows)} cards; /label?q=prefhi")
 
 
 def uniform(db, n=UNIFORM, seed="gate1"):
@@ -49,36 +169,90 @@ def uniform(db, n=UNIFORM, seed="gate1"):
     print(f"dealt {len(ids)} cards as {ATTR}; /label?q=suspects")
 
 
-def arrivals(db, n, seed):
+def arrivals(db, n, seed, src=None):
     return [i for i, in db.execute(
         "SELECT i.id FROM images i WHERE i.state = 'live' AND i.embedded_at IS NOT NULL"
         f"  AND i.added_at > now() - interval '{DAYS} days'"
-        "  AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
-        "    AND v.model LIKE 'reject%')"
+        + ("" if src is None else f"  AND split_part(i.source, ':', 1) = '{src}'") +
+        # anything a person answered: the gate never retires it (`reject.ANSWERED`),
+        # and v2 was fit on it
+        f"  AND NOT {reject.ANSWERED}"
         " ORDER BY md5(i.id::text || ?) LIMIT ?", (seed, n))]
 
 
-def bands(db, seed="gate2"):
+def bands(db, seed="gate2", attr=BAND_ATTR, edges=None, per=PER_BAND, cuts=BANDS,
+          frozen=gate_combined.FROZEN, src=None, sample=SAMPLE):
+    """Deal PER_BAND cards per band: BANDS by score percentile, or with
+    `edges` ({name: (lo, hi)}) by P(bad) range, the value noting each range's
+    share of the scored sample."""
     import joblib
-    fz = joblib.load(gate_combined.FROZEN)
-    ids = arrivals(db, SAMPLE, seed)
+    fz = joblib.load(frozen)
+    ids = arrivals(db, sample, seed, src)
     p = {}
     for k in range(0, len(ids), 20_000):
         p.update(gate_combined.score(db, ids[k:k + 20_000], fz))
         print(f"  scored {len(p):,}/{len(ids):,}", flush=True)
     order = sorted(p, key=lambda i: -p[i])
     now, rows = suspects._now(), []
-    for b, (lo, hi) in enumerate(BANDS):
-        band = order[len(order) * lo // 100:len(order) * hi // 100]
-        pick = band[::max(1, len(band) // PER_BAND)][:PER_BAND]
-        print(f"  top {lo}-{hi}%: p {p[band[-1]]:.3f}-{p[band[0]]:.3f}, dealt {len(pick)}")
-        rows += [suspects._fact(i, BAND_ATTR, json.dumps(
-            {"stratum": f"{BAND_ATTR}:{lo}-{hi}", "p": round(float(p[i]), 4), "days": DAYS}),
+    cuts = edges or {f"{lo}-{hi}": (lo, hi) for lo, hi in cuts}
+    for b, (name, (lo, hi)) in enumerate(cuts.items()):
+        band = ([i for i in order if lo <= p[i] < hi or hi == 1.0 and p[i] == 1.0] if edges
+                else order[len(order) * lo // 100:len(order) * hi // 100])
+        pick = band[::max(1, len(band) // per)][:per]
+        share = len(band) / len(order)
+        print(f"  {name}: p {p[band[-1]]:.3f}-{p[band[0]]:.3f}, {share:.1%} of the sample,"
+              f" dealt {len(pick)}")
+        rows += [suspects._fact(i, attr, json.dumps(
+            {"stratum": f"{attr}:{name}", "p": round(float(p[i]), 4), "days": DAYS,
+             "share": round(share, 4)}),
             k + b / 10, "siglip2", now) for k, i in enumerate(pick)]
     db.executemany(pg.FACT, rows)
     db.commit()
-    print(f"dealt {len(rows)} cards as {BAND_ATTR}; /label?q=suspects")
+    print(f"dealt {len(rows)} cards as {attr}; /label?q=suspects")
+
+
+def again(db, seed=0):
+    """Deal AGAIN cards per look and source, shuffled into one order, on
+    `suspects.AGAIN`'s path: blind, answer kept apart, nothing retired.
+    `suspects.again_tally` reads it by stratum."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    picks = []
+    for look, attr in (("gate1", BAND_ATTR), ("gate2", LOOK2[1])):
+        rows = db.execute(
+            "SELECT f.image_id, split_part(i.source, ':', 1), i.path FROM image_facts f"
+            " JOIN images i ON i.id = f.image_id WHERE f.attr = ?"
+            # look one's 15-30 bands are below the cut, and look two dealt none
+            "  AND pad_json(f.value)->>'stratum' ~ ':(0-5|5-10|10-15)$'"
+            "  AND NOT EXISTS (SELECT 1 FROM image_facts q WHERE q.image_id = f.image_id"
+            "    AND q.attr = ?) ORDER BY f.image_id", (attr, suspects.AGAIN)).fetchall()
+        for src, n in AGAIN.items():
+            pool = [(i, path) for i, s, path in rows if s == src]
+            for k in rng.choice(len(pool), min(n, len(pool)), replace=False):
+                picks.append((*pool[k], f"again:{look}:{src}"))
+    now, order = suspects._now(), rng.permutation(len(picks))
+    added = suspects._insert(db, [
+        (i, suspects.AGAIN, json.dumps({"stratum": s, "path": path}), float(k), "siglip2", now)
+        for k, (i, path, s) in zip(order, picks)])
+    print(f"{added} cards re-dealt; answer them at /label?q=again")
 
 
 if __name__ == "__main__":
-    bands(dbmod.connect()) if "--bands" in sys.argv else uniform(dbmod.connect())
+    db = dbmod.connect()
+    if "--near" in sys.argv:
+        near(db)
+    elif "--pref" in sys.argv:
+        pref(db)
+    elif "--again" in sys.argv:
+        again(db)
+    elif "--spriters" in sys.argv:
+        seed, attr, per, cuts = SPRITERS
+        bands(db, seed, attr, per=per, cuts=cuts, frozen=gate_combined.V2[0], src="spriters",
+              sample=100_000)
+    elif "--look3" in sys.argv:
+        seed, attr, per, cuts = LOOK3
+        bands(db, seed, attr, per=per, cuts=cuts, frozen=gate_combined.V2[0])
+    elif "--look2" in sys.argv:
+        bands(db, *LOOK2)
+    else:
+        bands(db) if "--bands" in sys.argv else uniform(db)

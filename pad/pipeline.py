@@ -236,6 +236,13 @@ def _embed(kind):
     return run
 
 
+def _reject(db, n):
+    from . import reject
+    # one 20k chunk a call, like medium's 8 x 256 at a bigger bite: the model
+    # half is ~1s of 20k, the rest is the vector and feature reads
+    return max((done for done, _ in reject.run(db, limit=max(n, 20_000))), default=0)
+
+
 def _medium(db, n):
     from . import medium
     # 8 chunks, for embed-image's reason: 2.25s of SELECT against ~2.8s of
@@ -484,6 +491,10 @@ STAGES = [
     # ran (167,680 pending, 2026-09-16) and it is the gate's third check: nothing
     # can be captioned until it has answered. Here it is one of `vec`'s turns.
     ("medium", VEC, _pending("medium"), _medium),
+    # the arrival reject gate (TODO entry 96): numpy and a booster over stored
+    # vectors, so `vec`'s. Behind medium because it is the costlier of the two
+    # and neither feeds the other - it replays medium's frozen round itself.
+    ("reject", VEC, _pending("reject"), _reject),
     ("caption-florence2", GPU, _pending("caption-florence2"),
      _caption("florence2", order=BY_PIXEL + ", i.id",
               where=pg.pending("caption-florence2") + " AND " + GATE)),

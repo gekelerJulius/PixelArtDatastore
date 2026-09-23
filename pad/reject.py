@@ -1,0 +1,193 @@
+"""The arrival reject gate: would a person throw this image away.
+
+One LightGBM over everything known about an image - medium's heads, head77, a
+logistic head and a pref ridge on people's answers, the file scalars,
+`image_stats` and pixilart's metadata - fit and frozen by
+`probes/gate_combined.py` (docs/measured/bookkeeping.md § 14es, arrivals AUC
+0.901). This module is its replay: `features` and `score` moved here from the
+probe so a stage can run them, and the probe imports them back.
+
+The stage writes `images.reject_p` for every embedded, measured row and
+retires the arrivals over CUT from SOURCES. v1 (`.gate_combined.pkl`, CUT
+0.856) read 0.897 on look one and 0.717 on look two, and a blind re-ask put
+the gap in the draws, so it was never armed. v2 is the same fit with both
+looks' answers in it (`gate_combined.py --v2`). Look three
+(`certify:arrivals:band3`, 90 cards per 5% band of v2's p) read it per source
+(TODO entry 96): pixilart's top 20%, p >= 0.861, is 153/164 bad = 0.933 (lb
+0.891), and spriters is 0.586 over the same bands and 0.744 even in the top
+5%. So v2 was armed on pixilart alone at p >= 0.86.
+
+v4 (`probes/gate_five.py --freeze`) is the same recipe fit on the owner's five
+scores (1-5; a reject is 1, an image answered both ways 2) with the spriters
+and near-cut decks in it, and is judged per score, not by precision: out of
+fold, spriters p >= 0.71 retires 90% / 62% / 13% / 1.6% / 0 of scores 1-5 and
+pixilart p >= 0.77 retires 90% / 30% / 13% / 1.5% / 0. The owner took those
+cuts 2026-09-23. They are a p and not a share, because the share moves: v1's
+cut went from 15% to 20.3% of arrivals in nine hours.
+"""
+import datetime
+import json
+from pathlib import Path
+
+import numpy as np
+
+from . import dupes, pg
+
+ROOT = Path(__file__).resolve().parent.parent
+FROZEN = ROOT / ".gate_combined_v4.pkl"
+HEAD77 = ROOT / ".head77.npz"
+# per source: each is read off that source's own 4-5s, and reddit's 1%-loss cut
+# is p >= 0.05, which is no gate at all
+CUT = {"spriters": 0.71, "pixilart": 0.77}
+ARMED = True
+SOURCES = list(CUT)
+# The population the cards certify: look one sampled arrivals added in the 14
+# days before 2026-09-23. Older rows get a p but are not the gate's to retire -
+# no card has measured what it does to the pre-window corpus.
+SINCE = "2026-09-09"
+REASON = "reject_gate:v4 " + " ".join(f"{s} p>={c}" for s, c in CUT.items())
+SCALARS = ("width", "height", "native_w", "native_h", "pixel_scale", "n_colors",
+           "true_colors", "alpha_ratio", "bytes", "n_frames", "sheet")
+STATS = ("brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",
+         "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy",
+         "dom_share", "noise", "dither", "aa")
+# A person's answer outranks the gate: any reject deck, the pixel-art question,
+# pref, or a medium label. `retire_family` protects a family's keeps on its own.
+ANSWERED = ("(i.human_medium IS NOT NULL"
+            " OR EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
+            "   AND (v.model LIKE 'reject%' OR v.model IN ('is_pixel_art', 'pref:notpix')))"
+            " OR EXISTS (SELECT 1 FROM image_facts f WHERE f.image_id = i.id"
+            "   AND f.attr = 'pref'))")
+_FROZEN = {}
+
+
+def frozen():
+    if not _FROZEN:
+        import joblib
+        _FROZEN.update(joblib.load(FROZEN))
+    return _FROZEN
+
+
+def features(db, ids, srcs=None, fmts=None):
+    """Feature matrix; `srcs`/`fmts` pin the categorical codes a frozen model
+    was fit with, because codes built per batch would renumber them."""
+    q = ",".join(f"i.{c}" for c in SCALARS) + "," + ",".join(f"s.{c}" for c in STATS)
+    rows = {r[0]: r for r in db.execute(
+        f"SELECT i.id, i.source, i.format, i.has_alpha, i.was_lossy, {q}, m.meta"
+        " FROM images i LEFT JOIN image_stats s ON s.image_id = i.id"
+        " LEFT JOIN image_side m ON m.image_id = i.id WHERE i.id = ANY(?)", (ids,))}
+    srcs = srcs or sorted({(r[1] or "").split(":")[0] for r in rows.values()})
+    fmts = fmts or sorted({r[2] or "" for r in rows.values()})
+    code = lambda xs, x: xs.index(x) if x in xs else np.nan  # noqa: E731
+    names = (["source", "format", "has_alpha", "was_lossy"] + list(SCALARS) + list(STATS)
+             + ["aspect", "bpp", "likes", "views", "like_rate", "age_d", "desc_len", "tags"])
+    out = np.full((len(ids), len(names)), np.nan, np.float32)
+    for k, i in enumerate(ids):
+        r = rows.get(i)
+        if r is None:
+            continue
+        num = [np.nan if v is None else float(v) for v in r[5:5 + len(SCALARS) + len(STATS)]]
+        w, h = num[0], num[1]
+        m = r[-1] or {}
+        m = json.loads(m) if isinstance(m, str) else m
+        likes, views = m.get("score"), m.get("views")
+        d = m.get("description") or ""
+        age = np.nan
+        if isinstance(m.get("created"), str):
+            try:
+                age = (datetime.datetime(2026, 9, 1) - datetime.datetime.fromisoformat(
+                    m["created"]).replace(tzinfo=None)).days
+            except ValueError:
+                pass
+        out[k] = ([code(srcs, (r[1] or "").split(":")[0]), code(fmts, r[2] or ""),
+                   float(bool(r[3])), np.nan if r[4] is None else float(r[4])] + num
+                  + [max(w, h) / max(min(w, h), 1), (num[8] or 0) / max(w * h, 1),
+                     np.nan if likes is None else float(likes),
+                     np.nan if views is None else float(views),
+                     np.nan if not views else float(likes or 0) / views, age,
+                     len(d) if m else np.nan, d.count("#") if m else np.nan])
+    return names, out, srcs, fmts
+
+
+def predict(db, ids, V, fz=None):
+    """P(a person throws it away) for `ids` with their vectors `V`."""
+    from . import medium
+    fz = fz or frozen()
+    m = medium.load(fz["medium"])
+    p_pix, kinds, notpix = medium.predict(m, V)
+    h = np.load(HEAD77)
+    head77 = V @ h["coef"][0].astype(np.float32) + float(h["b"][0])
+    _, F, _, _ = features(db, ids, fz["srcs"], fz["fmts"])
+    Xp = medium._x({"text": np.asarray(m["text"], np.float32)}, V)
+    base = np.column_stack([F, p_pix, notpix, kinds, head77,
+                            fz["vec"].decision_function(V), fz["pref"].predict(Xp)])
+    return fz["gbm"].predict_proba(base)[:, 1]
+
+
+def score(db, ids, fz=None):
+    """{id: p} for scattered ids - the probes' and the decks' entry."""
+    from . import suspects
+    vec = suspects.vectors(db, ids)
+    ids = [i for i in ids if i in vec]
+    if not ids:
+        return {}
+    V = np.stack([vec[i] for i in ids]).astype(np.float32)
+    return dict(zip(ids, predict(db, ids, V, fz)))
+
+
+def run(db, limit=None, chunk=20_000):
+    """The stage: score pending rows a chunk per commit, and retire the ones
+    over CUT once ARMED. Yields (done, total)."""
+    from . import suspects
+    # newest first: the gate is for arrivals, and in id order they waited
+    # behind 8.7M older rows, weeks of this lane's share (2026-09-23)
+    ids = [r[0] for r in db.execute(dupes.first(
+        "SELECT id FROM images i", pg.pending("reject"), limit, order="i.id DESC")).fetchall()]
+    for k in range(0, len(ids), chunk):
+        # the range scan: `suspects.vectors`' IN form is ~870 ids/s, which was
+        # the whole of `score`'s 862 rows/s on 20k arrivals (2026-09-23)
+        got = suspects.fetch(db, ids[k:k + chunk])
+        part = [i for i in ids[k:k + chunk] if i in got]
+        now = datetime.datetime.now(datetime.UTC)
+        if part:
+            p = predict(db, part, np.stack([got[i] for i in part]).astype(np.float32))
+            # one statement: the 20k-row executemany was 26s of a 39s chunk
+            db.execute("UPDATE images i SET reject_p = u.p, reject_at = ?"
+                       " FROM unnest(?::bigint[], ?::float8[]) u(id, p) WHERE i.id = u.id",
+                       (now, part, [float(a) for a in p]))
+        # a pending row with no vector would pend forever and starve the lane
+        gone = [i for i in ids[k:k + chunk] if i not in got]
+        if gone:
+            db.execute("UPDATE images SET reject_at=? WHERE id = ANY(?)", (now, gone))
+        db.commit()
+        if ARMED and part:
+            retire(db, part)
+        yield min(k + chunk, len(ids)), len(ids)
+
+
+def over(db, ids=None):
+    """Live, unanswered arrivals since SINCE whose stored p clears their source's CUT."""
+    w = "" if ids is None else " AND i.id = ANY(?)"
+    a = (SOURCES, list(CUT.values()), SINCE)
+    return [r[0] for r in db.execute(
+        "SELECT i.id FROM images i JOIN unnest(?::text[], ?::float8[]) c(src, cut)"
+        "  ON split_part(i.source, ':', 1) = c.src"
+        f" WHERE i.state = 'live' AND i.reject_p >= c.cut AND i.added_at >= ?"
+        f" AND NOT {ANSWERED}{w} ORDER BY i.reject_p DESC",
+        a if ids is None else a + (list(ids),))]
+
+
+def retire(db, ids=None, batch=500):
+    """Retire what `over` names, byte copies and recolours with it
+    (`ingest.retire_family`, as head77's cut). Returns the count retired."""
+    from . import ingest
+    todo, n = over(db, ids), 0
+    for k in range(0, len(todo), batch):
+        for r in db.execute("SELECT * FROM images WHERE id = ANY(?) AND state = 'live'",
+                            (todo[k:k + batch],)).fetchall():
+            n += len(ingest.retire_family(db, r, REASON, commit=False))
+        db.commit()
+        if len(todo) > batch:
+            print(f"\r  retired {n:,} from {min(k + batch, len(todo)):,}/{len(todo):,}",
+                  end="", flush=True)
+    return n

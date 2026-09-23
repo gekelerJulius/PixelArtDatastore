@@ -1202,6 +1202,29 @@ def cmd_pref_deck(db, args):
     print(f"scored {total:,} pending cards; label them in pad browse at /label?q=prefhi")
 
 
+def add_reject_gate(p):
+    p.add_argument("--apply", action="store_true",
+                   help="retire them (with byte copies and recolours); the undo is"
+                        " pad restore --reason on the printed reason")
+
+
+def cmd_reject_gate(db, args):
+    """The arrival reject gate: what its cut takes of the rows it has scored."""
+    from . import reject
+    ids = reject.over(db)
+    scored, = db.execute("SELECT count(*) FROM images WHERE state = 'live'"
+                         " AND reject_p IS NOT NULL AND added_at >= ?",
+                         (reject.SINCE,)).fetchone()
+    print(f"{len(ids):,} of {scored:,} scored live arrivals since {reject.SINCE}"
+          f" over {', '.join(f'{s} p >= {v}' for s, v in reject.CUT.items())} and no person's answer"
+          f" ({'armed' if reject.ARMED else 'shadow: the stage retires nothing'})")
+    if args.apply:
+        n = reject.retire(db)
+        print(f"\n{n:,} retired as '{reject.REASON}' or its recolours\n"
+              f"undo: pad restore --reason '{reject.REASON}',"
+              f" then --reason '{reject.REASON}: recolour of %'")
+
+
 def add_medium(p):
     p.add_argument("--gate-deck", type=int, metavar="N",
                    help="deal N uniform cards over what medium.GATE holds back")
@@ -1312,6 +1335,7 @@ COMMANDS = {
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
     "medium":   (cmd_medium, add_medium),
+    "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, add_pref_deck),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),

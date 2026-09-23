@@ -58,6 +58,7 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 4b | `arrival` | vec | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
 | 4c | `suspects` | vec | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
 | 6 | `medium` | vec | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
+| 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over `CUT` once `ARMED`) |
 | 7 | `caption-florence2` | GPU | cleaned, no florence2 caption, **passes `GATE`** | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption, **passes `GATE`** | `caption.run` |
 | 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
@@ -74,7 +75,7 @@ that left the list" below. The numbers are stable identifiers cited from the
 prose and from `docs/measured/README.md`, so the survivors keep theirs.
 
 The lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: `cpu` works 1, `measure` 2, 2b, 2c, `vec` 4, 4b, 4c and the
+global sequence: `cpu` works 1, `measure` 2, 2b, 2c, `vec` 4, 4b, 4c, 6 and 6b and the
 GPU lane 3, 7–13, all at the same time (6, `medium`, is on `vec`: it
 reads vectors and needs no card). `sign` is numbered 2b rather than 3
 because the numbers here are cited from the prose below and from
@@ -90,6 +91,7 @@ middle takes a letter, as the sections in that file do.
 * [4. `split` — detect the grid in sprite sheets. It does not cut](pipeline/4-split-detect-grid-sprite-sheets.md)
 * [4b, 4c and `GATE` — what the captioners are not spent on](pipeline/4b-4c-gate-captioners-spent.md)
 * [6. `medium` — pixel art, or which kind of not](pipeline/6-medium-pixel-art-or-which.md)
+* [6b. `reject` — would a person throw it away](pipeline/6b-reject-would-person-throw-away.md)
 * [7. `caption-florence2` — the fast captioner](pipeline/7-caption-florence2-fast-captioner.md)
 * [8. `caption-wd-tagger` — the opinion that can say nothing](pipeline/8-caption-wd-tagger-opinion-can.md)
 * [9. `align` — does the caption describe the image at all?](pipeline/9-align-caption-describe-image-all.md)
