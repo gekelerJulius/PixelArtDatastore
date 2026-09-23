@@ -79,6 +79,16 @@ PREF = {"spriters": (400, "gate6", True), "pixilart": (200, "gate7", False)}
 # them and the p they were dealt at stays in the value; conf 7-8 leads the deck.
 NEAR = {"spriters": (300, "gate8", 0.3, 0.95), "pixilart": (100, "gate9", 0.5, 0.9)}
 NEAR_SOURCE = "gate_near"
+# what the armed gate actually retired, asked blind on AGAIN's path: the card
+# renders a retired image and the answer restores nothing, so the deck measures
+# the live cut without acting on it (`--retired`)
+RETIRED = (200, "gate10")
+# Before v4 is armed corpus-wide (2026-09-23): out of fold it keeps reddit's and
+# pixeljoint's 4-5s but loses 3 of reddit-authors' 112, and would retire 34% of
+# that source on 112 goods. So 200 of what it would retire there, uniform over
+# p >= 0.71 (the lowest cut in play) and asked 1-5 on `prefhi` under their own
+# source, the p in the value so any cut above it reads off the same answers.
+AUTHORS = (200, "gate11", 0.71, "gate_authors")
 
 
 def near(db, sample=100_000, bins=10):
@@ -211,6 +221,53 @@ def bands(db, seed="gate2", attr=BAND_ATTR, edges=None, per=PER_BAND, cuts=BANDS
     print(f"dealt {len(rows)} cards as {attr}; /label?q=suspects")
 
 
+def authors(db, n=AUTHORS[0], seed=AUTHORS[1], cut=AUTHORS[2]):
+    ids = [i for i, in db.execute(
+        "SELECT i.id FROM images i WHERE i.state = 'live' AND i.embedded_at IS NOT NULL"
+        "  AND split_part(i.source, ':', 1) = 'reddit-authors'"
+        f"  AND NOT {reject.ANSWERED} ORDER BY md5(i.id::text || ?)", (seed,))]
+    fam = dict(db.execute("SELECT image_id, family FROM image_facets WHERE image_id = ANY(?)",
+                          (ids,)))
+    p = {}
+    for k in range(0, len(ids), 20_000):
+        p.update(reject.score(db, ids[k:k + 20_000]))
+        print(f"  scored {len(p):,}/{len(ids):,}", flush=True)
+    over = [i for i in ids if p.get(i, 0) >= cut]
+    pick, seen = [], set()
+    for i in over:   # one card per recolour family
+        f = fam.get(i) or -i
+        if f not in seen and len(pick) < n:
+            seen.add(f)
+            pick.append(i)
+    print(f"  {len(over):,} of {len(p):,} at p >= {cut}; dealt {len(pick)}")
+    now = suspects._now()
+    # conf 9-10 leads `prefhi`, ahead of the near-cut deck's 7-8
+    db.executemany(pg.FACT, [(i, "pref_pred", AUTHORS[3], json.dumps({"p": round(float(p[i]), 4)}),
+                              10 - k / len(pick), now) for k, i in enumerate(pick)])
+    db.commit()
+    print(f"dealt {len(pick)} cards; /label?q=prefhi")
+
+
+def retired(db, n=RETIRED[0], seed=RETIRED[1]):
+    """Deal `n` of the gate's own retirements (`reject.REASON`, not the
+    recolours that followed them), uniform, into `/label?q=again`, the
+    stratum naming the source and the value its `p`. A file already purged
+    cannot be a card, so it is skipped, and so is a byte copy: it carries the
+    same reason but no `p` of its own (198 of the first 8,802), and would be
+    the same card twice."""
+    import os
+    rows = [(i, s, path, p) for i, s, path, p in db.execute(
+        "SELECT id, split_part(source, ':', 1), path, reject_p FROM images"
+        " WHERE state <> 'live' AND reason = ? AND reject_p IS NOT NULL"
+        " ORDER BY md5(id::text || ?)",
+        (reject.REASON, seed)) if os.path.exists(path)][:n]
+    added = suspects._insert(db, [
+        (i, suspects.AGAIN, json.dumps({"stratum": f"gate:v4:{s}", "path": path,
+                                        "p": round(float(p), 4)}), float(k), "siglip2",
+         suspects._now()) for k, (i, s, path, p) in enumerate(rows)])
+    print(f"{added} retired cards dealt; answer them at /label?q=again")
+
+
 def again(db, seed=0):
     """Deal AGAIN cards per look and source, shuffled into one order, on
     `suspects.AGAIN`'s path: blind, answer kept apart, nothing retired.
@@ -239,7 +296,11 @@ def again(db, seed=0):
 
 if __name__ == "__main__":
     db = dbmod.connect()
-    if "--near" in sys.argv:
+    if "--authors" in sys.argv:
+        authors(db)
+    elif "--retired" in sys.argv:
+        retired(db)
+    elif "--near" in sys.argv:
         near(db)
     elif "--pref" in sys.argv:
         pref(db)

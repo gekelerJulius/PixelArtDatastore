@@ -8,7 +8,7 @@ logistic head and a pref ridge on people's answers, the file scalars,
 probe so a stage can run them, and the probe imports them back.
 
 The stage writes `images.reject_p` for every embedded, measured row and
-retires the arrivals over CUT from SOURCES. v1 (`.gate_combined.pkl`, CUT
+retires the ones over their source's cut (CUT, else DEFAULT). v1 (`.gate_combined.pkl`, CUT
 0.856) read 0.897 on look one and 0.717 on look two, and a blind re-ask put
 the gap in the draws, so it was never armed. v2 is the same fit with both
 looks' answers in it (`gate_combined.py --v2`). Look three
@@ -24,6 +24,13 @@ fold, spriters p >= 0.71 retires 90% / 62% / 13% / 1.6% / 0 of scores 1-5 and
 pixilart p >= 0.77 retires 90% / 30% / 13% / 1.5% / 0. The owner took those
 cuts 2026-09-23. They are a p and not a share, because the share moves: v1's
 cut went from 15% to 20.3% of arrivals in nine hours.
+
+The same day it was armed on the whole corpus at 0.71, pixilart kept at 0.77:
+reddit's 1,032 goods and pixeljoint's 450 lose none at 0.71 out of fold
+(reddit retires 95% / 82% / 2% of 1-3), and reddit-authors, whose 112 goods
+lost 3, was read on its own deck - 200 cards uniform over its p >= 0.71
+(`gate_deck.py --authors`) scored 187 / 10 / 3 / 0 / 0. 200 of what it then actually retired (pixilart,
+`gate_deck.py --retired`) read 185 rejects / 15 keeps, every keep under p 0.95.
 """
 import datetime
 import json
@@ -36,16 +43,15 @@ from . import dupes, pg
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN = ROOT / ".gate_combined_v4.pkl"
 HEAD77 = ROOT / ".head77.npz"
-# per source: each is read off that source's own 4-5s, and reddit's 1%-loss cut
-# is p >= 0.05, which is no gate at all
-CUT = {"spriters": 0.71, "pixilart": 0.77}
+# every source at DEFAULT, and a source's own cut where its 4-5s asked for one:
+# pixilart's 0.71 retires 1 in 3 of its unscored deck keeps
+DEFAULT = 0.71
+CUT = {"pixilart": 0.77}
 ARMED = True
-SOURCES = list(CUT)
-# The population the cards certify: look one sampled arrivals added in the 14
-# days before 2026-09-23. Older rows get a p but are not the gate's to retire -
-# no card has measured what it does to the pre-window corpus.
-SINCE = "2026-09-09"
-REASON = "reject_gate:v4 " + " ".join(f"{s} p>={c}" for s, c in CUT.items())
+# No date bound any more: the pre-window corpus was measured per source before
+# it was armed there (module docstring). The first batch, arrivals since
+# 2026-09-09 only, went out as 'reject_gate:v4 spriters p>=0.71 pixilart p>=0.77'.
+REASON = f"reject_gate:v4 p>={DEFAULT} " + " ".join(f"{s} p>={c}" for s, c in CUT.items())
 SCALARS = ("width", "height", "native_w", "native_h", "pixel_scale", "n_colors",
            "true_colors", "alpha_ratio", "bytes", "n_frames", "sheet")
 STATS = ("brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",
@@ -166,13 +172,15 @@ def run(db, limit=None, chunk=20_000):
 
 
 def over(db, ids=None):
-    """Live, unanswered arrivals since SINCE whose stored p clears their source's CUT."""
+    """Live, unanswered rows whose stored p clears their source's cut."""
     w = "" if ids is None else " AND i.id = ANY(?)"
-    a = (SOURCES, list(CUT.values()), SINCE)
+    a = (list(CUT), list(CUT.values()), DEFAULT)
     return [r[0] for r in db.execute(
-        "SELECT i.id FROM images i JOIN unnest(?::text[], ?::float8[]) c(src, cut)"
+        "SELECT i.id FROM images i LEFT JOIN unnest(?::text[], ?::float8[]) c(src, cut)"
         "  ON split_part(i.source, ':', 1) = c.src"
-        f" WHERE i.state = 'live' AND i.reject_p >= c.cut AND i.added_at >= ?"
+        # reject_at: a p left by an earlier model is re-pended, not current -
+        # 2,290 v1/v2 ps cleared these cuts on the day the date bound came off
+        f" WHERE i.state = 'live' AND i.reject_at IS NOT NULL AND i.reject_p >= coalesce(c.cut, ?)"
         f" AND NOT {ANSWERED}{w} ORDER BY i.reject_p DESC",
         a if ids is None else a + (list(ids),))]
 

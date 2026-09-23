@@ -1206,17 +1206,27 @@ def add_reject_gate(p):
     p.add_argument("--apply", action="store_true",
                    help="retire them (with byte copies and recolours); the undo is"
                         " pad restore --reason on the printed reason")
+    # the vec lane runs this stage last and arrivals keep it busy, so a
+    # corpus-wide backlog got one 20k chunk per ~10 min there: 6.17M rows was
+    # ~2 days, and a standalone loop is ~40s a chunk (2026-09-23)
+    p.add_argument("--backlog", action="store_true",
+                   help="score (and, armed, retire) every pending row now, newest first")
 
 
 def cmd_reject_gate(db, args):
     """The arrival reject gate: what its cut takes of the rows it has scored."""
+    import time
     from . import reject
+    if args.backlog:
+        t = time.time()
+        for done, total in reject.run(db):
+            print(f"\n{time.strftime('%H:%M:%S')} scored {done:,}/{total:,}"
+                  f" ({done / (time.time() - t):.0f} rows/s)", flush=True)
     ids = reject.over(db)
     scored, = db.execute("SELECT count(*) FROM images WHERE state = 'live'"
-                         " AND reject_p IS NOT NULL AND added_at >= ?",
-                         (reject.SINCE,)).fetchone()
-    print(f"{len(ids):,} of {scored:,} scored live arrivals since {reject.SINCE}"
-          f" over {', '.join(f'{s} p >= {v}' for s, v in reject.CUT.items())} and no person's answer"
+                         " AND reject_at IS NOT NULL").fetchone()
+    print(f"{len(ids):,} of {scored:,} scored live rows over p >= {reject.DEFAULT}"
+          f" ({', '.join(f'{s} p >= {v}' for s, v in reject.CUT.items())}) and no person's answer"
           f" ({'armed' if reject.ARMED else 'shadow: the stage retires nothing'})")
     if args.apply:
         n = reject.retire(db)

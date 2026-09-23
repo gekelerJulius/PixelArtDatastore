@@ -1,8 +1,18 @@
 # 96. Auto-reject arrivals with the combined gate
 
-* **Status quo** - **v4 is armed on spriters and pixilart** (2026-09-23):
-  `reject.CUT` spriters p >= 0.71, pixilart p >= 0.77, `REASON`
-  `reject_gate:v4 spriters p>=0.71 pixilart p>=0.77`. Out of fold, spriters
+* **Status quo** - **v4 is armed on the whole corpus** (2026-09-23): every
+  source p >= 0.71 (`reject.DEFAULT`), pixilart p >= 0.77, no date bound,
+  `REASON` `reject_gate:v4 p>=0.71 pixilart p>=0.77`; the first batch (arrivals
+  since 09-09, spriters and pixilart) is `reject_gate:v4 spriters p>=0.71
+  pixilart p>=0.77`. Reddit and pixeljoint lose no goods at 0.71 out of fold;
+  reddit-authors' own 200-card deck over p >= 0.71 (`gate_deck.py --authors`)
+  scored 187 / 10 / 3 / 0 / 0. Its first 20k-row chunk (newest pixilart)
+  retired 8,604 (43%) - above the 36% the deck keeps implied, but 200 of
+  them read blind (`gate_deck.py --retired`, `/label?q=again`) were 185
+  rejects / 15 keeps, 0.925 bad (Wilson [0.880, 0.954]); every keep sat under
+  p 0.95 (15 of 124, none of 76 above). The 15 are restored. The rest of the
+  corpus is being scored by `pad reject-gate --backlog` (the lane alone was ~2
+  days). Out of fold, spriters
   retires 90% / 62% / 13% / 1.6% / 0 of scores 1-5 (44% of arrivals, 73% of
   their rejects, 9.2% of their keeps), pixilart 90% / 30% / 13% / 1.5% / 0
   (36% of its 338 unscored deck keeps). v2 was armed on pixilart at 0.86
@@ -68,7 +78,8 @@
    also the chance to settle a rule for HD game art.
 4. Re-deal a small uniform arrivals deck every few weeks: the source mix moves
    (the cut's share went 15% -> 20.3% in nine hours on 2026-09-23).
-   `reject.SINCE` limits retirement to arrivals since 2026-09-09.
+   The first retired deck was all pixilart; deal the next from the backlog
+   pass's older sources (`gate_deck.py --retired`) once it has run.
 
 Ruled out on the way: embedding before `clean` (§ 14er); the aspect-ratio
 rule (dropped by the owner).
