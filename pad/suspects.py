@@ -1602,27 +1602,24 @@ def _iso(db, ids, k=8):
     and manual (2.2h), and an arrival has no value until it runs - which left
     every arrival `unscored` and the gate open.
 
-    Through `dupes.vectors` and `chunk_sim`, not a second numpy copy of them:
-    this had its own loader and its own matmul, and at 2.99M x 1152 the pair
-    peaked near 40 GB and was oom-killed at MemoryMax=64G every five minutes
-    (docs/measured/bookkeeping.md § 14du). Both guards live in those two
-    functions - fp16, a card that falls back to the CPU, and a chunk sized from
-    a byte budget instead of a constant - and every one of them was missing
-    here. `pend` requires an `emb_image` row, so these ids *are* rows of that
-    matrix and `chunk_sim` can score them by index.
+    The corpus matrix stays in RAM (`device="cpu"`) and `dupes.topk_sim`
+    streams it through the card: at 6.1M x 1152 it is 14 GB of fp16, which the
+    card cannot hold, and the whole-matrix `chunk_sim` this used fell back to a
+    CPU fp16 matmul that held the vec lane 40+ minutes on one arrival batch
+    (2026-09-23). Resident on the card it would also have starved the gpu lane
+    for as long as this process lives. The loader is still `dupes.vectors`,
+    never a second copy (docs/measured/bookkeeping.md § 14du).
 
     ponytail: the corpus matrix is read once per process and goes stale by
     whatever arrives after; an image's isolation barely moves with a few
     thousand neighbours more, and a restart refreshes it.
     """
-    import torch
-
-    from .dupes import chunk_sim, sim_rows, vectors
+    from .dupes import topk_sim, vectors
 
     if not ids:
         return
     if "v" not in _CORPUS:
-        _CORPUS["ids"], _CORPUS["v"] = vectors(db, "emb_image")
+        _CORPUS["ids"], _CORPUS["v"] = vectors(db, "emb_image", device="cpu")
         print(f"  suspects: {len(_CORPUS['ids']):,} corpus vectors for emb_iso", flush=True)
     cid = _CORPUS["ids"]
     if len(cid) <= k:
@@ -1634,17 +1631,11 @@ def _iso(db, ids, k=8):
     j = np.searchsorted(cid, want)
     hit = (j < len(cid)) & (cid[np.clip(j, 0, len(cid) - 1)] == want)
     want, j = want[hit], j[hit]
-    chunk = sim_rows(len(cid))
-    for a in range(0, len(j), chunk):
-        part, rows = want[a:a + chunk], j[a:a + chunk]
-
-        def mean_of_top(sim, rows=rows):
-            sim[torch.arange(len(rows)), torch.as_tensor(rows, device=sim.device)] = -2  # self
-            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
-
-        near, _CORPUS["v"] = chunk_sim(_CORPUS["v"], rows, chunk, mean_of_top)
+    # one corpus pass per 8,192 rows: the pass is the host-to-card copy
+    for a in range(0, len(j), 8192):
+        top, _ = topk_sim(_CORPUS["v"], j[a:a + 8192], k)
         db.executemany("UPDATE image_stats SET emb_iso = ? WHERE image_id = ?",
-                       [(float(1 - b), int(i)) for i, b in zip(part, near)])
+                       [(float(1 - b), int(i)) for i, b in zip(want[a:a + 8192], top.mean(1))])
         db.commit()
 
 

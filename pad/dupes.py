@@ -397,7 +397,7 @@ def _cos(v, ia, ib):
     """(cosines of the index pairs, v) - `v` back because the fallback moves it.
 
     The third place this file runs out of card, after vectors() and
-    chunk_sim(), and it is the same fallback for the same reason: the offline
+    topk_sim(), and it is the same fallback for the same reason: the offline
     suite died here with `CUDA error: out of memory` whenever a caption job
     held the 12GB, which is the one time the dev loop has to work.
     """
@@ -717,51 +717,57 @@ def vectors(db, table="emb_image", device=None, where=None):
         return ids, v.to("cpu", torch.float16)
 
 
-def sim_rows(n, budget=2 << 30):
-    """Query rows per chunk that keep one `rows x n` fp16 matrix inside `budget`.
+def topk_sim(v, rows, k, budget=1 << 30):
+    """(values, columns): each of `v[rows]`'s k highest cosines against all of
+    `v`, itself excluded (self is scored -2), as numpy.
 
-    A constant chunk makes the matrix scale with the corpus: 1024 was 1.4 GB at
-    the 690k rows it was written for and 6.1 GB at 2.99M, and `chunk_sim`'s
-    fallback then buys nothing because the CPU has no more room for it either.
-    """
-    return max(1, budget // (2 * max(n, 1)))
+    The corpus is streamed through the card in column blocks and a running
+    top-k is merged per block, so the card holds the queries, one block and
+    one `len(rows) x block` matrix sized from `budget` - never the corpus. The
+    `chunk_sim` this replaces needed all of `v` resident: at 6.1M x 1152 that is
+    14 GB of fp16 on a 12 GB card, so it fell back to a CPU fp16 matmul and
+    `suspects._iso` held the vec lane for 40+ minutes on one 4,096-row arrival
+    batch with nothing written (2026-09-23), starving `reject` behind it.
+    Exact, not a sample: a sampled corpus shifts every isolation score the
+    frozen suspects model was fit on.
 
-
-def chunk_sim(v, i, chunk, then=None):
-    """(v[i:i+chunk] @ v.T, v), on the CPU instead if the card is full.
-
-    `vectors()` guards the *copy* and this guards the *work*, which is where
-    the card actually runs out: 845k x 768 fp16 is 1.2GB and fits in what a
-    caption job leaves free, while one chunk x N similarity matrix is 3.4GB and
-    does not. Without this the offline suite died of `CUDA error: out of
-    memory` whenever a caption job was up - the same failure vectors() was
-    written for, one line further down - and a real `pad dupes` pass aborted
-    mid-corpus rather than finishing slower.
-
-    `then` is what to do with the matrix, run *inside* the guard and returned in
-    its place. Not a convenience: guarding the matmul alone left both callers
-    doing a `topk` over a 3.4GB fp16 matrix one line outside the try, which
-    allocates again and is where `test_ingest_and_dupes` died whenever the
-    pipeline held the card. Every use of `sim` on the card belongs in here.
-
-    `v` comes back because the fallback replaces it: moving it once is the
-    point, retrying every chunk against a full card is not.
+    `v` may live on either device; a CPU `v` costs one host-to-card copy of
+    the corpus per call, so callers pass thousands of rows at once. On a full
+    card the budget shrinks before the CPU is tried, and the CPU path is fp32
+    because torch's fp16 CPU matmul is the slow path that caused the stall.
     """
     import torch
 
+    dev = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    rows = torch.as_tensor(np.asarray(rows), dtype=torch.long)
+    n, k = v.shape[0], min(k, v.shape[0])
     while True:
+        dt = torch.float16 if dev == "cuda" else torch.float32
         try:
-            # `i` may be an index array instead of a start offset: `suspects._iso`
-            # scores a scattered subset of the same corpus, and the guard below is
-            # the whole reason to come through here for it. numpy, not a tensor, so
-            # it still indexes `v` after the fallback moves it off the card.
-            sim = (v[i] if hasattr(i, "__len__") else v[i:i + chunk]) @ v.T
-            return (then(sim) if then else sim), v
-        except (torch.OutOfMemoryError, RuntimeError) as e:
-            if v.device.type != "cuda":
+            q = v[rows.to(v.device)].to(dev, dt)
+            rr = rows.to(dev)
+            at = torch.arange(len(rows), device=dev)
+            cols = max(k, budget // (q.element_size() * max(len(rows), 1)))
+            top = torch.full((len(rows), k), -2.0, device=dev, dtype=dt)
+            col = torch.full((len(rows), k), -1, device=dev, dtype=torch.long)
+            for c in range(0, n, cols):
+                sim = q @ v[c:c + cols].to(dev, dt, non_blocking=True).T
+                own = (rr >= c) & (rr < c + sim.shape[1])
+                sim[at[own], rr[own] - c] = -2
+                bv, bc = sim.topk(min(k, sim.shape[1]), dim=1)
+                del sim
+                top, j = torch.cat([top, bv], 1).topk(k, dim=1)
+                col = torch.cat([col, bc + c], 1).gather(1, j)
+            return top.float().cpu().numpy(), col.cpu().numpy()
+        except torch.OutOfMemoryError:
+            if dev != "cuda":
                 raise
-            print(f"  chunk_sim: {e.__class__.__name__} on cuda, falling back to cpu")
-            v = v.cpu()
+            torch.cuda.empty_cache()
+            if budget > 64 << 20:
+                budget //= 4
+                continue
+            print("  topk_sim: card full at a 64 MB block, falling back to cpu", flush=True)
+            dev = "cpu"
 
 
 def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
@@ -776,24 +782,16 @@ def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     neighbours where the median has 1, and thresholding alone yields 5e8 pairs
     of which the degenerate cluster is nearly all.
     """
-    import torch
-
     ids, v = vectors(db, table)
     if len(ids) < 2:
         return
     for i in range(0, len(ids), chunk):
-        # +1: every row is its own nearest neighbour
-        (top, col), v = chunk_sim(v, i, chunk,
-                                  lambda s: s.topk(min(k + 1, len(ids)), dim=1))
-        r, j = torch.nonzero(top >= threshold, as_tuple=True)
-        c = col[r, j]
+        top, col = topk_sim(v, np.arange(i, min(i + chunk, len(ids))), min(k, len(ids) - 1))
         # ordered, not filtered to the upper triangle - see `near`: with a k cap
-        # the upper-triangle filter loses asymmetric edges and strands rows
-        keep = (r + i) != c
-        # .numpy() matters: a 1-element torch tensor used as a numpy index is
-        # coerced through __index__ to a scalar, silently un-vectorising this
-        for a, b, s in zip(ids[(r[keep] + i).cpu().numpy()], ids[c[keep].cpu().numpy()],
-                           top[r[keep], j[keep]].float().cpu().numpy()):
+        # the upper-triangle filter loses asymmetric edges and strands rows.
+        # Self is already scored -2, below any threshold.
+        r, j = np.nonzero(top >= threshold)
+        for a, b, s in zip(ids[r + i], ids[col[r, j]], top[r, j]):
             yield (int(a), int(b), float(s)) if a < b else (int(b), int(a), float(s))
 
 

@@ -285,8 +285,10 @@ what § 14eo measured.
   *ids* in one statement and read the blobs unordered in a second, placing each
   row in the slot its id already claimed. The same shape as the rule above:
   **the whole corpus is a memory budget now, not a constant.** `dupes.vectors`
-  is the one loader for a vector table and `dupes.chunk_sim` the one matmul -
-  both fp16, both with a CPU fallback - and a stage that writes its own instead
+  is the one loader for a vector table and `dupes.topk_sim` the one matmul -
+  both fp16, both with a CPU fallback, and `topk_sim` streams the corpus in
+  column blocks because 6.2M vectors are 14 GB, past the card (a whole-matrix
+  matmul fell back to CPU and stalled the vec lane 70+ min, 2026-09-23) - and a stage that writes its own instead
   gets the ceiling the corpus passed two million images ago. `suspects._iso` had
   both and was oom-killed 21 times in a day at `MemoryMax=64G`; through them it
   peaks at 10.5 GB (docs/measured/bookkeeping.md § 14du).

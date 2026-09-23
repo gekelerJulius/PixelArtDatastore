@@ -199,35 +199,22 @@ COLS = ["brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg"
 # (redesign § 8). The z-score machinery below is unchanged and is not a stage.
 
 
-def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
+def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=8192):
     """Fill the embedding-isolation axis: 1 - mean cosine to the k nearest others.
 
     Not a pipeline stage. It is a property of the whole corpus, so it is only
     meaningful once embedding has caught up, and it is recomputed wholesale.
     An all-pairs matmul in chunks, exactly as dupes.semantic does it.
     """
-    import torch
+    from .dupes import topk_sim, vectors
 
-    from .dupes import chunk_sim, sim_rows, vectors
-
-    ids, v = vectors(db, table)
+    ids, v = vectors(db, table, device="cpu")
     if len(ids) <= k:
         return 0
-    # sized from a byte budget: 1024 was 1.4 GB of fp16 matrix at the 690k rows
-    # this was written against and 6.1 GB at 2.99M, which is past what the card
-    # *or* the fallback has spare.
-    chunk = min(chunk, sim_rows(len(ids)))
+    # `topk_sim` streams the corpus through the card per call, so a query chunk
+    # is one corpus pass: large, and bounded by its budget, not by the corpus
     for i in range(0, len(ids), chunk):
-        def mean_of_top(sim, i=i):
-            # the k values, not the matrix: the matmul already ran in fp16, so
-            # an up-cast of the whole chunk buys no precision and doubles it
-            sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
-            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
-
-        # inside chunk_sim's guard, not after it: the .float() doubles the
-        # matrix and the topk allocates again, and a full card there aborted
-        # the pass that the matmul's own fallback had just saved
-        near, v = chunk_sim(v, i, chunk, mean_of_top)
+        near = topk_sim(v, np.arange(i, min(i + chunk, len(ids))), k)[0].mean(1)
         # UPDATE, never INSERT: a stats row is what marks an image as measured,
         # and conjuring one here would make the stats pass skip that image forever.
         db.executemany(f"UPDATE image_stats SET {column}=? WHERE image_id=?",
