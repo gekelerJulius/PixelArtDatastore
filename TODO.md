@@ -120,6 +120,7 @@ booked pass):
 
 # Runs without the card
 
+* [96. Auto-reject arrivals with the combined gate](todo/96-auto-reject-arrivals-with-the.md) — 720 band cards are dealt and waiting (§ 14es); then ~1h read-out and ~3h for the stage, no card
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
@@ -155,6 +156,7 @@ booked pass):
 * [84. Tell the captioner the medium instead of asking it to find one](todo/84-tell-the-captioner-the-medium.md) — an hour of work plus one captioning pass over the eval set (~800 images,…
 * [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — hours of card for a prefix-tuning run; the axis half is minutes of CPU and…
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work for the loss, the augmentations and the loader; ~6h of…
+* [95. Do the models read a sheet or a montage as well as they read its cells?](todo/95-do-the-models-read-a.md) — ~3h of code, 1-2h of card, ~300 cards of a person
 * [66. The GIF montage is in `clean`; the pass is running](todo/66-the-gif-montage-is-in.md) — ~19 h across the CPU pool for the re-clean, ~2 h of card to re-embed
 * [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
