@@ -157,6 +157,52 @@ one immortal failure stalls everything cheaper than it. This has happened.
 all write to one SQLite file. WAL plus `busy_timeout` makes that safe *only*
 because every stage commits per row or per small batch.
 
+## Pixel art is not a photo
+
+Every image library's defaults assume a photograph, and on pixel art each one
+is a silent bug. Averaging filters are the defaults in Pillow's `resize`
+(BICUBIC), `thumbnail` and every HF image processor. `convert("RGB")` is how
+everyone drops alpha. These rules come from what already broke here and from
+what § 14eo measured.
+
+* **A measurement reads pixels that exist.** Colour counts, palettes, hashes,
+  grids and `pixels` stats run on the native grid (`clean` restores it), and
+  any shrink on the way is NEAREST (`features.fit`). BILINEAR, BICUBIC,
+  LANCZOS and BOX all invent colours that were never in the palette, so every
+  count and hash read after them is wrong.
+* **Enlarge by an integer, with NEAREST.** A 16px sprite handed to a 384px
+  encoder is otherwise a 24x bicubic upsample, and the whole drawing becomes a
+  gradient (`embed._open`). A non-integer NEAREST factor is wrong as well: it
+  makes pixels of uneven width. `caption.prepare` is the one function that
+  does this. Call it rather than writing another.
+* **The model's own final resize is the model's business.** What a model saw
+  in training is what it reads best. SigLIP trained on bilinear web images,
+  and the textbook pixel-art finish for its last approach to 384 was worse:
+  per-axis integer NEAREST, then BOX, cost **-0.010 top-1** on proved families
+  (§ 14eo). Correct-for-the-eye is not correct-for-the-encoder. A change to
+  what a stored model sees needs its eval *and* a re-embed, because the
+  vectors move (p1 cos 0.90).
+* **Alpha is not a colour.** The RGB under alpha=0 is undefined: 5.5% of live
+  files carry junk there, and `exact=True` keeps it deliberately for the
+  hashes. Dropping alpha also shows semi-transparent pixels (10%) at full
+  strength. So anything that reads colour masks by alpha. A palette (`P`)
+  image with a transparency index goes through `convert("RGBA")` first, or the
+  index turns into a colour. A new stage that feeds a model composites onto
+  one fixed background and says which. The stored embedders keep
+  `convert("RGB")` because compositing measured neutral and would move their
+  vectors (§ 14eo). Nor is pixel art's alpha 1-bit. 31% of transparent live
+  files have semi-transparent pixels, which are mostly glows and shadows
+  inside the sprite rather than on the edge. So a semi-transparent pixel does
+  not mark an image as not pixel art (§ 14ep).
+* **Tolerance is only for lossy files.** `detect_scale` forgives JPEG noise
+  and `pixel_scale` does not (see below). Applied to a lossless file,
+  tolerance invents a grid that is not there.
+* **Augment inside the medium.** A training transform for pixel art uses
+  flips, right-angle rotations, grid-aligned crops and integer scales. Colour
+  jitter, bilinear random-resized-crop and arbitrary-angle rotation all make
+  images that are no longer pixel art, and they teach the model that they
+  are.
+
 ## Layout
 
 * `pad/cli.py` — one `cmd_<name>(db, args)` per command plus an
@@ -292,6 +338,10 @@ scheduling non-event - do it before arguing about a model card.
 ```bash
 taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 .venv/bin/python -m pad bench embed ...
 ```
+
+Give LightGBM an explicit `n_jobs` under that `taskset`. Its default took
+**241s** for a fit that `n_jobs=4` does in 2.8s on the same cores; without
+`taskset` the default takes 4.9s (§ 14ep).
 
 `PAD_DEVICE` is read in two places - `embed.DEVICE` and `dupes.vectors` - and
 `dupes.vectors` also falls back to the CPU when the card is full rather than

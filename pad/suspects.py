@@ -638,10 +638,15 @@ def _training(db):
     """
     cards, y, ids = [], [], []
     for i, v, bad in db.execute(
-            "SELECT p.image_id, p.value, avg((NOT v.ok)::int) FROM image_facts p"
+            # one card's snapshot, one that has `raw` if any does: 2,780
+            # `certify:` rows carry none, SQLite's bare column picked one
+            # arbitrarily, and Postgres wants the choice said
+            "SELECT p.image_id, (array_agg(p.value ORDER BY"
+            " (pad_json(p.value)->'raw') IS NULL))[1], avg((NOT v.ok)::int)"
+            " FROM image_facts p"
             " JOIN verdicts v ON v.image_id = p.image_id AND v.model IN (?, ?)"
             " WHERE p.attr = ? OR p.attr LIKE 'certify:%' GROUP BY p.image_id"
-            " HAVING max(v.model = ?)", (ATTR, AGAIN)):
+            " HAVING bool_or(v.model = ?)", (ATTR, AGAIN, ATTR, ATTR)):
         ids.append(i)
         cards.append(json.loads(v))
         y.append(float(bad))
@@ -650,7 +655,7 @@ def _training(db):
     # opaque_area, and dropping those would throw away the whole history.
     names = sorted(set(cards[0]["z"]) - SKIP - {DERIVED}) + [DERIVED, "cos"]
     need = [n for n in names[:-2]] + ["area", "alpha_ratio"]
-    keep = [k for k, c in enumerate(cards) if all(c["raw"].get(n) is not None for n in need)]
+    keep = [k for k, c in enumerate(cards) if all(c.get("raw", {}).get(n) is not None for n in need)]
     # The vector is fetched by id and never read from the snapshot, because no
     # card ever wrote one. A card whose image and whose `emb_retired` row are
     # both gone drops out rather than being imputed: a zero vector is 1,152
