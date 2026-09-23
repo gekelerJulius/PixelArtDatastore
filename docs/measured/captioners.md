@@ -1,0 +1,33 @@
+# The captioners, the merge, and the ruler they are scored on
+
+Part of the measurement log; [the topic map](README.md) is one level up.
+
+**One section is one file under [captioners/](captioners/); this file is the list.**
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+
+| § | Claim |
+|---|---|
+| [1](captioners/1-where-pipeline-loses-information.md) | Where the pipeline loses information |
+| [2](captioners/2-the-captioners-blind-tested.md) | The captioners, blind-tested — the fixed order stands |
+| [2b](captioners/2b-the-captioner-bench-cannot-resolve-differences.md) | The caption bench cannot resolve the differences it is used for (its judge is Qwen3-Embedding, not SigLIP2) |
+| [2c](captioners/2c-a-ruler-right-units-reverses-ranking.md) | A ruler with the right units, and it reverses the ranking |
+| [2d](captioners/2d-the-size-conditional-captioner-order-survives.md) | The size-conditional order survives, at one end |
+| [2e](captioners/2e-agreement-between-captioners-trust-signal-free.md) | Agreement between captioners is the trust signal, and it is free |
+| [2f](captioners/2f-the-artist-right-false-average-align.md) | "The artist is right" is false on average, and `align` knows which ones |
+| [2g](captioners/2g-knn-label-propagation-has-material-extraction.md) | kNN label propagation has the material; the extraction is the problem |
+| [2h](captioners/2h-neither-align-nor-agreement-can-arbitrate.md) | Neither `align` nor agreement can arbitrate; the fixed order wins |
+| [9](captioners/9-the-merge-model-cannot-be-demoted.md) | The merge model cannot be demoted — **rate column superseded by § 14g** |
+| [12](captioners/12-the-tier-rule-works-two-captioners.md) / [12b](captioners/12b-the-merge-earns-call-tier-0.md) / [12c](captioners/12c-the-tier-split-rows-attrs-actually.md) / [12d](captioners/12d-the-three-facets-entry-8-turns.md) | The tier rule; the merge earns its call on tier 0 only; the split on what `attrs` still owes; the ten free-form fields compared to a human, three of them constants |
+| [14d](captioners/14d-wd-tagger-fed-rgb-model-wants.md) / [14e](captioners/14e-what-wd-tagger-bug-reached-re.md) | wd-tagger was fed RGB where it wants BGR, and what that reached |
+| [2i](captioners/2i-what-finished-reddit-pixelart-pass-actually.md) | What the finished `reddit:PixelArt` pass bought: +0.091, not +0.131 |
+| [14j](captioners/14j-the-tags-right-wd-tagger-still.md) | The tags are right after the re-tag, and wd-tagger is still not a labeller |
+| [14t](captioners/14t-entry-0-collected-predicted-own-result.md) | Entry 0 collected, and it predicted its own result to three places |
+| [14ah](captioners/14ah-the-45-hour-qwen3-vl-backfill.md) | The 45-hour qwen3-vl backfill, killed on a 6-minute ablation |
+| [14bv](captioners/14bv-one-call-does-replace-four-stages.md) | One qwen3-vl call does not replace four stages: -0.1233 [-0.1833, -0.0633] subject |
+| [14cd](captioners/14cd-five-candidates-measured-their-own-task.md) | Five challengers on their own slots: Eagle2.5 ties pooled and flips by size; WeMM, Qwen3.8-27B, Spark-X2.5, LocateAnything lose |
+| [14ch](captioners/14ch-eagle2-5-s-sub-32px-lead.md) | **Eagle2.5's sub-32px lead holds at n=500 (+0.103) and mostly washes out in the merge: +0.037 [-0.005, +0.079]** — declined as a stage |
+| [14di](captioners/14di-entry-4-neighbour-keywords-lose-merge.md) | Entry 4: neighbour keywords lose to `merged` by -0.164 [-0.217, -0.114] where they fire; promotion -0.116; the below-GATE region is n=1 on `opus` |
+| [14dk](captioners/14dk-entry-2-caption-names-subject-often.md) | Entry 2: `<CAPTION>` ties on subject within ±0.037 at 1.6x the rate; its +0.017 align cos is length, not quality; the merge arm is unread |
+| [14do](captioners/14do-entry-2-merge-names-fewer-subjects.md) | Entry 2: the merge from `<CAPTION>` names fewer subjects, -0.026 [-0.046, -0.008]; the detailed token stays |
+| [14eg](captioners/14eg-siglip2-cos-image-own-caption-below.md) | SigLIP2 cos(image, its own caption) is *below chance* as a bad-caption gate: AUC 0.378 (2026-09-20) |
+| [14eh](captioners/14eh-best-of-n-works-within-image.md) | **Best-of-n works within an image: +0.196 pick-rate** — § 14eg's AUC asked the across-image question; the colour half was a variance artefact, and content/colour do not separate inside `emb_image` |

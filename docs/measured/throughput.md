@@ -1,0 +1,27 @@
+# Throughput, serving, and the card
+
+Part of the measurement log; [the topic map](README.md) is one level up.
+
+**One section is one file under [throughput/](throughput/); this file is the list.**
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+
+| § | Claim |
+|---|---|
+| [7](throughput/7-a-repeated-line-prompt-crashed-llm.md) | A repeated line in the prompt crashed the LLM, and the lane hid it |
+| [8](throughput/8-the-vision-captioner-running-44-rate.md) | The vision captioner ran at 44% of its rate (concurrency) |
+| [14](throughput/14-why-attrs-7-1-calls-min.md) | Why `attrs` was 7.1 calls/min — **superseded by § 14g** |
+| [14b](throughput/14b-the-e-cores-free-bench-can.md) | The E-cores are free, and a bench can run on them |
+| [14c](throughput/14c-the-attrs-call-prefill-bound-decode.md) | The `attrs` call's token counts (1110 in, 131 out) — **"prefill-bound" corrected by § 14g** |
+| [14f](throughput/14f-the-captioner-running-third-cpu.md) | The captioner ran a third of its layers on the CPU: 85 -> 200 img/min |
+| [14g](throughput/14g-attrs-asking-35b-cpu-8b-card.md) | `attrs` on an 8B on the card instead of a 35B on the CPU: 9.2x, no accuracy paid |
+| [14h](throughput/14h-the-re-tag-pass-card-limit.md) / [14i](throughput/14i-the-re-tag-landed-chain-behind.md) | The re-tag pass, and the two ceilings behind it |
+| [14q](throughput/14q-the-caption-server-aborts-every-16.md) / [14s](throughput/14s-the-abort-fixed-upstream-sixteen-days.md) | The caption server's abort was fixed upstream; the rebuild was worth 1.26x |
+| [14aa](throughput/14aa-the-conditional-unload-worth-3-5s.md) | The conditional unload is 3.5s a chunk, 1.50% of the stage |
+| [14ai](throughput/14ai-attrs-127-rows-min-viewpoint-constant.md) | `attrs` is 127 calls/min (the caption-only prompt is 2.04x); `viewpoint` is a constant; entry 8's cut is dead |
+| [14cc](throughput/14cc-the-stack-updated-end-end-neither.md) | llama.cpp at master is 2.7% slower; the venv upgrade is flat and vector-identical |
+| [14dd](throughput/14dd-dither-aa-paying-same-decode-twice.md) | `dither` and `aa` decoded the same file twice: one stage is 1.35x, answers identical |
+| [14de](throughput/14de-notpix-second-pass-number-medium-already.md) | `notpix` recomputed what `medium` already had (1.2e-07 apart) — and `stats.notpix` is stale on 28.5% of rows since the § 14l re-embed |
+| [14dj](throughput/14dj-entry-15-literals-first-1-12x.md) | Entry 15: literals-first prompt 1.12x and +0.023 [+0.006, +0.042] subject — adopted; no-schema 1.19x, -0.011 [-0.028, +0.005] — declined |
+| [14dp](throughput/14dp-entries-59-60-medium-gate-retired.md) | Entries 59/60: the medium gate retired 16,439 on 104/104 cards (lb 0.965), its cohort only; every scraper clears 100 gated/h but Pixilart's repeating listing (384/h) |
+| [14dq](throughput/14dq-entry-61-nothing-scraper-fails-lost.md) | Entry 61: transient failures retried a day later (749 backfilled from the logs); Spriters zips land ~149 images apiece; Pixilart 3.0x on curl_cffi with no cool-down |
+| [14dr](throughput/14dr-entries-62-63-pipeline-10k-images.md) | Entries 62/63: four lanes with turns in the CPU pair, `medium` off the card, 14 pool workers at one thread each, `stats` 2.05x identical on OpenCV's median, `embed-image` 47->60 img/s on prep threads; CPU idle 55% -> 6.6% and the captioners' gate open |

@@ -1,94 +1,867 @@
-"""python -m pad <cmd>"""
+"""`pad <command>` — the one entry point to everything in this package.
+
+Structure, so a new command is obvious to add: every command is a
+`cmd_<name>(db, args)` function paired with an `add_<name>(parser)` that
+declares its flags. `COMMANDS` below maps the subcommand name to that pair, and
+that mapping is the only place the two halves meet — there is no dispatch chain
+to keep in sync.
+
+Commands do presentation only. All the work lives in the module they import,
+and every import is inside the function on purpose: `pad stats` must not pay for
+loading torch, and torch is 4 seconds.
+"""
 import argparse
+import collections
 import time
 
-from . import dupes, ingest
-from .db import DB_PATH, connect
+from .db import connect
 
 
-def main():
-    ap = argparse.ArgumentParser(prog="pad")
-    ap.add_argument("--db", default=DB_PATH)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+# --- ingest and curation ----------------------------------------------------
 
-    p = sub.add_parser("ingest", help="add a directory of images")
+def add_ingest(p):
     p.add_argument("path")
     p.add_argument("--source", default="local")
     p.add_argument("--license")
+    p.add_argument("--gt", action="store_true",
+                   help="the directory tree is the label: store it as a"
+                        " ground-truth 'dataset' caption (see ingest.add_gt)")
 
-    p = sub.add_parser("filter", help="re-apply the ingest filter to rows already in the db")
-    p.add_argument("--apply", action="store_true", help="actually move them (default: report)")
 
-    p = sub.add_parser("reject", help="retire images matching a SQL filter")
+def cmd_ingest(db, args):
+    """Add a directory of images."""
+    from . import ingest
+
+    added = skipped = failed = 0
+    walk = ingest.add_gt if args.gt else ingest.add_dir
+    for path, id_, err in walk(db, args.path, args.source, args.license):
+        if err:
+            failed += 1
+            print(f"  !! {path}: {err}")
+        else:
+            added += id_ is not None
+            skipped += id_ is None
+    print(f"added {added}, already known {skipped}, failed {failed}")
+
+
+def add_filter(p):
+    p.add_argument("--apply", action="store_true",
+                   help="actually move them (default: report)")
+
+
+def cmd_filter(db, args):
+    """Re-apply the ingest filter to rows already in the db.
+
+    The same rule as ingest, over the columns already stored: no file is
+    reopened, so a 400k-row corpus is rechecked in seconds.
+    """
+    from collections import Counter
+
+    from . import features, ingest
+
+    hits = [(r, w) for r in db.execute(
+                "SELECT * FROM images WHERE state='live'").fetchall()
+            if (w := features.reject(r))]
+    print(Counter(w for _, w in hits) or "nothing to filter")
+    if not args.apply:
+        print(f"{len(hits)} rows; --apply to retire them")
+        return
+    for r, why in hits:
+        ingest.retire(db, r, why)
+    print(f"retired {len(hits)} rows (nothing deleted; `pad restore` reverses it)")
+
+
+def add_reject(p):
     p.add_argument("where", help="SQL over the images table, e.g. \"source='reddit:godot'\"")
     p.add_argument("--reason", default="manual")
     p.add_argument("--apply", action="store_true", help="actually move them (default: count)")
 
-    p = sub.add_parser("restore", help="re-ingest rejected paths (a rule was wrong)")
-    p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
 
-    p = sub.add_parser("dupes", help="find and record duplicates")
+def cmd_reject(db, args):
+    """Retire images matching a SQL filter."""
+    from . import ingest
+
+    rows = db.execute(f"SELECT * FROM images WHERE state='live'"
+                      f" AND ({args.where})").fetchall()
+    if not args.apply:
+        print(f"{len(rows)} rows match; --apply to retire them")
+        return
+    for r in rows:
+        ingest.retire(db, r, args.reason)
+    print(f"retired {len(rows)} rows (nothing deleted; `pad restore` reverses it)")
+
+
+def add_purge(p):
+    p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
+                   help="unlink the image files behind rejects of this tier")
+    p.add_argument("--derived", action="store_true",
+                   help="also drop derived/*.png no live clean_path names")
+    p.add_argument("--copies", action="store_true",
+                   help="also drop the derived/*.png that are a re-encode of an"
+                        " unchanged original, pointing clean_path at it instead")
+    p.add_argument("--recompress", action="store_true",
+                   help="also rewrite the derived files clean really produced"
+                        " as lossless WebP (0.373x, and faster to read back)")
+    p.add_argument("--link", action="store_true",
+                   help="also point byte-identical originals at one inode"
+                        " (no row moves; `rsync -H` to keep it in a backup)")
+    p.add_argument("--meta", action="store_true",
+                   help="also strip the post's prose from deterministic"
+                        " rejects' meta (needs a VACUUM to return the space)")
+    p.add_argument("--apply", action="store_true",
+                   help="without this it only says what it would free")
+
+
+def cmd_purge(db, args):
+    """Free the disk a rejection no longer needs. Rows are never touched."""
+    from . import purge
+
+    total = 0
+    for tier in args.tier or ():
+        n, b = purge.files(db, tier, args.apply)
+        total += b
+        print(f"{tier:14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.derived:
+        n, b = purge.derived(db, args.apply)
+        total += b
+        print(f"{'derived':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.copies:
+        n, b = purge.copies(db, args.apply)
+        total += b
+        print(f"{'copies':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.recompress:
+        n, b = purge.recompress(db, args.apply)
+        total += b
+        print(f"{'recompress':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.link:
+        n, b = purge.links(db, args.apply)
+        total += b
+        print(f"{'link':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
+    if args.meta:
+        n, b = purge.meta(db, args.apply)
+        total += b
+        print(f"{'meta':14} {n:>9,} rows   {b / 2**30:>7.1f} GB of json")
+    print(f"{'freed' if args.apply else 'would free'} {total / 2**30:.1f} GB")
+
+
+def add_restore(p):
+    p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
+    p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
+                                      " `pad variants --audit` decided the file"
+                                      " actually was (e.g. 'recolour%%')")
+    p.add_argument("--relation-not", help="...or every relation but this LIKE,"
+                                          " NULLs included: `--reason 'duplicate"
+                                          " of %%' --relation-not copy`")
+
+
+def cmd_restore(db, args):
+    """Re-ingest rejected paths (a rule was wrong)."""
+    from . import ingest
+
+    back = gone = 0
+    for path, id_ in ingest.restore(db, args.reason, args.relation, args.relation_not):
+        back += id_ is not None
+        gone += id_ is None
+        print(f"  {'ok ' if id_ else '!! '} {path}", flush=True)
+    print(f"restored {back}, still rejected {gone}")
+
+
+def add_variants(p):
+    p.add_argument("--limit", type=int, help="stop after this many images")
+    p.add_argument("--group", action="store_true",
+                   help="only rebuild the groups from signatures already stored")
+    p.add_argument("--audit", action="store_true",
+                   help="instead: say what each already-retired duplicate"
+                        " actually was, against the row that kept it")
+    p.add_argument("--rejected", metavar="REASON", nargs="+",
+                   help="instead: list the live recolours of images rejected"
+                        " under any of these SQL LIKEs (e.g. manual_review"
+                        " 'reject_suspect:v%%') to <store>/recolours.tsv,"
+                        " retiring nothing")
+    p.add_argument("--apply", action="store_true",
+                   help="with --rejected: retire exactly the ids that listing wrote")
+
+
+def cmd_variants(db, args):
+    """Group recolours and copies, decided exactly instead of by a threshold.
+
+    Two passes: fill the per-image signatures (resumable, CPU only), then turn
+    equal signatures into `groups` rows. Nothing is retired - see variants.py
+    for why a recolour is data rather than surplus.
+    """
+    from . import variants
+
+    if args.rejected:
+        got = variants.rejected_families(db, args.rejected, args.apply)
+        if args.apply:
+            print(f"{got:,} recolours retired; undo: pad restore --reason '%: recolour of %'")
+            return
+        by = {}
+        for _, reason, path in got:
+            by.setdefault(reason, set()).add(path)
+        print(f"{len(got):,} live recolours of {sum(map(len, by.values())):,} rejects,"
+              " listed in <store>/recolours.tsv; --apply retires them")
+        for reason, paths in sorted(by.items(), key=lambda kv: -len(kv[1])):
+            print(f"  {sum(r == reason for _, r, _ in got):9,} of {len(paths):7,} rejects  {reason}")
+        return
+    if args.audit:
+        n = variants.audit(db, args.limit,
+                           progress=lambda k: print(f"\r  audited {k:,}   ",
+                                                    end="", flush=True))
+        print(f"\r{n:,} retirements audited        ")
+        total = sum(r[1] for r in variants.audit_summary(db))
+        for kind, k in variants.audit_summary(db):
+            print(f"   {k:7,} {k / max(total, 1):6.1%}  {kind}")
+        return
+    if not args.group:
+        n = len(variants.fill(db, args.limit,
+                              progress=lambda k: print(f"\r  signed {k:,}   ", end="",
+                                                       flush=True)))
+        print(f"\r{n:,} images signed        ")
+    left = db.execute(f"SELECT count(*) FROM ({variants.PENDING}) _q").fetchone()[0]
+    if left:
+        # grouping on a partly-signed corpus splits families, so say so rather
+        # than writing groups that a later pass silently changes
+        print(f"{left:,} images still unsigned - run again before trusting the groups")
+    # per batch, not just the total at the end: this pass once ran for 4h47m
+    # printing nothing, which from outside is indistinguishable from the lock
+    # wait it was mistaken for (docs/measured/duplicates.md § 13c).
+    got = variants.group(db, progress=lambda kind, k, n: print(
+        f"\r  {kind} {k:,}/{n:,} families   ", end="", flush=True))
+    print("\r" + " " * 40 + "\r", end="")
+    for kind, n in got.items():
+        members = db.execute(
+            "SELECT count(*) FROM membership m JOIN groups g ON g.id = m.group_id"
+            " WHERE g.kind=?", (kind,)).fetchone()[0]
+        print(f"{kind:8} {n:,} groups, {members:,} images")
+
+
+def add_dupes(p):
+    from . import dupes
+
     p.add_argument("--threshold", type=int, default=8, help="max phash Hamming distance")
     p.add_argument("--similarity", type=float, default=0.95, help="min embedding cosine")
+    p.add_argument("--k", type=int, default=32, help="max neighbours kept per image")
+    p.add_argument("--veto", action="store_true",
+                   help="only score recorded pairs with the embedding cosine, then"
+                        " re-score and re-propose the duplicate edges")
+    p.add_argument("--snapshot", action="store_true",
+                   help="only copy every duplicate retirement into dupe_edges")
+    p.add_argument("--backup", help="with --snapshot: an older, decompressed store"
+                                    " to recover edges and keeper paths from")
+    p.add_argument("--dedupe", action="store_true",
+                   help="only retire proved copies, without re-finding pairs")
+    p.add_argument("--where", default="true",
+                   help="with --dedupe: only these images may be retired")
+    p.add_argument("--apply", action="store_true",
+                   help="retire every image whose bytes, or whose original"
+                        " file's pixels, equal a lower id's - a proved copy,"
+                        " and nothing else ever (default: count them)")
 
-    p = sub.add_parser("caption", help="run a captioner over images that lack one")
+
+def _edges(db, dupes):
+    """The edge half of a veto: today's cosine on the recorded edges, then the
+    live pairs as new ones, so `dupes.last` reads the pixels on disk."""
+    n = dupes.rescore(db, progress=lambda k: print(f"\r  edges re-scored {k:,}",
+                                                   end="", flush=True))
+    print(f"\r{n:,} edges re-scored; {dupes.propose(db):,} live pairs proposed")
+
+
+def cmd_dupes(db, args):
+    """Find and record duplicates by bytes, perceptual hash and embedding."""
+    from . import dupes
+
+    if args.snapshot:
+        return print(f"{dupes.snapshot(db, args.backup):,} edges in dupe_edges")
+    if args.veto:
+        n = dupes.veto(db, progress=lambda k: print(f"\r  scored {k:,}", end="", flush=True))
+        print(f"\r{n} pairs scored")
+        return _edges(db, dupes)
+
+    if args.dedupe:
+        return _dedupe(db, dupes, args)
+
+    # byte-identical is transitive, so a group is the honest answer and n-1
+    # rows the cheap one. A hash or cosine radius is not: closure over it ran
+    # 61% of the corpus into a single group. Those store pairs. See record_pairs
+    methods = [("sha256", dupes.exact(db), dupes.record)]
+    for col in ("phash", "dhash"):
+        methods.append((col, dupes.near(db, col, args.threshold, args.k),
+                        dupes.record_pairs))
+    for table, name in [("emb_image", "clip"), ("emb_text", "text")]:
+        if _has_table(db, table):
+            methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
+                            dupes.record_pairs))
+    for method, pairs, store in methods:
+        # streamed, never listed: the pair count is the thing that does not fit
+        print(f"{method}: {store(db, pairs, method)} duplicates")
+    # a hash distance alone does not survive this corpus - see dupes.veto. The
+    # browser will not show a pair until the embedding has agreed with it.
+    print(f"veto: {dupes.veto(db)} pairs scored")
+    _edges(db, dupes)
+    _dedupe(db, dupes, args)
+
+
+def _dedupe(db, dupes, args):
+    """Report, or apply, the retirement of every proved copy."""
+    n = dupes.dedupe(db, args.apply, args.where,
+                     progress=lambda k: print(f"\r  {k:,}", end="", flush=True))
+    if args.apply:
+        print(f"\r{n:,} copies moved to `rejects` (files untouched)")
+    else:
+        print(f"\r{n:,} images are byte- or source-pixel-identical copies of a lower id;"
+              " --apply to retire them")
+
+
+# --- the model stages -------------------------------------------------------
+
+def add_clean(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--where", default="true")
+    p.add_argument("--redo", action="store_true",
+                   help="re-clean rows already cleaned (after a detector change);"
+                        " pair it with --where, e.g. 'native_w < width'")
+
+
+def cmd_clean(db, args):
+    """Restore native resolution and palette."""
+    from . import clean
+
+    if args.redo and args.where.strip() == "true" and not args.limit:
+        # --redo drops the stored vectors of every row it touches, so the
+        # corpus-wide form of it is days of CPU and a re-embed of 1M images.
+        raise SystemExit("--redo needs a --where (or a --limit) to scope it")
+    changed = failed = seen = 0
+    for _, info, err in clean.run(db, args.limit, args.where, redo=args.redo):
+        failed += err is not None
+        changed += err is None and info["rewrote"]
+        seen += 1
+        # a --redo pass is hours over hundreds of thousands of rows, and a
+        # stage that prints nothing is a stage nobody can tell from a lock wait
+        if seen % 2000 == 0:
+            print(f"  {seen:,} cleaned, {changed:,} rewritten, {failed} failed",
+                  flush=True)
+    print(f"cleaned {seen:,}, {changed:,} images rewritten, {failed} failed")
+
+
+def add_split(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--where", default="true")
+    p.add_argument("--redo", action="store_true",
+                   help="re-examine images already checked (after a detector change)")
+    p.add_argument("--uncut", action="store_true",
+                   help="instead: retire every cell cut by the old splitting stage"
+                        " (entry 75). Reversible with `pad restore --reason 'unsplit%%'`")
+
+
+def cmd_split(db, args):
+    """Detect the grid in sprite sheets and tilesets. Nothing is cut."""
+    from . import groups
+
+    if args.uncut:
+        done = 0
+        for done in groups.uncut(db):
+            print(f"  {done:,} cells retired", flush=True)
+        print(f"{done:,} cells retired; `pad variants --group` and"
+              f" `pad purge --tier deterministic --apply` are the rest of the pass")
+        return
+
+    sheets = cells = seen = suspect = 0
+    for _, n in groups.run(db, args.limit, args.where, redo=args.redo):
+        seen += 1
+        sheets += n > 0
+        cells += max(n, 0)
+        suspect += n == groups.SUSPECT
+    print(f"{seen} examined, {sheets} sheets holding {cells} cells,"
+          f" {suspect} suspected sheets")
+
+
+def add_embed(p):
+    from .embed import IMAGE_MODELS
+    p.add_argument("kind", default="both", nargs="?",
+                   help="text, both, or an image model: " + ", ".join(IMAGE_MODELS))
+    p.add_argument("--limit", type=int)
+    p.add_argument("--redo", type=int, nargs="?", const=0, metavar="AFTER_ID",
+                   help="re-embed rows that already have a vector, above this id"
+                        " (default 0 = the whole corpus). Nothing is deleted:"
+                        " each vector is replaced in place. Resume an"
+                        " interrupted pass by passing back the last id printed.")
+
+
+def cmd_embed(db, args):
+    """Compute image and/or description vectors."""
+    from . import embed
+
+    kinds = ["siglip2", "naflex", "text"] if args.kind == "both" else [args.kind]
+    for kind in kinds:
+        if kind == "text":
+            if args.redo is not None:
+                print("--redo is for image vectors; emb_text is rebuilt by"
+                      " dropping rows the caption changed under it")
+                continue
+            run = embed.run_texts
+        else:
+            # the same predicate the pipeline's stage uses. Without it a redo
+            # embeds rows the clean stage has not reached yet, from the
+            # JPEG-damaged original - which is the dependency CLAUDE.md says
+            # every GPU stage carries, and it matters far more here than on the
+            # default path, where such a row simply has no vector yet.
+            from .pipeline import CLEANED
+            run = (lambda db, limit, k=kind:
+                   embed.run_images(db, limit=limit, model_name=k,
+                                    where=CLEANED, redo=args.redo))
+        last = None
+        for done, total, *rest in run(db, limit=args.limit):
+            last = rest[0] if rest else last
+            if done % 512 < 32:
+                # the id is the resume point, not decoration: a 3.8h pass over
+                # 845,414 rows will be interrupted, and `--redo` cannot tell a
+                # re-embedded row from an untouched one by looking.
+                tail = f"  (resume: --redo {last})" if args.redo is not None else ""
+                print(f"{kind}: {done}/{total}{tail}", flush=True)
+        print(f"{kind}: done" + (f", last id {last}" if last is not None else ""))
+
+
+def add_caption(p):
     p.add_argument("backend")
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1", help="SQL filter over the images table")
+    p.add_argument("--where", default="true", help="SQL filter over the images table")
+    p.add_argument("--redo", nargs="?", type=float, const=-1.0,
+                   help="re-caption images this backend has already seen."
+                        " Takes the epoch cutoff it resumes on: rows captioned"
+                        " after it are already done. Bare --redo prints the one"
+                        " it chose - pass that back to resume the same pass.")
+    # what the retired caption-joycaption stage ordered by, and the reason a
+    # heavy captioner is worth running at all on a corpus it cannot finish: an
+    # image whose source gave it a title already has the one description that
+    # outranks every model (attrs.PROMPT). Spend the 5s calls on the rest.
+    p.add_argument("--untitled-first", action="store_true",
+                   help="images whose source gave no title or description"
+                        " first - for a sampled pass with a captioner that"
+                        " will not finish the corpus")
 
-    p = sub.add_parser("embed", help="compute image and/or description vectors")
-    p.add_argument("kind", choices=["image", "text", "both"], default="both", nargs="?")
-    p.add_argument("--limit", type=int)
 
-    p = sub.add_parser("attrs", help="reconcile captions + title into one caption and facets")
+def cmd_caption(db, args):
+    """Run a captioner over images that lack one."""
+    from . import caption
+    from .pipeline import UNTITLED_FIRST
+
+    redo = args.redo
+    if redo == -1.0:
+        redo = time.time()
+    if redo:
+        print(f"redo cutoff {redo:.0f}; resume this pass with --redo {redo:.0f}",
+              flush=True)
+    for n, (path, text) in enumerate(
+            caption.run(db, args.backend, args.limit, args.where,
+                        redo=redo,
+                        order=UNTITLED_FIRST if args.untitled_first else "i.id"), 1):
+        if n % 25 == 0 or n == 1:
+            print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
+    print("done")
+
+
+def add_attrs(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
-    p.add_argument("--where", default="1")
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true",
-                   help="re-reconcile images that already have facets")
+                   help="re-reconcile images that already have a merged caption")
+    p.add_argument("--facets", action="store_true",
+                   help="also write the ten legacy facet columns"
+                        " (see attrs.FIELDS_FULL for why they are off)")
 
-    p = sub.add_parser("notpix", help="score how unlike pixel art each image looks")
+
+def cmd_attrs(db, args):
+    """Reconcile every source for an image into one caption."""
+    from . import attrs
+
+    for id_, a, err in attrs.run(db, args.limit, args.model or attrs.MODEL,
+                                 args.where, args.redo, facets=args.facets):
+        print(f"{id_}: {err or a}", flush=True)
+
+
+def add_focus(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    p.add_argument("--model", default=None, help="LLM id on PAD_LLM")
+    p.add_argument("--where", default="true")
+    p.add_argument("--redo", action="store_true",
+                   help="re-distil images that already have artist_text")
+
+
+def cmd_focus(db, args):
+    """Distil the artist's words down to the part about the artwork."""
+    from . import attrs
+
+    for id_, text, err in attrs.focus(db, args.limit, args.model or attrs.MODEL,
+                                      args.where, args.redo):
+        print(f"{id_}: {err or (text or '(nothing about the image)')}", flush=True)
+
+
+def add_group(p):
+    p.add_argument("--lo", type=float, default=0.80)
+    p.add_argument("--hi", type=float, default=0.97)
+
+
+def cmd_group(db, args):
+    """Find variant clusters.
+
+    Sheets are `pad split`'s job, and it groups what it cuts. Animations are
+    `images.n_frames`, filled by the `frames` stage: this wrote them as a
+    one-member `animation` group per image, keyed on `group_id IS NULL` - a
+    single slot copy/variant grouping had already spent - and so had written 0
+    rows in the corpus's life.
+    """
+    from . import groups
+
+    clusters = groups.cluster_variants(db, args.lo, args.hi)
+    n = groups.record(db, clusters, "variant")
+    print(f"{n} variant groups ({sum(len(v) for v in clusters.values())} images)")
+
+
+# --- review and quality -----------------------------------------------------
+
+def add_notpix(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--where", default="true")
     p.add_argument("--redo", action="store_true", help="rescore images already scored")
     p.add_argument("--top", type=int, default=0, help="print the N worst offenders")
 
-    p = sub.add_parser("outliers", help="measure colour/structure stats for outlier review")
+
+def cmd_notpix(db, args):
+    """Score how unlike pixel art each image looks."""
+    from . import notpix
+
+    for done, total in notpix.run(db, args.limit, args.where, redo=args.redo):
+        print(f"  scored {done}/{total}", flush=True)
+    for r in db.execute(
+            "SELECT s.notpix, i.source, COALESCE(i.clean_path, i.path) p"
+            " FROM image_stats s"
+            " JOIN images i ON i.id = s.image_id WHERE s.notpix IS NOT NULL"
+            " ORDER BY s.notpix DESC LIMIT ?", (args.top,)):
+        print(f"  {r[0]:+.4f}  {r[1]:<24} {r[2]}")
+    print(f"reject with: pad reject \"id IN (SELECT image_id FROM image_stats"
+          f" WHERE notpix > <cutoff>)\" --reason 'not pixel art' --apply\n"
+          f"  keep the cutoff above notpix.FLOOR ({notpix.FLOOR:+.3f}); below it"
+          " the rule retires images known to be pixel art")
+
+
+def add_align(p):
     p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+    # 2048 phrases x 64 tokens is a 2.6 GiB activation: fine when align has the
+    # card to itself, OOM while a captioner holds a few GB of it.
+    p.add_argument("--batch", type=int, default=2048)
+    p.add_argument("--where", default="true")
+    p.add_argument("--redo", action="store_true", help="rescore images already scored")
+    p.add_argument("--top", type=int, default=0,
+                   help="print the N worst-grounded captions")
+
+
+def cmd_align(db, args):
+    """Score every caption source against the image it describes."""
+    from . import align
+
+    for done, total in align.run(db, args.limit, args.where, args.batch, redo=args.redo):
+        print(f"  scored {done}/{total}", flush=True)
+    for r in db.execute(
+            "SELECT a.cos, a.source, i.id, COALESCE(i.clean_path, i.path) p"
+            " FROM align a JOIN images i ON i.id = a.image_id"
+            " WHERE a.cos IS NOT NULL ORDER BY a.cos LIMIT ?", (args.top,)):
+        print(f"  {r[0]:+.4f}  {r[1]:<12} {r[2]:<8} {r[3]}")
+    n, = db.execute("SELECT count(*) FROM (SELECT image_id FROM align"
+                    " WHERE cos IS NOT NULL GROUP BY image_id"
+                    " HAVING max(cos) < ?) _q", (align.GATE,)).fetchone()
+    print(f"  {n} images below the gate (cos < {align.GATE}: no source describes"
+          " them) - review at /?ungrounded=1")
+
+
+def add_neighbours(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--k", type=int, default=16, help="neighbours to look at")
+    p.add_argument("--quorum", type=int, default=3,
+                   help="how many must independently agree before a keyword is kept")
+
+
+def cmd_neighbours(db, args):
+    """Keywords a quorum of an image's nearest neighbours agree on."""
+    from . import neighbors
+
+    kept = n = 0
+    for id_, kw, err in neighbors.run(db, args.limit, args.k, args.quorum):
+        n += 1
+        kept += bool(kw) and err is None
+        print(f"  {id_:<9} {kw if err is None else f'ERR {err}'}", flush=True)
+    print(f"  {kept}/{n} reached quorum; the rest had no agreement, which is an"
+          " answer and is stored as \"\"")
+
+
+def add_outliers(p):
+    p.add_argument("--limit", type=int)
+    p.add_argument("--where", default="true")
     p.add_argument("--iso", action="store_true",
                    help="also recompute embedding isolation over the whole corpus")
     p.add_argument("--top", type=int, default=0, help="print the N worst offenders")
 
-    p = sub.add_parser("search")
+
+def cmd_outliers(db, args):
+    """Measure colour/structure stats for outlier review."""
+    import numpy as np
+
+    from . import outliers
+
+    n = failed = 0
+    for _, err in outliers.run(db, args.limit, args.where):
+        n += 1
+        failed += err is not None
+        if n % 500 == 0:
+            print(f"  measured {n}", flush=True)
+    print(f"measured {n}, {failed} unreadable")
+    if args.iso:
+        for table, col in [("emb_image", "emb_iso"), ("emb_text", "cap_iso")]:
+            if _has_table(db, table):
+                print(f"{col}: {outliers.isolation(db, table, col)} images")
+    if args.top:
+        ids, score, z, names, _ = outliers.scores(db)
+        for i in np.argsort(-score)[:args.top]:
+            hot = [f"{names[j]} z={z[i][j]:+.1f}" for j in np.argsort(-abs(z[i]))[:3]
+                   if abs(z[i][j]) >= outliers.MILD]
+            print(f"{score[i]:6.1f}  id {ids[i]:<8} {', '.join(hot)}")
+
+
+def add_finetune(p):
+    p.add_argument("--build", action="store_true",
+                   help="score the candidate pairs and cache them, then stop")
+    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--batch", type=int, default=48)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--limit", type=int, default=0,
+                   help="train on the first N pairs (a smoke test)")
+    p.add_argument("--freeze-image", action="store_true",
+                   help="adapt the text tower only, leaving emb_image valid")
+    p.add_argument("--image", action="store_true",
+                   help="the other half: adapt the *image* tower on variant"
+                        " families instead of on (image, text) pairs. Writes"
+                        " emb_pixel_img, never emb_pixel - this one moves the"
+                        " tower every stored vector depends on")
+    p.add_argument("--drift", type=float, default=None,
+                   help="weight of the anchor to the frozen base embedding"
+                        " (--image only); 0 disables it, which is the run that"
+                        " cost fine grain 0.6247 -> 0.6110")
+    p.add_argument("--val-every", type=int, default=250,
+                   help="steps between held-out validations; 0 disables")
+
+
+def cmd_finetune(db, args):
+    """Adapt SigLIP2 to this corpus with a LoRA over both towers."""
+    from . import finetune
+
+    if args.build:
+        rows = finetune.candidates(db)
+        print(f"  {len(rows)} candidate pairs")
+        for done, total in finetune.score(db, rows):
+            print(f"  scored {done}/{total}", flush=True)
+        pairs = finetune.dataset(db)
+        print(f"  {len(pairs)} pairs survive rank>={finetune.RANK_MIN}"
+              f" and the cap of {finetune.TEXT_CAP}")
+        return
+    if args.image:
+        pairs = finetune.families(db)
+        print(f"  {len(pairs)} pairs from variant families above"
+              f" ink {finetune.INK_MIN}, capped at {finetune.FAM_CAP} per family")
+        run = finetune.train_image(
+            db, args.epochs, args.batch if args.batch != 48 else 24,
+            args.lr if args.lr != 1e-4 else 2e-5, limit=args.limit or None,
+            drift=finetune.DRIFT if args.drift is None else args.drift,
+            val_every=args.val_every)
+    else:
+        run = finetune.train(
+            db, args.epochs, args.batch, args.lr, limit=args.limit or None,
+            freeze_image=args.freeze_image, val_every=args.val_every)
+    out = None
+    for done, total, loss, metrics in run:
+        if metrics:
+            where = "baseline    " if done == 0 else f"step {done}/{total}"
+            loss = "" if done == 0 else f"  loss {loss:.4f}"
+            # the third metric only exists for --image, and it is the one that
+            # decides the run: 42% of families violate on the stored vectors.
+            extra = f"  violating {metrics[2]:.1%}" if len(metrics) > 2 else ""
+            print(f"  {where}{loss}"
+                  f"  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}{extra}",
+                  flush=True)
+        elif done % 20 == 0 or done == total or args.limit:
+            # every step under --limit: a smoke run is short enough that the
+            # 20-step stride prints nothing at all, which reads as a hang.
+            print(f"  step {done}/{total}  loss {loss:.4f}", flush=True)
+    out = (finetune.IMG_ADAPTER if args.image else finetune.ADAPTER)
+    if args.limit:
+        out = out.with_name(out.name + "-smoke")
+    print(f"  merged model written to {out}")
+    if args.image:
+        print("  now: probes/emb_margin.py against the new vectors, and"
+              " `pad bench embed siglip2,pixel_img` - this run moves the image"
+              " tower, so unlike --freeze-image the bench can actually see it."
+              " A corpus-wide re-embed is ~4.7h and five thresholds"
+              " (notpix, dupes, outliers, sheetness, align.GATE) are"
+              " calibrated on the vectors it replaces.")
+    else:
+        print("  now: pad bench embed siglip2,pixel — the cheap verdict, which"
+              " embeds its own 500 images. A corpus-wide `pad embed pixel` is"
+              " ~5h and is only worth it once that verdict is good.")
+
+
+def add_bench(p):
+    p.add_argument("kind", choices=["embed", "caption"])
+    p.add_argument("models", help="comma-separated model names")
+    p.add_argument("-n", type=int, default=500)
+    p.add_argument("--set", dest="evalset", default=None,
+                   help="default: 'opus' for caption, 'variants' for embed."
+                        " 'variants' (live human-art copy/recolour/animation"
+                        " families, the group id as the class - no labelling,"
+                        " and the only big human-art retrieval set),"
+                        " 'gt' (every image with a ground-truth caption,"
+                        " 'gt:<source>' for one of them),"
+                        " 'opus' (the default: hand-labelled subjects, the"
+                        " only set labelled in a captioner's own vocabulary,"
+                        " and the only one that is human art - the generated"
+                        " sources below are retired and score a benchmark,"
+                        " not the corpus),"
+                        " 'pixelgpt', 'lpc', or a directory whose subdirs are"
+                        " classes")
+    p.add_argument("--by-source", action="store_true",
+                   help="subj@12 broken down by images.source - entry 0's"
+                        " yardstick. Reads stored captions only, so check the"
+                        " per-source coverage column before trusting a row")
+    p.add_argument("--cosine", action="store_true",
+                   help="also report R@1/family judged by Qwen3-Embedding."
+                        " Off by default: it costs ~1GB of VRAM, so it OOMs"
+                        " against a running caption job, and docs/measured/README.md"
+                        " § 2c is why it is no longer the ruler")
+
+
+def cmd_bench(db, args):
+    """Score embedders/captioners on labelled sprites."""
+    from . import bench
+
+    # the two kinds need different sets and there is one --set: a captioner is
+    # judged on the hand-written subjects, an embedder on the proved variant
+    # families. `pixelgpt`/`lpc` still work and now score retired rows.
+    args.evalset = args.evalset or ("variants" if args.kind == "embed" else "opus")
+    if args.by_source:
+        cols = "".join(f"{m:>12}{'cov':>7}" for m in args.models.split(","))
+        print(f"{'source':24}{'n':>5}{cols}")
+        for src, n, sc in bench.by_source(db, args.models.split(","), args.n,
+                                          source=args.evalset):
+            print(f"{src:24}{n:>5}" + "".join(
+                f"{x:>12.3f}" if i % 2 == 0 else f"{x:>7.2f}"
+                for i, x in enumerate(sc)), flush=True)
+        return
+
+    kw = {} if args.kind == "embed" else {"cosine": args.cosine}
+    fn = bench.embedders if args.kind == "embed" else bench.captioners
+    header = ("cat@1  cat-mAP  fam@1  fam-mAP" if args.kind == "embed"
+              else ("R@1    fam    " if args.cosine else "") + "coverage  subj   subj@12")
+    print(f"{'model':32} {header}")
+    # A score with no rate beside it cannot be acted on: the question a
+    # challenger is being asked is always "better, and at what per-image cost
+    # over 1.2M rows". The clock runs between yields, so it is per model, and
+    # bench.card samples nvidia-smi while it does - a stage that owns the GPU
+    # and does not saturate it is doing its work somewhere else (§ 14f).
+    n = len(bench.evalset(db, args.n, source=args.evalset)[1])
+    corpus = db.execute("SELECT count(*) FROM images WHERE state='live'").fetchone()[0]
+    rows = fn(db, args.models.split(","), args.n, source=args.evalset, **kw)
+    while True:
+        with bench.card() as smi:
+            got = next(rows, None)
+        if got is None:
+            break
+        name, sc = got
+        print(f"{name:32} " + "  ".join(f"{x:.3f}" for x in sc), flush=True)
+        # a cached model (nothing left to caption, or a combination of vectors
+        # already computed) is not a rate, so say nothing rather than a number
+        # that is only true of a re-run.
+        if smi["seconds"] > 5:
+            print(f"{'':32} {bench.rate(smi, n, corpus)}", flush=True)
+
+
+def add_probe(p):
+    p.add_argument("attrs", nargs="?",
+                   help="comma-separated; default is every facets.PROBES key")
+    p.add_argument("--cov", type=float,
+                   help="override the coverage; default is facets.COVERAGE")
+    p.add_argument("--dry", action="store_true",
+                   help="fit and score, print the operating point, write nothing")
+
+
+def cmd_probe(db, args):
+    """Write the SEEN attributes a linear probe can answer off stored vectors."""
+    from . import facets
+
+    for attr in (args.attrs or ",".join(facets.PROBES)).split(","):
+        for line in facets.probe(db, attr, cov=args.cov, dry=args.dry):
+            print(line, flush=True)
+
+
+def add_verify(p):
+    p.add_argument("scorers", nargs="?", default="agree,cosine,sam3",
+                   help="comma-separated, from verify.SCORERS")
+    p.add_argument("-n", type=int, default=200)
+    p.add_argument("--set", dest="evalset", default="opus",
+                   choices=["opus", "tags"],
+                   help="opus: hand-written subjects (comparable with § 14n). "
+                        "tags: wd-tagger's own output, the real population")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--ensemble", action="store_true",
+                   help="fit entry 5's logistic regression over verify.FEATURES"
+                        " and report its out-of-fold AUC and weights")
+
+
+def cmd_verify(db, args):
+    """Rank tag verifiers on a negative control, with no human labels."""
+    from . import verify
+
+    names = [n for n in args.scorers.split(",") if n]
+    if args.ensemble:
+        rows = verify.triples(db, args.n, args.evalset, args.seed)
+        a, (lo, hi), w = verify.ensemble(db, rows)
+        print(f"ensemble  AUC={a:.4f}  [{lo:.3f}, {hi:.3f}]  n={len(rows)} pairs,"
+              " out-of-fold, grouped by image")
+        for c, x in w:
+            print(f"  {c:18}{x:+.3f}")
+        return
+    print(f"{'scorer':16}{'AUC':>8}{'95% CI':>18}{'pairs':>7}{'dec':>7}{'acc':>7}")
+    for name, a, lo, hi, k, dec, acc in verify.rank(db, names, args.n,
+                                                    args.evalset, args.seed):
+        print(f"{name:16}{a:8.4f}   [{lo:.3f}, {hi:.3f}]{k:7d}{dec:7.3f}"
+              f"{acc:7.3f}", flush=True)
+
+
+def add_search(p):
     p.add_argument("query")
     p.add_argument("-k", type=int, default=10)
-    p.add_argument("--on", choices=["emb_image", "emb_text"], default="emb_image",
+    p.add_argument("--on", choices=["emb_image", "emb_text"],
+                   default="emb_image",
                    help="match the phrase against pixels (SigLIP2) or descriptions")
 
-    p = sub.add_parser("run", help="run the priority pipeline: cheap stages first")
-    p.add_argument("--chunk", type=int, default=256)
-    p.add_argument("--once", action="store_true", help="one chunk, then exit")
-    p.add_argument("--ignore-busy", action="store_true",
-                   help="use the GPU even while something else is on it")
-    p.add_argument("--serial", action="store_true",
-                   help="one stage at a time, instead of a CPU and a GPU lane"
-                        " concurrently")
 
-    p = sub.add_parser("clean", help="restore native resolution and palette")
-    p.add_argument("--limit", type=int)
-    p.add_argument("--where", default="1")
+def cmd_search(db, args):
+    """Nearest images to a phrase."""
+    from . import embed
 
-    p = sub.add_parser("group", help="find animations, sprite sheets and variants")
-    p.add_argument("--lo", type=float, default=0.80)
-    p.add_argument("--hi", type=float, default=0.97)
+    for image_id, dist in embed.search(db, args.query, args.k, args.on):
+        row = db.execute(
+            "SELECT i.path, f.objects FROM images i"
+            " LEFT JOIN image_facets f ON f.image_id = i.id WHERE i.id=?",
+            (image_id,)).fetchone()
+        # `<=>` is cosine *distance*, so the similarity is 1 - it
+        print(f"{1 - dist:.3f}  {row['path']}  {row['objects'] or ''}")
 
-    p = sub.add_parser("scrape", help="download images from a source")
-    p.add_argument("source", choices=["searx", "searx-things", "freepixel", "pixilart",
-                                      "itch", "reddit", "reddit-dump", "oga", "lpc",
-                                      "all-easy"])
+
+# --- scraping ---------------------------------------------------------------
+
+def add_scrape(p):
+    p.add_argument("source", choices=sorted(SCRAPERS) + ["all-easy"])
     p.add_argument("--query", default="pixel art", help="searx only")
-    p.add_argument("--sub", default="PixelArt", help="reddit only")
+    p.add_argument("--sub", default="PixelArt", help="reddit only; 'all' for every dump")
     p.add_argument("--proxy", help="http proxy, e.g. gluetun on http://127.0.0.1:8889")
     p.add_argument("--workers", type=int, default=1,
                    help="parallel downloads; only helps across many hosts")
@@ -97,236 +870,485 @@ def main():
     p.add_argument("--pages", type=int, default=10)
     p.add_argument("--limit", type=int, help="stop after this many new images")
 
-    sub.add_parser("stats")
-    args = ap.parse_args()
-    db = connect(args.db)
 
-    if args.cmd == "ingest":
-        added = skipped = failed = 0
-        for path, id_, err in ingest.add_dir(db, args.path, args.source, args.license):
+# name -> (item generator, source label, licence). `db` and `args` are bound in
+# cmd_scrape; a new source is one line here plus its generator in scrape.py.
+# The two HF datasets arrive as zips on disk rather than a url at a time, so
+# they bypass `harvest` and appear as a generator of (name, id, err) directly.
+SCRAPERS = {
+    "searx":        lambda s, a, db: (s.searx(a.query, a.pages), f"searx:{a.query}", None),
+    "searx-things": lambda s, a, db: (s.searx_things(a.pages), "searx:things", None),
+    "freepixel":    lambda s, a, db: (s.freepixel(), "freepixel", "CC0"),
+    "pixilart":     lambda s, a, db: (s.pixilart(db), "pixilart", None),
+    "pixeljoint":   lambda s, a, db: (s.pixeljoint(db), "pixeljoint", None),
+    "spriters":     lambda s, a, db: (s.spriters(db), "spriters", None),
+    "pixeljoint-recheck": lambda s, a, db: (s.pixeljoint_recheck(db), "pixeljoint", None),
+    "spriters-recheck":   lambda s, a, db: (s.spriters_recheck(db), "spriters", None),
+    "itch":         lambda s, a, db: (s.itch(pages=a.pages), "itch", None),
+    "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
+                                      f"reddit:{a.sub}", None),
+    "reddit-dump":  lambda s, a, db: (s.reddit_dump(a.dump, a.sub), f"reddit:{a.sub}", None),
+    # --sub all: scrape.ARCTIC_SUBS in order; fanart: scrape.FANART_SUBS
+    "arctic":       lambda s, a, db: (s.arctic(db, a.sub), f"reddit:{a.sub}", None),
+    "reddit-authors": lambda s, a, db: (s.reddit_authors(db), "reddit-authors", None),
+    "oga":          None,   # hf_oga: its own path into ingest
+    "lpc":          None,   # hf_lpc: likewise
+    "retry":        None,   # scrape.retry: one harvest per source it re-asks
+}
+EASY = ["lpc", "oga", "freepixel", "searx"]   # the sources with no anti-bot in the way
+
+
+def _scrape_jobs(scrape, db, args):
+    """(label, generator-of-(what, id, err)) for whatever `--source` asked for."""
+    names = EASY if args.source == "all-easy" else [args.source]
+    for name in names:
+        if name in ("oga", "lpc"):
+            fn = scrape.hf_oga if name == "oga" else scrape.hf_lpc
+            yield name, lambda fn=fn: fn(db, limit=args.limit)
+        elif name == "reddit-dump" and args.sub == "all":
+            for sub in scrape.dump_subs():
+                yield f"reddit-dump:{sub}", lambda sub=sub: scrape.harvest(
+                    db, scrape.reddit_dump(args.dump, sub), f"reddit:{sub}",
+                    limit=args.limit, workers=args.workers)
+        elif name == "arctic" and args.sub in ("all", "fanart"):
+            for sub in scrape.ARCTIC_SUBS if args.sub == "all" else scrape.FANART_SUBS:
+                yield f"arctic:{sub}", lambda sub=sub: scrape.harvest(
+                    db, scrape.arctic(db, sub), f"reddit:{sub}",
+                    limit=args.limit, workers=args.workers)
+        elif name == "retry":
+            for source, items in scrape.retry(db):
+                yield f"retry:{source}", lambda s=source, i=items: scrape.harvest(
+                    db, i, s, limit=args.limit, workers=args.workers, again=True)
+        else:
+            items, source, license = SCRAPERS[name](scrape, args, db)
+            yield name, lambda i=items, s=source, l=license: scrape.harvest(
+                db, i, s, l, limit=args.limit, workers=args.workers)
+
+
+def cmd_scrape(db, args):
+    """Download images from a source."""
+    from . import scrape
+
+    for name, gen in _scrape_jobs(scrape, db, args):
+        added, failed = 0, collections.Counter()
+        for what, id_, err in gen():
             if err:
-                failed += 1
-                print(f"  !! {path}: {err}")
-            elif id_ is None:
-                skipped += 1
-            else:
-                added += 1
-        print(f"added {added}, already known {skipped}, failed {failed}")
+                # by kind, so `pad status` can read failures off the last line
+                failed[getattr(getattr(err, "response", None), "status_code", None)
+                       or type(err).__name__] += 1
+                print(f"  !! {what}: {err}", flush=True)
+            added += id_ is not None
+            if id_ and added % 100 == 0:
+                print(f"  {name}: {added} added, failed {dict(failed.most_common())}", flush=True)
+        print(f"{name}: {added} new images, failed {dict(failed.most_common())}", flush=True)
 
-    elif args.cmd == "filter":
-        # the same rule as ingest, over the columns already stored: no file is
-        # reopened, so a 400k-row corpus is rechecked in seconds.
-        from collections import Counter
-        from . import features
-        hits = [(r, features.reject(r)) for r in
-                db.execute("SELECT * FROM images").fetchall()]
-        hits = [(r, w) for r, w in hits if w]
-        print(Counter(w for _, w in hits) or "nothing to filter")
-        if not args.apply:
-            print(f"{len(hits)} rows; --apply to move them to `rejects`")
-        else:
-            for r, why in hits:
-                ingest.retire(db, r, why)
-            print(f"moved {len(hits)} rows to `rejects` (files untouched)")
 
-    elif args.cmd == "reject":
-        rows = db.execute(f"SELECT * FROM images WHERE ({args.where})").fetchall()
-        if not args.apply:
-            print(f"{len(rows)} rows match; --apply to move them to `rejects`")
-        else:
-            for r in rows:
-                ingest.retire(db, r, args.reason)
-            print(f"moved {len(rows)} rows to `rejects` (files untouched)")
+# --- the pipeline and its dashboards ----------------------------------------
 
-    elif args.cmd == "restore":
-        back = gone = 0
-        for path, id_ in ingest.restore(db, args.reason):
-            back += id_ is not None
-            gone += id_ is None
-            print(f"  {'ok ' if id_ else '!! '} {path}", flush=True)
-        print(f"restored {back}, still rejected {gone}")
+def add_run(p):
+    p.add_argument("--chunk", type=int, default=256)
+    p.add_argument("--once", action="store_true", help="one chunk, then exit")
+    p.add_argument("--ignore-busy", action="store_true",
+                   help="use the GPU even while something else is on it")
+    p.add_argument("--serial", action="store_true",
+                   help="one stage at a time, instead of the lanes concurrently")
+    # for the hours when an ad-hoc job holds the card: `gpu_busy` makes the GPU
+    # lane wait, but the LLM stages are deliberately exempt from it (they talk
+    # to llama-swap, which is what holds the card), so they would swap a 9GB
+    # model in and out under a running caption pass. --lane cpu keeps the cheap
+    # stages draining without that fight.
+    # (pipeline.LANES, spelled out: importing pipeline here would load it for
+    # every command's --help)
+    p.add_argument("--lane", choices=["cpu", "measure", "vec", "gpu"], help="run only one lane")
 
-    elif args.cmd == "dupes":
-        methods = [("sha256", dupes.exact(db)),
-                   ("phash", dupes.near(db, "phash", args.threshold)),
-                   ("dhash", dupes.near(db, "dhash", args.threshold))]
-        for table, name in [("emb_image", "clip"), ("emb_text", "text")]:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
-                methods.append((name, dupes.semantic(db, table, args.similarity)))
-        for method, pairs in methods:
-            pairs = list(pairs)
-            dupes.record(db, pairs, method)
-            print(f"{method}: {len(pairs)} pairs")
 
-    elif args.cmd == "caption":
-        from . import caption
-        for n, (path, text) in enumerate(
-                caption.run(db, args.backend, args.limit, args.where), 1):
-            if n % 25 == 0 or n == 1:
-                print(f"[{n}] {path.split('/')[-1]}: {text[:90]}", flush=True)
-        print("done")
+def cmd_run(db, args):
+    """Run the priority pipeline: cheap stages first. See docs/pipeline.md."""
+    from . import pipeline
 
-    elif args.cmd == "embed":
-        from . import embed
-        for kind in (["image", "text"] if args.kind == "both" else [args.kind]):
-            fn = embed.run_images if kind == "image" else embed.run_texts
-            for done, total in fn(db, limit=args.limit):
-                if done % 512 < 32:
-                    print(f"{kind}: {done}/{total}", flush=True)
-            print(f"{kind}: done")
+    # No startup census here. It is a banner nobody acts on, `./status.py` prints
+    # the same counts on demand, and it is fifteen full scans standing between a
+    # restart and the first chunk: 19.6s when the WAL is healthy and 986s when it
+    # is not, which is how a restart came to look like a hang.
+    busy = not args.ignore_busy
+    if args.once or args.serial:
+        for name, n in pipeline.loop(db, args.chunk, once=args.once,
+                                     skip_if_busy=busy, lane=args.lane):
+            print(f"{time.strftime('%H:%M:%S')}  {name}: {n}", flush=True)
+            if name == "idle":
+                break
+        return
+    # the lanes run in parallel (pipeline.STAGES says why there are four); `db`
+    # here is unused by them - each lane opens its own.
+    names = [args.lane] if args.lane else pipeline.LANES
+    for lane, name, n in pipeline.lanes(args.chunk, skip_if_busy=busy, names=names):
+        print(f"{time.strftime('%H:%M:%S')}  [{lane}] {name}: {n}", flush=True)
 
-    elif args.cmd == "attrs":
-        from . import attrs
-        for id_, a, err in attrs.run(db, args.limit, args.model or attrs.MODEL,
-                                     args.where, args.redo):
-            print(f"{id_}: {err or a}", flush=True)
 
-    elif args.cmd == "outliers":
-        from . import outliers
-        n = failed = 0
-        for id_, err in outliers.run(db, args.limit, args.where):
-            n += 1
-            failed += err is not None
-            if n % 500 == 0:
-                print(f"  measured {n}", flush=True)
-        print(f"measured {n}, {failed} unreadable")
-        if args.iso:
-            for table, col in [("emb_image", "emb_iso"), ("emb_text", "cap_iso")]:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
-                    print(f"{col}: {outliers.isolation(db, table, col)} images")
-        if args.top:
-            import numpy as np
-            ids, score, z, names, _ = outliers.scores(db)
-            for i in np.argsort(-score)[:args.top]:
-                hot = [f"{names[j]} z={z[i][j]:+.1f}" for j in np.argsort(-abs(z[i]))[:3]
-                       if abs(z[i][j]) >= outliers.MILD]
-                print(f"{score[i]:6.1f}  id {ids[i]:<8} {', '.join(hot)}")
+def add_browse(p):
+    p.add_argument("port", type=int, nargs="?", default=8800)
+    p.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to expose on the LAN")
 
-    elif args.cmd == "notpix":
-        from . import notpix
-        for done, total in notpix.run(db, args.limit, args.where, redo=args.redo):
-            print(f"  scored {done}/{total}", flush=True)
-        for r in db.execute(
-                "SELECT s.notpix, i.source, COALESCE(i.clean_path, i.path) p FROM stats s"
-                " JOIN images i ON i.id = s.image_id WHERE s.notpix IS NOT NULL"
-                " ORDER BY s.notpix DESC LIMIT ?", (args.top,)):
-            print(f"  {r[0]:+.4f}  {r[1]:<24} {r[2]}")
-        print("reject with: pad reject \"id IN (SELECT image_id FROM stats"
-              " WHERE notpix > <cutoff>)\" --reason 'not pixel art' --apply")
 
-    elif args.cmd == "search":
-        from . import embed
-        for image_id, dist in embed.search(db, args.query, args.k, args.on):
-            row = db.execute("SELECT path, style, objects FROM images WHERE id=?",
-                             (image_id,)).fetchone()
-            print(f"{1 - dist ** 2 / 2:.3f}  {row['path']}  {row['objects'] or ''}")
+def cmd_browse(db, args):
+    """Serve the review UI on localhost."""
+    from . import browse
 
-    elif args.cmd == "run":
-        from . import pipeline
-        for name, n in pipeline.pending(db):
-            print(f"  pending {name:20} {n}")
-        busy = not args.ignore_busy
-        if args.once or args.serial:
-            for name, n in pipeline.loop(db, args.chunk, once=args.once,
-                                         skip_if_busy=busy):
-                print(f"{time.strftime('%H:%M:%S')}  {name}: {n}", flush=True)
-                if name == "idle":
-                    break
-        else:
-            # the CPU stages and the GPU stages have no resource in common, so
-            # they run in parallel; `db` here is only the one that printed the
-            # counts above - each lane opens its own.
-            for lane, name, n in pipeline.lanes(args.chunk, skip_if_busy=busy):
-                print(f"{time.strftime('%H:%M:%S')}  [{lane}] {name}: {n}",
-                      flush=True)
+    browse.serve(args.port, args.host)
 
-    elif args.cmd == "clean":
-        from . import clean
-        changed = failed = 0
-        for id_, info, err in clean.run(db, args.limit, args.where):
-            failed += err is not None
-            changed += err is None and (info["was_lossy"] or info["scale"] > 1)
-        print(f"cleaned, {changed} images restored to native form, {failed} failed")
 
-    elif args.cmd == "group":
-        import numpy as np
-        from PIL import Image
-        from . import groups
-        sheets = anims = 0
-        for row in db.execute("SELECT id, path FROM images WHERE group_id IS NULL"):
-            frames = groups.frames(row["path"])
-            if len(frames) > 1:
-                cur = db.execute("INSERT INTO groups (kind, size) VALUES ('animation', ?)",
-                                 (len(frames),))
-                db.execute("UPDATE images SET group_id=? WHERE id=?", (cur.lastrowid, row["id"]))
-                anims += 1
-                continue
-            grid = groups.detect_sheet(np.asarray(frames[0]))
-            if grid:
-                cells = len(grid[0]) * len(grid[1])
-                cur = db.execute("INSERT INTO groups (kind, size) VALUES ('sheet', ?)", (cells,))
-                db.execute("UPDATE images SET group_id=? WHERE id=?", (cur.lastrowid, row["id"]))
-                sheets += 1
+def cmd_status(db, args):
+    """Are the background jobs alive, bounded and moving?"""
+    from . import status
+
+    status.report(db, args.window)
+
+
+def add_status(p):
+    p.add_argument("window", type=int, nargs="?", default=0,
+                   help="sample rates over this many seconds")
+
+
+def cmd_stats(db, args):
+    """Corpus totals."""
+    row = db.execute(
+        "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors)::float8 c,"
+        " count(*) FILTER (WHERE pixel_scale > 1) upscaled"
+        " FROM images WHERE state='live'").fetchone()
+    print(f"{row['n'] or 0} images, {row['mb'] or 0:.1f} MB, "
+          f"avg {row['c'] or 0:.0f} colours, {row['upscaled'] or 0} upscaled")
+    for m, c in db.execute("SELECT model, count(*) FROM captions GROUP BY model"):
+        print(f"  captions[{m}]: {c}")
+    for m, c in db.execute("SELECT origin, count(*) FROM dupe_edges GROUP BY 1"):
+        print(f"  dupes[{m}]: {c}")
+    print("  facets:", db.execute(
+        "SELECT count(*) FROM image_facets WHERE style IS NOT NULL").fetchone()[0])
+
+
+def cmd_dashviews(db, args):
+    """Refresh the dashboard's materialized views.
+
+    Its own command and its own job in run-all.sh, not a pipeline stage: the
+    stage list is driven by pending-set SQL over columns a stage writes, and
+    "an hour has passed" is not that. It is also why these four views were
+    *empty* from the day they were created - `refresh_matviews` had no caller
+    at all, so the dashboard read 0 sources, 0 rejects and an empty facet
+    cloud, and every panel behind them was a blank chart nobody could tell
+    from a quiet corpus (2026-09-19). Fifteen seconds an hour, CONCURRENTLY,
+    so readers never block.
+    """
+    from . import pg
+    for name in pg.MATVIEWS:
+        t = time.time()
+        db.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {name}")
         db.commit()
-        clusters = groups.cluster_variants(db, args.lo, args.hi)
-        n = groups.record(db, clusters, "variant")
-        print(f"{anims} animations, {sheets} sprite sheets, {n} variant groups "
-              f"({sum(len(v) for v in clusters.values())} images)")
+        print(f"{name}: {time.time() - t:.1f}s", flush=True)
 
-    elif args.cmd == "scrape":
-        from . import scrape
-        gens = {
-            "searx": lambda: scrape.harvest(db, scrape.searx(args.query, args.pages),
-                                            f"searx:{args.query}", limit=args.limit),
-            "searx-things": lambda: scrape.harvest(db, scrape.searx_things(args.pages),
-                                                   "searx:things", limit=args.limit),
-            "freepixel": lambda: scrape.harvest(db, scrape.freepixel(), "freepixel",
-                                                "CC0", limit=args.limit),
-            "pixilart": lambda: scrape.harvest(db, scrape.pixilart(pages=args.pages),
-                                               "pixilart", limit=args.limit),
-            "itch": lambda: scrape.harvest(db, scrape.itch(pages=args.pages), "itch",
-                                           limit=args.limit),
-            "reddit-dump": lambda: scrape.harvest(
-                db, scrape.reddit_dump(args.dump, args.sub),
-                f"reddit:{args.sub}", limit=args.limit, workers=args.workers),
-            "reddit": lambda: scrape.harvest(
-                db, scrape.reddit(args.sub, proxy=args.proxy,
-                                  headless=not args.headed),
-                f"reddit:{args.sub}", limit=args.limit),
-            "oga": lambda: scrape.hf_oga(db, limit=args.limit),
-            "lpc": lambda: scrape.hf_lpc(db, limit=args.limit),
-        }
-        jobs = [(n, gens[n]) for n in (["lpc", "oga", "freepixel", "searx"]
-                                       if args.source == "all-easy" else [args.source])]
-        if args.source == "reddit-dump" and args.sub == "all":
-            jobs = [(f"reddit-dump:{s}", lambda s=s: scrape.harvest(
-                        db, scrape.reddit_dump(args.dump, s), f"reddit:{s}",
-                        limit=args.limit, workers=args.workers))
-                    for s in scrape.dump_subs()]
-        for name, gen in jobs:
-            added = failed = 0
-            for what, id_, err in gen():
-                failed += err is not None
-                added += id_ is not None
-                if err:
-                    print(f"  !! {what}: {err}", flush=True)
-                elif added % 100 == 0 and id_:
-                    print(f"  {name}: {added} added", flush=True)
-            print(f"{name}: {added} new images, {failed} failed", flush=True)
 
-    elif args.cmd == "stats":
-        row = db.execute(
-            "SELECT count(*) n, sum(bytes)/1e6 mb, avg(n_colors) c, "
-            "sum(pixel_scale > 1) upscaled FROM images"
-        ).fetchone()
-        print(f"{row['n'] or 0} images, {row['mb'] or 0:.1f} MB, "
-              f"avg {row['c'] or 0:.0f} colours, {row['upscaled'] or 0} upscaled")
-        for m, c in db.execute("SELECT model, count(*) FROM captions GROUP BY model"):
-            print(f"  captions[{m}]: {c}")
-        for m, c in db.execute("SELECT method, count(*) FROM dupes GROUP BY method"):
-            print(f"  dupes[{m}]: {c}")
-        print("  facets:", db.execute(
-            "SELECT count(*) FROM images WHERE style IS NOT NULL").fetchone()[0])
+# --- wiring -----------------------------------------------------------------
+
+def _has_table(db, name):
+    return db.execute("SELECT to_regclass(?)", (name,)).fetchone()[0] is not None
+
+
+def add_etl(p):
+    p.add_argument("--stage", default="core",
+                   choices=("schema", "core", "vectors", "verify", "all"))
+    p.add_argument("--pg", help="override PAD_PG")
+    p.add_argument("--sample", type=int, default=10_000)
+
+
+def cmd_etl(db, args):
+    """Load the SQLite store into Postgres (docs/redesign.md, days 1-2).
+
+    `db` is unused: the ETL opens the sqlite file read-only itself, because the
+    one thing it must not do is write to the rollback.
+    """
+    from . import etl, pg
+    bad = etl.run(args.stage, url=args.pg or pg.URL)
+    for row in bad[:40]:
+        print("  ", *row)
+    if bad:
+        print(f"{len(bad)} difference(s)")
+    return 1 if bad else 0
+
+
+def cmd_migrate(db, args):
+    """Show the schema revision. Alembic is what moves it.
+
+    This used to be the only command that wrote DDL, because the DDL lived in
+    `pad/db.py` and `connect()` would otherwise rebuild five indexes over 694k
+    rows while three other writers waited on the file lock - which is how a
+    12-hour caption pass died twice in one day. `alembic upgrade head` is the
+    command now, and a revision is a file in `alembic/versions/`.
+    """
+    v = db.execute("SELECT version_num FROM alembic_version").fetchone()
+    print(f"schema {v[0] if v else 'unstamped'}; `alembic upgrade head` to move it")
+
+
+# subcommand -> (runner, flag declarer or None). The help text is the runner's
+# own first docstring line, so a command cannot describe itself twice.
+def add_rejectlike(p):
+    p.add_argument("--reason", default="manual_review",
+                   help="which rejects to search from, as a SQL LIKE")
+    p.add_argument("--keep", type=int, default=5000,
+                   help="how many of the ranking to write as candidates")
+    p.add_argument("--top", type=int, default=0, help="print the N closest")
+
+
+def cmd_rejectlike(db, args):
+    """Rank kept images by how close they sit to something already rejected."""
+    from . import notpix
+
+    for done, total in notpix.like_rejects(db, args.reason, args.keep):
+        print(f"  scored {done}/{total}", flush=True)
+    n = db.execute("SELECT count(*) FROM image_facts WHERE attr = ?",
+                   (notpix.REJECT_ATTR,)).fetchone()[0]
+    for r in db.execute(
+            "SELECT p.conf, i.source, COALESCE(i.clean_path, i.path) FROM image_facts p"
+            " JOIN images i ON i.id = p.image_id WHERE p.attr = ?"
+            " ORDER BY p.conf DESC LIMIT ?", (notpix.REJECT_ATTR, args.top)):
+        print(f"  {r[0]:.4f}  {r[1]:<24} {r[2]}")
+    print(f"{n:,} candidates written; review them in "
+          "pad browse at /label?q=rejectlike (keep or reject, closest first)")
+
+
+def add_suspects(p):
+    p.add_argument("--tiers", action="store_true",
+                   help="write every pending image's tier under the latest round (the pipeline's stage)")
+    p.add_argument("--seed", type=int, default=0, help="the draw's random seed")
+    p.add_argument("--certify", metavar="RULE",
+                   help="instead of the pilot, a uniform draw from where rule"
+                        " RULE fires: a suspects.RULES name or a round, e.g. v2")
+    p.add_argument("--n", type=int, default=100,
+                   help="cards for --certify (72 certifies a clean sweep at"
+                        " two-sided lb 0.95, ~93 one with one miss)")
+    p.add_argument("--round", action="store_true",
+                   help="fit on every answer so far and deal the next deck;"
+                        " /label?q=suspects runs this itself when it empties")
+    p.add_argument("--uniform", type=int, metavar="N",
+                   help="instead: deal N cards drawn uniformly over the whole"
+                        " scored population - entry 45's unbiased stratum,"
+                        " which a round only trickles 20 of")
+    p.add_argument("--keep", type=int, metavar="N",
+                   help="instead: deal N cards from the latest round's 100,000"
+                        " surest keeps and N/3 from everything it scores >= 0.5")
+    p.add_argument("--again", type=int, metavar="N",
+                   help="instead: re-deal N answered cards blind, half uniform"
+                        " and half where an out-of-fold fit scores 0.4-0.6, to"
+                        " /label?q=again (self-agreement, § 14cw)")
+    p.add_argument("--holdout", type=int, metavar="N",
+                   help="instead: deal N uniform cards as the model search's"
+                        " untouched test deck, to /label?q=holdout")
+    p.add_argument("--retire", metavar="RULE",
+                   help="instead: list the live images RULE fires on, if it has"
+                        " cleared the bar on both looks (default: only list)")
+    p.add_argument("--apply", action="store_true",
+                   help="with --retire: retire exactly the ids that listing"
+                        " wrote, undone by `pad restore --reason"
+                        " reject_suspect:RULE`")
+
+
+def cmd_suspects(db, args):
+    """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
+    from . import suspects
+    if args.tiers:
+        return print(f"{suspects.tiers(db):,} tiers written")
+
+    if args.uniform:
+        return suspects.draw_uniform(db, args.uniform)
+    if args.keep:
+        return suspects.draw_keep(db, args.keep, args.keep // 3, args.seed)
+    if args.again:
+        suspects.draw_again(db, args.again // 2, args.again - args.again // 2, args.seed)
+        for s, n, k, lo, hi, kr, rk in suspects.again_tally(db):
+            print(f"  {s:<18} {k}/{n} agree [{lo:.3f}, {hi:.3f}]"
+                  f"  keep->reject {kr}, reject->keep {rk}")
+        return
+    if args.holdout:
+        return suspects.draw_holdout(db, args.holdout, args.seed)
+    if args.retire:
+        return suspects.retire_fires(db, args.retire, args.apply)
+    if args.round:
+        suspects.next_round(db)
+    elif args.certify:
+        fires, added = suspects.certify(db, args.certify, args.n, args.seed)
+        print(f"{args.certify} fires on {fires:,} images; {added:,} cards added")
+    else:
+        print(f"{suspects.draw(db, args.seed):,} cards added")
+        # realised, not planned: an image in two strata counts once, so a
+        # cell can come out thinner than its WEIGHT
+        for s, n in db.execute(
+                "SELECT pad_json(value)->>'stratum', count(*) FROM image_facts"
+                " WHERE attr = ? GROUP BY 1 ORDER BY 1", (suspects.ATTR,)):
+            print(f"  {s:<24} {n} cards")
+    print("label them in pad browse at /label?q=suspects")
+    for s, n, neg, lo, hi in suspects.tally(db):
+        print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
+
+
+def add_pref_deck(p):
+    pass
+
+
+def cmd_pref_deck(db, args):
+    """Score every pending card with the weighted taste model, so /label?q=prefhi
+    can draw a deck ordered by predicted score instead of a uniform sample."""
+    from . import pref
+    total = 0
+    for done, n in pref.score(db):
+        total = n
+        print(f"  {done:,}/{n:,}", flush=True)
+    print(f"scored {total:,} pending cards; label them in pad browse at /label?q=prefhi")
+
+
+def add_medium(p):
+    p.add_argument("--gate-deck", type=int, metavar="N",
+                   help="deal N uniform cards over what medium.GATE holds back")
+    p.add_argument("--gate-cut", type=float, metavar="P",
+                   help="deal (or, with --retire-gate, retire) below this"
+                        " P(pixel art) instead of medium.RETIRE")
+    p.add_argument("--gate-floor", type=float, metavar="P",
+                   help="with --gate-deck: deal a band [P, --gate-cut) rather"
+                        " than a prefix, which is how a cut above the current"
+                        " one gets answers at all")
+    p.add_argument("--retire-gate", action="store_true",
+                   help="report the gate cards' bound; retires the held-back images with --apply")
+    p.add_argument("--apply", action="store_true", help="with --retire-gate")
+    p.add_argument("--round", action="store_true",
+                   help="fit on every answer so far, rescore the corpus and deal"
+                        " the next deck; /label?q=medium runs this itself when it empties")
+    p.add_argument("--fit", action="store_true",
+                   help="instead: fit and print the held-out report, writing nothing")
+
+
+def cmd_medium(db, args):
+    """Pixel art or which medium: the held-out report, or the next round."""
+    from . import medium
+    if args.gate_deck:
+        return medium.deal_gate(db, args.gate_deck, cut=args.gate_cut,
+                                floor=args.gate_floor)
+    if args.retire_gate:
+        bands, lost_hi, share, done = medium.retire_gate(db, args.apply,
+                                                         args.gate_cut or medium.RETIRE)
+        print(f"{'band':>13} {'cards':>6} {'pix':>4} {'rate ub':>8} {'pool':>9} {'lost ub':>8}")
+        for lo, hi, n, k, top, pool in bands:
+            print(f"{lo:>5}-{hi:<7} {n:>6} {k:>4} "
+                  + (f"{top:>8.3f} {pool:>9,} {top * pool:>8,.0f}" if n
+                     else f"{'-':>8} {pool:>9,} {'-':>8}"))
+        print(f"pixel art lost at 95% ub: {lost_hi:,.0f} = {share:.2%} of the corpus's,"
+              f" against {medium.LOSS:.0%}; retired {done:,}")
+        return
+
+    if args.fit:
+        m = medium.fit(db)
+    elif args.round and (got := medium.next_round(db)):
+        m = medium.load(got[0])
+    else:
+        m = None
+    if m:
+        r = m["report"]
+        print(f"fitted on {m['n']:,} answers, {m['not_pixel']:,} not pixel art;"
+              f" kinds {m['counts']}")
+        print(f"  P(pixel art), family folds: AUC {r['auc']:.4f}")
+        for s, v in r["sources"].items():
+            print(f"  {s:<24} held out: AUC {v['auc']:.4f} (zero-shot {v['zero_shot']:.4f}),"
+                  f" {v['not_pixel']}/{v['n']} not pixel art")
+        print(f"  kind, family folds: balanced accuracy {r['kind_balanced']:.3f}")
+        for k, (hit, n) in r["kind_recall"].items():
+            print(f"    {k:<30} {hit}/{n}")
+    print("label them in pad browse at /label?q=medium")
+    for s, n, other, right in medium.tally(db):
+        print(f"  {s:<32} {n} answered, {other} not pixel art, round's kind right {right}/{n}")
+
+
+def add_retire_captions(p):
+    p.add_argument("--ids", required=True,
+                   help="file of image ids, one per line - the images whose"
+                        " pixels actually changed")
+    p.add_argument("--apply", action="store_true", help="without this, count only")
+
+
+def cmd_retire_captions(db, args):
+    """Move captions written from pixels that no longer exist out of the way."""
+    from . import ingest
+
+    ids = [int(x) for x in open(args.ids) if x.strip()]
+    n = db.execute("SELECT count(*) FROM captions WHERE image_id = ANY(?)"
+                   " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
+                   (ids,)).fetchone()[0]
+    print(f"{len(ids):,} images, {n:,} model-written captions"
+          " (gt-* and dataset stay)")
+    if not args.apply:
+        return print("dry run; pass --apply to move them")
+    moved = 0
+    for done, moved in ingest.retire_captions(db, ids):
+        if done % 50000 < 5000:
+            print(f"  {done:,}/{len(ids):,} images, {moved:,} captions moved",
+                  flush=True)
+    print(f"moved {moved:,} captions to `captions_retired`\n"
+          "  restore with: INSERT INTO captions SELECT * FROM captions_retired"
+          " ON CONFLICT DO NOTHING;")
+
+
+COMMANDS = {
+    "migrate":  (cmd_migrate, None),
+    "etl":      (cmd_etl, add_etl),
+    "ingest":   (cmd_ingest, add_ingest),
+    "filter":   (cmd_filter, add_filter),
+    "reject":   (cmd_reject, add_reject),
+    "restore":  (cmd_restore, add_restore),
+    "purge":    (cmd_purge, add_purge),
+    "dupes":    (cmd_dupes, add_dupes),
+    "variants": (cmd_variants, add_variants),
+    "clean":    (cmd_clean, add_clean),
+    "split":    (cmd_split, add_split),
+    "embed":    (cmd_embed, add_embed),
+    "caption":  (cmd_caption, add_caption),
+    "attrs":    (cmd_attrs, add_attrs),
+    "focus":    (cmd_focus, add_focus),
+    "group":    (cmd_group, add_group),
+    "notpix":   (cmd_notpix, add_notpix),
+    "reject-like": (cmd_rejectlike, add_rejectlike),
+    "suspects": (cmd_suspects, add_suspects),
+    "medium":   (cmd_medium, add_medium),
+    "pref-deck": (cmd_pref_deck, add_pref_deck),
+    "retire-captions": (cmd_retire_captions, add_retire_captions),
+    "align":    (cmd_align, add_align),
+    "neighbours": (cmd_neighbours, add_neighbours),
+    "outliers": (cmd_outliers, add_outliers),
+    "bench":    (cmd_bench, add_bench),
+    "probe":    (cmd_probe, add_probe),
+    "verify":   (cmd_verify, add_verify),
+    "finetune": (cmd_finetune, add_finetune),
+    "search":   (cmd_search, add_search),
+    "scrape":   (cmd_scrape, add_scrape),
+    "run":      (cmd_run, add_run),
+    "browse":   (cmd_browse, add_browse),
+    "status":   (cmd_status, add_status),
+    "stats":    (cmd_stats, None),
+    "dashviews": (cmd_dashviews, None),
+}
+
+
+def parser():
+    ap = argparse.ArgumentParser(prog="pad")
+    # the connection string, not a file. PAD_PG is the default (pg.URL).
+    ap.add_argument("--db", default=None, metavar="URL")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, (run, declare) in COMMANDS.items():
+        p = sub.add_parser(name, help=(run.__doc__ or "").strip().split("\n")[0],
+                           description=run.__doc__,
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
+        if declare:
+            declare(p)
+        p.set_defaults(run=run)
+    return ap
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    args.run(connect(args.db), args)
 
 
 if __name__ == "__main__":

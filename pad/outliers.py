@@ -9,11 +9,12 @@ The combination is deliberately not a max: an image that is mildly weird on
 eight axes deserves review as much as one that is extreme on a single axis.
 Only deviation past MILD counts, so ordinary variation contributes nothing.
 """
+import contextlib
+
 import numpy as np
 from PIL import Image
 
-from .features import MAX_PIXELS, _as_uint32
-from .util import imap
+from .features import _as_uint32, fit
 
 MILD = 2.0          # |z| below this is not evidence of anything
 STRONG = 3.5        # |z| above this is what the viewer calls out per image
@@ -56,13 +57,16 @@ AXES = {
     "edge_density": ("s.edge_density", 0, "fraction of neighbouring pixels that differ",
                      "near-empty canvases and large flat fills",
                      "dithering, noise, JPEG mush, or a photograph"),
+    "noise":        ("s.noise", 0, "median distance of a pixel from its own 3x3 median",
+                     "flat art between its edges — the corpus norm, and 0 for 95% of it",
+                     "a per-pixel noise or grain overlay sitting on top of the drawing"),
     "entropy":      ("s.entropy", 0, "Shannon entropy of the colour histogram, bits",
                      "one- or two-colour images with nothing in them",
                      "continuous-tone images — usually not pixel art at all"),
     "dom_share":    ("s.dom_share", 0, "share of the single most common colour",
                      "no dominant colour: busy, photographic images",
                      "mostly one background with a speck of art"),
-    "aspect":       ("1.0 * i.width / i.height", 1, "width/height",
+    "aspect":       ("1.0 * i.width / NULLIF(i.height, 0)", 1, "width/height",
                      "tall strips: character sheets, vertical banners",
                      "wide strips: palette bars, horizontal banners, film strips"),
     "area":         ("1.0 * i.width * i.height", 1, "pixel count of the stored file",
@@ -78,7 +82,7 @@ AXES = {
     "alpha_ratio":  ("i.alpha_ratio", 0, "fraction of fully transparent pixels",
                      "fully opaque images (the norm)",
                      "a speck of art on a huge empty canvas"),
-    "bytes_px":     ("1.0 * i.bytes / (i.width * i.height)", 1, "file bytes per pixel",
+    "bytes_px":     ("1.0 * i.bytes / NULLIF(i.width * i.height, 0)", 1, "file bytes per pixel",
                      "hard-recompressed files: expect artefacts",
                      "uncompressed or noisy files, often not pixel art"),
     "emb_iso":      ("s.emb_iso", 0, "1 - mean cosine to its 8 nearest neighbours in "
@@ -92,12 +96,18 @@ AXES = {
 }
 
 
-def measure(path) -> dict:
-    """Colour and structure statistics for one image. Pure function of the file."""
-    with Image.open(path) as im:
-        if im.width * im.height > MAX_PIXELS:
-            raise ValueError(f"{im.width}x{im.height} > MAX_PIXELS")
-        a = np.asarray(im.convert("RGBA"))
+def measure(path, im=None) -> dict:
+    """Colour and structure statistics for one image. Pure function of the file.
+
+    `im` is an already-open image, for the merged `measure` stage: this and
+    `dither`/`aa` were two stages opening the same file, 16.30ms of decode paid
+    twice against 10.47ms paid once (probes/stats_pixels_decode.py, n=400).
+    `fit` thumbnails in place, so it has to run *after* whatever else wanted
+    the full-size pixels - which is why the caller passes the image and not an
+    array.
+    """
+    with contextlib.nullcontext(im) if im is not None else Image.open(path) as im:
+        a = np.asarray(fit(im).convert("RGBA"))   # capped, not refused: see features.fit
 
     rgb = a[..., :3].astype(np.float32) / 255.0
     # colour statistics over the artwork, not the empty space around it: a
@@ -106,7 +116,11 @@ def measure(path) -> dict:
     px = rgb[opaque] if opaque.any() else rgb.reshape(-1, 3)
 
     luma = px @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-    mx, mn = px.max(1), px.min(1)
+    # elementwise over the channels, not `px.max(1)`: numpy's reduce along a
+    # 3-wide axis is a generic loop per pixel, and this and the edge max below
+    # were 3.6ms an image against 0.9, bit-identical on 100 live images
+    r, g, b = px[:, 0], px[:, 1], px[:, 2]
+    mx, mn = np.maximum(np.maximum(r, g), b), np.minimum(np.minimum(r, g), b)
     sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0.0)
     lo, hi = np.percentile(luma, [2, 98])
 
@@ -118,8 +132,39 @@ def measure(path) -> dict:
     hue_conc = float(np.hypot((w * rg).sum(), (w * yb).sum()) / max(w.sum(), 1e-6))
 
     # edges over the whole grid including alpha, so a hard cutout counts as edge
-    d = [np.abs(np.diff(a.astype(np.int16), axis=ax)).max(-1).ravel() for ax in (0, 1)]
+    s = a.astype(np.int16)
+    d = []
+    for ax in (0, 1):
+        e = np.abs(np.diff(s, axis=ax))
+        d.append(np.maximum(np.maximum(e[..., 0], e[..., 1]),
+                            np.maximum(e[..., 2], e[..., 3])).ravel())
     d = np.concatenate([x for x in d if x.size]) if any(x.size for x in d) else np.zeros(1)
+
+    # Per-pixel noise: how far the median pixel sits from its own 3x3 median.
+    # Pixel art is flat between its edges, so this is 0 at the corpus p95 and 1
+    # at the p99 (300 random images) - but a grain overlay reads 8 to 18, and no
+    # other axis separates that from "a drawing with many colours": 639583 and
+    # 487193 sat in the outlier list scored on n_colors and entropy, which is
+    # what a painting scores too. A median filter, not a box or a Laplacian,
+    # because an edge survives it and isolated noise does not.
+    # Nine windows rather than the whole frame: a median over 330k pixels is
+    # already stable and the full-frame filter is 120ms an image against 7.7,
+    # which is 28 CPU-hours corpus-wide against 1.8. A single centre window is
+    # not enough - 618033 is two game capsules side by side and its centre
+    # lands on the clean seam between them (1 against 7 over the frame).
+    # OpenCV's 3x3 median, not scipy's rank filter: 0.29ms an image against
+    # 13.8 over the nine windows (2026-09-16, 150 random rows), and every one of
+    # 672 windows equal - scipy's `reflect` border at width 1 is the edge pixel
+    # itself, which is OpenCV's replicate. It was the largest single cost of
+    # `stats`, which is the most expensive stage after `clean`.
+    import cv2
+    cv2.setNumThreads(1)   # one image per pool worker; its own pool only contends
+    W, res = 192, []
+    for y in sorted(set(np.linspace(0, max(a.shape[0] - W, 0), 3).astype(int))):
+        for x in sorted(set(np.linspace(0, max(a.shape[1] - W, 0), 3).astype(int))):
+            win = np.ascontiguousarray(a[y:y + W, x:x + W, :3])
+            res.append(np.abs(win.astype(np.int16) - cv2.medianBlur(win, 3)).ravel())
+    noise = float(np.median(np.concatenate(res)))
 
     packed = _as_uint32(a[opaque] if opaque.any() else a.reshape(-1, 4))
     counts = np.unique(packed, return_counts=True)[1].astype(np.float64)
@@ -137,51 +182,21 @@ def measure(path) -> dict:
                              + 0.3 * np.hypot(rg.mean(), yb.mean())),
         "hue_conc": hue_conc,
         "edge_density": float((d > 8).mean()),
+        "noise": noise,
         "entropy": float(-(p * np.log2(p)).sum()),
         "dom_share": float(p.max()),
     }
 
 
 COLS = ["brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",
-        "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy", "dom_share"]
+        "cast_yb", "colorfulness", "hue_conc", "edge_density", "entropy", "dom_share",
+        "noise"]
 
 
-def _measure_job(args):
-    id_, path = args
-    try:
-        return id_, measure(path), None
-    except Exception as e:
-        return id_, None, e
-
-
-def run(db, limit=None, where="1", commit_every=64):
-    """Measure every image that has no stats row yet. Resumable; yields (id, err)."""
-    rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) p FROM images WHERE ({where}) AND"
-        " clean_path IS NOT NULL AND id NOT IN (SELECT image_id FROM stats)"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
-    if not rows:
-        return
-    # upsert, not INSERT OR REPLACE: the isolation axes live in the same row and
-    # a re-measure must not blank them.
-    sql = (f"INSERT INTO stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})"
-           " ON CONFLICT(image_id) DO UPDATE SET "
-           + ", ".join(f"{c}=excluded.{c}" for c in COLS))
-    for n, (id_, st, err) in enumerate(
-            imap(_measure_job, [(r["id"], r["p"]) for r in rows], chunksize=16), 1):
-        if st is None:
-            # a row that cannot be measured must not be retried forever, or it
-            # starves every later pipeline stage: park it with NULL columns.
-            db.execute("INSERT OR REPLACE INTO stats (image_id) VALUES (?)", (id_,))
-        else:
-            db.execute(sql, [id_] + [st[c] for c in COLS])
-        # measuring is milliseconds, so a commit per row was mostly transaction
-        # overhead. Still short enough that the scraper is never locked out.
-        if n % commit_every == 0:
-            db.commit()
-        yield id_, err
-    db.commit()
+# `run` was here: the `stats` stage. It is `pixels.run` now - one decode, one
+# pending predicate, fifteen columns - because both stages opened
+# COALESCE(clean_path, path) and both wrote columns of the same row
+# (redesign § 8). The z-score machinery below is unchanged and is not a stage.
 
 
 def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
@@ -193,20 +208,35 @@ def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
     """
     import torch
 
-    from .dupes import vectors
+    from .dupes import chunk_sim, sim_rows, vectors
 
     ids, v = vectors(db, table)
     if len(ids) <= k:
         return 0
+    # sized from a byte budget: 1024 was 1.4 GB of fp16 matrix at the 690k rows
+    # this was written against and 6.1 GB at 2.99M, which is past what the card
+    # *or* the fallback has spare.
+    chunk = min(chunk, sim_rows(len(ids)))
     for i in range(0, len(ids), chunk):
-        sim = (v[i:i + chunk] @ v.T).float()
-        sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
-        near = sim.topk(k, dim=1).values.mean(1).cpu().numpy()
+        def mean_of_top(sim, i=i):
+            # the k values, not the matrix: the matmul already ran in fp16, so
+            # an up-cast of the whole chunk buys no precision and doubles it
+            sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
+            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
+
+        # inside chunk_sim's guard, not after it: the .float() doubles the
+        # matrix and the topk allocates again, and a full card there aborted
+        # the pass that the matmul's own fallback had just saved
+        near, v = chunk_sim(v, i, chunk, mean_of_top)
         # UPDATE, never INSERT: a stats row is what marks an image as measured,
         # and conjuring one here would make the stats pass skip that image forever.
-        db.executemany(f"UPDATE stats SET {column}=? WHERE image_id=?",
+        db.executemany(f"UPDATE image_stats SET {column}=? WHERE image_id=?",
                        [(float(1 - b), int(a)) for a, b in zip(ids[i:i + chunk], near)])
         db.commit()
+        # 2.2h on the E-cores beside the pipeline (177 rows/s, 1.39M rows on
+        # 2026-09-11): silent, it is a lock wait from outside
+        if i // chunk % 50 == 0:
+            print(f"  {column}: {i + chunk:,}/{len(ids):,}", flush=True)
     return len(ids)
 
 
@@ -226,74 +256,81 @@ def _robust(x):
     return med, (scale or np.inf)     # inf -> a constant axis scores every image 0
 
 
-def scores(db, where="1"):
+def matrix(db, where, sample=None):
+    """(ids, x log-scaled where the axis is heavy-tailed, raw, names).
+
+    Public because it is the expensive half: a caller that wants both `corpus`
+    and `scores` over the same rows reads it once and passes it to each as
+    `mat`, rather than paying the fetch twice.
+
+    `sample` is a percentage handed to `TABLESAMPLE SYSTEM`, for a caller that
+    wants the corpus's *shape* rather than its rows. It is the only sampling
+    here that is not itself a full scan: `i.id % 200 = 0` has no index it can
+    use and never will, so it read all 10.5M rows to return 33,791 - 0.92s
+    against 0.28s for the same number of rows by page (§ 14eh). SYSTEM samples
+    whole pages, so its rows are clustered by insertion order; at 0.5% that is
+    ~2,900 pages, which is far more independent draws than a median needs.
+    """
+    names = list(AXES)
+    ts = f" TABLESAMPLE SYSTEM ({float(sample)})" if sample else ""
+    # driven from `image_stats`, so TABLESAMPLE samples the narrow table and
+    # `images` is reached by primary key. Same rows either way: inner join.
+    sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
+           f" FROM image_stats s{ts} JOIN images i ON i.id = s.image_id WHERE ({where})")
+    rows = db.execute(sql).fetchall()
+    ids = np.array([r[0] for r in rows], dtype=np.int64)
+    x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],
+                 np.float64).reshape(len(rows), len(names))
+    raw = x.copy()          # what the viewer shows; x below becomes log-scaled
+    for j, k in enumerate(names):
+        if AXES[k][1]:                # heavy-tailed by nature: score the exponent
+            x[:, j] = np.log10(np.maximum(x[:, j], 1e-9))
+    return ids, x, raw, names
+
+
+def corpus(db, where="true", mat=None):   # "true", not "1": Postgres wants a boolean
+    """({axis: (median, scale) or None}, the raw per-axis medians, names).
+
+    Both halves off one scan of the matrix, because every caller that wants the
+    scale to z-score against also wants the median to print beside it, and the
+    matrix is the whole cost.
+    """
+    _, x, raw, names = mat if mat is not None else matrix(db, where)
+    ref = {k: None if np.isnan(x[:, j]).all() else _robust(x[:, j])
+           for j, k in enumerate(names)}
+    # per column and guarded: an axis nothing has been measured on yet
+    # (emb_iso before the first --iso run) is all-NaN and nanmedian warns.
+    med = np.array([np.nanmedian(raw[:, j]) if len(raw) and not np.isnan(raw[:, j]).all()
+                    else np.nan for j in range(len(names))])
+    return ref, med, names
+
+
+def robust(db, where="true"):
+    """{axis: (median, scale) or None} over every image with stats. A few new
+    rows z-scored among themselves would sit at their own median, so a stage
+    scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
+    return corpus(db, where)[0]
+
+
+def scores(db, where="true", ref=None, mat=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
     "unusual". Score counts only the part of each |z| past MILD, added in
     quadrature: extreme on one axis and mildly odd on many both surface.
+    `ref` is `robust(db)`: z against the corpus rather than against `where`.
     """
-    names = list(AXES)
-    sql = ("SELECT i.id, " + ", ".join(f"{AXES[k][0]} AS {k}" for k in names) +
-           f" FROM images i JOIN stats s ON s.image_id = i.id WHERE ({where})")
-    rows = db.execute(sql).fetchall()
-    if not rows:
+    ids, x, raw, names = mat if mat is not None else matrix(db, where)
+    if not len(ids):
         return (np.empty(0, int), np.empty(0), np.empty((0, len(names))), names,
                 np.empty((0, len(names))))
-    ids = np.array([r[0] for r in rows])
-    x = np.array([[r[k] if r[k] is not None else np.nan for k in names] for r in rows],
-                 np.float64)
-    raw = x.copy()          # what the viewer shows; x below becomes log-scaled
-    for j, k in enumerate(names):
-        if AXES[k][1]:                # heavy-tailed by nature: score the exponent
-            x[:, j] = np.log10(np.maximum(x[:, j], 1e-9))
-
     z = np.zeros_like(x)
-    for j in range(x.shape[1]):
+    for j, k in enumerate(names):
         col = x[:, j]
-        if np.isnan(col).all():       # an axis nothing has been computed for yet
+        got = ref[k] if ref is not None else None if np.isnan(col).all() else _robust(col)
+        if got is None:               # an axis nothing has been computed for yet
             continue
-        med, scale = _robust(col)
+        med, scale = got
         z[:, j] = np.clip(np.nan_to_num((col - med) / scale), -Z_MAX, Z_MAX)
     return ids, np.sqrt((np.maximum(np.abs(z) - MILD, 0) ** 2).sum(1)), z, names, raw
 
-
-def demo():
-    """Synthetic corpus: the planted oddity must come out on top."""
-    from . import db as dbmod
-    d = dbmod.connect(":memory:")
-    rng = np.random.default_rng(0)
-    for i in range(60):
-        # 59 ordinary 32x32 sprites, one 900x9 near-black banner
-        odd = i == 7
-        d.execute(
-            "INSERT INTO images (id, path, sha256, added_at, width, height, pixel_scale,"
-            " n_colors, palette, has_alpha, alpha_ratio, format, bytes, phash, dhash)"
-            " VALUES (?,?,'x',0,?,?,1,?,'[]',0,0.0,'PNG',?,0,0)",
-            (i, f"/{i}", 900 if odd else 32, 9 if odd else 32,
-             2 if odd else 20 + i % 5, 90 if odd else 2000))
-        d.execute(
-            f"INSERT INTO stats (image_id, {','.join(COLS)}) VALUES (?{',?' * len(COLS)})",
-            [i] + [0.01 if odd else 0.5 + rng.normal(0, 0.01) for _ in COLS])
-    d.commit()
-    ids, score, z, names, raw = scores(d)
-    assert ids[score.argmax()] == 7, sorted(zip(score, ids))[-3:]
-    row = z[list(ids).index(7)]
-    hot = [names[j] for j in np.argsort(-np.abs(row)) if abs(row[j]) >= MILD]
-    assert {"aspect", "area", "dom_share"} <= set(hot), hot
-    assert score.max() > MILD and (np.abs(z) <= Z_MAX).all()
-    assert (score[ids != 7] < score.max() / 2).all()
-
-    a = np.zeros((16, 16, 4), np.uint8)
-    a[..., 3] = 255
-    a[:8] = [255, 0, 0, 255]
-    p = "/tmp/claude-1000/outlier-demo.png"
-    Image.fromarray(a).save(p)
-    m = measure(p)
-    assert abs(m["dom_share"] - 0.5) < 1e-6 and abs(m["entropy"] - 1.0) < 1e-6, m
-    assert m["edge_density"] > 0 and m["hue_conc"] > 0.9, m
-    print(f"ok: top outlier id 7, score {score.max():.1f}, axes {hot[:3]}")
-
-
-if __name__ == "__main__":
-    demo()

@@ -1,0 +1,31 @@
+# The image and text embedders, the fine-tune, and `emb_image` itself
+
+Part of the measurement log; [the topic map](README.md) is one level up.
+
+**One section is one file under [embedder/](embedder/); this file is the list.**
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+
+| § | Claim |
+|---|---|
+| [3](embedder/3-how-much-corpus-training-data.md) | How much of the corpus is training data |
+| [4](embedder/4-fine-tuning-verifier-moved-wrong-number.md) / [4b](embedder/4b-freeze-image-works-image-tower-bit.md) / [4c](embedder/4c-embpixel-better-verifier-moves-every-gate.md) | The fine-tune moved the wrong number; `--freeze-image` fixes it; `emb_pixel` is a better verifier and moves every gate |
+| [4d](embedder/4d-embpixel-must-touch-notpix-worse-than.md) / [4e](embedder/4e-notpix-measured-against-real-negatives-ranking.md) | `emb_pixel` must not touch `notpix`; `notpix` against real negatives — the ranking is fine, the cutoff is not |
+| [4f](embedder/4f-a-learned-head-over-prompt-cosines.md) | A learned head over the prompt cosines beats the prompt formula with sources held out (2026-09-14) |
+| [4g](embedder/4g-more-prompts-help-kind-head-little.md) | More prompts help the kind head a little; the file scalars help neither (2026-09-14) |
+| [14l](embedder/14l-embimage-two-encoders.md) | **`emb_image` was two encoders** — every cosine before § 14y was read off the mixture |
+| [14m](embedder/14m-entry-11-s-per-source-breakdown.md) | Per source, `emb_pixel` wins on all 14 |
+| [14v](embedder/14v-embed-image-61-5-img-s.md) / [14w](embedder/14w-entry-22-needs-no-delete-insert.md) / [14y](embedder/14y-entry-22-landed-embimage-encoder-now.md) | The re-embed: 61.5 img/s; no delete needed (`INSERT OR REPLACE` never worked on vec0); landed, 4,000 of 4,000 identical pairs at 1.0000 |
+| [14ax](embedder/14ax-entry-1-s-second-run-finished.md) | Entry 1's second run is 0.001 *below* the first, and `pad bench embed` cannot see a `--freeze-image` run |
+| [14ba](embedder/14ba-the-image-tower-has-gradient-available.md) | The image tower has free supervision: 42% of proved variant families lose to a random negative |
+| [14bb](embedder/14bb-embimage-nowhere-near-isotropic-making-isotropic.md) | `emb_image` is far from isotropic, and making it isotropic fixes nothing we have |
+| [14bc](embedder/14bc-the-image-tower-s-training-path.md) | The image tower's training path, and the two things the sampler had to be told |
+| [14bi](embedder/14bi-the-image-tower-s-kill-gate.md) | The image tower's kill-gate: family violations 40.0% -> 26.7% for -0.0103 tag AUC (issued as a second `14bd`) |
+| [14bg](embedder/14bg-entry-36-retrieval-cannot-see-image.md) | Retrieval cannot see the image tower (±0.034), the duplicate cosine can: 0.4505 -> 0.8393 held out — **its pair count corrected by § 14bj** |
+| [14df](embedder/14df-entry-51-model-every-per-image.md) | Entry 51: no per-image task gains from another task's labels (reject ±0.0015 AUC); the shared MLP loses reject by 0.0055 |
+| [14dh](embedder/14dh-entry-52-dinov3-s-unscaled-pixels.md) | Entry 52: DINOv3-S on unscaled pixels - LoRA ties frozen on every task (reject ±0.003 AUC), its own heads lose, frozen adds +0.0009 pixel-art AUC; not adopted |
+| [14dl](embedder/14dl-entry-37-s-kill-gate-embpixelimg.md) | Entry 37's kill-gate: `emb_pixel_img` moves `GATE` 0.115 -> 0.105, puts the median recolour at 0.983 under `VETO` 0.99, and is equivalent on reject/pixel-art heads (±0.0017 AUC) |
+| [14dn](embedder/14dn-entry-37-veto-re-read-held.md) | Entry 37: VETO re-read held out (§ 14dl ignored --heldout) - 0.9947 on proved pairs, 0.9969 on the band; at today's recolour share moved pairs clearing it fall 12.1% -> 1.1% |
+| [14eb](embedder/14eb-the-medium-head-re-read-7.md) | **The medium head at 7,623 answers: P(pixel art) AUC 0.9846 family-folded and beats zero-shot on every held-out source - but `spriters` has 210 labels against 4.42M rows and `pixilart` none against 2.10M, so the number is read on the corpus this project used to be** |
+| [14ec](embedder/14ec-medium-rank-6-linear-subspace-embimage.md) | "Medium" is a rank-6 linear subspace of `emb_image` holding 1.6% of its energy, and content retrieval does not need it (2026-09-20) |
+| [14ed](embedder/14ed-palette-wide-shallow-subspace-embimage-retrieval.md) | Palette is a wide, shallow subspace of `emb_image`, and it is what retrieval trips over: removing 64 directions is +0.28 cat@1 (2026-09-20) |
+| [14ee](embedder/14ee-projecting-colour-out-does-give-neighbours.md) | Projecting colour out does not give `neighbours` better material (2026-09-20) |

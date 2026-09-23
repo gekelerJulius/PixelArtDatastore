@@ -13,19 +13,57 @@
 # kernel kill contained to the cgroup, which is what we asked for.
 set -eu
 cd "$(dirname "$0")"
+mkdir -p logs
 PY=.venv/bin/python
 
+# The until-loop is OUTSIDE the scope, and that is the whole point: an
+# oom-kill is a scope-level event ("Failed with result 'oom-kill'"), so systemd
+# SIGKILLs every remaining member. A restart wrapper running as `bash -c` inside
+# the scope dies with the job it was meant to restart - which is exactly what
+# happened on the 00:06 kill. Out here the loop survives and re-runs
+# systemd-run, which exits nonzero when the scope is killed. Both jobs are
+# resumable (pipeline state is columns in the db, harvest() commits per url),
+# so a restart costs the in-flight item.
 start() {  # name, MemoryMax, cmd...
   local unit=$1 max=$2; shift 2
   systemctl --user is-active --quiet "$unit.scope" && { echo "$unit already up"; return; }
-  setsid systemd-run --user --scope -u "$unit" --collect \
-    -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
-    "$@" >> "$unit.log" 2>&1 < /dev/null &
+  setsid bash -c '
+    unit=$1 max=$2; shift 2
+    until systemd-run --user --scope -u "$unit" --collect \
+        -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
+        "$@"; do
+      rc=$?
+      # 128+SIGTERM: stop-all.sh (or a plain systemctl stop) asked for this, so
+      # the loop has to end too - otherwise the wrapper cheerfully restarts the
+      # job the operator just stopped. An oom-kill is SIGKILL/137 and restarts -
+      # but only for the process the kernel picked: systemd then fails the scope
+      # and SIGTERMs the rest, so a `bash -c "a && b"` chain exits 143 too. That
+      # read as a stop and left pad-scrape down for twelve hours (2026-09-15).
+      # the sleep: systemd-run returns before journald has the oom line, and
+      # the first version of this check ran too early and still read a stop
+      [ "$rc" = 143 ] && sleep 3 && ! journalctl --user -u "$unit.scope" --since -2min -q -g oom-kill | grep -q . \
+        && { echo "$unit stopped"; break; }
+      echo "$unit exited $rc; restarting in 60s"; sleep 60
+    done' bash "$unit" "$max" "$@" >> "logs/$unit.log" 2>&1 < /dev/null &
   disown
   echo "$unit started"
 }
 
-# 6 workers x 4 GB cap each (RLIMIT_AS inside), plus the parent: 24G is slack.
+# 6 workers x 4 GB cap each (RLIMIT_DATA inside), plus the parent: 32G, not 24G.
+# The run of oom-kills that made this look too small was caption.prepare
+# decoding uncleaned 200-megapixel originals without a ceiling - the parent
+# reached 44 GB of anon, and no cap on this line was ever going to be the fix.
+# With that capped the parent peaks at 4.4 GB for the same chunk, but 24G was
+# still tight enough that four consecutive runs reported exactly "24.0G memory
+# peak": that is page cache being reclaimed at the wall, on a 93G box with 83G
+# available. 32G was headroom for two lanes at once; with four lanes and a
+# 14-worker pool it is 64G (owner, 2026-09-16). The parent is what needs it,
+# not the workers: they hold 5.2 GB between them while it held 21-35 GB of anon
+# - the embed prefetch, faiss and the per-chunk arrays of three more lanes - and
+# at 48G the scope hit its wall 2,733 times in 25 minutes (`memory.events`
+# max), reclaiming page cache each time. No oom-kill, but that is throughput
+# spent on reclaim. 64G plus the scrapers' 22G still leaves the desktop 7G and
+# whatever of the 31G of page cache the kernel gives back.
 # `pad run` now works its CPU and GPU stages in two concurrent lanes, so the
 # clean workers and the resident torch models are live at the same time rather
 # than taking turns. MemoryCurrent reads ~18G and MemoryPeak ~20G against this
@@ -33,20 +71,59 @@ start() {  # name, MemoryMax, cmd...
 # inactive_file, i.e. page cache from two lanes reading and writing images at
 # once. Hitting MemoryMax reclaims that cache long before it kills anything, and
 # ManagedOOMPreference=omit already keeps oomd from acting on the PSI. 8G of
-# real footprint is what to compare against 24G.
-export PAD_CLEAN_WORKERS=6 PAD_CLEAN_WORKER_GB=4
+# real footprint is what to compare against the cap.
+# 14 workers, not 6 (2026-09-16): the six were pinned at 94% each while the
+# machine read 55% idle across its 20 cores, with 318k images pending `clean`.
+# Two CPU lanes now draw on the one pool (pipeline.STAGES), the GPU lane's parent
+# takes ~1.2 cores and the scrapers ~2; the workers run at nice 5 so the desktop
+# and llama-server win any contest. The cap moves with them: 14 x the 4 GB
+# RLIMIT is a worst case no chunk has approached (a worker's RSS reads 0.2-1.2
+# GB), and the ceiling below carries the rest.
+export PAD_CLEAN_WORKERS=14 PAD_CLEAN_WORKER_GB=4
 # expandable segments keep the caching allocator from fragmenting VRAM across
 # the embed/caption stages; gpu_busy() already yields the card to anyone else.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
-start pad-pipeline 24G $PY -m pad run
-# `until ...; do sleep; done`, not a bare command: the scrape has died on a
-# transient `database is locked` before, and harvest() commits per url, so a
-# restart resumes from the `seen` table rather than starting over. The loop
-# ends on its own when the last dump is exhausted (exit 0).
-# --sub all walks every *_submissions.zst in the dump directory; the previous
-# run finished PixelArt alone and then correctly exited, which read as "DOWN".
-start pad-scrape    8G /bin/bash -c \
-  'until "$1" -m pad scrape reddit-dump --sub all --workers 8; do
-     echo "scrape exited $?; resuming in 60s"; sleep 60
-   done' bash "$PY"
+# The WAL backfill that was here went with the SQLite file (docs/redesign.md).
+# Postgres checkpoints on its own schedule and no reader can starve it: a long
+# snapshot holds dead tuples off vacuum, which is a different problem with a
+# different tool (`pg_stat_activity`, `idle_in_transaction_session_timeout`).
+
+start pad-pipeline 64G $PY -m pad run
+# The restart loop this used to carry inline now lives in start(), where it is
+# outside the scope and therefore survives an oom-kill. The scrape needs it for
+# the same reason it always did: it has died on a transient `database is
+# locked`, and harvest() commits per url, so a restart resumes from the `seen`
+# table rather than starting over. It exits 0 when the last dump is exhausted,
+# which ends the loop.
+# The dumps are exhausted (every pass since logged 0 new), so reddit now comes
+# from Arctic Shift: the dump subs' 2026 catch-up and the new pixel subs, then
+# every post by a known-good author, then the fan-art subs (owner, 2026-09-15).
+# One chain, because all three share one API host and its rate limit; each
+# step is resumable, so a restart re-pages cheaply off `seen`.
+start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
+  && $PY -m pad scrape reddit-authors --workers 8 && $PY -m pad scrape arctic --sub fanart --workers 8"
+# different hosts, so separate jobs: each is throttled per host on its own.
+# A walk that reaches its end exits 0, which used to end the job for good and
+# leave everything posted afterwards unasked; the loop re-walks, and a re-walk
+# skips what `seen` holds. The rechecks re-ask what the old parsers walked past
+# (2026-09-15) and skip what they already re-asked.
+# 8 workers: the CDN is throttled at 0.1s now, and feature extraction (~108ms
+# an image) rides on the workers
+start pad-scrape-pixilart 4G bash -c "while $PY -m pad scrape pixilart --workers 8; do sleep 21600; done"
+start pad-scrape-pixeljoint 4G bash -c "$PY -m pad scrape pixeljoint-recheck --workers 2 \
+  && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
+start pad-scrape-spriters 4G bash -c "$PY -m pad scrape spriters-recheck --workers 2 \
+  && while $PY -m pad scrape spriters --workers 2; do sleep 86400; done"
+# A download that failed for any reason but an answer (404, 410, an archive with
+# no image) is asked again a day later, up to scrape.RETRY_TRIES asks (owner,
+# 2026-09-15). Its own job, because the walks above run for days before their
+# loops come round. It shares their hosts, which doubles a host's rate only for
+# the urls retry holds: under 100 a day in the 2026-09-15 logs.
+start pad-scrape-retry 2G bash -c "while $PY -m pad scrape retry --workers 4; do sleep 86400; done"
+# The dashboard's four materialized views. Its own job for the same reason the
+# retry walk is: "an hour has passed" is not a pending set, so it cannot be a
+# pipeline stage. They had no refresher at all until 2026-09-19 and had been
+# empty since creation - the dashboard read 0 sources and 0 rejects and drew
+# blank charts. ~15s an hour, CONCURRENTLY, so no reader blocks.
+start pad-dashviews 2G bash -c "while $PY -m pad dashviews; do sleep 3600; done"

@@ -15,24 +15,40 @@ import os
 from math import gcd
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageSequence
 from scipy.spatial import cKDTree
 
-from . import db, features
+from . import db, dupes, features, pg
 from .util import WORKERS, imap
 
 MAX_SCALE = 64
 FLAT_TOL = 8.0        # per-block deviation (0-255) still counted as "one colour"
-FLAT_Q = 0.9          # ...required of this fraction of blocks, not just the median one
+FLAT_Q = 0.9          # ...required of this fraction of the blocks holding content
 MIN_MERGE, MAX_MERGE = 6.0, 48.0
 MERGE_BASE, MERGE_SLOPE = 8.5, 0.37   # merge distance as a function of JPEG severity
 WEBP_MERGE = 18.0     # lossy webp carries no quantization table to read
 MAX_PALETTE = 256
+
+# An animation, as one still. Every stage below opens the path without seeking,
+# so a GIF is embedded, hashed, captioned and tier-scored as whatever frame 0
+# happens to be - and 53% of animated GIFs hold a frame below 0.95 cosine from
+# it, 21% below 0.80, where two *unrelated* images sit at p50 0.6208 (§ 14dv).
+# A keyframe is a frame differing from the last kept one on at least MIN_CHANGE
+# of its pixels - one test, which collapses exact repeats as its zero case.
+# Below MIN_KEY the file stays the still it is today (77.5% of files pass it);
+# above MAX_CELLS the montage samples evenly with first and last always in
+# (probes/gif_keyframes.py, entry 66). MAX_READ and MAX_MONTAGE are the two
+# ceilings the workers need: they run under RLIMIT_AS and a 54,028-frame file
+# is real.
+MIN_CHANGE = 0.01
+MIN_KEY = 4
+MAX_CELLS = 25        # the owner, 2026-09-20
+MAX_READ = 400
+MAX_MONTAGE = features.MAX_PIXELS
 # detect_scale keeps several float32 copies of the whole array live at once, so
-# cost is ~40 bytes/pixel. A scraped archive contains 20000x20000 canvases, and
-# one of those asked for 90 GB and got the pipeline oom-killed. Nothing this
-# large is pixel art at native scale; run() points the row at the original.
-MAX_PIXELS = features.MAX_PIXELS   # one ceiling, shared with ingest
+# cost is ~40 bytes/pixel: a 20000x20000 canvas from a scraped archive asked for
+# 90 GB and got the pipeline oom-killed. features.fit caps the decode at the one
+# ceiling ingest uses, so nothing that big reaches detect_scale any more.
 
 
 def _blocks(a, k):
@@ -42,15 +58,28 @@ def _blocks(a, k):
 
 
 def detect_scale(a, tol=FLAT_TOL):
-    """Largest k where the image is (approximately) constant on k x k blocks.
+    """Largest k where the *content* is (approximately) constant on k x k blocks.
 
-    The tolerant twin of features.pixel_scale. The quantile matters: judging by
-    the median block lets half the image disagree, which happily "finds" a grid
-    3x too coarse whenever the background is flat.
+    The tolerant twin of features.pixel_scale, for lossy files only - a lossless
+    one gets the exact detector, because tolerance applied to it invents a grid
+    that isn't there.
+
+    Judged over the blocks that hold something other than the background, not
+    over the canvas: a 100x150 sprite whose canvas is 91.3% flat blue passed
+    FLAT_Q at k=10 with every block of the actual sprite misaligned, and came
+    out of the block median as three dark squares. 206,508 rows - 20% of the
+    corpus - were downscaled below their own pixel grid this way.
     """
     h, w = a.shape[:2]
     g = gcd(w, h)
     f = None
+    # tol, not equality: on a JPEG the flat background is not one colour any
+    # more, and an exact test would call every block content and restore the
+    # canvas-wide quantile this replaces.
+    vals, counts = np.unique(features._as_uint32(a.reshape(-1, 4)), return_counts=True)
+    top = int(vals[counts.argmax()])
+    bg = np.array([top >> 24, (top >> 16) & 255, (top >> 8) & 255, top & 255], np.int16)
+    content = np.abs(a.astype(np.int16) - bg).max(-1) > tol
     for k in range(min(g, MAX_SCALE), 1, -1):
         if g % k:
             continue
@@ -58,7 +87,11 @@ def detect_scale(a, tol=FLAT_TOL):
             f = a.astype(np.float32)
         b = _blocks(f, k)
         med = np.median(b, axis=2, keepdims=True)
-        if np.quantile(np.abs(b - med).mean(axis=(2, 3)), FLAT_Q) <= tol:
+        dev = np.abs(b - med).mean(axis=(2, 3))
+        c = content.reshape(h // k, k, w // k, k).any((1, 3))
+        # an all-background image has no evidence for any grid, so it keeps its
+        # own resolution rather than being handed the largest k that divides it
+        if c.any() and (dev[c] > tol).mean() <= 1 - FLAT_Q:
             return k
     return 1
 
@@ -136,24 +169,75 @@ def quantize(a, palette):
     return palette[_assign(flat, palette)].astype(np.uint8).reshape(a.shape)
 
 
+def keyframes(im, thr=MIN_CHANGE, max_read=MAX_READ):
+    """The frames of `im` worth keeping, as RGBA arrays.
+
+    Converted per frame, not once: GIF disposal means frame n is a patch over
+    the canvas and the raw frame is transparent everywhere else.
+    """
+    keep, last = [], None
+    for n, fr in enumerate(ImageSequence.Iterator(im)):
+        if n >= max_read:
+            break
+        a = np.asarray(fr.convert("RGBA"))
+        if last is None or (a != last).any(-1).mean() >= thr:
+            keep.append(a)
+            last = a
+    return keep
+
+
+def montage(frames, cap=MAX_CELLS, budget=MAX_MONTAGE):
+    """`frames` laid out in reading order, or None if it would not fit.
+
+    Evenly spaced when there are more than `cap`, first and last always in.
+    """
+    if len(frames) > cap:
+        frames = [frames[i] for i in
+                  np.linspace(0, len(frames) - 1, cap).round().astype(int)]
+    h, w = frames[0].shape[:2]
+    cols = int(np.ceil(np.sqrt(len(frames))))
+    rows = int(np.ceil(len(frames) / cols))
+    if rows * h * cols * w > budget:
+        return None
+    out = np.zeros((rows * h, cols * w, 4), np.uint8)
+    for i, a in enumerate(frames):
+        r, c = divmod(i, cols)
+        # a coalesced frame is canvas-sized, but a truncated gif can differ
+        out[r * h:r * h + a.shape[0], c * w:c * w + a.shape[1]] = a[:h, :w]
+    return Image.fromarray(out), rows, cols, len(frames)
+
+
 def restore(path, tol=FLAT_TOL, merge_dist=None):
     """Returns (cleaned RGBA image at native resolution, info dict).
 
     Uses nothing but the file itself. Lossless sources are only downscaled to
     their native grid; lossy ones additionally get their palette rebuilt.
     """
+    grid = None
     with Image.open(path) as im:
-        if im.width * im.height > MAX_PIXELS:
-            raise ValueError(f"{im.width}x{im.height} > MAX_PIXELS: too big to clean")
         lossy = im.format in ("JPEG", "MPO", "WEBP")
         if merge_dist is None:
-            merge_dist = merge_distance(im)
-        a = np.asarray(im.convert("RGBA"))
+            merge_dist = merge_distance(im)   # reads the table, before any resize
+        was = im.size
+        src = im
+        if getattr(im, "n_frames", 1) > 1:
+            keep = keyframes(im)
+            m = montage(keep) if len(keep) >= MIN_KEY else None
+            if m is not None:
+                src, rows, cols, cells = m
+                grid = {"rows": rows, "cols": cols, "cells": cells}
+                was = src.size   # the montage is the artwork now, not the frame
+        # same cap and same downscale as ingest, so the derived PNG matches the
+        # width/height the row already carries
+        a = np.asarray(features.fit(src).convert("RGBA"))
+        capped = src.size != was   # fit() shrank it: the original is not the artwork
 
     # tolerance exists only to survive compression noise. Applied to a lossless
     # file it invents a grid that isn't there, and the block median then mixes
-    # neighbouring colours into new ones.
-    k = detect_scale(a, tol if lossy else 0.0)
+    # neighbouring colours into new ones - so a lossless file gets the exact
+    # detector itself, not the tolerant one with its tolerance set to zero:
+    # FLAT_Q let 10% of the blocks disagree by any amount even at tol=0.
+    k = detect_scale(a, tol) if lossy else features.pixel_scale(a)
     small = downscale(a, k)
     if (len(np.unique(features._as_uint32(small.reshape(-1, 4))))
             > len(np.unique(features._as_uint32(a.reshape(-1, 4))))):
@@ -165,12 +249,27 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     # np.unique(..., axis=0) sorts structured rows and dominates the runtime on
     # large images; packing RGBA into one uint32 is the same answer ~10x faster
     colors = np.unique(features._as_uint32(small.reshape(-1, 4)))
-    return Image.fromarray(small), {
+    img, info = Image.fromarray(small), {
         "native_w": small.shape[1], "native_h": small.shape[0],
         "scale": k, "true_colors": len(colors),
         "true_palette": json.dumps([f"#{c:08x}" for c in colors[:32].tolist()]),
-        "was_lossy": int(lossy), "merge_dist": round(merge_dist, 1),
+        "was_lossy": bool(lossy), "merge_dist": round(merge_dist, 1),
+        # nothing happened: no palette rebuild, no grid to collapse, no cap. The
+        # derived PNG would be a re-encode of the file we already have, and
+        # 2.66M of them were 327 GB of the store's 1.34 TB - 71% of derived/.
+        # `clean_path = path` is the state an unreadable file already lands in,
+        # so every reader (COALESCE(clean_path, path), and the two that skip
+        # fit() - variants.signature, groups.cells - which is why `capped`
+        # is part of the test) is already correct for it.
+        "noop": not lossy and k == 1 and not capped and grid is None,
     }
+    if grid is not None:
+        # cell size after fit() and the grid collapse, so `split` never has to
+        # look at the montage again and /image can slice it.
+        grid["cw"] = small.shape[1] // grid["cols"]
+        grid["ch"] = small.shape[0] // grid["rows"]
+        info["grid"] = grid
+    return img, info
 
 
 DERIVED = str(db.STORE / "derived")   # absolute: `db` is shadowed by the arg in run()
@@ -180,22 +279,53 @@ DERIVED = str(db.STORE / "derived")   # absolute: `db` is shadowed by the arg in
 KD_THREADS = max(1, (os.cpu_count() or 2) // WORKERS)   # don't oversubscribe
 
 
+# WebP lossless, not PNG: 0.373x the bytes on the same 300 derived files
+# (133 GB -> 48 GB over the corpus) and *faster* to read back, 3.8ms against
+# 4.3ms, because every stage below decodes a third of the file. `exact` is the
+# whole trap - without it libwebp zeroes the RGB under fully transparent pixels,
+# which is visually nothing and changes 4% of the `variants.signature` hashes
+# (8/200 sampled, every one of them only under alpha=0). It costs no bytes and
+# no time. WEBP_MAX is libwebp's own ceiling; 639 derived images are over it and
+# stay PNG rather than failing the stage.
+WEBP_MAX = 16383
+WEBP = {"lossless": True, "quality": 100, "method": 2, "exact": True}
+
+
+def _ext(w, h):
+    return "png" if max(w, h) > WEBP_MAX else "webp"
+
+
+def _save(img, out):
+    """Write `img` to `out + '.tmp'`, in whatever format `out` is named for."""
+    ext = out.rsplit(".", 1)[1]
+    img.save(out + ".tmp", ext.upper(), **(WEBP if ext == "webp" else {}))
+
+
 def _restore_to(args):
-    """Worker: clean one file and write its PNG. Returns (id, info, error)."""
+    """Worker: clean one file and write it. Returns (id, info, error)."""
     id_, path, out = args
     try:
         img, info = restore(path)
+        if info["noop"]:
+            return id_, info, None
+        out += "." + _ext(*img.size)
         # tmp + rename, not a direct save: a crash between the write and the
         # row's commit left 79 truncated PNGs that every later stage then failed
         # to open forever. After a rename the final path is whole or absent.
-        img.save(out + ".tmp", "PNG")   # named, not inferred: ".tmp" is not a format
+        _save(img, out)
         os.replace(out + ".tmp", out)
+        info["out"] = out
     except (Exception, MemoryError) as e:   # RLIMIT_AS hit -> keep the original
-        return id_, None, e
+        # with_traceback(None), or the returned exception keeps restore()'s frames
+        # alive - and their locals are the several float32 copies of the image
+        # that just hit the limit. loky then pickles that to send it home and
+        # dies of a second MemoryError inside _sendback_result, losing a warm
+        # worker (and the rest of its chunk) instead of one image.
+        return id_, None, e.with_traceback(None)
     return id_, info, None
 
 
-def run(db, limit=None, where="1", root=None):
+def run(db, limit=None, where="true", root=None, redo=False):
     """Clean every image that has not been cleaned yet. Resumable.
 
     Writes a lossless PNG of the artwork at its native resolution and points
@@ -206,15 +336,32 @@ def run(db, limit=None, where="1", root=None):
     The cleaning runs in a process pool; every db write stays here in the
     parent, so sqlite still sees exactly one writer.
     """
+    # Hoisted out of the loop: this pulls torch in, and down there the first
+    # lossy row paid that 4-second import between its UPDATE and its commit -
+    # with the write lock held the whole time. Function-local still, per the
+    # module rule; `pad clean` now pays it up front instead of mid-row, and in
+    # the pipeline the GPU lane has already imported embed anyway.
+    from . import embed
     root = root or DERIVED
     os.makedirs(root, exist_ok=True)
+    if redo:
+        # after a detector change: put the rows back in the pending set. The
+        # derived PNG is overwritten in place, so nothing is unlinked - and
+        # native_w is left alone, because it is what tells the loop below
+        # whether this pass actually changed the pixels.
+        db.execute(f"UPDATE images SET clean_path=NULL WHERE ({where})")
+        db.commit()
     rows = db.execute(
-        f"SELECT id, path FROM images WHERE ({where}) AND clean_path IS NULL"
+        f"SELECT id, path, native_w FROM images i WHERE ({where})"
+        f" AND {pg.pending('clean')}"
+        f" ORDER BY {dupes.last()}"
         + (f" LIMIT {int(limit)}" if limit else "")
     ).fetchall()
     if not rows:
         return
-    jobs = [(r["id"], r["path"], os.path.join(root, f"{r['id']}.png")) for r in rows]
+    jobs = [(r["id"], r["path"], os.path.join(root, str(r["id"]))) for r in rows]
+    was = {r["id"]: r["native_w"] for r in rows}
+    row_path = {r["id"]: r["path"] for r in rows}
     for id_, info, err in imap(_restore_to, jobs):
         if err is not None:
             # an unreadable file must not be retried forever: the pipeline picks
@@ -226,11 +373,69 @@ def run(db, limit=None, where="1", root=None):
             continue
         db.execute(
             "UPDATE images SET clean_path=?, native_w=?, native_h=?, true_colors=?,"
-            " true_palette=?, was_lossy=? WHERE id=?",
-            (os.path.join(root, f"{id_}.png"), info["native_w"], info["native_h"],
-             info["true_colors"], info["true_palette"], info["was_lossy"], id_))
-        if info["was_lossy"] or info["scale"] > 1:
-            db.execute("DELETE FROM emb_image WHERE image_id=?", (id_,))
+            " was_lossy=? WHERE id=?",
+            (row_path[id_] if info["noop"] else info["out"],
+             info["native_w"], info["native_h"],
+             info["true_colors"], info["was_lossy"], id_))
+        # `true_palette` is wide and read only by a detail page, so it lives in
+        # `image_side` (pg.py § 2): a filter over 6.6M rows wants the core to
+        # fit in shared_buffers.
+        db.execute("INSERT INTO image_side (image_id, true_palette) VALUES (?, ?)"
+                   " ON CONFLICT (image_id) DO UPDATE"
+                   " SET true_palette = EXCLUDED.true_palette",
+                   (id_, info["true_palette"]))
+        # ...and what it is, is whether these pixels differ from the ones the
+        # rest of the store was computed from. cmd_clean reports it, so a
+        # --redo pass that turns k=10 back into k=1 does not print "0 restored".
+        info["rewrote"] = bool(info["was_lossy"] or info["scale"] > 1
+                               or "grid" in info
+                               or info["native_w"] != (was[id_] or info["native_w"]))
+        if "grid" in info:
+            # the montage *is* a sprite sheet, so record it the way `split`
+            # would and skip the re-examination (groups.record_grid, entry 74).
+            db.execute("UPDATE images SET sheet=?, has_meta=true WHERE id=?",
+                       (info["grid"]["cells"], id_))
+            db.execute(
+                "INSERT INTO image_side (image_id, meta) VALUES (?, ?)"
+                " ON CONFLICT (image_id) DO UPDATE SET meta ="
+                " coalesce(image_side.meta, '{}'::jsonb) || EXCLUDED.meta",
+                (id_, json.dumps({"grid": info["grid"]})))
+        if info["rewrote"]:
+            # the file it was embedded from is gone - and so is everything
+            # else measured off those pixels: `stats` was computed from them
+            # and the `align` cosines were scored against the vector this drops.
+            # The width test is what makes --redo safe: a row re-cleaned from
+            # k=10 to k=1 is lossless and scale 1, so the first two conditions
+            # call it untouched while every stored vector is of other pixels.
+            embed.forget(db, id_)
+            db.execute("DELETE FROM image_stats WHERE image_id=?", (id_,))
+            db.execute("DELETE FROM align WHERE image_id=?", (id_,))
+            # the stamps go with what they stamped, in the same transaction:
+            # a row holding no measurement and no `measured_at` is one the
+            # merged stage will redo, which is the point (pg.py, § 5).
+            db.execute("UPDATE images SET measured_at=NULL, aligned_at=NULL"
+                       " WHERE id=?", (id_,))
+            # `dupes.cos` is that same vector's dot product with another one,
+            # and `veto`'s pending set is `cos IS NULL`, so leaving it means
+            # the table keeps a cosine of pixels that no longer exist and
+            # nothing ever recomputes it. That is not hypothetical: every one
+            # of the 417,268 retirements of 2026-08-31 was decided on
+            # pre-re-clean pixels, and on the 12,930 the audit calls `different
+            # canvas` the old cleaner had rendered both sides to the *same*
+            # blank - cosine 1.0000 between unrelated drawings, 0.8673 once
+            # cleaned properly (§ 14bz). Both sides are indexed, so this is two
+            # index seeks per rewritten row.
+            db.execute("UPDATE dupe_edges SET cos=NULL WHERE a_id=? OR b_id=?",
+                       (id_, id_))
+            # the variant signatures are hashes of these pixels too, and their
+            # pending set is `shape_sha IS NULL` - a re-cleaned row would
+            # otherwise keep the signature of the file it no longer is. The
+            # family it is already in is *not* dropped here: `_attach_one`
+            # only places rows in no family yet, so re-placing them
+            # is `pad variants --group`, which re-elects representatives in
+            # one pass instead of leaving families without one.
+            db.execute("UPDATE images SET pix_sha=NULL, shape_sha=NULL WHERE id=?",
+                       (id_,))
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout
         yield id_, info, None

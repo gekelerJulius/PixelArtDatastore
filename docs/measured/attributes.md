@@ -1,0 +1,24 @@
+# The SEEN attributes: the answer key, and the instruments scored against it
+
+Part of the measurement log; [the topic map](README.md) is one level up.
+
+**One section is one file under [attributes/](attributes/); this file is the list.**
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+
+| § | Claim |
+|---|---|
+| [14ab](attributes/14ab-the-attribute-key-blind-scored-model.md) | The answer key, blind-scored: the bar is 0.86 inter-annotator agreement |
+| [14ac](attributes/14ac-qwen3-vl-cannot-answer-attribute-questions.md) / [14aw](attributes/14aw-a-second-labeller-worth-having-qwen3.md) | qwen3-vl cannot answer these questions — ruled out at n=96, and again at n=60 on a balanced stratum |
+| [14ad](attributes/14ad-the-probe-ladder-110-labelled-images.md) / [14ae](attributes/14ae-four-backbones-ceiling-outline-0-72.md) | The probe ladder: `outline` is real; four backbones ceiling at ~0.75 |
+| [14af](attributes/14af-accuracy-wrong-yardstick-probes-ship-abstaining.md) | **Accuracy was the wrong yardstick** — a SEEN column ships as precision at a coverage |
+| [14aj](attributes/14aj-entry-30-s-outline-question-settled.md) / [14ak](attributes/14ak-viewpoint-238-labels-n-68-reading.md) | `outline` settled (0.791); `viewpoint` resolved and weak |
+| [14al](attributes/14al-the-fixed-dither-deck-priced-own.md) / [14am](attributes/14am-the-aa-stage-137-rows-s.md) | `dither`'s 2x2 detector priced by its deck; `aa` is its complement, ~137 rows/s in the lane |
+| [14an](attributes/14an-the-dither-deck-exhausted-extra-labels.md) / [14ap](attributes/14ap-the-edges-deck-ran-bought-positive.md) / [14ar](attributes/14ar-edges-three-values-now-189-answers.md) | The dither deck exhausted; the `edges` deck bought the negative tail and forced a third value |
+| [14ao](attributes/14ao-label-q-tags-exists.md) | `/label?q=tags` exists |
+| [14aq](attributes/14aq-a-score-ordered-deck-labels-wrong.md) / [14at](attributes/14at-balanced-cards-moved-dither-s-usable.md) | A score-ordered deck labels the wrong end; log-bin draws moved `dither`'s threshold 34x in coverage |
+| [14as](attributes/14as-the-reweighting-cannot-be-validated-yet.md) | The two strata do not overlap, so the reweighting cannot be validated |
+| [14au](attributes/14au-a-group-s-labels-certify-almost.md) | A group's clean sweep certifies almost nothing; its instrument certifies a lot |
+| [14av](attributes/14av-five-decks-became-draw-deficit-over.md) | Five decks became one: need is `spend / entitlement` over five axes |
+| [14az](attributes/14az-the-v3-edges-key-made-vectors.md) | The v3 `edges` key: rewriting the question beat every model (0.681), 0.03 short of shipping |
+| [14bm](attributes/14bm-the-first-group-clears-14au-s.md) | `hf:lpc-4view` is 44/44 `soft shading only`: lb 0.93 over 248,798 images |
+| [14bn](attributes/14bn-241-more-edges-answers-probe-reading.md) | The `edges` probe is provenance: 0.440 against a 0.568 majority inside r/PixelArt |

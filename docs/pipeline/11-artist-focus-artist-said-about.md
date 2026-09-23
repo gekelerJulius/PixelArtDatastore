@@ -1,0 +1,36 @@
+# 11. `artist-focus` — what the artist said *about the picture*
+
+
+The next stage trusts the artist's words above all four vision models, and on
+the reddit sources those words are mostly not about the picture: a devlog, a
+release date, a wishlist link, and the subject somewhere in the middle or not
+at all. This pass distils `meta` down to the part that describes the artwork
+and writes it to `images.artist_text`. `meta` itself is never touched.
+
+Three things it is worth knowing:
+
+* **`""` is an answer.** It means the post said nothing about the image, which
+  on r/gamedevscreens is common and correct. `NULL` means the stage has not
+  reached the row — the pending query is `artist_text IS NULL`, so conflating
+  the two would leave the row pending forever.
+* **One call per distinct text, not per row.** A pack post covers every asset
+  it announced: 618k pending rows carry 55k distinct texts, and one
+  (`[LPC Expanded] Sit, Run, Jump, & More`) is shared by 58k images. `focus()`
+  groups rows by text before it asks anything, and memoises for the life of the
+  process. 13 days to about one.
+* **Short text is passed through without a call.** Below `FOCUS_MIN` (120
+  chars) the text is a title and already is what it says; distilling it costs a
+  call to be told the same thing and risks drifting off the artist's own nouns,
+  which is the whole reason this slot outranks four models.
+* **It extracts, it never describes.** Asked to describe the artwork from a
+  devlog that never mentions it, the model invents a subject out of the only
+  nouns it has ("a roguelike combat scene") — and that fabrication then lands
+  in the slot `attrs` trusts most. Told the opposite, it discards any text that
+  mentions a game at all: 26 of a 30-row sample came back `NONE`, including
+  "Nissan HardBody Trophy Truck" and "the test greenhouse scene". The few-shot
+  examples in `FOCUS_PROMPT` are what holds both ends; prose rules alone got
+  one failure or the other.
+
+It runs immediately ahead of `attrs`, gated the same way, on the same model on
+the same llama-swap — so the two run back to back without a model swap, and
+`attrs` never reads a row this stage has not seen.

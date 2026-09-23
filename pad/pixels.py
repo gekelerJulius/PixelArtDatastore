@@ -1,0 +1,104 @@
+"""The `measure` stage: one decode, every column of `image_stats`.
+
+Three stages collapsed into this one, each time for the same reason and each
+time measured first.
+
+`dither` and `aa` ask opposite questions about the same pixels (a checkerboard
+of two pure colours against a pixel blended between its neighbours), and were
+two stages, each opening, converting and downscaling the same file: **29.8ms
+separate against 22.0ms from one open, 1.35x** on 400 uniform live images
+(probes/pixels_decode.py, 2026-09-14), with both scores identical to the last
+bit on 120 of them.
+
+`stats` - the twelve colour and structure axes in `outliers.measure` - joined
+them on the same argument (redesign § 8): both opened `COALESCE(clean_path,
+path)`, both wrote columns of the same `image_stats` row, and the decode is
+**16.30ms paid twice against 10.47ms paid once, 1.56x**
+(probes/stats_pixels_decode.py, n=400). The decode is 21% of the pair, so the
+merge is 1.08x on the combined stage, plus one of the two pending scans.
+
+The scoring functions stay in `dither.py`, `aa.py` and `outliers.py`, which is
+where their measurements and their rejected alternatives are written down.
+This module is the stage: one query, one decode, fifteen columns.
+
+The cost of one predicate for all of them is that adding a stats column
+re-pends the decode for `dither` and `aa` too - a decode that column addition
+was paying anyway.
+"""
+import datetime
+
+from PIL import Image
+
+from . import aa, dither, dupes, outliers, pg
+from .features import small
+from .util import imap
+
+# (column, scorer, the cap that scorer was measured at). Two different caps on
+# purpose - aa reads 512 and dither 1200 - which costs one extra NEAREST resize
+# of an array already in memory, against a second file decode.
+LOCAL = (("dither", dither.of, dither.MAX_SIDE), ("aa", aa.of, aa.MAX_SIDE))
+FAILED = dither.FAILED
+COLS = [c for c, _, _ in LOCAL] + outliers.COLS
+
+# One predicate, read by the scheduler and by run() below: a stage whose
+# "pending" is written twice is a stage that eventually disagrees with itself.
+# It is `measured_at IS NULL` now rather than an anti-join over `image_stats`,
+# and the stamp is written in the same statement as the columns.
+WHERE = pg.pending("measure")
+PENDING = f"SELECT id FROM images i WHERE {WHERE}"
+
+_SQL = (f"INSERT INTO image_stats (image_id, {', '.join(COLS)})"
+        f" VALUES (?{',?' * len(COLS)}) ON CONFLICT (image_id) DO UPDATE SET "
+        + ", ".join(f"{c}=EXCLUDED.{c}" for c in COLS))
+
+
+def _job(args):
+    """(id, *columns). A failure is all-FAILED/NULL, never an exception.
+
+    A row that cannot be measured must not be retried forever: it would starve
+    every cheaper stage below it, which has happened.
+    """
+    id_, path = args
+    try:
+        with Image.open(path) as im:
+            # the local scorers first: `fit` thumbnails in place, so measure()
+            # has to be the last thing to look at this image
+            rgb = im.convert("RGB")
+            a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
+            local = [fn(a[cap]) for _, fn, cap in LOCAL]
+            st = outliers.measure(path, im=im)
+        return (id_, *local, *(st[c] for c in outliers.COLS), None)
+    except Exception as e:
+        return (id_, *(FAILED,) * len(LOCAL), *(None,) * len(outliers.COLS),
+                e.with_traceback(None))   # see clean._restore_to
+
+
+def run(db, limit=None, where="true", commit_every=64):
+    """Measure every pending image. Resumable; yields (id, err)."""
+    rows = db.execute(
+        "SELECT id, COALESCE(clean_path, path) p FROM images i"
+        f" WHERE ({where}) AND {WHERE} ORDER BY {dupes.last()}"
+        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+
+    def flush(batch):
+        db.executemany(_SQL, [r[:-1] for r in batch])
+        # the stamp and the columns in one transaction: the row must not be
+        # able to hold a measurement and still pend for one (pg.py, § 5)
+        db.executemany("UPDATE images SET measured_at=? WHERE id=?",
+                       [(datetime.datetime.now(datetime.UTC), r[0]) for r in batch])
+        db.commit()
+        batch.clear()
+
+    # Buffer, then write. Measuring is milliseconds, so a commit per row was
+    # mostly transaction overhead - but writing each result as it arrived held
+    # a transaction open across imap's wait for the next worker, i.e. for as
+    # long as the slowest image in the batch took. The waiting now happens with
+    # nothing open.
+    batch = []
+    for row in imap(_job, [(r["id"], r["p"]) for r in rows], chunksize=16):
+        batch.append(row)
+        if len(batch) >= commit_every:
+            flush(batch)
+        yield row[0], row[-1]
+    if batch:
+        flush(batch)

@@ -1,0 +1,354 @@
+# Working on this codebase
+
+Read [README.md](README.md) first for the map, and
+[docs/pipeline.md](docs/pipeline.md) before touching stage order.
+
+## Rules
+
+**Prefer a well-used, documented dependency over our own code.** Writing it
+ourselves needs a real reason, stated in a comment: a measured problem with the
+library, or a dependency wildly out of proportion to a few lines. `scipy`,
+`imagehash`, `sqlite-vec`, `transformers` and `Pillow` already carry the load
+here — reach for them before writing an algorithm.
+
+**Comments record why, not what.** The bar is set by the existing ones: they
+name the bug, the measurement, or the alternative that was tried and rejected
+("0.71s decode + 1.66s preprocess against 1.07s on the GPU", "one truncated
+derived PNG stalled the whole pipeline for nine hours"). A comment that
+restates the code is worse than none. When you change behaviour that a comment
+justifies, update the comment in the same edit.
+
+**"No significant difference" is not a result until it has a bound.** A test
+that finds nothing has two readings - the effect is absent, or the probe is
+blind - and only a minimum detectable effect or a TOST tells them apart. The
+llama.cpp preprocessing swap was cleared this way: equivalent within +-0.005
+cos, which is a thirteenth of what a *wrong* subject costs on the same scale
+(docs/measured/throughput.md § 14s). Quote the bound and what it is a fraction of, never
+the p-value alone.
+
+**A kill-gate is measured on a sample before the pass it gates is booked.**
+Entry 23 sat behind "blocked on a card slot" for a 4h30m corpus re-tag, and the
+number that killed it was one 400-element forward pass with no column, no
+migration and no card window (docs/measured/tag-verification.md § 14u). The same shape retired
+`embed-image`'s unknown cost: 6,000 images said 61.5 img/s, so a 845,414-row
+pass is 3.8h and not a guess (§ 14v). If an entry's yardstick can be asked of a
+few hundred rows, it is not blocked on anything.
+
+**And check what the label means before quoting an AUC on it.** On
+`verify.triples(source='tags')` "true" *means* "the tagger wrote it", so any
+scorer derived from the tagger's own threshold separates the classes by
+construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
+- on the subset where the threshold had not already given the answer away.**
+Quote the non-circular subset, or the number is measuring the label.
+
+**Throughput is a requirement, not a nice-to-have.** The corpus is **689,529**
+live images (2026-09-14; `./status.py` has today's, and it halved when v31's
+reject tier was retired - an older count in a comment is the corpus a rate was
+measured on) on one 4070, so a stage's
+per-image cost decides whether it can run at all: 0.145s/image is 50 hours,
+4.65s/image is 66 days. Before adding or
+changing a stage, measure its rate and say what it implies corpus-wide. Never
+let decode or preprocessing sit on the thread that is about to wait on the GPU
+(`util.tmap` exists for this), and prefer a pass that reuses vectors already
+stored over one that re-reads the files.
+
+**A rate is not a measurement without the card's utilisation beside it.** The
+vision captioner sat at a stable 85 img/min for two weeks while `nvidia-smi`
+said 45% and 135W of a 200W cap — its llama-swap entry was auto-fitting a third
+of the layers onto the CPU. `-ngl 99 -c 8192 --cache-ram 0` was 200 img/min for
+no code at all (docs/measured/throughput.md § 14f). A stage that owns the GPU and does not
+saturate it is doing work somewhere else, and a stable number is not evidence
+of a ceiling. The flags live in `/home/juli/llm/llama-swap.yaml`
+for the LLM stages, so a slow stage here can have its cause in another repo:
+read `logs/llama-server.log`'s `print_timing` lines against `nvidia-smi` before
+concluding the model is the limit. That check found the same thing again on the
+merge endpoint and it was worth 9.2x (§ 14g) - but note *which* half of entry 19
+was right: reading the card was right, and the fix the entry confidently
+proposed (`--n-cpu-moe`, which only moves decode) would have been 1.6x at best.
+**And check the age of the build before theorising about its behaviour**: the
+caption server aborting every sixteen minutes was a fixed upstream bug
+(#26574, a cuBLAS handle shared across concurrent streams) that
+landed one day after our llama.cpp was cut, and a day went into treating it as
+ours to report. `git -C /home/juli/llama.cpp-head rev-list --count HEAD..origin/master`
+is the ten-second version of that question - `llama.cpp-head` is the build the
+wrapper serves; `/home/juli/llama.cpp` is the retired one and answers it wrong
+(§ 14cc). The rebuild was worth 1.26x on its own (docs/measured/throughput.md
+§ 14s), and the next one was -2.7% and was not adopted.
+
+**One llama-swap entry now serves three stages, so bench a config change on
+every path it touches.** `caption`, `attrs` and `artist-focus` all talk to
+`qwen3-vl`, which is deliberate - it is what stops the pipeline swapping the
+card's contents every time the scheduler alternates lanes. It also means a
+config that measures faster can be broken: `-np 8` ran **480 rows of `attrs`
+text with no error and segfaulted the server the first request that carried an
+image** (§ 14g). Text is not a proxy for the vision path, a 200-image run is not
+a soak, and `concurrencyLimit`, `-np`, `attrs.PARALLEL` and `caption.PARALLEL`
+are one number written in four places - llama-swap 429s the surplus in 5ms
+rather than queueing it, so a client that leads the server just fails.
+
+**A duplicate is a relation, not a surplus image.** The cosine cannot tell a
+copy from a recolour from an animation frame - all of them sit at p50 0.98980
+(docs/measured/duplicates.md § 13) - so nothing decides this by threshold any more.
+`variants.py` proves `copy` and `recolour` exactly and groups them; `/pairs`
+asks a person about the rest. A recolour is kept: it is a second answer to the
+colour half of what `attrs` conditions on, the embedder fine-tune's best
+positive pair, and part of a free segmentation (`variants.parts`). The
+over-weighting it causes is a sampling problem, not a storage one. **Nor is a
+suspected duplicate retired on a cutoff**: one `pad dupes --apply` did that to
+417,268 images and a third were not copies (docs/measured/duplicates.md
+§ 14by). A suspicion is a `dupe_edges` row, keyed by path so it survives a
+restore, and every stage runner works it last through `dupes.last()` - an
+ORDER BY, never a WHERE. `--apply` retires proved copies and nothing else:
+equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
+`pix_sha` hashes what `clean` wrote and 161 files it made equal were not
+(§ 14cj). A person's reject takes the file's byte copies with it
+(`ingest.retire_copies`).
+
+**Never delete an image or a row.** Rejection means moving the row to
+`rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
+too-aggressive rule is otherwise unrecoverable, and several have been. The
+file's bytes are the exception and only through `pad purge`: what makes a
+rejection reversible is the row, the url inside its `meta` and the vector in
+`emb_retired`, not the copy on disk, and 1.47M of those copies were 130 GB of
+a 91%-full nvme (§ 14ds). `derived/` goes the same way - it is one `clean`
+re-run - but a *live* image's file is never touched by anything.
+
+**A derived file that would be a copy of the original is not written.** `clean`
+writes one only when it changed the pixels; otherwise `clean_path = path`, the
+state an unreadable file has always landed in. 71% of `derived/` was a **1.01x
+re-encode** of a file already on disk - 2.66M files, 326.5 GB of a 1.34 TB
+store - and the rest is lossless **WebP**, 0.34x the PNG and *faster* to read
+back (§ 14dt). Two rules come out of that pass and are easy to undo by
+accident. `exact=True` on every WebP write, or libwebp zeroes the RGB under
+fully transparent pixels and 4% of the `variants` hashes silently move. And a
+row cannot tell you whether its original was capped - `images.width` is already
+post-`fit` - so anything deciding that a path is safe to hand to
+`variants.signature` or `groups.cells`, which open it *without* `fit`, asks
+`Image.open(path).size` and not the row. Byte-identical originals share an
+inode (`pad purge --link`, 107.9 GB): no row moves, and `rsync -H` keeps it.
+The three passes together were **518 GB** of a 1.34 TB store.
+
+**Keep [TODO.md](TODO.md) current, best entry first.** It is the ranking and
+nothing else: each entry is its own file under `todo/`, and a finished one
+moves to `todo/done/` keeping its number, so editing an entry never touches
+another's words. It is the backlog and
+the record of what was already tried: finish something and delete its entry,
+learn something that changes an entry's worth and move it, rule something out
+and replace it with a measurement in `docs/measured/README.md`. "Best" is expected
+value **per hour of work** - a change that lifts every stage outranks one that
+polishes a single one, and a half-hour fix outranks a bigger question that
+costs days of card. Every entry opens with the same four lines - **Status
+quo**, **Improvement** (with its yardstick), **Code ready**, **Time** - so two
+entries can be compared without reading either in full; an entry with no
+yardstick is not ready to work on.
+
+**A phase that prints nothing is a phase nobody measures.** `variants.fill`
+reports every 2,000 rows and was known to be fine; `variants.group` printed one
+dict at the end, and five hours of it was indistinguishable from a lock wait
+from outside. Anything that can run for minutes says where it is.
+
+**Every stage must be resumable and must never starve the ones below it.** A
+stage is "pending" purely by SQL over columns it writes. A row that fails
+permanently has to leave the pending set — heal it or retire it via
+`ingest.unusable` — because the scheduler runs the cheapest stage with work, so
+one immortal failure stalls everything cheaper than it. This has happened.
+
+**Keep transactions short.** The scraper, both pipeline lanes and the browser
+all write to one SQLite file. WAL plus `busy_timeout` makes that safe *only*
+because every stage commits per row or per small batch.
+
+## Layout
+
+* `pad/cli.py` — one `cmd_<name>(db, args)` per command plus an
+  `add_<name>(parser)` for its flags, wired in the `COMMANDS` dict. Adding a
+  command means adding those two functions and one dict entry, nothing else.
+  Commands do presentation only; the work lives in the module they import.
+* **`browse.py` is the server; the views are `browse_util` -> `browse_views`
+  -> `browse_review` -> `browse_dash` -> `browse_label`, in that dependency
+  order.** `browse.py` re-exports all of them, so every caller still says
+  `browse.<name>` - but a `monkeypatch.setattr` must name the owning module,
+  because a function resolves its helpers in its own globals.
+* `browse*.py` render HTML; they hold neither a stylesheet nor a script.
+  Pico.css is vendored in `pad/static/`, `app.css` beside it is our layer, and
+  `label.js` / `pair.js` / `cut.js` / `dupe.js` are the review pages'
+  behaviour - all six served by `browse.static()`, which is a membership test
+  over six names because everything else this server hands out is named by the
+  database. Colours go through the tokens at the top of `app.css`, never as
+  literals. **One theme, dark**, pinned by `head()` before the body paints:
+  Pico's own dark rules are `:root:not([data-theme=light])` behind a
+  `prefers-color-scheme` query, so an OS set to light served Pico's light
+  palette *under* our dark tokens, and set after the paint it is a white flash
+  on a tool used in the dark. The light half is deleted, not disabled.
+* **Nothing in the browse modules is reachable only by typing a url.** Every query
+  parameter a view branches on gets a control in its filter bar or a link that
+  arrives with it set; `?st=` and `?fam=` were live filters nothing in the app
+  could produce. `tests/test_browse_reachable.py` walks the source of every
+  `browse*.py` as one tree and is offline, so it costs nothing to keep passing
+  - a new parameter means a new `sel()`, `check()` or `scoped()` in the same
+  edit.
+* **Run `./restart-browse.sh` after changing a `browse*.py`.** The page's HTML
+  lives in the running process, so a reload in the browser re-serves the *old*
+  view and the change reads as one that did not work. `app.css`, `label.js` and
+  `pair.js` come off disk per request and need only a reload. It takes a second
+  and every stage the server touches is read-only.
+* **One document is one topic, and a long one is a directory.**
+  `docs/measured/` is three levels - the topic map, each topic's list of its
+  sections with a one-line claim apiece, and one file per measurement at
+  `<topic>/<id>-<slug>.md` - and `pipeline.md`, `redesign.md`,
+  `generation.md` and `model-research.md` have the same shape: the parent
+  file is the index, its parts are files beside it. Citations name the parent
+  and the section (`docs/measured/embedder.md § 14ee`), so the parent keeps
+  listing every id it owns. Same reason as the TODO split: a grep for an id
+  lands on a short file, and two of us can write up different measurements
+  without either losing the other's words.
+* **A probe whose number is quoted lives in `probes/`; everything else is
+  `scratchpad/`, which is untracked.** `docs/measured/` cites the script that
+  produced each figure, so those scripts are the evidence and cannot sit in a
+  directory that is one `rm -rf` from gone - nine of them had already been
+  committed from `scratchpad/` by accident, and one citation
+  (`scratchpad/pick2.py`) had already been lost. `docs/` is prose only.
+* Imports of torch/transformers/scipy stay **inside** the function that needs
+  them. `pad stats` must not pay 4 seconds to load torch.
+* **Facets are read through `image_facets`, never off `images` directly.**
+  `attrs` runs once per variant family (`groups.rep`) and the other members
+  inherit the colour-independent columns - `variants.SHARED` - through that
+  view. `images.style` means "what attrs computed for *this* image", and the
+  difference is the point: copying an answer into a member would make a re-run
+  untargetable and a family split silently wrong. `image_tags` is built on the
+  view, so downstream sees inherited facets for free.
+* `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
+  `ALTER TABLE` list below it, because `CREATE IF NOT EXISTS` never adds a
+  column to an existing table. **Editing that DDL means running `pad migrate`,
+  with the pipeline stopped.** `connect()` builds a *new* store but refuses a
+  stale one (`db.StaleSchema`) rather than migrating it: the DDL is a write and
+  the index builds are minutes of exclusive lock over 694k rows, so migrating
+  from `connect()` meant that editing this file killed whatever long pass was
+  running when the next process happened to start. It did, twice in one day.
+* **A column added by `ALTER TABLE` has no index, and `EXPLAIN QUERY PLAN` is
+  the three-minute check.** Every query on `images.variant_id` was written to
+  be correct and none of them to be fast, so `pad variants` spent **4h47m**
+  electing family representatives with a 694k-row scan apiece - 999ms against
+  0.4ms once the query went through a signature index that already existed
+  (docs/measured/duplicates.md § 13c). Run the plan over the queries a new column
+  introduces before the pass, not after it. The fix is usually a predicate,
+  not an index: an index is DDL, a migration, and minutes of exclusive lock.
+* **`ORDER BY` on a blob column materialises every blob, in our memory.**
+  `temp_store=MEMORY` is set in db.py, so SQLite's sorter is ours: `SELECT
+  image_id, embedding FROM emb_image ORDER BY image_id` built 14.5 GB of sorter
+  for a 7.3 GB matrix, and no profile of the Python side shows it. Order the
+  *ids* in one statement and read the blobs unordered in a second, placing each
+  row in the slot its id already claimed. The same shape as the rule above:
+  **the whole corpus is a memory budget now, not a constant.** `dupes.vectors`
+  is the one loader for a vector table and `dupes.chunk_sim` the one matmul -
+  both fp16, both with a CPU fallback - and a stage that writes its own instead
+  gets the ceiling the corpus passed two million images ago. `suspects._iso` had
+  both and was oom-killed 21 times in a day at `MemoryMax=64G`; through them it
+  peaks at 10.5 GB (docs/measured/bookkeeping.md § 14du).
+
+* **A slow stage is guilty until the scheduler is cleared, and the standalone
+  rate is how you clear it.** `embed-text` ran at 53.8 rows/s in the pipeline
+  and **147** in a six-chunk loop of the identical code with nothing around it;
+  the whole gap was `align`, parked below its `BATCH_FLOOR`, paying a 2.75s
+  pending probe ahead of every 1.74s chunk (docs/measured/bookkeeping.md § 10c). Run the
+  stage's own runner in a loop before profiling anything inside it - the answer
+  arrives in a minute and it is not always in the stage.
+
+## Taking the GPU
+
+**Stop the pipeline when you need the card; restart it when you are done.**
+Measuring a stage against the live corpus beats guessing at it, and a 4070 fits
+one model at a time - sharing it with a running `pad run` means an OOM, or a
+benchmark that measures contention.
+
+```bash
+systemctl --user stop pad-pipeline.scope   # ...work...
+./run-all.sh                               # both jobs, idempotent
+```
+
+**Run development jobs detached, with `./gpu-job.sh`.** A measurement pass or
+a training run started as a plain background child of the shell dies when the
+session is interrupted - the whole process group goes, and `nohup` does not
+help, because it only ignores SIGHUP. This cost three partial runs before it
+was diagnosed (no OOM, `oom_kill` 0: a group SIGKILL, which takes idle
+`sleep` watchers down alongside the GPU job, and that asymmetry is how to
+recognise it). `gpu-job.sh` wraps the job in `setsid` + `systemd-run --user
+--scope`, the same idiom and for the same reason as `run-all.sh`:
+
+```bash
+./gpu-job.sh finetune-build .venv/bin/python -m pad finetune --build
+tail -f logs/pad-job-finetune-build.log
+```
+
+Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
+is 5.5 minutes of text tower), so an interrupted one resumes.
+
+**A CPU bench does not need the card at all.** llama-swap's models are
+`taskset`ed to the 8 P-cores, so cores 8-19 are idle while the GPU is busy and
+`PAD_DEVICE=cpu` runs an embedder there: SigLIP2 measures 55.9 img/min on them,
+which is 9 minutes for `EVAL_N`, in parallel with a running pipeline
+(docs/measured/throughput.md § 14b). Scoring a challenger under a new name is therefore a
+scheduling non-event - do it before arguing about a model card.
+
+```bash
+taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 .venv/bin/python -m pad bench embed ...
+```
+
+`PAD_DEVICE` is read in two places - `embed.DEVICE` and `dupes.vectors` - and
+`dupes.vectors` also falls back to the CPU when the card is full rather than
+aborting, because it runs while the pipeline holds the GPU. Anything else that
+picks a device should do the same: a full 12GB is not a reason to kill a pass
+that CPU can finish, and it *was* one.
+
+`pad-scrape` is CPU and network only, so leave it up; `./stop-all.sh` takes
+both and is for a shutdown, not for development. llama-swap is a third holder
+of the card and unloads on its own idle timeout (`attrs.unload()` asks it to).
+Nothing is lost by stopping: every stage is resumable by construction, so a
+stop costs the in-flight chunk. Leaving the pipeline down afterwards is the
+only real mistake - check `./status.py` before you walk away.
+
+## Tests
+
+`env -u PYTHONPATH .venv/bin/python -m pytest`, and the `env -u` is not
+decoration: `/opt/ros/jazzy` is on this machine's `PYTHONPATH`, its `launch`
+pytest plugin is auto-loaded from there, and a bare `pytest` dies in
+`ModuleNotFoundError: No module named 'lark'` before collecting anything. It
+reads as the repo being broken and is not.
+
+Tests live only in `tests/` — modules carry no `demo()` self-checks
+any more, so there is one place to look and one command to run.
+
+Anything taking the `db` or `rows` fixture is auto-marked `store` and skips
+without a live corpus; `pytest -m 'not store'` is the offline suite. Prefer
+writing a test that builds its own images over one that needs the store.
+
+The offline suite must stay offline. Two tests in it grabbed the GPU through
+`dupes.vectors` and died of `CUDA error: out of memory` whenever a caption job
+was up - so the documented dev loop was unrunnable during normal operation,
+which is the one time you need it. Fixed in the function, not the tests. If a
+test needs a device, it goes through something that honours `PAD_DEVICE`.
+
+Before claiming a change works, run `pytest` and say what actually passed. If a
+test was already failing when you arrived, say that too rather than quietly
+adjusting it — `groups.demo()`'s gradient assertion had been stale for a while,
+and the right fix was to assert the defence that exists (`_weak` plus the
+embedding veto), not to retune the detector until an old line passed.
+
+## Things that look wrong and are not
+
+* `pixel_scale` in `features.py` is exact; `detect_scale` in `clean.py` is
+  tolerant. Two functions on purpose — tolerance applied to a lossless file
+  invents a grid that isn't there.
+* `NOT IN (SELECT ...)` rather than `NOT EXISTS` against the vec0 tables. The
+  correlated form asks the virtual table one question per image: 10.0s versus
+  0.57s for the same answer.
+* Every stage runner's first `ORDER BY` key is `dupes.last()`. On a caught-up
+  corpus it looks like a no-op; it is what keeps the 96,084 suspected
+  duplicates behind the originals (TODO entry 16), and as a WHERE it would
+  strand them pending forever. `tests/test_pipeline.py` fails if a runner
+  drops it.
+* `emb_image` is SigLIP2's table and the name predates the model registry.
+  Changing the `siglip2` repo silently invalidates 1.35M stored vectors —
+  benchmark a challenger under a new name instead.
+* The GPU stages all require `clean_path IS NOT NULL`. With the lanes running
+  concurrently, that dependency is what stops an image being embedded from the
+  JPEG-damaged original.

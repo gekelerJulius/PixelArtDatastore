@@ -1,157 +1,185 @@
-"""SQLite store. One file, sqlite-vec for embeddings."""
-import contextlib
+"""The connection to the store. Postgres since the redesign; see pad/pg.py.
+
+`pg.py` owns the schema and Alembic owns migrations, so nothing here builds
+DDL any more - `SCHEMA`, `ADDED_COLUMNS`, `StaleSchema` and `pad migrate` all
+went with the SQLite file (docs/redesign.md § 9).
+
+What stays is the seam every module already calls: `connect()` hands back an
+object with sqlite3's `execute`/`executemany`/`commit` surface and rows that
+answer to both `r["path"]` and `r[0]`. That is deliberate and it is not a
+pretence that Postgres is SQLite - the query *shapes* changed in this pass and
+had to be read one at a time. It is the mechanical half (placeholder style,
+row access) held still so the diff is only the half that carries meaning.
+"""
+import functools
 import os
-import sqlite3
+import time
 from pathlib import Path
 
-import sqlite_vec
+import psycopg
+import psycopg.rows
 
-# The store lives outside the project: 570k image files inside a PyCharm project
-# root make the IDE index them and fall over. Override with PAD_STORE.
+# The image files themselves are still a directory tree outside the project:
+# 570k files inside a PyCharm project root make the IDE index them and fall
+# over. Override with PAD_STORE.
 STORE = Path(os.environ.get("PAD_STORE") or "~/Datasets/PixelArtDatastore").expanduser()
+# The retired SQLite file. Nothing writes it; `pad etl` reads it and it is the
+# rollback until the window closes.
 DB_PATH = STORE / "library.db"
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS images (
-    id          INTEGER PRIMARY KEY,
-    path        TEXT UNIQUE NOT NULL,
-    sha256      TEXT NOT NULL,
-    source      TEXT,              -- 'local', 'pixilart', 'hf:<name>', ...
-    license     TEXT,
-    added_at    REAL NOT NULL,
 
-    -- deterministic features, extracted at ingest
-    width       INTEGER NOT NULL,
-    height      INTEGER NOT NULL,
-    pixel_scale INTEGER NOT NULL,  -- 1 = native, 8 = 8x-upscaled sprite
-    n_colors    INTEGER NOT NULL,
-    palette     TEXT NOT NULL,     -- json: top colours as hex
-    has_alpha   INTEGER NOT NULL,
-    alpha_ratio REAL NOT NULL,
-    format      TEXT NOT NULL,
-    bytes       INTEGER NOT NULL,
+class Row(tuple):
+    """A result row by position *and* by name, as `sqlite3.Row` was.
 
-    phash       INTEGER NOT NULL,  -- 64-bit, signed
-    dhash       INTEGER NOT NULL,
+    psycopg offers one or the other. Every caller here does both, often in the
+    same function (`for i, in db.execute(...)` beside `r["path"]`), so this is
+    cheaper than editing several hundred call sites to pick a side.
+    """
 
-    -- model-extracted, filled in later passes
-    style       TEXT,
-    perspective TEXT,
-    objects     TEXT,              -- json list
-    meta        TEXT,              -- json: whatever the source dataset supplied
-    group_id    INTEGER REFERENCES groups(id),
+    def __new__(cls, values, index):
+        r = super().__new__(cls, values)
+        r._i = index
+        return r
 
-    -- filled by the clean stage: the artwork as opposed to the file
-    clean_path  TEXT,
-    native_w    INTEGER,
-    native_h    INTEGER,
-    true_colors INTEGER,
-    true_palette TEXT,
-    was_lossy   INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_sha ON images(sha256);
-CREATE INDEX IF NOT EXISTS idx_dims ON images(width, height);
--- partial indexes over exactly the pipeline's pending sets. They cost nothing
--- to maintain (a row leaves the index when the stage fills its column in) and
--- they shrink towards empty as the backlog clears, so "is there work left"
--- stops being a 400k-row scan and becomes a lookup on a near-empty index.
-CREATE INDEX IF NOT EXISTS idx_unclean ON images(id) WHERE clean_path IS NULL;
-CREATE INDEX IF NOT EXISTS idx_unfaceted ON images(id) WHERE style IS NULL;
+    def __getitem__(self, k):
+        return tuple.__getitem__(self, self._i[k] if isinstance(k, str) else k)
 
--- one row per (image, captioner): the ensemble keeps every opinion
-CREATE TABLE IF NOT EXISTS captions (
-    image_id  INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
-    model     TEXT NOT NULL,
-    text      TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    PRIMARY KEY (image_id, model)
-);
--- the primary key is (image_id, model), so "which images has model X seen"
--- had no index to use and scanned every caption in the table
-CREATE INDEX IF NOT EXISTS idx_cap_model ON captions(model, image_id);
+    def keys(self):
+        return list(self._i)
 
-CREATE TABLE IF NOT EXISTS groups (
-    id   INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,        -- 'animation' | 'sheet' | 'variant'
-    size INTEGER NOT NULL
-);
+    def get(self, k, default=None):
+        return self[k] if k in self._i else default
 
--- images that were filtered out before any processing. Not a tombstone: the
--- file is still on disk and the row holds everything needed to put it back, so
--- a rule that turns out to be too aggressive is reversible.
-CREATE TABLE IF NOT EXISTS rejects (
-    path    TEXT PRIMARY KEY,
-    sha256  TEXT,
-    source  TEXT,
-    reason  TEXT NOT NULL,
-    meta    TEXT,
-    at      REAL NOT NULL
-);
-
--- per-image colour/structure statistics, for outlier review. One nullable row
--- per image: a row with NULLs means "measured and failed", so it is not retried.
-CREATE TABLE IF NOT EXISTS stats (
-    image_id     INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
-    brightness   REAL, contrast REAL, luma_range REAL,
-    sat_mean     REAL, sat_std REAL,
-    cast_rg      REAL, cast_yb REAL, colorfulness REAL, hue_conc REAL,
-    edge_density REAL, entropy REAL, dom_share REAL,
-    emb_iso      REAL,   -- filled by `pad outliers --iso`, corpus-wide
-    cap_iso      REAL,
-    notpix       REAL    -- filled by `pad notpix`: >0 looks unlike pixel art
-);
-
-CREATE TABLE IF NOT EXISTS dupes (
-    a INTEGER NOT NULL, b INTEGER NOT NULL,
-    method TEXT NOT NULL,   -- 'sha256' | 'phash' | 'clip' | 'text'
-    score REAL NOT NULL,
-    PRIMARY KEY (a, b, method)
-);
-"""
+    def __contains__(self, k):
+        return k in self._i if isinstance(k, str) else tuple.__contains__(self, k)
 
 
-_schema_done = set()
+def _row_factory(cursor):
+    index = {d.name: n for n, d in enumerate(cursor.description or ())}
+    return lambda values: Row(values, index)
 
 
-def connect(path=DB_PATH):
-    db = sqlite3.connect(path)
-    db.enable_load_extension(True)
-    sqlite_vec.load(db)
-    db.enable_load_extension(False)
-    db.row_factory = sqlite3.Row
-    # the pipeline runs in the background while other commands read and write:
-    # WAL lets a writer and readers coexist, and the timeout makes a competing
-    # writer wait its turn instead of failing outright
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA busy_timeout=60000")
-    # NORMAL, not FULL: in WAL that drops the fsync from every commit to the
-    # checkpoints only. Every stage here commits per row or per chunk on purpose
-    # (short transactions, so the scraper is never locked out), which made the
-    # fsync the single largest cost in the cheap stages. The failure it admits
-    # is losing the last few commits on a power cut, and every stage is already
-    # resumable by construction — it recomputes them.
-    db.execute("PRAGMA synchronous=NORMAL")
-    db.execute("PRAGMA cache_size=-131072")   # 128 MB page cache, not 2 MB
-    db.execute("PRAGMA temp_store=MEMORY")    # the NOT IN sets are built here
-    # 20 CREATE-IF-NOT-EXISTS statements per connection is real cost when the
-    # viewer opens one per query. The schema cannot change under a live process.
-    # ...but every ":memory:" connection is its own empty database, so caching
-    # on that name hands the second one a db with no tables in it.
-    if path == ":memory:" or path not in _schema_done:
-        db.executescript(SCHEMA)
-        # CREATE IF NOT EXISTS never adds a column to a table that already
-        # exists, so columns added after a store was built need this. One line
-        # per column, forever; it is cheaper than a migration framework.
-        for col in ("notpix REAL",):
-            with contextlib.suppress(sqlite3.OperationalError):
-                db.execute(f"ALTER TABLE stats ADD COLUMN {col}")
-        _schema_done.add(path)
-    return db
+@functools.lru_cache(maxsize=4096)
+def _sql(query, has_params):
+    """sqlite's `?` to psycopg's `%s`, and `%` doubled when it would be read.
+
+    psycopg only interpolates when parameters are passed, so a bare `LIKE
+    '%x'` is safe and one carrying a parameter beside it is not - which is a
+    real query here (`variants.recoloured_rejects`).
+
+    A `?` inside a string literal is left alone. There *are* two - the label a
+    row with no source carries in `browse_label.AXES` and in `bench.py` - and
+    rewriting them produced a query with five placeholders and one parameter,
+    which is a failure a long way from its cause. The `%` doubling above is
+    deliberately not scoped this way: psycopg reads a `%` inside a literal too.
+    """
+    if has_params:
+        query = query.replace("%", "%%")
+    out, lit = [], False
+    for ch in query:
+        if ch == "'":
+            lit = not lit
+        out.append("%s" if ch == "?" and not lit else ch)
+    return "".join(out)
 
 
-def vec_table(db, name, dim):
-    """Embedding tables are created on demand — dim depends on the model."""
-    db.execute(
-        f"CREATE VIRTUAL TABLE IF NOT EXISTS {name} USING vec0("
-        f"image_id INTEGER PRIMARY KEY, embedding FLOAT[{dim}])"
-    )
+class Conn:
+    """sqlite3.Connection's surface over a psycopg connection."""
+
+    def __init__(self, pg):
+        self.pg = pg
+
+    def execute(self, query, params=()):
+        return self.pg.execute(_sql(query, bool(params)), params or None)
+
+    def executemany(self, query, seq):
+        seq = list(seq)
+        cur = self.pg.cursor()
+        if seq:
+            cur.executemany(_sql(query, True), seq)
+        return cur
+
+    def cursor(self, name=None):
+        # A name makes it a server-side cursor, which is the only way to read a
+        # table larger than memory: psycopg buffers the whole result set
+        # otherwise, and `dupes.vectors` reads 15 GB of halfvec.
+        return self.pg.cursor(name) if name else self.pg.cursor()
+
+    def commit(self):
+        self.pg.commit()
+
+    def rollback(self):
+        self.pg.rollback()
+
+    def close(self):
+        self.pg.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *e):
+        self.close()
+
+
+def connect(url=None, **_):
+    """One connection to the store. `url` overrides PAD_PG, as `path` did."""
+    from pgvector.psycopg import register_vector
+
+    from . import pg
+    conn = psycopg.connect(url or _dsn(pg.URL), row_factory=_row_factory,
+                           autocommit=False)
+    # so a `halfvec` comes back as a numpy array and a numpy array can be
+    # passed as one. Per connection, because the adapters are per connection.
+    register_vector(conn)
+    # pgvector's default ef_search of 40 does not answer the question /similar
+    # asks. On 6.6M rows it is recall@16 **0.9513** against exact, and a query
+    # built from an image's own stored vector does not return that image -
+    # the exact nearest neighbour, at distance 0. 400 is **0.9912**, which
+    # clears docs/redesign.md's 0.98 gate, at 16.7ms p50 and 55.6ms p95
+    # against its 100ms; 800 buys no recall at all and doubles the latency
+    # (probes/hnsw_recall.py, 50 queries, 2026-09-19).
+    conn.execute("SET hnsw.ef_search = 400")
+    # psycopg prepares a statement on its 5th run, and Postgres then swaps in
+    # a generic plan that cannot see the parameters. On skewed columns that is
+    # ruinous: `retire_family`'s candidate query went 0.7ms -> 1,383ms for a
+    # 1200x1200 image, because the generic plan scans every image of that size
+    # instead of the id's two edges - a 344k-row retire at ~100/min. Planning
+    # each run costs well under a millisecond.
+    conn.execute("SET plan_cache_mode = force_custom_plan")
+    # ...and commit it, or the connection is `idle in transaction` from the
+    # moment it opens. A session-level SET survives the commit, and nothing
+    # here wants a transaction yet - but `pad browse` holds one connection for
+    # the life of the process, so it held an open snapshot for five hours,
+    # which pins autovacuum and makes every CREATE INDEX CONCURRENTLY wait
+    # forever (revision 0003 hit exactly that).
+    conn.commit()
+    return Conn(conn)
+
+
+def _dsn(url):
+    """SQLAlchemy's `postgresql+psycopg://...` is not libpq's. Strip the driver."""
+    return url.replace("postgresql+psycopg://", "postgresql://")
+
+
+def commit_retry(db, write, tries=12):
+    """Run one write and commit it, retried on a serialisation failure.
+
+    Under SQLite this absorbed the whole-file lock a migration took, and a
+    12h caption pass died twice in one day without it. Postgres has neither
+    that lock nor that migration, but it has deadlocks between concurrent
+    lanes updating the same rows, which abort one side with the same shape of
+    error and the same right answer: sleep and redo the batch. Every stage is
+    resumable, so this is not correctness - it is not losing hours of work.
+    """
+    for attempt in range(tries):
+        try:
+            out = write()
+            db.commit()
+            return out
+        except (psycopg.errors.DeadlockDetected,
+                psycopg.errors.SerializationFailure,
+                psycopg.OperationalError):
+            if attempt == tries - 1:
+                raise
+            db.rollback()
+            time.sleep(min(2 ** attempt, 60))
