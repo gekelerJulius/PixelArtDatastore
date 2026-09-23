@@ -75,18 +75,24 @@ def pixel_scale(a: np.ndarray) -> int:
     A 32x32 sprite saved at 512x512 returns 16. Native art returns 1.
     """
     h, w = a.shape[:2]
-    for k in _divisors(gcd(w, h)):
+    g = gcd(w, h)
+    if g == 1:
+        return 1
+    # A block is constant iff every pixel equals its left and its upper
+    # neighbour inside it, so "is a k-upscale" is: every column not on a
+    # multiple of k repeats the one before it, and the same for rows. Both
+    # masks are one pass over the image and then every k is a lookup. It was
+    # a whole-image block compare per candidate k that passed an 8k-crop probe
+    # - 18.2s of 345 over clean+measure+sign on 250 pending rows, most of it
+    # on images whose transparent top-left corner passes any probe.
+    col = np.ones(w, bool)
+    row = np.ones(h, bool)
+    col[1:] = (a[:, 1:] == a[:, :-1]).all(axis=(0, 2) if a.ndim == 3 else 0)
+    row[1:] = (a[1:] == a[:-1]).all(axis=(1, 2) if a.ndim == 3 else 1)
+    for k in _divisors(g):
         if k == 1:
             return 1
-        # a wrong k is nearly always contradicted within the first few blocks,
-        # so try a small k-aligned crop before comparing the whole image
-        probe = (min(h, 8 * k), min(w, 8 * k))
-        for hh, ww in dict.fromkeys([probe, (h, w)]):
-            blocks = a[:hh, :ww].reshape(hh // k, k, ww // k, k, -1)
-            # every pixel in a block must equal the block's top-left pixel
-            if not (blocks == blocks[:, :1, :, :1]).all():
-                break
-        else:
+        if col.reshape(-1, k)[:, 1:].all() and row.reshape(-1, k)[:, 1:].all():
             return k
     return 1
 
@@ -122,7 +128,15 @@ def small(im: Image.Image, cap: int) -> np.ndarray:
 
 
 def _as_uint32(a: np.ndarray) -> np.ndarray:
-    """RGBA pixels -> one uint32 each, so np.unique stays fast on big images."""
+    """RGBA pixels -> one uint32 each (R in the top byte), so np.unique stays
+    fast on big images.
+
+    A big-endian view of the four bytes, not the integer `dot` it was: the same
+    values, but the dot was 24.7s of 345 over clean+measure+sign on 250 pending
+    rows - an integer matmul per pixel for what is a reinterpretation.
+    """
+    if a.dtype == np.uint8 and a.shape[-1] == 4:
+        return np.ascontiguousarray(a).view(">u4")[..., 0].astype(np.uint32)
     return a.astype(np.uint32).dot(np.array([1 << 24, 1 << 16, 1 << 8, 1], np.uint32))
 
 

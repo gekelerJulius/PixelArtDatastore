@@ -341,13 +341,17 @@ def test_every_runner_works_suspected_duplicates_last():
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
                dupes_mod.arrive, suspects.tiers)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
-               if "dupes.last(" not in (src := inspect.getsource(f))
-               and not (f.__module__ == "pad.dupes" and "{last()}" in src)]
+               if not any(k in (src := inspect.getsource(f))
+                          for k in ("dupes.last(", "dupes.first("))
+               and not (f.__module__ == "pad.dupes"
+                        and ("{last()}" in src or "first(" in src))]
     assert not missing, missing
     # ...and it is still SQL once interpolated into the stage queries it orders
     d = scratch()
     from pad import dupes
     d.execute(f"SELECT id FROM images i ORDER BY {dupes.last()}").fetchall()
+    for limit in (None, 5):
+        d.execute(dupes.first("SELECT id FROM images i", "true", limit)).fetchall()
 
 
 def test_the_gate_lets_through_only_what_passes_all_three_checks():

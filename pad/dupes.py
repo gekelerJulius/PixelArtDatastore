@@ -452,6 +452,33 @@ def last(id_="i.id"):
             "        AND v.kind IN ('frame', 'different')))")
 
 
+def first(select, where, limit=None, order="i.id", group="", id_="i.id"):
+    """`{select} WHERE {where}{group} ORDER BY last(), {order} LIMIT n`, as a
+    statement that does not read every pending row to answer it.
+
+    The plain form made Postgres hash all ~2M suspect edges and sort the whole
+    pending set to return 2048 rows: 1.2-3.1s a select on an idle store and
+    8.5s under the pipeline, once per chunk per stage (2026-09-23). As two
+    LIMITed halves - originals, then suspects - `UNION ALL` runs the second
+    only when the first comes up short, and `(SELECT ...)` around `last()` is
+    what keeps the planner from hoisting it back into that hash: a scalar
+    subquery is a per-row index probe. sign 2,855ms -> 92, clean 1,978 -> 34,
+    split 3,122 -> 97, arrival 1,172 -> 11, suspects 1,182 -> 6.
+
+    `group` is a GROUP BY/HAVING tail, placed after the WHERE the probe joins.
+    """
+    tail = f", {order}" if order else ""
+    if not limit:
+        return f"{select} WHERE ({where}){group} ORDER BY {last(id_)}{tail}"
+    o = f" ORDER BY {order}" if order else ""
+
+    def half(neg):
+        return (f"({select} WHERE ({where}) AND {'NOT ' if neg else ''}"
+                f"(SELECT {last(id_)}){group}{o} LIMIT {int(limit)})")
+    return (f"SELECT * FROM ({half(True)} UNION ALL {half(False)}) _first"
+            f" LIMIT {int(limit)}")
+
+
 def rescore(db, table="emb_image", batch=200_000, progress=None):
     """Today's cosine on every edge whose two sides are in the corpus and
     embedded. Returns how many were scored.
@@ -589,7 +616,40 @@ def dedupe(db, apply=False, where="true", progress=None):
 
 # a server-side cursor's name is unique per session, and two loads in one
 # process is normal (dupes then outliers).
-_CUR = itertools.count()
+
+
+# Binary COPY rather than a cursor over `halfvec` values: psycopg decodes each
+# one on its own, 3,003 rows/s, and `suspects._iso` loads the whole corpus on
+# every pipeline start - 24-30 minutes a restart with the vec lane, and so the
+# captioners' gate, waiting on it. A binary row here is fixed-width, so a
+# buffer of them is one `np.frombuffer`: 131,618 rows/s on the same 150k-row
+# sample, identical ids and values (2026-09-23). The layout is COPY's own
+# (per row: an int16 field count, then int32 length + value per field) and
+# pgvector's halfvec_send (int16 dim, int16 unused, dim big-endian halves).
+_ID = np.dtype([("nf", ">i2"), ("l1", ">i4"), ("id", ">i8")])
+
+
+def _row(dim):
+    return np.dtype([("nf", ">i2"), ("l1", ">i4"), ("id", ">i8"), ("l2", ">i4"),
+                     ("dim", ">i2"), ("un", ">i2"), ("v", ">f2", (dim,))])
+
+
+def _copy(db, sql, dtype):
+    """Yield the rows of `sql` as structured arrays of `dtype`, a buffer at a time."""
+    buf, head = bytearray(), 19     # the COPY BINARY signature, flags, extension
+    with db.pg.cursor().copy(f"COPY ({sql}) TO STDOUT (FORMAT BINARY)") as cp:
+        for data in cp:
+            buf += data
+            if head:
+                if len(buf) < head:
+                    continue
+                del buf[:head]
+                head = 0
+            k = len(buf) // dtype.itemsize * dtype.itemsize
+            if k:
+                yield np.frombuffer(bytes(buf[:k]), dtype)
+                del buf[:k]
+    assert bytes(buf) == b"\xff\xff", "COPY BINARY: rows were not fixed-width"
 
 
 def vectors(db, table="emb_image", device=None, where=None):
@@ -625,24 +685,22 @@ def vectors(db, table="emb_image", device=None, where=None):
     filt = " WHERE " + " AND ".join(
         ["image_id IN (SELECT id FROM images WHERE state = 'live')"]
         + ([where] if where else []))
-    order = {i: j for j, i in enumerate(
-        i for i, in db.execute(
-            f"SELECT image_id FROM {table}{filt} ORDER BY image_id"))}
-    n = len(order)
+    ids = np.concatenate([np.empty(0, np.int64)] + [
+        a["id"].astype(np.int64) for a in _copy(
+            db, f"SELECT image_id FROM {table}{filt} ORDER BY image_id", _ID)])
+    n = len(ids)
     if not n:
-        return np.empty(0, np.int64), None
-    ids = np.fromiter(order, np.int64, n)
+        return ids, None
     dim = db.execute(f"SELECT vector_dims(v) FROM {table} LIMIT 1").fetchone()[0]
     # zeros, not empty: a row retired between the two scans leaves its slot
     # unwritten, and a zero vector is cosine 0 to everything - a non-neighbour -
     # where uninitialised memory is a wrong emb_iso for whoever it lands beside.
     v = np.zeros((n, dim), np.float16)
-    cur = db.cursor(f"vectors_{next(_CUR)}")
-    cur.itersize = 50_000
-    for i, e in cur.execute(f"SELECT image_id, v FROM {table}{filt}"):
-        j = order.get(i)
-        if j is not None:          # arrived after the id scan; this is a snapshot
-            v[j] = e.to_numpy()
+    for a in _copy(db, f"SELECT image_id, v FROM {table}{filt}", _row(dim)):
+        got = a["id"].astype(np.int64)
+        j = np.minimum(np.searchsorted(ids, got), n - 1)
+        hit = ids[j] == got        # arrived after the id scan; this is a snapshot
+        v[j[hit]] = a["v"][hit]
     v = torch.from_numpy(v)
     # PAD_DEVICE, and a fallback, for the same reason embed.DEVICE exists: this
     # runs while the pipeline holds the card, and a full 12GB is not a reason to
@@ -762,9 +820,8 @@ def arrive(db, limit=None, threshold=8, k=32):
 
     from . import pg
 
-    ids = [r[0] for r in db.execute(
-        f"SELECT id FROM images i WHERE {pg.pending('arrival')}"
-        f" ORDER BY {last()}" + (f" LIMIT {int(limit)}" if limit else ""))]
+    ids = [r[0] for r in db.execute(first(
+        "SELECT id FROM images i", pg.pending("arrival"), limit))]
     if not ids:
         return 0
     # interpolated, not a parameter: `where` is a SQL fragment `dedupe` splices

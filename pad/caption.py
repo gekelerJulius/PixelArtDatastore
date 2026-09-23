@@ -530,11 +530,11 @@ def run(db, backend, limit=None, where="true", order="i.id",
         pend = (" AND NOT EXISTS (SELECT 1 FROM captions c"
                 " WHERE c.image_id = i.id AND c.model = ? AND c.created_at >= ?)")
         args = (backend, _at(redo))
-    rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
-        + pend + f" ORDER BY {dupes.last()}, {order}"
-        + (f" LIMIT {int(limit)}" if limit else ""), args
-    ).fetchall()
+    # the halves repeat `pend`'s placeholders, so its args go in twice
+    rows = db.execute(dupes.first(
+        "SELECT id, COALESCE(clean_path, path) path FROM images i",
+        f"({where})" + pend, limit, order=order),
+        args * 2 if limit else args).fetchall()
     if not rows:
         return          # nothing pending: don't pay for loading the model to
                         # find that out. `pad bench` re-runs every captioner

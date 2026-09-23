@@ -149,8 +149,9 @@ def test_pool_run(tmp):
                   " VALUES (?,?,'dhash',0.999,now())", [(1, 2), (5, 99)])
     assert list(clean.run(d, where="id < 5", root=os.path.join(tmp, "derived"),
                           redo=True))
-    assert d.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL")\
-            .fetchone()[0] == 4, "a redo must drop the signatures it invalidates"
+    # ...and signs them again from the new pixels in the same pass (_derive)
+    assert d.execute("SELECT count(*) FROM images WHERE id < 5 AND shape_sha = 'x'")\
+            .fetchone()[0] == 0, "a redo must drop the signatures it invalidates"
     assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=1").fetchone()[0] is None, \
         "a redo must un-score the pairs whose vector it just dropped"
     assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=5").fetchone()[0] == 0.999
@@ -217,3 +218,43 @@ def test_a_still_animation_stays_a_still(tmp_path):
     p = tmp_path / "still.gif"
     f.save(p, save_all=True, append_images=[f] * 5, loop=0)
     assert "grid" not in clean.restore(str(p))[1]
+
+
+def test_clean_measures_signs_and_judges_the_grid_it_wrote(tmp):
+    """The columns `clean` fills from the pixels in hand are the ones the three
+    stages it saves would have computed by decoding the file it wrote."""
+    from PIL import Image as I
+    from pad import groups, pixels, variants
+    d = scratch()
+    vec_table(d, "emb_image", 4)
+    rng = np.random.default_rng(1)
+    base = rng.integers(0, 6, (40, 40, 1)) * np.array([[[40, 20, 10]]])
+    for i in range(4):
+        p = os.path.join(tmp, f"{i}.png")
+        im = I.fromarray(base.astype(np.uint8))
+        # one upscaled (a derived file is written), one left alone (noop), one
+        # recoloured copy of it (a family), one lossy
+        if i == 0:
+            im = im.resize((160, 160), I.NEAREST)
+        if i == 2:
+            im = I.fromarray(255 - np.asarray(im))
+        if i == 3:
+            p = p[:-3] + "jpg"
+            im.resize((160, 160), I.NEAREST).save(p, quality=90)
+        else:
+            im.save(p)
+        add(d, p, id=i + 1)
+    d.commit()
+    list(clean.run(d, root=os.path.join(tmp, "derived")))
+    for r in d.execute("SELECT id, clean_path, pix_sha, shape_sha, sheet,"
+                       " measured_at FROM images").fetchall():
+        assert r["measured_at"] is not None and r["sheet"] is not None, r
+        assert (r["pix_sha"], r["shape_sha"]) == variants.signature(r["clean_path"])[:2]
+        got = d.execute(f"SELECT {', '.join(pixels.COLS)} FROM image_stats"
+                        " WHERE image_id=?", (r["id"],)).fetchone()
+        want = pixels._job((r["id"], r["clean_path"]))[1:-1]
+        assert np.allclose(got, want), (r["id"], got, want)
+        a = np.asarray(I.open(r["clean_path"]).convert("RGBA"))
+        assert groups.geometry(a) == r["sheet"]
+    assert d.execute("SELECT count(*) FROM membership").fetchone()[0] == 2, \
+        "the recolour pair must be attached as `sign` would"

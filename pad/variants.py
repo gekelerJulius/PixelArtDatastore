@@ -48,7 +48,7 @@ from PIL import Image
 
 from . import dupes, pg
 from .db import commit_retry
-from .util import tmap
+from .util import imap, tmap
 
 # how many images one pass holds before committing. The signatures are 64 bytes
 # a row, so this is about the transaction, not about memory: four writers share
@@ -63,8 +63,13 @@ def signature(path):
     a palette bijection, i.e. a copy or a recolour.
     """
     with Image.open(path) as im:
-        a = np.asarray(im.convert("RGBA"))
-    flat = a.reshape(-1, 4).view(np.uint32).ravel()
+        return signature_of(np.asarray(im.convert("RGBA")))
+
+
+def signature_of(a):
+    """`signature` of an RGBA uint8 array already in memory - `clean` signs the
+    pixels it just wrote rather than decoding them again (clean.run)."""
+    flat = np.ascontiguousarray(a).reshape(-1, 4).view(np.uint32).ravel()
     vals, first, inv = np.unique(flat, return_index=True, return_inverse=True)
     rank = np.empty(len(vals), np.uint32)
     rank[np.argsort(first)] = np.arange(len(vals), dtype=np.uint32)
@@ -111,19 +116,12 @@ def fill(db, limit=None, progress=None):
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
-    sql = (PENDING + f" ORDER BY {dupes.last()}"
-           + (f" LIMIT {int(limit)}" if limit else ""))
-    rows = db.execute(sql).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id, coalesce(clean_path, path) FROM images i",
+        pg.pending("sign"), limit)).fetchall()
     done, signed = 0, []
     buf = []
-
-    def one(r):
-        try:
-            return r[0], signature(r[1])
-        except Exception:
-            return r[0], ("", "", 0)
-
-    for id_, (pix, shape, n) in tmap(one, rows, workers=6):
+    for id_, (pix, shape, n) in imap(_sign_one, [tuple(r) for r in rows], chunksize=16):
         buf.append((pix, shape, id_))
         signed.append(id_)
         if len(buf) >= CHUNK:
@@ -135,6 +133,17 @@ def fill(db, limit=None, progress=None):
     if progress:
         progress(done)
     return signed
+
+
+def _sign_one(r):
+    """Pool worker for `fill`. The shared process pool, not the six threads
+    this used to run on: they were in the pipeline parent, behind the GIL of
+    three other lanes, and signed 16 rows/s against a 2.1M backlog
+    (2026-09-23)."""
+    try:
+        return r[0], signature(r[1])
+    except Exception:
+        return r[0], ("", "", 0)
 
 
 def _flush(db, buf):

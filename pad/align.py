@@ -120,13 +120,10 @@ def pending(db, limit=None, redo=False, where="true"):
     """Images with an image vector and a source nothing has scored yet."""
     from . import pg
 
-    return db.execute(
-        f"SELECT id FROM images i WHERE ({where}) AND "
+    return db.execute(dupes.first(
+        "SELECT id FROM images i", f"({where}) AND "
         + (pg.pending("align") if not redo
-           else f"{pg.LIVE} AND embedded_at IS NOT NULL")
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+           else f"{pg.LIVE} AND embedded_at IS NOT NULL"), limit)).fetchall()
 
 
 def sources(db, ids):

@@ -338,10 +338,8 @@ def run(db, limit=None):
     done = models()
     if not done:
         return
-    rows = db.execute(
-        f"SELECT id FROM images i WHERE {pg.pending('medium')}"
-        f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id FROM images i", pg.pending("medium"), limit)).fetchall()
     for d, t, *_ in score(db, load(done[-1]), done[-1], [r[0] for r in rows]):
         yield d, t
 

@@ -41,12 +41,12 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is **689,529**
-live images (2026-09-14; `./status.py` has today's, and it halved when v31's
-reject tier was retired - an older count in a comment is the corpus a rate was
-measured on) on one 4070, so a stage's
-per-image cost decides whether it can run at all: 0.145s/image is 50 hours,
-4.65s/image is 66 days. Before adding or
+**Throughput is a requirement, not a nice-to-have.** The corpus is **6,560,155**
+live images (2026-09-23; `./status.py` has today's - it halved when v31's
+reject tier was retired and has grown ninefold since, so an older count in a
+comment is the corpus a rate was measured on) on one 4070, so a stage's
+per-image cost decides whether it can run at all: 0.145s/image is 11 days,
+4.65s/image is a year. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
 let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already

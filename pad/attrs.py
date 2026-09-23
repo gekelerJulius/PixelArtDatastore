@@ -509,14 +509,11 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
     """
     from . import pg
 
-    rows = db.execute(
-        "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id"
-        f" WHERE ({where}) AND "
+    rows = db.execute(dupes.first(
+        "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id",
+        f"({where}) AND "
         + (pg.pending("artist-focus") if not redo
-           else f"{pg.LIVE} AND i.has_meta")
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+           else f"{pg.LIVE} AND i.has_meta"), limit)).fetchall()
     groups = {}
     for row in rows:
         groups.setdefault(raw_text(row["meta"]), []).append(row["id"])
@@ -649,11 +646,11 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
     """
     from . import pg
 
-    rows = db.execute(
+    rows = db.execute(dupes.first(
         "SELECT i.id, i.width, i.height, i.n_colors, i.pixel_scale,"
         " i.human_medium, s.palette, s.meta, s.artist_text"
-        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
-        f" WHERE ({where}) AND "
+        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id",
+        f"({where}) AND "
         # pending is the stage's own stamp. It was "no merged caption" - not
         # "no style", which would have left every row immortal once the facet
         # half was paused, the one thing a stage here must never be.
@@ -663,11 +660,8 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
         # of a variant family inherits its facets through `image_facets`
         # rather than paying 0.96s for the same answer. --redo still reaches
         # them, because re-running deliberately is not the same as pending.
-        + ("" if redo else " AND " + variants.not_inherited())
-        + f" ORDER BY {dupes.last()}"
-        + (f", {order}" if order else "")
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+        + ("" if redo else " AND " + variants.not_inherited()),
+        limit, order=order or "i.id")).fetchall()
     # every prompt is built here, on this thread, because the connection
     # belongs to it; only the http call is handed to the pool.
     prompts = [build_prompt(db, row, blind, FIELDS_CAPTION) for row in rows]

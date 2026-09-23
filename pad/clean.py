@@ -57,6 +57,67 @@ def _blocks(a, k):
             .reshape(h // k, w // k, k * k, a.shape[2])
 
 
+# A candidate k is first judged on a sample of this many of its content blocks,
+# and rejected there if the sample fails FLAT_Q by more than SAMPLE_Z standard
+# errors. Only a k the sample cannot rule out pays the whole-image median. It
+# was one float32 block median of the whole image per divisor of gcd(w, h):
+# 2.6s a lossy image and 77.6s of 345 over 250 pending rows, nearly all of it
+# spent proving that k=63, 56, 48 ... were not the grid of a phone photo. A
+# rejection the full test would have accepted needs the sample to sit 3 SE
+# above a rate that passes, p < 0.0014 per k, and costs a smaller k rather
+# than a wrong one - that k's own test still has to pass.
+SAMPLE_BLOCKS = 512
+SAMPLE_Z = 3.0
+
+
+def _block_dev(blocks, tol):
+    """Blocks (n, k, k, 4) uint8 -> the fraction whose mean deviation from
+    their own median is over `tol`, and the medians."""
+    b = blocks.reshape(len(blocks), -1, blocks.shape[-1]).astype(np.float32)
+    med = np.median(b, axis=1, keepdims=True)
+    return (np.abs(b - med).mean(axis=(1, 2)) > tol), med[:, 0]
+
+
+def _detect(a, tol=FLAT_TOL):
+    """(k, the k x k block medians of `a`, or None at k=1). See detect_scale.
+
+    The medians are the downscaled image: `downscale` computed exactly this
+    array again, a second whole-image median, on the k just found.
+    """
+    h, w = a.shape[:2]
+    g = gcd(w, h)
+    # tol, not equality: on a JPEG the flat background is not one colour any
+    # more, and an exact test would call every block content and restore the
+    # canvas-wide quantile this replaces.
+    vals, counts = np.unique(features._as_uint32(a.reshape(-1, 4)), return_counts=True)
+    top = int(vals[counts.argmax()])
+    bg = np.array([top >> 24, (top >> 16) & 255, (top >> 8) & 255, top & 255], np.int16)
+    content = np.abs(a.astype(np.int16) - bg).max(-1) > tol
+    rng = np.random.default_rng(0)
+    for k in range(min(g, MAX_SCALE), 1, -1):
+        if g % k:
+            continue
+        grid = a.reshape(h // k, k, w // k, k, a.shape[2])
+        c = content.reshape(h // k, k, w // k, k).any((1, 3))
+        # an all-background image has no evidence for any grid, so it keeps its
+        # own resolution rather than being handed the largest k that divides it
+        by, bx = np.nonzero(c)
+        if not len(by):
+            continue
+        if len(by) > SAMPLE_BLOCKS:
+            pick = rng.choice(len(by), SAMPLE_BLOCKS, replace=False)
+            bad, _ = _block_dev(grid[by[pick], :, bx[pick]], tol)
+            q = 1 - FLAT_Q
+            if bad.mean() > q + SAMPLE_Z * (q * (1 - q) / SAMPLE_BLOCKS) ** 0.5:
+                continue
+        # the exact test, over every content block - and the full median, which
+        # is the downscale if it passes
+        bad, med = _block_dev(grid.transpose(0, 2, 1, 3, 4).reshape(-1, k, k, a.shape[2]), tol)
+        if bad.reshape(c.shape)[c].mean() <= 1 - FLAT_Q:
+            return k, med.reshape(h // k, w // k, a.shape[2])
+    return 1, None
+
+
 def detect_scale(a, tol=FLAT_TOL):
     """Largest k where the *content* is (approximately) constant on k x k blocks.
 
@@ -70,30 +131,7 @@ def detect_scale(a, tol=FLAT_TOL):
     out of the block median as three dark squares. 206,508 rows - 20% of the
     corpus - were downscaled below their own pixel grid this way.
     """
-    h, w = a.shape[:2]
-    g = gcd(w, h)
-    f = None
-    # tol, not equality: on a JPEG the flat background is not one colour any
-    # more, and an exact test would call every block content and restore the
-    # canvas-wide quantile this replaces.
-    vals, counts = np.unique(features._as_uint32(a.reshape(-1, 4)), return_counts=True)
-    top = int(vals[counts.argmax()])
-    bg = np.array([top >> 24, (top >> 16) & 255, (top >> 8) & 255, top & 255], np.int16)
-    content = np.abs(a.astype(np.int16) - bg).max(-1) > tol
-    for k in range(min(g, MAX_SCALE), 1, -1):
-        if g % k:
-            continue
-        if f is None:                 # one copy for the whole search, not one per k
-            f = a.astype(np.float32)
-        b = _blocks(f, k)
-        med = np.median(b, axis=2, keepdims=True)
-        dev = np.abs(b - med).mean(axis=(2, 3))
-        c = content.reshape(h // k, k, w // k, k).any((1, 3))
-        # an all-background image has no evidence for any grid, so it keeps its
-        # own resolution rather than being handed the largest k that divides it
-        if c.any() and (dev[c] > tol).mean() <= 1 - FLAT_Q:
-            return k
-    return 1
+    return _detect(a, tol)[0]
 
 
 def downscale(a, k):
@@ -139,22 +177,34 @@ def recover_palette(a, merge_dist, max_colors=MAX_PALETTE):
     return pal[:n]
 
 
-def _assign(flat, palette):
+def _colours(a):
+    """(distinct RGBA colours as float32, each pixel's index into them)."""
+    vals, inv = np.unique(features._as_uint32(a.reshape(-1, 4)), return_inverse=True)
+    return (np.stack([vals >> 24, (vals >> 16) & 255, (vals >> 8) & 255, vals & 255],
+                     1).astype(np.float32), inv.ravel())
+
+
+def _assign(cols, palette):
     """Nearest palette entry per pixel; alpha weighted like a colour channel.
 
     A KD-tree over <=256 points in 4D, not a broadcast: the naive
     pixels x palette x channels difference is both 54 GB and 150 s for a 13 Mpx
     image, while the tree answers the same query in seconds across all cores.
+    Asked once per distinct colour (`_colours`) and fanned back out, because
+    identical pixels have identical answers: 12M pixels of a phone photo are a
+    few hundred thousand colours, and the per-pixel query was 19.6s of 345
+    over 250 pending rows.
     """
-    return cKDTree(palette).query(flat, workers=KD_THREADS)[1]
+    vals, inv = cols
+    return cKDTree(palette).query(vals, workers=KD_THREADS)[1][inv]
 
 
-def refine(a, palette):
+def refine(a, palette, cols=None):
     """One median pass: each entry becomes the median of the pixels that chose
     it. The greedy pick lands a few units off true because it inherits one
     ringing-contaminated colour; the cluster median is closer."""
     flat = a.reshape(-1, a.shape[-1]).astype(np.float32)
-    idx = _assign(flat, palette)
+    idx = _assign(cols or _colours(a), palette)
     # one sort, then contiguous slices. The boolean mask per entry re-scanned
     # every pixel once per palette entry - 256 full passes over the image.
     order = np.argsort(idx, kind="stable")
@@ -164,9 +214,8 @@ def refine(a, palette):
                      for i, p in enumerate(palette)], np.float32)
 
 
-def quantize(a, palette):
-    flat = a.reshape(-1, a.shape[-1]).astype(np.float32)
-    return palette[_assign(flat, palette)].astype(np.uint8).reshape(a.shape)
+def quantize(a, palette, cols=None):
+    return palette[_assign(cols or _colours(a), palette)].astype(np.uint8).reshape(a.shape)
 
 
 def keyframes(im, thr=MIN_CHANGE, max_read=MAX_READ):
@@ -180,7 +229,9 @@ def keyframes(im, thr=MIN_CHANGE, max_read=MAX_READ):
         if n >= max_read:
             break
         a = np.asarray(fr.convert("RGBA"))
-        if last is None or (a != last).any(-1).mean() >= thr:
+        # a pixel compared as one uint32, not as four bytes and an any():
+        # the same fraction for a quarter of the work
+        if last is None or (a.view(np.uint32) != last.view(np.uint32)).mean() >= thr:
             keep.append(a)
             last = a
     return keep
@@ -223,6 +274,11 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         if getattr(im, "n_frames", 1) > 1:
             keep = keyframes(im)
             m = montage(keep) if len(keep) >= MIN_KEY else None
+            # keyframes() leaves the file seeked to the last frame it read,
+            # and a still is frame 0 to every other stage: without this a GIF
+            # of under MIN_KEY keyframes was cleaned (and, now, measured and
+            # signed) as its *last* frame while everything else read its first
+            im.seek(0)
             if m is not None:
                 src, rows, cols, cells = m
                 grid = {"rows": rows, "cols": cols, "cells": cells}
@@ -237,14 +293,22 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     # neighbouring colours into new ones - so a lossless file gets the exact
     # detector itself, not the tolerant one with its tolerance set to zero:
     # FLAT_Q let 10% of the blocks disagree by any amount even at tol=0.
-    k = detect_scale(a, tol) if lossy else features.pixel_scale(a)
-    small = downscale(a, k)
-    if (len(np.unique(features._as_uint32(small.reshape(-1, 4))))
-            > len(np.unique(features._as_uint32(a.reshape(-1, 4))))):
-        k, small = 1, a   # a real upscale factor can only ever remove colours
+    if lossy:
+        k, med = _detect(a, tol)
+        small = a if k == 1 else med.astype(np.uint8)
+        if k > 1 and (len(np.unique(features._as_uint32(small.reshape(-1, 4))))
+                      > len(np.unique(features._as_uint32(a.reshape(-1, 4))))):
+            k, small = 1, a   # a real upscale factor can only ever remove colours
+    else:
+        # pixel_scale proved every k x k block constant, so its median is its
+        # top-left pixel - a stride, where `downscale` sorted every block. Nor
+        # can a stride add a colour, so the check above does not apply.
+        k = features.pixel_scale(a)
+        small = np.ascontiguousarray(a[::k, ::k]) if k > 1 else a
 
     if lossy:
-        small = quantize(small, refine(small, recover_palette(small, merge_dist)))
+        cols = _colours(small)
+        small = quantize(small, refine(small, recover_palette(small, merge_dist), cols), cols)
         small[..., 3] = np.where(small[..., 3] > 127, 255, 0)  # alpha is binary here
     # np.unique(..., axis=0) sorts structured rows and dominates the runtime on
     # large images; packing RGBA into one uint32 is the same answer ~10x faster
@@ -287,8 +351,13 @@ KD_THREADS = max(1, (os.cpu_count() or 2) // WORKERS)   # don't oversubscribe
 # (8/200 sampled, every one of them only under alpha=0). It costs no bytes and
 # no time. WEBP_MAX is libwebp's own ceiling; 639 derived images are over it and
 # stay PNG rather than failing the stage.
+#
+# method 1 / quality 0 is the encoder's effort, not the image's fidelity - it is
+# lossless at every setting. 65ms a derived image against 192 at method 2 /
+# quality 100, for 1.24x the bytes (158 derived files, 2026-09-23; method 1 q25
+# was 93ms at 1.10x, method 0 44ms at 1.73x). The owner took the bytes.
 WEBP_MAX = 16383
-WEBP = {"lossless": True, "quality": 100, "method": 2, "exact": True}
+WEBP = {"lossless": True, "quality": 0, "method": 1, "exact": True}
 
 
 def _ext(w, h):
@@ -301,11 +370,43 @@ def _save(img, out):
     img.save(out + ".tmp", ext.upper(), **(WEBP if ext == "webp" else {}))
 
 
+def _derive(img, info, source):
+    """What `measure`, `sign` and `split` would each have decoded this image
+    again to compute, off the pixels in hand.
+
+    Those three stages opened COALESCE(clean_path, path) - the file this
+    worker has just written, bit for bit (`exact` WebP), or the original when
+    nothing changed, which is these pixels too. Three more decodes, two of
+    them on the pipeline parent's threads: `sign` ran at 16 rows/s behind the
+    GIL and sat 2.1M rows behind, `split` at 23 and 2.65M behind (2026-09-23).
+    Each part fails on its own and leaves its column NULL, so its stage picks
+    the row up the way it always did.
+    """
+    from . import groups, pixels, variants
+    a = np.asarray(img)
+    try:
+        info["stats"] = pixels.of_image(img)
+    except Exception:
+        pass
+    try:
+        info["sig"] = variants.signature_of(a)[:2]
+    except Exception:
+        pass
+    if "grid" not in info:            # a montage has recorded its own
+        try:
+            g = groups.geometry(a, source)
+            if g != groups.WEAK:      # only the vector can answer that one
+                info["sheet"] = g
+        except Exception:
+            pass
+
+
 def _restore_to(args):
     """Worker: clean one file and write it. Returns (id, info, error)."""
-    id_, path, out = args
+    id_, path, out, source = args
     try:
         img, info = restore(path)
+        _derive(img, info, source)
         if info["noop"]:
             return id_, info, None
         out += "." + _ext(*img.size)
@@ -341,7 +442,12 @@ def run(db, limit=None, where="true", root=None, redo=False):
     # with the write lock held the whole time. Function-local still, per the
     # module rule; `pad clean` now pays it up front instead of mid-row, and in
     # the pipeline the GPU lane has already imported embed anyway.
-    from . import embed
+    import datetime
+
+    from . import embed, groups, pixels, variants
+
+    def _now():
+        return datetime.datetime.now(datetime.UTC)
     root = root or DERIVED
     os.makedirs(root, exist_ok=True)
     if redo:
@@ -351,15 +457,13 @@ def run(db, limit=None, where="true", root=None, redo=False):
         # whether this pass actually changed the pixels.
         db.execute(f"UPDATE images SET clean_path=NULL WHERE ({where})")
         db.commit()
-    rows = db.execute(
-        f"SELECT id, path, native_w FROM images i WHERE ({where})"
-        f" AND {pg.pending('clean')}"
-        f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id, path, native_w, source FROM images i",
+        f"({where}) AND {pg.pending('clean')}", limit)).fetchall()
     if not rows:
         return
-    jobs = [(r["id"], r["path"], os.path.join(root, str(r["id"]))) for r in rows]
+    jobs = [(r["id"], r["path"], os.path.join(root, str(r["id"])), r["source"])
+            for r in rows]
     was = {r["id"]: r["native_w"] for r in rows}
     row_path = {r["id"]: r["path"] for r in rows}
     for id_, info, err in imap(_restore_to, jobs):
@@ -436,6 +540,23 @@ def run(db, limit=None, where="true", root=None, redo=False):
             # one pass instead of leaving families without one.
             db.execute("UPDATE images SET pix_sha=NULL, shape_sha=NULL WHERE id=?",
                        (id_,))
+        # ...and then, for most rows, their new values straight away: the
+        # worker measured, signed and judged the grid of the pixels it wrote
+        # (_derive). Whatever it could not answer stays NULL and pending.
+        if "stats" in info:
+            db.execute(pixels._SQL, (id_, *info["stats"]))
+            db.execute("UPDATE images SET measured_at=? WHERE id=?", (_now(), id_))
+        if "sig" in info:
+            db.execute("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?",
+                       (*info["sig"], id_))
+        if isinstance(info.get("sheet"), tuple):
+            groups.record_grid(db, id_, info["sheet"])   # commits
+        elif "sheet" in info:
+            db.execute("UPDATE images SET sheet=? WHERE id=?", (info["sheet"], id_))
         db.commit()   # per row: the scraper writes to this db too, and a chunk-long
                       # write transaction locks it out past its busy_timeout
+        if "sig" in info:
+            # into its family, as `sign` does - once the signature is
+            # committed, so the next recolour of it in this chunk finds it
+            variants.attach(db, [id_])
         yield id_, info, None

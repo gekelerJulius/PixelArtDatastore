@@ -52,6 +52,32 @@ _SQL = (f"INSERT INTO image_stats (image_id, {', '.join(COLS)})"
         + ", ".join(f"{c}=EXCLUDED.{c}" for c in COLS))
 
 
+# The twelve outlier axes are read off at most this many pixels, NEAREST like
+# every other cap here. 70% of this stage's time was the 7% of images over it
+# after `clean` - phone photos and paintings, which native pixel art never is -
+# and every axis is a mean, a quantile or a rate that a subsample estimates
+# (owner, 2026-09-23). Rows measured before are full-resolution; above the cap
+# the two are close, not equal. dither and aa keep their own caps, lower still.
+STATS_MAX = 2048 * 2048
+
+
+def of_image(im, path=None):
+    """The COLS of one open image, in order. `clean` calls this on the pixels
+    it has just produced, so a freshly cleaned row is measured without a
+    second decode (clean.run)."""
+    # the local scorers first: `fit` thumbnails in place, so measure()
+    # has to be the last thing to look at this image
+    rgb = im.convert("RGB")
+    a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
+    local = [fn(a[cap]) for _, fn, cap in LOCAL]
+    if im.width * im.height > STATS_MAX:
+        f = (STATS_MAX / (im.width * im.height)) ** 0.5
+        im = im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))),
+                       Image.NEAREST)
+    st = outliers.measure(path, im=im)
+    return (*local, *(st[c] for c in outliers.COLS))
+
+
 def _job(args):
     """(id, *columns). A failure is all-FAILED/NULL, never an exception.
 
@@ -61,13 +87,7 @@ def _job(args):
     id_, path = args
     try:
         with Image.open(path) as im:
-            # the local scorers first: `fit` thumbnails in place, so measure()
-            # has to be the last thing to look at this image
-            rgb = im.convert("RGB")
-            a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
-            local = [fn(a[cap]) for _, fn, cap in LOCAL]
-            st = outliers.measure(path, im=im)
-        return (id_, *local, *(st[c] for c in outliers.COLS), None)
+            return (id_, *of_image(im, path), None)
     except Exception as e:
         return (id_, *(FAILED,) * len(LOCAL), *(None,) * len(outliers.COLS),
                 e.with_traceback(None))   # see clean._restore_to
@@ -75,10 +95,9 @@ def _job(args):
 
 def run(db, limit=None, where="true", commit_every=64):
     """Measure every pending image. Resumable; yields (id, err)."""
-    rows = db.execute(
-        "SELECT id, COALESCE(clean_path, path) p FROM images i"
-        f" WHERE ({where}) AND {WHERE} ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id, COALESCE(clean_path, path) p FROM images i",
+        f"({where}) AND {WHERE}", limit)).fetchall()
 
     def flush(batch):
         db.executemany(_SQL, [r[:-1] for r in batch])
