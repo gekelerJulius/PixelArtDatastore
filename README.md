@@ -48,7 +48,8 @@ start resumes where it was.
 needed to put it back - source, sha256, the url in `meta`, and the SigLIP2
 vector, which `retire` copies into `emb_retired` on the way out; `pad restore`
 inverts any rejection. The file's *bytes* are the one part of that which is
-re-fetchable, and `pad purge` unlinks them when the disk needs it
+re-fetchable, and `pad purge` unlinks them when the disk needs it, once a
+rejection is a day old so a fresh rule's output can still be looked at
 ([§ 14ds](docs/measured/bookkeeping.md) - 174 GB the first time).
 
 **Nothing is stored twice.** `clean` writes a derived file only when it changed

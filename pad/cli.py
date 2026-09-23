@@ -93,7 +93,8 @@ def cmd_reject(db, args):
 
 def add_purge(p):
     p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
-                   help="unlink the image files behind rejects of this tier")
+                   help="unlink the image files behind rejects of this tier"
+                        " retired over purge.GRACE (1 day) ago")
     p.add_argument("--derived", action="store_true",
                    help="also drop derived/*.png no live clean_path names")
     p.add_argument("--copies", action="store_true",

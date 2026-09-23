@@ -39,6 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dupes, pg
+from .db import commit_retry
 
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN = ROOT / ".gate_combined_v4.pkl"
@@ -190,11 +191,12 @@ def retire(db, ids=None, batch=500):
     (`ingest.retire_family`, as head77's cut). Returns the count retired."""
     from . import ingest
     todo, n = over(db, ids), 0
+    def one(ids):
+        return sum(len(ingest.retire_family(db, r, REASON, commit=False)) for r in db.execute(
+            "SELECT * FROM images WHERE id = ANY(?) AND state = 'live'", (ids,)).fetchall())
     for k in range(0, len(todo), batch):
-        for r in db.execute("SELECT * FROM images WHERE id = ANY(?) AND state = 'live'",
-                            (todo[k:k + batch],)).fetchall():
-            n += len(ingest.retire_family(db, r, REASON, commit=False))
-        db.commit()
+        # the backlog pass died at 740k/6.17M on a deadlock with the pipeline's lanes
+        n += commit_retry(db, lambda b=todo[k:k + batch]: one(b))
         if len(todo) > batch:
             print(f"\r  retired {n:,} from {min(k + batch, len(todo)):,}/{len(todo):,}",
                   end="", flush=True)

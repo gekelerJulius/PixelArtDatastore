@@ -32,6 +32,9 @@ DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
 REVIEW = ("manual_review%", "reject_suspect%", "medium:%")
 TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW}
+# a retirement younger than this keeps its file, so a fresh rule's output can
+# still be looked at (/rejects, a `gate_deck.py --retired` deck) before it goes
+GRACE = "1 day"
 
 # What survives a --meta trim on the deterministic tier. Everything dropped is
 # prose about the *post* (description, tags, collections), which is 4.7 KB per
@@ -52,7 +55,8 @@ def files(db, tier, apply=False, report=20_000):
     """
     n = tot = 0
     for (path,) in db.execute(
-            "SELECT path FROM images WHERE state <> 'live' AND (" +
+            "SELECT path FROM images WHERE state <> 'live'"
+            f" AND coalesce(retired_at, '-infinity') < now() - interval '{GRACE}' AND (" +
             " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")",
             TIERS[tier]).fetchall():
         try:

@@ -42,6 +42,17 @@ def test_files_skip_live_paths_and_missing_ones(tmp):
     assert os.path.exists(os.path.join(tmp, "judged.png"))
 
 
+def test_files_keep_a_fresh_retirement(tmp):
+    d = scratch()
+    new, old = _file(tmp, "new.png"), _file(tmp, "old.png")
+    _rejects(d, [(new, "blank"), (old, "blank")])
+    d.execute("UPDATE images SET retired_at = now() - interval '2 hours' WHERE path=?", (new,))
+    d.execute("UPDATE images SET retired_at = now() - interval '2 days' WHERE path=?", (old,))
+    d.commit()
+    assert purge.files(d, "deterministic", apply=True)[0] == 1
+    assert os.path.exists(new) and not os.path.exists(old)
+
+
 def test_meta_keeps_the_url_and_only_deterministic_rows(tmp):
     d = scratch()
     m = {"url": "http://x/1", "author": "a", "description": "z" * 500,
