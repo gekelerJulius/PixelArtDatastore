@@ -307,7 +307,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
             f"              WHERE source = 'human' AND attr IN ({only})"
             "               GROUP BY 1) a"
             "         ON a.image_id = i.id"
-            " WHERE i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
+            " WHERE i.state = 'live' AND i.clean_path IS NOT NULL AND coalesce(i.sheet, 0) <= 0"
             "   AND coalesce(st.notpix, 1) < 0.0"
             f"  AND {variants.not_inherited('i')}"
             # ...minus what this row's group already answers (facets.SETTLED):
@@ -366,7 +366,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
             "             FROM (SELECT image_id, btrim(text, ' ,') x FROM captions"
             "                    WHERE model = 'wd-tagger') _x WHERE x <> '')"
             " SELECT i.id FROM images i JOIN t ON t.image_id = i.id"
-            " WHERE i.clean_path IS NOT NULL"
+            " WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
             "   AND (SELECT count(*) FROM verdicts v WHERE v.image_id = i.id"
             "         AND v.model LIKE 'tag:%') < t.n"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
@@ -457,7 +457,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # the model search's test deck: fresh images, so live ones only
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'reject_suspect:holdout' AND NOT EXISTS (SELECT 1 FROM verdicts v"
+            " WHERE p.attr = 'reject_suspect:holdout' AND i.state = 'live' AND NOT EXISTS (SELECT 1 FROM verdicts v"
             "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
     if mode == "pref":
@@ -506,7 +506,8 @@ def label_queue(mode="subject", focus=None, stamp=None):
     if mode == "notpix":
         return [r[0] for r in q(
             "SELECT s.image_id FROM image_stats s JOIN images i ON i.id = s.image_id"
-            " WHERE s.notpix >= ? AND i.clean_path IS NOT NULL AND NOT EXISTS"
+            " WHERE s.notpix >= ? AND i.state = 'live' AND i.clean_path IS NOT NULL"
+            "   AND NOT EXISTS"
             "   (SELECT 1 FROM verdicts v WHERE v.image_id = s.image_id"
             "     AND v.model = 'is_pixel_art')"
             " ORDER BY s.notpix DESC LIMIT ?", (NOTPIX_QUEUE, QUEUE_N))]

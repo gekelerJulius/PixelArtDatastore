@@ -138,7 +138,7 @@ def sample():
     out.scores() again rather than a second set of SQL: it already knows how
     each axis is derived, and on a 5% sample it costs 1.5s instead of 12.
     """
-    return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0")
+    return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0 AND i.state = 'live'")
 
 
 def totals():

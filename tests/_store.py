@@ -37,7 +37,7 @@ def drop_caches():
     from pad import browse_util
 
     for f in (browse_util.scoring, browse_util.corpus_ref, browse_util._sample,
-              browse_util.complete_ids, browse_util.imgsize, browse_util.thumb):
+              browse_util.complete_ids, browse_util.thumb):
         f.cache_clear()
 
 

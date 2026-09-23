@@ -15,8 +15,8 @@ from . import db as dbmod
 from . import outliers as out
 from .align import GATE
 
-from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, ar, check,
-        clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, imgsize, pagerbar, q,
+from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, check,
+        clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, pagerbar, q,
         rej_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
         swatches)
 
@@ -24,7 +24,9 @@ from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
-    where, p = ["true"], []
+    # retirement is a `state` now, not a move to `rejects`: without this the
+    # grid served 5.08M retired rows beside 6.19M live ones.
+    where, p = ["state = 'live'"], []
     if args.get("src"):
         where.append("source = ?"); p.append(args["src"][0])
     if args.get("style"):
@@ -108,11 +110,11 @@ def search(args):
 def index(args):
     rows, n, page, term = search(args)
     cells = "".join(
-        f'<div class="cell"{ar(r["width"], r["height"])}>'
-        f'<a href="/i/{r["id"]}" target="_blank">'
-        f'<img loading="lazy" src="/t/{r["id"]}"></a><div class="ov">'
+        f'<div class="cell"><a href="/i/{r["id"]}" target="_blank">'
+        f'<img loading="lazy" src="/t/{r["id"]}"><div class="ov">'
         f'<div class="meta" title="{e(r["source"])}"><span>{r["width"]}x'
-        f'{r["height"]} {r["n_colors"]}c</span>{rej_button(r["id"])}</div></div></div>'
+        f'{r["height"]} {r["n_colors"]}c</span></div></div></a>'
+        f'{rej_button(r["id"])}</div>'
         for r in rows)
     more = (page + 1) * PAGE < n
 
@@ -187,10 +189,10 @@ def rejects(args):
     by = reject_kinds()
     kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
-        f'<div class="cell"{ar(*imgsize(r["path"]))}><img loading="lazy"'
+        f'<div class="cell"><a><img loading="lazy"'
         f' src="/r?path={urllib.parse.quote(r["path"])}"><div class="ov">'
         f'<div class="meta" title="{e(r["path"])}"><span>{e(r["reason"])[:40]}'
-        "</span></div></div></div>" for r in rows)
+        "</span></div></div></a></div>" for r in rows)
     bar = f"""<form class="filters">
 {sel("reason", kinds, reason, "rejected because")}
 <button class="btn">apply</button>

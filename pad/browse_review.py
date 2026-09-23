@@ -403,7 +403,10 @@ def cut_items(n=6, skip=(), mode="new"):
         if it["id"] in done or it["id"] in skip:
             continue
         row = db.execute("SELECT id, source, native_w, native_h, clean_path"
-                         " FROM images WHERE id=?", (it["id"],)).fetchone()
+                         " FROM images WHERE id=? AND state = 'live'",
+                         (it["id"],)).fetchone()
+        # a retired row stays in `images` now, file purged: a missing row no
+        # longer means retired, and without the state test it drew as a 404
         if not row or not row["clean_path"]:
             continue                  # retired or unrecleaned since the census
         # the vector lookup, not the pixels: this endpoint must not decode six

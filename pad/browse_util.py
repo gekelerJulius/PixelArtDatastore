@@ -24,9 +24,9 @@ from . import ingest
 from . import outliers as out
 
 PAGE = 60
-# The gallery justifies its rows to --row (app.css), so what is served has to
-# cover what a row can stretch a cell to - at 96 the sprites were being blown
-# up past their own pixels by the layout itself.
+# The gallery's cells are --cell wide (app.css), so what is served has to cover
+# what a cell can stretch to - at 96 the sprites were being blown up past their
+# own pixels by the layout itself.
 THUMB = 384         # gallery ceiling: a 1600px sheet is served at 384
 THUMB_MIN = 160     # gallery floor: a 24px sprite is served at 168 (7x)
 MANUAL = "manual_review"   # the reason a human click writes to `rejects`
@@ -215,25 +215,6 @@ def rej_button(id_):
     return f'<button class="rej" data-id="{int(id_)}">reject</button>'
 
 
-def ar(w, h):
-    """A cell's aspect ratio, which is what justifies the gallery's rows
-    (app.css `--ar`). Clamped, because one 4000x8 strip on the page would
-    otherwise take a whole row to itself and shrink everything else.
-    """
-    return f' style="--ar:{min(max(w / h, .3), 3.5):.3f}"' if w and h else ""
-
-
-@lru_cache(maxsize=8192)
-def imgsize(path):
-    """`rejects` stores no dimensions and the rows are justified by ratio.
-    PIL stops at the header, so 60 of these per page is a few milliseconds."""
-    try:
-        with Image.open(path) as im:
-            return im.size
-    except Exception:
-        return (0, 0)
-
-
 # Every write this server does, on a connection that cannot outlive the
 # request. In WAL an open write transaction *is* the writer lock, and a handler
 # that raised between its first UPDATE and its commit left one held on a
@@ -316,7 +297,7 @@ def _sample():
     `scoring` and `corpus_ref` are the same rows, and the fetch is the whole
     cost of both, so reading it twice was 9.8s where one read is 0.3s.
     """
-    return out.matrix(dbmod.connect(), "true", sample=SCORE_SAMPLE)
+    return out.matrix(dbmod.connect(), "i.state = 'live'", sample=SCORE_SAMPLE)
 
 
 @lru_cache(maxsize=1)
@@ -367,22 +348,17 @@ def outlier_view(args):
     page = int((args.get("p") or ["0"])[0])
     chunk = order[page * PAGE:(page + 1) * PAGE]
 
-    dims = {r[0]: (r[1], r[2]) for r in (q(
-        "SELECT id, width, height FROM images WHERE id IN"
-        f" ({','.join('?' * len(chunk))})", [int(ids[i]) for i in chunk])
-        if len(chunk) else [])}
     cells = []
     for i in chunk:
         top = hot_axes(z[i], names, 3)
         tip = "; ".join(f"{n} z={v:+.1f}" for n, v in top)
         cells.append(
-            f'<div class="cell"{ar(*dims.get(int(ids[i]), (0, 0)))}>'
-            f'<a href="/i/{ids[i]}" target="_blank">'
-            f'<img loading="lazy" src="/t/{ids[i]}"></a><div class="ov">'
-            f'<div class="meta"><span class="z">{rank[i]:.1f}</span>'
-            f'{rej_button(ids[i])}</div>'
+            f'<div class="cell"><a href="/i/{ids[i]}" target="_blank">'
+            f'<img loading="lazy" src="/t/{ids[i]}"><div class="ov">'
+            f'<div class="meta"><span class="z">{rank[i]:.1f}</span></div>'
             f'<div class="meta" title="{e(tip)}"><span>'
-            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div></div>')
+            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div></a>'
+            f'{rej_button(ids[i])}</div>')
 
     more = (page + 1) * PAGE < keep.sum()
     legend = "".join(

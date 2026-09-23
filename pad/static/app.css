@@ -29,7 +29,9 @@
   --r:9px;
 }
 
-html { font-size: 87.5%; }          /* 14px base: this is a dense data tool */
+/* 16px, not the 14px this started at: the tool is mostly clicked, not read,
+   and every control sized in rem grows with it. */
+html { font-size: 100%; }
 body {
   --pico-font-family: system-ui, sans-serif;
   --pico-background-color: var(--bg);
@@ -61,8 +63,8 @@ body {
   --pico-border-radius: 6px;
   --pico-spacing: .8rem;
   --pico-typography-spacing-vertical: .7rem;
-  --pico-form-element-spacing-vertical: .38rem;
-  --pico-form-element-spacing-horizontal: .6rem;
+  --pico-form-element-spacing-vertical: .55rem;
+  --pico-form-element-spacing-horizontal: .75rem;
   --pico-block-spacing-vertical: .8rem;
   background-color: var(--bg);
   /* the glow only, no crosshatch: `.cell` carries no background of its own,
@@ -73,7 +75,7 @@ body {
       color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%);
   color: var(--fg);
 }
-main { padding: 0 14px 40px; }
+main { padding: 0 18px 40px; }
 h3 { margin: 28px 0 12px; font-size: 1.15rem; font-weight: 700; letter-spacing: .015em; }
 h3::before { content:""; display:inline-block; width:11px; height:11px; margin-right:13px;
              background:var(--accent); vertical-align:-2px;
@@ -87,7 +89,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
 /* ------------------------------------------------------------ app shell */
 .topbar {
   position: sticky; top: 0; z-index: 20; display: flex; gap: 10px;
-  align-items: center; padding: 7px 14px; background: var(--bg);
+  align-items: center; padding: 8px 18px; background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
@@ -111,7 +113,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
 .tabs { display: flex; justify-content: flex-start; gap: 3px; flex: 1 1 auto;
         overflow-x: auto; scrollbar-width: none; margin: 0; padding: 0; }
 .tabs::-webkit-scrollbar { display: none; }
-.tabs a { flex: 0 0 auto; padding: 7px 12px; border-radius: 6px;
+.tabs a { flex: 0 0 auto; padding: 10px 16px; border-radius: 8px; font-size: 1rem;
           color: var(--dim); text-decoration: none; white-space: nowrap;
           position: relative; }
 .tabs a:hover { background: var(--panel2); color: var(--fg); text-decoration: none; }
@@ -132,13 +134,13 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
           -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
 }
 .tools { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
-.tools .icon { padding: 5px 9px; font-size: 1rem; line-height: 1.2; }
+.tools .icon { padding: 8px 12px; font-size: 1rem; line-height: 1.2; }
 
 /* a small square/round button that is not a form submit */
 button.icon, a.icon, .btn {
   display: inline-flex; align-items: center; gap: 5px; width: auto;
-  margin: 0; padding: 5px 11px; font-size: .85rem; line-height: 1.4;
-  border-radius: 6px; border: 1px solid var(--line); background: var(--panel2);
+  margin: 0; padding: 9px 16px; font-size: .95rem; line-height: 1.4;
+  border-radius: 8px; min-height: 42px; border: 1px solid var(--line); background: var(--panel2);
   color: var(--fg); cursor: pointer; text-decoration: none;
 }
 .btn:hover, button.icon:hover, a.icon:hover { border-color: var(--accent);
@@ -148,7 +150,7 @@ button.icon, a.icon, .btn {
 /* ------------------------------------------------------- the filter bar */
 .filters {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  margin: 12px 0 6px; padding: 9px 11px; background: var(--panel);
+  margin: 14px 0 8px; padding: 12px 14px; background: var(--panel);
   border: 1px solid var(--line); border-radius: var(--r);
 }
 /* not the checkboxes: Pico draws its own box with an em width, and `auto`
@@ -163,7 +165,7 @@ button.icon, a.icon, .btn {
 .filters select { max-width: 100%; }
 .filters .f { display: flex; flex-direction: column; gap: 2px;
                min-width: 0; max-width: 100%; }
-.filters .f > span { font-size: .7rem; color: var(--dim); letter-spacing: .04em;
+.filters .f > span { font-size: .72rem; color: var(--dim); letter-spacing: .04em;
                      text-transform: uppercase; }
 .filters .sp { flex: 1 1 auto; }
 /* the focus form's controls sit in one row inside a `.f`, so they must not
@@ -193,7 +195,7 @@ button.icon, a.icon, .btn {
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px;
        overflow: hidden; }
 .seg a, .seg button { margin: 0; border: 0; border-radius: 0; width: auto;
-  padding: 5px 11px; font-size: .82rem; background: var(--panel2);
+  padding: 9px 15px; font-size: .92rem; background: var(--panel2);
   color: var(--dim); text-decoration: none; cursor: pointer; }
 .seg a + a, .seg button + button { border-left: 1px solid var(--line); }
 .seg .on, .seg a.on { background: var(--accent); color: var(--accent-ink);
@@ -215,55 +217,53 @@ button.icon, a.icon, .btn {
 }
 
 /* ---------------------------------------------------------- the gallery */
-/* Justified rows, the way an image search does it. Each cell's flex-basis
-   *and* flex-grow are its own aspect ratio, so the leftover on a line is
-   handed out in proportion to width: every item on the row ends at the same
-   height and the row fills the line exactly, with no crop and no letterbox.
-   The `::after` is the last row's brake - without it three leftovers each
-   grow to a third of the screen. A cell with no `--ar` (rejects, whose
-   dimensions are not stored) simply does not grow.
-   What this trades away: `--row` is not an integer multiple of the served
-   thumbnail, so the upscale is off-grid where the old fixed-width grid was
-   not. `image-rendering: pixelated` keeps the edges hard, which is as far as
-   the trade goes - it is the price of no wasted space. */
-.grid { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; --row: 190px; }
-.grid::after { content: ""; flex: 999999 0 0; }
-.cell { position: relative; line-height: 0; max-width: 100%;
-        flex: var(--ar, 0) 0 calc(var(--ar, 1) * var(--row)); }
-.cell > a, .cell > img { display: block; }
+/* Square cells of one size, the file letterboxed inside with `contain`. The
+   justified rows this replaced gave every cell its own width from its aspect
+   ratio, so the reject button never sat in the same place twice and a 4000x8
+   strip still decided a row's height. The upscale to fill the cell is
+   `pixelated` on top of the server's integer NEAREST (browse_util.thumb), so
+   the edges stay hard at any cell width. */
+.grid { display: grid; gap: 10px; margin-top: 14px; --cell: 210px;
+        grid-template-columns: repeat(auto-fill, minmax(min(var(--cell), 45%), 1fr)); }
+.cell { position: relative; display: flex; flex-direction: column; min-width: 0;
+        background: var(--panel); border: 1px solid var(--line);
+        border-radius: var(--r); overflow: hidden; }
+.cell > a { position: relative; display: block; line-height: 0; }
 .cell img, #big img { image-rendering: pixelated;
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/16px 16px; }
-.cell img { display: block; width: 100%; height: auto; border-radius: 3px; }
-/* no card: the border and panel around a 96px sprite were most of the cell,
-   and 60 of them read as a table of frames rather than as the pictures. The
-   facts move onto the picture, on hover - `focus-within` too, or the reject
-   button would be unreachable by keyboard. */
+.cell img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
+/* the facts sit on the picture, on hover - they are read now and then; the
+   reject button is not among them. It lived in this overlay and was a hover
+   target you had to find again on every cell. */
 .ov { position: absolute; inset: auto 0 0 0; display: flex; flex-direction: column;
-      gap: 2px; padding: 22px 7px 6px; opacity: 0; transition: opacity .1s;
-      line-height: 1.35; border-radius: 0 0 3px 3px;
+      gap: 2px; padding: 22px 8px 7px; opacity: 0; transition: opacity .1s;
+      line-height: 1.35;
       background: linear-gradient(#0000, #000000d9 45%, #000000f5); }
 .cell:hover .ov, .cell:focus-within .ov { opacity: 1; }
-/* the label ellipsises, the button never does: the reject button used to be
-   inside the ellipsised run and vanished on any cell with a long size line. */
 .meta { display: flex; gap: 6px; align-items: center; justify-content: center;
-        font-size: .72rem; line-height: 1.35; color: var(--dim); margin-top: 3px; }
+        font-size: .8rem; line-height: 1.35; color: var(--dim); margin-top: 3px; }
 .meta > span { overflow: hidden; text-overflow: ellipsis;
                white-space: nowrap; min-width: 0; }
 /* white, not --dim, and a shadow under it: this text sits on the picture, so
    its contrast is whatever the picture happens to be. */
-.ov .meta { color: #fff; margin: 0; font-size: .8rem; font-weight: 500;
+.ov .meta { color: #fff; margin: 0; font-size: .85rem; font-weight: 500;
             text-shadow: 0 1px 2px #000; }
 .ov .meta .z { color: var(--warn); text-shadow: 0 1px 2px #000; }
-.ov .rej { flex: 0 0 auto; background: #000000a6; border-color: #ffffff40;
-           color: #ff93a4; }
-.ov .verdict { margin: 0; }
+/* the whole width of the cell and always there: a queue is worked by moving
+   down a column of these, and a target in the same place every time is one
+   the hand learns. */
+.cell > .rej { width: 100%; border: 0; border-top: 1px solid var(--line);
+               border-radius: 0; padding: 12px; min-height: 48px;
+               font-size: 1rem; font-weight: 700; letter-spacing: .03em;
+               background: color-mix(in srgb, var(--bad) 12%, transparent); }
 /* a pair is a comparison, not a picture: it keeps its natural size rather
    than being stretched to justify a row. The upscale that makes a 24px pair
    comparable is the server's (browse.THUMB_MIN, integer factors). */
-.cell.pair { flex: 0 0 auto; }
+.grid.pairs { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.cell.pair { flex: 0 0 auto; padding: 8px; }
 .cell.pair .two { display: flex; gap: 6px; align-items: flex-end; }
 .cell.pair .two a { flex: 0 0 auto; display: block; }
-.cell.pair img { width: auto; height: auto; }
+.cell.pair img { width: auto; height: auto; aspect-ratio: auto; }
 /* ...and its facts are not on the picture either: /dupes is a queue you work
    through, and a verdict button that only exists on hover is one you cannot
    aim at. Its cells carry no `.ov`. */
@@ -272,24 +272,23 @@ button.icon, a.icon, .btn {
    spotting a moved limb or a merged shade, and a 96px thumbnail hides both. */
 .pairdeck { display: flex; gap: 14px; justify-content: center; margin: 10px 0; }
 .pairdeck figure { margin: 0; flex: 1 1 0; min-width: 0; text-align: center; }
-.pairdeck figure { max-width: 420px; }
-.pairdeck img { width: 100%; height: 46vh; object-fit: contain;
+.pairdeck img { width: 100%; height: 62vh; object-fit: contain;
   image-rendering: pixelated; border-radius: var(--r);
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
 /* one image, as big as the viewport allows: /cuts asks whether a cut runs
    through a drawing, and that is not visible in a 420px column. */
 .cutdeck { display: flex; justify-content: center; margin: 10px 0; }
-.cutdeck figure { margin: 0; flex: 1 1 0; max-width: 720px; text-align: center; }
-.cutdeck img { width: 100%; height: 56vh; object-fit: contain;
+.cutdeck figure { margin: 0; flex: 1 1 0; text-align: center; }
+.cutdeck img { width: 100%; height: 72vh; object-fit: contain;
   image-rendering: pixelated; border-radius: var(--r);
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
 .autoline { color: var(--dim); font-size: .88rem; margin: 6px 0 2px; }
 .autoline b { color: var(--warn); }
-#pairwrap { max-width: 1100px; margin: 0 auto; }
+#pairwrap { max-width: 1800px; margin: 0 auto; }
 /* "am I done yet", above the deck rather than inside the matrix below it: on a
    phone the matrix is two screens down, and a target you have to scroll to
    find is one nobody reads mid-session. */
-.goal { max-width: 1100px; margin: 0 auto 6px; padding: 6px 10px;
+.goal { max-width: 1800px; margin: 0 auto 6px; padding: 6px 10px;
         border-left: 3px solid var(--accent); background: var(--panel2);
         border-radius: 0 var(--r) var(--r) 0; }
 .goal b { color: var(--warn); }
@@ -314,9 +313,9 @@ button.icon, a.icon, .btn {
 
 /* the pair's verdict row, and the reject beside them. Sized for a
    thumb: this is a queue you work through, on a phone as often as not. */
-.verdict { display: flex; gap: 5px; margin-top: 5px; }
-.verdict button { flex: 1 1 auto; width: auto; margin: 0; padding: 6px 4px;
-  font-size: .76rem; border-radius: 6px; border: 1px solid var(--line);
+.verdict { display: flex; gap: 6px; margin-top: 8px; }
+.verdict button { flex: 1 1 auto; width: auto; margin: 0; padding: 11px 8px;
+  font-size: .9rem; border-radius: 6px; border: 1px solid var(--line);
   background: var(--panel2); color: var(--dim); cursor: pointer;
   touch-action: manipulation; }
 .verdict .dup:hover { border-color: var(--accent); color: var(--fg); }
@@ -324,10 +323,10 @@ button.icon, a.icon, .btn {
                                 color: var(--bg); font-weight: 600; }
 .verdict .dup[data-ok="0"].on { background: var(--dim); border-color: var(--dim);
                                 color: var(--bg); font-weight: 600; }
-.verdict .rej { flex: 0 0 auto; padding: 6px 9px; font-size: .76rem; }
+.verdict .rej { flex: 0 0 auto; padding: 11px 16px; }
 .tbl tr.now td { color: var(--warn); }
-.rej { padding: 1px 7px; margin: 0; width: auto; font-size: .72rem;
-       border-radius: 5px; border: 1px solid var(--line); background: transparent;
+.rej { padding: 9px 18px; margin: 0; width: auto; font-size: .95rem; font-weight: 700;
+       border-radius: 8px; touch-action: manipulation; border: 1px solid var(--line); background: transparent;
        color: var(--bad); cursor: pointer; }
 .rej:hover { background: var(--bad); color: var(--bg); border-color: var(--bad); }
 .rej[disabled] { opacity: .5; }
@@ -379,9 +378,9 @@ button.icon, a.icon, .btn {
 .avg { display: flex; gap: 16px; flex-wrap: wrap; }
 .avg img { width: 192px; height: 192px; image-rendering: pixelated; border-radius: 6px; }
 .z { color: var(--warn); font-weight: 700; } .zlo { color: var(--accent); }
-.chip { display: inline-block; padding: 2px 9px; border-radius: 12px;
+.chip { display: inline-block; padding: 6px 13px; border-radius: 16px;
         border: 1px solid var(--line); background: var(--panel2);
-        font-size: .78rem; text-decoration: none; }
+        font-size: .88rem; text-decoration: none; }
 
 /* ------------------------------------------------------- image detail */
 .cols { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
@@ -426,7 +425,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
    so the menu covered the loupe the moment it appeared. A background has no
    such affordance anywhere. The two layers are the image and the alpha
    checker, and LABEL_JS sets both because assigning one replaces the list. */
-#shot { width: min(50vw, 720px); height: 72vh; border-radius: var(--r);
+#shot { width: min(55vw, 1100px); height: 78vh; border-radius: var(--r);
   image-rendering: pixelated;
   background-repeat: no-repeat, repeat;
   background-size: contain, 24px 24px;
@@ -445,7 +444,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 #ghost { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; font: bold 84px system-ui; opacity: 0;
   pointer-events: none; text-shadow: 0 2px 14px #000; }
-.side { flex: 1 1 380px; min-width: 320px; max-width: 46em; }
+.side { flex: 1 1 380px; min-width: 320px; }
 /* The question. One card asks one thing, so it is the largest text on the
    page - the answer is a reflex, and a reflex should not need to hunt for what
    it is answering. A caption is not always words: 8.7k florence2 rows carry a
@@ -481,14 +480,14 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
    the keyboard has, so nothing is keys-only. */
 .actbar { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 .actbar .row { display: flex; gap: 8px; }
-.actbar button { flex: 1; width: auto; margin: 0; padding: 9px 6px;
-  font-size: .9rem; border-radius: 8px; border: 1px solid var(--line);
+.actbar button { flex: 1; width: auto; margin: 0; padding: 13px 8px;
+  font-size: 1rem; border-radius: 8px; border: 1px solid var(--line);
   background: var(--panel2); color: var(--fg); cursor: pointer;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .actbar button:hover { border-color: var(--accent); }
 .actbar button:active { background: var(--panel); }
 .actbar button small { display: block; font-size: .65rem; color: var(--dim); }
-.actbar .big { font-size: 1rem; font-weight: 600; padding: 12px 6px; }
+.actbar .big { font-size: 1.15rem; font-weight: 700; padding: 18px 8px; }
 .actbar .yes { background: color-mix(in srgb, var(--good) 18%, transparent);
                border-color: var(--good); color: var(--good); }
 .actbar .no  { background: color-mix(in srgb, var(--bad) 15%, transparent);
@@ -566,7 +565,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 .bb small { font: 11px ui-monospace, monospace; color: var(--dim);
             border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .bb .w { font-size: .62rem; color: var(--dim); display: block; }
-.bb.ans { flex: 1; min-height: 120px; padding: 18px 10px;
+.bb.ans { flex: 1; min-height: 140px; padding: 18px 10px;
           font-size: clamp(1rem, 2.2vw, 1.7rem); font-weight: 700;
           letter-spacing: .02em; line-height: 1.15; }
 .bb.ans.score { min-height: 84px; font-size: 1.4rem; }
@@ -577,7 +576,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 .bb.mid  { background: color-mix(in srgb, var(--warn) 12%, transparent);
            border-color: var(--warn); color: var(--warn); min-height: 76px;
            font-size: clamp(.9rem, 1.5vw, 1.2rem); }
-.bb.mini { padding: 7px 14px; font-size: .8rem; flex-direction: row; }
+.bb.mini { padding: 10px 18px; font-size: .92rem; flex-direction: row; }
 .bb.mini.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .bb:hover { border-color: var(--accent); }
 .bb:active { filter: brightness(1.25); }
@@ -589,7 +588,7 @@ main.label.big .side { width: 100%; max-width: none; flex: 0 0 auto;
                        order: 2; opacity: .75; }
 main.label.big .side .actbar, main.label.big .side #ask .q { display: none; }
 main.label.big .arena { order: 1; width: 100%; }
-main.label.big #shot { width: min(46vw, 620px); height: 66vh; }
+main.label.big #shot { width: min(52vw, 1000px); height: 72vh; }
 
 /* The run announcement. A question that changes quietly is answered with the
    previous question's reflex for two or three cards; this stops the deck and
