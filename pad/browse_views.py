@@ -17,7 +17,7 @@ from .align import GATE
 
 from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, check,
         clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, pagerbar, q,
-        rej_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
+        rej_button, rst_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
         swatches)
 
 
@@ -192,7 +192,7 @@ def rejects(args):
         f'<div class="cell"><a><img loading="lazy"'
         f' src="/r?path={urllib.parse.quote(r["path"])}"><div class="ov">'
         f'<div class="meta" title="{e(r["path"])}"><span>{e(r["reason"])[:40]}'
-        "</span></div></div></a></div>" for r in rows)
+        f'</span></div></div></a>{rst_button(r["id"])}</div>' for r in rows)
     bar = f"""<form class="filters">
 {sel("reason", kinds, reason, "rejected because")}
 <button class="btn">apply</button>

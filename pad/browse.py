@@ -61,7 +61,7 @@ from .browse_review import *        # noqa: E402
 from .browse_dash import *          # noqa: E402
 from .browse_label import *         # noqa: E402
 from .browse_util import (          # noqa: E402  - what `H` itself reaches for
-    THUMB, THUMB_MIN, outlier_view, q, reject_image, static, thumb)
+    THUMB, THUMB_MIN, outlier_view, q, reject_image, restore_image, static, thumb)
 
 
 
@@ -206,10 +206,10 @@ class H(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
-        if u.path != "/reject" or not (args.get("id") or [""])[0].isdigit():
+        if u.path not in ("/reject", "/restore") or not (args.get("id") or [""])[0].isdigit():
             return self.send_error(404)
         try:
-            n = reject_image(int(args["id"][0]))
+            n = (reject_image if u.path == "/reject" else restore_image)(int(args["id"][0]))
         except Exception as ex:
             return self.send_error(500, str(ex))
         self._send(str(n).encode(), "text/plain") if n else self.send_error(404)

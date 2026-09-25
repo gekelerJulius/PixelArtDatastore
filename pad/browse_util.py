@@ -194,6 +194,19 @@ SCRIPT = """<script>
   if (on) on.scrollIntoView({inline: 'center', block: 'nearest'});
 
   document.addEventListener('click', e => {
+    const u = e.target.closest('.rst');
+    if (u) {
+      e.preventDefault();
+      u.disabled = true;
+      fetch('/restore?id=' + u.dataset.id, {method: 'POST'}).then(r => {
+        if (!r.ok) { u.disabled = false; u.textContent = 'failed'; return; }
+        r.text().then(n => toast('#' + u.dataset.id + ' restored'
+          + (n > 1 ? ' with ' + (n - 1) + ' cop' + (n > 2 ? 'ies' : 'y') : '')));
+        const cell = u.closest('.cell');
+        if (cell) cell.remove(); else u.textContent = 'restored \u2713';
+      });
+      return;
+    }
     const b = e.target.closest('.rej');
     if (!b) return;
     e.preventDefault();
@@ -213,6 +226,10 @@ SCRIPT = """<script>
 
 def rej_button(id_):
     return f'<button class="rej" data-id="{int(id_)}">reject</button>'
+
+
+def rst_button(id_):
+    return f'<button class="rej rst" data-id="{int(id_)}">restore</button>'
 
 
 # Every write this server does, on a connection that cannot outlive the
@@ -237,6 +254,20 @@ def reject_image(id_):
             return 0
         ids = ingest.retire_family(db, row, MANUAL)
     HIDDEN.update(ids)
+    return len(ids)
+
+
+def restore_image(id_):
+    """`reject_image` backwards: this row, and the byte copies and recolours
+    retired with it, back to live. Returns how many came back."""
+    with writer() as db:
+        row = db.execute("SELECT * FROM images WHERE id=? AND state <> 'live'",
+                         (id_,)).fetchone()
+        if not row:
+            return 0
+        ids = [i for _, i in ingest.restore(db, row["reason"], path=row["path"],
+                                            copies=True) if i]
+    HIDDEN.difference_update(ids)
     return len(ids)
 
 

@@ -399,3 +399,25 @@ def test_calibration_counts_only_copies_as_retirable():
 # the reason string was the only place the keeper was named (§ 14ca lost 12,930
 # edges to getting that order wrong). A retired image keeps its id, its row and
 # every edge that names it, so neither is something code can get wrong now.
+
+
+def test_the_restore_button_undoes_the_reject_button(tmp, monkeypatch):
+    """/rejects' restore is /images' reject backwards: the copies come back too."""
+    from _store import URL
+    from pad import browse_util
+    from pad.db import connect
+
+    db = scratch()
+    a = np.full((16, 16, 4), 255, dtype=np.uint8)
+    a[3:9, 2:7, :3] = 40
+    for name in ("one", "two"):
+        Image.fromarray(a).save(tmp / f"{name}.png")
+    one, two = (ingest.add(db, tmp / f"{n}.png") for n in ("one", "two"))
+    db.commit()
+    monkeypatch.setattr(browse_util.dbmod, "connect", lambda: connect(URL))
+
+    assert browse_util.reject_image(one) == 2
+    assert browse_util.restore_image(one) == 2 and not browse_util.HIDDEN & {one, two}
+    assert browse_util.restore_image(one) == 0
+    assert {r[0] for r in connect(URL).execute(
+        "SELECT state FROM images WHERE id IN (%s, %s)" % (one, two))} == {"live"}
