@@ -120,6 +120,7 @@ booked pass):
 
 # Runs without the card
 
+* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — 7 real images in ~130 read flags; spare a connected non-noise region, re-score the `snow:` rejects, then `--apply`. ~2h CPU, no card
 * [96. Auto-reject arrivals with the combined gate](todo/96-auto-reject-arrivals-with-the.md) — v4 armed per source on the five scores: spriters p >= 0.71, pixilart p >= 0.77 (90% of 1s, ~1.5% of 4-5s out of fold)
 * [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card

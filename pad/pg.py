@@ -131,7 +131,7 @@ image_stats = sa.Table(
         "brightness", "contrast", "luma_range", "sat_mean", "sat_std",
         "cast_rg", "cast_yb", "colorfulness", "hue_conc", "edge_density",
         "entropy", "dom_share", "noise", "emb_iso", "cap_iso", "notpix",
-        "dither", "aa")),
+        "dither", "aa", "snow")),
 )
 
 # Categorical claims, from whoever made them. Tall because the facts really are

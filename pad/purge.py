@@ -28,7 +28,7 @@ from .db import STORE, commit_retry
 # rejections are a model's or a person's judgement, so they keep their vector
 # in `emb_image` as a training negative and their url in `meta`.
 DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
-                 "duplicate%", "unsplit%", "source:%",
+                 "duplicate%", "unsplit%", "source:%", "snow:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
 REVIEW = ("manual_review%", "reject_suspect%", "medium:%")
 TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW}

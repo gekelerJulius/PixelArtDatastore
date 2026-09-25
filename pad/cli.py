@@ -596,6 +596,23 @@ def cmd_neighbours(db, args):
           " answer and is stored as \"\"")
 
 
+def add_snow(p):
+    p.add_argument("--apply", action="store_true",
+                   help="retire the live rows over the cut (default: measure and count)")
+
+
+def cmd_snow(db, args):
+    """Backfill image_stats.snow and retire canvases of random noise."""
+    from . import snow
+    for done, total, hit in snow.backfill(db):
+        print(f"  {done:,}/{total:,}  static {hit:,}", flush=True)
+    if args.apply:
+        print(f"retired {snow.retire_all(db):,} ({snow.REASON};"
+              " nothing deleted, `pad restore` reverses it)")
+    else:
+        print(f"{len(snow.live(db)):,} live rows over {snow.CUT}; --apply to retire them")
+
+
 def add_outliers(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="true")
@@ -1352,6 +1369,7 @@ COMMANDS = {
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
+    "snow": (cmd_snow, add_snow),
     "bench":    (cmd_bench, add_bench),
     "probe":    (cmd_probe, add_probe),
     "verify":   (cmd_verify, add_verify),

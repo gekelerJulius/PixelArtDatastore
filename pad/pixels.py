@@ -29,7 +29,7 @@ import datetime
 
 from PIL import Image
 
-from . import aa, dither, dupes, outliers, pg
+from . import aa, dither, dupes, outliers, pg, snow
 from .features import small
 from .util import imap
 
@@ -38,7 +38,7 @@ from .util import imap
 # of an array already in memory, against a second file decode.
 LOCAL = (("dither", dither.of, dither.MAX_SIDE), ("aa", aa.of, aa.MAX_SIDE))
 FAILED = dither.FAILED
-COLS = [c for c, _, _ in LOCAL] + outliers.COLS
+COLS = [c for c, _, _ in LOCAL] + outliers.COLS + ["snow"]
 
 # One predicate, read by the scheduler and by run() below: a stage whose
 # "pending" is written twice is a stage that eventually disagrees with itself.
@@ -66,7 +66,9 @@ def of_image(im, path=None):
     it has just produced, so a freshly cleaned row is measured without a
     second decode (clean.run)."""
     # the local scorers first: `fit` thumbnails in place, so measure()
-    # has to be the last thing to look at this image
+    # has to be the last thing to look at this image. `snow` reads alpha,
+    # which the RGB copy below has dropped.
+    st_ = snow.of(im)
     rgb = im.convert("RGB")
     a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
     local = [fn(a[cap]) for _, fn, cap in LOCAL]
@@ -75,7 +77,7 @@ def of_image(im, path=None):
         im = im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))),
                        Image.NEAREST)
     st = outliers.measure(path, im=im)
-    return (*local, *(st[c] for c in outliers.COLS))
+    return (*local, *(st[c] for c in outliers.COLS), st_)
 
 
 def _job(args):
@@ -89,7 +91,7 @@ def _job(args):
         with Image.open(path) as im:
             return (id_, *of_image(im, path), None)
     except Exception as e:
-        return (id_, *(FAILED,) * len(LOCAL), *(None,) * len(outliers.COLS),
+        return (id_, *(FAILED,) * len(LOCAL), *(None,) * (len(COLS) - len(LOCAL)),
                 e.with_traceback(None))   # see clean._restore_to
 
 
@@ -105,6 +107,8 @@ def run(db, limit=None, where="true", commit_every=64):
         # able to hold a measurement and still pend for one (pg.py, § 5)
         db.executemany("UPDATE images SET measured_at=? WHERE id=?",
                        [(datetime.datetime.now(datetime.UTC), r[0]) for r in batch])
+        for r in batch:
+            snow.retire(db, r[0], r[-2])
         db.commit()
         batch.clear()
 

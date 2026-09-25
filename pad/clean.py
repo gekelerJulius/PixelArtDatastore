@@ -444,7 +444,7 @@ def run(db, limit=None, where="true", root=None, redo=False):
     # the pipeline the GPU lane has already imported embed anyway.
     import datetime
 
-    from . import embed, groups, pixels, variants
+    from . import embed, groups, pixels, snow, variants
 
     def _now():
         return datetime.datetime.now(datetime.UTC)
@@ -548,6 +548,7 @@ def run(db, limit=None, where="true", root=None, redo=False):
         if "stats" in info:
             db.execute(pixels._SQL, (id_, *info["stats"]))
             db.execute("UPDATE images SET measured_at=? WHERE id=?", (_now(), id_))
+            snow.retire(db, id_, info["stats"][-1])
         if "sig" in info:
             db.execute("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?",
                        (*info["sig"], id_))
