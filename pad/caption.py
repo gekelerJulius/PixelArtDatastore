@@ -90,13 +90,37 @@ TRANSPARENT = ("Its background is transparent (it may show as black), so do "
                "not describe a background colour.")
 
 
+# PROMPT opens by telling every row it is pixel art, and qwen3-vl believes it:
+# on 385 hand-labelled non-pixel images 80.5% of captions called them pixel
+# art ("Pixel art sign reading GAME OVER" over a 3D render). Opening with the
+# kind head's answer instead is 24.9%, -0.556 [-0.605,-0.504]; where the head
+# is wrong about real pixel art, 24.2% of those captions name another medium.
+# It only fires where the head's kind is not pixel art, which on live rows is
+# only below P(pixel art) 0.5, and the uniform cards there are 8 of 9 not
+# pixel art (lb 0.57) against a 0.30 break-even. Telling it *not* to name the
+# medium freed the opening (medium words 0.548 -> 0.314) and bought no subject:
+# -0.014 [-0.044,+0.017] (docs/measured/captioners.md § 14ex,
+# probes/caption_medium.py).
+MEDIUM = {
+    "3d render": "A 3D render, shown enlarged",
+    "line art or sketch": "Line art or a sketch, shown enlarged",
+    "digital painting": "A digital painting, shown enlarged",
+    "vector or flat illustration": "A flat vector illustration, shown enlarged",
+    "photograph": "A photograph, shown enlarged",
+    "screenshot": "A screenshot of a game or program, shown enlarged",
+    "user interface or text": "A user interface or text, shown enlarged",
+}
+
+
 def prompt_for(row):
     """The instruction for one row: what is already measured, then the ask."""
     lay = layout(row["grid"])
     bg = f"{TRANSPARENT} " if (row["alpha_ratio"] or 0) > CLEAR else ""
+    opening, ask = PROMPT.split(". ", 1)
+    opening = MEDIUM.get(row.get("kind"), opening)
     if lay:
-        return f"{lay[1]} {bg}{PROMPT.split('. ', 1)[0]}. {FRAMES[lay[0]]}"
-    return bg + PROMPT
+        return f"{lay[1]} {bg}{opening}. {FRAMES[lay[0]]}"
+    return f"{bg}{opening}. {ask}"
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
 # llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
 PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
@@ -594,7 +618,9 @@ def run(db, backend, limit=None, where="true", order="i.id",
     # the halves repeat `pend`'s placeholders, so its args go in twice
     rows = db.execute(dupes.first(
         "SELECT id, COALESCE(clean_path, path) path, alpha_ratio, (SELECT s.meta->'grid'"
-        " FROM image_side s WHERE s.image_id = i.id) grid FROM images i",
+        " FROM image_side s WHERE s.image_id = i.id) grid, (SELECT f.value FROM"
+        " image_facts f WHERE f.image_id = i.id AND f.attr = 'medium:kind'"
+        " AND f.source = 'probe:siglip2') kind FROM images i",
         f"({where})" + pend, limit, order=order),
         args * 2 if limit else args).fetchall()
     if not rows:

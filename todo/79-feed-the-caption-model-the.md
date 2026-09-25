@@ -28,9 +28,14 @@
 * **The control that makes it a result** - feed each image *another* image's
   content vector. If subj@12 does not fall, the decoder is ignoring the prefix
   and the gain was the prompt format - the same role the random-orthonormal
-  arm plays in § 14ed, and without it a win here is not one. Entry 84 is the
-  cheaper half of the same question and should be run first: if simply telling
-  the model the medium is enough, this entry is not worth its card.
+  arm plays in § 14ed, and without it a win here is not one.
+* **Entry 84 ran the cheap half** (§ 14ex, 2026-09-25) and it cuts against
+  this entry's premise. Told not to name the medium, qwen3-vl's medium-word
+  openings fell 0.548 -> 0.314 and subj@12 did not move: -0.014 [-0.044,
+  +0.017]. So "moves the phrase, not the budget" is measured - but the budget
+  was not what held the subject back either: the upper bound is a fifth of
+  what subject-first wording bought. A prefix that stops the medium words has
+  to earn its hours on something other than the opening. Moved below 78.
 * **Code ready** - **partial**. The geometry, the projection and both tests are
   `probes/medium_axes.py` and `probes/colour_axes.py`; the vectors are stored.
   Nothing wires a prefix into a decoder, and llama.cpp will not take one - this

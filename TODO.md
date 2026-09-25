@@ -154,9 +154,8 @@ booked pass):
 
 # Needs the GPU
 
-* [84. Tell the captioner the medium instead of asking it to find one](todo/84-tell-the-captioner-the-medium.md) — half an hour of work, ~4 min of card per arm (harness from § 14ew)
-* [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — hours of card for a prefix-tuning run; the axis half is minutes of CPU and…
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work for the loss, the augmentations and the loader; ~6h of…
+* [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — hours of card for a prefix-tuning run; the axis half is minutes of CPU and…
 * [66. The GIF montage is in `clean`; the pass is running](todo/66-the-gif-montage-is-in.md) — ~19 h across the CPU pool for the re-clean, ~2 h of card to re-embed
 * [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
@@ -235,3 +234,4 @@ booked pass):
 | 62 | `embed-image` starves while llama-server holds the card | § 14dr — the card reading busy hid every card-hungry stage, so `_evict_llm` never ran; `step` now takes back a card our own LLM holds |
 | 73 | The Postgres redesign's three missed yardsticks | § 14eh — the gate in the index predicate (27ms/25,895 buffers -> 0.3ms/8 buffers) and `scoring()` 66.2s -> 0.50s with the detail page's outlier panel at 0.007s both clear their bars; `?q=knight` is 12.05s -> 0.62s against a 0.5s bar, 19x and still short, with the residual bounded and named. `dash_rows` 4.34s -> 2.13s. The fourth (`measure` 1.06x) stays unsettleable |
 | 63 | The pipeline's lanes, chunks and per-image costs for a 10k images/min scrape | § 14dr — four lanes with round-robin in the CPU pair, `medium` off the card, 14 pool workers, 8-chunk calls, `stats` 2.05x on OpenCV's median |
+| 84 | Tell the captioner the medium | § 14ex — shipped: non-pixel images called pixel art 0.805 -> 0.249; "do not name it" frees the opening and buys no subject, -0.014 [-0.044, +0.017] |

@@ -78,3 +78,13 @@ def test_transparent_background_is_stated():
     assert caption.prompt_for(clear).startswith(caption.TRANSPARENT)
     assert "background is transparent" in attrs.build_prompt(FakeDB([], {}), clear)
     assert "transparent" not in attrs.build_prompt(FakeDB([], {}), ROW)
+
+
+def test_captioner_is_told_the_heads_medium():
+    """A row the kind head calls a 3D render is not told it is pixel art (§ 14ex)."""
+    from pad import caption
+    row = {"grid": None, "alpha_ratio": 0}
+    assert caption.prompt_for({**row, "kind": "pixel art"}) == caption.PROMPT
+    p = caption.prompt_for({**row, "kind": "3d render"})
+    assert p.startswith("A 3D render, shown enlarged. First name")
+    assert "Pixel art" not in p

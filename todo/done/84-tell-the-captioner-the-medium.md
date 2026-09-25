@@ -1,5 +1,11 @@
 ## 84. Tell the captioner the medium instead of asking it to find one
 
+**Done 2026-09-25 (§ 14ex).** Shipped in `caption.prompt_for`: the given cuts
+non-pixel images captioned as pixel art 0.805 -> 0.249, at 0.242 on the pixel
+art the head misreads, which only fires below P(pixel art) 0.5 where the
+uniform cards are 8 of 9 not pixel art. The "do not name it" arm freed the
+opening and bought no subject, -0.014 [-0.044, +0.017].
+
 * **Status quo** - the caption prompt asks for a description and the model
   spends its opening on the medium ("a pixel art sprite of ..."), which is
   true of every image in the corpus and therefore carries no information. The
