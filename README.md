@@ -137,7 +137,7 @@ the originals. Only a proved pixel-identical copy is ever retired
 ./restart-browse.sh                 # --host 0.0.0.0 by default, for a phone
                                     # (app.css and pad/static/*.js need only a reload)
 
-# nightly snapshot at 04:30 (pad-backup.timer); one on demand
+# daily snapshot at 04:30 (pad-backup.timer): last 3 days + ~1 and ~2 weeks old; one on demand
 ./backup-db.sh                      # VACUUM INTO + zstd, prunes past 72G
 
 # ingest, review, curate

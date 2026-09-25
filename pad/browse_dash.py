@@ -17,6 +17,7 @@ from . import outliers as out
 from .browse_util import (_sample, complete_ids, corpus_ref, e, q, scoring, shell,
                           srcs_list, thumb, touch)
 
+from .status import BACKUP_STALE, last_backup
 from .browse_views import REJECT_KIND, reject_kinds
 
 from .browse_review import cut_png, cut_queue
@@ -102,8 +103,8 @@ def lines(labels, series, **opts):
                **opts)
 
 
-def kpi(label, value, sub=""):
-    return (f'<div class="kpi"><b>{value}</b><span>{e(label)}'
+def kpi(label, value, sub="", cls=""):
+    return (f'<div class="kpi {cls}"><b>{value}</b><span>{e(label)}'
             + (f' &middot; {sub}' if sub else "") + "</span></div>")
 
 
@@ -287,7 +288,12 @@ def dash(args):
                if len(ids) and not np.isnan(raw[:, i]).all() else np.nan)
            for i, n in enumerate(names)}
 
+    when, size, days = last_backup()
+    stale = days > BACKUP_STALE
     tiles = "".join([
+        kpi("last backup", f"{days:.1f}d ago" if when else "never",
+            "over 3 days: is the Extern disk there?" if stale else f"{when:%b %d}, {size}",
+            "bad" if stale else ""),
         kpi("images", f'{t["img"]:,}'),
         kpi("sources", t["srcs"]),
         kpi("on disk", f'{(t["bytes"] or 0) / 2**30:,.1f} GB'),

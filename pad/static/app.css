@@ -355,6 +355,9 @@ button.icon, a.icon, .btn {
 .kpi b { display: block; font-size: 1.5rem; font-weight: 700;
          line-height: 1.25; letter-spacing: -.01em; }
 .kpi span { font-size: .72rem; color: var(--dim); }
+.kpi.bad { border-color: var(--bad); }
+.kpi.bad::before { background: var(--bad); }
+.kpi.bad b, .kpi.bad span { color: var(--bad); }
 .note { color: var(--dim); font-size: .78rem; margin: 6px 0 0; }
 .hint { color: var(--dim); max-width: 64em; font-size: .88rem; }
 .bar { background: var(--panel2); border-radius: 3px; height: 7px;
@@ -612,3 +615,5 @@ main.label.big #shot { width: min(52vw, 1000px); height: 72vh; }
   .bb.ans { min-height: 76px; padding: 12px 6px; font-size: 1.05rem; }
   .bb small { display: none; }          /* no keyboard to name */
 }
+.rst { background: color-mix(in srgb, var(--good) 12%, transparent) !important; }
+.rst:hover { background: var(--good) !important; color: var(--bg); border-color: var(--good); }

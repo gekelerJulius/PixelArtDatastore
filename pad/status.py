@@ -8,6 +8,7 @@ import collections
 import contextlib
 import datetime
 import glob
+import pathlib
 import re
 import subprocess
 import time
@@ -36,6 +37,25 @@ CHUNK_LINE = re.compile(r"^(\d\d):(\d\d):(\d\d)\s+\[\w+\] (\S+): (\d+)$")
 # every ~5 min, joycaption less often), short enough that a stage which stopped
 # an hour ago reads as stopped.
 PROGRESS_WINDOW = 900
+# absolute: the browse server shows this too and does not run from the repo root
+BACKUP_LOG = pathlib.Path(__file__).resolve().parent.parent / "logs/pad-backup.log"
+# the timer runs daily, so past 3 days at least two runs in a row have failed;
+# 2026-09-23's did, silently, on an external disk nobody had mounted since a reboot
+BACKUP_STALE = 3
+
+
+def last_backup(path=BACKUP_LOG):
+    """(when, size, days old) of the newest snapshot backup-db.sh logged writing.
+    Its log, not the disk: listing the disk would wake and mount it."""
+    ok = []
+    with contextlib.suppress(FileNotFoundError), open(path) as f:
+        ok = [ln for ln in f if " wrote " in ln]
+    if not ok:
+        return None, None, float("inf")
+    ts, _, rest = ok[-1].partition(" wrote ")
+    when = datetime.datetime.fromisoformat(ts)
+    return when, rest.rsplit("(", 1)[-1].rstrip(")\n"), \
+        (datetime.datetime.now(when.tzinfo) - when).total_seconds() / 86400
 
 
 def sh(cmd):
@@ -240,6 +260,12 @@ def report(con, window=0):
           f"({oom.count('CONSTRAINT_MEMCG')} contained, "
           f"{oom.count('CONSTRAINT_NONE')} machine-wide, {oomd} oomd)",
           flush=True)
+
+    when, size, days = last_backup()
+    msg = (f"last backup    {when:%Y-%m-%d %H:%M} ({days:.1f}d ago, {size})"
+           if when else "last backup    none logged")
+    print(f"\033[31m{msg}  OLDER THAN 3 DAYS - see logs/pad-backup.log\033[0m"
+          if days > BACKUP_STALE else msg, flush=True)
 
     def line(name, n, delta=None, eta=""):
         d = f"  ({delta:+.0f}/min)" if delta is not None else ""
