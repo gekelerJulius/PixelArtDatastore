@@ -154,10 +154,9 @@ booked pass):
 
 # Needs the GPU
 
-* [84. Tell the captioner the medium instead of asking it to find one](todo/84-tell-the-captioner-the-medium.md) — an hour of work plus one captioning pass over the eval set (~800 images,…
+* [84. Tell the captioner the medium instead of asking it to find one](todo/84-tell-the-captioner-the-medium.md) — half an hour of work, ~4 min of card per arm (harness from § 14ew)
 * [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — hours of card for a prefix-tuning run; the axis half is minutes of CPU and…
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work for the loss, the augmentations and the loader; ~6h of…
-* [95. Do the models read a sheet or a montage as well as they read its cells?](todo/95-do-the-models-read-a.md) — ~3h of code, 1-2h of card, ~300 cards of a person
 * [66. The GIF montage is in `clean`; the pass is running](todo/66-the-gif-montage-is-in.md) — ~19 h across the CPU pool for the re-clean, ~2 h of card to re-embed
 * [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
@@ -212,6 +211,7 @@ booked pass):
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval blind, `dupes` 0.4505 -> 0.8393 |
 | 75 | The 1.43M cells are retired and their bytes purged | § 14ea — 722,959 files, 41.5 GB freed |
 | 74 | Sheets stay whole: delete the cut, keep the grid | § 14ea — 32.8 rows/s against 23.2, 0 rows inserted |
+| 95 | Do the models read a montage as well as its cells? | § 14ev, § 14ew — whole wins or ties at 1/15 the cost; the captioners are now told the layout and a clear background |
 | 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — 0 stale cells left |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — -0.1233 subject |
 | 42 | Eagle2.5 as a stage below 32px | § 14ch — declined: the merge gains +0.037 [-0.005, +0.079], not clear of zero |

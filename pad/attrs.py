@@ -578,6 +578,9 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         "  WHERE a.image_id = c.image_id AND a.source = 'neighbours'"
         f"  AND a.cos >= {GATE}))",
         (row["id"],)).fetchall()
+    from .caption import CLEAR, layout
+    meta = json.loads(row["meta"]) if isinstance(row["meta"], str) else (row["meta"] or {})
+    lay = layout(meta.get("grid"))
     drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
     order = rank(drawn)
     # The trust order is this image's measured grounding where align has it,
@@ -605,6 +608,15 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
                 f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
              + f"\n- {row['n_colors']} distinct colours"
              + f"\n- dominant colours: {', '.join((row['palette'] or [])[:6])}"
+             # florence2 miscounts a montage's cells and every captioner
+             # describes the grid instead of the subject (caption.LAYOUT)
+             + (f"\n- {lay[1]} Describe what it depicts and"
+                f" {'what changes across the frames' if lay[0] == 'gif' else 'how the cells differ'};"
+                f" never state a frame, cell, row or column count."
+                if lay else "")
+             # florence2 cannot be told, and says "on a black background"
+             + ("\n- the background is transparent; do not name a background colour"
+                if (row["alpha_ratio"] or 0) > CLEAR else "")
              # a person looked at this one and said what it is, so `medium`
              # is not a question here. It goes in the measured-facts block
              # rather than the sources block because that is what it is: the
@@ -648,7 +660,7 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
 
     rows = db.execute(dupes.first(
         "SELECT i.id, i.width, i.height, i.n_colors, i.pixel_scale,"
-        " i.human_medium, s.palette, s.meta, s.artist_text"
+        " i.alpha_ratio, i.human_medium, s.palette, s.meta, s.artist_text"
         " FROM images i LEFT JOIN image_side s ON s.image_id = i.id",
         f"({where}) AND "
         # pending is the stage's own stamp. It was "no merged caption" - not

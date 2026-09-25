@@ -44,7 +44,7 @@ LINK_RE = re.compile(r"/(\w*)\?(\w+)=")
 PATHS = {"": "dash", "images": "index", "outliers": "outlier_view",
          "dupes": "dupes_view", "groups": "groups_view", "rejects": "rejects",
          "labels": "labels_view", "pairs": "pairs_view", "label": "label_view",
-         "cuts": "cuts_view"}
+         "cuts": "cuts_view", "ab": "ab_view"}
 
 
 def _is_args(node):

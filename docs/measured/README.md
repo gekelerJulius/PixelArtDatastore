@@ -15,7 +15,7 @@ moved between ids or deleted. A number that turns out wrong is corrected by a
 **One section is one file.** `<topic>/<id>-<slug>.md` holds the measurement;
 `<topic>.md` is the list of them with a one-line claim apiece, and this file
 is the list of topics. A new section is a new file under the next free id:
-**`14ev`**. That split is what lets two of us write up different measurements
+**`14ex`**. That split is what lets two of us write up different measurements
 without either losing the other's words, and it is why a grep for an id lands
 on one short file rather than in the middle of two thousand lines. There is no
 generated id->path map to go stale: `ls docs/measured/*/14ee*` is the lookup.
@@ -29,12 +29,12 @@ Two renumberings exist and are the only ones. `14bd` was issued twice on
 | File | The question | § |
 |---|---|---|
 | [method.md](method.md) | How to measure here, and how to run a measurement (§ 5, § 6) | 2 |
-| [captioners.md](captioners.md) | Which captioner, which merge, and the ruler they are scored on | 27 |
+| [captioners.md](captioners.md) | Which captioner, which merge, and the ruler they are scored on | 28 |
 | [embedder.md](embedder.md) | The image and text embedders, the fine-tune, `emb_image` itself | 29 |
 | [duplicates.md](duplicates.md) | Copies, recolours, frames, families, and the duplicate retirements | 18 |
 | [tag-verification.md](tag-verification.md) | Is this tag true of this image | 10 |
 | [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it | 22 |
-| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 34 |
+| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 35 |
 | [throughput.md](throughput.md) | Rates, serving flags, and the card | 21 |
 | [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite | 20 |
 | [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library | 1 |

@@ -2,7 +2,7 @@
 from pad import attrs
 
 ROW = {"id": 1, "width": 64, "height": 64, "n_colors": 8, "pixel_scale": 1,
-       "human_medium": None, "palette": ["#000"], "meta": None, "artist_text": None}
+       "human_medium": None, "alpha_ratio": 0.0, "palette": ["#000"], "meta": None, "artist_text": None}
 
 
 class FakeDB:
@@ -49,3 +49,32 @@ def test_grounding_beats_the_static_rank():
 def test_unscored_sources_keep_the_static_rank():
     # nothing aligned: the per-size prior decides, and it prefers qwen3-vl
     assert _order({}) == ["qwen3-vl"]
+
+
+def test_montage_layout_is_a_fact():
+    """A GIF montage's geometry reaches the merge as a fact, and a sheet's too."""
+    gif = {**ROW, "meta": {"grid": {"rows": 3, "cols": 4, "cells": 11, "cw": 8, "ch": 8}}}
+    p = attrs.build_prompt(FakeDB([], {}), gif)
+    assert "animated GIF shown as 11 keyframes" in p and "what changes" in p
+    sheet = {**ROW, "meta": '{"grid": {"rows": 2, "cols": 2, "cw": 8, "ch": 8}}'}
+    assert "sprite sheet: 2 rows of 2" in attrs.build_prompt(FakeDB([], {}), sheet)
+    assert "keyframes" not in attrs.build_prompt(FakeDB([], {}), ROW)
+
+
+def test_captioner_prompt_follows_the_layout():
+    """qwen3-vl is asked about the change across a GIF, not the grid."""
+    from pad import caption
+    gif = {"grid": {"rows": 3, "cols": 4, "cells": 11, "cw": 8, "ch": 8}}
+    p = caption.prompt_for({**gif, "alpha_ratio": None})
+    assert p.startswith("This image is an animated GIF shown as 11 keyframes")
+    assert "Do not count the frames" in p
+    assert caption.prompt_for({"grid": None, "alpha_ratio": 0}) == caption.PROMPT
+
+
+def test_transparent_background_is_stated():
+    """Both instructable models hear that a mostly clear canvas has no background."""
+    from pad import caption
+    clear = {**ROW, "alpha_ratio": 0.6, "grid": None}
+    assert caption.prompt_for(clear).startswith(caption.TRANSPARENT)
+    assert "background is transparent" in attrs.build_prompt(FakeDB([], {}), clear)
+    assert "transparent" not in attrs.build_prompt(FakeDB([], {}), ROW)

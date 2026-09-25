@@ -665,6 +665,86 @@ REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
   (docs/measured/README.md &sect; 14br).</p>"""
 
 
+# TODO entry 95: is a sheet or a GIF montage described better whole or from its
+# cells? One card per item, one A/B row per model, the side dealt by the probe
+# so neither the page nor its json knows which arm is which - the key stays in
+# the deck file and `ab_save` translates. One `image_facts` row per card, its
+# value the whole card as json: the answers are read together or not at all.
+AB_ATTR = "sheet_ab"
+AB_FILE = "sheet_ab/deck.json"      # written by probes/sheet_cells.py deck
+AB_MODELS = ("wd", "florence", "qwen")
+
+
+@lru_cache(maxsize=1)
+def ab_deck():
+    path = dbmod.STORE / AB_FILE
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def ab_items(n=4, skip=()):
+    done = {r[0] for r in q("SELECT image_id FROM image_facts WHERE attr=?", (AB_ATTR,))}
+    out = []
+    for c in ab_deck():
+        if c["id"] in done or c["id"] in skip:
+            continue
+        out.append({"id": c["id"], "src": f"/f/{c['id']}?clean=1", "cells": c["cells"],
+                    "rows": [{"model": r["model"], "a": r["a"], "b": r["b"]}
+                             for r in c["rows"]]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def ab_save(d):
+    card = next(c for c in ab_deck() if c["id"] == int(d["id"]))
+    val = {}
+    for r in card["rows"]:
+        got = d["rows"][r["model"]]
+        side = {"a": r["a_is"], "b": "cells" if r["a_is"] == "whole" else "whole"}
+        val[r["model"]] = {"pick": side.get(got["pick"], got["pick"]),
+                           f"bad_{side['a']}": int(got["bad_a"]),
+                           f"bad_{side['b']}": int(got["bad_b"])}
+    with writer() as db:
+        db.execute(pg.FACT, (card["id"], AB_ATTR, "human", json.dumps(val), None, _now()))
+        db.commit()
+    return True
+
+
+def ab_stats():
+    return {"judged": q("SELECT count(*) FROM image_facts WHERE attr=?", (AB_ATTR,))[0][0],
+            "total": len(ab_deck())}
+
+
+def ab_view(args):
+    warn = "" if ab_deck() else (
+        f'<p class="hint">No <code>{AB_FILE}</code> in the store yet &mdash; run'
+        " <code>python -m probes.sheet_cells deck</code>.</p>")
+    rows = "".join(
+        f'<div class="abrow" data-model="{m}"><h4>{m}</h4><div class="abpair">'
+        + "".join(f'<div class="abtxt"><b>{s.upper()}</b><p data-side="{s}"></p>'
+                  f'<label>made-up subjects <input type="number" min="0" value="0"'
+                  f' data-bad="{s}"></label></div>' for s in ("a", "b"))
+        + '</div><div class="row">'
+        + "".join(f'<button data-pick="{p}">{t}</button>'
+                  for p, t in (("a", "A is better"), ("tie", "tie"), ("b", "B is better")))
+        + "</div></div>" for m in AB_MODELS)
+    body = f"""<div class="filters">
+  <span class="f"><span class="sub">which text describes what is drawn better?
+    Blind: A and B are the whole image and its cells, dealt at random per row.</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+{warn}
+<div id="abwrap">
+  <div class="cutdeck"><figure><img id="img"><figcaption class="sub" id="meta">
+  </figcaption></figure></div>
+  {rows}
+  <div class="actbar"><div class="row"><button id="save" class="big yes">save &middot; enter</button>
+    <button data-act="skip">skip</button></div></div>
+</div>
+<script src="/static/ab.js"></script>"""
+    return shell("pad a/b", "/ab", body, args, cls="label")
+
+
 # Ordering is always "most similar first" now. It used to flip with the method
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle

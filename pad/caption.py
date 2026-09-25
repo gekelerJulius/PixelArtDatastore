@@ -39,6 +39,64 @@ PROMPT = (
     "guess a character where there is none: if it is an object, a tile, an "
     "icon or a symbol, say so."
 )
+# A GIF reaches every model as a montage of its keyframes (clean.montage), and
+# a sheet as the grid `split` found, and neither said so: qwen3-vl answered
+# "four views of a pixelated character sprite" plus the grid it could see, and
+# florence2 miscounts the cells outright ("a set of nine" over 7 and over 11).
+# The geometry is known, so it is stated rather than asked, and the question
+# becomes the one only the pixels answer: what it is, and what changes.
+LAYOUT = {
+    "gif": ("This image is an animated GIF shown as {cells} keyframes, laid "
+            "out left to right and top to bottom in {rows} rows of {cols}."),
+    "sheet": "This image is a sprite sheet: {rows} rows of {cols} cells.",
+}
+FRAMES = {
+    "gif": ("First name what the animation depicts in one short noun phrase, "
+            "as concretely as you can, from the first frame. Then, in one "
+            "sentence, say what happens across the frames - the motion, action "
+            "or change - and give the viewing perspective, the art style and "
+            "the dominant colours. Do not count the frames or describe the "
+            "grid: that is already known. Do not guess a character where there "
+            "is none."),
+    "sheet": ("First name what the sheet depicts in one short noun phrase, as "
+              "concretely as you can. Then, in one sentence, say how the cells "
+              "differ (poses, directions, variants or separate objects) and give "
+              "the viewing perspective, the art style and the dominant colours. "
+              "Do not count the cells or describe the grid: that is already "
+              "known. Do not guess a character where there is none."),
+}
+
+
+def layout(grid):
+    """(kind, sentence) for a row's `meta.grid`, or None for a single image.
+
+    `cells` is only written by clean.montage, so it is what tells a GIF from a
+    sheet (groups.record_grid writes the rest of the same dict)."""
+    if not grid:
+        return None
+    g = grid if isinstance(grid, dict) else json.loads(grid)
+    kind = "gif" if "cells" in g else "sheet"
+    return kind, LAYOUT[kind].format(**g)
+
+
+# prepare() drops alpha, so a clear background reaches the model as whatever
+# RGB sat under it, and 3.7% of captions on mostly-clear rows named a black or
+# white one; stated, 0 of 134, for the same subject accuracy (+0.003
+# [-0.022,+0.025]). The drawn size was tried the same way and bought nothing
+# (-0.003 [-0.030,+0.025]), so it is not said (docs/measured/captioners.md
+# § 14ew, probes/caption_facts.py).
+CLEAR = 0.3
+TRANSPARENT = ("Its background is transparent (it may show as black), so do "
+               "not describe a background colour.")
+
+
+def prompt_for(row):
+    """The instruction for one row: what is already measured, then the ask."""
+    lay = layout(row["grid"])
+    bg = f"{TRANSPARENT} " if (row["alpha_ratio"] or 0) > CLEAR else ""
+    if lay:
+        return f"{lay[1]} {bg}{PROMPT.split('. ', 1)[0]}. {FRAMES[lay[0]]}"
+    return bg + PROMPT
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
 # llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
 PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
@@ -162,6 +220,9 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     more saturating than four was.
     """
     def one(im):
+        # run() hangs each row's own prompt on its image (prompt_for); a
+        # probe's images carry none and keep the prompt they were given
+        p = im.info.get("prompt", prompt)
         # 768, not prepare()'s 2048: this model's vision tokens scale with the
         # image, and on the 80 labelled reddit:PixelArt rows (a third of them
         # wider than 768) capping here is 87.3 -> 132.1 img/min for the same
@@ -178,7 +239,7 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
             "model": model, "max_tokens": max_new, "temperature": 0,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
+                {"type": "text", "text": p},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,"
                  + base64.b64encode(buf.getvalue()).decode()}}]}],
         }).encode()
@@ -532,7 +593,8 @@ def run(db, backend, limit=None, where="true", order="i.id",
         args = (backend, _at(redo))
     # the halves repeat `pend`'s placeholders, so its args go in twice
     rows = db.execute(dupes.first(
-        "SELECT id, COALESCE(clean_path, path) path FROM images i",
+        "SELECT id, COALESCE(clean_path, path) path, alpha_ratio, (SELECT s.meta->'grid'"
+        " FROM image_side s WHERE s.image_id = i.id) grid FROM images i",
         f"({where})" + pend, limit, order=order),
         args * 2 if limit else args).fetchall()
     if not rows:
@@ -556,6 +618,7 @@ def run(db, backend, limit=None, where="true", order="i.id",
                 ingest.unusable(db, r["id"], "cannot decode")
                 continue
             inflight.append(r)
+            im.info["prompt"] = prompt_for(r)
             yield im
 
     buf = []

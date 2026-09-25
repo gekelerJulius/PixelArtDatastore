@@ -21,7 +21,11 @@
   Also worth scoring where the head is wrong: a confidently wrong given is a
   failure mode a question does not have, and the 0.774 says it happens on one
   image in four.
-* **Code ready** - **partial**. The head, the eval set and the scorer exist;
-  a prompt arm that takes a per-image insert does not, and it is an hour.
-* **Time** - an hour of work plus one captioning pass over the eval set
-  (~800 images, minutes of card).
+* **Code ready** - **nearly**. The per-image insert exists since § 14ew:
+  `caption.prompt_for` builds each row's prompt and `probes/caption_facts.py`
+  runs paired arms of it on the eval set. What is missing is one arm that reads
+  the head's answer. Note that the eval set has only 365 live labelled
+  subjects, and nearly all of them are pixel art, so the given is almost always
+  "pixel art" there. It needs the labelled non-pixel rows (`human_medium`) to
+  say anything.
+* **Time** - half an hour of work plus ~4 minutes of card per arm.
