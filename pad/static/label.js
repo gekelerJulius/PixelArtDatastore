@@ -336,7 +336,10 @@ function render() {
 // a class question is the single value `human_medium` holds.
 function payload(c, ans, notpix) {
   // a re-ask in the suspects deck saves as the again deck does: no retire
-  const b = { id: c.it.id, mode: c.it.again ? 'again' : M(c), focus: FOCUS, shown: [], wrong: [],
+  // a one-attribute card of the one deck saves as a focused one: the save
+  // counts the card done off `focus`, or the cached draw hands it back
+  const b = { id: c.it.id, mode: c.it.again ? 'again' : M(c),
+              focus: FOCUS || (c.kind === 'attr' && c.it.deck ? c.attr : null), shown: [], wrong: [],
               tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
@@ -483,8 +486,11 @@ async function tally() {
         + p.rk + ' reject&rarr;keep</span>'))
     : QMODE === 'deck'
     // the one deck reads both tables it is serving cards out of
-    ? s.rejectlike.map(p => row(esc(p.k), p.n
-        ? (p.neg / p.n).toFixed(3) + ' rejected' : 'nothing answered', p.n + ' answered'))
+    ? s.queue.map(p => row(esc(p.deck), p.target == null ? 'until dealt out'
+        : p.have + ' / ' + p.target + (p.have >= p.target ? ' met' : ''),
+        '<span class="sub">' + esc(p.why) + '</span>'))
+       .concat(s.rejectlike.map(p => row(esc(p.k), p.n
+        ? (p.neg / p.n).toFixed(3) + ' rejected' : 'nothing answered', p.n + ' answered')))
        .concat(s.medium.map(p => row(esc(p.k), p.n + ' answered',
          p.other + ' not pixel art')))
     : QMODE === 'rejectlike' || QMODE === 'suspects'

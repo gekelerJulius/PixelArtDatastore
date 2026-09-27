@@ -647,20 +647,52 @@ def test_the_medium_card_acts_as_it_labels(store):
                       " AND model = 'is_pixel_art'").fetchone()[0] is False
 
 
-def test_the_one_deck_serves_its_sub_decks_in_runs(monkeypatch):
-    """`DECK` in order, a run at a time, every card tagged with where it came
-    from - the tag is what lets one page ask a different question per card."""
-    seen = []
+def test_the_one_deck_serves_the_first_unmet_target_in_runs(monkeypatch):
+    """Entry 99: the first sub-deck under its target, RUN cards in a row, then
+    the list re-read; a met target drops out, a dealt-out deck is passed over,
+    and every card is tagged with where it came from - the tag is what lets
+    one page ask a different question per card."""
+    have = {"a": 0, "b": 0}
+    nxt = {"a": 1000, "b": 2000, "random": 3000}
     def fake(n, skip=(), mode="subject", focus=None):
-        seen.append((mode, n))
-        base = {"prefhi": -100, "gate": 0, "suspects": 100, "medium": 200,
-                "random": 300}[mode]
-        return [{"id": base + i} for i in range(min(n, 45))]
+        if mode == "empty":
+            return []
+        nxt[mode] += n
+        return [{"id": i} for i in range(nxt[mode] - n, nxt[mode])]
     monkeypatch.setattr(browse_label, "label_items", fake)
-    got = browse_label.deck_items(40, ())
-    assert [it["deck"] for it in got] == ["prefhi"] * 30 + ["gate"] * 10
-    # never more than RUN of one question before the next deck is offered
-    assert all(n <= browse_label.RUN for _, n in seen)
+    monkeypatch.setattr(browse_label, "RUN", 5)
+    monkeypatch.setattr(browse_label, "_run", {"deck": None, "dealt": set()})
+    monkeypatch.setattr(browse_label, "queue_need", lambda: [
+        ("empty", None, None, None, ""), ("a", "a", have["a"], 3, ""),
+        ("b", "b", have["b"], 3, ""), ("random", None, None, None, "")])
+
+    def deal(n):
+        return [it["deck"] for it in browse_label.deck_items(n, ())]
+    # a run that fills inside one fetch re-reads the list: `a` again, not `b`
+    assert deal(12) == ["a"] * 12
+    # a target met mid-run does not cut the run short...
+    have["a"] = 3
+    assert deal(2) == ["a"] * 2
+    # ...but the next run is the next unmet deck
+    assert deal(4) == ["a", "b", "b", "b"]
+    have["b"] = 3
+    assert deal(3) == ["b"] * 2 + ["random"]
+
+
+def test_a_one_attribute_sub_deck_asks_only_that_attribute(monkeypatch):
+    """`attrs:<a>` is the attrs deck focused on one attribute, and each card
+    names it as its task, so the page asks that and nothing else."""
+    asked = []
+    def fake(n, skip=(), mode="subject", focus=None):
+        asked.append((mode, focus))
+        return [{"id": 1}]
+    monkeypatch.setattr(browse_label, "label_items", fake)
+    monkeypatch.setattr(browse_label, "_run", {"deck": None, "dealt": set()})
+    monkeypatch.setattr(browse_label, "queue_need",
+                        lambda: [("attrs:outline", "outline", 0, 1, "")])
+    (it,) = browse_label.deck_items(1, ())
+    assert asked == [("attrs", "outline")]
+    assert it["deck"] == "attrs" and it["task"] == ["outline"]
 
 
 def test_a_card_answered_twice_overwrites_instead_of_500ing(store):

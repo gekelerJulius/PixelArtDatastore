@@ -4,6 +4,11 @@
   r/PixelArt held out against notpix's 0.828 (§ 4f), and a kind head at 0.632
   balanced accuracy over seven kinds - 3d render 112/118 and UI/text 107/114,
   but digital painting 3/10, screenshot 0/5, vector 4/7.
+* **Why it moved up (2026-09-25)** — since § 14ex the caption stage opens
+  with the kind head's medium, so a wrong kind is now written into the
+  caption: on pixel art the head calls something else, 24.2% of captions
+  name that other medium. Digital painting (0.415 still contradicted after
+  the fix) and screenshot (0.339) are the kinds that were starved here.
 * **Improvement** — every kind to 100 answers, which is what the deck's kind
   strata deal toward. Yardstick: per-kind recall under family folds
   (`pad medium --fit`) and the round's top kind against the answers on
@@ -17,3 +22,20 @@
 Decided 2026-09-03: a photograph in a pixel art corpus is a labelled
 photograph. Decided 2026-09-14: one medium per image, from `attrs.MEDIA`
 unchanged, so the ~690 older `human_medium` answers stay training data.
+
+**2026-09-27 — served by the scheduler.** The kind deck becomes one entry in
+entry 99's list rather than the fourth sub-deck behind `prefhi`, and its old
+answers get entry 100's blind re-asks: the owner treats the existing medium
+labels as noisy, and kind moved 0.632 -> 0.708 on labels alone (§ 4g), so a
+cleaner answer set is worth as much here as a larger one.
+
+**2026-09-27 — the learning curve is flat, so the default deck no longer
+serves kind.** On uniform subsampling, kind's balanced accuracy goes from .453
+at 25% of its labels to .472 at 100%, +.0004 per 100 cards (§ 14ez). Doubling
+its 4k labels buys .0085. The `medium` sub-deck is at target 0 in
+`browse_label.QUEUE`, and `?q=medium` still serves it.
+
+That curve does not price this entry's starved-kind strata, which add labels
+exactly where balanced accuracy averages. Measure those before raising the
+target: rarest-kind recall on stratum labels against uniform ones. Entry
+100's flip rate says whether the flat line is noise in the labels.

@@ -235,3 +235,10 @@ booked pass):
 | 73 | The Postgres redesign's three missed yardsticks | § 14eh — the gate in the index predicate (27ms/25,895 buffers -> 0.3ms/8 buffers) and `scoring()` 66.2s -> 0.50s with the detail page's outlier panel at 0.007s both clear their bars; `?q=knight` is 12.05s -> 0.62s against a 0.5s bar, 19x and still short, with the residual bounded and named. `dash_rows` 4.34s -> 2.13s. The fourth (`measure` 1.06x) stays unsettleable |
 | 63 | The pipeline's lanes, chunks and per-image costs for a 10k images/min scrape | § 14dr — four lanes with round-robin in the CPU pair, `medium` off the card, 14 pool workers, 8-chunk calls, `stats` 2.05x on OpenCV's median |
 | 84 | Tell the captioner the medium | § 14ex — shipped: non-pixel images called pixel art 0.805 -> 0.249; "do not name it" frees the opening and buys no subject, -0.014 [-0.044, +0.017] |
+| 99 | `/label`'s default deck serves the most label-starved question | § 14ez — the SEEN four still climb and get targets (viewpoint 2,439, outline 1,501, edges 1,956, dither 1,934); reject, pixel art, kind and pref are flat and leave the default deck (`browse_label.QUEUE`) |
+| 43 | A rule that may reject without asking | § 14cl-§ 14dc — v9 and v31 certified on two looks; the standing rules are now entries 96 and 76 |
+| 46 | Push v36's train tier to its ceiling | closed 2026-09-25, superseded: at most 2% of a population 295k of which is still live, and the gates replaced the loop |
+| 66 | The GIF montage in `clean` | § 14ea, § 14ev — 471,835 montages written; the heads read them at least as well as their frames |
+| 67 | Refit the taste model and score it per class | § 14el, § 14em — an ordering, not a classifier: 3.8x on the top decile, never predicts a 5 |
+| 77 | A reject head trained on every retired row | § 14en — head77's top 20% retired, 89.2% bad |
+| 83 | Rerank captions by the content-only cosine | § 14eh — the rerank works; the content-only half is chance |

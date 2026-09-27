@@ -260,4 +260,11 @@ def serve(port=8800, host="127.0.0.1"):
     """Localhost by default: this serves files named by the db and has no auth,
     so `--host 0.0.0.0` hands file-by-path to anyone on the LAN."""
     print(f"http://{'localhost' if host == '127.0.0.1' else host}:{port}")
+    # A focused attrs draw is 150s (edges) to 270s (viewpoint) cold, and the
+    # default deck reaches four of them in a row; filled here, the first card
+    # of each run is a cache hit instead of a stalled page.
+    import threading
+    threading.Thread(target=lambda: [label_queue("attrs", f, worklist_stamp()) for d in DECK
+                                     for m, _, f in [d.partition(":")] if m == "attrs" and f],
+                     daemon=True).start()
     ThreadingHTTPServer((host, port), H).serve_forever()

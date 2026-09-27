@@ -37,14 +37,51 @@ QUEUE_N = 400
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi")
 
-# The one deck /label serves unless `?q=` names another: the sub-decks in the
-# order the top of TODO.md wants them answered, each one homogeneous in the
-# question it asks, so a run of one question is what falls out of the order
-# rather than something a shuffle has to be stopped from breaking. `random` is
-# last and never empty - a deck that ends is a deck that stops being opened.
-# `prefhi` leads: § 14el's weighted model buys more 4s and 5s per card than
-# any of the below, and the corpus questions underneath it are not going away.
-DECK = ("prefhi", "gate", "suspects", "medium", "random")
+# The one deck /label serves unless `?q=` names another (TODO entry 99):
+# (sub-deck, task it labels, target, why), in priority order. The first
+# sub-deck whose task is under its target and still has cards is served RUN
+# cards in a row, then the list is read again, so a met target drops out on
+# its own the way `focus_need` lapses. A None target is a deck with its own
+# end - a cohort - served until it is dealt out. The targets are what
+# probes/label_curves.py proposed off each head's learning curve, approved by
+# the owner; a head whose curve is flat has no deck here. `random` is last and
+# never empty - a deck that ends is a deck that stops being opened.
+QUEUE = (
+    ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
+    # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
+    # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
+    ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
+    ("attrs:outline", "outline", 1501, "exact agreement .689 -> .716 over 4x its labels"),
+    ("attrs:edges", "edges", 1956, "exact agreement .620 -> .658 over 4x its labels"),
+    ("attrs:dither", "dither", 1934, "exact agreement .753 -> .791 over 4x its labels"),
+    # flat, so no deck (§ 14ez): +.0000-.0005 per 100 cards. Kept at 0 rather
+    # than deleted so the dashboard says why, and a re-read curve that climbs
+    # again is one number.
+    ("medium", "medium", 0, "flat: pixel AUC .958 -> .963, kind .453 -> .472 over 4x"),
+    ("suspects", "reject", 0, "flat: AUC .982 -> .986 over 4x"),
+    ("prefhi", "pref", 0, "flat: weighted macro F1 .535 -> .565 over 4x"),
+    ("random", None, None, "the medium question on a uniform draw; never empty"),
+)
+DECK = tuple(d for d, *_ in QUEUE)
+
+
+def have_counts():
+    """{task: a person's answers}, what each target is compared against.
+
+    ponytail: counted off the three tables that hold them today; entry 100's
+    answer log replaces this with one GROUP BY."""
+    n = dict(q("SELECT attr, count(*) FROM image_facts WHERE source = 'human'"
+               f" AND attr IN ('pref', {facets.ask_sql()}) GROUP BY 1"))
+    n["medium"] = q("SELECT count(*) FROM images WHERE human_medium IS NOT NULL")[0][0]
+    n["reject"] = q("SELECT count(*) FROM verdicts WHERE model = 'reject_suspect'")[0][0]
+    return n
+
+
+# The counts are 1-8s scans on a corpus under load, and the card fetch must
+# not wait on them every twelve cards: a count five minutes stale is at most a
+# run over its target, which the next re-read corrects.
+HAVE_TTL = 300
+_have = {"at": 0.0, "n": {}}
 
 # The personal-preference deck: one discrete score per image, written to
 # `attributes` under `pref`. Deliberately *not* in `facets.ASKED` - it is a
@@ -608,29 +645,51 @@ def label_focus(focus, until):
     return (None if not need or need["met"] else need["attr"]), need
 
 
-# How many cards of one question kind the unified deck serves before it is
-# allowed to move to the next: a person answering reads the question once and
-# then answers the images, and a deck that alternates makes them re-read it
-# every card. The client announces the switch when `deck` changes.
-RUN = 30
+# How many cards of one question kind the unified deck serves before it
+# re-reads QUEUE: a person answering reads the question once and then answers
+# the images, and a deck that alternates makes them re-read it every card. The
+# client announces the switch when `deck` changes.
+RUN = 100
+# The run in progress, in this process's memory like JUDGED: which sub-deck,
+# and the ids it has dealt. Ids and not a counter, because the client
+# re-fetches with the cards in hand as `skip`, and a reload re-deals them.
+_run = {"deck": None, "dealt": set()}
+
+
+def queue_need():
+    """[(deck, task, have, target, why)]: the scheduler's input and the
+    dashboard's line per sub-deck."""
+    if time.time() - _have["at"] > HAVE_TTL:
+        _have.update(at=time.time(), n=have_counts())
+    return [(d, t, t and _have["n"].get(t, 0), n, why) for d, t, n, why in QUEUE]
 
 
 def deck_items(n, skip):
-    """`DECK`'s sub-decks in order, each card tagged with the one it came from.
-
-    A run at a time rather than interleaved: the order already groups the
-    questions, and `RUN` only bounds how much of one sub-deck is served before
-    the next is offered anything, so a 13k-card backlog cannot starve the deck
-    below it forever.
-    """
+    """The run in progress, then QUEUE's open sub-decks in order, each card
+    tagged with the one it came from. A run ends at RUN cards or when its deck
+    is dealt out, whether or not its target was met inside it."""
     out, seen = [], set(skip)
-    for name in DECK:
-        if len(out) >= n:
-            break
-        got = label_items(min(n - len(out), RUN), seen, name)
+    open_ = [d for d, _, have, target, _ in queue_need() if target is None or have < target]
+    while len(out) < n:
+        if len(_run["dealt"]) >= RUN:
+            _run.update(deck=None, dealt=set())
+        for name in dict.fromkeys(([_run["deck"]] if _run["deck"] else []) + open_):
+            if name != _run["deck"]:
+                _run.update(deck=name, dealt=set())
+            mode, _, focus = name.partition(":")
+            if got := label_items(min(n - len(out), RUN - len(_run["dealt"])), seen, mode,
+                                  focus or None):
+                break
+        else:
+            return out                  # every sub-deck dealt out, `random` included
         for it in got:
-            it["deck"] = name
+            # the card asks the one attribute its sub-deck is for (`it.task`
+            # in label.js), not every one the image lacks
+            it["deck"] = mode
+            if focus:
+                it["task"] = [focus]
             seen.add(it["id"])
+            _run["dealt"].add(it["id"])
         out += got
     return out
 
@@ -829,7 +888,7 @@ def reject_like_save(id_, keep, now, model="reject_like", notpix=False, retire=T
     return True
 
 
-def pref_save(id_, value, now, medium=None):
+def pref_save(id_, value, now, medium=None, deck="pref"):
     """One preference score, 1-5, or `notpix` for "not on this scale".
 
     The score is the row: a fact survives a retire (an id is forever, see
@@ -1127,6 +1186,9 @@ def label_stats(focus=None, until="", mode="subject"):
     from . import medium, notpix, suspects
     return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
             "worklist": len(worklist_head(label_focus(focus, until)[0])),
+            # entry 99: where each sub-deck of the one deck stands against its target
+            "queue": ([{"deck": d, "have": h, "target": t, "why": w}
+                       for d, _, h, t, w in queue_need()] if mode == "deck" else []),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
                 "SELECT attr, value, count(*) FROM image_facts"
                 " WHERE source = 'human' GROUP BY 1, 2 ORDER BY 1, 3 DESC")],

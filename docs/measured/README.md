@@ -15,7 +15,7 @@ moved between ids or deleted. A number that turns out wrong is corrected by a
 **One section is one file.** `<topic>/<id>-<slug>.md` holds the measurement;
 `<topic>.md` is the list of them with a one-line claim apiece, and this file
 is the list of topics. A new section is a new file under the next free id:
-**`14ey`**. That split is what lets two of us write up different measurements
+**`14fa`**. That split is what lets two of us write up different measurements
 without either losing the other's words, and it is why a grep for an id lands
 on one short file rather than in the middle of two thousand lines. There is no
 generated id->path map to go stale: `ls docs/measured/*/14ee*` is the lookup.
@@ -36,7 +36,7 @@ Two renumberings exist and are the only ones. `14bd` was issued twice on
 | [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it | 22 |
 | [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 35 |
 | [throughput.md](throughput.md) | Rates, serving flags, and the card | 21 |
-| [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite | 20 |
+| [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite | 25 |
 | [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library | 1 |
 
 **A standing caveat, checked and cleared.** Every cosine AUC before

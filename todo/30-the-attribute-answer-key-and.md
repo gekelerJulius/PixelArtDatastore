@@ -25,3 +25,22 @@ entry closes on the four rules. (2) The tag axis as a table (entry 73's
 score `edges` at 0.673. (3) One more non-top-first label in `dither`'s
 0.18-0.32 bin. (4) Further `outline` labels are worth most in
 `hf:opengameart`, `hf:lpc-4view` and `reddit:PixelArt`.
+
+**2026-09-27** - the SEEN four are 177-810 answers each and blind at ±.02-.07
+on every head (§ 14ey); entry 99 serves them uniformly with targets from their
+learning curves, entry 100 re-asks them, and entry 104 adds the outline
+detector as a MEASURED instrument to score against this key.
+
+**2026-09-27 — scheduled.** § 14ez's curves still climb for all four. The
+default deck serves them first as `attrs:<attr>`, the attrs draw focused on
+one attribute, with these targets:
+
+| attribute | target |
+|---|---|
+| viewpoint | 2,439 |
+| outline | 1,501 |
+| edges | 1,956 |
+| dither | 1,934 |
+
+The draw is stratified, not uniform. That suits the heads; a corpus prior
+would need its own uniform deck.
