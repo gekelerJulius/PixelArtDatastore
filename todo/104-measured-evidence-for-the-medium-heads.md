@@ -10,10 +10,14 @@
   sources it has few labels from: r/IndieDev 0.919 against 0.987 pooled, and
   `spriters` has 210 labels for 4.42M rows, `pixilart` none for 2.10M
   (§ 14eb). An embedding shifts between sources; a palette count or an exact
-  grid means the same thing on every site. And **outline has no detector**:
+  grid means the same thing on every site. **Part 1 is done (§ 14fa): the
+  scalars do not lift a held-out source either.** Pixilart is +0.0015
+  [-0.010, +0.014] complete-case, and nothing clears zero on live rows. A
+  first run's +0.049 was retired rows' missing columns naming their label,
+  which parts 2-4 have to score around as well. And **outline has no detector**:
   it is a learned head on 177 labels.
 * **Improvement** -
-  1. **Leave-one-source-out refit**, with and without § 4g's scalars, on
+  1. ~~**Leave-one-source-out refit**~~ (done, § 14fa, `probes/medium_loso.py`), with and without § 4g's scalars, on
      today's labels: per held-out source AUC, paired. The pooled bound is
      already known; this is the question § 4g did not ask.
   2. **An outline detector** in `pixels`: on sprites with alpha, the share of
@@ -32,7 +36,7 @@
   learned head's .7589. The audit: its flip rate against entry 100's uniform
   one.
 * **Code ready** - partial. Every scalar but outline is a stored column;
-  `probes/medium_features.py` is § 4g's harness and needs a source-grouped
-  fold. The outline measure is new code in `pixels`.
-* **Time** - the refit ~1h CPU; the outline detector ~half a day plus a
+  `probes/medium_loso.py` is the source-held-out harness, complete-case and
+  with a `--live` control, and part 4 is its kind-head twin. The outline measure is new code in `pixels`.
+* **Time** - the outline detector ~half a day plus a
   corpus-wide CPU pass whose rate is measured before it is booked.

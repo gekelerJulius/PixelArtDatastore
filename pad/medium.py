@@ -92,7 +92,9 @@ _LOADED = {}
 # against 24 on 2026-09-14: kind balanced accuracy 0.708 -> 0.721, paired 95%
 # [-0.002, +0.034]; P(pixel art) unmoved within [-0.0004, +0.0011] AUC. The
 # file scalars (stats, clean, aa, dither, sheet, format) bought neither head
-# anything on top, so they stay out (docs/measured/embedder.md § 4g).
+# anything on top, so they stay out (docs/measured/embedder.md § 4g) - and on
+# held-out sources too, once a retired row's missing columns stop naming its
+# label: pixilart +0.0015 [-0.010, +0.014] (§ 14fa).
 EXTRA_PROMPTS = [
     "a pixel art character sprite on a transparent background", "a pixel art icon",
     "a pixel art animation frame", "an isometric pixel art building", "a 16-bit game screenshot",
