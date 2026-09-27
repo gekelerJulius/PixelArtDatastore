@@ -239,6 +239,26 @@ def flips(db):
     return out
 
 
+def band_flips(db, task):
+    """[(band, re-asked, flipped, lo, hi)] over `task`'s dealt cards answered
+    since their deal: the audit's yardstick is its flip rate against the
+    uniform band's (entry 104.3). Cards dealt before bands were written carry
+    the task's name as theirs."""
+    from scipy.stats import binomtest
+    out = []
+    for band, n, k in db.execute(
+            "SELECT p.value, count(*), sum((v[array_length(v, 1)] <> v[array_length(v, 1) - 1])::int)"
+            "  FROM image_facts p JOIN LATERAL (SELECT array_agg(a.value ORDER BY a.at, a.id) v"
+            "       FROM answers a WHERE a.image_id = p.image_id AND a.task = ?) a ON true"
+            " WHERE p.attr = ? AND array_length(v, 1) > 1"
+            "   AND EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+            "               AND a.task = ? AND a.at >= p.at)"
+            " GROUP BY 1 ORDER BY 1", (task, f"reask:{task}", task)):
+        ci = binomtest(int(k), int(n)).proportion_ci()
+        out.append((band, int(n), int(k), float(ci.low), float(ci.high)))
+    return out
+
+
 # --------------------------------------------------------------- re-asks
 
 def _served(path, clean):
@@ -281,11 +301,18 @@ def draw(db, tasks, k, skip=(), age=AGE, now=None):
     return out
 
 
-def deal(db, task, ids, now=None):
+def deal(db, task, ids, now=None, band=None, first=False):
     """Deal `ids` as dealt re-ask cards for `task` (`/label?q=again`), in the
-    order given. A card is answered when the key has an answer at or after it."""
+    order given. A card is answered when the key has an answer at or after it.
+    `band` names why it was dealt, so its flip rate reads apart from the
+    uniform one (`band_flips`); `first` puts the cards ahead of every one
+    already dealt."""
     now = now or datetime.datetime.now(datetime.UTC)
-    db.executemany(pg.FACT, [(i, f"reask:{task}", "deck", task, float(k), now)
+    k0 = 0.0
+    if first:
+        k0 = (db.execute("SELECT min(conf) FROM image_facts WHERE attr = ?",
+                         (f"reask:{task}",)).fetchone()[0] or 0.0) - len(ids)
+    db.executemany(pg.FACT, [(i, f"reask:{task}", "deck", band or task, k0 + k, now)
                              for k, i in enumerate(ids)])
     db.commit()
     return len(ids)
@@ -296,11 +323,9 @@ def uniform(db, task, n):
     return [i for _, i in draw(db, [task], n)]
 
 
-def ranked(db, n):
-    """The `n` medium answers cleanlab rates least likely to be right, from the
-    latest round's pixel head refit out of fold - the labels worth a second
-    look first, where a uniform re-ask spends most of its cards confirming the
-    easy majority."""
+def _quality(db):
+    """Every medium label's id, least likely right first: cleanlab over the
+    latest round's pixel head refit out of fold."""
     import numpy as np
     from cleanlab.rank import get_label_quality_scores
     from sklearn.model_selection import cross_val_predict
@@ -313,10 +338,45 @@ def ranked(db, n):
     y = np.array([lab[i][0] for i in ids])
     p = cross_val_predict(medium._pix_head().set_params(n_jobs=8), X, y, cv=5,
                           method="predict_proba")
-    order = [ids[k] for k in np.argsort(get_label_quality_scores(y, p))]
+    return [ids[k] for k in np.argsort(get_label_quality_scores(y, p))]
+
+
+def ranked(db, n):
+    """The `n` medium answers cleanlab rates least likely to be right - the
+    labels worth a second look first, where a uniform re-ask spends most of its
+    cards confirming the easy majority."""
+    order = _quality(db)
     # the same eligibility as a uniform re-ask: old enough, file on disk
     ok = {i for _, i in draw(db, ["medium"], len(order), age=AGE)}
     return [i for i in order if i in ok][:n]
+
+
+# A label the file's own measurements contradict (TODO entry 104.3), dealt
+# ahead of `ranked` whether or not the rules lift an AUC (owner, 2026-09-27).
+# The thresholds are the entry's words, not fitted to the labels they audit.
+# Neither rule is strong on its own - each fires on the opposite label 26% of
+# the time (§ 14fc) - which is what the re-ask is for. A NULL column never
+# fires: retired rows lack `aa` 16% of the time against 0.4% live, and a rule
+# that read the gap would be auditing retirement, not the file (§ 14fa).
+AUDIT = {
+    1: "NOT i.was_lossy AND i.true_colors > 256 AND i.pixel_scale <= 1",
+    0: "i.pixel_scale >= 2 AND i.true_colors <= 12 AND s.aa >= 0 AND s.aa < 0.01",
+}
+
+
+def audit(db):
+    """The medium labels an AUDIT rule contradicts - pixel art the file says
+    is not, and the reverse - that may be asked again, cleanlab's order."""
+    from . import medium
+    lab = medium.labels(db)
+    hit = set()
+    for y, rule in AUDIT.items():
+        ids = [i for i, (v, _) in lab.items() if v == y]
+        hit |= {r[0] for r in db.execute(
+            "SELECT i.id FROM images i LEFT JOIN image_stats s ON s.image_id = i.id"
+            f" WHERE i.id = ANY(?) AND {rule}", (ids,))}
+    ok = {i for _, i in draw(db, ["medium"], len(lab), age=AGE)}
+    return [i for i in _quality(db) if i in hit and i in ok]
 
 
 def reconcile(db, apply=False):

@@ -1227,6 +1227,9 @@ def add_reask(p):
     p.add_argument("--uniform", type=int, metavar="N", help="N keys uniform over the eligible")
     p.add_argument("--ranked", type=int, metavar="N",
                    help="medium only: the N labels cleanlab rates least likely right")
+    p.add_argument("--audit", action="store_true",
+                   help="medium only: the labels the file's measurements contradict,"
+                        " ahead of every card already dealt (entry 104.3)")
     p.add_argument("--reconcile", action="store_true",
                    help="list store rows that disagree with what the log resolves to")
     p.add_argument("--apply", action="store_true", help="with --reconcile: write and act on them")
@@ -1241,9 +1244,14 @@ def cmd_reask(db, args):
     if args.readgate:
         print(f"{reject.readgate(db):,} cards moved to /label?q=readgate")
     if args.deal:
-        ids = (answers.ranked(db, args.ranked) if args.ranked
-               else answers.uniform(db, args.deal, args.uniform or 200))
-        print(f"{answers.deal(db, args.deal, ids):,} {args.deal} cards dealt to /label?q=again")
+        if args.audit:
+            n = answers.deal(db, args.deal, answers.audit(db), band="audit", first=True)
+            print(f"{n:,} audit cards dealt to the front of /label?q=again")
+        else:
+            ids = (answers.ranked(db, args.ranked) if args.ranked
+                   else answers.uniform(db, args.deal, args.uniform or 200))
+            print(f"{answers.deal(db, args.deal, ids, band='ranked' if args.ranked else 'uniform'):,}"
+                  f" {args.deal} cards dealt to /label?q=again")
     if args.reconcile:
         n, tally = 0, Counter()
         for task, i, store, now, act, ids in answers.reconcile(db, args.apply):
@@ -1258,6 +1266,8 @@ def cmd_reask(db, args):
         print(f"{n:,} store rows {'rewritten' if args.apply else 'disagree (dry run)'}")
     for t, n, k, lo, hi, dirs in answers.flips(db):
         print(f"  {t:<28} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]  {dirs}")
+    for band, n, k, lo, hi in answers.band_flips(db, "medium"):
+        print(f"  medium, dealt {band:<16} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]")
 
 
 def add_pref_deck(p):

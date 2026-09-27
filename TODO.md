@@ -94,7 +94,6 @@ booked pass):
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — built 2026-09-27: the answer log, 5% re-asks that act, soft labels. Left: 400 medium re-asks at `/label?q=again`, then `probes/soft_medium.py`
 * [96. Read what the v4 gate retired from the older sources](todo/96-auto-reject-arrivals-with-the.md) — 990 cards of what it retired, at `/label?q=readgate` as 1-5; then `probes/gate_read.py`. One session, no card
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — 200 `:random` cards can move the 1,788,820 verdict retroactively; then a second `:gate` cohort. Two sessions, no card
-* [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — the held-out refit is done and the scalars add nothing (§ 14fa); left: the outline detector (half a day) and the label audit
 * [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — still firing on arrivals (3,927 `snow:` in five days, ~5% art in the read). ~2h CPU plus 200 cards
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
@@ -121,6 +120,7 @@ booked pass):
 * [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2; the counts predate the gates
 * [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 68
+* [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1-3 done: no held-out lift (§ 14fa), the outline detector ties the head (§ 14fb), 61 audit cards dealt (§ 14fc); left: kind held out, which § 14ey says is blind
 * [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then ~31h of CPU at 5M live
 * [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days, CPU only
 * [58. Known-palette match (low priority, likely a small population)](todo/58-known-palette-match-low-priority.md) — ~2h, no card

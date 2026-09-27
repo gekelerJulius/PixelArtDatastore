@@ -14,20 +14,21 @@
   scalars do not lift a held-out source either.** Pixilart is +0.0015
   [-0.010, +0.014] complete-case, and nothing clears zero on live rows. A
   first run's +0.049 was retired rows' missing columns naming their label,
-  which parts 2-4 have to score around as well. And **outline has no detector**:
-  it is a learned head on 177 labels.
+  which parts 2-4 have to score around as well. **Part 2 is done (§ 14fb)**:
+  an outline detector from the pixels ties the learned head, blind at ±.09
+  accuracy on 177 answers, and its corpus pass is not booked. **Part 3 is
+  dealt (§ 14fc)**: 61 medium labels the file contradicts sit at the front of
+  `/label?q=again`, 15 of them cards cleanlab had not dealt.
 * **Improvement** -
   1. ~~**Leave-one-source-out refit**~~ (done, § 14fa, `probes/medium_loso.py`), with and without § 4g's scalars, on
      today's labels: per held-out source AUC, paired. The pooled bound is
      already known; this is the question § 4g did not ask.
-  2. **An outline detector** in `pixels`: on sprites with alpha, the share of
-     boundary pixels darker (in luma) than the pixel just inside them, and the
-     boundary's colour count. Scored against the 177 outline answers, on the
-     band where it abstains too (§ 14u).
-  3. **Rules as a label audit, whether or not they lift an AUC**: a label that
-     contradicts strong evidence ("lossless, > 256 colours, no grid" called
-     pixel art; "exact grid, 12 colours, no AA" called not) goes to the front
-     of entry 100's `medium:again` ranking.
+  2. ~~**An outline detector**~~ (done, § 14fb, `probes/outline_detector.py`):
+     ring darkness and ring colours, abstaining where there is no background.
+     Re-score it when the outline answers have grown; it is a minute of CPU.
+  3. ~~**Rules as a label audit**~~ (dealt, § 14fc, `answers.AUDIT`, `pad reask
+     --deal medium --audit`). Left: answer the 61 cards, then read `pad
+     reask`'s audit band against the uniform one.
   4. For kind: transparency, `sheet`, native size and tile periodicity
      (entry 57) as the same leave-one-source-out test.
 * **Yardstick** - per held-out source AUC with the scalars minus without,
@@ -35,8 +36,9 @@
   falling. The outline detector: accuracy on the outline answers against the
   learned head's .7589. The audit: its flip rate against entry 100's uniform
   one.
-* **Code ready** - partial. Every scalar but outline is a stored column;
+* **Code ready** - yes for part 4 except tile periodicity. Every scalar but outline is a stored column;
   `probes/medium_loso.py` is the source-held-out harness, complete-case and
-  with a `--live` control, and part 4 is its kind-head twin. The outline measure is new code in `pixels`.
-* **Time** - the outline detector ~half a day plus a
-  corpus-wide CPU pass whose rate is measured before it is booked.
+  with a `--live` control, and part 4 is its kind-head twin. Tile periodicity
+  waits on entry 57.
+* **Time** - part 4 ~2h of CPU, but § 14ey bounds the kind head only to
+  ±.02, so it is unlikely to see anything; the audit's read is 61 cards.

@@ -22,3 +22,4 @@ A section id is permanent and cited from the code, so a new section is a new fil
 | [14az](attributes/14az-the-v3-edges-key-made-vectors.md) | The v3 `edges` key: rewriting the question beat every model (0.681), 0.03 short of shipping |
 | [14bm](attributes/14bm-the-first-group-clears-14au-s.md) | `hf:lpc-4view` is 44/44 `soft shading only`: lb 0.93 over 248,798 images |
 | [14bn](attributes/14bn-241-more-edges-answers-probe-reading.md) | The `edges` probe is provenance: 0.440 against a 0.568 majority inside r/PixelArt |
+| [14fb](attributes/14fb-an-outline-detector-ties-the-head.md) | An outline detector from the pixels (ring darkness, ring colours) ties the head: covered-row AUC +.044 [-.067, +.158], appended +.006 [-.009, +.023] acc; blind at 177 answers, and the ~55 core-hour corpus pass is not booked (2026-09-27) |
