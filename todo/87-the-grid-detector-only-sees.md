@@ -13,7 +13,7 @@
   tries every k in 2..16 at every offset (dy, dx) in [0, k)², on the image
   cropped to whole blocks, with the same exact/tolerant test the two
   detectors use. **Kill if** fewer than 1% of the sample (upper bound < 2%)
-  has a grid the detectors missed - at 5.93M live that bounds the damage to
+  has a grid the detectors missed - at 5.03M live that bounds the damage to
   a size not worth a re-clean. Pass, and the fix is an offset search inside
   the two functions (their comments say why they are two), a `clean
   --redo` over the rows it would change, and the probe's residual as a

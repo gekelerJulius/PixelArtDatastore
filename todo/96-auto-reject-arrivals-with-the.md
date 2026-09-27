@@ -1,4 +1,4 @@
-# 96. Auto-reject arrivals with the combined gate
+# 96. Read what the v4 gate retired from the older sources
 
 * **Status quo** - **v4 is armed on the whole corpus** (2026-09-23): every
   source p >= 0.71 (`reject.DEFAULT`), pixilart p >= 0.77, no date bound,
@@ -17,6 +17,11 @@
   their rejects, 9.2% of their keeps), pixilart 90% / 30% / 13% / 1.5% / 0
   (36% of its 338 unscored deck keeps). v2 was armed on pixilart at 0.86
   before it; undo either with `pad restore --reason` on its reason.
+* **Update 2026-09-25** - the backlog pass has run: **3,251,999** retired as
+  `reject_gate:v4`, and 46,944 of 5,032,125 live rows are unscored. The only
+  blind read of what it retired is the 200-card deck from the first chunk,
+  which was all newest pixilart. Every older source was retired on an
+  out-of-fold number alone, so step 4 is now the whole entry.
 * **Improvement** - a gate for spriters, and a looser pixilart cut. **The
   yardstick changed 2026-09-23** (the owner): every answer is a score 1-5 - pref
   as given, a manual reject 1, an image answered both ways 2 - and a gate is
@@ -42,7 +47,9 @@
   / 13% / 0.9% / 0 of 1-5 (43% of arrivals, 72% of their rejects, 8.1% of
   their keeps); pixilart p >= 0.733 retires 92% / 37% / 17% / 1.5% / 0, but
   also 41% of pixilart's 338 unscored deck keeps. The owner took spriters 0.71 and pixilart 0.77.
-* **Time** - an arrivals deck from v4 (step 4) to read what it retires live.
+* **Time** - one 200-card `gate_deck.py --retired` session, stratified over
+  the older sources (spriters, pixeljoint, reddit), then `pad restore --reason`
+  on whatever band fails. No card.
 
 ## Resume here, in order
 
@@ -83,3 +90,9 @@
 
 Ruled out on the way: embedding before `clean` (§ 14er); the aspect-ratio
 rule (dropped by the owner).
+
+**Dealt 2026-09-25:** step 4's deck, 990 cards on `/label?q=again`
+(`gate_deck.py --older`): spriters 150+150, pixilart backlog 100+100,
+reddit-authors / reddit 75+75, pixeljoint 50+50, and every itch (52) and
+knownworld (38), each split at p 0.9 into `gate:v4:<source>:near|high`.
+`suspects.again_tally` reads it by stratum.

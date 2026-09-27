@@ -1,4 +1,4 @@
-## 82. The axis catalogue: one recipe, several named directions (low priority)
+## 82. The axis catalogue: one recipe, several named directions
 
 * **Status quo** - two axes of `emb_image` are named and measured, by two
   different methods. Colour came free from an exact equivalence: `groups
@@ -45,3 +45,10 @@
   `probes/medium_axes.py` whole.
 * **Time** - roughly an hour of CPU per axis, and they are independent, so this
   is a background queue rather than a project.
+
+**2026-09-27 — raised from low priority.** The catalogue is the generator's
+conditioning interface: content (entry 81), style (entry 103), palette
+(§ 14ed), medium (§ 14ec), perspective and the SEEN four. Style joins the list
+with the triplet deck as its eval, since no column measures it and author is a
+confounded proxy. The label-starved axes get their answers from entry 99's
+scheduler rather than waiting on a focus url.

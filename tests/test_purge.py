@@ -153,3 +153,15 @@ def test_links_shares_an_inode_only_when_the_bytes_match(tmp):
     assert os.stat(liar).st_ino != os.stat(same[0]).st_ino
     assert os.path.getsize(liar) == 2048         # and is untouched
     assert purge.links(d, apply=True)[0] == 0    # idempotent: already one inode
+
+
+def test_files_keep_a_labelled_image_unless_asked(tmp):
+    d = scratch()
+    judged, plain = _file(tmp, "judged.png"), _file(tmp, "plain.png")
+    _rejects(d, [(judged, "manual_review"), (plain, "manual_review")])
+    d.execute("INSERT INTO verdicts (image_id, model, ok, at) VALUES (1, 'reject_suspect', false, now())")
+    d.commit()
+    assert purge.files(d, "review", apply=True)[0] == 1
+    assert os.path.exists(judged) and not os.path.exists(plain)
+    assert purge.files(d, "review", apply=True, labelled=True)[0] == 1
+    assert not os.path.exists(judged)

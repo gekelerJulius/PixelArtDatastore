@@ -507,6 +507,34 @@ def deal_gate(db, n=GATE_CARDS, seed=0, cut=None, floor=None):
     return added
 
 
+def deal_random(db, n=200, seed=1):
+    """Uniform cards over live embedded images no person has answered: the
+    `:random` stratum `_pixpop` reads, dealt fresh (TODO entry 76) because the
+    older ones predate `borderline` and so overstate the pixel art denominator.
+    Every unanswered card is reshuffled with them, so a half-answered session
+    covers every cohort still waiting."""
+    name = models()[-1]
+    have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
+    pool = [i for i, in db.execute(
+        "SELECT id FROM images WHERE state = 'live' AND embedded_at IS NOT NULL"
+        " AND human_medium IS NULL") if i not in have]
+    rng = np.random.default_rng(seed)
+    pick = rng.choice(pool, min(n, len(pool)), replace=False)
+    p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
+                        " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
+    now = datetime.datetime.now(datetime.UTC)
+    added = suspects._insert(db, [
+        (int(i), CARD, json.dumps({"stratum": f"{name}:random", "p": 1.0, "model": name,
+                                   "pix": p.get(int(i)), "kind": "random"}), 0.0, "siglip2", now)
+        for i in pick])
+    db.execute("UPDATE image_facts f SET conf = random() * 10000 FROM images i"
+               " WHERE f.attr = ? AND i.id = f.image_id AND i.human_medium IS NULL",
+               (CARD,))
+    db.commit()
+    print(f"{name}: {added} random cards from {len(pool):,} unanswered live images")
+    return added
+
+
 def gate_loss(db, cut=RETIRE):
     """What retiring everything under `cut` costs in pixel art.
 

@@ -25,8 +25,8 @@
   is booked: the medium and suspects heads refit out-of-fold on the winner's
   vectors for a few thousand labelled rows must clear entry 49's bar, +0.011
   AUC with the interval excluding zero. Only then a re-embed under a new
-  name, and it is the whole cut-over, not just the pass: ~27h of card for
-  5.93M live at ~62 img/s, then a `dupes` re-score and every head refit.
+  name, and it is the whole cut-over, not just the pass: ~23h of card for
+  5.03M live at ~62 img/s, then a `dupes` re-score and every head refit.
   Whatever the corpus verdict, (d)'s result answers entry 90's per-patch
   target and entry 92's prompt-adherence encoder: generated samples are
   embedded fresh, so the generator can use the better prep without any

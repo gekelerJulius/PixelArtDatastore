@@ -157,3 +157,10 @@
   pipeline, 177 rows/s against 182 timed standalone), the reject embed (23 min
   on the same cores, 1,249 files), then 138 pilot cards and ~800 certify
   cards: two to four rules, not twelve.
+
+**Closed 2026-09-25.** Done by its successors: v9 was the first rule retired
+on two certified looks, v31's reject tier followed through entry 45, and the
+standing rule that rejects without asking is now entry 96's v4 gate
+(3,251,999 retired as `reject_gate:v4`) beside entry 76's medium gate. The
+certification method above is what those used; what is still open about them
+lives in 96 and 76.

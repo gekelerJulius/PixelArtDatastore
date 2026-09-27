@@ -95,6 +95,9 @@ def add_purge(p):
     p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
                    help="unlink the image files behind rejects of this tier"
                         " retired over purge.GRACE (1 day) ago")
+    p.add_argument("--labelled", action="store_true",
+                   help="with --tier: also unlink the files of images a person"
+                        " has labelled (purge.LABELLED), which are kept otherwise")
     p.add_argument("--derived", action="store_true",
                    help="also drop derived/*.png no live clean_path names")
     p.add_argument("--copies", action="store_true",
@@ -119,7 +122,7 @@ def cmd_purge(db, args):
 
     total = 0
     for tier in args.tier or ():
-        n, b = purge.files(db, tier, args.apply)
+        n, b = purge.files(db, tier, args.apply, labelled=args.labelled)
         total += b
         print(f"{tier:14} {n:>9,} files  {b / 2**30:>7.1f} GB")
     if args.derived:
@@ -143,6 +146,18 @@ def cmd_purge(db, args):
         total += b
         print(f"{'meta':14} {n:>9,} rows   {b / 2**30:>7.1f} GB of json")
     print(f"{'freed' if args.apply else 'would free'} {total / 2**30:.1f} GB")
+
+
+def add_refetch(p):
+    p.add_argument("--workers", type=int, default=8, help="parallel downloads")
+
+
+def cmd_refetch(db, args):
+    """Download the purged files of labelled images back, verified by sha256."""
+    from . import purge
+
+    n, b = purge.refetch(db, args.workers)
+    print(f"refetched {n:,} files, {b / 2**20:.0f} MB")
 
 
 def add_restore(p):
@@ -1263,6 +1278,9 @@ def add_medium(p):
                    help="with --gate-deck: deal a band [P, --gate-cut) rather"
                         " than a prefix, which is how a cut above the current"
                         " one gets answers at all")
+    p.add_argument("--random-deck", type=int, metavar="N",
+                   help="deal N uniform cards over unanswered live images (the"
+                        " :random stratum the loss share divides by)")
     p.add_argument("--retire-gate", action="store_true",
                    help="report the gate cards' bound; retires the held-back images with --apply")
     p.add_argument("--apply", action="store_true", help="with --retire-gate")
@@ -1279,6 +1297,8 @@ def cmd_medium(db, args):
     if args.gate_deck:
         return medium.deal_gate(db, args.gate_deck, cut=args.gate_cut,
                                 floor=args.gate_floor)
+    if args.random_deck:
+        return medium.deal_random(db, args.random_deck)
     if args.retire_gate:
         bands, lost_hi, share, done = medium.retire_gate(db, args.apply,
                                                          args.gate_cut or medium.RETIRE)
@@ -1342,6 +1362,51 @@ def cmd_retire_captions(db, args):
           " ON CONFLICT DO NOTHING;")
 
 
+def add_visreg(p):
+    p.add_argument("action", choices=["build", "train", "embed"],
+                   help="build: the palette cache (resumable, ~2.2h on 12 cores),"
+                        " then the SigLIP2 targets and the held-out authors."
+                        " train: a run, resumed if its last.pt exists."
+                        " embed: a checkpoint's vectors to an npz for"
+                        " probes/multitask.py --extra")
+    p.add_argument("--name", default="main", help="the run's directory under visreg/runs")
+    p.add_argument("--steps", type=int, help="train: the schedule's length")
+    p.add_argument("--batch", type=int, default=256, help="per view; VISReg wants >= 256")
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--lam", type=float, default=0.6)
+    p.add_argument("--map", type=float, default=1.0,
+                   help="the map's starting weight; 0 is the plain-VISReg arm of the ablation")
+    p.add_argument("--keep", type=float, default=0.75, help="locals' token keep rate")
+    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--minutes", type=float, help="train: stop after this long (calibration)")
+    p.add_argument("--ckpt-blocks", type=int, default=12,
+                   help="blocks under activation checkpointing: 12 is 5.9 GiB and 209 img/s at batch 256; 9, 6 and 0 OOM in the locals' forward, a global-view block holding over a GiB")
+    p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--limit", type=int, help="build: the first N rows only")
+    p.add_argument("--ckpt", help="embed: the checkpoint")
+    p.add_argument("--every", type=int, default=1, help="embed: every Nth cached row")
+
+
+def cmd_visreg(db, args):
+    """Entry 78's domain embedder: the palette cache, VISReg training, vectors."""
+    from . import viscache, visreg
+
+    if args.action == "build":
+        viscache.build(db, args.limit)
+        cache = viscache.Cache()
+        print(f"  {len(cache):,} cached; targets and held-out authors next", flush=True)
+        viscache.targets(db, cache)
+        print(f"  held out: {viscache.held_out(db, cache).sum():,} rows", flush=True)
+    elif args.action == "train":
+        assert args.steps, "--steps: the schedule is a length, set from the calibration's rate"
+        visreg.train(db, args.name, args.steps, batch=args.batch, lr=args.lr, lam=args.lam,
+                     map_w=args.map, keep=args.keep, workers=args.workers, ckpt=args.ckpt_blocks,
+                     compile=not args.no_compile,
+                     limit_s=args.minutes * 60 if args.minutes else None)
+    else:
+        visreg.embed(args.ckpt, f"emb_visreg-{args.name}.npz", args.every)
+
+
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
     "etl":      (cmd_etl, add_etl),
@@ -1349,6 +1414,7 @@ COMMANDS = {
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),
     "restore":  (cmd_restore, add_restore),
+    "refetch":  (cmd_refetch, add_refetch),
     "purge":    (cmd_purge, add_purge),
     "dupes":    (cmd_dupes, add_dupes),
     "variants": (cmd_variants, add_variants),
@@ -1374,6 +1440,7 @@ COMMANDS = {
     "probe":    (cmd_probe, add_probe),
     "verify":   (cmd_verify, add_verify),
     "finetune": (cmd_finetune, add_finetune),
+    "visreg":   (cmd_visreg, add_visreg),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),

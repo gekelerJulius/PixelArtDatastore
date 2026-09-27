@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "Scrape, clean, embed and caption a pixel art corpus into one SQLite store."
 requires-python = ">=3.12"
 dependencies = [
-    "alembic>=1.16",           # replaces `pad migrate` and db.SCHEMA_VERSION
-    "pgvector>=0.4",           # halfvec + HNSW, the 72% of the store with no index
+    "alembic>=1.16", # replaces `pad migrate` and db.SCHEMA_VERSION
+    "pgvector>=0.4", # halfvec + HNSW, the 72% of the store with no index
     "psycopg[binary]>=3.2",
     "sqlalchemy>=2.0",
     "accelerate>=1.14.0",
@@ -19,7 +19,7 @@ dependencies = [
     "lightgbm>=4",
     "loky>=3.5.6", # util.pool: a reusable pool that heals itself
     "numpy>=2.5.2",
-    "opencv-python-headless>=4.10",  # outliers.noise: 0.29ms a 3x3 median against scipy's 13.8
+    "opencv-python-headless>=4.10", # outliers.noise: 0.29ms a 3x3 median against scipy's 13.8
     "optuna>=4",
     "peft>=0.20.0", # finetune: LoRA over both SigLIP2 towers
     "pillow>=12.3.0",
@@ -34,6 +34,7 @@ dependencies = [
     "torch>=2.13.0",
     "torchvision>=0.28.0",
     "transformers>=5.15.1",
+    "zstandard>=0.23", # viscache: the palette planes are x9.4 smaller, 88 GB not 830
 ]
 
 [project.scripts]

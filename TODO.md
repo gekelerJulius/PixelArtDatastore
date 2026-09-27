@@ -31,70 +31,41 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-09-20)
+## Where this stands (2026-09-27)
 
-* **The corpus is 5,929,115 live** (2026-09-22): the medium gate fired at 0.5
-  and took **1,788,820** rows with it for 4.52% of the corpus's pixel art on
-  the 95% upper bound (§ 14ej). It was 8,012,543 live and 1,842,691 retired two
-  days earlier, twelve
-  times the 689,529 the rules below were written against, and the source mix
-  moved with it: spriters 4.42M, pixilart 2.10M, reddit-authors 474k. Entries
-  74-77 are what that growth changed - sheets are no longer cut (74, done:
-  32.8 rows/s and 0 new rows), their 1,428,930 cells are retired, GIFs become keyframe sheets, and
-  the medium gate is armed to retire rather than only to skip (§ 14ea). The
-  owner's call the same day: the 1,921,959 live rows in v36's `tier='reject'`
-  **stay live** until a rule is certified on this population - they skip the
-  captioners and cost only disk.
-
-* **The suspects loop is parked at v36** (2026-09-14, § 14dc). Of the 663,428
-  images it scored:
-  - 578,456 are the train tier: <= 2% bad, ub 2.4%; 1.60% weighted, ub 2.63%.
-  - 84,634 are middle.
-
-  516,479 more were retired as v31's reject tier, and 40/40 of them were
-  re-read as bad. Pushing the train tier to its 591,628 ceiling adds at most
-  2%, so entry 46 waits behind entry 50, which gives the tier its first reader.
-* **On 2026-09-14 the corpus was 689,529 live and 1,363,600 retired**, the
-  first time the retired half was the larger one - v31's reject tier took
-  516,294 with it and a reject takes its recolours (652,403 rows carry one).
-  Since 2026-09-19 "retired" is `state <> 'live'` on the same row rather than a
-  second table, so those ids are still the ids they always were.
-  Entry 16's restore had brought back 277,508, and since then every proved copy
-  has been retired, whether it was restored or already there (§ 14ci, § 14cj).
-  Nothing was deleted to get here, so `pad restore --reason` still inverts any
-  of it. The per-source breakdown is docs/dataset.md § Scale; what still pends
-  is `./status.py`.
-* **A duplicate is worked last, never retired on a cutoff.** 96,084 suspects
-  sort last in `dupes.last()` after the veto re-scored every edge. `--apply`
-  retires only equal bytes, or equal cleaned pixels whose original files decode
-  equal. A person's reject takes its byte copies and its recolours with it
-  (`ingest.retire_family`, 2026-09-13), sparing any file a person kept.
-* **Entry 35 is done:** a person rejected 91 of the top 100 [0.836, 0.958]
-  (§ 14ck). **Entry 39's gate passed, weakly** (§ 14cg). **Entry 42 is
-  declined:** the merge gain does not clear zero (§ 14ch).
-* **Entry 44 is done** (§ 14cp): `retire` writes the vector to `emb_retired` on
-  its way out, and `--recover` re-embedded the 4,829 already orphaned, so the
-  labelled set is 4,584 rejects against the 4 it had. The six-field fingerprint
-  it was going to cost was never needed - the card snapshot named the file all
-  along. **Entry 45's comparison passes** (§ 14cq): the 450 uniform cards were
-  drawn and answered, and at n=754 the vector is **+0.0232 [+0.0078, +0.0390]**
-  over the scalars - excluding zero, at the n § 14cp predicted. The winner is
-  **both together**, +0.0011 [+0.0001, +0.0021] over the vector alone, so the
-  scalars are not redundant and are not dropped. Cutting near-duplicate leakage
-  out of the held-out set *widens* the gap to +0.0440, so it was flattering the
-  scalars. Nothing is wired: the rule entry 43 certifies is still the scalars.
-* **The instruments.** Answer key 2,621 answers; `/pairs` 304 verdicts (174
-  copy, 76 recolour, 32 different, 22 frame); caption ruler 866 `gt-opus`
-  subjects plus ~50 verdicts per captioner.
-* **The measurement log is split by question** into `docs/measured/`, with an
-  index that marks every correction.
-* **Three stages became two** (2026-09-14). `dither` + `aa` are one `pixels`
-  stage off one decode, 1.35x for identical answers (§ 14dd); `notpix` is
-  folded into `medium`, which computed its score as a by-product all along
-  (§ 14de) - and that merge found `stats.notpix` stale on 28.5% of rows since
-  the § 14l re-embed, now repaired. `emb_naflex` (5.5 GB) and `idx_unfaceted`
-  are dropped, and `browse.py` is five modules with its javascript in
-  `pad/static/`.
+* **Every head is limited by its labels, not its vector** (§ 14ey: the
+  seventh representation change inside ±.002). So the labelling itself is now
+  the top of the list. The scheduler (99, done) serves the SEEN four first,
+  because they are the heads still climbing (§ 14ez); reject, pixel art, kind
+  and pref are flat. Blind re-asks turn label noise into a number (100). The owner
+  treats the old medium answers as noisy; they are re-asked first.
+* **The generator's conditioning is content, style, palette, medium,
+  perspective and mood, each as a clean part of the embedding.** Content
+  (81, 101, 102) and style (103) move up with the axis catalogue (82);
+  VISReg's corpus-wide store (98) waits on 103's style eval.
+* **The corpus is 5,032,125 live.** Three rules have retired most of what
+  arrived: the medium gate at 0.5 (1,786,603, § 14ej), the v4 reject gate
+  over the whole corpus (3,251,999, entry 96) and head77's top 20% (374,875
+  with families, § 14en), besides 683,307 proved duplicates. Pixilart is
+  3.02M of the live rows and spriters 1.42M.
+* **What was retired is read far less than what was kept.** v4's only blind
+  read of its retirements is 200 cards from newest pixilart (0.925 bad); the
+  medium gate's loss share rests on a denominator dealt before `borderline`
+  existed. Those two reads sit right under 100, because each is one
+  labelling session against millions of rows a wrong rule cannot give back
+  without a `pad restore`.
+* **v36 still writes `tier`, and nothing trains on it yet.** Live is 799,343
+  train / 55,760 middle / 3,092,053 reject: the owner's call stands that the
+  reject tier stays live and only skips the captioners. The suspects loop
+  that fed it is closed (entries 43 and 46 in `done/`).
+* **The captioners are told things now** - the layout of a montage (§ 14ew)
+  and the kind head's medium (§ 14ex) - so the kind head's weak kinds are
+  written into captions, which is why entry 13 moved up.
+* **The generator entries (86, 89-93) are design corrections**: cheap now,
+  worth something only when build step 1 starts. The half-hour doc fixes sit
+  high because a wrong design doc is copied into code; the rest wait.
+* **The instruments** (5, 14, 17, 30, 39) are labelling budgets with no
+  consumer asking; they sit low until one does.
 
 **The method lessons, one line each** (each cost a wrong conclusion or a
 booked pass):
@@ -120,45 +91,48 @@ booked pass):
 
 # Runs without the card
 
-* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — 7 real images in ~130 read flags; spare a connected non-noise region, re-score the `snow:` rejects, then `--apply`. ~2h CPU, no card
-* [96. Auto-reject arrivals with the combined gate](todo/96-auto-reject-arrivals-with-the.md) — v4 armed per source on the five scores: spriters p >= 0.71, pixilart p >= 0.77 (90% of 1s, ~1.5% of 4-5s out of fold)
-* [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day of human work; CPU only, and the text side is cacheable the way…
-* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — it fired at 0.5 and took 1,788,820 rows (§ 14ej); what is left is `_pixpop`'s pre-`borderline` denominator and a second cohort. Two labelling sessions. No card
-* [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour
+* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — an answer log, 5% re-asks, newest answer weighs 2x the oldest; `medium:again` first. ~a day, then labelling
+* [96. Read what the v4 gate retired from the older sources](todo/96-auto-reject-arrivals-with-the.md) — 3.25M retired, one 200-card read and it was newest pixilart only. One session, no card
+* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — 200 `:random` cards can move the 1,788,820 verdict retroactively; then a second `:gate` cohort. Two sessions, no card
+* [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — § 4g was pooled; the failure is held-out sources. ~1h CPU refit, outline detector half a day
+* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — still firing on arrivals (3,927 `snow:` in five days, ~5% art in the read). ~2h CPU plus 200 cards
+* [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
+* [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
+* [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
+* [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day; the content half that 101 and 103 both need (caption-picker reuse failed, § 14eh)
+* [82. The axis catalogue: one recipe, several named directions](todo/82-the-axis-catalogue-one-recipe.md) — the generator's conditioning interface; ~an hour of CPU per axis
+* [102. Do the captioners and SigLIP2 fail on the same images?](todo/102-do-vlm-and-siglip-fail-together.md) — every agreement signal assumes they don't; ~2h once 101's chips exist
 * [89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets](todo/89-cfg-needs-an-unconditional-branch.md) — ~30 min, two design docs
 * [90. REPA needs per-patch targets; `emb_image` holds one pooled vector](todo/90-repa-needs-per-patch-targets.md) — 30 min for the doc; the bench is build step 5's card
-* [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
-* [87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)](todo/87-the-grid-detector-only-sees.md) — ~2h kill-gate on 400 rows, CPU; a re-clean only if it passes
-* [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; no card. Blocks nothing, but it is a column in build-order step 1 and the diversity yardstick is the one at risk (§ 14em)
-* [91. The train/eval split leaks through variant families and dupe edges](todo/91-the-train-eval-split-leaks-through.md) — ~2h, CPU; the leak is countable today
-* [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
 * [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — ~30 min for the doc, ~2h plus 200 cards at build time
-* [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — ~3h plus the labelling
-* [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 67 and 68
-* [48. Does a tier wipe out a style? Clusters that empty out](todo/48-does-a-tier-wipe-out.md) — ~half a day
+* [88. Near-binary alpha on lossless files is never binarized - is there any?](todo/88-near-binary-alpha-on-lossless-files.md) — mostly answered by § 14ep; ~30 min to read the count off its output
+* [87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)](todo/87-the-grid-detector-only-sees.md) — ~2h kill-gate on 400 rows, CPU; every stage reads what `clean` wrote
+* [48. Which styles did the gates wipe out?](todo/48-does-a-tier-wipe-out.md) — reframed onto the medium and v4 retirements (~5M rows in `emb_retired`); ~half a day
+* [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — the gate's acceptance now rests on the five scores; ~3h plus the labelling
+* [91. The train/eval split leaks through variant families and dupe edges](todo/91-the-train-eval-split-leaks-through.md) — ~2h, CPU; the leak is countable today
+* [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
 * [94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered](todo/94-siglip2-squashes-a-non-square.md) — ~2h plus ~1h of CPU; card only if two gates pass
-* [88. Near-binary alpha on lossless files is never binarized - is there any?](todo/88-near-binary-alpha-on-lossless-files.md) — ~1h kill-gate, CPU
-* [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2
-* [43. A rule that may reject without asking, certified on its own fire set](todo/43-a-rule-that-may-reject.md) — `emb_iso` recomputed first (2.2h on cores 8-19 beside the live pipeline,…
-* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — a person working `/pairs` until ~100 more frame/different verdicts exist,…
+* [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in build step 1, so it waits for it
+* [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour, once build step 1 needs a set; `tier` answers the query until then
+* [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
 * [30. The attribute answer key, and the instruments to score against it](todo/30-the-attribute-answer-key-and.md) — a person; no card
-* [5. `verify-tags`: the ensemble is 0.8038 and nothing reads it](todo/5-verify-tags-the-ensemble-is.md) — hours
-* [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — a person: ~340 cards a round, a few minutes of CPU between them
-* [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800 verdicts on the best-placed captioner and ~1,200 on the worst, per…
-* [46. Push the train tier to its ceiling (parked at v36)](todo/46-push-the-train-tier-to.md) — labelling only, about two rounds (~1,100 cards)
-* [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days of work, CPU only
-* [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then the CPU pass
-* [82. The axis catalogue: one recipe, several named directions (low priority)](todo/82-the-axis-catalogue-one-recipe.md) — roughly an hour of CPU per axis, and they are independent, so this is a…
+* [5. `verify-tags`: the ensemble is 0.8038 and nothing reads it](todo/5-verify-tags-the-ensemble-is.md) — hours, but no consumer is asking for tag scores
+* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — ~100 more `/pairs` verdicts, then a minute of card
+* [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2; the counts predate the gates
+* [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
+* [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 68
+* [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then ~31h of CPU at 5M live
+* [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days, CPU only
 * [58. Known-palette match (low priority, likely a small population)](todo/58-known-palette-match-low-priority.md) — ~2h, no card
-* [65. A purged rejection cannot be restored from its url (low priority)](todo/65-a-purged-rejection-cannot-be.md) — ~1h, no card
+* [65. A purged rejection cannot be restored from its url (low priority)](todo/65-a-purged-rejection-cannot-be.md) — ~1h; nothing needs it until someone restores one
 
 # Needs the GPU
 
-* [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work for the loss, the augmentations and the loader; ~6h of…
-* [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — hours of card for a prefix-tuning run; the axis half is minutes of CPU and…
-* [66. The GIF montage is in `clean`; the pass is running](todo/66-the-gif-montage-is-in.md) — ~19 h across the CPU pool for the re-clean, ~2 h of card to re-embed
-* [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
+* [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
+* [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
+* [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — § 14ex cut its premise; hours of card, behind 78
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
+* [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
 
 ---
 

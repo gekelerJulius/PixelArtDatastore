@@ -22,3 +22,10 @@
   empties. v36's deck is dealt and unanswered (510 cards, plus 40 re-asks), so
   resuming means answering it.
 * **Time** — labelling only, about two rounds (~1,100 cards). No card.
+
+**Closed 2026-09-25, superseded rather than ruled out.** The ceiling was 2%
+of a 663,428-image population of which 295,033 live rows survive; the
+medium gate (1.79M) and the v4 reject gate (3.25M) replaced the suspects
+loop as the corpus's filter, and the taste head (§ 14em) is what selects
+for quality now. v36's deck of 510 cards was never answered. Reopen only if
+entry 50's listing is taken up as the training set and its 2% matters.

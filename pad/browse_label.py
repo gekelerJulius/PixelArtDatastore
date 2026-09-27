@@ -901,6 +901,11 @@ def pref_save(id_, value, now, medium=None, deck="pref"):
         return False
     with writer() as db:
         db.execute(pg.FACT, (id_, "pref", "human", value, None, now))
+        # which deck dealt the card: `pref` is uniform, `prefhi` the head's own
+        # top picks, so a mix read off both is the head's taste, not the
+        # corpus's (§ 14em). Its own attr and source rather than a new `source`
+        # on the score, because a dozen readers key human answers on 'human'.
+        db.execute(pg.FACT, (id_, "pref_deck", "deck", deck, None, now))
         if value == "notpix":
             # the same pair the suspects deck writes: the category, and the kind
             # chip if one was pressed. Not `is_pixel_art = 0`, which other
@@ -919,7 +924,8 @@ def pref_save(id_, value, now, medium=None, deck="pref"):
 def pref_undo(id_, path):
     """Take back a score - and put the image back when the score was a 1."""
     with writer() as db:
-        db.execute("DELETE FROM image_facts WHERE image_id=? AND attr='pref'", (id_,))
+        db.execute("DELETE FROM image_facts WHERE image_id=? AND attr IN ('pref', 'pref_deck')",
+                   (id_,))
         db.execute("DELETE FROM verdicts WHERE image_id=? AND model='pref:notpix'",
                    (id_,))
         db.execute("UPDATE images SET human_medium=NULL WHERE id=?", (id_,))
@@ -963,7 +969,8 @@ def label_save(d):
     # needs to know where it came from
     if d.get("mode") in ("random", "gate"):
         d = dict(d, mode="medium")
-    if d.get("mode") == "prefhi":
+    deck = d.get("mode")
+    if deck == "prefhi":
         d = dict(d, mode="pref")
     if d.get("mode") == "medium":
         # The medium card acts as it labels (owner, 2026-09-21): "not pixel
@@ -995,7 +1002,7 @@ def label_save(d):
         return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:again",
                                 bool(d.get("notpix")), retire=False, medium=kind)
     if d.get("mode") == "pref":
-        return pref_save(id_, d.get("value"), now, medium=kind)
+        return pref_save(id_, d.get("value"), now, medium=kind, deck=deck)
     if d.get("mode") == "holdout":
         return reject_like_save(id_, bool(d.get("keep")), now, "reject_suspect:holdout",
                                 bool(d.get("notpix")), medium=kind)

@@ -24,3 +24,14 @@
   `deal_gate(cut=, floor=)`, `dupes.high`, the `:gate` stratum,
   `/label?q=medium` and the three-arm test in `tests/test_medium.py`.
 * **Time** - two labelling sessions, then minutes of CPU. No card.
+
+**Dealt 2026-09-25:** 200 fresh `v4:random` cards (`pad medium --random-deck
+200`), and the second `:gate` cohort, 40 per EDGES band over 0.05-0.5 (360,
+`floor` set in the value, told apart from cohort one by that and the date).
+Both are in `/label?q=medium`, shuffled together; the gate half is also `/label?q=gate`.
+`_pixpop` still reads every `:random` card: restricting it to the fresh ones
+is the step after they are answered.
+
+**2026-09-27** - the 200 `:random` cards are the first of entry 99's
+`medium:random` target, so they arrive through the default queue rather than a
+url.

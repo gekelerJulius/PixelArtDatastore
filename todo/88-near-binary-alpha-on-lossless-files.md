@@ -6,6 +6,11 @@
   table assume "alpha in pixel art is binary", so a training set with a soft
   edge from a resize or an export filter would teach the sprite model to
   make one - and then fail its own *alpha correctness* metric.
+* **Mostly answered by § 14ep** (2026-09-24): 31.1% of live transparent
+  files hold semi-transparent pixels, median 17 levels, and a median 0.09 of
+  them sit on the edge - glows and shadows inside the sprite, not resize
+  fringes. The generated fakes are the ones near 1-bit. What is left is the
+  count below, off `probes/alpha_levels.py`'s output, not a new pass.
 * **Improvement** - measure before assuming. Over 400 live lossless rows with
   `has_alpha`, count the share whose alpha has values outside {0, 255}, and
   of those the share where such values are < 2% of pixels (near-binary: an
@@ -14,4 +19,4 @@
   the `gen_set_*` export - not into `clean`, which writes the store and
   should keep a real semi-transparent effect.
 * **Code ready** - no. One probe over `clean_path`, ~20 lines.
-* **Time** - ~1h, CPU only.
+* **Time** - ~30 min, CPU only.

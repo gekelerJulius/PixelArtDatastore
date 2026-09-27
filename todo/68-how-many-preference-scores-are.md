@@ -17,3 +17,8 @@
 * **Code ready** - no. `suspects.draw_reask` and `again_tally` are the shape;
   the deck's `?q=again` plumbing is reusable almost as it stands.
 * **Time** - ~3h plus the labelling. No card.
+
+**2026-09-27 — part (2) is now entry 100 for every deck**: 5% blind re-asks and
+a soft label weighted linearly from 1x (oldest) to 2x (newest answer),
+owner's choice. What stays here is part (1), the count per bin, which entry 99's target
+for `prefhi` should be sized from.

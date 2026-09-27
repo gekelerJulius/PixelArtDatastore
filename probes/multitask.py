@@ -53,7 +53,7 @@ def device():
     return os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def load(db, extra=None, replace=False):
+def load(db, extra=None, replace=False, only=None):
     """Every labelled image once, with its features and a label per task it has.
 
     `extra` names an npz in the store (ids, D) whose vectors join F and Z beside
@@ -61,7 +61,14 @@ def load(db, extra=None, replace=False):
     folds. A row it lacks is NaN to the boosters and 0 - the mean - to the MLP.
     With `replace` the vectors stand in for SigLIP2's instead, prompt cosines
     included, while the folds and near-copy exclusion stay on SigLIP2 - entry
-    37's question of every head at once, on the same test rows."""
+    37's question of every head at once, on the same test rows.
+
+    `only` names an npz whose ids the rows are restricted to, before anything
+    is drawn: `--extra` implies its own. Filling a missing row instead let the
+    fill carry the label - two thirds of the reject positives had lost their
+    files to `pad purge` and so had no vector (entry 98) - so an arm with a
+    representation and the run without it are scored on the same rows or not
+    at all."""
     t0 = time.time()
     X, y, ids, names = suspects._training(db)
     ns = len(names)
@@ -72,12 +79,14 @@ def load(db, extra=None, replace=False):
     lab["kind"] = {i: k for i, (_, k) in med.items()
                    if k not in (None, medium.PIXEL) and kinds[k] >= medium.MIN_KIND}
     for a in SEEN:
-        key = dict(db.execute("SELECT image_id, value FROM attributes WHERE attr = ? AND value <> ?",
-                              (a, facets.UNCLEAR)))
+        key = dict(db.execute("SELECT image_id, value FROM image_facts WHERE source = 'human'"
+                              " AND attr = ? AND value <> ?", (a, facets.UNCLEAR)))
         c = Counter(key.values())
         lab[a] = {i: v for i, v in key.items() if c[v] >= 5}     # `facets._fit`'s floor
     vec = suspects.vectors(db, set().union(*lab.values()))
     U = np.array(sorted(i for i in set().union(*lab.values()) if i in vec))
+    if only:
+        U = U[np.isin(U, np.load(dbmod.STORE / only)["ids"])]
     row = {int(i): k for k, i in enumerate(U)}
     V = np.stack([vec[int(i)] for i in U]).astype(np.float32)
     print(f"  {len(U):,} labelled images with a vector ({time.time() - t0:.0f}s)", flush=True)
@@ -112,14 +121,18 @@ def load(db, extra=None, replace=False):
         assert all(int(i) in at for i in U), "--replace needs a vector for every row"
         Vf = e["D"][[at[int(i)] for i in U]].astype(np.float32)
         Vf /= np.linalg.norm(Vf, axis=1, keepdims=True)
-    C = Vf @ m["text"].T
-    info = {r[0]: r[1:] for r in db.execute("SELECT id, shape_sha, variant_id, source FROM images")}
+    # an image-only tower (VISReg) has no text side to take the prompts to, so
+    # the prompt cosines stay SigLIP2's and only the vector is replaced
+    C = (Vf if Vf.shape[1] == m["text"].shape[1] else V) @ m["text"].T
+    info = {r[0]: (r[1], r[2]) for r in db.execute("SELECT id, shape_sha, source FROM images WHERE id = ANY(?)",
+                                                  (U.tolist(),))}
+    # the variant family, through `membership` as `facets` reads it
+    fam = dict(db.execute("SELECT m.image_id, m.group_id FROM membership m JOIN groups g"
+                          " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"))
     shape = np.array([(info.get(int(i)) or ("",))[0] or f"i{i}" for i in U])
-    variant = np.array([f"v{v}" if (v := (info.get(int(i)) or (0, None))[1]) is not None else f"i{i}"
-                        for i in U])
-    source = np.array([(info.get(int(i)) or ("", None, ""))[2] for i in U])
-    dith = dict(db.execute("SELECT image_id, dither FROM stats WHERE image_id IN (%s)"
-                           % ",".join(map(str, U))))
+    variant = np.array([f"v{fam[int(i)]}" if int(i) in fam else f"i{i}" for i in U])
+    source = np.array([(info.get(int(i)) or ("", ""))[1] for i in U])
+    dith = dict(db.execute("SELECT image_id, dither FROM image_stats WHERE image_id = ANY(?)", (U.tolist(),)))
     uni = np.isin(U, list(suspects._uniform(db)))
 
     rows = {t: np.array([row[i] for i in sorted(lab[t]) if i in row]) for t in TASKS}
@@ -368,12 +381,14 @@ def main():
     ap.add_argument("--steps", type=int, default=2000)
     ap.add_argument("--extra")
     ap.add_argument("--replace", action="store_true")
+    ap.add_argument("--rows", help="an (ids, ...) npz to restrict the rows to; --extra implies its own")
     args = ap.parse_args()
     db = dbmod.connect()
     t0 = time.time()
-    d = load(db, args.extra, args.replace)
+    only = args.rows or args.extra
+    d = load(db, args.extra, args.replace, only)
     out_path = (OUT.with_name(f"multitask_{args.extra[:-4]}{'_replace' if args.replace else ''}.json")
-                if args.extra else OUT)
+                if args.extra else OUT.with_name(f"multitask_rows_{only[:-4]}.json") if only else OUT)
     for t in TASKS:
         y = d["y"][t]
         desc = f"{int((y >= 0.5).sum())} yes" if t in BINARY else ", ".join(

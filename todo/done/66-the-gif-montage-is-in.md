@@ -21,3 +21,9 @@
 * **Code ready** - yes, except the 100-card deck.
 * **Time** - ~19 h across the CPU pool for the re-clean, ~2 h of card to
   re-embed.
+
+**Done 2026-09-25.** The re-clean ran: 471,835 of 493,078 live multi-frame
+files carry a derived montage (7,229 still pend `clean`). The gate was taken
+by entry 95 instead (§ 14ev): on the heads the montage is never worse than
+its frames and beats one random frame on the reject gate, and the owner
+declined the 300-card caption A/B that would have been this entry's deck.

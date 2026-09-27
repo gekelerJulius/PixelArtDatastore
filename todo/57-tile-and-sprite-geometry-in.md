@@ -12,6 +12,6 @@
   the stage's rate is measured before and after on the same 400 rows
   (probes/pixels_decode.py).
 * **Code ready** - no. `pixels.COLS` is the slot. New `stats` columns mean
-  a `pad migrate`, and a wider pending predicate re-pends all 689k rows:
-  ~4.2h of CPU at today's rate.
+  a `pad migrate`, and a wider pending predicate re-pends all 5.03M live rows:
+  ~31h of CPU at the rate measured on 689k (4.2h); re-measure it first.
 * **Time** - ~half a day, then the CPU pass.

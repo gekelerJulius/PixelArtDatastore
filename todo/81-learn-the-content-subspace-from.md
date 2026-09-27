@@ -52,3 +52,12 @@ fit to *predict caption text from an image vector*, which is a different
 objective from separating a right caption from a wrong one - but it means this
 entry's worth rests entirely on the cat@1 eval it was built for, and not on
 downstream reuse.
+
+**2026-09-27 — raised, and it now has two consumers.** The owner's goal for the
+generator is content from a description, style from reference images or author
+names, and mood and perspective beside them, each as clean a part of the
+embedding as it can be made. This entry's content map is what entry 103's style
+subspace projects out, and its noun extraction and stoplist are shared with
+entry 101's content tagger. Weight each caption row by its agreement (across
+captioners, the author's title, and the image cosine) rather than filtering on
+it, and read entry 102 before trusting the image cosine as one of the terms.

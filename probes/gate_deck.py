@@ -83,6 +83,15 @@ NEAR_SOURCE = "gate_near"
 # renders a retired image and the answer restores nothing, so the deck measures
 # the live cut without acting on it (`--retired`)
 RETIRED = (200, "gate10")
+# The second read (TODO entry 96 step 4, 2026-09-25): the first 200 were all
+# newest pixilart, and the backlog pass then retired 3.25M from every source on
+# out-of-fold numbers alone. Per source, split at p 0.9 so a band that fails
+# can be restored by `pad restore --reason` plus a p range, not the whole
+# source: the near band is where the out-of-fold keeps sat (every first-read
+# keep was under 0.95). 100 a band bounds a 0.9 precision at +-0.06; itch and
+# knownworld are 90 rows between them, so all of them.
+OLDER = {"spriters": 150, "pixilart": 100, "reddit-authors": 75, "reddit": 75,
+         "pixeljoint": 50, "itch": 100, "knownworld": 100}
 # Before v4 is armed corpus-wide (2026-09-23): out of fold it keeps reddit's and
 # pixeljoint's 4-5s but loses 3 of reddit-authors' 112, and would retire 34% of
 # that source on 112 goods. So 200 of what it would retire there, uniform over
@@ -268,6 +277,30 @@ def retired(db, n=RETIRED[0], seed=RETIRED[1]):
     print(f"{added} retired cards dealt; answer them at /label?q=again")
 
 
+def older(db, seed="gate12", split=0.9):
+    """`retired`'s read over every source the backlog pass retired, OLDER cards
+    per source and p band, shuffled into one order so a half-answered deck
+    still covers every stratum. Same path and same blindness as `retired`."""
+    import os
+    import numpy as np
+    rng = np.random.default_rng(12)
+    picks = []
+    for src, n in OLDER.items():
+        for band, cond in (("near", "reject_p < ?"), ("high", "reject_p >= ?")):
+            rows = [(i, path, p) for i, path, p in db.execute(
+                "SELECT id, path, reject_p FROM images WHERE state <> 'live' AND reason = ?"
+                " AND split_part(source, ':', 1) = ? AND " + cond +
+                " ORDER BY md5(id::text || ?) LIMIT ?",
+                (reject.REASON, src, split, seed, 2 * n)) if os.path.exists(path)][:n]
+            picks += [(i, path, p, f"gate:v4:{src}:{band}") for i, path, p in rows]
+            print(f"  {src} {band}: {len(rows)}")
+    order = rng.permutation(len(picks))
+    added = suspects._insert(db, [
+        (i, suspects.AGAIN, json.dumps({"stratum": s, "path": path, "p": round(float(p), 4)}),
+         float(k), "siglip2", suspects._now()) for k, (i, path, p, s) in zip(order, picks)])
+    print(f"{added} retired cards dealt; answer them at /label?q=again")
+
+
 def again(db, seed=0):
     """Deal AGAIN cards per look and source, shuffled into one order, on
     `suspects.AGAIN`'s path: blind, answer kept apart, nothing retired.
@@ -298,6 +331,8 @@ if __name__ == "__main__":
     db = dbmod.connect()
     if "--authors" in sys.argv:
         authors(db)
+    elif "--older" in sys.argv:
+        older(db)
     elif "--retired" in sys.argv:
         retired(db)
     elif "--near" in sys.argv:
