@@ -47,9 +47,12 @@
   / 13% / 0.9% / 0 of 1-5 (43% of arrivals, 72% of their rejects, 8.1% of
   their keeps); pixilart p >= 0.733 retires 92% / 37% / 17% / 1.5% / 0, but
   also 41% of pixilart's 338 unscored deck keeps. The owner took spriters 0.71 and pixilart 0.77.
-* **Time** - one 200-card `gate_deck.py --retired` session, stratified over
-  the older sources (spriters, pixeljoint, reddit), then `pad restore --reason`
-  on whatever band fails. No card.
+* **Time** - one labelling session: `pad reask --readgate` (2026-09-27) moved
+  the 990 unanswered `gate:v4:<src>:near|high` cards to `/label?q=readgate`,
+  blind, scored 1-5 (a 1 stays retired, 2-5 restore that image). Then
+  `probes/gate_read.py`: a stratum over 2% at 4-5 fails, and that source's
+  cut rises as far as the band it restores holds <= 10% 1s (owner,
+  2026-09-27); `--apply` restores it and rewrites `reject.CUT`. No card.
 
 ## Resume here, in order
 

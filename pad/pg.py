@@ -248,6 +248,28 @@ dupe_edges = sa.Table(
     _ts("at", nullable=False),
 )
 
+# Every answer a person gave, in order, and never overwritten (TODO entry 100).
+# The stores above hold one answer per key - `verdicts` (image, model),
+# `image_facts` (image, attr, source), `human_medium` one column - so a second
+# look either overwrote the first or needed an attr of its own, which is what
+# `reject_suspect:again` was. Those columns are now what this log *resolves*
+# to (pad/answers.py), so no reader of them changed. `task` names the store row:
+# `v:<model>`, `f:<attr>`, `medium`, or `pair` with `other_id` the second image.
+answers = sa.Table(
+    "answers", meta,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id"), nullable=False),
+    sa.Column("other_id", sa.BigInteger, sa.ForeignKey("images.id")),
+    sa.Column("task", sa.Text, nullable=False),
+    sa.Column("value", sa.Text, nullable=False),
+    _ts("at", nullable=False),
+    sa.Column("deck", sa.Text),
+    # drawn as a blind second look at an answer at least answers.AGE old
+    sa.Column("reask", sa.Boolean, nullable=False, server_default="false"),
+    sa.Index("answers_key", "task", "image_id", "other_id"),
+    sa.Index("answers_image", "image_id"),
+)
+
 pair_verdicts = sa.Table(
     "pair_verdicts", meta,
     sa.Column("a_id", sa.BigInteger, sa.ForeignKey("images.id"), primary_key=True),

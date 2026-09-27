@@ -201,3 +201,17 @@ def retire(db, ids=None, batch=500):
             print(f"\r  retired {n:,} from {min(k + batch, len(todo)):,}/{len(todo):,}",
                   end="", flush=True)
     return n
+
+
+def readgate(db):
+    """Move v4's unanswered read cards (`gate_deck.py`'s `gate:v4:<src>:near|high`,
+    dealt as keep/reject) to /label?q=readgate as blind pref 1-5 (TODO entry
+    96): a binary keep cannot tell the 4-5s the owner's rule restores on from
+    the 2-3s it lets go. Answered cards stay where they are."""
+    n = db.execute("""
+        UPDATE image_facts p SET attr = 'readgate:card', at = now()
+         WHERE p.attr = 'reject_suspect:again' AND p.value LIKE '%%gate:v4:%%:%%'
+           AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id
+                 AND a.task = 'v:reject_suspect' AND a.at >= p.at)""").rowcount
+    db.commit()
+    return n

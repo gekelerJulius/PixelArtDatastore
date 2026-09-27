@@ -91,8 +91,8 @@ booked pass):
 
 # Runs without the card
 
-* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — an answer log, 5% re-asks, newest answer weighs 2x the oldest; `medium:again` first. ~a day, then labelling
-* [96. Read what the v4 gate retired from the older sources](todo/96-auto-reject-arrivals-with-the.md) — 3.25M retired, one 200-card read and it was newest pixilart only. One session, no card
+* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — built 2026-09-27: the answer log, 5% re-asks that act, soft labels. Left: 400 medium re-asks at `/label?q=again`, then `probes/soft_medium.py`
+* [96. Read what the v4 gate retired from the older sources](todo/96-auto-reject-arrivals-with-the.md) — 990 cards of what it retired, at `/label?q=readgate` as 1-5; then `probes/gate_read.py`. One session, no card
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — 200 `:random` cards can move the 1,788,820 verdict retroactively; then a second `:gate` cohort. Two sessions, no card
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — § 4g was pooled; the failure is held-out sources. ~1h CPU refit, outline detector half a day
 * [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — still firing on arrivals (3,927 `snow:` in five days, ~5% art in the read). ~2h CPU plus 200 cards

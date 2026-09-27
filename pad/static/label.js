@@ -32,10 +32,11 @@ const $ = s => document.querySelector(s);
 // the default - but a repair that invented a palette is only visible against
 // the original, and reaching it used to mean editing the url.
 let useClean = true;
-// ...except on a re-dealt card: a retired image has no cleaned file, so the
-// toggle would show every first-time reject differently from every keep
+// ...except on a card of what the gate retired: those are mostly purged of
+// their cleaned file, so the toggle would show a purged one differently from
+// the rest. A re-ask is only drawn where the cleaned file still exists.
 const shotSrc = it => '/f/' + it.id
-  + (useClean && (it.deck || QMODE) !== 'again' ? '?clean=1' : '');
+  + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
 // element itself and honours neither `contextmenu` preventDefault nor
@@ -69,10 +70,10 @@ function questions(it) {
   if (QM === 'rejectlike')
     return it.like ? [{ it: it, kind: 'junk' }] : [];
   // the preference deck: one image, one score, nothing else on the card
-  if (QM === 'pref' || QM === 'prefhi') return [{ it: it, kind: 'pref' }];
+  if (QM === 'pref' || QM === 'prefhi' || QM === 'readgate') return [{ it: it, kind: 'pref' }];
   // the suspects deck asks the same, with no reject beside it: the rules it
   // calibrates never see one either, and a reference image primes the answer
-  if (QM === 'suspects' || QM === 'again' || QM === 'holdout')
+  if (QM === 'suspects' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
@@ -284,8 +285,11 @@ function render() {
            + 'dealt - a few minutes. Reload then; <code>logs/pad-job-suspects-round.log</code> '
            + 'says where it is.')
       : QMODE === 'again'
-      ? 'Every re-dealt card has its second answer. <code>pad suspects --again 200</code> '
-        + 'deals more.'
+      ? 'Every re-dealt card has its answer. <code>pad reask --deal medium --uniform 200</code> '
+        + 'or <code>--ranked 200</code> deals more.'
+      : QMODE === 'readgate'
+      ? 'Every card of what the v4 gate retired is scored. '
+        + '<code>.venv/bin/python probes/gate_read.py</code> reads them.'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
       : QMODE === 'pref' || QMODE === 'prefhi'
@@ -335,10 +339,10 @@ function render() {
 // verdict on the models behind that one line, a tag question is one tag chip,
 // a class question is the single value `human_medium` holds.
 function payload(c, ans, notpix) {
-  // a re-ask in the suspects deck saves as the again deck does: no retire
+  // a re-ask saves as a fresh card of its deck, flagged for the answer log
   // a one-attribute card of the one deck saves as a focused one: the save
   // counts the card done off `focus`, or the cached draw hands it back
-  const b = { id: c.it.id, mode: c.it.again ? 'again' : M(c),
+  const b = { id: c.it.id, mode: M(c), reask: c.it.reask || null,
               focus: FOCUS || (c.kind === 'attr' && c.it.deck ? c.attr : null), shown: [], wrong: [],
               tags: [], badtags: [], text: '' };
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
@@ -361,15 +365,13 @@ function payload(c, ans, notpix) {
 // what undo has to take back. 'gt-human' is not a verdict row at all - it is
 // the caption the subject card wrote - and label_undo knows that.
 const JUNKM = c => (m => m === 'suspects' ? 'reject_suspect'
-            : m === 'again' ? 'reject_suspect:again'
             : m === 'holdout' ? 'reject_suspect:holdout' : 'reject_like')(M(c));
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
 const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'tag' ? [TAGP + c.t]
                    : c.kind === 'subject' ? ['gt-human']
-                   : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(
-                       c.it.again ? 'reject_suspect:again' : JUNKM(c))
+                   : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
@@ -415,7 +417,7 @@ async function commit(ans, notpix) {
   fill();
   if (c.kind === 'pref' && ans === '1')
     toast('#' + c.it.id + ' scored 1 and rejected · u puts it back');
-  else if (c.kind === 'junk' && !ans && M(c) !== 'again' && !c.it.again)
+  else if (c.kind === 'junk' && !ans)
     toast('#' + c.it.id + ' rejected · u puts it back');
   else if (notpix) toast('#' + c.it.id + ' kept, marked not pixel art');
   // the tally is a bench pass plus the notpix precision table, so it is not
@@ -454,6 +456,13 @@ function focusbar(s) {
   }
 }
 
+// the flip rate per task, its exact interval, and the commonest flips
+const FLIPS = s => s.flips.map(p => (
+  '<tr><td>' + esc(p.task) + '</td><td>' + (p.flip / p.n).toFixed(3)
+  + ' flip <span class="sub">[' + p.lo.toFixed(3) + ', ' + p.hi.toFixed(3) + ']</span></td><td>'
+  + p.n + ' re-asked <span class="sub">' + esc(Object.entries(p.dirs)
+      .map(([k, n]) => k + ' ' + n).join(', ')) + '</span></td></tr>'));
+
 async function tally() {
   const s = await (await fetch('/label/stats.json?q=' + QMODE + '&focus='
     + encodeURIComponent(FOCUS || '') + '&until=' + encodeURIComponent(UNTIL))).json();
@@ -478,17 +487,21 @@ async function tally() {
     : QMODE === 'holdout'
     ? row('test deck', s.holdout[0] + ' of ' + s.holdout[1] + ' answered',
           'scored once, on the frozen model')
+    : QMODE === 'readgate'
+    // entry 96's read, per source and band: the stratum fails above 2% at 4-5
+    ? s.readgate.map(p => row(esc(p.k), p.n + ' scored',
+        '<b class="' + (p.good / p.n > 0.02 ? '' : 'okw') + '">'
+        + (p.good / p.n * 100).toFixed(1) + '% 4-5</b> <span class="sub">'
+        + (p.one / p.n * 100).toFixed(1) + '% 1</span>'))
     : QMODE === 'again'
-    // § 14cw: agreement with the first answer, per half, and which way it flipped
-    ? s.again.map(p => row(esc(p.k), (p.agree / p.n).toFixed(3) + ' agree <span class="sub">['
-        + p.lo.toFixed(3) + ', ' + p.hi.toFixed(3) + ']</span>',
-        p.n + ' answered <span class="sub">' + p.kr + ' keep&rarr;reject, '
-        + p.rk + ' reject&rarr;keep</span>'))
+    // entry 100: how often the newest answer disagrees with the one before it
+    ? FLIPS(s)
     : QMODE === 'deck'
     // the one deck reads both tables it is serving cards out of
     ? s.queue.map(p => row(esc(p.deck), p.target == null ? 'until dealt out'
         : p.have + ' / ' + p.target + (p.have >= p.target ? ' met' : ''),
         '<span class="sub">' + esc(p.why) + '</span>'))
+       .concat(FLIPS(s))
        .concat(s.rejectlike.map(p => row(esc(p.k), p.n
         ? (p.neg / p.n).toFixed(3) + ' rejected' : 'nothing answered', p.n + ' answered')))
        .concat(s.medium.map(p => row(esc(p.k), p.n + ' answered',
@@ -518,7 +531,7 @@ async function tally() {
       .concat(s.tags.filter(t => t.n).map(t =>
         row('<i>' + esc(t.tag) + '</i>', t.prec.toFixed(3) + ' precision',
             'n=' + t.n)))
-  ).concat(['rejectlike', 'suspects', 'again', 'holdout', 'pref', 'prefhi'].includes(QMODE) ? []
+  ).concat(['rejectlike', 'suspects', 'again', 'holdout', 'pref', 'prefhi', 'readgate'].includes(QMODE) ? []
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 

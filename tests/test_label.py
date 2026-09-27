@@ -24,8 +24,9 @@ def store(monkeypatch):
     monkeypatch.setattr(dbmod, "connect", lambda *a, **k: connect(URL))
     browse.label_queue.cache_clear()
     browse_label.JUDGED.clear()
+    browse.HIDDEN.clear()
     for i in (1, 2, 3):
-        add(db, f"/x/{i}.png", id=i, source=f"src{i % 2}", width=32, height=32,
+        add(db, f"/x/{i}.png", id=i, sha256=f"s{i}", source=f"src{i % 2}", width=32, height=32,
             n_colors=8, clean_path=f"/x/{i}.png", meta='{"title": "a knight"}')
         for m, t in (("florence2", "a green frog"), ("wd-tagger", "frog, solo"),
                      ("qwen3-vl", "A knight."), ("dataset", "a knight")):
@@ -34,23 +35,27 @@ def store(monkeypatch):
     return db
 
 
-def test_a_reask_rides_in_the_suspects_deck_and_never_retires(store):
-    """`suspects.draw_reask` deals an old keep again under its own model. The
-    suspects deck serves it among fresh cards, flagged so the page saves it as
-    the again deck does: a reject there is a second answer, not a retirement."""
+def test_a_reask_rides_in_the_suspects_deck_and_acts_when_it_flips(store):
+    """`suspects.draw_reask` deals an old keep again. The suspects deck serves
+    it among fresh cards, flagged as a re-ask; a reject there is a second
+    answer in the log, and since the newest answer weighs double it flips the
+    resolved label and retires the image (TODO entry 100)."""
     store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (1, 'reject_suspect', '{}', 1, 'probe:siglip2', to_timestamp(0))")
     store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (2, 'reject_suspect', '{}', 0, 'probe:siglip2', to_timestamp(0))")
     store.execute("INSERT INTO verdicts VALUES (2, 'reject_suspect', true, to_timestamp(0))")
+    store.execute("INSERT INTO answers (image_id, task, value, at) VALUES (2, 'v:reject_suspect', 'true', to_timestamp(0))")
     store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES"
-                  " (2, 'reject_suspect:again', '{\"stratum\": \"again:keep\"}', 0.5, 'probe:siglip2', to_timestamp(0))")
+                  " (2, 'reject_suspect:again', '{\"stratum\": \"again:keep\"}', 0.5, 'probe:siglip2', to_timestamp(1))")
     store.commit()
     items = {it["id"]: it for it in browse.label_items(9, mode="suspects")}
-    assert set(items) == {1, 2} and items[2]["again"] and not items[1]["again"]
+    assert set(items) == {1, 2} and items[2].get("reask") == "again" and not items[1].get("reask")
 
-    browse.label_save({"id": 2, "mode": "again", "keep": False})
+    browse.label_save({"id": 2, "mode": "suspects", "keep": False, "reask": "again"})
+    assert [r[0] for r in store.execute("SELECT value FROM answers WHERE image_id = 2"
+                                        " ORDER BY at")] == ["true", "false"]
     assert store.execute("SELECT ok FROM verdicts WHERE image_id = 2"
-                         " AND model = 'reject_suspect:again'").fetchone()[0] == 0
-    assert store.execute("SELECT 1 FROM images WHERE id = 2").fetchone()
+                         " AND model = 'reject_suspect'").fetchone()[0] == 0
+    assert store.execute("SELECT state FROM images WHERE id = 2").fetchone()[0] != "live"
     browse.label_queue.cache_clear()
     assert [it["id"] for it in browse.label_items(9, mode="suspects")] == [1]
 
@@ -299,12 +304,9 @@ def test_the_rejectlike_deck_keeps_both_answers_and_undo_brings_a_reject_back(
     assert [i["id"] for i in items] == [2, 1, 3]
     assert items[0]["like"]["cos"] == 0.97 and "%2Frej%2Fb.png" in items[0]["like"]["src"]
 
-    gone = []
-    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i) or store.execute(
-        "UPDATE images SET state='rejected' WHERE id=?", (i,)) and store.commit())
     browse.label_save({"id": 2, "mode": "rejectlike", "keep": False})
     browse.label_save({"id": 1, "mode": "rejectlike", "keep": True})
-    assert gone == [2]
+    assert [r[0] for r in store.execute("SELECT id FROM images WHERE state <> 'live'")] == [2]
     assert dict(store.execute("SELECT image_id, ok FROM verdicts")) == {2: False,
                                                                         1: True}
     top = list(notpix.reject_precision(store, ks=(1, 3)))
@@ -343,11 +345,9 @@ def test_the_suspects_deck_writes_its_own_verdicts_and_leaves_entry_35_alone(
     browse.label_queue.cache_clear()
     assert [i["id"] for i in browse.label_items(9, mode="suspects")] == [2, 1, 3]
 
-    gone = []
-    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i))
     browse.label_save({"id": 2, "mode": "suspects", "keep": False})
     browse.label_save({"id": 1, "mode": "suspects", "keep": True})
-    assert gone == [2]
+    assert [r[0] for r in store.execute("SELECT id FROM images WHERE state <> 'live'")] == [2]
     assert set(map(tuple, store.execute("SELECT image_id, model, ok FROM verdicts"))) == {
         (2, "reject_suspect", 0), (1, "reject_suspect", 1)}
     assert [r[:3] for r in suspects.tally(store)] == [("dom_share:high", 2, 1)]
@@ -374,10 +374,9 @@ def test_not_pixel_art_is_a_keep_that_records_why(store, monkeypatch):
     store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (1, 'reject_suspect', ?, 1, 'probe:siglip2', to_timestamp(0))",
                   (json.dumps({"stratum": "v9:rank:1000"}),))
     store.commit()
-    gone = []
-    monkeypatch.setattr(browse_label, "reject_image", lambda i: gone.append(i))
     browse.label_save({"id": 1, "mode": "suspects", "keep": True, "notpix": True})
-    assert gone == [], "a not-pixel-art answer never retires"
+    assert store.execute("SELECT state FROM images WHERE id = 1").fetchone()[0] == "live", \
+        "a not-pixel-art answer never retires"
     assert set(map(tuple, store.execute("SELECT model, ok FROM verdicts"))) == {
         ("reject_suspect", 1), ("reject_suspect:notpix", 0)}
     # the bin sees one answered and none rejected: `tally` joins on the bare

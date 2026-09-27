@@ -145,6 +145,29 @@ def labels(db):
     return got
 
 
+def soft_pixel(db):
+    """{image_id: weighted share of 'pixel art' among its medium answers} from
+    the answer log (entry 100), the newest answer weighing twice the oldest.
+    A boundary answer is left out of both sides, as `labels` leaves it out."""
+    from . import answers
+    out = {}
+    for i, sh in answers.soft(db, "medium").items():
+        pix = sh.get(PIXEL, 0.0)
+        other = sum(w for k, w in sh.items() if fold(k) == NOTPIX)
+        if pix + other:
+            out[i] = pix / (pix + other)
+    return out
+
+
+def soft_rows(X, y, s):
+    """(X, y, weight) with each row whose share `s` is strictly between 0 and 1
+    split in two - a positive weighted s and a negative weighted 1-s - which is
+    how a classifier that takes a sample weight trains on a soft label."""
+    mix = (s > 0) & (s < 1)
+    return (np.vstack([X, X[mix]]), np.r_[np.where(mix, 1, y), np.zeros(mix.sum(), int)],
+            np.r_[np.where(mix, s, 1.0), 1 - s[mix]])
+
+
 def _x(m, V):
     """The feature matrix: the prompt cosines, then the vector. v1 froze
     notpix's two lists as `pos`/`neg`; later rounds freeze all of PROMPTS."""
@@ -168,9 +191,13 @@ def _pix_head():
     return lgb.LGBMClassifier(**suspects.LGBM)
 
 
-def fit(db, report=True):
+def fit(db, report=True, soft=True):
     """A frozen round as plain JSON: the booster as LightGBM text, the kind
-    head as numbers, and the prompt vectors, so scoring never loads a tower."""
+    head as numbers, and the prompt vectors, so scoring never loads a tower.
+
+    `soft` trains the pixel head on the answer log's weighted share where an
+    image was asked more than once (owner, 2026-09-27); the kind head takes
+    the resolved answer. `probes/soft_medium.py` is the paired comparison."""
     from . import embed
 
     lab = labels(db)
@@ -189,7 +216,9 @@ def fit(db, report=True):
     # accuracy in one round (screenshot 43/140, vector 19/76).
     counts = Counter(str(k) for k in kind if k not in ("", PIXEL, NOTPIX, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
-    pix = _pix_head().fit(X, y)
+    sp = soft_pixel(db) if soft else {}
+    Xs, ys, ws = soft_rows(X, y, np.array([sp.get(i, y[k]) for k, i in enumerate(ids)], float))
+    pix = _pix_head().fit(Xs, ys, sample_weight=ws)
     head = _kind_head().fit(X[rows], kind[rows])
     sc, lr = head[0], head[-1]
     m = {"prompts": m["prompts"], "text": m["text"].tolist(),

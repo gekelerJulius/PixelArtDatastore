@@ -51,12 +51,13 @@ def judge(db, a, b, kind, auto=None):
     answer so the classifier can be scored against it later without having to
     re-run it on a corpus that has moved.
     """
+    from . import answers
     assert kind in KINDS, kind
     a, b = sorted((int(a), int(b)))
-    db.execute("INSERT INTO pair_verdicts (a_id, b_id, kind, auto, at)"
-               " VALUES (?,?,?,?,?) ON CONFLICT (a_id, b_id) DO UPDATE"
-               " SET kind=EXCLUDED.kind, auto=EXCLUDED.auto, at=EXCLUDED.at",
-               (a, b, kind, auto, _now()))
+    # through the answer log (entry 100): `kind` is what the pair's answers
+    # resolve to, and a second look is a re-ask rather than an overwrite
+    answers.record(db, "pair", a, kind, _now(), other=b)
+    db.execute("UPDATE pair_verdicts SET auto = ? WHERE a_id = ? AND b_id = ?", (auto, a, b))
     db.commit()
     return a, b
 

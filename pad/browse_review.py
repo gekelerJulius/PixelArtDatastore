@@ -6,9 +6,11 @@ Both ask a person one question per card and write a verdict - a pair's relation
 """
 from functools import lru_cache
 import collections
+import datetime
 import io
 import itertools
 import json
+import os
 import time
 import urllib.parse
 
@@ -62,7 +64,7 @@ def pair_queue(draw="boundary"):
     # reached the clean stage, and comparing a repaired native-grid PNG against
     # a raw upload reports "different canvas" for every pair. Like for like, or
     # the exact test answers a question nobody asked.
-    gone = [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+    gone = [{"side": "retired", "a": r[1], "b": None, "rid": r[3], "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
             # round-robin over the keeper, not straight down the hash order:
             # one keeper can have 34 duplicates, and they came out consecutive,
@@ -74,11 +76,12 @@ def pair_queue(draw="boundary"):
                        "   ROW_NUMBER() OVER (PARTITION BY k.id"
                        "     ORDER BY a.path) rn,"
                        "   (k.id * 2654435761) % 1000003 h"
+                       "   , a.id rid"
                        "  FROM dupe_edges e JOIN images a ON a.id = e.a_id"
                        "  JOIN images k ON k.id = e.b_id"
                        "  WHERE e.origin IN ('dedupe', 'apply')"
                        "    AND a.state <> 'live')"
-                       " SELECT path, id, ipath FROM p ORDER BY rn, h LIMIT ?",
+                       " SELECT path, id, ipath, rid FROM p ORDER BY rn, h LIMIT ?",
                        (PAIR_N,))]
     # interleaved, not concatenated: a session that only ever reaches the top of
     # one list measures one side of the boundary and calls it the boundary.
@@ -97,9 +100,9 @@ def uniform_retirements():
     process's, not the corpus's. Multiplying the id by a large odd constant is
     the same trick `/label` and `/cuts` already draw with.
     """
-    return [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+    return [{"side": "retired", "a": r[1], "b": None, "rid": r[3], "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
-            for r in q("SELECT a.path, k.id, k.path FROM dupe_edges e"
+            for r in q("SELECT a.path, k.id, k.path, a.id FROM dupe_edges e"
                        " JOIN images a ON a.id = e.a_id"
                        " JOIN images k ON k.id = e.b_id"
                        " WHERE e.origin IN ('dedupe', 'apply')"
@@ -120,8 +123,7 @@ def pair_audit(draw="uniform"):
 
     from . import dupes as dupmod
 
-    keys = {tuple(sorted((it["apath"], it["bpath"])))
-            for it in pair_queue(draw) if it["side"] == "retired"}
+    keys = {pair_key(it) for it in pair_queue(draw) if it["side"] == "retired"}
     got = collections.Counter(
         k for key, k in dupmod.judged(dbmod.connect()).items() if key in keys)
     n = sum(got[k] for k in dupmod.KINDS)
@@ -154,15 +156,67 @@ def pair_items(n=8, skip=(), draw="boundary"):
         (ids,))} if ids else set()
     out = []
     for it in queue:
-        key = tuple(sorted((it["apath"], it["bpath"])))
-        if key in done or key in skip or len(out) >= n:
+        key = pair_key(it)
+        if key in done or "|".join(map(str, key)) in skip or len(out) >= n:
             continue
         if any(i not in live for i in (it["a"], it["b"]) if i):
             continue
         kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
         out.append({**it, "auto": kind, "dpix": dpix, "dalpha": dalpha,
-                    "key": "|".join(key)})
+                    "key": "|".join(map(str, key))})
+    return _mix_pairs(db, out, skip)
+
+
+def _mix_pairs(db, items, skip):
+    """Blind re-asks of judged pairs at SHARE of the page (entry 100), as
+    `browse_label._mix` does per deck. Not a pair the exact test proved a copy
+    or recolour: that answer is settled by the pixels, not by a person."""
+    import random
+
+    from . import answers
+    k = sum(random.random() < answers.SHARE for _ in items)
+    if not k:
+        return items
+    have = {it["key"] for it in items} | set(skip)
+    rows = db.execute(
+        "SELECT a.image_id, a.other_id, ia.state = 'live', ib.state = 'live',"
+        "  coalesce(ia.clean_path, ia.path), ia.path, coalesce(ib.clean_path, ib.path),"
+        "  ib.path, max(e.cos) FROM answers a"
+        " JOIN images ia ON ia.id = a.image_id JOIN images ib ON ib.id = a.other_id"
+        " LEFT JOIN pair_verdicts v ON v.a_id = a.image_id AND v.b_id = a.other_id"
+        " LEFT JOIN dupe_edges e ON (e.a_id, e.b_id) IN ((a.image_id, a.other_id),"
+        "                                                (a.other_id, a.image_id))"
+        " WHERE a.task = 'pair' AND v.auto IS DISTINCT FROM 'copy'"
+        "   AND v.auto IS DISTINCT FROM 'recolour'"
+        " GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 HAVING max(a.at) < ?"
+        " ORDER BY random() LIMIT ?",
+        (datetime.datetime.now(datetime.UTC) - answers.AGE, 8 * k)).fetchall()
+    out = list(items)
+    for a, b, alive, blive, ca, pa, cb, pb, cos in rows:
+        if f"{a}|{b}" in have:
+            continue
+        # dressed as the card it would be today: both sides' cleaned files, or
+        # for a retired side both originals, as `pair_queue` compares them
+        it = {"side": "kept", "a": a, "b": b, "apath": ca, "bpath": cb, "cos": cos}
+        if not (alive and blive):
+            (k, kp), (g, gp) = ((a, pa), (b, pb)) if alive else ((b, pb), (a, pa))
+            it = {"side": "retired", "a": k, "b": None, "rid": g,
+                  "apath": kp, "bpath": gp, "cos": None, "raw": True}
+        if not (os.path.exists(it["apath"]) and os.path.exists(it["bpath"])):
+            continue
+        kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
+        out.insert(random.randrange(len(out) + 1),
+                   {**it, "auto": kind, "dpix": dpix, "dalpha": dalpha, "key": f"{a}|{b}"})
+        if len(out) - len(items) == k:
+            break
     return out
+
+
+def pair_key(it):
+    """(a_id, b_id) sorted, as `dupes.judged` keys a verdict. It was the two
+    paths, which `judge`'s int() refused, so no pair was saved after
+    2026-09-17; a retired side shows by path but keys by its kept id."""
+    return tuple(sorted((it["a"], it["b"] if it["b"] is not None else it["rid"])))
 
 
 def pair_src(it, side):

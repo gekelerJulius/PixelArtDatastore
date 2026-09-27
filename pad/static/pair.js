@@ -20,7 +20,7 @@ function render() {
     + 'for more.</p>'; return; }
   $('#ia').src = cur.srca; $('#ib').src = cur.srcb;
   const side = cur.side === 'kept'
-    ? '<b>both kept</b> &middot; cos ' + cur.cos.toFixed(6)
+    ? '<b>both kept</b>' + (cur.cos != null ? ' &middot; cos ' + cur.cos.toFixed(6) : '')
     : '<b>right one was retired</b> as a duplicate of the left';
   $('#meta').innerHTML = side + ' &middot; ' + (cur.a ? '#' + cur.a : 'no id')
     + ' vs ' + (cur.b ? '#' + cur.b : 'no id');

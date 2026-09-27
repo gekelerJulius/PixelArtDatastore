@@ -39,10 +39,26 @@
   where it is high**: at 3% the heads cannot hear it, at 15% it is the largest
   lever on the list. And the medium heads refit on the soft labels against the
   old ones, scored on the re-asked rows' newest answers, paired.
-* **Code ready** - partial. `suspects.draw_reask` / `again_tally` do this for
-  one deck; the `again` card rendering is blind already. Missing: the log
-  table (`pad/pg.py` + `pad migrate`, pipeline stopped), the backfill of every
-  existing human answer into it with its original `at`, the 5% mixer in
-  `label_items`, the resolver, the dashboard line.
-* **Time** - ~a day: the table, backfill and resolver half a day, the mixer
-  and dashboard the rest. The medium re-ask deck is then a labelling session.
+* **Code ready** - yes (2026-09-27). `answers` table (alembic 0006, backfilled
+  from the four stores with their `at`), `pad/answers.py` (record, resolve,
+  undo that deletes the row, `settle`: **a flip acts on the resolved label**,
+  retire or restore - entry 47's "a re-ask never acts" is gone, owner), the
+  5% mixer in every deck but proved copy/recolour (`browse_label._mix`, drawn
+  from answers >= 7 days old whose file is on disk, retired images included),
+  flip rates on the tally (`answers.flips`, also `pad reask`), `pad reask
+  --reconcile [--apply]` (the historic re-asks acted retroactively), `pad
+  reask --deal medium --uniform 200` / `--ranked 200` (cleanlab over the
+  pixel head out of fold), `medium.fit(soft=True)`, and `probes/soft_medium.py`
+  for the paired refit. `/pairs` mixes its own (`browse_review._mix_pairs`,
+  judged pairs the exact test did not prove copy or recolour); its save had
+  been broken since 2026-09-17 - the queue keyed a pair by its two paths and
+  `dupes.judge` wants ids - and alembic 0007 put the 69 pairs stored larger id
+  first back in order, which the queue never found judged.
+* **Rolled out 2026-09-27** - 42,677 answers backfilled (891 of them
+  re-asks); `--reconcile --apply` rewrote 505 store rows, retired the 58 live
+  images whose re-ask now resolves to reject and restored the 17 a re-ask
+  kept. `pad reask --deal medium` dealt 377 cards (200 uniform, 200 ranked,
+  23 in both). Entry 47's pooled tally over the new log: 640/862 agree, 205
+  keep->reject and 17 back; uniform alone 81/93.
+* **Time** - labelling: the medium re-asks, then `probes/soft_medium.py`
+  (minutes of CPU) and keep or drop `soft=True` on its interval.

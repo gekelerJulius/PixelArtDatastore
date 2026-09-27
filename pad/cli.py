@@ -1220,6 +1220,46 @@ def cmd_suspects(db, args):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 
 
+def add_reask(p):
+    p.add_argument("--deal", metavar="TASK",
+                   help="deal re-ask cards for TASK (an answers.task, e.g. medium)"
+                        " to /label?q=again; with --uniform or --ranked")
+    p.add_argument("--uniform", type=int, metavar="N", help="N keys uniform over the eligible")
+    p.add_argument("--ranked", type=int, metavar="N",
+                   help="medium only: the N labels cleanlab rates least likely right")
+    p.add_argument("--reconcile", action="store_true",
+                   help="list store rows that disagree with what the log resolves to")
+    p.add_argument("--apply", action="store_true", help="with --reconcile: write and act on them")
+    p.add_argument("--readgate", action="store_true",
+                   help="move v4's unanswered read cards to /label?q=readgate (entry 96)")
+
+
+def cmd_reask(db, args):
+    """The answer log (TODO entry 100): deal re-asks, reconcile, flip rates."""
+    from collections import Counter
+    from . import answers, reject
+    if args.readgate:
+        print(f"{reject.readgate(db):,} cards moved to /label?q=readgate")
+    if args.deal:
+        ids = (answers.ranked(db, args.ranked) if args.ranked
+               else answers.uniform(db, args.deal, args.uniform or 200))
+        print(f"{answers.deal(db, args.deal, ids):,} {args.deal} cards dealt to /label?q=again")
+    if args.reconcile:
+        n, tally = 0, Counter()
+        for task, i, store, now, act, ids in answers.reconcile(db, args.apply):
+            n += 1
+            tally[(task, act)] += 1
+            if n % 500 == 0:
+                print(f"  {n:,} rows...", flush=True)
+            if act and (args.apply and ids or not args.apply):
+                print(f"  {task:<24} {i:>9} {store!s:>12} -> {now!s:<12} {act} {len(ids) or ''}")
+        for (task, act), k in sorted(tally.items(), key=str):
+            print(f"  {task:<24} {act or '-':<16} {k:,}")
+        print(f"{n:,} store rows {'rewritten' if args.apply else 'disagree (dry run)'}")
+    for t, n, k, lo, hi, dirs in answers.flips(db):
+        print(f"  {t:<28} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]  {dirs}")
+
+
 def add_pref_deck(p):
     pass
 
@@ -1428,6 +1468,7 @@ COMMANDS = {
     "notpix":   (cmd_notpix, add_notpix),
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
+    "reask":    (cmd_reask, add_reask),
     "medium":   (cmd_medium, add_medium),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, add_pref_deck),

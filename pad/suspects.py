@@ -630,26 +630,27 @@ def _pipe():
 def _training(db):
     """(X, y, image ids, scalar names) over every answered card, as `fit` reads them.
 
-    `y` is the share of the card's answers that rejected it, its re-ask (AGAIN)
-    included: a second look that disagrees leaves 0.5, which a person asked to
-    have read as genuinely ambiguous rather than overwritten by the newer answer
-    (2026-09-13). An image in a cohort as well as the deck repeats each verdict
-    once per card row, which leaves the mean alone.
+    `y` is the weighted share of the image's answers that rejected it, from the
+    answer log: answer i of n weighs 1 + (i-1)/(n-1), so a re-ask that flips
+    reads 2/3 its way (owner, 2026-09-27). It replaced the plain mean of
+    2026-09-13, which read every disagreement as 0.5 whichever look was newer.
     """
+    from . import answers
+    soft = answers.soft(db, f"v:{ATTR}")
     cards, y, ids = [], [], []
-    for i, v, bad in db.execute(
+    for i, v in db.execute(
             # one card's snapshot, one that has `raw` if any does: 2,780
             # `certify:` rows carry none, SQLite's bare column picked one
             # arbitrarily, and Postgres wants the choice said
             "SELECT p.image_id, (array_agg(p.value ORDER BY"
-            " (pad_json(p.value)->'raw') IS NULL))[1], avg((NOT v.ok)::int)"
-            " FROM image_facts p"
-            " JOIN verdicts v ON v.image_id = p.image_id AND v.model IN (?, ?)"
-            " WHERE p.attr = ? OR p.attr LIKE 'certify:%' GROUP BY p.image_id"
-            " HAVING bool_or(v.model = ?)", (ATTR, AGAIN, ATTR, ATTR)):
+            " (pad_json(p.value)->'raw') IS NULL))[1]"
+            " FROM image_facts p WHERE p.attr = ? OR p.attr LIKE 'certify:%'"
+            " GROUP BY p.image_id", (ATTR,)):
+        if i not in soft:
+            continue
         ids.append(i)
         cards.append(json.loads(v))
-        y.append(float(bad))
+        y.append(soft[i].get("false", 0.0))
     # DERIVED is recomputed from each card's raw rather than read from its z:
     # every card drawn before it existed carries area and alpha_ratio but no
     # opaque_area, and dropping those would throw away the whole history.
@@ -679,11 +680,10 @@ def _training(db):
     return np.hstack([X, V]), y, [ids[k] for k in keep], names
 
 
-# Entry 47: a card answered a second time, blind, under its own model name -
-# `verdicts` is keyed (image_id, model), so under ATTR it would overwrite the
-# first answer it is being compared with. It retires nothing either way: the
-# question is how often a person agrees with themselves, and acting on the
-# second answer would make the two looks different questions.
+# Entry 47's re-ask cards: an answered image dealt again, blind. The fact is
+# the card; since entry 100 its answer is a second `v:reject_suspect` in the
+# answer log, and it acts - a flip retires or restores as a fresh card would
+# (owner, 2026-09-27). The old `reject_suspect:again` verdicts stay as written.
 AGAIN = f"{ATTR}:again"
 
 # The test deck for the model search of 2026-09-13: uniform cards dealt before
@@ -783,11 +783,16 @@ def agreement(rows):
 
 
 def again_tally(db):
+    """`agreement` over every AGAIN card: its re-ask against the answer before it."""
     return agreement(db.execute(
-        "SELECT pad_json(p.value)->>'stratum', v1.ok, v2.ok FROM image_facts p"
-        " JOIN verdicts v1 ON v1.image_id = p.image_id AND v1.model = ?"
-        " JOIN verdicts v2 ON v2.image_id = p.image_id AND v2.model = ?"
-        " WHERE p.attr = ?", (ATTR, AGAIN)).fetchall())
+        "SELECT DISTINCT ON (a2.id) pad_json(p.value)->>'stratum',"
+        " a1.value = 'true', a2.value = 'true' FROM image_facts p"
+        " JOIN answers a2 ON a2.image_id = p.image_id AND a2.task = ? AND a2.reask"
+        "  AND a2.at >= p.at"
+        " JOIN answers a1 ON a1.image_id = p.image_id AND a1.task = ?"
+        "  AND (a1.at, a1.id) < (a2.at, a2.id)"
+        " WHERE p.attr = ? ORDER BY a2.id, a1.at DESC, a1.id DESC",
+        (f"v:{ATTR}", f"v:{ATTR}", AGAIN)).fetchall())
 
 
 def open_round(models_dir, lock_path, pending, models):
@@ -1189,8 +1194,8 @@ def draw_reask(db, n, span, rng):
 
     A keep only: every reject is retired, and 30 of 34 flips went keep -> reject.
     Blind, because a kept image is live and renders as any fresh card does. The
-    answer never retires anything (see AGAIN): `_training` averages it with the
-    first, so a disagreement is read as ambiguity, not overwritten.
+    answer acts as a fresh one would (see AGAIN), and `_training` weighs it
+    twice the first.
 
     A reject band's keeps go first, as `again:rband`: they are the images a
     retire at that size takes, and only a second look tells a keeper (kept

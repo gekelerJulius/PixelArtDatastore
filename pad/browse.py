@@ -140,14 +140,17 @@ class H(BaseHTTPRequestHandler):
                                   "text/html; charset=utf-8")
             if parts[0] in ("t", "f"):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
-                row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
+                row = q(f"SELECT coalesce({col}, path), path FROM images WHERE id=?",
                         (int(parts[1]),))
-                # the fallback this used to need - a re-dealt card whose
-                # image row `retire` had destroyed, served by the snapshot
-                # path inside its own fact - is gone with the destruction.
-                # A retired image keeps its id and its row.
-                blob = (thumb(row[0][0], THUMB, THUMB_MIN) if parts[0] == "t"
-                        else thumb(row[0][0], 1024)) if row else None
+                # A retired image keeps its id and its row, but `pad purge`
+                # takes its derived file: the original is then the only
+                # picture of it, and a re-ask (entry 100) draws retired images
+                # too. The draw itself skips purged ones, so a blind card never
+                # lands here; the fallback is for a grid or a link.
+                shot = ((lambda p: thumb(p, THUMB, THUMB_MIN)) if parts[0] == "t"
+                        else (lambda p: thumb(p, 1024)))
+                blob = (shot(row[0][0]) or (row[0][1] != row[0][0] and shot(row[0][1]))
+                        if row else None)
                 if not blob:
                     return self.send_error(404)
                 return self._send(blob, "image/png")
