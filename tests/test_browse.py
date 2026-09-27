@@ -9,7 +9,7 @@ from _store import add, fact, scratch
 from pad import browse, browse_views
 
 
-def test_views_render(db):
+def test_views_render(db, tmp):
     rows, n, _, _ = browse.search({})
     assert n and rows, "no images in the store"
     id_ = rows[0]["id"]
@@ -22,8 +22,10 @@ def test_views_render(db):
     assert "rejected" in browse.rejects({}) and "rejected" in browse.rejects(
         {"reason": ["blank"]})
 
-    path = browse.q("SELECT path FROM images WHERE id=?", (id_,))[0][0]
-    assert browse.thumb(path, browse.THUMB)[:4] == b"\x89PNG"
+    # not the newest live row's file: the scraper is writing it while we read
+    from PIL import Image
+    Image.new("P", (16, 16)).save(tmp / "t.png")
+    assert browse.thumb(tmp / "t.png", browse.THUMB)[:4] == b"\x89PNG"
 
 
 def test_outlier_views_render(db):
@@ -129,10 +131,9 @@ def test_the_pager_is_dead_rather_than_missing_at_the_ends():
 def test_reject_reasons_group_by_kind_not_by_keeper(db):
     """`duplicate of 167919` names its keeper, not a kind: 30,617 of the 39,254
     groups were one keeper each, and the filter they built was a 9.7 MB page."""
-    rows = browse.q(f"SELECT {browse.REJECT_KIND} k, count(*) FROM rejects"
-                    " GROUP BY 1 ORDER BY 2 DESC")
+    rows = browse.reject_kinds()
     assert len(rows) < 40, f"{len(rows)} reason groups"
-    assert not any(r["k"].startswith("duplicate of ") for r in rows)
+    assert not any(k.startswith("duplicate of ") for k, _ in rows)
 
 
 def test_scoped_links_land_on_a_real_filter():

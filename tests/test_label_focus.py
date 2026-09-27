@@ -72,7 +72,8 @@ def test_focused_deck_asks_only_what_is_missing(db):
 
 def test_worklist_leads_the_deck_and_names_the_question(db, tmp, monkeypatch):
     row = db.execute(
-        "SELECT i.id FROM images i WHERE i.clean_path IS NOT NULL AND NOT EXISTS"
+        "SELECT i.id FROM images i WHERE i.state = 'live'"
+        " AND i.clean_path IS NOT NULL AND NOT EXISTS"
         " (SELECT 1 FROM image_facts a WHERE a.image_id = i.id AND a.attr='dither')"
         " LIMIT 1").fetchone()
     if not row:

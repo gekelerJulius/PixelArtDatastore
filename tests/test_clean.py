@@ -5,7 +5,6 @@ a yardstick here — it is never an input — so the blind section below exercis
 exactly the same code path that runs on a scraped JPEG with no metadata.
 """
 from _store import add, scratch, vec_table
-import json
 import os
 
 import numpy as np
@@ -34,7 +33,7 @@ def test_against_known_palettes(rows, tmp):
     for quality, need in ((95, 1.0), (80, 0.85)):
         exact = 0
         for i, row in enumerate(rows):
-            truth = int(json.loads(row["meta"])["max_colors"])
+            truth = int(row["meta"]["max_colors"])
             path, orig = jpeg(tmp, row["path"], 8, quality, f"t{i}_q{quality}")
             img, info = clean.restore(path)
             got = np.asarray(img.convert("RGB"))
@@ -88,8 +87,7 @@ def test_lossless_untouched(db):
 
     rows = db.execute(
         "SELECT path, n_colors, pixel_scale FROM images "
-        "WHERE source IN ('pxart', 'pixelgpt', 'pixelgpt-contactsheet') "
-        "ORDER BY id LIMIT 20").fetchall()
+        "WHERE source = 'pxart' AND state = 'live' ORDER BY id LIMIT 20").fetchall()
     for row in rows:
         img, info = clean.restore(row["path"])
         assert info["was_lossy"] == 0

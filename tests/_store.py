@@ -34,11 +34,12 @@ def drop_caches():
     order; it took the `db` fixture, so it read as a test of the live corpus
     and never was one.
     """
-    from pad import browse_util
+    from pad import browse_dash, browse_label, browse_review, browse_util
 
-    for f in (browse_util.scoring, browse_util.corpus_ref, browse_util._sample,
-              browse_util.complete_ids, browse_util.thumb):
-        f.cache_clear()
+    for m in (browse_util, browse_review, browse_dash, browse_label):
+        for f in vars(m).values():
+            if hasattr(f, "cache_clear"):
+                f.cache_clear()
 
 
 def scratch():

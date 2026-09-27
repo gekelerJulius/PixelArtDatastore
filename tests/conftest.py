@@ -25,6 +25,7 @@ import os
 # could not happen under SQLite, where the default was a file path that no
 # test's `:memory:` connection shared.
 SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
+LIVE = os.environ.get("PAD_PG") or "postgresql+psycopg://juli@/pad"
 os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
 
 import pytest
@@ -75,23 +76,37 @@ def store(_scratch):
 
 
 @pytest.fixture
-def db():
-    """A connection to the live store, or skip."""
+def db(monkeypatch):
+    """A connection to the live store, or skip.
+
+    And `pg.URL` pointed back at it for the test, because the views open their
+    own connections: without this `browse.*` read the scratch database - rows
+    the last offline test left behind - and the live tests passed, skipped or
+    failed by collection order."""
     import psycopg
+    monkeypatch.setattr(pg, "URL", LIVE)
+    _store.drop_caches()
     try:
-        return connect()
+        conn = connect()
     except psycopg.OperationalError as e:
         pytest.skip(f"no live store (set PAD_PG): {e}")
+    yield conn
+    conn.close()
+    _store.drop_caches()     # or the next offline test reads live answers
 
 
 @pytest.fixture
 def rows(db):
     """40 pixelgpt sprites, whose metadata records the palette they were drawn
     with. Ground truth for the clean stage, and used as nothing else."""
-    got = db.execute(
+    # pixelgpt was retired (2026-09-20) and `pad purge` took a third of its
+    # files; the row and its meta stay, so the ground truth is whichever
+    # files are still on disk.
+    got = [r for r in db.execute(
         "SELECT i.path, s.meta, i.pixel_scale FROM images i"
         " JOIN image_side s ON s.image_id = i.id WHERE i.source='pixelgpt'"
-        " AND s.meta IS NOT NULL ORDER BY i.id LIMIT 40").fetchall()
+        " AND s.meta IS NOT NULL ORDER BY i.id LIMIT 400")
+        if os.path.exists(r["path"])][:40]
     if not got:
         pytest.skip("no pixelgpt rows in the store")
     return got
