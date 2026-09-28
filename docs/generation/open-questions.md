@@ -9,8 +9,10 @@
   palette per image to condition on and an awkward vocabulary for alpha,
   dither and >16-colour art. Revisit only if the DiT's on-grid rate in
   [evaluation](evaluation.md) is poor.
-* Is SigLIP2 or DINOv3 the better REPA target for sprites? `pad bench embed`
-  answers this; the vectors for the former are already stored.
+* Which REPA target aligns sprites best? The stored vectors are pooled and serve
+  REG only; the per-patch shortlist is priced in
+  `docs/measured/throughput.md § 14fi`, and the bench that picks one is build
+  step 5's ([sprite model](sprite-model.md#repa-supervision-a-small-encoder-on-the-fly-and-reg-from-the-store)).
 * What `notpix` cutoff defines phase 3? Requires the review pass that
   [pipeline.md](../pipeline.md) says `notpix` was built to support — it is a
   ranking, and someone has to pick the line.

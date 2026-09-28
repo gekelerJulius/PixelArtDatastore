@@ -102,7 +102,6 @@ booked pass):
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
 * [102. Do the captioners and SigLIP2 fail on the same images?](todo/102-do-vlm-and-siglip-fail-together.md) — every agreement signal assumes they don't; ~2h once 101's chips exist
-* [90. REPA needs per-patch targets; `emb_image` holds one pooled vector](todo/90-repa-needs-per-patch-targets.md) — 30 min for the doc; the bench is build step 5's card
 * [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — ~30 min for the doc, ~2h plus 200 cards at build time
 * [88. Near-binary alpha on lossless files is never binarized - is there any?](todo/88-near-binary-alpha-on-lossless-files.md) — mostly answered by § 14ep; ~30 min to read the count off its output
 * [87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)](todo/87-the-grid-detector-only-sees.md) — ~2h kill-gate on 400 rows, CPU; every stage reads what `clean` wrote
@@ -186,6 +185,7 @@ booked pass):
 | 74 | Sheets stay whole: delete the cut, keep the grid | § 14ea — 32.8 rows/s against 23.2, 0 rows inserted |
 | 81 | Learn the content subspace from caption labels | § 14fd — every reading ties random; content comes from text, not a span of `emb_image` |
 | 105 | A nonlinear content head | § 14fe — +0.016 cos on the ridge, no retrieval gain; a shuffled head ties it |
+| 90 | REPA needs per-patch targets | § 14fi — `emb_image` serves REG only; a small DINO on the fly is ≤3.3% of a 300M DiT step, SigLIP2 @384 is 52%, a cached grid is dominated; the alignment bench stays in build step 5 on a shortlist |
 | 89 | CFG's unconditional branch and aspect buckets | § 14fh - a 10% whole-condition drop and prose by length in `conditioning-text.md`; s² stages with 4-6 buckets admit +7.6% of the train tier, fill barely moves |
 | 82 | The axis catalogue | § 14ff — five clean axes and bg stored in `STORE/axes/v1.npz`; the flip fails survival (-0.026 recolour) |
 | 95 | Do the models read a montage as well as its cells? | § 14ev, § 14ew — whole wins or ties at 1/15 the cost; the captioners are now told the layout and a clear background |

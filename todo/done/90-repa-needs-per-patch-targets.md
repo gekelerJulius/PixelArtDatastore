@@ -1,6 +1,6 @@
 ## 90. REPA needs per-patch targets; `emb_image` holds one pooled vector
 
-* **Status quo** - [sprite-model.md](../docs/generation/sprite-model.md)
+* **Status quo** - [sprite-model.md](../../docs/generation/sprite-model.md)
   calls "feed the stored `emb_image` vectors as the REPA target" the
   strongest structural advantage the store gives the sprite model. REPA
   aligns each patch of the DiT's hidden state to the encoder's feature *for
@@ -22,3 +22,14 @@
 * **Code ready** - no. The doc fix needs none; the bench needs build step 5.
 * **Time** - 30 min for the doc correction; the bench is ~a day of card and
   belongs to build step 5, not before it.
+
+**Closed 2026-09-28** (`docs/measured/throughput.md § 14fi`). The doc is
+corrected, and the options are priced against a 300M stand-in DiT at 68
+img/s. On the fly, DINOv2-S or DINOv3-S costs ≤3.3% of a step, DINOv2-B and
+NaFlex-64 cost ~7.5%, NaFlex-256 costs 24%, and SigLIP2 at 384 costs 52%. Its
+61.7 img/s is the § 14v rate, so that pass was the encoder's ceiling and not
+decode. Option (c), a cached grid, is dominated: 52 GB and a 6.3h pass for
+4×4 on `sprite-pretrain`, to buy back ≤3%, and it freezes the augmentation.
+The alignment bench is unchanged and lives in `sprite-model.md` for build
+step 5, now on a shortlist. It reads FD on SigLIP2 beside FD-DINOv2, because
+a DINOv2 target is partly scored by itself on the second.

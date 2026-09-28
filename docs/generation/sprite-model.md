@@ -40,7 +40,7 @@ parameters — sized to train on one 4070 in weeks, not months.
   encoder, run at train time), so the pooled Qwen3 vectors the store already
   holds do not serve it.
 
-### REPA supervision, from vectors we already have
+### REPA supervision: a small encoder on the fly, and REG from the store
 
 Representation alignment (REPA) regularises a DiT's hidden states toward a
 pretrained encoder's features and cuts training iterations by >17.5×; the REG
@@ -48,14 +48,31 @@ variant reports an L-size model at 400K iterations beating an XL+REPA model
 trained 10× longer. This is the difference between "trainable on a 4070" and
 "not".
 
-The alignment target is normally computed on the fly with a frozen DINOv2. We do
-not need to: **`emb_image` already holds a SigLIP2 vector for every image in the
-corpus**, 1.35M of them, computed once. Feed those as the REPA target. If bench
-says DINOv3 aligns better, `pad bench embed` is the existing mechanism for
-deciding that, and a second stored column is cheap.
+REPA's target is **per patch**: each DiT token is aligned to the encoder's
+feature for the same patch. `emb_image` is one pooled SigLIP2 vector an image,
+so it cannot be that target. It serves REG's global token, which is the half
+of the store's advantage that survives, at no cost. An earlier version of this
+section called the stored vectors the REPA target, and that was wrong.
 
-This is the strongest structural advantage the store gives the sprite model, and
-it should be in from the first training run, not added later.
+The per-patch target is computed on the fly, from the sprite's integer-NEAREST
+upscale. It is cheap everywhere except at SigLIP2's own 384
+(`docs/measured/throughput.md § 14fi`, against a ~300M stand-in DiT at 68 img/s):
+
+| Target | Share of a train step |
+|---|---|
+| DINOv2-S or DINOv3-S, 16×16 | ≤3.3% |
+| DINOv2-B (REPA's default), NaFlex at 64 patches | ~7.5% |
+| NaFlex at 256 patches | 24% |
+| SigLIP2 at 384, the stored model | 52% |
+
+Caching a coarse token grid is dominated. 4×4 SigLIP2 tokens are 52 GB for
+`sprite-pretrain` plus a 6.3h pass, which buys back ≤3% of a step. A cache also
+freezes the target to one augmentation, so a flipped sample would align to the
+unflipped image. Which target *aligns* best is build step 5's bench: none, REG
+only, DINOv2-S, DINOv3-S, DINOv2-B and NaFlex-64, at a fixed step count, on
+FD-DINOv2 *and* FD on SigLIP2, because a DINOv2 target is partly scored by
+itself on the first. It should be in from the first training run, not added
+later.
 
 ### Curriculum: the `notpix` anneal
 

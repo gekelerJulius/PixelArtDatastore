@@ -132,8 +132,8 @@
     a task's CI excluding zero with no other task regressing); a replacement
     for image-only neighbours, dupe suspicion and `/pairs` (held-out-author
     artist retrieval, the § 14ba family margin, animation-frame retrieval); and
-    entry 90's REPA encoder (8px patch tokens, unscored until 90 has a
-    generator). Image-only (§ 14bb), so `align`, `notpix` and search stay on
+    a REPA encoder (8px patch tokens, a candidate in build step 5's REPA
+    bench, which § 14fi priced). Image-only (§ 14bb), so `align`, `notpix` and search stay on
     SigLIP2.
 
 * **Yardstick.** The +0.011 AUC bar is replaced: reject and pixel art sit at
