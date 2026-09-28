@@ -35,8 +35,11 @@ let useClean = true;
 // ...except on a card of what the gate retired: those are mostly purged of
 // their cleaned file, so the toggle would show a purged one differently from
 // the rest. A re-ask is only drawn where the cleaned file still exists.
-const shotSrc = it => '/f/' + it.id
-  + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
+// ...and a background card is one picture of two halves, the image and the
+// detector's (or ToonOut's) answer struck through, drawn by the server at one
+// integer scale.
+const shotSrc = it => ['bg', 'fg'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
 // element itself and honours neither `contextmenu` preventDefault nor
@@ -75,6 +78,7 @@ function questions(it) {
   // calibrates never see one either, and a reference image primes the answer
   if (QM === 'suspects' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
+  if (QM === 'bg' || QM === 'fg') return [{ it: it, kind: QM }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QM === 'attrs' && it.task && it.task.length) {
@@ -169,6 +173,15 @@ const ASK = {
   pref: c => ['how much do you want more like this?', '',
               '1 trash (rejects it) &middot; 3 fine &middot; 5 favourite &middot; '
               + '<b>p</b> not pixel art'],
+  bg: c => [c.it.bg && c.it.bg.kind === 'none'
+              ? 'no background: is that right?'
+              : 'is exactly the struck-through part background?', '',
+            (c.it.bg ? esc(c.it.bg.kind + (c.it.bg.colour ? ' ' + c.it.bg.colour : '')
+                           + ' · ' + Math.round(c.it.bg.frac * 100) + '% of the canvas · ') : '')
+            + '<b>b</b> scene: the fill is a painted backdrop (a sky), not canvas'],
+  fg: c => ['is exactly the struck-through part behind the main subject?', '',
+            (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
+            + '<b>b</b> no clear main subject'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -203,6 +216,12 @@ function layout(c) {
     BTN('ml', 'KEEP', 'y', 'ans good', null, 'yes'),
     BTN('mr', 'REJECT', 'n', 'ans bad', null, 'no'),
     BTN('bc', 'not pixel art, keep it', 'p', 'ans mid', null, 'notpix'),
+    UNDO, SKIP];
+  if (c.kind === 'bg' || c.kind === 'fg') return [
+    BTN('ml', 'RIGHT', 'y', 'ans good', 'right'),
+    BTN('mr', 'WRONG', 'n', 'ans bad', 'wrong'),
+    c.kind === 'bg' ? BTN('bc', 'scene: painted backdrop', 'b', 'ans mid', 'scene')
+                    : BTN('bc', 'no clear subject', 'b', 'ans mid', 'nosubject'),
     UNDO, SKIP];
   if (c.kind === 'pref') return PREF
     .map((v, i) => BTN('bc', String(i + 1) + '<br><small class="w">'
@@ -244,6 +263,14 @@ const ANN = {
            + 'rejects it as it labels. borderline is for the band between the two, '
            + 'and it keeps the image.'],
   pref: ['How much do you want more like this?', '1 rejects it, 5 is a favourite.'],
+  bg: ['Did the detector find the background?', 'Left is the image, right strikes '
+       + 'through what it called background. RIGHT only if every struck pixel is '
+       + 'background and every unstruck one is not. SCENE when the fill is a '
+       + 'painted sky or ground: part of the picture, not the canvas.'],
+  fg: ['Is the struck part behind the main subject?', 'Left is the image, right '
+       + 'strikes through what ToonOut calls backdrop - painted or not. RIGHT only '
+       + 'if the unstruck part is exactly the subject. NO CLEAR SUBJECT when there '
+       + 'is nothing to be behind: a landscape, a pattern, a tileset.'],
 };
 
 function announce(c) {
@@ -290,6 +317,10 @@ function render() {
       : QMODE === 'readgate'
       ? 'Every card of what the v4 gate retired is scored. '
         + '<code>.venv/bin/python probes/gate_read.py</code> reads them.'
+      : QMODE === 'bg'
+      ? 'Every background card has an answer. <code>pad bg --deal 20</code> deals more.'
+      : QMODE === 'fg'
+      ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
       : QMODE === 'pref' || QMODE === 'prefhi'
@@ -354,6 +385,7 @@ function payload(c, ans, notpix) {
     b.value = notpix ? 'notpix' : ans;
     if (typeof notpix === 'string') b.medium = notpix;
   }
+  else if (c.kind === 'bg' || c.kind === 'fg') b.value = ans;
   else if (c.kind === 'junk') {
     b.keep = ans;
     if (notpix) b.notpix = true;
@@ -373,6 +405,7 @@ const written = (c, notpix) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
+                   : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {

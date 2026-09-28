@@ -36,7 +36,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate")
+         "readgate", "bg", "fg")
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -51,6 +51,12 @@ QUEUE = (
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
+    # two small cohorts that decide whether a stage gets built: whether a
+    # scene answer is separable enough to train (bg), and whether ToonOut's
+    # subject mask can be trusted corpus-wide (fg). Ahead of the attrs four,
+    # whose best gain is .0185 per 100 cards.
+    ("bg", None, None, "canvas fill: right, wrong, or a painted scene"),
+    ("fg", None, None, "ToonOut's backdrop behind a main subject"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
     ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
@@ -500,6 +506,17 @@ def label_queue(mode="subject", focus=None, stamp=None):
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND a.task = 'f:pref' AND a.at >= p.at)"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode in ("bg", "fg"):
+        # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
+        # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
+        # answer instead: a right one is not asked twice, but a wrong one is,
+        # because 16 of those 40 were a painted sky that `scene` now names.
+        return [r[0] for r in q(
+            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
+            " WHERE p.attr = ? AND i.state = 'live'"
+            " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+            "   AND (a.task = ? OR (a.task = ? AND a.value = 'true')))"
+            " ORDER BY p.conf LIMIT ?", (mode + ":card", "f:" + mode, "v:" + mode, QUEUE_N))]
     if mode == "holdout":
         # the model search's test deck: fresh images, so live ones only
         return [r[0] for r in q(
@@ -762,6 +779,14 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
+    if mode in ("bg", "fg") and ids:
+        # what the deal said, for the card's caption; a bg overlay is recomputed
+        # by /bg/<id>.png, so a changed detector is judged as it is now
+        said = {i: json.loads(v) for i, v in q(
+            "SELECT image_id, value FROM image_facts WHERE attr = ?"
+            " AND image_id = ANY(?)", (mode + ":card", ids))}
+        for it in items:
+            it["bg"], it["props"], it["tags"] = said.get(it["id"]), [], []
     if mode in MIX or mode in ("attrs", "subject", "members"):
         items = _mix(items, mode, focus, skip)
     return items
@@ -838,6 +863,27 @@ def _mix(items, mode, focus, skip):
                 it["deck"] = mode       # the same question, in this deck's words
             out.insert(random.randrange(len(out) + 1), it)
     return out
+
+
+def bg_png(id_, deck="bg"):
+    """/bg/<id>.png: the cleaned image and the same with what `bg.detect` calls
+    background struck through, side by side - the whole of a bg card. /fg/
+    strikes ToonOut's backdrop, stored when the card was dealt."""
+    import io
+    from . import bg
+    row = q("SELECT clean_path, was_lossy FROM images WHERE id=?", (id_,))
+    if not row or not row[0][0]:
+        return None
+    try:
+        a = bg.open_rgba(row[0][0])
+    except Exception:
+        return None
+    buf = io.BytesIO()
+    mask = bg.fg_mask(id_) if deck == "fg" else bg.detect(a, bool(row[0][1]))[2]
+    if mask is None or mask.shape != a.shape[:2]:
+        return None
+    bg.overlay(a, mask).save(buf, "PNG")
+    return buf.getvalue()
 
 
 def label_details(ids):
@@ -1048,6 +1094,13 @@ def label_save(d):
         if d.get("mode") == mode:
             return reject_like_save(id_, bool(d.get("keep")), now, model,
                                     bool(d.get("notpix")), kind, reask or deck)
+    if deck in ("bg", "fg"):
+        # three answers, so a fact and not a verdict: right, wrong, and the
+        # one that is neither - `scene` (the fill is a painted sky) on bg,
+        # `nosubject` on fg, where there is no main subject to be behind
+        _answer(id_, now, [(f"f:{deck}", d.get("value"))], reask or deck, act=False)
+        JUDGED.add(id_)
+        return True
     if d.get("mode") == "pref":
         return pref_save(id_, d.get("value"), now, medium=kind, deck=deck, reask=reask)
     with writer() as db:
@@ -1370,6 +1423,8 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=readgate", "what the v4 gate retired"),
                      ("/label?q=again", "re-asks"),
                      ("/label?q=holdout", "suspects test deck"),
+                     ("/label?q=bg", "background detector"),
+                     ("/label?q=fg", "subject vs backdrop"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=pref", "my score 1-5"),
                      ("/label?q=prefhi", "my score, ranked")))

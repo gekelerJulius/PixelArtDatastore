@@ -36,6 +36,7 @@ dependencies = [
     "transformers>=5.15.1",
     "zstandard>=0.23", # viscache: the palette planes are x9.4 smaller, 88 GB not 830
     "cleanlab>=2.7", # answers.ranked: which medium labels to ask again first
+    "kornia>=0.8.3",
 ]
 
 [project.scripts]

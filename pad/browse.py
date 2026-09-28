@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
         try:
             # every id-taking route validates its id here: /i, /t and /i/abc
             # used to raise out of the handler and be reported as a 500
-            if parts[0] in ("t", "f", "i", "similar", "cut") and not (
+            if parts[0] in ("t", "f", "i", "similar", "cut", "bg", "fg") and not (
                     len(parts) > 1 and parts[1].split(".")[0].isdigit()):
                 return self.send_error(404)
             if args.get("refresh"):
@@ -129,6 +129,9 @@ class H(BaseHTTPRequestHandler):
                     int(parts[1].split(".")[0]))
                 return (self._send(blob, "image/png") if blob
                         else self.send_error(404))
+            if parts[0] in ("bg", "fg"):
+                blob = bg_png(int(parts[1].split(".")[0]), parts[0])
+                return self._send(blob, "image/png") if blob else self.send_error(404)
             if parts[:2] == ["dupes", "calibration.json"]:
                 return self._send(json.dumps(dupe_calibration()).encode(),
                                   "application/json")

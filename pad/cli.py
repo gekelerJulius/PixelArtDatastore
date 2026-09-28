@@ -1157,6 +1157,23 @@ def cmd_suspects(db, args):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 
 
+def add_bg(p):
+    p.add_argument("--deal", type=int, default=0, metavar="PER",
+                   help="deal PER random images of each background kind to /label?q=bg")
+    p.add_argument("--deal-fg", type=int, default=0, metavar="PER",
+                   help="deal PER pixel-art images of each FG_KINDS to /label?q=fg,"
+                        " with ToonOut's mask (GPU: stop the pipeline)")
+
+
+def cmd_bg(db, args):
+    """The background detector's judging deck."""
+    from . import bg
+    if args.deal:
+        print(f"{bg.deal(db, args.deal):,} cards dealt to /label?q=bg")
+    if args.deal_fg:
+        print(f"{bg.deal_fg(db, args.deal_fg):,} cards dealt to /label?q=fg")
+
+
 def add_reask(p):
     p.add_argument("--deal", metavar="TASK",
                    help="deal re-ask cards for TASK (an answers.task, e.g. medium)"
@@ -1410,6 +1427,7 @@ COMMANDS = {
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
     "reask":    (cmd_reask, add_reask),
+    "bg":       (cmd_bg, add_bg),
     "medium":   (cmd_medium, add_medium),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, None),
