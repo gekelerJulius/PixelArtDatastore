@@ -182,6 +182,30 @@ def test_sprite_on_a_big_canvas(tmp):
     print("  sprite on a 91%-background canvas keeps its grid; a 5x upscale is found")
 
 
+def test_shifted_upscale_restores_exactly(tmp):
+    """A lossless 8x upscale cropped off the corner comes back at its drawn
+    size, every pixel its own, the partial border blocks included."""
+    rng = np.random.default_rng(2)
+    art = rng.integers(0, 256, (20, 30, 4), dtype=np.uint8)
+    art[..., 3] = 255
+    up = np.kron(art, np.ones((8, 8, 1), np.uint8))[3:, 5:]
+    Image.fromarray(up).save(f"{tmp}/shift.png")
+    img, info = clean.restore(f"{tmp}/shift.png")
+    assert info["scale"] == 8 and img.size == (30, 20), info
+    assert (np.asarray(img.convert("RGBA")) == art).all()
+
+
+def test_webp_codec_decides_lossy(tmp):
+    """A lossless WebP is not lossy because of its format name."""
+    im = Image.fromarray(np.zeros((16, 16, 3), np.uint8))
+    for lossless, anim in ((True, False), (False, False), (True, True), (False, True)):
+        p = f"{tmp}/x{lossless}{anim}.webp"
+        extra = {"save_all": True, "append_images": [im.rotate(90)]} if anim else {}
+        im.save(p, lossless=lossless, **extra)
+        with Image.open(p) as f:
+            assert clean._lossy(f) is not lossless, (lossless, anim)
+
+
 def test_animation_becomes_a_keyframe_montage(tmp_path):
     """Enough distinct frames -> one montage image plus its grid (entry 66)."""
     import numpy as np

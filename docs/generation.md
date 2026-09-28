@@ -16,6 +16,7 @@ Nothing here is built yet. Everything it depends on — `clean`, `groups`,
 * [Scene model](generation/scene-model.md)
 * [Conditioning text](generation/conditioning-text.md)
 * [Data selection](generation/data-selection.md)
+* [Augmentation](generation/augmentation.md)
 * [Handoff between the two models](generation/handoff-between-two-models.md)
 * [Alpha](generation/alpha.md)
 * [Evaluation](generation/evaluation.md)

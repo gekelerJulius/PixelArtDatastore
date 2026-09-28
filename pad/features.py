@@ -66,8 +66,53 @@ def reject(row) -> str | None:
     return None
 
 
-def _divisors(n, cap=64):
-    return [k for k in range(min(n, cap), 0, -1) if n % k == 0]
+MAX_SCALE = 64
+
+
+def _edges(a, axis):
+    """Positions i along `axis` where line i differs from line i - 1.
+
+    One comparison pass per axis, then every k is arithmetic on the result: a
+    whole-image block compare per candidate k cost 18.2s of 345 over
+    clean+measure+sign on 250 pending rows.
+    """
+    b = a if axis == 0 else a.swapaxes(0, 1)
+    same = (b[1:] == b[:-1]).all(axis=tuple(range(1, b.ndim)))
+    return np.flatnonzero(~same) + 1
+
+
+def grid(a: np.ndarray) -> tuple[int, int, int]:
+    """(k, dy, dx): the largest k where the image is a lossless k-times upscale,
+    with its blocks starting at row dy and column dx (partial blocks at the
+    borders included). Native art returns (1, 0, 0).
+
+    A block is constant iff every line not on a block boundary repeats the one
+    before it, so the boundaries are exactly the lines that differ from their
+    predecessor, and k is the gcd of their spacing on both axes. This asked,
+    until 2026-09-28, only "is every k dividing gcd(w, h) a grid from (0, 0)",
+    which missed 1.2% of the lossless rows `clean` left at full size - a crop by
+    a non-multiple of k, a border strip, a canvas one pixel off
+    (docs/measured/pixels-and-sheets.md § 14fk). That old answer - k dividing
+    the canvas and every edge - is kept for an image whose edges have no
+    spacing to read (a flat fill, one stripe): it divides every spacing, so it
+    is never larger than the new one when both exist.
+    """
+    if a.ndim == 3 and a.shape[2] == 4 and a.dtype == np.uint8:
+        # one uint32 per pixel, a free view: the compare was half of a scan's
+        # 0.046s an image, and four byte compares plus an all() were most of it
+        a = np.ascontiguousarray(a).view(np.uint32)[..., 0]
+    ey, ex = _edges(a, 0), _edges(a, 1)
+    k = gcd(int(np.gcd.reduce(np.diff(ey))) if len(ey) > 1 else 0,
+            int(np.gcd.reduce(np.diff(ex))) if len(ex) > 1 else 0)
+    if k < 2:
+        k = int(np.gcd.reduce(np.r_[a.shape[0], a.shape[1], ey, ex]))
+        ey = ex = ()   # anchored at the corner
+    # a divisor of a grid's k is a grid too; past MAX_SCALE the proof rests on
+    # a handful of edges, so keep the largest divisor under it
+    k = max(d for d in range(1, min(k, MAX_SCALE) + 1) if k % d == 0)
+    if k < 2:
+        return 1, 0, 0
+    return (k, int(ey[0] % k) if len(ey) else 0, int(ex[0] % k) if len(ex) else 0)
 
 
 def pixel_scale(a: np.ndarray) -> int:
@@ -75,27 +120,7 @@ def pixel_scale(a: np.ndarray) -> int:
 
     A 32x32 sprite saved at 512x512 returns 16. Native art returns 1.
     """
-    h, w = a.shape[:2]
-    g = gcd(w, h)
-    if g == 1:
-        return 1
-    # A block is constant iff every pixel equals its left and its upper
-    # neighbour inside it, so "is a k-upscale" is: every column not on a
-    # multiple of k repeats the one before it, and the same for rows. Both
-    # masks are one pass over the image and then every k is a lookup. It was
-    # a whole-image block compare per candidate k that passed an 8k-crop probe
-    # - 18.2s of 345 over clean+measure+sign on 250 pending rows, most of it
-    # on images whose transparent top-left corner passes any probe.
-    col = np.ones(w, bool)
-    row = np.ones(h, bool)
-    col[1:] = (a[:, 1:] == a[:, :-1]).all(axis=(0, 2) if a.ndim == 3 else 0)
-    row[1:] = (a[1:] == a[:-1]).all(axis=(1, 2) if a.ndim == 3 else 1)
-    for k in _divisors(g):
-        if k == 1:
-            return 1
-        if col.reshape(-1, k)[:, 1:].all() and row.reshape(-1, k)[:, 1:].all():
-            return k
-    return 1
+    return grid(a)[0]
 
 
 def fit(im: Image.Image) -> Image.Image:

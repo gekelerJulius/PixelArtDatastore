@@ -7,6 +7,7 @@ pixels, and the number of distinct alpha levels. Live vs the `medium`
 
     env -u PYTHONPATH PYTHONPATH=. taskset -c 8-19 .venv/bin/python probes/alpha_levels.py [N]
     ... probes/alpha_levels.py labelled   # against the verdicts
+    ... probes/alpha_levels.py near [N]   # TODO 88: near-binary on what training reads
 """
 import os
 import sys
@@ -88,5 +89,39 @@ def labelled():
                   f"  vs <= : {ok[~m].mean():.3f}")
 
 
+def near(n=2000):
+    """TODO 88: on live, never-lossy files with alpha, read at `clean_path` (what
+    a `gen_set_*` export would copy): the share with a semi pixel that is under
+    2% of the visible ones - a stray fringe, not a glow - and where it sits.
+    `clean.restore` binarizes lossy alpha only, so these are the ones kept."""
+    from pad import util
+    db = connect()
+    for name, where in (("live", "state='live'"), ("train", "tier='train'")):
+        paths = [r[0] for r in db.execute(
+            "SELECT clean_path FROM images TABLESAMPLE BERNOULLI (2)"
+            f" WHERE {where} AND has_alpha AND NOT was_lossy"
+            f" AND clean_path IS NOT NULL ORDER BY random() LIMIT {n}")]
+        with ProcessPoolExecutor(12) as ex:
+            got = list(ex.map(stats, paths, chunksize=16))
+        # stats() is None for a file with no alpha < 255 at all: in the
+        # denominator, it is binary by having no alpha to speak of
+        rows = [g for g in got if g]
+        semi = np.array([g[0] for g in rows], bool)
+        frac = np.array([g[1] for g in rows])
+        edge = np.array([g[3] for g in rows])
+        k = len(paths)
+        nb = semi & (frac < .02)
+        print(f"{name}: n={k} files, {len(rows)} with any alpha < 255")
+        for label, m in (("any semi", semi), ("near-binary (<2% semi)", nb),
+                         ("near-binary, semi mostly on the edge", nb & (edge > .5))):
+            lo, hi = util.ci(int(m.sum()), k)
+            print(f"  {label:38s} {m.sum():5d} {m.sum() / k:.4f} [{lo:.4f}, {hi:.4f}]")
+
+
 if __name__ == "__main__":
-    labelled() if sys.argv[1:2] == ["labelled"] else main(*map(int, sys.argv[1:]))
+    if sys.argv[1:2] == ["labelled"]:
+        labelled()
+    elif sys.argv[1:2] == ["near"]:
+        near(*map(int, sys.argv[2:]))
+    else:
+        main(*map(int, sys.argv[1:]))

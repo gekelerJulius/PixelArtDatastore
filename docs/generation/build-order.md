@@ -2,7 +2,8 @@
 
 
 1. **Data selection.** The four `gen_set_*` tables, with dedupe, source
-   rebalancing and group-aware splits. Everything else depends on this and
+   rebalancing and group-aware splits, and the loader's
+   [augmentation](augmentation.md) policy. Everything else depends on this and
    nothing else can be validated without it.
 2. **`pad bench gen`.** Build the metrics before the models, so the first
    checkpoint is measurable on the day it exists. Grid integrity via `clean`

@@ -34,7 +34,7 @@ Two renumberings exist and are the only ones. `14bd` was issued twice on
 | [duplicates.md](duplicates.md) | Copies, recolours, frames, families, and the duplicate retirements | 18 |
 | [tag-verification.md](tag-verification.md) | Is this tag true of this image | 10 |
 | [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it | 23 |
-| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 37 |
+| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 39 |
 | [throughput.md](throughput.md) | Rates, serving flags, and the card | 21 |
 | [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite | 25 |
 | [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library | 1 |

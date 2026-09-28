@@ -20,3 +20,10 @@
   should keep a real semi-transparent effect.
 * **Code ready** - no. One probe over `clean_path`, ~20 lines.
 * **Time** - ~30 min, CPU only.
+
+**Done (2026-09-28), § 14fj: passed.** Near-binary is 0.0665 [0.0560,
+0.0783] of the train tier's lossless transparent files, against a kill bar of
+1% (ub < 2%). A contact sheet shows anti-aliased cut-out outlines and stray
+pixels, not glows. The threshold-at-128 rule for near-binary files is in
+[alpha.md](../../docs/generation/alpha.md) and runs in the `gen_set_*` export
+at build step 1. `clean` is unchanged.

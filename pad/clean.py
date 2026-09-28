@@ -52,12 +52,6 @@ MAX_MONTAGE = features.MAX_PIXELS
 # ceiling ingest uses, so nothing that big reaches detect_scale any more.
 
 
-def _blocks(a, k):
-    h, w = a.shape[:2]
-    return a.reshape(h // k, k, w // k, k, a.shape[2]).transpose(0, 2, 1, 3, 4) \
-            .reshape(h // k, w // k, k * k, a.shape[2])
-
-
 # A candidate k is first judged on a sample of this many of its content blocks,
 # and rejected there if the sample fails FLAT_Q by more than SAMPLE_Z standard
 # errors. Only a k the sample cannot rule out pays the whole-image median. It
@@ -77,6 +71,16 @@ def _block_dev(blocks, tol):
     b = blocks.reshape(len(blocks), -1, blocks.shape[-1]).astype(np.float32)
     med = np.median(b, axis=1, keepdims=True)
     return (np.abs(b - med).mean(axis=(1, 2)) > tol), med[:, 0]
+
+
+def _align(a, k, dy, dx):
+    """`a` edge-padded so its k-blocks start at (0, 0) and tile it whole: a
+    partial block at a border becomes a whole one of its own pixels, so the
+    stride in restore() needs no offset."""
+    h, w = a.shape[:2]
+    top, left = (k - dy) % k, (k - dx) % k
+    pad = ((top, -(h + top) % k), (left, -(w + left) % k)) + ((0, 0),) * (a.ndim - 2)
+    return np.pad(a, pad, mode="edge") if any(map(any, pad)) else a
 
 
 def _detect(a, tol=FLAT_TOL):
@@ -117,6 +121,40 @@ def _detect(a, tol=FLAT_TOL):
         if bad.reshape(c.shape)[c].mean() <= 1 - FLAT_Q:
             return k, med.reshape(h // k, w // k, a.shape[2])
     return 1, None
+
+
+def _lossy(im):
+    """Whether the file's codec threw pixels away.
+
+    WebP is two codecs in one container, and the format name says nothing about
+    which: 83% of live WebP originals are VP8L, lossless (289 sampled,
+    2026-09-28, nearly all pixilart). Called lossy by format, they went through
+    the tolerant detector and a palette merge at WEBP_MERGE - exact pixels had
+    close shades merged, and a proved 12x grid came back k=1 when the tolerant
+    test overshot to 24 and the colour guard below threw the grid away
+    (docs/measured/pixels-and-sheets.md § 14fk). Pillow does not report the
+    codec, so this reads the first image chunk, inside an animation frame
+    (ANMF, 16 bytes of header) or after the extended header (VP8X).
+    """
+    if im.format != "WEBP":
+        return im.format in ("JPEG", "MPO")
+    fp = im.fp
+    at = fp.tell()
+    try:
+        fp.seek(12)
+        while True:
+            head = fp.read(8)
+            if len(head) < 8:
+                return True
+            tag, n = head[:4], int.from_bytes(head[4:], "little")
+            if tag == b"ANMF":
+                fp.seek(16, 1)
+                continue
+            if tag in (b"VP8 ", b"VP8L"):
+                return tag == b"VP8 "
+            fp.seek(n + (n & 1), 1)
+    finally:
+        fp.seek(at)
 
 
 def detect_scale(a, tol=FLAT_TOL):
@@ -260,7 +298,7 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     """
     grid = None
     with Image.open(path) as im:
-        lossy = im.format in ("JPEG", "MPO", "WEBP")
+        lossy = _lossy(im)
         if merge_dist is None:
             merge_dist = merge_distance(im)   # reads the table, before any resize
         was = im.size
@@ -294,11 +332,11 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
                       > len(np.unique(features._as_uint32(a.reshape(-1, 4))))):
             k, small = 1, a   # a real upscale factor can only ever remove colours
     else:
-        # pixel_scale proved every k x k block constant, so its median is its
+        # features.grid proved every k x k block constant, so its median is its
         # top-left pixel - a stride, where `downscale` sorted every block. Nor
         # can a stride add a colour, so the check above does not apply.
-        k = features.pixel_scale(a)
-        small = np.ascontiguousarray(a[::k, ::k]) if k > 1 else a
+        k, dy, dx = features.grid(a)
+        small = np.ascontiguousarray(_align(a, k, dy, dx)[::k, ::k]) if k > 1 else a
 
     if lossy:
         cols = _colours(small)

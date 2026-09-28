@@ -102,15 +102,13 @@ booked pass):
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
 * [102. Do the captioners and SigLIP2 fail on the same images?](todo/102-do-vlm-and-siglip-fail-together.md) — every agreement signal assumes they don't; ~2h once 101's chips exist
-* [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — ~30 min for the doc, ~2h plus 200 cards at build time
-* [88. Near-binary alpha on lossless files is never binarized - is there any?](todo/88-near-binary-alpha-on-lossless-files.md) — mostly answered by § 14ep; ~30 min to read the count off its output
-* [87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)](todo/87-the-grid-detector-only-sees.md) — ~2h kill-gate on 400 rows, CPU; every stage reads what `clean` wrote
 * [48. Which styles did the gates wipe out?](todo/48-does-a-tier-wipe-out.md) — reframed onto the medium and v4 retirements (~5M rows in `emb_retired`); ~half a day
 * [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — the gate's acceptance now rests on the five scores; ~3h plus the labelling
 * [91. The train/eval split leaks through variant families and dupe edges](todo/91-the-train-eval-split-leaks-through.md) — ~2h, CPU; the leak is countable today
 * [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
 * [94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered](todo/94-siglip2-squashes-a-non-square.md) — ~2h plus ~1h of CPU; card only if two gates pass
 * [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in build step 1, so it waits for it
+* [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read wait for build step 1, ~2h
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour, once build step 1 needs a set; `tier` answers the query until then
 * [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
 * [30. The attribute answer key, and the instruments to score against it](todo/30-the-attribute-answer-key-and.md) — a person; no card
@@ -197,6 +195,8 @@ booked pass):
 | 49 | Fine-tune an image model for the suspects head | § 14cv — the LoRA fine-tune of the tower loses |
 | 51 | One model for every per-image judgement, on stored SigLIP2 | § 14df — no task gains from another's labels; the shared MLP loses reject by 0.0055 |
 | 53 | `notpix` recomputes a column `medium` already has | § 14de — 1.2e-07 apart; the stage is retired and the stale column repaired |
+| 88 | Near-binary alpha on lossless files | § 14fj — 0.0665 [0.0560, 0.0783] of the train tier's transparent files; the export thresholds those at 128, `clean` unchanged |
+| 87 | Grids off the corner | § 14fk — 0.0260 [0.0186, 0.0354] of full-size rows; lossless fixed exactly (`features.grid`), lossy offset search overshot 29% and was not adopted; corpus scan moved 23,187 lossless rows (0.0041); those, lossless WebPs and parked rows re-cleaned |
 | 64 | `clean`'s PNG compression level | § 14dt — the wrong knob: lossless WebP is 0.34x *and* faster to read, and 71% of `derived/` should not have existed at all |
 | 54 | `browse.py` is one module for eleven views | no § — it buys no measurement: five modules plus `pad/static/*.js`, 25 views rendered byte-identical before and after |
 | 55 | `dither` and `aa` as one stage | § 14dd — 1.35x, identical answers; shipped as `pixels` |

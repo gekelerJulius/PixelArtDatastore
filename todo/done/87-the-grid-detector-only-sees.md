@@ -22,3 +22,11 @@
   reshapes; `clean.restore` is the place a fix lands.
 * **Time** - ~2h for the probe and the sample, CPU only. The fix, if it is
   earned, is a CPU re-clean plus a re-embed of the rows that changed.
+
+**Done 2026-09-28** ([§ 14fk](../../docs/measured/pixels-and-sheets/14fk-grids-off-the-corner.md)).
+The gate passed at 0.0260 [0.0186, 0.0354]. The lossless half is fixed
+exactly by `features.grid`, and `clean._lossy` reads a WebP's codec. The
+lossy offset search overshot 29% of correct rows and was not adopted. The
+parked rows, the WebPs and the `scan` rows were re-pended for the pipeline.
+The residual column was not built, because there is no measured signal
+behind it yet.
