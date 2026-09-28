@@ -22,6 +22,9 @@ def test_the_bands_land_where_the_corpus_does():
     assert facets.measured(row(width=300, height=200))["size"] == "scene"
     # an upscale is not a bigger drawing: 256px at 8x is a 32px sprite
     assert facets.measured(row(width=256, height=256, pixel_scale=8))["size"] == "tiny"
+    # ...and once `clean` has restored the grid it is not divided twice
+    assert facets.measured(row(width=1200, height=1200, native_w=100, native_h=100,
+                               pixel_scale=12))["size"] == "medium"
     assert facets.measured(row(true_colors=16))["colours"] == "16-colour"
     assert facets.measured(row(true_colors=17))["colours"] == "64-colour"
     assert facets.measured(row(true_colors=2))["colours"] == "1-bit"

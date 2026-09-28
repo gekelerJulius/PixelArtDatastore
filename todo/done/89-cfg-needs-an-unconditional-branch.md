@@ -21,3 +21,11 @@
   given its own shape - those are padded.
 * **Code ready** - no code; doc edits to two files.
 * **Time** - ~30 min.
+
+**Done 2026-09-28** (§ 14fh). Both design edits are in: the three drops and
+the prose-length table in `conditioning-text.md`, and the stages as s² budgets
+with measured buckets in `sprite-model.md`. The bucket half has been measured
+on the store, not only specified: +7.6% of the train tier is admitted, and
+fill moves 0.680 -> 0.702. The empty-condition rate is still the first
+training run's to log. Side fix: `facets.drawn()` no longer divides the
+restored grid by the upscale.

@@ -45,10 +45,17 @@ CUTOUT_ALPHA = 0.2      # the knee: 60.3% of the corpus is above it
 
 
 def drawn(row):
-    """Longest side in *drawn* pixels - the native size before any upscale."""
-    w = row["native_w"] or row["width"]
-    h = row["native_h"] or row["height"]
-    return max(w, h) // max(row["pixel_scale"] or 1, 1)
+    """Longest side in *drawn* pixels - the native size before any upscale.
+
+    `native_w` is already the grid `clean` restored and `pixel_scale` is the
+    original's, so dividing one by the other banded a 1200px upload of a 100px
+    drawing as an 8px icon - 4.52M live rows (TODO 89). `width // scale` still
+    answers when `clean` found no grid and the exact detector did (34k rows).
+    """
+    scale = max(row["pixel_scale"] or 1, 1)
+    w = min(row["native_w"] or row["width"], row["width"] // scale)
+    h = min(row["native_h"] or row["height"], row["height"] // scale)
+    return max(w, h)
 
 
 def _band(v, table):

@@ -10,8 +10,29 @@ parameters — sized to train on one 4070 in weeks, not months.
 * **Channels: 4.** RGBA. Alpha in pixel art is binary, not a matte, so this is
   an easy channel to learn and it removes the need for any transparency
   machinery.
-* **Resolution stages: 32 → 64 → 128.** Native, not upscaled. A 64×64 sprite is
-  12,288 values; the whole point of this model is that the data is tiny.
+* **Resolution stages: 32 → 64 → 128, each a pixel budget, bucketed.** Native,
+  not upscaled. A 64×64 sprite is 12,288 values; the whole point of this model
+  is that the data is tiny. A stage is s² pixels rather than an s×s square. Its
+  buckets are w×h on an s/8 grid, with w·h ≤ s² and aspect at most 4:1. A
+  sprite goes to the smallest stage with a bucket that holds it, into the
+  holding bucket nearest its aspect. It is padded with alpha 0 and conditioned
+  on its native w×h. A bucket under 1% of its stage is removed, and its
+  sprites are padded into the next one. Measured on the live store
+  (`docs/measured/pixels-and-sheets.md § 14fh`, `probes/aspect_buckets.py`),
+  the train tier's stages are:
+
+  | Stage | Rows | Buckets that clear 1% |
+  |---|---|---|
+  | 32 | 810 | 32×32 91%, 20×48, 28×36, 24×40 |
+  | 64 | 21,861 | 64×64 76%, 56×72, 72×56, 40×96, 48×80 |
+  | 128 | 183,769 | 128×128 61%, 112×144, 96×160, 80×192, 144×112, 160×96 |
+
+  Against square stages this admits **+7.6%** of the train tier (14,706 wide
+  sprites up to 208×64 that fail `≤ 128` on one side). It moves canvas fill
+  only from 0.680 to 0.702 at 128. The padding is size, not shape: a 70px
+  sprite in a 128 budget is mostly empty whatever the bucket. The bucket
+  list is re-measured when `sprite-pretrain` is materialised, because the
+  population under it moves with every gate.
 * **Conditioning: tags, not free text.** See
   [Conditioning text](#conditioning-text). The sprite model gets the tag prefix
   and a short subject phrase, not paragraphs. The text encoder is still
