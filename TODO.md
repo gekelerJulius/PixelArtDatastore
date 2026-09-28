@@ -41,7 +41,8 @@ The split is a projection of the one ordering, not a second ranking.
   treats the old medium answers as noisy; they are re-asked first.
 * **The generator's conditioning is content, style, palette, medium,
   perspective and mood, each as a clean part of the embedding.** Content
-  (81, 101, 102) and style (103) move up with the axis catalogue (82);
+  (101, 102; a linear span or a nonlinear head of the image is ruled out, § 14fd, § 14fe) and style
+  (103) move up with the axis catalogue (82);
   VISReg's corpus-wide store (98) waits on 103's style eval.
 * **The corpus is 5,032,125 live.** Three rules have retired most of what
   arrived: the medium gate at 0.5 (1,786,603, § 14ej), the v4 reject gate
@@ -98,7 +99,6 @@ booked pass):
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
-* [81. Learn the content subspace from content labels, not by subtraction](todo/81-learn-the-content-subspace-from.md) — a day; the content half that 101 and 103 both need (caption-picker reuse failed, § 14eh)
 * [82. The axis catalogue: one recipe, several named directions](todo/82-the-axis-catalogue-one-recipe.md) — the generator's conditioning interface; ~an hour of CPU per axis
 * [102. Do the captioners and SigLIP2 fail on the same images?](todo/102-do-vlm-and-siglip-fail-together.md) — every agreement signal assumes they don't; ~2h once 101's chips exist
 * [89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets](todo/89-cfg-needs-an-unconditional-branch.md) — ~30 min, two design docs
@@ -184,6 +184,8 @@ booked pass):
 | 36 | Ask a stage whether `emb_pixel_img` is better | § 14bg — retrieval blind, `dupes` 0.4505 -> 0.8393 |
 | 75 | The 1.43M cells are retired and their bytes purged | § 14ea — 722,959 files, 41.5 GB freed |
 | 74 | Sheets stay whole: delete the cut, keep the grid | § 14ea — 32.8 rows/s against 23.2, 0 rows inserted |
+| 81 | Learn the content subspace from caption labels | § 14fd — every reading ties random; content comes from text, not a span of `emb_image` |
+| 105 | A nonlinear content head | § 14fe — +0.016 cos on the ridge, no retrieval gain; a shuffled head ties it |
 | 95 | Do the models read a montage as well as its cells? | § 14ev, § 14ew — whole wins or ties at 1/15 the cost; the captioners are now told the layout and a clear background |
 | 38 | Re-cut the sheets the grid detector mis-cut | § 14bo–§ 14bx — 0 stale cells left |
 | 40 | Collapse the ensemble into one qwen3-vl call | § 14bv — -0.1233 subject |

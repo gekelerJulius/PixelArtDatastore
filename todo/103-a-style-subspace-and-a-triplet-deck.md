@@ -11,7 +11,7 @@
   both ways: artists redraw their own subjects, so part of that is content;
   and one artist can draw in several styles, so same author is not always
   same style. Palette is part of a hand and is already its own subspace
-  (§ 14ed); content is entry 81's.
+  (§ 14ed); content has no linear span to remove (§ 14fd, entry 81 ruled out).
 * **Improvement** -
   1. **A style triplet deck** (owner, 2026-09-27): "Which of B and C is closer
      in style to A?" with three keys - **B**, **C**, **all different**. "All
@@ -21,8 +21,9 @@
      different content (by caption), SigLIP2 neighbour, stacked neighbour,
      random. Scheduled by entry 99.
   2. **The style subspace**, entry 82's recipe: directions that separate
-     authors, fit over `[siglip2, visreg]` after projecting out content (entry
-     81) and palette (§ 14ed), author as the free training signal and the
+     authors, fit over `[siglip2, visreg]` after projecting out palette (§ 14ed) -
+     content cannot be projected out (§ 14fd), so same-subject authors are the
+     confound the triplets have to catch - author as the free training signal and the
      triplets as the eval only. Palette stays a separate knob for the
      generator.
   3. **Conditioning shape**: several references -> the mean of their style
@@ -38,6 +39,6 @@
 * **Code ready** - no. Author metadata, both vectors for the labelled rows
   (`probes/visreg_eval.py`), the palette projection and the `/pairs` two-image
   card as a UI starting point exist.
-* **Time** - the deck ~half a day; the subspace ~a day of CPU work once entry
-  81's content map exists. Whether entry 98's corpus-wide store is worth its
+* **Time** - the deck ~half a day; the subspace ~a day of CPU work; it no longer
+  waits on entry 81 (§ 14fd). Whether entry 98's corpus-wide store is worth its
   day is decided here.

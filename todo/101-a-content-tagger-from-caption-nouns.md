@@ -17,8 +17,8 @@
      is the UI. Scheduled by entry 99; the target is set by how many nouns the
      eval needs at ±0.02 AUC.
   2. **Noun heads, no fine-tune first**: the top ~2k nouns from the captions
-     (spaCy noun chunks, the medium/style vocabulary stripped - entry 81's
-     stoplist), one linear head each over `emb_image`, trained on millions of
+     (spaCy noun chunks, the medium/style/colour vocabulary stripped -
+     `probes/content_ridge.py`'s `strip`, § 14fd), one linear head each over `emb_image`, trained on millions of
      caption rows. Each caption row carries **its agreement** - across
      captioners, the author's title, and the image's cosine to the noun's text
      vector - and the fit takes it **both ways, scored against each other**: as
@@ -38,4 +38,6 @@
   `tagconf` card, the harness. Missing: noun extraction, the chip deck's draw
   and save, the per-noun heads, the agreement terms.
 * **Time** - ~a day of human work plus the chip labelling; heads are CPU.
-  Shares its noun extraction and stoplist with entry 81.
+  Its stoplist is `probes/content_ridge.py`'s `strip`. Entry 81 (a linear
+  content span of `emb_image`) is ruled out (§ 14fd), so content for the
+  generator is this entry's text-side answer.

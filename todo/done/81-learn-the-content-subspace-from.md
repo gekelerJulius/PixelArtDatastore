@@ -61,3 +61,12 @@ subspace projects out, and its noun extraction and stoplist are shared with
 entry 101's content tagger. Weight each caption row by its agreement (across
 captioners, the author's title, and the image cosine) rather than filtering on
 it, and read entry 102 before trusting the image cosine as one of the terms.
+
+**2026-09-28 — ruled out (§ 14fd).** Fitted on 269,832 live stripped `merged`
+captions (colour words stripped too), unweighted and captioner-agreement
+weighted, read as W's row space, reduced-rank, and PLS loadings. None rises:
+KnownWorld cat@1 bounded at ≤ +0.067 and the neighbour material at ≤ +0.055,
+both tying a random span of the same rank. The ridge's row space is clean of
+colour and medium but holds no more subject than random; its loadings are the
+image's own principal axes. The fit is 0.16 cos above a shuffled floor and
+flat past 80k rows, so 7M rows would not change it.

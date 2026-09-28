@@ -47,7 +47,7 @@
   is a background queue rather than a project.
 
 **2026-09-27 — raised from low priority.** The catalogue is the generator's
-conditioning interface: content (entry 81), style (entry 103), palette
+conditioning interface: content (entry 101; not a linear span, § 14fd), style (entry 103), palette
 (§ 14ed), medium (§ 14ec), perspective and the SEEN four. Style joins the list
 with the triplet deck as its eval, since no column measures it and author is a
 confounded proxy. The label-starved axes get their answers from entry 99's
