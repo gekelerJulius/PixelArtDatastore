@@ -1,7 +1,5 @@
 
-from _store import scratch
 import io
-import sqlite3
 import urllib.error
 
 import pytest
@@ -58,3 +56,10 @@ def test_urlopen_retry_does_not_retry_other_errors(monkeypatch):
 # deadlock between two lanes updating the same rows - a ten-line retry loop
 # with its ceiling in its own docstring - and `StaleSchema`, `pad migrate`'s
 # DDL and the spool are all deleted.
+
+
+def test_ci_is_the_exact_interval_and_none_without_data():
+    assert util.ci(0, 0) == (None, None)
+    lo, hi = util.ci(3, 3)
+    # Clopper-Pearson at k=n: the lower end is (alpha/2)^(1/n), not Wald's 1.0
+    assert type(lo) is float and hi == 1.0 and abs(lo - 0.025 ** (1 / 3)) < 1e-9

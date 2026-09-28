@@ -39,7 +39,7 @@ Four eval sets, all local:
 What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
 
   embedders, cat@1 on pixelgpt / class@1 on the asset set
-    siglip2-naflex      0.210 / 0.922    <- best, and now a pipeline stage
+    siglip2-naflex      0.210 / 0.922    <- best; a stage until 2026-09-14 (pipeline.STAGES)
     siglip2-384         0.188 / 0.870    <- the corpus's existing vectors
     dinov3-vitl16       0.168 / 0.857
     dinov2-large        0.128 / 0.797
@@ -87,7 +87,6 @@ import collections
 import contextlib
 import glob
 import itertools
-import json
 import os
 import re
 import subprocess
@@ -96,7 +95,7 @@ import time
 
 import numpy as np
 
-from . import embed, ingest
+from . import embed, ingest, util
 
 EVAL_N = 500
 # first-N-words the subject metric is allowed to see, so a 89-word caption
@@ -440,12 +439,10 @@ def verdicts(db, source=None):
     # half-width is kept as the return shape because it is what the tally prints
     # and what entry 14's bar (+/-0.022) is stated in; it is only symmetric now
     # by construction, which near the ends is the honest direction to err.
-    from scipy.stats import binomtest
-
     out = []
     for r in rows:
         n, k = r["n"], r["k"] or 0
-        lo, hi = binomtest(k, n).proportion_ci()
+        lo, hi = util.ci(k, n)
         out.append((r["model"], k / n, (hi - lo) / 2, n))
     return out
 

@@ -1,9 +1,9 @@
 """Deterministic duplicate detection: exact bytes, then perceptual-hash distance."""
-import datetime
-import itertools
-import os
 
 import numpy as np
+
+from . import util
+from .db import utcnow
 
 # The SigLIP2 cosine a pair has to clear to count as a duplicate. Calibrated
 # against sha256, which is a duplicate by definition: 99.4% of those pairs sit
@@ -56,14 +56,12 @@ def judge(db, a, b, kind, auto=None):
     a, b = sorted((int(a), int(b)))
     # through the answer log (entry 100): `kind` is what the pair's answers
     # resolve to, and a second look is a re-ask rather than an overwrite
-    answers.record(db, "pair", a, kind, _now(), other=b)
+    answers.record(db, "pair", a, kind, utcnow(), other=b)
     db.execute("UPDATE pair_verdicts SET auto = ? WHERE a_id = ? AND b_id = ?", (auto, a, b))
     db.commit()
     return a, b
 
 
-def _now():
-    return datetime.datetime.now(datetime.UTC)
 
 
 def judged(db, pairs=None):
@@ -82,20 +80,16 @@ def judged(db, pairs=None):
 def low(k, n, conf=0.95):
     """The lower end of the exact binomial interval on k/n, or None for n=0.
 
-    The house instrument for a proportion (`facets.py`, `probes/`), here
-    because a precision quoted without one is the same non-result CLAUDE.md
-    bans elsewhere: this file's own `copy` row has read 1.000 since the
+    This file's own `copy` row has read 1.000 since the
     thirty-second judgement and its bound has not cleared BAR yet.
     """
-    from scipy.stats import binomtest
-    return binomtest(k, n).proportion_ci(confidence_level=conf).low if n else None
+    return util.ci(k, n, conf)[0]
 
 
 def high(k, n, conf=0.95):
     """The upper end of the same interval, or None for n=0. A recall budget is
     spent against the worst case, so `medium.gate_loss` needs this end."""
-    from scipy.stats import binomtest
-    return binomtest(k, n).proportion_ci(confidence_level=conf).high if n else None
+    return util.ci(k, n, conf)[1]
 
 
 def need(k, n, bar=BAR, cap=500):
@@ -287,7 +281,7 @@ def record(db, pairs, method):
             score.setdefault(b, s)
             yield a, b
 
-    now = _now()
+    now = utcnow()
     rows = [(keep, m, method, score[m], now)
             for keep, members in components(tap(pairs)).items()
             for m in members if m != keep]
@@ -323,7 +317,7 @@ def record_pairs(db, pairs, method, batch=50_000):
     # leaving them would mix the groups of an earlier run in with the pairs
     db.execute("DELETE FROM dupe_edges WHERE origin=?", (method,))
     db.commit()
-    now, buf = _now(), []
+    now, buf = utcnow(), []
     for a, b, sc in pairs:
         buf.append((a, b, method, sc, now))
         if len(buf) >= batch:
@@ -535,7 +529,7 @@ def propose(db, cos=VETO):
         " WHERE d.origin <> 'veto' AND d.cos >= ? AND ia.state = 'live'"
         " AND ib.state = 'live' GROUP BY d.a_id, d.b_id, ia.pix_sha, ib.pix_sha,"
         " ia.shape_sha, ib.shape_sha"
-        " ON CONFLICT (a_id, b_id, origin) DO NOTHING", (_now(), cos))
+        " ON CONFLICT (a_id, b_id, origin) DO NOTHING", (utcnow(), cos))
     db.commit()
     return db.execute("SELECT count(*) FROM dupe_edges WHERE origin = 'veto'"
                       ).fetchone()[0]
@@ -610,7 +604,7 @@ def dedupe(db, apply=False, where="true", progress=None):
                     "INSERT INTO dupe_edges (a_id, b_id, origin, relation, at)"
                     " VALUES (?, ?, 'apply', 'copy', ?)"
                     " ON CONFLICT (a_id, b_id, origin) DO UPDATE"
-                    " SET relation = 'copy'", (id_, keeper, _now()))
+                    " SET relation = 'copy'", (id_, keeper, utcnow()))
                 ingest.retire(db, row, f"duplicate of {keeper}")
     return len(final)
 
@@ -703,12 +697,10 @@ def vectors(db, table="emb_image", device=None, where=None):
         hit = ids[j] == got        # arrived after the id scan; this is a snapshot
         v[j[hit]] = a["v"][hit]
     v = torch.from_numpy(v)
-    # PAD_DEVICE, and a fallback, for the same reason embed.DEVICE exists: this
-    # runs while the pipeline holds the card, and a full 12GB is not a reason to
-    # abort a pass that CPU can finish. It was one - two tests in the offline
-    # suite died of `CUDA error: out of memory` whenever a caption job was up.
-    want = device or os.environ.get("PAD_DEVICE") or (
-        "cuda" if torch.cuda.is_available() else "cpu")
+    # this runs while the pipeline holds the card, and a full 12GB is not a
+    # reason to abort a pass that CPU can finish: util.device() falls back when
+    # there is no context to be had, and this when there is one but no room.
+    want = device or util.device()
     try:
         return ids, v.to(want, torch.float16)
     except (torch.AcceleratorError, RuntimeError) as e:
@@ -739,7 +731,7 @@ def topk_sim(v, rows, k, budget=1 << 30):
     """
     import torch
 
-    dev = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    dev = util.device()
     rows = torch.as_tensor(np.asarray(rows), dtype=torch.long)
     n, k = v.shape[0], min(k, v.shape[0])
     while True:
@@ -842,7 +834,7 @@ def arrive(db, limit=None, threshold=8, k=32):
             cand[i] = [int(all_ids[n]) for d, n in zip(dist[r], nbr[r])
                        if d <= threshold and n >= 0 and int(all_ids[n]) < i]
     vec = suspects.vectors(db, set(cand) | {c for cs in cand.values() for c in cs})
-    now, edges, facts, stamp = _now(), [], [], []
+    now, edges, facts, stamp = utcnow(), [], [], []
     for i in live:
         best = max(((float(vec[i] @ vec[c]), c)
                     for c in cand.get(i, ()) if i in vec and c in vec),

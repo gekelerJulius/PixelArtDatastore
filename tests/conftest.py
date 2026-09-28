@@ -27,6 +27,12 @@ import os
 SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
 LIVE = os.environ.get("PAD_PG") or "postgresql+psycopg://juli@/pad"
 os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
+# ...and no GPU, the other half of "offline", made true rather than asked of
+# each test: with a caption job holding the card, torch cannot even create a
+# context, and AdamW.step() asks the CUDA stream about graph capture even when
+# every parameter is on the CPU - so `util.device()` answering "cpu" did not
+# save test_multitask. A hidden card is one torch never initialises.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import pytest
 

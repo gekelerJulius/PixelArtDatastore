@@ -13,6 +13,7 @@ loading torch, and torch is 4 seconds.
 import argparse
 import collections
 import time
+from pathlib import Path
 
 from .db import connect
 
@@ -53,16 +54,17 @@ def cmd_filter(db, args):
     """Re-apply the ingest filter to rows already in the db.
 
     The same rule as ingest, over the columns already stored: no file is
-    reopened, so a 400k-row corpus is rechecked in seconds.
+    reopened. Streamed through a named cursor, and only the columns the rule
+    reads: `SELECT *` fetched whole was every live row in memory at once.
     """
-    from collections import Counter
-
     from . import features, ingest
 
-    hits = [(r, w) for r in db.execute(
-                "SELECT * FROM images WHERE state='live'").fetchall()
-            if (w := features.reject(r))]
-    print(Counter(w for _, w in hits) or "nothing to filter")
+    cur = db.cursor("filter")
+    cur.execute("SELECT id, sha256, width, height, alpha_ratio, n_colors"
+                " FROM images WHERE state='live'")
+    hits = [(r, w) for r in cur if (w := features.reject(r))]
+    cur.close()
+    print(collections.Counter(w for _, w in hits) or "nothing to filter")
     if not args.apply:
         print(f"{len(hits)} rows; --apply to retire them")
         return
@@ -121,30 +123,17 @@ def cmd_purge(db, args):
     from . import purge
 
     total = 0
-    for tier in args.tier or ():
-        n, b = purge.files(db, tier, args.apply, labelled=args.labelled)
+    passes = [(tier, lambda db, apply, t=tier: purge.files(db, t, apply, labelled=args.labelled))
+              for tier in args.tier or ()]
+    passes += [(flag, getattr(purge, fn)) for flag, fn in
+               [("derived", "derived"), ("copies", "copies"),
+                ("recompress", "recompress"), ("link", "links"), ("meta", "meta")]
+               if getattr(args, flag)]
+    for name, run in passes:
+        n, b = run(db, args.apply)
         total += b
-        print(f"{tier:14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.derived:
-        n, b = purge.derived(db, args.apply)
-        total += b
-        print(f"{'derived':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.copies:
-        n, b = purge.copies(db, args.apply)
-        total += b
-        print(f"{'copies':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.recompress:
-        n, b = purge.recompress(db, args.apply)
-        total += b
-        print(f"{'recompress':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.link:
-        n, b = purge.links(db, args.apply)
-        total += b
-        print(f"{'link':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.meta:
-        n, b = purge.meta(db, args.apply)
-        total += b
-        print(f"{'meta':14} {n:>9,} rows   {b / 2**30:>7.1f} GB of json")
+        unit, of = ("rows ", " of json") if name == "meta" else ("files", "")
+        print(f"{name:14} {n:>9,} {unit}  {b / 2**30:>7.1f} GB{of}")
     print(f"{'freed' if args.apply else 'would free'} {total / 2**30:.1f} GB")
 
 
@@ -160,11 +149,16 @@ def cmd_refetch(db, args):
     print(f"refetched {n:,} files, {b / 2**20:.0f} MB")
 
 
+def _ticker(label):
+    """A `progress=` callback that rewrites one line with the running count."""
+    return lambda k: print(f"\r  {label} {k:,}   ", end="", flush=True)
+
+
 def add_restore(p):
     p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
-    p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
-                                      " `pad variants --audit` decided the file"
-                                      " actually was (e.g. 'recolour%%')")
+    p.add_argument("--relation", help="SQL LIKE over the retirement edge's relation,"
+                                      " what `pad variants --audit` decided the"
+                                      " file actually was (e.g. 'recolour%%')")
     p.add_argument("--relation-not", help="...or every relation but this LIKE,"
                                           " NULLs included: `--reason 'duplicate"
                                           " of %%' --relation-not copy`")
@@ -221,18 +215,14 @@ def cmd_variants(db, args):
             print(f"  {sum(r == reason for _, r, _ in got):9,} of {len(paths):7,} rejects  {reason}")
         return
     if args.audit:
-        n = variants.audit(db, args.limit,
-                           progress=lambda k: print(f"\r  audited {k:,}   ",
-                                                    end="", flush=True))
+        n = variants.audit(db, args.limit, progress=_ticker("audited"))
         print(f"\r{n:,} retirements audited        ")
         total = sum(r[1] for r in variants.audit_summary(db))
         for kind, k in variants.audit_summary(db):
             print(f"   {k:7,} {k / max(total, 1):6.1%}  {kind}")
         return
     if not args.group:
-        n = len(variants.fill(db, args.limit,
-                              progress=lambda k: print(f"\r  signed {k:,}   ", end="",
-                                                       flush=True)))
+        n = len(variants.fill(db, args.limit, progress=_ticker("signed")))
         print(f"\r{n:,} images signed        ")
     left = db.execute(f"SELECT count(*) FROM ({variants.PENDING}) _q").fetchone()[0]
     if left:
@@ -253,7 +243,6 @@ def cmd_variants(db, args):
 
 
 def add_dupes(p):
-    from . import dupes
 
     p.add_argument("--threshold", type=int, default=8, help="max phash Hamming distance")
     p.add_argument("--similarity", type=float, default=0.95, help="min embedding cosine")
@@ -278,8 +267,7 @@ def add_dupes(p):
 def _edges(db, dupes):
     """The edge half of a veto: today's cosine on the recorded edges, then the
     live pairs as new ones, so `dupes.last` reads the pixels on disk."""
-    n = dupes.rescore(db, progress=lambda k: print(f"\r  edges re-scored {k:,}",
-                                                   end="", flush=True))
+    n = dupes.rescore(db, progress=_ticker("edges re-scored"))
     print(f"\r{n:,} edges re-scored; {dupes.propose(db):,} live pairs proposed")
 
 
@@ -290,7 +278,7 @@ def cmd_dupes(db, args):
     if args.snapshot:
         return print(f"{dupes.snapshot(db, args.backup):,} edges in dupe_edges")
     if args.veto:
-        n = dupes.veto(db, progress=lambda k: print(f"\r  scored {k:,}", end="", flush=True))
+        n = dupes.veto(db, progress=_ticker("scored"))
         print(f"\r{n} pairs scored")
         return _edges(db, dupes)
 
@@ -305,9 +293,8 @@ def cmd_dupes(db, args):
         methods.append((col, dupes.near(db, col, args.threshold, args.k),
                         dupes.record_pairs))
     for table, name in [("emb_image", "clip"), ("emb_text", "text")]:
-        if _has_table(db, table):
-            methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
-                            dupes.record_pairs))
+        methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
+                        dupes.record_pairs))
     for method, pairs, store in methods:
         # streamed, never listed: the pair count is the thing that does not fit
         print(f"{method}: {store(db, pairs, method)} duplicates")
@@ -321,7 +308,7 @@ def cmd_dupes(db, args):
 def _dedupe(db, dupes, args):
     """Report, or apply, the retirement of every proved copy."""
     n = dupes.dedupe(db, args.apply, args.where,
-                     progress=lambda k: print(f"\r  {k:,}", end="", flush=True))
+                     progress=_ticker(""))
     if args.apply:
         print(f"\r{n:,} copies moved to `rejects` (files untouched)")
     else:
@@ -408,7 +395,7 @@ def cmd_embed(db, args):
     """Compute image and/or description vectors."""
     from . import embed
 
-    kinds = ["siglip2", "naflex", "text"] if args.kind == "both" else [args.kind]
+    kinds = ["siglip2", "text"] if args.kind == "both" else [args.kind]
     for kind in kinds:
         if kind == "text":
             if args.redo is not None:
@@ -512,27 +499,6 @@ def cmd_focus(db, args):
     for id_, text, err in attrs.focus(db, args.limit, args.model or attrs.MODEL,
                                       args.where, args.redo):
         print(f"{id_}: {err or (text or '(nothing about the image)')}", flush=True)
-
-
-def add_group(p):
-    p.add_argument("--lo", type=float, default=0.80)
-    p.add_argument("--hi", type=float, default=0.97)
-
-
-def cmd_group(db, args):
-    """Find variant clusters.
-
-    Sheets are `pad split`'s job, and it groups what it cuts. Animations are
-    `images.n_frames`, filled by the `frames` stage: this wrote them as a
-    one-member `animation` group per image, keyed on `group_id IS NULL` - a
-    single slot copy/variant grouping had already spent - and so had written 0
-    rows in the corpus's life.
-    """
-    from . import groups
-
-    clusters = groups.cluster_variants(db, args.lo, args.hi)
-    n = groups.record(db, clusters, "variant")
-    print(f"{n} variant groups ({sum(len(v) for v in clusters.values())} images)")
 
 
 # --- review and quality -----------------------------------------------------
@@ -651,8 +617,7 @@ def cmd_outliers(db, args):
     print(f"measured {n}, {failed} unreadable")
     if args.iso:
         for table, col in [("emb_image", "emb_iso"), ("emb_text", "cap_iso")]:
-            if _has_table(db, table):
-                print(f"{col}: {outliers.isolation(db, table, col)} images")
+            print(f"{col}: {outliers.isolation(db, table, col)} images")
     if args.top:
         ids, score, z, names, _ = outliers.scores(db)
         for i in np.argsort(-score)[:args.top]:
@@ -1064,8 +1029,8 @@ def cmd_dashviews(db, args):
     Its own command and its own job in run-all.sh, not a pipeline stage: the
     stage list is driven by pending-set SQL over columns a stage writes, and
     "an hour has passed" is not that. It is also why these four views were
-    *empty* from the day they were created - `refresh_matviews` had no caller
-    at all, so the dashboard read 0 sources, 0 rejects and an empty facet
+    *empty* from the day they were created - the refresh had no caller at
+    all, so the dashboard read 0 sources, 0 rejects and an empty facet
     cloud, and every panel behind them was a blank chart nobody could tell
     from a quiet corpus (2026-09-19). Fifteen seconds an hour, CONCURRENTLY,
     so readers never block.
@@ -1080,32 +1045,6 @@ def cmd_dashviews(db, args):
 
 # --- wiring -----------------------------------------------------------------
 
-def _has_table(db, name):
-    return db.execute("SELECT to_regclass(?)", (name,)).fetchone()[0] is not None
-
-
-def add_etl(p):
-    p.add_argument("--stage", default="core",
-                   choices=("schema", "core", "vectors", "verify", "all"))
-    p.add_argument("--pg", help="override PAD_PG")
-    p.add_argument("--sample", type=int, default=10_000)
-
-
-def cmd_etl(db, args):
-    """Load the SQLite store into Postgres (docs/redesign.md, days 1-2).
-
-    `db` is unused: the ETL opens the sqlite file read-only itself, because the
-    one thing it must not do is write to the rollback.
-    """
-    from . import etl, pg
-    bad = etl.run(args.stage, url=args.pg or pg.URL)
-    for row in bad[:40]:
-        print("  ", *row)
-    if bad:
-        print(f"{len(bad)} difference(s)")
-    return 1 if bad else 0
-
-
 def cmd_migrate(db, args):
     """Show the schema revision. Alembic is what moves it.
 
@@ -1119,8 +1058,6 @@ def cmd_migrate(db, args):
     print(f"schema {v[0] if v else 'unstamped'}; `alembic upgrade head` to move it")
 
 
-# subcommand -> (runner, flag declarer or None). The help text is the runner's
-# own first docstring line, so a command cannot describe itself twice.
 def add_rejectlike(p):
     p.add_argument("--reason", default="manual_review",
                    help="which rejects to search from, as a SQL LIKE")
@@ -1239,7 +1176,6 @@ def add_reask(p):
 
 def cmd_reask(db, args):
     """The answer log (TODO entry 100): deal re-asks, reconcile, flip rates."""
-    from collections import Counter
     from . import answers, reject
     if args.readgate:
         print(f"{reject.readgate(db):,} cards moved to /label?q=readgate")
@@ -1253,7 +1189,7 @@ def cmd_reask(db, args):
             print(f"{answers.deal(db, args.deal, ids, band='ranked' if args.ranked else 'uniform'):,}"
                   f" {args.deal} cards dealt to /label?q=again")
     if args.reconcile:
-        n, tally = 0, Counter()
+        n, tally = 0, collections.Counter()
         for task, i, store, now, act, ids in answers.reconcile(db, args.apply):
             n += 1
             tally[(task, act)] += 1
@@ -1268,10 +1204,6 @@ def cmd_reask(db, args):
         print(f"  {t:<28} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]  {dirs}")
     for band, n, k, lo, hi in answers.band_flips(db, "medium"):
         print(f"  medium, dealt {band:<16} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]")
-
-
-def add_pref_deck(p):
-    pass
 
 
 def cmd_pref_deck(db, args):
@@ -1298,7 +1230,6 @@ def add_reject_gate(p):
 
 def cmd_reject_gate(db, args):
     """The arrival reject gate: what its cut takes of the rows it has scored."""
-    import time
     from . import reject
     if args.backlog:
         t = time.time()
@@ -1394,7 +1325,7 @@ def cmd_retire_captions(db, args):
     """Move captions written from pixels that no longer exist out of the way."""
     from . import ingest
 
-    ids = [int(x) for x in open(args.ids) if x.strip()]
+    ids = [int(x) for x in Path(args.ids).read_text().split()]
     n = db.execute("SELECT count(*) FROM captions WHERE image_id = ANY(?)"
                    " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
                    (ids,)).fetchone()[0]
@@ -1457,9 +1388,10 @@ def cmd_visreg(db, args):
         visreg.embed(args.ckpt, f"emb_visreg-{args.name}.npz", args.every)
 
 
+# subcommand -> (runner, flag declarer or None). The help text is the runner's
+# own first docstring line, so a command cannot describe itself twice.
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
-    "etl":      (cmd_etl, add_etl),
     "ingest":   (cmd_ingest, add_ingest),
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),
@@ -1474,14 +1406,13 @@ COMMANDS = {
     "caption":  (cmd_caption, add_caption),
     "attrs":    (cmd_attrs, add_attrs),
     "focus":    (cmd_focus, add_focus),
-    "group":    (cmd_group, add_group),
     "notpix":   (cmd_notpix, add_notpix),
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
     "reask":    (cmd_reask, add_reask),
     "medium":   (cmd_medium, add_medium),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
-    "pref-deck": (cmd_pref_deck, add_pref_deck),
+    "pref-deck": (cmd_pref_deck, None),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),

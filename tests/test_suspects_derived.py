@@ -66,9 +66,7 @@ def _stub(monkeypatch, names, raw):
 
 
 def test_features_appends_the_column_when_both_axes_are_there(monkeypatch):
-    import sqlite3
 
-    from pad import db as dbmod
     db = scratch()
     _stub(monkeypatch, ["area", "alpha_ratio"], [[10_000, 0.0], [10_000, 0.9]])
     ids, z, names, raw, near, ok = suspects._features(db, (["/rej/r.png"], set(), None))
@@ -80,9 +78,7 @@ def test_features_appends_the_column_when_both_axes_are_there(monkeypatch):
 
 def test_features_skips_the_column_when_an_axis_is_missing(monkeypatch):
     """A store whose axis set is narrower than AXES must not crash."""
-    import sqlite3
 
-    from pad import db as dbmod
     db = scratch()
     _stub(monkeypatch, ["dom_share"], [[1.0], [0.2]])
     ids, z, names, raw, near, ok = suspects._features(db, (["/rej/r.png"], set(), None))

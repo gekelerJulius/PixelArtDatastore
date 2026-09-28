@@ -17,6 +17,7 @@ import psutil
 
 from . import db as dbmod
 from . import pipeline
+from .db import utcnow
 
 # Matched as a plain substring of the process's argv, not a pgrep regex: the
 # `[p]ad` spelling this used to need (so pgrep would not match its own caller)
@@ -196,7 +197,7 @@ def scrapers(con, hours=24):
     from . import medium
     import datetime
 
-    t0 = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+    t0 = utcnow() - datetime.timedelta(hours=hours)
     # `pix_conf` on the core, not a join to the facts: the same read as the
     # captioners' gate, and one index scan rather than 6.6M lookups (pg.py).
     q = ("SELECT source, count(*),"

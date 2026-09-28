@@ -4,9 +4,7 @@ Nothing here writes except through `rej_button`, which every view shares.
 `browse.py` is the server and the module docstring.
 """
 import io
-import json
 import urllib.parse
-from functools import lru_cache
 
 from PIL import Image
 import numpy as np

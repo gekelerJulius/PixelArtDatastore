@@ -6,13 +6,13 @@ frames come from the file container, sheet cells from image geometry, and
 variants from embedding similarity below the duplicate threshold.
 """
 import json
-import sqlite3
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 from . import db as _db
 from . import dupes
+from .db import utcnow
 
 MIN_CELLS = 4          # fewer than this is not a sheet, it is a picture
 SIZE_JITTER = 1        # allowed pixel variation in cell size
@@ -336,11 +336,7 @@ def sheetness(db, id_):
     hand-checked images: real sheets sit around 0.04, the wrong splits below
     0.02.
     """
-    try:
-        row = db.execute("SELECT v FROM emb_image WHERE image_id=?",
-                         (id_,)).fetchone()
-    except sqlite3.OperationalError:
-        return None            # a store where nothing has been embedded yet
+    row = db.execute("SELECT v FROM emb_image WHERE image_id=?", (id_,)).fetchone()
     if row is None:
         return None
     v = row[0].to_numpy().astype(np.float32)
@@ -386,7 +382,6 @@ def uncut(db, batch=20_000):
     held 28k cells off 245 different sheets (see the deleted `unsplit`), and
     `idx_side_meta` makes the membership test an index lookup.
     """
-    from .ingest import _now
 
     done = 0
     while True:
@@ -395,7 +390,7 @@ def uncut(db, batch=20_000):
             " WHERE id IN (SELECT i.id FROM images i"
             "   JOIN image_side s ON s.image_id = i.id"
             "   WHERE jsonb_exists(s.meta, 'sheet_of') AND i.state = 'live'"
-            f"  LIMIT {int(batch)})", (UNCUT, _now())).rowcount
+            f"  LIMIT {int(batch)})", (UNCUT, utcnow())).rowcount
         db.commit()
         if not n:
             return done
@@ -528,28 +523,3 @@ def _geometry_job(args):
         return id_, geometry(np.asarray(Image.open(path).convert("RGBA")), source), None
     except Exception as e:
         return id_, None, str(e)
-
-
-def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):
-    """Group images similar enough to be related but not similar enough to be
-    duplicates — the same character from another angle, another frame, or in
-    another palette."""
-    from . import dupes      # streaming union-find, see components' docstring
-
-    # a generator, not a list: at lo=0.80 the pair count is far past what fits
-    return dupes.components((a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
-                            if s < hi)
-
-
-def record(db, clusters, kind):
-    """Write clusters to the groups table and stamp members with the group id."""
-    n = 0
-    for members in clusters.values():
-        gid = db.execute("INSERT INTO groups (kind) VALUES (?) RETURNING id",
-                         (kind,)).fetchone()[0]
-        db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
-                       " ON CONFLICT DO NOTHING", [(m, gid) for m in members])
-        n += 1
-    db.commit()
-    return n
-

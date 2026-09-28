@@ -93,7 +93,6 @@ PENDING = ("SELECT id, coalesce(clean_path, path) FROM images i"
 # recolour of another cell at the same time - one column per relation, or the
 # two overwrite each other. `membership` says that without the arbitrary limit
 # of two, and this is the predicate the column was.
-FAMILY_KINDS = ("copy", "variant")
 LOOSE = ("NOT EXISTS (SELECT 1 FROM membership m JOIN groups g"
          " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
          " WHERE m.image_id = {})")
@@ -404,7 +403,6 @@ def _unscale(A, B):
     return small, big[::k, ::k]
 
 
-DUPE_REASON = "duplicate of %"
 # The retirement edge, not a reason string. `dupe_edges` held a *path* and the
 # keeper's id had to be parsed back out of `reason` ("duplicate of 12345")
 # because retirement destroyed the id there was to join on. Both sides are ids

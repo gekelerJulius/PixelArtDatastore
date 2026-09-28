@@ -18,8 +18,7 @@ def toy(n=600, seed=0):
             "variant": np.array([f"v{i}" for i in range(n)]), "rows": rows, "y": ys}
 
 
-def test_exclude_takes_families_and_near_copies(monkeypatch):
-    monkeypatch.setenv("PAD_DEVICE", "cpu")
+def test_exclude_takes_families_and_near_copies():
     d = toy()
     d["V"][5] = d["V"][100]                       # a near-copy in another family
     out = mt.exclude(d, np.array([100]))
@@ -28,7 +27,6 @@ def test_exclude_takes_families_and_near_copies(monkeypatch):
 
 
 def test_masked_mlp_learns_each_task_on_its_own_rows(monkeypatch):
-    monkeypatch.setenv("PAD_DEVICE", "cpu")
     monkeypatch.setattr(mt, "TASKS", ("pixel", "outline"))
     d = toy()
     te = np.arange(0, 600, 5)

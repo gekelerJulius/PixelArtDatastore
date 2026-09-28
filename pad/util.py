@@ -117,3 +117,41 @@ def urlopen_retry(req, timeout=300, waits=(120, 120, 0)):
             if e.code != 502 or not wait:
                 raise
             time.sleep(wait)
+
+
+def device(fallback=True):
+    """Where torch work runs: `PAD_DEVICE`, else the card if there is one.
+
+    With `fallback`, a card that cannot even hand out a context - full, because
+    a caption job holds it - answers "cpu" rather than the "cuda" that
+    `is_available()` still reports. Two tests in the offline suite died of
+    `CUDA error: out of memory` in `cuDevicePrimaryCtxRetain` whenever the
+    pipeline was up, which is the one time the dev loop has to work. The stage
+    models (`embed`, `caption`) pass False: a GPU lane quietly running on the
+    CPU looks alive at a fraction of its rate, and failing is the better signal.
+    """
+    import torch
+    want = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    if want != "cuda" or not fallback:
+        return want
+    try:
+        torch.empty(1, device="cuda")
+        return "cuda"
+    except (torch.AcceleratorError, RuntimeError) as e:
+        print(f"  device: {e.__class__.__name__} on cuda, falling back to cpu", flush=True)
+        return "cpu"
+
+
+def ci(k, n, conf=0.95):
+    """(lo, hi) of the exact (Clopper-Pearson) interval on k/n, as floats, or
+    (None, None) for n=0.
+
+    The house instrument for a proportion: a precision quoted without one is
+    the non-result CLAUDE.md bans. Floats because scipy hands back np.float64
+    and json.dumps, which the review pages feed, refuses it.
+    """
+    if not n:
+        return None, None
+    from scipy.stats import binomtest
+    r = binomtest(int(k), int(n)).proportion_ci(confidence_level=conf)
+    return float(r.low), float(r.high)

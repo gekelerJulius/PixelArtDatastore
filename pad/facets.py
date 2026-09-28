@@ -26,6 +26,8 @@ So the split here is by *instrument*, not by what sounds useful:
 The consumer is generator conditioning first, search second - search already
 has wd-tagger's tags at 100% coverage, the caption, and the embedding.
 """
+from . import util
+from .db import utcnow
 
 # --------------------------------------------------------------- MEASURED
 #
@@ -283,7 +285,7 @@ def _fit(db, attr, model):
                                          cross_val_predict)
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
-    from pad import embed, pg
+    from pad import embed
 
     key = {r["image_id"]: r["value"] for r in db.execute(
         "SELECT image_id, value FROM image_facts WHERE attr=? AND source='human'"
@@ -330,9 +332,7 @@ def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
     questions at all (§ 14ac). Yields progress lines; a pass this long says
     where it is.
     """
-    import datetime
     import numpy as np
-    from scipy.stats import binomtest
     from pad import embed, pg
 
     model = model or {**PROBES, **NOT_SHIPPED}[attr]
@@ -342,10 +342,10 @@ def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
     k = max(5, int(round(cov * n)))
     key_thr = np.sort(oof_conf)[::-1][k - 1]
     sel = oof_conf >= key_thr
-    ci = binomtest(int(oof_hit[sel].sum()), int(sel.sum())).proportion_ci()
+    lo, hi = util.ci(oof_hit[sel].sum(), sel.sum())
     yield (f"{attr} / {model}: n={n}, accuracy {oof_hit.mean():.3f}, "
            f"precision at cov {sel.mean():.2f} "
-           f"{oof_hit[sel].mean():.3f} [{ci.low:.3f}, {ci.high:.3f}]")
+           f"{oof_hit[sel].mean():.3f} [{lo:.3f}, {hi:.3f}]")
 
     tbl = embed.table_of(model)
     # two passes over the vectors rather than one, because the operating point
@@ -368,7 +368,7 @@ def probe(db, attr, model=None, cov=None, chunk=50_000, dry=False):
         yield f"    {c:<24} {(pred[conf >= thr] == c).mean():.3f} of answered"
     if dry:
         return
-    at, wrote = datetime.datetime.now(datetime.UTC), 0
+    at, wrote = utcnow(), 0
     for j in range(0, len(ids), chunk):
         s = slice(j, j + chunk)
         rows = [(i, attr, f"probe:{model}", v, float(p), at)

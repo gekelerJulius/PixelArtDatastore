@@ -7,7 +7,7 @@ folds and with each big source held out whole.
 
 Run: taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/medium_gate.py
 """
-import sqlite3, json, numpy as np
+import sqlite3, numpy as np
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.linear_model import LogisticRegression

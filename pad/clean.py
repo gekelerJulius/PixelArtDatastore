@@ -20,6 +20,7 @@ from scipy.spatial import cKDTree
 
 from . import db, dupes, features, pg
 from .util import WORKERS, imap
+from .db import utcnow
 
 MAX_SCALE = 64
 FLAT_TOL = 8.0        # per-block deviation (0-255) still counted as "one colour"
@@ -132,13 +133,6 @@ def detect_scale(a, tol=FLAT_TOL):
     corpus - were downscaled below their own pixel grid this way.
     """
     return _detect(a, tol)[0]
-
-
-def downscale(a, k):
-    """Per-block median — the ringing is outvoted by the flat interior."""
-    if k == 1:
-        return a
-    return np.median(_blocks(a.astype(np.float32), k), axis=2).astype(np.uint8)
 
 
 def merge_distance(im):
@@ -435,19 +429,16 @@ def run(db, limit=None, where="true", root=None, redo=False):
     dropped so the pipeline recomputes it.
 
     The cleaning runs in a process pool; every db write stays here in the
-    parent, so sqlite still sees exactly one writer.
+    parent, so the pool never holds a connection or a transaction.
     """
     # Hoisted out of the loop: this pulls torch in, and down there the first
     # lossy row paid that 4-second import between its UPDATE and its commit -
     # with the write lock held the whole time. Function-local still, per the
     # module rule; `pad clean` now pays it up front instead of mid-row, and in
     # the pipeline the GPU lane has already imported embed anyway.
-    import datetime
 
     from . import embed, groups, pixels, snow, variants
 
-    def _now():
-        return datetime.datetime.now(datetime.UTC)
     root = root or DERIVED
     os.makedirs(root, exist_ok=True)
     if redo:
@@ -547,7 +538,7 @@ def run(db, limit=None, where="true", root=None, redo=False):
         # (_derive). Whatever it could not answer stays NULL and pending.
         if "stats" in info:
             db.execute(pixels._SQL, (id_, *info["stats"]))
-            db.execute("UPDATE images SET measured_at=? WHERE id=?", (_now(), id_))
+            db.execute("UPDATE images SET measured_at=? WHERE id=?", (utcnow(), id_))
             snow.retire(db, id_, info["stats"][-1])
         if "sig" in info:
             db.execute("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?",

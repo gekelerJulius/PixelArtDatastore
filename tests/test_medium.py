@@ -5,7 +5,6 @@ import json
 import numpy as np
 
 from pad import embed, medium
-from pad.db import connect
 
 DIM = 1152
 

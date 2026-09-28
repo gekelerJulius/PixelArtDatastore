@@ -225,7 +225,7 @@ def show(P, pairs):
     dist("palette", [n for _, n in BUCKETS])
     dist("hue", ["black", "grey", "white", "brown", "red", "orange", "yellow", "green",
                  "cyan", "blue", "purple", "pink"])
-    print(f"\nscalars (median; flags as share)")
+    print("\nscalars (median; flags as share)")
     for k in ("med_colours", "med_w", "med_h", "alpha", "animated", "sheet") + STATS:
         print(f"  {k:22s}" + "".join(f"{P[a][k]:8.3f} {P[b][k]:6.3f} {'':9s}" for a, b in pairs))
     a, b = pairs[-1]

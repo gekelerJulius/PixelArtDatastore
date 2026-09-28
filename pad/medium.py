@@ -34,7 +34,6 @@ answer is the next round's training data with no copy.
 """
 import json
 import re
-import datetime
 import time
 from collections import Counter
 
@@ -42,6 +41,7 @@ import numpy as np
 
 from . import db as dbmod
 from . import dupes, notpix, pg, suspects
+from .db import utcnow
 
 PIX, KIND, CARD = "medium:pixel", "medium:kind", "medium:card"
 MODELS = dbmod.STORE / "medium_models"
@@ -338,7 +338,7 @@ def score(db, m, name, ids, chunk=20_000):
         if part:
             p, q, zs = predict(m, np.stack([got[i] for i in part]))
             kinds, conf = top(m, p, q)
-            now = datetime.datetime.now(datetime.UTC)
+            now = utcnow()
             db.executemany(
                 pg.FACT,
                 [(i, PIX, SOURCE, name, float(a), now) for i, a in zip(part, p)]
@@ -436,7 +436,7 @@ def deal(db, m, name, ids, p, q, seed=None):
     strata.append((f"{name}:random", rows, RANDOM_CARDS))
     picks = suspects._pick(strata, rng, family)
     kinds, _ = top(m, p, q)
-    now, order = datetime.datetime.now(datetime.UTC), rng.permutation(len(picks))
+    now, order = utcnow(), rng.permutation(len(picks))
     added = suspects._insert(db, [
         (int(ids[r]), CARD, json.dumps({"stratum": s, "p": w, "model": name,
                                         "pix": float(p[r]), "kind": str(kinds[r])}),
@@ -524,7 +524,7 @@ def deal_gate(db, n=GATE_CARDS, seed=0, cut=None, floor=None):
     pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
     p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
                         " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
-    now = datetime.datetime.now(datetime.UTC)
+    now = utcnow()
     added = suspects._insert(db, [
         (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
                                    "pix": p.get(int(i)), "kind": "gate",
@@ -553,7 +553,7 @@ def deal_random(db, n=200, seed=1):
     pick = rng.choice(pool, min(n, len(pool)), replace=False)
     p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
                         " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
-    now = datetime.datetime.now(datetime.UTC)
+    now = utcnow()
     added = suspects._insert(db, [
         (int(i), CARD, json.dumps({"stratum": f"{name}:random", "p": 1.0, "model": name,
                                    "pix": p.get(int(i)), "kind": "random"}), 0.0, "siglip2", now)

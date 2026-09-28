@@ -83,7 +83,6 @@ def test_lossless_untouched(db):
     PNG invented a 2x grid and the block median then mixed neighbouring colours
     into new ones, inflating a 311-colour sheet to 497.
     """
-    from pad import features
 
     rows = db.execute(
         "SELECT path, n_colors, pixel_scale FROM images "

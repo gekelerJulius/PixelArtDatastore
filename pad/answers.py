@@ -24,7 +24,8 @@ import datetime
 import os
 import re
 
-from . import pg
+from . import pg, util
+from .db import utcnow
 
 # How old a key's newest answer must be before it can be asked again. A card
 # seen minutes ago is recalled, not re-judged, and the flip rate is then a
@@ -221,7 +222,6 @@ def flips(db):
     newest answer disagrees with the one before it, with the exact interval.
     The ceiling on every head trained on the task, and the one number a re-ask
     exists to produce. Per-tag tasks pool as `v:tag:*`."""
-    from scipy.stats import binomtest
     got = {}
     for task, vals in db.execute(
             "SELECT task, array_agg(value ORDER BY at, id) FROM answers"
@@ -234,8 +234,7 @@ def flips(db):
     out = []
     for t, g in sorted(got.items()):
         n, k = g.pop("n"), g.pop("flip", 0)
-        ci = binomtest(k, n).proportion_ci()
-        out.append((t, n, k, float(ci.low), float(ci.high), dict(g.most_common(4))))
+        out.append((t, n, k, *util.ci(k, n), dict(g.most_common(4))))
     return out
 
 
@@ -244,7 +243,6 @@ def band_flips(db, task):
     since their deal: the audit's yardstick is its flip rate against the
     uniform band's (entry 104.3). Cards dealt before bands were written carry
     the task's name as theirs."""
-    from scipy.stats import binomtest
     out = []
     for band, n, k in db.execute(
             "SELECT p.value, count(*), sum((v[array_length(v, 1)] <> v[array_length(v, 1) - 1])::int)"
@@ -254,8 +252,7 @@ def band_flips(db, task):
             "   AND EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "               AND a.task = ? AND a.at >= p.at)"
             " GROUP BY 1 ORDER BY 1", (task, f"reask:{task}", task)):
-        ci = binomtest(int(k), int(n)).proportion_ci()
-        out.append((band, int(n), int(k), float(ci.low), float(ci.high)))
+        out.append((band, int(n), int(k), *util.ci(k, n)))
     return out
 
 
@@ -283,7 +280,7 @@ def draw(db, tasks, k, skip=(), age=AGE, now=None):
     images are in the pool while the file the card shows still exists."""
     if k <= 0:
         return []
-    now = now or datetime.datetime.now(datetime.UTC)
+    now = now or utcnow()
     out = []
     for task, i, at, path, clean in db.execute(
             "SELECT a.task, a.image_id, max(a.at), i.path, i.clean_path FROM answers a"
@@ -307,7 +304,7 @@ def deal(db, task, ids, now=None, band=None, first=False):
     `band` names why it was dealt, so its flip rate reads apart from the
     uniform one (`band_flips`); `first` puts the cards ahead of every one
     already dealt."""
-    now = now or datetime.datetime.now(datetime.UTC)
+    now = now or utcnow()
     k0 = 0.0
     if first:
         k0 = (db.execute("SELECT min(conf) FROM image_facts WHERE attr = ?",

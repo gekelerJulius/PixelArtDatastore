@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from . import viscache
+from . import util, viscache
 
 DIM = 1920          # last 4 CLS + patch mean, 5 x 384: the stored vector
 TARGET = 1152       # SigLIP2 so400m, emb_image
@@ -245,7 +245,7 @@ def score(path):
 
 def load(path, dev=None):
     torch = _torch()
-    dev = dev or os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    dev = dev or util.device()
     model = net(ckpt=0)
     model.load_state_dict(torch.load(path, map_location="cpu")["model"])
     return model.to(dev).eval(), dev

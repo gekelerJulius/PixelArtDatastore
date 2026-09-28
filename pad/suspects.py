@@ -56,13 +56,13 @@ The path is what lets a future head re-embed a rejected card's file.
 import fcntl
 import datetime
 import json
-import os
 import time
 
 import numpy as np
 
 from . import db as dbmod
-from . import dupes, outliers, pg
+from . import dupes, outliers, pg, util
+from .db import utcnow
 
 ATTR = MODEL = "reject_suspect"     # image_facts.attr and verdicts.model
 REFS = dbmod.STORE / "suspect_refs.npz"
@@ -98,17 +98,15 @@ TOP_FIRE = 5_000
 # one-miss tolerance, not its old margin for two - 110/110 clean is 0.9670,
 # 109/110 is 0.9504.
 TOP_CARDS = 110
-MID_CARDS = 20      # ranks TOP_FIRE..4*TOP_FIRE: where the next threshold moves
 
-# RANK_BINS/BIN_CARDS are retired from dealing as of 2026-09-12 but stay
-# defined: `tally` still pools historical `v<N>:rank:<a>` rows under them
-# (tests/test_suspects_bins.py), and § 14cr/14cs cite the edges. They fixed a
+# RANK_BINS is retired from dealing as of 2026-09-12 but stays
+# defined: § 14cr/14cs cite the edges, and tests/test_suspects_bins.py checks
+# `tally` still pools the historical `v<N>:rank:<a>` rows they dealt. They fixed a
 # problem that no longer exists - the crossover a fixed rank band chases moves
 # every time the ranking model changes, so a static edge answers last round's
 # question. UNCERTAIN_CARDS below asks the live model where *it* is unsure,
 # which follows the boundary instead of guessing where it used to be.
 RANK_BINS = (0, 100_000, 300_000, 500_000, 700_000, 900_000, None)   # None = to the end
-BIN_CARDS = 40      # 40 clean is lb 0.912; a bin at the bar tops up over rounds
 
 # Corpus-wide uncertainty sampling, replacing the rank bins above. A person
 # asked to improve the model everywhere, not just certify one cutoff (2026-
@@ -372,8 +370,6 @@ def _bands(order, cards, rng):
             yield b, rng.choice(cell, k, replace=False), k / len(cell)
 
 
-def _now():
-    return datetime.datetime.now(datetime.UTC)
 
 
 def _fact(i, attr, value, conf, model, at):
@@ -471,7 +467,7 @@ def _deal(db, picks, ids, z, names, raw, near, attr, rng, pos=None, **extra):
     """image_facts rows for {row: (stratum, p)}, in a shuffled order: a run of
     one stratum trains the eye. `pos` (row -> rank from the top of the round's
     scored population) is written as `rank`, where `fit` reads it back."""
-    now = _now()
+    now = utcnow()
     order = rng.permutation(len(picks))
     return [(i, attr, v, float(k), "siglip2", now) for k, (r, (s, p)) in zip(order, picks.items())
             for i, v in [_card(db, ids, r, z, names, raw, near, stratum=s, p=p,
@@ -755,7 +751,7 @@ def draw_again(db, uniform=100, uncertain=100, seed=0):
         for i in rng.choice(pool, min(k, len(pool)), replace=False):
             picks[int(i)] = stratum
         print(f"  {stratum}: {min(k, len(pool))} of {len(pool):,}")
-    now, order = _now(), rng.permutation(len(picks))
+    now, order = utcnow(), rng.permutation(len(picks))
     rows = [(i, AGAIN, json.dumps({"stratum": s, "path": snap[i][0].get("path"),
                                    "oof": float(score[i])}), float(k), "siglip2", now)
             for k, (i, s) in zip(order, picks.items())]
@@ -767,8 +763,6 @@ def draw_again(db, uniform=100, uncertain=100, seed=0):
 def agreement(rows):
     """[(stratum, answered, agreed, lo, hi, kept then rejected, rejected then kept)]
     from (stratum, first ok, second ok), with the exact interval on agreement."""
-    from scipy.stats import binomtest
-
     by = {}
     for s, a, b in rows:
         by.setdefault(s, []).append((a, b))
@@ -776,8 +770,7 @@ def agreement(rows):
     out = []
     for s, ab in sorted(by.items()):
         k = sum(a == b for a, b in ab)
-        lo, hi = binomtest(k, len(ab)).proportion_ci()
-        out.append((s, len(ab), k, float(lo), float(hi),
+        out.append((s, len(ab), k, *util.ci(k, len(ab)),
                     sum(a > b for a, b in ab), sum(a < b for a, b in ab)))
     return out
 
@@ -1156,7 +1149,7 @@ def _train_share(share, ok, cap, bad=TRAIN_BAD, ub_max=TRAIN_UB):
     if not len(b):
         return 0.0, 0, 0, 1.0, False
     k, m = np.cumsum(rejected), np.arange(1, len(b) + 1)
-    # Clopper-Pearson, what `binomtest(...).proportion_ci()` gives one at a time
+    # Clopper-Pearson, what `util.ci` gives one at a time
     ub = np.where(k < m, beta.ppf(0.975, k + 1, np.maximum(m - k, 1)), 1.0)
     end = np.r_[b[1:] != b[:-1], True]      # a share's last card, so ties count whole
     for sure in (True, False):
@@ -1209,7 +1202,7 @@ def draw_reask(db, n, span, rng):
         " WHERE v.model = ? AND v.ok AND NOT EXISTS (SELECT 1 FROM image_facts q"
         "   WHERE q.image_id = v.image_id AND q.attr = ?)"
         " ORDER BY edge DESC, v.at LIMIT ?", (ATTR, ATTR, AGAIN, n)).fetchall()
-    now = _now()
+    now = utcnow()
     return _insert(db, [(i, AGAIN, json.dumps({"stratum": "again:rband" if edge else "again:keep",
                                                "band": json.loads(v).get("stratum") if edge else None,
                                                "path": json.loads(v).get("path")}),
@@ -1298,7 +1291,7 @@ def _tier_cohort(db, attr, tier, n, seed):
         return 0, 0
     rng = np.random.default_rng(seed)
     pick = rng.choice(pool, min(n, len(pool)), replace=False)
-    now = _now()
+    now = utcnow()
     db.executemany(pg.FACT, [
         _fact(int(i), attr, json.dumps({"stratum": attr, "tier": tier,
                                         "p": min(n, len(pool)) / len(pool)}),
@@ -1361,7 +1354,7 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     gone = {i: v for i, v in left if (blind or i in gv) and fired(json.loads(v), gv.get(i))}
     fires = row.keys() | gone.keys()
     have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (attr,))}
-    now = _now()
+    now = utcnow()
     rows = []
     # not a test card: its cohort verdict would be under ATTR, and trained on;
     # nor a recolour of a card, which `next_round` and `_eligible` leave out
@@ -1384,8 +1377,6 @@ def tally(db):
     Only a `v<N>:top` row or a `certify:` fresh row is a rule's precision; a
     pilot row is a depth-band read (see the module docstring).
     """
-    from scipy.stats import binomtest
-
     by, froze = {}, {}
     for a, s, ok, when, piloted in db.execute(
             "SELECT p.attr, pad_json(p.value)->>'stratum', v.ok, v.at, EXISTS (SELECT 1"
@@ -1429,12 +1420,11 @@ def tally(db):
             by.setdefault(f"{a} fresh", []).append(ok)
     out = []
     for s, oks in by.items():
-        lo, hi = binomtest(oks.count(0), len(oks)).proportion_ci()
         # the label is read in a table cell, and a group cohort's is a
         # submission url: 32 characters of shared prefix before the one word
         # that differs
         out.append((s.replace("https://opengameart.org/content/", "oga/"),
-                    len(oks), oks.count(0), float(lo), float(hi)))
+                    len(oks), oks.count(0), *util.ci(oks.count(0), len(oks))))
     return sorted(out, key=lambda r: -r[2] / r[1])
 
 
@@ -1566,9 +1556,6 @@ def retire_fires(db, name, apply=False):
 # over the row `next_round` rewrites.
 TIER = "suspects:tier"
 PASS = ("train", "kept", "unscored")    # the tiers the captioners work
-# `shape_sha`: sign has run, so `dupes.arrive` has had its chance to retire a
-# copy first; a stats row: every scalar feature but emb_iso, which `_iso` fills.
-TIERS_PENDING = f"SELECT id FROM images i WHERE {pg.pending('suspects')}"
 _CORPUS = {}
 
 
@@ -1585,7 +1572,7 @@ def tier_of(s, ok, kept, t, t_train):
 def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
     kept = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?"
                                    " GROUP BY image_id HAVING bool_and(ok)", (ATTR,))}
-    now, rows = _now(), []
+    now, rows = utcnow(), []
     for j, i in enumerate(map(int, ids)):
         rows.append(_fact(i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
                           float(s[j]), name, now))

@@ -84,7 +84,7 @@ print(f"  top single  {s.mean():.4f}   p50 {np.median(s):.4f}")
 print(f"  difference  {dif.mean():+.4f}  [{np.percentile(boot,2.5):+.4f},"
       f" {np.percentile(boot,97.5):+.4f}]  wilcoxon p={wilcoxon(m, s).pvalue:.2e}")
 print(f"  merged higher on {(dif > 0).mean():.1%} of rows")
-print(f"\nper top source:")
+print("\nper top source:")
 for src in SINGLE:
     k = [i for i, (_, t) in enumerate(use) if t == src]
     if len(k) < 20:

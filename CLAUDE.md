@@ -82,8 +82,8 @@ card's contents every time the scheduler alternates lanes. It also means a
 config that measures faster can be broken: `-np 8` ran **480 rows of `attrs`
 text with no error and segfaulted the server the first request that carried an
 image** (§ 14g). Text is not a proxy for the vision path, a 200-image run is not
-a soak, and `concurrencyLimit`, `-np`, `attrs.PARALLEL` and `caption.PARALLEL`
-are one number written in four places - llama-swap 429s the surplus in 5ms
+a soak, and `concurrencyLimit`, `-np` and `attrs.PARALLEL` (which `caption`
+imports) are one number written in three places - llama-swap 429s the surplus in 5ms
 rather than queueing it, so a client that leads the server just fails.
 
 **A duplicate is a relation, not a surplus image.** The cosine cannot tell a
@@ -293,6 +293,16 @@ what § 14eo measured.
   both and was oom-killed 21 times in a day at `MemoryMax=64G`; through them it
   peaks at 10.5 GB (docs/measured/bookkeeping.md § 14du).
 
+* **A shared job has one helper; reach for it before writing another.** The
+  2026-09-28 cleanup folded the copies into: `db.utcnow()` for every `*_at`
+  stamp (a naive datetime reads as server-local time), `util.device()`,
+  `util.ci(k, n)` for any quoted proportion, `pg.FACT` / `pg.CAPTION` for the
+  upserts, `attrs.ask` for every llama-swap request, `ingest.images_under` for
+  a directory walk, `dupes.vectors` + `dupes.topk_sim` for vectors, and
+  `pref.data` / `pref.model` / `pref.weights` for the taste model - `pad/`
+  imports nothing from `probes/`. The one exception is on purpose: a probe's
+  bootstrap keeps its own seed, because the number it produced is cited.
+
 * **A slow stage is guilty until the scheduler is cleared, and the standalone
   rate is how you clear it.** `embed-text` ran at 53.8 rows/s in the pipeline
   and **147** in a six-chunk loop of the identical code with nothing around it;
@@ -345,11 +355,12 @@ Give LightGBM an explicit `n_jobs` under that `taskset`. Its default took
 **241s** for a fit that `n_jobs=4` does in 2.8s on the same cores; without
 `taskset` the default takes 4.9s (§ 14ep).
 
-`PAD_DEVICE` is read in two places - `embed.DEVICE` and `dupes.vectors` - and
-`dupes.vectors` also falls back to the CPU when the card is full rather than
-aborting, because it runs while the pipeline holds the GPU. Anything else that
-picks a device should do the same: a full 12GB is not a reason to kill a pass
-that CPU can finish, and it *was* one.
+`PAD_DEVICE` is read in one place, `util.device()`, and everything that picks
+a device asks it. It also falls back to the CPU when the card is too full to
+hand out a context, because most callers run while the pipeline holds the GPU:
+a full 12GB is not a reason to kill a pass that CPU can finish, and it *was*
+one. The stage models (`embed`, `caption`) pass `fallback=False` - a GPU lane
+quietly on the CPU looks alive at a fraction of its rate.
 
 `pad-scrape` is CPU and network only, so leave it up; `./stop-all.sh` takes
 both and is for a shutdown, not for development. llama-swap is a third holder

@@ -25,13 +25,13 @@ The cost of one predicate for all of them is that adding a stats column
 re-pends the decode for `dither` and `aa` too - a decode that column addition
 was paying anyway.
 """
-import datetime
 
 from PIL import Image
 
 from . import aa, dither, dupes, outliers, pg, snow
 from .features import small
 from .util import imap
+from .db import utcnow
 
 # (column, scorer, the cap that scorer was measured at). Two different caps on
 # purpose - aa reads 512 and dither 1200 - which costs one extra NEAREST resize
@@ -106,7 +106,7 @@ def run(db, limit=None, where="true", commit_every=64):
         # the stamp and the columns in one transaction: the row must not be
         # able to hold a measurement and still pend for one (pg.py, § 5)
         db.executemany("UPDATE images SET measured_at=? WHERE id=?",
-                       [(datetime.datetime.now(datetime.UTC), r[0]) for r in batch])
+                       [(utcnow(), r[0]) for r in batch])
         for r in batch:
             snow.retire(db, r[0], r[-2])
         db.commit()

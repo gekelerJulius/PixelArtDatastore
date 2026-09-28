@@ -104,7 +104,7 @@ def main(n=20_000):
     B = colour_axes(Vf, ff)
 
     top1, ap = bench.retrieval_hits(Ve, fe)
-    print(f"\n  recolour retrieval, eval half (chance is ~0)")
+    print("\n  recolour retrieval, eval half (chance is ~0)")
     print(f"    stored vectors      cat@1 {top1.mean():.4f}   mAP {ap.mean():.4f}")
     for r in RANKS:
         e = ((Ve @ B[:r].T) ** 2).sum(1).mean()

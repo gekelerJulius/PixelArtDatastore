@@ -104,7 +104,7 @@ def near(db, sample=100_000, bins=10):
     import joblib
     from probes.gate_five import V3
     fz = joblib.load(V3)
-    now, rows = suspects._now(), []
+    now, rows = dbmod.utcnow(), []
     for src, (n, seed, lo, hi) in NEAR.items():
         ids = arrivals(db, sample, seed, src)
         have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = 'pref_pred'"
@@ -144,7 +144,7 @@ def pref(db, sample=100_000):
     from probes.gate_five import V3
     fz = joblib.load(V3)
     text = np.asarray(medium.load(fz["medium"])["text"], np.float32)
-    now, rows = suspects._now(), []
+    now, rows = dbmod.utcnow(), []
     for lead, (src, (n, seed, ranked)) in zip((6, 5), PREF.items()):
         ids = arrivals(db, sample if ranked else n * 3, seed, src)
         fam = dict(db.execute("SELECT image_id, family FROM image_facets WHERE image_id = ANY(?)",
@@ -180,7 +180,7 @@ def uniform(db, n=UNIFORM, seed="gate1"):
         "  AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
         "    AND v.model LIKE 'reject%')"
         " ORDER BY md5(i.id::text || ?) LIMIT ?", (seed, n))]
-    now = suspects._now()
+    now = dbmod.utcnow()
     db.executemany(pg.FACT, [
         suspects._fact(i, ATTR, json.dumps({"stratum": ATTR, "days": DAYS}),
                        float(k), "siglip2", now) for k, i in enumerate(ids)])
@@ -212,7 +212,7 @@ def bands(db, seed="gate2", attr=BAND_ATTR, edges=None, per=PER_BAND, cuts=BANDS
         p.update(gate_combined.score(db, ids[k:k + 20_000], fz))
         print(f"  scored {len(p):,}/{len(ids):,}", flush=True)
     order = sorted(p, key=lambda i: -p[i])
-    now, rows = suspects._now(), []
+    now, rows = dbmod.utcnow(), []
     cuts = edges or {f"{lo}-{hi}": (lo, hi) for lo, hi in cuts}
     for b, (name, (lo, hi)) in enumerate(cuts.items()):
         band = ([i for i in order if lo <= p[i] < hi or hi == 1.0 and p[i] == 1.0] if edges
@@ -249,7 +249,7 @@ def authors(db, n=AUTHORS[0], seed=AUTHORS[1], cut=AUTHORS[2]):
             seen.add(f)
             pick.append(i)
     print(f"  {len(over):,} of {len(p):,} at p >= {cut}; dealt {len(pick)}")
-    now = suspects._now()
+    now = dbmod.utcnow()
     # conf 9-10 leads `prefhi`, ahead of the near-cut deck's 7-8
     db.executemany(pg.FACT, [(i, "pref_pred", AUTHORS[3], json.dumps({"p": round(float(p[i]), 4)}),
                               10 - k / len(pick), now) for k, i in enumerate(pick)])
@@ -273,7 +273,7 @@ def retired(db, n=RETIRED[0], seed=RETIRED[1]):
     added = suspects._insert(db, [
         (i, suspects.AGAIN, json.dumps({"stratum": f"gate:v4:{s}", "path": path,
                                         "p": round(float(p), 4)}), float(k), "siglip2",
-         suspects._now()) for k, (i, s, path, p) in enumerate(rows)])
+         dbmod.utcnow()) for k, (i, s, path, p) in enumerate(rows)])
     print(f"{added} retired cards dealt; answer them at /label?q=again")
 
 
@@ -297,7 +297,7 @@ def older(db, seed="gate12", split=0.9):
     order = rng.permutation(len(picks))
     added = suspects._insert(db, [
         (i, suspects.AGAIN, json.dumps({"stratum": s, "path": path, "p": round(float(p), 4)}),
-         float(k), "siglip2", suspects._now()) for k, (i, path, p, s) in zip(order, picks)])
+         float(k), "siglip2", dbmod.utcnow()) for k, (i, path, p, s) in zip(order, picks)])
     print(f"{added} retired cards dealt; answer them at /label?q=again")
 
 
@@ -320,7 +320,7 @@ def again(db, seed=0):
             pool = [(i, path) for i, s, path in rows if s == src]
             for k in rng.choice(len(pool), min(n, len(pool)), replace=False):
                 picks.append((*pool[k], f"again:{look}:{src}"))
-    now, order = suspects._now(), rng.permutation(len(picks))
+    now, order = dbmod.utcnow(), rng.permutation(len(picks))
     added = suspects._insert(db, [
         (i, suspects.AGAIN, json.dumps({"stratum": s, "path": path}), float(k), "siglip2", now)
         for k, (i, path, s) in zip(order, picks)])

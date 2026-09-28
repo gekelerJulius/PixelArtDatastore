@@ -11,7 +11,6 @@ import json
 import pytest
 
 from pad import attrs
-from pad.db import connect
 
 LONG = ("Been grinding on my roguelike for eight months, solo dev, and the combat"
         " finally feels right. Wishlist it on Steam! Also here is a goblin.")

@@ -3,9 +3,10 @@
 Build a large, labelled pixel-art corpus: scrape it, repair it, embed it,
 caption it, and keep every judgement reversible.
 
-One SQLite file is the whole database (`~/Datasets/PixelArtDatastore/library.db`,
-override with `PAD_STORE`). Image files live beside it, never in this repo — a
-million files inside a PyCharm project root makes the IDE fall over.
+The database is Postgres with pgvector (`pad/pg.py`, override with `PAD_PG`).
+Image files live under `~/Datasets/PixelArtDatastore` (override with
+`PAD_STORE`), never in this repo — a million files inside a PyCharm project
+root makes the IDE fall over.
 
 ```bash
 uv sync

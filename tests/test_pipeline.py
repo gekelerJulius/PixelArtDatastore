@@ -4,12 +4,11 @@ A trickle into a cheap stage must not preempt a large backlog in an expensive
 one — that is what pinned the real pipeline to `clean` for 387 of 400
 consecutive chunks while 289k images waited to be embedded.
 """
-from _store import add, scratch, vec_table
+from _store import scratch, vec_table
 import itertools
 import pytest
 
 from pad import attrs
-from pad import db as dbmod
 from pad import pipeline
 from pad.pipeline import CPU, GPU, MIN_BATCH, _at_least, _count, step
 
@@ -330,7 +329,7 @@ def test_every_runner_works_suspected_duplicates_last():
     import inspect
 
     from pad import align, caption, clean, embed, groups, neighbors, pixels
-    from pad import medium, notpix, outliers, reject, variants
+    from pad import medium, notpix, reject, variants
     from pad import dupes as dupes_mod
     from pad import suspects
 
@@ -357,7 +356,7 @@ def test_every_runner_works_suspected_duplicates_last():
 def test_the_gate_lets_through_only_what_passes_all_three_checks():
     """medium, the suspects tier and the arrival check, each able to hold an
     image back on its own, and a person's answer outranking both models."""
-    from pad import dupes, medium, suspects
+    from pad import suspects
 
     d = scratch()
     for i in range(1, 7):

@@ -13,7 +13,6 @@ per-group positive rate read off them is not the group's - they may fit a rule,
 they may not score one.
 """
 import collections
-import json
 import sys
 from datetime import datetime
 

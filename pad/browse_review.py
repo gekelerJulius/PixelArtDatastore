@@ -6,20 +6,19 @@ Both ask a person one question per card and write a verdict - a pair's relation
 """
 from functools import lru_cache
 import collections
-import datetime
 import io
 import itertools
 import json
 import os
-import time
 import urllib.parse
 
 from PIL import Image
 import numpy as np
 
 from . import db as dbmod
-from . import pg, variants
+from . import pg, util, variants
 from .groups import MIN_STRONG_CELLS as CUT_WEAK
+from .db import utcnow
 
 from .browse_util import e, q, reject_image, shell, writer
 
@@ -119,8 +118,6 @@ def pair_audit(draw="uniform"):
     end - 9 different sprites in 83 is a rate whose top end decides whether
     `pad restore --relation` is a fix or an over-reaction.
     """
-    from scipy.stats import binomtest
-
     from . import dupes as dupmod
 
     keys = {pair_key(it) for it in pair_queue(draw) if it["side"] == "retired"}
@@ -130,8 +127,8 @@ def pair_audit(draw="uniform"):
     if not n:
         return {"n": 0, "draw": draw}
     def ci(k):
-        lo, hi = binomtest(k, n).proportion_ci()
-        return {"k": k, "rate": k / n, "lo": float(lo), "hi": float(hi)}
+        lo, hi = util.ci(k, n)
+        return {"k": k, "rate": k / n, "lo": lo, "hi": hi}
     return {"n": n, "draw": draw, "notcopy": ci(n - got["copy"]),
             "notdupe": ci(got["frame"] + got["different"]),
             "counts": {k: got[k] for k in dupmod.KINDS}}
@@ -190,7 +187,7 @@ def _mix_pairs(db, items, skip):
         "   AND v.auto IS DISTINCT FROM 'recolour'"
         " GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 HAVING max(a.at) < ?"
         " ORDER BY random() LIMIT ?",
-        (datetime.datetime.now(datetime.UTC) - answers.AGE, 8 * k)).fetchall()
+        (utcnow() - answers.AGE, 8 * k)).fetchall()
     out = list(items)
     for a, b, alive, blive, ca, pa, cb, pb, cos in rows:
         if f"{a}|{b}" in have:
@@ -552,7 +549,7 @@ def cut_save(d):
     attr = CUT_ATTR if d.get("mode", "new") == "new" else REGRID_ATTR
     with writer() as db:
         db.execute(pg.FACT, (int(d["id"]), attr, "human", d["kind"], None,
-                             _now()))
+                             utcnow()))
         # `writer()` is closing(), not a transaction: without this the save
         # answers 200 and writes nothing.
         db.commit()
@@ -567,8 +564,6 @@ def cut_stats():
     for them. It is reported separately because a lot of it means the queue is
     asking the wrong thing.
     """
-    from scipy.stats import binomtest
-
     queue = cut_queue()
     was = {it["id"]: it["was"] for it in queue}
     rows = collections.Counter(it["was"] for it in queue)
@@ -586,12 +581,11 @@ def cut_stats():
     for g in ("suspected", "not"):
         c = got[g]
         k, n = c["sheet"], c["sheet"] + c["grid"] + c["art"]
-        # float(): scipy hands back np.float64 and json.dumps refuses it
-        lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+        lo = util.ci(k, n)[0]
         # two failure modes, two bounds. `worst` is every row a booked pass
         # gets wrong; `worst_art` only the drawings it cuts up, which is the
         # unrecoverable half and the one entry 38 is booked on.
-        art = float(binomtest(k + c["grid"], n).proportion_ci()[0]) if n else None
+        art = util.ci(k + c["grid"], n)[0]
         out.append({"was": g, "rows": rows[g], "cells": cells[g],
                     "weak": weak[g], "n": n, "k": k, "unclear": c["unclear"],
                     "bad": c["grid"], "prec": k / n if n else None, "low": lo,
@@ -611,19 +605,16 @@ def regrid_stats():
     against the whole queue: `worth` re-cuts to book, `waste` cells' worth of
     caption and vector to spend for nothing if all 388 are booked blind.
     """
-    from scipy.stats import binomtest
-
     queue = regrid_queue()
     ids = {it["id"] for it in queue}
     cells = {it["id"]: it["cells"] for it in queue}
-    got, keep_cells = collections.Counter(), 0
+    got = collections.Counter()
     for r in q("SELECT image_id, value FROM image_facts WHERE attr=?"
                " AND source='human'", (REGRID_ATTR,)):
         if r[0] in ids:
             got[r[1]] += 1
-            keep_cells += cells[r[0]] if r[1] == "keep" else 0
     k, n = got["recut"], got["recut"] + got["keep"]
-    lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+    lo = util.ci(k, n)[0]
     return {"total": len(queue), "cells": sum(cells.values()),
             "judged": n + got["unclear"], "n": n, "recut": k,
             "keep": got["keep"], "unclear": got["unclear"],
@@ -759,7 +750,7 @@ def ab_save(d):
                            f"bad_{side['a']}": int(got["bad_a"]),
                            f"bad_{side['b']}": int(got["bad_b"])}
     with writer() as db:
-        db.execute(pg.FACT, (card["id"], AB_ATTR, "human", json.dumps(val), None, _now()))
+        db.execute(pg.FACT, (card["id"], AB_ATTR, "human", json.dumps(val), None, utcnow()))
         db.commit()
     return True
 
@@ -803,7 +794,3 @@ def ab_view(args):
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle
 # of it. `pad dupes --apply` deletes the rows of every pair it retires, so
-
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)

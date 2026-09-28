@@ -5,7 +5,6 @@ server and the module docstring.
 """
 from functools import lru_cache
 import json
-import time
 import urllib.parse
 
 import numpy as np
@@ -15,10 +14,10 @@ from . import pg
 from . import outliers as out
 
 from .browse_util import (_sample, complete_ids, corpus_ref, e, q, scoring, shell,
-                          srcs_list, thumb, touch)
+                          thumb, touch)
 
 from .status import BACKUP_STALE, last_backup
-from .browse_views import REJECT_KIND, reject_kinds
+from .browse_views import REJECT_KIND
 
 from .browse_review import cut_png, cut_queue
 

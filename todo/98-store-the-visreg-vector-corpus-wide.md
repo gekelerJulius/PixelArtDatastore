@@ -41,7 +41,8 @@
     (`probes/visreg_eval.py::_ours_frames` is the pattern);
   * `visreg.embed` writing the `(ids, D)` npz that `--extra` reads;
   * a `table=` parameter on `dupes.vectors` / `veto` / `rescore` /
-    `semantic` and on `groups.cluster_variants`.
+    `semantic` (`groups.cluster_variants` went with `pad group`,
+    2026-09-28).
 
   There is no table, stage, migration or stacked loader. The heads gate's
   harness is ported to Postgres, and `--rows` / `--extra` score a

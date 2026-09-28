@@ -664,10 +664,12 @@ FACT = ("INSERT INTO image_facts (image_id, attr, source, value, conf, at)"
 # snapshot somebody's answer was given against (`suspects.draw`).
 FACT_KEEP = FACT[:FACT.index(" DO UPDATE")] + " DO NOTHING"
 
-# ...and one for a tag. Tags are not facts: a fact is one value per triple and
-# a tag set is 19.1 of them, so they collide on that key (§ 3).
-TAG = ("INSERT INTO image_tags (image_id, tag, source, at) VALUES (?,?,?,?)"
-       " ON CONFLICT (image_id, tag, source) DO UPDATE SET at = EXCLUDED.at")
+# ...and one for a caption: one text per (image, model), the newest wins. Five
+# writers spelled it out and the one in /label left the conflict clause off, so
+# a typed subject on a re-asked card was a UniqueViolation.
+CAPTION = ("INSERT INTO captions (image_id, model, text, created_at) VALUES (?,?,?,?)"
+           " ON CONFLICT (image_id, model) DO UPDATE"
+           " SET text = EXCLUDED.text, created_at = EXCLUDED.created_at")
 
 
 def engine(url=URL, **kw):
@@ -726,7 +728,3 @@ def sync_sequences(conn):
             f'SELECT setval(\'{seq}\', greatest((SELECT coalesce(max("{col}"), 0)'
             f' FROM "{table}"), 1))'))
 
-
-def refresh_matviews(conn):
-    for name in MATVIEWS:
-        conn.execute(sa.text(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {name}"))

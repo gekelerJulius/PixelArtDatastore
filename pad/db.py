@@ -11,6 +11,7 @@ pretence that Postgres is SQLite - the query *shapes* changed in this pass and
 had to be read one at a time. It is the mechanical half (placeholder style,
 row access) held still so the diff is only the half that carries meaning.
 """
+import datetime
 import functools
 import os
 import time
@@ -23,9 +24,12 @@ import psycopg.rows
 # 570k files inside a PyCharm project root make the IDE index them and fall
 # over. Override with PAD_STORE.
 STORE = Path(os.environ.get("PAD_STORE") or "~/Datasets/PixelArtDatastore").expanduser()
-# The retired SQLite file. Nothing writes it; `pad etl` reads it and it is the
-# rollback until the window closes.
-DB_PATH = STORE / "library.db"
+
+
+def utcnow():
+    """The one clock every `*_at` column is stamped with: timestamptz wants an
+    aware datetime, and a naive one is read as the server's local time."""
+    return datetime.datetime.now(datetime.UTC)
 
 
 class Row(tuple):

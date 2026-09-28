@@ -172,7 +172,7 @@ def test_thumb_bounds(tmp_path):
 
     from PIL import Image
 
-    from pad import browse, browse_views
+    from pad import browse
 
     def served(w, h):
         p = tmp_path / f"{w}x{h}.png"

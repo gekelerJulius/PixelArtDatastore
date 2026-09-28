@@ -29,14 +29,13 @@ is its reject answer by another name.
 """
 import argparse
 import json
-import os
 import time
 from collections import Counter
 
 import numpy as np
 
 from pad import db as dbmod
-from pad import facets, medium, outliers, suspects
+from pad import facets, medium, outliers, suspects, util
 from probes import suspects_search as search
 
 OUT = dbmod.STORE / "multitask.json"
@@ -46,11 +45,6 @@ TASKS = ("reject", "pixel", "kind") + SEEN
 BINARY = ("reject", "pixel")
 DITHER_CUT = 0.0562     # § 14at's operating point, 0.761 [0.678, 0.838]
 JOBS = 16
-
-
-def device():
-    import torch
-    return os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def load(db, extra=None, replace=False, only=None):
@@ -173,7 +167,7 @@ def exclude(d, test, dup=search.DUP):
     their shape and variant families, and anything at cosine >= dup to one."""
     import torch
     out = np.isin(d["shape"], d["shape"][test]) | np.isin(d["variant"], d["variant"][test])
-    dev = device()
+    dev = util.device()
     V = torch.as_tensor(d["V"], device=dev)
     near = torch.zeros(len(V), dtype=torch.bool, device=dev)
     for k in range(0, len(test), 2048):
@@ -269,7 +263,7 @@ def mlp(d, t, nets, solo=False, steps=2000, batch=256, hidden=512, seed=0):
     kernel launch each step, not fifteen."""
     import torch
     import torch.nn.functional as F
-    dev = device()
+    dev = util.device()
     torch.manual_seed(seed)
     Z = torch.as_tensor(d["Z"], device=dev)
     K, dim = len(nets), Z.shape[1]
@@ -361,7 +355,7 @@ def rate(d, n=100_000):
     t0 = time.time()
     m.predict_proba(F)
     got["lgbm (one booster)"] = n / (time.time() - t0)
-    dev = device()
+    dev = util.device()
     Z = torch.as_tensor(np.tile(d["Z"], (reps, 1))[:n], device=dev)
     W = torch.randn(Z.shape[1], 512, device=dev)
     H = torch.randn(512, 40, device=dev)

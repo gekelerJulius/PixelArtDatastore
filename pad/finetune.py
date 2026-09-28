@@ -32,11 +32,11 @@ stamped across every sprite in the pack, each describing a sheet of 58 things
 while the pair points at one of them. Uncapped they are the gradient.
 """
 import json
-import os
 import re
 
 import numpy as np
 
+from . import util
 from .db import STORE
 
 # Beat this fraction of 32 random images, or the pair is not supervision.
@@ -202,7 +202,7 @@ def score(db, rows, batch=512):
     pos = {v: n for n, v in enumerate(iid)}
     rows = [r for r in rows if r[0] in pos]
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = util.device()
     IV = torch.from_numpy(np.vstack(iv)).to(dev, torch.float16)
     TV = torch.from_numpy(tv).to(dev, torch.float16)
     ids = np.array([i for i, _, _ in rows], np.int64)
@@ -484,6 +484,39 @@ def validate(model, proc, tok, val, batch=32):
     return cap, tag
 
 
+
+def _trainable(model, lr, steps):
+    """(optimiser, schedule, steps) for a PEFT-wrapped model, checkpointing on.
+
+    Call it after the PEFT wrap: enabled before it, checkpointing covers the
+    base modules the LoRA layers are not inside. Non-reentrant, because the
+    reentrant implementation skips a segment whose inputs do not require grad -
+    which is every segment here, since only the adapters train. Either mistake
+    gives back no memory at all, and batch 24 then OOMs on a 12GB card with
+    78 MiB left to allocate. And `.train()`: from_pretrained hands back a model
+    in eval mode, and transformers guards every checkpointed block with `if
+    self.gradient_checkpointing and self.training` - the flag is set on all 54
+    encoder layers, reports enabled, and is skipped on every forward: batch 8
+    peaked at 9.66 GiB instead of 2.92.
+    """
+    import torch
+    model.gradient_checkpointing_enable(
+        gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.train()
+    model.print_trainable_parameters()
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+    return opt, torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps or 1), steps
+
+
+def _epoch(rows, batch, ep):
+    """One epoch of full batches of `rows`, shuffled. Seeded by epoch, not a
+    constant: one rng(0) per epoch replays the same order every time, which for
+    a contrastive loss also means the same negatives in the same batches."""
+    order = np.random.default_rng(ep).permutation(len(rows))
+    return ([rows[i] for i in order[i:i + batch]]
+            for i in range(0, len(rows) - batch + 1, batch))
+
+
 def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
           freeze_image=False, val_every=VAL_EVERY, patience=4):
     """LoRA on both towers with SigLIP's own sigmoid loss. Yields progress.
@@ -527,24 +560,7 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
         # ("sprite sheet", "tileset", "16x16" mean nothing to a model trained
         # on alt-text).
         target_modules=targets))
-    # After the PEFT wrap and non-reentrant, both load-bearing: enabled before
-    # it, checkpointing covers the base modules the LoRA layers are not inside,
-    # and the reentrant implementation skips a segment whose inputs do not
-    # require grad - which is every segment here, since only the adapters
-    # train. Either mistake gives back no memory at all, and batch 24 then OOMs
-    # on a 12GB card with 78 MiB left to allocate.
-    model.gradient_checkpointing_enable(
-        gradient_checkpointing_kwargs={"use_reentrant": False})
-    # from_pretrained hands back a model in eval mode, and transformers guards
-    # every checkpointed block with `if self.gradient_checkpointing and
-    # self.training`. Without this the flag is set on all 54 encoder layers,
-    # reports enabled, and is skipped on every forward: batch 8 peaked at
-    # 9.66 GiB instead of 2.92 and batch 24 OOMed on a 12 GB card.
-    model.train()
-    model.print_trainable_parameters()
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
-    steps = epochs * (len(rows) // batch)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps or 1)
+    opt, sched, steps = _trainable(model, lr, epochs * (len(rows) // batch))
 
     def prep(chunk):
         # a file that will not decode loses itself, not the batch - the same
@@ -575,13 +591,7 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
             json.dumps({"step": step, "tag_auc": tag}))
 
     for ep in range(epochs):
-        # seeded by epoch, not a constant: one rng(0) per epoch replays the
-        # same order every time, which for a contrastive loss also means the
-        # same negatives in the same batches.
-        order = np.random.default_rng(ep).permutation(len(rows))
-        chunks = ([rows[i] for i in order[i:i + batch]]
-                  for i in range(0, len(rows) - batch + 1, batch))
-        for got in tmap(prep, chunks, workers):
+        for got in tmap(prep, _epoch(rows, batch, ep), workers):
             if got is None:
                 continue
             px, ids = got
@@ -681,7 +691,7 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     # PAD_DEVICE, so a shape bug is found on the E-cores while the pipeline
     # still holds the card, not in the middle of the window booked to measure
     # this. `--val-every 0` for that run: validate() and margin() are cuda-only.
-    dev = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    dev = util.device()
     dtype = torch.bfloat16 if dev == "cuda" else torch.float32
     model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
     proc = AutoProcessor.from_pretrained(base)
@@ -698,19 +708,12 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     model = get_peft_model(model, LoraConfig(
         r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
         target_modules=r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
-    # Both load-bearing, and for the reasons spelled out in train(): after the
-    # PEFT wrap, non-reentrant, and .train() before the first forward. It stays
-    # on for CPU too: turning it off to make a smoke run finish took the
+    # After the PEFT wrap, for `_trainable`'s reasons. Checkpointing stays on
+    # for CPU too: turning it off to make a smoke run finish took the
     # E-core run from a 15-minute timeout to 14.5GB of activations and a kill,
     # because 27 layers x 729 tokens x batch 8 in float32 is what it was buying
     # back. A CPU smoke uses `--batch 2`, not a different memory policy.
-    model.gradient_checkpointing_enable(
-        gradient_checkpointing_kwargs={"use_reentrant": False})
-    model.train()
-    model.print_trainable_parameters()
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
-    steps = epochs * (len(rows) // batch)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps or 1)
+    opt, sched, steps = _trainable(model, lr, epochs * (len(rows) // batch))
 
     def prep(chunk):
         # A pair loses itself, not the batch, and it loses *both* halves: a
@@ -740,10 +743,7 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
         return F.normalize(f.float(), dim=-1)
 
     for ep in range(epochs):
-        order = np.random.default_rng(ep).permutation(len(rows))
-        chunks = ([rows[i] for i in order[i:i + batch]]
-                  for i in range(0, len(rows) - batch + 1, batch))
-        for got in tmap(prep, chunks, workers):
+        for got in tmap(prep, _epoch(rows, batch, ep), workers):
             if got is None:
                 continue
             ids, px = got

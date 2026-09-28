@@ -13,7 +13,6 @@ import pytest
 from PIL import Image
 
 from pad import variants
-from pad.db import connect
 
 PAL = np.array([[20, 30, 40, 255], [200, 10, 10, 255],
                 [10, 200, 10, 255], [0, 0, 0, 0]], np.uint8)

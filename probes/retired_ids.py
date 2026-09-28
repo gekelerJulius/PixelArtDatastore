@@ -12,6 +12,9 @@ merge off by one row would pair paths with ids that belong to live images, and
 constantly. Zero collisions over a million matches is the check.
 
     PYTHONPATH=. .venv/bin/python -m probes.retired_ids
+
+`pad/etl.py` was deleted after the load, so this runs against the tree it was
+measured in: `git worktree add /tmp/etl daefd0c`.
 """
 from pad import etl
 

@@ -4,7 +4,6 @@ from _store import NOW, add, scratch, vec_table
 import numpy as np
 
 from pad import notpix
-from pad.db import connect
 
 
 def test_scores_stores_and_resumes(monkeypatch):

@@ -15,15 +15,13 @@ from _store import add, scratch, vec_table
 import io
 import json
 import os
-import sqlite3
 
 import numpy as np
 from PIL import Image
 
-from pad import db as _db
 from pad import groups, ingest
 from pad.features import _as_uint32
-from pad.groups import SUSPECT, detect_sheet, record_grid
+from pad.groups import SUSPECT, detect_sheet
 
 
 def sheet(rows, cols, pitch, jitter=(0, 2, -2, 1)):

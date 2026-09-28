@@ -12,8 +12,8 @@ import threading
 import numpy as np
 import torch
 
-from . import dupes, ingest
-from .db import STORE
+from . import dupes, ingest, util
+from .db import STORE, utcnow
 from .util import tmap
 
 # name -> (repo, dim). The key is also the vector table's suffix, so adding a
@@ -49,7 +49,7 @@ TEXT_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 # PAD_DEVICE=cpu runs a bench on the E-cores while the card is busy: the
 # llama-swap models are taskset to the 8 P-cores, so cores 8-19 are free and
 # a challenger can be scored without stopping the pipeline for it.
-DEVICE = os.environ.get("PAD_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = util.device(fallback=False)
 _loaded = {}
 
 
@@ -337,7 +337,7 @@ def store(db, table, ids, vecs, replace=False):
     """
     from pgvector import HalfVector
 
-    rows = [(int(i), HalfVector(v.astype(np.float16)), _now())
+    rows = [(int(i), HalfVector(v.astype(np.float16)), utcnow())
             for i, v in zip(ids, vecs)]
     db.executemany(
         f"INSERT INTO {table} (image_id, v, at) VALUES (?, ?, ?)"
@@ -392,9 +392,6 @@ def _store_here(dsn, table, ids, vecs):
                 raise
 
 
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)
 
 
 def table_of(model_name):

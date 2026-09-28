@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from math import gcd
+from pathlib import Path
 
 import imagehash
 import numpy as np
@@ -144,7 +145,7 @@ def extract(path, data=None) -> dict:
     """`data` lets a caller that already holds the bytes skip the read - the
     scraper has just downloaded them, and re-reading the file it wrote was the
     smaller half of why this ran on its main thread."""
-    data = open(path, "rb").read() if data is None else data
+    data = Path(path).read_bytes() if data is None else data
     # decode from the bytes already in hand: opening the path again read every
     # file twice, and ingest is the one stage that touches every scraped file
     with Image.open(io.BytesIO(data)) as im:
@@ -184,7 +185,7 @@ def extract(path, data=None) -> dict:
         "format": fmt or "",
         "bytes": len(data),
         "n_frames": n_frames,
-        # imagehash gives unsigned 64-bit; shift into sqlite's signed INTEGER range
+        # imagehash gives unsigned 64-bit; shift into a signed bigint's range
         "phash": int(str(ph), 16) - (1 << 63),
         "dhash": int(str(dh), 16) - (1 << 63),
     }

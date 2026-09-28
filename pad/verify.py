@@ -16,7 +16,7 @@ stream's prior - that is what the verdicts `/label?q=tags` collects are for.
 """
 import json
 import os
-import re
+from pathlib import Path
 
 import numpy as np
 
@@ -213,7 +213,7 @@ def neighbour(db, rows, k=None, device=None):
     describes it (neighbors.py opens on the case), so the neighbours' own
     wd-tagger rows are an opinion about this image that nothing here has asked
     for. Model-free and no card - the vectors are already stored, and
-    `neighbors.matrix` runs the matmul wherever PAD_DEVICE points.
+    `neighbors.topk` runs the matmul wherever PAD_DEVICE points.
 
     A plain fraction of the k neighbours, not weighted by cosine: `freq` is
     already the ensemble's control for a tag nobody carries, and a weight would
@@ -272,7 +272,7 @@ def replay(db, rows, probe, field="presence"):
     probe never saw comes back NaN, which auc() drops.
     """
     p = os.path.join(os.path.dirname(__file__), "..", "probes", probe)
-    by = {(x["id"], x["true"]): x for x in json.load(open(p))["rows"]}
+    by = {(x["id"], x["true"]): x for x in json.loads(Path(p).read_text())["rows"]}
     def score(i, w, f):
         x = by.get((i, w))
         return (float("nan"), float("nan")) if not x or x["false"] != f else \

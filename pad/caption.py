@@ -8,6 +8,7 @@ import base64
 import collections
 import contextlib
 import io
+import itertools
 import json
 import os
 import time
@@ -17,9 +18,10 @@ import numpy as np
 import torch
 from PIL import Image
 
-from . import dupes, ingest
-from .db import commit_retry
-from .util import tmap, urlopen_retry
+from . import dupes, ingest, pg, util
+from .attrs import LLM, PARALLEL, ask
+from .db import commit_retry, utcnow
+from .util import tmap
 
 # Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
 # and florence() below sends <MORE_DETAILED_CAPTION> instead, so the captioner
@@ -122,12 +124,10 @@ def prompt_for(row):
         return f"{lay[1]} {bg}{opening}. {FRAMES[lay[0]]}"
     return f"{bg}{opening}. {ask}"
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
-# llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
-PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
 COMMIT_EVERY = 10.0     # seconds of captioning a crash may cost
 MIN_PX = 384          # VLM vision encoders see mush below this
 MAX_PX = 2048         # ...and nothing above this survives the 384px resize
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = util.device(fallback=False)
 _loaded = {}
 
 
@@ -156,17 +156,6 @@ def prepare(path):
         return None
     k = max(1, -(-MIN_PX // max(im.size)))  # ceil
     return im.resize((im.width * k, im.height * k), Image.NEAREST) if k > 1 else im
-
-
-def _chunks(it, n):
-    chunk = []
-    for x in it:
-        chunk.append(x)
-        if len(chunk) == n:
-            yield chunk
-            chunk = []
-    if chunk:
-        yield chunk
 
 
 def _load(name, loader):
@@ -201,33 +190,28 @@ def _ollama(images, model, prompt, host):
     for im in images:
         buf = io.BytesIO()
         im.save(buf, format="PNG")
-        body = json.dumps({
+        yield _post(host, "/api/generate", {
             "model": model, "prompt": prompt, "stream": False,
             "images": [base64.b64encode(buf.getvalue()).decode()],
-        }).encode()
-        req = urllib.request.Request(f"{host}/api/generate", body,
-                                     {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            yield json.loads(r.read())["response"].strip()
+        })["response"].strip()
 
 
-def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
-              host="http://127.0.0.1:8090/v1", max_new=160, workers=None):
+def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, workers=None):
     """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
 
     Same weights as the ollama backend above and 25x its rate: 0.4s an image
     against ~10s, because llama-swap keeps the model resident with the vision
     tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
     the ollama path at Q4_K_M and is not evidence about this one.
-    `enable_thinking` off, or Qwen spends the whole budget thinking and returns
-    an empty string with no error - which looks exactly like a working run.
+    `ask` turns thinking off, or Qwen spends the whole budget thinking and
+    returns an empty string with no error - which looks exactly like a working run.
 
     Six requests in flight, not one: measured on 32 pxart images, 46.3 img/min
     at 1, 70.3 at 2, 105.6 at 4 - 2.3x, and it turns the pxart slice from ~1.9h
     into ~50m and reddit:PixelArt from ~108h into ~40h. The ceiling is
     llama-swap's `concurrencyLimit` on this model, which 429s the surplus in
     5ms rather than queueing it, so this constant and that number move together
-    and neither may lead. It is the same constant as `attrs.PARALLEL` now, and
+    and neither may lead. It *is* `attrs.PARALLEL`, and
     for a reason: both stages talk to one resident model, which is what stops
     the pipeline swapping the card's contents every time it alternates lanes.
 
@@ -259,18 +243,10 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
             im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
         buf = io.BytesIO()
         im.save(buf, format="PNG")
-        body = json.dumps({
-            "model": model, "max_tokens": max_new, "temperature": 0,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": p},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,"
-                 + base64.b64encode(buf.getvalue()).decode()}}]}],
-        }).encode()
-        req = urllib.request.Request(f"{host}/chat/completions", body,
-                                     {"Content-Type": "application/json"})
-        resp = urlopen_retry(req)
-        return json.loads(resp)["choices"][0]["message"]["content"].strip()
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        return ask([{"type": "text", "text": p},
+                    {"type": "image_url", "image_url": {"url": url}}],
+                   model, host, schema=None, max_tokens=max_new).strip()
 
     # `workers` is not a tuning knob: it is the server's slot count, and a
     # client that leads it gets 429s in 5ms. It is an argument only because a
@@ -430,7 +406,7 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32,
         # every pipeline chunk, forever. Pad it up and drop the extras below.
         return x, len(chunk)
 
-    for x, n in tmap(prep, _chunks(images, batch), workers=3):
+    for x, n in tmap(prep, map(list, itertools.batched(images, batch)), workers=3):
         if len(x) < batch:
             x = torch.cat([x, x[-1:].expand(batch - len(x), -1, -1, -1)])
         with torch.inference_mode():
@@ -535,7 +511,7 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
         return chunk, proc(text=[task] * len(chunk), images=chunk,
                            return_tensors="pt", padding=True)
 
-    for chunk, b in tmap(prep, _chunks(images, batch), workers=2):
+    for chunk, b in tmap(prep, map(list, itertools.batched(images, batch)), workers=2):
         b = b.to(DEVICE, torch.float16)
         with torch.inference_mode():
             # greedy, not beams: 3x the speed and the captions are
@@ -684,12 +660,8 @@ def _at(epoch):
 
 def _write(db, backend, buf):
     """One batch of captions, with the stamps they imply."""
-    now = _at(time.time())
-    db.executemany(
-        "INSERT INTO captions (image_id, model, text, created_at)"
-        " VALUES (?,?,?,?) ON CONFLICT (image_id, model) DO UPDATE"
-        " SET text = EXCLUDED.text, created_at = EXCLUDED.created_at",
-        [(i, backend, t, now) for i, t in buf])
+    now = utcnow()
+    db.executemany(pg.CAPTION, [(i, backend, t, now) for i, t in buf])
     # the stage stamp, and `aligned_at` off: a new caption is a new source for
     # `align` to score (see align.UNSCORED). Both in this transaction.
     if col := STAMP.get(backend):

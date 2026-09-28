@@ -8,14 +8,12 @@ it is not allowed to contradict.
 import contextlib
 import json
 import os
-import time
 import urllib.request
 
 from . import dupes, util, variants
 from .align import GATE
+from .db import utcnow
 
-PERSPECTIVES = ["side view", "top-down", "isometric", "front-facing", "three-quarter",
-                "back view", "flat/no perspective", "unclear"]
 # The coarse class the curriculum in docs/generation.md turns on. `style` stays
 # free text next to it: "8-bit RPG sprite" is the useful description and this is
 # the handle you can GROUP BY. Its whole point is being allowed to say the image
@@ -34,14 +32,6 @@ MEDIA = ["pixel art", "digital painting", "vector or flat illustration",
 # pixel art (mixed pixel sizes, a stray gradient) is a quality question for the
 # suspects deck, not a different medium. The hard cases are the ones that came
 # up while labelling; add to them rather than deciding the same one twice.
-MEDIA_RULES = [
-    "Taken with a camera? photograph - even when it shows pixel art.",
-    "A deliberate pixel grid you could redraw cell by cell? pixel art - even "
-    "inside a screenshot, scaled up, or JPEG-damaged.",
-    "A capture of a program or game? screenshot when a scene or viewport fills "
-    "it, user interface or text when menus, panels, code or text do.",
-    "Otherwise: the technique that covers most of the frame.",
-]
 MEDIA_MEANS = {
     "pixel art": ("a visible, deliberate grid of hand-placed pixels",
                   "sprites, tilesets, pixel fonts, a pixel-art game's screenshot, "
@@ -75,18 +65,6 @@ MEDIA_MEANS = {
     "unclear": ("the medium cannot be told",
                 "too small or cropped to judge, a collage with no dominant part"),
 }
-# Every list below ends in an escape hatch on purpose. Constrained decoding
-# makes the model return one of these values whatever it thinks, so without a
-# way to say "none" it must pick a real one: a sword sprite on a black
-# background has no time of day and no terrain, and forcing a choice there is
-# the same invention the ensemble is already being fixed for.
-TIMES = ["day", "night", "dawn or dusk", "indoor or artificial light",
-         "unclear", "not applicable"]
-SETTINGS = ["forest", "grassland", "desert", "snow or ice", "mountains",
-            "cave or dungeon", "beach or coast", "underwater", "swamp",
-            "volcanic", "city or town", "building interior", "sky or space",
-            "no setting - isolated subject", "unclear"]
-
 CAPTION_SCHEMA = {
     "type": "object",
     "properties": {"caption": {"type": "string"}},
@@ -393,6 +371,9 @@ def unload(host=LLM):
 
 
 def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
+    """One chat completion. `prompt` is a string, or a list of OpenAI content
+    parts when an image rides along (`caption.llamaswap`). With a `schema` the
+    answer is constrained to it and comes back parsed."""
     body = json.dumps({
         "model": model, "messages": [{"role": "user", "content": prompt}],
         "temperature": 0, "max_tokens": max_tokens,
@@ -542,7 +523,7 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
         # trusts above every model and it arrives three stages after align
         # first looked (see align.UNSCORED).
         db.executemany("UPDATE images SET focus_at=?, aligned_at=NULL WHERE id=?",
-                       [(_now(), id_) for id_ in ids])
+                       [(utcnow(), id_) for id_ in ids])
         db.commit()
         for id_ in ids:
             yield id_, out, None
@@ -687,12 +668,8 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
             if err is not None:
                 yield row["id"], None, err
                 continue
-            now = _now()
-            db.execute("INSERT INTO captions (image_id, model, text, created_at)"
-                       " VALUES (?,'merged',?,?) ON CONFLICT (image_id, model)"
-                       " DO UPDATE SET text=EXCLUDED.text,"
-                       " created_at=EXCLUDED.created_at",
-                       (row["id"], a["caption"], now))
+            now = utcnow()
+            db.execute(pg.CAPTION, (row["id"], "merged", a["caption"], now))
             # the old text vector was built from the raw captions just replaced
             db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
             db.execute("UPDATE images SET attrs_at=?, text_at=NULL,"
@@ -706,8 +683,3 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
         # A standalone `pad attrs` still has to hand the card back.
         if unload_after:
             unload()
-
-
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)

@@ -3,16 +3,13 @@
 from _store import scratch
 import io
 import json
-import tempfile
 import time
 import urllib.parse
-from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from pad import scrape
-from pad.db import connect
 
 
 def png():
@@ -205,7 +202,7 @@ def test_reddit_dump(tmp):
 def test_parallel_harvest(tmp):
     """workers>1 must keep order, keep per-host politeness, and survive errors."""
     import threading
-    from pad import db, ingest, scrape
+    from pad import scrape
 
     hits, lock = [], threading.Lock()
 

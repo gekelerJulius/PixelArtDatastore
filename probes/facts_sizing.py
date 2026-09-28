@@ -15,7 +15,6 @@ The number it exists to produce is bytes and minutes per corpus, and whether a
 tall read still takes an index. A migration is DDL and an exclusive lock over
 1.18M rows; § 13c is what skipping the plan check costs.
 """
-import json
 import os
 import sqlite3
 import sys

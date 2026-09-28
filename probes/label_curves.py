@@ -51,11 +51,10 @@ def propose(t, n, ns, s, sd):
 def pref():
     from sklearn.metrics import f1_score
     from sklearn.model_selection import GroupKFold
-    from probes import pref_curve
-    X, y, g, _ = pref_curve.data(dbmod.connect())
+    from pad import pref as prefmod
+    X, y, g, _ = prefmod.data(dbmod.connect())
     t = y.astype(int)
-    cnt = np.bincount(t, minlength=6)
-    w = 1.0 / cnt[t]
+    w = prefmod.weights(y)
     rng = np.random.default_rng(0)
     scores = {f: [] for f in FRACS}
     for seed in mt.SEEDS:
@@ -63,7 +62,7 @@ def pref():
             pred = np.zeros(len(y))
             for tr, te in GroupKFold(5, shuffle=True, random_state=seed).split(X, y, g):
                 tr = tr if f == 1.0 else rng.choice(tr, int(f * len(tr)), replace=False)
-                m = pref_curve.model("ridge").fit(X[tr], y[tr], ridgecv__sample_weight=w[tr])
+                m = prefmod.model().fit(X[tr], y[tr], ridgecv__sample_weight=w[tr])
                 pred[te] = np.clip(m.predict(X[te]), 1, 5)
             scores[f].append(f1_score(t, np.rint(pred).astype(int), labels=[1, 2, 3, 4, 5],
                                       average="macro", zero_division=0))

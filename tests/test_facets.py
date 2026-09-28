@@ -2,9 +2,7 @@
 
 from _store import NOW, URL, add, scratch
 import contextlib
-import sqlite3
 
-import pytest
 
 from pad import facets
 
@@ -114,7 +112,6 @@ def test_probe_abstains_below_the_operating_point():
     a threshold read off 89 labelled images wrote a different set (§ 14ai).
     """
     import numpy as np
-    from pad import facets
 
     conf = np.random.default_rng(0).beta(5, 2, 10_000)
     for cov in (0.25, 0.5, 0.6, 1.0):

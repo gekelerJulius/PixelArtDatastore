@@ -13,6 +13,7 @@ everything through gluetun/mullvad when an IP gets rate limited.
 See docs/sources.md for what each source covers and its licence situation.
 """
 import contextlib
+import datetime
 import hashlib
 import html.parser
 import io
@@ -33,6 +34,7 @@ import httpx
 from PIL import Image
 
 from . import db, features, ingest
+from .db import utcnow
 from .util import tmap
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -397,7 +399,7 @@ def retry(db):
         "SELECT source, url, item FROM seen WHERE image_id IS NULL AND err IS NOT NULL"
         " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ?"
         " ORDER BY source",
-        (list(PERMANENT), RETRY_TRIES, _at(time.time() - RETRY_AFTER))).fetchall()
+        (list(PERMANENT), RETRY_TRIES, utcnow() - datetime.timedelta(seconds=RETRY_AFTER))).fetchall()
     print(f"retry: {len(rows)} urls", flush=True)
     for source, group in itertools.groupby(rows, key=lambda r: r[0]):
         items = []
@@ -479,7 +481,7 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                    " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (md5(url)) DO UPDATE SET"
                    " image_id = coalesce(EXCLUDED.image_id, seen.image_id), at = EXCLUDED.at,"
                    " err = EXCLUDED.err, item = EXCLUDED.item, tries = coalesce(seen.tries, 1) + ?",
-                   (url, source, id_, _at(time.time()), err and _kind(err), item, 1))
+                   (url, source, id_, utcnow(), err and _kind(err), item, 1))
         db.commit()   # short transactions: the pipeline writes to this db too
         n += 1
         yield url, id_, err
@@ -604,8 +606,6 @@ class _Posts(html.parser.HTMLParser):
 # checked per record too, so an explicit --sub godot yields nothing either.
 SKIP_SUBS = {"godot"}
 
-REDDIT_SUBS = ("PixelArt", "pixelart", "PixelArtTutorials", "spriteart",
-               "PixelDailies", "Aseprite", "gamedevscreens", "IndieDev")
 REDDIT_SORTS = ("new", "top", "hot")
 
 
@@ -913,7 +913,7 @@ def _walk(db, key, source):
     if db:
         db.execute("INSERT INTO seen (url, source, image_id, at) VALUES (?, ?, NULL, ?)"
                    " ON CONFLICT (md5(url)) DO UPDATE SET source = EXCLUDED.source,"
-                   " at = EXCLUDED.at", (key, source, _at(time.time())))
+                   " at = EXCLUDED.at", (key, source, utcnow()))
         db.commit()
 
 
@@ -1229,9 +1229,3 @@ def spriters(db=None):
                 except Exception:
                     continue
                 _walk(db, page, "spriters:page")
-
-
-def _at(epoch):
-    """A `seen.at` value. The column is timestamptz; the scraper thinks in epochs."""
-    import datetime
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC)

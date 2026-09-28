@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dupes, pg
-from .db import commit_retry
+from .db import commit_retry, utcnow
 
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN = ROOT / ".gate_combined_v4.pkl"
@@ -155,7 +155,7 @@ def run(db, limit=None, chunk=20_000):
         # the whole of `score`'s 862 rows/s on 20k arrivals (2026-09-23)
         got = suspects.fetch(db, ids[k:k + chunk])
         part = [i for i in ids[k:k + chunk] if i in got]
-        now = datetime.datetime.now(datetime.UTC)
+        now = utcnow()
         if part:
             p = predict(db, part, np.stack([got[i] for i in part]).astype(np.float32))
             # one statement: the 20k-row executemany was 26s of a 39s chunk

@@ -13,7 +13,6 @@ def _at(t):
     """Epoch seconds as the timestamptz the columns hold now."""
     return datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
 from pad import medium
-from pad.db import connect
 
 
 def test_gated_before_excludes_later_arrivals_and_rescores(tmp_path):

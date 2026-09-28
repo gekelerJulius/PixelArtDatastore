@@ -141,7 +141,7 @@ def report(name, y, pr, P, Q):
         print(f"  {tag:<12} 6-way MAE {np.abs(a5 - t).mean():.3f}  macro F1 {f6.mean():.3f}"
               f" (1-5 only {f6[:5].mean():.3f})  "
               + "  ".join(f"{c}:{x:.3f}" for c, x in zip(LAB, f6)))
-        print(f"       argmax     " + " ".join(f"{x:.3f}" for x in prior(a))
+        print("       argmax     " + " ".join(f"{x:.3f}" for x in prior(a))
               + "   mean posterior " + " ".join(f"{x:.3f}" for x in R.mean(0)))
 
 

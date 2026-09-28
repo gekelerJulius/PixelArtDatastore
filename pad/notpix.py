@@ -21,7 +21,8 @@ scale, and its prompt lists are the medium head's first 24 features.
 """
 import numpy as np
 
-from . import dupes, embed
+from . import dupes, embed, util
+from .db import utcnow
 
 # The highest score reached by an image that is certainly pixel art: the whole
 # ground-truth slice (19,969 pixelgpt sprites) spans -0.092 to +0.049, against a
@@ -141,7 +142,6 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
     Nothing is retired here. `/label?q=rejectlike` walks it closest first and
     a person says keep or reject, exactly as entry 13 settled it for `notpix`.
     """
-    import time
 
     import torch
 
@@ -171,8 +171,7 @@ def like_rejects(db, reason="manual_review", top=5000, model_name="siglip2",
         near[i:i + chunk] = m.indices.cpu().numpy()
         yield min(i + chunk, len(ids)), len(ids)
     keep = np.argsort(-best)[:top]
-    import datetime
-    now = datetime.datetime.now(datetime.UTC)
+    now = utcnow()
     from . import pg
 
     db.execute("DELETE FROM image_facts WHERE attr = ?", (REJECT_ATTR,))
@@ -192,8 +191,6 @@ def reject_precision(db, ks=(25, 50, 100)):
     answered` inside the top k - a k nobody has finished is a partial read,
     which is why `answered` rides along instead of being assumed to be k.
     """
-    from scipy.stats import binomtest
-
     got = [r[0] for r in db.execute(
         "SELECT v.ok FROM image_facts p LEFT JOIN verdicts v"
         " ON v.image_id = p.image_id AND v.model = ?"
@@ -201,6 +198,4 @@ def reject_precision(db, ks=(25, 50, 100)):
     for k in ks:
         top = [ok for ok in got[:k] if ok is not None]
         n, neg = len(top), top.count(0)
-        lo, hi = binomtest(neg, n).proportion_ci() if n else (None, None)
-        yield k, n, neg, (None if lo is None else float(lo)), (
-            None if hi is None else float(hi))
+        yield k, n, neg, *util.ci(neg, n)

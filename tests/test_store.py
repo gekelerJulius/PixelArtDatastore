@@ -8,8 +8,6 @@ import numpy as np
 from PIL import Image
 
 from pad import dupes, ingest
-from pad import db
-from pad.db import connect
 
 
 def make(tmp, name, arr):

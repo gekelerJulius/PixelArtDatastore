@@ -16,6 +16,7 @@ import urllib.parse
 from . import db as dbmod
 from . import answers, facets, pg
 from . import variants
+from .db import utcnow
 
 from .browse_util import HIDDEN, e, q, shell, writer
 
@@ -125,7 +126,7 @@ SLICE = 200000
 # `<image id><tab><attribute>` per line, in the order they are to be asked.
 # `#` starts a comment. Set PAD_WORKLIST to point somewhere else.
 WORKLIST = Path(os.environ.get("PAD_WORKLIST")
-                or dbmod.DB_PATH.parent / "worklist.tsv")
+                or dbmod.STORE / "worklist.tsv")
 
 
 @lru_cache(maxsize=4)
@@ -594,7 +595,7 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # only asking the other half of it. A day is long enough that a repeat
         # is a fresh look rather than the same card again.
         " SELECT id FROM cand ORDER BY warm, rn, id LIMIT ?",
-        (_now() - datetime.timedelta(days=1), QUEUE_N))]
+        (utcnow() - datetime.timedelta(days=1), QUEUE_N))]
 
 
 def mode_of(q):
@@ -1017,7 +1018,7 @@ def pref_save(id_, value, now, medium=None, deck="pref", reask=None):
 def label_save(d):
     """Write one card's answers through the log (and the typed subject, when
     there is one)."""
-    id_, now = int(d["id"]), _now()
+    id_, now = int(d["id"]), utcnow()
     kind = d.get("medium")
     # a re-ask saves as a fresh card of its deck does, flagged for the log
     reask = d.get("reask") if d.get("reask") in ("again", "mix") else None
@@ -1128,8 +1129,7 @@ def label_save(d):
                 reask, act=False)
         text = (d.get("text") or "").strip()
         if text:
-            db.execute("INSERT INTO captions(image_id, model, text, created_at)"
-                       " VALUES (?, 'gt-human', ?, ?)", (id_, text, now))
+            db.execute(pg.CAPTION, (id_, "gt-human", text, now))
         db.commit()
         # the same predicate label_queue() selects on, asked of one row
         done = db.execute(
@@ -1544,6 +1544,3 @@ const UNTIL = {json.dumps(until)};
 </script><script src="/static/label.js"></script>"""
     args = {"q": [mode]} | ({"focus": [live], "until": [until]} if live else {})
     return shell("pad label", here, body, args, cls="label")
-
-def _now():
-    return datetime.datetime.now(datetime.UTC)
