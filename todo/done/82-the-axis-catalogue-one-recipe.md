@@ -52,3 +52,10 @@ conditioning interface: content (entry 101; not a linear span, § 14fd), style (
 with the triplet deck as its eval, since no column measures it and author is a
 confounded proxy. The label-starved axes get their answers from entry 99's
 scheduler rather than waiting on a focus url.
+
+**2026-09-28 — done (§ 14ff).** Dither (rank 23), aa (25) and perspective (70,
+a rank rather than an axis) pass the two-sided test. bg (32) passes, but it
+sits 0.63 inside colour and costs the kind head -0.118. The horizontal flip
+fails: removing it costs recolour -0.026. 2x/3x NEAREST is near-invariant, so
+no scale axis is fitted. Style was left to entry 103. The bases are in
+`STORE/axes/v1.npz`, with their ranks in `v1.json`.
