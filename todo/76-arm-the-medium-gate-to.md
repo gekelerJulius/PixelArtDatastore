@@ -45,3 +45,14 @@ pixilart gate cards (`gate1:pixilart`, front of `/label?q=again`). **Left**:
 those 100 cards and the 200 `:random` ones. Then, if the standard moved, a
 restore pass over the fire's pixilart retirements; if the arrivals moved, a
 standing rule at 0.45. Nothing is armed until then.
+
+**2026-09-29, owner** - most of cohort two's cards were hard calls: digital
+drawings that are pixelated, sitting at the edge between borderline and pixel
+art. Only a few were clearly pixel art. **Losing those, or anything like them,
+to the gate is fine.** So cohort two's 29% pixilart "pixel art" overstates the
+loss the budget is meant to cap, which is clear pixel art. That reading favours
+arrivals over a drifting standard, and it keeps 0.5 acceptable in substance
+even though the share formally reads 0.0532. The `gate1:pixilart` re-ask deck
+is worth less now. The open question is whether `gate_loss` should count only
+clear pixel art. The card has no such answer, so that would take a fourth
+answer or reading "pixel art" on a gate card as clear only.
