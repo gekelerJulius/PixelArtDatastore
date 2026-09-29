@@ -16,6 +16,14 @@ colours. The seven known art images (§ 14et) are the positives.
 `--deal` is entry 97's yardstick: 200 of what the new rule still flags, after
 `pad snow --rescore`, uniform, onto `/label?q=readgate` as stratum
 `snow:still:<state>`. At most 1% of them may be art.
+
+    .venv/bin/python probes/snow_spare.py --read               # what the read said
+
+`--read` tallies the answered cards on the 1-5 scale and asks, per card,
+whether any non-noise region is compact - both sides of its bounding box at
+least COMPACT tiles, which a banner strip (2 tiles high) and a chain's dots
+(1x1) are not - the candidate `spared` extension for what the read found
+(§ 14fm).
 """
 import json
 import sys
@@ -29,6 +37,7 @@ from pad.util import imap  # noqa: E402
 ART = (487193, 541118, 8384957, 11371540, 11371623, 13238628, 12365137)
 OUT = "probes/snow_spare.npz"
 DEAL = (97, 200)   # seed, cards
+COMPACT = 3
 
 
 def region(g):
@@ -100,8 +109,35 @@ def deal(db, seed=DEAL[0], n=DEAL[1]):
     print(f"{added} cards dealt; answer them at /label?q=readgate")
 
 
+def read(db):
+    from collections import Counter
+    from PIL import Image
+    from scipy import ndimage
+    rows = db.execute(
+        "SELECT p.image_id, COALESCE(i.clean_path, i.path), i.state, i.reason,"
+        "  (SELECT a.value FROM answers a WHERE a.image_id = p.image_id AND a.deck = 'readgate'"
+        "   ORDER BY a.at DESC LIMIT 1)"
+        " FROM image_facts p JOIN images i ON i.id = p.image_id"
+        " WHERE p.attr = 'readgate:card' AND p.value LIKE '%snow:still%'").fetchall()
+    got = Counter()
+    for i, path, state, reason, v in rows:
+        with Image.open(path) as im:
+            noise, op, _ = snow.grid(im)
+        lab, _ = ndimage.label(op & ~noise)
+        compact = any(sl[0].stop - sl[0].start >= COMPACT and sl[1].stop - sl[1].start >= COMPACT
+                      for sl in ndimage.find_objects(lab))
+        v = "1" if v in ("notpix", None) else v
+        got[v, compact] += 1
+        if v != "1":
+            print(f"  {i} scored {v}, compact {compact}, now {state} {reason or ''}")
+    for v in sorted({k[0] for k in got}):
+        print(f"score {v}: {got[v, True] + got[v, False]} cards, {got[v, True]} with a compact region")
+
+
 if __name__ == "__main__":
     if "--deal" in sys.argv:
         deal(dbmod.connect())
+    elif "--read" in sys.argv:
+        read(dbmod.connect())
     else:
         main()

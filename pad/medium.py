@@ -137,7 +137,15 @@ def labels(db):
         got[i] = (int(ok), None)
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model LIKE '%:notpix'"):
         got[i] = (0, None)
+    # A re-ask on the 1-D card resolves "3d render" to "not pixel art", which
+    # agrees with it and drops the kind: the answer log still has the kind.
+    kinds = dict(db.execute(
+        "SELECT DISTINCT ON (a.image_id) a.image_id, a.value FROM answers a"
+        " JOIN images i ON i.id = a.image_id AND i.human_medium = ?"
+        " WHERE a.task = 'medium' AND a.value <> ALL(?) ORDER BY a.image_id, a.at DESC, a.id DESC",
+        (NOTPIX, [NOTPIX, PIXEL, BORDER, "unclear"])).fetchall())
     for i, k in db.execute("SELECT id, human_medium FROM images WHERE human_medium IS NOT NULL"):
+        k = kinds.get(i, k)
         # the raw nine-value answer stays the kind head's label; only the
         # binary half is folded, so the vocabulary change costs no training row
         if fold(k) == BORDER:
@@ -193,13 +201,15 @@ def _pix_head():
     return lgb.LGBMClassifier(**suspects.LGBM)
 
 
-def fit(db, report=True, soft=True):
+def fit(db, report=True, soft=False):
     """A frozen round as plain JSON: the booster as LightGBM text, the kind
     head as numbers, and the prompt vectors, so scoring never loads a tower.
 
     `soft` trains the pixel head on the answer log's weighted share where an
     image was asked more than once (owner, 2026-09-27); the kind head takes
-    the resolved answer. `probes/soft_medium.py` is the paired comparison."""
+    the resolved answer. Off by default: paired against hard labels it tied,
+    +0.0043 [-0.0082, +0.0161] log loss on 208 re-asked rows (§ 14fn,
+    `probes/soft_medium.py`)."""
     from . import embed
 
     lab = labels(db)

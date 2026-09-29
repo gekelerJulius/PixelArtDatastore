@@ -91,10 +91,10 @@ booked pass):
 
 # Runs without the card
 
-* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — built 2026-09-27: the answer log, 5% re-asks that act, soft labels. Left: 400 medium re-asks at `/label?q=again`, then `probes/soft_medium.py`
-* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — 200 `:random` cards can move the 1,788,820 verdict retroactively; then a second `:gate` cohort. Two sessions, no card
+* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). Left: keep dealing ranked re-asks until they converge
+* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). Left: 100 `gate1:pixilart` re-asks plus 200 `:random` cards, then restore or a standing rule at 0.45
 * [106. Canvas fill and backdrop: two decks, then a scene head on stored vectors](todo/106-canvas-fill-and-backdrop.md) — `/label?q=bg` (with `scene`) and `/label?q=fg` (ToonOut, 150 cards) are in the default deck; a pixel model cannot tell a painted sky from a fill (§ 14fg). Two sessions, then ~2h CPU
-* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — rule spares all 7 and 3.5% of other flags, 422 restored (§ 14fm); waits on the 200 `snow:still` cards on `/label?q=readgate`, then `pad snow --apply`
+* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — rule spares all 7 and 3.5% of other flags, 422 restored (§ 14fm); the read gives 0/200 scored 4-5 but 5 scored 2-3. **Owner's call**: `--apply` under the five-score rule, or a new rule
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days

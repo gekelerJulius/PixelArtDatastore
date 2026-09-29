@@ -64,6 +64,17 @@ NOT_BULK = ("image_id NOT IN (SELECT image_id FROM answers WHERE task = 'f:pref'
 OVERRIDE = {"medium": ("medium",)}
 
 
+def _fold(task):
+    """How `flips` compares a task's answers. The medium card went from nine
+    kinds to pixel / not / borderline on 2026-09-21, so "3d render" then "not
+    pixel art" is one answer given twice: compared raw, 225 of 264 re-asks read
+    as flips where 128 were (2026-09-29)."""
+    if task == "medium":
+        from .medium import fold
+        return fold
+    return lambda v: v
+
+
 def weights(n):
     """Answer i of n weighs 1 + (i-1)/(n-1): newest twice the oldest."""
     return [1.0] if n == 1 else [1 + i / (n - 1) for i in range(n)]
@@ -238,9 +249,10 @@ def flips(db):
             " GROUP BY task, image_id, other_id HAVING count(*) > 1"):
         g = got.setdefault(re.sub(r"^v:(tagc?):.*", r"v:\1:*", task), Counter())
         g["n"] += 1
-        if vals[-1] != vals[-2]:
+        a, b = map(_fold(task), vals[-2:])
+        if a != b:
             g["flip"] += 1
-            g[f"{vals[-2]}→{vals[-1]}"] += 1
+            g[f"{a}→{b}"] += 1
     out = []
     for t, g in sorted(got.items()):
         n, k = g.pop("n"), g.pop("flip", 0)
@@ -253,16 +265,20 @@ def band_flips(db, task):
     since their deal: the audit's yardstick is its flip rate against the
     uniform band's (entry 104.3). Cards dealt before bands were written carry
     the task's name as theirs."""
-    out = []
-    for band, n, k in db.execute(
-            "SELECT p.value, count(*), sum((v[array_length(v, 1)] <> v[array_length(v, 1) - 1])::int)"
-            "  FROM image_facts p JOIN LATERAL (SELECT array_agg(a.value ORDER BY a.at, a.id) v"
+    f = _fold(task)
+    got = {}
+    for band, v in db.execute(
+            "SELECT p.value, v FROM image_facts p JOIN LATERAL (SELECT array_agg(a.value ORDER BY a.at, a.id) v"
             "       FROM answers a WHERE a.image_id = p.image_id AND a.task = ?) a ON true"
             " WHERE p.attr = ? AND array_length(v, 1) > 1"
             "   AND EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-            "               AND a.task = ? AND a.at >= p.at)"
-            " GROUP BY 1 ORDER BY 1", (task, f"reask:{task}", task)):
-        out.append((band, int(n), int(k), *util.ci(k, n)))
+            "               AND a.task = ? AND a.at >= p.at)", (task, f"reask:{task}", task)):
+        g = got.setdefault(band, [0, 0])
+        g[0] += 1
+        g[1] += f(v[-1]) != f(v[-2])
+    out = []
+    for band, (n, k) in sorted(got.items()):
+        out.append((band, n, k, *util.ci(k, n)))
     return out
 
 

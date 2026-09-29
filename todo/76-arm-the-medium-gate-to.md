@@ -35,3 +35,13 @@ is the step after they are answered.
 **2026-09-27** - the 200 `:random` cards are the first of entry 99's
 `medium:random` target, so they arrive through the default queue rather than a
 url.
+
+**2026-09-29** - the second `:gate` cohort is answered and **fails at 0.5**
+(ub share 0.0532 > 0.05) and clears at 0.45 (0.0475), where cohort one read
+0.0233 (§ 14fo, `probes/gate_cohorts.py`). The gap is pixilart, at 6.2% pixel
+art in cohort one and 29.3% in cohort two. Either the arrivals differ or the
+owner's standard moved. Dealt to tell which: 100 blind re-asks of cohort one's
+pixilart gate cards (`gate1:pixilart`, front of `/label?q=again`). **Left**:
+those 100 cards and the 200 `:random` ones. Then, if the standard moved, a
+restore pass over the fire's pixilart retirements; if the arrivals moved, a
+standing rule at 0.45. Nothing is armed until then.

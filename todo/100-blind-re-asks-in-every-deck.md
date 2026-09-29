@@ -62,3 +62,14 @@
   keep->reject and 17 back; uniform alone 81/93.
 * **Time** - labelling: the medium re-asks, then `probes/soft_medium.py`
   (minutes of CPU) and keep or drop `soft=True` on its interval.
+
+**2026-09-29** - read (§ 14fn). Uniform medium flip rate, folded to the 1-D
+card: **3.7% [0.008, 0.103]** between pixel art and not, or 13/92 counting
+borderline. The ranked (cleanlab) band flipped **68/74**, and it has not
+thinned by rank 100. So the relabelling lever is real, but only where cleanlab
+points. The paired soft-label refit ties, at +0.0043 [-0.0082, +0.0161], so
+`medium.fit` defaults to `soft=False`. Fixed along the way: flips compared
+unfolded answers (225 read as 128), and a re-ask's "not pixel art" had
+overwritten 93 kind labels. **Left**: the 80 unanswered ranked cards, then
+`pad reask --deal medium --ranked 200` again until the ranked band's flip rate
+falls toward the uniform one.

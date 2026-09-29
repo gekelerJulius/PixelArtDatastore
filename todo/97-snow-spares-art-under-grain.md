@@ -26,3 +26,12 @@ spared, and 3.5% of the other flags are, well under 10% (§ 14fm). Left: read
 the 200 `snow:still` cards on `/label?q=readgate`. At <= 1 art, run `pad snow
 --apply` (75 live rows). Two or more art cards means the rule needs another
 look first.
+
+**2026-09-29, read** - 195 scored 1, 5 scored 2-3, and **0 scored 4-5** (ub
+1.8%) (§ 14fm, `snow_spare.py --read`). Against "<= 1 art" it fails. Against
+the owner's five-score rule for retiring rules it passes. The four live ones
+among the five were already restored by their answers. Sparing a compact
+region (both sides >= 3 tiles) would catch them, but it would also spare 15%
+of the 1s, over the 10% bar, so it is not adopted. **Owner's call**: `pad snow
+--apply` (75 live rows) under the five-score reading, or another look at the
+rule.

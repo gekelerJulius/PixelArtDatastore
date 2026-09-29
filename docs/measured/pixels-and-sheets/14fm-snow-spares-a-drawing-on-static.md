@@ -53,3 +53,15 @@ md5 order drew all 200 from the rejects, since the 75 live rows are 0.7% of
 the pool. The bar is at most 1% art: two art cards fail it. On 200 cards, zero
 art bounds the rate at 1.8% (Clopper-Pearson 95% upper bound), so the read can fail the rule
 but cannot certify it below 1%. That takes 370 art-free cards.
+
+**The read (2026-09-29, `probes/snow_spare.py --read`).** All 200 answered:
+195 scored 1, 3 scored 2 and 2 scored 3, and **none scored 4-5 (upper bound
+1.8%)**. Read as "art" = anything above a 1, **5/200 fails the bar**. Read
+under the owner's five-score acceptance for a retiring rule (retire most 1-2,
+some 3, almost no 4-5), it passes. Four of the five are live now, restored by
+their own answers; the fifth is a duplicate reject. Four of them have a
+*compact* non-noise region (both bbox sides >= 3 tiles) that `spared`'s 25%
+and 60% thresholds miss. Sparing on that as well would catch 4/4 of the live
+ones but also **30/195 (15%) of the 1s**, over the entry's 10% cost limit, so
+it is not adopted. `--apply` (75 live rows) waits on which reading of the
+bar the owner takes.
