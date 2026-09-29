@@ -70,3 +70,29 @@ live corpus. So `medium.fit` and `answers._quality` read
 They are also the one large source of *true* pixel art, 3,166 rows against the
 split deck's 54. That makes them the data for a true-vs-rest head, if one is
 ever wanted.
+
+**Borderline is a negative (owner, same day).** Given the offset above, the
+owner ruled that borderline is treated exactly as not pixel art: it is retired
+(as it already was) and it never trains as a positive. The value is kept only as
+a tag, "not completely unlike pixel art", for later use. So `SCORE[BORDER]` is 0,
+and `labels` makes a borderline answer a not-pixel-art row instead of dropping
+it. That turns 702 rows into negatives, for 17,976 labels (11,757 positive).
+The kind head keeps it out of its classes, as it does NOTPIX. The refit on
+`pixelness` with borderline at 1/3, which entry 100 had left to do, is dropped.
+
+**The taste model already ranks true pixel art.** On the 171 post-`TRUE_SINCE`
+medium answers that have a stored `pref_pred` (46 true), with none of them in
+its training set (`probes/true_pref.py`):
+
+| scorer | AUC, true vs rest |
+|---|---|
+| stored `pref_pred` | 0.8643 [0.7964, 0.9235] |
+| `pref.model` refit, ridge on 1-5 | 0.8313 [0.7567, 0.8981] |
+| balanced logistic, 4-5 vs 1-3 | 0.8647 [0.7974, 0.9237] |
+| logistic minus ridge | +0.0334 [-0.0038, +0.0723] |
+
+The median `pref_pred` is 3.24 for true pixel art and 2.21-2.51 for everything
+else. So a true-vs-rest head is mostly the taste model under another name. A
+head trained on that exact question gains at most 0.07 AUC, and 171 cards cannot
+separate that gain from zero. The split deck's 495 open cards give the larger
+test set that would.

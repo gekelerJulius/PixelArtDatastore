@@ -64,14 +64,17 @@ BORDER = "borderline"
 TRUE = "true pixel art"
 TRUE_SINCE = datetime.datetime(2026, 9, 29, 12, 45, tzinfo=datetime.timezone.utc)   # the button shipped
 VALUES = [TRUE, PIXEL, NOTPIX, BORDER]
-# The four answers are one axis of pixel-art-ness, evenly spaced (owner,
-# 2026-09-29), and everything else - the old kinds, `unclear` - sits at 0 as
-# `fold` reads it. A "pixel art" given before TRUE_SINCE is scored 2/3 like a
+# The answers are one axis of pixel-art-ness (owner, 2026-09-29), and
+# everything else - the old kinds, `unclear` - sits at 0 as `fold` reads it.
+# Borderline sits at 0 too: it was 1/3 until the split deck showed the owner
+# putting PvZ paintings and 3D renders there (§ 14fq), and the owner ruled it
+# the same as not pixel art for training - retired, never a positive, the
+# value kept only as a tag for later. A "pixel art" given before TRUE_SINCE is scored 2/3 like a
 # new one: that card had no stronger answer, and the owner's pixel art then
 # included a looser "raster game asset" (the third blind sample,
 # docs/measured/bookkeeping.md § 14fp). `pad reask --deal medium --split` asks
 # those again so the ones that are true pixel art can move up.
-SCORE = {TRUE: 1.0, PIXEL: 2 / 3, BORDER: 1 / 3}
+SCORE = {TRUE: 1.0, PIXEL: 2 / 3}
 # A 3-5 on the taste card is a medium answer too (owner, 2026-09-29): that card
 # has its own "not pixel art" key, so a score on it says the drawing is pixel
 # art, and a 4 or 5 says clearly so. A floor under the medium answers, never a
@@ -157,8 +160,8 @@ def labels(db, pref=True):
     Weakest first, each later source overriding: a suspects keep says pixel
     art only by default - `p` was one keystroke away - a 3-5 taste score says
     it outright but answers another question (`PREF`), and `human_medium`
-    names the kind outright. `fold` reads it one-dimensionally, and the
-    boundary band removes the image rather than voting: it is neither class.
+    names the kind outright. `fold` reads it one-dimensionally, and a
+    borderline answer is a not-pixel-art row (owner, 2026-09-29, `SCORE`).
     """
     got = {}
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ANY(?)"
@@ -181,22 +184,19 @@ def labels(db, pref=True):
         k = kinds.get(i, k)
         # the raw nine-value answer stays the kind head's label; only the
         # binary half is folded, so the vocabulary change costs no training row
-        if fold(k) == BORDER:
-            got.pop(i, None)
-        else:
-            got[i] = (int(fold(k) == PIXEL), k)
+        got[i] = (int(fold(k) == PIXEL), k)
     return got
 
 
 def soft_pixel(db):
     """{image_id: weighted share of 'pixel art' among its medium answers} from
     the answer log (entry 100), the newest answer weighing twice the oldest.
-    A boundary answer is left out of both sides, as `labels` leaves it out."""
+    A borderline answer counts against, as `labels` counts it."""
     from . import answers
     out = {}
     for i, sh in answers.soft(db, "medium").items():
         pix = sh.get(PIXEL, 0.0) + sh.get(TRUE, 0.0)
-        other = sum(w for k, w in sh.items() if fold(k) == NOTPIX)
+        other = sum(w for k, w in sh.items() if fold(k) != PIXEL)
         if pix + other:
             out[i] = pix / (pix + other)
     return out
@@ -287,8 +287,9 @@ def fit(db, report=True, soft=False):
     # NOTPIX and `unclear` are answers to the 1-D card, not kinds: they became
     # `human_medium` values on 2026-09-21 and MIN_KIND then let them in as two
     # catch-all classes, which cost the kind head 0.674 -> 0.467 balanced
-    # accuracy in one round (screenshot 43/140, vector 19/76).
-    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, "unclear"))
+    # accuracy in one round (screenshot 43/140, vector 19/76). BORDER is the
+    # same, since it became a negative row (`SCORE`).
+    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, BORDER, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
     sp = soft_pixel(db) if soft else {}
     Xs, ys, ws = soft_rows(X, y, np.array([sp.get(i, y[k]) for k, i in enumerate(ids)], float))

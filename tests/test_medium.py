@@ -27,11 +27,11 @@ def test_labels_take_the_strongest_answer():
         (4, "is_pixel_art", False),          # the old 'unclear' folds to not-pixel-art
         (5, "reject_suspect", False)])                                  # a reject says nothing
     # the nine-value answer stays the kind head's label; only the binary half
-    # is folded (medium.fold), and the new boundary value is what abstains
+    # is folded (medium.fold), and borderline is a negative like any other
     assert medium.labels(db) == {1: (1, None), 2: (0, None), 3: (0, "3d render"),
                                  4: (0, "unclear")}
     db.execute("UPDATE images SET human_medium = ? WHERE id = 4", (medium.BORDER,))
-    assert 4 not in medium.labels(db)
+    assert medium.labels(db)[4] == (0, medium.BORDER)
 
 
 def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatch):

@@ -93,3 +93,12 @@ puts PvZ paintings and 3D renders they once called pixel art, so borderline at
 at the gate). The head does not train on them: AUC -0.0010 [-0.0061, +0.0042],
 log loss +0.0146 (`probes/pref_medium.py`). **Left**: the other 495 split
 cards, then the refit.
+
+**2026-09-29, borderline ruled a negative** (owner, § 14fq). Borderline is
+treated exactly as not pixel art: it is retired and it trains as a 0
+(`SCORE[BORDER]` is 0, and `labels` keeps the row). It survives only as a tag.
+The refit on `pixelness` with borderline at 1/3 is dropped. A true-vs-rest head
+is mostly the taste model already: `pref_pred` ranks the new true answers at AUC
+0.864 [0.796, 0.924], and a dedicated 4-5 logistic adds +0.033 [-0.004, +0.072].
+**Left**: the 495 split cards, which give a test set big enough to decide
+whether that head is worth its own fit.
