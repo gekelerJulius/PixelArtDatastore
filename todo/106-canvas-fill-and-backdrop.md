@@ -19,3 +19,9 @@
   `bg.toonout` / `bg.subject`. No head, no corpus pass.
 * **Time** - ~2 labelling sessions for the decks; the head is ~2h CPU once
   labels exist; `pad bg --deal PER` deals more bg cards on CPU.
+
+**2026-09-30** - the card now asks scene *first*, as a property of the image:
+a sky, ground, sea or room that would be lost if it went transparent is
+`scene` whatever was struck, and right / wrong judge the strike only on the
+rest. So a `scene` on a `none` card still counts as the detector right when
+its accuracy is read.

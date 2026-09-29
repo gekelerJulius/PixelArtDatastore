@@ -128,3 +128,23 @@ precision 29/39 [0.579, 0.870] with recall 29/46; >= 3.25 is 22/28 [0.590,
 1,227,175 of the 1,229,303 live images at >= 3.0, and 827,903 of 828,904 at
 >= 3.25. The precision is conditional on the owner once having called the
 image pixel art, so the corpus's is for a uniform deck over the pick to say.
+
+**The deck answered (2026-09-30).** All 1,127 `reask:medium` cards, newest
+answer per image:
+
+| Band | n | true | pixel | borderline | not |
+|---|---|---|---|---|---|
+| split (old "pixel art") | 717 | 148 | 116 | 170 | 283 |
+| true_pick (uniform over `pref_pred >= 3.0`) | 100 | 51 | 19 | 16 | 14 |
+| ranked (cleanlab) | 105 | 6 | 7 | 34 | 58 |
+| uniform | 162 | 0 | 2 | 12 | 148 |
+
+**The pick's corpus precision is 51/100 [0.408, 0.611]** true pixel art, and
+70/100 at least pixel art; the other 30 were retired as they were answered.
+That is below the split-deck estimate (29/39) because that one was conditional
+on an old "pixel art". Over the whole deck (728 answers since TRUE_SINCE, 176
+true, the true_pick 100 included) the stored `pref_pred` ranks true against
+the rest at **AUC 0.8476 [0.8168, 0.8785]**, and a dedicated 4-5 logistic
+reaches 0.8413 [0.8083, 0.8730] (`probes/true_pref.py`): no separate true head.
+`true_rule.py`'s precision column now includes the true_pick cards, which all
+sit at >= 3.0, so quote the uniform 51/100 for the pick and not that column.

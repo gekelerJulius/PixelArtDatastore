@@ -184,7 +184,8 @@ const ASK = {
               : 'is exactly the struck-through part background?', '',
             (c.it.bg ? esc(c.it.bg.kind + (c.it.bg.colour ? ' ' + c.it.bg.colour : '')
                            + ' · ' + Math.round(c.it.bg.frac * 100) + '% of the canvas · ') : '')
-            + '<b>b</b> scene: the fill is a painted backdrop (a sky), not canvas'],
+            + '<b>b</b> first: is it a scene (sky, ground, room: no canvas)? '
+            + 'then scene, whatever is struck'],
   fg: c => ['is exactly the struck-through part behind the main subject?', '',
             (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
             + '<b>b</b> no clear main subject'],
@@ -227,7 +228,7 @@ function layout(c) {
   if (c.kind === 'bg' || c.kind === 'fg') return [
     BTN('ml', 'RIGHT', 'y', 'ans good', 'right'),
     BTN('mr', 'WRONG', 'n', 'ans bad', 'wrong'),
-    c.kind === 'bg' ? BTN('bc', 'scene: painted backdrop', 'b', 'ans mid', 'scene')
+    c.kind === 'bg' ? BTN('bc', 'SCENE: no canvas', 'b', 'ans mid', 'scene')
                     : BTN('bc', 'no clear subject', 'b', 'ans mid', 'nosubject'),
     UNDO, SKIP];
   if (c.kind === 'pref') return PREF
@@ -270,10 +271,15 @@ const ANN = {
            + 'rejects it as it labels. borderline is for the band between the two, '
            + 'and it keeps the image.'],
   pref: ['How much do you want more like this?', '1 rejects it, 5 is a favourite.'],
-  bg: ['Did the detector find the background?', 'Left is the image, right strikes '
-       + 'through what it called background. RIGHT only if every struck pixel is '
-       + 'background and every unstruck one is not. SCENE when the fill is a '
-       + 'painted sky or ground: part of the picture, not the canvas.'],
+  // scene is asked first and wins, so the head (entry 106) gets it as a
+  // property of the image: 16 of the first 40 wrongs were skies, and a figure
+  // on a cloudy sky had been called right three times and wrong once (§ 14fg)
+  bg: ['Did the detector find the canvas?', 'Left is the image, right strikes '
+       + 'through what it called canvas. First: is the picture a SCENE - a sky, '
+       + 'ground, sea or room that would be lost if it turned transparent? Then '
+       + 'SCENE, struck or not. Otherwise RIGHT if exactly the plain fill is struck '
+       + '(or nothing, when there is none), WRONG for any other strike: into the '
+       + 'figure, too little, a frame. One flat colour behind a lone sprite is canvas.'],
   fg: ['Is the struck part behind the main subject?', 'Left is the image, right '
        + 'strikes through what ToonOut calls backdrop - painted or not. RIGHT only '
        + 'if the unstruck part is exactly the subject. NO CLEAR SUBJECT when there '

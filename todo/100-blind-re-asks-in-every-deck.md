@@ -114,3 +114,9 @@ on split-deck answers, 1.23M live images); Dealt the same day: 100 uniform
 cards over the pick's unanswered live images, `reask:medium` band
 `true_pick` in `/label?q=again`, behind the split cards. **Left**: answer them;
 the pick's corpus precision is the share answered true pixel art.
+
+**2026-09-30, the re-ask deck answered** (§ 14fq). All 1,127 cards. The
+true-pixel-art pick (`pref_pred >= 3.0`) is 51/100 [0.408, 0.611] true on a
+uniform draw, and `pref_pred` ranks true at AUC 0.848 over 728 answers, which a
+dedicated head does not beat, so none is fitted. **Left**: the 374
+`/label?q=medium` cards, which start v5 when done.
