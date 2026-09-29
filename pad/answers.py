@@ -353,7 +353,7 @@ def _quality(db):
     from cleanlab.rank import get_label_quality_scores
     from sklearn.model_selection import cross_val_predict
     from . import medium, suspects
-    lab = medium.labels(db)
+    lab = medium.labels(db, pref=False)     # the rows `medium.fit` trains on
     vec = suspects.vectors(db, list(lab))
     ids = [i for i in sorted(lab) if i in vec]
     m = medium.load(medium.models()[-1])

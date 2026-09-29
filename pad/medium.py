@@ -72,6 +72,21 @@ VALUES = [TRUE, PIXEL, NOTPIX, BORDER]
 # docs/measured/bookkeeping.md § 14fp). `pad reask --deal medium --split` asks
 # those again so the ones that are true pixel art can move up.
 SCORE = {TRUE: 1.0, PIXEL: 2 / 3, BORDER: 1 / 3}
+# A 3-5 on the taste card is a medium answer too (owner, 2026-09-29): that card
+# has its own "not pixel art" key, so a score on it says the drawing is pixel
+# art, and a 4 or 5 says clearly so. A floor under the medium answers, never a
+# vote against them. 1 and 2 say nothing about the medium - a 1 is a reject.
+# Bulk scores are left out as every trainer leaves them out (`answers.NOT_BULK`).
+# `fit` does not train on these (§ 14fq).
+PREF = {"3": PIXEL, "4": TRUE, "5": TRUE}
+
+
+def pref_medium(db):
+    """{image_id: TRUE or PIXEL} from the owner's 3-5 taste scores."""
+    from . import answers
+    return {i: PREF[v] for i, v in db.execute(
+        "SELECT image_id, value FROM image_facts WHERE attr = 'pref' AND value = ANY(?)"
+        " AND " + answers.NOT_BULK, (list(PREF),))}
 
 
 def fold(k):
@@ -136,11 +151,12 @@ def prompts():
     return list(dict.fromkeys(notpix.PIXEL + notpix.NOT_PIXEL + means + EXTRA_PROMPTS))
 
 
-def labels(db):
+def labels(db, pref=True):
     """{image_id: (1 pixel art / 0 not, kind or None)} from a person's answers.
 
     Weakest first, each later source overriding: a suspects keep says pixel
-    art only by default - `p` was one keystroke away - and `human_medium`
+    art only by default - `p` was one keystroke away - a 3-5 taste score says
+    it outright but answers another question (`PREF`), and `human_medium`
     names the kind outright. `fold` reads it one-dimensionally, and the
     boundary band removes the image rather than voting: it is neither class.
     """
@@ -152,6 +168,8 @@ def labels(db):
         got[i] = (int(ok), None)
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model LIKE '%:notpix'"):
         got[i] = (0, None)
+    for i in pref_medium(db) if pref else ():
+        got[i] = (1, None)
     # A re-ask on the 1-D card resolves "3d render" to "not pixel art", which
     # agrees with it and drops the kind: the answer log still has the kind.
     kinds = dict(db.execute(
@@ -186,10 +204,14 @@ def soft_pixel(db):
 
 def pixelness(db):
     """{image_id: recency-weighted mean SCORE over its medium answers}, the
-    newest answer weighing twice the oldest as `answers.share` weighs them."""
+    newest answer weighing twice the oldest as `answers.share` weighs them,
+    raised to the taste score's floor (`PREF`)."""
     from . import answers
-    return {i: sum(w * SCORE.get(k, 0.0) for k, w in sh.items())
-            for i, sh in answers.soft(db, "medium").items()}
+    got = {i: sum(w * SCORE.get(k, 0.0) for k, w in sh.items())
+           for i, sh in answers.soft(db, "medium").items()}
+    for i, k in pref_medium(db).items():
+        got[i] = max(got.get(i, 0.0), SCORE[k])
+    return got
 
 
 def split_ids(db):
@@ -248,7 +270,11 @@ def fit(db, report=True, soft=False):
     `probes/soft_medium.py`)."""
     from . import embed
 
-    lab = labels(db)
+    # Not the taste card's 3-5s: paired on the medium card's own answers they
+    # ranked no better, AUC -0.0010 [-0.0061, +0.0042], and cost +0.0146
+    # [+0.0100, +0.0191] log loss by tilting the prior (probes/pref_medium.py,
+    # § 14fq). They still keep an image from the gate (`retire_gate`).
+    lab = labels(db, pref=False)
     vec = suspects.vectors(db, list(lab))
     ids = [i for i in sorted(lab) if i in vec]
     print(f"  {len(ids):,} answered images with a vector ({len(lab) - len(ids)} without)", flush=True)

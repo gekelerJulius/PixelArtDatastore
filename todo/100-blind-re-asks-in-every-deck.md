@@ -83,3 +83,13 @@ mean, newest twice the oldest. An old "pixel art" scores 2/3 as it stands.
 `/label?q=again`, to split true pixel art from the edge. **Left**: answer those,
 then refit the pixel head on `pixelness` (borderline in, at 1/3) against the
 hard label, paired, as § 14fn did for the soft share.
+
+**2026-09-29, split deck read** (§ 14fq). 222 of the 717 are answered: 115
+borderline, 54 true, 46 pixel, 7 not. A blind model is within one step of the
+owner on 59/60, but one step lower. This deck's "borderline" is where the owner
+puts PvZ paintings and 3D renders they once called pixel art, so borderline at
+1/3 in the refit has a cost to measure, and it is not free. The taste card's
+3-5s now read as pixel art (`medium.PREF`: a floor under `pixelness`, and a keep
+at the gate). The head does not train on them: AUC -0.0010 [-0.0061, +0.0042],
+log loss +0.0146 (`probes/pref_medium.py`). **Left**: the other 495 split
+cards, then the refit.
