@@ -110,5 +110,7 @@ retired). The refit beats v4 by AUC +0.1467 [+0.1224, +0.1711] and lands at
 the next round, when `/label?q=medium`'s 374 open cards are done - after which
 `gate_loss` mixes v4-banded cards with v5 populations until `:gate` cards are
 dealt again. A true-pixel-art pick is `pref_pred >= 3.0` (29/39 [0.579, 0.870]
-on split-deck answers, 1.23M live images); **Left**: a uniform deck over the
-pick for its corpus precision.
+on split-deck answers, 1.23M live images); Dealt the same day: 100 uniform
+cards over the pick's unanswered live images, `reask:medium` band
+`true_pick` in `/label?q=again`, behind the split cards. **Left**: answer them;
+the pick's corpus precision is the share answered true pixel art.
