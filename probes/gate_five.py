@@ -27,7 +27,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, ".")
-from pad import db as dbmod, medium, suspects  # noqa: E402
+from pad import answers, db as dbmod, medium, suspects  # noqa: E402
 from pad.reject import features  # noqa: E402
 from probes.gate_combined import MR, SEED, freeze  # noqa: E402
 from probes.gate_deck import SPRITERS  # noqa: E402
@@ -38,6 +38,15 @@ OUT = "probes/gate_five.npz"
 V3 = ".gate_combined_v3.pkl"
 # v4: the same recipe with the 400 near-cut cards (`gate_deck.py --near`) in it
 V4 = ".gate_combined_v4.pkl"
+# v5 (`--v5`): the same recipe again, with the 990 readgate cards and every
+# answer since v4's freeze. Judged on the rows v4 never saw (not in OUT's ids):
+# v4 there is out of sample by construction, and the readgate cards are v4's
+# own retirements, the one place its mistakes are dense.
+V5 = ".gate_combined_v5.pkl"
+# v6 (`--v6`): again, with the v5low and border readgate decks; judged the same
+# way against v5, on the rows not in v5's npz.
+V6 = ".gate_combined_v6.pkl"
+VER = "v6" if "--v6" in sys.argv else "v5" if "--v5" in sys.argv else None
 LOSS = (0.01, 0.02, 0.05)
 GROUPS = ("all", "pixilart", "spriters", "reddit")
 
@@ -53,7 +62,8 @@ def scores(db):
     for i, k in db.execute("SELECT id, human_medium FROM images WHERE human_medium IS NOT NULL"):
         if i not in out and medium.fold(k) != medium.BORDER:
             out[i] = 0 if k == medium.PIXEL else 1
-    for i, v in db.execute("SELECT image_id, value FROM image_facts WHERE attr = 'pref'"):
+    for i, v in db.execute("SELECT image_id, value FROM image_facts WHERE attr = 'pref'"
+                           " AND " + answers.NOT_BULK):
         out[i] = 1 if v == "notpix" else int(v)
     mr = [i for i, in db.execute(
         "SELECT id FROM images WHERE state <> 'live' AND reason LIKE 'manual_review%'"
@@ -173,13 +183,51 @@ def main():
             lost = np.mean([np.mean([(not b) and r for b, r in c]) for c in by.values()]) / (1 - bad)
             print(f"{tag:16s} {loss:4.0%} p>={t:.3f}: retires {ret:.1%} of arrivals,"
                   f" {caught:.1%} of their rejects, {lost:.1%} of their keeps (base {bad:.1%} bad)")
+    if VER:
+        since(db, ids, V, s, is_mr, src, arms["binary"])
     if "--freeze" in sys.argv:
         a, r = ~is_mr & (s >= 0), ~is_mr & (s >= 1)
         cols = names + ["p_pix", "notpix"] + [f"kind:{k}" for k in m["kinds"]] + [
             "head77", "vec_head", "pref_pred"]
-        freeze(V[a], y[a], Xp[r], s[r], base, y, cols, srcs, fmts, mname, V4)
-    np.savez(OUT, ids=ids, s=s, mr=is_mr, src=src, **{k.replace(" ", "_").replace("-", "_"): v
+        freeze(V[a], y[a], Xp[r], s[r], base, y, cols, srcs, fmts, mname, {"v5": V5, "v6": V6}.get(VER, V4))
+    np.savez(OUT.replace(".npz", f"_{VER}.npz") if VER else OUT, ids=ids, s=s, mr=is_mr, src=src, **{k.replace(" ", "_").replace("-", "_"): v
                                                    for k, v in arms.items()})
+
+
+def since(db, ids, V, s, is_mr, src, p5):
+    """Frozen v4 against the new arm, out of fold, on the scored rows v4 was
+    not fit on. v4 is read at its live cuts; the new arm at the cut that
+    retires as many of those rows' 1-2s, so the difference is the 3-5s kept."""
+    from sklearn.metrics import roc_auc_score
+    from pad import reject
+    old = set(np.load(OUT.replace(".npz", "_v5.npz") if VER == "v6" else OUT)["ids"].tolist())
+    new = np.array([i not in old for i in ids]) & ~is_mr & (s >= 1)
+    rg = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = 'readgate:card'")}
+    ix = np.flatnonzero(new)
+    p4 = np.full(len(ids), np.nan)
+    p4[ix] = reject.predict(db, [ids[k] for k in ix], V[ix])
+    cut = np.array([reject.CUT.get(x, reject.DEFAULT) for x in src])
+    card = np.array([i in rg for i in ids])
+    stra = dict(db.execute("SELECT image_id, split_part(pad_json(value)->>'stratum', ':', 2) || ':'"
+                           " || split_part(pad_json(value)->>'stratum', ':', 4) FROM image_facts"
+                           " WHERE attr = 'readgate:card'"))
+    st = np.array([stra.get(i, "") for i in ids])
+    decks = [(k, new & (st == k)) for k in sorted(set(st[new]) - {""})]
+    for name, m in [("since live", new), ("readgate", new & card),
+                    ("since live, not readgate", new & ~card)] + decks:
+        bad, good = m & (s <= 2), m & (s >= 4)
+        print(f"\n== {name}: " + ", ".join(f"{k}:{int((m & (s == k)).sum())}" for k in range(1, 6)))
+        if bad.any() and good.any():
+            y = s[bad | good] <= 2
+            print(f"AUC 1-2 vs 4-5: live {roc_auc_score(y, p4[bad | good]):.4f}"
+                  f"  new {roc_auc_score(y, p5[bad | good]):.4f}")
+        r4 = p4 >= cut
+        # the v5 threshold that retires the same share of these rows' 1-2s
+        t = np.quantile(p5[bad], 1 - r4[bad].mean()) if bad.any() else 1.0
+        for tag, r in (("live cuts", r4), (f"new p>={t:.3f}", p5 >= t)):
+            print(f"{tag:16s} " + " ".join(
+                f"ret {k} {r[m & (s == k)].mean():6.1%}" if (m & (s == k)).any() else f"ret {k}    -  "
+                for k in range(1, 6)))
 
 
 if __name__ == "__main__":

@@ -50,12 +50,10 @@ The split is a projection of the one ordering, not a second ranking.
   over the whole corpus (3,251,999, entry 96) and head77's top 20% (374,875
   with families, § 14en), besides 683,307 proved duplicates. Pixilart is
   3.02M of the live rows and spriters 1.42M.
-* **What was retired is read far less than what was kept.** v4's only blind
-  read of its retirements is 200 cards from newest pixilart (0.925 bad); the
-  medium gate's loss share rests on a denominator dealt before `borderline`
-  existed. Those two reads sit right under 100, because each is one
-  labelling session against millions of rows a wrong rule cannot give back
-  without a `pad restore`.
+* **What was retired is read far less than what was kept.** v4's retirements
+  are now read (990 cards, § 14fl): v4 could not rank its own mistakes, and
+  v5 replaced it on 2026-09-29. The medium gate's loss share still rests on a
+  denominator dealt before `borderline` existed (entry 76).
 * **v36 still writes `tier`, and nothing trains on it yet.** Live is 799,343
   train / 55,760 middle / 3,092,053 reject: the owner's call stands that the
   reject tier stays live and only skips the captioners. The suspects loop
@@ -94,10 +92,9 @@ booked pass):
 # Runs without the card
 
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — built 2026-09-27: the answer log, 5% re-asks that act, soft labels. Left: 400 medium re-asks at `/label?q=again`, then `probes/soft_medium.py`
-* [96. Read what the v4 gate retired from the older sources](todo/96-auto-reject-arrivals-with-the.md) — 990 cards of what it retired, at `/label?q=readgate` as 1-5; then `probes/gate_read.py`. One session, no card
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — 200 `:random` cards can move the 1,788,820 verdict retroactively; then a second `:gate` cohort. Two sessions, no card
 * [106. Canvas fill and backdrop: two decks, then a scene head on stored vectors](todo/106-canvas-fill-and-backdrop.md) — `/label?q=bg` (with `scene`) and `/label?q=fg` (ToonOut, 150 cards) are in the default deck; a pixel model cannot tell a painted sky from a fill (§ 14fg). Two sessions, then ~2h CPU
-* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — still firing on arrivals (3,927 `snow:` in five days, ~5% art in the read). ~2h CPU plus 200 cards
+* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — rule spares all 7 and 3.5% of other flags, 422 restored (§ 14fm); waits on the 200 `snow:still` cards on `/label?q=readgate`, then `pad snow --apply`
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
@@ -220,3 +217,4 @@ booked pass):
 | 67 | Refit the taste model and score it per class | § 14el, § 14em — an ordering, not a classifier: 3.8x on the top decile, never predicts a 5 |
 | 77 | A reject head trained on every retired row | § 14en — head77's top 20% retired, 89.2% bad |
 | 83 | Rerank captions by the content-only cosine | § 14eh — the rerank works; the content-only half is chance |
+| 96 | Read what the v4 gate retired | § 14fl — 990 blind cards; v4 ranks its own retirements at AUC 0.47, v5 0.77; v5 armed 2026-09-29, `bulk:` answers never train, v6 not adopted |

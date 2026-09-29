@@ -66,3 +66,20 @@ def test_filters_and_grain_are_not():
     # a wall of low-amplitude grain: random, but +-30 is texture, not static
     grain = (128 + RNG.integers(-30, 31, (128, 128, 3))).astype(np.uint8)
     assert _of(grain) == 0
+
+
+def test_a_figure_on_static_and_a_picture_under_grain_are_spared():
+    # a figure: one opaque region, under a third of the frame, spanning 3/4 of it
+    a = _noise(256, 256)
+    a[32:224, 96:160] = a[96:160, 32:224] = (230, 200, 160)
+    assert snow.CUT <= snow.grid(Image.fromarray(a))[0].mean() and _of(a) < snow.CUT
+    # the same area as scattered specks is still a canvas
+    b = _noise(256, 256)
+    for y in range(0, 256, 64):
+        for x in range(0, 256, 64):
+            b[y:y + 16, x:x + 16] = 0
+    assert _of(b) >= snow.CUT
+    # full-strength noise over a picture: the tile means follow the picture
+    y = np.mgrid[:256, :256][0][..., None]
+    g = np.clip(RNG.integers(0, 256, (256, 256, 3)) // 2 + y // 2, 0, 255).astype(np.uint8)
+    assert snow.grid(Image.fromarray(g))[0].mean() >= snow.CUT and _of(g) < snow.CUT

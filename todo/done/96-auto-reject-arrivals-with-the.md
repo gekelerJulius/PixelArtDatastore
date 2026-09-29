@@ -1,5 +1,16 @@
 # 96. Read what the v4 gate retired from the older sources
 
+**Done 2026-09-29** (§ 14fl). The 990 cards are read. Four strata fail the 2%
+rule, and v4 ranks its own retirements at AUC 0.47, so no cut along its p
+restores keeps faster than 1s. Each card scored 2-5 was restored on its own
+answer. **v5**, refit with the cards, is armed (`reject_gate:v5 p>=0.718
+pixilart p>=0.773 spriters p>=0.824 reddit-authors p>=0.913`), and v4's other
+retirements stay retired. The SD Gundam rip (113k) was scored 3 in bulk and
+restored, and `bulk:` answers never train (`answers.NOT_BULK`). v6 (+ the
+border and v5low decks) showed no gain on 17 goods and is not armed. Step 4's
+periodic uniform deck is the one open item. It needs no entry until the
+source mix moves: `gate_deck.py --v5low`'s uniform half is the instrument.
+
 * **Status quo** - **v4 is armed on the whole corpus** (2026-09-23): every
   source p >= 0.71 (`reject.DEFAULT`), pixilart p >= 0.77, no date bound,
   `REASON` `reject_gate:v4 p>=0.71 pixilart p>=0.77`; the first batch (arrivals

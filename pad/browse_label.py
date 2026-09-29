@@ -9,6 +9,7 @@ import json
 import math
 import os
 import datetime
+import threading
 import time
 import urllib.parse
 
@@ -692,20 +693,25 @@ def queue_need():
 
 
 def deck_items(n, skip):
-    """The run in progress, then QUEUE's open sub-decks in order, each card
-    tagged with the one it came from. A run ends at RUN cards or when its deck
+    """QUEUE's open sub-decks in order, the run in progress among them, each
+    card tagged with the one it came from. A run ends at RUN cards or when its deck
     is dealt out, whether or not its target was met inside it."""
     out, seen = [], set(skip)
-    open_ = [d for d, _, have, target, _ in queue_need() if target is None or have < target]
+    need = queue_need()
+    open_ = [d for d, _, have, target, _ in need if target is None or have < target]
     while len(out) < n:
         if len(_run["dealt"]) >= RUN:
             _run.update(deck=None, dealt=set())
-        for name in dict.fromkeys(([_run["deck"]] if _run["deck"] else []) + open_):
-            if name != _run["deck"]:
-                _run.update(deck=name, dealt=set())
+        # the run keeps its place in QUEUE, not the head of it: a run finishes
+        # even past its target, but a deck above it that gets cards takes
+        # over - 300 readgate cards dealt mid-run otherwise waited behind up
+        # to RUN cards of `random`, with nothing on the page saying why
+        for name in (d for d, *_ in need if d in open_ or d == _run["deck"]):
+            left = RUN - len(_run["dealt"]) if name == _run["deck"] else RUN
             mode, _, focus = name.partition(":")
-            if got := label_items(min(n - len(out), RUN - len(_run["dealt"])), seen, mode,
-                                  focus or None):
+            if got := label_items(min(n - len(out), left), seen, mode, focus or None):
+                if name != _run["deck"]:
+                    _run.update(deck=name, dealt=set())
                 break
         else:
             return out                  # every sub-deck dealt out, `random` included
@@ -968,6 +974,14 @@ def label_details(ids):
     return items
 
 
+# One card's answer or undo at a time, record through settle. The server is
+# threaded and record commits before settle moves the image, so a quick
+# 2 -> undo -> 1 let the 1's settle read the row still rejected and do nothing,
+# and then the 2's restore landed: 7 readgate cards answered 1 went live
+# (2026-09-28).
+SETTLE = threading.Lock()
+
+
 def _answer(id_, now, writes, deck=None, act=True):
     """Log one card's answers and act on the first: [(task, value)], all
     stamped `now`, which is what lets `_undo` take the card back whole.
@@ -975,7 +989,7 @@ def _answer(id_, now, writes, deck=None, act=True):
     Only the card's own question acts. A kind chip pressed beside a keep on a
     reject deck is a label, not a medium card: acting on it would retire the
     image the person just kept."""
-    with writer() as db:
+    with SETTLE, writer() as db:
         got = [(t, *answers.record(db, t, id_, v, now, deck)) for t, v in writes]
         db.commit()
         if not got:
@@ -991,7 +1005,7 @@ def _undo(id_, tasks=None):
     every answer it wrote goes from the log, the keys re-resolve, and the
     image moves back if its resolved label now says so. The log row is
     deleted, not flagged - the owner's choice (2026-09-27)."""
-    with writer() as db:
+    with SETTLE, writer() as db:
         at = db.execute("SELECT max(at) FROM answers WHERE image_id = ?"
                         " AND other_id IS NULL AND (?::text[] IS NULL OR task = ANY(?))",
                         (id_, tasks, tasks)).fetchone()[0]
@@ -1386,9 +1400,9 @@ def label_view(mode="subject", focus="", until=""):
                 "to a grid, a clean upscale. This band is the answer, not a "
                 "failure to decide."})
     glossary = (
-        "<p>One question, one dimension. <b>not pixel art</b> also rejects the "
-        "image - it is a person's answer, so it acts. <b>pixel art</b> and "
-        "<b>borderline</b> keep it. The small <b>reject</b> throws out bad "
+        "<p>One question, one dimension. <b>not pixel art</b> and "
+        "<b>borderline</b> also reject the image - it is a person's answer, so "
+        "it acts. <b>pixel art</b> keeps it. The small <b>reject</b> throws out bad "
         "pixel art without claiming it is not pixel art.</p><dl>"
         + "".join(f"<dt><b>{e(k)}</b></dt><dd>{e(v)}</dd>"
                   for k, v in json.loads(means).items()) + "</dl>")

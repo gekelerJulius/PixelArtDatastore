@@ -580,11 +580,16 @@ def cmd_neighbours(db, args):
 def add_snow(p):
     p.add_argument("--apply", action="store_true",
                    help="retire the live rows over the cut (default: measure and count)")
+    p.add_argument("--rescore", action="store_true",
+                   help="re-measure every flagged row and restore the snow rejects now spared")
 
 
 def cmd_snow(db, args):
     """Backfill image_stats.snow and retire canvases of random noise."""
     from . import snow
+    if args.rescore:
+        for done, total, back in snow.rescore(db):
+            print(f"  {done:,}/{total:,}  restored {back:,}", flush=True)
     for done, total, hit in snow.backfill(db):
         print(f"  {done:,}/{total:,}  static {hit:,}", flush=True)
     if args.apply:

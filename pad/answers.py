@@ -36,14 +36,16 @@ SHARE = 0.05
 
 # What an answer does to the image, per task: which values retire it and which
 # keep it. A task not here labels without acting - `v:is_pixel_art` rides beside
-# `medium` and the medium task is what acts, and `notpix` on a score card is
-# "not on this scale", neither.
+# `medium` and the medium task is what acts. `notpix` on a pref card retires
+# like a 1: off the scale is still a reject (owner, 2026-09-28), and as a
+# neutral answer a 2 -> notpix flip left the image live. A `borderline` medium
+# retires too (owner, 2026-09-28): the band is kept as a label, not as corpus.
 RETIRE = {"v:reject_suspect": {"false"}, "v:reject_like": {"false"},
-          "v:reject_suspect:holdout": {"false"}, "f:pref": {"1"},
-          "medium": {"not pixel art"}}
+          "v:reject_suspect:holdout": {"false"}, "f:pref": {"1", "notpix"},
+          "medium": {"not pixel art", "borderline"}}
 KEEP = {"v:reject_suspect": {"true"}, "v:reject_like": {"true"},
         "v:reject_suspect:holdout": {"true"}, "f:pref": {"2", "3", "4", "5"},
-        "medium": {"pixel art", "borderline"}}
+        "medium": {"pixel art"}}
 # Which retirements a keep undoes: the judgement reasons, never a deterministic
 # one - a proved `duplicate` or an `unreadable` file is not wrong because a
 # person liked the drawing. The medium question overrides only the medium rule:
@@ -51,6 +53,14 @@ KEEP = {"v:reject_suspect": {"true"}, "v:reject_like": {"true"},
 # is what the gate and the suspects rules retire on. `manual_review` is a
 # person's own reject, so only a flip of the same task undoes it (`effect`).
 JUDGEMENT = ("reject_gate", "reject_suspect", "medium", "generated", "snow")
+# A `bulk:<name>` deck is one verdict written over a whole set by name (the SD
+# Gundam rip, 2026-09-29: 222 cards read, ~113k scored 3 unseen). It acts on the
+# corpus like any answer but is not a training row: at weight 1 it was 70% of
+# the rows and cut the gate's 1s retired from 90.8% to 70.6% on everything else
+# (probes/gate_bulk.py). A pref reader that trains ANDs this onto image_facts.
+NOT_BULK = ("image_id NOT IN (SELECT image_id FROM answers WHERE task = 'f:pref'"
+            " AND deck LIKE 'bulk:%' EXCEPT SELECT image_id FROM answers"
+            " WHERE task = 'f:pref' AND coalesce(deck, '') NOT LIKE 'bulk:%')")
 OVERRIDE = {"medium": ("medium",)}
 
 

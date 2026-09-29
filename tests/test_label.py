@@ -623,7 +623,7 @@ def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(sto
 def test_the_medium_card_acts_as_it_labels(store):
     """"not pixel art" is a person's answer, so it retires on the spot - the
     gate's certified bound is what licenses retiring the *unanswered* rest, not
-    an answered card. The boundary band and pixel art both keep."""
+    an answered card. Borderline retires too (owner, 2026-09-29); pixel art keeps."""
     from pad import medium
     # distinct shapes: `reject_image` takes an image's recolours with it
     # (ingest.retire_family, equal shape_sha), and the fixture's three rows
@@ -636,11 +636,10 @@ def test_the_medium_card_acts_as_it_labels(store):
     browse.label_save({"id": 3, "mode": "medium", "medium": medium.PIXEL})
     db = connect(URL)
     state = dict(db.execute("SELECT id, state FROM images WHERE id IN (1,2,3)"))
-    assert state.get(1) != "live" or 1 not in state      # retired out of `images`
-    assert state[2] == "live" and state[3] == "live"
+    assert state.get(1, "gone") != "live" and state.get(2, "gone") != "live"
+    assert state[3] == "live"
     assert dict(db.execute("SELECT id, human_medium FROM images"
-                           " WHERE id IN (2,3)")) == {2: medium.BORDER,
-                                                      3: medium.PIXEL}
+                           " WHERE id = 3")) == {3: medium.PIXEL}
     # ...and the retired one keeps its answer under the id it had
     assert db.execute("SELECT ok FROM verdicts WHERE image_id = 1"
                       " AND model = 'is_pixel_art'").fetchone()[0] is False
@@ -676,6 +675,9 @@ def test_the_one_deck_serves_the_first_unmet_target_in_runs(monkeypatch):
     assert deal(4) == ["a", "b", "b", "b"]
     have["b"] = 3
     assert deal(3) == ["b"] * 2 + ["random"]
+    # a deck above the run that gets cards takes over mid-run (a fresh deal)
+    have["a"] = 0
+    assert deal(2) == ["a"] * 2
 
 
 def test_a_one_attribute_sub_deck_asks_only_that_attribute(monkeypatch):
@@ -716,3 +718,19 @@ def test_a_retired_image_is_not_dealt_as_a_suspect_or_a_rejectlike(store):
     assert 2 not in browse.label_queue("suspects")
     assert 2 not in browse.label_queue("rejectlike")
     assert 1 in browse.label_queue("suspects")
+
+
+def test_a_bulk_score_acts_but_does_not_train(store):
+    """A `bulk:` deck is one verdict over a set by name: it lands in the store
+    like any pref, but a trainer reading through `answers.NOT_BULK` sees only
+    the cards a person answered - including one answered before the bulk."""
+    from pad import answers
+    browse_label._answer(1, dbmod.utcnow(), [("f:pref", "3")], "bulk:x")
+    browse_label._answer(2, dbmod.utcnow(), [("f:pref", "notpix")], None)
+    browse_label._answer(2, dbmod.utcnow(), [("f:pref", "3")], "bulk:x")
+    browse_label._answer(3, dbmod.utcnow(), [("f:pref", "4")], "readgate")
+    facts = dict(store.execute("SELECT image_id, value FROM image_facts WHERE attr = 'pref'"))
+    assert facts == {1: "3", 2: "3", 3: "4"}
+    train = {i for i, in store.execute(
+        "SELECT image_id FROM image_facts WHERE attr = 'pref' AND " + answers.NOT_BULK)}
+    assert train == {2, 3}

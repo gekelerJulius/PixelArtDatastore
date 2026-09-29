@@ -17,7 +17,12 @@
   than 10%.
   Then: re-score every `snow:` reject with the new rule and `pad restore` the
   ones it spares, run `pad snow --apply`, and update § 14et.
-* **Code ready** - no. The tile mask exists inside `snow.of`. The contact
-  sheet script is `scratchpad/sheet.py`, and the rescore is shaped like
-  `scratchpad/rescore.py`.
-* **Time** - ~2h CPU plus a 200-card read. No card.
+* **Code ready** - yes. `snow.spared` is live, and `pad snow --rescore`
+  restored 422 rejects (§ 14fm).
+* **Time** - the 200-card read, then minutes of CPU. No card.
+
+**2026-09-29** - the rule, the rescore and the restore are done. All 7 are
+spared, and 3.5% of the other flags are, well under 10% (§ 14fm). Left: read
+the 200 `snow:still` cards on `/label?q=readgate`. At <= 1 art, run `pad snow
+--apply` (75 live rows). Two or more art cards means the rule needs another
+look first.

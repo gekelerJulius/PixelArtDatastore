@@ -46,8 +46,12 @@ def cards(db):
         if s is None:
             continue
         d = json.loads(v)
+        if not d["stratum"].startswith("gate:v4:"):
+            continue   # v5low's cards are picked by v5, not uniform in v4's bands
         _, _, src, band = d["stratum"].split(":")
-        out.append((src, band, d["p"], int(s)))
+        # notpix is a 1 on the five-score yardstick (owner, 2026-09-23), and
+        # answers.RETIRE keeps it retired like a 1
+        out.append((src, band, d["p"], 1 if s == "notpix" else int(s)))
     return out
 
 
@@ -56,7 +60,7 @@ def population(db, src):
     near, high = db.execute(
         "SELECT count(*) FILTER (WHERE reject_p < ?), count(*) FILTER (WHERE reject_p >= ?)"
         " FROM images WHERE state <> 'live' AND reason = ? AND split_part(source, ':', 1) = ?",
-        (SPLIT, SPLIT, reject.REASON, src)).fetchone()
+        (SPLIT, SPLIT, reject.V4_REASON, src)).fetchone()
     return cut, {"near": near, "high": high}
 
 
@@ -81,14 +85,14 @@ def restore_below(db, src, cut):
     `retire_family` retired as theirs."""
     paths = [r[0] for r in db.execute(
         "SELECT path FROM images WHERE state <> 'live' AND reason = ?"
-        " AND split_part(source, ':', 1) = ? AND reject_p < ?", (reject.REASON, src, cut))]
+        " AND split_part(source, ':', 1) = ? AND reject_p < ?", (reject.V4_REASON, src, cut))]
     n = 0
     for k in range(0, len(paths), 2000):
         part = paths[k:k + 2000]
         n += db.execute(
             "UPDATE images SET state = 'live', reason = NULL, retired_at = NULL"
             " WHERE state <> 'live' AND (path = ANY(?) OR reason = ANY(?))",
-            (part, [f"{reject.REASON}: recolour of {p}" for p in part])).rowcount
+            (part, [f"{reject.V4_REASON}: recolour of {p}" for p in part])).rowcount
         db.commit()
         print(f"  {src}: {n:,} restored ({min(k + 2000, len(paths)):,}/{len(paths):,} paths)",
               flush=True)

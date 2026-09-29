@@ -98,6 +98,16 @@ OLDER = {"spriters": 150, "pixilart": 100, "reddit-authors": 75, "reddit": 75,
 # p >= 0.71 (the lowest cut in play) and asked 1-5 on `prefhi` under their own
 # source, the p in the value so any cut above it reads off the same answers.
 AUTHORS = (200, "gate11", 0.71, "gate_authors")
+# The active-learning round (2026-09-29): v5 re-scores a sample of what v4
+# retired and the lowest p are where v4's misses concentrate - training cards.
+# A picked deck says nothing about the pool's rate, so a uniform slice rides
+# with it; the loop stops when the picked cards read as few 4-5s as those.
+V5LOW = ("gate13", 240, 60, 200_000)
+# The border deck (2026-09-29): out of fold v5 retires 1.2% of the 4-5s that sit
+# near a label and 11-23% of those past far2 0.24, where ~4% of the corpus lies
+# (probes/gate_border.py). Its 60 greedy picks, with 60 uniform live unlabelled
+# images as the rate they are read against.
+BORDER = ("gate14", 60)
 
 
 def near(db, sample=100_000, bins=10):
@@ -258,7 +268,7 @@ def authors(db, n=AUTHORS[0], seed=AUTHORS[1], cut=AUTHORS[2]):
 
 
 def retired(db, n=RETIRED[0], seed=RETIRED[1]):
-    """Deal `n` of the gate's own retirements (`reject.REASON`, not the
+    """Deal `n` of the gate's own retirements (`reject.V4_REASON`, not the
     recolours that followed them), uniform, into `/label?q=again`, the
     stratum naming the source and the value its `p`. A file already purged
     cannot be a card, so it is skipped, and so is a byte copy: it carries the
@@ -269,7 +279,7 @@ def retired(db, n=RETIRED[0], seed=RETIRED[1]):
         "SELECT id, split_part(source, ':', 1), path, reject_p FROM images"
         " WHERE state <> 'live' AND reason = ? AND reject_p IS NOT NULL"
         " ORDER BY md5(id::text || ?)",
-        (reject.REASON, seed)) if os.path.exists(path)][:n]
+        (reject.V4_REASON, seed)) if os.path.exists(path)][:n]
     added = suspects._insert(db, [
         (i, suspects.AGAIN, json.dumps({"stratum": f"gate:v4:{s}", "path": path,
                                         "p": round(float(p), 4)}), float(k), "siglip2",
@@ -291,7 +301,7 @@ def older(db, seed="gate12", split=0.9):
                 "SELECT id, path, reject_p FROM images WHERE state <> 'live' AND reason = ?"
                 " AND split_part(source, ':', 1) = ? AND " + cond +
                 " ORDER BY md5(id::text || ?) LIMIT ?",
-                (reject.REASON, src, split, seed, 2 * n)) if os.path.exists(path)][:n]
+                (reject.V4_REASON, src, split, seed, 2 * n)) if os.path.exists(path)][:n]
             picks += [(i, path, p, f"gate:v4:{src}:{band}") for i, path, p in rows]
             print(f"  {src} {band}: {len(rows)}")
     order = rng.permutation(len(picks))
@@ -299,6 +309,65 @@ def older(db, seed="gate12", split=0.9):
         (i, suspects.AGAIN, json.dumps({"stratum": s, "path": path, "p": round(float(p), 4)}),
          float(k), "siglip2", dbmod.utcnow()) for k, (i, path, p, s) in zip(order, picks)])
     print(f"{added} retired cards dealt; answer them at /label?q=again")
+
+
+def v5low(db, seed=V5LOW[0], low=V5LOW[1], uni=V5LOW[2], sample=V5LOW[3]):
+    """V5LOW's deck on `/label?q=readgate`: v4's retirements no answer or card
+    has touched yet, the `low` v5 scores lowest plus `uni` uniform, shuffled."""
+    import os
+    import numpy as np
+    rows = {i: (s, path, p4) for i, s, path, p4 in db.execute(
+        "SELECT id, split_part(source, ':', 1), path, reject_p FROM images i"
+        " WHERE state <> 'live' AND reason = ? AND reject_p IS NOT NULL"
+        "  AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = i.id AND a.task = 'f:pref')"
+        "  AND NOT EXISTS (SELECT 1 FROM image_facts f WHERE f.image_id = i.id"
+        "    AND f.attr IN (?, 'readgate:card'))"
+        " ORDER BY md5(id::text || ?) LIMIT ?", (reject.V4_REASON, suspects.AGAIN, seed, sample))}
+    ids, p = list(rows), {}
+    for k in range(0, len(ids), 20_000):
+        p.update(reject.score(db, ids[k:k + 20_000]))
+        print(f"  scored {len(p):,}/{len(ids):,}", flush=True)
+    live = (i for i in sorted(p, key=p.get) if os.path.exists(rows[i][1]))
+    picks = [(i, "low") for i, _ in zip(live, range(low))]
+    taken = {i for i, _ in picks}
+    rest = (i for i in ids if i in p and i not in taken and os.path.exists(rows[i][1]))
+    picks += [(i, "uniform") for i, _ in zip(rest, range(uni))]
+    print(f"  low: v5 p {p[picks[0][0]]:.4f}-{p[picks[low - 1][0]]:.4f}")
+    order = np.random.default_rng(13).permutation(len(picks))
+    now = dbmod.utcnow()
+    added = suspects._insert(db, [
+        (i, "readgate:card", json.dumps({"stratum": f"gate:v5low:{rows[i][0]}:{kind}",
+                                        "path": rows[i][1], "p": round(float(p[i]), 4),
+                                        "p4": round(float(rows[i][2]), 4)}),
+         float(k), "siglip2", now) for k, (i, kind) in zip(order, picks)])
+    print(f"{added} cards dealt; answer them at /label?q=readgate")
+
+
+def border(db, seed=BORDER[0], uni=BORDER[1]):
+    """probes/gate_border.py's picks plus `uni` uniform live images no answer or
+    card has touched, shuffled onto `/label?q=readgate`."""
+    import numpy as np
+    from probes import gate_border
+    picks = [(int(i), "pick") for i in np.load(gate_border.OUT)["ids"]]
+    taken = {i for i, _ in picks}
+    picks += [(i, "uniform") for i, in db.execute(
+        "SELECT id FROM images i WHERE state = 'live'"
+        "  AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = i.id)"
+        "  AND NOT EXISTS (SELECT 1 FROM image_facts f WHERE f.image_id = i.id"
+        "    AND f.attr IN (?, 'readgate:card'))"
+        " ORDER BY md5(id::text || ?) LIMIT ?", (suspects.AGAIN, seed, uni * 2))
+        if i not in taken][:uni]
+    ids = [i for i, _ in picks]
+    p = reject.score(db, ids)
+    row = {i: (s, path) for i, s, path in db.execute(
+        "SELECT id, split_part(source, ':', 1), path FROM images WHERE id = ANY(?)", (ids,))}
+    order = np.random.default_rng(14).permutation(len(picks))
+    now = dbmod.utcnow()
+    added = suspects._insert(db, [
+        (i, "readgate:card", json.dumps({"stratum": f"gate:border:{row[i][0]}:{kind}",
+                                        "path": row[i][1], "p": round(float(p[i]), 4)}),
+         float(k), "siglip2", now) for k, (i, kind) in zip(order, picks)])
+    print(f"{added} cards dealt; answer them at /label?q=readgate")
 
 
 def again(db, seed=0):
@@ -329,7 +398,11 @@ def again(db, seed=0):
 
 if __name__ == "__main__":
     db = dbmod.connect()
-    if "--authors" in sys.argv:
+    if "--v5low" in sys.argv:
+        v5low(db)
+    elif "--border" in sys.argv:
+        border(db)
+    elif "--authors" in sys.argv:
         authors(db)
     elif "--older" in sys.argv:
         older(db)

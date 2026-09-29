@@ -31,6 +31,15 @@ reddit's 1,032 goods and pixeljoint's 450 lose none at 0.71 out of fold
 lost 3, was read on its own deck - 200 cards uniform over its p >= 0.71
 (`gate_deck.py --authors`) scored 187 / 10 / 3 / 0 / 0. 200 of what it then actually retired (pixilart,
 `gate_deck.py --retired`) read 185 rejects / 15 keeps, every keep under p 0.95.
+
+v5 (`probes/gate_five.py --v5 --freeze`, 2026-09-29) is the same recipe again
+with the 990 readgate cards and every answer since v4. On the 3,055 scored rows
+v4 never saw, at v4's own 1-2 catch, it retires 1.4% of 4s against v4's 3.0%
+and 11% of 3s against 16%; on the readgate cards alone, v4's retirements, it
+ranks 1-2 over 4-5 at AUC 0.77 where v4 is 0.47. Each cut is the p that loses
+1% of that source's 4-5s out of fold (owner, 2026-09-29), sources under ~150
+goods at DEFAULT. It judges what arrives from now on: rows v4 scored keep v4's
+p, and what v4 retired stays retired (no v5 band of it is <= 10% 1s).
 """
 import datetime
 import json
@@ -42,17 +51,19 @@ from . import dupes, pg
 from .db import commit_retry, utcnow
 
 ROOT = Path(__file__).resolve().parent.parent
-FROZEN = ROOT / ".gate_combined_v4.pkl"
+FROZEN = ROOT / ".gate_combined_v5.pkl"
 HEAD77 = ROOT / ".head77.npz"
 # every source at DEFAULT, and a source's own cut where its 4-5s asked for one:
-# pixilart's 0.71 retires 1 in 3 of its unscored deck keeps
-DEFAULT = 0.71
-CUT = {"pixilart": 0.77}
+# at 0.718 spriters loses 2.8% of its 4s, pixilart 3.2%, reddit-authors 2.7%
+DEFAULT = 0.718
+CUT = {"pixilart": 0.773, "spriters": 0.824, "reddit-authors": 0.913}
 ARMED = True
 # No date bound any more: the pre-window corpus was measured per source before
 # it was armed there (module docstring). The first batch, arrivals since
 # 2026-09-09 only, went out as 'reject_gate:v4 spriters p>=0.71 pixilart p>=0.77'.
-REASON = f"reject_gate:v4 p>={DEFAULT} " + " ".join(f"{s} p>={c}" for s, c in CUT.items())
+REASON = f"reject_gate:v5 p>={DEFAULT} " + " ".join(f"{s} p>={c}" for s, c in CUT.items())
+# what v4 retired, which gate_read and gate_deck's reads are about
+V4_REASON = "reject_gate:v4 p>=0.71 pixilart p>=0.77"
 SCALARS = ("width", "height", "native_w", "native_h", "pixel_scale", "n_colors",
            "true_colors", "alpha_ratio", "bytes", "n_frames", "sheet")
 STATS = ("brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg",

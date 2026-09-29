@@ -494,7 +494,11 @@ def run(db, limit=None, where="true", redo=False):
             if redo else "i.sheet IS NULL")
     rows = db.execute(dupes.first(
         "SELECT i.id, i.path, i.clean_path, i.source, i.license FROM images i",
-        f"{todo} AND i.clean_path IS NOT NULL AND ({where})", limit)).fetchall()
+        # `state = 'live'`: without it the first rows by id were 2,099 already
+        # `unusable` ones, re-failed and re-retired every chunk, and `split` sat
+        # at 1.81M pending running 0 rows a cycle (2026-09-29).
+        f"i.state = 'live' AND {todo} AND i.clean_path IS NOT NULL AND ({where})",
+        limit)).fetchall()
     from .util import imap
     byid = {r["id"]: r for r in rows}
     for id_, grid, err in imap(_geometry_job, [(r["id"], r["clean_path"], r["source"])

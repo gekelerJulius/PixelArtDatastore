@@ -22,5 +22,9 @@ def test_only_a_change_of_side_acts():
     assert answers.effect(t, "false", None) == "restore manual"
     assert answers.effect("f:pref", "3", "4") is None
     assert answers.effect("f:pref", "1", "2") == "restore manual"
-    assert answers.effect("medium", "pixel art", "borderline") is None
+    assert answers.effect("f:pref", None, "notpix") == "retire"
+    assert answers.effect("f:pref", "2", "notpix") == "retire"
+    assert answers.effect("f:pref", "1", "notpix") is None
+    assert answers.effect("medium", "pixel art", "borderline") == "retire"
+    assert answers.effect("medium", "not pixel art", "borderline") is None
     assert answers.effect("f:style", None, "x") is None

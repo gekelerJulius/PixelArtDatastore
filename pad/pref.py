@@ -23,10 +23,10 @@ def data(db, rejects=0):
     vectors plus the medium model's frozen prompt cosines, grouped by variant
     family so a recolour never sits across a split. `rejects` human rejects
     fold in as a 1."""
-    from . import medium
+    from . import answers, medium
     pref = {}
     for i, v in db.execute("SELECT image_id, value FROM image_facts WHERE attr='pref'"
-                           " AND value IN ('1','2','3','4','5')"):
+                           " AND value IN ('1','2','3','4','5') AND " + answers.NOT_BULK):
         pref[i] = float(v)
     lab = dict(pref)
     if rejects:

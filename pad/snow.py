@@ -35,6 +35,10 @@ ub 1.6e-4), and 3,129 in the outlier-heavy set. A random 48 of its weakest,
 60-80%, were all canvases. The 25-60% band is mixed (a CRT-filtered Mario
 title screen, a painting with a grain overlay) and stays with a person
 (docs/measured/pixels-and-sheets.md § 14et, probes/snow.py).
+
+Over the rule, not under it: 7 of the ~130 flags read were art - figures on
+static and pictures under grain - so a flagged image is `spared` when its
+noise is a background rather than the image (§ 14fm, `spared`).
 """
 import numpy as np
 
@@ -52,35 +56,85 @@ def _l1(x):
     return x[..., 0] + x[..., 1] + x[..., 2]
 
 
+def grid(im):
+    """(noise, opaque, mean): two boolean tile grids and each tile's mean RGB over the native frame, or None
+    when the image has no whole 16px tile. A big frame is read on a strided
+    subgrid of at most MAX_TILES tiles, in both axes so neighbours in the grid
+    are still neighbours in the picture - a raster stride was a list, and a
+    list has no connected regions (`spared`)."""
+    a = np.asarray(im.convert("RGBA"))   # P+transparency to alpha, not colour
+    gh, gw = a.shape[0] // T, a.shape[1] // T
+    if not gh or not gw:
+        return None
+    s = max(1, int(np.ceil(np.sqrt(gh * gw / MAX_TILES))))
+    # the sampled tiles only: tiling the whole frame first was a copy of it,
+    # most of this function's time on a phone photo
+    y, x = np.meshgrid(np.arange(0, gh, s) * T, np.arange(0, gw, s) * T, indexing="ij")
+    shape = y.shape
+    y, x = y.reshape(-1, 1, 1), x.reshape(-1, 1, 1)
+    r = np.arange(T)
+    t = a[y + r[:, None], x + r[None, :]]
+    op = (t[..., 3] > 127).all((1, 2))
+    mean = t[..., :3].reshape(len(op), -1, 3).mean(1)
+    t = t[op][..., :3].astype(np.int16)
+    noise = np.zeros(len(op), bool)
+    if len(t):
+        d = np.concatenate([_l1(np.diff(t, axis=2)).reshape(len(t), -1),
+                            _l1(np.diff(t, axis=1)).reshape(len(t), -1)], 1)
+        px = t.reshape(len(t), -1, 3)
+        rd = _l1(px - px[:, _PERM]).mean(1)
+        ratio = d.mean(1) / np.maximum(rd, 1e-6)
+        lag = np.min([_l1(t[:, :, s:] - t[:, :, :-s]).mean((1, 2)) for s in (2, 3, 4)]
+                     + [_l1(t[:, s:] - t[:, :-s]).mean((1, 2)) for s in (2, 3, 4)], 0)
+        noise[op] = ((rd > 80) & (ratio > 0.9) & (ratio < 1.15) & ((d > 0).mean(1) > 0.95)
+                     & (lag > 0.7 * rd))
+    return noise.reshape(shape), op.reshape(shape), mean.reshape(shape + (3,))
+
+
 def of(im):
     """The share of opaque 16px tiles that are random noise, or None when the
     image has no whole opaque tile. `im` is on the native grid: noise scaled
     up 2x without `clean` restoring it has equal neighbours and reads as art."""
-    a = np.asarray(im.convert("RGBA"))   # P+transparency to alpha, not colour
-    h, w = a.shape[0] // T * T, a.shape[1] // T * T
-    if not h or not w:
+    g = grid(im)
+    if g is None or not g[1].any():
         return None
-    # the sampled tiles only: tiling the whole frame first was a copy of it,
-    # most of this function's time on a phone photo
-    k = np.arange(0, (h // T) * (w // T), -(-(h // T) * (w // T) // MAX_TILES))
-    y, x = (k // (w // T) * T)[:, None, None], (k % (w // T) * T)[:, None, None]
-    r = np.arange(T)
-    t = a[y + r[:, None], x + r[None, :]]
-    t = t[(t[..., 3] > 127).all((1, 2))][..., :3].astype(np.int16)
-    if not len(t):
-        return None
-    d = np.concatenate([_l1(np.diff(t, axis=2)).reshape(len(t), -1),
-                        _l1(np.diff(t, axis=1)).reshape(len(t), -1)], 1)
-    px = t.reshape(len(t), -1, 3)
-    rd = _l1(px - px[:, _PERM]).mean(1)
-    ratio = d.mean(1) / np.maximum(rd, 1e-6)
-    lag = np.min([_l1(t[:, :, s:] - t[:, :, :-s]).mean((1, 2)) for s in (2, 3, 4)]
-                 + [_l1(t[:, s:] - t[:, :-s]).mean((1, 2)) for s in (2, 3, 4)], 0)
-    noise = ((rd > 80) & (ratio > 0.9) & (ratio < 1.15) & ((d > 0).mean(1) > 0.95)
-             & (lag > 0.7 * rd))
-    share = float(noise.mean())
+    noise, op, _ = g
+    share = float(noise[op].mean())
     # a small canvas has too few tiles for a share to mean much: all or nothing
-    return share if len(t) >= 16 or share == 1 else min(share, CUT / 2)
+    if op.sum() < 16 and share < 1:
+        return min(share, CUT / 2)
+    return min(share, CUT / 2) if share >= CUT and spared(g) else share
+
+
+# What `spared` reads (TODO entry 97, § 14fm). Seven images the rule caught
+# were art: four figures drawn on static, three illustrations under grain.
+# No share cut separates them, since the canvases start at 0.60 below the art.
+# What does separate them is structure.
+# A figure is one large opaque non-static region: >= 25% of the frame, and
+# spanning >= 60% of its height and width. A chain canvas's banner is a strip,
+# and its dots are specks. Grain over a picture keeps the picture in its tile
+# means: static's tiles all average the same colour (per channel sd ~5, one
+# tile being 256 draws of sd 74), while the three grain images read 28-41.
+# Over the 14,779 flagged rows: all 7 spared, and 3.5% of the rest,
+# mostly drawings (probes/snow_spare.py).
+REGION, SPAN, SPREAD = 0.25, 0.6, 10.0
+
+
+def spared(g):
+    """True when `grid`'s noise is a background to a drawing, not the image."""
+    from scipy import ndimage
+    noise, op, mean = g
+    m = mean[noise]
+    if len(m) and m.std(0).mean() >= SPREAD:
+        return True
+    lab, n = ndimage.label(op & ~noise)
+    if not n:
+        return False
+    size = np.bincount(lab.ravel())[1:]
+    ys, xs = np.nonzero(lab == size.argmax() + 1)
+    return bool(size.max() >= REGION * noise.size
+                and np.ptp(ys) + 1 >= SPAN * noise.shape[0]
+                and np.ptp(xs) + 1 >= SPAN * noise.shape[1])
 
 
 def retire(db, id_, share):
@@ -145,3 +199,27 @@ def retire_all(db, batch=500):
             db.commit()
     db.commit()
     return len(ids)
+
+
+def rescore(db, chunk=2000):
+    """Re-measure every row the old rule flagged, in any state, and restore the
+    `snow:` rejects `spared` now clears - with their retired byte copies.
+    Rows another rule retired keep that rule's verdict. Yields (done, total,
+    restored)."""
+    from . import ingest
+    from .util import imap
+    rows = db.execute(
+        "SELECT i.id, COALESCE(i.clean_path, i.path) p, i.path, i.reason FROM images i"
+        " JOIN image_stats s ON s.image_id = i.id WHERE s.snow >= ? OR i.reason = ?"
+        " ORDER BY i.id", (CUT, REASON)).fetchall()
+    why = {r["id"]: (r["path"], r["reason"]) for r in rows}
+    back = 0
+    for k in range(0, len(rows), chunk):
+        out = list(imap(_job, [(r["id"], r["p"]) for r in rows[k:k + chunk]], chunksize=16))
+        db.executemany("UPDATE image_stats SET snow=? WHERE image_id=?",
+                       [(-1.0 if s is None else s, i) for i, s in out])
+        db.commit()
+        for i, s in out:
+            if s is not None and s < CUT and why[i][1] == REASON:
+                back += sum(1 for _ in ingest.restore(db, REASON, path=why[i][0], copies=True))
+        yield min(k + chunk, len(rows)), len(rows), back

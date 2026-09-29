@@ -3,6 +3,12 @@
 // aside into `later` and is spliced back a few cards on, so an image is seen
 // several times being asked something different. Twelve decisions on one card
 // is what made a session cost more attention than it was worth.
+// Every image a card was answered on this session. commit() drops the card
+// before its save lands, so a fill() answered in that window re-dealt it: the
+// server had not marked it judged yet, and it was in neither Q nor `later`.
+// 63 of 811 readgate answers were such repeats (2026-09-28). Undo re-queues
+// the card itself, so nothing that belongs back is kept out by this.
+const gone = new Set();
 let Q = [], later = [], cur = null, skipped = [], last = null,
     sess = 0, streak = 0, best = 0, t0 = 0, pre = new Image();
 // What `suspects.pending` counts, refreshed by tally(). It starts at 0 rather
@@ -127,7 +133,7 @@ async function fill() {
                         + encodeURIComponent(FOCUS || '') + '&until='
                         + encodeURIComponent(UNTIL)
                         + '&skip=' + skipped.join(','));
-  const have = new Set(Q.concat(later).map(c => c.it.id));
+  const have = new Set(Q.concat(later).map(c => c.it.id).concat([...gone]));
   for (const it of await r.json()) {
     if (have.has(it.id)) continue;
     const qs = questions(it);
@@ -438,6 +444,7 @@ async function commit(ans, notpix) {
   // The response is checked, because the card is already gone: a 500 or a
   // dropped LAN used to lose the verdict silently and the image came back a
   // session later looking like a queue that repeats itself.
+  gone.add(c.it.id);
   const r = await fetch('/label/save',
                         { method: 'POST', body: JSON.stringify(payload(c, ans, notpix)) })
                   .catch(() => null);
