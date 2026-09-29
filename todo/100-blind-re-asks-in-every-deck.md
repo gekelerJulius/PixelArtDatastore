@@ -102,3 +102,13 @@ is mostly the taste model already: `pref_pred` ranks the new true answers at AUC
 0.864 [0.796, 0.924], and a dedicated 4-5 logistic adds +0.033 [-0.004, +0.072].
 **Left**: the 495 split cards, which give a test set big enough to decide
 whether that head is worth its own fit.
+
+**2026-09-29, the refit measured** (§ 14fq). On the 3,154 answers since v4,
+borderline as a 0 costs the pixel head AUC -0.0117 [-0.0224, -0.0009], so `fit`
+leaves it out of both sides (`labels` still reads it as 0; it is still
+retired). The refit beats v4 by AUC +0.1467 [+0.1224, +0.1711] and lands at
+the next round, when `/label?q=medium`'s 374 open cards are done - after which
+`gate_loss` mixes v4-banded cards with v5 populations until `:gate` cards are
+dealt again. A true-pixel-art pick is `pref_pred >= 3.0` (29/39 [0.579, 0.870]
+on split-deck answers, 1.23M live images); **Left**: a uniform deck over the
+pick for its corpus precision.

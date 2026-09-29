@@ -96,3 +96,35 @@ else. So a true-vs-rest head is mostly the taste model under another name. A
 head trained on that exact question gains at most 0.07 AUC, and 171 cards cannot
 separate that gain from zero. The split deck's 495 open cards give the larger
 test set that would.
+
+**Borderline as a 0 costs the pixel head ranking, so it trains on neither side**
+(`probes/border_medium.py`). The test rows are the 3,154 medium-card answers
+v4 never saw (first answered after v4 froze on 2026-09-21, 11.3% pixel art,
+620 borderline), cross-fitted in five family folds, truth read the owner's way
+with borderline as 0. Three arms, paired:
+
+| Arm | Log loss | AUC |
+|---|---|---|
+| v4 as stored | 0.3937 | 0.6635 |
+| refit, borderline rows left out | 0.3129 | 0.8219 |
+| refit, borderline as 0 | 0.3000 | 0.8102 |
+
+Borderline as 0 against leaving it out: log loss **-0.0129 [-0.0195, -0.0063]**
+(calibration on the borderline rows themselves) but AUC **-0.0117 [-0.0224,
+-0.0009]**, and on the 2,534 non-borderline rows AUC -0.0163 [-0.0274,
+-0.0048]. The gate cuts on the ranking, so `fit` leaves borderline out; `labels`
+still reads it as 0 and it is retired. The refit against v4 is AUC **+0.1467
+[+0.1224, +0.1711]**: v4 is a week and a third of the answers behind. It lands
+at the next `next_round`, which `/label?q=medium` runs when its 374 open cards
+are done. A caveat for that round: `gate_loss` reads each band's pixel-art rate
+from cards banded by the score *at deal time* (v4) and scales it by the band's
+population under the *current* score, so after v5 rescores the corpus the
+bound mixes two models until `:gate` cards are dealt under v5.
+
+**A true-pixel-art pick is `pref_pred` alone** (`probes/true_rule.py`). On the
+171 split-deck answers since TRUE_SINCE, `pref_pred >= 3.0` picks 39 at
+precision 29/39 [0.579, 0.870] with recall 29/46; >= 3.25 is 22/28 [0.590,
+0.917] at recall 22/46. P(pixel art) >= 0.5 removes almost nothing:
+1,227,175 of the 1,229,303 live images at >= 3.0, and 827,903 of 828,904 at
+>= 3.25. The precision is conditional on the owner once having called the
+image pixel art, so the corpus's is for a uniform deck over the pick to say.

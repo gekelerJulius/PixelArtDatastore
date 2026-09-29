@@ -274,7 +274,11 @@ def fit(db, report=True, soft=False):
     # ranked no better, AUC -0.0010 [-0.0061, +0.0042], and cost +0.0146
     # [+0.0100, +0.0191] log loss by tilting the prior (probes/pref_medium.py,
     # § 14fq). They still keep an image from the gate (`retire_gate`).
-    lab = labels(db, pref=False)
+    # Nor borderline, though `labels` reads it as not pixel art: as a 0 it cost
+    # AUC -0.0117 [-0.0224, -0.0009] on the 3,154 answers since v4, scored
+    # with borderline as 0 (probes/border_medium.py, § 14fq). It is retired
+    # all the same; the head just ranks better without learning the edge.
+    lab = {i: v for i, v in labels(db, pref=False).items() if v[1] != BORDER}
     vec = suspects.vectors(db, list(lab))
     ids = [i for i in sorted(lab) if i in vec]
     print(f"  {len(ids):,} answered images with a vector ({len(lab) - len(ids)} without)", flush=True)
@@ -287,9 +291,8 @@ def fit(db, report=True, soft=False):
     # NOTPIX and `unclear` are answers to the 1-D card, not kinds: they became
     # `human_medium` values on 2026-09-21 and MIN_KIND then let them in as two
     # catch-all classes, which cost the kind head 0.674 -> 0.467 balanced
-    # accuracy in one round (screenshot 43/140, vector 19/76). BORDER is the
-    # same, since it became a negative row (`SCORE`).
-    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, BORDER, "unclear"))
+    # accuracy in one round (screenshot 43/140, vector 19/76).
+    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
     sp = soft_pixel(db) if soft else {}
     Xs, ys, ws = soft_rows(X, y, np.array([sp.get(i, y[k]) for k, i in enumerate(ids)], float))
