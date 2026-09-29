@@ -73,3 +73,13 @@ unfolded answers (225 read as 128), and a re-ask's "not pixel art" had
 overwritten 93 kind labels. **Left**: the 80 unanswered ranked cards, then
 `pad reask --deal medium --ranked 200` again until the ranked band's flip rate
 falls toward the uniform one.
+
+**2026-09-29, later** - the owner's older "pixel art" was partly a looser "raster
+game asset" (§ 14fp: three blind samples, and model labels are right where they
+say pixel art but find a third of it). The four medium answers are now one axis,
+`medium.SCORE` 1 / 2/3 / 1/3 / 0, and `medium.pixelness` is its recency-weighted
+mean, newest twice the oldest. An old "pixel art" scores 2/3 as it stands.
+`pad reask --deal medium --split` dealt 717 of them to the front of
+`/label?q=again`, to split true pixel art from the edge. **Left**: answer those,
+then refit the pixel head on `pixelness` (borderline in, at 1/3) against the
+hard label, paired, as § 14fn did for the soft share.

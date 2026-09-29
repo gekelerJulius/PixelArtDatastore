@@ -1189,6 +1189,9 @@ def add_reask(p):
     p.add_argument("--audit", action="store_true",
                    help="medium only: the labels the file's measurements contradict,"
                         " ahead of every card already dealt (entry 104.3)")
+    p.add_argument("--split", action="store_true",
+                   help="medium only: every plain 'pixel art' from before the true-pixel-art"
+                        " button, ahead of every card already dealt")
     p.add_argument("--reconcile", action="store_true",
                    help="list store rows that disagree with what the log resolves to")
     p.add_argument("--apply", action="store_true", help="with --reconcile: write and act on them")
@@ -1202,7 +1205,11 @@ def cmd_reask(db, args):
     if args.readgate:
         print(f"{reject.readgate(db):,} cards moved to /label?q=readgate")
     if args.deal:
-        if args.audit:
+        if args.split:
+            from . import medium
+            n = answers.deal(db, args.deal, medium.split_ids(db), band="split", first=True)
+            print(f"{n:,} split cards dealt to the front of /label?q=again")
+        elif args.audit:
             n = answers.deal(db, args.deal, answers.audit(db), band="audit", first=True)
             print(f"{n:,} audit cards dealt to the front of /label?q=again")
         else:

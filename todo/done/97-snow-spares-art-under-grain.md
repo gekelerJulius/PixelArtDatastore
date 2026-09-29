@@ -35,3 +35,8 @@ region (both sides >= 3 tiles) would catch them, but it would also spare 15%
 of the 1s, over the 10% bar, so it is not adopted. **Owner's call**: `pad snow
 --apply` (75 live rows) under the five-score reading, or another look at the
 rule.
+
+**2026-09-29, done** - the owner took the five-score reading: losing the few
+art pieces the rule still catches is the price of retiring the trash. `pad snow
+--apply` retired 79 live rows (75 at the read, plus 4 arrivals since). The
+rule stays as it is. `pad restore` reverses any of them.

@@ -56,3 +56,15 @@ even though the share formally reads 0.0532. The `gate1:pixilart` re-ask deck
 is worth less now. The open question is whether `gate_loss` should count only
 clear pixel art. The card has no such answer, so that would take a fourth
 answer or reading "pixel art" on a gate card as clear only.
+
+**2026-09-29, owner's answer** - the `gate1:pixilart` re-asks are skipped:
+their 100 cards are now `withdrawn:reask:medium`, kept rather than deleted, and
+out of `/label?q=again`. The card has a fourth answer, **true pixel art** (key
+`t`), which reads as `pixel art` everywhere except `gate_loss`. From
+`medium.TRUE_SINCE` (12:45 UTC today), a plain "pixel art" on a gate card no
+longer counts as loss; answers given before then still count, so the bound
+stays an upper one (`medium.lost_art`). `gate_loss` is unchanged today:
+0.0256 at 0.5 and 0.0221 at 0.45, both cohorts pooled. **Left**: the 200
+`:random` cards, under the new vocabulary. The gate can then be read with a
+TRUE-only loss on fresh gate cards. Re-answering cohort two with the new
+button would settle 0.5 sooner.

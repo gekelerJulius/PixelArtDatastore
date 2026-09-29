@@ -45,7 +45,7 @@ RETIRE = {"v:reject_suspect": {"false"}, "v:reject_like": {"false"},
           "medium": {"not pixel art", "borderline"}}
 KEEP = {"v:reject_suspect": {"true"}, "v:reject_like": {"true"},
         "v:reject_suspect:holdout": {"true"}, "f:pref": {"2", "3", "4", "5"},
-        "medium": {"pixel art"}}
+        "medium": {"pixel art", "true pixel art"}}
 # Which retirements a keep undoes: the judgement reasons, never a deterministic
 # one - a proved `duplicate` or an `unreadable` file is not wrong because a
 # person liked the drawing. The medium question overrides only the medium rule:

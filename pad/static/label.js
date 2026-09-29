@@ -216,6 +216,7 @@ function layout(c) {
   if (c.kind === 'medium') return [
     BTN('ml', 'PIXEL<br>ART', 'y', 'ans good', MEDV.pixel),
     BTN('mr', 'NOT<br>PIXEL ART', 'n', 'ans bad', MEDV.notpix),
+    BTN('bl', 'true pixel art', 't', 'ans good', MEDV.true),
     BTN('bc', 'borderline', 'b', 'ans mid', MEDV.border),
     UNDO, SKIP, TRASH];
   if (c.kind === 'junk') return [

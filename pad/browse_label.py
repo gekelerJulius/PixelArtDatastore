@@ -1097,9 +1097,9 @@ def label_save(d):
         # band and pixel art keep, and since entry 100 restore an image the
         # medium rule retired; bad pixel art goes out through the existing
         # `retire` action, which claims no medium about it.
-        from .medium import PIXEL       # module-level would cost every view numpy
+        from .medium import PIXEL, fold     # module-level would cost every view numpy
         _answer(id_, now, [("medium", kind),
-                           ("v:is_pixel_art", str(kind == PIXEL).lower())],
+                           ("v:is_pixel_art", str(fold(kind) == PIXEL).lower())],
                 reask or deck)
         JUDGED.add(id_)
         return True
@@ -1391,10 +1391,14 @@ def label_view(mode="subject", focus="", until=""):
     # boundary band gets a name instead of being split across two classes as
     # noise. `attrs.MEDIA`'s nine are still what the kind head trains on - the
     # answers already given keep their value, `medium.fold` reads them.
-    from .medium import VALUES, PIXEL, NOTPIX, BORDER
+    from .medium import VALUES, TRUE, PIXEL, NOTPIX, BORDER
     media = json.dumps(VALUES)
     means = json.dumps({
-        PIXEL: "a visible, deliberate grid of hand-placed pixels",
+        TRUE: "clearly pixel art, no doubt about it - the pixel art the gate "
+              "must not lose",
+        PIXEL: "a visible grid of hand-placed pixels, including the hard calls "
+               "at its edge - pixelated digital drawings. Kept, but the gate "
+               "may lose these",
         NOTPIX: "anything else - painting, 3d, photo, UI, lineart, vector",
         BORDER: "between the two: pixel-ish digital art, an anime piece close "
                 "to a grid, a clean upscale. This band is the answer, not a "
@@ -1402,7 +1406,7 @@ def label_view(mode="subject", focus="", until=""):
     glossary = (
         "<p>One question, one dimension. <b>not pixel art</b> and "
         "<b>borderline</b> also reject the image - it is a person's answer, so "
-        "it acts. <b>pixel art</b> keeps it. The small <b>reject</b> throws out bad "
+        "it acts. <b>true pixel art</b> and <b>pixel art</b> keep it. The small <b>reject</b> throws out bad "
         "pixel art without claiming it is not pixel art.</p><dl>"
         + "".join(f"<dt><b>{e(k)}</b></dt><dd>{e(v)}</dd>"
                   for k, v in json.loads(means).items()) + "</dl>")
@@ -1599,7 +1603,7 @@ def label_view(mode="subject", focus="", until=""):
   </div>
 </div>
 <script>const MEDIA = {media};
-const MEDV = {json.dumps({"pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};
+const MEDV = {json.dumps({"true": TRUE, "pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};
 const DECKS = {json.dumps(list(DECK))};
 const MEANS = {means};
 const ASKED = {asked};

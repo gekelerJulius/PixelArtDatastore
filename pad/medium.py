@@ -32,6 +32,7 @@ included; conf = its probability). The deck is `medium:card`, answered at
 /label?q=medium into `images.human_medium` - the column `labels` reads, so an
 answer is the next round's training data with no copy.
 """
+import datetime
 import json
 import re
 import time
@@ -56,7 +57,21 @@ PIXEL = "pixel art"
 # train the kind head - `fold` only reads them one-dimensionally.
 NOTPIX = "not pixel art"
 BORDER = "borderline"
-VALUES = [PIXEL, NOTPIX, BORDER]
+# Clear pixel art, split out of PIXEL (owner, 2026-09-29): most of the second
+# gate cohort's "pixel art" were pixelated digital drawings at the edge of the
+# medium, and losing those to the gate is fine. So `fold` reads TRUE as PIXEL
+# everywhere, and only `gate_loss` tells them apart (TRUE_SINCE).
+TRUE = "true pixel art"
+TRUE_SINCE = datetime.datetime(2026, 9, 29, 12, 45, tzinfo=datetime.timezone.utc)   # the button shipped
+VALUES = [TRUE, PIXEL, NOTPIX, BORDER]
+# The four answers are one axis of pixel-art-ness, evenly spaced (owner,
+# 2026-09-29), and everything else - the old kinds, `unclear` - sits at 0 as
+# `fold` reads it. A "pixel art" given before TRUE_SINCE is scored 2/3 like a
+# new one: that card had no stronger answer, and the owner's pixel art then
+# included a looser "raster game asset" (the third blind sample,
+# docs/measured/bookkeeping.md § 14fp). `pad reask --deal medium --split` asks
+# those again so the ones that are true pixel art can move up.
+SCORE = {TRUE: 1.0, PIXEL: 2 / 3, BORDER: 1 / 3}
 
 
 def fold(k):
@@ -68,7 +83,7 @@ def fold(k):
     different question's answers; `BORDER` is a distinct value for that reason
     and starts empty.
     """
-    return k if k in (PIXEL, BORDER) else NOTPIX
+    return PIXEL if k == TRUE else k if k in (PIXEL, BORDER) else NOTPIX
 DECKS = ("reject_suspect", "reject_suspect:holdout", "reject_suspect:again")
 # `image_facts.source` for everything this module writes. The model is named in
 # `value` (the round) where it matters; the source says which instrument.
@@ -143,7 +158,7 @@ def labels(db):
         "SELECT DISTINCT ON (a.image_id) a.image_id, a.value FROM answers a"
         " JOIN images i ON i.id = a.image_id AND i.human_medium = ?"
         " WHERE a.task = 'medium' AND a.value <> ALL(?) ORDER BY a.image_id, a.at DESC, a.id DESC",
-        (NOTPIX, [NOTPIX, PIXEL, BORDER, "unclear"])).fetchall())
+        (NOTPIX, [NOTPIX, TRUE, PIXEL, BORDER, "unclear"])).fetchall())
     for i, k in db.execute("SELECT id, human_medium FROM images WHERE human_medium IS NOT NULL"):
         k = kinds.get(i, k)
         # the raw nine-value answer stays the kind head's label; only the
@@ -151,7 +166,7 @@ def labels(db):
         if fold(k) == BORDER:
             got.pop(i, None)
         else:
-            got[i] = (int(k == PIXEL), k)
+            got[i] = (int(fold(k) == PIXEL), k)
     return got
 
 
@@ -162,11 +177,32 @@ def soft_pixel(db):
     from . import answers
     out = {}
     for i, sh in answers.soft(db, "medium").items():
-        pix = sh.get(PIXEL, 0.0)
+        pix = sh.get(PIXEL, 0.0) + sh.get(TRUE, 0.0)
         other = sum(w for k, w in sh.items() if fold(k) == NOTPIX)
         if pix + other:
             out[i] = pix / (pix + other)
     return out
+
+
+def pixelness(db):
+    """{image_id: recency-weighted mean SCORE over its medium answers}, the
+    newest answer weighing twice the oldest as `answers.share` weighs them."""
+    from . import answers
+    return {i: sum(w * SCORE.get(k, 0.0) for k, w in sh.items())
+            for i, sh in answers.soft(db, "medium").items()}
+
+
+def split_ids(db):
+    """Images that resolve to a plain "pixel art" answered only before
+    TRUE_SINCE, whose file a card can still show: the re-ask that splits them
+    into true pixel art and the edge of the medium. Retired ones included - a
+    gate-retired image a person now calls true pixel art is restored by it."""
+    from . import answers
+    return [i for i, path, clean in db.execute(
+        "SELECT i.id, i.path, i.clean_path FROM images i WHERE i.human_medium = ?"
+        " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = i.id"
+        "   AND a.task = 'medium' AND a.at >= ?) ORDER BY md5(i.id::text)",
+        (PIXEL, TRUE_SINCE)) if answers._served(path, clean)]
 
 
 def soft_rows(X, y, s):
@@ -226,7 +262,7 @@ def fit(db, report=True, soft=False):
     # `human_medium` values on 2026-09-21 and MIN_KIND then let them in as two
     # catch-all classes, which cost the kind head 0.674 -> 0.467 balanced
     # accuracy in one round (screenshot 43/140, vector 19/76).
-    counts = Counter(str(k) for k in kind if k not in ("", PIXEL, NOTPIX, "unclear"))
+    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
     sp = soft_pixel(db) if soft else {}
     Xs, ys, ws = soft_rows(X, y, np.array([sp.get(i, y[k]) for k, i in enumerate(ids)], float))
@@ -468,7 +504,7 @@ def tally(db):
         c = json.loads(v)
         s = by.setdefault(c["stratum"].split(":", 1)[1], [0, 0, 0])
         s[0] += 1
-        s[1] += hm != PIXEL
+        s[1] += fold(hm) != PIXEL
         s[2] += hm == c["kind"]
     return [(k, *v) for k, v in sorted(by.items())]
 
@@ -587,12 +623,13 @@ def gate_loss(db, cut=RETIRE):
     pixel art is fifty times commoner.
     """
     pix = {}                                    # the card's score at deal time
-    for v, hm in db.execute(
-            "SELECT p.value, i.human_medium FROM image_facts p"
-            " JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,)):
+    for v, hm, at in db.execute(
+            "SELECT p.value, i.human_medium, (SELECT max(a.at) FROM answers a"
+            "  WHERE a.image_id = p.image_id AND a.task = 'medium')"
+            " FROM image_facts p JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,)):
         c = json.loads(v)
         if c["stratum"].endswith(":gate") and hm is not None and c.get("pix") is not None:
-            pix.setdefault(_band(c["pix"]), []).append(fold(hm))
+            pix.setdefault(_band(c["pix"]), []).append(lost_art(hm, at))
     bands, lost, lost_hi = [], 0.0, 0.0
     for lo, hi in zip(EDGES, EDGES[1:]):
         if hi > cut:
@@ -609,6 +646,18 @@ def gate_loss(db, cut=RETIRE):
             lost += k / n * pool
             lost_hi += top * pool
     return bands, lost, lost_hi, _pixpop(db)
+
+
+def lost_art(hm, at):
+    """PIXEL when the gate retiring this answered image loses pixel art the
+    budget caps. Since TRUE_SINCE that is TRUE only: a plain "pixel art" is
+    then the edge of the medium, which the owner is fine to lose. An answer
+    from before it could not say which, so it counts - the loss stays an
+    upper bound. An answer with no log row predates the log: also counted."""
+    k = fold(hm)
+    if k == PIXEL and hm != TRUE and at is not None and at >= TRUE_SINCE:
+        return BORDER
+    return k
 
 
 def _band(p):

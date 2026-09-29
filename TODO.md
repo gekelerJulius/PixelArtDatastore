@@ -91,10 +91,9 @@ booked pass):
 
 # Runs without the card
 
-* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). Left: keep dealing ranked re-asks until they converge
-* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). Left: 100 `gate1:pixilart` re-asks plus 200 `:random` cards, then restore or a standing rule at 0.45
+* [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). Left: 717 `--split` re-asks of pre-TRUE "pixel art", then a paired refit on the score; ranked re-asks until they converge
+* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
 * [106. Canvas fill and backdrop: two decks, then a scene head on stored vectors](todo/106-canvas-fill-and-backdrop.md) — `/label?q=bg` (with `scene`) and `/label?q=fg` (ToonOut, 150 cards) are in the default deck; a pixel model cannot tell a painted sky from a fill (§ 14fg). Two sessions, then ~2h CPU
-* [97. Snow retires art under grain and drawings on static](todo/97-snow-spares-art-under-grain.md) — rule spares all 7 and 3.5% of other flags, 422 restored (§ 14fm); the read gives 0/200 scored 4-5 but 5 scored 2-3. **Owner's call**: `--apply` under the five-score rule, or a new rule
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
 * [101. A content tagger from caption nouns, with a chip deck to score it](todo/101-a-content-tagger-from-caption-nouns.md) — wd is 0.68-0.76 per tag; noun heads weighted by agreement, scored on human chips. ~a day plus chips
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
@@ -218,3 +217,4 @@ booked pass):
 | 77 | A reject head trained on every retired row | § 14en — head77's top 20% retired, 89.2% bad |
 | 83 | Rerank captions by the content-only cosine | § 14eh — the rerank works; the content-only half is chance |
 | 96 | Read what the v4 gate retired | § 14fl — 990 blind cards; v4 ranks its own retirements at AUC 0.47, v5 0.77; v5 armed 2026-09-29, `bulk:` answers never train, v6 not adopted |
+| 97 | Snow spares art under grain and drawings on static | § 14fm — `spared` keeps all 7 known art pieces; 0/200 of what is still flagged scored 4-5; applied 2026-09-29 (79 retired) under the owner's five-score reading |
