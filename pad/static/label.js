@@ -132,12 +132,21 @@ function questions(it) {
   return qs.map(x => Object.assign({ it: it }, x));
 }
 
-async function fill() {
-  if (Q.length > 3) return;
+// Topped up by every card held, not by Q alone, and with the held images sent
+// as `skip`: a content image is eight chips, so the server kept handing back
+// the twelve already in hand, `have` dropped them all, and the deck read
+// "queue empty" for a few seconds at the end of every batch until the last
+// chip's save let a fresh draw through. One fill at a time, or two in flight
+// deal the same image twice.
+let filling = null;
+function fill() { return filling = filling || _fill().finally(() => { filling = null; }); }
+async function _fill() {
+  if (Q.length + later.length > 12) return;
+  const held = new Set(Q.concat(later).map(c => c.it.id));
   const r = await fetch('/label/queue.json?n=12&q=' + QMODE + '&focus='
                         + encodeURIComponent(FOCUS || '') + '&until='
                         + encodeURIComponent(UNTIL)
-                        + '&skip=' + skipped.join(','));
+                        + '&skip=' + skipped.concat([...held]).join(','));
   const have = new Set(Q.concat(later).map(c => c.it.id).concat([...gone]));
   for (const it of await r.json()) {
     if (have.has(it.id)) continue;
