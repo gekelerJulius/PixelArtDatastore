@@ -218,3 +218,53 @@ called right (0/71). It changes 4 of the 35 wrongs and 1 of the 31 scenes. On
 the sheet, the fill inside a frame is now struck on the sprite-sheet and
 ice-cream cards, which were both wrong before. Behind a frame, `kind` and
 `colour` are the canvas's inside it.
+
+## The student's deck, and how far a second labeller agrees (2026-09-30)
+
+**The student ties ToonOut.** The two decks were dealt the same way, and the
+owner answered 145 of each. The student's masks got 110/145 right and
+ToonOut's got 109/145, a difference of +0.007 [-0.090, +0.103] (bootstrap over
+cards). The right bound is a tenth of the deck. That is too wide to call the
+two equal, but it rules out the student losing a quarter of ToonOut's rights.
+
+**The fg rules are on the card now** (`label.js`, both the intro text and the
+subline). The first 84 cards, labelled blind by a second labeller, agreed with
+the owner at kappa 0.44, and 18 of them disagreed mostly on convention: one of
+us answered scenes nosubject and the other graded them, and we split on kept
+ground and on patterns. The written rules are:
+
+* RIGHT when all that is kept is what the image is about and all that is
+  struck is backdrop.
+* Ground, floor, shadow or a burrow may stay.
+* A stray bit of backdrop standing apart does not make a card wrong.
+* On a pattern, every clear subject has to be kept.
+* A scene is graded too.
+* nosubject is only for when no mask could be right.
+
+**Re-measured on the owner's next 206 cards** (`probes/fg_agreement.py` over
+`probes/fg_blind_labels.txt`). The second labeller labelled all 206 blind
+under those rules:
+
+| | 3-class kappa | right-vs-not kappa | agree |
+|---|---|---|---|
+| all 206 | 0.492 | 0.615 | 158 [70%, 82%] |
+| student masks (61) | 0.456 | | 45 |
+| ToonOut masks (145) | 0.508 | | 113 |
+
+The target was ~0.7, and the rules moved kappa from 0.44 only to 0.49. The
+disagreements fall into two groups:
+
+* **Owner right, second wrong (18).** The second labeller counts a drawn
+  backdrop object as backdrop kept: a moon behind a figure (6755149), a window
+  on the wall (15521423), a disc behind a head (16503836), a skyline
+  (6062729). The owner reads those as part of what the picture is about. The
+  card now says so: "a backdrop object drawn as part of the picture - a moon,
+  a window, a halo - may stay". The clause has not been re-measured yet.
+* **Owner nosubject, second wrong (13).** These are scenes and sprite sheets
+  with a bad mask. Neither answer puts the card in the scoring set, so this
+  group costs kappa and changes nothing that is scored.
+
+**What it leaves:** the second labeller's labels are a flagger and not a
+replacement for the owner's. The fg scoring set is the 129 cards both call
+right, the 17 both call wrong count against the mask, and 48 are reported as
+unclear rather than scored.

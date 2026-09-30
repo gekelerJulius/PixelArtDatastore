@@ -53,3 +53,13 @@ wrongs, fixing frames. **Left**: read the new fg deck
 (`source = 'probe:student'`) against the ToonOut deck. If it holds, the entry
 is done. If it does not, rerun `--mask` on ToonOut@512 for the rows the owner's
 misses point at, not for the corpus.
+**2026-09-30, the student's deck** (§ 14fg). It ties ToonOut: 110/145 right
+against 109/145 (+0.007 [-0.090, +0.103]), so the student's masks stand. The
+fg rules are written on the card. A second labeller labelled the owner's 206
+newest cards blind and agrees at kappa 0.49 (right-vs-not 0.615, up from 0.44):
+a flagger, not a replacement. Scoring set = both right (129), unclear = the 48
+disagreements. The owner's "drawn moon/window/halo may stay" clause was added
+after that measurement. **Left, to continue**: (1) re-read the 18 owner-right,
+second-wrong cards under the new clause (`probes/fg_agreement.py` lists them)
+and see whether kappa reaches ~0.7; (2) if the entry closes, move it to
+`todo/done/`.

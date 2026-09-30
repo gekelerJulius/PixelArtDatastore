@@ -193,7 +193,8 @@ const ASK = {
                       + ' · ' + Math.round(c.it.bg.frac * 100) + '% of the canvas') : '')],
   fg: c => ['is exactly the struck-through part behind the main subject?', '',
             (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
-            + '<b>b</b> no clear main subject'],
+            + 'kept ground, shadow, or a drawn moon/window/halo is fine &middot; every clear subject kept '
+            + '&middot; a scene is graded too &middot; <b>b</b> only when no mask could be right'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -292,10 +293,23 @@ const ANN = {
        + 'appears: RIGHT if exactly the fill is struck (or nothing, when there is '
        + 'none), WRONG for any other strike: into the figure, too little, only a '
        + 'frame. One flat colour behind a lone sprite is canvas.'],
+  // the rules are the owner's and the second labeller's, written down after
+  // the first 84 cards split 18 ways mostly on convention - scenes answered
+  // nosubject by one and graded by the other, kept ground, patterns (§ 14fg);
+  // the drawn-object clause after the next 206 still split 18 right/wrong on
+  // a kept moon, window or halo
   fg: ['Is the struck part behind the main subject?', 'Left is the image, right '
-       + 'strikes through what ToonOut calls backdrop - painted or not. RIGHT only '
-       + 'if the unstruck part is exactly the subject. NO CLEAR SUBJECT when there '
-       + 'is nothing to be behind: a landscape, a pattern, a tileset.'],
+       + 'strikes through what the model calls backdrop. RIGHT when everything kept '
+       + 'is what the image is about and everything struck is backdrop. Ground, a '
+       + 'floor, a shadow or a burrow attached to the subject may stay, and so may '
+       + 'a backdrop object drawn as part of the picture - a moon, a window, a halo '
+       + 'behind a head; a stray bit '
+       + 'of backdrop that clearly stands apart does not make it wrong. Several '
+       + 'subjects, or a pattern of objects on a plain fill: RIGHT if every clear '
+       + 'subject is kept, WRONG if one is struck or clear backdrop is kept. A scene '
+       + 'is graded too - sky struck and ground kept can be right. NO CLEAR SUBJECT '
+       + 'only when no mask could be right: a full-bleed texture, a scene with '
+       + 'nothing separable.'],
 };
 
 function announce(c) {
