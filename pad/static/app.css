@@ -421,23 +421,69 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 #toast.on { opacity: 1; }
 
 /* ============================================================ /label ==== */
-.lab { display: flex; gap: 22px; align-items: flex-start; margin-top: 10px; }
-.pane { flex: 0 0 auto; text-align: center; position: relative;
-  /* pinch-zoom stays on as the fallback the browser gives for free; pan-y is
-     what leaves the yes/no drag a horizontal gesture only. */
-  touch-action: pan-y pinch-zoom; }
-/* width/height, not max-*: the subject is a 24px sprite as often as a 512px
-   one, and constraining only the maximum showed the small ones at 24 physical
-   pixels - unreadable, and the whole job is reading them. `contain` keeps the
-   aspect, image-rendering keeps the pixels.
+/* One card, a screen tall and never scrolled: the strip (undo, tally, skip,
+   reject, focus), the question, the image, the answers. A column on a phone;
+   on a wide screen the image takes the left and the rest stacks beside it, the
+   answers at the bottom where a thumb on a tablet rests. Everything read
+   between runs - the tally, the glossary - is under `.more`, closed.
+   `dvh`, not `vh`: a phone's `vh` is the height with its url bar hidden, so a
+   `100vh` card put the answer row under the bar. 160px is the nav and the
+   filter bar above it, so outside focus mode the answers are on screen too. */
+main.deckpage { padding-bottom: 16px; }
+.lbar { margin: 8px 0; padding: 8px 10px; }
+.deck { display: grid; gap: 8px; height: calc(100dvh - 160px); min-height: 440px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "top" "ask" "pane" "ans"; }
+.dtop { grid-area: top; display: flex; gap: 6px; align-items: center; min-width: 0; }
+.dtop #bar { flex: 1; min-width: 0; text-align: center; white-space: nowrap;
+             overflow: hidden; text-overflow: ellipsis; }
+#ask { grid-area: ask; text-align: center; min-width: 0; }
+#answers { grid-area: ans; display: flex; flex-direction: column; gap: 8px; }
+#answers .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.write { display: flex; gap: 8px; }
+/* 16px is not a taste - anything smaller and iOS zooms the page on focus */
+#subj { flex: 1; font-size: 16px; margin: 0; }
+@media (min-aspect-ratio: 5/4) and (min-width: 600px) {
+  .deck { grid-template-columns: minmax(0, 1fr) clamp(260px, 30vw, 440px);
+          grid-template-rows: auto auto minmax(0, 1fr);
+          grid-template-areas: "pane top" "pane ask" "pane ans"; }
+  #answers { align-self: end; }
+}
+#meta { margin: 6px 0; }
+.more { margin-top: 10px; }
+.more > summary { color: var(--dim); }
+
+/* The question, the largest text on the card: the answer is a reflex, and a
+   reflex should not hunt for what it is answering. A caption is not always
+   words: 8.7k florence2 rows carry a 121-character <pad> run, and a url in a
+   post title is unbreakable too. The note under it is one line until tapped -
+   it is read once per run, and the image pays for every line it takes. */
+.q { font-size: clamp(1.1rem, 4.4vw, 1.5rem); font-weight: 650; line-height: 1.3;
+     margin: 0; overflow-wrap: anywhere; }
+.chiplab { color: var(--dim); font-size: .7rem; letter-spacing: .04em;
+           text-transform: uppercase; margin: 0 0 2px; }
+.why { color: var(--dim); font-size: .82rem; margin-top: 2px; cursor: pointer;
+       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#ask.open .why, .why.open { white-space: normal; cursor: auto; }
+#tally td { padding: 2px 10px 2px 0; font-size: .8rem; }
+.sub { color: var(--dim); font-size: .82rem; }
+
+/* The image: the whole cell. width/height and not max-*: the subject is a
+   24px sprite as often as a 512px one, and constraining only the maximum
+   showed the small ones at 24 physical pixels.
 
    A div with a background, not an <img>: the long press belongs to the loupe,
    and Android Firefox attaches its long-tap image menu to the element itself -
    it honours neither `contextmenu` preventDefault nor `-webkit-touch-callout`,
-   so the menu covered the loupe the moment it appeared. A background has no
-   such affordance anywhere. The two layers are the image and the alpha
-   checker, and LABEL_JS sets both because assigning one replaces the list. */
-#shot { width: min(55vw, 1100px); height: 78vh; border-radius: var(--r);
+   so the menu covered the loupe the moment it appeared. The two layers are the
+   image and the alpha checker, and label.js sets both because assigning one
+   replaces the list. */
+.pane { grid-area: pane; position: relative; min-height: 0; min-width: 0;
+  /* pinch-zoom stays on as the fallback the browser gives for free; pan-y is
+     what leaves the yes/no drag a horizontal gesture only. */
+  touch-action: pan-y pinch-zoom; }
+#shot { position: absolute; inset: 0; border-radius: var(--r);
   image-rendering: pixelated;
   background-repeat: no-repeat, repeat;
   background-size: contain, 24px 24px;
@@ -446,8 +492,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 /* The loupe: background-image + `pixelated`, not a canvas. The magnified
    thing is the file the <img> already decoded, so the browser scales it for
-   nothing, and a 24px sprite at 5x is the whole reason this exists. The
-   checker is the second layer because most of this corpus has alpha. */
+   nothing, and a 24px sprite at 5x is the whole reason this exists. */
 #loupe { position: absolute; width: 168px; height: 168px; border-radius: 50%;
   border: 2px solid var(--line); box-shadow: 0 6px 22px #0008;
   background-repeat: no-repeat; image-rendering: pixelated;
@@ -456,39 +501,53 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 #ghost { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; font: bold 84px system-ui; opacity: 0;
   pointer-events: none; text-shadow: 0 2px 14px #000; }
-.side { flex: 1 1 380px; min-width: 320px; }
-/* The question. One card asks one thing, so it is the largest text on the
-   page - the answer is a reflex, and a reflex should not need to hunt for what
-   it is answering. A caption is not always words: 8.7k florence2 rows carry a
-   121-character <pad> run, and any url in a post title is unbreakable too. */
-.q { font-size: 1.35rem; line-height: 1.35; margin: 2px 0 4px;
-     overflow-wrap: anywhere; }
-/* The class chips: nine of them, and tapping one *is* the answer - there is
-   no separate accept, so there is no `on` state to show either. */
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
-.chips .chip { cursor: pointer; user-select: none; padding: 5px 11px;
-               font-size: .85rem; }
-.chips .chip:hover { border-color: var(--accent); }
-.chips .chip small { color: var(--dim); font: 11px ui-monospace, monospace;
-                     margin-right: 6px; }
-/* The fourth question's field: the one card that asks for typing, shown only
-   where every proposal about the image was rejected. `:not([hidden])`, because
-   a display rule would otherwise beat the attribute and show it on every card.
-   16px is not a taste - anything smaller and iOS zooms the page on focus. */
-#write:not([hidden]) { display: flex; gap: 8px; margin: 2px 0 10px; }
-#subj { flex: 1; font-size: 16px; margin: 0; }
-#write button { width: auto; margin: 0; padding: 9px 14px; white-space: nowrap;
-  font-size: .9rem; border-radius: 8px; border: 1px solid var(--good);
-  background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good);
-  cursor: pointer; touch-action: manipulation; }
-#write button small { display: block; font-size: .65rem; color: var(--dim); }
-.chiplab { color: var(--dim); font-size: .7rem; letter-spacing: .04em;
-           text-transform: uppercase; margin: 8px 0 3px; }
-#tally td { padding: 2px 10px 2px 0; font-size: .8rem; }
-.sub { color: var(--dim); font-size: .82rem; }
 
-/* The action bar. On a desktop it sits in the panel under the captions; on a
-   phone it is fixed to the bottom, where the thumb is. Both show every action
+/* The buttons. `.ans` is an answer and fills its row, sized off the screen
+   height so a short phone keeps its image; `.sm` is a second row of rarer
+   answers, `.mini` the housekeeping in the strip - small and away from the
+   answers, so a thumb reaching for one cannot land on the other. */
+.bb { width: auto; margin: 0; cursor: pointer; touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent; border-radius: 12px;
+      border: 1px solid var(--line); background: var(--panel2); color: var(--fg);
+      display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 3px; }
+.bb[hidden] { display: none; }
+.bb small { font: 11px ui-monospace, monospace; color: var(--dim);
+            border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+@media (hover: none) { .bb small { display: none; } }   /* no keyboard to name */
+.bb .w { font-size: .62rem; font-weight: 500; color: var(--dim); }
+.bb.ans { flex: 1 1 0; min-width: 0; min-height: clamp(64px, 12dvh, 130px);
+          padding: 8px 6px; font-size: clamp(1rem, 4.2vw, 1.45rem); font-weight: 700;
+          letter-spacing: .02em; line-height: 1.15; }
+.bb.ans.sm { min-height: clamp(44px, 6.5dvh, 64px); font-size: 1rem; font-weight: 600; }
+.bb.ans.opt { flex: 1 1 30%; min-height: clamp(52px, 8dvh, 80px); font-size: 1.05rem; }
+.bb.good { background: color-mix(in srgb, var(--good) 16%, transparent);
+           border-color: var(--good); color: var(--good); }
+.bb.bad  { background: color-mix(in srgb, var(--bad) 14%, transparent);
+           border-color: var(--bad); color: var(--bad); }
+.bb.mid  { background: color-mix(in srgb, var(--warn) 12%, transparent);
+           border-color: var(--warn); color: var(--warn); }
+.bb.mini { min-height: 40px; padding: 6px 12px; font-size: .9rem; flex-direction: row;
+           gap: 6px; white-space: nowrap; }
+.bb.mini.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.bb.fs::before { content: "\26F6"; font-size: 1.1rem; }
+@media (hover: hover) { .bb:hover { border-color: var(--accent); } }
+.bb:active { filter: brightness(1.25); }
+
+/* Focus mode: the card alone over everything, a screen tall - the top bar,
+   the filters and the tally are for between sessions. On by default where
+   there is no hover (a phone), remembered per browser, `f` or the strip's
+   corner button to leave it. The toast moves to the top because the answers
+   own the bottom. */
+body.focus { overflow: hidden; overscroll-behavior: none; }
+body.focus .deck { position: fixed; inset: 0; z-index: 25; height: 100dvh; min-height: 0;
+  padding: calc(6px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom));
+  background: var(--bg); }
+body.focus .bb.fs::before { content: "\2715"; }
+body.focus #toast { top: calc(56px + env(safe-area-inset-top)); bottom: auto; }
+
+/* The action bar of /pairs, /cuts and /ab. On a desktop it sits in the panel
+   under the images; on a phone it is fixed to the bottom, where the thumb is. Both show every action
    the keyboard has, so nothing is keys-only. */
 .actbar { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 .actbar .row { display: flex; gap: 8px; }
@@ -508,19 +567,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 
 @media (max-width: 900px) {
   main { padding: 0 8px 40px; }
-  /* only the labelling view has a bar fixed over the page to make room for */
+  /* only the review views have a bar fixed over the page to make room for */
   main.label { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
-  .lab { flex-direction: column; gap: 8px; }
-  /* the deck stays put while the captions scroll under it: on a phone the
-     list is taller than the screen, and judging a caption you cannot see the
-     image for is how a bad label gets written. */
-  .pane { width: 100%; position: sticky; top: 44px; z-index: 4;
-          background: var(--bg); padding-bottom: 6px; }
-  #meta { margin-bottom: 6px; }
-  #shot { width: 100%; height: 34vh; }
-  .side { min-width: 0; width: 100%; max-width: none; }
-  /* a thumb, not a mouse: 34px is the smallest chip that is reliably hit */
-  .chips .chip { padding: 8px 13px; font-size: .9rem; min-height: 34px; }
   main.label .actbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
     margin: 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
     background: var(--bg); border-top: 1px solid var(--line); }
@@ -534,73 +582,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52em;
 
 /* /label?q=rejectlike: the manual reject a candidate resembles, beside the
    question. Pixelated for the same reason the deck's own image is. */
-.likeref { display: block; max-width: 100%; max-height: 11rem; margin: 6px 0;
+.likeref { display: block; max-width: 100%; max-height: 9rem; margin: 4px auto;
   image-rendering: pixelated; border-radius: 4px;
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/16px 16px; }
-
-/* ------------------------------------------------------------- the arena
-   The labelling deck's big layout: the image in the middle, the answers at
-   fixed points around it, as large as the space allows. A chip is a 5px
-   target you have to aim at; at thirty cards a run the aiming is the session.
-
-   Only the three decks that have a layout turn it on (`label.js` `big()`);
-   everything else leaves `.arena` a plain block and the side panel unchanged,
-   so the caption, tag and attribute cards are exactly as they were. */
-.arena { display: block; }
-.arena .slot { display: none; }
-.arena.on {
-  display: grid; flex: 1 1 auto; gap: 10px;
-  grid-template-columns: minmax(120px, 1fr) auto minmax(120px, 1fr);
-  grid-template-rows: auto 1fr auto;
-  grid-template-areas: "tl tc tr" "ml pane mr" "bl bc br";
-  align-items: center; justify-items: stretch;
-}
-.arena.on .slot { display: flex; gap: 8px; min-width: 0; }
-.arena.on .tl { grid-area: tl; justify-content: flex-start; }
-.arena.on .tc { grid-area: tc; justify-content: center; }
-.arena.on .tr { grid-area: tr; justify-content: flex-end; }
-.arena.on .ml { grid-area: ml; }
-.arena.on .mr { grid-area: mr; }
-.arena.on .bl { grid-area: bl; }
-.arena.on .bc { grid-area: bc; justify-content: center; }
-.arena.on .br { grid-area: br; justify-content: flex-end; }
-.arena.on #pane { grid-area: pane; }
-
-/* The buttons. `.ans` is an answer and fills its slot; `.mini` is the
-   housekeeping (undo, skip, reject) and stays small and out of the way, so a
-   thumb reaching for an answer cannot land on one by being slightly off. */
-.bb { width: auto; margin: 0; cursor: pointer; touch-action: manipulation;
-      -webkit-tap-highlight-color: transparent; border-radius: 12px;
-      border: 1px solid var(--line); background: var(--panel2); color: var(--fg);
-      display: flex; flex-direction: column; align-items: center;
-      justify-content: center; gap: 4px; }
-.bb small { font: 11px ui-monospace, monospace; color: var(--dim);
-            border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
-.bb .w { font-size: .62rem; color: var(--dim); display: block; }
-.bb.ans { flex: 1; min-height: 140px; padding: 18px 10px;
-          font-size: clamp(1rem, 2.2vw, 1.7rem); font-weight: 700;
-          letter-spacing: .02em; line-height: 1.15; }
-.bb.ans.score { min-height: 84px; font-size: 1.4rem; }
-.bb.good { background: color-mix(in srgb, var(--good) 16%, transparent);
-           border-color: var(--good); color: var(--good); }
-.bb.bad  { background: color-mix(in srgb, var(--bad) 14%, transparent);
-           border-color: var(--bad); color: var(--bad); }
-.bb.mid  { background: color-mix(in srgb, var(--warn) 12%, transparent);
-           border-color: var(--warn); color: var(--warn); min-height: 76px;
-           font-size: clamp(.9rem, 1.5vw, 1.2rem); }
-.bb.mini { padding: 10px 18px; font-size: .92rem; flex-direction: row; }
-.bb.mini.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
-.bb:hover { border-color: var(--accent); }
-.bb:active { filter: brightness(1.25); }
-
-/* With the arena on, the image is the page and the side panel is a footnote
-   under it: the tally and the glossary are read between runs, not during one. */
-main.label.big .lab { flex-direction: column; }
-main.label.big .side { width: 100%; max-width: none; flex: 0 0 auto;
-                       order: 2; opacity: .75; }
-main.label.big .side .actbar, main.label.big .side #ask .q { display: none; }
-main.label.big .arena { order: 1; width: 100%; }
-main.label.big #shot { width: min(52vw, 1000px); height: 72vh; }
 
 /* The run announcement. A question that changes quietly is answered with the
    previous question's reflex for two or three cards; this stops the deck and
@@ -613,16 +597,5 @@ main.label.big #shot { width: min(52vw, 1000px); height: 72vh; }
   border-radius: var(--r); box-shadow: 0 18px 60px #000a; }
 .announce h2 { margin: 2px 0 10px; font-size: 1.6rem; }
 
-@media (max-width: 900px) {
-  /* one column on a phone: the two answers side by side under the image,
-     where the thumbs are, and the housekeeping above it */
-  .arena.on { grid-template-columns: 1fr 1fr;
-              grid-template-areas: "tl tr" "pane pane" "ml mr" "bc bc" "bl br"; }
-  .arena.on .tc { display: none; }
-  .arena.on .bl:empty, .arena.on .br:empty { display: none; }
-  main.label.big #shot { width: 100%; height: 42vh; }
-  .bb.ans { min-height: 76px; padding: 12px 6px; font-size: 1.05rem; }
-  .bb small { display: none; }          /* no keyboard to name */
-}
 .rst { background: color-mix(in srgb, var(--good) 12%, transparent) !important; }
 .rst:hover { background: var(--good) !important; color: var(--bg); border-color: var(--good); }

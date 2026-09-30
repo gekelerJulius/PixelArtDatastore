@@ -10,7 +10,7 @@
 // the card itself, so nothing that belongs back is kept out by this.
 const gone = new Set();
 let Q = [], later = [], cur = null, skipped = [], last = null,
-    sess = 0, streak = 0, best = 0, t0 = 0, pre = new Image();
+    sess = 0, streak = 0, t0 = 0, pre = new Image();
 // What `suspects.pending` counts, refreshed by tally(). It starts at 0 rather
 // than unknown on purpose: the first render happens before any stats have
 // arrived, so the empty state must read as "done" until something says
@@ -177,13 +177,13 @@ const ASK = {
   // judgement a person makes in a glance, "junk?" in the abstract is not
   // A suspects card has no `like`, on purpose (see questions()).
   junk: c => c.it.like
-    ? ['keep this image? &nbsp;<b>no</b> moves it to rejects',
+    ? ['keep this image?',
        '<img class="likeref" alt="" src="' + c.it.like.src + '">',
-       'the manual reject it sits closest to &middot; cos '
-       + c.it.like.cos.toFixed(3)]
+       'reject moves it out &middot; above, the manual reject it sits closest to'
+       + ' &middot; cos ' + c.it.like.cos.toFixed(3)]
     : M(c) === 'again'
-    ? ['keep this image? &nbsp;<b>no</b> is recorded; nothing moves', '', '']
-    : ['keep this image? &nbsp;<b>no</b> moves it to rejects', '', ''],
+    ? ['keep this image?', '', 'reject is recorded; nothing moves']
+    : ['keep this image?', '', 'reject moves it out of the corpus &middot; u puts it back'],
   pref: c => ['how much do you want more like this?', '',
               '1 trash (rejects it) &middot; 3 fine &middot; 5 favourite &middot; '
               + '<b>p</b> not pixel art'],
@@ -209,71 +209,62 @@ const ASK = {
 const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag'
                            || c.kind === 'junk');
 
-// ------------------------------------------------------------- the arena
-// The answers around the image, at fixed points, as big as the space allows.
-// A layout per question kind rather than one shared set of slots: the deck
-// serves a run of one kind (browse_label.RUN) and announces the switch, so a
-// layout is re-read once per thirty cards and can be the one this question
-// actually wants - two halves for keep/reject, three points for the medium
-// card, a strip for the 1-5 scale. `key` is the keystroke and the button face
-// prints it, so the two input methods cannot drift apart.
-const BTN = (slot, face, key, cls, val, act) => ({ slot, face, key, cls, val, act });
+// ------------------------------------------------------------- the answers
+// Every card kind's answers, as rows under the image: the first row is the
+// decision and as big as the screen allows, a second row holds the rarer
+// answers smaller. The deck serves a run of one kind (browse_label.RUN) and
+// announces the switch, so a layout is re-read once per thirty cards and can
+// be the one this question wants. `key` is the keystroke and the button face
+// prints it, so the two input methods cannot drift apart. Left and right are
+// the swipe's: yes, keep and pixel art sit where a swipe right would send them,
+// except the caption card's NO, which has always been on the left.
+const BTN = (face, key, cls, val, act) => ({ face, key, cls, val, act });
 // a NUL would not survive the data-class attribute; no deck answers this
 const CANVAS = '(canvas)';
-const UNDO = BTN('tl', 'undo', 'u', 'mini', null, 'undo');
-const SKIP = BTN('tr', 'skip', 's', 'mini', null, 'skip');
-// `retire` is the existing manual_review reject, confirm and all: bad pixel
-// art leaves without anybody claiming it is not pixel art.
-const TRASH = BTN('br', 'reject', 'x', 'mini danger', null, 'retire');
 
 function layout(c) {
   if (c.kind === 'medium') return [
-    BTN('ml', 'PIXEL<br>ART', 'y', 'ans good', MEDV.pixel),
-    BTN('mr', 'NOT<br>PIXEL ART', 'n', 'ans bad', MEDV.notpix),
-    BTN('bl', 'true pixel art', 't', 'ans good', MEDV.true),
-    BTN('bc', 'borderline', 'b', 'ans mid', MEDV.border),
-    UNDO, SKIP, TRASH];
+    [BTN('PIXEL ART', 'y', 'good', MEDV.pixel), BTN('NOT PIXEL ART', 'n', 'bad', MEDV.notpix)],
+    [BTN('true pixel art', 't', 'good', MEDV.true), BTN('borderline', 'b', 'mid', MEDV.border)]];
   if (c.kind === 'junk') return [
-    BTN('ml', 'KEEP', 'y', 'ans good', null, 'yes'),
-    BTN('mr', 'REJECT', 'n', 'ans bad', null, 'no'),
-    BTN('bc', 'not pixel art, keep it', 'p', 'ans mid', null, 'notpix'),
-    UNDO, SKIP];
+    [BTN('KEEP', 'y', 'good', null, 'yes'), BTN('REJECT', 'n', 'bad', null, 'no')],
+    [BTN('not pixel art, keep it', 'p', 'mid', null, 'notpix')]];
   // `canvas` is not an answer: it turns the card over to the strike
   if (c.kind === 'bg' && !c.it.canvas) return [
-    BTN('ml', 'CANVAS', 'y', 'ans good', CANVAS),
-    BTN('mr', 'SCENE', 'n', 'ans mid', 'scene'),
-    UNDO, SKIP];
+    [BTN('CANVAS', 'y', 'good', CANVAS), BTN('SCENE', 'n', 'mid', 'scene')]];
   if (c.kind === 'bg' || c.kind === 'fg') return [
-    BTN('ml', 'RIGHT', 'y', 'ans good', 'right'),
-    BTN('mr', 'WRONG', 'n', 'ans bad', 'wrong'),
-    ...(c.kind === 'fg' ? [BTN('bc', 'no clear subject', 'b', 'ans mid', 'nosubject')] : []),
-    UNDO, SKIP];
-  if (c.kind === 'pref') return PREF
-    .map((v, i) => BTN('bc', String(i + 1) + '<br><small class="w">'
-                       + esc((PREFM[v] || v).split(' ')[0]) + '</small>',
-                       String(i + 1), 'ans score', v))
-    .concat([BTN('mr', 'not pixel<br>art', 'p', 'ans mid', null, 'notpix'), UNDO, SKIP]);
-  return null;          // caption, tag, attribute, subject: the side panel
+    [BTN('RIGHT', 'y', 'good', 'right'), BTN('WRONG', 'n', 'bad', 'wrong')],
+    c.kind === 'fg' ? [BTN('no clear subject', 'b', 'mid', 'nosubject')] : []];
+  if (c.kind === 'pref') return [
+    PREF.map((v, i) => BTN(String(i + 1) + '<span class="w">'
+                           + esc((PREFM[v] || v).split(' ')[0]) + '</span>',
+                           String(i + 1), '', v)),
+    [BTN('not pixel art', 'p', 'mid', null, 'notpix')]];
+  if (c.kind === 'attr')
+    return [ASKED[c.attr][1].map((v, i) => BTN(esc(v), String(i + 1), 'opt', v))];
+  if (c.kind === 'subject') return null;      // the one typed answer
+  return [[BTN('&#10005; NO', 'n', 'bad', null, 'no'), BTN('&#10003; YES', 'y', 'good', null, 'yes')],
+          M(c) === 'content' ? [BTN('+ missing noun', 'a', 'mid', null, 'addnoun')] : []];
 }
 
-// the arena's letters, rebuilt per card; read before KEYS, because `y` on a
+// the answers' letters, rebuilt per card; read before KEYS, because `y` on a
 // medium card is an answer and not a yes
 let CKEY = {};
 
-function big(c) {
-  const L = c && layout(c);
-  document.querySelectorAll('.arena .slot').forEach(s => { s.innerHTML = ''; });
-  $('#arena').classList.toggle('on', !!L);
-  document.querySelector('main.label').classList.toggle('big', !!L);
+function answers(c) {
+  const L = c ? layout(c) : [];
   CKEY = {};
-  if (!L) return;
-  for (const b of L) {
-    $('.arena .' + b.slot).insertAdjacentHTML('beforeend',
-      '<button class="bb ' + b.cls + '" '
-      + (b.act ? 'data-act="' + b.act + '"' : 'data-class="' + esc(b.val) + '"')
-      + '><span>' + b.face + '</span><small>' + esc(b.key) + '</small></button>');
-    if (!b.act) CKEY[b.key] = b.val;
-  }
+  $('#answers').innerHTML = L === null
+    ? '<div class="write"><input id="subj" placeholder="what is it? e.g. a knight with a red shield"'
+      + ' autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">'
+      + '<button class="bb ans good" data-act="write">save<small>enter</small></button></div>'
+    : L.filter(r => r.length).map((r, i) => '<div class="row">' + r.map(b => {
+        if (!b.act) CKEY[b.key] = b.val;
+        return '<button class="bb ans ' + b.cls + (i ? ' sm' : '') + '" '
+          + (b.act ? 'data-act="' + b.act + '"'
+                   : 'data-class="' + esc(b.val) + '" title="' + esc(MEANS[b.val] || '') + '"')
+          + '>' + b.face + '<small>' + esc(b.key) + '</small></button>';
+      }).join('') + '</div>').join('');
 }
 
 // The run announcement. A switch of question mid-session is the one thing that
@@ -334,20 +325,15 @@ const dismiss = () => { $('#announce').hidden = true; };
 
 function render() {
   cur = Q[0];
-  // the arena owns medium/junk/pref now; #classes is the attribute deck's
-  $('#classes').hidden = !cur || cur.kind !== 'attr';
-  $('#write').hidden = !cur || cur.kind !== 'subject';
-  document.querySelectorAll('.yesno').forEach(b => { b.hidden = !isYesNo(cur); });
-  // row 0 is otherwise unconditional, and "not pixel art" is an answer only a
-  // keep-or-reject card can take
-  document.querySelectorAll('.junkonly').forEach(
-    b => { b.hidden = !cur || (cur.kind !== 'junk' && cur.kind !== 'pref'); });
-  document.querySelectorAll('.nounonly').forEach(
-    b => { b.hidden = !cur || cur.kind !== 'tag' || M(cur) !== 'content'; });
-  big(cur);
+  answers(cur);
+  // the housekeeping reject is not offered where the answer itself rejects, or
+  // where the card is grading a detector rather than the image
+  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg'].includes(cur.kind);
+  $('#ask').className = '';
   if (!cur) {
     setShot(null);
-    $('#ask').innerHTML = '<h3>queue empty</h3><p class="sub">' + (QMODE === 'rejectlike'
+    $('#meta').textContent = '';
+    $('#ask').innerHTML = '<div class="q">queue empty</div><div class="why open">' + (QMODE === 'rejectlike'
       ? 'Every candidate has an answer. <code>pad reject-like</code> ranks a fresh set.'
       : QMODE === 'suspects'
       ? (PENDING > 0
@@ -389,25 +375,19 @@ function render() {
                  + FOCUS + '. Clear the focus for the other three.'
                : 'Every family representative in the draw has all four answers.')
       : 'Nothing left that has a third caption to judge. Let the captioner '
-        + 'pass run, then reload.') + '</p>';
+        + 'pass run, then reload.') + '</div>';
     return;
   }
   const a = ASK[cur.kind](cur);
   setShot(shotSrc(cur.it));
   $('#meta').innerHTML = '<a href="/i/' + cur.it.id + '" target="_blank">#' + cur.it.id
     + '</a> &middot; ' + cur.it.source + ' &middot; ' + cur.it.size;
-  $('#ask').innerHTML = '<div class="chiplab">' + a[0] + '</div>'
-    + (a[1] ? '<div class="q">' + a[1] + '</div>' : '')
-    + (a[2] ? '<div class="sub">' + a[2] + '</div>' : '');
-  if (cur.kind === 'subject') { $('#subj').value = ''; $('#subj').focus(); }
-  const chips = cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
-  if (chips)
-    $('#classes').innerHTML = chips.map((m, i) =>
-      '<span class="chip" data-class="' + esc(m) + '" title="'
-      + esc(MEANS[m] || PREFM[m] || '') + '"><small>'
-      + (i + 1) + '</small>'
-      + esc(m)
-      + '</span>').join('');
+  // with a subject (a caption, a tag) the question is its label and the subject
+  // is the big line; without one the question is
+  $('#ask').innerHTML = (a[1] ? '<div class="chiplab">' + a[0] + '</div><div class="q">'
+                                + a[1] + '</div>' : '<div class="q">' + a[0] + '</div>')
+    + (a[2] ? '<div class="why">' + a[2] + '</div>' : '');
+  if (cur.kind === 'subject') $('#subj').focus();
   if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
   announce(cur);
 }
@@ -456,8 +436,8 @@ const written = (c, notpix) => c.kind === 'caption' ? c.p.models
 
 function bar() {
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
-  $('#bar').innerHTML = sess + ' answered &middot; ' + rate + '/min &middot; '
-    + 'streak <b>' + streak + '</b>' + (best > streak ? ' (best ' + best + ')' : '');
+  $('#bar').innerHTML = '<b>' + sess + '</b> &middot; ' + rate + '/min'
+    + (streak >= 10 ? ' &middot; streak ' + streak : '');
 }
 
 async function commit(ans, notpix) {
@@ -477,7 +457,7 @@ async function commit(ans, notpix) {
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
   if (c.kind === 'pref') c.it.attrs.pref = ans;
   if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
-  Q.shift(); sess++; streak++; best = Math.max(best, streak);
+  Q.shift(); sess++; streak++;
   t0 = t0 || Date.now();
   render(); bar();
   // fill() only *after* the verdict is written: the queue is "images with a
@@ -666,6 +646,14 @@ const ACT = {
                     fill(); });
     drop(id); render();
   },
+  // focus mode, and the browser's own fullscreen with it where there is one
+  // (not on an iPhone: the card then fills the page under Safari's bars)
+  full: () => {
+    const on = full(!document.body.classList.contains('focus'));
+    const d = document.documentElement;
+    if (on && d.requestFullscreen) d.requestFullscreen().catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen();
+  },
   // the filter bar's one action: read the three controls, write the url.
   focus: () => {
     const a = $('#focusform [name=focus]').value, uv = $('#uv'), un = $('#un');
@@ -705,6 +693,7 @@ document.addEventListener('click', e => {
     if (cur) setShot(shotSrc(cur.it));
     return;
   }
+  if (e.target.closest('#ask .why')) return $('#ask').classList.toggle('open');
   const b = e.target.closest('[data-act]');
   if (b) { e.preventDefault(); return ACT[b.dataset.act](); }
   const c = e.target.closest('[data-class]');
@@ -743,7 +732,7 @@ function slide(dx) {
   pane.style.transition = dx ? 'none' : 'transform .18s';
   pane.style.transform = dx ? 'translateX(' + dx + 'px) rotate(' + dx / 45 + 'deg)' : '';
   ghost.textContent = dx > 0 ? '✓' : '✕';
-  ghost.style.color = dx > 0 ? '#7ee0a8' : '#ff93a4';
+  ghost.style.color = dx > 0 ? 'var(--good)' : 'var(--bad)';
   ghost.style.opacity = Math.min(1, Math.abs(dx) / 90);
 }
 
@@ -851,5 +840,18 @@ if (ff) {
   $('#focusform [name=focus]').addEventListener('change', sync);
   sync();
 }
+
+// Focus mode is a class on the body; which way it starts is remembered per
+// browser, and a browser that never chose starts in it when it has no hover -
+// a phone, where every pixel the page spends on a nav bar comes out of the
+// image.
+function full(on) {
+  document.body.classList.toggle('focus', on);
+  try { localStorage.focusMode = on ? '1' : '0'; } catch (e) {}
+  return on;
+}
+let fm = null;
+try { fm = localStorage.focusMode; } catch (e) {}
+full(fm ? fm === '1' : matchMedia('(hover: none)').matches);
 
 fill().then(() => { render(); bar(); tally(); });

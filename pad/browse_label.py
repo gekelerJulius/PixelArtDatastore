@@ -2,6 +2,14 @@
 
 The nine decks, their queues, what each answer writes, and the undo for it.
 `browse.py` is the server and the module docstring.
+
+Every deck renders as one card - question, image, a row of big answer buttons
+(`label.js` `layout()`), rarer answers in a smaller row under it - because the
+labelling is done on a phone, and the old side panel of chips left the image a
+third of the screen and the answers too small to hit without looking. Focus
+mode (`f`, the corner button; on by default without hover, remembered in
+localStorage) drops everything but the card; the tally, glossary and scoring
+notes sit in one closed "stats & help" under it.
 """
 from functools import lru_cache
 from pathlib import Path
@@ -1392,25 +1400,13 @@ def label_stats(focus=None, until="", mode="subject"):
 
 
 
-# Every action the view has, once: the key that triggers it, the button face,
-# and the row it sits in. The keyboard and the touch bar are generated from
-# this, so a phone cannot end up with fewer actions than a desktop - which is
-# what "nothing hidden behind a keypress" means here.
-ACTIONS = [
-    ("skip", "s", "skip", 0, ""),
-    ("retire", "shift+X", "reject", 0, "danger"),
-    ("undo", "u", "undo", 0, ""),
-    # Row 0 and deliberately plain: the rare card that is not pixel art at all
-    # but is worth keeping anyway - a photograph, a UI screenshot, a diagram the
-    # generator or the notpix detector can learn from. It answers *keep*, so the
-    # stratum counts it in its denominator and a bin that would retire it fails
-    # its bound; the second row records what it is under `<model>:notpix`.
-    ("notpix", "p", "not pixel art", 0, "junkonly"),
-    # entry 101: a noun no chip asked about, typed in as present
-    ("addnoun", "a", "+ missing noun", 0, "nounonly"),
-    ("no", "n", "&#10005;&nbsp; No", 1, "big no yesno"),
-    ("yes", "y", "&#10003;&nbsp; Yes", 1, "big yes yesno"),
-]
+# Every keystroke the deck takes. The buttons are drawn per card by label.js
+# `layout()` and each prints its key, so every action here also has a button -
+# skip, undo, reject and focus in the strip above the image, the rest among the
+# answers of the one card kind they apply to. Nothing is keys-only, and no card
+# shows a button it cannot take.
+KEYS = {"s": "skip", "X": "retire", "u": "undo", "p": "notpix", "a": "addnoun",
+        "n": "no", "y": "yes", "Enter": "yes", "f": "full"}
 
 
 def label_view(mode="subject", focus="", until=""):
@@ -1441,17 +1437,7 @@ def label_view(mode="subject", focus="", until=""):
     asked = json.dumps(facets.ASKED)
     live, need = label_focus(focus, until)
     here = "/label" if mode == "deck" else f"/label?q={mode}"
-    # `enter` is a second way to say yes; everything else is exactly the key
-    # printed on its button.
-    keys = json.dumps({k.replace("shift+", ""): a for a, k, *_ in ACTIONS}
-                      | {"Enter": "yes"})
-    rows = ""
-    for r in (0, 1):
-        btns = "".join(
-            f'<button data-act="{a}" class="{cls}">{face}'
-            f"<small>{e(key)}</small></button>"
-            for a, key, face, row, cls in ACTIONS if row == r)
-        rows += f'<div class="row">{btns}</div>'
+    keys = json.dumps(KEYS)
     # the queue switch lives here rather than in the top bar: it is a property
     # of this view's work, and `?q=notpix` was previously a url you had to know
     queues = "".join(
@@ -1511,40 +1497,34 @@ def label_view(mode="subject", focus="", until=""):
       <input type="hidden" name="until" value="{e(until)}">
       <button type="button" class="btn" data-act="focus">apply</button>
     </span></form>""" if mode == "attrs" else ""
-    body = f"""<div class="filters">
+    body = f"""<div class="filters lbar">
   <span class="f wide">{queues}</span>
-  <span class="f"><span>showing</span><span class="seg" id="which">
+  <span class="seg" id="which">
     <button data-src="clean" class="on">cleaned</button>
-    <button data-src="orig">original file</button></span></span>
+    <button data-src="orig">original</button></span>
   {focus_bar}
-  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
   {'<span id="focusbar" class="sub"></span>' if mode == "attrs" else ""}
 </div>
 <div class="announce" id="announce" hidden><div class="card">
   <div class="chiplab">new question</div><h2 id="annq"></h2>
-  <p class="sub" id="annh"></p><p class="sub">any key, or click, to start</p></div></div>
-<div class="lab">
-  <!-- The arena: the image in the middle, the answers around it at fixed,
-       far-apart points. A run of one question is 30 cards long (browse_label.RUN),
-       so a layout per question kind costs one re-read per run and buys each
-       one the placement its own answers want - two halves for keep/reject,
-       three points for the medium card. -->
-  <div class="arena" id="arena">
-  <div class="slot tl"></div><div class="slot tc"></div><div class="slot tr"></div>
-  <div class="slot ml"></div>
-  <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
-  <div class="slot mr"></div>
-  <div class="slot bl"></div><div class="slot bc"></div><div class="slot br"></div>
+  <p class="sub" id="annh"></p><p class="sub">any key, or tap, to start</p></div></div>
+<!-- One card: the strip, the question, the image, the answers. A column on a
+     phone; on a wide screen the image takes the left and the rest stacks
+     beside it. `body.focus` lifts it over the page, a screen tall. -->
+<div class="deck" id="deck">
+  <div class="dtop">
+    <button class="bb mini" data-act="undo">&#8630; undo<small>u</small></button>
+    <span id="bar" class="sub">loading&hellip;</span>
+    <button class="bb mini" data-act="skip">skip<small>s</small></button>
+    <button class="bb mini danger" data-act="retire" id="retire">reject<small>X</small></button>
+    <button class="bb mini fs" data-act="full" title="focus mode"><small>f</small></button>
   </div>
-  <div class="side" id="side">
-    <div class="sub" id="meta"></div>
-    <div id="ask"></div>
-    <div class="chips" id="classes" hidden></div>
-    <div id="write" hidden><input id="subj" placeholder="what is it? e.g. a knight with a red shield"
-      autocomplete="off" autocapitalize="off" spellcheck="false"
-      enterkeyhint="done" inputmode="text">
-      <button data-act="write">save subject <small>enter</small></button></div>
-    <div class="actbar">{rows}</div>
+  <div id="ask"></div>
+  <div class="pane" id="pane"><div id="shot"></div><div id="loupe"></div><div id="ghost"></div></div>
+  <div id="answers"></div>
+</div>
+<div class="sub" id="meta"></div>
+<details class="more"><summary>stats &amp; help</summary>
     <div class="sub" id="judged"></div>
     <details{' open' if mode == "medium" else ''}>
       <summary>what each medium means</summary>
@@ -1595,7 +1575,7 @@ def label_view(mode="subject", focus="", until=""):
       instead of a uniform sample of them.</p>''' if mode == "prefhi" else ''}
       <p class="hint">One image, one question, one answer &mdash;
       <kbd>y</kbd>/<kbd>n</kbd>, the buttons, or swipe the image right for yes
-      and left for no. The class question is answered by its chip
+      and left for no. The class question is answered by its button
       (<kbd>1</kbd>&hellip;<kbd>9</kbd>). Images come back later carrying a
       different question, so every field fills in without any card asking for
       more than one decision. An image whose every caption you rejected comes
@@ -1629,8 +1609,7 @@ def label_view(mode="subject", focus="", until=""):
       best-measured row on the page.</p>
     </details>
     <table id="tally" class="tbl"></table>
-  </div>
-</div>
+</details>
 <script>const MEDIA = {media};
 const MEDV = {json.dumps({"true": TRUE, "pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};
 const DECKS = {json.dumps(list(DECK))};
@@ -1645,4 +1624,4 @@ let FOCUS = {json.dumps(live)};
 const UNTIL = {json.dumps(until)};
 </script><script src="/static/label.js"></script>"""
     args = {"q": [mode]} | ({"focus": [live], "until": [until]} if live else {})
-    return shell("pad label", here, body, args, cls="label")
+    return shell("pad label", here, body, args, cls="deckpage")
