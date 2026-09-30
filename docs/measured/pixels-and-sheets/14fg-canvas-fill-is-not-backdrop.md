@@ -194,3 +194,27 @@ plus the 51 minutes of teacher masks already spent. BiRefNet_lite distilled
 (~12 h) is not worth it. The student is a probe checkpoint
 (`scratchpad/bg_distill_20000/segformer_b0_512.pt`, untracked), so booking it
 means moving the weights and the `Student` wrapper into `pad/bg.py` first.
+
+## The mask pass, the student's deck, and the frame peel (2026-09-30)
+
+**The pass** (`pad bg --mask`). It covers live images with P(scene) < 0.5,
+which is 5,601,850 rows, not the ~1.6M quoted above. That figure was only the
+non-alpha share. The transparent files are in the same set and are boxed from
+their own alpha, without the model. It runs at 375 img/s with the GPU at 78%
+on the first 51,200 rows, so ~4.1 h. Each image gets a `bg:subject` fact:
+`{"bbox", "frac"}` with source `student`, `alpha`, or `unreadable`. The box is
+on the grid of the file at `clean_path`. That is not `images.width` when clean
+left an oversize original in place: 379134's row says 624 wide, and its file
+and its box are 1040 wide. The weights are `STORE/models/bg_student.pt`,
+copied from the probe's checkpoint.
+
+**The deck.** 150 fg cards (75 `none`, 75 `flat`) were dealt on the student's
+own masks, drawn the same way as ToonOut's first 150 (source `probe:student`
+against `probe:toonout`). The two right shares are then directly comparable.
+
+**The frame peel** is in `detect` now, and it is only the peel from
+`probes/bg_proto.py`. On the 137 answered bg cards it changes no mask the owner
+called right (0/71). It changes 4 of the 35 wrongs and 1 of the 31 scenes. On
+the sheet, the fill inside a frame is now struck on the sprite-sheet and
+ice-cream cards, which were both wrong before. Behind a frame, `kind` and
+`colour` are the canvas's inside it.

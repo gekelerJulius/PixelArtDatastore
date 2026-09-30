@@ -1167,7 +1167,10 @@ def add_bg(p):
                    help="deal PER random images of each background kind to /label?q=bg")
     p.add_argument("--deal-fg", type=int, default=0, metavar="PER",
                    help="deal PER pixel-art images of each FG_KINDS to /label?q=fg,"
-                        " with ToonOut's mask (GPU: stop the pipeline)")
+                        " with the student's mask (GPU: stop the pipeline)")
+    p.add_argument("--mask", action="store_true",
+                   help="store the student's subject bbox and fraction as bg:subject on every"
+                        " image with P(scene) < 0.5 (GPU: stop the pipeline)")
     p.add_argument("--scene", action="store_true",
                    help="fit the scene head and write P(scene) as bg:scene on every live image (CPU)")
 
@@ -1179,6 +1182,11 @@ def cmd_bg(db, args):
         print(f"{bg.deal(db, args.deal):,} cards dealt to /label?q=bg")
     if args.deal_fg:
         print(f"{bg.deal_fg(db, args.deal_fg):,} cards dealt to /label?q=fg")
+    if args.mask:
+        t0 = time.time()
+        for done, n in bg.mask_pass(db):
+            if done % 51_200 < 1024 or done == n:
+                print(f"  {done:,}/{n:,} boxed, {done / (time.time() - t0):.0f} img/s", flush=True)
     if args.scene:
         for done, n in bg.scene_score(db):
             if done % 200_000 < 20_000 or done == n:

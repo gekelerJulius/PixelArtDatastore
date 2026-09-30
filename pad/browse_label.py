@@ -53,11 +53,12 @@ QUEUE = (
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
     # two small cohorts that decide whether a stage gets built: whether a
-    # scene answer is separable enough to train (bg), and whether ToonOut's
-    # subject mask can be trusted corpus-wide (fg). Ahead of the attrs four,
+    # scene answer is separable enough to train (bg), and whether a learned
+    # subject mask - ToonOut's first, now its distilled student's - can be
+    # trusted corpus-wide (fg). Ahead of the attrs four,
     # whose best gain is .0185 per 100 cards.
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
-    ("fg", None, None, "ToonOut's backdrop behind a main subject"),
+    ("fg", None, None, "a model's backdrop behind a main subject"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
     ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
@@ -874,7 +875,8 @@ def _mix(items, mode, focus, skip):
 def bg_png(id_, deck="bg"):
     """/bg/<id>.png: the cleaned image and the same with what `bg.detect` calls
     background struck through, side by side - the whole of a bg card. /fg/
-    strikes ToonOut's backdrop, stored when the card was dealt."""
+    strikes the model's backdrop (ToonOut, or the student since the second
+    deal), stored when the card was dealt."""
     import io
     from . import bg
     row = q("SELECT clean_path, was_lossy, path FROM images WHERE id=?", (id_,))

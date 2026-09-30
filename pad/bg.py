@@ -86,10 +86,31 @@ def _checker(a, c1, c2, tol):
     return np.where(par, _close(a, c1, tol), _close(a, c2, tol)), p
 
 
-def detect(a, lossy=False):
+def _peel(a, lossy, depth, got):
+    """A frame is whole border rings struck with nothing struck inside them, so
+    the canvas is inside it: look again there. The frame stays struck - struck
+    with the fill is slightly better to the owner (§ 14fg). Only the peel of
+    probes/bg_proto.py: its border palette broke 4 of 17 right cards."""
+    kind, colour, m = got
+    h, w = m.shape
+    t = 0
+    while t < min(h, w) // 6 and _ring(m[t:h - t, t:w - t]).mean() > 0.95:
+        t += 1
+    if not t or depth >= 3 or m[t:h - t, t:w - t].mean() >= 0.1:
+        return got
+    k2, c2, inner = detect(a[t:h - t, t:w - t], lossy, depth + 1)
+    if k2 == "none":
+        return got
+    m = m.copy()
+    m[t:h - t, t:w - t] |= inner
+    return k2, c2, m
+
+
+def detect(a, lossy=False, depth=0):
     """(kind, colour as '#rrggbb' or None, mask). `a` is RGBA uint8 on the
     native grid - clean_path, not the original - and `lossy` is
-    images.was_lossy: tolerance is only for a file that was compressed."""
+    images.was_lossy: tolerance is only for a file that was compressed. Behind
+    a frame, the kind and colour are the canvas's inside it."""
     from .clean import FLAT_TOL
     tol = FLAT_TOL if lossy else 0
     h, w = a.shape[:2]
@@ -116,9 +137,11 @@ def detect(a, lossy=False):
             if s1 >= CHECK_EACH and s2 >= CHECK_EACH:
                 got = _checker(a, c1, c2, tol)
                 if got is not None:
-                    return "checker", "#%02x%02x%02x" % tuple(c1[:3]), _connected(got[0])
+                    return _peel(a, lossy, depth,
+                                 ("checker", "#%02x%02x%02x" % tuple(c1[:3]), _connected(got[0])))
     if s1 >= BORDER_FLAT:
-        return "flat", "#%02x%02x%02x" % tuple(c1[:3]), _connected(_close(a, c1, tol))
+        return _peel(a, lossy, depth,
+                     ("flat", "#%02x%02x%02x" % tuple(c1[:3]), _connected(_close(a, c1, tol))))
     return "none", None, np.zeros((h, w), bool)
 
 
@@ -278,14 +301,16 @@ def fg_mask(id_):
 
 def deal_fg(db, per=75, scan=20_000, seed=0):
     """Deal /label?q=fg: `per` random live images the medium head calls pixel
-    art, of each FG_KINDS, with ToonOut's mask stored for the card. GPU."""
+    art, of each FG_KINDS, with the student's mask stored for the card. GPU.
+    The first 150 were ToonOut@1024's (source probe:toonout); the same draw
+    again makes the two right shares comparable."""
     import json
     from PIL import Image
     from . import pg
     from .db import utcnow
     have = {r[0] for r in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (FG,))}
     got, seen = {k: [] for k in FG_KINDS}, 0
-    model, out = toonout(), _fg_dir()
+    model, out = student(), _fg_dir()
     out.mkdir(exist_ok=True)
     while seen < scan and any(len(v) < per for v in got.values()):
         batch = db.execute(
@@ -307,13 +332,13 @@ def deal_fg(db, per=75, scan=20_000, seed=0):
             kind = detect(a, bool(lossy))[0]
             if kind not in got or len(got[kind]) >= per:
                 continue
-            pr = subject(model, path, a.shape[:2])
+            pr = subject(model, path, a.shape[:2], 512)
             Image.fromarray(pr).save(out / f"{i}.png")
             got[kind].append((i, {"kind": kind, "frac": round(float((pr < 128).mean()), 3)}))
         print(f"  {seen:,} read, " + ", ".join(f"{k} {len(v)}" for k, v in got.items()), flush=True)
     cards = [c for v in got.values() for c in v]
     now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, FG, "probe:toonout", json.dumps(v), float(k), now)
+    n = db.executemany(pg.FACT_KEEP, [(i, FG, "probe:student", json.dumps(v), float(k), now)
                                       for k, (i, v) in zip(order, cards)]).rowcount
     db.commit()
     return n
@@ -375,3 +400,108 @@ def scene_score(db, chunk=20_000):
                                      for i, a in zip(part, p)])
             db.commit()
         yield min(k + chunk, len(live)), len(live)
+
+
+# ToonOut@1024 distilled into SegFormer-b0 at 512 (probes/bg_student.py, 20k
+# teacher masks, 20 epochs): 87/107 of the owner's fg rights against
+# ToonOut@512's 86, +0.009 [-0.065, +0.084], at 162 img/s wall against 28.8 -
+# the corpus pass is ~2.8 h of card instead of ~15.5 (§ 14fg). Its held-out
+# tail is a little worse (37 against 30 below IoU 0.5), which is what the fg
+# deck dealt on its own masks is for.
+STUDENT_PT = "models/bg_student.pt"
+SUBJECT = "bg:subject"
+
+
+def student():
+    import torch
+    import torch.nn.functional as F
+    from transformers import SegformerConfig, SegformerForSemanticSegmentation
+    from .db import STORE
+    from .util import device
+
+    class Student(torch.nn.Module):
+        # SegFormer's logits come out at a quarter of the input; `subject`
+        # reads model(x)[-1] at the input's size, as it does BiRefNet's
+        def __init__(self):
+            super().__init__()
+            self.m = SegformerForSemanticSegmentation(SegformerConfig.from_pretrained(
+                "nvidia/segformer-b0-finetuned-ade-512-512", num_labels=1))
+
+        def forward(self, x):
+            return [F.interpolate(self.m(pixel_values=x).logits, size=x.shape[-2:], mode="bilinear")]
+
+    m = Student()
+    m.load_state_dict(torch.load(STORE / STUDENT_PT, map_location="cpu"))
+    return m.float().eval().to(device(fallback=False))
+
+
+def _box(m):
+    """([x0, y0, x1, y1] exclusive, or None, frac) of a boolean subject mask."""
+    ys, xs = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
+    box = [int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1] if len(ys) else None
+    return box, round(float(m.mean()), 4)
+
+
+def mask_pending(db):
+    """What the head calls a canvas and nothing has boxed yet: the subject is
+    a question only where there is a backdrop to take away."""
+    return db.execute(
+        "SELECT i.id, i.clean_path FROM images i JOIN image_facts s ON s.image_id = i.id"
+        " AND s.attr = ? AND s.source = 'head' AND s.conf < 0.5"
+        " WHERE i.state = 'live' AND i.clean_path IS NOT NULL AND NOT EXISTS"
+        " (SELECT 1 FROM image_facts m WHERE m.image_id = i.id AND m.attr = ?)"
+        " ORDER BY i.id", (SCENE, SUBJECT)).fetchall()
+
+
+def _mask_in(row):
+    """(id, source, box or input). A transparent file is boxed by its own
+    alpha; the header says which files can be, so an opaque one is decoded
+    once, by `model_x`."""
+    from PIL import Image
+    i, path = row
+    try:
+        im = Image.open(path)
+        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+            a = np.asarray(im.convert("RGBA"))[..., 3]
+            if (a == 0).mean() > ALPHA_MIN:
+                return i, "alpha", _box(a > 0)
+        return i, "student", (model_x(path, 512), (im.height, im.width))
+    except Exception:
+        # it leaves the pending set; a re-clean moves clean_path and a
+        # deliberate re-run can target source = 'unreadable'
+        return i, "unreadable", (None, 0.0)
+
+
+def mask_pass(db, batch=32, commit=1024):
+    """Store the subject's bbox and fraction as `bg:subject` for every pending
+    image: {"bbox": [x0, y0, x1, y1], "frac": share of pixels that are
+    subject}. The box is on the grid of the file at clean_path, which
+    images.width does not give when clean left the original in place. conf is the frac. GPU. Yields (done, total)."""
+    import json
+    import torch
+    from . import pg, util
+    from .db import utcnow
+    rows = mask_pending(db)
+    model = student()
+    dev = next(model.parameters()).device
+    chunks = [rows[k:k + batch] for k in range(0, len(rows), batch)]
+    out, done = [], 0
+    for got in util.tmap(lambda c: [_mask_in(r) for r in c], chunks, workers=10):
+        ready = [g for g in got if g[1] != "student"]
+        todo = [g for g in got if g[1] == "student"]
+        if todo:
+            x = torch.stack([g[2][0] for g in todo]).to(dev)
+            with torch.no_grad(), torch.autocast(dev.type, torch.float16, enabled=dev.type == "cuda"):
+                pr = model(x)[-1].float().sigmoid()
+            for g, p in zip(todo, pr):
+                # area, not NEAREST: a probability going down to the grid
+                p = torch.nn.functional.interpolate(p[None], size=g[2][1], mode="area")[0, 0]
+                ready.append((g[0], "student", _box((p >= 0.5).cpu().numpy())))
+        now = utcnow()
+        out += [(i, SUBJECT, src, json.dumps({"bbox": b, "frac": f}), f, now) for i, src, (b, f) in ready]
+        done += len(got)
+        if len(out) >= commit or done == len(rows):
+            db.executemany(pg.FACT, out)
+            db.commit()
+            out = []
+            yield done, len(rows)

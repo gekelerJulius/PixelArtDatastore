@@ -38,3 +38,19 @@ def test_alpha_and_abstain():
     n[..., 3] = 255
     kind, _, m = bg.detect(n)
     assert kind == "none" and not m.any()
+
+
+def test_frame_is_peeled_to_the_canvas_inside():
+    a = canvas(40, 40, (0, 0, 0, 255))
+    a[2:38, 2:38] = G
+    a[12:28, 12:28] = R
+    kind, colour, m = bg.detect(a)
+    assert (kind, colour) == ("flat", "#00ff00")
+    assert m.sum() == 1600 - 256 and not m[20, 20]
+
+
+def test_box_is_exclusive_and_empty_is_none():
+    m = np.zeros((10, 20), bool)
+    m[2:5, 3:9] = True
+    assert bg._box(m) == ([3, 2, 9, 5], 0.09)
+    assert bg._box(np.zeros((4, 4), bool)) == (None, 0.0)

@@ -1,19 +1,15 @@
 # 106. Canvas fill and backdrop: two decks, then a scene head on stored vectors
 
-* **Status quo** - P(scene) is stored for every live image as a `bg:scene`
-  fact (`pad bg --scene`; AUC 0.944 on the owner's answers). ToonOut@1024 has
-  been distilled into SegFormer-b0 at 512, which keeps 87/107 of the owner's
-  fg rights against ToonOut@512's 86 (+0.009 [-0.065, +0.084]) at 162 img/s wall
-  against 28.8 (§ 14fg). No mask is stored corpus-wide.
-* **Improvement** - store the subject bbox and fraction as facts for the ~1.6M
-  non-alpha images with P(scene) < 0.5. Yardstick: the `f:fg` rights at IoU
-  >= 0.9 (86/107 for ToonOut@512), read on a fresh fg deck of the student's own
-  masks.
-* **Code ready** - partial: the scene pass, both decks, `bg.subject`. The
-  student is a probe checkpoint (`probes/bg_student.py`); no `pad bg --mask`
-  pass, no fact names for bbox or fraction.
-* **Time** - ~1h to move the student into `bg.py` with a pass; then ~2.8 h of
-  card for the student (or ~15.5 h for ToonOut@512).
+* **Status quo** - `bg:scene` (P(scene), AUC 0.944) is stored on every live
+  image. `bg:subject` (the subject's bbox and fraction) is being written for
+  the 5.6M images with P(scene) < 0.5 by `pad bg --mask`, which uses
+  SegFormer-b0 distilled from ToonOut, or the file's own alpha. `detect` peels
+  frames. 150 fg cards are dealt on the student's masks (§ 14fg).
+* **Improvement** - know whether the student's masks are as good as ToonOut's.
+  Yardstick: the student deck's right share against the ToonOut deck's
+  107/150, drawn the same way.
+* **Code ready** - yes: the decks, the pass, and the student in `bg.py`.
+* **Time** - 150 cards of the owner's time; nothing of the card.
 
 **2026-09-30** - the card now asks scene *first*, as a property of the image:
 a sky, ground, sea or room that would be lost if it went transparent is
@@ -49,11 +45,11 @@ ToonOut@512 runs at 28.8 img/s (GPU 99%), and BiRefNet_lite at 36, not the 80
 that was quoted. Lite distilled keeps 85/107, but at 1.3x the speed that saves
 little. SegFormer-b0 distilled from 20k ToonOut@1024 masks keeps 87/107 on its
 own run (86 vs 87 paired) at ~5.6x the wall rate.
-**Left**, best first:
-1. Move the SegFormer student into `bg.py` (weights under `models/`) and write
-   `pad bg --mask` over live, non-alpha images with P(scene) < 0.5. It stores
-   the bbox and fraction as facts, not masks. ~2.8 h of card.
-2. Deal ~150 fg cards on the student's own masks. With 107 paired cards the
-   tie is only [-0.065, +0.084], and its held-out tail is a little worse than
-   ToonOut@512's (37 against 30 below IoU 0.5), so the owner reads its misses.
-3. Port `bg_proto.py`'s frame peel into `detect`, and only the peel.
+**2026-09-30, the pass** (§ 14fg). The student and its weights are in
+`bg.py` and `STORE/models/bg_student.pt`. `pad bg --mask` covers 5.6M rows,
+not 1.6M, because the alpha files are boxed too, at 375 img/s (~4.1 h). The
+frame peel is in `detect`: it changes 0 of 71 right bg cards and 4 of 35
+wrongs, fixing frames. **Left**: read the new fg deck
+(`source = 'probe:student'`) against the ToonOut deck. If it holds, the entry
+is done. If it does not, rerun `--mask` on ToonOut@512 for the rows the owner's
+misses point at, not for the corpus.
