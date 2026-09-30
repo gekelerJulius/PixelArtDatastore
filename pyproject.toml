@@ -37,6 +37,8 @@ dependencies = [
     "zstandard>=0.23", # viscache: the palette planes are x9.4 smaller, 88 GB not 830
     "cleanlab>=2.7", # answers.ranked: which medium labels to ask again first
     "kornia>=0.8.3",
+    "spacy>=3.8",
+    "en-core-web-sm",
 ]
 
 [project.scripts]
@@ -53,3 +55,6 @@ testpaths = ["tests"]
 # Tests that need the real image store are marked `store` and skipped without
 # one, so `pytest` passes on a clean checkout: `pytest -m store` runs those.
 markers = ["store: needs the live image store (PAD_STORE)"]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }

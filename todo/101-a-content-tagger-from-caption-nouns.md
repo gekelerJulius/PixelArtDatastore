@@ -41,3 +41,31 @@
   Its stoplist is `probes/content_ridge.py`'s `strip`. Entry 81 (a linear
   content span of `emb_image`) is ruled out (§ 14fd), so content for the
   generator is this entry's text-side answer.
+
+**2026-09-30 - part 1 built: the vocabulary and the chip deck.**
+`probes/content_chips.py --vocab` lemmatises NOUNs with spaCy
+(`en_core_web_sm`, a new dependency) over 30,000 hash-ordered `merged`
+captions, strips medium/colour/view words through `content_ridge.RX`/`BG`
+plus a hand stoplist of layout words, and keeps the top 100 by document
+frequency (`probes/content_vocab.json`, sky ... panel). The vocabulary is
+closed on purpose: every noun then collects both yes and no chips, so a
+per-noun AUC exists. `--draw 297` (after a 3-card trial) dealt 297 cards, 2,376 chips, blind as
+`image_facts` `content:card` rows: up to 3 captioner nouns, 2 wd nouns
+above its 0.35 cut and 1 below (scored by wd's best tag ending in the noun,
+re-tagged on CPU), and decoys - the least-dealt nouns no source named
+(chips by source, counting every source that named one: florence2 855,
+wd-hi 786, decoy 789, merged 628, wd-lo 428, qwen3-vl 147; every noun
+dealt 19-96 times). The
+card never shows where a chip came from. Sized by Hanley-McNeil: +-0.02 at
+AUC ~0.75 wants ~1,130 chips a side, which is ~300 cards. The deck is
+`/label?q=content`, after fg in the default queue; a card is pending while
+any chip lacks a `noun:` verdict, and "+ missing noun" (`a`) records a
+noun the chips missed. `--tally` scores wd and each captioner (on the
+images it captioned) as noun-stratified AUC, macro and positive-weighted,
+bootstrapped over images, on nouns with >= 5 chips a side.
+
+Left: the owner labels the ~300 content cards. Then part 2 - noun heads
+(linear over `emb_image`, agreement as sample weight against agreement as a
+feature) scored by `--tally` against wd and a zero-shot SigLIP2 text-cosine
+baseline added to the tally; heads for the top ~2k nouns only once the 100
+say they beat wd.

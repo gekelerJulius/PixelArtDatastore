@@ -620,6 +620,27 @@ def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(sto
     assert bench.tag_precision(store)[0]["n"] == 0
 
 
+def test_the_content_deck_is_pending_per_chip_not_per_verdict_count(store):
+    """Entry 101: a noun typed in is a verdict no chip asked for, so a count of
+    verdicts against a count of chips would retire the card with a chip still
+    unjudged."""
+    import json
+    store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (1, 'content:card', ?, 0, 'probe:content', to_timestamp(0))",
+                  (json.dumps({"tags": {"cat": ["merged"], "moon": ["decoy"]}}),))
+    store.commit()
+    (it,) = browse.label_items(5, mode="content")
+    assert it["tags"] == ["cat", "moon"]
+    browse.label_save({"id": 1, "mode": "content", "tags": ["hat"], "badtags": []})   # typed in
+    browse.label_save({"id": 1, "mode": "content", "tags": ["cat"], "badtags": []})
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("content") == [1]                  # moon still unjudged
+    browse.label_save({"id": 1, "mode": "content", "tags": ["moon"], "badtags": ["moon"]})
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("content") == []
+    got = dict(store.execute("SELECT model, ok FROM verdicts WHERE image_id = 1").fetchall())
+    assert got == {"noun:hat": 1, "noun:cat": 1, "noun:moon": 0}
+
+
 def test_the_medium_card_acts_as_it_labels(store):
     """"not pixel art" is a person's answer, so it retires on the spot - the
     gate's certified bound is what licenses retiring the *unanswered* rest, not

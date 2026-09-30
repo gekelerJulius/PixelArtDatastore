@@ -30,8 +30,10 @@ const QMODE = new URLSearchParams(location.search).get('q') || 'deck';
 // instead. A `?q=` page has no tags and falls back to the url, unchanged.
 const M = c => (c && (c.deck || (c.it && c.it.deck))) || QMODE;
 // entry 12's deck answers the same chips under its own prefix: its tags reach
-// below the stage's cut and must not pool with the shipped tags' precision
-const TAGP = QMODE === 'tagconf' ? 'tagc:' : 'tag:';
+// below the stage's cut and must not pool with the shipped tags' precision.
+// Entry 101's chips are nouns, not wd tags at all. Per card, because under the
+// one deck the page's `?q=` does not say which deck a card came from.
+const TAGP = c => ({ tagconf: 'tagc:', content: 'noun:' })[M(c)] || 'tag:';
 
 const $ = s => document.querySelector(s);
 // which file the deck shows. The stages all read the cleaned image, so that is
@@ -113,8 +115,8 @@ function questions(it) {
   // the tags deck asks tags and nothing else: it is a different draw from the
   // subject ruler (no three-caption requirement), so a caption verdict
   // collected here would not pool with it.
-  if (QM === 'tags' || QM === 'tagconf')
-    return it.tags.filter(t => !(TAGP + t in a))
+  if (QM === 'tags' || QM === 'tagconf' || QM === 'content')
+    return it.tags.filter(t => !(TAGP(it) + t in a))
              .map(t => ({ it: it, kind: 'tag', t: t }));
   // the fourth question, and the only one that is typed: every proposal about
   // this image has been called wrong, so nothing on it says what it is. It is
@@ -165,7 +167,10 @@ async function fill() {
 const ASK = {
   caption: c => ['does this describe the image?',
                  '&ldquo;' + esc(c.p.text) + '&rdquo;', c.p.models.join(' &middot; ')],
-  tag: c => ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
+  // a content chip names no source: which scorer proposed it is what is on trial
+  tag: c => M(c) === 'content'
+    ? ['is this in the image?', esc(c.t) + '?', '<b>a</b> adds one nobody asked about']
+    : ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
   medium: c => ['what is this image?', '', ''],
   attr: c => [ASKED[c.attr][0], '', c.attr],
   // the reject it resembles, beside the question: "junk like *that*?" is a
@@ -337,6 +342,8 @@ function render() {
   // keep-or-reject card can take
   document.querySelectorAll('.junkonly').forEach(
     b => { b.hidden = !cur || (cur.kind !== 'junk' && cur.kind !== 'pref'); });
+  document.querySelectorAll('.nounonly').forEach(
+    b => { b.hidden = !cur || cur.kind !== 'tag' || M(cur) !== 'content'; });
   big(cur);
   if (!cur) {
     setShot(null);
@@ -440,7 +447,7 @@ const JUNKM = c => (m => m === 'suspects' ? 'reject_suspect'
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
 const written = (c, notpix) => c.kind === 'caption' ? c.p.models
-                   : c.kind === 'tag' ? [TAGP + c.t]
+                   : c.kind === 'tag' ? [TAGP(c) + c.t]
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
@@ -635,6 +642,18 @@ const ACT = {
     return cur.kind === 'pref' ? commit('notpix', true) : commit(true, true);
   },
   write: () => commit($('#subj').value),
+  // a noun the chips missed, saved as a present chip of this image. Not a
+  // card: the card on screen stays up and is answered as usual.
+  addnoun: async () => {
+    if (!cur || cur.kind !== 'tag' || M(cur) !== 'content') return;
+    const t = (prompt('a noun that is in this image') || '').trim().toLowerCase();
+    if (!t) return;
+    const r = await fetch('/label/save', { method: 'POST', body: JSON.stringify(
+      Object.assign(payload(cur, true), { tags: [t], badtags: [] })) }).catch(() => null);
+    if (!r || !r.ok) return toast('save failed');
+    cur.it.answered['noun:' + t] = 1;
+    toast('added: ' + t);
+  },
   skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
                            bar(); render(); fill(); } },
   // the one action here that takes a row out of the corpus, and on a phone it

@@ -247,7 +247,7 @@ def flips(db):
     for task, vals in db.execute(
             "SELECT task, array_agg(value ORDER BY at, id) FROM answers"
             " GROUP BY task, image_id, other_id HAVING count(*) > 1"):
-        g = got.setdefault(re.sub(r"^v:(tagc?):.*", r"v:\1:*", task), Counter())
+        g = got.setdefault(re.sub(r"^v:(tagc?|noun):.*", r"v:\1:*", task), Counter())
         g["n"] += 1
         a, b = map(_fold(task), vals[-2:])
         if a != b:

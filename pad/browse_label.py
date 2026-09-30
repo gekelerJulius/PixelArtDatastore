@@ -37,7 +37,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg")
+         "readgate", "bg", "fg", "content")
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -59,6 +59,9 @@ QUEUE = (
     # whose best gain is .0185 per 100 cards.
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "a model's backdrop behind a main subject"),
+    # entry 101's ruler: no noun has a human answer, so no content tagger has
+    # a score; a cohort dealt by probes/content_chips.py
+    ("content", None, None, "is this noun in the image? the content tagger's truth"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
     ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
@@ -74,6 +77,8 @@ QUEUE = (
     ("random", None, None, "the medium question on a uniform draw; never empty"),
 )
 DECK = tuple(d for d, *_ in QUEUE)
+# The chip decks: the card each draws from, and the prefix its verdicts carry.
+CHIPS = {"tagconf": ("tagconf:card", "tagc:"), "content": ("content:card", "noun:")}
 
 
 def have_counts():
@@ -416,20 +421,24 @@ def label_queue(mode="subject", focus=None, stamp=None):
             # measured from this deck pools with the 450 verdicts entry 14's
             # labelling already produced as a side effect.
             " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
-    if mode == "tagconf":
+    if mode in CHIPS:
         # entry 12's deck (probes/tag_confidence.py): chips drawn to fill
-        # wd-tagger probability bands, below the stage's 0.35 cut as well. The
-        # cards are materialised first, and the cast is `pad_json`: the 622k
-        # `outline` rows are not JSON, and a bare `::jsonb` fails the scan.
+        # wd-tagger probability bands, below the stage's 0.35 cut as well; and
+        # entry 101's (probes/content_chips.py), nouns. The cards are
+        # materialised first, and the cast is `pad_json`: the 622k `outline`
+        # rows are not JSON, and a bare `::jsonb` fails the scan. Pending is a
+        # chip with no verdict, not a count: a noun typed in on the content
+        # card is a verdict no chip asked for.
+        attr, prefix = CHIPS[mode]
         return [r[0] for r in q(
             "WITH c AS MATERIALIZED (SELECT image_id, value FROM image_facts"
-            "                         WHERE attr = 'tagconf:card')"
+            "                         WHERE attr = ?)"
             " SELECT c.image_id FROM c JOIN images i ON i.id = c.image_id"
-            " WHERE (SELECT count(*) FROM verdicts v WHERE v.image_id = c.image_id"
-            "         AND v.model LIKE 'tagc:%')"
-            "       < (SELECT count(*) FROM jsonb_object_keys("
-            "                   pad_json(c.value)->'tags'))"
-            " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
+            " WHERE i.state = 'live' AND EXISTS (SELECT 1 FROM"
+            "   jsonb_object_keys(pad_json(c.value)->'tags') k"
+            "   WHERE NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = c.image_id"
+            "                      AND v.model = ? || k))"
+            " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (attr, prefix, QUEUE_N))]
     if mode == "rejectlike":
         # entry 35: `pad reject-like`'s ranking, closest to a manual reject
         # first, minus what has an answer. Not a sample and not meant to be one:
@@ -759,13 +768,13 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         # no proposals worth judging and is not the subject ruler's draw
         for it in items:
             it["props"], it["tags"] = [], []
-    if mode == "tagconf" and ids:
+    if mode in CHIPS and ids:
         # the sampled chips replace the caption's: the question is the tagger
-        # at a probability, and the other proposals are not on this card
+        # at a probability (or a noun), and the other proposals are not on this card
         ph = ",".join("?" * len(ids))
         chips = {i: list(json.loads(v)["tags"]) for i, v in q(
-            "SELECT image_id, value FROM image_facts WHERE attr = 'tagconf:card'"
-            f" AND image_id IN ({ph})", ids)}
+            "SELECT image_id, value FROM image_facts WHERE attr = ?"
+            f" AND image_id IN ({ph})", [CHIPS[mode][0], *ids])}
         for it in items:
             it["tags"], it["props"] = chips.get(it["id"], []), []
     if mode == "suspects" and ids:
@@ -807,7 +816,7 @@ MIX = {"medium": ["medium"], "gate": ["medium"], "random": ["medium"],
        "notpix": ["medium"], "suspects": ["v:reject_suspect"],
        "rejectlike": ["v:reject_like"], "holdout": ["v:reject_suspect:holdout"],
        "pref": ["f:pref"], "prefhi": ["f:pref"], "tags": ["v:tag:%"],
-       "tagconf": ["v:tagc:%"]}
+       "tagconf": ["v:tagc:%"], "content": ["v:noun:%"]}
 # which deck a dealt re-ask of a task is answered in
 TASK_DECK = {"medium": "medium", "v:reject_suspect": "suspects",
              "v:reject_like": "rejectlike", "v:reject_suspect:holdout": "holdout",
@@ -829,8 +838,8 @@ def _strip(it, task, why):
         it["deck"] = "attrs"
         it["attrs"].pop(task[2:], None)
         it["task"] = [task[2:]]
-    elif task.startswith(("v:tag:", "v:tagc:")):
-        it["deck"] = "tagconf" if task.startswith("v:tagc:") else "tags"
+    elif task.startswith(("v:tag:", "v:tagc:", "v:noun:")):
+        it["deck"] = {"tagc": "tagconf", "noun": "content"}.get(task.split(":")[1], "tags")
         it["answered"].pop(task[2:], None)
         it["tags"], it["props"] = [task.partition(":")[2].partition(":")[2]], []
     else:                               # a caption verdict
@@ -1198,7 +1207,8 @@ def label_save(d):
             # `tagc:` for entry 12's deck: its chips reach below the stage's cut,
             # and as `tag:` a 0.08 tag judged wrong would read in
             # bench.tag_precision as a shipped tag's precision falling
-            prefix = "tagc:" if d.get("mode") == "tagconf" else "tag:"
+            # `noun:` for entry 101's: a noun, not a wd tag at all
+            prefix = CHIPS.get(d.get("mode"), (None, "tag:"))[1]
             rows += [(id_, prefix + t, t not in badtags, now)
                      for t in (d.get("tags") or [])]
             if d.get("notpix") or (klass and klass != "pixel art"):
@@ -1246,14 +1256,14 @@ def label_save(d):
                 "       - (SELECT count(*) FROM verdicts WHERE image_id=?"
                 "           AND model LIKE 'tag:%')",
                 (id_, id_)).fetchone()[0] or 0) <= 0
-        if d.get("mode") == "tagconf":
-            done = db.execute(
-                "SELECT (SELECT count(*) FROM jsonb_object_keys(pad_json("
-                "     (SELECT value FROM image_facts WHERE image_id = ?"
-                "       AND attr = 'tagconf:card'))->'tags'))"
-                "       <= (SELECT count(*) FROM verdicts WHERE image_id = ?"
-                "            AND model LIKE 'tagc:%')",
-                (id_, id_)).fetchone()[0]
+        if d.get("mode") in CHIPS:
+            attr, prefix = CHIPS[d["mode"]]
+            done = not db.execute(
+                "SELECT EXISTS (SELECT 1 FROM jsonb_object_keys(pad_json("
+                "     (SELECT value FROM image_facts WHERE image_id = ? AND attr = ?))->'tags') k"
+                "   WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE image_id = ?"
+                "                      AND model = ? || k))",
+                (id_, attr, id_, prefix)).fetchone()[0]
         JUDGED.add(id_) if (done or d.get("mode") in ("notpix", "medium")) else JUDGED.discard(id_)
         return True
 
@@ -1396,6 +1406,8 @@ ACTIONS = [
     # stratum counts it in its denominator and a bin that would retire it fails
     # its bound; the second row records what it is under `<model>:notpix`.
     ("notpix", "p", "not pixel art", 0, "junkonly"),
+    # entry 101: a noun no chip asked about, typed in as present
+    ("addnoun", "a", "+ missing noun", 0, "nounonly"),
     ("no", "n", "&#10005;&nbsp; No", 1, "big no yesno"),
     ("yes", "y", "&#10003;&nbsp; Yes", 1, "big yes yesno"),
 ]
@@ -1460,6 +1472,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=bg", "background detector"),
                      ("/label?q=fg", "subject vs backdrop"),
                      ("/label?q=tagconf", "tag confidence"),
+                     ("/label?q=content", "is this noun in it?"),
                      ("/label?q=pref", "my score 1-5"),
                      ("/label?q=prefhi", "my score, ranked")))
     # One deck is the page now; these stay as links inside a closed <details>
