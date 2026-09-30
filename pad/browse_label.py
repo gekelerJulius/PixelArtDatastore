@@ -264,8 +264,8 @@ def deal_round(cmd):
          "--round"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-@lru_cache(maxsize=16)  # one entry per queue in the switch below, per focus
-def label_queue(mode="subject", focus=None, stamp=None):
+@lru_cache(maxsize=64)  # one entry per queue in the switch below, per focus, per epoch
+def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
     """Unjudged image ids, in the § 2c draw order, round-robin over sources.
 
     The same deterministic hash the montage sampling used
@@ -749,18 +749,41 @@ def deck_items(n, skip):
     return out
 
 
+# A spent list is re-queried per queue and at most every REFRESH seconds, by
+# bumping its epoch - `cache_clear()` here was global and unthrottled, so the
+# default deck re-ran the SQL of all five dealt-out sub-decks ahead of
+# `content` (and threw content's own list away) on every fetch: 8s a call,
+# "queue empty" on the phone every few cards (2026-10-01). A deck dealt
+# mid-session is now seen within REFRESH instead of at once. The re-query runs
+# on a thread and the new list replaces the old only once it is built: each one
+# is ~1s, and five in the request that noticed them is the same stall again.
+REFRESH = 30
+_epoch = {}
+
+
+def queue_ids(mode, focus=None, fresh=False):
+    k, stamp = (mode, focus), worklist_stamp()
+    e, at = _epoch.get(k, (0, 0.0))
+    if fresh and time.time() - at > REFRESH:
+        _epoch[k] = (e, time.time())
+        def build():
+            label_queue(mode, focus, stamp, e + 1)
+            _epoch[k] = (e + 1, time.time())
+        threading.Thread(target=build, daemon=True).start()
+    return label_queue(mode, focus, stamp, e)
+
+
 def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
     if mode == "deck":
         return deck_items(n, skip)
-    def take():
-        return [i for i in label_queue(mode, focus, worklist_stamp())
+    def take(fresh=False):
+        return [i for i in queue_ids(mode, focus, fresh)
                 if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
     ids = take()
     if len(ids) < n:                      # the cached list is spent
-        label_queue.cache_clear()
-        ids = take()
-    if not ids and (fresh := label_queue(mode, focus, worklist_stamp())):
+        ids = take(fresh=True)
+    if not ids and (fresh := queue_ids(mode, focus)):
         # Every queue's SQL already excludes what has been answered, and joins
         # against `images` - a row `retire` actually moved is gone from there,
         # so an id still offered here cannot legitimately be in JUDGED or
