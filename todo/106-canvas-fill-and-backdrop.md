@@ -34,3 +34,30 @@ what the head calls canvas, rather than a corpus pass over everything.
 `probes/bg_proto.py`'s frame peel is safe to port into `detect`, but its palette
 is not. **Next**: score BiRefNet_lite at 512 on these cards; if it matches
 ToonOut, the pass is ~12 h instead of ~5 days.
+
+**2026-09-30, measured on the CPU** (§ 14fg). *Scene head*: a logistic on the
+stored SigLIP2 vectors, fitted only on wd-tagger's `scenery|sky|outdoors|indoors`
+against `simple background`, scores the owner's answers at AUC 0.939 [0.887,
+0.978]. That beats a fit on the 102 answers themselves by +0.071 [+0.006,
++0.149], so the head does not wait for 1,000 answers. *Masks*: BiRefNet_lite at
+512 is ruled out (it keeps 10/21 of the ToonOut masks the owner called right,
+median IoU 0.862). ToonOut at 512 keeps 15/21 and is as close to ToonOut at
+1024 as BiRefNet is. *Frames* (owner): either is fine, and struck with the fill
+is slightly better, so ToonOut keeping a frame is not a failure. The
+checker-only fg cards were masks dealt before a re-clean moved `clean_path`
+(3/150). `bg_png` now strikes the original, or resizes the mask with NEAREST.
+**Left**, best first:
+1. `bg.scene`: fit the weak-label head (plus the `f:bg` answers, weighted, as
+   they arrive) and store P(scene) as an `image_facts` row corpus-wide. It is
+   one matmul over stored vectors (`dupes.vectors` + a logistic), so minutes
+   of CPU, not a card pass. Re-score on the two-step card's fresh answers,
+   which are clean of the old sky-as-wrong confusion. Order `/label?q=bg` by
+   uncertainty near p = 0.5.
+2. Measure ToonOut at 512 on the card (img/s beside `nvidia-smi`), then book
+   the mask pass only over live, non-alpha images with P(scene) < 0.5. Store
+   the bbox and fraction as facts, not masks.
+3. Fine-tune, only if 2 costs too much: distil ToonOut@1024 into BiRefNet_lite
+   at 512 on ~20k teacher masks (~45 min of card to make). Augment inside the
+   medium (flips, right angles, integer scales). Yardstick: the 21 fg rights
+   at IoU >= 0.9, above lite's 10/21 and near ToonOut@512's 15/21.
+4. Port `bg_proto.py`'s frame peel into `detect`, and only the peel.

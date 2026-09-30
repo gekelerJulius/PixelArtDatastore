@@ -245,13 +245,13 @@ def toonout():
     return m.half() if dev == "cuda" else m
 
 
-def subject(model, path, shape):
+def subject(model, path, shape, size=1024):
     """P(subject) per native pixel, as uint8. 1024 bilinear is the model's own
-    resize; `caption.prepare` is ours."""
+    resize; `caption.prepare` is ours. `size` is for BiRefNet_lite's 512."""
     import torch
     from PIL import Image
     from . import caption
-    im = caption.prepare(path).resize((1024, 1024), Image.BILINEAR)
+    im = caption.prepare(path).resize((size, size), Image.BILINEAR)
     mean = torch.tensor([0.485, 0.456, 0.406])[:, None, None]
     std = torch.tensor([0.229, 0.224, 0.225])[:, None, None]
     x = ((torch.from_numpy(np.asarray(im)).permute(2, 0, 1).float() / 255 - mean) / std)[None]

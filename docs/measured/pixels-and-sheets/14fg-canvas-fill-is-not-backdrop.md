@@ -98,3 +98,37 @@ had drawn WRONG where SCENE was meant; the owner's two sky-over-ground-strip
 cards had got one answer each). A canvas image's mask should come from ToonOut
 (or BiRefNet_lite, if it scores the same at 512), not from widening the pixel
 rule.
+
+## A scene head with no human label, and what is cheaper than ToonOut (2026-09-30)
+
+**Scene.** A logistic on the stored SigLIP2 vectors, fitted on wd-tagger's
+weak labels alone (20k lines tagged `scenery|sky|outdoors|indoors` without
+`simple background`, 20k the reverse), scores the owner's newest `f:bg`
+answers at **AUC 0.939 [0.887, 0.978]**, scene (31) against right (71), and
+0.918 [0.866, 0.962] with the 36 wrongs counted as canvas. The same
+logistic cross-fitted on those 102 answers alone scores 0.868 [0.772, 0.947],
+so the weak labels win by **+0.071 [+0.006, +0.149]**. `scenery` alone as the
+positive scores 0.895 [0.815, 0.956]: the tagger's scenery is stricter than
+the card's scene and misses the sprite-on-sky cards (17250063, 15206280 at
+p = 0.00 and 0.05). The two positives were compared on the same test cards,
+so the better one's AUC is mildly optimistic. At p >= 0.5 it catches 26/31
+scenes and loses 7/71 right canvases. Only 10 of the 138 cards have a tagger
+line, so the test label is not the fit label. (`probes/scene_head.py`)
+
+**Cheaper masks.** Scored against ToonOut at 1024 on the 56 cards of the
+earlier CPU run, and on the 21 `f:fg` cards the owner called right on
+ToonOut's stored mask (`probes/bg_lite.py`, CPU):
+
+| Model | f:bg IoU median | >= 0.9 | f:fg rights kept at IoU >= 0.9 | CPU s/img |
+|---|---|---|---|---|
+| BiRefNet_lite @ 512 | 0.862 | 45% | 10/21 | 2.3 |
+| BiRefNet_lite @ 1024 | 0.963 | 62% | 11/21 | 8.5 |
+| ToonOut @ 512 | **0.975** | **75%** | **15/21** | 3.7 |
+| BiRefNet @ 1024 | 0.967 | 71% | - | - |
+
+BiRefNet_lite at 512 is not a stand-in: it reproduces fewer than half of the
+masks the owner called right. ToonOut at 512 stays as close to ToonOut at
+1024 as full BiRefNet does. A quarter of the pixels suggests a pass of ~1.5 days
+instead of ~5, but that is not measured on the card yet.
+The owner on frames (same day): either is fine, and a decorative frame struck
+with the fill is slightly better.

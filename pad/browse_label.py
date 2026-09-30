@@ -877,7 +877,7 @@ def bg_png(id_, deck="bg"):
     strikes ToonOut's backdrop, stored when the card was dealt."""
     import io
     from . import bg
-    row = q("SELECT clean_path, was_lossy FROM images WHERE id=?", (id_,))
+    row = q("SELECT clean_path, was_lossy, path FROM images WHERE id=?", (id_,))
     if not row or not row[0][0]:
         return None
     try:
@@ -886,8 +886,22 @@ def bg_png(id_, deck="bg"):
         return None
     buf = io.BytesIO()
     mask = bg.fg_mask(id_) if deck == "fg" else bg.detect(a, bool(row[0][1]))[2]
-    if mask is None or mask.shape != a.shape[:2]:
+    if mask is None:
         return None
+    # The fg mask is the shape `clean_path` had when the card was dealt, and a
+    # re-clean since can have moved it to the native grid: 3 of 150 cards
+    # 404'd and showed a bare checker (8380507, 747x405 mask on a 126x69 file).
+    # The original is usually the file it was made on; failing that, NEAREST.
+    if mask.shape != a.shape[:2]:
+        try:
+            o = bg.open_rgba(row[0][2])
+        except Exception:
+            o = None
+        if o is not None and o.shape[:2] == mask.shape:
+            a = o
+        else:
+            from PIL import Image
+            mask = bg.np.asarray(Image.fromarray(mask).resize(a.shape[1::-1], Image.NEAREST))
     bg.overlay(a, mask).save(buf, "PNG")
     return buf.getvalue()
 
