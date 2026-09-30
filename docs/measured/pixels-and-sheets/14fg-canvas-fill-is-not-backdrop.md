@@ -71,3 +71,30 @@ ToonOut's, judged on its own terms at `/label?q=fg` (`pad bg --deal-fg`,
 150 cards from P(pixel art) >= 0.5, masks in `STORE/fg/`) before a corpus pass
 is booked. Line art the detector leaks into is left to the medium and reject
 gates. TODO entry 106.
+
+## The second deck read against the models (2026-09-30)
+
+56 cards answered on the three-answer card (27 wrong, 12 scene, 17 right).
+`probes/bg_models_cpu.py` ran ToonOut and BiRefNet over them on the CPU, and
+`probes/bg_compare.py` drew each card six ways. The counts below come from one
+reading of the sheets, so they are approximate.
+
+| Failure of `detect` (~n of 27) | Pixel prototype (`bg_proto.py`) | ToonOut / BiRefNet |
+|---|---|---|
+| Frame: only the frame struck (5) | Fixed 4. A frame with nothing struck inside is peeled off and the inside read again. | Fixed 5: they strike the fill inside the frame |
+| Dither or noise, partly struck (6) | About half. A palette of up to 4 border colours that cover >= 85% | Fixed most. On translucent sprites they strike the sprite as well |
+| Bleed into same-colour content (8) | Only through 1-px gaps (opening). An enclosed region of the fill colour, like a black dress in red lines, looks exactly like the gap between two legs | Fixed nearly all: the dress, the line-art face, the hoodie, the olive shirt |
+| Scene not seen (~5) | No. Whether the fill covers all four sides does not separate them | No. They strike skies like any fill |
+| Sprite sheets, comics | No | No |
+
+**On the 17 right cards ToonOut matches `detect`** and never made one worse.
+The prototype's palette did: on 4 of them it also struck a second flat region
+(green ground, a black floor, stars, a backpack). So its frame peel is safe and
+its palette is not.
+
+What follows: **scene is the one failure no mask fixes**, which is why the card
+now asks it on the image alone before showing any strike (a strike across a sky
+had drawn WRONG where SCENE was meant; the owner's two sky-over-ground-strip
+cards had got one answer each). A canvas image's mask should come from ToonOut
+(or BiRefNet_lite, if it scores the same at 512), not from widening the pixel
+rule.
