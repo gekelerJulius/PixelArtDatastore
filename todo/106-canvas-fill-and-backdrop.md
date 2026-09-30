@@ -63,3 +63,14 @@ after that measurement. **Left, to continue**: (1) re-read the 18 owner-right,
 second-wrong cards under the new clause (`probes/fg_agreement.py` lists them)
 and see whether kappa reaches ~0.7; (2) if the entry closes, move it to
 `todo/done/`.
+
+**2026-09-30, the 18 re-read under the moon/window/halo clause.** The second
+labeller re-read them and moved 15 to right, leaving 3 wrong: 8314651 keeps a
+flat yellow half of the backdrop, 12616996 cuts off the snowman's base, and
+14844888 keeps the red backdrop. Scored against `probes/fg_blind_labels_reread.txt`,
+right-vs-not kappa is **0.772** (3-class 0.615), agreement 173/206 [78%, 89%],
+and both-right is 144. This is an **upper bound**. The re-read was not blind:
+the second labeller knew the owner had called all 18 right. The owner's own
+re-read is dealt at the head of `/label?q=fg`. **Left**: once the owner has
+answered those 18, rerun `fg_agreement.py` on the re-read file. If kappa holds
+at ~0.7, the entry is done.

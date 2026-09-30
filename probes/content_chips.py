@@ -231,6 +231,33 @@ def auc(rows, score, boots=1000):
     return m, f, nn, lo, hi
 
 
+def pairs(rows, score, boots=1000):
+    """Share of same-noun (present, absent) chip pairs the scorer orders right,
+    ties half, with a 95% bootstrap over images. Needs no MIN_SIDE, so it reads
+    before any noun can be scored alone; comparing within a noun keeps one
+    noun's score offset (a zero-shot cosine's, say) out of another's pairs."""
+    by = {}
+    for i, n, ok, c in rows:
+        by.setdefault(n, []).append((i, ok, score(n, c)))
+    imgs = sorted({r[0] for r in rows})
+
+    def point(w):
+        hit = tot = 0.0
+        for rs in by.values():
+            P = [(w.get(i, 0), s) for i, ok, s in rs if ok and w.get(i, 0)]
+            N = [(w.get(i, 0), s) for i, ok, s in rs if not ok and w.get(i, 0)]
+            for a, x in P:
+                for b, y in N:
+                    tot += a * b
+                    hit += a * b * ((x > y) + 0.5 * (x == y))
+        return hit / tot if tot else np.nan, tot
+
+    v, k = point({i: 1 for i in imgs})
+    rng = np.random.default_rng(0)
+    bs = [point(Counter(rng.choice(imgs, len(imgs))))[0] for _ in range(boots)]
+    return v, int(k), *np.nanpercentile(bs, [2.5, 97.5])
+
+
 def heads(db, rows):
     """content_heads.py's arms and its zero-shot baseline as scorers, once its
     file exists. The score is stored on the card dict (`c["heads"]`), which is
@@ -277,13 +304,16 @@ def tally(db):
     for m in SOURCES:
         scorers[m] = lambda n, c, m=m: float(n in c["cap"].get(m, ()))
     scorers.update(heads(db, rows))
-    print("  scorer       macro [95%]              weighted [95%]           nouns")
+    print("  scorer       macro [95%]              weighted [95%]           nouns"
+          "   same-noun pairs [95%]")
     for name, f in scorers.items():
         # a captioner is scored only on the images it captioned
         rs = rows if name not in SOURCES else [r for r in rows if name in r[3]["cap"]]
         if rs:
             m, w, nn, lo, hi = auc(rs, f)
-            print(f"  {name:13s}  {m:.3f} [{lo[0]:.3f}, {hi[0]:.3f}]   {w:.3f} [{lo[1]:.3f}, {hi[1]:.3f}]   {nn}")
+            v, k, plo, phi = pairs(rs, f)
+            print(f"  {name:13s}  {m:.3f} [{lo[0]:.3f}, {hi[0]:.3f}]   {w:.3f} [{lo[1]:.3f}, {hi[1]:.3f}]   {nn:<5d}"
+                  f"   {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
 
 
 def main():

@@ -83,3 +83,23 @@ within 0.02 per noun. The held-out caption-label AUC it prints is a
 convergence line only - it is the label the arms were fit to (§ 14u). 26 of
 ~300 cards were answered on 2026-09-30, which scores no noun yet (>= 5 chips a
 side); a first read wants ~150 cards.
+
+**2026-09-30, first read at 46 cards / 337 chips.** No noun has 5 chips on
+each side yet. The tally now also prints a **same-noun pair AUC**: the share of
+(present, absent) pairs on the same noun that a scorer orders correctly,
+bootstrapped over images. It is scored on 196 pairs:
+
+| scorer | pair AUC [95% CI] |
+|---|---|
+| head:feature | 0.816 [0.684, 0.936] |
+| head:plain | 0.811 [0.680, 0.927] |
+| head:weight | 0.786 [0.644, 0.902] |
+| wd-tagger | 0.768 [0.634, 0.892] |
+| florence2 | 0.717 [0.610, 0.814] |
+| merged | 0.658 [0.559, 0.755] |
+| zeroshot | 0.617 [0.473, 0.772] |
+| qwen3-vl | 0.548 on 135 pairs |
+
+The heads lead, but the intervals are about 0.25 wide, so nothing is resolved
+yet. What this read does rule out is a zero-shot head good enough to make
+training unnecessary.
