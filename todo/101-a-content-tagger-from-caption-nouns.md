@@ -69,3 +69,17 @@ Left: the owner labels the ~300 content cards. Then part 2 - noun heads
 feature) scored by `--tally` against wd and a zero-shot SigLIP2 text-cosine
 baseline added to the tally; heads for the top ~2k nouns only once the 100
 say they beat wd.
+
+**2026-09-30 - part 2 built, waiting on the deck.** `probes/content_heads.py`
+fits the 100 vocabulary nouns as one multi-label logistic layer over
+`emb_image` on 200k md5-ordered captioned images (none of them a chip card),
+label = `merged` names the noun, in three arms - plain, agreement as sample
+weight, agreement (florence2 + qwen3-vl; the title witnesses only 70 of 200k
+rows) as a feature - plus a zero-shot SigLIP2 text-cosine baseline, all on
+CPU. `--tally` now scores all four beside wd and the captioners. The first
+fit was underfit (unstandardised inputs, sd 0.017: 0.70 held-out macro where
+sklearn's per-noun fits reach 0.77-0.97); standardised it matches sklearn to
+within 0.02 per noun. The held-out caption-label AUC it prints is a
+convergence line only - it is the label the arms were fit to (§ 14u). 26 of
+~300 cards were answered on 2026-09-30, which scores no noun yet (>= 5 chips a
+side); a first read wants ~150 cards.

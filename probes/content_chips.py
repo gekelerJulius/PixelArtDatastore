@@ -231,6 +231,32 @@ def auc(rows, score, boots=1000):
     return m, f, nn, lo, hi
 
 
+def heads(db, rows):
+    """content_heads.py's arms and its zero-shot baseline as scorers, once its
+    file exists. The score is stored on the card dict (`c["heads"]`), which is
+    all a scorer is handed."""
+    import content_heads as ch
+    if not ch.HEADS.exists():
+        return {}
+    from pad import suspects
+    h = np.load(ch.HEADS)
+    V = list(h["vocab"])
+    cards = {i: c for i, _, _, c in rows}
+    vec = suspects.vectors(db, list(cards))
+    ids = [i for i in cards if i in vec]
+    X = np.stack([vec[i] for i in ids])
+    named = {m: [set(cards[i]["cap"][m]) if m in cards[i]["cap"] else None for i in ids]
+             for m in ("merged", *ch.WITNESS)}
+    A = ch.agreement(named, V)
+    Z = {a: ch.score(a, X, A, h) for a in ch.ARMS}
+    Z["zeroshot"] = X / np.linalg.norm(X, axis=1, keepdims=True) @ h["zeroshot_T"]
+    col = {w: j for j, w in enumerate(V)}
+    for k, i in enumerate(ids):
+        cards[i]["heads"] = {a: Z[a][k] for a in Z}
+    return {f"head:{a}": lambda n, c, a=a: float(c["heads"][a][col[n]]) if "heads" in c else 0.0
+            for a in Z}
+
+
 def tally(db):
     rows = judged(db)
     pos = sum(ok for *_, ok, _ in rows)
@@ -250,13 +276,14 @@ def tally(db):
     scorers = {"wd-tagger": lambda n, c: c["wd"].get(n, 0.0)}
     for m in SOURCES:
         scorers[m] = lambda n, c, m=m: float(n in c["cap"].get(m, ()))
+    scorers.update(heads(db, rows))
     print("  scorer       macro [95%]              weighted [95%]           nouns")
     for name, f in scorers.items():
         # a captioner is scored only on the images it captioned
-        rs = rows if name == "wd-tagger" else [r for r in rows if name in r[3]["cap"]]
+        rs = rows if name not in SOURCES else [r for r in rows if name in r[3]["cap"]]
         if rs:
             m, w, nn, lo, hi = auc(rs, f)
-            print(f"  {name:11s}  {m:.3f} [{lo[0]:.3f}, {hi[0]:.3f}]   {w:.3f} [{lo[1]:.3f}, {hi[1]:.3f}]   {nn}")
+            print(f"  {name:13s}  {m:.3f} [{lo[0]:.3f}, {hi[0]:.3f}]   {w:.3f} [{lo[1]:.3f}, {hi[1]:.3f}]   {nn}")
 
 
 def main():

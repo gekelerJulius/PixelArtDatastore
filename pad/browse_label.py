@@ -530,11 +530,14 @@ def label_queue(mode="subject", focus=None, stamp=None):
         # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
         # answer instead: a right one is not asked twice, but a wrong one is,
         # because 16 of those 40 were a painted sky that `scene` now names.
+        # Only an answer after the deal counts, so re-stamping a card's `at`
+        # asks it again: entry 106's 18 owner-right, second-wrong cards,
+        # re-read under the moon/window/halo clause added after the first read.
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = ? AND i.state = 'live'"
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-            "   AND (a.task = ? OR (a.task = ? AND a.value = 'true')))"
+            "   AND ((a.task = ? AND a.at >= p.at) OR (a.task = ? AND a.value = 'true')))"
             " ORDER BY p.conf LIMIT ?", (mode + ":card", "f:" + mode, "v:" + mode, QUEUE_N))]
     if mode == "holdout":
         # the model search's test deck: fresh images, so live ones only
