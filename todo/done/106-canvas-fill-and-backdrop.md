@@ -74,3 +74,12 @@ the second labeller knew the owner had called all 18 right. The owner's own
 re-read is dealt at the head of `/label?q=fg`. **Left**: once the owner has
 answered those 18, rerun `fg_agreement.py` on the re-read file. If kappa holds
 at ~0.7, the entry is done.
+
+**2026-09-30, closed.** The owner re-read the 18 as well: 10 stayed right and
+8 moved (seven to wrong, 510290 to nosubject), among them the moon and the
+skyline that the clause names as examples. The second labeller's blind file
+against the owner's current answers gives right-vs-not **0.730** (3-class
+0.595), which meets the target, and the non-blind re-read file adds nothing
+(0.724). Scoring set: the 129 cards both call right. On the owner's current
+answers the student's deck is 110/150 against ToonOut's 106/150
+(+0.027 [-0.073, +0.127]), so the student's masks stand (§ 14fg).

@@ -268,3 +268,28 @@ disagreements fall into two groups:
 replacement for the owner's. The fg scoring set is the 129 cards both call
 right, the 17 both call wrong count against the mask, and 48 are reported as
 unclear rather than scored.
+
+**Both labellers re-read the 18 owner-right, second-wrong cards** under the
+moon/window/halo clause, each without seeing the other's re-read. The owner
+kept 10 as right and moved 8: seven to wrong and 510290 to nosubject. Two of
+the eight are the clause's own examples, the moon (6755149) and the skyline
+(6062729), so the split was not only about convention. The second labeller's
+re-read (`probes/fg_blind_labels_reread.txt`, not blind to the owner's first
+answer) moved 15 the other way, and the two re-reads crossed over on seven of
+them. So the number that counts is the second labeller's **blind** file against
+the owner's current answers:
+
+| second labeller's file | 3-class kappa | right-vs-not kappa | agree | both right |
+|---|---|---|---|---|
+| `fg_blind_labels.txt` (blind) | 0.595 | **0.730** | 166 [75%, 86%] | 129 |
+| `fg_blind_labels_reread.txt` | 0.583 | 0.724 | 168 [76%, 87%] | 137 |
+
+Right-vs-not reaches the ~0.7 target on the blind file. There is one caveat:
+only one direction of disagreement was re-asked, so the gain from 0.615 is
+partly selection. The re-read file adds nothing, so the scoring set stays the
+blind file's 129 both-right cards.
+
+**The deck comparison on the owner's current answers**, 150 cards a side, with
+a bootstrap over cards that resamples each deck on its own: student 110/150
+against ToonOut 106/150, **+0.027 [-0.073, +0.127]**. The tie holds and the
+student's masks stand.

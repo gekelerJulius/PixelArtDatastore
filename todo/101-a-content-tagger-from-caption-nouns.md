@@ -103,3 +103,10 @@ bootstrapped over images. It is scored on 196 pairs:
 The heads lead, but the intervals are about 0.25 wide, so nothing is resolved
 yet. What this read does rule out is a zero-shot head good enough to make
 training unnecessary.
+
+**2026-09-30, second read: 54 cards / 392 chips (235 present), 308 same-noun
+pairs.** head:plain 0.802 [0.683, 0.906], head:feature 0.795 [0.672, 0.904],
+head:weight 0.769 [0.648, 0.879], wd 0.760 [0.655, 0.849], florence2 0.700,
+merged 0.679, zeroshot 0.591 [0.451, 0.741], qwen3-vl 0.540 (188 pairs). The
+order matches the first read and the intervals have hardly narrowed. The
+weight arm has dropped back to wd's level. No noun reaches 5 chips a side yet.
