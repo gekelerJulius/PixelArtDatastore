@@ -245,16 +245,22 @@ def toonout():
     return m.half() if dev == "cuda" else m
 
 
-def subject(model, path, shape, size=1024):
-    """P(subject) per native pixel, as uint8. 1024 bilinear is the model's own
-    resize; `caption.prepare` is ours. `size` is for BiRefNet_lite's 512."""
+def model_x(path, size=1024):
+    """The (3, size, size) input BiRefNet reads. 1024 bilinear is the model's
+    own resize; `caption.prepare` is ours."""
     import torch
     from PIL import Image
     from . import caption
     im = caption.prepare(path).resize((size, size), Image.BILINEAR)
     mean = torch.tensor([0.485, 0.456, 0.406])[:, None, None]
     std = torch.tensor([0.229, 0.224, 0.225])[:, None, None]
-    x = ((torch.from_numpy(np.asarray(im)).permute(2, 0, 1).float() / 255 - mean) / std)[None]
+    return (torch.from_numpy(np.asarray(im)).permute(2, 0, 1).float() / 255 - mean) / std
+
+
+def subject(model, path, shape, size=1024):
+    """P(subject) per native pixel, as uint8. `size` is for a 512 input."""
+    import torch
+    x = model_x(path, size)[None]
     p = next(model.parameters())
     with torch.no_grad():
         pr = model(x.to(p.device, p.dtype))[-1].sigmoid().float()
@@ -311,3 +317,61 @@ def deal_fg(db, per=75, scan=20_000, seed=0):
                                       for k, (i, v) in zip(order, cards)]).rowcount
     db.commit()
     return n
+
+
+# Entry 106's scene head: P(the image is a scene, not a subject on a canvas),
+# a logistic on the stored SigLIP2 vectors. Its labels are wd-tagger's, not the
+# owner's: 20k weak labels a side beat the same logistic on the 102 card
+# answers by AUC +0.071 [+0.006, +0.149] (§ 14fg). `scenery` alone missed the
+# sprite on a sky that the card calls a scene. Adding those answers to the fit
+# at any weight from 1 to 300 ties the tagger alone, within -0.010..+0.004 AUC
+# at 10 (probes/scene_weight.py), so they stay the test set.
+SCENE = "bg:scene"
+SCENE_TAGS, CANVAS_TAGS = "sky|outdoors|indoors|scenery", "simple background"
+
+
+def _tag(t):
+    return f"(^|, )({t})(,|$)"
+
+
+def scene_data(db, per=20_000):
+    """(ids, y): the tagger's weak labels, none of them a carded image."""
+    held = {r[0] for r in db.execute("SELECT image_id FROM answers WHERE task = 'f:bg'")}
+    ids, y = [], []
+    for lab, pos, neg in ((1, SCENE_TAGS, CANVAS_TAGS), (0, CANVAS_TAGS, SCENE_TAGS)):
+        got = [r[0] for r in db.execute(
+            "SELECT image_id FROM captions WHERE model = 'wd-tagger'"
+            " AND text ~ ? AND text !~ ? ORDER BY random() LIMIT ?",
+            (_tag(pos), _tag(neg), per)) if r[0] not in held]
+        ids += got
+        y += [lab] * len(got)
+    return ids, np.array(y)
+
+
+def scene_fit(X, y, w=None):
+    from sklearn.linear_model import LogisticRegression
+    return LogisticRegression(C=1.0, max_iter=2000).fit(X, y, sample_weight=w)
+
+
+def scene_score(db, chunk=20_000):
+    """Fit the head and write P(scene) as a `bg:scene` fact on every live
+    image with a vector, a chunk per commit. Every run rescores everything,
+    because a refit moves every score. Yields (done, total)."""
+    from . import pg, suspects
+    from .db import utcnow
+    ids, y = scene_data(db)
+    got = suspects.vectors(db, ids)
+    keep = [k for k, i in enumerate(ids) if i in got]
+    head = scene_fit(np.stack([got[ids[k]] for k in keep]), y[keep])
+    live = [r[0] for r in db.execute(
+        "SELECT id FROM images WHERE state = 'live' AND clean_path IS NOT NULL ORDER BY id")]
+    now = utcnow()
+    for k in range(0, len(live), chunk):
+        v = suspects.fetch(db, live[k:k + chunk])
+        part = [i for i in live[k:k + chunk] if i in v]
+        if part:
+            p = head.predict_proba(np.stack([v[i] for i in part]))[:, 1]
+            db.executemany(pg.FACT, [(i, SCENE, "head", str(round(float(a), 3)), float(a), now)
+                                     for i, a in zip(part, p)])
+            db.commit()
+        yield min(k + chunk, len(live)), len(live)

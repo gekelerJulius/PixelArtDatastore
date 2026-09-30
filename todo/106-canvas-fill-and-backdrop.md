@@ -1,24 +1,19 @@
 # 106. Canvas fill and backdrop: two decks, then a scene head on stored vectors
 
-* **Status quo** - `bg.detect` finds the canvas fill and is right on 101 of
-  141 cards [63%, 79%]; ~16 of the 39 wrongs are painted skies that no pixel
-  model separates from a flat fill, BiRefNet, ToonOut and SAM 3 included
-  (§ 14fg). `/label?q=bg` now answers right / wrong / `scene` (`f:bg`), with
-  ~98 fresh cards plus the 40 old wrongs asked again. `/label?q=fg` holds 150
-  ToonOut backdrop cards (75 `none`, 75 `flat`, P(pixel art) >= 0.5), answered
-  right / wrong / `nosubject` (`f:fg`). Both sit in the default deck after
-  `again`. Nothing is stored corpus-wide.
-* **Improvement** - (a) a fill-or-scene head (logistic or LightGBM on SigLIP2
-  plus `detect`'s kind and fraction) once `f:bg` has ~1,000 answers; yardstick:
-  held-out accuracy on `scene` against the rule's 72%, with a CI. (b) Book
-  ToonOut's corpus pass (~5 days of card over ~3.5M non-alpha images, or
-  BiRefNet_lite at 512 in ~12 h after scoring it on the same deck) only if
-  `f:fg` says right on >= 80% of the 150; store the subject bbox and fraction
-  as facts, not masks.
-* **Code ready** - partial: both decks, `pad bg --deal` / `--deal-fg`,
-  `bg.toonout` / `bg.subject`. No head, no corpus pass.
-* **Time** - ~2 labelling sessions for the decks; the head is ~2h CPU once
-  labels exist; `pad bg --deal PER` deals more bg cards on CPU.
+* **Status quo** - P(scene) is stored for every live image as a `bg:scene`
+  fact (`pad bg --scene`; AUC 0.944 on the owner's answers). ToonOut@1024 has
+  been distilled into SegFormer-b0 at 512, which keeps 87/107 of the owner's
+  fg rights against ToonOut@512's 86 (+0.009 [-0.065, +0.084]) at 162 img/s wall
+  against 28.8 (§ 14fg). No mask is stored corpus-wide.
+* **Improvement** - store the subject bbox and fraction as facts for the ~1.6M
+  non-alpha images with P(scene) < 0.5. Yardstick: the `f:fg` rights at IoU
+  >= 0.9 (86/107 for ToonOut@512), read on a fresh fg deck of the student's own
+  masks.
+* **Code ready** - partial: the scene pass, both decks, `bg.subject`. The
+  student is a probe checkpoint (`probes/bg_student.py`); no `pad bg --mask`
+  pass, no fact names for bbox or fraction.
+* **Time** - ~1h to move the student into `bg.py` with a pass; then ~2.8 h of
+  card for the student (or ~15.5 h for ToonOut@512).
 
 **2026-09-30** - the card now asks scene *first*, as a property of the image:
 a sky, ground, sea or room that would be lost if it went transparent is
@@ -46,18 +41,19 @@ median IoU 0.862). ToonOut at 512 keeps 15/21 and is as close to ToonOut at
 is slightly better, so ToonOut keeping a frame is not a failure. The
 checker-only fg cards were masks dealt before a re-clean moved `clean_path`
 (3/150). `bg_png` now strikes the original, or resizes the mask with NEAREST.
+**2026-09-30, on the card** (§ 14fg). Item 1 of the list below is done:
+`bg:scene` is stored on 7,264,186 live images in 52 minutes of CPU. Adding the
+answers to the fit ties the tagger alone at every weight, so they stay the test
+set and the deck is not ordered by uncertainty. The rates were measured:
+ToonOut@512 runs at 28.8 img/s (GPU 99%), and BiRefNet_lite at 36, not the 80
+that was quoted. Lite distilled keeps 85/107, but at 1.3x the speed that saves
+little. SegFormer-b0 distilled from 20k ToonOut@1024 masks keeps 87/107 on its
+own run (86 vs 87 paired) at ~5.6x the wall rate.
 **Left**, best first:
-1. `bg.scene`: fit the weak-label head (plus the `f:bg` answers, weighted, as
-   they arrive) and store P(scene) as an `image_facts` row corpus-wide. It is
-   one matmul over stored vectors (`dupes.vectors` + a logistic), so minutes
-   of CPU, not a card pass. Re-score on the two-step card's fresh answers,
-   which are clean of the old sky-as-wrong confusion. Order `/label?q=bg` by
-   uncertainty near p = 0.5.
-2. Measure ToonOut at 512 on the card (img/s beside `nvidia-smi`), then book
-   the mask pass only over live, non-alpha images with P(scene) < 0.5. Store
-   the bbox and fraction as facts, not masks.
-3. Fine-tune, only if 2 costs too much: distil ToonOut@1024 into BiRefNet_lite
-   at 512 on ~20k teacher masks (~45 min of card to make). Augment inside the
-   medium (flips, right angles, integer scales). Yardstick: the 21 fg rights
-   at IoU >= 0.9, above lite's 10/21 and near ToonOut@512's 15/21.
-4. Port `bg_proto.py`'s frame peel into `detect`, and only the peel.
+1. Move the SegFormer student into `bg.py` (weights under `models/`) and write
+   `pad bg --mask` over live, non-alpha images with P(scene) < 0.5. It stores
+   the bbox and fraction as facts, not masks. ~2.8 h of card.
+2. Deal ~150 fg cards on the student's own masks. With 107 paired cards the
+   tie is only [-0.065, +0.084], and its held-out tail is a little worse than
+   ToonOut@512's (37 against 30 below IoU 0.5), so the owner reads its misses.
+3. Port `bg_proto.py`'s frame peel into `detect`, and only the peel.

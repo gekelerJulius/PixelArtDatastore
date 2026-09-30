@@ -132,3 +132,65 @@ masks the owner called right. ToonOut at 512 stays as close to ToonOut at
 instead of ~5, but that is not measured on the card yet.
 The owner on frames (same day): either is fine, and a decorative frame struck
 with the fill is slightly better.
+
+## P(scene) on every live image, and ToonOut distilled (2026-09-30)
+
+**Scene, stored.** `pad bg --scene` fits the weak-label head (`bg.scene_data`,
+`bg.scene_fit`) and writes P(scene) as a `bg:scene` fact on all 7,264,186 live
+images with a vector: 52 minutes on cores 8-19, reading the stored vectors and
+nothing else. On the owner's 102 answers the stored scores give AUC 0.944, the
+probe's number. 23% of live images and 39% of those without alpha score >= 0.5.
+The owner's answers do not help the fit. Added at weight 1 to 300 beside the
+40k weak labels and cross-fitted, every weight ties the tagger alone: at 10 the
+difference is -0.002 [-0.010, +0.004], against the +0.071 by which the weak
+labels beat the answers alone (`probes/scene_weight.py`). So the answers stay
+a test set, and ordering the deck by the head's uncertainty would buy no fit
+and cost an unbiased test, so the deck is not ordered by it.
+
+**Rates on the card** (fp16, `probes/bg_distill.py`, utilisation beside):
+
+| Model | Input | batch 8 img/s | GPU |
+|---|---|---|---|
+| ToonOut | 1024 | 6.7 | 98% |
+| ToonOut | 512 | 28.8 | 99% |
+| ToonOut | 384 | 56.2 | 100% |
+| BiRefNet_lite | 512 | 36.2 | 97% |
+| SegFormer-b0 | 512 | 377 (batch 32; 195 wall, decode-bound) | 38% |
+
+The "80 img/s" for BiRefNet_lite above was a one-off timing and is wrong by
+2.2x: lite is 1.3x ToonOut@512, not 3x.
+
+**Quality against ToonOut@1024.** 3,000 random live pixel-art images without
+alpha, masked by ToonOut@1024, trained each student; 300 more are held out.
+The f:fg yardstick has grown to 107 cards the owner called right on ToonOut's
+mask (it was 21 on the CPU run).
+
+| Model | held-out IoU median | >= 0.9 | f:fg rights at IoU >= 0.9 |
+|---|---|---|---|
+| ToonOut@512 | 0.982 | 77% | **87/107** |
+| ToonOut@384 | 0.962 | 67% | 78/107 |
+| BiRefNet_lite@512, zero-shot | 0.919 | 53% | 65/107 |
+| BiRefNet_lite@512, distilled 4 epochs | 0.978 | 72% | 85/107 |
+| SegFormer-b0@512, 3k masks, 20 epochs | 0.959 | 65% | 79/107 |
+| SegFormer-b0@512, 20k masks, 20 epochs | 0.969 | 67% | **87/107** |
+
+The 3k SegFormer stopped improving on held-out images while its training loss
+kept falling, so it was short of data, not of capacity. On 20,300 teacher masks
+(51 minutes of ToonOut@1024 at 7.6 img/s, GPU 99%) it keeps as many of the
+owner's rights as ToonOut@512 does. Paired on the 107 cards
+(`probes/bg_student_paired.py`), ToonOut@512 keeps 86 and SegFormer-b0 87, with
+7 kept only by ToonOut and 8 only by SegFormer. The difference in share kept is
++0.009 [-0.065, +0.084]. So it is a tie, but a loose one: 107 cards cannot rule
+out a 6.5-point loss. Against the teacher on 300 held-out random images it is a
+step behind, median 0.969 against ToonOut@512's 0.982, with 37 below IoU 0.5
+against 30. (The 20k run holds out a different 300 than the 3k run, so read
+that comparison as approximate.) Its rate is 258 img/s on the model and 162 wall
+at 31% GPU, bound by decode, so a pass is limited by `util.tmap`'s workers, not
+by the card.
+
+**Cost of the pass.** Over the ~1.6M non-alpha images with P(scene) < 0.5:
+ToonOut@512 is ~15.5 h of card; distilled SegFormer-b0 is ~2.8 h at 162 wall,
+plus the 51 minutes of teacher masks already spent. BiRefNet_lite distilled
+(~12 h) is not worth it. The student is a probe checkpoint
+(`scratchpad/bg_distill_20000/segformer_b0_512.pt`, untracked), so booking it
+means moving the weights and the `Student` wrapper into `pad/bg.py` first.
