@@ -148,3 +148,19 @@ the rest at **AUC 0.8476 [0.8168, 0.8785]**, and a dedicated 4-5 logistic
 reaches 0.8413 [0.8083, 0.8730] (`probes/true_pref.py`): no separate true head.
 `true_rule.py`'s precision column now includes the true_pick cards, which all
 sit at >= 3.0, so quote the uniform 51/100 for the pick and not that column.
+
+**Borderline back in as a 0 (2026-09-30).** `probes/border_medium.py` again,
+now that the split deck is answered: 13,687 labelled rows, 3,255 test rows
+first answered after v4 (5.7% pixel art, 672 borderline), five family folds.
+
+| Arm | log loss | AUC |
+|---|---|---|
+| v4 | 0.3335 | 0.8288 |
+| refit, borderline left out | 0.1941 | 0.9091 |
+| refit, borderline as 0 | 0.1753 | 0.9102 |
+
+Borderline as 0 minus left out: **AUC +0.0011 [-0.0074, +0.0092]** - a bound
+a ninth of the refit's gain over v4, +0.0814 [+0.0587, +0.1053] - and log
+loss **-0.0188 [-0.0226, -0.0150]**. The -0.0117 of 2026-09-29 was measured
+before the split deck's 170 borderline answers existed. `fit` now trains on
+`labels` as they are, borderline a 0, which is also the owner's ruling.

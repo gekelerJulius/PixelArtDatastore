@@ -120,3 +120,9 @@ true-pixel-art pick (`pref_pred >= 3.0`) is 51/100 [0.408, 0.611] true on a
 uniform draw, and `pref_pred` ranks true at AUC 0.848 over 728 answers, which a
 dedicated head does not beat, so none is fitted. **Left**: the 374
 `/label?q=medium` cards, which start v5 when done.
+
+**2026-09-30, refit on the new labels** (§ 14fq). Cross-fitted on the 3,255
+answers since v4, a refit reaches AUC 0.910 against v4's 0.829 (+0.081
+[+0.059, +0.105]). Borderline as a 0 now ties leaving it out (+0.0011
+[-0.0074, +0.0092]) and wins log loss, so `fit` trains on it. **Left**: v5 is
+still gated on the 374 `/label?q=medium` cards (`medium.pending`).

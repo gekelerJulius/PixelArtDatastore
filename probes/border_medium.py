@@ -15,7 +15,8 @@ recolour never sits across the split. Truth is the owner's current reading:
 borderline is 0. Also quoted without the borderline rows, where "does adding
 them cost the pixel/not split" is the question. Paired, bootstrap intervals.
 
-`neg` ranked worse, so `fit` takes `drop` (§ 14fq).
+`neg` ranked worse on 2026-09-29 and tied on 2026-09-30, once the split deck
+was answered, with better log loss - so `fit` now takes `neg` (§ 14fq).
 
     taskset -c 8-19 .venv/bin/python probes/border_medium.py
 """

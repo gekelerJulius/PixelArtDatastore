@@ -274,11 +274,12 @@ def fit(db, report=True, soft=False):
     # ranked no better, AUC -0.0010 [-0.0061, +0.0042], and cost +0.0146
     # [+0.0100, +0.0191] log loss by tilting the prior (probes/pref_medium.py,
     # § 14fq). They still keep an image from the gate (`retire_gate`).
-    # Nor borderline, though `labels` reads it as not pixel art: as a 0 it cost
-    # AUC -0.0117 [-0.0224, -0.0009] on the 3,154 answers since v4, scored
-    # with borderline as 0 (probes/border_medium.py, § 14fq). It is retired
-    # all the same; the head just ranks better without learning the edge.
-    lab = {i: v for i, v in labels(db, pref=False).items() if v[1] != BORDER}
+    # Borderline trains as the 0 `labels` reads it as. Left out on 2026-09-29,
+    # when as a 0 it cost AUC -0.0117 [-0.0224, -0.0009]; with the split deck
+    # answered it ties, +0.0011 [-0.0074, +0.0092] - a bound a ninth of the
+    # refit's +0.081 over v4 - and wins log loss -0.0188 [-0.0226, -0.0150]
+    # on 3,255 answers since v4 (probes/border_medium.py, § 14fq).
+    lab = labels(db, pref=False)
     vec = suspects.vectors(db, list(lab))
     ids = [i for i in sorted(lab) if i in vec]
     print(f"  {len(ids):,} answered images with a vector ({len(lab) - len(ids)} without)", flush=True)

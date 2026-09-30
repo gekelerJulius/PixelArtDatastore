@@ -43,8 +43,11 @@ let useClean = true;
 // the rest. A re-ask is only drawn where the cleaned file still exists.
 // ...and a background card is one picture of two halves, the image and the
 // detector's (or ToonOut's) answer struck through, drawn by the server at one
-// integer scale.
-const shotSrc = it => ['bg', 'fg'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+// integer scale. A bg card shows the image alone until it is called canvas:
+// with the strike in view, a strike across a sky read as WRONG and not as a
+// scene - a sprite on sky over a ground strip was answered both ways.
+const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
+  : ['bg', 'fg'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -179,13 +182,15 @@ const ASK = {
   pref: c => ['how much do you want more like this?', '',
               '1 trash (rejects it) &middot; 3 fine &middot; 5 favourite &middot; '
               + '<b>p</b> not pixel art'],
-  bg: c => [c.it.bg && c.it.bg.kind === 'none'
-              ? 'no background: is that right?'
-              : 'is exactly the struck-through part background?', '',
-            (c.it.bg ? esc(c.it.bg.kind + (c.it.bg.colour ? ' ' + c.it.bg.colour : '')
-                           + ' · ' + Math.round(c.it.bg.frac * 100) + '% of the canvas · ') : '')
-            + '<b>b</b> first: is it a scene (sky, ground, room: no canvas)? '
-            + 'then scene, whatever is struck'],
+  bg: c => !c.it.canvas
+    ? ['a scene, or a drawing on a plain canvas?', '',
+       'scene: a sky, ground, sea or room that would be lost if it turned '
+       + 'transparent &middot; canvas: a fill (flat, dithered, framed) behind it']
+    : [c.it.bg && c.it.bg.kind === 'none'
+         ? 'no background: is that right?'
+         : 'is exactly the struck-through part background?', '',
+       (c.it.bg ? esc(c.it.bg.kind + (c.it.bg.colour ? ' ' + c.it.bg.colour : '')
+                      + ' · ' + Math.round(c.it.bg.frac * 100) + '% of the canvas') : '')],
   fg: c => ['is exactly the struck-through part behind the main subject?', '',
             (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
             + '<b>b</b> no clear main subject'],
@@ -207,6 +212,8 @@ const isYesNo = c => c && (c.kind === 'caption' || c.kind === 'tag'
 // card, a strip for the 1-5 scale. `key` is the keystroke and the button face
 // prints it, so the two input methods cannot drift apart.
 const BTN = (slot, face, key, cls, val, act) => ({ slot, face, key, cls, val, act });
+// a NUL would not survive the data-class attribute; no deck answers this
+const CANVAS = '(canvas)';
 const UNDO = BTN('tl', 'undo', 'u', 'mini', null, 'undo');
 const SKIP = BTN('tr', 'skip', 's', 'mini', null, 'skip');
 // `retire` is the existing manual_review reject, confirm and all: bad pixel
@@ -225,11 +232,15 @@ function layout(c) {
     BTN('mr', 'REJECT', 'n', 'ans bad', null, 'no'),
     BTN('bc', 'not pixel art, keep it', 'p', 'ans mid', null, 'notpix'),
     UNDO, SKIP];
+  // `canvas` is not an answer: it turns the card over to the strike
+  if (c.kind === 'bg' && !c.it.canvas) return [
+    BTN('ml', 'CANVAS', 'y', 'ans good', CANVAS),
+    BTN('mr', 'SCENE', 'n', 'ans mid', 'scene'),
+    UNDO, SKIP];
   if (c.kind === 'bg' || c.kind === 'fg') return [
     BTN('ml', 'RIGHT', 'y', 'ans good', 'right'),
     BTN('mr', 'WRONG', 'n', 'ans bad', 'wrong'),
-    c.kind === 'bg' ? BTN('bc', 'SCENE: no canvas', 'b', 'ans mid', 'scene')
-                    : BTN('bc', 'no clear subject', 'b', 'ans mid', 'nosubject'),
+    ...(c.kind === 'fg' ? [BTN('bc', 'no clear subject', 'b', 'ans mid', 'nosubject')] : []),
     UNDO, SKIP];
   if (c.kind === 'pref') return PREF
     .map((v, i) => BTN('bc', String(i + 1) + '<br><small class="w">'
@@ -271,15 +282,16 @@ const ANN = {
            + 'rejects it as it labels. borderline is for the band between the two, '
            + 'and it keeps the image.'],
   pref: ['How much do you want more like this?', '1 rejects it, 5 is a favourite.'],
-  // scene is asked first and wins, so the head (entry 106) gets it as a
-  // property of the image: 16 of the first 40 wrongs were skies, and a figure
-  // on a cloudy sky had been called right three times and wrong once (§ 14fg)
-  bg: ['Did the detector find the canvas?', 'Left is the image, right strikes '
-       + 'through what it called canvas. First: is the picture a SCENE - a sky, '
-       + 'ground, sea or room that would be lost if it turned transparent? Then '
-       + 'SCENE, struck or not. Otherwise RIGHT if exactly the plain fill is struck '
-       + '(or nothing, when there is none), WRONG for any other strike: into the '
-       + 'figure, too little, a frame. One flat colour behind a lone sprite is canvas.'],
+  // scene is asked first, on the image alone, so the head (entry 106) gets it
+  // as a property of the image: 16 of the first 40 wrongs were skies, and a
+  // figure on a cloudy sky had been called right three times and wrong once
+  // (§ 14fg)
+  bg: ['Scene or canvas, then did the detector find the canvas?', 'First the image '
+       + 'alone: SCENE if a sky, ground, sea or room would be lost if it turned '
+       + 'transparent; CANVAS if the drawing sits on a fill. On CANVAS the strike '
+       + 'appears: RIGHT if exactly the fill is struck (or nothing, when there is '
+       + 'none), WRONG for any other strike: into the figure, too little, only a '
+       + 'frame. One flat colour behind a lone sprite is canvas.'],
   fg: ['Is the struck part behind the main subject?', 'Left is the image, right '
        + 'strikes through what ToonOut calls backdrop - painted or not. RIGHT only '
        + 'if the unstruck part is exactly the subject. NO CLEAR SUBJECT when there '
@@ -433,6 +445,7 @@ async function commit(ans, notpix) {
   if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
   if (cur.kind === 'subject' && !(ans = ans.trim()))
     return toast('type what it is — that is the whole card');
+  if (ans === CANVAS) { cur.it.canvas = true; return render(); }
   const c = cur, was = { medium: c.it.medium, gt: c.it.gt };
   // the card itself, not just its id: undo used to re-ask `questions()`, which
   // shuffles, so correcting an attribute handed back a *different* attribute of
@@ -642,6 +655,7 @@ const ACT = {
     if (c.kind === 'attr') delete c.it.attrs[c.attr];
     if (c.kind === 'pref') delete c.it.attrs.pref;
     c.it.medium = u.was.medium; c.it.gt = u.was.gt;
+    delete c.it.canvas;
     Q.unshift(c); render();
   },
 };

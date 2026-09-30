@@ -56,7 +56,7 @@ QUEUE = (
     # scene answer is separable enough to train (bg), and whether ToonOut's
     # subject mask can be trusted corpus-wide (fg). Ahead of the attrs four,
     # whose best gain is .0185 per 100 cards.
-    ("bg", None, None, "canvas fill: scene first, else right or wrong"),
+    ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "ToonOut's backdrop behind a main subject"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
