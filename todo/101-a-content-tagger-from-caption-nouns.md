@@ -200,3 +200,39 @@ not § 14fe, which was a caption-vector regression scored on retrieval. A
 different image vector is the other option. Either one is measured against
 the 0.889 ceiling the teacher sets. Separately, the ~2k-noun vocabulary, which
 the typed nouns asked for, can use the P(yes) recipe as it stands.
+
+**Seventh read: the student's capacity** (2026-10-01,
+`probes/content_distill.py mlp`, GPU, about a minute per fit). Same 50k
+P(yes) rows, a linear skip plus 1-2 GELU layers of 2048 or 4096, BCE against
+P(yes), early-stopped on the last 10% of the md5 order (never on the deck).
+The linear arm refit by the same loop scores 0.847. The MLPs fit the teacher
+better held-out (val BCE 0.0092 against 0.0112) and the deck barely follows:
+d1w2048 +0.004 [-0.008, +0.016], d1w4096 +0.008 [-0.004, +0.018], d2w2048
++0.007 [-0.003, +0.017], d2w4096 +0.004 [-0.006, +0.015]. The best is 0.854.
+The upper bound of +0.018 is under half of the 0.035 left to the teacher, so
+head capacity is not where the gap lives either.
+
+**Eighth read: is content independent of the style axes?** (`content_distill.py
+ablate`). § 14ff's stored bases at their ranks (colour 64, medium 6, dither 23,
+aa 25, bg 32; joint rank 150) are projected out of both the 50k rows and the
+deck, and the same two heads (linear, d1w4096) are refit. Paired against the
+same head on the full vector:
+
+| removed / kept | linear | MLP |
+|---|---|---|
+| - all style (150) | -0.019 [-0.040, +0.002] | -0.007 [-0.026, +0.013] |
+| - random 150 | +0.001 [-0.003, +0.006] | -0.000 [-0.007, +0.007] |
+| - colour / medium / bg | +0.001 / -0.000 / +0.000 | -0.002 / -0.000 / -0.004 |
+| - dither / aa | -0.008 / -0.003 | -0.003 / +0.002 |
+| only style (150) | -0.006 [-0.024, +0.014] | -0.010 [-0.027, +0.006] |
+| only random 150 | -0.028 [-0.051, -0.005] | -0.027 [-0.045, -0.008] |
+
+Two readings. First, content does not need the style flats: with all 150 gone
+the MLP loses -0.007, bounded at -0.026, and no single axis costs more than
+-0.015 at its bound. A style-free content head is therefore affordable.
+Second, the flats are not content-free: alone they score 0.841-0.844, about
++0.02 over a random 150-dim span. "Sky" is blue, and "background" is a scene.
+And any random 13% of the vector already scores 0.82-0.83. Content is spread
+redundantly across all 1152 dimensions, so neither more dimensions nor more
+capacity over them closes the gap. That leaves the vector itself: a different
+or fine-tuned image encoder, scored against the 0.889 ceiling.

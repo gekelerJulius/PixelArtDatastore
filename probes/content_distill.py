@@ -20,6 +20,7 @@ them instead. Two arms, same rows, same fit:
     ./gpu-job.sh content-distill env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py ask
     ./run-all.sh
     taskset -c 0-7 env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py fit
+    ./gpu-job.sh content-mlp env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py mlp     # or: ablate [arm,arm]
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
 """
@@ -84,7 +85,13 @@ def ask(db):
                       f" {len(cv.PREFILL) / dt:.1f} req/s", flush=True)
 
 
-def fit(db):
+def labels(db):
+    """ids, X, caption labels Y, P(yes) labels S over the asked rows, cached:
+    spaCy over four captioners is minutes and every arm reads the same matrix."""
+    key = SCRATCH / "content_distill-data.npz"
+    if key.exists():
+        z = np.load(key)
+        return list(z["ids"]), z["X"], z["Y"], z["S"]
     V = load_vocab(wide=True)
     col = {w: j for j, w in enumerate(V)}
     got = {}
@@ -104,12 +111,18 @@ def fit(db):
         for w, p in got[i].items():
             S[r, col[w]] = p
     X, ok = load_vectors(db, ids)
-    X, Y, S = X[ok], Y[ok], S[ok]
+    ids, X, Y, S = [i for i, o in zip(ids, ok) if o], X[ok], Y[ok], S[ok]
     asked = sum(len(got[i]) for i in ids)
     flip = ((S > 0.5) != (Y > 0.5)).sum()
     print(f"{len(X):,} rows, {asked:,} asked; P(yes) disagrees with the caption on {flip:,}"
           f" ({(S[Y > 0] < 0.5).sum():,} caption nouns denied, {((S > 0.5) & (Y == 0)).sum():,} added)",
           flush=True)
+    np.savez(key, ids=np.array(ids), X=X, Y=Y, S=S)
+    return ids, X, Y, S
+
+
+def fit(db):
+    _, X, Y, S = labels(db)
     h0 = np.load(ch.HEADS)
     out = {"vocab": h0["vocab"], "zeroshot_T": h0["zeroshot_T"],
            "head_W": h0["plain_W"], "head_b": h0["plain_b"]}
@@ -139,6 +152,135 @@ def deck(db):
         d = res[a][4] - res[b][4]
         lo, hi = np.nanpercentile(d, [2.5, 97.5])
         print(f"  {a} - {b} ({what}): {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+
+MLP = SCRATCH / "content_distill-mlp.npz"
+
+
+def net(depth, width, drop, dim=1152, out=2000):
+    import torch
+
+    class Head(torch.nn.Module):
+        # the linear skip starts at the linear head's hypothesis class, so a
+        # miss is not a head that could not even be linear (content_head.py)
+        def __init__(s):
+            super().__init__()
+            s.lin = torch.nn.Linear(dim, out)
+            layers, k = [], dim
+            for _ in range(depth):
+                layers += [torch.nn.Linear(k, width), torch.nn.GELU(), torch.nn.Dropout(drop)]
+                k = width
+            s.mlp = torch.nn.Sequential(*layers, torch.nn.Linear(k, out))
+
+        def forward(s, x):
+            return s.lin(x) + s.mlp(x)
+
+    return Head()
+
+
+def train(m, X, S, Xv, Sv, epochs=200, patience=6, bs=1024):
+    """BCE against P(yes), early-stopped on held-out BCE: the deck is the
+    ruler, so nothing about the fit is picked on it."""
+    import torch
+    F = torch.nn.functional
+    dev = util.device()
+    m = m.to(dev)
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-2)
+    X, S = torch.from_numpy(X).to(dev), torch.from_numpy(S).to(dev)
+    Xv, Sv = torch.from_numpy(Xv).to(dev), torch.from_numpy(Sv).to(dev)
+    best, state, stale, t0 = 1e9, None, 0, time.time()
+    for ep in range(epochs):
+        m.train()
+        for b in torch.randperm(len(X), device=dev).split(bs):
+            loss = F.binary_cross_entropy_with_logits(m(X[b]), S[b])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        m.eval()
+        with torch.no_grad():
+            v = F.binary_cross_entropy_with_logits(m(Xv), Sv).item()
+        print(f"      epoch {ep:3d}: train {loss.item():.4f}  val {v:.4f} ({time.time() - t0:.0f}s)",
+              flush=True)
+        if v < best - 1e-5:
+            best, stale = v, 0
+            state = {k: t.detach().clone() for k, t in m.state_dict().items()}
+        elif (stale := stale + 1) >= patience:
+            break
+    m.load_state_dict(state)
+    return m.eval(), best
+
+
+GRID = [(0, 0, 0.0), (1, 2048, 0.3), (1, 4096, 0.5), (2, 2048, 0.3), (2, 4096, 0.5)]
+
+
+def mlp(db, arms=None):
+    """Entry 101's seventh read: the student's capacity. A grid of MLP heads
+    (linear skip + 1-2 hidden layers) on the same 50k P(yes) rows as `fit`'s
+    vlm arm; depth 0 is that linear arm refit by the same loop, the control.
+    The last 10% of the md5-ordered rows is the early-stopping slice. `arms`
+    is {name: (transform of the raw vectors, (depth, width, dropout))}."""
+    import torch
+    from pad import suspects
+    _, X, _, S = labels(db)
+    out = MLP if arms is None else ABL
+    arms = arms or {f"d{g[0]}" + (f"w{g[1]}" if g[0] else ""): (None, g) for g in GRID}
+    cut = len(X) * 9 // 10
+    rows = [r for r in judged(db) if r[1] in set(load_vocab(wide=True))]
+    cards = {i: c for i, _, _, c in rows}
+    vec = suspects.vectors(db, list(cards))
+    have = [i for i in cards if i in vec]
+    D = np.stack([vec[i] for i in have])
+    col = {w: j for j, w in enumerate(load_vocab(wide=True))}
+    Z, val = {}, {}
+    for a, (f, (depth, width, drop)) in arms.items():
+        Xa, Da = (X, D) if f is None else (f(X), f(D))
+        mu, sd = Xa.mean(0), Xa.std(0) + 1e-6
+        Xs = ((Xa - mu) / sd).astype(np.float32)
+        print(f"  {a} dropout {drop}", flush=True)
+        torch.manual_seed(0)
+        m, val[a] = train(net(depth, width, drop, out=S.shape[1]), Xs[:cut], S[:cut], Xs[cut:], S[cut:])
+        with torch.no_grad():
+            Z[a] = m(torch.from_numpy(((Da - mu) / sd).astype(np.float32))
+                     .to(next(m.parameters()).device)).cpu().numpy()
+    np.savez(out, ids=np.array(have), **Z)
+    for k, i in enumerate(have):
+        cards[i]["mlp"] = {a: Z[a][k] for a in Z}
+    res = {a: pairs(rows, lambda n, c, a=a: float(c["mlp"][a][col[n]]) if "mlp" in c else 0.0)
+           for a in Z}
+    for a, (v, k, lo, hi, _) in res.items():
+        print(f"  {a:14s} val BCE {val[a]:.4f}  same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
+    base = next(iter(res))
+    for a in res:
+        ref = a.split("/")[0] + "/full" if "/" in a else base
+        if a != ref and ref in res:
+            d = res[a][4] - res[ref][4]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"  {a} - {ref}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+
+ABL = SCRATCH / "content_distill-ablate.npz"
+STYLE = ("colour", "medium", "dither", "aa", "bg")
+
+
+def ablate(db, only=None):
+    """Is the content read independent of the style flats? The same heads on
+    the vectors with § 14ff's colour/medium/dither/aa/bg bases projected out,
+    with a random orthonormal removal at matched rank as the control (any
+    removal costs something), and on the style span alone against a random
+    span of the same rank (any span carries some content)."""
+    import colour_axes as ca
+    z = np.load(dbmod.STORE / "axes" / "v1.npz")
+    meta = json.loads((dbmod.STORE / "axes" / "v1.json").read_text())
+    B = {k: z[k][:meta[k].get("rank") or len(z[k])] for k in STYLE}
+    Q = np.linalg.qr(np.vstack(list(B.values())).T)[0].T
+    R = np.linalg.qr(np.random.default_rng(0).standard_normal((1152, len(Q))))[0].T
+    print("ranks " + ", ".join(f"{k} {len(b)}" for k, b in B.items()) + f"; joint {len(Q)}", flush=True)
+    tf = {"full": None, "-style": lambda V: ca.drop(V, Q), "-random": lambda V: ca.drop(V, R),
+          "only-style": lambda V: ca.keep(V, Q), "only-random": lambda V: ca.keep(V, R)}
+    tf |= {f"-{k}": (lambda V, b=b: ca.drop(V, b)) for k, b in B.items()}
+    heads = {"lin": (0, 0, 0.0), "mlp": (1, 4096, 0.5)}
+    tf = {t: f for t, f in tf.items() if not only or t in only.split(",")}
+    mlp(db, {f"{h}/{t}": (f, g) for h, g in heads.items() for t, f in tf.items()})
 
 
 def verify(db):
@@ -176,4 +318,4 @@ def verify(db):
 
 
 if __name__ == "__main__":
-    {"ask": ask, "fit": fit, "deck": deck, "verify": verify}[sys.argv[1]](dbmod.connect())
+    {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
