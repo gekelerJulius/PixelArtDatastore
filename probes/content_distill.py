@@ -40,7 +40,7 @@ import content_vlm as cv  # noqa: E402
 from content_chips import _nlp, judged, load_vocab, nouns, pairs  # noqa: E402
 from content_ridge import load_vectors  # noqa: E402
 
-N = 10_000
+N = 50_000            # the first read was 10_000; md5 order makes it a prefix of this
 SCRATCH = Path(os.environ.get("PAD_SCRATCH", "scratchpad"))
 ASKED = SCRATCH / "content_distill-asked.jsonl"
 OUT = SCRATCH / "content_distill.npz"

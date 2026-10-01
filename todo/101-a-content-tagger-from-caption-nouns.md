@@ -162,5 +162,15 @@ As a label it can: 10k images × 15.3 candidates took 50 minutes. Heads fit on
 P(yes) against heads fit on the merged nouns, over the same rows: **+0.043
 [+0.022, +0.067]**. Against the 200k caption head: +0.017 [-0.001, +0.034],
 so 10k labelled rows already match 20x the caption rows.
-Next: label more rows. 50k is about 4h of card. Refit, and check whether the
-gain over the 200k head grows.
+**Fifth read: 50k labelled rows** (2026-10-01, same probe, `N = 50_000`;
+the 10k rows are its md5 prefix). 40k more images took 3h18m at 202 img/min.
+P(yes) disagrees with the caption on 353,639 of 765,246 asked entries:
+60,162 caption nouns denied and 293,477 added. Same-noun pairs on today's deck:
+cap 0.807, vlm **0.839**, 200k caption head 0.818.
+vlm - cap on the same rows is +0.031 [+0.015, +0.047], down from +0.043 at
+10k, because the caption arm gains more from 5x rows. vlm - 200k head is
+**+0.020 [+0.006, +0.035]**, up from +0.017 [-0.001, +0.034]. That is the first
+read to exclude zero, but the point estimate barely moved. 5x the teacher rows
+bought about +0.003, so the student is near what this head on these vectors can
+take from the label. More rows are not the next step: a bigger head, or the
+teacher at score time, is.
