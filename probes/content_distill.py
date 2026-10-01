@@ -141,5 +141,39 @@ def deck(db):
         print(f"  {a} - {b} ({what}): {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
+def verify(db):
+    """The teacher at score time: the P(yes) head ranks all of V per image and
+    only its top k get qwen3-vl's P(yes) added, simulated from the yes/no
+    answers already on file. Cards with no answers are dropped from every arm."""
+    import content_chips as cc
+    ch.HEADS, ch.ARMS = OUT, ("vlm", "head")
+    got = json.loads(cv.out("yesno-img").read_text())
+    wide = set(load_vocab(wide=True))
+    rows = [r for r in judged(db) if r[1] in wide and r[1] in got.get(str(r[0]), {}).get("yes", {})]
+    S = cc.heads(db, rows)
+    col = cc.HEADCOL
+    img = {id(r[3]): str(r[0]) for r in rows}
+
+    def rank(c, n):
+        z = c["heads"]["vlm"]
+        return int((z > z[col[n]]).sum())
+
+    # w=4 is the weight picked for head:plain in 60ff29f, carried over unrefit
+    def blend(k, w=4):
+        return lambda n, c: S["head:vlm"](n, c) + (
+            w * got[img[id(c)]]["yes"][n] if "heads" in c and rank(c, n) < k else 0.0)
+    arms = {"head": S["head:vlm"], "yes": lambda n, c: got[img[id(c)]]["yes"][n]}
+    arms.update({f"k={k}": blend(k) for k in (5, 10, 20, 50, 100, 10**6)})
+    res = {a: pairs(rows, f) for a, f in arms.items()}
+    print(f"{len({r[0] for r in rows})} cards, {len(rows)} chips")
+    for a, (v, n, lo, hi, _) in res.items():
+        print(f"  {a:9s} {v:.3f} [{lo:.3f}, {hi:.3f}] of {n}")
+    for a in res:
+        if a != "head":
+            d = res[a][4] - res["head"][4]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"  {a} - head: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+
 if __name__ == "__main__":
-    {"ask": ask, "fit": fit, "deck": deck}[sys.argv[1]](dbmod.connect())
+    {"ask": ask, "fit": fit, "deck": deck, "verify": verify}[sys.argv[1]](dbmod.connect())

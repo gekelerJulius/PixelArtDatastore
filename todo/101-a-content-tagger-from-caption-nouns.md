@@ -174,3 +174,17 @@ read to exclude zero, but the point estimate barely moved. 5x the teacher rows
 bought about +0.003, so the student is near what this head on these vectors can
 take from the label. More rows are not the next step: a bigger head, or the
 teacher at score time, is.
+**Sixth read: the teacher at score time** (2026-10-01,
+`probes/content_distill.py verify`, the 189 cards with image-first answers,
+4,969 same-noun pairs). The P(yes) head ranks all of V for each image, and only
+its top k get 4 × P(yes) added (w carried over from 60ff29f, not refit). Head
+alone 0.855. k=5 -0.003 [-0.010, +0.002], k=10 -0.001 [-0.008, +0.004],
+k=20 +0.006 [-0.004, +0.015], k=50 +0.010 [-0.001, +0.021], k=100 **+0.013
+[+0.002, +0.024]**; every noun +0.037 [+0.015, +0.058], which is level with
+P(yes) alone (+0.035). The head proposes the nouns it is already right about:
+the teacher's gain is on present nouns the head ranks below 100. At 52 req/s,
+k=10 over 6.56M images is 14.6 days of card for nothing measurable, and k=100
+is 146 days for +0.013. Ruled out as a corpus scorer. And with every noun
+asked, the P(yes) head adds nothing to P(yes) (0.891 against 0.889), where the
+caption head added +0.019: the student has learnt the teacher's answers,
+mistakes included.
