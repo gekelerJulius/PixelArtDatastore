@@ -346,14 +346,18 @@ def heads(db, rows):
 
 
 def vlm(rows):
-    """content_vlm.py's two readings as scorers, once its file exists."""
+    """content_vlm.py's variants as scorers, each whose file exists."""
     import content_vlm as cv
-    if not cv.OUT.exists():
-        return {}
-    got = json.loads(cv.OUT.read_text())
-    for i, _, _, c in rows:
-        c["vlm"] = got.get(str(i), {})
-    return {f"vlm:{k}": lambda n, c, k=k: c["vlm"].get(k, {}).get(n, 0.0) for k in ("first", "list")}
+    out = {}
+    for v in cv.VARIANTS:
+        if not cv.out(v).exists():
+            continue
+        got = json.loads(cv.out(v).read_text())
+        for i, _, _, c in rows:
+            c.setdefault("vlm", {})[v] = got.get(str(i), {})
+        for k in ("yes",) if v == "yesno" else ("first", "list"):
+            out[f"vlm:{v}:{k}"] = lambda n, c, v=v, k=k: c["vlm"][v].get(k, {}).get(n, 0.0)
+    return out
 
 
 def tally(db):
