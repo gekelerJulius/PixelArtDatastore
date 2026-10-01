@@ -18,6 +18,7 @@ import math
 import os
 import datetime
 import threading
+from collections import Counter
 import time
 import urllib.parse
 
@@ -806,11 +807,20 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         # the sampled chips replace the caption's: the question is the tagger
         # at a probability (or a noun), and the other proposals are not on this card
         ph = ",".join("?" * len(ids))
-        chips = {i: list(json.loads(v)["tags"]) for i, v in q(
+        cards = {i: json.loads(v) for i, v in q(
             "SELECT image_id, value FROM image_facts WHERE attr = ?"
             f" AND image_id IN ({ph})", [CHIPS[mode][0], *ids])}
         for it in items:
-            it["tags"], it["props"] = chips.get(it["id"], []), []
+            c = cards.get(it["id"], {})
+            it["tags"], it["props"] = list(c.get("tags", {})), []
+            # a typed-noun card, for the images whose witnesses agree on no
+            # noun at all (58 of the 300 cards): a "+ noun" button on a one-chip
+            # card was never pressed, because nobody knows which nouns are
+            # still to come. `merged` is the others' merge, not a witness.
+            if mode == "content":
+                n = Counter(w for m, s in c.get("cap", {}).items() if m != "merged" for w in s)
+                n.update(w for w, p in c.get("wd", {}).items() if p >= 0.35)
+                it["name"] = not any(k >= 2 for k in n.values())
     if mode == "suspects" and ids:
         # A re-ask rides in this deck and saves as any card does - it acts on
         # the resolved label (entry 100). Flagged for the log and nowhere
@@ -1431,7 +1441,7 @@ def label_stats(focus=None, until="", mode="subject"):
 # skip, undo, reject and focus in the strip above the image, the rest among the
 # answers of the one card kind they apply to. Nothing is keys-only, and no card
 # shows a button it cannot take.
-KEYS = {"s": "skip", "X": "retire", "u": "undo", "p": "notpix", "a": "addnoun",
+KEYS = {"s": "skip", "X": "retire", "u": "undo", "p": "notpix",
         "n": "no", "y": "yes", "Enter": "yes", "f": "full"}
 
 

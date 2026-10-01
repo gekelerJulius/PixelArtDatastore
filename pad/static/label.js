@@ -115,9 +115,15 @@ function questions(it) {
   // the tags deck asks tags and nothing else: it is a different draw from the
   // subject ruler (no three-caption requirement), so a caption verdict
   // collected here would not pool with it.
+  // ...and a content image the witnesses agree on no noun for asks once for
+  // a typed noun too (`name`, set by the server), until any noun outside the
+  // chips is written - the only thing that card ever writes.
   if (QM === 'tags' || QM === 'tagconf' || QM === 'content')
-    return it.tags.filter(t => !(TAGP(it) + t in a))
-             .map(t => ({ it: it, kind: 'tag', t: t }));
+    return shuffle(it.tags.filter(t => !(TAGP(it) + t in a))
+             .map(t => ({ it: it, kind: 'tag', t: t }))
+             .concat(it.name && !Object.keys(a).some(k => k.startsWith('noun:')
+                                                    && !it.tags.includes(k.slice(5)))
+                     ? [{ it: it, kind: 'name' }] : []));
   // the fourth question, and the only one that is typed: every proposal about
   // this image has been called wrong, so nothing on it says what it is. It is
   // asked *after* the caption cards, never instead of them - a subject typed
@@ -182,7 +188,7 @@ const ASK = {
                  '&ldquo;' + esc(c.p.text) + '&rdquo;', c.p.models.join(' &middot; ')],
   // a content chip names no source: which scorer proposed it is what is on trial
   tag: c => M(c) === 'content'
-    ? ['is this in the image?', esc(c.t) + '?', '<b>a</b> adds one nobody asked about']
+    ? ['is this in the image?', esc(c.t) + '?', '']
     : ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
   medium: c => ['what is this image?', '', ''],
   attr: c => [ASKED[c.attr][0], '', c.attr],
@@ -213,6 +219,8 @@ const ASK = {
             (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
             + 'kept ground, shadow, or a drawn moon/window/halo is fine &middot; every clear subject kept '
             + '&middot; a scene is graded too &middot; <b>b</b> only when no mask could be right'],
+  name: c => ['name a thing in this image', '',
+              'one noun, or a few with commas &middot; the captioners disagree on it'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
@@ -255,9 +263,8 @@ function layout(c) {
     [BTN('not pixel art', 'p', 'mid', null, 'notpix')]];
   if (c.kind === 'attr')
     return [ASKED[c.attr][1].map((v, i) => BTN(esc(v), String(i + 1), 'opt', v))];
-  if (c.kind === 'subject') return null;      // the one typed answer
-  return [[BTN('&#10005; NO', 'n', 'bad', null, 'no'), BTN('&#10003; YES', 'y', 'good', null, 'yes')],
-          M(c) === 'content' ? [BTN('+ missing noun', 'a', 'mid', null, 'addnoun')] : []];
+  if (c.kind === 'subject' || c.kind === 'name') return null;   // the typed answers
+  return [[BTN('&#10005; NO', 'n', 'bad', null, 'no'), BTN('&#10003; YES', 'y', 'good', null, 'yes')]];
 }
 
 // the answers' letters, rebuilt per card; read before KEYS, because `y` on a
@@ -268,7 +275,8 @@ function answers(c) {
   const L = c ? layout(c) : [];
   CKEY = {};
   $('#answers').innerHTML = L === null
-    ? '<div class="write"><input id="subj" placeholder="what is it? e.g. a knight with a red shield"'
+    ? '<div class="write"><input id="subj" placeholder="' + (c.kind === 'name' ? 'e.g. knight, shield'
+                                                           : 'what is it? e.g. a knight with a red shield') + '"'
       + ' autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">'
       + '<button class="bb ans good" data-act="write">save<small>enter</small></button></div>'
     : L.filter(r => r.length).map((r, i) => '<div class="row">' + r.map(b => {
@@ -400,7 +408,7 @@ function render() {
   $('#ask').innerHTML = (a[1] ? '<div class="chiplab">' + a[0] + '</div><div class="q">'
                                 + a[1] + '</div>' : '<div class="q">' + a[0] + '</div>')
     + (a[2] ? '<div class="why">' + a[2] + '</div>' : '');
-  if (cur.kind === 'subject') $('#subj').focus();
+  if (cur.kind === 'subject' || cur.kind === 'name') $('#subj').focus();
   if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
   announce(cur);
 }
@@ -418,6 +426,7 @@ function payload(c, ans, notpix) {
   if (c.kind === 'caption') { b.shown = c.p.models; if (!ans) b.wrong = c.p.models; }
   else if (c.kind === 'tag') { b.tags = [c.t]; if (!ans) b.badtags = [c.t]; }
   else if (c.kind === 'subject') b.text = ans;   // written as gt-human
+  else if (c.kind === 'name') b.tags = NOUNS(ans);   // noun:<t>, ok
   else if (c.kind === 'attr') { b.attr = c.attr; b.value = ans; }
   // the score is `value`; `p` sends value='notpix' and the kind chip as medium
   else if (c.kind === 'pref') {
@@ -439,7 +448,9 @@ const JUNKM = c => (m => m === 'suspects' ? 'reject_suspect'
             : m === 'holdout' ? 'reject_suspect:holdout' : 'reject_like')(M(c));
 // ...and the extra row belongs to the *answer*, not the card: only the notpix
 // press writes it, so undo has to be told which press it is taking back.
-const written = (c, notpix) => c.kind === 'caption' ? c.p.models
+const NOUNS = s => s.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
+                   : c.kind === 'name' ? NOUNS(ans).map(t => 'noun:' + t)
                    : c.kind === 'tag' ? [TAGP(c) + c.t]
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
@@ -457,19 +468,21 @@ async function commit(ans, notpix) {
   // a class or subject question carries its own answer; yes/no is not one, and
   // `enter` reaches here from the keyboard whatever card is up.
   if (!cur || isYesNo(cur) === (typeof ans === 'string')) return;
-  if (cur.kind === 'subject' && !(ans = ans.trim()))
-    return toast('type what it is — that is the whole card');
+  if ((cur.kind === 'subject' || cur.kind === 'name') && !(ans = ans.trim()))
+    return toast(cur.kind === 'name' ? 'type a noun, or s to skip'
+                                     : 'type what it is — that is the whole card');
   if (ans === CANVAS) { cur.it.canvas = true; return render(); }
   const c = cur, was = { medium: c.it.medium, gt: c.it.gt };
   // the card itself, not just its id: undo used to re-ask `questions()`, which
   // shuffles, so correcting an attribute handed back a *different* attribute of
   // the same image and the wrong answer stayed written.
-  last = { id: c.it.id, models: written(c, notpix), card: c, was: was };
+  last = { id: c.it.id, models: written(c, notpix, ans), card: c, was: was };
   last.models.forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
   if (c.kind === 'pref') c.it.attrs.pref = ans;
-  if (c.kind === 'subject') { c.it.gt = true; $('#subj').blur(); }
+  if (c.kind === 'subject') c.it.gt = true;
+  if (c.kind === 'subject' || c.kind === 'name') $('#subj').blur();
   Q.shift(); sess++; streak++;
   t0 = t0 || Date.now();
   render(); bar();
@@ -635,18 +648,6 @@ const ACT = {
     return cur.kind === 'pref' ? commit('notpix', true) : commit(true, true);
   },
   write: () => commit($('#subj').value),
-  // a noun the chips missed, saved as a present chip of this image. Not a
-  // card: the card on screen stays up and is answered as usual.
-  addnoun: async () => {
-    if (!cur || cur.kind !== 'tag' || M(cur) !== 'content') return;
-    const t = (prompt('a noun that is in this image') || '').trim().toLowerCase();
-    if (!t) return;
-    const r = await fetch('/label/save', { method: 'POST', body: JSON.stringify(
-      Object.assign(payload(cur, true), { tags: [t], badtags: [] })) }).catch(() => null);
-    if (!r || !r.ok) return toast('save failed');
-    cur.it.answered['noun:' + t] = 1;
-    toast('added: ' + t);
-  },
   skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
                            bar(); render(); fill(); } },
   // the one action here that takes a row out of the corpus, and on a phone it
