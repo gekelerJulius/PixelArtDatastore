@@ -110,3 +110,36 @@ head:weight 0.769 [0.648, 0.879], wd 0.760 [0.655, 0.849], florence2 0.700,
 merged 0.679, zeroshot 0.591 [0.451, 0.741], qwen3-vl 0.540 (188 pairs). The
 order matches the first read and the intervals have hardly narrowed. The
 weight arm has dropped back to wd's level. No noun reaches 5 chips a side yet.
+
+**2026-10-01, third read: 122 cards / 937 chips (515 present), 1,989
+same-noun pairs - the heads beat wd.** The tally now prints each head's
+paired difference from wd. It uses the same seeded resamples of the same
+images, so it is the paired bootstrap the yardstick asks for:
+
+| scorer | pair AUC [95% CI] | minus wd [95% CI] |
+|---|---|---|
+| head:feature | 0.826 [0.777, 0.871] | +0.093 [+0.031, +0.152] |
+| head:plain | 0.816 [0.761, 0.865] | +0.085 [+0.026, +0.143] |
+| head:weight | 0.803 [0.752, 0.852] | +0.071 [+0.017, +0.127] |
+| wd-tagger | 0.732 [0.678, 0.781] | |
+| florence2 | 0.690 | |
+| merged | 0.653 | |
+| zeroshot | 0.630 [0.552, 0.704] | -0.103 [-0.174, -0.032] |
+| qwen3-vl | 0.554 on 1,193 pairs | |
+
+All three intervals clear zero. **head:plain is the one to ship**: it is
+image-only, and it is within 0.01 of the feature arm, which also needs the
+card's own captions. Weighting by agreement does no better than plain.
+Noun-stratified AUC now covers 8 nouns at 5 or more chips a side: wd scores
+0.783 macro and head:plain 0.800, both with intervals about 0.2 wide.
+
+The typed "name a thing" card (`1aa1959`) collected 12 nouns, only 3 of them
+in the vocabulary: moon, wheel, ramp, fly, menu, ogre, man, axe, animal,
+dragon, milkshake and corpse. On those images the captioners named parts
+(blade, handle) or nothing at all, and qwen3-vl was empty on 8 of the 12. The
+nouns sit outside a closed 100-word vocabulary, so the tally cannot score
+them. They are the case for the ~2k-noun heads.
+
+Next: fit head:plain for the top ~2k `merged` nouns (the same script, a
+bigger `--vocab`, CPU). The chip deck scores only its 100 nouns, so the
+other ~1,900 rest on the same recipe and have no ruler of their own.

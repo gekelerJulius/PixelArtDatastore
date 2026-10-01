@@ -254,8 +254,8 @@ def pairs(rows, score, boots=1000):
 
     v, k = point({i: 1 for i in imgs})
     rng = np.random.default_rng(0)
-    bs = [point(Counter(rng.choice(imgs, len(imgs))))[0] for _ in range(boots)]
-    return v, int(k), *np.nanpercentile(bs, [2.5, 97.5])
+    bs = np.array([point(Counter(rng.choice(imgs, len(imgs))))[0] for _ in range(boots)])
+    return v, int(k), *np.nanpercentile(bs, [2.5, 97.5]), bs
 
 
 def heads(db, rows):
@@ -306,14 +306,21 @@ def tally(db):
     scorers.update(heads(db, rows))
     print("  scorer       macro [95%]              weighted [95%]           nouns"
           "   same-noun pairs [95%]")
+    boot = {}
     for name, f in scorers.items():
         # a captioner is scored only on the images it captioned
         rs = rows if name not in SOURCES else [r for r in rows if name in r[3]["cap"]]
         if rs:
             m, w, nn, lo, hi = auc(rs, f)
-            v, k, plo, phi = pairs(rs, f)
+            v, k, plo, phi, boot[name] = pairs(rs, f)
             print(f"  {name:13s}  {m:.3f} [{lo[0]:.3f}, {hi[0]:.3f}]   {w:.3f} [{lo[1]:.3f}, {hi[1]:.3f}]   {nn:<5d}"
                   f"   {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
+    # paired: every scorer on all rows draws the same seeded resamples of the
+    # same images, so the difference per resample is the paired bootstrap
+    for name in [n for n in boot if n.startswith("head:")]:
+        d = boot[name] - boot["wd-tagger"]
+        lo, hi = np.nanpercentile(d, [2.5, 97.5])
+        print(f"  {name} - wd-tagger, same-noun pairs: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
 def main():
