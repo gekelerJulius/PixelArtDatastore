@@ -1,0 +1,47 @@
+## 107. `stats.dither` scores every 1-bit image 0
+
+* **Status quo** - `dither.of` counts 2x2 checkerboard windows, but only those
+  whose two colours are within `dither.NEAR` (120, |dRGB|_1). That limit stops
+  a chequered floor tile in a 64-colour image from counting as dither. In a
+  1-bit image, though, black against white is the only checkerboard there can
+  be, so all 14,236 live dark+light two-tone images score 0, however much
+  shading they carry. `probes/onebit.py` finds the dithered ones by another
+  route: 1,186 images, about 27 of a random 32 correct by eye. They are tagged
+  `image_facts` `onebit`, and /images filters them with "1-bit dithered".
+* **Improvement** - make the limit depend on the colour count: no limit at
+  2-4 colours, NEAR from some palette size up. An optional second change counts
+  only 3x3 checker patches, so a 1px diagonal outline no longer counts.
+  **Yardstick:** AUC on the human `dither` deck must not drop past -0.005,
+  and on a low-colour deck the change must credit the dithered images and not
+  the outlines.
+* **Code ready** - partial. `probes/dither_ncol.py` scores every policy from a
+  single decode. `deal` writes the low-colour deck. The change to `dither.of`
+  is not written.
+* **Time** - ~20 min of labelling and ~1h of code. After that, a re-measure of
+  `stats.dither` (~15h CPU) and a refit of whatever reads it, which is the
+  owner's call.
+
+**2026-10-01 - the existing deck cannot see the change.** It has 694 labelled
+images (330 dithered), and only 19 of them have 4 colours or fewer. Every
+policy ties the current rule:
+
+| policy | AUC | minus now [95% CI] |
+|---|---|---|
+| NEAR=120 (now) | 0.895 | |
+| no limit | 0.894 | -0.001 [-0.007, +0.006] |
+| <=4 free, 120 from 16 | 0.891 | -0.003 [-0.007, +0.001] |
+| <=4 free, 120 from 64 | 0.890 | -0.005 [-0.009, -0.000] |
+| 3x3 patches, NEAR=120 | 0.881 | -0.014 [-0.030, +0.002] |
+| 3x3 patches, no limit | 0.885 | -0.010 [-0.026, +0.006] |
+
+The interval for "no limit" is ±0.007, so on the images the deck holds the
+limit is worth less than that. But the deck says nothing about the images the
+change is for. `dither_ncol.py deal` therefore writes 100 cards to the
+`/label` worklist from a 20,000-image md5 sample of live 2-4-colour stills. The
+draw is stratified by where the rules disagree: onebit 25, credited only by 3x3
+patches 25, "outline-like" (2x2 windows but no 3x3 patch) 25, credited now 15,
+zero 10. Each card's cell is kept in `scratchpad/dither_lowcol-deck.json`, so
+the tally can weight each cell back to its share of the population.
+
+Left: the owner answers the cards (`/label?q=attrs&focus=dither`), then tally
+the policies on them and propose the change to `dither.of`.

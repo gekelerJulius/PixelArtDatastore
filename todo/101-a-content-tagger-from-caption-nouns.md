@@ -188,3 +188,15 @@ is 146 days for +0.013. Ruled out as a corpus scorer. And with every noun
 asked, the P(yes) head adds nothing to P(yes) (0.891 against 0.889), where the
 caption head added +0.019: the student has learnt the teacher's answers,
 mistakes included.
+
+**Where it stands after six reads.** Same-noun pairs on the deck: the image
+head on P(yes) labels scores 0.839-0.855, the caption-label heads 0.807-0.818,
+wd 0.732, and qwen3-vl's yes/no 0.889. The labels have been changed twice (caption
+nouns, then P(yes)), and that is where the gain came from. More rows,
+ensembling the two heads (-0.006 [-0.013, +0.002], b9f0f1a) and checking at
+score time are all spent. What is left is the
+student's capacity: a nonlinear per-noun head on the 50k P(yes) rows. This is
+not § 14fe, which was a caption-vector regression scored on retrieval. A
+different image vector is the other option. Either one is measured against
+the 0.889 ceiling the teacher sets. Separately, the ~2k-noun vocabulary, which
+the typed nouns asked for, can use the P(yes) recipe as it stands.

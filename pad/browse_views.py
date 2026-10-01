@@ -37,6 +37,9 @@ def search(args):
     if args.get("rejectlike"):
         where.append("id IN (SELECT image_id FROM image_facts"
                      " WHERE attr = 'reject_like')")
+    # tagged by probes/onebit.py: stats.dither scores every 1-bit image 0
+    if args.get("onebit"):
+        where.append("id IN (SELECT image_id FROM image_facts WHERE attr = 'onebit')")
     if args.get("done"):
         ids = complete_ids()
         where.append(f"id IN ({','.join(map(str, ids)) or 'NULL'})")
@@ -138,6 +141,8 @@ def index(args):
 <a class="chip" href="/label?q=rejectlike"
    title="one at a time: keep or reject, with the reject it resembles beside it"
    >walk it as a deck &rsaquo;</a>
+{check("onebit", "1-bit dithered", args,
+       "black and white only, shaded with dithering (probes/onebit.py)")}
 {check("done", "fully processed", args,
        "every pipeline stage done, except the sampled joycaption pass")}
 <button class="btn">apply</button>

@@ -1,0 +1,147 @@
+"""Does dither's colour-distance limit have to depend on the palette size?
+
+`dither.NEAR` (120) drops every checkerboard whose two colours are far apart,
+because in a 64-colour image that is a chequered floor tile. In a 1-bit image
+black-against-white is the *only* checkerboard there is, so all 14,236 live
+dark+light two-tone images score as undithered however much shading they
+carry. The idea is to make the limit a function of the colour count: no limit
+at 2-4 colours, a tighter one as the palette grows.
+
+Each labelled image (`image_facts` attr `dither`, source `human`, 'unclear'
+dropped) is read the way pixels.py reads it, and two things are kept: the
+|dRGB|_1 of every checkerboard window, and the colour count of that array.
+Every policy is then scored from those, with no second decode.
+
+    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/dither_ncol.py [deal]
+"""
+import sys
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from pad import db as dbmod
+from pad import dither
+from pad.features import small
+
+BINS = np.arange(0, 766, 15)
+
+
+def read(row):
+    i, p = row
+    try:
+        a = small(Image.open(p).convert("RGB"), dither.MAX_SIDE)
+    except Exception:
+        return None
+    tl, tr, bl, br = a[:-1, :-1], a[:-1, 1:], a[1:, :-1], a[1:, 1:]
+    m = (tl == br).all(-1) & (tr == bl).all(-1) & (tl != tr).any(-1)
+    D = np.abs(tl - tr).sum(-1)
+    # a 3x3 checker patch: four overlapping windows that all alternate. A 1px
+    # diagonal outline makes isolated 2x2 windows and never one of these.
+    c = m[:-1, :-1] & m[1:, :-1] & m[:-1, 1:] & m[1:, 1:]
+    ncol = len(np.unique(a.astype(np.int32) @ np.array([65536, 256, 1])))
+    return (i, np.histogram(D[m], BINS)[0], m.size, ncol,
+            np.histogram(D[:-1, :-1][c], BINS)[0], max(c.size, 1))
+
+
+def limit(ncol, lo, hi):
+    """No limit up to `lo` colours, NEAR from `hi` on, log-linear between."""
+    if ncol <= lo:
+        return 765
+    if ncol >= hi:
+        return dither.NEAR
+    t = np.log(ncol / lo) / np.log(hi / lo)
+    return 765 + t * (dither.NEAR - 765)
+
+
+def score(h, n, cut):
+    return h[:int(np.searchsorted(BINS[1:], cut, side="right"))].sum() / n
+
+
+def auc(y, s):
+    from sklearn.metrics import roc_auc_score
+    return roc_auc_score(y, s)
+
+
+def main():
+    db = dbmod.connect()
+    rows = db.execute("SELECT f.image_id, COALESCE(i.clean_path, i.path), f.value = 'dithered'"
+                      " FROM image_facts f JOIN images i ON i.id = f.image_id"
+                      " WHERE f.attr = 'dither' AND f.source = 'human'"
+                      " AND f.value <> 'unclear'").fetchall()
+    lab = {i: y for i, _, y in rows}
+    with Pool(12) as pool:
+        got = [r for r in pool.map(read, [(i, p) for i, p, _ in rows], chunksize=8) if r]
+    y = np.array([lab[i] for i, *_ in got])
+    nc = np.array([r[3] for r in got])
+    print(f"{len(got)} labelled ({y.sum()} dithered); colours <=4: {(nc <= 4).sum()},"
+          f" <=16: {(nc <= 16).sum()}, <=64: {(nc <= 64).sum()}")
+    pol = {"NEAR=120 (now)": lambda c: dither.NEAR, "no limit": lambda c: 765,
+           **{f"<= {lo} free, 120 from {hi}": (lambda c, lo=lo, hi=hi: limit(c, lo, hi))
+              for lo, hi in ((4, 4.01), (4, 16), (4, 64), (4, 256), (8, 64), (16, 256))}}
+    S = {k: np.array([score(h, n, f(c)) for _, h, n, c, _, _ in got]) for k, f in pol.items()}
+    S.update({f"3x3, {k}": np.array([score(h, n, f(c)) for _, _, _, c, h, n in got])
+              for k, f in pol.items()})
+    rng = np.random.default_rng(0)
+    B = [rng.integers(0, len(y), len(y)) for _ in range(2000)]
+    base = S["NEAR=120 (now)"]
+    for k, s in S.items():
+        d = [auc(y[b], s[b]) - auc(y[b], base[b]) for b in B if 0 < y[b].sum() < len(b)]
+        print(f"  {k:28s} AUC {auc(y, s):.3f}  vs now {np.mean(d):+.3f}"
+              f" [{np.percentile(d, 2.5):+.3f}, {np.percentile(d, 97.5):+.3f}]")
+    return got, y, S
+
+
+
+# The deck above holds 19 images of <=4 colours, so it cannot see the subgroup
+# the change is for. `deal` writes a low-colour yardstick to the /label
+# worklist, stratified by where the two rules disagree, and keeps each card's
+# cell in DECK so the tally can weight it back to the population.
+DECK = "scratchpad/dither_lowcol-deck.json"
+CELLS = (("onebit", 25), ("hybrid only", 25), ("outline-like", 25), ("now", 15), ("zero", 10))
+
+
+def cell(r, onebit):
+    i, h, n, nc, h3, n3 = r
+    if i in onebit:
+        return "onebit"
+    if score(h, n, dither.NEAR) > 0:
+        return "now"
+    if score(h3, n3, 765) > 0:
+        return "hybrid only"
+    if score(h, n, 765) > 0:
+        return "outline-like"     # 2x2 windows with no 3x3 patch: what no-limit alone would credit
+    return "zero"
+
+
+def deal(sample=20_000):
+    import json
+    from pad import browse_label
+    db = dbmod.connect()
+    rows = db.execute("SELECT id, COALESCE(clean_path, path) FROM images"
+                      " WHERE state = 'live' AND n_frames = 1 AND true_colors BETWEEN 2 AND 4"
+                      " AND id NOT IN (SELECT image_id FROM image_facts"
+                      "                WHERE attr = 'dither' AND source = 'human')"
+                      " ORDER BY md5(id::text) LIMIT ?", (sample,)).fetchall()
+    onebit = {i for (i,) in db.execute("SELECT image_id FROM image_facts WHERE attr = 'onebit'")}
+    with Pool(12) as pool:
+        got = [r for r in pool.map(read, rows, chunksize=64) if r and r[3] <= 4]
+    by = {}
+    for r in got:
+        by.setdefault(cell(r, onebit), []).append(r[0])
+    print(f"{len(got):,} of {len(rows):,} read at <=4 colours: "
+          + ", ".join(f"{c} {len(by.get(c, [])):,}" for c, _ in CELLS))
+    deck = {i: c for c, k in CELLS for i in by.get(c, [])[:k]}
+    pop = {c: len(by.get(c, [])) for c, _ in CELLS}
+    Path(DECK).write_text(json.dumps({"cells": {str(i): c for i, c in deck.items()}, "pop": pop}))
+    # interleaved, so a session that stops at card 40 has every cell in it
+    order = sorted(deck, key=lambda i: (i * 2654435761) % 1000003)
+    with browse_label.WORKLIST.open("a") as f:
+        f.write(f"# probes/dither_ncol.py deal: {len(order)} low-colour dither cards\n")
+        f.writelines(f"{i}\tdither\n" for i in order)
+    print(f"{len(order)} cards -> {browse_label.WORKLIST}; /label?q=attrs&focus=dither")
+
+
+if __name__ == "__main__":
+    {"deal": deal}.get(sys.argv[1] if len(sys.argv) > 1 else "", main)()
