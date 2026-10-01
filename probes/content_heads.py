@@ -9,8 +9,8 @@ qwen3-vl, the author's title) that named it too. The image-text cosine is not
 a term, for content_ridge's reason: it upweights what the vector already
 explains, and entry 102 has not measured whether it may be trusted.
 
-Three arms, one head each per noun, all fit jointly as a 100-way multi-label
-logistic layer (a per-noun sklearn fit is ~100x the wall for the same model):
+Three arms, one head each per noun of the wide (2k) vocabulary, all fit
+jointly as one multi-label logistic layer (a per-noun sklearn fit is ~100x the wall for the same model):
 
 * **plain** - every row counts once.
 * **weight** - agreement as a sample weight: how far the witnesses back the
@@ -29,8 +29,9 @@ Everything is CPU, in parallel with a running pipeline:
         .venv/bin/python probes/content_heads.py [N]
 
 writes `HEADS`, which `content_chips.py --tally` scores beside wd and the
-captioners. Scoring the corpus afterwards is one 1152x100 matmul per chunk of
-stored vectors - no file is read.
+captioners. Scoring the corpus afterwards is one 1152x2000 matmul per chunk of
+stored vectors - no file is read. 2k nouns cost no more to score than the
+deck's 100: what is closed is the ruler, not the heads.
 """
 import os
 import sys
@@ -144,7 +145,7 @@ def score(arm, X, A, h):
 def data(db, V, n):
     """X, Y, A for `n` rows, cached beside HEADS: spaCy over four captioners is
     the expensive half (278s of 200k rows), the fit a couple of minutes."""
-    key = HEADS.with_name(f"content_heads-data-{n}.npz")
+    key = HEADS.with_name(f"content_heads-data-{n}-{len(V)}.npz")
     if key.exists():
         z = np.load(key)
         return z["X"], z["Y"], z["A"]
@@ -175,7 +176,7 @@ def data(db, V, n):
 def main():
     from sklearn.metrics import roc_auc_score
     db = dbmod.connect()
-    V = load_vocab()
+    V = load_vocab(wide=True)
     t0 = time.time()
     X, Y, A = data(db, V, int(sys.argv[1]) if len(sys.argv) > 1 else N)
     cut = int(len(X) * (1 - HELD))

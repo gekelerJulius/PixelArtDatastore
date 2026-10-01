@@ -10,15 +10,18 @@ spaCy NOUN lemmas after `content_ridge`'s medium/colour/viewpoint strip (§ 14fd
 less `NOT_CONTENT` - the layout and abstraction nouns ("view", "scene", "pose",
 "mood") no person can call present or absent. `--vocab` writes it to
 `content_vocab.json` beside this file, and the deck, the tally and the heads
-all read that one list. It is a closed set on purpose: a per-noun AUC needs
-positives *and* negatives of the same noun, and chips spread over 2k nouns
-would leave almost every noun with one side empty.
+all read that one list. A per-noun AUC needs positives *and* negatives of the
+same noun, so only these 100 are ever scored one at a time. The file also holds
+`wide`: those 100 and the next `WIDE_N` - 100 by the same count, which the
+heads are fit to and every card dealt since 2026-10-01 deals from. Those are
+read pooled, as same-noun pairs: half a chip a noun is no per-noun AUC but it
+is pairs, and the tail is what the heads exist for.
 
 **A card** is one image and `PER_CARD` chips, mixed so no scorer owns the deck
 (the entry's own worry): up to `CAPS` nouns any captioner named, `WD_HI` nouns
 wd-tagger calls above the stage's 0.35 cut, `WD_LO` from below it, and decoys
-to fill - the vocabulary nouns dealt least so far, which evens the per-noun
-counts. The card stores each chip's sources, wd's score for every vocabulary
+to fill - nouns already dealt as a named chip first (a tail noun's decoy
+with no named chip of its own pairs with nothing), then the least dealt. The card stores each chip's sources, wd's score for every vocabulary
 noun and which nouns each captioner named, so the tally scores wd, the
 captioners and (later) the noun heads on the same chips with no second pass. wd
 scores a noun by its best tag whose last word lemmatises to it ("fake antlers"
@@ -61,10 +64,12 @@ VOCAB = Path(__file__).with_name("content_vocab.json")
 CARD, PREFIX = "content:card", "noun:"
 SOURCES = ("merged", "florence2", "qwen3-vl", "dataset")
 EVAL_N = 100
+WIDE_N = 2000
 VOCAB_SAMPLE = 30_000
 PER_CARD, CAPS, WD_HI, WD_LO = 8, 3, 2, 1
 MIN_SIDE = 5            # a noun's AUC needs this many chips on each side
-# Read off the top 400 lemmas of 30k merged captions: layout, framing, mood and
+# Read off the top 400 lemmas of 30k merged captions, and the second set off
+# ranks 101-2000 for the wide vocabulary: layout, framing, mood and
 # the words the strip leaves behind ("spiky", "four", "t"). Ambiguous ones go
 # too - "tank" is mostly "tank top", "short" is shorts or an adjective - since a
 # chip nobody can read the same way twice measures the reader.
@@ -82,6 +87,51 @@ grayscale indoor lighting variation overall middle name control icon tank light
 battle combat gameplay fantasy horror parody energy health level mechanic user
 player enemy gold silver brown purple blue green red gray dark fi backdrop
 silhouette tile
+""".split()) | set("""
+outline hint one reference pair mix mid slender pointing up vibrant distinct
+read quality direction end type length close series spread presence classic
+context cluster question axis bold core serene polka utility peace look use
+finish impression high format half variety state third variant living subject
+layer surrounding system image sequence comparison component prompt picture
+position representation progression material complex phrase hover entity
+condition height thought link curve creation plan straight bent death
+dimension setup construction study development age self consistent
+contrasting source detailing vibe visual demeanor role tech code earthy
+strategy depiction play content couple stop show individual era flow dim basis
+intensity location supply instruction preview round showing price course fake
+facing class move information mystery example project technique amount gender
+isolation orientation tight being alpha completion search transition notice
+reminiscent performance growth region place work activity function event chaos
+permission faint holding blend order depict custom lie transformation touch
+match good fill count choice update training balance connection apex save
+datum array member gathering multiple discovery management scenario
+placeholder plot release start substance today present address culture
+urgency concept offering stark suggestive over narrative future attachment
+pause demo ethnicity press security bonus idle blur reddish sepia matte warm
+messy airy wispy calm stillness solitude darkness symmetry framing assembly
+program iconic franchise language evolution abandonment letting evoke spooky
+season contemplation emotion surprise wonder anger frustration love distress
+foreboding dreamy eerie tranquil moody grotesque celebratory outdoorsy
+radiating emanating overlapping swirling streaking steaming glowing metallic
+rustic ambiance point spot piece part patch mark tip rest cut split step pop
+drop run walk jump kick leap stride crouch kneel kneeling sitting running
+resting sleeping walking jumping singing dancing dance fighting fight attack
+duel war siege confrontation yellow pink black white grey teal aqua magenta
+beige mauve ochre tan orange lime cream year hour moment time today holiday
+graphic stat can well jack pad stock capital case cast trim hind spoke die
+bust mini pom bob buck poke vas ab cooky specie outfits clothe t c x a in v l
+m o p b f u d h r g e san no down greyscale solo expressionless faceless
+shirtless barefoot leafy mossy sandy grassy starless circular rightmost
+leftmost rightward upright wintry underwater standalone matching analog
+eldritch sporting smoking playing editing filtering shooting cooking washing
+shopping camping swimming sailing racing farming dining exploration
+adventure navigation survival destruction damage danger threat hazard
+warning victory celebration greeting conversation interaction prayer
+selection customization styling coloration imagery iconography visual
+lineart pixelation spritesheet animation resolution transparency blending
+overlay inset motif texture palette halftone scenery nature world universe
+heaven soul spirit magic power ability skill spell aura glow sheen sparkle
+speck illumination impact fragment chunk segment portion proportion
 """.split())
 
 
@@ -107,15 +157,22 @@ def vocab(db):
     df = Counter()
     for s in nouns(txt, n_process=6):
         df.update(s)
-    top = [w for w, _ in df.most_common(EVAL_N)]
-    VOCAB.write_text(json.dumps({"n": len(txt), "nouns": top,
-                                 "df": {w: df[w] for w in top}}, indent=1) + "\n")
+    # the first EVAL_N stay as they were: 122 cards were dealt and answered
+    # against them, and a re-count on today's captions reorders the boundary
+    top = load_vocab() if VOCAB.exists() else [w for w, _ in df.most_common(EVAL_N)]
+    wide = top + [w for w, _ in df.most_common() if w not in set(top)][:WIDE_N - len(top)]
+    VOCAB.write_text(json.dumps({"n": len(txt), "nouns": top, "wide": wide,
+                                 "df": {w: df[w] for w in wide}}, indent=1) + "\n")
     print(f"{len(df):,} nouns over {len(txt):,} captions; top {EVAL_N} from"
-          f" {top[0]} ({df[top[0]]}) to {top[-1]} ({df[top[-1]]}) -> {VOCAB.name}")
+          f" {top[0]} ({df[top[0]]}) to {top[-1]} ({df[top[-1]]}), wide {len(wide)} to"
+          f" {wide[-1]} ({df[wide[-1]]}) -> {VOCAB.name}")
 
 
-def load_vocab():
-    return json.loads(VOCAB.read_text())["nouns"]
+def load_vocab(wide=False):
+    """The EVAL_N nouns a per-noun AUC can be read on, or with `wide` the
+    WIDE_N the heads are fit to and the deck deals from."""
+    v = json.loads(VOCAB.read_text())
+    return v["wide"] if wide else v["nouns"]
 
 
 def wd_nouns(scores, V, lemma):
@@ -142,18 +199,19 @@ def deal(caps, wd, V, dealt, rng):
     # decoys: nothing on this image named them, least-dealt first
     free = [n for n in V if n not in chips and n not in named and n not in wd]
     rng.shuffle(free)
-    for n in sorted(free, key=lambda n: dealt[n])[:PER_CARD - len(chips)]:
+    for n in sorted(free, key=lambda n: (not dealt[n, "named"], dealt[n]))[:PER_CARD - len(chips)]:
         chips[n] = ["decoy"]
     for n in chips:
         chips[n] += [m for m in caps if n in caps[m]]
         if n in wd:
             chips[n].append("wd-hi" if wd[n] >= SHIPPED else "wd-lo")
         dealt[n] += 1
+        dealt[n, "named"] += chips[n] != ["decoy"]
     return chips
 
 
 def draw(db, n):
-    V = load_vocab()
+    V = load_vocab(wide=True)
     Vs = set(V)
     ids = [i for i, in db.execute(
         "SELECT i.id FROM images i JOIN captions c ON c.image_id = i.id AND c.model = 'merged'"
@@ -175,21 +233,24 @@ def draw(db, n):
     scored = tag(db, ids)
     words = sorted({t.split()[-1] for _, s in scored for t in s})
     lemma = {w: d[0].lemma_.lower() for w, d in zip(words, nlp.pipe(words)) if len(d)}
-    dealt = Counter(w for v, in db.execute("SELECT value FROM image_facts WHERE attr = ?", (CARD,))
-                    for w in json.loads(v)["tags"])
+    dealt = Counter()
+    for v, in db.execute("SELECT value FROM image_facts WHERE attr = ?", (CARD,)):
+        for w, src in json.loads(v)["tags"].items():
+            dealt[w] += 1
+            dealt[w, "named"] += src != ["decoy"]
     rng, now, rows = random.Random(0), time.time(), []
     for i, s in scored:
         wd = wd_nouns(s, Vs, lemma)
         c = {m: set(v) for m, v in caps.get(i, {}).items()}
         chips = deal(c, wd, V, dealt, rng)
         rows.append((i, CARD, "probe:content", json.dumps(
-            {"tags": chips, "wd": wd, "cap": caps.get(i, {})}), 0.0, dbmod.utcnow()))
+            {"tags": chips, "wd": wd, "cap": caps.get(i, {}), "vocab": len(V)}), 0.0, dbmod.utcnow()))
     db.executemany(pg.FACT_KEEP, rows)
     db.commit()
     src = Counter(s for _, _, _, v, _, _ in rows for ss in json.loads(v)["tags"].values() for s in ss)
     print(f"{len(rows)} cards, {sum(len(json.loads(r[3])['tags']) for r in rows)} chips,"
-          f" by source {dict(src)}; nouns dealt min {min(dealt[w] for w in V)}"
-          f" max {max(dealt.values())}. Answer them at /label?q=content")
+          f" by source {dict(src)}; {sum(dealt[w] > 0 for w in V)} of {len(V)} nouns dealt."
+          f" Answer them at /label?q=content")
 
 
 def judged(db):
@@ -284,13 +345,25 @@ def heads(db, rows):
             for a in Z}
 
 
+def vlm(rows):
+    """content_vlm.py's two readings as scorers, once its file exists."""
+    import content_vlm as cv
+    if not cv.OUT.exists():
+        return {}
+    got = json.loads(cv.OUT.read_text())
+    for i, _, _, c in rows:
+        c["vlm"] = got.get(str(i), {})
+    return {f"vlm:{k}": lambda n, c, k=k: c["vlm"].get(k, {}).get(n, 0.0) for k in ("first", "list")}
+
+
 def tally(db):
     rows = judged(db)
     pos = sum(ok for *_, ok, _ in rows)
     print(f"{len(rows)} judged chips on {len({r[0] for r in rows})} images, {pos} present")
-    V = set(load_vocab())
+    top, wide = load_vocab(), load_vocab(wide=True)
     typed = [r for r in rows if r[1] not in r[3]["tags"]]
-    print(f"  {len(typed)} typed in ({sum(r[1] in V for r in typed)} in the vocabulary)")
+    print(f"  {len(typed)} typed in ({sum(r[1] in top for r in typed)} in the top {len(top)},"
+          f" {sum(r[1] in wide for r in typed)} in the wide {len(wide)})")
     first = Counter()
     for _, n, ok, c in rows:
         if n in c["tags"]:
@@ -299,11 +372,16 @@ def tally(db):
     print("  present by chip source: " + ", ".join(
         f"{s} {first[s, True]}/{first[s, True] + first[s, False]}"
         for s in sorted({s for s, _ in first})))
-    rows = [r for r in rows if r[1] in V]
+    # a card holds wd's scores and the captioners' nouns only for the
+    # vocabulary it was drawn against, so a noun typed in beyond it would read
+    # 0 for wd and every captioner and only a head could score it
+    known = {k: set(wide[:k]) for k in (len(top), len(wide))}
+    rows = [r for r in rows if r[1] in known[r[3].get("vocab", len(top))]]
     scorers = {"wd-tagger": lambda n, c: c["wd"].get(n, 0.0)}
     for m in SOURCES:
         scorers[m] = lambda n, c, m=m: float(n in c["cap"].get(m, ()))
     scorers.update(heads(db, rows))
+    scorers.update(vlm(rows))
     print("  scorer       macro [95%]              weighted [95%]           nouns"
           "   same-noun pairs [95%]")
     boot = {}
@@ -317,10 +395,25 @@ def tally(db):
                   f"   {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
     # paired: every scorer on all rows draws the same seeded resamples of the
     # same images, so the difference per resample is the paired bootstrap
-    for name in [n for n in boot if n.startswith("head:")]:
+    for name in [n for n in boot if n.startswith(("head:", "vlm:"))]:
         d = boot[name] - boot["wd-tagger"]
         lo, hi = np.nanpercentile(d, [2.5, 97.5])
         print(f"  {name} - wd-tagger, same-noun pairs: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+    # the tail apart: what the wide heads are for, and the half no per-noun
+    # AUC will ever read
+    tail = [r for r in rows if r[1] not in known[len(top)]]
+    if tail:
+        print(f"  tail (nouns {len(top) + 1}-{len(wide)}): {len(tail)} chips,"
+              f" {len({r[1] for r in tail})} nouns")
+        tb = {}
+        for name, f in scorers.items():
+            if name not in SOURCES:
+                v, k, plo, phi, tb[name] = pairs(tail, f)
+                print(f"    {name:13s}  same-noun pairs {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
+        for name in [n for n in tb if n.startswith(("head:", "vlm:"))]:
+            d = tb[name] - tb["wd-tagger"]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"    {name} - wd-tagger: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
 def main():
