@@ -125,8 +125,15 @@ def deal(sample=20_000):
                       "                WHERE attr = 'dither' AND source = 'human')"
                       " ORDER BY md5(id::text) LIMIT ?", (sample,)).fetchall()
     onebit = {i for (i,) in db.execute("SELECT image_id FROM image_facts WHERE attr = 'onebit'")}
-    with Pool(12) as pool:
-        got = [r for r in pool.map(read, rows, chunksize=64) if r and r[3] <= 4]
+    # serial on purpose: a Pool here hung twice with every worker in
+    # futex_do_wait at 0% CPU (3h19m under fork, again under forkserver), and
+    # one process reads 2,000 of these in 10s, so 20k is under two minutes
+    got = []
+    for k, row in enumerate(rows):
+        if (r := read(row)) and r[3] <= 4:
+            got.append(r)
+        if k % 2000 == 0:
+            print(f"  {k:,}/{len(rows):,} read", flush=True)
     by = {}
     for r in got:
         by.setdefault(cell(r, onebit), []).append(r[0])

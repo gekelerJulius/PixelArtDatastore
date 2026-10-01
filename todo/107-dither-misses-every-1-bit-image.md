@@ -43,5 +43,8 @@ patches 25, "outline-like" (2x2 windows but no 3x3 patch) 25, credited now 15,
 zero 10. Each card's cell is kept in `scratchpad/dither_lowcol-deck.json`, so
 the tally can weight each cell back to its share of the population.
 
+The 20,000 sample split onebit 110, credited only by 3x3 patches 2,305,
+outline-like 12,028, credited now 1,696, zero 3,861 (all at <=4 colours).
+
 Left: the owner answers the cards (`/label?q=attrs&focus=dither`), then tally
 the policies on them and propose the change to `dither.of`.
