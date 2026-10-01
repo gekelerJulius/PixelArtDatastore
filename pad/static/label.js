@@ -140,19 +140,23 @@ function questions(it) {
 // deal the same image twice.
 let filling = null;
 function fill() { return filling = filling || _fill().finally(() => { filling = null; }); }
+// The fetch alone is skipped while the hand is full: returning before the
+// splice below stranded `later` - Q drained to "queue empty" with forty-odd
+// chips parked, every ~5 images, until a reload (2026-10-01).
 async function _fill() {
-  if (Q.length + later.length > 12) return;
-  const held = new Set(Q.concat(later).map(c => c.it.id));
-  const r = await fetch('/label/queue.json?n=12&q=' + QMODE + '&focus='
-                        + encodeURIComponent(FOCUS || '') + '&until='
-                        + encodeURIComponent(UNTIL)
-                        + '&skip=' + skipped.concat([...held]).join(','));
-  const have = new Set(Q.concat(later).map(c => c.it.id).concat([...gone]));
-  for (const it of await r.json()) {
-    if (have.has(it.id)) continue;
-    const qs = questions(it);
-    if (qs.length) Q.push(qs.shift());
-    later.push(...qs);
+  if (Q.length + later.length <= 12) {
+    const held = new Set(Q.concat(later).map(c => c.it.id));
+    const r = await fetch('/label/queue.json?n=12&q=' + QMODE + '&focus='
+                          + encodeURIComponent(FOCUS || '') + '&until='
+                          + encodeURIComponent(UNTIL)
+                          + '&skip=' + skipped.concat([...held]).join(','));
+    const have = new Set(Q.concat(later).map(c => c.it.id).concat([...gone]));
+    for (const it of await r.json()) {
+      if (have.has(it.id)) continue;
+      const qs = questions(it);
+      if (qs.length) Q.push(qs.shift());
+      later.push(...qs);
+    }
   }
   // the repeats, mixed into the deck rather than queued behind every new image
   // - but only once `later` is genuinely backed up. Splicing them in eagerly
