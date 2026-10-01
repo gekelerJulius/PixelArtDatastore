@@ -143,3 +143,24 @@ them. They are the case for the ~2k-noun heads.
 Next: fit head:plain for the top ~2k `merged` nouns (the same script, a
 bigger `--vocab`, CPU). The chip deck scores only its 100 nouns, so the
 other ~1,900 rest on the same recipe and have no ruler of their own.
+
+**Fourth read, 189 cards / 1,470 chips: qwen3-vl as a teacher** (2026-10-01,
+`probes/content_vlm.py`, `probes/content_distill.py`). Next-token
+probabilities from a listing prompt top out at 0.778. Telling the model the
+rules makes it worse: strict scores 0.688 and a self-refine turn 0.652, because
+the more confident the model is, the fewer alternatives the score can read. A
+yes/no per noun scores **0.895**, and that question's P(yes) is the teacher.
+Putting the image before the question lets llama-server reuse the image prefix:
+a request then prefills 38-47 tokens instead of 258, and the rate rises from
+7.3 to 52 req/s. Image-first says yes more often, so 17% of absent chips get a
+yes, against 9%. It scores 0.889 alone, but blended with the head it adds only
+half as much. Asking about only the head's top-k nouns adds little:
++0.020 [+0.006, +0.035] at k=100, simulated on the image-first answers. The
+VLM's value is in the nouns the head ranks low, so as a scorer it can never
+cover the corpus.
+As a label it can: 10k images × 15.3 candidates took 50 minutes. Heads fit on
+P(yes) against heads fit on the merged nouns, over the same rows: **+0.043
+[+0.022, +0.067]**. Against the 200k caption head: +0.017 [-0.001, +0.034],
+so 10k labelled rows already match 20x the caption rows.
+Next: label more rows. 50k is about 4h of card. Refit, and check whether the
+gain over the 200k head grows.

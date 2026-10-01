@@ -319,6 +319,9 @@ def pairs(rows, score, boots=1000):
     return v, int(k), *np.nanpercentile(bs, [2.5, 97.5]), bs
 
 
+HEADCOL = {}
+
+
 def heads(db, rows):
     """content_heads.py's arms and its zero-shot baseline as scorers, once its
     file exists. The score is stored on the card dict (`c["heads"]`), which is
@@ -339,6 +342,7 @@ def heads(db, rows):
     Z = {a: ch.score(a, X, A, h) for a in ch.ARMS}
     Z["zeroshot"] = X / np.linalg.norm(X, axis=1, keepdims=True) @ h["zeroshot_T"]
     col = {w: j for j, w in enumerate(V)}
+    HEADCOL.update(col)
     for k, i in enumerate(ids):
         cards[i]["heads"] = {a: Z[a][k] for a in Z}
     return {f"head:{a}": lambda n, c, a=a: float(c["heads"][a][col[n]]) if "heads" in c else 0.0
@@ -355,8 +359,15 @@ def vlm(rows):
         got = json.loads(cv.out(v).read_text())
         for i, _, _, c in rows:
             c.setdefault("vlm", {})[v] = got.get(str(i), {})
-        for k in ("yes",) if v == "yesno" else ("first", "list"):
+        yn = v in ("yesno", "yesno-img", "verify")
+        for k in ("yes",) if yn else ("first", "list"):
             out[f"vlm:{v}:{k}"] = lambda n, c, v=v, k=k: c["vlm"][v].get(k, {}).get(n, 0.0)
+        if yn:
+            # w=4 was picked on 1,989 pairs at 122 cards, from 1/4/16 (60ff29f);
+            # held fixed since, so later decks score it out of sample
+            out[f"vlm:{v}+head"] = lambda n, c, v=v: (
+                (float(c["heads"]["plain"][HEADCOL[n]]) if "heads" in c else 0.0)
+                + 4 * c["vlm"][v].get("yes", {}).get(n, 0.0))
     return out
 
 

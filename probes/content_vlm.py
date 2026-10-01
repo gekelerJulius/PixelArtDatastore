@@ -24,6 +24,13 @@ Variants (`VARIANTS`):
 * **yesno** - one request per answered chip, "is there a <noun>?", P(yes) of
   yes+no. No competition between objects; a forward pass per noun, so it
   scores the deck and could never score the corpus.
+* **yesno-img** - the same question with the image *before* it, so every
+  noun's request shares the image as a prefix and llama-server's prompt cache
+  can skip re-reading it. `prompt_n` (tokens actually prefilled) says whether
+  it did.
+* **verify** - yesno-img over the plain head's top `TOPK` nouns instead of the
+  answered chips: the heads propose, the VLM checks. The only shape of yesno
+  that could run corpus-wide; a chip outside the top `TOPK` is never asked.
 
 A token shorter than 3 characters never counts as a noun's prefix ("s" would
 start 200 of them), so a noun the tokenizer splits early reads 0.
@@ -72,7 +79,9 @@ STRICT = ("Pixel art, shown enlarged. Name the concrete things depicted in it: "
           "Output only the nouns separated by commas, e.g.: knight, sword, castle, tree")
 REFINE = ("Rewrite your list following these rules.\n" + STRICT.split("\n", 1)[1])
 YESNO = "Pixel art, shown enlarged. Does it show a {}? Answer yes or no."
-VARIANTS = ("list", "strict", "refine", "yesno")
+TOPK = 10
+VARIANTS = ("list", "strict", "refine", "yesno", "yesno-img", "verify")
+PREFILL = []            # prompt_n per request, appended from the workers
 
 
 def out(variant):
@@ -99,7 +108,9 @@ def chat(messages, max_tokens=MAX_TOKENS):
         "messages": messages}).encode()
     req = urllib.request.Request(f"{attrs.LLM}/chat/completions", body,
                                  {"Content-Type": "application/json"})
-    ch = json.loads(util.urlopen_retry(req))["choices"][0]
+    r = json.loads(util.urlopen_retry(req))
+    PREFILL.append(r.get("timings", {}).get("prompt_n", 0))
+    ch = r["choices"][0]
     return ch["message"]["content"], [[(t["token"], t["logprob"]) for t in pos["top_logprobs"]]
                                       for pos in ch["logprobs"]["content"]]
 
@@ -108,11 +119,12 @@ def ask(variant, path, nouns):
     img = image_part(path)
     if img is None:
         return None
-    if variant == "yesno":
+    if variant in ("yesno", "yesno-img", "verify"):
         yes = {}
         for n in nouns:
-            _, pos = chat([{"role": "user", "content": [
-                {"type": "text", "text": YESNO.format(n)}, img]}], max_tokens=1)
+            q = {"type": "text", "text": YESNO.format(n)}
+            _, pos = chat([{"role": "user", "content": [q, img] if variant == "yesno" else [img, q]}],
+                          max_tokens=1)
             p = {w: sum(math.exp(lp) for t, lp in pos[0] if t.strip().lower() == w)
                  for w in ("yes", "no")}
             yes[n] = p["yes"] / (p["yes"] + p["no"] or 1)
@@ -157,22 +169,40 @@ def scores(positions, ix):
     return {"first": per[0] if per else {}, "list": best}
 
 
+def topk(db, ids, k=TOPK):
+    """{id: the plain head's k highest-scoring nouns}."""
+    import numpy as np
+    import content_heads as ch
+    from pad import suspects
+    h = np.load(ch.HEADS)
+    V = list(h["vocab"])
+    vec = suspects.vectors(db, ids)
+    have = [i for i in ids if i in vec]
+    Z = ch.score("plain", np.stack([vec[i] for i in have]), None, h)
+    return {i: [V[j] for j in np.argsort(-z)[:k]] for i, z in zip(have, Z)}
+
+
 def main():
     db = dbmod.connect()
     chips = {}
     for i, n, _, _ in judged(db):
         chips.setdefault(i, []).append(n)
+    top = topk(db, list(chips))
     paths = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images WHERE id = ANY(?)",
                             (list(chips),)).fetchall())
     for variant in sys.argv[1:] or VARIANTS:
         res, t0 = {}, time.time()
-        for i, r in util.tmap(lambda i: (i, ask(variant, paths[i], chips[i])), list(chips),
-                              workers=attrs.PARALLEL):
+        PREFILL.clear()
+        ask_ = (lambda i: ask(variant, paths[i], top.get(i, []))) if variant == "verify" else \
+            (lambda i: ask(variant, paths[i], chips[i]))
+        for i, r in util.tmap(lambda i: (i, ask_(i)), list(chips), workers=attrs.PARALLEL):
             if r:
                 res[str(i)] = r
         out(variant).write_text(json.dumps(res))
-        print(f"{variant}: {len(res)} images, {len(chips) / (time.time() - t0) * 60:.0f} img/min"
-              f" -> {out(variant)}", flush=True)
+        dt = time.time() - t0
+        print(f"{variant}: {len(res)} images, {len(chips) / dt * 60:.0f} img/min,"
+              f" {len(PREFILL) / dt:.1f} req/s, prefill {sum(PREFILL) / max(len(PREFILL), 1):.0f}"
+              f" tok/req -> {out(variant)}", flush=True)
 
 
 if __name__ == "__main__":
