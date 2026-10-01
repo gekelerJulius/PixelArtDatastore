@@ -129,10 +129,13 @@ def deck(db):
     wide = set(load_vocab(wide=True))
     rows = [r for r in rows if r[1] in wide]
     S = cc.heads(db, rows)
-    res = {a: pairs(rows, S[f"head:{a}"]) for a in ch.ARMS}
+    # equal-weight logits, so no weight is picked on the deck it is scored on
+    S["head:ens"] = lambda n, c: (S["head:vlm"](n, c) + S["head:head"](n, c)) / 2
+    res = {a: pairs(rows, S[f"head:{a}"]) for a in (*ch.ARMS, "ens")}
     for a, (v, k, lo, hi, _) in res.items():
         print(f"  {a:5s} same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
-    for a, b, what in (("vlm", "cap", f"same {N:,} rows"), ("vlm", "head", "200k caption rows")):
+    for a, b, what in (("vlm", "cap", f"same {N:,} rows"), ("vlm", "head", "200k caption rows"),
+                       ("ens", "vlm", "vlm + 200k head"), ("ens", "head", "vlm + 200k head")):
         d = res[a][4] - res[b][4]
         lo, hi = np.nanpercentile(d, [2.5, 97.5])
         print(f"  {a} - {b} ({what}): {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
