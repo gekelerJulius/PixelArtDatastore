@@ -73,6 +73,19 @@ floor. On the low-colour deck it is +0.534 [+0.518, +0.543].
 **Written into `dither.of`** (`FEW = 4`). It matches the probe's hybrid score
 on all 100 deck images, and it costs 7.38 against 7.32 ms/img on 400 live
 images: `getcolors` gives up at the fifth colour. From now on, new rows are
-measured with it. Left: re-measuring the 14,236-odd rows at <=4 colours
-already stored (or all of `stats.dither`, ~15h CPU) and refitting whatever
-reads it. Both are the owner's call.
+measured with it.
+
+**Stored rows re-measured** (2026-10-02, `probes/dither_ncol.py rescore`).
+`true_colors` is counted on RGBA at full size, and `dither.of` reads RGB after
+a NEAREST shrink. Both steps only drop colours, so a row above 4 can still take
+the new branch: 6 rows in an 8,000-row sample at 6-256 colours did, at up to 30
+colours. The pass therefore covered every live row at <=32 true colours:
+**4,714,950 read, 64,806 scores moved**, about 80 minutes on the CPU. Roughly
+about 49,700 of the moves were at <=4 colours and 14,500 at 5; from 6 colours
+up it found about 640 (read off the 20,000-row progress lines).
+
+**Confirmation deck dealt** (`dither_ncol.py bands`, `/label?q=attrs&focus=dither`).
+A fresh 20,000-row sample at <=4 colours, scored with the new rule: 20 cards at
+score 0 and 20 from each positive quartile (cuts 0.0001, 0.0005, 0.0047).
+`tally2` scores it once answered. Left: that tally, and refitting whatever reads
+`stats.dither`, which is the owner's call.
