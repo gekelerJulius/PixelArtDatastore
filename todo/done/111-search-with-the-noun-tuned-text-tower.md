@@ -34,3 +34,8 @@ entry.
 siglip2 is +0.045 [+0.032, +0.059] on whole captions and +0.026 [+0.014,
 +0.038] on a typed noun phrase. Left: the one-line swap in `embed.search`,
 which is the owner's call (it deploys `emb_pixel_nouns`).
+
+**2026-10-03 - swapped, on the owner's call.** `embed.search` on `emb_image`
+now encodes the query with `pixel_nouns`' text tower. Every other
+`query_text` caller (align, verify, notpix, medium, groups) keeps siglip2,
+because its cuts and prompts were fit on that tower.

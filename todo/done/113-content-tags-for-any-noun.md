@@ -44,3 +44,9 @@ the crossing differs per noun, so a stored tag would need a per-noun cut
 paid in asks, and the cheap shape is the query - 111's search with a top-k.
 Left: that wiring, behind the owner's call on 111; and an owner's read of one
 noun's top 50 to bound how much of +0.122 is the judge being the teacher.
+
+**2026-10-03 - closed with 111's swap.** The tag for a noun outside the 2,000
+is `pad search "pixel art of a <noun>"` with a top-k, which now goes through
+`pixel_nouns`. No stored `probe:pixel_nouns` facts. The owner's read of one
+noun's top 50, to bound how much of +0.122 is the judge being the teacher, was
+not done.

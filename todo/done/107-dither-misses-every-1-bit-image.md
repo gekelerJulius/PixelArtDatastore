@@ -96,3 +96,11 @@ reads AUC 0.977 against 0.576 for the old rule (+0.401 [+0.298, +0.504]).
 Score 0 held 0/20 dithered. Precision rises by quartile from 0.11 to 0.70, so
 a reader must not treat > 0 as a tag. Refitting what reads `stats.dither`
 stays the owner's call.
+
+**2026-10-03 - the reject gate needs no refit.** `reject.py` is the one reader
+of `stats.dither` as a value, through its frozen LightGBM. On 6,000 live rows
+at <=5 true colours with dither > 0, p with the stored score against p with
+dither = 0 (what the old rule gave most of them) moves by 0.015 on average
+(p95 0.043). Across the cuts, 106 rows fall under and 7 rise over, so the
+change retires fewer, not more. The deck sampler's `bdi` bin already reads the
+score as a rank (log bins).

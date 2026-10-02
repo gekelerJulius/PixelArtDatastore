@@ -564,7 +564,11 @@ def query_text(strings, model_name="siglip2"):
 
 def search(db, query, k=10, table="emb_image"):
     name = table.removeprefix("emb_")
-    name = "siglip2" if name == "image" else name
+    # `pixel_nouns`' image tower is siglip2's, so its text tower reads the stored
+    # `emb_image` vectors: recall@10 +0.045 [+0.032, +0.059] on whole captions,
+    # +0.026 [+0.014, +0.038] on a typed noun phrase (docs/measured/embedder.md
+    # § 14gh). The other query_text callers keep siglip2; their cuts were fit on it.
+    name = "pixel_nouns" if name == "image" else name
     from pgvector import HalfVector
 
     vecs = texts([query]) if table == "emb_text" else query_text([query], name)
