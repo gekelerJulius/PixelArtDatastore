@@ -76,3 +76,14 @@ def test_a_failed_decode_leaves_the_pending_set(tmp_path):
     assert isinstance(got[-1], Exception)      # ...and what went wrong
     # both detector constants sort below every real answer
     assert aa.FAILED < 0 and dither.FAILED < 0
+
+
+def test_a_1bit_dither_scores_and_a_1bit_diagonal_does_not():
+    # black against white is past NEAR, so before TODO entry 107 both scored 0
+    a = np.zeros((32, 32, 3), np.int16)
+    a[(np.indices((32, 32)).sum(0) % 2) == 0] = 255
+    assert dither.of(a) > 0.8
+    line = np.zeros((32, 32, 3), np.int16)
+    line[np.arange(32), np.arange(32)] = 255
+    # a 1px diagonal is a 2x2 checkerboard at every step and never a 3x3 patch
+    assert dither.of(line) == 0.0

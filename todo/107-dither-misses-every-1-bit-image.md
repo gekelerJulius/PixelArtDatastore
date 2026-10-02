@@ -70,5 +70,9 @@ patches with no limit at <=4 colours, and today's rule above that. On the
 original 694 cards it ties at **-0.000 [-0.001, +0.000]** against the -0.005
 floor. On the low-colour deck it is +0.534 [+0.518, +0.543].
 
-Left: write it into `dither.of`. Re-measuring `stats.dither` and refitting
-whatever reads it remain the owner's call.
+**Written into `dither.of`** (`FEW = 4`). It matches the probe's hybrid score
+on all 100 deck images, and it costs 7.38 against 7.32 ms/img on 400 live
+images: `getcolors` gives up at the fifth colour. From now on, new rows are
+measured with it. Left: re-measuring the 14,236-odd rows at <=4 colours
+already stored (or all of `stats.dither`, ~15h CPU) and refitting whatever
+reads it. Both are the owner's call.
