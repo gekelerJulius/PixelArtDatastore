@@ -20,3 +20,11 @@
   come from that tower instead of `emb_image`, about 10 lines.
 * **Time** - ~1h of card plus 30 min of code. Run only after 113 says
   open-vocab tags are worth having, since a joint run serves nothing else.
+
+**Weakened 2026-10-02.** § 14gg found no sign that the stored image vector is
+what the head lacks: on the 189 cards qwen3-vl was asked about, the gap is
++0.016 [-0.011, +0.044], and the teacher-only and head-only disagreements
+split about evenly. § 14gl's blend of the head with the tuned text tower
+moved the deck +0.005 [-0.008, +0.020]. Neither rules a joint optimum out,
+but both say the +0.02 this gate asks for is unlikely. Run it only when the
+card is free for an hour anyway.
