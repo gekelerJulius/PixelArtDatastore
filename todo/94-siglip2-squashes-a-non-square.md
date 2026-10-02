@@ -27,6 +27,16 @@
   AUC with the interval excluding zero. Only then a re-embed under a new
   name, and it is the whole cut-over, not just the pass: ~23h of card for
   5.03M live at ~62 img/s, then a `dupes` re-score and every head refit.
+  **Content step (2026-10-02):** the same preps also go through entry
+  101's chip deck, the only yardstick on which the stored vector is the
+  binding ceiling (0.854 against the teacher's 0.889, every head and LoRA
+  flat, § 14fv). Embed the 50k P(yes) rows and the deck images under each
+  prep and refit heads with `probes/content_distill.py tower <name>`. A
+  prep that beats `emb_image` by >= +0.02 with its lower bound above zero
+  passes on content alone, whatever the retrieval sets say. A bigger
+  encoder (SigLIP2 giant, 512px) is the same test under another name.
+  50k images is ~14 min of card per prep at 61.5 img/s, so this one step
+  takes the card (CPU is 15h at 55.9 img/min).
   Whatever the corpus verdict, (d)'s result answers entry 90's per-patch
   target and entry 92's prompt-adherence encoder: generated samples are
   embedded fresh, so the generator can use the better prep without any
@@ -34,5 +44,5 @@
 * **Code ready** - partial. The model registry and `pad bench embed` score
   (a) and (c) today; (b) and (d) are two prep functions in `embed.ADAPTERS`,
   and the per-aspect split is a join on `image_facets` for `--set variants`.
-* **Time** - ~2h of code, ~1h of CPU on cores 8-19 beside the pipeline. No
-  card unless both gates pass.
+* **Time** - ~2h of code, ~1h of CPU on cores 8-19 beside the pipeline,
+  ~1h of card for the content step. No re-embed unless a gate passes.

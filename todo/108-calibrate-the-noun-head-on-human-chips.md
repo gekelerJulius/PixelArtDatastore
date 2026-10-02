@@ -17,8 +17,9 @@
 * **Code ready** - partial. `probes/content_chips.py judged` reads the
   answers, and `probes/content_distill.py` fits and scores the heads. The
   calibration and the grouped folds are not written.
-* **Time** - ~1h of code and minutes of CPU. Run it after the
-  `pixel_content` gate picks the vector it calibrates.
+* **Time** - ~1h of code and minutes of CPU. The vector is `emb_image`:
+  the `pixel_content` gate was flat (§ 14fv). Run it after 115, which says
+  whether the teacher's errors are worth correcting.
 
 The number scales with images, not with answers per image. The 600-card
 cohort is being extended to 1,000 (`content_chips.py --draw 400`,
