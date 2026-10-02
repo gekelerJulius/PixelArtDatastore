@@ -38,6 +38,11 @@ IMAGE_MODELS = {
     # moves them, which is why it may never be written to `pixel` and why the
     # bench can see it at all.
     "pixel_img": (str(STORE / "emb_pixel_img"), 1152, torch.float16),
+    # ...and the image tower adapted on captions and noun P(yes) (entry 101),
+    # under its own name for the same reason.
+    "pixel_content": (str(STORE / "emb_pixel_content"), 1152, torch.float16),
+    # ...and with the nouns also trained through the frozen text tower
+    "pixel_content2": (str(STORE / "emb_pixel_content2"), 1152, torch.float16),
     # A VLM embedder, not a dual tower: it answers on .embedding() after a chat
     # template, which is what ADAPTERS below exists for. 2048d, Matryoshka to
     # 256d, and a 2B decoder to run per image - so the bench decides it long

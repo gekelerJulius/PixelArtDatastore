@@ -1,6 +1,11 @@
 """Entry 78's yardsticks for one or more checkpoints, against SigLIP2 on the same rows.
 
     env PAD_DEVICE=cuda .venv/bin/python probes/visreg_eval.py RUN/step-*.pt
+    env PAD_DEVICE=cuda .venv/bin/python probes/visreg_eval.py embed:pixel_content
+
+`embed:<name>` scores one of embed.IMAGE_MODELS in the checkpoint's place - a
+SigLIP2 fine-tune is asked the same three questions on the same rows (its
+column is still headed `visreg`).
 
 Three label-free retrieval sets, each scored cat@1 and mAP@10 (bench.retrieval_hits)
 for SigLIP2, the checkpoint, and the two stacked:
@@ -122,6 +127,16 @@ def _ours_frames(model, dev, paths):
     return np.vstack(out)
 
 
+def _embed(paths, name):
+    """[n, d] for `paths` under embed model `name`, aligned: image_batches
+    drops what it cannot decode, and a dropped row would shift every label."""
+    from pad import embed
+    got = {}
+    for chunk, v in embed.image_batches(list(paths), model_name=name):
+        got.update(zip(chunk, v))
+    return np.stack([got[p] for p in paths])
+
+
 def _unit(v):
     v = np.asarray(v, np.float32)
     return v / np.linalg.norm(v, axis=1, keepdims=True).clip(1e-6)
@@ -145,27 +160,34 @@ def main(paths):
             "frames": frames(c, cache, held)}
     res = json.loads(OUT.read_text()) if OUT.exists() else {}
     for p in paths:
-        model, dev = visreg.load(p)
-        for name, (ids, lab) in sets.items():
-            if name == "frames":
+        name = p[len("embed:"):] if p.startswith("embed:") else None
+        model, dev = visreg.load(p) if not name else (None, None)
+        for kind, (ids, lab) in sets.items():
+            if kind == "frames":
                 if len(set(lab)) < 2:
                     print("frames: no held-out animations")
                     continue
-                arms = {"siglip2": _unit(_siglip_frames(ids)), "visreg": _unit(_ours_frames(model, dev, ids))}
-                score(res, p, name, ids, lab, arms)
+                arms = {"siglip2": _unit(_siglip_frames(ids)),
+                        "visreg": _unit(_embed(ids, name) if name else _ours_frames(model, dev, ids))}
+                score(res, p, kind, ids, lab, arms)
                 continue
             j = np.searchsorted(cache.ids, ids).clip(0, len(cache) - 1)
             ok = (cache.ids[j] == ids) & (cache.hw[j, 0] > 0)
             if len(set(lab[ok])) < 2:
-                print(f"{name}: nothing to retrieve among {ok.sum()} cached rows")
+                print(f"{kind}: nothing to retrieve among {ok.sum()} cached rows")
                 continue
             sid, sv = dupes.vectors(c, device="cpu",
                                     where=f"image_id IN ({','.join(map(str, ids[ok]))})")
             ok &= np.isin(ids, sid)
             ids, lab, j = ids[ok], lab[ok], j[ok]
-            arms = {"siglip2": _unit(sv.numpy()[np.searchsorted(sid, ids)]),
-                    "visreg": _unit(visreg.vectors(model, dev, cache, j))}
-            score(res, p, name, ids, lab, arms)
+            if name:
+                path = dict(c.execute("SELECT id, COALESCE(clean_path, path) FROM images"
+                                      " WHERE id = ANY(?)", (ids.tolist(),)).fetchall())
+                ours = _embed([path[int(i)] for i in ids], name)
+            else:
+                ours = visreg.vectors(model, dev, cache, j)
+            arms = {"siglip2": _unit(sv.numpy()[np.searchsorted(sid, ids)]), "visreg": _unit(ours)}
+            score(res, p, kind, ids, lab, arms)
         OUT.write_text(json.dumps(res, indent=1))
 
 

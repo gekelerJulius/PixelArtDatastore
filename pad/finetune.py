@@ -32,11 +32,14 @@ stamped across every sprite in the pack, each describing a sheet of 58 things
 while the pair points at one of them. Uncapped they are the gradient.
 """
 import json
+import math
 import re
 
 import numpy as np
 
 from . import util
+from pathlib import Path
+
 from .db import STORE
 
 # Beat this fraction of 32 random images, or the pair is not supervision.
@@ -796,6 +799,303 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
 
         model = model.unload()
         model = PeftModel.from_pretrained(model, str(CKPT / f"img{best[0]}"))
+    model.merge_and_unload().save_pretrained(out)
+    proc.save_pretrained(out)
+    tok.save_pretrained(out)
+    return out
+
+
+# --- the image tower on content ------------------------------------------------
+# Entry 101 ran out of heads: a linear head on stored SigLIP2 vectors reads the
+# chip deck at 0.847, an MLP at 0.854 [bound +0.018], and qwen3-vl itself at
+# 0.889 - so what is left is in the vector. This run moves the vector toward
+# content with the two kinds of label the corpus now has in bulk: captions
+# that describe the drawing (merged, qwen3-vl - not the titles the text run
+# had) and qwen3-vl's P(yes) over 2,000 nouns on 50k images.
+CONTENT_ADAPTER = STORE / "emb_pixel_content"
+CAPTIONERS = ("merged", "qwen3-vl")
+CARD = "content:card"      # probes/content_chips.py's deck marker
+NOUN_VAL = 2000
+
+
+def content_rows(db, noun_ids):
+    """(noun rows, caption rows, held rows).
+
+    noun rows [(id, path, text, k)] - k indexes the label matrix; caption rows
+    [(id, path, text, -1)]; held [(id, path, text, k)] - the last 10% of the
+    md5-ordered label rows, which is content_distill's early-stopping slice, so
+    neither the tower nor the head refit on its vectors has trained on them.
+
+    The deck's cards are out, and so is every member of their copy/variant
+    families: a recolour of a card is the card (entry 91's leak).
+    """
+    ids = [int(i) for i in noun_ids]
+    cut = len(ids) * 9 // 10
+    skip = {r[0] for r in db.execute(HELD_OUT)}
+    skip |= {r[0] for r in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
+    skip |= {r[0] for r in db.execute(
+        "SELECT m2.image_id FROM image_facts f"
+        " JOIN membership m1 ON m1.image_id = f.image_id"
+        " JOIN groups g ON g.id = m1.group_id AND g.kind IN ('copy', 'variant')"
+        " JOIN membership m2 ON m2.group_id = m1.group_id WHERE f.attr = ?", (CARD,))}
+    # one caption per image, drawn at random between the captioners: two rows
+    # of one image in a batch would each be the other's false negative
+    rng = np.random.default_rng(0)
+    cap = {}
+    for i, path, text in db.execute(
+            "SELECT c.image_id, i.clean_path, c.text FROM captions c JOIN images i ON i.id = c.image_id"
+            " WHERE c.model = ANY(?) AND i.state = 'live' AND i.clean_path IS NOT NULL"
+            " AND c.text <> ''", (list(CAPTIONERS),)):
+        if i not in skip and (i not in cap or rng.random() < 0.5):
+            cap[i] = (path, text)
+    pos = {i: k for k, i in enumerate(ids)}
+    noun = [(i, *cap[i], pos[i]) for i in ids[:cut] if i in cap]
+    held = [(i, *cap[i], pos[i]) for i in ids[cut:] if i in cap][:NOUN_VAL]
+    taken = set(ids)
+    caps = [(i, p, t, -1) for i, (p, t) in cap.items() if i not in taken]
+    return noun, caps, held
+
+
+def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
+                  drift=4.0, noun_w=None, val_every=VAL_EVERY, patience=4, limit=None,
+                  noun_text=None):
+    """LoRA on the image tower, on captions and noun P(yes). Yields progress.
+
+    Half of each batch is a labelled row (caption + 2,000 P(yes)), half a
+    caption-only row. Three terms:
+
+    * SigLIP's sigmoid image-text loss against `emb_pixel`'s text tower,
+      frozen - its texts are encoded once, so the step is image-only. The
+      text tower is the finished half (capAUC 0.9926, § 14ax).
+    * BCE of a linear noun head against P(yes), summed over the vocabulary
+      and weighted to equal the caption loss on the first batch. The head is
+      warm-started on the stored vectors, or its first hundred steps would
+      push the tower with a random head's gradient.
+    * § 14bi's leash to the stored vector, at its drift=4 (0.010 of tag AUC
+      where drift=1 cost 0.039).
+    * With `noun_text` (the label file's vocabulary, in column order): the
+      same P(yes) through the frozen text tower - SigLIP's own sigmoid of
+      scale*cos(image, text(noun)) + bias, also weighted to the caption loss
+      on the first batch. The head above learns nouns in its own coordinates,
+      which the text tower never sees: run 1 bought -3% held noun BCE and paid
+      tag AUC 0.9252 -> 0.9166 for it. This puts the nouns where text search
+      reads them. Writes emb_pixel_content2, so both runs face the gate.
+
+    Selection is held-out noun BCE - the label the gate's head is fit on -
+    with tag AUC as a floor; never the chip deck, which is the gate.
+    """
+    import torch
+    import torch.nn.functional as F
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from transformers import AutoModel, AutoProcessor, AutoTokenizer
+
+    from .caption import prepare
+    from .embed import IMAGE_MODEL
+    from .suspects import vectors
+    from .util import tmap
+
+    z = np.load(nouns)
+    S, X0 = z["S"], z["X"]
+    noun, caps, held = content_rows(db, z["ids"])
+    steps = limit or steps
+    bn = batch // 2
+    noun = noun[:steps * bn] if limit else noun
+    rng = np.random.default_rng(0)
+    caps = [caps[i] for i in rng.permutation(len(caps))[:steps * (batch - bn)]]
+    print(f"  {len(noun):,} labelled rows, {len(caps):,} caption rows drawn, {len(held):,} held",
+          flush=True)
+    out = CONTENT_ADAPTER.with_name(CONTENT_ADAPTER.name + ("2" if noun_text else "")
+                                    + ("-smoke" if limit else ""))
+    base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
+    dev = util.device()
+    dtype = torch.bfloat16 if dev == "cuda" else torch.float32
+    model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
+    proc = AutoProcessor.from_pretrained(base)
+    tok = AutoTokenizer.from_pretrained(base)
+    scale, bias = model.logit_scale.exp().item(), model.logit_bias.item()
+
+    def pooled(x):
+        return x if torch.is_tensor(x) else x.pooler_output
+
+    rows = noun + caps
+    # held too: noun_bce feeds them through the same prep, which looks every
+    # text up - and the first GPU run died on that KeyError at step 0
+    texts = sorted({t for _, _, t, _ in rows + held})
+    tix = {t: j for j, t in enumerate(texts)}
+    T = []
+    model.eval()
+    with torch.no_grad():
+        for s in range(0, len(texts), 256):
+            b = tok(texts[s:s + 256], padding="max_length", max_length=64,
+                    truncation=True, return_tensors="pt")
+            T.append(F.normalize(pooled(model.get_text_features(
+                input_ids=b["input_ids"].to(dev))).float(), dim=-1).half().cpu())
+            if s % 25600 == 0:
+                print(f"  texts {s:,}/{len(texts):,}", flush=True)
+    T = torch.cat(T)
+    NT = None
+    if noun_text:
+        V = json.loads(Path(noun_text).read_text())["wide"]
+        assert len(V) == S.shape[1], f"{len(V)} nouns for {S.shape[1]} label columns"
+        with torch.no_grad():
+            b = tok(V, padding="max_length", max_length=64, truncation=True, return_tensors="pt")
+            NT = F.normalize(pooled(model.get_text_features(
+                input_ids=b["input_ids"].to(dev))).float(), dim=-1)
+        text_w = None
+        # Its own scale and bias, trained, as SigLIP trains them: with the
+        # model's pair fixed the smoke run's term started at 75.9 against the
+        # head's 8.6, and a mismatch two numbers can absorb would otherwise be
+        # paid for by bending every image vector
+        tsb = torch.nn.Parameter(torch.tensor([math.log(scale), bias], device=dev))
+    anchor = vectors(db, [i for i, *_ in rows]) if drift else {}
+    print(f"  drift anchor: {len(anchor):,} of {len(rows):,}", flush=True)
+
+    # Standardised input and a bias at each noun's base rate, as
+    # content_distill fits it: on unit vectors (entries ~0.03) from a zero
+    # bias, ten epochs left the smoke run's head at BCE 0.63 - chance.
+    ks = np.array([k for *_, k in noun])
+    Xw, Sw = torch.from_numpy(X0[ks]).to(dev), torch.from_numpy(S[ks]).to(dev)
+    Xw = F.normalize(Xw, dim=-1)
+    mu, sd = Xw.mean(0), Xw.std(0) + 1e-6
+    lin = torch.nn.Linear(X0.shape[1], S.shape[1]).to(dev)
+    with torch.no_grad():
+        lin.bias.copy_(torch.logit(Sw.mean(0).clamp(1e-4, 1 - 1e-4)))
+
+    def head(e):
+        return lin((e - mu) / sd)
+
+    hopt = torch.optim.AdamW(lin.parameters(), lr=1e-3, weight_decay=1e-2)
+    for ep in range(30):
+        for b in torch.randperm(len(Xw), device=dev).split(1024):
+            loss = F.binary_cross_entropy_with_logits(head(Xw[b]), Sw[b])
+            hopt.zero_grad()
+            loss.backward()
+            hopt.step()
+    print(f"  noun head warm-started on stored vectors, BCE {loss.item():.4f}", flush=True)
+    if NT is not None:
+        topt = torch.optim.Adam([tsb], lr=1e-2)
+        for ep in range(30):
+            for b in torch.randperm(len(Xw), device=dev).split(1024):
+                loss = F.binary_cross_entropy_with_logits(
+                    tsb[0].exp() * Xw[b] @ NT.T + tsb[1], Sw[b], reduction="sum") / len(b)
+                topt.zero_grad()
+                loss.backward()
+                topt.step()
+        print(f"  noun-text scale {tsb[0].exp().item():.1f} bias {tsb[1].item():.2f}"
+              f" warm-started, loss {loss.item():.3f}", flush=True)
+    del Xw, Sw
+
+    model = get_peft_model(model, LoraConfig(
+        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
+        target_modules=r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    opt, sched, steps = _trainable(model, lr, steps)
+    if NT is not None:
+        hopt.add_param_group({"params": [tsb], "weight_decay": 0.0})
+
+    def feats(px):
+        f = pooled(model.get_image_features(pixel_values=px["pixel_values"].to(dev, dtype)))
+        return F.normalize(f.float(), dim=-1)
+
+    def prep(chunk):
+        got = [(i, tix[t], k, im) for i, p, t, k in chunk if (im := prepare(p)) is not None]
+        if len(got) < 2:
+            return None
+        return ([g[0] for g in got], [g[1] for g in got], np.array([g[2] for g in got]),
+                proc(images=[g[3] for g in got], return_tensors="pt"))
+
+    def batches():
+        order, s = [], 0
+        for step in range(steps):
+            if s + bn > len(order):
+                order, s = list(np.random.default_rng(step).permutation(len(noun))), 0
+            yield ([noun[j] for j in order[s:s + bn]]
+                   + caps[step * (batch - bn):(step + 1) * (batch - bn)])
+            s += bn
+
+    hS = torch.from_numpy(S[[k for *_, k in held]]).to(dev)
+
+    def noun_bce():
+        """Mean per-entry BCE on the held rows: content_distill's val BCE scale."""
+        model.eval()
+        Z = []
+        with torch.no_grad():
+            for got in tmap(prep, (held[s:s + 32] for s in range(0, len(held), 32)), workers):
+                if got is not None:
+                    Z.append((got[2], head(feats(got[3]))))
+        model.train()
+        pos = {k: j for j, (*_, k) in enumerate(held)}
+        idx = torch.tensor([pos[k] for ks, _ in Z for k in ks], device=dev)
+        return F.binary_cross_entropy_with_logits(torch.cat([z for _, z in Z]), hS[idx]).item()
+
+    val = valset(db) if val_every else None
+    best, bad, done = None, 0, 0
+    ck = "content2-" if noun_text else "content"   # run 1's checkpoints stay readable
+    if val:
+        cap0, tag0 = validate(model, proc, tok, val)
+        yield 0, steps, float("nan"), (cap0, tag0, noun_bce())
+    CKPT.mkdir(parents=True, exist_ok=True)
+    for got in tmap(prep, batches(), workers):
+        if got is None:
+            continue
+        ids, ti, ks, px = got
+        e = feats(px)
+        n = len(e)
+        logits = scale * e @ T[ti].to(dev).float().T + bias
+        cap = -F.logsigmoid((2 * torch.eye(n, device=dev) - 1) * logits).sum() / n
+        lab = ks >= 0
+        nl = (F.binary_cross_entropy_with_logits(
+            head(e[torch.from_numpy(lab).to(dev)]), torch.from_numpy(S[ks[lab]]).to(dev),
+            reduction="sum") / max(lab.sum(), 1)) if lab.any() else e.new_zeros(())
+        # equal weight on the first batch unless told otherwise: summed over
+        # 2,000 nouns the BCE is ~20x a caption row's loss, and a fixed
+        # weight guessed before seeing either would just pick the winner
+        if noun_w is None and lab.any():
+            noun_w = cap.item() / max(nl.item(), 1e-6)
+            print(f"  noun weight {noun_w:.4f} (caption {cap.item():.3f} / noun {nl.item():.3f})",
+                  flush=True)
+        loss = cap + (noun_w or 0.0) * nl
+        tl = e.new_zeros(())
+        if NT is not None and lab.any():
+            tl = F.binary_cross_entropy_with_logits(
+                tsb[0].exp() * e[torch.from_numpy(lab).to(dev)] @ NT.T + tsb[1],
+                torch.from_numpy(S[ks[lab]]).to(dev), reduction="sum") / lab.sum()
+            if text_w is None:
+                text_w = cap.item() / max(tl.item(), 1e-6)
+                print(f"  noun-text weight {text_w:.4f} (noun-text {tl.item():.3f})", flush=True)
+            loss = loss + text_w * tl
+        keep = [j for j, i in enumerate(ids) if i in anchor]
+        lv = e.new_zeros(())
+        if drift and keep:
+            bv = F.normalize(torch.tensor(np.array([anchor[ids[j]] for j in keep]), device=dev), dim=-1)
+            lv = (1 - (e[keep] * bv).sum(-1)).mean()
+            loss = loss + drift * lv
+        loss.backward()
+        opt.step()
+        hopt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        hopt.zero_grad(set_to_none=True)
+        done += 1
+        metrics = None
+        if val_every and done % val_every == 0:
+            c, t = validate(model, proc, tok, val)
+            metrics = (c, t, noun_bce())
+            model.save_pretrained(str(CKPT / f"{ck}{done}"))
+            torch.save(lin.state_dict(), CKPT / f"{ck}{done}" / "head.pt")
+            (CKPT / f"{ck}{done}" / "metric.json").write_text(json.dumps(
+                {"step": done, "cap_auc": c, "tag_auc": t, "noun_bce": metrics[2]}))
+            # tag AUC is a floor against the step-0 tower, not the best one:
+            # the floor is "still knows what a sprite is", which is absolute
+            if metrics[2] < (best[1] if best else 1e9) and t >= tag0 - 0.01:
+                best, bad = (done, metrics[2]), 0
+            elif (bad := bad + 1) >= patience:
+                yield done, steps, loss.item(), metrics
+                break
+        yield done, steps, (cap.item(), nl.item(), lv.item(), tl.item()), metrics
+
+    if best and best[0] != done:
+        model = model.unload()
+        model = PeftModel.from_pretrained(model, str(CKPT / f"{ck}{best[0]}"))
     model.merge_and_unload().save_pretrained(out)
     proc.save_pretrained(out)
     tok.save_pretrained(out)

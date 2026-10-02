@@ -236,3 +236,13 @@ And any random 13% of the vector already scores 0.82-0.83. Content is spread
 redundantly across all 1152 dimensions, so neither more dimensions nor more
 capacity over them closes the gap. That leaves the vector itself: a different
 or fine-tuned image encoder, scored against the 0.889 ceiling.
+
+**Ninth read: the vector itself** (2026-10-02, § 14fv). This was a LoRA on
+SigLIP2's image tower trained on captions plus the 2,000-noun P(yes), leashed
+to the stored vectors. Fresh heads on the tuned tower score +0.004 [-0.002,
++0.010] MLP and +0.002 [-0.005, +0.009] linear. That is under a third of the
+0.035 left to the teacher, and variant retrieval loses 0.048 mAP. Run 2
+sends the nouns through the frozen text tower too. It is training, and its
+gate is the same command, `content_distill.py tower pixel_content2`. If it is
+also flat, stop. Realigning the text tower instead adds nothing to the image
+vector, so this gate cannot see it.

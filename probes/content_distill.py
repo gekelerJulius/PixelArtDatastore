@@ -21,6 +21,8 @@ them instead. Two arms, same rows, same fit:
     ./run-all.sh
     taskset -c 0-7 env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py fit
     ./gpu-job.sh content-mlp env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py mlp     # or: ablate [arm,arm]
+    ./gpu-job.sh content-ft .venv/bin/python -m pad finetune --content scratchpad/content_distill-data.npz
+    ./gpu-job.sh content-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py tower pixel_content
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
 """
@@ -221,7 +223,7 @@ def mlp(db, arms=None):
     is {name: (transform of the raw vectors, (depth, width, dropout))}."""
     import torch
     from pad import suspects
-    _, X, _, S = labels(db)
+    lids, X, _, S = labels(db)
     out = MLP if arms is None else ABL
     arms = arms or {f"d{g[0]}" + (f"w{g[1]}" if g[0] else ""): (None, g) for g in GRID}
     cut = len(X) * 9 // 10
@@ -233,7 +235,10 @@ def mlp(db, arms=None):
     col = {w: j for j, w in enumerate(load_vocab(wide=True))}
     Z, val = {}, {}
     for a, (f, (depth, width, drop)) in arms.items():
-        Xa, Da = (X, D) if f is None else (f(X), f(D))
+        if isinstance(f, dict):     # another tower's vectors, by image id
+            Xa, Da = np.stack([f[i] for i in lids]), np.stack([f[i] for i in have])
+        else:
+            Xa, Da = (X, D) if f is None else (f(X), f(D))
         mu, sd = Xa.mean(0), Xa.std(0) + 1e-6
         Xs = ((Xa - mu) / sd).astype(np.float32)
         print(f"  {a} dropout {drop}", flush=True)
@@ -283,6 +288,38 @@ def ablate(db, only=None):
     mlp(db, {f"{h}/{t}": (f, g) for h, g in heads.items() for t, f in tf.items()})
 
 
+def tower(db, name):
+    """The fine-tune's gate (pad finetune --content): the same lin and mlp heads
+    on the 50k rows and the deck re-embedded by `name`'s tower, paired against
+    the stored vectors. Nothing here is picked on the deck. An image the tower
+    cannot decode keeps its stored vector, and the count is printed."""
+    from pad import embed
+    from pad import suspects
+    lids, X, _, _ = labels(db)
+    cards = [r[0] for r in judged(db)]
+    ids = list(dict.fromkeys(map(int, [*lids, *cards])))  # lids are numpy int64; psycopg refuses a mixed list
+    key = SCRATCH / f"content_distill-tower-{name}.npz"
+    if key.exists():
+        z = np.load(key)
+        got = dict(zip(z["ids"].tolist(), z["V"]))
+    else:
+        path = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images WHERE id = ANY(?)",
+                               (ids,)).fetchall())
+        by, got, t0 = {p: i for i, p in path.items()}, {}, time.time()
+        for chunk, V in embed.image_batches([path[i] for i in ids if i in path], model_name=name):
+            got.update({by[p]: v for p, v in zip(chunk, V)})
+            if len(got) % 4096 < len(chunk):
+                print(f"  embedded {len(got):,}/{len(ids):,} ({len(got) / (time.time() - t0):.0f} img/s)",
+                      flush=True)
+        np.savez(key, ids=np.array(list(got)), V=np.stack(list(got.values())))
+    stored = dict(zip(lids, X)) | suspects.vectors(db, cards)
+    miss = [i for i in ids if i not in got]
+    print(f"  {len(miss)} of {len(ids):,} kept their stored vector", flush=True)
+    got |= {i: stored[i] for i in miss if i in stored}
+    mlp(db, {"lin/full": (None, (0, 0, 0.0)), "mlp/full": (None, (1, 4096, 0.5)),
+             "lin/tuned": (got, (0, 0, 0.0)), "mlp/tuned": (got, (1, 4096, 0.5))})
+
+
 def verify(db):
     """The teacher at score time: the P(yes) head ranks all of V per image and
     only its top k get qwen3-vl's P(yes) added, simulated from the yes/no
@@ -318,4 +355,5 @@ def verify(db):
 
 
 if __name__ == "__main__":
-    {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
+    {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate,
+     "tower": tower}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])

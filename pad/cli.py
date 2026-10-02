@@ -652,6 +652,15 @@ def add_finetune(p):
                         " cost fine grain 0.6247 -> 0.6110")
     p.add_argument("--val-every", type=int, default=250,
                    help="steps between held-out validations; 0 disables")
+    p.add_argument("--content", metavar="NPZ", default=None,
+                   help="adapt the image tower on captions + noun P(yes) from"
+                        " this label file (probes/content_distill.py labels)."
+                        " Writes emb_pixel_content")
+    p.add_argument("--steps", type=int, default=2700,
+                   help="--content only: ~4s each, so 2700 is the 3h gate")
+    p.add_argument("--noun-text", metavar="VOCAB_JSON", default=None,
+                   help="--content only: also train P(yes) through the frozen text"
+                        " tower (probes/content_vocab.json). Writes emb_pixel_content2")
 
 
 def cmd_finetune(db, args):
@@ -666,6 +675,22 @@ def cmd_finetune(db, args):
         pairs = finetune.dataset(db)
         print(f"  {len(pairs)} pairs survive rank>={finetune.RANK_MIN}"
               f" and the cap of {finetune.TEXT_CAP}")
+        return
+    if args.content:
+        run = finetune.train_content(
+            db, args.content, args.steps, lr=args.lr if args.lr != 1e-4 else 2e-5,
+            drift=4.0 if args.drift is None else args.drift,
+            val_every=args.val_every, limit=args.limit or None, noun_text=args.noun_text)
+        for done, total, loss, metrics in run:
+            if metrics:
+                print(f"  step {done}/{total}  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}"
+                      f"  held noun BCE {metrics[2]:.5f}", flush=True)
+            elif done % 20 == 0 or args.limit:
+                print(f"  step {done}/{total}  caption {loss[0]:.3f}  noun {loss[1]:.3f}"
+                      f"  drift {loss[2]:.5f}  noun-text {loss[3]:.3f}", flush=True)
+        name = "pixel_content" + ("2" if args.noun_text else "")
+        print(f"  merged model written to emb_{name}{'-smoke' if args.limit else ''}"
+              f"\n  now: probes/content_distill.py tower {name} - the chip-deck gate")
         return
     if args.image:
         pairs = finetune.families(db)
