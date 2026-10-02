@@ -21,6 +21,18 @@ from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_
 
 SEM = 2000
 
+# the checkboxes behind "More filters", each with the one line that says what
+# it does: the bar used to hold six of them labelled "has facets" and "was
+# cleaned", explained only in a hover a phone never shows.
+MORE = {
+    "done": ("Fully processed", "every pipeline stage has run on it"),
+    "style": ("Described", "style, colour and object facets are filled in"),
+    "clean": ("Repaired", "the pipeline rewrote the file - restored its pixel grid or cut JPEG noise"),
+    "onebit": ("1-bit dithered", "only black and white, shaded with dither patterns"),
+    "rejectlike": ("Looks like a reject", "close to images someone already rejected, closest first"),
+    "ungrounded": ("Caption mismatch", "no caption describes the picture well, worst first"),
+}
+
 
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
@@ -67,7 +79,9 @@ def search(args):
                      f" WHERE cos >= {GATE})")
     term = (args.get("q") or [""])[0].strip()
     rank = None
-    if term and args.get("sem"):
+    # by meaning unless asked for text: a typed noun is a question about the
+    # picture, and the text match is what found "robot" in 153,571 captions.
+    if term and (args.get("match") or [""])[0] != "text":
         # the substring match below finds "robot" in 153,571 captions that
         # mention one in passing; this ranks the image vectors against the
         # phrase (`embed.search`, pixel_nouns' text tower). The nearest SEM
@@ -112,7 +126,9 @@ def search(args):
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
-    order = (rank if rank else
+    # relevance only while no other order was picked: the 2,000 nearest
+    # sorted by colours is a question too.
+    order = (rank if rank and not sort else
              "(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
              if ungrounded else
              "(SELECT conf FROM image_facts p WHERE p.image_id = images.id"
@@ -125,6 +141,7 @@ def search(args):
 
 def index(args):
     rows, n, page, term = search(args)
+    sort = (args.get("sort") or [""])[0]
     cells = "".join(
         f'<div class="cell"><a href="/i/{r["id"]}" target="_blank">'
         f'<img loading="lazy" src="/t/{r["id"]}"><div class="ov">'
@@ -132,43 +149,52 @@ def index(args):
         f'{r["height"]} {r["n_colors"]}c</span></div></div></a>'
         f'{rej_button(r["id"])}</div>'
         for r in rows)
-    more = (page + 1) * PAGE < n
+    more_pages = (page + 1) * PAGE < n
 
-    # active scoped filters ride along as hidden inputs, or the free-text box
-    # would drop them on submit; the chip's link is how you take one off again
-    def chip(k, label):
+    sem = bool(term) and (args.get("match") or [""])[0] != "text"
+    # every active filter is a chip that takes itself off; the hidden inputs
+    # carry the SCOPES ones, which have no control in the bar to keep them
+    def off(k):
         rest = urllib.parse.urlencode({a: v[0] for a, v in args.items()
                                        if a not in (k, "p")})
-        return (f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
-                f'<a class="chip" href="/images?{rest}">{label}: {e(args[k][0])}'
-                " &times;</a>")
+        return f"/images?{rest}"
 
-    chips = "".join(chip(k, lab) for k, (lab, _) in SCOPES.items() if args.get(k))
-    bar = f"""<form class="filters">
-<input type="search" name="q" value="{e(term)}"
-       placeholder="search captions, titles, objects">{chips}
-{check("sem", "by meaning", args,
-       "rank the pictures against the phrase rather than matching its text")}
+    on = [(k, f"{lab}: {args[k][0]}") for k, (lab, _) in SCOPES.items() if args.get(k)]
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
+                     for k, _ in on)
+    if args.get("src"):
+        on.append(("src", f"source: {args['src'][0]}"))
+    on += [(k, lab) for k, (lab, _) in MORE.items() if args.get(k)]
+    chips = "".join(f'<a class="chip" href="{off(k)}" title="remove this filter">'
+                    f"{e(lab)} &times;</a>" for k, lab in on)
+    more = "".join(f'<label class="opt"><input type="checkbox" name="{k}" value="1"'
+                   f'{" checked" if args.get(k) else ""}><span><b>{e(lab)}</b>'
+                   f'<small>{e(why)}</small></span></label>'
+                   for k, (lab, why) in MORE.items())
+    n_more = sum(bool(args.get(k)) for k in MORE)
+    match = (args.get("match") or [""])[0]
+    radio = "".join(f'<label><input type="radio" name="match" value="{v}"'
+                    f'{" checked" if match == v else ""}>{lab}</label>'
+                    for v, lab in (("", "the picture"), ("text", "caption &amp; title text")))
+    sorts = [("", "best match" if sem else "newest first")] + SORT_LABELS[1:]
+    what = "best matches" if sem else "images"
+    bar = f"""<form class="filters search">
+<div class="qrow"><input type="search" name="q" value="{e(term)}" autofocus
+  placeholder="Describe what you want - a knight with a sword, a cat girl, a forest at night"
+  aria-label="search"><button class="btn primary">Search</button></div>
+<div class="seg match" role="radiogroup" aria-label="search in"><span class="sub">search</span>{radio}</div>
+{sel("sort", sorts, sort, "order")}
 {sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
-{sel("sort", SORT_LABELS, (args.get("sort") or [""])[0], "order")}
-{check("style", "has facets", args, "attrs has run on it")}
-{check("clean", "was cleaned", args, "the pipeline rewrote the file")}
-{check("rejectlike", "like a reject", args,
-       "closest first to something a person already rejected")}
-<a class="chip" href="/label?q=rejectlike"
-   title="one at a time: keep or reject, with the reject it resembles beside it"
-   >walk it as a deck &rsaquo;</a>
-{check("onebit", "1-bit dithered", args,
-       "black and white only, shaded with dithering (probes/onebit.py)")}
-{check("done", "fully processed", args,
-       "every pipeline stage done, except the sampled joycaption pass")}
-<button class="btn">apply</button>
-{clear_btn("/images", args)}
-<span class="sp"></span>
-<span class="count">{n:,}</span> <span class="sub">images</span>
-{pagerbar("/images", args, page, more)}</form>"""
+<details class="more"{" open" if n_more else ""}><summary>More filters{f" ({n_more})" if n_more else ""}</summary>
+<div class="opts">{more}</div>
+<p class="sub">Reviewing look-alikes one at a time is quicker as a deck:
+<a href="/label?q=rejectlike">walk the look-alikes &rsaquo;</a></p></details>
+{hidden}
+<div class="status"><span><span class="count">{n:,}</span> <span class="sub">{what}</span></span>
+{chips}{clear_btn("/images", args)}<span class="sp"></span>
+{pagerbar("/images", args, page, more_pages)}</div></form>"""
     body = (f'<div class="grid">{cells}</div>' if cells else
-            empty("Nothing matches these filters."))
+            empty("Nothing matches. Remove a filter, or search the caption text instead."))
     return shell("pad browse", "/images", bar + body, args)
 
 

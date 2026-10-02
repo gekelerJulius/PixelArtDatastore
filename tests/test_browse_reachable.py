@@ -30,11 +30,7 @@ GLOBAL = {
 }
 
 # The exceptions, each with the reason it is not a missing control.
-REACHED_ELSEWHERE = {
-    # kept alive because cli.py's help and docs/measured/README.md print it; the
-    # `order` select asks the same question as "worst grounded".
-    ("search", "ungrounded"),
-}
+REACHED_ELSEWHERE = set()
 
 NAME_RE = re.compile(r'name="([a-z_]+)"')
 LINK_RE = re.compile(r"/(\w*)\?(\w+)=")
@@ -114,10 +110,21 @@ def _read(name, funcs, dicts, seen=()):
     return out
 
 
-def _declared(fn):
+def _declared(fn, dicts):
     """Parameters this function renders a control for."""
     out = set()
     for n in ast.walk(fn):
+        # a control per key of a module-level dict: a comprehension over
+        # `MORE.items()` whose element writes `name="`. Only that element, so
+        # the SCOPES chips (links, no input) do not count as SCOPES controls.
+        if isinstance(n, (ast.GeneratorExp, ast.ListComp)):
+            g = n.generators[0].iter
+            writes = any(isinstance(c, ast.Constant) and isinstance(c.value, str)
+                         and 'name="' in c.value for c in ast.walk(n.elt))
+            if (writes and isinstance(g, ast.Call) and isinstance(g.func, ast.Attribute)
+                    and g.func.attr == "items" and isinstance(g.func.value, ast.Name)
+                    and g.func.value.id in dicts):
+                out |= dicts[g.func.value.id]
         # sel("src", ...) / check("clean", ...): the first argument is the name
         if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                 and n.func.id in ("sel", "check") and n.args
@@ -128,17 +135,17 @@ def _declared(fn):
     return out
 
 
-def _reachable(name, funcs, seen=()):
+def _reachable(name, funcs, dicts, seen=()):
     """A view's controls, plus those of any `args`-taking helper it calls.
 
     `index()` renders the bar for the parameters `search()` reads, so the two
     are one view as far as this rule is concerned.
     """
-    out = _declared(funcs[name])
+    out = _declared(funcs[name], dicts)
     for n in ast.walk(funcs[name]):
         if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                 and n.func.id in funcs and n.func.id not in seen):
-            out |= _reachable(n.func.id, funcs, (*seen, name))
+            out |= _reachable(n.func.id, funcs, dicts, (*seen, name))
     return out
 
 
@@ -154,7 +161,7 @@ def test_every_param_has_a_control():
     missing = sorted(
         (name, p)
         for name in funcs if name not in callees
-        for p in (_read(name, funcs, dicts) - GLOBAL - _reachable(name, funcs)
+        for p in (_read(name, funcs, dicts) - GLOBAL - _reachable(name, funcs, dicts)
                   - links.get(name, set()) - exempt))
     assert not missing, (
         "query parameters with no way to reach them from the UI: "

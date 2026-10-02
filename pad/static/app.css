@@ -188,6 +188,43 @@ button.icon, a.icon, .btn {
   .filters .sp { flex-basis: 100%; }
 }
 .count { font-weight: 700; }
+
+/* /images: one wide question, then the two choices everyone makes, then the
+   rarely-used filters folded away with a line each saying what they do. */
+.search .qrow { display: flex; gap: 8px; flex: 1 1 100%; }
+.search .qrow input[type="search"] { font-size: 1.05rem; padding: .7rem .9rem; }
+.btn.primary { background: var(--accent); color: var(--accent-ink);
+               border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { background: var(--accent-soft); color: var(--accent-ink); }
+/* radios drawn as a segmented control: the choice is visible without a click */
+.search .match { align-items: stretch; }
+.search .match .sub { padding: 9px 10px; font-size: .78rem; text-transform: uppercase;
+                      letter-spacing: .04em; background: var(--panel); }
+.search .match label { margin: 0; padding: 8px 14px; cursor: pointer; color: var(--dim);
+                       background: var(--panel2); border-left: 1px solid var(--line); }
+.search .match input { position: absolute; opacity: 0; pointer-events: none; }
+.search .match label:has(:checked) { background: var(--accent); color: var(--accent-ink);
+                                     font-weight: 600; }
+.search .match label:has(:focus-visible) { outline: 2px solid var(--accent-soft); }
+.search .more { flex: 1 1 100%; margin: 0; }
+.search .more > summary { font-size: .9rem; cursor: pointer; width: max-content; }
+.search .opts { display: grid; gap: 6px 18px; margin: 10px 0 6px;
+                grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
+.search label.opt { display: flex; width: 100%; align-items: flex-start; white-space: normal; gap: 8px;
+                    padding: 8px 10px; border-radius: 6px; background: var(--panel2);
+                    border: 1px solid var(--line); cursor: pointer; }
+.search label.opt:has(:checked) { border-color: var(--accent); }
+.search label.opt input { margin-top: 3px; }
+.search label.opt b { display: block; color: var(--fg); font-weight: 600; }
+.search label.opt small { display: block; color: var(--dim); line-height: 1.3; }
+.search .more p { margin: 4px 0 0; font-size: .85rem; }
+.search .status { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+                  flex: 1 1 100%; padding-top: 8px; border-top: 1px solid var(--line); }
+.search .status .chip { padding: 4px 11px; font-size: .82rem; }
+@media (max-width: 600px) {
+  .search .match { flex: 1 1 100%; }
+  .search .match label { flex: 1; text-align: center; }
+}
 .pager { display: inline-flex; gap: 4px; align-items: center; }
 .pager .btn[aria-disabled="true"] { opacity: .35; pointer-events: none; }
 

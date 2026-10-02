@@ -494,7 +494,9 @@ SORTS = {"": "id DESC", "old": "id ASC", "big": "width * height DESC",
          "small": "width * height ASC", "colours": "n_colors DESC"}
 SORT_LABELS = [("", "newest first"), ("old", "oldest first"),
                ("big", "largest canvas"), ("small", "smallest canvas"),
-               ("colours", "most colours"), ("grounded", "worst grounded")]
+               ("colours", "most colours")]
+# `sort=grounded` still works for the urls cli.py and docs print; the bar asks
+# it as "Caption mismatch" under More filters, since it filters as well as sorts.
 
 
 def sel(name, options, current, label=None):
