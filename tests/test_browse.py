@@ -90,7 +90,7 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     assert ids({"obj": ["robot"]}) == {1}
     assert ids({"tag": ["robot"]}) == {2}
     assert ids({"author": ["s/pixelrobot"]}) == {2, 3}
-    assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author
+    assert ids({"q": ["robot"], "match": ["text"]}) == {1, 3}   # objects + title, not the author
 
 
 def test_static_serves_only_the_named_files():
