@@ -161,7 +161,7 @@ def deal(sample=20_000):
     print(f"{len(order)} cards -> {browse_label.WORKLIST}; /label?q=attrs&focus=dither")
 
 
-def tally():
+def tally(deck=DECK):
     """Score every policy on the owner's answers to the low-colour deck.
 
     Each card is weighted by its cell's population share over its labelled
@@ -171,7 +171,7 @@ def tally():
     the answer - what a filter on dither > 0 would let in."""
     import json
     from sklearn.metrics import roc_auc_score
-    d = json.loads(Path(DECK).read_text())
+    d = json.loads(Path(deck).read_text())
     cells, pop = {int(i): c for i, c in d["cells"].items()}, d["pop"]
     db = dbmod.connect()
     rows = db.execute("SELECT f.image_id, COALESCE(i.clean_path, i.path), f.value = 'dithered'"
@@ -203,5 +203,91 @@ def tally():
               f" {fp:.0%} of not")
 
 
+DECK2 = "scratchpad/dither_bands-deck.json"
+
+
+def bands(sample=20_000, per=20):
+    """A confirmation deck for the rule as written. A fresh md5 sample of
+    unlabelled <=4-colour stills, scored by `dither.of`, with `per` cards from
+    each band: score 0, then the four quartiles of the scores above 0. `pop`
+    keeps each band's share of the sample, so `tally2` can weight it back."""
+    import json
+    from pad import browse_label
+    db = dbmod.connect()
+    rows = db.execute("SELECT id, COALESCE(clean_path, path) FROM images"
+                      " WHERE state = 'live' AND n_frames = 1 AND true_colors BETWEEN 2 AND 4"
+                      " AND id NOT IN (SELECT image_id FROM image_facts"
+                      "                WHERE attr = 'dither' AND source = 'human')"
+                      " ORDER BY md5(id::text || 'bands') LIMIT ?", (sample,)).fetchall()
+    got = []
+    for k, (i, p) in enumerate(rows):   # serial: see deal()
+        try:
+            got.append((i, dither.score(p)))
+        except Exception:
+            pass
+        if k % 2000 == 0:
+            print(f"  {k:,}/{len(rows):,} read", flush=True)
+    pos = np.array([s for _, s in got if s > 0])
+    q = np.quantile(pos, [0.25, 0.5, 0.75])
+    band = lambda s: "zero" if s == 0 else f"q{int(np.searchsorted(q, s, side='right')) + 1}"
+    by = {}
+    for i, s in got:
+        by.setdefault(band(s), []).append(i)
+    names = ["zero", "q1", "q2", "q3", "q4"]
+    print(f"{len(got):,} scored; positive quartile cuts {np.round(q, 4).tolist()}; "
+          + ", ".join(f"{b} {len(by.get(b, [])):,}" for b in names))
+    deck = {i: b for b in names for i in by.get(b, [])[:per]}
+    Path(DECK2).write_text(json.dumps({"cells": {str(i): b for i, b in deck.items()},
+                                       "pop": {b: len(by.get(b, [])) for b in names},
+                                       "cuts": q.tolist()}))
+    order = sorted(deck, key=lambda i: (i * 2654435761) % 1000003)
+    with browse_label.WORKLIST.open("a") as f:
+        f.write(f"# probes/dither_ncol.py bands: {len(order)} dither confirmation cards\n")
+        f.writelines(f"{i}\tdither\n" for i in order)
+    print(f"{len(order)} cards -> {browse_label.WORKLIST}; /label?q=attrs&focus=dither")
+
+
+def _rescore(row):
+    i, p, old = row
+    try:
+        new = dither.score(p)
+    except Exception:
+        return i, old, old       # measure already decided what a bad file scores
+    return i, old, new
+
+
+def rescore(top=32, page=20_000):
+    """Re-measure `stats.dither` wherever the <=FEW rule can change it.
+
+    `true_colors` counts RGBA on the clean image and `dither.of` counts RGB
+    after a NEAREST shrink, and both of those can only remove colours, so
+    every row at <=FEW true colours changes rule. Above that, a sample found
+    6 of 8,000 rows at 6-256 colours that still read as <=4 (alpha-only
+    differences), at true_colors up to 30. Hence `top`. Ordered by colour
+    count so that the certain rows land first. Only rows whose score moved
+    are written, and a rerun repeats the work but changes nothing it already wrote."""
+    from pad.util import imap
+    db = dbmod.connect()
+    last, seen, moved = (0, 0), 0, 0
+    while True:
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path, i.path), s.dither, i.true_colors"
+            " FROM images i JOIN image_stats s ON s.image_id = i.id"
+            " WHERE i.state = 'live' AND i.true_colors <= ? AND s.dither >= 0"
+            " AND (i.true_colors, i.id) > (?, ?) ORDER BY i.true_colors, i.id LIMIT ?",
+            (top, *last, page)).fetchall()
+        if not rows:
+            break
+        last = (rows[-1][3], rows[-1][0])
+        out = [(n, i) for i, o, n in imap(_rescore, [r[:3] for r in rows], chunksize=64)
+               if abs(n - o) > 1e-9]
+        for k in range(0, len(out), 500):
+            db.executemany("UPDATE image_stats SET dither = ? WHERE image_id = ?", out[k:k + 500])
+            db.commit()
+        seen, moved = seen + len(rows), moved + len(out)
+        print(f"  {seen:,} read, {moved:,} moved; at {last[0]} colours, id {last[1]}", flush=True)
+
+
 if __name__ == "__main__":
-    {"deal": deal, "tally": tally}.get(sys.argv[1] if len(sys.argv) > 1 else "", main)()
+    {"deal": deal, "tally": tally, "rescore": rescore, "bands": bands,
+     "tally2": lambda: tally(DECK2)}.get(sys.argv[1] if len(sys.argv) > 1 else "", main)()
