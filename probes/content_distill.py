@@ -23,6 +23,7 @@ them instead. Two arms, same rows, same fit:
     ./gpu-job.sh content-mlp env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py mlp     # or: ablate [arm,arm]
     ./gpu-job.sh content-ft .venv/bin/python -m pad finetune --content scratchpad/content_distill-data.npz
     ./gpu-job.sh content-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py tower pixel_content
+    ./gpu-job.sh content-nouns env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py textnouns
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
 """
@@ -320,6 +321,55 @@ def tower(db, name):
              "lin/tuned": (got, (0, 0, 0.0)), "mlp/tuned": (got, (1, 4096, 0.5))})
 
 
+def textnouns(db, name="pixel_nouns"):
+    """Entry 110: the text tower tuned on P(yes) (finetune.train_nouns, trained
+    here first if its directory is missing), scored zero-shot on the deck
+    against siglip2's and `pixel`'s text towers, on the stored vectors. Split
+    by finetune.noun_split: `test` nouns were never a noun target, so they are
+    the open-vocabulary read; `train` nouns say how near zero-shot comes to the
+    vlm head that was fit on them (OUT), which is the in-vocabulary ceiling."""
+    from pad import embed, finetune, suspects
+    V = load_vocab(wide=True)
+    if not Path(embed.IMAGE_MODELS[name][0]).exists():
+        t0 = time.time()
+        for done, steps, loss, m in finetune.train_nouns(
+                db, SCRATCH / "content_distill-data.npz", "probes/content_vocab.json"):
+            if m:
+                print(f"  step {done}/{steps}  capAUC {m[0]:.4f}  tagAUC {m[1]:.4f}"
+                      f"  held BCE train-nouns {m[2]:.5f} select-nouns {m[3]:.5f}"
+                      f"  ({time.time() - t0:.0f}s)", flush=True)
+            elif done % 50 == 0:
+                print(f"  step {done}/{steps}  noun {loss[0]:.5f}  caption {loss[1]:.3f}", flush=True)
+        import torch
+        torch.cuda.empty_cache()
+    split = dict(zip(V, finetune.noun_split(V)))
+    rows = [r for r in judged(db) if r[1] in split]
+    vec = suspects.vectors(db, list({r[0] for r in rows}))
+    rows = [r for r in rows if r[0] in vec]
+    ids = list({r[0] for r in rows})
+    pos = {i: k for k, i in enumerate(ids)}
+    X = np.stack([vec[i] for i in ids])
+    Xn = X / np.linalg.norm(X, axis=1, keepdims=True)
+    col = {w: j for j, w in enumerate(V)}
+    prompts = [finetune.NOUN_TEMPLATE.format(w) for w in V]
+    Z = {t: Xn @ embed.query_text(prompts, t).T for t in ("siglip2", "pixel", name)}
+    h = np.load(OUT)
+    Z["head"] = X @ h["vlm_W"] + h["vlm_b"]
+    for sub, keep in (("all", {0, 1, 2}), ("test", {0}), ("train", {2})):
+        rs = [r for r in rows if split[r[1]] in keep]
+        res = {}
+        for a in Z:
+            sc = {(r[0], r[1]): float(Z[a][pos[r[0]], col[r[1]]]) for r in rs}
+            res[a] = pairs([(i, n, ok, (i, n)) for i, n, ok, _ in rs], lambda n, c, sc=sc: sc[c])
+        print(f"  {sub} nouns ({len({r[1] for r in rs})} on the deck):")
+        for a, (v, k, lo, hi, _) in res.items():
+            print(f"    {a:12s} same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
+        for a, b in ((name, "pixel"), (name, "siglip2"), (name, "head")):
+            d = res[a][4] - res[b][4]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"    {a} - {b}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+
 def verify(db):
     """The teacher at score time: the P(yes) head ranks all of V per image and
     only its top k get qwen3-vl's P(yes) added, simulated from the yes/no
@@ -356,4 +406,4 @@ def verify(db):
 
 if __name__ == "__main__":
     {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate,
-     "tower": tower}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
+     "tower": tower, "textnouns": textnouns}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])

@@ -248,3 +248,10 @@ also sent the nouns through the frozen text tower, and it is the same:
 VISReg arm is not run. Realigning the text tower instead adds nothing to the
 image vector, so this gate cannot see it. **The image-vector route is spent;
 the remaining gap is the teacher reading the image at score time.**
+
+**Tenth read: the text tower instead** (entry 110, § 14gf). With the image
+side frozen, the text tower tuned on P(yes) scores 0.854 zero-shot, the
+heads' level. On 415 nouns it never trained on it scores 0.804, against
+0.546 before tuning. The open-vocabulary half of this entry, the ~2k nouns
+and the typed ones, therefore needs no per-noun heads.
+

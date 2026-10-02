@@ -1100,3 +1100,174 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
     proc.save_pretrained(out)
     tok.save_pretrained(out)
     return out
+
+
+# --- the text tower on nouns (entry 110) ----------------------------------------
+# Two image-tower runs on the same labels were flat (§ 14fv), and a head on the
+# stored vector only scores the nouns it was fit on: zero-shot, the one scorer
+# that reaches a noun outside the vocabulary, reads the deck at 0.630 against
+# the heads' 0.855. This run moves the *text* side toward qwen3-vl's P(yes) and
+# leaves the image tower alone, so the 7.9M stored vectors stay valid - the
+# image side of every pair is a table read, and a step is text forwards only.
+NOUN_ADAPTER = STORE / "emb_pixel_nouns"
+# content_heads' zero-shot prompt, so the gate's scorer is the one trained
+NOUN_TEMPLATE = "pixel art of a {}"
+
+
+def noun_split(V):
+    """0 = test (never a noun target; the deck's open-vocabulary half), 1 =
+    selection, 2 = train - by md5 of the noun, so the split survives a
+    re-ordered vocabulary."""
+    import hashlib
+    d = [hashlib.md5(w.encode()).digest()[0] % 10 for w in V]
+    return np.array([0 if x < 2 else 1 if x == 2 else 2 for x in d])
+
+
+def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=16,
+                val_every=VAL_EVERY, patience=4, limit=None):
+    """LoRA on the text tower, on noun P(yes) and captions. Yields progress.
+
+    * BCE of sigmoid(s*cos(stored image, text(template(noun))) + b) against
+      P(yes), on rb train rows x nb train nouns a step; s and b trained, as in
+      train_content's noun-text term.
+    * SigLIP's sigmoid caption loss on cb caption rows against their stored
+      vectors - the leash that keeps the tower a text encoder and not a
+      2,000-word lookup table - weighted equal to the noun term on the first
+      batch.
+
+    Test nouns are never a noun target but do occur inside captions, as any
+    word outside the vocabulary would in use. Selection is held-row BCE on the
+    selection nouns, with tag AUC as a floor; never the deck.
+    """
+    import torch
+    import torch.nn.functional as F
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from transformers import AutoModel, AutoProcessor, AutoTokenizer
+
+    from .embed import IMAGE_MODEL
+    from .suspects import vectors
+
+    z = np.load(nouns)
+    S, X = z["S"], z["X"]
+    X = X / np.linalg.norm(X, axis=1, keepdims=True)
+    V = json.loads(Path(vocab).read_text())["wide"]
+    assert len(V) == S.shape[1], f"{len(V)} nouns for {S.shape[1]} label columns"
+    split = noun_split(V)
+    tr, sel = np.flatnonzero(split == 2), np.flatnonzero(split == 1)
+    cut = len(X) * 9 // 10     # content_distill's early-stopping slice
+    steps = limit or steps
+    _, caps, _ = content_rows(db, z["ids"])
+    rng = np.random.default_rng(0)
+    caps = [caps[i] for i in rng.permutation(len(caps))[:steps * cb]]
+    cv = vectors(db, [i for i, *_ in caps])
+    caps = [(cv[i], t) for i, _, t, _ in caps if i in cv]
+    print(f"  {cut:,} train rows, {len(X) - cut:,} held; nouns {len(tr)} train,"
+          f" {len(sel)} select, {(split == 0).sum()} test; {len(caps):,} caption rows", flush=True)
+
+    out = NOUN_ADAPTER.with_name(NOUN_ADAPTER.name + ("-smoke" if limit else ""))
+    base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
+    dev = util.device()
+    model = AutoModel.from_pretrained(base, dtype=torch.bfloat16).to(dev)
+    proc = AutoProcessor.from_pretrained(base)
+    tok = AutoTokenizer.from_pretrained(base)
+    scale, bias = model.logit_scale.exp().item(), model.logit_bias.item()
+    prompts = tok([NOUN_TEMPLATE.format(w) for w in V], padding="max_length", max_length=64,
+                  truncation=True, return_tensors="pt")["input_ids"].to(dev)
+    Xg, Sg = torch.from_numpy(X).to(dev), torch.from_numpy(S).to(dev)
+
+    def pooled(x):
+        return x if torch.is_tensor(x) else x.pooler_output
+
+    def text(ids):
+        return F.normalize(pooled(model.get_text_features(input_ids=ids)).float(), dim=-1)
+
+    def nouns_now():
+        with torch.no_grad():
+            return torch.cat([text(prompts[s:s + 256]) for s in range(0, len(V), 256)])
+
+    # s and b warm-started on the frozen tower, or the first steps bend the
+    # text vectors to absorb a scale two numbers could have taken
+    model.eval()
+    NT = nouns_now()
+    tsb = torch.nn.Parameter(torch.tensor([math.log(scale), bias], device=dev))
+    topt = torch.optim.Adam([tsb], lr=1e-2)
+    for _ in range(300):
+        b = torch.randint(0, cut, (4096,), device=dev)
+        loss = F.binary_cross_entropy_with_logits(
+            tsb[0].exp() * Xg[b] @ NT[tr].T + tsb[1], Sg[b][:, tr])
+        topt.zero_grad()
+        loss.backward()
+        topt.step()
+    print(f"  scale {tsb[0].exp().item():.1f} bias {tsb[1].item():.2f}, BCE {loss.item():.5f}",
+          flush=True)
+
+    def held_bce():
+        was = model.training
+        model.eval()
+        NT = nouns_now()
+        model.train(was)
+        with torch.no_grad():
+            z = tsb[0].exp() * Xg[cut:] @ NT.T + tsb[1]
+            return tuple(F.binary_cross_entropy_with_logits(z[:, c], Sg[cut:][:, c]).item()
+                         for c in (tr, sel))
+
+    model = get_peft_model(model, LoraConfig(
+        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
+        target_modules=r"text_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    opt, sched, steps = _trainable(model, lr, steps)
+    topt = torch.optim.Adam([tsb], lr=1e-3)
+
+    val = valset(db) if val_every else None
+    best, bad, done, cap_w = None, 0, 0, None
+    if val:
+        cap0, tag0 = validate(model, proc, tok, val)
+        yield 0, steps, float("nan"), (cap0, tag0, *held_bce())
+    CKPT.mkdir(parents=True, exist_ok=True)
+    for step in range(steps):
+        g = torch.Generator().manual_seed(step)
+        rows = torch.randint(0, cut, (rb,), generator=g).to(dev)
+        cols = torch.from_numpy(tr[torch.randperm(len(tr), generator=g)[:nb].numpy()]).to(dev)
+        T = text(prompts[cols])
+        nl = F.binary_cross_entropy_with_logits(
+            tsb[0].exp() * Xg[rows] @ T.T + tsb[1], Sg[rows][:, cols])
+        cb_rows = caps[step * cb:(step + 1) * cb]
+        I = F.normalize(torch.tensor(np.array([v for v, _ in cb_rows]), device=dev).float(), dim=-1)
+        C = text(tok([t for _, t in cb_rows], padding="max_length", max_length=64,
+                     truncation=True, return_tensors="pt")["input_ids"].to(dev))
+        n = len(I)
+        logits = scale * I @ C.T + bias
+        cap = -F.logsigmoid((2 * torch.eye(n, device=dev) - 1) * logits).sum() / n
+        if cap_w is None:
+            cap_w = nl.item() / max(cap.item(), 1e-6)
+            print(f"  caption weight {cap_w:.5f} (noun {nl.item():.4f} / caption {cap.item():.3f})",
+                  flush=True)
+        loss = nl + cap_w * cap
+        loss.backward()
+        opt.step()
+        topt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        topt.zero_grad(set_to_none=True)
+        done += 1
+        metrics = None
+        if val_every and done % val_every == 0:
+            c, t = validate(model, proc, tok, val)
+            metrics = (c, t, *held_bce())
+            model.save_pretrained(str(CKPT / f"nouns{done}"))
+            (CKPT / f"nouns{done}" / "metric.json").write_text(json.dumps(
+                {"step": done, "cap_auc": c, "tag_auc": t, "train_bce": metrics[2],
+                 "select_bce": metrics[3], "scale_bias": tsb.tolist()}))
+            if metrics[3] < (best[1] if best else 1e9) and t >= tag0 - 0.01:
+                best, bad = (done, metrics[3]), 0
+            elif (bad := bad + 1) >= patience:
+                yield done, steps, loss.item(), metrics
+                break
+        yield done, steps, (nl.item(), cap.item()), metrics
+
+    if best and best[0] != done:
+        model = model.unload()
+        model = PeftModel.from_pretrained(model, str(CKPT / f"nouns{best[0]}"))
+    model.merge_and_unload().save_pretrained(out)
+    proc.save_pretrained(out)
+    tok.save_pretrained(out)
+    return out

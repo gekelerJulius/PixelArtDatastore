@@ -121,6 +121,7 @@ booked pass):
 
 # Needs the GPU
 
+* [110. A text tower that scores any noun, tuned on qwen3-vl's P(yes)](todo/110-a-text-tower-that-reads-any-noun.md) — done, 64 min of card: zero-shot on 415 nouns never trained reads the deck at 0.804, +0.258 over `pixel`'s text tower and -0.025 [-0.061, +0.010] from a head fit on them; 0.854 overall, the heads' level, no re-embed (§ 14gf). Left: the owner's call on what reads `emb_pixel_nouns`
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
 * [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — § 14ex cut its premise; hours of card, behind 78

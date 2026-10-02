@@ -43,6 +43,9 @@ IMAGE_MODELS = {
     "pixel_content": (str(STORE / "emb_pixel_content"), 1152, torch.float16),
     # ...and with the nouns also trained through the frozen text tower
     "pixel_content2": (str(STORE / "emb_pixel_content2"), 1152, torch.float16),
+    # ...and `pixel` with its *text* tower tuned on noun P(yes) (entry 110); the
+    # image tower is bit-identical to siglip2, so it reads the stored vectors
+    "pixel_nouns": (str(STORE / "emb_pixel_nouns"), 1152, torch.float16),
     # A VLM embedder, not a dual tower: it answers on .embedding() after a chat
     # template, which is what ADAPTERS below exists for. 2048d, Matryoshka to
     # 256d, and a 2B decoder to run per image - so the bench decides it long
