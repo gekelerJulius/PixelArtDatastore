@@ -275,7 +275,7 @@ author_alias = sa.Table(
     "author_alias", meta,
     sa.Column("a", sa.Text, primary_key=True),
     sa.Column("b", sa.Text, primary_key=True),
-    sa.Column("origin", sa.Text, primary_key=True),  # handle+space|human|link
+    sa.Column("origin", sa.Text, primary_key=True),  # handle+space|handle+copy|human|link
     sa.Column("score", sa.Float),
     _ts("at", nullable=False),
 )

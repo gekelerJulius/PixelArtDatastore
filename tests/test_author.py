@@ -61,18 +61,27 @@ def test_by_me_is_not_a_credit_to_someone_else():
 
 def test_one_handle_on_two_sites_is_not_a_repost():
     class Db:
-        wrote = []
+        facts, alias = [], []
 
         def execute(self, q, p=()):
-            return [(1, 10, "reddit:PixelArt", "Bob", None, None, None, "100"),
-                    (1, 11, "pixilart", "bob", None, None, None, "200"),
-                    (2, 20, "reddit:PixelArt", "Bob", None, None, None, "100"),
-                    (2, 21, "pixilart", "eve", None, None, None, "200")] if "SELECT" in q else []
+            return [(1, "copy", 10, "reddit:PixelArt", "Bob", None, None, None, "100"),
+                    (1, "copy", 11, "pixilart", "bob", None, None, None, "200"),
+                    (2, "copy", 20, "reddit:PixelArt", "Bob", None, None, None, "100"),
+                    (2, "copy", 21, "pixilart", "eve", None, None, None, "200"),
+                    # a recolour: same handle merges, another's edit is no repost
+                    (3, "variant", 30, "reddit:PixelArt", "Ann", None, None, None, "100"),
+                    (3, "variant", 31, "pixeljoint", "ann", None, None, None, "200"),
+                    (3, "variant", 32, "pixilart", "eve", None, None, None, "300"),
+                    ] if "SELECT" in q else []
 
         def executemany(self, q, rows):
-            self.wrote += [r[0] for r in rows]
+            if "author_alias" in q:
+                self.alias += [r[:2] for r in rows]
+            else:
+                self.facts += [r[0] for r in rows]
 
         def commit(self):
             pass
     db = Db()
-    assert author.reposts(db) == (1, 1) and db.wrote == [21]
+    assert author.reposts(db) == (1, 1, 2) and db.facts == [21]
+    assert db.alias == [("pixeljoint/ann", "reddit/ann"), ("pixilart/bob", "reddit/bob")]

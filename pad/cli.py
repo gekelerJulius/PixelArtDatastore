@@ -900,7 +900,8 @@ def cmd_authors(db, args):
     if args.titles:
         print(f"{author.titles(db, args.limit):,} titles read")
     author.resolve(db)
-    print("{:,} copy families under two names, {:,} rows flagged".format(*author.reposts(db)))
+    print("{:,} copy families under two names, {:,} rows flagged, {:,} keys merged on one"
+          " handle in one copy or recolour family".format(*author.reposts(db)))
     print("{:,} rows a title credits to someone else, {:,} with a name".format(
         *author.credits(db, args.names)))
     author.resolve(db)      # again: the claims above changed who is whose

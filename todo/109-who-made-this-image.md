@@ -103,6 +103,14 @@ short of a pass.
   accumulated flags. 7,688,089 of 7,858,149 live rows (97.8%) have a person
   or a game.
 
+**2026-10-02, evening.** The owner's call: a shared exact copy, rescale or
+recolour is a merge signal without the space. `reposts` writes one
+`author_alias` edge (`handle+copy`) per handle on two sites inside one proved
+`copy` or `variant` family: 424 edges, 14,691 live rows folded into 381
+authors. Of § 14ga's 777 scored candidates 133 share a family, at p50 cosine
+0.963 against 0.905 for the rest (docs/measured/bookkeeping.md § 14ge). The
+same pass: 51,538 families, 80,938 rows flagged.
+
 **Left:**
 1. The owner's deck, `/pairs?draw=hand`: 350 label-noise cards (240 same
    author, 110 different, pixilart and reddit) and 150 merge cards. Then
@@ -111,8 +119,4 @@ short of a pass.
 2. The owner's call: keep the title flag at 0.71-0.80 true (a flagged row is
    unknown, an unflagged repost is a wrong label), or drop it - one `DELETE
    FROM image_facts WHERE source = 'title'` and `pad authors`.
-3. A copy shared by one handle on two sites is stronger evidence of one
-   person than the author space (AUC 0.65). Not a merge yet: the owner's rule
-   is handle + space. Count them and deal them as merge cards if 1 leaves the
-   cut short.
-4. `pad authors` again when the pixeljoint backfill ends.
+3. `pad authors` again when the pixeljoint backfill ends.

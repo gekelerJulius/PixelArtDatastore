@@ -141,22 +141,33 @@ def reposts(db):
     post keeps its name; every other member gets `uploader_is_artist = no`
     (source `copy`), and so does the whole family when a post date is missing,
     because then nothing says which one is first. A family of one name is left
-    alone, as is a game. Returns (families, rows flagged). Reads the scraped
+    alone, as is a game. Reads the scraped
     name and not `image_author`: a flagged row has left that table, so a re-run
-    over it saw a different family each time and could only ever add flags."""
+    over it saw a different family each time and could only ever add flags.
+
+    One handle on two sites in one proved family - a copy (an integer rescale
+    is one) or a recolour - is the same person on both, and is written as an
+    `author_alias` edge, origin `handle+copy` (the owner's call, 2026-10-02).
+    A recolour family under two handles is an edit of someone's sprite, not a
+    repost, so only copies flag. Returns (families, rows flagged, aliases)."""
     from . import pg
-    fams = {}
-    for g, id_, src, up, page, title, plat, created in db.execute(
-            "SELECT m.group_id, m.image_id, i.source, s.meta->>'author', s.meta->>'page',"
+    fams, merge = {}, set()
+    for g, kind, id_, src, up, page, title, plat, created in db.execute(
+            "SELECT m.group_id, g.kind, m.image_id, i.source, s.meta->>'author', s.meta->>'page',"
             " s.meta->>'title', s.meta->>'platform', s.meta->>'created' FROM membership m"
-            " JOIN groups g ON g.id = m.group_id AND g.kind = 'copy'"
+            " JOIN groups g ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
             " JOIN images i ON i.id = m.image_id"
             " JOIN image_side s ON s.image_id = m.image_id"):
         k = key(src, up, page, title, plat)
         if k and k[1] == "person":
-            fams.setdefault(g, []).append((_when(created), k[0], id_))
+            fams.setdefault((g, kind), []).append((_when(created), k[0], id_))
     now, rows, n = dbmod.utcnow(), [], 0
-    for members in fams.values():
+    for (_, kind), members in fams.items():
+        keys = sorted({raw for _, raw, _ in members})
+        merge.update((a, b) for i, a in enumerate(keys) for b in keys[i + 1:]
+                     if a.split("/", 1)[-1] == b.split("/", 1)[-1])
+        if kind != "copy":
+            continue
         # one handle on two sites is the artist posting twice, not a repost:
         # 2,184 pixeljoint rows were flagged against their own reddit posts
         if len({raw.split("/", 1)[-1] for _, raw, _ in members}) < 2:
@@ -169,8 +180,11 @@ def reposts(db):
     db.execute("DELETE FROM image_facts WHERE source = 'copy' AND attr = 'uploader_is_artist'")
     for i in range(0, len(rows), 5000):
         db.executemany(pg.FACT, rows[i:i + 5000])
+    db.execute("DELETE FROM author_alias WHERE origin = 'handle+copy'")
+    db.executemany("INSERT INTO author_alias (a, b, origin, at) VALUES (?, ?, 'handle+copy', ?)",
+                   [(a, b, now) for a, b in sorted(merge)])
     db.commit()
-    return n, len(rows)
+    return n, len(rows), len(merge)
 
 
 # Titles worth a read: "by" as a word, or a credit marker. 3.4% and 2.1% of

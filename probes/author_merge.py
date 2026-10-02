@@ -18,9 +18,14 @@ cut, `human` for a pair the owner called the same below it. `pad authors`
 then resolves them. A re-run replaces its own rows, so a moved cut is one
 command; nothing else is touched.
 
+`shared` reads the merges `author.reposts` wrote without a card - one handle on
+two sites inside one proved copy or recolour family, origin `handle+copy` - and
+asks whether the author space agrees: the candidates' score, merged against not.
+
     taskset -c 8-19 env PAD_DEVICE=cpu .venv/bin/python -m probes.author_merge score
     .venv/bin/python -m probes.author_merge deck
     .venv/bin/python -m probes.author_merge apply
+    .venv/bin/python -m probes.author_merge shared
 """
 import json
 import sys
@@ -138,5 +143,24 @@ def apply():
     print(f"{len(rows)} alias rows written ({len(auto)} by score); run `pad authors` to resolve")
 
 
+def shared():
+    from sklearn.metrics import roc_auc_score
+    c = dbmod.connect()
+    got = {tuple(r) for r in c.execute("SELECT a, b FROM author_alias WHERE origin = 'handle+copy'")}
+    cand = json.loads(FILE.read_text())
+    hit = [(m["a"], m["b"]) in got for m in cand]
+    s = np.array([m["score"] for m in cand])
+    h = np.array(hit)
+    lo, hi = ci(int(h.sum()), len(h))
+    print(f"{len(got):,} handle+copy aliases; {h.sum()} of {len(h)} scored candidates"
+          f" = {h.mean():.3f} [{lo:.3f}, {hi:.3f}] share a family")
+    print(f"score p50 {np.median(s[h]):.3f} sharing a family, {np.median(s[~h]):.3f} not;"
+          f" AUC {roc_auc_score(h, s):.3f}")
+    for fam, n in c.execute(
+            "SELECT split_part(a, '/', 1) || '+' || split_part(b, '/', 1), count(*)"
+            " FROM author_alias WHERE origin = 'handle+copy' GROUP BY 1 ORDER BY 2 DESC"):
+        print(f"  {fam}: {n:,}")
+
+
 if __name__ == "__main__":
-    {"score": score, "deck": deck, "apply": apply}[sys.argv[1]]()
+    {"shared": shared, "score": score, "deck": deck, "apply": apply}[sys.argv[1]]()
