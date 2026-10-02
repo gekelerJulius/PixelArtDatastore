@@ -1,4 +1,4 @@
-# § 14fv. A content LoRA on SigLIP2's image tower moves entry 101's deck +0.004 [-0.002, +0.010] and costs variant retrieval -0.048 (2026-10-02)
+# § 14fv. A content LoRA on SigLIP2's image tower moves entry 101's deck +0.004 [-0.002, +0.010] and costs variant retrieval -0.048; routing the nouns through the text tower changes neither (2026-10-02)
 
 Entry 101's heads cap at 0.854 on the noun chip deck, against 0.889 for the
 teacher. § 14fe and the eighth read ruled out the head and the span, which
@@ -65,11 +65,49 @@ run 1 plus one term. Each noun's P(yes) also goes through the frozen text
 tower, as SigLIP's sigmoid(scale·cos(image, text(noun)) + bias). The scale and
 bias are warm-started at 46.2 and -8.85, and the term is weighted to the
 caption loss. This puts noun content into the shared image-text space rather
-than into a private head. At the time of writing it is training. Its gate and
-retrieval run in `scratchpad/content_ft2_chain.sh` and will be added here.
+than into a private head. Same data, rank, leash and step budget as run 1;
+about 3h of card including the gate and retrieval.
+
+It kept the text tower's coordinates better (tagAUC 0.9363 at its kept step
+against run 1's 0.9166), and held noun BCE went 0.7% lower than run 1's best.
+Neither reached the deck.
+
+```
+step     capAUC  tagAUC  held noun BCE
+   0     0.9951  0.9387  0.01036
+ 500     0.9951  0.9447  0.01088
+1000     0.9944  0.9406  0.01026
+1500     0.9940  0.9387  0.01008
+2000     0.9929  0.9363  0.00998   <- kept
+2500     0.9929  0.9355  0.01014
+```
+
+Gate (`content_distill.py tower pixel_content2`, 15,902 same-noun pairs):
+
+```
+lin/full   0.849 [0.820, 0.876]     mlp/full   0.855 [0.827, 0.881]
+lin/tuned  0.850 [0.821, 0.877]     mlp/tuned  0.859 [0.831, 0.885]
+lin tuned - full  +0.002 [-0.005, +0.009]
+mlp tuned - full  +0.004 [-0.002, +0.011]
+```
+
+Retrieval (`visreg_eval.py embed:pixel_content2`):
+
+```
+authors   0.247 -> 0.249  +0.002 [-0.001, +0.005]   both +0.004
+variants  0.858 -> 0.813  -0.045 [-0.052, -0.039]   both -0.020
+frames    0.888 -> 0.891  +0.003 [-0.000, +0.007]   both +0.004
+```
+
+Run 2 is run 1 to within the intervals on every line. The MLP bound, +0.011,
+is under a third of the 0.035 to the teacher, so the extra term did not put
+the missing content into the vector, and the variant cost is the same. Per
+the plan, the VISReg arm is not run: it only mattered if the gate moved.
+**Both runs flat says the gap to the teacher is not in what a leashed LoRA can
+add to the image vector.**
 
 **Not tried: realigning the text tower.** That would freeze the image side and
 tune the text tower instead. It needs no re-embed, but it adds no information
 to the image vector. Entry 101's gate reads the image vector, so it could not
 measure the change, and a separate text→noun zero-shot yardstick would be
-needed. If run 2 is also flat, the vector is not where the gap lives either.
+needed.
