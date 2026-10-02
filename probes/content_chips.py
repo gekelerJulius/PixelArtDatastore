@@ -431,11 +431,63 @@ def tally(db):
             print(f"    {name} - wd-tagger: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
+def reask(db, n, before=1.5):
+    """Entry 115.2: `n` answered cards dealt again, whole, to /label?q=again -
+    one `reask:v:noun:<n>` row per chip, so `answers` keeps both answers and
+    the card renders as a fresh content card. Drawn from cards whose every
+    answer is `before` days old, so the owner is answering the image again
+    rather than recalling eight answers. Card order is shuffled."""
+    from pad import answers
+    old = [i for i, in db.execute(
+        "SELECT a.image_id FROM answers a JOIN images i ON i.id = a.image_id"
+        " WHERE a.task LIKE 'v:noun:%%' AND i.state = 'live'"
+        "   AND NOT EXISTS (SELECT 1 FROM image_facts f WHERE f.image_id = a.image_id"
+        "                    AND f.attr LIKE 'reask:v:noun:%%')"
+        " GROUP BY 1 HAVING max(a.at) < now() - make_interval(secs => ?)"
+        " ORDER BY 1", (before * 86400,))]
+    ids = random.Random(0).sample(old, min(n, len(old)))
+    cards = dict(db.execute("SELECT image_id, value FROM image_facts WHERE attr = ?"
+                            " AND image_id = ANY(?)", (CARD, ids)).fetchall())
+    now, rows = dbmod.utcnow(), []
+    for k, i in enumerate(ids):
+        rows += [(i, f"reask:v:{PREFIX}{w}", "deck", "content-card", float(k), now)
+                 for w in json.loads(cards[i])["tags"]]
+    db.executemany(pg.FACT, rows)
+    db.commit()
+    print(f"{len(ids)} of {len(old)} eligible cards, {len(rows)} chips dealt to /label?q=again")
+
+
+def selfagree(db):
+    """Entry 115.2's read: every chip answered twice, first answer against the
+    newest. Agreement with its exact interval, and the first answer scored as
+    a ranker of the second on same-noun pairs - the owner's own ceiling on the
+    deck's 0.889."""
+    from pad import util
+    got = {}
+    for i, t, v in db.execute("SELECT image_id, task, array_agg(value ORDER BY at, id) FROM answers"
+                              " WHERE task LIKE 'v:noun:%%' AND other_id IS NULL"
+                              " GROUP BY 1, 2 HAVING count(*) > 1"):
+        got[i, t[len("v:" + PREFIX):]] = [str(x).lower() == "true" for x in v]
+    if not got:
+        print("no chip answered twice yet")
+        return
+    same = sum(v[0] == v[-1] for v in got.values())
+    lo, hi = util.ci(same, len(got))
+    flips = Counter(f"{v[0]}->{v[-1]}" for v in got.values() if v[0] != v[-1])
+    print(f"{len(got)} chips on {len({i for i, _ in got})} cards answered twice: agreement"
+          f" {same / len(got):.3f} [{lo:.3f}, {hi:.3f}], flips {dict(flips)}")
+    rows = [(i, w, v[-1], {"first": v[0]}) for (i, w), v in got.items()]
+    v, k, plo, phi, _ = pairs(rows, lambda w, c: float(c["first"]))
+    print(f"  first answer as a ranker of the newest: same-noun pairs {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--vocab", action="store_true")
     ap.add_argument("--draw", type=int)
     ap.add_argument("--tally", action="store_true")
+    ap.add_argument("--reask", type=int, metavar="N", help="deal N answered cards again, whole (entry 115)")
+    ap.add_argument("--self", action="store_true", help="the owner against themselves (entry 115)")
     args = ap.parse_args()
     db = dbmod.connect()
     if args.vocab:
@@ -444,6 +496,10 @@ def main():
         draw(db, args.draw)
     if args.tally:
         tally(db)
+    if args.reask:
+        reask(db, args.reask)
+    if args.self:
+        selfagree(db)
 
 
 if __name__ == "__main__":

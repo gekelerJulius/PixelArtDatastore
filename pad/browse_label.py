@@ -849,6 +849,21 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
                       " FROM image_facts WHERE attr LIKE 'reask:%%' AND image_id = ANY(?)"
                       " ORDER BY image_id, conf", (ids,)))
         items = [_strip(it, task[it["id"]], "again") for it in items if it["id"] in task]
+        # entry 115's whole-card re-deal (probes/content_chips.py --reask): one
+        # row per chip, and the card asks every one still owed at once - eight
+        # one-chip visits to the same image would be answered from the first
+        whole = {}
+        for i, w in q("SELECT p.image_id, substr(p.attr, 14) FROM image_facts p"
+                      " WHERE p.attr LIKE 'reask:v:noun:%%' AND p.image_id = ANY(?)"
+                      "   AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+                      "   AND a.task = substr(p.attr, 7) AND a.at >= p.at) ORDER BY p.attr",
+                      (ids,)):
+            whole.setdefault(i, []).append(w)
+        for it in items:
+            if len(whole.get(it["id"], ())) > 1:
+                it["tags"] = whole[it["id"]]
+                for w in whole[it["id"]]:
+                    it["answered"].pop("noun:" + w, None)
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"

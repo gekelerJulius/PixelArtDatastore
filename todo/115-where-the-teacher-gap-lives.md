@@ -31,3 +31,12 @@
   re-deal needs `content_chips.draw` to take already-dealt ids, ~10 lines.
 * **Time** - ~1h of code and seconds of CPU for part 1; 50 cards of the
   owner's time for part 2.
+
+**2026-10-02, part 1 measured (§ 14gg).** Paired on the 189 cards the
+teacher was asked about, the gap is +0.016 [-0.011, +0.044], not 0.035. The
+teacher wins 56% of the pairs the two disagree on, an interval that includes
+half. Shared chip errors equal the teacher's wins (ratio 1.00 [0.77, 1.31]).
+So it is not the vector, and the owner's answers alone do not fix it either:
+108's combiner is +0.004 without the teacher and +0.032 with it, which is
+entry 116. **Part 2 is dealt**: 50 cards (400 chips) are at `/label?q=again`.
+`probes/content_chips.py --self` reads them once they are answered.

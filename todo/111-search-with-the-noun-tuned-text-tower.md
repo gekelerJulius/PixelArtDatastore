@@ -29,3 +29,8 @@ Free-text search exists only in `pad search` (cli.py). The browser's search
 box is a caption LIKE, so the user-visible payoff of a pass here is a
 semantic search box in browse. That is a separate change, not part of this
 entry.
+
+**2026-10-02, gate passed (§ 14gh).** On 1,381 held rows, recall@10 over
+siglip2 is +0.045 [+0.032, +0.059] on whole captions and +0.026 [+0.014,
++0.038] on a typed noun phrase. Left: the one-line swap in `embed.search`,
+which is the owner's call (it deploys `emb_pixel_nouns`).

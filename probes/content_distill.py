@@ -24,6 +24,7 @@ them instead. Two arms, same rows, same fit:
     ./gpu-job.sh content-ft .venv/bin/python -m pad finetune --content scratchpad/content_distill-data.npz
     ./gpu-job.sh content-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py tower pixel_content
     ./gpu-job.sh content-nouns env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py textnouns
+    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/content_distill.py gap      # or: combine, search
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
 """
@@ -216,7 +217,7 @@ def train(m, X, S, Xv, Sv, epochs=200, patience=6, bs=1024):
 GRID = [(0, 0, 0.0), (1, 2048, 0.3), (1, 4096, 0.5), (2, 2048, 0.3), (2, 4096, 0.5)]
 
 
-def mlp(db, arms=None):
+def mlp(db, arms=None, out=None):
     """Entry 101's seventh read: the student's capacity. A grid of MLP heads
     (linear skip + 1-2 hidden layers) on the same 50k P(yes) rows as `fit`'s
     vlm arm; depth 0 is that linear arm refit by the same loop, the control.
@@ -225,7 +226,7 @@ def mlp(db, arms=None):
     import torch
     from pad import suspects
     lids, X, _, S = labels(db)
-    out = MLP if arms is None else ABL
+    out = out or (MLP if arms is None else ABL)
     arms = arms or {f"d{g[0]}" + (f"w{g[1]}" if g[0] else ""): (None, g) for g in GRID}
     cut = len(X) * 9 // 10
     rows = [r for r in judged(db) if r[1] in set(load_vocab(wide=True))]
@@ -404,6 +405,186 @@ def verify(db):
             print(f"  {a} - head: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
+GAP = SCRATCH / "content_distill-gap.npz"
+
+
+def gap(db):
+    """Entry 115: where the 0.035 between the MLP head and qwen3-vl sits. Two
+    tallies over the same deck chips. Per same-noun (present, absent) pair - the
+    unit the AUC counts - which scorer orders it right; the teacher-only minus
+    head-only share is the gap itself, so the four cells decompose it exactly.
+    And per chip, as the entry wrote it: each scorer cut at the one threshold
+    that maximises its own deck accuracy (the cut is picked on the deck, which
+    flatters both alike). Shared errors are where the owner and the teacher
+    disagree and the head copied the teacher: a label limit, 108's ground."""
+    from collections import Counter
+    got = json.loads(cv.out("yesno-img").read_text())
+    if not GAP.exists():
+        mlp(db, {"mlp": (None, (1, 4096, 0.5))}, out=GAP)
+    z = np.load(GAP)
+    Z = dict(zip(z["ids"].tolist(), z["mlp"]))
+    col = {w: j for j, w in enumerate(load_vocab(wide=True))}
+    rows = [(i, n, ok) for i, n, ok, _ in judged(db)
+            if n in col and i in Z and n in got.get(str(i), {}).get("yes", {})]
+    T = {(i, n): got[str(i)]["yes"][n] for i, n, _ in rows}
+    H = {(i, n): float(Z[i][col[n]]) for i, n, _ in rows}
+    imgs = sorted({r[0] for r in rows})
+    print(f"{len(imgs)} cards, {len(rows)} chips, {sum(r[2] for r in rows)} present")
+
+    by = {}
+    for i, n, ok in rows:
+        by.setdefault(n, ([], []))[0 if ok else 1].append(i)
+
+    def right(S, n, a, b):
+        return (S[a, n] > S[b, n]) + 0.5 * (S[a, n] == S[b, n])
+
+    def cells(w):
+        c = np.zeros(4)   # both, teacher only, head only, neither
+        for n, (P, N) in by.items():
+            for a in P:
+                for b in N:
+                    k = w.get(a, 0) * w.get(b, 0)
+                    if k:
+                        t, h = right(T, n, a, b), right(H, n, a, b)
+                        c += k * np.array([t * h, t * (1 - h), (1 - t) * h, (1 - t) * (1 - h)])
+        return c / c.sum()
+
+    def cut(S):
+        y = np.array([ok for *_, ok in rows])
+        s = np.array([S[i, n] for i, n, _ in rows])
+        best = max(np.unique(s), key=lambda th: ((s >= th) == y).mean())
+        return {(i, n): (S[i, n] >= best) == ok for i, n, ok in rows}, best, ((s >= best) == y).mean()
+
+    Tc, tth, tacc = cut(T)
+    Hc, hth, hacc = cut(H)
+
+    def chips(w):
+        c = np.zeros(4)
+        for i, n, _ in rows:
+            t, h = Tc[i, n], Hc[i, n]
+            c += w.get(i, 0) * np.array([t and h, t and not h, h and not t, not t and not h])
+        return c / c.sum()
+
+    rng = np.random.default_rng(0)
+    for what, f in (("same-noun pairs", cells), ("chips", chips)):
+        v = f({i: 1 for i in imgs})
+        bs = np.array([f(Counter(rng.choice(imgs, len(imgs)))) for _ in range(300)])
+        lo, hi = np.percentile(bs, [2.5, 97.5], axis=0)
+        d = bs[:, 1] - bs[:, 2]
+        print(f"  {what}:" + "".join(f"  {k} {v[j]:.3f} [{lo[j]:.3f}, {hi[j]:.3f}]" for j, k in
+                                      enumerate(("both right", "teacher only", "head only", "both wrong"))))
+        print(f"    teacher only - head only {v[1] - v[2]:+.3f} [{np.percentile(d, 2.5):+.3f},"
+              f" {np.percentile(d, 97.5):+.3f}]; both wrong / teacher only {v[3] / v[1]:.2f}"
+              f" [{np.percentile(bs[:, 3] / bs[:, 1], 2.5):.2f}, {np.percentile(bs[:, 3] / bs[:, 1], 97.5):.2f}]")
+    print(f"  cuts: teacher P(yes) >= {tth:.3f} acc {tacc:.3f}; head logit >= {hth:.2f} acc {hacc:.3f}")
+
+
+def combine(db):
+    """Entry 108 as it has to be measured: a per-noun bias and scale cannot
+    reorder a same-noun pair, so the pair yardstick is blind to them by
+    construction. What can move it is a combiner over signals the corpus has
+    for every image - the MLP head's logit (`gap`'s fit), which captioners
+    named the noun, wd's probability - fit on the owner's chips, scored out of
+    fold with image-grouped 5-fold CV, paired against the head alone. On the
+    cards qwen3-vl was asked about, the same with its P(yes) added (the
+    score-time teacher; it cannot run corpus-wide)."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import GroupKFold
+    import content_chips as cc
+    got = json.loads(cv.out("yesno-img").read_text())
+    if not GAP.exists():
+        gap(db)
+    z = np.load(GAP)
+    Z = dict(zip(z["ids"].tolist(), z["mlp"]))
+    col = {w: j for j, w in enumerate(load_vocab(wide=True))}
+    rows = [r for r in judged(db) if r[1] in col and r[0] in Z]
+
+    def feats(i, n, c, teacher):
+        lg = lambda p: np.log((p + 1e-3) / (1 - p + 1e-3))
+        f = [Z[i][col[n]], lg(c.get("wd", {}).get(n, 0.0))]
+        f += [float(n in c.get("cap", {}).get(m, ())) for m in cc.SOURCES]
+        return f + ([lg(got[str(i)]["yes"][n])] if teacher else [])
+
+    def oof(rows, teacher):
+        F = np.array([feats(i, n, c, teacher) for i, n, _, c in rows])
+        y = np.array([ok for _, _, ok, _ in rows])
+        g = np.array([i for i, *_ in rows])
+        out = np.zeros(len(rows))
+        for tr, te in GroupKFold(5).split(F, y, g):
+            mu, sd = F[tr].mean(0), F[tr].std(0) + 1e-6
+            m = LogisticRegression(C=1.0, max_iter=1000).fit((F[tr] - mu) / sd, y[tr])
+            out[te] = m.decision_function((F[te] - mu) / sd)
+        return {(i, n): s for (i, n, _, _), s in zip(rows, out)}
+
+    def report(rows, arms):
+        res = {a: pairs(rows, lambda n, c, f=f, a=a: f[c["_id"], n]) for a, f in arms.items()}
+        print(f"  {len({r[0] for r in rows})} cards, {len(rows)} chips")
+        for a, (v, k, lo, hi, _) in res.items():
+            print(f"    {a:16s} {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
+        for a, b in [(a, "head") for a in list(res)[1:]] + [("combiner+teacher", "teacher")]:
+            if a in res:
+                d = res[a][4] - res[b][4]
+                lo, hi = np.nanpercentile(d, [2.5, 97.5])
+                print(f"    {a} - {b}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+    for i, _, _, c in rows:
+        c["_id"] = i
+    head = {(i, n): float(Z[i][col[n]]) for i, n, _, _ in rows}
+    print("all cards (no teacher)")
+    report(rows, {"head": head, "combiner": oof(rows, False)})
+    asked = [r for r in rows if r[1] in got.get(str(r[0]), {}).get("yes", {})]
+    print("cards qwen3-vl was asked about")
+    report(asked, {"head": head, "combiner": oof(asked, False),
+                   "teacher": {(i, n): got[str(i)]["yes"][n] for i, n, _, _ in asked},
+                   "combiner+teacher": oof(asked, True)})
+
+
+def search(db, n=5000):
+    """Entry 111: does `pad search` read free text better through
+    emb_pixel_nouns's text tower? finetune.HELD_OUT rows with a merged caption
+    (no fine-tune trained on them), md5-ordered; each caption ranks its own
+    image among the n stored emb_image vectors (1,436 held rows had a merged
+    caption on 2026-10-02, so n is that). Twice: the whole caption, and
+    its first noun phrase as a typed query. Paired bootstrap over rows."""
+    import spacy
+    from pad import embed, finetune, suspects
+    rows = db.execute(
+        "SELECT c.image_id, c.text FROM captions c JOIN images i ON i.id = c.image_id"
+        f" WHERE c.model = 'merged' AND c.text <> '' AND i.id IN ({finetune.HELD_OUT})"
+        " ORDER BY md5(i.id::text)").fetchall()
+    vec = suspects.vectors(db, [r[0] for r in rows[:int(n) * 2]])
+    rows = [r for r in rows if r[0] in vec][:int(n)]
+    X = np.stack([vec[i] for i, _ in rows]).astype(np.float32)
+    X /= np.linalg.norm(X, axis=1, keepdims=True)
+    nlp = spacy.load("en_core_web_sm", disable=["ner"])
+    # the first chunk is mostly the captioner's opener ("A pixelated depiction"),
+    # so the typed query is the first chunk whose head is a content noun
+    V = set(load_vocab(wide=True))
+    first = [next((c.text for c in d.noun_chunks if c.root.lemma_.lower() in V), None)
+             for d in nlp.pipe(t for _, t in rows)]
+    keep = [k for k, f in enumerate(first) if f]
+    rows, first, X = [rows[k] for k in keep], [first[k] for k in keep], X[keep]
+    print(f"{len(rows):,} held rows; e.g. {rows[0][1][:80]!r} -> {first[0]!r}", flush=True)
+    rng = np.random.default_rng(0)
+    B = [rng.integers(0, len(rows), len(rows)) for _ in range(1000)]
+    for what, texts in (("caption", [t for _, t in rows]), ("first noun phrase", first)):
+        M = {}
+        for name in ("siglip2", "pixel", "pixel_nouns"):
+            Q = embed.query_text(texts, name)
+            S = Q @ X.T
+            r = (S > np.diag(S)[:, None]).sum(1)      # images ranked above its own
+            M[name] = {"r@1": r < 1, "r@10": r < 10, "mrr": 1 / (r + 1)}
+        print(f"  {what}:")
+        for name, m in M.items():
+            line = "  ".join(f"{k} {v.mean():.3f}" for k, v in m.items())
+            if name != "siglip2":
+                for k, v in m.items():
+                    d = v.astype(float) - M["siglip2"][k]
+                    lo, hi = np.percentile([d[b].mean() for b in B], [2.5, 97.5])
+                    line += f"  d{k} {d.mean():+.3f} [{lo:+.3f}, {hi:+.3f}]"
+            print(f"    {name:12s} {line}", flush=True)
+
+
 if __name__ == "__main__":
     {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate,
-     "tower": tower, "textnouns": textnouns}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
+     "tower": tower, "textnouns": textnouns, "gap": gap, "combine": combine, "search": search}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])

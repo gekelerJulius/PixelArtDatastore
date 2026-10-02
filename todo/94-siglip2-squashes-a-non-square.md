@@ -37,6 +37,10 @@
   encoder (SigLIP2 giant, 512px) is the same test under another name.
   50k images is ~14 min of card per prep at 61.5 img/s, so this one step
   takes the card (CPU is 15h at 55.9 img/min).
+  **§ 14gg weakens this step**: paired, the teacher-head gap is +0.016
+  [-0.011, +0.044] and the teacher wins only 56% of their disagreements, so
+  nothing shows the vector is what the head lacks. Run it with the corpus
+  bench rather than ahead of it.
   Whatever the corpus verdict, (d)'s result answers entry 90's per-patch
   target and entry 92's prompt-adherence encoder: generated samples are
   embedded fresh, so the generator can use the better prep without any
