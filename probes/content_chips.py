@@ -480,6 +480,36 @@ def selfagree(db):
     v, k, plo, phi, _ = pairs(rows, lambda w, c: float(c["first"]))
     print(f"  first answer as a ranker of the newest: same-noun pairs {v:.3f} [{plo:.3f}, {phi:.3f}] of {k}")
 
+    # A binary ranker ties half its pairs, so its AUC is not on the scale of
+    # the teacher's continuous 0.889: the ceiling question is asked of the
+    # teacher and the head on these same chips, and of the teacher cut to a
+    # yes/no like the owner's (§ 14go).
+    import content_distill as cd
+    import content_vlm as cv
+    T = json.loads(cv.out("yesno-img").read_text())
+    z = np.load(cd.GAP)
+    Z = dict(zip(z["ids"].tolist(), z["mlp"]))
+    col = {w: j for j, w in enumerate(cd.load_vocab(wide=True))}
+    asked = [(i, n, ok) for i, n, ok, _ in cd.judged(db) if n in col and n in T.get(str(i), {}).get("yes", {})]
+    ts = np.array([T[str(i)]["yes"][n] for i, n, _ in asked])
+    ys = np.array([ok for *_, ok in asked])
+    cut = max(np.unique(ts), key=lambda c: ((ts >= c) == ys).mean())
+    keep = {k: v for k, v in got.items() if k[1] in col and k[0] in Z and k[1] in T.get(str(k[0]), {}).get("yes", {})}
+    print(f"  {len(keep)} of them have the teacher and the head, on {len({i for i, _ in keep})} cards;"
+          f" teacher yes/no cut {cut:.3f} (its best accuracy on the deck)")
+    arms = {"first answer": lambda n, c: float(c["first"]), "teacher": lambda n, c: c["t"],
+            "teacher yes/no": lambda n, c: float(c["t"] >= cut), "head": lambda n, c: c["h"]}
+    res = {}
+    for a, f in arms.items():
+        rs = [(i, n, v[-1], {"first": v[0], "t": T[str(i)]["yes"][n], "h": float(Z[i][col[n]])})
+              for (i, n), v in keep.items()]
+        res[a] = pairs(rs, f)
+        print(f"    {a:15s} vs newest {res[a][0]:.3f} [{res[a][2]:.3f}, {res[a][3]:.3f}] of {res[a][1]}")
+    for a in ("teacher", "teacher yes/no", "head"):
+        d = res["first answer"][4] - res[a][4]
+        lo, hi = np.nanpercentile(d, [2.5, 97.5])
+        print(f"    first answer - {a}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
 
 def main():
     ap = argparse.ArgumentParser()

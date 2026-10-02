@@ -40,3 +40,14 @@ So it is not the vector, and the owner's answers alone do not fix it either:
 108's combiner is +0.004 without the teacher and +0.032 with it, which is
 entry 116. **Part 2 is dealt**: 50 cards (400 chips) are at `/label?q=again`.
 `probes/content_chips.py --self` reads them once they are answered.
+
+**2026-10-02, part 2 measured and the entry closed (§ 14go).** 53 cards
+(368 chips) came back answered twice. The owner agrees with themselves on
+0.905 [0.870, 0.933] of chips, and the flips are symmetric (17 / 18). The
+0.93 bar compared a yes/no ranker with a continuous teacher, so it was
+redone like for like on the same chips. The owner's first answer beats the
+teacher cut to a yes/no by +0.129 [+0.036, +0.240], and beats its P(yes) by
++0.051 [-0.061, +0.183]. Label noise does not cap the deck at 0.889, so the
+content line does not stop on this read. Neither part names a lever that
+reaches the remaining headroom. The vector (§ 14gg), the teacher at score
+time (§ 14gi) and the blend (§ 14gl) are each spent.

@@ -15,7 +15,7 @@ def test_deal_mixes_sources_and_decoys_are_never_named():
     assert decoys and not set(decoys) & (set().union(*caps.values()) | set(wd))
     assert sum("merged" in s or "florence2" in s for s in chips.values()) >= cc.CAPS
     assert "n6" in chips and chips["n6"] == ["wd-lo"]     # the one below the cut
-    assert sum(dealt.values()) == cc.PER_CARD
+    assert sum(v for k, v in dealt.items() if isinstance(k, str)) == cc.PER_CARD
 
 
 def test_wd_scores_a_noun_by_its_best_tag_ending_in_it():

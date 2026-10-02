@@ -89,3 +89,10 @@ A fresh 20,000-row sample at <=4 colours, scored with the new rule: 20 cards at
 score 0 and 20 from each positive quartile (cuts 0.0001, 0.0005, 0.0047).
 `tally2` scores it once answered. Left: that tally, and refitting whatever reads
 `stats.dither`, which is the owner's call.
+
+**2026-10-02 - the bands deck confirms it and the entry is closed (§ 14gn).**
+96 cards answered, 29 dithered. Weighted to the population, the shipped rule
+reads AUC 0.977 against 0.576 for the old rule (+0.401 [+0.298, +0.504]).
+Score 0 held 0/20 dithered. Precision rises by quartile from 0.11 to 0.70, so
+a reader must not treat > 0 as a tag. Refitting what reads `stats.dither`
+stays the owner's call.
