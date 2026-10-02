@@ -248,6 +248,38 @@ dupe_edges = sa.Table(
     _ts("at", nullable=False),
 )
 
+# Who made an image, resolved (TODO entry 109). The scraper's string stays in
+# `image_side.meta` and is the *uploader*; claims that disagree with it (a
+# title's credit, a proved repost) are `image_facts` rows; `author.resolve`
+# folds both and the aliases below into this one row per image, so the six
+# consumers that each spelled "same author" as their own SQL over meta read one
+# indexed column. `raw` is the key before merging, which is what makes a merge
+# an edit of `author_alias` and a re-run, never a rewrite. `kind` is 'person'
+# or 'game': a spriters game groups a split and a sampling weight but has many
+# artists, so nothing fits an author style on it. All states, because a copy
+# family's earliest post is often the retired one.
+image_author = sa.Table(
+    "image_author", meta,
+    sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
+              primary_key=True),
+    sa.Column("author", sa.Text, nullable=False),
+    sa.Column("raw", sa.Text, nullable=False),
+    sa.Column("kind", sa.Text, nullable=False),     # person|game
+    sa.Column("source", sa.Text, nullable=False),   # scrape|title|ocr|human
+    sa.Index("idx_image_author", "author"),
+)
+
+# "These two keys are one author", as an edge with the method that proposed it
+# - `dupe_edges` for names. A merge is a row here and nothing else.
+author_alias = sa.Table(
+    "author_alias", meta,
+    sa.Column("a", sa.Text, primary_key=True),
+    sa.Column("b", sa.Text, primary_key=True),
+    sa.Column("origin", sa.Text, primary_key=True),  # handle+space|human|link
+    sa.Column("score", sa.Float),
+    _ts("at", nullable=False),
+)
+
 # Every answer a person gave, in order, and never overwritten (TODO entry 100).
 # The stores above hold one answer per key - `verdicts` (image, model),
 # `image_facts` (image, attr, source), `human_medium` one column - so a second
@@ -542,10 +574,11 @@ MATVIEWS = {
     "dash_meta":   "SELECT 'family' k, meta->>'family' v, count(*) n"
                    f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
                    " AND meta->>'family' IS NOT NULL GROUP BY 1, 2"
-                   " UNION ALL SELECT 'author', meta->>'author', count(*)"
-                   f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
-                   " AND meta->>'author' IS NOT NULL"
-                   " AND meta->>'author' <> '[deleted]' GROUP BY 1, 2",
+                   # the resolved key, which is what `?author=` filters on;
+                   # a game is not an author, so only people are counted
+                   " UNION ALL SELECT 'author', author, count(*)"
+                   f" FROM image_author WHERE image_id % {DASH_SAMPLE} = 0"
+                   " AND kind = 'person' GROUP BY 1, 2",
     # sampled for a harder reason: unsampled this is a LATERAL over every
     # stored palette, 11.0M rows and 56.8s, for a chart of 48 colours.
     "dash_palette": "SELECT j colour, count(*) n FROM image_side s,"

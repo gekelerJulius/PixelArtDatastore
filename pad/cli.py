@@ -884,6 +884,31 @@ def cmd_search(db, args):
         print(f"{1 - dist:.3f}  {row['path']}  {row['objects'] or ''}")
 
 
+def add_authors(p):
+    p.add_argument("--titles", action="store_true",
+                   help="first read the flagged reddit titles with the LLM (text only)")
+    p.add_argument("--names", action="store_true",
+                   help="write a title's credited name as the author, not only"
+                        " that the uploader is not the artist")
+    p.add_argument("--limit", type=int, help="with --titles: read this many")
+
+
+def cmd_authors(db, args):
+    """Rebuild `image_author`: one resolved author (or game) per image."""
+    from . import author
+
+    if args.titles:
+        print(f"{author.titles(db, args.limit):,} titles read")
+    author.resolve(db)
+    print("{:,} copy families under two names, {:,} rows flagged".format(*author.reposts(db)))
+    print("{:,} rows a title credits to someone else, {:,} with a name".format(
+        *author.credits(db, args.names)))
+    author.resolve(db)      # again: the claims above changed who is whose
+    for fam, n, person, game, distinct in author.coverage(db):
+        print(f"{fam:>16} {n:>9,} live  {person:>9,} person  {game:>9,} game"
+              f"  {distinct:>8,} distinct")
+
+
 # --- scraping ---------------------------------------------------------------
 
 def add_scrape(p):
@@ -911,6 +936,7 @@ SCRAPERS = {
     "pixeljoint":   lambda s, a, db: (s.pixeljoint(db), "pixeljoint", None),
     "spriters":     lambda s, a, db: (s.spriters(db), "spriters", None),
     "pixeljoint-recheck": lambda s, a, db: (s.pixeljoint_recheck(db), "pixeljoint", None),
+    "pixeljoint-authors": lambda s, a, db: (s.pixeljoint_authors(db), "pixeljoint", None),
     "spriters-recheck":   lambda s, a, db: (s.spriters_recheck(db), "spriters", None),
     "itch":         lambda s, a, db: (s.itch(pages=a.pages), "itch", None),
     "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
@@ -1460,6 +1486,7 @@ def cmd_visreg(db, args):
 # own first docstring line, so a command cannot describe itself twice.
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
+    "authors":  (cmd_authors, add_authors),
     "ingest":   (cmd_ingest, add_ingest),
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),

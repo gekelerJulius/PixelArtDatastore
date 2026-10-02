@@ -1096,7 +1096,13 @@ def _pixeljoint_item(doc, page):
     t = re.search(r"<title>(.*?) @ PixelJoint", doc)
     return {"url": urllib.parse.urljoin(PIXELJOINT, m.group(1)), "page": page,
             "title": html.unescape(t.group(1)) if t else "",
-            "license": "unknown (pixeljoint user upload)"}
+            "license": "unknown (pixeljoint user upload)"} | _pixeljoint_author(doc)
+
+
+def _pixeljoint_author(doc):
+    # the profile id beside the name: a name can be changed, /p/<id>.htm cannot
+    m = re.search(r"Pixel Artist: </strong></td><td><a href='/p/(\d+)\.htm'[^>]*>([^<]*)</a>", doc)
+    return {"author": html.unescape(m.group(2)).strip(), "author_id": m.group(1)} if m else {}
 
 
 def pixeljoint(db=None, top=None):
@@ -1136,6 +1142,36 @@ def pixeljoint_recheck(db):
     print(f"pixeljoint-recheck: {len(pages)} pages", flush=True)
     for page in pages:
         yield from _pixeljoint_page(db, page, "pixeljoint:recheck-walked")
+
+
+def pixeljoint_authors(db):
+    """The artist of every pixeljoint row that has none: the walk stored page
+    and title and never read the name (TODO entry 109). A page that answers
+    without one, or is gone, gets '' so the row leaves this pass's pending set.
+    Lands no image, so it yields nothing; a generator because `harvest` is what
+    the scrape command drives."""
+    pages = {}
+    for id_, page in db.execute(
+            "SELECT s.image_id, s.meta->>'page' FROM image_side s JOIN images i"
+            " ON i.id = s.image_id WHERE i.source = 'pixeljoint'"
+            " AND s.meta->>'author' IS NULL AND s.meta->>'page' IS NOT NULL"):
+        pages.setdefault(page, []).append(id_)
+    print(f"pixeljoint-authors: {len(pages)} pages", flush=True)
+    for n, (page, ids) in enumerate(pages.items(), 1):
+        try:
+            got = _pixeljoint_author(get_text(page, delay=1.0))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 410):
+                continue        # not an answer: a rerun asks again
+            got = {}
+        except Exception:
+            continue
+        db.execute("UPDATE image_side SET meta = meta || ?::jsonb WHERE image_id = ANY(?)",
+                   (json.dumps(got or {"author": ""}), ids))
+        db.commit()
+        if n % 500 == 0:
+            print(f"  pixeljoint-authors: {n} of {len(pages)} pages", flush=True)
+    yield from ()
 
 
 # --- The Spriters Resource: ripped game sheets ------------------------------

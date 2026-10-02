@@ -50,7 +50,7 @@ LABELLED = ("SELECT image_id FROM verdicts"
 # prose about the *post* (description, tags, collections), which is 4.7 KB per
 # row on the opengameart rows and repeated once per zip member; what is kept is
 # how you find the file again and who made it.
-KEEP = {"url", "page", "post_id", "sub", "id", "title", "author", "license",
+KEEP = {"url", "page", "post_id", "sub", "id", "title", "author", "author_id", "license",
         "created", "score", "sheet_of", "cell"}
 
 

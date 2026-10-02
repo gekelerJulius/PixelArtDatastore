@@ -161,6 +161,8 @@ def _write(db, task, i, other, value, at):
             db.execute("INSERT INTO pair_verdicts (a_id, b_id, kind, at) VALUES (?, ?, ?, ?)"
                        " ON CONFLICT (a_id, b_id) DO UPDATE"
                        " SET kind = EXCLUDED.kind, at = EXCLUDED.at", (i, other, value, at))
+    elif task == "hand":
+        pass    # "same hand?" (entry 109): the log is the store, nothing acts on it
     else:
         raise ValueError(task)
 

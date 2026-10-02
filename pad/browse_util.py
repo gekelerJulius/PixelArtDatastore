@@ -436,8 +436,8 @@ SCOPES = {
                         " WHERE style = ?)"),
     "fam":    ("family", "id IN (SELECT image_id FROM image_side"
                          " WHERE meta->>'family' = ?)"),
-    "author": ("author", "id IN (SELECT image_id FROM image_side"
-                         " WHERE meta->>'author' = ?)"),
+    "author": ("author", "id IN (SELECT image_id FROM image_author"
+                         " WHERE author = ?)"),
 }
 
 

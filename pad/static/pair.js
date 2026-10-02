@@ -19,6 +19,16 @@ function render() {
     + 'Every pair near the boundary has a verdict. Widen PAIR_N in browse.py '
     + 'for more.</p>'; return; }
   $('#ia').src = cur.srca; $('#ib').src = cur.srcb;
+  // more of the same author under each side: a merge card asks about two
+  // accounts, and one drawing apiece is a thin sample of either
+  for (const [el, more] of [['#ma', cur.more_a], ['#mb', cur.more_b]])
+    $(el).innerHTML = (more || []).map(u => '<img src="' + u + '">').join('');
+  if (cur.note !== undefined) {
+    $('#meta').innerHTML = '#' + cur.a + ' vs #' + cur.b;
+    $('#auto').innerHTML = esc(cur.note);
+    if (Q[1]) { pre[0].src = Q[1].srca; pre[1].src = Q[1].srcb; }
+    return;
+  }
   const side = cur.side === 'kept'
     ? '<b>both kept</b>' + (cur.cos != null ? ' &middot; cos ' + cur.cos.toFixed(6) : '')
     : '<b>right one was retired</b> as a duplicate of the left';
@@ -40,7 +50,7 @@ function render() {
 
 async function commit(kind) {
   if (!cur) return;
-  const body = { key: cur.key, kind: kind, auto: cur.auto };
+  const body = { key: cur.key, kind: kind, auto: cur.auto, draw: DRAW };
   Q.shift(); sess++; t0 = t0 || Date.now();
   render();
   await fetch('/pairs/save', { method: 'POST', body: JSON.stringify(body) });
@@ -48,8 +58,16 @@ async function commit(kind) {
 }
 
 async function tally() {
-  const s = await (await fetch('/pairs/stats.json')).json();
+  const s = await (await fetch('/pairs/stats.json?draw=' + DRAW)).json();
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  if (DRAW === 'hand') {
+    // counts only: how the answers split is the measurement, and it is scored
+    // against labels this page never sees (probes/author_hand.py)
+    $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
+      + s.n + ' of ' + s.total + ' cards';
+    $('#goal').textContent = Object.entries(s.hand).map(e => e[0] + ' ' + e[1]).join(' · ');
+    return;
+  }
   $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
     + s.n.toLocaleString() + ' pairs judged';
   const cell = {};
@@ -111,7 +129,8 @@ async function rejectBoth() {
   fill();
 }
 
-const KEYS = { c: 'copy', r: 'recolour', f: 'frame', d: 'different' };
+const KEYS = {};      // each button names its own key, so a draw brings its own
+document.querySelectorAll('[data-kind]').forEach(b => KEYS[b.dataset.k] = b.dataset.kind);
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-kind]');
   if (b) { e.preventDefault(); return commit(b.dataset.kind); }

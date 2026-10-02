@@ -16,7 +16,7 @@ from PIL import Image
 import numpy as np
 
 from . import db as dbmod
-from . import pg, util, variants
+from . import answers, pg, util, variants
 from .groups import MIN_STRONG_CELLS as CUT_WEAK
 from .db import utcnow
 
@@ -233,6 +233,11 @@ def pair_save(d):
     from . import dupes as dupmod
 
     a, b = d["key"].split("|")
+    if d.get("draw") == "hand" and d["kind"] != "reject":
+        with writer() as db:
+            answers.record(db, "hand", int(a), d["kind"], utcnow(), deck="hand", other=int(b))
+            db.commit()
+        return True
     if d["kind"] == "reject":
         # deliberately writes no pair_verdicts row: that matrix scores what
         # `variants.relation()` said about a pair, and "neither of these is
@@ -268,6 +273,50 @@ def pair_stats():
 
 
 
+# "Did one artist draw both?" (entry 109). The same page as the duplicate
+# pairs because it is the same card - two images and one key press - with a
+# different question. The deck is a file a probe dealt, and it carries ids
+# only: whether a pair is one author, two, or a proposed merge is looked up
+# when the answers are scored, so the page cannot leak it.
+HAND_FILE = "author_hand/deck.json"     # written by probes/author_hand.py deck
+HAND_ACTIONS = [
+    ("same", "y", "one artist drew both", ""),
+    ("different", "n", "two different hands", ""),
+    ("unsure", "u", "these two cannot say", ""),
+]
+
+
+def pair_draw(args):
+    d = (args.get("draw") or [""])[0]
+    return d if d in ("uniform", "hand") else "boundary"
+
+
+def hand_deck():
+    path = dbmod.STORE / HAND_FILE
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def hand_items(n=8, skip=()):
+    done = {(r[0], r[1]) for r in q("SELECT image_id, other_id FROM answers WHERE task = 'hand'")}
+    out = []
+    for c in hand_deck():
+        key = f"{c['a']}|{c['b']}"
+        if (c["a"], c["b"]) in done or key in skip:
+            continue
+        out.append({"a": c["a"], "b": c["b"], "key": key, "note": "did one artist draw both?",
+                    "more_a": [f"/f/{i}?clean=1" for i in c.get("more_a", ())],
+                    "more_b": [f"/f/{i}?clean=1" for i in c.get("more_b", ())]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def hand_stats():
+    got = dict(q("SELECT value, count(*) FROM answers WHERE task = 'hand' AND NOT reask"
+                 " GROUP BY 1"))
+    return {"hand": got, "n": sum(got.values()), "total": len(hand_deck())}
+
+
 # One row, four relations, and the key that fires each. The order is the order
 # they cost the corpus: a copy is the only one that is surplus, and `different`
 # is a pair the detector should not have proposed at all.
@@ -282,18 +331,22 @@ PAIR_ACTIONS = [
 def pairs_view(args):
 
     btns = "".join(
-        f'<button data-kind="{k}" class="big"><b>{k}</b>'
+        f'<button data-kind="{k}" data-k="{key}" class="big"><b>{k}</b>'
         f"<small>{e(face)} &middot; {key}</small></button>"
-        for k, key, face, _ in PAIR_ACTIONS)
-    draw = "uniform" if (args.get("draw") or [""])[0] == "uniform" else "boundary"
+        for k, key, face, _ in (HAND_ACTIONS if pair_draw(args) == "hand" else PAIR_ACTIONS))
+    draw = pair_draw(args)
     # the switch, not a url to know about: `?draw=` fails
     # tests/test_browse_reachable.py without it, which is the rule
     queues = "".join(
         f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
         for k, u, n in (("boundary", "/pairs", "at the boundary"),
-                        ("uniform", "/pairs?draw=uniform", "audit: any retirement")))
+                        ("uniform", "/pairs?draw=uniform", "audit: any retirement"),
+                        ("hand", "/pairs?draw=hand", "same hand?")))
     ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
            "sample of the ones already retired" if draw == "boundary" else
+           "did one artist draw both? Style, not subject: two drawings of the "
+           "same character by two people are different hands - entry 109"
+           if draw == "hand" else
            "retirements drawn evenly from the whole pass, not from the "
            "boundary - entry 16's audit")
     body = f"""<div class="filters">
@@ -305,8 +358,10 @@ def pairs_view(args):
 <div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
 <div id="pairwrap">
   <div class="pairdeck">
-    <figure><img id="ia"><figcaption class="sub">left</figcaption></figure>
-    <figure><img id="ib"><figcaption class="sub">right</figcaption></figure>
+    <figure><img id="ia"><figcaption class="sub">left</figcaption>
+      <div id="ma" class="more"></div></figure>
+    <figure><img id="ib"><figcaption class="sub">right</figcaption>
+      <div id="mb" class="more"></div></figure>
   </div>
   <div class="sub" id="meta"></div>
   <div id="auto" class="autoline"></div>

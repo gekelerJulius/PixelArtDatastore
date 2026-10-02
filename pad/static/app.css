@@ -275,6 +275,10 @@ button.icon, a.icon, .btn {
 .pairdeck img { width: 100%; height: 62vh; object-fit: contain;
   image-rendering: pixelated; border-radius: var(--r);
   background: repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%) 0 0/24px 24px; }
+/* more by the same author under a side of a "same hand?" card */
+.pairdeck .more { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 6px; }
+.pairdeck .more img { width: 18vh; height: 18vh; }
+.pairdeck figure:has(.more img) > img { height: 42vh; }
 /* one image, as big as the viewport allows: /cuts asks whether a cut runs
    through a drawing, and that is not visible in a 420px column. */
 .cutdeck { display: flex; justify-content: center; margin: 10px 0; }

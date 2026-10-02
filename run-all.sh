@@ -111,8 +111,10 @@ start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
 # 8 workers: the CDN is throttled at 0.1s now, and feature extraction (~108ms
 # an image) rides on the workers
 start pad-scrape-pixilart 4G bash -c "while $PY -m pad scrape pixilart --workers 8; do sleep 21600; done"
+# pixeljoint-authors in the same chain, not its own job: it reads the same
+# host, and two processes would each keep their own throttle (entry 109).
 start pad-scrape-pixeljoint 4G bash -c "$PY -m pad scrape pixeljoint-recheck --workers 2 \
-  && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
+  && $PY -m pad scrape pixeljoint-authors && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
 start pad-scrape-spriters 4G bash -c "$PY -m pad scrape spriters-recheck --workers 2 \
   && while $PY -m pad scrape spriters --workers 2; do sleep 86400; done"
 # A download that failed for any reason but an answer (404, 410, an archive with

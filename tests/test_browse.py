@@ -79,6 +79,9 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
             n_colors=4, palette="[]", meta=meta)
         fact(con, id_, "style", "flat")
         fact(con, id_, "objects", objects)
+    # `?author=` filters on the resolved key, which `pad authors` writes
+    con.execute("INSERT INTO image_author VALUES (2, 's/pixelrobot', 's/pixelrobot',"
+                " 'person', 'scrape'), (3, 's/pixelrobot', 's/pixelrobot', 'person', 'scrape')")
     con.commit()
     monkeypatch.setattr(browse_views, "q",
                         lambda sql, p=(): con.execute(sql, p).fetchall())
@@ -86,7 +89,7 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     ids = lambda a: {r["id"] for r in browse.search(a)[0]}   # noqa: E731
     assert ids({"obj": ["robot"]}) == {1}
     assert ids({"tag": ["robot"]}) == {2}
-    assert ids({"author": ["pixelrobot"]}) == {2, 3}
+    assert ids({"author": ["s/pixelrobot"]}) == {2, 3}
     assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author
 
 

@@ -11,7 +11,9 @@ sets are needed. All of them share these rules:
   colour half of the condition, and the best positive pair the embedder had.
 * **Rebalance by source and author.** 53% OGA means the model learns OGA's house
   style as "pixel art". Cap per-source and per-author contribution — a
-  per-`(source, author)` sampling weight of `1/sqrt(n)` or a hard cap.
+  per-`image_author.author` sampling weight of `1/sqrt(n)` or a hard cap. A
+  spriters row's key is its game (`kind = 'game'`): a weight and a split key,
+  never an author-style label, because a game has several artists.
 * **`sheet > 0` rows are excluded from the single-subject sets.** Train on
   sheets and the model returns a grid of sprites when asked for one sprite. Keep
   them as their own conditioned class.
@@ -22,8 +24,8 @@ sets are needed. All of them share these rules:
   eval rows in train, and 1.28% even after the dedupe rule above, because a
   recolour is kept (docs/measured/duplicates.md § 14fy). The largest
   component is 0.30% of the set, so a 5% eval stays balanced.
-* **Hold out authors as well.** A few hundred `(source, author)` pairs, all
-  their rows, form a second eval beside the in-distribution one. It is the
+* **Hold out authors as well.** A few hundred `image_author` keys of
+  `kind = 'person'`, all their rows, form a second eval beside the in-distribution one. It is the
   only test of a style the model has not seen.
 * **Licence filter, if weights will ever be distributed.** CC0 / CC-BY / OGA-BY
   only. `searx`, `searx-things`, `pixilart` and `reddit` are unknown-licence and

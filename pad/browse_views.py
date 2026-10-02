@@ -263,12 +263,16 @@ def detail(id_):
             [("captions", "<i>none yet</i>")]
     # author and family are SCOPES keys, so they are the filter rather than a
     # string to copy into the search box - which is also the only way either
-    # scope is reachable at all (test_browse_reachable.py)
+    # scope is reachable at all (test_browse_reachable.py). The author link is
+    # the resolved key (`image_author`), beside the uploader string in
+    # meta.author it was resolved from: the two differ on a repost or a merge.
+    for au in q("SELECT author, kind, source FROM image_author WHERE image_id=?", (id_,)):
+        rows.append(("author", f'{scoped("author", au["author"])} &middot;'
+                               f' {e(au["kind"])}, from {e(au["source"])}'))
     for k in keys:
         v = meta[k]
         v = ", ".join(map(str, v)) if isinstance(v, list) else v
-        v = (scoped("author", v) if k == "author" else
-             scoped("fam", v) if k == "family" else
+        v = (scoped("fam", v) if k == "family" else
              f'<a href="{e(v)}" target="_blank">{e(v)}</a>' if str(v).startswith("http")
              else f"<pre>{e(v)}</pre>")
         rows.append((f"meta.{k}", v))

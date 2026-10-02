@@ -74,7 +74,10 @@ SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    --
 `kind` is `tag` (wd-tagger), `source` (the uploader's tags), a scalar facet
 (`style`, `medium`, `perspective`, `setting`, `time_of_day`) or a list facet
 (`object`, `character`, ...). Author, title and url are deliberately not in it
-(`image_side.meta->>'author'`). Free text over captions is a third query, and
+- `image_author` has one resolved key per image (`pixilart/x`, `reddit/x`,
+`game/<platform>/<game>`), with `kind` telling a person from a spriters game;
+`image_side.meta->>'author'` is the uploader's string it was resolved from,
+and a proved repost has the second without the first. Free text over captions is a third query, and
 `pad search "a robot"` a fourth: it finds robots nobody labelled.
 
 ## The ground-truth slices
