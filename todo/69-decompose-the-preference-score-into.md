@@ -12,4 +12,4 @@
   sub-scores. Deliberately behind both: a sub-score deck triples the cost of a
   card and nothing yet says the single number is insufficient.
 * **Code ready** - no.
-* **Time** - ~a day, after 68.
+* **Time** - ~a day; 68 is done (§ 14fx).

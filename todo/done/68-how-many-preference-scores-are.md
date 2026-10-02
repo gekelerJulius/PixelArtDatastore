@@ -22,3 +22,8 @@
 a soft label weighted linearly from 1x (oldest) to 2x (newest answer),
 owner's choice. What stays here is part (1), the count per bin, which entry 99's target
 for `prefhi` should be sized from.
+
+**2026-10-02 — part (1) answered (§ 14fx).** The uniform deck is 2,441 cards
+and the widest bin needs 1,875 for +-0.02, so nothing more is owed. The 5s
+are 0.020 [0.015, 0.027], which is why `prefhi` and not the uniform draw
+finds them.

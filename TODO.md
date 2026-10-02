@@ -100,8 +100,6 @@ booked pass):
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck (B / C / all different) + author-fit subspace; decides 98's store. ~1.5 days
 * [102. Do the captioners and SigLIP2 fail on the same images?](todo/102-do-vlm-and-siglip-fail-together.md) — every agreement signal assumes they don't; ~2h once 101's chips exist
 * [48. Which styles did the gates wipe out?](todo/48-does-a-tier-wipe-out.md) — reframed onto the medium and v4 retirements (~10.8M rejected rows, vectors still in `emb_image`); ~half a day
-* [68. How many preference scores are enough, and does the person agree with themselves?](todo/68-how-many-preference-scores-are.md) — the gate's acceptance now rests on the five scores; ~3h plus the labelling
-* [91. The train/eval split leaks through variant families and dupe edges](todo/91-the-train-eval-split-leaks-through.md) — ~2h, CPU; the leak is countable today
 * [85. The dashboard is 3.8s a load, and none of it is per-request](todo/85-the-dashboard-is-3-8s.md) — ~2h, no card
 * [94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered](todo/94-siglip2-squashes-a-non-square.md) — ~2h plus ~1h of CPU; card only if two gates pass
 * [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in build step 1, so it waits for it
@@ -113,7 +111,7 @@ booked pass):
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — ~100 more `/pairs` verdicts, then a minute of card
 * [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2; the counts predate the gates
 * [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
-* [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day, after 68
+* [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1-3 done: no held-out lift (§ 14fa), the outline detector ties the head (§ 14fb), 61 audit cards dealt (§ 14fc); left: kind held out, which § 14ey says is blind
 * [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then ~31h of CPU at 5M live
 * [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days, CPU only
@@ -220,3 +218,5 @@ booked pass):
 | 83 | Rerank captions by the content-only cosine | § 14eh — the rerank works; the content-only half is chance |
 | 96 | Read what the v4 gate retired | § 14fl — 990 blind cards; v4 ranks its own retirements at AUC 0.47, v5 0.77; v5 armed 2026-09-29, `bulk:` answers never train, v6 not adopted |
 | 97 | Snow spares art under grain and drawings on static | § 14fm — `spared` keeps all 7 known art pieces; 0/200 of what is still flagged scored 4-5; applied 2026-09-29 (79 retired) under the owner's five-score reading |
+| 68 | How many preference scores are enough | § 14fx — 2,441 uniform cards, every bin within +-0.02 (1,875 needed); the re-ask half became entry 100 |
+| 91 | The train/eval split leaks | § 14fy — 10.09% [9.99%, 10.20%] of eval has a relative in train; the component split is in `data-selection.md` |

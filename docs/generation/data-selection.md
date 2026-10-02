@@ -15,9 +15,16 @@ sets are needed. All of them share these rules:
 * **`sheet > 0` rows are excluded from the single-subject sets.** Train on
   sheets and the model returns a grid of sprites when asked for one sprite. Keep
   them as their own conditioned class.
-* **Split by `group_id`, never by image.** Otherwise frame 3 of a walk cycle is
-  in train and frame 4 in eval, and every evaluation number is a lie. Rows with
-  a NULL `group_id` split normally.
+* **Split by connected component, never by image or by one group.** The key is
+  the component over `membership` (sheet, variant and copy families) and the
+  suspected `dupe_edges`, as `probes/split_leak.py` builds it. A split keyed
+  on the sheet group alone put a relative of **10.09% [9.99%, 10.20%]** of
+  eval rows in train, and 1.28% even after the dedupe rule above, because a
+  recolour is kept (docs/measured/duplicates.md § 14fy). The largest
+  component is 0.30% of the set, so a 5% eval stays balanced.
+* **Hold out authors as well.** A few hundred `(source, author)` pairs, all
+  their rows, form a second eval beside the in-distribution one. It is the
+  only test of a style the model has not seen.
 * **Licence filter, if weights will ever be distributed.** CC0 / CC-BY / OGA-BY
   only. `searx`, `searx-things`, `pixilart` and `reddit` are unknown-licence and
   cannot go into a released model. Keep this as a flag on the set, not a

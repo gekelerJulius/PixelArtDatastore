@@ -17,3 +17,9 @@
 * **Code ready** - partial. The relations are all stored; the components are
   one `scipy.sparse.csgraph.connected_components` over their edge list.
 * **Time** - ~2h, CPU only.
+
+**2026-10-02 — not killed (§ 14fy).** 10.09% [9.99%, 10.20%] of a 5% eval
+has a relative in train, against the 0.5% line; the component split reads 0
+and its largest component is 0.30% of the set. Both rules are in
+`data-selection.md`. Build step 1 takes the key from `probes/split_leak.py`
+when it exists.
