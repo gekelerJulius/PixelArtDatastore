@@ -195,6 +195,11 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     # and with nothing but card-hungry stages left, it still waits
     monkeypatch.setattr(pipeline, "STAGES", stages[:1])
     assert pipeline.step(None, chunk=256) == ("waiting-for-gpu", 0)
+    # ...but `--serial` holds every lane in one list, and a busy card is no
+    # reason to park the stages that never touch it
+    monkeypatch.setattr(pipeline, "STAGES", stages[:1] + [
+        ("clean", pipeline.CPU, "SELECT 1", lambda db, n: (ran.append("clean"), 1)[1])])
+    assert pipeline.step(None, chunk=256)[0] == "clean"
 
 
 def test_our_own_llm_on_the_card_is_evicted_for_a_stage_above_it(monkeypatch):

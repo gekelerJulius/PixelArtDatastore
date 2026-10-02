@@ -362,7 +362,12 @@ FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
                " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
 
 
-EXTRA = {"artist-focus": FOCUS_READY}
+def _flagged():
+    from . import align, neighbors
+    return neighbors.FLAGGED.format(gate=align.GATE)
+
+
+EXTRA = {"artist-focus": FOCUS_READY, "neighbours": _flagged()}
 
 
 def _focus(db, n):
@@ -657,7 +662,10 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
         # a chunk, the card reads as busy, the lane sleeps 60s waiting for the
         # model it needs to be unloaded, and then pays to load it again.
         # `neighbours` is not on this list - its kNN matmul does want the card.
-        stages = [st for st in stages if st[0] in LLM_ONLY]
+        # Only the card's stages are held back: with `lane=None` (`--serial`,
+        # `--once`) this list also holds the CPU lanes, and filtering to
+        # LLM_ONLY alone parked `clean` behind a card it never touches.
+        stages = [st for st in stages if st[1] != GPU or st[0] in LLM_ONLY]
         if not stages:
             return ("waiting-for-gpu", 0)
     # first pass: the cheapest stage with a batch worth starting. Second pass:
@@ -711,6 +719,11 @@ def loop(db, chunk=CHUNK, idle_sleep=60, once=False, skip_if_busy=True,
     while True:
         got = step(db, chunk, skip_if_busy=skip_if_busy, min_batch=min_batch,
                    lane=lane)
+        # a probe is a SELECT, and a SELECT opens a transaction nothing below
+        # closes when no stage ran: the cpu and measure lanes sat `idle in
+        # transaction` for 4h02m and 1h33m on 2026-10-02, pinning autovacuum
+        # and every CREATE INDEX CONCURRENTLY behind a lane that was asleep
+        db.rollback()
         if got is None:
             yield "idle", 0
             if once:

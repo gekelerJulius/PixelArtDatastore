@@ -408,7 +408,7 @@ def _unscale(A, B):
 # because retirement destroyed the id there was to join on. Both sides are ids
 # now, so this is two primary-key joins.
 AUDIT_PENDING = (
-    "SELECT e.a_id, a.path, k.path FROM dupe_edges e"
+    "SELECT e.a_id, a.path, k.path, e.b_id FROM dupe_edges e"
     " JOIN images a ON a.id = e.a_id JOIN images k ON k.id = e.b_id"
     " WHERE e.origin IN ('dedupe', 'apply') AND e.relation IS NULL")
 
@@ -418,15 +418,23 @@ def audit(db, limit=None, progress=None):
 
     `pad dupes --apply` decided this with a cosine that cannot tell a copy from
     a recolour from a different sprite (see the module docstring), so the only
-    way to know what the rule took is to look at the files - which are all
-    still on disk, because nothing here is ever deleted. Resumable on
+    way to know what the rule took is to look at the files. Resumable on
     `dupe_edges.relation`, and pure CPU.
+
+    Equal `sha256` is answered from the rows first: `pad purge` took the
+    retired files, and 40,035 byte-identical pairs were being stamped
+    "unreadable now" for want of a file nobody needed to open.
 
     A keeper that has itself been retired is still auditable now: its row and
     its file are both still there. That is the whole of what `state` bought
     here - it used to leave the edge unjoinable, and 87,714 retirements could
     never be audited at all.
     """
+    commit_retry(db, lambda: db.execute(
+        "UPDATE dupe_edges e SET relation = 'copy' FROM images a, images k"
+        " WHERE a.id = e.a_id AND k.id = e.b_id AND a.sha256 = k.sha256"
+        " AND a.sha256 <> ''"       # a missing hash is not an equal one
+        " AND e.origin IN ('dedupe', 'apply') AND e.relation IS NULL"))
     sql = AUDIT_PENDING + (f" LIMIT {int(limit)}" if limit else "")
     rows = db.execute(sql).fetchall()
     buf, done = [], 0
@@ -435,10 +443,10 @@ def audit(db, limit=None, progress=None):
         kind, dpix, _ = relation(r[2], r[1])
         # the undecided half is recorded as what it is - a pair no test can
         # name - with the number /pairs orders it by, rather than as a guess
-        return r[0], kind or (f"moved {dpix:.3f}" if dpix is not None else "")
+        return (r[0], r[3]), kind or (f"moved {dpix:.3f}" if dpix is not None else "")
 
     for id_, kind in tmap(one, rows, workers=6):
-        buf.append((kind, id_))
+        buf.append((kind, *id_))
         if len(buf) >= CHUNK:
             done += _flush_relations(db, buf)
             buf = []
@@ -452,7 +460,10 @@ def audit(db, limit=None, progress=None):
 
 def _flush_relations(db, buf):
     commit_retry(db, lambda: db.executemany(
-        "UPDATE dupe_edges SET relation=? WHERE a_id=?"
+        # by both ids: an image can hold a `dedupe` and an `apply` edge to two
+        # different keepers, and keyed on a_id alone the last one's relation
+        # was written over both
+        "UPDATE dupe_edges SET relation=? WHERE a_id=? AND b_id=?"
         " AND origin IN ('dedupe', 'apply')", buf))
     return len(buf)
 
