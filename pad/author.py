@@ -141,27 +141,35 @@ def reposts(db):
     post keeps its name; every other member gets `uploader_is_artist = no`
     (source `copy`), and so does the whole family when a post date is missing,
     because then nothing says which one is first. A family of one name is left
-    alone, as is a game. Returns (families, rows flagged). Reads `image_author`,
-    so `resolve` runs before it and again after."""
+    alone, as is a game. Returns (families, rows flagged). Reads the scraped
+    name and not `image_author`: a flagged row has left that table, so a re-run
+    over it saw a different family each time and could only ever add flags."""
     from . import pg
     fams = {}
-    for g, id_, raw, created in db.execute(
-            "SELECT m.group_id, m.image_id, a.raw, s.meta->>'created' FROM membership m"
+    for g, id_, src, up, page, title, plat, created in db.execute(
+            "SELECT m.group_id, m.image_id, i.source, s.meta->>'author', s.meta->>'page',"
+            " s.meta->>'title', s.meta->>'platform', s.meta->>'created' FROM membership m"
             " JOIN groups g ON g.id = m.group_id AND g.kind = 'copy'"
-            " JOIN image_author a ON a.image_id = m.image_id AND a.kind = 'person'"
-            " AND a.source = 'scrape' LEFT JOIN image_side s ON s.image_id = m.image_id"):
-        fams.setdefault(g, []).append((_when(created), raw, id_))
+            " JOIN images i ON i.id = m.image_id"
+            " JOIN image_side s ON s.image_id = m.image_id"):
+        k = key(src, up, page, title, plat)
+        if k and k[1] == "person":
+            fams.setdefault(g, []).append((_when(created), k[0], id_))
     now, rows, n = dbmod.utcnow(), [], 0
     for members in fams.values():
-        if len({raw for _, raw, _ in members}) < 2:
+        # one handle on two sites is the artist posting twice, not a repost:
+        # 2,184 pixeljoint rows were flagged against their own reddit posts
+        if len({raw.split("/", 1)[-1] for _, raw, _ in members}) < 2:
             continue
         n += 1
         first = None if any(t is None for t, _, _ in members) else min(members)[1]
         rows += [(id_, "uploader_is_artist", "copy", "no", None, now)
                  for _, raw, id_ in members if raw != first]
+    # a re-run replaces its own claims, as `credits` does
+    db.execute("DELETE FROM image_facts WHERE source = 'copy' AND attr = 'uploader_is_artist'")
     for i in range(0, len(rows), 5000):
         db.executemany(pg.FACT, rows[i:i + 5000])
-        db.commit()
+    db.commit()
     return n, len(rows)
 
 
@@ -262,11 +270,16 @@ def credits(db, names=False):
         got = json.loads(val)
         name = got.get("name", "").strip()
         own = name and (_plain(name) in _plain(up) or _plain(up) in _plain(name))
-        if got["who"] != "other" or own:
+        # "by me (NeophiteByte)", "I drew this, ideas by u/x": the model reads the
+        # second name as a credit. 13 of 300 hand-read "other" answers (§ 14gb)
+        if got["who"] != "other" or own or re.search(r"\bby me\b|\bI (drew|made)\b", title, re.I):
             continue
         no.append((id_, "uploader_is_artist", "title", "no", None, now))
         if names and name and name.lower() in title.lower():
             named.append((id_, "author", "title", name, None, now))
+    # a re-run replaces its own claims, so a tightened rule takes rows back
+    db.execute("DELETE FROM image_facts WHERE source = 'title'"
+               " AND attr IN ('uploader_is_artist', 'author')")
     for rows in (no, named):
         for i in range(0, len(rows), 5000):
             db.executemany(pg.FACT, rows[i:i + 5000])

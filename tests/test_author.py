@@ -36,3 +36,43 @@ def test_when_reads_both_date_shapes():
     assert author._when("1790903591") == 1790903591.0
     assert author._when("2022-03-07 13:51:57") == 1646661117.0
     assert author._when(None) is None
+
+
+def test_by_me_is_not_a_credit_to_someone_else():
+    """"By me: (NeophiteByte)" reads to the model as a credit to NeophiteByte."""
+    class Db:
+        wrote = []
+
+        def execute(self, q, p=()):
+            other = '{"who": "other", "name": "X"}'
+            return [(1, other, "up", "Squirrel Girl - By me: (X)"),
+                    (2, other, "up", "Dwarf with Axe, by X"),
+                    (3, other, "up", "I drew these, ideas by u/X")] if "SELECT" in q else []
+
+        def executemany(self, q, rows):
+            self.wrote += [(r[0], r[1]) for r in rows]
+
+        def commit(self):
+            pass
+    db = Db()
+    assert author.credits(db, names=True) == (1, 1)
+    assert db.wrote == [(2, "uploader_is_artist"), (2, "author")]
+
+
+def test_one_handle_on_two_sites_is_not_a_repost():
+    class Db:
+        wrote = []
+
+        def execute(self, q, p=()):
+            return [(1, 10, "reddit:PixelArt", "Bob", None, None, None, "100"),
+                    (1, 11, "pixilart", "bob", None, None, None, "200"),
+                    (2, 20, "reddit:PixelArt", "Bob", None, None, None, "100"),
+                    (2, 21, "pixilart", "eve", None, None, None, "200")] if "SELECT" in q else []
+
+        def executemany(self, q, rows):
+            self.wrote += [r[0] for r in rows]
+
+        def commit(self):
+            pass
+    db = Db()
+    assert author.reposts(db) == (1, 1) and db.wrote == [21]

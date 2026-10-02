@@ -71,7 +71,7 @@
 * **Code ready** - yes: `pad/author.py`, `pad authors`, `probes/author_hand.py`,
   `probes/author_space.py`, `probes/author_merge.py`, `/pairs?draw=hand`.
 * **Time** - ~500 of the owner's cards; ~45h of polite page reads for
-  pixeljoint in the scrape job; the title pass is 29,831 requests.
+  pixeljoint in the scrape job. No card: the three card passes are measured out.
 
 **2026-10-02.** Parts 1, 2, 3b, 3c and 5 are in. A person or a game on 97.4%
 of live rows; 49,817 copy families under two names, 76,940 rows flagged
@@ -84,16 +84,35 @@ read `image_author`. Not switched, on purpose: `scrape.good_authors` (it
 needs reddit's own spelling of the handle for the API, and its `seen` keys
 would all change), `viscache.held_out` and `visreg_eval.authors` (frozen).
 
+**2026-10-02, later.** Parts 3a, 7 and 8 are measured and all three stop
+short of a pass.
+* 3a: 29,303 titles read. The credited name is the maker on 238 of 300
+  hand-read, 0.793 [0.743, 0.838] against the 0.95 bar: no name is written.
+  The fallback flag is true on 0.71-0.80 of the same sample; a "by me" guard
+  took 392 rows back and 11,348 stand, 4,315 live (docs/measured/bookkeeping.md
+  § 14gb). Whether the flag stays at that precision is the owner's call.
+* 7: a readable signature on 12 of 300 unknown-author images, 6.8% at the
+  outside against the 10% bar; the uploader's handle in 0 of 300 named ones,
+  upper bound 1.2%. No reading pass (§ 14gc).
+* 8: no cut makes a cluster - 97.8% precision keeps 0.7% of same-artist pairs
+  together on pixeljoint artists (docs/measured/embedder.md § 14gd).
+  `author_cluster` is not written.
+* `reposts` no longer flags one handle on two sites (2,184 pixeljoint rows had
+  been flagged against their own reddit posts) and replaces its own claims on
+  a re-run: 51,455 families, 80,762 rows (35,787 live), 2,719 fewer than the
+  accumulated flags. 7,688,089 of 7,858,149 live rows (97.8%) have a person
+  or a game.
+
 **Left:**
 1. The owner's deck, `/pairs?draw=hand`: 350 label-noise cards (240 same
    author, 110 different, pixilart and reddit) and 150 merge cards. Then
    `probes/author_hand.py tally` and `probes/author_merge.py apply`, `pad
    authors`.
-2. On the card (3a): `pad authors --titles --limit 300` for the rate and the
-   card's utilisation, then the pass, then 300 hand-checked "other" answers
-   before `--names`.
-3. On the card (7): 300 unknown-author images read for a signature, and the
-   uploader-name confirmation rate and cost on 300 named ones.
-4. Part 8, the anonymous cluster for unknown rows: after 7 says whether a
-   name can be read instead.
-5. `pad authors` again when the pixeljoint backfill ends.
+2. The owner's call: keep the title flag at 0.71-0.80 true (a flagged row is
+   unknown, an unflagged repost is a wrong label), or drop it - one `DELETE
+   FROM image_facts WHERE source = 'title'` and `pad authors`.
+3. A copy shared by one handle on two sites is stronger evidence of one
+   person than the author space (AUC 0.65). Not a merge yet: the owner's rule
+   is handle + space. Count them and deal them as merge cards if 1 leaves the
+   cut short.
+4. `pad authors` again when the pixeljoint backfill ends.
