@@ -35,3 +35,12 @@ Upstream of the corpus pass: whether a tag is a stored `image_facts` row
 (`probe:pixel_nouns`) or computed on query. If the vocabulary is open, the
 store is the wrong place for most nouns, and this becomes 111's search with a
 threshold. The gate's answer decides.
+
+**Gate passed 2026-10-02 (docs/measured/embedder.md § 14gm).** precision@50
+0.848 [0.800, 0.890] under `pixel_nouns` against 0.726 under `pixel`, over
+50 mined nouns on all 7.86M live vectors; 6,817 asks took 12 minutes, not 40.
+The upstream question is answered too: ranks 1k-10k are still 0.465 yes and
+the crossing differs per noun, so a stored tag would need a per-noun cut
+paid in asks, and the cheap shape is the query - 111's search with a top-k.
+Left: that wiring, behind the owner's call on 111; and an owner's read of one
+noun's top 50 to bound how much of +0.122 is the judge being the teacher.
