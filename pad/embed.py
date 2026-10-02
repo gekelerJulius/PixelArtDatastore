@@ -576,7 +576,14 @@ def search(db, query, k=10, table="emb_image"):
     # `<=>` is cosine distance and the HNSW index is built for exactly it. The
     # ef_search that makes the answer the one it claims to be is set in
     # `db.connect`; see probes/hnsw_recall.py for why the default is not it.
+    #
+    # Live images only, filtered inside the walk: a retired row keeps its
+    # vector, and 1,650 of the nearest 2,000 to "robot" were retired. As a
+    # post-filter the page held 350; an iterative scan keeps walking the graph
+    # until k live rows are found (pgvector 0.8, hnsw.max_scan_tuples caps it).
+    db.execute("SET hnsw.iterative_scan = relaxed_order")
     return db.execute(
-        f"SELECT image_id, v <=> ? AS distance FROM {table}"
-        " ORDER BY v <=> ? LIMIT ?", (q, q, k)
+        f"SELECT * FROM (SELECT image_id, v <=> ? AS distance FROM {table} e"
+        f" JOIN images i ON i.id = e.image_id AND i.state = 'live'"
+        " ORDER BY v <=> ? LIMIT ?) t ORDER BY distance", (q, q, k)
     ).fetchall()

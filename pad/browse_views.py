@@ -19,6 +19,9 @@ from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_
         swatches)
 
 
+SEM = 2000
+
+
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
@@ -63,7 +66,18 @@ def search(args):
                      " AND id NOT IN (SELECT image_id FROM align"
                      f" WHERE cos >= {GATE})")
     term = (args.get("q") or [""])[0].strip()
-    if term:
+    rank = None
+    if term and args.get("sem"):
+        # the substring match below finds "robot" in 153,571 captions that
+        # mention one in passing; this ranks the image vectors against the
+        # phrase (`embed.search`, pixel_nouns' text tower). The nearest SEM
+        # only, then the other filters: past that the HNSW walk is the cost.
+        # ponytail: a fixed top-k, so a narrow filter can empty it.
+        from . import embed
+        hits = [r[0] for r in embed.search(dbmod.connect(), term, SEM)]
+        where.append(f"id IN ({','.join(map(str, hits)) or 'NULL'})")
+        rank = f"array_position(ARRAY[{','.join(map(str, hits)) or 'NULL'}]::bigint[], id)"
+    elif term:
         # the text fields of meta, never the whole blob: see SCOPES above. The
         # blob LIKE prefilter is gone with it - `meta` is jsonb, so `->>` is a
         # key lookup rather than a parse of the whole document, and the LIKE it
@@ -98,7 +112,8 @@ def search(args):
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
-    order = ("(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
+    order = (rank if rank else
+             "(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
              if ungrounded else
              "(SELECT conf FROM image_facts p WHERE p.image_id = images.id"
              " AND p.attr = 'reject_like') DESC"
@@ -132,6 +147,8 @@ def index(args):
     bar = f"""<form class="filters">
 <input type="search" name="q" value="{e(term)}"
        placeholder="search captions, titles, objects">{chips}
+{check("sem", "by meaning", args,
+       "rank the pictures against the phrase rather than matching its text")}
 {sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
 {sel("sort", SORT_LABELS, (args.get("sort") or [""])[0], "order")}
 {check("style", "has facets", args, "attrs has run on it")}

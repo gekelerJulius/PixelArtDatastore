@@ -24,6 +24,9 @@ done
 # the LAN by default: labelling is done from the phone. serve() prints the
 # warning about that - it serves files by path and has no auth.
 [ $# -gt 0 ] || set -- --host 0.0.0.0
-./gpu-job.sh browse .venv/bin/python -m pad browse "$@"
+# PAD_DEVICE=cpu: "by meaning" on /images loads pixel_nouns for its text tower,
+# and on the card it would sit beside the pipeline's model (embed loads with
+# fallback=False). One phrase on the CPU is a fraction of a second.
+./gpu-job.sh browse env PAD_DEVICE=cpu .venv/bin/python -m pad browse "$@"
 sleep 2
 tail -3 logs/pad-job-browse.log
