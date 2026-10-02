@@ -19,3 +19,9 @@
 * **Code ready** - no. `textnouns` already builds both score matrices
   (`Z["head"]`, `Z[name]`) on the deck rows. About 30 lines.
 * **Time** - ~1h of work, CPU only, stored vectors.
+
+**Done 2026-10-02 (docs/measured/embedder.md § 14gl): not adopted.** a=0.25
+won on held rows (+0.026 macro AUC against the teacher) and reads +0.005
+[-0.008, +0.020] on the deck. The rare-noun half (113 pairs) has zero-shot
+ahead of the head by +0.113 [+0.000, +0.254]; only a deck dealt toward rare
+nouns would settle it.

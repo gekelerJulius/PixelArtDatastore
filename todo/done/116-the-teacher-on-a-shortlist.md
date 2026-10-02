@@ -25,3 +25,10 @@
   only gets written if both gates pass.
 * **Time** - ~30 min of code plus ~1h of qwen3-vl for gate 1, ~30 min for
   gate 2. A stage after that is its own estimate.
+
+**Closed 2026-10-02 on gate 2 (docs/measured/embedder.md § 14gi).** At k=10
+the shortlist combiner reads +0.014 [+0.002, +0.026] over the head, short of
++0.02; two thirds of that is the combiner with no teacher at all. Only k=50
+clears the bar (+0.025 [+0.009, +0.043]), and at the 51.5 req/s the 50k ask
+measured that is ~88 days of qwen3-vl against a ~2.5-day backlog, so gate 1's
+sample was not booked: no rate gain a config could find closes 35x.

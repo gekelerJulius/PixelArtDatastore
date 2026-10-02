@@ -24,7 +24,7 @@ them instead. Two arms, same rows, same fit:
     ./gpu-job.sh content-ft .venv/bin/python -m pad finetune --content scratchpad/content_distill-data.npz
     ./gpu-job.sh content-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py tower pixel_content
     ./gpu-job.sh content-nouns env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py textnouns
-    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/content_distill.py gap      # or: combine, search
+    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/content_distill.py gap      # or: combine, search, blend
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
 """
@@ -371,6 +371,172 @@ def textnouns(db, name="pixel_nouns"):
             print(f"    {a} - {b}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
+def blend(db, name="pixel_nouns"):
+    """Entry 112: a*z(head) + (1-a)*z(cos) on the train nouns, z per noun over
+    the 50k labelled rows (so s and b of the zero-shot score drop out). a is
+    picked on train_nouns' held tenth by macro AUC against P(yes) > 0.5, with a
+    head refit on the other nine tenths - OUT's head saw the held rows. The
+    deck is read once, at that a, with OUT's head, paired against it."""
+    from sklearn.metrics import roc_auc_score
+    from pad import embed, finetune, suspects
+    V = load_vocab(wide=True)
+    tr = np.flatnonzero(finetune.noun_split(V) == 2)
+    _, X, _, S = labels(db)
+    cut = len(X) * 9 // 10
+    T = embed.query_text([finetune.NOUN_TEMPLATE.format(V[j]) for j in tr], name)
+    cosn = lambda A: (A / np.linalg.norm(A, axis=1, keepdims=True)) @ T.T
+    C = cosn(X)
+    W, b, _ = ch.fit(X[:cut], S[:cut, tr])
+    H = X @ W + b
+    h = np.load(OUT)
+    Hf = X @ h["vlm_W"][:, tr] + h["vlm_b"][tr]
+
+    def z(M, ref):
+        return (M - ref.mean(0)) / (ref.std(0) + 1e-9)
+    A = (0, .25, .5, .75, 1)
+    y = S[cut:, tr] > 0.5
+    ok = [j for j in range(len(tr)) if 0 < y[:, j].sum() < len(y)]
+    held = {}
+    for a in A:
+        M = a * z(H[cut:], H) + (1 - a) * z(C[cut:], C)
+        held[a] = np.mean([roc_auc_score(y[:, j], M[:, j]) for j in ok])
+    pick = max(A, key=held.get)
+    print("  held macro AUC over", len(ok), "nouns:", "  ".join(f"a={a} {v:.4f}" for a, v in held.items()),
+          f"-> a={pick}", flush=True)
+
+    col = {V[j]: k for k, j in enumerate(tr)}
+    rows = [r for r in judged(db) if r[1] in col]
+    vec = suspects.vectors(db, list({r[0] for r in rows}))
+    rows = [r for r in rows if r[0] in vec]
+    ids = list({r[0] for r in rows})
+    pos = {i: k for k, i in enumerate(ids)}
+    Xd = np.stack([vec[i] for i in ids])
+    Zh, Zc = z(Xd @ h["vlm_W"][:, tr] + h["vlm_b"][tr], Hf), z(cosn(Xd), C)
+    npos = (S[:cut, tr] > 0.5).sum(0)
+    med = np.median([npos[col[n]] for n in {r[1] for r in rows}])
+    for sub, keep in (("all", lambda n: True), (f"<= {med:.0f} positives", lambda n: npos[col[n]] <= med),
+                      (f"> {med:.0f} positives", lambda n: npos[col[n]] > med)):
+        rs = [(i, n, o, (i, n)) for i, n, o, _ in rows if keep(n)]
+        res = {}
+        for arm, M in (("head", Zh), ("zero-shot", Zc), (f"blend a={pick}", pick * Zh + (1 - pick) * Zc)):
+            res[arm] = pairs(rs, lambda n, c, M=M: float(M[pos[c[0]], col[n]]))
+        print(f"  {sub} ({len({r[1] for r in rs})} nouns on the deck):")
+        for arm, (v, k, lo, hi, _) in res.items():
+            print(f"    {arm:12s} same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
+        for arm in list(res)[1:]:
+            d = res[arm][4] - res["head"][4]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"    {arm} - head: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]", flush=True)
+
+
+OPEN = SCRATCH / "content_distill-open.json"
+OPEN_ASKED = SCRATCH / "content_distill-open-asked.jsonl"
+
+
+def opennouns(db, step="rank", n=50, top=50, sample=300_000):
+    """Entry 113's gate: can `pixel_nouns` tag the live corpus with a noun outside
+    the 2,000? `rank` (CPU): mine n nouns from `sample` merged captions that
+    are outside the wide vocabulary and WordNet calls physical things, 10 per
+    log-df band (VOCAB_SAMPLE's 30k left 430 at df >= 3, all between 3 and 5,
+    and spaCy's tagger passed "autumnal" and "flanking"), and for each take
+    the live top `top` under pixel_nouns and under pixel, plus `top` drawn from
+    pixel_nouns' ranks 1k-10k (where a cut would sit). `ask` (qwen3-vl): the
+    yes/no about every (image, noun) once. `read`: precision@top per tower,
+    P(yes) > 0.5, bootstrapped over nouns."""
+    import random
+    from collections import Counter
+    from pad import dupes, embed, finetune
+    n, top = int(n), int(top)
+    if step == "rank":
+        txt = [t for t, in db.execute(
+            "SELECT c.text FROM captions c JOIN images i ON i.id = c.image_id"
+            " WHERE c.model = 'merged' AND i.state = 'live'"
+            " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (int(sample),))]
+        df = Counter()
+        for s in nouns(txt, n_process=6):
+            df.update(s)
+        wide = set(load_vocab(wide=True))
+        from nltk.corpus import wordnet as wn
+        # a physical entity in some sense: the first mined list was a third
+        # "try", "translation", "week" - nouns no picture can be tagged with
+        phys = wn.synset("physical_entity.n.01")
+        cand = sorted(w for w, c in df.items()
+                      if c >= 3 and w not in wide and len(w) >= 3
+                      and any(phys in p for s in wn.synsets(w, "n") for p in s.hypernym_paths()))
+        edges = np.geomspace(3, max(df[w] for w in cand) + 1, 6)
+        rng, picked = random.Random(0), []
+        for lo, hi in zip(edges, edges[1:]):
+            band = [w for w in cand if lo <= df[w] < hi]
+            picked += rng.sample(band, min(n // 5, len(band)))
+        print(f"{len(cand):,} nouns outside the vocabulary at df >= 3 in {len(txt):,} captions;"
+              f" bands {np.round(edges).astype(int).tolist()}:\n  " +
+              ", ".join(f"{w} ({df[w]})" for w in picked), flush=True)
+        ids, v = dupes.vectors(db, device="cpu")
+        print(f"  {len(ids):,} live vectors", flush=True)
+        prompts = [finetune.NOUN_TEMPLATE.format(w) for w in picked]
+        out = {"df": {w: df[w] for w in picked}, "n_live": len(ids), "top": {}, "deep": {}}
+        for name in ("pixel_nouns", "pixel"):
+            import torch
+            Q = torch.from_numpy(embed.query_text(prompts, name).astype(np.float32))
+            S = torch.cat([(v[a:a + (1 << 20)].float() @ Q.T) for a in range(0, len(ids), 1 << 20)])
+            best = torch.topk(S, 10_000, dim=0).indices.numpy()      # [10k, nouns], best first
+            out["top"][name] = {w: ids[best[:top, j]].tolist() for j, w in enumerate(picked)}
+            if name == "pixel_nouns":
+                out["deep"] = {w: ids[best[rng.sample(range(1000, 10_000), top), j]].tolist()
+                               for j, w in enumerate(picked)}
+            print(f"  ranked under {name}", flush=True)
+        OPEN.write_text(json.dumps(out))
+        k = {(i, w) for d in (*out["top"].values(), out["deep"]) for w, L in d.items() for i in L}
+        print(f"  {len(k):,} distinct (image, noun) asks", flush=True)
+    elif step == "ask":
+        o = json.loads(OPEN.read_text())
+        want = {}
+        for d in (*o["top"].values(), o["deep"]):
+            for w, L in d.items():
+                for i in L:
+                    want.setdefault(i, set()).add(w)
+        if OPEN_ASKED.exists():
+            for line in OPEN_ASKED.open():
+                want.pop(json.loads(line)["id"], None)
+        paths = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images WHERE id = ANY(?)",
+                                (list(want),)).fetchall())
+        print(f"{len(want):,} images, {sum(map(len, want.values())):,} asks", flush=True)
+        cv.PREFILL.clear()
+        t0, m = time.time(), 0
+        with OPEN_ASKED.open("a") as f:
+            for i, r in util.tmap(lambda i: (i, cv.ask("yesno-img", paths[i], sorted(want[i]))),
+                                  [i for i in want if i in paths], workers=attrs.PARALLEL):
+                f.write(json.dumps({"id": i, "yes": (r or {}).get("yes", {})}) + "\n")
+                m += 1
+                if m % 200 == 0:
+                    f.flush()
+                    dt = time.time() - t0
+                    print(f"  {m:,}/{len(want):,}  {m / dt * 60:.0f} img/min,"
+                          f" {len(cv.PREFILL) / dt:.1f} req/s", flush=True)
+    else:
+        o = json.loads(OPEN.read_text())
+        got = {}
+        for line in OPEN_ASKED.open():
+            r = json.loads(line)
+            got.update({(r["id"], w): p for w, p in r["yes"].items()})
+        W = list(o["df"])
+        arms = {**{f"top{top} {t}": d for t, d in o["top"].items()}, "ranks 1k-10k": o["deep"]}
+        P = {a: np.array([np.mean([got[i, w] > 0.5 for i in d[w] if (i, w) in got] or [np.nan])
+                          for w in W]) for a, d in arms.items()}
+        rng = np.random.default_rng(0)
+        B = [rng.integers(0, len(W), len(W)) for _ in range(1000)]
+        for a, p in P.items():
+            lo, hi = np.nanpercentile([np.nanmean(p[b]) for b in B], [2.5, 97.5])
+            print(f"  {a:22s} precision {np.nanmean(p):.3f} [{lo:.3f}, {hi:.3f}] over {len(W)} nouns")
+        a, b = (f"top{top} {t}" for t in ("pixel_nouns", "pixel"))
+        d = P[a] - P[b]
+        lo, hi = np.nanpercentile([np.nanmean(d[x]) for x in B], [2.5, 97.5])
+        print(f"  pixel_nouns - pixel: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+        print("  per noun (df, pixel_nouns, pixel, deep):")
+        for j in np.argsort(-P[a]):
+            print(f"    {W[j]:18s} {o['df'][W[j]]:4d}  {P[a][j]:.2f}  {P[b][j]:.2f}  {P['ranks 1k-10k'][j]:.2f}")
+
+
 def verify(db):
     """The teacher at score time: the P(yes) head ranks all of V per image and
     only its top k get qwen3-vl's P(yes) added, simulated from the yes/no
@@ -500,10 +666,17 @@ def combine(db):
     rows = [r for r in judged(db) if r[1] in col and r[0] in Z]
 
     def feats(i, n, c, teacher):
+        """teacher: False, True (every chip), or k - entry 116's shortlist, where
+        only a noun in the head's top k over V carries the answer, plus a flag."""
         lg = lambda p: np.log((p + 1e-3) / (1 - p + 1e-3))
         f = [Z[i][col[n]], lg(c.get("wd", {}).get(n, 0.0))]
         f += [float(n in c.get("cap", {}).get(m, ())) for m in cc.SOURCES]
-        return f + ([lg(got[str(i)]["yes"][n])] if teacher else [])
+        if teacher is True:
+            return f + [lg(got[str(i)]["yes"][n])]
+        if teacher:
+            top = int((Z[i] > Z[i][col[n]]).sum()) < teacher
+            return f + [float(top), lg(got[str(i)]["yes"][n]) if top else 0.0]
+        return f
 
     def oof(rows, teacher):
         F = np.array([feats(i, n, c, teacher) for i, n, _, c in rows])
@@ -536,7 +709,8 @@ def combine(db):
     print("cards qwen3-vl was asked about")
     report(asked, {"head": head, "combiner": oof(asked, False),
                    "teacher": {(i, n): got[str(i)]["yes"][n] for i, n, _, _ in asked},
-                   "combiner+teacher": oof(asked, True)})
+                   "combiner+teacher": oof(asked, True),
+                   **{f"combiner+top{k}": oof(asked, k) for k in (5, 10, 20, 50)}})
 
 
 def search(db, n=5000):
@@ -587,4 +761,4 @@ def search(db, n=5000):
 
 if __name__ == "__main__":
     {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate,
-     "tower": tower, "textnouns": textnouns, "gap": gap, "combine": combine, "search": search}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
+     "tower": tower, "textnouns": textnouns, "blend": blend, "opennouns": opennouns, "gap": gap, "combine": combine, "search": search}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
