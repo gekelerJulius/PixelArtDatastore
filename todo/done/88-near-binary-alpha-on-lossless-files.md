@@ -2,7 +2,7 @@
 
 * **Status quo** - `clean.restore` binarizes alpha only on lossy files
   (`small[..., 3] = np.where(... > 127, 255, 0)`); a lossless PNG keeps its
-  alpha as drawn. [alpha.md](../docs/generation/alpha.md) and the evaluation
+  alpha as drawn. [alpha.md](../../docs/generation/alpha.md) and the evaluation
   table assume "alpha in pixel art is binary", so a training set with a soft
   edge from a resize or an export filter would teach the sprite model to
   make one - and then fail its own *alpha correctness* metric.

@@ -22,16 +22,19 @@ pixilart, image search — [docs/sources.md](docs/sources.md)) and walk a fixed
 sequence of stages, cheapest first:
 
 ```
-scrape → ingest → clean → stats → sign → pixels → embed-image → split
-       → medium → caption-florence2 → caption-wd-tagger → align
+scrape → ingest → clean → sign → measure → embed-image
+       → split → arrival → suspects → medium → reject        (the gate)
+       → caption-florence2 → caption-wd-tagger → align
        → embed-text → artist-focus → neighbours → attrs
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
 grid, `sign` hashes each image twice so a recolour is provably the same drawing,
-`pixels` answers two SEEN attributes in arithmetic off one decode, `medium`
-says whether the image is pixel art at all, the two `caption`
-stages run a captioner and a tagger, `align` scores every caption against the
+`measure` writes every per-image statistic off one decode. The second line is
+the gate, all CPU over the stored vector: `arrival` retires proved copies and
+marks near ones, `suspects` and `medium` say whether it is good pixel art at
+all, `reject` retires what a person would throw away. Only what passes is
+captioned: the two `caption` stages run a captioner and a tagger, `align` scores every caption against the
 image itself, `artist-focus` keeps the part of the artist's post that is about
 the picture, `neighbours` asks the nearest images' artists when nothing is
 grounded, and `attrs` reconciles the lot into one description — once per
@@ -40,15 +43,14 @@ does: [docs/pipeline.md](docs/pipeline.md).
 
 Four ideas carry most of the design:
 
-**Nothing is a queue.** "What needs doing" is SQL over the columns each stage
-writes (`clean_path IS NULL`, `id NOT IN (SELECT image_id FROM emb_image)`, …),
-so there is no daemon and no state: kill the pipeline mid-chunk and the next
+**Nothing is a queue.** "What needs doing" is SQL over a stamp each stage
+writes (`clean_path IS NULL`, `embedded_at IS NULL`, … - `pg.PENDING`, one
+partial index apiece), so there is no daemon and no state: kill the pipeline mid-chunk and the next
 start resumes where it was.
 
-**Nothing is deleted.** A rejected image moves to `rejects` with everything
-needed to put it back - source, sha256, the url in `meta`, and the SigLIP2
-vector, which `retire` copies into `emb_retired` on the way out; `pad restore`
-inverts any rejection. The file's *bytes* are the one part of that which is
+**Nothing is deleted.** A rejected image is the same row with
+`state = 'rejected'` and a `reason`: its id, captions, vector and edges all
+stay, and `pad restore` is one UPDATE back. The file's *bytes* are the one part of that which is
 re-fetchable, and `pad purge` unlinks them when the disk needs it, once a
 rejection is a day old so a fresh rule's output can still be looked at
 ([§ 14ds](docs/measured/bookkeeping.md) - 174 GB the first time).
@@ -67,34 +69,53 @@ the originals. Only a proved pixel-identical copy is ever retired
 
 ## Where things live
 
+Find the file for a task here, then read its docstring: every module opens
+with what it is for and what was measured.
+
 | Path | What |
 |---|---|
+| **Core** | |
 | `pad/cli.py` | Every command: one `cmd_<name>` each, dispatched by `COMMANDS` |
-| `pad/db.py` | The schema, in full, with a comment per non-obvious column |
-| `pad/pipeline.py` | The scheduler: stage list, priorities, the four lanes |
-| `pad/ingest.py` | The only way a row enters or leaves `images` (`add`, `retire`, `restore`) |
-| `pad/features.py` | Deterministic features — everything knowable without a model |
-| `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID |
-| `pad/clean.py` | Undo lossy compression, recover the native pixel grid |
-| `pad/dither.py`, `pad/aa.py` | The two hand-written attribute detectors; `pad/pixels.py` is the one stage that runs both off one decode |
-| `pad/groups.py` | Sprite-sheet detection and cutting |
-| `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, `GROUP BY` for families, one `attrs` call per family |
-| `pad/dupes.py` | Hash and embedding pairs, their veto, and `dupe_edges` — the path-keyed duplicate graph every runner orders on (`dupes.last`) |
-| `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors |
-| `pad/caption.py` | The captioner backends: transformers, llama-swap, and challengers served beside it |
-| `pad/align.py` | Does a caption describe the image? A SigLIP2 cosine over stored vectors |
-| `pad/attrs.py` | `focus` distils the artist's words; `run` reconciles every caption into `merged` |
-| `pad/neighbors.py` | For images nothing describes: keywords a quorum of their nearest neighbours' artists agree on |
-| `pad/notpix.py` | The zero-shot prompt lists behind `stats.notpix` (a command now, not a stage — `medium` writes the column), and `reject-like`, the ranking by cosine to a manual reject |
-| `pad/medium.py` | P(pixel art), which `attrs.MEDIA` kind, and `stats.notpix`, all off one pass over stored vectors; rounds dealt to `/label?q=medium` |
-| `pad/outliers.py` | Per-image statistics and robust z-scores |
-| `pad/scrape.py` | Every source; a new one is a generator of dicts |
-| `pad/bench.py`, `pad/verify.py` | Score embedders and captioners on labelled sprites; rank tag verifiers on a negative control |
-| `pad/finetune.py` | LoRA over both SigLIP2 towers → `emb_pixel`, `emb_pixel_img` |
-| `pad/browse*.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/`): `browse` is the server and the facade, then `browse_util` (shell and helpers), `browse_views` (the read-only pages), `browse_review` (`/pairs`, `/cuts`), `browse_dash` (aggregates), `browse_label` (the nine decks). No url-only features — `tests/test_browse_reachable.py` |
+| `pad/pg.py` | The schema, every stage's pending predicate (`PENDING`), the captioners' `GATE`, the views and matviews, the `FACT` / `CAPTION` upserts. `alembic/versions/` moves it |
+| `pad/db.py` | `connect()` only: a sqlite3-shaped seam over psycopg, `utcnow()`, `commit_retry` |
+| `pad/pipeline.py` | The scheduler: `STAGES`, the four lanes, the batch floors and memos |
+| `pad/ingest.py` | The only way a row enters or changes state (`add`, `retire`, `retire_family`, `unusable`, `restore`) |
+| `pad/util.py` | The shared worker pool, `tmap`, `device()`, `ci()` |
 | `pad/status.py` | Are the background jobs alive, bounded and moving? |
-| `pad/util.py` | The shared worker pool and `tmap` |
+| **Arriving** | |
+| `pad/scrape.py` | Every source; a new one is a generator of dicts |
+| `pad/features.py` | Deterministic features — everything knowable without a model (`extract`, `fit`, `pixel_scale`) |
+| `pad/clean.py` | Undo lossy compression, recover the native pixel grid |
+| `pad/purge.py` | Unlink a rejection's bytes and hard-link byte-identical originals. The rows stay |
+| **Measuring** | |
+| `pad/pixels.py` | The `measure` stage: one decode, every `image_stats` column |
+| `pad/outliers.py`, `pad/dither.py`, `pad/aa.py`, `pad/snow.py`, `pad/bg.py` | The scorers `measure` calls (outlier axes, dithering, anti-aliasing, random-pixel canvases) and the canvas-fill detector |
+| `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID; and the probes over stored vectors |
+| **Relations** | |
+| `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, families in `groups` + `membership`, one `attrs` call per family |
+| `pad/dupes.py` | Hash and embedding pairs, `dupe_edges`, `last()` (the ORDER BY every runner starts with), the `arrival` stage, and the one vector loader and matmul (`vectors`, `topk_sim`) |
+| `pad/groups.py` | Sprite-sheet grid detection (never cuts), `rep` |
+| **The gate** | |
+| `pad/medium.py` | P(pixel art) and which `attrs.MEDIA` kind, off stored vectors; rounds dealt to `/label?q=medium` |
+| `pad/notpix.py` | The zero-shot prompt lists `medium` starts from, and `reject-like` |
+| `pad/suspects.py` | The train / middle / reject tiers: rounds, calibration decks, `tiers` (the stage) |
+| `pad/reject.py` | The arrival reject gate: P(a person would throw it away), and the cut that retires |
+| `pad/pref.py` | The owner's 1-5 taste score, fitted and scored onto the pending deck |
+| **Models** | |
+| `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors; `IMAGE_MODELS` |
+| `pad/caption.py` | The captioner backends (transformers, llama-swap); `prepare`, the one integer-NEAREST upscale |
+| `pad/align.py` | Does a caption describe the image? A SigLIP2 cosine over stored vectors |
+| `pad/attrs.py` | `ask` (every llama-swap request), `focus` (distil the artist's words), `run` (reconcile into `merged`) |
+| `pad/neighbors.py` | For images nothing describes: keywords a quorum of the nearest images' artists agree on |
+| `pad/bench.py`, `pad/verify.py` | Score embedders and captioners on labelled sprites; rank tag verifiers on a negative control |
+| `pad/finetune.py` | LoRA over the SigLIP2 towers |
+| `pad/visreg.py`, `pad/viscache.py` | TODO entry 78: a ViT-S/8 on native RGBA pixels and its cache |
+| **People** | |
+| `pad/browse*.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/`): `browse` is the server and the facade, then `browse_util` (shell and helpers), `browse_views` (the read-only pages), `browse_review` (`/pairs`, `/cuts`), `browse_dash` (aggregates), `browse_label` (the `/label` decks). No url-only features — `tests/test_browse_reachable.py` |
+| `pad/answers.py` | The answer log: every human answer in order, and the undo |
+| **Outside `pad/`** | |
 | `probes/` | The scripts behind every quoted number, with the files they wrote; work in progress lives in the untracked `scratchpad/` |
+| `run-all.sh`, `stop-all.sh`, `gpu-job.sh`, `restart-browse.sh`, `backup-db.sh`, `status.py` | The detached jobs: pipeline + scrapers, one dev job on the card, the UI, the nightly dump |
 
 ## Further reading
 
@@ -103,9 +124,9 @@ the originals. Only a proved pixel-identical copy is ever retired
   [todo/](todo/), with the yardstick that decides them, and finished ones keep
   their number in `todo/done/`.
 * **[docs/architecture.md](docs/architecture.md)** — what depends on what: the
-  data flow with its backward edges, the module graph, the storage shapes, the
-  invariants, what each stage costs, and which half of propose-then-verify
-  survived. Read before moving a stage.
+  data flow with its backward edges, the module layers, where a fact and a
+  relation are stored, the invariants, what each stage costs, and which half
+  of propose-then-verify survived. Read before moving a stage.
 * **[docs/pipeline.md](docs/pipeline.md)** — the stage order, the lanes and
   the scheduling details worth knowing; each stage's own page is one file
   under [docs/pipeline/](docs/pipeline/).
@@ -118,8 +139,10 @@ the originals. Only a proved pixel-identical copy is ever retired
 * **[docs/model-research.md](docs/model-research.md)** — the model slots, the
   command that scores a challenger in each, and every model looked at
   ([docs/model-research/](docs/model-research/)).
-* **[docs/dataset.md](docs/dataset.md)** — what a row, a side table and the
-  ground-truth slices are, and how to query by content.
+* **[docs/dataset.md](docs/dataset.md)** — every table, what a row is, the
+  ground-truth slices, and how to query by content.
+* **[docs/redesign.md](docs/redesign.md)** — why the store is Postgres and
+  shaped as it is (2026-09-19). A design record, not a to-do.
 * **[docs/sources.md](docs/sources.md)** — each scraper, its licence, and the
   anti-blocking setup.
 * **[docs/generation.md](docs/generation.md)** — the design for the generative
@@ -134,12 +157,12 @@ the originals. Only a proved pixel-identical copy is ever retired
 ./status.py 60                      # ...sampled over a minute
 ./stop-all.sh
 
-# the review UI, detached - re-run after editing browse.py or app.css
+# the review UI, detached - re-run after editing a browse*.py
 ./restart-browse.sh                 # --host 0.0.0.0 by default, for a phone
                                     # (app.css and pad/static/*.js need only a reload)
 
 # daily snapshot at 04:30 (pad-backup.timer): last 3 days + ~1 and ~2 weeks old; one on demand
-./backup-db.sh                      # VACUUM INTO + zstd, prunes past 72G
+./backup-db.sh                      # pg_dump -Fc to the external disk
 
 # ingest, review, curate
 python -m pad ingest ~/some/sprites --source local
@@ -152,7 +175,7 @@ python -m pad restore --reason 'duplicate of %' --relation-not copy
 
 # after a detector change: re-clean what it answers differently, and move the
 # captions written from pixels that are gone somewhere reversible
-python -m pad clean --redo --where "was_lossy=0 AND width/native_w > pixel_scale"
+python -m pad clean --redo --where "NOT was_lossy AND width/native_w > pixel_scale"
 python -m pad retire-captions --ids changed_ids.txt --apply
 
 # search, once things are embedded
@@ -180,5 +203,5 @@ env -u PYTHONPATH .venv/bin/python -m pytest -m 'not store'   # offline suite
 
 The full set is [CLAUDE.md](CLAUDE.md). Two are load-bearing everywhere:
 **prefer a well-used dependency over our own code** (`scipy`, `imagehash`,
-`sqlite-vec` and `faiss` are never reimplemented), and **comments say why, not
+`pgvector` and `LightGBM` are never reimplemented), and **comments say why, not
 what** — they name the measurement, the failure, or the alternative rejected.

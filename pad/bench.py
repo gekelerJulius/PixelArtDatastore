@@ -212,7 +212,7 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # The hand-labelled set: 826 subjects written by looking at the image,
         # 40 per source over the 14 sources with >200 images, then a second
         # draw aimed at sprites drawn below 32px, which is where the open
-        # question was (docs/measured/README.md § 2c, § 2d). The other GT sets label
+        # question was (docs/measured/captioners.md § 2c, § 2d). The other GT sets label
         # with a filename or a generation prompt, which is not what a captioner
         # is asked to produce - `stall` and `crop` are correct filenames and no
         # captioner will ever say them. 47 images had no determinable subject

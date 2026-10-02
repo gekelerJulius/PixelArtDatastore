@@ -81,7 +81,7 @@ def search(args):
         # with id-lists gives the planner nothing to bitmap together. As a
         # union each branch is its own Bitmap Index Scan and the outer query is
         # an id lookup: **0.26s** for the identical 32,344 rows
-        # (docs/measured/bookkeeping.md § 14eh).
+        # (docs/measured/bookkeeping.md § 14ft).
         #
         # the facets moved to image_facts, so what was two column LIKEs is one
         # lookup over the values the pivot reads.

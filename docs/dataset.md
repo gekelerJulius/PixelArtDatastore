@@ -1,68 +1,81 @@
 # What the dataset is
 
-One SQLite file (`~/Datasets/PixelArtDatastore/library.db`) plus the image files
-beside it. This is the shape of a row and of every side table; what is pending
-right now is `./status.py`, and how far along each part is lives in
-[TODO.md](../TODO.md). Counts below are dated.
+One Postgres database (`pad`, PostgreSQL 17 + pgvector; `PAD_PG` overrides the
+url) plus the image files under `~/Datasets/PixelArtDatastore` (`PAD_STORE`).
+`pad/pg.py` is the schema, with a comment per non-obvious column;
+[redesign.md](redesign.md) is why it is shaped this way. What is pending right
+now is `./status.py`. Counts below are dated.
 
-## Per image (`images`)
+Read it through `db.connect()`, which takes `?` placeholders and returns rows
+that answer to `r["path"]` and `r[0]`.
 
-* **Two files** — the original as scraped (`path`) and a lossless PNG at the
-  native grid with JPEG damage undone (`clean_path`). Everything reads
-  `COALESCE(clean_path, path)`.
-* **Provenance** — `source`, `license`, and `meta` (title / description / tags
-  / page url as the source gave it). The artist's words outrank every model in
-  `attrs`, distilled first into `artist_text` by `artist-focus`.
-* **Deterministic features** — `width`/`height`, `native_w`/`native_h`,
-  `pixel_scale`, `n_colors`/`true_colors`, `palette`/`true_palette`, alpha,
-  format, bytes, `phash`/`dhash`, and the two exact signatures `pix_sha` (the
-  pixels) and `shape_sha` (the pixels with the palette replaced by rank, so a
-  recolour hashes the same).
-* **The description** — the `merged` caption, `attrs`' reconciliation of every
-  source (634,830 rows on 2026-09-11). The ten facet columns (`style`,
-  `medium`, `perspective`, `time_of_day`, `setting`, `mood`, `objects`,
-  `characters`, `items`, `scenery`) are paused and read through the
-  `image_facets` view, never off `images`: `attrs` runs once per recolour
-  family and members inherit the colour-independent ones (`variants.SHARED`).
-  `human_medium` is what a person said the image is, and outranks the model.
-* **Structure** — `sheet`: NULL unexamined, 0 not a sheet (or a cell of one),
-  −1 a grid was found and not trusted, n the cells of the grid, whose geometry
-  is `meta.grid = {rows, cols, cw, ch}`. Sheets are never cut (entry 74); the
-  retired cells of the era that did carry `meta.sheet_of`. `variant_id` →
-  `groups` of kind `copy` / `variant`, `group_id` → `animation`.
+## `images` — one row per file, forever
+
+A row is never deleted and its id never changes. `state` is `live`,
+`rejected` or `unusable`, with `reason` and `retired_at`; **every query says
+which it means** (`pg.LIVE`).
+
+* **Two files** — the original as scraped (`path`) and `clean_path`: a
+  lossless WebP at the native grid with JPEG damage undone, or `path` itself
+  when `clean` changed nothing. Everything reads `COALESCE(clean_path, path)`.
+* **Provenance** — `source`, `license`, `added_at`; `sha256`.
+* **Deterministic features** — `width`/`height` (post-`fit`),
+  `native_w`/`native_h`, `pixel_scale`, `n_colors`/`true_colors`, `has_alpha`,
+  `alpha_ratio`, `format`, `bytes`, `n_frames`, `phash`/`dhash`, and the two
+  exact signatures `pix_sha` (the pixels) and `shape_sha` (the pixels with the
+  palette replaced by rank, so a recolour hashes the same).
+* **Structure** — `sheet`: NULL unexamined, 0 not a sheet, −1 a grid found and
+  not trusted, n the cells of the grid, whose geometry is
+  `image_side.meta.grid = {rows, cols, cw, ch}`. Sheets are never cut.
+* **The gate's scalars** — `human_medium` (what a person said it is; outranks
+  every model), `pix_conf` (medium's P(pixel art)), `tier` (suspects),
+  `reject_p` (the reject gate), `has_meta`.
+* **One stamp per stage** — `measured_at`, `embedded_at`, `arrival_at`,
+  `tier_at`, `medium_at`, `reject_at`, `cap_florence2_at`, `cap_wd_at`,
+  `aligned_at`, `text_at`, `focus_at`, `neigh_at`, `attrs_at`. NULL is
+  pending (`pg.PENDING`).
 
 ## Side tables
 
+All keyed by `image_id`.
+
 | Table | One row per | What it is |
 |---|---|---|
-| `captions` | (image, model) | every model's raw opinion, `merged`, and the hand-typed `gt-opus` / `gt-human` subjects |
+| `image_side` | image | `palette`, `true_palette`, `meta` (JSONB: title / description / tags / page url as the source gave it, `grid`, `gt_class`), `artist_text` (`artist-focus`'s distillation; `""` is an answer) |
+| `image_stats` | image | float axes: the outlier measurements, `noise`, `dither`, `aa`, `snow`, `notpix`, `emb_iso`, `cap_iso` — rankings, each shipped as precision at a coverage (§ 14af) |
+| `image_facts` | (image, attr, source) | every categorical claim: `source = 'human'` is the `/label` answer key, `probe:<model>` an instrument's claim with its `conf`, `attrs` the paused facets. Written through `pg.FACT`. A superseded question is renamed (`edges@v1`), never deleted |
+| `image_tags` | (image, tag, source) | wd-tagger's tags as rows: 14.2M over 746k images. **No stage writes it**: its newest row is 2026-09-15, while `captions` holds 1.17M `wd-tagger` rows (2026-10-02) — the comma list there is the current source |
+| `captions` | (image, model) | every model's raw text, `merged` (attrs' reconciliation), `dataset`, and the hand-typed `gt-opus` / `gt-human` subjects. `captions_retired` holds those written from pixels that are gone |
 | `align` | (image, source) | a source's subject phrase scored against the image (SigLIP2 cosine) |
-| `stats` | image | colour and structure axes, `noise`, `notpix`, `dither`, `aa`, the outlier scores — rankings, each shipped as precision at a coverage (§ 14af) |
-| `attributes` | (image, question) | the SEEN answer key a **person** wrote in `/label` (2,621 answers); a superseded question is renamed (`edges@v1`), never deleted |
-| `image_probes` | (image, attr) | what an instrument claims, with the confidence that lets it abstain: `outline` on 622,421 images, `reject_like` on 5,000 |
 | `verdicts` | (image, model) | a person's yes/no on a proposal: a caption, a tag (`tag:<name>`), `is_pixel_art`, `reject_like` |
-| `pair_verdicts` | (path, path) | what a person says two images are: copy, recolour, frame, different — by path, so it survives retirement |
-| `dupe_edges` | (path, keeper) | a suspected duplicate, by path: every 2026-08-31 retirement plus the live pairs at the veto; worked last by every stage, never retired on |
-| `dupes` | hash pair | phash/dhash/sha256 pairs with their embedding cosine; now only the source of proposals |
-| `groups` | family, sheet, animation | `kind`, `size`, and the `rep` expensive stages run on |
-| `emb_image`, `emb_text` | image | SigLIP2 (1152-d) and Qwen3-Embedding over the description (1024-d); `emb_naflex` is frozen, kept, and read by nothing |
-| `rejects` | path | everything filtered or retired, with `reason` and, for a duplicate, the `relation` it was proved to be; `pad restore` reverses any of it |
+| `answers` | answer | the log: every human answer in the order given, with its deck and whether it was a re-ask (`pad/answers.py`). The tables above hold the current state; this holds the history and the undo |
+| `groups` + `membership` | family; (image, group) | `kind` in `copy` / `variant` (recolour) / `sheet` / `animation`, and the `rep` expensive stages run on |
+| `dupe_edges` | (a, b, origin) | a suspected duplicate or a proposing hash pair, with `relation`, `score`, `cos`; worked last by every stage, never retired on |
+| `pair_verdicts` | (a, b) | what a person says two images are: copy, recolour, frame, different |
+| `emb_image`, `emb_text` | image | SigLIP2 `halfvec(1152)` with an HNSW index, and Qwen3-Embedding over the description, `halfvec(1024)`. Rejected rows keep theirs (17.5M image vectors, 2026-10-02) |
+| `seen` | url | every url a scraper fetched, with the error and retry count of a failed one |
+
+Views: `image_facets` (the ten facets pivoted out of `image_facts`, with a
+family member inheriting its `rep`'s colour-independent ones — read facets
+here, never off the table), `content_tags` (below), and the `dash_*`
+materialized views behind `/`, refreshed hourly by `pad dashviews`.
 
 ## Querying by content
 
-`meta` is provenance, not content: `meta LIKE '%robot%'` matches the artist
-called `pixelrobot` and every url with "robot" in the slug. The `image_tags`
-view makes the right query the short one:
+`meta` is provenance, not content: a `LIKE '%robot%'` over it matches the
+artist called `pixelrobot` and every url with "robot" in the slug. The
+`content_tags` view makes the right query the short one:
 
 ```sql
-SELECT DISTINCT image_id FROM image_tags WHERE tag = 'robot';               -- any content axis
-SELECT image_id FROM image_tags WHERE kind = 'object' AND tag = 'robot';    -- what a model named
+SELECT DISTINCT image_id FROM content_tags WHERE tag = 'robot';               -- any content axis
+SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    -- what attrs named
 ```
 
-`kind` is `object`, `source` (the uploader's tags), `style` or `perspective`.
-Author, title and url are deliberately not in it (`json_extract(meta,
-'$.author')`). Free text over captions is a third query, and `pad search "a
-robot"` a fourth: it finds robots nobody labelled.
+`kind` is `tag` (wd-tagger), `source` (the uploader's tags), a scalar facet
+(`style`, `medium`, `perspective`, `setting`, `time_of_day`) or a list facet
+(`object`, `character`, ...). Author, title and url are deliberately not in it
+(`image_side.meta->>'author'`). Free text over captions is a third query, and
+`pad search "a robot"` a fourth: it finds robots nobody labelled.
 
 ## The ground-truth slices
 
@@ -88,7 +101,7 @@ python -m pad bench caption florence2 --set gt:knownworld   # stored captions, n
 colour-inverted exports of `sprites.npy` with JPEG damage on 16x16 art (siglip2
 class@1 0.892 against 0.954 re-exported, mean `n_colors` 222 against 61);
 `export_png.py`, kept beside the data, writes the 1,722 distinct sprites of its
-89,400 rows. The inverted rows are in `rejects` under that reason, and the byte
+89,400 rows. The inverted rows are rejected under that reason, and the byte
 copies of the re-export were retired again as proved copies (§ 14ci).
 
 What the slices buy: a cutoff for `align` (own caption against a stolen one,
@@ -97,29 +110,14 @@ AUC 0.978 on pixelgpt, 0.925 on knownworld); a floor under any `notpix` rule
 captions, `merged` included; and embedder selection on more than one set. Not
 yet used: knownworld's `_b` / `_03` suffixes as labelled variant pairs.
 
-## Scale, 2026-09-14
+## Scale, 2026-10-02
 
-**689,529 live images**: `reddit:PixelArt` 251,248, `hf:lpc-4view` 250,811
-(56,590 until `groups.SOURCE_GRIDS` cut 48,032 packed turnarounds into cells,
-§ 14ag), `hf:opengameart` 71,969, `reddit:IndieDev` 42,172,
-`reddit:gamedevscreens` 22,366, `freepixel` 15,076, `pixelgpt` 12,892, then a
-tail of eleven under 7,000.
-
-**1,363,600 in `rejects`**, which is now the larger half and is the point of
-the table: nothing was deleted to get here. 652,403 recolours and 384,008
-proved copies (§ 14cj) - retired as members of a family, never on a cosine
-(§ 14by) - 527,102 by a certified suspects rule (516,294 of them v31's reject
-tier, § 14dc; the recolour rows overlap this count, since a reject takes its
-family with it), 166,361 cells of sheets re-cut or unsplit, 38,343 too small,
-25,241 blank, 19,160 by source, 16,884 by hand, 2,034 placeholders, 1,709
-inverted exports. `hf:opengameart` shrank from 601,766 that way and is the
-slice to read § 14cj and § 14dc against.
-
-`library.db` is 39 GB, dominated by three vec0 tables (`emb_text` and
-`emb_image` ~7 GB each, `emb_retired` 3.3 GB and growing with every retire by
-design, § 14cp) and by `rejects` at 6.8 GB. `emb_naflex` was a fourth at 5.5 GB
-and was dropped on 2026-09-14, its stage having been retired on 2026-09-09 with
-no consumer.
+**7,924,033 live, 10,774,630 rejected, 2,119 unusable**, in a 185 GB database.
+Live by source: `pixilart` 5,779,453, `spriters` 1,549,083, `reddit:PixelArt`
+248,738, `pixeljoint` 145,717, `reddit-authors` 51,018, then a tail under
+32,000 each. The rejected majority is the point of `state`: nothing was
+deleted to get here, and `reason` says which rule took each one (`/rejects`,
+or `SELECT * FROM dash_states`).
 
 Licences are per source and several are unknown — [sources.md](sources.md)
 before redistributing anything.

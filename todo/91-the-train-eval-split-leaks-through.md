@@ -2,12 +2,12 @@
 
 * **Status quo** - [data-selection.md](../docs/generation/data-selection.md)
   splits by `group_id` and lets NULL-group rows split per image. A recolour
-  family (`variant_id`) or a suspected duplicate (`dupe_edges`) crosses
+  family (`membership`) or a suspected duplicate (`dupe_edges`) crosses
   groups freely, so one member in train and its recolour in eval reads as
   generalisation when it is memorisation. Nothing holds out an author, which
   is the only test of "does it draw in a style it has not seen".
 * **Improvement** - split on connected components over `group_id` ∪
-  `variant_id` ∪ `dupe_edges`, and reserve an author-held-out slice (a few
+  `membership` ∪ `dupe_edges`, and reserve an author-held-out slice (a few
   hundred `(source, author)` pairs, all their rows) beside the in-distribution
   eval. Yardstick, answerable today on the CPU: draw the split the doc
   describes over `sprite-core`'s predicate and count eval rows with a

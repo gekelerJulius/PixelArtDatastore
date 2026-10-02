@@ -2,7 +2,7 @@
 
 * **Status quo** - `/` is **3.8s warm** against § 14dx's 1s gate, and warm is
   the only state it has: `dash_rows`, `label_rows`, `totals` and
-  `pending_counts` are not cached, so every load pays them again. § 14eh took
+  `pending_counts` are not cached, so every load pays them again. § 14ft took
   `dash_rows` 4.34s -> 2.13s by sampling its four `id % 20 = 0` panels by page
   instead, which is where the cheap half went. What is left is three real
   whole-corpus aggregates - `dash_rows.caps` (0.86s, a GROUP BY over
@@ -13,7 +13,7 @@
 * **Improvement** - `pg.MATVIEWS` already exists for exactly this and `pad
   dashviews` already refreshes it hourly; `caps`, `totals` and `label_rows`'s
   remaining scans are three more entries in it, and `sample()` takes the
-  `TABLESAMPLE SYSTEM` that `outliers.matrix` grew in § 14eh. Yardstick: `/`
+  `TABLESAMPLE SYSTEM` that `outliers.matrix` grew in § 14ft. Yardstick: `/`
   under 1s in `probes/browse_cost.py`, with `pending_counts` still live.
 * **Code ready** - partial. The matview machinery, its refresh job and the
   sampling argument all exist; the DDL and one Alembic revision do not.

@@ -1,10 +1,10 @@
 ## 89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets
 
-* **Status quo** - [conditioning-text.md](../docs/generation/conditioning-text.md)
+* **Status quo** - [conditioning-text.md](../../docs/generation/conditioning-text.md)
   drops each prefix field independently ~20% of the time. With ~6 fields the
   whole condition is empty 0.2⁶ ≈ 0.006% of steps, the prose caption's own
   drop is unspecified, and CFG needs an unconditional prediction to subtract.
-  [sprite-model.md](../docs/generation/sprite-model.md)'s resolution stages
+  [sprite-model.md](../../docs/generation/sprite-model.md)'s resolution stages
   (32→64→128) are square, and `facets.aspect` already labels the non-square
   sprites that would be squashed or padded into them.
 * **Improvement** - two design edits, from an outside design review (2026-09-22). (1) Keep the

@@ -1,4 +1,6 @@
-## 14ei. A taste model reaches MAE 0.576, and the curve is flat by 400 cards
+## 14fu. A taste model reaches MAE 0.576, and the curve is flat by 400 cards
+
+*Was issued as § 14ei, an id the tag-verification log had already used; renumbered 2026-10-02.*
 
 The owner's bar for a model that predicts their 1-5 preference score is "mean
 error at most ±1". **A constant already clears it**: the scores are

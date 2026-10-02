@@ -4,7 +4,7 @@
   Since this entry was written the question moved: the medium gate retired
   1,786,603 and the v4 reject gate 3,251,999 (2026-09-25), against the
   84,972 v36's tier left out. Every one of those vectors is in
-  `emb_retired`, so the clustering can run over live and retired together.
+  `emb_image` (rejected rows keep their vector), so the clustering can run over live and retired together.
   `image_facets.style` is filled on ~5k images, so it cannot answer.
 * **Improvement** — the owner's neighbourhood idea (2026-09-13): good images
   dropped at random are noise; good images dropped together, with their whole

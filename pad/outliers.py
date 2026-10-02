@@ -254,7 +254,7 @@ def matrix(db, where, sample=None):
     wants the corpus's *shape* rather than its rows. It is the only sampling
     here that is not itself a full scan: `i.id % 200 = 0` has no index it can
     use and never will, so it read all 10.5M rows to return 33,791 - 0.92s
-    against 0.28s for the same number of rows by page (§ 14eh). SYSTEM samples
+    against 0.28s for the same number of rows by page (§ 14ft). SYSTEM samples
     whole pages, so its rows are clustered by insertion order; at 0.5% that is
     ~2,900 pages, which is far more independent draws than a median needs.
     """

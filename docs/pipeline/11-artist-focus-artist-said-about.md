@@ -5,14 +5,14 @@ The next stage trusts the artist's words above all four vision models, and on
 the reddit sources those words are mostly not about the picture: a devlog, a
 release date, a wishlist link, and the subject somewhere in the middle or not
 at all. This pass distils `meta` down to the part that describes the artwork
-and writes it to `images.artist_text`. `meta` itself is never touched.
+and writes it to `image_side.artist_text`. `meta` itself is never touched.
 
 Three things it is worth knowing:
 
 * **`""` is an answer.** It means the post said nothing about the image, which
   on r/gamedevscreens is common and correct. `NULL` means the stage has not
-  reached the row — the pending query is `artist_text IS NULL`, so conflating
-  the two would leave the row pending forever.
+  reached the row. Pending is the stamp `focus_at IS NULL` (on rows with
+  `has_meta`), so an empty answer still leaves the pending set.
 * **One call per distinct text, not per row.** A pack post covers every asset
   it announced: 618k pending rows carry 55k distinct texts, and one
   (`[LPC Expanded] Sit, Run, Jump, & More`) is shared by 58k images. `focus()`

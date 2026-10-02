@@ -1,4 +1,6 @@
-# § 14eh. Entry 73's three misses, closed: the gate goes in the index predicate, `?q=` gets trigrams, and `scoring()` stops reading the corpus to describe it (2026-09-21)
+# § 14ft. Entry 73's three misses, closed: the gate goes in the index predicate, `?q=` gets trigrams, and `scoring()` stops reading the corpus to describe it (2026-09-21)
+
+*Was issued as § 14eh, an id the captioners log had already used; renumbered 2026-10-02.*
 
 § 14dz read the Postgres cutover against its own five yardsticks and three
 missed. This is the fix for each, measured the same way, on **10,522,732**

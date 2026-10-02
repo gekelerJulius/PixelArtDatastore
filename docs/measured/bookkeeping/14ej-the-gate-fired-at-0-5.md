@@ -38,7 +38,7 @@ score, is what picks the cut.
 `medium:v2:gate` rows. Nothing is lost - `ingest.retire` keeps the row, the url
 and the vector, so a wrong cut is one `--restore` away.
 
-**The caveat § 14eb opened is still open.** `_pixpop`'s denominator - the
+**The caveat § 14fs opened is still open.** `_pixpop`'s denominator - the
 corpus's pixel art, which every `lost ub` share is quoted against - is measured
 on `:random` cards dealt *before* `borderline` existed as an answer, so it
 counts borderline as pixel art and is too large. Every share above is therefore

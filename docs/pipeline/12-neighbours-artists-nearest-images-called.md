@@ -33,7 +33,7 @@ That last measurement was taken before `artist-focus` had distilled the pool —
 `steam wishlist` is a devlog leaking out of a raw title — which is why the
 stage sits behind it.
 
-Not sqlite-vec: `emb_image MATCH … AND k = 16` costs 1.1s an image warm, 8.8
-days corpus-wide. The whole 845k x 1152 matrix is 1.9 GB in fp16, so it is one
-matmul per batch — dropped (`pipeline._free_vram`) before the first LLM call,
+One matmul per batch through `dupes.vectors` + `dupes.topk_sim`, not an index
+query per image (sqlite-vec's kNN was 1.1s an image warm, 8.8 days
+corpus-wide, when this was written) — dropped (`pipeline._free_vram`) before the first LLM call,
 or llama-server cannot get the card and every row comes back 500.

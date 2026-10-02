@@ -3,16 +3,16 @@
 `probes/pref_curve.py`, refit on the deck as it stands (**1,618** scored cards,
 1:560 2:463 3:378 4:174 5:43), 5-fold `GroupKFold` by variant family, ridge
 over SigLIP2 + medium v4 prompt cosines (1,280 features) and LightGBM beside
-it. § 14ei measured the same thing on 1,033 cards and MAE only.
+it. § 14fu measured the same thing on 1,033 cards and MAE only.
 
 **MAE barely moved and the baseline moved with it.** 0.614 at n=825 and
 **0.604 ± 0.017** on all 1,618, against **0.875** for the constant median and
 0.923 for the mean. LightGBM 0.599 ± 0.020 - still no better than ridge. The
-numbers are all slightly worse than § 14ei's 0.576/0.846 because the deck is
+numbers are all slightly worse than § 14fu's 0.576/0.846 because the deck is
 harder now, not because the model is: the 4s went 98 -> 174 and the constant's
 own error rose 0.846 -> 0.875, so the margin over it is 0.27 in both
 measurements. Folding rejects in as a 1 is still nothing: 0.602 with 968 extra,
-0.604 with 3,831, against 0.604 - the ±0.02 bound of § 14ei, now at 4x the
+0.604 with 3,831, against 0.604 - the ±0.02 bound of § 14fu, now at 4x the
 rejects.
 
 **Per class is where the head fails, exactly as entry 67 predicted.** Rounded

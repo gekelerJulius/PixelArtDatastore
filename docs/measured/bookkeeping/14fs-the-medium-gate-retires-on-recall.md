@@ -1,4 +1,6 @@
-# § 14eb. The medium gate retires on recall, not precision, and the cut is a budget on pixel art (2026-09-21)
+# § 14fs. The medium gate retires on recall, not precision, and the cut is a budget on pixel art (2026-09-21)
+
+*Was issued as § 14eb, an id the embedder log had already used; renumbered 2026-10-02.*
 
 Entry 76 asked for a bound at `suspects.BAR` on *what the gate retires* - the
 precision reading § 14dp certified at 0.05. This replaces it. The owner's

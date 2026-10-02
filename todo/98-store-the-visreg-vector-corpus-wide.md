@@ -139,7 +139,7 @@ No task's interval sits below zero. Read with the bounds:
   DINOv3-S's +.0009 (§ 14dh) and a wider LightGBM's +.0007 (§ 14df).
 * **The other two intervals that clear zero are on weak arms, and they catch
   up rather than lead.** Reject's mlp rises to .9636, level with SigLIP2's lgbm
-  at .9631. Dither's solo rises to .7954, below the shipped `stats.dither`
+  at .9631. Dither's solo rises to .7954, below the shipped `image_stats.dither`
   cut's .8069.
 * **Reject is a null, bounded to ±.007 AUC on the non-sheet subset.** That
   bound is 4x § 14dh's ±.0015, because only 2,359 positives remain.
@@ -178,7 +178,7 @@ and on serving neighbours.
    * an `images.visreg_at` column like `embedded_at`, so the pending set is a
      predicate on `images` with its own partial index (§ 14dw's under-0.1s
      rule), not an anti-join against the table;
-   * run `pad migrate` with the pipeline stopped.
+   * run `alembic upgrade head` with the pipeline stopped.
 3. **Stage `embed-visreg`** (`pad/pipeline.py`):
    * pending: `live AND clean_path IS NOT NULL AND visreg_at IS NULL`, first
      `ORDER BY` key `dupes.last()` (`tests/test_pipeline.py` enforces it);

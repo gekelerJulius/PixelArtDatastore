@@ -81,7 +81,7 @@ anatomy, composition and colour relationships — knowledge that transfers to a
 64×64 knight. Pixel art teaches grid, palette and dithering, which is a much
 narrower thing and does not need a million images.
 
-The knob is **not** a binary pixel-art flag. It is `stats.notpix`, which is
+The knob is **not** a binary pixel-art flag. It is `image_stats.notpix`, which is
 already a continuous ranking of how unlike pixel art an image looks.
 
 | Phase | ~Steps | Data |

@@ -2,7 +2,8 @@
 
 `pad run` walks a fixed list of stages (`pad/pipeline.py:STAGES`) and always
 runs the cheapest one that still has work. There is no queue and no daemon:
-"what needs doing" is a SQL query over the same columns each stage writes, so
+"what needs doing" is a predicate over a stamp each stage writes
+(`pg.PENDING`, one partial index apiece), so
 the whole thing is restartable and crash-safe by construction — kill it
 mid-chunk and the next start picks up exactly where it was.
 
@@ -33,60 +34,55 @@ Three rules govern the order:
   is why `_empty` below caches "fewer than n" and not just a zero.
 * **Four lanes.** CPU stages and GPU stages never contend for the same
   resource, so they run in parallel threads (`lanes()`), each with its own
-  sqlite connection. Serially, half the machine sat idle either way: `clean`
+  connection. Serially, half the machine sat idle either way: `clean`
   alone needs ~50% of wall time to keep up with the scraper, and the card sat
   out every minute of it. The CPU half is three lanes of its own - `cpu`
-  (`clean`), `measure` (`stats`, `sign`, `frames`, `pixels`) and `vec` (`split`,
-  `arrival`, `suspects`, the three that read the image's vector) - because
+  (`clean`), `measure` (`sign`, `measure`) and `vec` (`split`, `arrival`, `suspects`,
+  `medium`, `reject` - the five that read the image's stored vector and need
+  no card) - because
   one lane is one stage at a time, and a scraping burst parked the whole gate
   behind `clean` with the machine 55% idle (docs/measured/throughput.md
-  § 14dr). `cpu` and `measure` share one 14-worker pool.
+  § 14dr). `cpu` and `measure` share one 14-worker pool. `measure` and `vec`
+  are round-robin (`ROUND_ROBIN`): cheap-first inside them let one stage's
+  backlog hold the lane against the others the captioners' `GATE` waits on.
+  The GPU lane is strict priority.
 
 ## The stages
 
 In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 
-| # | Stage | Lane | Pending when | Runner |
+| # | Stage | Lane | Pending when (`pg.PENDING`, on live rows) | Runner |
 |---|-------|------|--------------|--------|
 | 1 | `clean` | cpu | `clean_path IS NULL` | `clean.run` |
-| 2 | `stats` | measure | cleaned, `stats.noise IS NULL` and not a failure row | `outliers.run` |
 | 2b | `sign` | measure | cleaned, `shape_sha IS NULL` | `variants.fill` + `attach` |
-| 2b2 | `frames` | measure | `images.n_frames IS NULL` (no other precondition) | `groups.count_frames` |
-| 2c | `pixels` | measure | cleaned, `stats.dither` or `stats.aa` NULL | `pixels.run` |
-| 3 | `embed-image` | GPU | cleaned, no `emb_image` vector | `embed.run_images("siglip2")` |
-| 4 | `split` | vec | `sheet IS NULL`, cleaned **and embedded** | `groups.run` (detects, never cuts) |
-| 4b | `arrival` | vec | signed, embedded, no `dupes:arrival` probe | `dupes.arrive` |
-| 4c | `suspects` | vec | signed, embedded, has stats, no `suspects:tier` probe | `suspects.tiers` |
-| 6 | `medium` | vec | embedded, no `medium:pixel` probe, and some round has scored | `medium.run` (writes `stats.notpix` too) |
-| 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over `CUT` once `ARMED`) |
-| 7 | `caption-florence2` | GPU | cleaned, no florence2 caption, **passes `GATE`** | `caption.run` |
-| 8 | `caption-wd-tagger` | GPU | cleaned, no wd-tagger caption, **passes `GATE`** | `caption.run` |
-| 9 | `align` | GPU | embedded, and some source of it unscored | `align.run` |
-| 10 | `embed-text` | GPU | captioned but no `emb_text` | `embed.run_texts` |
-| 11 | `artist-focus` | GPU | captioned, no `merged` caption, `artist_text IS NULL` | `attrs.focus` |
-| 12 | `neighbours` | GPU | every source below align's `GATE`, no `neighbours` caption | `neighbors.run` |
-| 13 | `attrs` | GPU | captioned, no `merged` caption, and **not an inherited family member** | `attrs.run` |
+| 2 | `measure` | measure | cleaned, `measured_at IS NULL` | `pixels.run` |
+| 3 | `embed-image` | GPU | cleaned, `embedded_at IS NULL` | `embed.run_images("siglip2")` |
+| 4 | `split` | vec | embedded, `sheet IS NULL` | `groups.run` (detects, never cuts) |
+| 4b | `arrival` | vec | signed, embedded, `arrival_at IS NULL` | `dupes.arrive` |
+| 4c | `suspects` | vec | signed, embedded, measured, `tier_at IS NULL` | `suspects.tiers` |
+| 6 | `medium` | vec | embedded, `medium_at IS NULL` | `medium.run` (writes `image_stats.notpix` and `pix_conf` too) |
+| 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over the cut) |
+| 7 | `caption-florence2` | GPU | cleaned, `cap_florence2_at IS NULL`, **passes `GATE`** | `caption.run` |
+| 8 | `caption-wd-tagger` | GPU | cleaned, `cap_wd_at IS NULL`, **passes `GATE`** | `caption.run` |
+| 9 | `align` | GPU | embedded, `aligned_at IS NULL` (cleared by every writer of a source) | `align.run` |
+| 10 | `embed-text` | GPU | captioned, `text_at IS NULL` | `embed.run_texts` |
+| 11 | `artist-focus` | GPU | `has_meta`, tagged, `focus_at IS NULL`, **passes `GATE`**, no `merged` caption | `attrs.focus` |
+| 12 | `neighbours` | GPU | aligned, `neigh_at IS NULL` | `neighbors.run` |
+| 13 | `attrs` | GPU | tagged, `attrs_at IS NULL`, **passes `GATE`**, and **not an inherited family member** | `attrs.run` |
 
 Within every stage, a suspected duplicate is worked after the originals — see
 "Suspected duplicates last" below.
 
-5 (`embed-naflex`) and 14 (`caption-joycaption`) are retired — see "Two stages
-that left the list" below. The numbers are stable identifiers cited from the
-prose and from `docs/measured/README.md`, so the survivors keep theirs.
-
-The lanes interleave, so the numbers are priority *within* a lane, not a
-global sequence: `cpu` works 1, `measure` 2, 2b, 2c, `vec` 4, 4b, 4c, 6 and 6b and the
-GPU lane 3, 7–13, all at the same time (6, `medium`, is on `vec`: it
-reads vectors and needs no card). `sign` is numbered 2b rather than 3
-because the numbers here are cited from the prose below and from
-`docs/measured/README.md`; a stage inserted in the
-middle takes a letter, as the sections in that file do.
+The numbers are stable identifiers cited from the prose and from
+`docs/measured/`, so a retired stage's number is not reused and a stage
+inserted in the middle takes a letter. They are priority *within* a lane, not a
+global sequence: all four lanes run at once. `GATE` (`pg.GATE` plus
+`NOT dupes.last()`) is three scalars on the row - `pix_conf` or
+`human_medium`, `tier`, `arrival_at` - and applies to `pg.GATED`.
 
 * [1. `clean` — undo lossy damage, recover the native grid](pipeline/1-clean-undo-lossy-damage-recover.md)
-* [2. `stats` — colour and structure measurements](pipeline/2-stats-colour-structure-measurements.md)
+* [2. `measure` — one decode, every column of `image_stats`](pipeline/2-measure-one-decode-every-stat.md)
 * [2b. `sign` — the two exact signatures, and the family they imply](pipeline/2b-sign-two-exact-signatures-family.md)
-* [2b2. `frames` — how many pictures are actually in the file](pipeline/2b2-frames-how-many-pictures-actually.md)
-* [2c. `pixels` — the two SEEN attributes arithmetic can answer](pipeline/2c-pixels-two-seen-attributes-arithmetic.md)
 * [3. `embed-image` — SigLIP2 vectors](pipeline/3-embed-image-siglip2-vectors.md)
 * [4. `split` — detect the grid in sprite sheets. It does not cut](pipeline/4-split-detect-grid-sprite-sheets.md)
 * [4b, 4c and `GATE` — what the captioners are not spent on](pipeline/4b-4c-gate-captioners-spent.md)
@@ -100,12 +96,12 @@ middle takes a letter, as the sections in that file do.
 * [12. `neighbours` — what the artists of the *nearest* images called them](pipeline/12-neighbours-artists-nearest-images-called.md)
 * [13. `attrs` — reconcile the ensemble into facets](pipeline/13-attrs-reconcile-ensemble-into-facets.md)
 
-## Two stages that left the list
+## Stages that left the list
 
-Both are retired rather than reordered, and neither deletes anything: the
-vectors and captions they wrote are kept, and re-adding either is one entry in
-`STAGES`.
+Retired rather than reordered, and none deleted anything. `stats` and `pixels`
+are `measure` (page 2); `notpix` is folded into `medium` (page 6).
 
+* [2b2. `frames` — one getattr in `features.extract` now](pipeline/2b2-frames-how-many-pictures-actually.md)
 * [5. `embed-naflex` — a pass nothing downstream read](pipeline/5-embed-naflex-pass-nothing-downstream.md)
 * [14. `caption-joycaption` — a sample wearing a stage's clothes](pipeline/14-caption-joycaption-sample-wearing-stage.md)
 
@@ -117,8 +113,8 @@ whose keeper is still in the corpus, that today's cosine has not cleared and no
 person has called a frame or a different drawing. It is an ORDER BY and never a
 WHERE - the rows are worked, just after the originals, so every stage still
 reaches zero. There is no chokepoint to put it in (the STAGES SQL is count-only
-and each runner selects for itself), so `tests/test_pipeline.py` walks the
-fourteen runners for it. It replaced retiring on a cosine, which took 417,268
+and each runner selects for itself), so `tests/test_pipeline.py` walks every
+runner for it. It replaced retiring on a cosine, which took 417,268
 images and was wrong about a third of them (TODO entry 16; docs/measured/duplicates.md
 § 14by, § 14ce, which also prices it: +0.2 to +0.4s on a selection).
 
@@ -132,15 +128,19 @@ those two are about to talk to, so gating them on it sleeps 60s waiting for the
 model they need to be unloaded, then pays to load it again. `neighbours` is not
 exempt — its kNN matmul does want the card.
 
-**`_has_work`** — the pending-work probe is not free: `id NOT IN (SELECT
-image_id FROM emb_image)` materialises 400k ids before answering one row (0.6s),
-and the runner then pays the same scan again — together 21% of the embed stage.
+**The three memos below were sized under SQLite**, where a pending probe was
+an anti-join scan (0.6s to 8s). Each is a partial-index seek now (under 0.1s,
+redesign § 5), so they save less than the figures quoted - but `pending()`
+still costs a connection per stage and the logic is unchanged.
+
+**`_has_work`** — the pending-work probe is not free, and the runner then pays
+the same selection again (together 21% of the embed stage, under SQLite).
 A stage that just completed a *full* chunk demonstrably still had a backlog, so
 the probe is skipped until a runner returns less than a chunk. Only ever an
 optimistic yes; a stale entry costs one runner call that returns 0 and clears
 itself.
 
-**`_at_least`** — the scheduler only needs yes/no, so `LIMIT n` lets sqlite stop
+**`_at_least`** — the scheduler only needs yes/no, so `LIMIT n` stops the scan
 at n rows instead of walking a 500k-row backlog to the end. The full counts
 printed by `pad run` are for humans.
 
@@ -172,7 +172,7 @@ that stage is doing useful work while the memo ages. And a TTL rather than
 invalidation by dependency, because the stage order is not the dependency
 order. `caption-joycaption` was the example — last in the list, writing
 captions that four stages above it pend on — and retiring it removes that edge,
-but three remain (`split`, `artist-focus`, `neighbours`; see
+but two remain (`artist-focus`, `neighbours`; see
 [architecture.md](architecture.md) § 1), so the TTL stays.
 
 **Errors don't stop the run.** A failing stage is logged and the loop carries on
@@ -187,14 +187,15 @@ of an outage is nine hours during which the lane runs nothing else.
 because `focus` answers short texts without calling the model and an earlier
 success must not buy the outage a whole chunk. docs/measured/throughput.md § 7.
 
-**Per-row commits.** The scraper writes to the same db; a chunk-long write
-transaction locks it out past its `busy_timeout`. Both lanes and the scraper
-coexist under WAL only because every stage keeps its transactions short.
+**Short transactions.** Per row or per small batch. Under Postgres a long one
+no longer locks the scrapers out, but it pins autovacuum, blocks `CREATE INDEX
+CONCURRENTLY`, and is what a deadlock between two lanes rolls back
+(`db.commit_retry`).
 
 ## Running it
 
 ```
-pad run                 # both lanes, skips work while the GPU is busy elsewhere
+pad run                 # all four lanes, skips work while the GPU is busy elsewhere
 pad run --serial        # one thread, strict cheapest-first across all stages
 pad run --once          # a single chunk, then exit
 pad run --ignore-busy   # take the GPU even if something else is on it

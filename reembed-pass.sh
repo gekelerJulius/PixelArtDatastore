@@ -5,7 +5,7 @@
 # UPDATE, so every row holds a valid vector at every moment of the 3.8h pass
 # and `dupes`, `notpix`, `align`, `neighbours` and `pad search` are never
 # blind - which a `DELETE FROM emb_image` would have cost for the whole run
-# (docs/measured/README.md § 14l, § 14v).
+# (docs/measured/embedder.md § 14l, § 14v).
 #
 # The pipeline restart is `;` and not `&&` on purpose: leaving the card idle is
 # the one real mistake here, so it comes back up whether or not the pass

@@ -7,14 +7,14 @@
   **precision at a coverage against the 0.86 inter-annotator bar** (§ 14af),
   never accuracy at full coverage.
 * **Code ready** — yes: the one-deck draw (§ 14av), `pad probe` →
-  `image_probes`, `stats.dither`, `stats.aa`, `tests/test_facets.py`.
+  `image_facts`, `image_stats.dither`, `image_stats.aa`, `tests/test_facets.py`.
 * **Time** — a person; no card.
 
 | attribute | state |
 |---|---|
 | `outline` | **settled**: 0.791 [0.719, 0.852] against a 0.544 majority, shipped on 622,421 rows (§ 14aj) |
 | `viewpoint` | **resolved and weak**: clears its baseline by 0.021 and what it learned is flat-vs-not (§ 14ak) |
-| `dither` | **an instrument**: `stats.dither` 0.761 [0.668, 0.844] over 8,122 rows at >= 0.056; the deck is exhausted (§ 14at) |
+| `dither` | **an instrument**: `image_stats.dither` 0.761 [0.668, 0.844] over 8,122 rows at >= 0.056; the deck is exhausted (§ 14at) |
 | `edges` | **provenance, not a probe**: 0.440 against a 0.568 within-source majority inside r/PixelArt (§ 14bn). Ships as source rules: `hf:lpc-4view` soft shading (lb 0.93, § 14bm), `hf:opengameart` not hard pixels (lb 0.90), `pixelgpt` hard pixels (lb 0.72), and `aa <= 0.0033` as not anti-aliased |
 
 **Next, in order.** (1) ~150 more `edges` cards inside `reddit:PixelArt` only;

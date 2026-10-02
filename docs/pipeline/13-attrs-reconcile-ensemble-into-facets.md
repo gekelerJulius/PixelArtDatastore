@@ -41,9 +41,9 @@ model reads a small sprite; a big one reads a big one.
 signed corpus is a recolour of another row, and every facet in that schema
 except the colour ones would come back identical. `groups.rep` names the member
 that gets the call; the others read `variants.SHARED` through the
-`image_facets` view, which is also what `image_tags` is built on, so everything
-downstream sees inherited facets for free. The facets are *not* copied onto the
-member row: `images.style` keeps meaning "what `attrs` computed for this
-image", so a re-run stays targetable and a family that later splits does not
+`image_facets` view, which is also what the `content_tags` view is built on, so
+everything downstream sees inherited facets for free. The facets are *not*
+copied onto the member: an `image_facts` row with source `attrs` keeps meaning
+"what `attrs` computed for this image", so a re-run stays targetable and a family that later splits does not
 leave a wrong answer behind. See `variants.not_inherited()` for the pending
 clause and stage 2b for where the families come from.

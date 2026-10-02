@@ -44,7 +44,7 @@ SAMPLE = pg.DASH_SAMPLE  # one row in 20: the shape of the corpus, not its rows
 # ...taken by page rather than by `id % SAMPLE = 0`, which has no index and is
 # therefore a full scan of `images` to return a twentieth of it: four of
 # `dash_rows`'s six panels were that scan, 0.73-0.92s each and 4.34s for the
-# call (§ 14eh). One in 20 is 5% of pages, so the estimator's multiplier is
+# call (§ 14ft). One in 20 is 5% of pages, so the estimator's multiplier is
 # unchanged. SYSTEM draws whole pages and its rows are clustered by insertion
 # order, which is why the *unsampled* `caps` stays unsampled: these five are
 # shapes and rankings, and a page cluster moves a ranking far less than it

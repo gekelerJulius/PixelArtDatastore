@@ -1,14 +1,16 @@
 # Working on this codebase
 
-Read [README.md](README.md) first for the map, and
-[docs/pipeline.md](docs/pipeline.md) before touching stage order.
+Read [README.md](README.md) first for the map (its "Where things live" table
+names the file for a task), [docs/pipeline.md](docs/pipeline.md) before
+touching stage order, and [docs/dataset.md](docs/dataset.md) before writing a
+query. The store is Postgres + pgvector; `pad/pg.py` is the schema.
 
 ## Rules
 
 **Prefer a well-used, documented dependency over our own code.** Writing it
 ourselves needs a real reason, stated in a comment: a measured problem with the
 library, or a dependency wildly out of proportion to a few lines. `scipy`,
-`imagehash`, `sqlite-vec`, `transformers` and `Pillow` already carry the load
+`imagehash`, `pgvector`, `transformers` and `Pillow` already carry the load
 here — reach for them before writing an algorithm.
 
 **Comments record why, not what.** The bar is set by the existing ones: they
@@ -41,12 +43,12 @@ construction: wd's probability scored 0.8546 pooled and **0.3382 - below chance
 - on the subset where the threshold had not already given the answer away.**
 Quote the non-circular subset, or the number is measuring the label.
 
-**Throughput is a requirement, not a nice-to-have.** The corpus is **6,560,155**
-live images (2026-09-23; `./status.py` has today's - it halved when v31's
+**Throughput is a requirement, not a nice-to-have.** The corpus is **7,924,033**
+live images (2026-10-02; `./status.py` has today's - it halved when v31's
 reject tier was retired and has grown ninefold since, so an older count in a
 comment is the corpus a rate was measured on) on one 4070, so a stage's
-per-image cost decides whether it can run at all: 0.145s/image is 11 days,
-4.65s/image is a year. Before adding or
+per-image cost decides whether it can run at all: 0.145s/image is 13 days,
+4.65s/image is 14 months. Before adding or
 changing a stage, measure its rate and say what it implies corpus-wide. Never
 let decode or preprocessing sit on the thread that is about to wait on the GPU
 (`util.tmap` exists for this), and prefer a pass that reuses vectors already
@@ -96,20 +98,22 @@ positive pair, and part of a free segmentation (`variants.parts`). The
 over-weighting it causes is a sampling problem, not a storage one. **Nor is a
 suspected duplicate retired on a cutoff**: one `pad dupes --apply` did that to
 417,268 images and a third were not copies (docs/measured/duplicates.md
-§ 14by). A suspicion is a `dupe_edges` row, keyed by path so it survives a
-restore, and every stage runner works it last through `dupes.last()` - an
+§ 14by). A suspicion is a `dupe_edges` row between two ids (an id survives
+retirement and restore), and every stage runner works it last through `dupes.last()` - an
 ORDER BY, never a WHERE. `--apply` retires proved copies and nothing else:
 equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
 `pix_sha` hashes what `clean` wrote and 161 files it made equal were not
 (§ 14cj). A person's reject takes the file's byte copies with it
 (`ingest.retire_copies`).
 
-**Never delete an image or a row.** Rejection means moving the row to
-`rejects` via `ingest.retire`, which keeps everything needed to reverse it. A
-too-aggressive rule is otherwise unrecoverable, and several have been. The
+**Never delete an image or a row.** Rejection is `ingest.retire`: the same row
+with `state = 'rejected'` and a `reason`, its id, vector, captions and edges
+untouched, and `pad restore` is one UPDATE back. A too-aggressive rule is
+otherwise unrecoverable, and several have been. So every query over `images`
+says which state it means (`pg.LIVE`; `pg.pending()` adds it). The
 file's bytes are the exception and only through `pad purge`: what makes a
-rejection reversible is the row, the url inside its `meta` and the vector in
-`emb_retired`, not the copy on disk, and 1.47M of those copies were 130 GB of
+rejection reversible is the row, the url inside its `meta` and the stored
+vector, not the copy on disk, and 1.47M of those copies were 130 GB of
 a 91%-full nvme (§ 14ds). `derived/` goes the same way - it is one `clean`
 re-run - but a *live* image's file is never touched by anything.
 
@@ -153,9 +157,12 @@ permanently has to leave the pending set — heal it or retire it via
 `ingest.unusable` — because the scheduler runs the cheapest stage with work, so
 one immortal failure stalls everything cheaper than it. This has happened.
 
-**Keep transactions short.** The scraper, both pipeline lanes and the browser
-all write to one SQLite file. WAL plus `busy_timeout` makes that safe *only*
-because every stage commits per row or per small batch.
+**Keep transactions short.** The scrapers, four pipeline lanes and the browser
+all write to one Postgres database. Commit per row or per small batch: an open
+transaction pins autovacuum and makes every `CREATE INDEX CONCURRENTLY` wait
+(`pad browse` held one for five hours - `db.connect` commits its own `SET`s
+for that reason), and two lanes updating the same rows deadlock, which
+`db.commit_retry` redoes.
 
 ## Pixel art is not a photo
 
@@ -258,32 +265,41 @@ what § 14eo measured.
 * **Facets are read through `image_facets`, never off `images` directly.**
   `attrs` runs once per variant family (`groups.rep`) and the other members
   inherit the colour-independent columns - `variants.SHARED` - through that
-  view. `images.style` means "what attrs computed for *this* image", and the
+  view. an `image_facts` row with source `attrs` means "what attrs computed for
+  *this* image", and the
   difference is the point: copying an answer into a member would make a re-run
-  untargetable and a family split silently wrong. `image_tags` is built on the
+  untargetable and a family split silently wrong. `content_tags` is built on the
   view, so downstream sees inherited facets for free.
-* `pad/db.py` holds the whole schema. New columns go in `SCHEMA` *and* in the
-  `ALTER TABLE` list below it, because `CREATE IF NOT EXISTS` never adds a
-  column to an existing table. **Editing that DDL means running `pad migrate`,
-  with the pipeline stopped.** `connect()` builds a *new* store but refuses a
-  stale one (`db.StaleSchema`) rather than migrating it: the DDL is a write and
-  the index builds are minutes of exclusive lock over 694k rows, so migrating
-  from `connect()` meant that editing this file killed whatever long pass was
-  running when the next process happened to start. It did, twice in one day.
-* **A column added by `ALTER TABLE` has no index, and `EXPLAIN QUERY PLAN` is
-  the three-minute check.** Every query on `images.variant_id` was written to
-  be correct and none of them to be fast, so `pad variants` spent **4h47m**
-  electing family representatives with a 694k-row scan apiece - 999ms against
-  0.4ms once the query went through a signature index that already existed
-  (docs/measured/duplicates.md § 13c). Run the plan over the queries a new column
-  introduces before the pass, not after it. The fix is usually a predicate,
-  not an index: an index is DDL, a migration, and minutes of exclusive lock.
-* **`ORDER BY` on a blob column materialises every blob, in our memory.**
-  `temp_store=MEMORY` is set in db.py, so SQLite's sorter is ours: `SELECT
-  image_id, embedding FROM emb_image ORDER BY image_id` built 14.5 GB of sorter
-  for a 7.3 GB matrix, and no profile of the Python side shows it. Order the
-  *ids* in one statement and read the blobs unordered in a second, placing each
-  row in the slot its id already claimed. The same shape as the rule above:
+* **`pad/pg.py` holds the whole schema; Alembic moves it.** A new column,
+  index or view goes in `pg.py` *and* in a revision under `alembic/versions/`,
+  applied with `alembic upgrade head` (`pad migrate` only prints the current
+  revision). `pad/db.py` is the connection and nothing else. An index on
+  `images` is `CREATE INDEX CONCURRENTLY`, which waits on every open
+  transaction - stop the pipeline or expect it to hang behind a long pass.
+* **A stage's pending set is its predicate in `pg.PENDING` and the partial
+  index built from it**, and its "done" is a `*_at` stamp written in the same
+  statement as the result. A pass that rewrites a stored input clears every
+  stamp computed from it in the same edit (`clean` clears `measured_at` and
+  `aligned_at`; every writer of a caption clears `aligned_at`): `notpix` was
+  stale on 28.5% of rows because nothing did (§ 14de).
+* **Facts are tall, not wide.** A categorical claim about an image is an
+  `image_facts` row `(image_id, attr, source, value, conf)` written through
+  `pg.FACT`, where `source` says whose answer it is (`human`, `probe:<model>`,
+  `attrs`); a float axis is a column of `image_stats`; a scalar the gate reads
+  per row (`pix_conf`, `tier`, `human_medium`, `reject_p`) is on `images`.
+* **A new column has no index, and `EXPLAIN` is the three-minute check.**
+  Every query on the family column was written to be correct and none to be
+  fast, so `pad variants` spent **4h47m** electing family representatives with
+  a 694k-row scan apiece - 999ms against 0.4ms through an index that already
+  existed (docs/measured/duplicates.md § 13c). Run the plan over the queries a
+  new column introduces before the pass, not after it; no sequential scan of
+  `images` is the bar (redesign.md's yardsticks). The fix is usually a
+  predicate, not an index.
+* **A vector table does not fit in memory by accident.** `SELECT image_id,
+  embedding ... ORDER BY image_id` built 14.5 GB of sorter for a 7.3 GB matrix
+  under SQLite, and under psycopg an unnamed cursor buffers the whole result
+  set. Order the *ids* in one statement, read the vectors through a named
+  (server-side) cursor, and place each in the slot its id already claimed.
   **the whole corpus is a memory budget now, not a constant.** `dupes.vectors`
   is the one loader for a vector table and `dupes.topk_sim` the one matmul -
   both fp16, both with a CPU fallback, and `topk_sim` streams the corpus in
@@ -401,16 +417,17 @@ embedding veto), not to retune the detector until an old line passed.
 * `pixel_scale` in `features.py` is exact; `detect_scale` in `clean.py` is
   tolerant. Two functions on purpose — tolerance applied to a lossless file
   invents a grid that isn't there.
-* `NOT IN (SELECT ...)` rather than `NOT EXISTS` against the vec0 tables. The
-  correlated form asks the virtual table one question per image: 10.0s versus
-  0.57s for the same answer.
+* `db.connect()` hands back sqlite3's surface (`?` placeholders, `r["path"]`
+  and `r[0]`) over psycopg. Deliberate: it held several hundred call sites
+  still while the query shapes changed. The SQL itself is Postgres.
+* `images` holds rejected rows too. `state = 'live'` is not optional.
 * Every stage runner's first `ORDER BY` key is `dupes.last()`. On a caught-up
   corpus it looks like a no-op; it is what keeps the 96,084 suspected
   duplicates behind the originals (TODO entry 16), and as a WHERE it would
   strand them pending forever. `tests/test_pipeline.py` fails if a runner
   drops it.
 * `emb_image` is SigLIP2's table and the name predates the model registry.
-  Changing the `siglip2` repo silently invalidates 1.35M stored vectors —
+  Changing the `siglip2` repo silently invalidates 17.5M stored vectors —
   benchmark a challenger under a new name instead.
 * The GPU stages all require `clean_path IS NOT NULL`. With the lanes running
   concurrently, that dependency is what stops an image being embedded from the

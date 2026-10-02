@@ -7,7 +7,7 @@ so that implementation can start without redoing the survey.
 **One section is one file under [generation/](generation/); this file is the reading order.**
 
 Nothing here is built yet. Everything it depends on — `clean`, `groups`,
-`stats.notpix`, `emb_image`, `attrs`, `variants`, `dupe_edges` — already is.
+`image_stats.notpix`, `emb_image`, `attrs`, `variants`, `dupe_edges` — already is.
 
 * [Requirements](generation/requirements.md)
 * [The split](generation/the-split.md)

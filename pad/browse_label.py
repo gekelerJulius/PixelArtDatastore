@@ -68,8 +68,14 @@ QUEUE = (
     # whose best gain is .0185 per 100 cards.
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "a model's backdrop behind a main subject"),
+    # entry 107's low-colour deck, the worklist's dither head and nothing behind
+    # it: 100 cards decide the `dither.of` change, and as attrs:dither's head
+    # they sat behind ~2,000 viewpoint cards (2026-10-01)
+    ("worklist:dither", None, None, "entry 107: dither on 2-4 colour images"),
     # entry 101's ruler: no noun has a human answer, so no content tagger has
-    # a score; a cohort dealt by probes/content_chips.py
+    # a score; a cohort dealt by probes/content_chips.py. Ahead of the attrs
+    # four because 101's gate and 108's calibration are bound by its image
+    # count: every arm's CI there is wider than the effects left to measure.
     ("content", None, None, "is this noun in the image? the content tagger's truth"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
@@ -778,6 +784,13 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
     if mode == "deck":
         return deck_items(n, skip)
+    if mode == "worklist":
+        # the list alone, so the cohort ends when it is answered; the attrs
+        # queue would carry on into its quota draw
+        items = label_details([i for i in worklist_head(focus) if i not in skip][:n])
+        for it in items:
+            it["deck"] = "attrs"
+        return items
     def take(fresh=False):
         return [i for i in queue_ids(mode, focus, fresh)
                 if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
