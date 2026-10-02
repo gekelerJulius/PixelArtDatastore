@@ -64,6 +64,22 @@ def auc(y, s):
     return roc_auc_score(y, s)
 
 
+POL = {"NEAR=120 (now)": lambda c: dither.NEAR, "no limit": lambda c: 765,
+       **{f"<= {lo} free, 120 from {hi}": (lambda c, lo=lo, hi=hi: limit(c, lo, hi))
+          for lo, hi in ((4, 4.01), (4, 16), (4, 64), (4, 256), (8, 64), (16, 256))}}
+
+
+def scores(got):
+    S = {k: np.array([score(h, n, f(c)) for _, h, n, c, _, _ in got]) for k, f in POL.items()}
+    S.update({f"3x3, {k}": np.array([score(h, n, f(c)) for _, _, _, c, h, n in got])
+              for k, f in POL.items()})
+    # the proposal: 3x3 patches with no limit where the palette is <=4 colours
+    # (the low-colour deck), today's rule above that (the old deck)
+    S["hybrid: <=4 -> 3x3 no limit"] = np.array(
+        [score(h3, n3, 765) if c <= 4 else score(h, n, dither.NEAR) for _, h, n, c, h3, n3 in got])
+    return S
+
+
 def main():
     db = dbmod.connect()
     rows = db.execute("SELECT f.image_id, COALESCE(i.clean_path, i.path), f.value = 'dithered'"
@@ -77,12 +93,7 @@ def main():
     nc = np.array([r[3] for r in got])
     print(f"{len(got)} labelled ({y.sum()} dithered); colours <=4: {(nc <= 4).sum()},"
           f" <=16: {(nc <= 16).sum()}, <=64: {(nc <= 64).sum()}")
-    pol = {"NEAR=120 (now)": lambda c: dither.NEAR, "no limit": lambda c: 765,
-           **{f"<= {lo} free, 120 from {hi}": (lambda c, lo=lo, hi=hi: limit(c, lo, hi))
-              for lo, hi in ((4, 4.01), (4, 16), (4, 64), (4, 256), (8, 64), (16, 256))}}
-    S = {k: np.array([score(h, n, f(c)) for _, h, n, c, _, _ in got]) for k, f in pol.items()}
-    S.update({f"3x3, {k}": np.array([score(h, n, f(c)) for _, _, _, c, h, n in got])
-              for k, f in pol.items()})
+    S = scores(got)
     rng = np.random.default_rng(0)
     B = [rng.integers(0, len(y), len(y)) for _ in range(2000)]
     base = S["NEAR=120 (now)"]
@@ -150,5 +161,47 @@ def deal(sample=20_000):
     print(f"{len(order)} cards -> {browse_label.WORKLIST}; /label?q=attrs&focus=dither")
 
 
+def tally():
+    """Score every policy on the owner's answers to the low-colour deck.
+
+    Each card is weighted by its cell's population share over its labelled
+    count, so the AUC is the 2-4-colour corpus's and not the stratified
+    draw's; the bootstrap resamples within each cell for the same reason.
+    "credits" is the population share each rule scores above zero, split by
+    the answer - what a filter on dither > 0 would let in."""
+    import json
+    from sklearn.metrics import roc_auc_score
+    d = json.loads(Path(DECK).read_text())
+    cells, pop = {int(i): c for i, c in d["cells"].items()}, d["pop"]
+    db = dbmod.connect()
+    rows = db.execute("SELECT f.image_id, COALESCE(i.clean_path, i.path), f.value = 'dithered'"
+                      " FROM image_facts f JOIN images i ON i.id = f.image_id"
+                      " WHERE f.attr = 'dither' AND f.source = 'human' AND f.value <> 'unclear'"
+                      " AND f.image_id = ANY(?)", (list(cells),)).fetchall()
+    lab = {i: y for i, _, y in rows}
+    got = [r for r in map(read, [(i, p) for i, p, _ in rows]) if r]
+    ids = [r[0] for r in got]
+    y = np.array([lab[i] for i in ids])
+    c = np.array([cells[i] for i in ids])
+    n = {k: (c == k).sum() for k in pop}
+    w = np.array([pop[k] / n[k] for k in c])
+    print(f"{len(got)} answered ({y.sum()} dithered), by cell: "
+          + ", ".join(f"{k} {(y[c == k]).sum()}/{n[k]}" for k in pop))
+    S = scores(got)
+    rng = np.random.default_rng(0)
+    idx = {k: np.flatnonzero(c == k) for k in pop}
+    B = [np.concatenate([rng.choice(v, len(v)) for v in idx.values()]) for _ in range(2000)]
+    base = S["NEAR=120 (now)"]
+    wy = w[y].sum()
+    for k, s in S.items():
+        dd = [roc_auc_score(y[b], s[b], sample_weight=w[b])
+              - roc_auc_score(y[b], base[b], sample_weight=w[b]) for b in B]
+        tp, fp = w[y & (s > 0)].sum() / wy, w[~y & (s > 0)].sum() / w[~y].sum()
+        print(f"  {k:28s} AUC {roc_auc_score(y, s, sample_weight=w):.3f}"
+              f"  vs now {np.mean(dd):+.3f} [{np.percentile(dd, 2.5):+.3f},"
+              f" {np.percentile(dd, 97.5):+.3f}]  credits {tp:.0%} of dithered,"
+              f" {fp:.0%} of not")
+
+
 if __name__ == "__main__":
-    {"deal": deal}.get(sys.argv[1] if len(sys.argv) > 1 else "", main)()
+    {"deal": deal, "tally": tally}.get(sys.argv[1] if len(sys.argv) > 1 else "", main)()

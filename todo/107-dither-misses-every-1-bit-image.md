@@ -48,3 +48,27 @@ outline-like 12,028, credited now 1,696, zero 3,861 (all at <=4 colours).
 
 Left: the owner answers the cards (`/label?q=attrs&focus=dither`), then tally
 the policies on them and propose the change to `dither.of`.
+
+**2026-10-02 - the owner's answers pick the rule** (`dither_ncol.py tally`).
+94 of the 100 cards were answered (6 unclear) and 23 were dithered: onebit
+15/19, credited only by 3x3 patches 8/25, outline-like 0/25, credited now 0/15,
+zero 0/10. So every image today's rule credits at <=4 colours is a false
+positive, and so is every image that only the 2x2 no-limit rule adds. AUCs are
+weighted back to the 2-4-colour population; the bootstrap resamples within
+each cell:
+
+| policy | low-colour AUC | dithered credited | not dithered credited |
+|---|---|---|---|
+| NEAR=120 (now) | 0.456 | 0% | 9% |
+| no limit (2x2), any palette split | 0.933 | 100% | 80% |
+| 3x3 patches, no limit | 0.990 | 99% | 11% |
+
+The palette-size taper never mattered. At <=4 colours every split gives the
+same scores, so the 2x2-versus-3x3 choice is what counts. 3x3 everywhere costs
+the old deck -0.010 [-0.026, +0.006], so the proposal is a **hybrid**: 3x3
+patches with no limit at <=4 colours, and today's rule above that. On the
+original 694 cards it ties at **-0.000 [-0.001, +0.000]** against the -0.005
+floor. On the low-colour deck it is +0.534 [+0.518, +0.543].
+
+Left: write it into `dither.of`. Re-measuring `stats.dither` and refitting
+whatever reads it remain the owner's call.
