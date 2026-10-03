@@ -647,7 +647,7 @@ def _copy(db, sql, dtype):
     assert bytes(buf) == b"\xff\xff", "COPY BINARY: rows were not fixed-width"
 
 
-def vectors(db, table="emb_image", device=None, where=None):
+def vectors(db, table="emb_image", device=None, where=None, live=True):
     """(ids, L2-normalised vectors on the best device) from a halfvec table.
 
     `where` is a SQL predicate over image_id, for a caller that wants a sample
@@ -677,9 +677,11 @@ def vectors(db, table="emb_image", device=None, where=None):
     # rows by construction; ids are immutable now and the vector stays put, so
     # a retired row left in the matrix would be its own nearest neighbour
     # forever. A semi-join against a 6.6M-row table, not an EXISTS per row.
+    # `live=False` is for a probe that reads what was retired (TODO entry 48);
+    # it then says which states it means in `where`.
     filt = " WHERE " + " AND ".join(
-        ["image_id IN (SELECT id FROM images WHERE state = 'live')"]
-        + ([where] if where else []))
+        (["image_id IN (SELECT id FROM images WHERE state = 'live')"] if live else [])
+        + ([where] if where else []) or ["TRUE"])
     ids = np.concatenate([np.empty(0, np.int64)] + [
         a["id"].astype(np.int64) for a in _copy(
             db, f"SELECT image_id FROM {table}{filt} ORDER BY image_id", _ID)])

@@ -18,3 +18,18 @@
   v36's tier. `dupes.vectors` loads both tables.
 * **Time** — ~half a day. The clustering pass over ~10M x 1152 (live plus the
   two gates' retirements) is unmeasured: time it on 100k first.
+
+**2026-10-03 - read (§ 14gr).** k=1000 over a 1-in-20 sample of live rows and
+the three gates' retirements (805k vectors, 37 min of CPU beside the pipeline;
+the 10M pass was never needed). The gates empty 274 clusters (<= 10% live,
+4.2M images), but the 31,907 images people already scored say they emptied
+them rightly: **1.1% [0.6, 1.7]** of the retired ones there were kept, against
+1.3% [0.6, 2.4] in clusters the gates only thinned - difference -0.002
+[-0.014, +0.007], under the 2% 4-5 rule. The bar the entry left open is that
+rule, and the emptied clusters clear it. One exception: cluster 552 (~13,820
+spriters rips, 3.3% live) was kept 5 of 9 [0.21, 0.86]. `probes/gate_styles.npz`
+holds the clusters.
+
+Left: the owner's call on a few dozen cards from cluster 552's retirements;
+restore it through `pad restore` if they keep. v36's tier is no longer a gate,
+so its half of the plan is moot.
