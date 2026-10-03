@@ -39,3 +39,17 @@ alone did not cost free text. It gained on it, most on long captions.
 The swap is the `name` pick in `embed.search`, with no re-embed. It is
 not made here, because deploying `emb_pixel_nouns` is the owner's call. The
 browser's search box is a caption LIKE and does not read this path.
+
+**Deployed, 2026-10-03.** The owner made the call and `embed.search` encodes
+`emb_image` queries with `pixel_nouns` (77c154b). The browser's box now reads
+this path too: `/images` searches the picture by default, and the old LIKE is
+behind its "caption & title text" switch (`match=text`). The LIKE found
+"robot" in 153,571 captions, many of which only mention a robot in passing.
+Through `embed.search`, every captioned image in the top 60 says robot: 30/30
+for "robot" and 32/32 for "pixel art of a robot". About half of the top 60
+had no caption to check. `embed.search` also returns live images only now.
+1,650 of the nearest 2,000 to "robot" were retired rows that keep their
+vectors. Filtering them in an HNSW iterative scan (`relaxed_order`,
+pgvector 0.8.6) takes 0.8-3.3s for 2,000 live rows on a warm connection. On
+the CPU the browse process pays about 13s once to load the model
+(`restart-browse.sh` runs it on `PAD_DEVICE=cpu`, off the pipeline's card).

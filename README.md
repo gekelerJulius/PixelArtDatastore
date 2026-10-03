@@ -178,7 +178,8 @@ python -m pad restore --reason 'duplicate of %' --relation-not copy
 python -m pad clean --redo --where "NOT was_lossy AND width/native_w > pixel_scale"
 python -m pad retire-captions --ids changed_ids.txt --apply
 
-# search, once things are embedded
+# search, once things are embedded: live images ranked against the phrase
+# through pixel_nouns' text tower - the same search as /images' box
 python -m pad search "a knight holding a shield"
 
 # measure a model instead of guessing

@@ -78,7 +78,9 @@ SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    --
 `game/<platform>/<game>`), with `kind` telling a person from a spriters game;
 `image_side.meta->>'author'` is the uploader's string it was resolved from,
 and a proved repost has the second without the first. Free text over captions is a third query, and
-`pad search "a robot"` a fourth: it finds robots nobody labelled.
+`pad search "a robot"` a fourth: it finds robots nobody labelled. That
+search is `embed.search`, live images only, and it is also the default of the
+`/images` box (its "caption & title text" switch is the substring query).
 
 ## The ground-truth slices
 
