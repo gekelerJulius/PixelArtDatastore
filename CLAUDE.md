@@ -223,9 +223,9 @@ what § 14eo measured.
   because a function resolves its helpers in its own globals.
 * `browse*.py` render HTML; they hold neither a stylesheet nor a script.
   Pico.css is vendored in `pad/static/`, `app.css` beside it is our layer, and
-  `label.js` / `pair.js` / `cut.js` / `dupe.js` / `ab.js` are the review pages'
-  behaviour - all seven served by `browse.static()`, which is a membership test
-  over seven names because everything else this server hands out is named by the
+  `label.js` / `pair.js` / `cut.js` / `dupe.js` / `ab.js` / `style.js` are the review
+  pages' behaviour - all eight served by `browse.static()`, which is a membership test
+  over eight names because everything else this server hands out is named by the
   database. Colours go through the tokens at the top of `app.css`, never as
   literals. **One theme, dark**, pinned by `head()` before the body paints:
   Pico's own dark rules are `:root:not([data-theme=light])` behind a

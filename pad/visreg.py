@@ -98,11 +98,13 @@ def visreg(z, lam, slices=SLICES, n_global=N_GLOBAL):
     return loss, {"pred": pred, "scale": scale, "shape": shape, "center": center}
 
 
-def _loader(ds, batch, workers, train):
+def _loader(ds, batch, workers, train, pin=True):
     torch = _torch()
+    # `pin` off on the CPU: pinning takes a CUDA context, and on a card the
+    # pipeline has filled that is an OOM for a pass that never touches it
     return torch.utils.data.DataLoader(
         ds, batch_size=batch, shuffle=train, drop_last=train, num_workers=workers,
-        pin_memory=True, persistent_workers=train, prefetch_factor=4)
+        pin_memory=pin, persistent_workers=train, prefetch_factor=4)
 
 
 def _smi():
@@ -257,7 +259,8 @@ def vectors(model, dev, cache, rows, batch=512, workers=8):
     out = np.empty((len(rows), DIM), np.float16)
     k = 0
     with torch.no_grad(), torch.autocast(dev.split(":")[0], torch.bfloat16, enabled=dev != "cpu"):
-        for x, _ in _loader(viscache.Views(cache, rows, train=False), batch, workers, False):
+        for x, _ in _loader(viscache.Views(cache, rows, train=False), batch, workers, False,
+                            dev != "cpu"):
             v = model(x.to(dev, non_blocking=True))[0].float()
             out[k:k + len(v)] = v.cpu().numpy()
             k += len(v)

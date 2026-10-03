@@ -845,6 +845,62 @@ def ab_view(args):
     return shell("pad a/b", "/ab", body, args, cls="label")
 
 
+# TODO entry 103: which of B and C is closer in style to A? Dealt by
+# probes/style_triplets.py as `style:card` rows on A, which name the arm behind
+# each side. The page gets image urls only: an arm on the card would be a
+# hint, and the deck is how the arms are scored.
+STYLE_CARD, STYLE_ANSWER = "style:card", "style:triplet"
+
+
+def style_items(n=6, skip=()):
+    r = q("SELECT d.image_id, d.value FROM image_facts d JOIN images i ON i.id = d.image_id"
+          " WHERE d.attr = ? AND d.source = 'deal' AND i.state = 'live'"
+          "   AND NOT (d.image_id = ANY(?::bigint[])) AND NOT EXISTS (SELECT 1 FROM image_facts h"
+          "   WHERE h.image_id = d.image_id AND h.attr = ? AND h.source = 'human')"
+          " ORDER BY d.at, d.image_id LIMIT ?", (STYLE_CARD, list(skip), STYLE_ANSWER, n))
+    return [{"id": i, **{k: f"/f/{c[k] if k != 'a' else i}?clean=1" for k in "abc"}}
+            for i, c in ((i, json.loads(v)) for i, v in r)]
+
+
+def style_save(d):
+    if d["pick"] not in ("b", "c", "none"):
+        raise ValueError(d["pick"])
+    with writer() as db:
+        db.execute(pg.FACT, (int(d["id"]), STYLE_ANSWER, "human",
+                             json.dumps({"pick": d["pick"]}), None, utcnow()))
+        db.commit()
+
+
+def style_stats():
+    r = q("SELECT count(*) FILTER (WHERE attr = ?), count(*) FILTER (WHERE attr = ?)"
+          " FROM image_facts WHERE attr IN (?, ?)",
+          (STYLE_ANSWER, STYLE_CARD, STYLE_ANSWER, STYLE_CARD))[0]
+    return {"judged": r[0], "total": r[1]}
+
+
+def style_view(args):
+    body = """<div class="filters">
+  <span class="f"><span class="sub">which of B and C is closer in <b>style</b> to A?
+    The hand, not the subject: palette, outline, shading, proportions. If neither
+    is near it, that is an answer, not a skip - entry 103.</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div id="stylewrap">
+  <div class="pairdeck">
+    <figure><img id="ia"><figcaption class="sub"><b>A</b> &middot; the reference</figcaption></figure>
+    <figure><img id="ib"><figcaption class="sub"><b>B</b></figcaption></figure>
+    <figure><img id="ic"><figcaption class="sub"><b>C</b></figcaption></figure>
+  </div>
+  <div class="actbar"><div class="row">
+    <button data-pick="b" class="big"><b>B</b><small>closer &middot; b</small></button>
+    <button data-pick="none" class="big"><b>all different</b><small>neither is A's style &middot; n</small></button>
+    <button data-pick="c" class="big"><b>C</b><small>closer &middot; c</small></button></div>
+    <div class="row"><button data-act="skip">skip &middot; s</button></div></div>
+</div>
+<script src="/static/style.js"></script>"""
+    return shell("pad style", "/style", body, args, cls="label")
+
+
 # Ordering is always "most similar first" now. It used to flip with the method
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle

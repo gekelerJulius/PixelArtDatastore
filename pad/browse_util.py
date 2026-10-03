@@ -47,11 +47,11 @@ META_FIRST = ["title", "description", "caption_normalized", "tags", "category",
 # canvases offline, and a layout that does the same would make the tool
 # unusable rather than plainer.
 STATIC = ("pico.min.css", "app.css",
-          "label.js", "pair.js", "cut.js", "dupe.js", "ab.js")
+          "label.js", "pair.js", "cut.js", "dupe.js", "ab.js", "style.js")
 
 
 def static(name):
-    """One of the seven static files, by exact name, with its content type.
+    """One of the eight static files, by exact name, with its content type.
 
     A membership test, not a path join: this process already serves files the
     database names, and a second file server whose argument comes from the url
@@ -87,7 +87,7 @@ def pagerbar(path, args, page, more):
 # switch rather than a second tab, so this list is the whole app.
 VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
          ("/pairs", "pairs"), ("/labels", "labels"), ("/groups", "sheets"),
-         ("/cuts", "cuts"), ("/ab", "a/b"), ("/dupes", "dupes"), ("/outliers", "outliers"),
+         ("/cuts", "cuts"), ("/ab", "a/b"), ("/style", "style"), ("/dupes", "dupes"), ("/outliers", "outliers"),
          ("/rejects", "rejects"))
 
 
