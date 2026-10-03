@@ -27,8 +27,8 @@ Two arms, the same target:
   cosine in the *text* tower. The image cosine is deliberately not a term:
   it is cos(x, y) of the very pair the ridge maps between, so it upweights
   rows the stored vector already explains and mutes the small and abstract
-  sprites where a caption could add something - and entry 102 has not measured
-  whether SigLIP2 and the captioners fail on the same images.
+  sprites where a caption could add something - and they do fail on the same
+  chips, `merged` x the noun head OR 4.5 [3.9, 5.3] (§ 14gq).
 
 Out of it: held-out cos per arm along a learning curve against the identity map
 and shuffled targets, principal angles against colour+medium and against the

@@ -7,7 +7,7 @@ ruler, so it cannot also be training data. Each (image, noun) carries its
 **agreement**: the share of the other witnesses present (florence2,
 qwen3-vl, the author's title) that named it too. The image-text cosine is not
 a term, for content_ridge's reason: it upweights what the vector already
-explains, and entry 102 has not measured whether it may be trusted.
+explains, and the vector shares the captioners' errors (§ 14gq, OR 4.5).
 
 Three arms, one head each per noun of the wide (2k) vocabulary, all fit
 jointly as one multi-label logistic layer (a per-noun sklearn fit is ~100x the wall for the same model):
