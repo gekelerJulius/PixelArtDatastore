@@ -188,3 +188,4 @@ probes/depshift-*.npy
 
 # arXiv PDFs read while planning entry 78; 40 MB, and the entry cites the ids
 papers/
+probes/aspect_prep/

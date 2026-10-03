@@ -50,3 +50,13 @@
   and the per-aspect split is a join on `image_facets` for `--set variants`.
 * **Time** - ~2h of code, ~1h of CPU on cores 8-19 beside the pipeline,
   ~1h of card for the content step. No re-embed unless a gate passes.
+
+**2026-10-03 - killed (§ 14gp).** `probes/aspect_prep.py` ran all four preps
+on CPU. On variants' 1,549 non-square images, no prep beats the squash: pad
+-0.0032 [-0.0136, +0.0071] top-1, NaFlex as benched -0.0039 [-0.0168,
++0.0084], and NaFlex aligned the same as NaFlex as benched. Only one set of
+three clears +0.02: NaFlex wins +0.056 [+0.014, +0.098] on the asset set,
+but on its square images, so that is the model and not the aspect.
+pixelgpt's +0.018 for (d) crosses zero. Neither the head refit, the
+re-embed nor the content step is booked; the content step was already
+behind § 14gg.
