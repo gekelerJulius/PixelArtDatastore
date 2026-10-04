@@ -28,6 +28,11 @@ Paired bootstrap over families (members of one family share a rep).
 § 14ha adds the content half, which the pick-rate cannot score:
     .venv/bin/python probes/recolour_caption.py colourfree      # qwen3-vl, the card
     .venv/bin/python probes/recolour_caption.py content [strict]
+
+§ 14hb: can per-member text that already exists close A's lead?
+    .venv/bin/python probes/recolour_caption.py sources         # CPU
+    .venv/bin/python probes/recolour_caption.py remerge         # qwen3-vl, the card
+    .venv/bin/python probes/recolour_caption.py close [strict]
 """
 import json
 import re
@@ -312,6 +317,173 @@ def gallery(d, mid):
     return out[:K]
 
 
+def _ruler(d, rows):
+    """content()'s galleries and bootstrap, shared with close(): (rows kept,
+    member galleries G, rep galleries GR, ci)."""
+    from pad import dupes
+    gal = []
+    for k, r in enumerate(rows):
+        gal.append(gallery(d, r["id"]))
+        if (k + 1) % 100 == 0:
+            print(f"  gallery {k + 1}/{len(rows)}", flush=True)
+    rgal = {rid: gallery(d, rid) for rid in {r["rep"] for r in rows}}
+    keep = [i for i, g in enumerate(gal) if len(g) == K and len(rgal[rows[i]["rep"]]) == K]
+    rows, gal = [rows[i] for i in keep], [gal[i] for i in keep]
+    ids = sorted({r["id"] for r in rows} | {r["rep"] for r in rows}
+                 | {i for g in gal + list(rgal.values()) for i in g})
+    vi, vv = dupes.vectors(d, where=f"image_id IN ({','.join(map(str, ids))})",
+                           device="cpu", live=False)
+    vec = dict(zip(vi.tolist(), vv.float().numpy()))
+    G = np.stack([np.stack([vec[r["id"]]] + [vec[i] for i in g]) for r, g in zip(rows, gal)])
+    G /= np.linalg.norm(G, axis=2, keepdims=True)
+    GR = np.stack([np.stack([vec[r["rep"]]] + [vec[i] for i in rgal[r["rep"]]]) for r in rows])
+    GR /= np.linalg.norm(GR, axis=2, keepdims=True)
+    fam = np.array([r["family"] for r in rows])
+    rng = np.random.default_rng(SEED)
+    uf, inv = np.unique(fam, return_inverse=True)
+    groups = [np.flatnonzero(inv == g) for g in range(len(uf))]
+    draws = [np.concatenate([groups[g] for g in rng.integers(len(groups), size=len(groups))])
+             for _ in range(5000)]
+
+    def ci(x):
+        bs = [x[i].mean() for i in draws]
+        lo, hi = np.percentile(bs, [2.5, 97.5])
+        return f"{x.mean():+.3f} [{lo:+.3f}, {hi:+.3f}]"
+    print(f"\n{len(rows)} members, {len(uf)} families, K={K}, chance {1 / (K + 1):.3f}")
+    return rows, G, GR, ci
+
+
+SOURCES = ("florence2", "wd-tagger")
+
+
+def sources():
+    """The per-image captions the tier-0 stages write for every image, members
+    included - the free inputs close() builds on."""
+    rows = json.load(open(OUT))
+    d = padb.connect()
+    ids = sorted({r["id"] for r in rows} | {r["rep"] for r in rows})
+    cap = {}
+    for i, m, t in d.execute(
+            "SELECT image_id, model, text FROM captions WHERE model IN ('florence2', 'wd-tagger')"
+            f" AND image_id IN ({','.join(map(str, ids))})"):
+        cap[(i, m)] = t
+    for r in rows:
+        for m in SOURCES:
+            r[f"member_{m}"] = cap.get((r["id"], m))
+            r[f"rep_{m}"] = cap.get((r["rep"], m))
+    json.dump(rows, open(OUT, "w"), indent=1)
+
+
+REMERGE = """Below is a caption written for a pixel-art image, and the raw output \
+of two automatic captioners run on a second image: the same drawing with its \
+colours changed. Write the caption for the second image in the style and length \
+of the first. Keep what the first caption says unless both captioners of the \
+second image contradict it, and add a detail they agree on that it lacks. \
+Return only the caption.
+
+Caption of the first image:
+{caption}
+
+Second image, florence2:
+{florence2}
+
+Second image, wd-tagger:
+{tags}"""
+
+
+def remerge():
+    """Idea 5: the member's caption written from text alone - the rep's merge
+    plus the member's own tier-0 captions, no image, so a text call (§ 14gx:
+    241/min against 62 for vision `attrs`)."""
+    rows = json.load(open(OUT))
+
+    def one(r):
+        return attrs.ask(REMERGE.format(caption=r["rep_caption"],
+                                        florence2=r["member_florence2"],
+                                        tags=r["member_wd-tagger"]),
+                         schema=None, max_tokens=400).strip()
+    todo = [r for r in rows if r["member_florence2"] and r["member_wd-tagger"]]
+    import time
+    t = time.time()
+    for k, (r, text) in enumerate(zip(todo, util.tmap(one, todo, workers=attrs.PARALLEL))):
+        r["remerged"] = text
+        if (k + 1) % 50 == 0:
+            print(f"  {k + 1}/{len(todo)} ({(k + 1) / (time.time() - t) * 60:.0f}/min)",
+                  flush=True)
+    print(f"{len(todo)} re-merged from text in {time.time() - t:.0f}s", flush=True)
+    json.dump(rows, open(OUT, "w"), indent=1)
+
+
+def _tags(text):
+    return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+def close(strict=False):
+    """Can a cheap arm close A's lead on the content ruler? Every arm built
+    from the rep's merge plus per-member text that already exists."""
+    from pad import embed
+    rows = [r for r in json.load(open(OUT)) if r.get("remerged")]
+    d = padb.connect()
+    rows, G, GR, ci = _ruler(d, rows)
+
+    def diff(r, a="member", b="rep"):
+        other = set(_tags(r[f"{b}_wd-tagger"]))
+        return ", ".join(t for t in _tags(r[f"{a}_wd-tagger"]) if t not in other)
+    arms = {
+        "A own merge": [r["member_caption"] for r in rows],
+        "C filter (rep merge)": [r["rep_caption"] for r in rows],
+        "1 C + member tags": [r["rep_caption"] + " " + r["member_wd-tagger"] for r in rows],
+        "1b member tags + C": [r["member_wd-tagger"] + ". " + r["rep_caption"] for r in rows],
+        "2 C + member florence2": [r["rep_caption"] + " " + r["member_florence2"] for r in rows],
+        "3 diff tags + C": [(diff(r) + ". " if diff(r) else "") + r["rep_caption"] for r in rows],
+        # a diff tag is often colour re-read as content ("green skin" -> "orc",
+        # "colored skin"), which the word filter halves and keeps: drop every
+        # tag that names a colour at all and see what the lead was made of
+        "3s diff tags, colour tags out + C": [
+            (", ".join(t for t in diff(r).split(", ")
+                       if t and not colour_words(t) and "colo" not in t) + ". ")
+            .lstrip(". ") + r["rep_caption"] for r in rows],
+        # its control: the rep's tags the member's tagger did not give, in the
+        # same place - if this scores as well, 3 wins by adding tags, not by
+        # what the member's tags say
+        "3r control: rep-diff tags + C": [(diff(r, "rep", "member") + ". " if diff(r, "rep", "member") else "")
+                                          + r["rep_caption"] for r in rows],
+        "4 control: rep tags + C": [r["rep_wd-tagger"] + ". " + r["rep_caption"] for r in rows],
+        "5 text re-merge": [r["remerged"] for r in rows],
+        "member tags alone": [r["member_wd-tagger"] for r in rows],
+        "member florence2 alone": [r["member_florence2"] for r in rows],
+    }
+    tok = embed._text_tokenizer("siglip2")
+    for a in ("C filter (rep merge)", "1 C + member tags", "5 text re-merge"):
+        n = [len(tok(strip(t, strict))["input_ids"]) for t in arms[a]]
+        print(f"  {a:28s} tokens p50 {np.median(n):.0f}, over 64: {np.mean(np.array(n) > 64):.2f}")
+    for tower in ("siglip2", "pixel_nouns"):
+        hit, mir, T = {}, {}, {}
+        for a, texts in arms.items():
+            T[a] = embed.query_text([strip(t, strict) for t in texts], tower)
+            hit[a] = (np.einsum("nkd,nd->nk", G, T[a]).argmax(1) == 0).astype(float)
+        # idea 6, search only (not a string a generator can read): the two
+        # texts' vectors averaged, so neither is truncated by the other
+        f = T["C filter (rep merge)"] + T["member tags alone"]
+        f /= np.linalg.norm(f, axis=1, keepdims=True)
+        hit["6 fused C + tags vectors"] = (np.einsum("nkd,nd->nk", G, f).argmax(1) == 0).astype(float)
+        print(f"\n{tower} text tower, R@1 of the member, colour words stripped"
+              + (" (strict)" if strict else ""))
+        for a in hit:
+            print(f"  {a:30s} {ci(hit[a])}   - A {ci(hit[a] - hit['A own merge'])}")
+        # an arm that wins by fitting the member's vector should not also win
+        # on the rep: the same text asked to find the rep among its neighbours
+        for a in ("3 diff tags + C", "3s diff tags, colour tags out + C", "3r control: rep-diff tags + C", "5 text re-merge",
+                  "6 fused C + tags vectors"):
+            print(f"  {a + ' - C':30s} {ci(hit[a] - hit['C filter (rep merge)'])}")
+        print(f"  {'3 - 3r':30s} {ci(hit['3 diff tags + C'] - hit['3r control: rep-diff tags + C'])}")
+        print("  mirror, R@1 of the rep:")
+        for a in ("A own merge", "C filter (rep merge)", "1b member tags + C", "3 diff tags + C",
+                  "3r control: rep-diff tags + C", "5 text re-merge"):
+            mir[a] = (np.einsum("nkd,nd->nk", GR, T[a]).argmax(1) == 0).astype(float)
+            print(f"    {a:28s} {ci(mir[a])}")
+
+
 def content(strict=False):
     """The content ruler: R@1 of the member among its K nearest non-family
     neighbours, every arm's colour words stripped by the same filter, so A, B
@@ -391,4 +563,5 @@ def content(strict=False):
 
 if __name__ == "__main__":
     {"prep": prep, "rewrite": rewrite, "score": score, "colourfree": colourfree,
-     "content": content}[sys.argv[1]](*sys.argv[2:3] and [True])
+     "content": content, "sources": sources, "remerge": remerge,
+     "close": close}[sys.argv[1]](*sys.argv[2:3] and [True])

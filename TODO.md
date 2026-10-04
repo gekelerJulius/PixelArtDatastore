@@ -117,7 +117,7 @@ booked pass):
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
-* [17. How does a recolour get its caption? (open)](todo/17-does-a-family-member-need.md) — three ways: own caption each (pick-rate 0.814, ≥44.7h), the rep's caption with colour words rewritten off the colour map (0.595, 11.5h; owner: too far behind), or one colour-free caption per family with colour left to the palette (~0). On content (§ 14ha), B is the filtered rep caption, the colour-free prompt leaks a colour in 77.7% and loses -0.052, and A's 0.070 lead is symmetric (the rep's merge leads on the rep by +0.091), so it is fit to the image, not content. Left: the owner's pick, A or C by filter
+* [17. How does a recolour get its caption?](todo/17-does-a-family-member-need.md) — the owner picked C by filter: the rep's merge with its colour words stripped, and colour from the palette. § 14hb closes A's content lead for no card. The member's own diff tags (its wd tags the rep lacks, colour-naming ones dropped) go in front: +0.072 [+0.033, +0.110] over C, +0.002 [-0.041, +0.045] against A. Left: the read-time caption builder
 
 ---
 

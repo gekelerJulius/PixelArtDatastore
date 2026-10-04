@@ -50,5 +50,17 @@ neighbours, with colour words stripped, on § 14gx's 485 members:
   by +0.091 [+0.049, +0.131]. So the lead is fit to the image a caption was
   written beside, not content a shared caption lacks.
 
-Left: the owner's pick between A (≥44.7h of card, the per-image text fit) and
-C by filter (~0, colour from the palette). B only adds colour words to C.
+The owner's pick on § 14ha: C by filter, families only.
+
+**2026-10-04, closing A's lead for free (§ 14hb).** The member's *diff tags*
+(its wd tags the rep's lack, with colour-naming tags dropped) prepended to the
+filtered rep caption tie A: +0.072 [+0.033, +0.110] over C on `pixel_nouns`,
++0.002 [-0.041, +0.045] against A. The rep's diff tags in the same slot do
+nothing (+0.002), so the gain is the member's own reading. wd-tagger already
+runs on every image, so this costs no card and no stored row. A text-only
+re-merge also reaches A on `pixel_nouns` (-0.012), but costs 14.2h and does
+not help SigLIP2.
+
+Left: build the read-time caption for a member as `diff tags + strip(rep
+merge)`, through the inheritance path rather than a copied row, for whatever
+reads training text.
