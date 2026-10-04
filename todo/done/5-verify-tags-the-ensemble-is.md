@@ -17,3 +17,12 @@ SAM3 and LocateAnything-3B both failed this slot's gate - localisation carries
 nothing on sprites (§ 14n, § 14p, § 14cd). SAM3.1 is unmeasured: it needs a
 hand-written key map, and the run that seemed to score it scored random
 weights.
+
+**Closed: dominated** (2026-10-04, § 14gv). On entry 101's chip deck, the one
+human truth per noun, the ensemble is 0.788 [0.763, 0.812] and the noun head
+over the same SigLIP2 vector 0.825. The head leads by +0.037 [+0.013, +0.060],
+and by +0.030 [+0.006, +0.052] with the ensemble refit on the chips. Its lead
+over wd comes from the cosine and the neighbour vote, both reads of the
+vector the head reads better, and `freq`/`agree:dataset` never speak on a
+closed vocabulary. No consumer was asking for it, and the one that would now
+reads the heads or entry 110's text tower.

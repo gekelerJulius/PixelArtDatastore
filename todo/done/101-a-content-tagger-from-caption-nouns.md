@@ -255,3 +255,11 @@ heads' level. On 415 nouns it never trained on it scores 0.804, against
 0.546 before tuning. The open-vocabulary half of this entry, the ~2k nouns
 and the typed ones, therefore needs no per-noun heads.
 
+
+**Closed: the last incumbent** (2026-10-04, § 14gv). Entry 5's ensemble, the
+yardstick's other incumbent, scores 0.788 [0.763, 0.812] on today's deck
+(4,379 chips, 551 images), against the head's 0.825 and wd's 0.726. The head
+leads it by +0.037 [+0.013, +0.060], and by +0.030 [+0.006, +0.052] even when
+the ensemble is refit on the chips. Every part is spent. Content lives in the
+heads over `emb_image` (closed vocabulary) and entry 110's tuned text tower
+(open vocabulary); what reads them is entry 110's call.
