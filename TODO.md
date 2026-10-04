@@ -108,7 +108,7 @@ booked pass):
 * [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — part 1 closed: no original waits behind a suspect in any stage, the gate holds all 732,216 out of the captioners (§ 14gt); left: part 2, a person's threshold and groups in `/pairs`, a day
 * [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)
-* [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1-3 done: no held-out lift (§ 14fa), the outline detector ties the head (§ 14fb), 61 audit cards dealt (§ 14fc); left: kind held out, which § 14ey says is blind
+* [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
 * [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then ~31h of CPU at 5M live
 * [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days, CPU only
 * [58. Known-palette match (low priority, likely a small population)](todo/58-known-palette-match-low-priority.md) — ~2h, no card

@@ -29,8 +29,9 @@
   3. ~~**Rules as a label audit**~~ (dealt, § 14fc, `answers.AUDIT`, `pad reask
      --deal medium --audit`). Left: answer the 61 cards, then read `pad
      reask`'s audit band against the uniform one.
-  4. For kind: transparency, `sheet`, native size and tile periodicity
-     (entry 57) as the same leave-one-source-out test.
+  4. ~~**For kind**~~ (done, § 14gu, `probes/kind_loso.py`): transparency,
+     `sheet`, native size and § 14fa's scalars, the same leave-one-source-out
+     test. Tile periodicity waits on entry 57.
 * **Yardstick** - per held-out source AUC with the scalars minus without,
   paired over images; adopt if the worst held-out sources rise with no source
   falling. The outline detector: accuracy on the outline answers against the
@@ -40,5 +41,14 @@
   `probes/medium_loso.py` is the source-held-out harness, complete-case and
   with a `--live` control, and part 4 is its kind-head twin. Tile periodicity
   waits on entry 57.
-* **Time** - part 4 ~2h of CPU, but § 14ey bounds the kind head only to
-  ±.02, so it is unlikely to see anything; the audit's read is 61 cards.
+* **Time** - the audit's read is 61 cards of the owner's time.
+
+**2026-10-04 - part 4 done (§ 14gu).** The kind head gets nothing from the
+scalars on a held-out source. Pooled held-out accuracy moves +0.0040 [-0.0050,
++0.0126] on complete cases and +0.0036 [-0.0085, +0.0145] on live rows, and
+no source clears zero in the live control. Pixilart, the worst source, goes
+the wrong way (-0.064 [-0.228, +0.028]), so the gate fails. Tile periodicity
+is the one input left untested, and it waits on entry 57.
+
+Left: the owner answers the 61 audit cards, then `pad reask`'s audit band is
+read against the uniform one.
