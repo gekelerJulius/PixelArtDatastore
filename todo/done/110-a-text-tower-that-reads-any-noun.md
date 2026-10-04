@@ -46,3 +46,11 @@ qwen3-vl is unchanged.
 `pad search`'s text side, the content tags for nouns beyond the 2,000, or
 both. It is a separate name from `pixel`, so `align` and every stored
 threshold are untouched until then.
+
+**2026-10-04 - closed: both.** The owner's call was search and the content
+tags, and both had landed with entries 111 and 113 (commit `77c154b`):
+`embed.search` on `emb_image` encodes the query with `pixel_nouns`' text tower,
+and a noun outside the 2,000 is that search with a top-k rather than a stored
+`probe:pixel_nouns` fact, because the crossing differs per noun (§ 14gm). Every
+other `query_text` caller keeps siglip2, so `align` and its thresholds are
+untouched.

@@ -114,7 +114,6 @@ booked pass):
 
 # Needs the GPU
 
-* [110. A text tower that scores any noun, tuned on qwen3-vl's P(yes)](todo/110-a-text-tower-that-reads-any-noun.md) — done, 64 min of card: zero-shot on 415 nouns never trained reads the deck at 0.804, +0.258 over `pixel`'s text tower and -0.025 [-0.061, +0.010] from a head fit on them; 0.854 overall, the heads' level, no re-embed (§ 14gf). Left: the owner's call on what reads `emb_pixel_nouns`
 * [114. Joint image+text tower training, killed or kept by one alternating step](todo/114-joint-tower-kill-gate.md) — text LoRA retrained on `pixel_content2`'s image vectors; kill unless the deck beats 0.854 by +0.02, lb > 0; ~1h card; weakened by § 14gg (the vector is not shown to bind) and § 14gl (the text prior adds +0.005 on the deck), so expect a kill
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
@@ -228,3 +227,4 @@ booked pass):
 | 85 | The dashboard is 3.8s a load | § 14gs — `/` 6.1-6.4s (the corpus grew) -> 0.38s warm, ~2s cold; `/labels` 0.4s; `/label` first fetch 0.4s and tally 0.6s; `pending_counts` stays live |
 | 101 | A content tagger from caption nouns, with a chip deck to score it | § 14fd, § 14fr, § 14fv, § 14gf, § 14gv — noun heads on qwen3-vl's P(yes) 0.825 pair AUC beat wd (0.726) and entry 5's ensemble (0.788, -0.037 [-0.060, -0.013]); the image-vector route is spent, open vocabulary went to 110's text tower |
 | 5 | `verify-tags`: the ensemble with the neighbour vote | § 14p, § 14z, § 14gv — 0.8038 on the negative control, but dominated on the chip deck by the noun head (-0.030 [-0.052, -0.006] even refit there); never had a consumer |
+| 110 | A text tower that scores any noun | § 14gf — zero-shot 0.804 on never-trained nouns, +0.258 over `pixel`; read by `pad search` (111) and, as a top-k query, the tag for any noun outside the 2,000 (113) |
