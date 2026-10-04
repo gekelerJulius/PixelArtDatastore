@@ -40,3 +40,15 @@ every arm's colour words stripped by the same filter, so A, B and C compete
 on content alone; colour - B against A's colour words on the pick-rate, and
 C's colour is the palette's, so it is exact by definition. A few hundred
 members on `qwen3-vl` is the sample; nothing corpus-wide before it.
+
+**2026-10-04, the content ruler read (§ 14ha).** R@1 among 20 non-family
+neighbours, with colour words stripped, on § 14gx's 485 members:
+* B and C filter are one arm (0.243 / 0.243 on `pixel_nouns`).
+* C's prompt route still names a colour in 77.7% of captions and loses
+  -0.052 [-0.084, -0.019] on SigLIP2, so C means the filter.
+* A leads by 0.070, and the mirror flips it: the rep's merge leads on the rep
+  by +0.091 [+0.049, +0.131]. So the lead is fit to the image a caption was
+  written beside, not content a shared caption lacks.
+
+Left: the owner's pick between A (≥44.7h of card, the per-image text fit) and
+C by filter (~0, colour from the palette). B only adds colour words to C.

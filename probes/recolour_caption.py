@@ -24,6 +24,10 @@ Paired bootstrap over families (members of one family share a rep).
     .venv/bin/python probes/recolour_caption.py prep     # CPU: sample + colour maps
     .venv/bin/python probes/recolour_caption.py rewrite  # qwen3-vl, needs the card
     .venv/bin/python probes/recolour_caption.py score    # SigLIP2 text tower
+
+§ 14ha adds the content half, which the pick-rate cannot score:
+    .venv/bin/python probes/recolour_caption.py colourfree      # qwen3-vl, the card
+    .venv/bin/python probes/recolour_caption.py content [strict]
 """
 import json
 import re
@@ -230,5 +234,161 @@ def score():
         print(f"  f1   rewritten - rep_caption    {ci(cf1['rewritten'] - cf1['rep_caption'], sel)}")
 
 
+NO_COLOUR = ("Never name a colour or a shade - of the subject, its parts or the "
+             "background: colour is recorded elsewhere, and this caption is shared "
+             "by recolours of the same drawing. ")
+
+
+def colourfree():
+    """Option C by the prompt route: the rep's merge re-run with the colour
+    instruction, through the stage's own `build_prompt` so every other word of
+    the prompt is the one `attrs` sends."""
+    rows = json.load(open(OUT))
+    d = padb.connect()
+    reps = sorted({r["rep"] for r in rows})
+    db_rows = d.execute(
+        "SELECT i.id, i.width, i.height, i.n_colors, i.pixel_scale,"
+        " i.alpha_ratio, i.human_medium, s.palette, s.meta, s.artist_text"
+        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
+        f" WHERE i.id IN ({','.join(map(str, reps))})").fetchall()
+    tpl = attrs.PROMPT.replace("Write the caption as a plain description",
+                               NO_COLOUR + "Write the caption as a plain description")
+    assert tpl != attrs.PROMPT
+    prompts = [attrs.build_prompt(d, r, template=tpl) for r in db_rows]
+    import time
+    t = time.time()
+    got = {}
+    for k, (r, a) in enumerate(zip(db_rows, util.tmap(
+            lambda p: attrs.ask(p, schema=attrs.CAPTION_SCHEMA), prompts,
+            workers=attrs.PARALLEL))):
+        got[r["id"]] = a["caption"]
+        if (k + 1) % 50 == 0:
+            print(f"  {k + 1}/{len(db_rows)} ({(k + 1) / (time.time() - t) * 60:.0f}/min)",
+                  flush=True)
+    print(f"{len(got)} reps re-merged colour-free in {time.time() - t:.0f}s", flush=True)
+    for r in rows:
+        r["colourfree"] = got.get(r["rep"])
+    json.dump(rows, open(OUT, "w"), indent=1)
+
+
+# `strict` also takes what the basic filter leaves (counted over all three
+# arms' stripped text: aqua, ochre, amber, -ish, -colored ~20 hits) and the
+# value words, which a recolour can change and the basic filter keeps on
+# purpose ("dark" 237, "light" 86)
+STRICT = ("aqua", "lime", "ochre", "mint", "amber", "rose", "sepia", "crimson",
+          "scarlet", "azure", "emerald", "turquoise", "dark", "light", "bright",
+          "pale", "lighter", "darker", "vibrant", "muted", "pastel", "deep")
+
+
+def strip(text, strict=False):
+    colour_words("")
+    words = COLOUR_WORDS | (set(STRICT) if strict else set())
+    pat = r"\b(" + "|".join(sorted(words, key=len, reverse=True)) + r")\b"
+    if strict:  # the compound first, or "light-colored" leaves "-colored"
+        pat = r"\b[a-z]+(ish|-colou?red|-toned|-hued|-tinted)\b|" + pat
+    return re.sub(r"\s+", " ", re.sub(pat, "", text, flags=re.I)).strip()
+
+
+K = 20          # non-family distractors per member
+RELATIVE = 0.98  # copies, recolours and frames sit at p50 0.9898 (§ 13)
+
+
+def gallery(d, mid):
+    """The member's K nearest live images that are not its relatives: no shared
+    group, no dupe edge, and under RELATIVE - an unproved copy of the member in
+    the gallery is a question no caption can answer."""
+    d.execute("SET hnsw.iterative_scan = relaxed_order")
+    near = d.execute(
+        "SELECT e.image_id, 1 - (e.v <=> (SELECT v FROM emb_image WHERE image_id = ?))"
+        "  FROM emb_image e JOIN images i ON i.id = e.image_id AND i.state = 'live'"
+        " ORDER BY e.v <=> (SELECT v FROM emb_image WHERE image_id = ?) LIMIT 80",
+        (mid, mid)).fetchall()
+    kin = {r[0] for r in d.execute(
+        "SELECT m2.image_id FROM membership m1 JOIN membership m2 USING (group_id)"
+        " WHERE m1.image_id = ?"
+        " UNION SELECT b_id FROM dupe_edges WHERE a_id = ?"
+        " UNION SELECT a_id FROM dupe_edges WHERE b_id = ?", (mid, mid, mid))}
+    out = [i for i, c in near if i != mid and i not in kin and c < RELATIVE]
+    return out[:K]
+
+
+def content(strict=False):
+    """The content ruler: R@1 of the member among its K nearest non-family
+    neighbours, every arm's colour words stripped by the same filter, so A, B
+    and C compete on content alone. Chance is 1/(K+1)."""
+    from pad import dupes, embed
+    rows = [r for r in json.load(open(OUT)) if r.get("rewritten") and r.get("colourfree")]
+    d = padb.connect()
+    gal = []
+    for k, r in enumerate(rows):
+        gal.append(gallery(d, r["id"]))
+        if (k + 1) % 100 == 0:
+            print(f"  gallery {k + 1}/{len(rows)}", flush=True)
+    # the mirror: the same two captions asked to find the *rep* among the
+    # rep's neighbours. If A's lead is content the member has and the rep
+    # lacks it survives; if it is "a merge fits the vector it was written
+    # beside" it flips to the rep's merge
+    rgal = {rid: gallery(d, rid) for rid in {r["rep"] for r in rows}}
+    keep = [i for i, g in enumerate(gal) if len(g) == K and len(rgal[rows[i]["rep"]]) == K]
+    rows, gal = [rows[i] for i in keep], [gal[i] for i in keep]
+    ids = sorted({r["id"] for r in rows} | {r["rep"] for r in rows}
+                 | {i for g in gal + list(rgal.values()) for i in g})
+    vi, vv = dupes.vectors(d, where=f"image_id IN ({','.join(map(str, ids))})",
+                           device="cpu", live=False)
+    vec = dict(zip(vi.tolist(), vv.float().numpy()))
+
+    fam = np.array([r["family"] for r in rows])
+    rng = np.random.default_rng(SEED)
+    # the floor: a caption from another family, so the bar a caption that
+    # says nothing true about this drawing clears
+    other = [rows[j]["member_caption"] for j in rng.permutation(len(rows))]
+    arms = {"A own merge": [r["member_caption"] for r in rows],
+            "B rewritten": [r["rewritten"] for r in rows],
+            "C filter (rep merge)": [r["rep_caption"] for r in rows],
+            "C prompt (colour-free merge)": [r["colourfree"] for r in rows],
+            "floor: other family": other}
+    leak = np.mean([bool(colour_words(r["colourfree"])) for r in rows])
+    named = np.mean([bool(colour_words(r["rep_caption"])) for r in rows])
+    print(f"\n{len(rows)} members, {len(set(fam))} families, K={K}, chance {1 / (K + 1):.3f}")
+    print(f"colour words in the rep merge {named:.3f}, in the colour-free merge {leak:.3f}")
+
+    G = np.stack([np.stack([vec[r["id"]]] + [vec[i] for i in g]) for r, g in zip(rows, gal)])
+    G /= np.linalg.norm(G, axis=2, keepdims=True)
+    GR = np.stack([np.stack([vec[r["rep"]]] + [vec[i] for i in rgal[r["rep"]]]) for r in rows])
+    GR /= np.linalg.norm(GR, axis=2, keepdims=True)
+    uf, inv = np.unique(fam, return_inverse=True)
+    groups = [np.flatnonzero(inv == g) for g in range(len(uf))]
+    draws = [np.concatenate([groups[g] for g in rng.integers(len(groups), size=len(groups))])
+             for _ in range(5000)]
+
+    def ci(x):
+        bs = [x[i].mean() for i in draws]
+        lo, hi = np.percentile(bs, [2.5, 97.5])
+        return f"{x.mean():+.3f} [{lo:+.3f}, {hi:+.3f}]"
+
+    for tower in ("siglip2", "pixel_nouns"):
+        hit = {}
+        for a, texts in arms.items():
+            T = embed.query_text([strip(t, strict) for t in texts], tower)
+            s = np.einsum("nkd,nd->nk", G, T)
+            hit[a] = (s.argmax(1) == 0).astype(float)
+        print(f"\n{tower} text tower, R@1 of the member, colour words stripped"
+              + (" (strict)" if strict else ""))
+        for a in arms:
+            print(f"  {a:30s} {ci(hit[a])}")
+        for a in ("B rewritten", "C filter (rep merge)", "C prompt (colour-free merge)"):
+            print(f"  {a + ' - A':30s} {ci(hit[a] - hit['A own merge'])}")
+        print(f"  {'C prompt - C filter':30s} {ci(hit['C prompt (colour-free merge)'] - hit['C filter (rep merge)'])}")
+        mir = {}
+        for a in ("A own merge", "C filter (rep merge)"):
+            T = embed.query_text([strip(t, strict) for t in arms[a]], tower)
+            mir[a] = (np.einsum("nkd,nd->nk", GR, T).argmax(1) == 0).astype(float)
+        print("  mirror, R@1 of the rep among its neighbours:")
+        print(f"    {'member merge':28s} {ci(mir['A own merge'])}")
+        print(f"    {'rep merge':28s} {ci(mir['C filter (rep merge)'])}")
+        print(f"    {'rep merge - member merge':28s} {ci(mir['C filter (rep merge)'] - mir['A own merge'])}")
+
+
 if __name__ == "__main__":
-    {"prep": prep, "rewrite": rewrite, "score": score}[sys.argv[1]]()
+    {"prep": prep, "rewrite": rewrite, "score": score, "colourfree": colourfree,
+     "content": content}[sys.argv[1]](*sys.argv[2:3] and [True])
