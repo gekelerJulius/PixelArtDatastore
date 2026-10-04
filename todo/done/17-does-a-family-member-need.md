@@ -1,4 +1,4 @@
-## 17. How does a recolour get its caption? (open)
+## 17. How does a recolour get its caption? (done)
 
 * **Status quo** — a non-representative member gets no `attrs` call; it keeps
   its own `florence2`/`wd-tagger` captions and exact palette, and no `merged`
@@ -61,6 +61,16 @@ runs on every image, so this costs no card and no stored row. A text-only
 re-merge also reaches A on `pixel_nouns` (-0.012), but costs 14.2h and does
 not help SigLIP2.
 
-Left: build the read-time caption for a member as `diff tags + strip(rep
-merge)`, through the inheritance path rather than a copied row, for whatever
-reads training text.
+**2026-10-04, built.** `variants.captions(db, ids)` reads a family's text at
+read time from the rep's one `merged` row and each member's own `wd-tagger`
+row. Nothing is written per member. A recolour family reads `own tags the rep
+lacks, minus colour ones. uncoloured(rep merge)`, the rep included (its diff
+is empty), and a copy reads the rep's merge as it is. On § 14hb's 485 members
+it is the scored 3s arm, word for word, on 483. The other two keep a leading
+`. .` emoticon tag that the probe's `lstrip` ate. The image page in `pad
+browse` shows it as "family text".
+
+Not wired into a trainer. `finetune.content_rows` reads only an image's own
+captions, and adding 166k members' text to a run is a decision for that run,
+not for this entry. Stripping leaves gaps such as "armor with and tones".
+That is the text § 14hb scored, and it is left as it is.

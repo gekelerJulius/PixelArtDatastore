@@ -42,6 +42,7 @@ retirement is not.
 import functools
 import hashlib
 import os
+import re
 
 import numpy as np
 from PIL import Image
@@ -209,6 +210,61 @@ def member(alias="i"):
     return (f"EXISTS (SELECT 1 FROM membership m JOIN groups g"
             f"  ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
             f"  WHERE m.image_id = {alias}.id AND g.rep <> {alias}.id)")
+
+
+# A family's text, read the way its facets are: one stored `merged` caption on
+# the rep, nothing copied into a member (entry 17). The rep's caption read as
+# the member's own is the other image 87% of the time (§ 14gx), so a recolour
+# family reads it with colour words stripped - colour comes from the palette -
+# and each member puts in front the wd tags its own tagger gave and the rep's
+# did not. Those tags close the whole of what the member's own merge led by on
+# content, +0.072 [+0.033, +0.110] on pixel_nouns, for no card; the rep's
+# extra tags in the same slot buy +0.002, so it is the member's reading
+# (§ 14hb). A tag that names a colour is dropped outright: "green skin" and
+# "colored skin" are colour re-read as content, and the lead holds without
+# them. A copy has the rep's pixels, so it reads the rep's caption as it is.
+#
+# The basic colour terms' words as captioners write them, which is
+# probes/recolour_caption.py's `colour_words` vocabulary - the one § 14ha/b
+# scored - with its shade modifiers ("dark", "light") left in the text.
+COLOUR_WORDS = frozenset((
+    "beige", "black", "blue", "brown", "cream", "cyan", "gold", "golden", "gray",
+    "green", "grey", "lavender", "magenta", "maroon", "navy", "olive", "orange",
+    "peach", "pink", "purple", "red", "silver", "tan", "teal", "violet", "white",
+    "yellow"))
+_COLOUR = re.compile(r"\b(" + "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
+                     + r")\b", re.I)
+
+
+def uncoloured(text):
+    return re.sub(r"\s+", " ", _COLOUR.sub("", text)).strip()
+
+
+def family_text(rep_merge, own_tags, rep_tags):
+    """`own tags the rep lacks, minus colour ones. uncoloured(rep merge)`."""
+    split = lambda s: [t.strip() for t in (s or "").split(",") if t.strip()]
+    other = set(split(rep_tags))
+    own = [t for t in split(own_tags)
+           if t not in other and not _COLOUR.search(t) and "colo" not in t.lower()]
+    return (", ".join(own) + ". " if own else "") + uncoloured(rep_merge)
+
+
+def captions(db, ids):
+    """{id: text} for the ids in a recolour or copy family whose rep has a
+    `merged` caption. The rep is in it too: its own tags diff to nothing, so
+    in a recolour family it reads its merge uncoloured, like every member.
+    One family per image, the same pick as `image_facets`."""
+    out = {}
+    for i, kind, merge, own, rep in db.execute(
+            "SELECT DISTINCT ON (m.image_id) m.image_id, g.kind, rm.text, mt.text, rt.text"
+            " FROM membership m JOIN groups g ON g.id = m.group_id"
+            "  AND g.kind IN ('copy', 'variant')"
+            " JOIN captions rm ON rm.image_id = g.rep AND rm.model = 'merged'"
+            " LEFT JOIN captions mt ON mt.image_id = m.image_id AND mt.model = 'wd-tagger'"
+            " LEFT JOIN captions rt ON rt.image_id = g.rep AND rt.model = 'wd-tagger'"
+            " WHERE m.image_id = ANY(?) ORDER BY m.image_id, g.kind", (list(ids),)):
+        out[i] = merge if kind == "copy" else family_text(merge, own, rep)
+    return out
 
 
 def group(db, progress=None):

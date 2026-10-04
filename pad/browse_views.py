@@ -304,6 +304,12 @@ def detail(id_):
                                  if cos.get(c["model"]) is not None else ""),
               f'<pre>{e(c["text"])}</pre>') for c in caps] or \
             [("captions", "<i>none yet</i>")]
+    # what a family member is read with instead of a merge of its own
+    # (variants.captions, entry 17) - shown so it can be read against the image
+    from . import variants
+    fam = variants.captions(dbmod.connect(), [id_]).get(id_)
+    if fam is not None:
+        rows.append(("family text", f"<pre>{e(fam)}</pre>"))
     # author and family are SCOPES keys, so they are the filter rather than a
     # string to copy into the search box - which is also the only way either
     # scope is reachable at all (test_browse_reachable.py). The author link is

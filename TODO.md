@@ -117,7 +117,6 @@ booked pass):
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
-* [17. How does a recolour get its caption?](todo/17-does-a-family-member-need.md) — the owner picked C by filter: the rep's merge with its colour words stripped, and colour from the palette. § 14hb closes A's content lead for no card. The member's own diff tags (its wd tags the rep lacks, colour-naming ones dropped) go in front: +0.072 [+0.033, +0.110] over C, +0.002 [-0.041, +0.045] against A. Left: the read-time caption builder
 
 ---
 
@@ -154,6 +153,7 @@ booked pass):
 | 8 | Cut `attrs` rows by tier | § 12b, § 14ai — dead: the merge earns its call on exactly those rows |
 | 9 | Report the caption server's abort upstream | § 14s — fixed upstream a day after our build |
 | 14 | The ruler: ~1,000 verdicts a captioner | § 14gx — closed: 2 and 4 closed without it, and 17 was answered by a measurement instead |
+| 17 | How a recolour gets its caption | § 14ha, § 14hb — C by filter plus the member's own diff tags, tying A for no card; `variants.captions` |
 | 18 | wd-tagger was fed RGB | § 14d, § 14e, § 14i, § 14j — re-tagged; right colours, same subjects |
 | 19 | Read the card while `attrs` runs | § 14g — 9.2x, and the entry's own fix was the wrong one |
 | 20 | Conditional llama-swap unload | § 14aa — 3.54s a chunk, 1.50%, deployed |

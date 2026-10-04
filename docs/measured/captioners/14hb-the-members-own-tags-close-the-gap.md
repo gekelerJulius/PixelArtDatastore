@@ -81,4 +81,5 @@ far, in the pipeline's pending set). The arm is a set difference and a
 concatenation at read time, so nothing is written to the store and nothing
 new is called.
 
-Nothing deployed moves.
+Nothing deployed moves. Arm 3s is built as `variants.captions`, read-time
+only: on this sample it is the scored text word for word for 483 of 485 members.

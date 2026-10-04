@@ -369,3 +369,17 @@ def test_relation_sees_a_rewritten_file(tmp_path, draw):
     Image.fromarray(PAL[draw.art], "RGBA").save(b)          # b is now a copy of a
     os.utime(b, (0, 0))
     assert variants.relation(a, b)[0] == "copy"
+
+
+def test_a_member_reads_its_own_tags_and_its_reps_merge_without_colour():
+    t = variants.family_text("A red slime on a grey stone floor.",
+                             "slime, robot, green skin, colored skin, lance",
+                             "slime, knight")
+    assert t == "robot, lance. A slime on a stone floor."
+    assert variants.family_text("A blue knight.", None, None) == "A knight."
+
+
+def test_the_colour_vocabulary_is_the_one_14hb_scored():
+    from probes import recolour_caption as probe
+    probe.colour_words("")
+    assert variants.COLOUR_WORDS == probe.COLOUR_WORDS
