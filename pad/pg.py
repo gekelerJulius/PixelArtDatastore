@@ -542,8 +542,35 @@ VECTOR_INDEXES = [
 # sampled panels precomputed; `browse_dash.SAMPLE` is this number.
 DASH_SAMPLE = 20
 MATVIEWS = {
-    "dash_sources": f"SELECT source, count(*) n, max(added_at) last FROM images"
-                    f" WHERE {LIVE} GROUP BY source",
+    # The stage counters ride along on the one live scan this already paid:
+    # `totals()` and `dash_rows`' captioned-per-source were that scan again on
+    # every load of `/`, 1.4-3.4s and 0.9-1.9s (TODO entry 85).
+    "dash_sources": "SELECT source, count(*) n, max(added_at) last,"
+                    " sum(bytes)::bigint bytes, avg(width * height)::float8 area,"
+                    " avg(n_colors)::float8 col,"
+                    " count(*) FILTER (WHERE clean_path IS NOT NULL) cleaned,"
+                    " count(*) FILTER (WHERE clean_path <> path) repaired,"
+                    " count(*) FILTER (WHERE measured_at IS NOT NULL) measured,"
+                    " count(*) FILTER (WHERE embedded_at IS NOT NULL) emb_image,"
+                    " count(*) FILTER (WHERE text_at IS NOT NULL) emb_text,"
+                    " count(*) FILTER (WHERE cap_wd_at IS NOT NULL"
+                    "                  OR cap_florence2_at IS NOT NULL) capped"
+                    f" FROM images WHERE {LIVE} GROUP BY source",
+    # The three shape panels on `/`, off the dashboard's 5% sample by page.
+    # Live they were 0.4-0.7s each over all 16M rows of `images` (entry 85).
+    # Every state, as the panels always counted.
+    "dash_shape": "WITH s AS MATERIALIZED (SELECT width, height, format, pixel_scale"
+                  f" FROM images TABLESAMPLE SYSTEM ({100 / DASH_SAMPLE}))"
+                  " SELECT 'size' k, coalesce(width || 'x' || height, '?') v, count(*) n"
+                  " FROM s GROUP BY 1, 2"
+                  " UNION ALL SELECT 'format', coalesce(format, '?'), count(*) FROM s GROUP BY 1, 2"
+                  " UNION ALL SELECT 'scale', CASE WHEN pixel_scale > 8 THEN '>8'"
+                  " ELSE coalesce(pixel_scale::text, '?') END, count(*) FROM s GROUP BY 1, 2",
+    # per captioner, for /labels and the caption total on `/`: a GROUP BY over
+    # every caption, 1.65s, and the same answer for an hour
+    "dash_captions": "SELECT model, count(*) n, avg(length(text))::float8 len,"
+                     " min(length(text)) mn, max(length(text)) mx"
+                     " FROM captions GROUP BY 1",
     "dash_states":  "SELECT state, reason, count(*) n FROM images GROUP BY state, reason",
     # Hourly and three series, because that is what the dashboard's one
     # time chart draws: what the pipeline did lately. A day bucket cannot
@@ -587,7 +614,9 @@ MATVIEWS = {
                     f" WHERE s.image_id % {DASH_SAMPLE} = 0 GROUP BY 1",
 }
 # CONCURRENTLY needs a unique index on the view, or it refuses to refresh.
-MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
+MATVIEW_KEYS = {"dash_sources": "(source)", "dash_captions": "(model)",
+                "dash_shape": "(k, v)",
+                "dash_states": "(state, reason)",
                 "dash_timeline": "(kind, d)", "dash_facts": "(attr, vkey, source)",
                 "dash_tags": "(kind, tag)", "dash_meta": "(k, v)",
                 "dash_palette": "(colour)"}

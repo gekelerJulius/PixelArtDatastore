@@ -63,6 +63,9 @@ def main():
     t("timeline()", lambda: len(d.timeline()))
     t("pending_counts()", lambda: len(d.pending_counts()))
     t("palette_top()", lambda: len(d.palette_top()))
+    d.sample()                                     # per-process cache, as in the server
+    t("dash() warm: the whole of /", lambda: len(d.dash({})))
+    t("labels_view() warm", lambda: len(d.labels_view({})))
 
     print("\n== other pages ==")
     last = q("SELECT max(image_id) FROM emb_image")[0]

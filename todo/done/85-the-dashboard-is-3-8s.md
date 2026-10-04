@@ -18,3 +18,10 @@
 * **Code ready** - partial. The matview machinery, its refresh job and the
   sampling argument all exist; the DDL and one Alembic revision do not.
 * **Time** - ~2h, no card.
+
+**2026-10-04 - done (§ 14gs).** `/` had grown to 6.1-6.4s warm and is now
+**0.68s** over HTTP, with `pending_counts` still live through `/pending.json`.
+`totals` and the captioned-per-source counts are columns of `dash_sources`.
+`dash_shape` and `dash_captions` are new views (migration `0010`), and
+`sample()` samples by page. The cold first hit is still ~10s, because
+`sample()` builds its numpy matrix once per process.

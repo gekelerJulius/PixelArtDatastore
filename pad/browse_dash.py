@@ -42,13 +42,10 @@ PAL = ["#d9a443", "#6fb8d9", "#8fd06a", "#e0798f", "#9b7ae0", "#4fc9b0",
 SAMPLE = pg.DASH_SAMPLE  # one row in 20: the shape of the corpus, not its rows
 
 # ...taken by page rather than by `id % SAMPLE = 0`, which has no index and is
-# therefore a full scan of `images` to return a twentieth of it: four of
-# `dash_rows`'s six panels were that scan, 0.73-0.92s each and 4.34s for the
-# call (§ 14ft). One in 20 is 5% of pages, so the estimator's multiplier is
-# unchanged. SYSTEM draws whole pages and its rows are clustered by insertion
-# order, which is why the *unsampled* `caps` stays unsampled: these five are
-# shapes and rankings, and a page cluster moves a ranking far less than it
-# moves a total.
+# therefore a full scan to return a twentieth of it (§ 14ft). SYSTEM draws
+# whole pages and its rows are clustered by insertion order, so it draws
+# shapes and rankings, never a total: those come exact off `dash_sources`.
+# `pg.MATVIEWS['dash_shape']` takes the same sample hourly.
 TABLESAMPLE = f"TABLESAMPLE SYSTEM ({100 / SAMPLE})"
 
 _cid = iter(range(1, 10**6))
@@ -136,34 +133,34 @@ def sample():
     """The outlier score matrix over every SAMPLEth image — the distributions.
 
     out.scores() again rather than a second set of SQL: it already knows how
-    each axis is derived, and on a 5% sample it costs 1.5s instead of 12.
+    each axis is derived. The 5% is by page (`TABLESAMPLE`): `id % SAMPLE`
+    read every row to keep a twentieth, 13s cold at 7.9M (entry 85).
     """
-    return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0 AND i.state = 'live'")
+    db = dbmod.connect()
+    return out.scores(db, mat=out.matrix(db, "i.state = 'live'", sample=100 / SAMPLE))
 
 
 def totals():
-    """The headline numbers. One scan of `images` and one of the views.
+    """The headline numbers, all off materialized views.
 
     It was six correlated subqueries over a 1.2M-row table, then one scan of
-    six columns, and it is a read of `dash_sources` plus one pass over the
-    stage stamps - which is why there is no cache on it any more (§ 7).
+    six columns on every load (1.4-3.4s at 7.9M rows, entry 85), and the stage
+    counters now ride on `dash_sources`' own hourly scan: up to an hour stale,
+    like every other number on `/` but `pending_counts`.
     """
-    d = dict(q("SELECT count(*) img, sum(bytes) bytes,"
-               " count(*) FILTER (WHERE clean_path IS NOT NULL) cleaned,"
-               " count(*) FILTER (WHERE clean_path IS NOT NULL"
-               "                  AND clean_path <> path) repaired,"
-               " count(*) FILTER (WHERE measured_at IS NOT NULL) measured,"
-               " count(*) FILTER (WHERE embedded_at IS NOT NULL) emb_image,"
-               " count(*) FILTER (WHERE text_at IS NOT NULL) emb_text,"
-               " count(*) FILTER (WHERE cap_wd_at IS NOT NULL"
-               "                  OR cap_florence2_at IS NOT NULL) capped"
-               " FROM images WHERE state = 'live'")[0])
-    d["srcs"] = q("SELECT count(*) FROM dash_sources")[0][0]
+    d = dict(q("SELECT coalesce(sum(n), 0)::bigint img, sum(bytes)::bigint bytes,"
+               " coalesce(sum(cleaned), 0)::bigint cleaned,"
+               " coalesce(sum(repaired), 0)::bigint repaired,"
+               " coalesce(sum(measured), 0)::bigint measured,"
+               " coalesce(sum(emb_image), 0)::bigint emb_image,"
+               " coalesce(sum(emb_text), 0)::bigint emb_text,"
+               " coalesce(sum(capped), 0)::bigint capped,"
+               " count(*) srcs FROM dash_sources")[0])
     d["rejects"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_states"
                      " WHERE state <> 'live'")[0][0]
     d["faceted"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_facts"
                      " WHERE attr = 'style'")[0][0]
-    d.update(dict(q("SELECT (SELECT count(*) FROM captions) caps,"
+    d.update(dict(q("SELECT (SELECT coalesce(sum(n), 0)::bigint FROM dash_captions) caps,"
                     " (SELECT count(*) FROM groups) groups")[0]))
     return d
 
@@ -224,26 +221,18 @@ def palette_top(n=48):
 
 
 def dash_rows():
-    """The dashboard's plain SQL. Every panel is an aggregate over the whole
-    table, and the two that scan it (the source list, the reject reasons) read
-    a materialized view instead; the rest are sampled or grouped on a column
-    the core holds."""
+    """The dashboard's plain SQL, every panel a read of a materialized view:
+    the source list and its captioned share off `dash_sources`, the shapes off
+    `dash_shape`'s sample, the reject reasons off `dash_states`."""
+    def shape(k, limit):
+        return q("SELECT v, n FROM dash_shape WHERE k = ? ORDER BY n DESC LIMIT ?",
+                 (k, limit))
     return {
-        "srcs": q(f"SELECT i.source, count(*) * {SAMPLE} n,"
-                  " avg(i.width*i.height)::float8 area, avg(i.n_colors)::float8 col"
-                  f" FROM images i {TABLESAMPLE}"
-                  " WHERE i.state = 'live'"
-                  " GROUP BY 1 ORDER BY 2 DESC"),
-        "caps": dict(q("SELECT i.source, count(*) FROM images i"
-                       " WHERE i.state = 'live' AND (i.cap_wd_at IS NOT NULL"
-                       " OR i.cap_florence2_at IS NOT NULL) GROUP BY 1")),
-        "sizes": q(f"SELECT width || 'x' || height, count(*) c FROM images {TABLESAMPLE}"
-                   " GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
-        "fmts": q(f"SELECT format, count(*) FROM images {TABLESAMPLE}"
-                  " GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
-        "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8'"
-                    f" ELSE pixel_scale::text END, count(*) FROM images {TABLESAMPLE}"
-                    " GROUP BY 1 ORDER BY 2 DESC"),
+        "srcs": q("SELECT source, n, area, col FROM dash_sources ORDER BY n DESC"),
+        "caps": dict(q("SELECT source, capped FROM dash_sources")),
+        "sizes": shape("size", 20),
+        "fmts": shape("format", 7),
+        "scales": shape("scale", 99),
         "reasons": q(f"SELECT {REJECT_KIND}, sum(n)::bigint FROM dash_states"
                      " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
@@ -270,10 +259,10 @@ def label_rows():
         # called "pixelrobot" is not a robot. See SCOPES in search().
         "authors": q("SELECT v, n FROM dash_meta WHERE k = 'author'"
                      " ORDER BY n DESC LIMIT 40"),
-        "models": q("SELECT model, count(*) n, avg(length(text))::float8 len,"
-            " min(length(text)),"
-                    " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),
-        "lens": [r[0] for r in q("SELECT length(text) FROM captions WHERE image_id % 7 = 0")],
+        "models": q("SELECT model, n, len, mn, mx FROM dash_captions ORDER BY n DESC"),
+        # by page, for the reason TABLESAMPLE gives above: `image_id % 7` was
+        # a scan of every caption to draw one histogram
+        "lens": [r[0] for r in q(f"SELECT length(text) FROM captions {TABLESAMPLE}")],
     }
 
 
