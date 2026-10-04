@@ -28,3 +28,9 @@ split about evenly. § 14gl's blend of the head with the tuned text tower
 moved the deck +0.005 [-0.008, +0.020]. Neither rules a joint optimum out,
 but both say the +0.02 this gate asks for is unlikely. Run it only when the
 card is free for an hour anyway.
+
+**Killed 2026-10-04 (§ 14gw).** The alternating step ties: the text tower
+retrained on `pixel_content2`'s vectors reads the deck at 0.865, +0.001
+[-0.011, +0.011] over `pixel_nouns` on the same, grown deck (25,895 pairs).
+The upper bound is half the +0.02 bar. Its held BCE was 4.8% lower than
+§ 14gf's and the deck did not move. The full joint run is not booked.

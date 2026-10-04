@@ -24,6 +24,7 @@ them instead. Two arms, same rows, same fit:
     ./gpu-job.sh content-ft .venv/bin/python -m pad finetune --content scratchpad/content_distill-data.npz
     ./gpu-job.sh content-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py tower pixel_content
     ./gpu-job.sh content-nouns env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py textnouns
+    ./gpu-job.sh content-joint env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/content_distill.py joint
     taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/content_distill.py gap      # or: combine, search, blend
 
 `ask` appends to `ASKED` per image, so an interrupted pass resumes.
@@ -366,6 +367,98 @@ def textnouns(db, name="pixel_nouns"):
         for a, (v, k, lo, hi, _) in res.items():
             print(f"    {a:12s} same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
         for a, b in ((name, "pixel"), (name, "siglip2"), (name, "head")):
+            d = res[a][4] - res[b][4]
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            print(f"    {a} - {b}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+
+
+def _tower_vectors(db, name, ids):
+    """{id: vector} through `name`'s image tower, cached beside tower()'s file,
+    which it starts from; only the ids not in either are embedded."""
+    from pad import embed
+    got = {}
+    for key in (SCRATCH / f"content_distill-tower-{name}.npz", SCRATCH / f"content_distill-joint-{name}.npz"):
+        if key.exists():
+            z = np.load(key)
+            got |= dict(zip(z["ids"].tolist(), z["V"]))
+    todo = [i for i in dict.fromkeys(ids) if i not in got]
+    if todo:
+        path = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images WHERE id = ANY(?)",
+                               (todo,)).fetchall())
+        by, new, t0 = {p: i for i, p in path.items()}, {}, time.time()
+        for chunk, V in embed.image_batches([path[i] for i in todo if i in path], model_name=name):
+            new.update({by[p]: v for p, v in zip(chunk, V)})
+            if len(new) % 4096 < len(chunk):
+                print(f"  embedded {len(new):,}/{len(todo):,} ({len(new) / (time.time() - t0):.0f} img/s)",
+                      flush=True)
+        key = SCRATCH / f"content_distill-joint-{name}.npz"
+        old = dict(zip(*(lambda z: (z["ids"].tolist(), z["V"]))(np.load(key)))) if key.exists() else {}
+        old |= new
+        np.savez(key, ids=np.array(list(old)), V=np.stack(list(old.values())))
+        got |= new
+        import torch
+        embed._loaded.clear()  # the training run loads its own copy of the tower
+        torch.cuda.empty_cache()
+    return got
+
+
+def joint(db, name="pixel_content2", ref="pixel_nouns"):
+    """Entry 114's kill-gate: one alternating step. 110's text-tower run
+    (finetune.train_nouns) retrained against `name`'s image vectors on both of
+    its terms, then scored zero-shot on the deck with the deck's images through
+    `name` too, paired against `ref` (110's tower on the stored vectors). Kill
+    unless all-noun pair AUC beats `ref` by >= +0.02 with its lower bound > 0."""
+    from pad import embed, finetune, suspects
+    out = Path(str(finetune.NOUN_ADAPTER) + f"-{name}")
+    if not out.exists():
+        def load(db, ids):
+            return embed.IMAGE_MODELS[name][0], _tower_vectors(db, name, ids)
+        t0 = time.time()
+        for done, steps, loss, m in finetune.train_nouns(
+                db, SCRATCH / "content_distill-data.npz", "probes/content_vocab.json",
+                image=(name, load)):
+            if m:
+                print(f"  step {done}/{steps}  capAUC {m[0]:.4f}  tagAUC {m[1]:.4f}"
+                      f"  held BCE train-nouns {m[2]:.5f} select-nouns {m[3]:.5f}"
+                      f"  ({time.time() - t0:.0f}s)", flush=True)
+            elif done % 50 == 0:
+                print(f"  step {done}/{steps}  noun {loss[0]:.5f}  caption {loss[1]:.3f}", flush=True)
+        import torch
+        torch.cuda.empty_cache()
+    arm = f"joint:{name}"
+    embed.IMAGE_MODELS[arm] = (str(out), *embed.IMAGE_MODELS[name][1:])
+    V = load_vocab(wide=True)
+    split = dict(zip(V, finetune.noun_split(V)))
+    rows = [r for r in judged(db) if r[1] in split]
+    ids = list({r[0] for r in rows})
+    stored = suspects.vectors(db, ids)
+    tuned = _tower_vectors(db, name, ids)
+    rows = [r for r in rows if r[0] in stored and r[0] in tuned]
+    ids = list({r[0] for r in rows})
+    pos = {i: k for k, i in enumerate(ids)}
+    col = {w: j for j, w in enumerate(V)}
+
+    def unit(d):
+        X = np.stack([d[i] for i in ids]).astype(np.float32)
+        return X / np.linalg.norm(X, axis=1, keepdims=True)
+    Xs, Xt = unit(stored), unit(tuned)
+    prompts = [finetune.NOUN_TEMPLATE.format(w) for w in V]
+    # the image side each text tower was trained against, plus the crossed arm:
+    # does the new text tower need the new image vectors, or is it 110 again?
+    Z = {"pixel": Xs @ embed.query_text(prompts, "pixel").T,
+         ref: Xs @ embed.query_text(prompts, ref).T}
+    T = embed.query_text(prompts, arm)
+    Z[arm], Z[f"{arm}@stored"] = Xt @ T.T, Xs @ T.T
+    for sub, keep in (("all", {0, 1, 2}), ("test", {0}), ("train", {2})):
+        rs = [r for r in rows if split[r[1]] in keep]
+        res = {}
+        for a in Z:
+            sc = {(r[0], r[1]): float(Z[a][pos[r[0]], col[r[1]]]) for r in rs}
+            res[a] = pairs([(i, n, ok, (i, n)) for i, n, ok, _ in rs], lambda n, c, sc=sc: sc[c])
+        print(f"  {sub} nouns ({len({r[1] for r in rs})} on the deck):")
+        for a, (v, k, lo, hi, _) in res.items():
+            print(f"    {a:28s} same-noun pairs {v:.3f} [{lo:.3f}, {hi:.3f}] of {k}")
+        for a, b in ((arm, ref), (arm, "pixel"), (f"{arm}@stored", ref)):
             d = res[a][4] - res[b][4]
             lo, hi = np.nanpercentile(d, [2.5, 97.5])
             print(f"    {a} - {b}: {np.nanmean(d):+.3f} [{lo:+.3f}, {hi:+.3f}]")
@@ -761,4 +854,4 @@ def search(db, n=5000):
 
 if __name__ == "__main__":
     {"ask": ask, "fit": fit, "deck": deck, "verify": verify, "mlp": mlp, "ablate": ablate,
-     "tower": tower, "textnouns": textnouns, "blend": blend, "opennouns": opennouns, "gap": gap, "combine": combine, "search": search}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])
+     "tower": tower, "textnouns": textnouns, "joint": joint, "blend": blend, "opennouns": opennouns, "gap": gap, "combine": combine, "search": search}[sys.argv[1]](dbmod.connect(), *sys.argv[2:])

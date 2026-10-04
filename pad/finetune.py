@@ -1124,8 +1124,14 @@ def noun_split(V):
 
 
 def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=16,
-                val_every=VAL_EVERY, patience=4, limit=None):
+                val_every=VAL_EVERY, patience=4, limit=None, image=None):
     """LoRA on the text tower, on noun P(yes) and captions. Yields progress.
+
+    `image` = (registry name, load) puts that name's image tower in place of
+    the stored vectors on both terms - entry 114's alternating step on
+    `pixel_content2`. load(db, ids) -> (its model directory, {id: vector});
+    a label row it lacks keeps its stored vector. The output and checkpoints
+    are suffixed with the name, so 110's are not overwritten.
 
     * BCE of sigmoid(s*cos(stored image, text(template(noun))) + b) against
       P(yes), on rb train rows x nb train nouns a step; s and b trained, as in
@@ -1159,13 +1165,22 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
     _, caps, _ = content_rows(db, z["ids"])
     rng = np.random.default_rng(0)
     caps = [caps[i] for i in rng.permutation(len(caps))[:steps * cb]]
-    cv = vectors(db, [i for i, *_ in caps])
+    if image:
+        base, got = image[1](db, [int(i) for i in z["ids"]] + [i for i, *_ in caps])
+        X = np.stack([got.get(int(i), x) for i, x in zip(z["ids"], X)])
+        X = X / np.linalg.norm(X, axis=1, keepdims=True)
+        cv = {i: got[i] for i, *_ in caps if i in got}
+    else:
+        cv = vectors(db, [i for i, *_ in caps])
     caps = [(cv[i], t) for i, _, t, _ in caps if i in cv]
     print(f"  {cut:,} train rows, {len(X) - cut:,} held; nouns {len(tr)} train,"
           f" {len(sel)} select, {(split == 0).sum()} test; {len(caps):,} caption rows", flush=True)
 
-    out = NOUN_ADAPTER.with_name(NOUN_ADAPTER.name + ("-smoke" if limit else ""))
-    base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
+    out = NOUN_ADAPTER.with_name(NOUN_ADAPTER.name + (f"-{image[0]}" if image else "")
+                                 + ("-smoke" if limit else ""))
+    tag = f"-{image[0]}-" if image else ""
+    if not image:
+        base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
     dev = util.device()
     model = AutoModel.from_pretrained(base, dtype=torch.bfloat16).to(dev)
     proc = AutoProcessor.from_pretrained(base)
@@ -1253,8 +1268,8 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
         if val_every and done % val_every == 0:
             c, t = validate(model, proc, tok, val)
             metrics = (c, t, *held_bce())
-            model.save_pretrained(str(CKPT / f"nouns{done}"))
-            (CKPT / f"nouns{done}" / "metric.json").write_text(json.dumps(
+            model.save_pretrained(str(CKPT / f"nouns{tag}{done}"))
+            (CKPT / f"nouns{tag}{done}" / "metric.json").write_text(json.dumps(
                 {"step": done, "cap_auc": c, "tag_auc": t, "train_bce": metrics[2],
                  "select_bce": metrics[3], "scale_bias": tsb.tolist()}))
             if metrics[3] < (best[1] if best else 1e9) and t >= tag0 - 0.01:
@@ -1266,7 +1281,7 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
 
     if best and best[0] != done:
         model = model.unload()
-        model = PeftModel.from_pretrained(model, str(CKPT / f"nouns{best[0]}"))
+        model = PeftModel.from_pretrained(model, str(CKPT / f"nouns{tag}{best[0]}"))
     model.merge_and_unload().save_pretrained(out)
     proc.save_pretrained(out)
     tok.save_pretrained(out)
