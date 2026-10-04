@@ -38,18 +38,25 @@
   13-17 days of card. Next: a seam channel on `bg.student`
   (`probes/objects_student.py`), trained on `objects.compose` layouts of
   alpha sprites whose labels are exact, with half of each batch ToonOut real
-  masks so the subject channel holds. Yardsticks: held-out composites
-  matched, against bg.student's **158/500** today; f:fg rights at IoU >= 0.9
-  not below bg.student's 200/216; then the re-cut student cards that move,
-  re-asked on the deck (only those, paired; nothing tuned on the deck), to
-  >= 88/100. **Owner's call before the run:** is a framed card or panel
-  backdrop? The composites say yes.
+  masks for the subject channel. **First run (seams where objects touch)
+  failed:** 244/500 held-out composites against 256 from its own mask without
+  seams, f:fg 182/216, and 12 of the 17 deck cuts it moved were rights. Its
+  target could not win: a perfect head on it reaches 330/500 against islands'
+  312, because `GAP` glues objects 1-4 px apart that no seam separated.
+  `seams(near=5)` lifts that ceiling to 425/500 (`--ceiling`, § 14he).
+  **Second run, training now (2026-10-05):** `near=5`, subject loss on real
+  images only, 10k steps. Yardsticks: held-out composites against
+  bg.student's 180/500 (the bank is ordered now, so this number is fixed) and
+  the 410-425 ceiling; f:fg rights not below bg.student's 200/216; then the
+  re-cut student cards that move, re-asked on the deck (only those, paired;
+  nothing tuned on the deck), to >= 88/100. If it fails again, the next step
+  is a fine-tuned instance model (Mask2Former), gated on a measured img/s.
 * **Code ready** — partial: the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
   `./gpu-job.sh obj-student .venv/bin/python probes/objects_student.py`).
   The corpus pass and its column are not written. Parts are entry 119.
-* **Time** — ~45 min of card to train (0.13 s/step x 20k), about 15 cards
+* **Time** — ~25 min of card to train (10k steps), about 15 cards
   to re-ask; the alpha source's pass is CPU, ~1h. The student
   source's pass re-runs the model (~4.5h of card for 2.6M at `bg --mask`'s
   162 img/s wall, § 14fg), in place of `bg --mask` next time.

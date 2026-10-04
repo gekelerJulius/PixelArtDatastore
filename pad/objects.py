@@ -66,13 +66,13 @@ def _renumber(lab, speck=SPECK):
     return remap[lab]
 
 
-def seams(inst):
-    """Where one instance touches another: what `cut` keeps two objects
-    apart along. The subject mask cannot draw it - the student's merges on
-    the deck are neighbours with no backdrop between them (TODO 118)."""
+def seams(inst, near=1):
+    """Where one instance comes within `near` px of another: what `cut` keeps
+    two objects apart along. The subject mask cannot draw it - the student's
+    merges on the deck are neighbours with no backdrop between them (TODO 118)."""
     from scipy import ndimage
-    hi = ndimage.maximum_filter(inst, 3)
-    lo = ndimage.minimum_filter(np.where(inst > 0, inst, inst.max() + 1), 3)
+    hi = ndimage.maximum_filter(inst, 2 * near + 1)
+    lo = ndimage.minimum_filter(np.where(inst > 0, inst, inst.max() + 1), 2 * near + 1)
     return (inst > 0) & ((hi != inst) | (lo != inst))
 
 

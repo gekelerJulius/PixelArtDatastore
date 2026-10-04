@@ -68,3 +68,58 @@ Measured for the plan, no training (200 steps on the card):
   step log prints it now. Inference is 339 img/s at batch 32 on the model
   alone, so a corpus pass is bound by decode, as `bg --mask` is (162 img/s
   wall, about 4.5 h for 2.6M).
+
+## The first seam run, and why its target could not work (2026-10-05)
+
+`./gpu-job.sh obj-student .venv/bin/python probes/objects_student.py`,
+stopped at step 8,800 of 20,000 (`logs/pad-job-obj-student.log`). The step
+8,000 weights were scored on the decks with `--load=`
+(`logs/pad-job-obj-student-8k.log`).
+
+| step | composites, seams | composites, no seams | real median IoU | real >= 0.9 |
+|---|---|---|---|---|
+| bg.student | - | 191/500 | 0.941 | 60% |
+| 2,000 | 219 | 225 | 0.924 | 57% |
+| 4,000 | 246 | 255 | 0.923 | 55% |
+| 6,000 | 240 | 257 | 0.904 | 51% |
+| 8,000 | 244 | 256 | 0.913 | 54% |
+
+It failed on both decks. It kept **182/216** f:fg rights, against bg.student's
+200, gaining 3 and losing 21. It moved 17 of the 100 student cards: 12 the
+owner had graded right, 3 merged and 2 mask. Decoding with its seams never
+beat decoding its own mask without them.
+
+The baseline read 158, 191 and 166 on three runs because `bank` took
+`LIMIT` without an `ORDER BY`. It is ordered now: two runs of `--ceiling`
+agree to the scene, and bg.student reads **180/500** on the fixed bank.
+
+**`--ceiling` asks what a perfect head could score** on the same 500
+held-out composites, on the CPU. It decodes the truth's own mask and
+seams, both natively and after the model's output (`at_output`: 512
+NEAREST, then each 4x4 cell's mean, read the way BCE with pos_weight 5
+would answer it, then bilinear up and area back to the native grid).
+
+| decode of the truth | matched | 95% CI |
+|---|---|---|
+| islands, `bridge=None` (the student path) | 312/500 | [0.580, 0.667] |
+| islands, gap 0 | 354/500 | [0.666, 0.748] |
+| `cut`, seams `near=1` (what was trained), native | 331/500 | [0.619, 0.703] |
+| ...at output | 330/500 | [0.617, 0.701] |
+| `cut`, seams `near=3`, at output | 376/500 | [0.712, 0.789] |
+| **`cut`, seams `near=5`, at output** | **425/500** | **[0.816, 0.880]** |
+| ...with the subject also at output | 410/500 | [0.783, 0.853] |
+| per-instance depth, cores >= 0.2, at output | 224/500 | [0.404, 0.493] |
+
+Output resolution was not the problem: it costs 1 to 4 scenes. The
+problem was the target. `seams` marked only where two objects *touch*, so
+objects 1-4 px apart had no seam between them, and `cut`'s `GAP` glue
+merged them anyway. A perfect head on that target reaches 330, 18 scenes
+over islands alone. `seams(inst, near=5)` marks every border that comes
+within 5 px of another object, and lifts that ceiling to 425. A smooth
+per-instance depth target (the Cellpose-style fix for thin borders) is worse
+than both: a figure's waist or a sword's blade reads as shallow and splits
+the object. It is dropped.
+
+The second run trains `near=5` seams and keeps the subject loss on the real
+half only. The f:fg loss came with composites in the subject loss: a pasted
+sprite's edge is not a drawn one.

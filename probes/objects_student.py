@@ -8,8 +8,9 @@ the alpha source is already right on 98 of 100 cards, so its single-object
 sprites are exact labels: `objects.compose` lays them out touching,
 overlapping, as sheets and lineups and on framed cards, over a flat, checker
 or scene backdrop. Half of each batch is instead `bg_distill`'s 20,000 real
-images with ToonOut@1024's mask, seam loss off, so the subject channel stays
-what `bg:subject` was measured on.
+images with ToonOut@1024's mask; the subject loss is on those alone and the
+seam loss on the composites alone, so the subject channel stays what
+`bg:subject` was measured on.
 
     ./gpu-job.sh obj-student .venv/bin/python probes/objects_student.py [steps]
     PAD_DEVICE=cpu .venv/bin/python probes/objects_student.py --smoke    # a few steps, every code path
@@ -37,17 +38,23 @@ from pad import db as d, bg, objects, util
 from pad.db import STORE
 
 SMOKE = "--smoke" in sys.argv
+LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)   # decks only, on saved weights
+CEILING = "--ceiling" in sys.argv   # what a perfect head could score on the val composites, CPU, no training
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
-STEPS = 4 if SMOKE else int(args[0]) if args else 20_000
+STEPS = 0 if LOAD or CEILING else 4 if SMOKE else int(args[0]) if args else 20_000
 BATCH = 4 if SMOKE else 16          # half real, half composite
 EVAL = 2 if SMOKE else 2_000
 N_VAL = 8 if SMOKE else 500
 LR, SIZE = 1e-4, 512
 SEAM_W = 5.0                        # seams are ~1% of a composite's pixels
+# seams reach across `cut`'s glue: at near=1 they marked only touching borders,
+# objects 1-4 px apart were glued anyway, and a perfect head capped at 320/500
+# against islands' 312; near=5 caps at 383 (--ceiling, § 14he)
+NEAR = 5
 CACHE = Path("scratchpad/bg_distill_20000")   # probes/bg_distill.py's teacher masks
 OUT = Path("scratchpad/obj_student")
 OUT.mkdir(parents=True, exist_ok=True)
-dev = util.device(fallback=False)
+dev = util.device(fallback=not CEILING)
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.float16, enabled=str(dev).startswith("cuda"))
 db = d.connect()
 
@@ -55,8 +62,9 @@ db = d.connect()
 
 def bank(sql, n):
     """Ids split by hash: a tenth is held out, so a val composite's sprites
-    and backdrop were never trained on."""
-    ids = [r[0] for r in db.execute(sql + " LIMIT ?", (n,)).fetchall()]
+    and backdrop were never trained on. Ordered, or every run draws other
+    sprites and the baseline moved 158 -> 191 -> 166 of the same 500."""
+    ids = [r[0] for r in db.execute(sql + " ORDER BY 1 LIMIT ?", (n,)).fetchall()]
     paths = dict(db.execute("SELECT id, clean_path FROM images WHERE id = ANY(?)", (ids,)).fetchall())
     return ([(i, paths[i]) for i in ids if i % 10], [(i, paths[i]) for i in ids if not i % 10])
 
@@ -126,7 +134,7 @@ def composite(rng, split):
 def targets(inst):
     """Subject and seam at the input's size: NEAREST, these are labels."""
     up = lambda m: np.asarray(Image.fromarray(m.astype(np.uint8) * 255).resize((SIZE, SIZE), Image.NEAREST))
-    return np.stack([up(inst > 0), up(objects.seams(inst))])
+    return np.stack([up(inst > 0), up(objects.seams(inst, NEAR))])
 
 
 def batch(step):
@@ -153,6 +161,8 @@ with torch.no_grad():
     new.bias[1:] = -4.0             # P(seam) starts near 0, as it mostly is
 stu.m.decode_head.classifier = new
 base = bg.student()                 # the baseline, frozen
+if LOAD:
+    stu.load_state_dict(torch.load(LOAD, map_location=dev))
 
 
 def predict(model, xs, shapes):
@@ -168,6 +178,54 @@ def predict(model, xs, shapes):
 
 val_rng = np.random.default_rng(10**9)
 VAL = [composite(val_rng, 1) for _ in range(N_VAL)]
+
+
+def at_output(t, shape, w=1.0):
+    """What a perfect head can say about target `t` (at the input's size):
+    SegFormer answers once per 4x4 cell, so the best it can do is the cell's
+    mean - for a binary target under BCE with pos_weight `w`, w*q / (w*q + 1 - q)
+    - bilinear up to the input as `bg.student` does, then `predict`'s area
+    down to the native grid."""
+    q = F.avg_pool2d(torch.as_tensor(t, dtype=torch.float32)[None, None], 4)
+    q = w * q / (w * q + 1 - q)
+    q = F.interpolate(F.interpolate(q, size=(SIZE, SIZE), mode="bilinear"), size=shape, mode="area")
+    return q[0, 0].numpy()
+
+
+def depth(inst):
+    """Each instance's distance to its own border, 1 at its centre: smooth,
+    so it survives the 4x4 cell a 1px seam does not."""
+    from scipy import ndimage
+    d = ndimage.distance_transform_edt((inst > 0) & ~objects.seams(inst))
+    top = np.zeros(inst.max() + 1)
+    np.maximum.at(top, inst, d)
+    return np.where(inst > 0, d / np.maximum(top[inst], 1), 0)
+
+
+if CEILING:
+    hit = {}
+    for k, (_, inst) in enumerate(VAL):
+        fg = inst > 0
+        big = np.asarray(Image.fromarray(inst).resize((SIZE, SIZE), Image.NEAREST))   # the input's grid
+        sub = at_output(big > 0, inst.shape) >= 0.5
+        d = at_output(depth(big), inst.shape)
+        out = lambda r: at_output(np.asarray(Image.fromarray(objects.seams(inst, r)).resize((SIZE, SIZE), Image.NEAREST)),
+                                  inst.shape, SEAM_W) >= 0.5
+        for name, lab in (("islands, bridge=None", objects.pieces(fg, bridge=None)),
+                          ("islands, alpha bridge", objects.pieces(fg)),
+                          ("islands, gap 0", objects.pieces(fg, gap=0, bridge=None)),
+                          ("seams native, gap 0", objects.cut(fg, objects.seams(inst), gap=0)),
+                          *((f"seams near {r}, native", objects.cut(fg, objects.seams(inst, r))) for r in (1, 3, 5)),
+                          *((f"seams near {r} at output", objects.cut(fg, out(r))) for r in (1, 3, 5, 7)),
+                          (f"subject and seams near {NEAR} at output", objects.cut(sub, out(NEAR))),
+                          ("depth at output, cores >= 0.2", objects.cut(fg, fg & (d < 0.2), gap=0))):
+            hit[name] = hit.get(name, 0) + objects.match(lab, inst)
+        if k % 100 == 99:
+            print(f"  {k + 1}/{len(VAL)}", flush=True)
+    for name, v in hit.items():
+        lo, hi = util.ci(v, len(VAL))
+        print(f"{name}: {v}/{len(VAL)} [{lo:.3f}, {hi:.3f}]", flush=True)
+    sys.exit()
 
 
 def val_composites(model):
@@ -206,7 +264,7 @@ def smi():
 # --- train ---------------------------------------------------------------------------
 
 opt = torch.optim.AdamW(stu.parameters(), lr=LR, weight_decay=1e-2)
-sched = torch.optim.lr_scheduler.OneCycleLR(opt, LR, total_steps=STEPS, pct_start=0.05)
+sched = torch.optim.lr_scheduler.OneCycleLR(opt, LR, total_steps=max(1, STEPS), pct_start=0.05)
 scaler = torch.amp.GradScaler(enabled=amp["enabled"])
 rng = np.random.default_rng(0)
 t0, tot = time.time(), 0.0
@@ -222,12 +280,15 @@ for step, (x, t) in enumerate(util.tmap(batch, range(STEPS), workers=1 if SMOKE 
         logit = stu(x)[-1]
     logit = logit.float()
     p = logit.sigmoid()
-    ts, ps = t[:, :1], p[:, :1]
+    # the subject only on real images: with it on composites too, the seam run
+    # kept 182 of bg.student's 200/216 f:fg rights (§ 14he) - a pasted sprite's
+    # edge is not a drawn one
+    real, syn = slice(None, BATCH // 2), slice(BATCH // 2, None)
+    ts, ps = t[real, :1], p[real, :1]
     inter = (ps * ts).sum((2, 3))
-    loss = F.binary_cross_entropy_with_logits(logit[:, :1], ts) + \
+    loss = F.binary_cross_entropy_with_logits(logit[real, :1], ts) + \
         (1 - (inter + 1) / (ps.sum((2, 3)) + ts.sum((2, 3)) - inter + 1)).mean()
     # the seam only on composites: a real image's seams are unknown, not absent
-    syn = slice(BATCH // 2, None)
     tz, pz = t[syn, 1:], p[syn, 1:]
     dice = 1 - (2 * (pz * tz).sum((2, 3)) + 1) / (pz.sum((2, 3)) + tz.sum((2, 3)) + 1)
     loss = loss + F.binary_cross_entropy_with_logits(

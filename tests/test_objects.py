@@ -47,6 +47,16 @@ def test_cut_keeps_a_seam_and_glues_a_noise_gap():
     assert objects.cut(fg, np.zeros_like(fg)).max() == 1
 
 
+def test_near_seams_reach_across_the_glue():
+    inst = np.zeros((20, 30), np.int32)
+    inst[3:17, 2:13], inst[3:17, 16:27] = 1, 2      # 3 px apart: GAP glues them
+    fg = inst > 0
+    assert not objects.seams(inst).any()
+    assert objects.cut(fg, objects.seams(inst)).max() == 1
+    lab = objects.cut(fg, objects.seams(inst, 5))
+    assert lab.max() == 2 and lab[5, 3] != lab[5, 25]
+
+
 def test_match_forgives_edges_not_merges():
     a = np.zeros((10, 20), np.int32)
     a[2:8, 2:9], a[2:8, 11:18] = 1, 2
