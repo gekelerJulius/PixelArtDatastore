@@ -114,8 +114,6 @@ booked pass):
 # Needs the GPU
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
-* [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
-* [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — § 14ex cut its premise; hours of card, behind 78
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
 * [17. How does a recolour get its caption? (open)](todo/17-does-a-family-member-need.md) — three ways: own caption each (pick-rate 0.814, ≥44.7h), the rep's caption with colour words rewritten off the colour map (0.595, 11.5h; owner: too far behind), or one colour-free caption per family with colour left to the palette (~0). Left: the owner's pick, after a content-only R@1 on a few hundred members (§ 14gx)
 
@@ -229,3 +227,5 @@ booked pass):
 | 110 | A text tower that scores any noun | § 14gf — zero-shot 0.804 on never-trained nouns, +0.258 over `pixel`; read by `pad search` (111) and, as a top-k query, the tag for any noun outside the 2,000 (113) |
 | 114 | Joint image+text tower training | § 14gw — killed: one alternating step (110's text LoRA on `pixel_content2`'s vectors) ties `pixel_nouns`, +0.001 [-0.011, +0.011] against a +0.02 bar; the towers co-adapt to the same deck level |
 | 16 | Duplicates worked last; a person's cut and groups | § 14gt, § 14gy — closed: no original waits behind a suspect; `/pairs?draw=groups` writes star verdicts and `frames` groups, and `settings.dupe_cut` is read live by `last()`; 653,257 live suspects after the rescore |
+| 78 | A domain embedder: VISReg plus a SigLIP2 map | § 14ey — 70,600-step run; heads +.0018 pixel AUC only, not adopted; stacked +.037 [+.033, +.041] mAP@10 on held-out authors, so storing it is entry 98 |
+| 79 | Feed the captioner the content half of the embedding | § 14ex, § 14fd — ruled out: the opening was not holding the subject back (-0.014 [-0.044, +0.017]), and the subtractive span is no better than the stored vector on content (KnownWorld ≤ +0.000, neighbours ≤ +0.016) |

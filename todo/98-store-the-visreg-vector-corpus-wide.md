@@ -232,8 +232,8 @@ and on serving neighbours.
 9. **Dashboard.** `browse_dash`'s "embedded" KPI reads `embedded_at`. Add a
    "visreg" KPI beside it so a stalled stage shows up.
 10. **Docs.** Add a `docs/measured/embedder.md` section with the main-run
-    curve, this rate table and the gate's result. Move entry 78 to
-    `todo/done/` once its result is written up there.
+    curve and this rate table; the gate's result is § 14ey. Entry 78 is
+    in `todo/done/` (2026-10-04).
 
 ### Cheap extra, no card
 

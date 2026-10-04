@@ -43,3 +43,15 @@
   beside entry 78's tower rather than on the serving path.
 * **Time** - hours of card for a prefix-tuning run; the axis half is minutes of
   CPU and already done.
+
+**2026-10-04 - ruled out; both halves of the premise are measured.** The
+prefix was `V - proj(V)`, which is § 14fd's *subtractive* span. As a content
+reading it does not beat the stored vector. On KnownWorld cat@1 it is -0.019 to
++0.000 at r 16-256. On § 14ee's neighbour material it is -0.077 to +0.016, with
+the stored vector at 0.466. No content arm there beats a random span at the
+same rank by more than its own interval. A nonlinear head is no better either
+(§ 14fe). So removing the medium axes hands the decoder no subject signal that
+the image does not already give it. The other half, freeing the opening, was
+§ 14ex's: subj@12 -0.014 [-0.044, +0.017]. The 78 it waited on is closed
+without a captioner tower. If content conditioning ever comes back, it comes
+from text (101's noun head, 110's text tower), not from a span of `emb_image`.

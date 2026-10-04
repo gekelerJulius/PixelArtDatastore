@@ -189,3 +189,12 @@ recolours .339 against .798 for SigLIP2. That follows from the hue-fixed
 nudge, and it costs nothing, because `variants.py` proves recolours by
 `shape_sha` and needs no embedding (`probes/visreg_vardiag.py`). Main run started
 22:01, 70,600 steps at 210 img/s, 100%/198W.
+
+**2026-10-04 - closed.** The main run finished 2026-09-26
+(`visreg/runs/main/step-0070600.pt`, 70,600 steps) and was scored on every
+consumer this entry named. Heads: +.0018 [+.0006, +.0030] pixel AUC and nothing
+else, so they stay on SigLIP2 (§ 14ey). Retrieval: stacked +.037 [+.033, +.041]
+mAP@10 on held-out authors, +.012 on frames and -.092 on variants (recolours
+only). Storing it is entry 98, which waits on 103's triplets. The REPA candidate
+belongs to build step 5's bench (§ 14fi). Nothing is left that belongs to this
+entry.
