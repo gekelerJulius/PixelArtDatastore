@@ -49,7 +49,7 @@ let useClean = true;
 // with the strike in view, a strike across a sky read as WRONG and not as a
 // scene - a sprite on sky over a ground strip was answered both ways.
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
-  : ['bg', 'fg'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : ['bg', 'fg', 'obj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -89,7 +89,7 @@ function questions(it) {
   // calibrates never see one either, and a reference image primes the answer
   if (QM === 'suspects' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
-  if (QM === 'bg' || QM === 'fg') return [{ it: it, kind: QM }];
+  if (QM === 'bg' || QM === 'fg' || QM === 'obj') return [{ it: it, kind: QM }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QM === 'attrs' && it.task && it.task.length) {
@@ -219,6 +219,9 @@ const ASK = {
             (c.it.bg ? esc(Math.round(c.it.bg.frac * 100) + '% struck · ') : '')
             + 'kept ground, shadow, or a drawn moon/window/halo is fine &middot; every clear subject kept '
             + '&middot; a scene is graded too &middot; <b>b</b> only when no mask could be right'],
+  obj: c => ['is each coloured piece one object?', '',
+             (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' · ' + c.it.bg.source + ' mask · ') : '')
+             + 'attached (worn, held, ridden) belongs to its bearer &middot; parts are never graded'],
   name: c => ['name a thing in this image', '',
               'one noun, or a few with commas &middot; the captioners disagree on it'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
@@ -256,6 +259,11 @@ function layout(c) {
   if (c.kind === 'bg' || c.kind === 'fg') return [
     [BTN('RIGHT', 'y', 'good', 'right'), BTN('WRONG', 'n', 'bad', 'wrong')],
     c.kind === 'fg' ? [BTN('no clear subject', 'b', 'mid', 'nosubject')] : []];
+  // a piece is wrong one of three ways, and which way decides the fix: a
+  // merge is the gap or touching objects, a split is the gap or the mask
+  if (c.kind === 'obj') return [
+    [BTN('RIGHT', 'y', 'good', 'right'), BTN('MERGED', 'n', 'bad', 'merged')],
+    [BTN('split', 's', 'mid', 'split'), BTN('mask wrong', 'b', 'mid', 'mask')]];
   if (c.kind === 'pref') return [
     PREF.map((v, i) => BTN(String(i + 1) + '<span class="w">'
                            + esc((PREFM[v] || v).split(' ')[0]) + '</span>',
@@ -327,6 +335,19 @@ const ANN = {
        + 'is graded too - sky struck and ground kept can be right. NO CLEAR SUBJECT '
        + 'only when no mask could be right: a full-bleed texture, a scene with '
        + 'nothing separable.'],
+  // the owner's definition (2026-10-04): islands cannot make a part, so the
+  // card grades the top level only, and a head or a shoe is never a piece here
+  obj: ['Is each coloured piece one top-level object?', 'Left is the image, right colours '
+        + 'each connected piece of the subject. A top-level object is a thing that would '
+        + 'still make sense cut out on its own: whatever is worn, held, ridden or growing '
+        + 'from it belongs to it (shoes, a sword in hand, a rider on a horse). Parts are '
+        + 'never graded here. RIGHT when every piece is one such thing and nothing is '
+        + 'missing. MERGED when one piece holds two things that only touch by layout - '
+        + 'sheet frames, two figures side by side, an inventory grid. SPLIT when something '
+        + 'attached was broken off its bearer (a loose bit of hair, a sword a pixel off '
+        + 'the hand). Something drawn truly apart - a projectile in flight, a spell beside '
+        + 'its caster - is its own object. MASK WRONG when backdrop is coloured or a clear '
+        + 'subject is dark. Text or a watermark as its own piece is fine.'],
 };
 
 function announce(c) {
@@ -349,7 +370,7 @@ function render() {
   answers(cur);
   // the housekeeping reject is not offered where the answer itself rejects, or
   // where the card is grading a detector rather than the image
-  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg'].includes(cur.kind);
+  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg', 'obj'].includes(cur.kind);
   $('#ask').className = '';
   if (!cur) {
     setShot(null);
@@ -374,6 +395,8 @@ function render() {
       ? 'Every background card has an answer. <code>pad bg --deal 20</code> deals more.'
       : QMODE === 'fg'
       ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
+      : QMODE === 'obj'
+      ? 'Every object card has an answer. <code>pad objects --deal 100</code> deals more.'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
       : QMODE === 'pref' || QMODE === 'prefhi'
@@ -433,7 +456,7 @@ function payload(c, ans, notpix) {
     b.value = notpix ? 'notpix' : ans;
     if (typeof notpix === 'string') b.medium = notpix;
   }
-  else if (c.kind === 'bg' || c.kind === 'fg') b.value = ans;
+  else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj') b.value = ans;
   else if (c.kind === 'junk') {
     b.keep = ans;
     if (notpix) b.notpix = true;
@@ -455,7 +478,7 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
-                   : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
+                   : c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj' ? ['attr:' + c.kind]
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {

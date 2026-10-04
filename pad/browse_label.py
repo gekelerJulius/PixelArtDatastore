@@ -46,7 +46,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "content")
+         "readgate", "bg", "fg", "obj", "content")
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -61,13 +61,15 @@ QUEUE = (
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
-    # two small cohorts that decide whether a stage gets built: whether a
-    # scene answer is separable enough to train (bg), and whether a learned
+    # three small cohorts that decide whether a stage gets built: whether a
+    # scene answer is separable enough to train (bg), whether a learned
     # subject mask - ToonOut's first, now its distilled student's - can be
-    # trusted corpus-wide (fg). Ahead of the attrs four,
+    # trusted corpus-wide (fg), and whether that mask's islands are its
+    # objects (obj, entry 118). Ahead of the attrs four,
     # whose best gain is .0185 per 100 cards.
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "a model's backdrop behind a main subject"),
+    ("obj", None, None, "the subject split into its objects"),
     # entry 107's low-colour deck, the worklist's dither head and nothing behind
     # it: 100 cards decide the `dither.of` change, and as attrs:dither's head
     # they sat behind ~2,000 viewpoint cards (2026-10-01)
@@ -536,7 +538,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND a.task = 'f:pref' AND a.at >= p.at)"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
-    if mode in ("bg", "fg"):
+    if mode in ("bg", "fg", "obj"):
         # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
         # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
         # answer instead: a right one is not asked twice, but a wrong one is,
@@ -876,7 +878,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
-    if mode in ("bg", "fg") and ids:
+    if mode in ("bg", "fg", "obj") and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
         said = {i: json.loads(v) for i, v in q(
@@ -972,6 +974,12 @@ def bg_png(id_, deck="bg"):
     row = q("SELECT clean_path, was_lossy, path FROM images WHERE id=?", (id_,))
     if not row or not row[0][0]:
         return None
+    if deck == "obj":
+        from . import objects
+        try:
+            return objects.card_png(id_, row[0][0])
+        except Exception:
+            return None
     try:
         a = bg.open_rgba(row[0][0])
     except Exception:
@@ -1214,10 +1222,11 @@ def label_save(d):
         if d.get("mode") == mode:
             return reject_like_save(id_, bool(d.get("keep")), now, model,
                                     bool(d.get("notpix")), kind, reask or deck)
-    if deck in ("bg", "fg"):
+    if deck in ("bg", "fg", "obj"):
         # three answers, so a fact and not a verdict: right, wrong, and the
         # one that is neither - `scene` (the fill is a painted sky) on bg,
-        # `nosubject` on fg, where there is no main subject to be behind
+        # `nosubject` on fg, where there is no main subject to be behind;
+        # obj's wrongs say which way, merged or split, or that the mask was
         _answer(id_, now, [(f"f:{deck}", d.get("value"))], reask or deck, act=False)
         JUDGED.add(id_)
         return True
@@ -1533,6 +1542,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=holdout", "suspects test deck"),
                      ("/label?q=bg", "background detector"),
                      ("/label?q=fg", "subject vs backdrop"),
+                     ("/label?q=obj", "objects"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),
                      ("/label?q=pref", "my score 1-5"),

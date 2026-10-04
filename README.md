@@ -90,6 +90,7 @@ with what it is for and what was measured.
 | **Measuring** | |
 | `pad/pixels.py` | The `measure` stage: one decode, every `image_stats` column |
 | `pad/outliers.py`, `pad/dither.py`, `pad/aa.py`, `pad/snow.py`, `pad/bg.py` | The scorers `measure` calls (outlier axes, dithering, anti-aliasing, random-pixel canvases) and the canvas-fill detector |
+| `pad/objects.py` | The top level of an image's objects: the subject mask's islands (`pieces`), dealt to `/label?q=obj` (TODO 118) |
 | `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID; and the probes over stored vectors |
 | **Relations** | |
 | `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, families in `groups` + `membership`, one `attrs` call per family |

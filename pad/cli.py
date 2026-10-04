@@ -1227,6 +1227,18 @@ def add_bg(p):
                    help="fit the scene head and write P(scene) as bg:scene on every live image (CPU)")
 
 
+def add_objects(p):
+    p.add_argument("--deal", type=int, default=100, metavar="PER",
+                   help="deal PER pixel-art images of each mask source (alpha, student) to"
+                        " /label?q=obj with their pieces (student: GPU, or PAD_DEVICE=cpu)")
+
+
+def cmd_objects(db, args):
+    """The object-pieces judging deck."""
+    from . import objects
+    print(f"{objects.deal(db, args.deal):,} cards dealt to /label?q=obj")
+
+
 def cmd_bg(db, args):
     """The background detector's judging deck."""
     from . import bg
@@ -1507,6 +1519,7 @@ COMMANDS = {
     "suspects": (cmd_suspects, add_suspects),
     "reask":    (cmd_reask, add_reask),
     "bg":       (cmd_bg, add_bg),
+    "objects":  (cmd_objects, add_objects),
     "medium":   (cmd_medium, add_medium),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, None),
