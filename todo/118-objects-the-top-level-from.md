@@ -18,11 +18,38 @@
   alone, what is worn, held or ridden belongs to its bearer, things touching
   by layout are separate, and parts are never graded here. Store the pieces corpus-wide
   if RIGHT is >= 80% (lower bound) on a source; MERGED vs SPLIT decides
-  whether `GAP` moves.
-* **Code ready** — partial: `pad objects --deal` dealt the 200 cards
-  (2026-10-04), served in the default `/label` deck after `fg`; the corpus pass and its column are not written. Parts are
-  entry 119.
-* **Time** — 200 cards of the owner's; then ~1h for the pass. CPU only: the
-  student mask is already a GPU pass's worth per image, so the pass either
-  re-runs it (~2.8h of card, § 14fg) or stores the mask instead of the bbox
-  next time `bg --mask` runs.
+  whether `GAP` moves. First 84 answers: 64 right (76%), 18 merged, 1 split,
+  1 mask. Two causes fixed 2026-10-04 (`objects.islands`): a GIF montage's
+  opaque frames were one piece (cut per cell, `bg.detect` per full cell),
+  and `GAP` bridged neighbours on alpha (now only a piece under `BRIDGE` =
+  0.2 of its group's largest crosses it; on student masks the bridge broke
+  as many rights as it fixed, so it stays alpha-only). 6 of the 18 fixed by
+  eye, no right moved; `pad objects --recut` re-stamped the 31 cards whose
+  pieces moved (11 answered). Left: drawn overlap, a backdrop circle as
+  subject, screenshots, a gradient-backdrop GIF, a black-on-black GIF cell
+  that `detect` shreds (439259), and the student blobbing neighbours
+  (362911, 485372, 586020, 511323) - its gaps are noise, so that is a mask
+  fix, not an islands one. **Graded 2026-10-05: alpha 98/100 [0.930,
+  0.998] passes; student 78/100 [0.686, 0.857] needs 88.** No cheaper
+  route gets there (docs/measured/pixels-and-sheets.md § 14he): a stricter
+  student threshold moves 11 rights for at most 4 wrongs. SAM 3 on generic,
+  caption and zero-shot nouns keeps 29 of 78 rights and is empty on 6+ cards.
+  SAM 3 only parting the student's pieces reaches 81/100 [0.719, 0.882] at
+  13-17 days of card. Next: a seam channel on `bg.student`
+  (`probes/objects_student.py`), trained on `objects.compose` layouts of
+  alpha sprites whose labels are exact, with half of each batch ToonOut real
+  masks so the subject channel holds. Yardsticks: held-out composites
+  matched, against bg.student's **158/500** today; f:fg rights at IoU >= 0.9
+  not below bg.student's 200/216; then the re-cut student cards that move,
+  re-asked on the deck (only those, paired; nothing tuned on the deck), to
+  >= 88/100. **Owner's call before the run:** is a framed card or panel
+  backdrop? The composites say yes.
+* **Code ready** — partial: the deck, `--recut`, `objects.compose` /
+  `seams` / `cut` / `match` and the training script (CPU smoke and a
+  200-step card run pass every path, 2026-10-05:
+  `./gpu-job.sh obj-student .venv/bin/python probes/objects_student.py`).
+  The corpus pass and its column are not written. Parts are entry 119.
+* **Time** — ~45 min of card to train (0.13 s/step x 20k), about 15 cards
+  to re-ask; the alpha source's pass is CPU, ~1h. The student
+  source's pass re-runs the model (~4.5h of card for 2.6M at `bg --mask`'s
+  162 img/s wall, § 14fg), in place of `bg --mask` next time.

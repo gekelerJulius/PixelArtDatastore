@@ -13,29 +13,243 @@ hand - are not islands, so they are not here; this is what the deck at
 import numpy as np
 
 # native px: a sword held a pixel off the hand, a floating eye.
-# ponytail: one gap at every size, a size-relative one if 128px+ art merges across
 GAP = 2
+# ...but on an alpha mask only a *small* piece crosses it. Two pieces each at
+# least BRIDGE of the largest in their gap-group are two objects: GAP alone
+# merged frames 1px apart and a mech's parts, and a smaller GAP is no answer -
+# gap=1 moved 10 of the owner's 64 rights, gap=0 17. A model's mask has seams
+# where the drawing has none, so there GAP still merges: on the student's it
+# fixed 4 merges and broke 4 rights (a figure cut at the waist, words into
+# letters, a crystal from its tree) on 84 graded cards (2026-10-04)
+BRIDGE = 0.2
 SPECK = 4       # pieces under this many pixels are dust
+FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a sprite
 CARD = "obj:card"
 
 
-def pieces(fg, gap=GAP, speck=SPECK):
-    """Label image of `fg`'s objects: 0 is background, 1 the largest."""
+def pieces(fg, gap=GAP, speck=SPECK, bridge=BRIDGE):
+    """Label image of `fg`'s objects: 0 is background, 1 the largest.
+    `bridge=None` merges every piece within `gap`, for a mask that is not exact."""
     from scipy import ndimage
-    near = ndimage.binary_dilation(fg, iterations=gap) if gap else fg
-    lab, n = ndimage.label(near, structure=np.ones((3, 3)))
-    lab = np.where(fg, lab, 0)
+    eight = np.ones((3, 3))
+    group, _ = ndimage.label(ndimage.binary_dilation(fg, iterations=gap) if gap else fg, eight)
+    if bridge is None:
+        lab, n = group * fg, group.max()
+    else:
+        lab, n = ndimage.label(fg, eight)
+    g = np.zeros(n + 1, np.int64)
+    g[lab.ravel()] = group.ravel()
+    g[0] = 0
     size = np.bincount(lab.ravel(), minlength=n + 1)
     size[0] = 0
-    keep = np.flatnonzero(size >= speck)
-    remap = np.zeros(n + 1, np.int32)
+    top = np.zeros(group.max() + 1, np.int64)
+    np.maximum.at(top, g, size)
+    anchor = size >= (bridge or 0) * top[g]   # one piece per group when None
+    anchor[0] = False
+    if n and not anchor[1:].all():
+        # a small piece joins the anchor nearest it; one whose nearest anchor
+        # is across a wider gap (another group) stays its own piece
+        held = np.where(anchor[lab], lab, 0)
+        iy, ix = ndimage.distance_transform_edt(held == 0, return_indices=True)[1]
+        near = held[iy, ix]
+        lab = np.where(anchor[lab] | (g[near] != g[lab]), lab, near) * fg
+    return _renumber(lab, speck)
+
+
+def _renumber(lab, speck=SPECK):
+    """Pieces under `speck` px dropped, the rest numbered largest first."""
+    size = np.bincount(lab.ravel())
+    size[0] = 0
+    keep = np.flatnonzero(size >= max(1, speck))
+    remap = np.zeros(len(size), np.int32)
     remap[keep[np.argsort(-size[keep])]] = np.arange(1, len(keep) + 1)
     return remap[lab]
+
+
+def seams(inst):
+    """Where one instance touches another: what `cut` keeps two objects
+    apart along. The subject mask cannot draw it - the student's merges on
+    the deck are neighbours with no backdrop between them (TODO 118)."""
+    from scipy import ndimage
+    hi = ndimage.maximum_filter(inst, 3)
+    lo = ndimage.minimum_filter(np.where(inst > 0, inst, inst.max() + 1), 3)
+    return (inst > 0) & ((hi != inst) | (lo != inst))
+
+
+def cut(fg, seam, gap=GAP, speck=SPECK):
+    """`pieces` of a model's subject mask, glued over its noise gaps as
+    `bridge=None` does but never across a predicted `seam`. The seam is
+    widened by `gap`, so the glue cannot reach over it, and the pixels under
+    it go back to the nearest piece."""
+    from scipy import ndimage
+    wall = ndimage.binary_dilation(seam, np.ones((3, 3)), iterations=gap) if gap else seam
+    core = pieces(fg & ~wall, gap, 0, None)
+    if core.any() and (fg & (core == 0)).any():
+        iy, ix = ndimage.distance_transform_edt(core == 0, return_indices=True)[1]
+        core = np.where(fg, core[iy, ix], 0)
+    return _renumber(core, speck)
+
+
+def match(a, b, iou=0.5, minor=0.02):
+    """Whether two cuts part the subject the same way: the subjects agree
+    and every piece over `minor` of either pairs one-to-one at IoU >= `iou`.
+    `same` is pixel-exact, which two models' edges never are."""
+    fa, fb = a > 0, b > 0
+    if (fa & fb).sum() < 0.8 * max(1, (fa | fb).sum()):
+        return False
+    big = lambda l, f: [k for k in range(1, l.max() + 1) if (l == k).sum() >= minor * f.sum()]
+    pa, pb = big(a, fa), big(b, fb)
+    if len(pa) != len(pb):
+        return False
+    free = set(pb)
+    for k in pa:
+        m = a == k
+        ious = {j: (m & (b == j)).sum() / (m | (b == j)).sum() for j in free}
+        j = max(ious, key=ious.get, default=None)
+        if j is None or ious[j] < iou:
+            return False
+        free.discard(j)
+    return True
+
+
+def compose(sprites, rng, back=None, parts=None, panel=0.0):
+    """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
+    object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
+    the student-mask failures the deck found - neighbours touching, drawn
+    overlap, a framed card - with exact labels, because an alpha sprite's
+    own pieces are right on 98 of 100 cards (TODO 118). `back` is an RGB
+    scene to crop the backdrop from, else it is flat or a checker; `parts`
+    gives a sprite's own label image (a whole alpha file of several
+    objects); `panel` is the chance each sprite sits on a flat card, which
+    is backdrop. Integer scales and whole-pixel offsets only."""
+    from PIL import Image
+    n = len(sprites)
+    sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in
+               zip(sprites, rng.choice([1, 1, 1, 1, 1, 2], n))] if n > 1 else list(sprites)
+    parts = parts or [None] * n
+    parts = [(a[..., 3] > 0).astype(np.int32) if p is None else
+             np.repeat(np.repeat(p, a.shape[0] // p.shape[0], 0), a.shape[1] // p.shape[1], 1)
+             for a, p in zip(sprites, parts)]
+    hs, ws = np.array([a.shape[0] for a in sprites]), np.array([a.shape[1] for a in sprites])
+    # gap between neighbours: negative overlaps, 0-2 touches or nearly
+    gap = lambda: int(rng.choice([-6, -3, -1, 0, 0, 1, 1, 2, 4, 8]))
+    mode = "one" if n == 1 else rng.choice(["row", "grid", "pile"])
+    if mode == "one":
+        at = [(0, 0)]
+    elif mode == "row":
+        x, at = 0, []
+        for h, w in zip(hs, ws):
+            at.append((hs.max() - h, x))           # standing on one line
+            x = max(0, x + w + gap())
+    elif mode == "grid":
+        cols = int(np.ceil(np.sqrt(n)))
+        g = max(0, gap())
+        ch, cw = hs.max() + g, ws.max() + g
+        at = [((k // cols) * ch + (ch - g - h) // 2, (k % cols) * cw + (cw - g - w) // 2)
+              for k, (h, w) in enumerate(zip(hs, ws))]
+    else:
+        side = int(np.sqrt((hs * ws).sum()) * 1.2)
+        at = [(int(rng.integers(0, max(1, side - h + 1))), int(rng.integers(0, max(1, side - w + 1))))
+              for h, w in zip(hs, ws)]
+    m = int(rng.choice([0, 1, 2, 4, 8, 16]))
+    H = max(y + h for (y, _), h in zip(at, hs)) + 2 * m
+    W = max(x + w for (_, x), w in zip(at, ws)) + 2 * m
+    if back is not None:
+        reps = (-(-H // back.shape[0]), -(-W // back.shape[1]), 1)
+        b = np.tile(back, reps)
+        y0, x0 = int(rng.integers(0, b.shape[0] - H + 1)), int(rng.integers(0, b.shape[1] - W + 1))
+        rgb = b[y0:y0 + H, x0:x0 + W, :3].astype(np.float32)
+    else:
+        c1, c2 = rng.integers(0, 256, (2, 3))
+        rgb = np.broadcast_to(c1, (H, W, 3)).astype(np.float32)
+        if rng.random() < 0.25:
+            p = int(rng.choice([4, 8, 16]))
+            yy, xx = np.mgrid[:H, :W]
+            rgb = np.where((((yy // p) + (xx // p)) % 2 == 1)[..., None], c2, rgb).astype(np.float32)
+    inst = np.zeros((H, W), np.int32)
+    for (y, x), a in zip(at, sprites):
+        if rng.random() < panel:
+            # a card behind the sprite, border and all: backdrop, so every
+            # card goes down before any sprite does
+            pad, (h, w) = int(rng.integers(1, 5)), a.shape[:2]
+            ys, xs = slice(max(0, y + m - pad), y + m + h + pad), slice(max(0, x + m - pad), x + m + w + pad)
+            rgb[ys, xs] = rng.integers(0, 256, 3)
+            rgb[ys, xs][[0, -1]] = rgb[ys, xs][:, [0, -1]] = rng.integers(0, 256, 3)
+    for (y, x), a, p in zip(at, sprites, parts):
+        y, x = y + m, x + m
+        h, w = a.shape[:2]
+        al = a[..., 3:4] / 255.0
+        rgb[y:y + h, x:x + w] = a[..., :3] * al + rgb[y:y + h, x:x + w] * (1 - al)
+        inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), inst[y:y + h, x:x + w])
+    return Image.fromarray(rgb.round().astype(np.uint8)), _renumber(inst)
+
+
+def cells(shape, grid):
+    """(rows, cols) slices of a GIF montage's frames (`image_side.meta.grid`
+    with `cells`, which `clean.montage` tiles from 0,0), else the whole image.
+    A `groups.record_grid` sheet stores no offset, and its gutters already
+    part its frames."""
+    h, w = shape
+    if not grid or "cells" not in grid:
+        return [(slice(0, h), slice(0, w))]
+    return [(slice(r * grid["ch"], (r + 1) * grid["ch"]), slice(c * grid["cw"], (c + 1) * grid["cw"]))
+            for r in range(grid["rows"]) for c in range(grid["cols"])]
+
+
+def islands(a, fg, exact, lossy=False, grid=None):
+    """`pieces` of the subject mask `fg` of RGBA `a`, never across a montage
+    cell. A GIF's frames keep their own opaque backdrop, so its montage is
+    "alpha" only through its empty cells and each frame was one piece; a
+    cell that is all subject gets its backdrop from `bg.detect`. Not the
+    student mask's: the flat backdrop swapped in for it everywhere moved ~15
+    of 64 rights, a white cake leaking into a white backdrop (2026-10-04).
+    `exact` says `fg` is the file's alpha, whose gaps `BRIDGE` may trust."""
+    from . import bg
+    lab = np.zeros(fg.shape, np.int32)
+    for ys, xs in cells(fg.shape, grid):
+        f, ok = fg[ys, xs], exact
+        if not f.size:
+            continue
+        if f.mean() > FULL:
+            kind, _, back = bg.detect(a[ys, xs], lossy)
+            if kind in ("flat", "checker"):
+                f, ok = ~back, False
+        p = pieces(f, bridge=BRIDGE if ok else None)
+        lab[ys, xs] = np.where(p > 0, p + lab.max(), 0)
+    return lab
 
 
 def _dir():
     from .db import STORE
     return STORE / "obj"
+
+
+def same(a, b):
+    """Whether two label images cut the same pieces, whatever their numbers:
+    a montage numbers per cell, so a recut can renumber without moving any."""
+    if a.shape != b.shape:
+        return False
+    pairs = np.unique(np.stack([a.ravel(), b.ravel()]).astype(np.int64), axis=1)
+    return len(pairs[0]) == len(np.unique(pairs[0])) == len(np.unique(pairs[1]))
+
+
+def _cut(source, path, lossy, grid, model):
+    """(pieces, subject mask) of one card. `model` is a one-slot list, so the
+    student loads on the first card that needs it."""
+    from . import bg
+    a = bg.open_rgba(path)
+    if source == "alpha":
+        fg = a[..., 3] > 0
+    else:
+        model[:] = model or [bg.student()]
+        fg = bg.subject(model[0], path, a.shape[:2], 512) >= 128
+    return islands(a, fg, source == "alpha", bool(lossy), grid), fg
+
+
+def _save(id_, lab, source, fg):
+    from PIL import Image
+    Image.fromarray(np.minimum(lab, 65535).astype(np.uint16)).save(_dir() / f"{id_}.png")
+    return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
 def deal(db, per=100, seed=0):
@@ -44,34 +258,25 @@ def deal(db, per=100, seed=0):
     the student's mask is a model pass, so the card's is computed now. Uniform
     within a source, so each source's right share is a rate, not a stratum."""
     import json
-    from PIL import Image
     from . import bg, pg
     from .db import utcnow
-    out = _dir()
-    out.mkdir(exist_ok=True)
-    model, cards = None, []
+    _dir().mkdir(exist_ok=True)
+    model, cards = [], []
     for source in ("alpha", "student"):
         rows = db.execute(
-            "SELECT i.id, i.clean_path FROM image_facts f JOIN images i ON i.id = f.image_id"
+            "SELECT i.id, i.clean_path, i.was_lossy, s.meta->'grid' FROM image_facts f"
+            " JOIN images i ON i.id = f.image_id LEFT JOIN image_side s ON s.image_id = i.id"
             " WHERE f.attr = ? AND f.source = ? AND i.state = 'live' AND i.clean_path IS NOT NULL"
             " AND hashint4(i.id::int # ?) % 1000 = 0 AND NOT EXISTS (SELECT 1 FROM image_facts c"
             "   WHERE c.image_id = i.id AND c.attr = ?) AND EXISTS (SELECT 1 FROM image_facts m"
             "   WHERE m.image_id = i.id AND m.attr = 'medium:pixel' AND m.conf >= 0.5)"
             " LIMIT ?", (bg.SUBJECT, source, seed, CARD, per)).fetchall()
-        for k, (i, path) in enumerate(rows):
+        for k, (i, path, lossy, grid) in enumerate(rows):
             try:
-                a = bg.open_rgba(path)
+                lab, fg = _cut(source, path, lossy, grid, model)
             except Exception:
                 continue
-            if source == "alpha":
-                fg = a[..., 3] > 0
-            else:
-                model = model or bg.student()
-                fg = bg.subject(model, path, a.shape[:2], 512) >= 128
-            lab = pieces(fg)
-            Image.fromarray(np.minimum(lab, 65535).astype(np.uint16)).save(out / f"{i}.png")
-            cards.append((i, {"source": source, "n": int(lab.max()),
-                              "frac": round(float(fg.mean()), 3)}))
+            cards.append((i, _save(i, lab, source, fg)))
             if k % 25 == 24:
                 print(f"  {source}: {k + 1}/{len(rows)}", flush=True)
     now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
@@ -79,6 +284,38 @@ def deal(db, per=100, seed=0):
                                       for k, (i, v) in zip(order, cards)]).rowcount
     db.commit()
     return n
+
+
+def recut(db):
+    """Cut every dealt card again with the current `islands`. A card whose
+    pieces moved is re-stamped, which puts it back in the deck - its answer
+    graded pieces that are gone - and one that did not keeps its answer.
+    Returns (cards, re-asked)."""
+    import json
+    from PIL import Image
+    from . import pg
+    from .db import utcnow
+    rows = db.execute(
+        "SELECT c.image_id, c.value, c.conf, i.clean_path, i.was_lossy, s.meta->'grid'"
+        " FROM image_facts c JOIN images i ON i.id = c.image_id"
+        " LEFT JOIN image_side s ON s.image_id = i.id WHERE c.attr = ? ORDER BY c.image_id",
+        (CARD,)).fetchall()
+    model, moved = [], []
+    for k, (i, v, conf, path, lossy, grid) in enumerate(rows):
+        v = json.loads(v) if isinstance(v, str) else v
+        f = _dir() / f"{i}.png"
+        if k % 25 == 24:
+            print(f"  {k + 1}/{len(rows)}, {len(moved)} moved", flush=True)
+        try:
+            lab, fg = _cut(v["source"], path, lossy, grid, model)
+        except Exception:
+            continue
+        if f.exists() and same(np.asarray(Image.open(f)), lab):
+            continue
+        moved.append((i, CARD, "probe:pieces", json.dumps(_save(i, lab, v["source"], fg)), conf, utcnow()))
+    db.executemany(pg.FACT, moved)
+    db.commit()
+    return len(rows), len(moved)
 
 
 def card_png(id_, path):

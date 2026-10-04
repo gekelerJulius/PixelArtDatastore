@@ -1231,11 +1231,18 @@ def add_objects(p):
     p.add_argument("--deal", type=int, default=100, metavar="PER",
                    help="deal PER pixel-art images of each mask source (alpha, student) to"
                         " /label?q=obj with their pieces (student: GPU, or PAD_DEVICE=cpu)")
+    p.add_argument("--recut", action="store_true",
+                   help="cut the dealt cards again with the current code; a card whose"
+                        " pieces moved goes back in the deck")
 
 
 def cmd_objects(db, args):
     """The object-pieces judging deck."""
     from . import objects
+    if args.recut:
+        n, moved = objects.recut(db)
+        print(f"{n:,} cards recut, {moved:,} moved and back in /label?q=obj")
+        return
     print(f"{objects.deal(db, args.deal):,} cards dealt to /label?q=obj")
 
 

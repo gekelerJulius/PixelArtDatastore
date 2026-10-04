@@ -133,12 +133,13 @@ _loaded = {}
 
 def prepare(path):
     """Nearest-neighbour upscale, so a 24x24 sprite stays crisp squares.
+    `path` may be an image already in memory (`objects.compose`'s).
 
     None for a file that will not decode: like the embed stage, one bad file
     must lose only itself, not the chunk and every stage below this one.
     """
     try:
-        im = Image.open(path)
+        im = path.copy() if isinstance(path, Image.Image) else Image.open(path)
         # Ceiling first, before convert() ever allocates: every caller reads
         # COALESCE(clean_path, path), so a file the clean stage could not
         # restore arrives here as the scraped original - and those go up to

@@ -1,0 +1,71 @@
+import numpy as np
+
+from pad import objects
+
+
+def test_bridge_parts_neighbours_but_keeps_what_is_held():
+    fg = np.zeros((20, 40), bool)
+    fg[2:18, 2:12] = True     # a figure
+    fg[2:18, 13:23] = True    # its neighbour, a pixel away
+    fg[8:10, 24:26] = True    # what it holds, a pixel off its hand
+    lab = objects.pieces(fg)
+    assert lab.max() == 2
+    assert lab[9, 24] == lab[9, 20] != lab[9, 5]
+    # a model's mask is not trusted that far: GAP merges all three
+    assert objects.pieces(fg, bridge=None).max() == 1
+
+
+def test_montage_cells_part_opaque_frames():
+    # two 8x8 GIF frames side by side, each an opaque backdrop with a sprite
+    a = np.zeros((8, 16, 4), np.uint8)
+    a[..., :3], a[..., 3] = 200, 255
+    a[2:6, 5:8, :3] = 30
+    a[2:6, 8:11, :3] = 30          # touches the next frame's sprite
+    lab = objects.islands(a, a[..., 3] > 0, True, grid={"rows": 1, "cols": 2, "cw": 8, "ch": 8, "cells": 2})
+    assert lab.max() == 2
+    assert (lab > 0).sum() == 24
+
+
+def test_same_ignores_numbering():
+    a = np.array([[0, 1, 1, 2]])
+    assert objects.same(a, np.array([[0, 2, 2, 1]]))
+    assert not objects.same(a, np.array([[0, 1, 1, 1]]))
+    assert not objects.same(a, np.array([[1, 1, 1, 2]]))
+
+
+def test_cut_keeps_a_seam_and_glues_a_noise_gap():
+    inst = np.zeros((20, 30), np.int32)
+    inst[3:17, 2:14], inst[3:17, 14:26] = 1, 2      # two figures touching
+    fg = inst > 0
+    seam = objects.seams(inst)
+    assert seam[5, 13] and seam[5, 14] and not seam[5, 5]
+    lab = objects.cut(fg, seam)
+    assert lab.max() == 2 and (lab > 0).sum() == fg.sum()
+    assert lab[5, 3] != lab[5, 25]
+    # a 1px crack the mask has and the drawing does not: glued, no seam there
+    fg[10, 2:14] = False
+    assert objects.cut(fg, np.zeros_like(fg)).max() == 1
+
+
+def test_match_forgives_edges_not_merges():
+    a = np.zeros((10, 20), np.int32)
+    a[2:8, 2:9], a[2:8, 11:18] = 1, 2
+    b = a.copy()
+    b[2, 2:9] = 0                                  # an edge moved
+    assert objects.match(a, b)
+    assert not objects.match(a, (a > 0).astype(np.int32))
+
+
+def test_compose_labels_every_sprite_exactly():
+    rng = np.random.default_rng(0)
+    s = np.zeros((8, 6, 4), np.uint8)
+    s[1:7, 1:5] = 255     # white; seed 0 draws no white backdrop
+    for _ in range(20):
+        im, inst = objects.compose([s, s, s], rng, panel=0.5)
+        assert np.asarray(im).shape[:2] == inst.shape
+        assert 1 <= inst.max() <= 3     # a pile may bury one under the others
+        # every labelled pixel is sprite and every sprite pixel is labelled
+        white = (np.asarray(im) == 255).all(-1)
+        assert white[inst > 0].all()
+        # ...and only a sprite buried to under SPECK px goes unlabelled, as dust
+        assert (white & (inst == 0)).sum() < 3 * objects.SPECK
