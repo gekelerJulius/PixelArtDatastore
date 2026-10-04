@@ -33,6 +33,12 @@ Paired bootstrap over families (members of one family share a rep).
     .venv/bin/python probes/recolour_caption.py sources         # CPU
     .venv/bin/python probes/recolour_caption.py remerge         # qwen3-vl, the card
     .venv/bin/python probes/recolour_caption.py close [strict]
+
+§ 14hc / § 14hd: the stripper's text against an LLM target, then a parse
+(`phrase` reads `variants.uncoloured` as it is now; `improve` pins § 14hc's
+cut to b62acf2):
+    .venv/bin/python -m probes.recolour_caption target           # qwen3-vl, the card
+    .venv/bin/python -m probes.recolour_caption phrase|improve   # CPU
 """
 import json
 import re
@@ -681,7 +687,236 @@ def phrase():
             print(f"  {a + ' - ' + b:40s} {ci(hit[a] - hit[b])}")
 
 
+# § 14hd: the colour vocabulary the leak count reads. § 14hc counted leaks
+# with the stripper's own 27 words, so its "0 left" could not be anything else.
+HUES = ("aqua", "aquamarine", "auburn", "azure", "blond", "blonde", "burgundy",
+        "cerulean", "chartreuse", "crimson", "fuchsia", "indigo", "khaki", "lilac",
+        "mauve", "ochre", "scarlet", "sepia", "turquoise", "vermilion")
+AMBIGUOUS = ("amber", "bronze", "copper", "coral", "emerald", "ivory", "jade", "lime",
+             "mint", "rose", "ruby", "rust", "sapphire")
+# the residue the § 14hc reading named, which ARTEFACT does not see
+RESIDUE = re.compile(
+    r"\b(?:is|are|was|were)\s*(?:[,.;]|and\b|$)|\b(?:rendered|colou?red|painted|tinted)\s*[.;]"
+    r"|\b(?:accented|dominated|highlighted)\s+by\s*[,.;]", re.I)
+
+
+def _v1():
+    """`variants.uncoloured` as § 14hc scored it (b62acf2), for the paired arm."""
+    import subprocess
+    src = subprocess.check_output(["git", "show", "b62acf2:pad/variants.py"], text=True)
+    ns = {"re": re}
+    exec(src[src.index("COLOUR_WORDS = frozenset"):src.index("def family_text")], ns)
+    return ns["uncoloured"]
+
+
+CARRIER = {"tone", "tones", "hue", "hues", "shade", "shades", "color", "colors", "colour",
+           "colours", "coloring", "colouring", "palette", "scheme", "accent", "accents",
+           "highlight", "highlights"}
+PARTICIPLE = {"rendered", "colored", "coloured", "painted", "tinted", "shaded", "dyed"}
+TIDY = [(re.compile(p, re.I), r) for p, r in (
+    (r"\b(?:and|or|with|of|in|featuring)\s+(?=(?:and|or)\b|[,.;])", ""),
+    (r"\s+([,.;])", r"\1"), (r",\s*(?=[,.;])", ""),
+    (r"\b(?:a|an)\s+(?=(?:and|or|with)\b|[,.;])", ""), (r"^\s*[,.;]\s*", ""))]
+
+
+def spacy_strip(text, _nlp=[]):
+    """The parse-based challenger: drop a colour, then whatever in the tree
+    existed only to carry it - an emptied carrier noun ("accents"), its
+    preposition, a copula left with no predicate, a colouring participle."""
+    if not _nlp:
+        import spacy
+        _nlp.append(spacy.load("en_core_web_sm"))
+    doc = _nlp[0](text)
+    V = variants.COLOUR_WORDS
+    shade = set(re.findall(r"[a-z]+", variants._SHADE))
+    col = lambda t: (t.lower_ in V or t.lower_.endswith("s") and t.lower_[:-1] in V
+                     or t.lower_.endswith("ish") and t.lower_[:-3] in V)
+    drop = set()
+    for t in doc:
+        if col(t):
+            drop.add(t.i)
+            drop.update(c.i for c in t.children if c.lower_ in shade or c.dep_ == "advmod")
+            j = t.i - 1
+            while j >= 0 and (doc[j].lower_ in shade or doc[j].text == "-"):
+                drop.add(j)
+                j -= 1
+            if t.i + 2 < len(doc) and doc[t.i + 1].text == "-" and doc[t.i + 2].lower_.endswith("ed"):
+                drop.update({t.i + 1, t.i + 2})     # blue-haired, red-colored
+    for _ in range(2):  # "red and gold", "red, white, and blue"
+        for t in doc:
+            if t.dep_ in ("cc", "punct") and t.i - 1 in drop and t.i + 1 < len(doc) and (
+                    t.i + 1 in drop or doc[t.i + 1].dep_ == "cc" and t.i + 2 in drop):
+                drop.add(t.i)
+    gone = lambda t: t.i in drop
+    for _ in range(3):
+        for t in doc:
+            if gone(t):
+                continue
+            kids = list(t.children)
+            # a carrier noun whose colour is gone goes too, keeping a conjunct -
+            # not an object or subject, or its verb is left with nothing
+            if t.lower_ in CARRIER and t.dep_ not in ("dobj", "nsubj", "nsubjpass") and any(gone(d) for d in t.subtree if d is not t):
+                keep = {d.i for c in kids if c.dep_ == "conj" for d in c.subtree}
+                drop.update(d.i for d in t.subtree if d.i not in keep)
+                drop.update(c.i for c in kids if c.dep_ == "cc")
+            # a preposition with its object gone
+            elif t.dep_ == "prep" and any(c.dep_ == "pobj" for c in kids) and all(
+                    gone(c) for c in kids if c.dep_ == "pobj"):
+                conj = [d for c in kids if c.dep_ == "pobj" for d in c.children
+                        if d.dep_ == "conj" and not gone(d)]
+                if conj:   # "with red accents and boots" -> "with boots"
+                    drop.update(d.i for c in kids if c.dep_ == "pobj" for d in c.children
+                                if d.dep_ == "cc")
+                else:
+                    drop.update(d.i for d in t.subtree)
+                    if t.i > 0 and doc[t.i - 1].text == ",":
+                        drop.add(t.i - 1)
+            # a copula whose predicate is gone
+            elif t.lemma_ == "be" and any(c.dep_ in ("acomp", "attr") for c in kids) and all(
+                    gone(c) for c in kids if c.dep_ in ("acomp", "attr")):
+                drop.add(t.i)
+                drop.update(c.i for c in kids if c.dep_ in ("advmod", "cc"))
+                if t.dep_ == "conj" and t.i > 0 and doc[t.i - 1].dep_ == "cc":
+                    drop.add(t.i - 1)
+            # a participle that only said how it was coloured
+            elif t.lower_ in PARTICIPLE and t.dep_ in ("acl", "amod", "advcl", "conj") and any(
+                    gone(c) for c in kids) and all(gone(c) or c.dep_ == "punct" for c in kids):
+                drop.add(t.i)
+                if t.i > 0 and doc[t.i - 1].text == ",":
+                    drop.add(t.i - 1)
+    out = []
+    for t in doc:
+        if gone(t):
+            continue
+        w = t.text
+        if out and not out[-1][-1].isspace() and t.i > 0 and gone(doc[t.i - 1]) and not t.is_punct:
+            out[-1] += " "    # "view, rendered in red against" lost its space
+        if t.lower_ in ("a", "an") and t.i + 1 in drop:  # the article agrees with what follows now
+            nxt = next((d for d in doc[t.i + 1:] if not gone(d)), None)
+            if nxt is not None:
+                vowel = re.match(r"[aeio]|u(?!ni|s[aeu])", nxt.lower_)
+                w = w[0] + ("n" if vowel else "")
+        out.append(w + t.whitespace_)
+    text = "".join(out)
+    for p, r in TIDY:
+        text = p.sub(r, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _cola(texts):
+    """Mean P(acceptable) over a text's sentences under a CoLA classifier: a
+    second fluency judge that is neither GPT-2 nor our own regex."""
+    from transformers import pipeline
+    clf = pipeline("text-classification", model="textattack/roberta-base-CoLA",
+                   device="cpu", top_k=None)
+    sents = [[s for s in re.split(r"(?<=[.!?])\s+", t) if s] or [t] for t in texts]
+    flat = [s for ss in sents for s in ss]
+    p = [next(x["score"] for x in o if x["label"] == "LABEL_1")
+         for o in clf(flat, batch_size=32, truncation=True)]
+    out, k = [], 0
+    for ss in sents:
+        out.append(np.mean(p[k:k + len(ss)]))
+        k += len(ss)
+    return np.array(out)
+
+
+HELDOUT = Path(__file__).with_name("recolour_caption_heldout.json")
+
+
+def heldout(n=1000):
+    """Rep merges of variant families outside § 14hb's sample: the residue
+    rules were written while reading that sample, so they are judged here."""
+    if HELDOUT.exists():
+        return json.load(open(HELDOUT))
+    seen = {r["rep"] for r in json.load(open(OUT))}
+    d = padb.connect()
+    d.execute("SELECT setseed(0.17)")
+    got = [t for i, t in d.execute(
+        "SELECT g.rep, c.text FROM groups g JOIN captions c ON c.image_id = g.rep"
+        " AND c.model = 'merged' WHERE g.kind = 'variant' ORDER BY g.rep").fetchall()
+           if i not in seen]
+    got = [got[i] for i in np.random.default_rng(SEED).choice(len(got), n, replace=False)]
+    json.dump(got, open(HELDOUT, "w"), indent=1)
+    return got
+
+
+def improve():
+    """§ 14hd: the regex with the residue rules (current `variants.uncoloured`)
+    and a spaCy parse, against § 14hc's cut - text judged on a held-out
+    sample, content on § 14hb's ruler."""
+    from pad import embed
+    v1 = _v1()
+    word = lambda t: re.sub(r"\s+", " ", variants._COLOUR.sub("", t)).strip()
+    arms = {"word": word, "v1": v1, "v2": variants.uncoloured, "spacy": spacy_strip}
+    rng = np.random.default_rng(SEED)
+    boot = lambda x: np.percentile([x[rng.integers(len(x), size=len(x))].mean()
+                                    for _ in range(5000)], [2.5, 97.5])
+    hue = re.compile(r"\b(?:" + "|".join(HUES) + r")\b", re.I)
+    amb = re.compile(r"\b(?:" + "|".join(AMBIGUOUS) + r")\b", re.I)
+    rows = json.load(open(OUT))
+    fam = {r["rep"]: r for r in rows}
+    sets = {"heldout": {"orig": heldout()},
+            "14hb": {"orig": [r["rep_caption"] for r in fam.values()]}}
+    sets["14hb"]["llm"] = [r["llm_uncoloured"] for r in fam.values()]
+    sets["14hb"]["v2(llm)"] = [variants.uncoloured(r["llm_uncoloured"]) for r in fam.values()]
+    for name, S in sets.items():
+        for a, f in arms.items():
+            S[a] = [f(t) for t in S["orig"]]
+        n = len(S["orig"])
+        print(f"\n{name}: {n} rep merges")
+        nll = {a: _nll(T) for a, T in S.items()}
+        cola = {a: _cola(T) for a, T in S.items()}
+        # a word the cut took that names no colour and carries none: what
+        # over-deletion costs ("accents on its head and shoulders" -> nothing)
+        from collections import Counter
+        free = set(variants.COLOUR_WORDS) | set(HUES) | set(re.findall(r"[a-z]+", variants._SHADE)) \
+            | set(re.findall(r"[a-z]+", variants._NOUNS)) | CARRIER | PARTICIPLE | {
+            "a", "an", "the", "and", "or", "with", "in", "of", "by", "is", "are", "using",
+            "featuring", "color", "colour", "colors", "colored", "dominated", "accented"}
+        bag = lambda t: Counter(w for w in re.findall(r"[a-z]+", t.lower())
+                                if w not in free and w.rstrip("s") not in free
+                                and not (w.endswith("ish") and w[:-3] in free))
+        for a, T in S.items():
+            flag = lambda rx: sum(bool(rx.search(t)) for t in T)
+            lost = np.mean([sum((bag(o) - bag(t)).values()) for o, t in zip(S["orig"], T)])
+            print(f"  {a:8s} ARTEFACT {flag(ARTEFACT) / n:.3f}  RESIDUE {flag(RESIDUE) / n:.3f}"
+                  f"  basic colour {np.mean([bool(variants._COLOUR.search(t)) for t in T]):.3f}"
+                  f"  hue {flag(hue) / n:.3f}  ambiguous {flag(amb) / n:.3f}"
+                  f"  words {np.mean([len(t.split()) for t in T]):.1f}  content lost {lost:.2f}"
+                  f"  GPT-2 {nll[a].mean():.3f}  CoLA {cola[a].mean():.3f}")
+        for a, b in (("v1", "word"), ("v2", "v1"), ("spacy", "v1"), ("spacy", "v2")):
+            x, y = nll[a] - nll[b], cola[a] - cola[b]
+            lo, hi = util.ci(sum(p != q for p, q in zip(S[a], S[b])), n)
+            print(f"  {a} - {b}: GPT-2 {x.mean():+.3f} {boot(x).round(3)}"
+                  f"  CoLA {y.mean():+.4f} {boot(y).round(4)}"
+                  f"  texts differ {np.mean([p != q for p, q in zip(S[a], S[b])]):.3f} [{lo:.3f}, {hi:.3f}]")
+        if name == "heldout":
+            diff = [(o, x, p, q) for o, x, p, q in zip(S["orig"], S["v1"], S["v2"], S["spacy"])
+                    if p != q or p != x]
+            for o, x, p, q in diff[25:50]:   # [:25] were read while writing v2's last rules
+                print(f"\n  ORIG  {o}\n  V1    {x}\n  V2    {p}\n  SPACY {q}")
+
+    own = lambda r: ", ".join(t for t in [x for x in _tags(r["member_wd-tagger"])
+                                          if x not in set(_tags(r["rep_wd-tagger"]))]
+                              if not colour_words(t) and "colo" not in t.lower())
+    rows, G, GR, ci = _ruler(padb.connect(), rows)
+    for tower in ("siglip2", "pixel_nouns"):
+        hit = {}
+        for a, f in arms.items():
+            texts = [(own(r) + ". " if own(r) else "") + f(r["rep_caption"]) for r in rows]
+            T = embed.query_text(texts, tower)
+            hit[a] = (np.einsum("nkd,nd->nk", G, T).argmax(1) == 0).astype(float)
+        hit["A"] = (np.einsum("nkd,nd->nk", G, embed.query_text(
+            [strip(r["member_caption"]) for r in rows], tower)).argmax(1) == 0).astype(float)
+        print(f"\n{tower} text tower, R@1 of the member (3s: own diff tags + rep merge)")
+        for a in hit:
+            print(f"  {a:8s} {ci(hit[a])}")
+        for a, b in (("v2", "v1"), ("spacy", "v1"), ("spacy", "v2"), ("v2", "A")):
+            print(f"  {a + ' - ' + b:14s} {ci(hit[a] - hit[b])}")
+
+
 if __name__ == "__main__":
     {"prep": prep, "rewrite": rewrite, "score": score, "colourfree": colourfree,
      "content": content, "sources": sources, "remerge": remerge,
-     "close": close, "target": target, "phrase": phrase}[sys.argv[1]](*sys.argv[2:3] and [True])
+     "close": close, "target": target, "phrase": phrase,
+     "improve": improve}[sys.argv[1]](*sys.argv[2:3] and [True])

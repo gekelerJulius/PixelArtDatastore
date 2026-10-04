@@ -386,12 +386,20 @@ def test_a_colour_goes_with_the_phrase_built_around_it():
     assert u("A slime in shades of green and light blue, on a floor.") == "A slime, on a floor."
     assert u("A blue-haired girl in a light pink dress.") == "A girl in a dress."
     assert u("A unicorn on a dark background.") == "A unicorn on a dark background."
-    assert u("A sword rendered in red and gold tones.") == "A sword rendered."
+    assert u("A sword rendered in red and gold tones.") == "A sword."
     assert u("A garden with a vibrant color palette dominated by reds, greens, and whites.") \
         == "A garden."
+    # § 14hd's residue: a predicate, a scheme, hints, a quote, a palette with no colour
+    assert u("Its body is green with purple accents, featuring horns.") \
+        == "Its body, featuring horns."
+    assert u("Squares in a gray and white color scheme with hints of orange, and a head.") \
+        == "Squares, and a head."
+    assert u("A rocket with 'RED ROCKET' in yellow text.") == "A rocket with 'RED ROCKET' in text."
+    assert u("A flat style using a limited palette.") == "A flat style using a limited palette."
+    assert u("A girl with blonde hair.") == "A girl with hair."
 
 
-def test_the_colour_vocabulary_is_the_one_14hb_scored():
+def test_the_colour_vocabulary_is_the_one_14hd_scored():
     from probes import recolour_caption as probe
     probe.colour_words("")
-    assert variants.COLOUR_WORDS == probe.COLOUR_WORDS
+    assert variants.COLOUR_WORDS == probe.COLOUR_WORDS | set(probe.HUES)

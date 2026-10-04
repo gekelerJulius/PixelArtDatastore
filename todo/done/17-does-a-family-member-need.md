@@ -74,4 +74,6 @@ Not wired into a trainer. `finetune.content_rows` reads only an image's own
 captions, and adding 166k members' text to a run is a decision for that run,
 not for this entry. Stripping left gaps such as "armor with and tones" in 42%
 of rep merges. § 14hc cuts a colour with its phrase instead: 3% broken, and
-content within -0.010 [-0.032, +0.012] of the scored filter.
+content within -0.010 [-0.032, +0.012] of the scored filter. § 14hd adds
+20 hue words (a "blonde" was left in 10.8% of held-out merges) and the
+predicate/participle residue; a spaCy parse was no better and lost more words.

@@ -231,7 +231,12 @@ COLOUR_WORDS = frozenset((
     "beige", "black", "blue", "brown", "cream", "cyan", "gold", "golden", "gray",
     "green", "grey", "lavender", "magenta", "maroon", "navy", "olive", "orange",
     "peach", "pink", "purple", "red", "silver", "tan", "teal", "violet", "white",
-    "yellow"))
+    "yellow",
+    # hue names the 27 basic terms miss, and nothing else: "rose", "lime",
+    # "amber", "bronze" are as often a flower, a fruit or a metal
+    "aqua", "aquamarine", "auburn", "azure", "blond", "blonde", "burgundy",
+    "cerulean", "chartreuse", "crimson", "fuchsia", "indigo", "khaki", "lilac",
+    "mauve", "ochre", "scarlet", "sepia", "turquoise", "vermilion"))
 _COLOUR = re.compile(r"\b(" + "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
                      + r")\b", re.I)
 
@@ -241,18 +246,20 @@ _COLOUR = re.compile(r"\b(" + "|".join(sorted(COLOUR_WORDS, key=len, reverse=Tru
 # 500 rep merges. A shade modifier goes with its colour ("light blue"), and
 # alone it stays, as the scored filter keeps it. On § 14hb's sample: broken
 # text 42% -> 3%, content -0.010 [-0.032, +0.012] against the word filter; an
-# LLM rewrite kept a colour in 27% and was no better on content (§ 14hc).
+# LLM rewrite kept a colour in 27% and was no better on content (§ 14hc). A
+# spaCy parse was no better again and cut 6x the content words (§ 14hd).
 _C = "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
-_SHADE = r"(?:light|dark|pale|bright|deep|muted|vivid|soft|warm|cool|pastel|neon|dull|rich|metallic|dusty|faded|reddish|bluish|greenish|yellowish|pinkish|purplish|brownish|grayish|greyish)"
+_SHADE = r"(?:light|dark|pale|bright|deep|muted|vivid|soft|warm|cool|pastel|neon|dull|rich|metallic|dusty|faded|lighter|darker|deeper|brighter|reddish|bluish|greenish|yellowish|pinkish|purplish|brownish|grayish|greyish)"
 _ONE = rf"(?:{_SHADE}[\s-]+)*(?:{_C})(?:s|ish)?(?:-(?:colou?red|toned|tinted|hued))?"
 _LIST = rf"{_ONE}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+and\s+|\s+or\s+|\s*-\s*and\s*-\s*|\s*/\s*|-){_ONE})*"
-_NOUNS = r"(?:tones?|hues?|shades?|colou?rs?|colou?ring|palette|colou?r\s+scheme|scheme|accents?|highlights?)"
+# longest first: "color" alone would leave "scheme" behind
+_NOUNS = r"(?:colou?r\s+schemes?|colou?ring|colou?rs?|tones?|hues?|shades?|palettes?|schemes?|accents?|highlights?|hints?|touch(?:es)?|splash(?:es)?|flecks?|specks?)"
 _PHRASES = [(re.compile(p, re.I), r) for p, r in (
     # "in shades of red and blue", "with accents of gold"
     (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:various\s+|different\s+|several\s+)?{_NOUNS}"
-     rf"\s+of\s+{_LIST}(?:\s+{_NOUNS})?\b", ""),
+     rf"\s+of\s+{_LIST}(?:\s+{_NOUNS})?\b", " \0"),
     # "in red and gold tones", "with a blue palette"
-    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:a\s+|an\s+)?{_LIST}\s+{_NOUNS}\b", ""),
+    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:a\s+|an\s+)?{_LIST}\s+{_NOUNS}\b", " \0"),
     # "a blue-haired girl": the compound goes whole
     (rf"\b{_LIST}-[a-z]+ed\b", "\0"),
     (rf"\b{_LIST}\b", "\0"),
@@ -260,23 +267,42 @@ _PHRASES = [(re.compile(p, re.I), r) for p, r in (
     # there, so "a unicorn" elsewhere is left as the captioner wrote it
     (r"\b([Aa])n?\s+\0\s*(?=[aeio]|u(?!ni|s[aeu]))", r"\1n "),
     (r"\b([Aa])n\s+\0\s*(?![aeiou])", r"\1 "),
-    (r"\0", ""),
-    # a colour phrase the cut emptied, or one that never named a colour:
-    # "with tones", "and a color scheme", "using a palette of to create"
-    (r"\s*,?\s*\b(?:with|in|using|featuring|and)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?"
+    # a colour that was the whole predicate takes its copula with it: "the
+    # body is blue, with fins" -> "the body, with fins", not "the body is, with"
+    (r"\s*\b(?:and\s+)?(?:is|are|was|were)\s+(?:(?:mostly|mainly|primarily|predominantly"
+     r"|entirely|all|also|both|largely)\s+)?\0(?:\s*\0)*(?=\s*(?:[,.;:]|and\b|with\b|$))", ""),
+    # and a participle that only said how it was coloured: "foliage rendered
+    # in green." - after a copula it stays, or the sentence loses its verb
+    (r"(?<!\bis)(?<!\bare)\s*,?\s+(?:rendered|colou?red|painted|tinted|shaded|dyed)\s*(?:(?:in|with)\s+)?\0", "\0"),
+    # a colour phrase the cut emptied: "with tones", "and a color scheme",
+    # "using a palette of to create" - only where a colour was cut, so "using
+    # a limited palette" says what it said (§ 14hd)
+    (r"\s*,?\s*\b(?:with|in|using|featuring|and)\s+(?=[^,.;]*\0)(?:a\s+|an\s+)?(?:(?:[\w-]+|\0)\s*){0,3}?"
      r"(?:colou?r\s+)?(?:palette|scheme|gradient|tones|hues|shades)"
-     r"(?:\s+(?:of|dominated by)(?:\s+(?:tones|hues|shades|colou?rs))?)?(?=\s*[,.;]|\s+(?:against|on|to|that)\b)", ""),
+     r"(?:\s+(?:of|dominated by)(?:\s+(?:tones|hues|shades|colou?rs))?)?(?:\s*\0)*"
+     r"(?=\s*[,.;]|\s+(?:against|on|to|that)\b)", ""),
+    (r"\0", ""),
     # what the cut leaves dangling: "with and", "of ,", "and ."
     (r"\b(?:and|or|with|of|in|featuring)\s+(?=(?:and|or)\b|[,.;])", ""),
+    (r"\s+(?:accented|highlighted|dominated|tinted)\s+by(?=\s*[,.;])", ""),
     (r"\s+([,.;])", r"\1"),
     (r",\s*(?=[,.;])", ""),
     (r"\b(?:a|an)\s+(?=(?:and|or|with)\b|[,.;])", ""),
 )]
 
 
+# quoted text is what the image reads, and a recolour does not change it:
+# 'RED ROCKET' had become ' ROCKET' (§ 14hd)
+_QUOTED = re.compile(r"(?<!\w)['\"\u2018\u201c][^'\"\u2019\u201d\n]{1,80}?['\"\u2019\u201d](?!\w)")
+
+
 def uncoloured(text):
+    quoted = [m.group(0) for m in _QUOTED.finditer(text)]
+    k = iter(range(len(quoted)))
+    text = _QUOTED.sub(lambda m: f"\x01{next(k)}\x01", text)
     for p, r in _PHRASES:
         text = p.sub(r, text)
+    text = re.sub("\x01(\\d+)\x01", lambda m: quoted[int(m.group(1))], text)
     return re.sub(r"\s+", " ", text).strip()
 
 
