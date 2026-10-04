@@ -10,3 +10,12 @@
 * **Time** — blocked on entry 14's labels, nothing else. Not the fix: telling
   captioners to drop colour (fixed-weight models, colour-defined subjects, and
   a leak is worse than a gap).
+
+**2026-10-04 - answered without entry 14 (§ 14gx).** Yes, and it need not be a
+merge. A recolour cannot inherit its rep's caption (the rep's reads as the
+other image 87% of the time), but the rep's caption with its colour words
+rewritten off the exact colour map picks the member 0.595 of the time against
+0.814 for a merge of its own, at a text call (241/min) instead of a vision
+one (62/min). **Left**: the owner's call on booking it as a stage - 8,769
+members have a merged rep today (36 min of card), 166,253 once every rep is
+merged (11.5h) - and whether a better colour vocabulary is worth a round first.

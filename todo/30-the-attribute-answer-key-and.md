@@ -44,3 +44,8 @@ one attribute, with these targets:
 
 The draw is stratified, not uniform. That suits the heads; a corpus prior
 would need its own uniform deck.
+
+**2026-10-04 - low priority (owner).** Kept, but its cards come after the
+more important decks. Human answers today: dither 1,066 / 1,934, edges 568 /
+1,956, outline 220 / 1,501, viewpoint 321 / 2,439; `edges` in
+`reddit:PixelArt` holds 256 of the ~400 that step (1) wants.

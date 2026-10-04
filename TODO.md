@@ -101,10 +101,9 @@ booked pass):
 * [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read wait for build step 1, ~2h
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour, once build step 1 needs a set; `tier` answers the query until then
 * [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
-* [30. The attribute answer key, and the instruments to score against it](todo/30-the-attribute-answer-key-and.md) — a person; no card
-* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — ~100 more `/pairs` verdicts, then a minute of card
+* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card
 * [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — part 1 closed: no original waits behind a suspect in any stage, the gate holds all 732,216 out of the captioners (§ 14gt); left: part 2, a person's threshold and groups in `/pairs`, a day
-* [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
+* [30. The attribute answer key, and the instruments to score against it (low priority)](todo/30-the-attribute-answer-key-and.md) — the owner's cards, behind the more important decks; ~4,500 to the targets
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
 * [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — ~half a day, then ~31h of CPU at 5M live
@@ -118,7 +117,7 @@ booked pass):
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
 * [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — § 14ex cut its premise; hours of card, behind 78
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
-* [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — blocked on entry 14's labels, nothing else
+* [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — yes, by a text rewrite of the rep's caption off the exact colour map: pick-rate 0.134 -> 0.595, 68% of the way to its own merge (§ 14gx); left: the owner's call on the stage, 36 min of card today
 
 ---
 
@@ -154,6 +153,7 @@ booked pass):
 | 1 | Fine-tune the embedder on our own pairs | § 4–4c, § 14ax, § 14ba, § 14bc, § 14bi — text half saturated; image half became 36 and 37 |
 | 8 | Cut `attrs` rows by tier | § 12b, § 14ai — dead: the merge earns its call on exactly those rows |
 | 9 | Report the caption server's abort upstream | § 14s — fixed upstream a day after our build |
+| 14 | The ruler: ~1,000 verdicts a captioner | § 14gx — closed: 2 and 4 closed without it, and 17 was answered by a measurement instead |
 | 18 | wd-tagger was fed RGB | § 14d, § 14e, § 14i, § 14j — re-tagged; right colours, same subjects |
 | 19 | Read the card while `attrs` runs | § 14g — 9.2x, and the entry's own fix was the wrong one |
 | 20 | Conditional llama-swap unload | § 14aa — 3.54s a chunk, 1.50%, deployed |

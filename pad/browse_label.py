@@ -77,12 +77,6 @@ QUEUE = (
     # four because 101's gate and 108's calibration are bound by its image
     # count: every arm's CI there is wider than the effects left to measure.
     ("content", None, None, "is this noun in the image? the content tagger's truth"),
-    # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
-    # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
-    ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
-    ("attrs:outline", "outline", 1501, "exact agreement .689 -> .716 over 4x its labels"),
-    ("attrs:edges", "edges", 1956, "exact agreement .620 -> .658 over 4x its labels"),
-    ("attrs:dither", "dither", 1934, "exact agreement .753 -> .791 over 4x its labels"),
     # flat, so no deck (§ 14ez): +.0000-.0005 per 100 cards. Kept at 0 rather
     # than deleted so the dashboard says why, and a re-read curve that climbs
     # again is one number.
@@ -90,6 +84,16 @@ QUEUE = (
     ("suspects", "reject", 0, "flat: AUC .982 -> .986 over 4x"),
     ("prefhi", "pref", 0, "flat: weighted macro F1 .535 -> .565 over 4x"),
     ("random", None, None, "the medium question on a uniform draw; never empty"),
+    # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
+    # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
+    # Behind `random`, so served only when asked for by name: entry 30 is low
+    # priority (owner, 2026-10-04) and in front they held entry 76's 200
+    # `:random` cards behind ~7,800 of theirs. Move them back above `random`
+    # once 76 has its cards.
+    ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
+    ("attrs:outline", "outline", 1501, "exact agreement .689 -> .716 over 4x its labels"),
+    ("attrs:edges", "edges", 1956, "exact agreement .620 -> .658 over 4x its labels"),
+    ("attrs:dither", "dither", 1934, "exact agreement .753 -> .791 over 4x its labels"),
 )
 DECK = tuple(d for d, *_ in QUEUE)
 # The chip decks: the card each draws from, and the prefix its verdicts carry.

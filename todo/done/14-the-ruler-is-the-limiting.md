@@ -11,3 +11,7 @@
   captioner's interval still costs in cards.
 * **Time** — ~800 verdicts on the best-placed captioner and ~1,200 on the
   worst, per captioner, or 1,200 more `gt-opus` subjects. No card.
+
+**Closed 2026-10-04.** Entries 2 and 4 closed without it, and entry 17, the
+last that waited on it, was answered by a measurement instead of ~1,000 cards
+per captioner (§ 14gx). The /label tally still prints each captioner's interval.
