@@ -53,7 +53,7 @@ def main():
     print("\n== the filter bar, on every page ==")
     from pad import browse_util as u
     t("srcs_list()", lambda: len(u.srcs_list()))
-    t("scoring()", lambda: len(u.scoring()))
+    t("scoring() cold, as after a restart", lambda: len(u.scoring()))
 
     print("\n== the dashboards (first hit; lru_cached after) ==")
     from pad import browse_dash as d
@@ -63,9 +63,15 @@ def main():
     t("timeline()", lambda: len(d.timeline()))
     t("pending_counts()", lambda: len(d.pending_counts()))
     t("palette_top()", lambda: len(d.palette_top()))
-    d.sample()                                     # per-process cache, as in the server
+    d.scoring()                         # cold in the filter bar above: per process
     t("dash() warm: the whole of /", lambda: len(d.dash({})))
     t("labels_view() warm", lambda: len(d.labels_view({})))
+
+    print("\n== /label (cold first, as after a restart) ==")
+    from pad import browse_label as lab
+    t("label_items(deck) cold", lambda: len(lab.label_items(12, set(), "deck")))
+    t("label_items(deck) warm", lambda: len(lab.label_items(12, set(), "deck")))
+    t("label_stats(deck)", lambda: len(lab.label_stats("", "", "deck")))
 
     print("\n== other pages ==")
     last = q("SELECT max(image_id) FROM emb_image")[0]

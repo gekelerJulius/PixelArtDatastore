@@ -124,6 +124,15 @@ class Conn:
     def __exit__(self, *e):
         self.close()
 
+    # A list parameter (`= ANY(?)`) leaves the psycopg connection in a
+    # reference cycle, so a dropped one lived until the cyclic GC ran - idle in
+    # transaction all the while. One `/label` poll held a snapshot for 10+
+    # minutes and revision 0011's CREATE INDEX CONCURRENTLY waited on it. This
+    # wrapper is outside the cycle, so it dies on the refcount; a client-side
+    # cursor keeps its rows after the close.
+    def __del__(self):
+        self.pg.close()
+
 
 def connect(url=None, **_):
     """One connection to the store. `url` overrides PAD_PG, as `path` did."""

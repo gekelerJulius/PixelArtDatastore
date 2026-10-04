@@ -3,7 +3,6 @@
 The corpus as numbers rather than as a grid of sprites. `browse.py` is the
 server and the module docstring.
 """
-from functools import lru_cache
 import json
 import urllib.parse
 
@@ -13,8 +12,8 @@ from . import db as dbmod
 from . import pg
 from . import outliers as out
 
-from .browse_util import (_sample, complete_ids, corpus_ref, e, q, scoring, shell,
-                          thumb, touch)
+from .browse_util import (SCORE_SAMPLE, _sample, complete_ids, corpus_ref, e, q,
+                          scoring, shell, thumb, touch)
 
 from .status import BACKUP_STALE, last_backup
 from .browse_views import REJECT_KIND
@@ -128,18 +127,6 @@ def hist(values, bins=28, log=False):
     return [fmt(m) for m in mids], n.tolist()
 
 
-@lru_cache(maxsize=1)
-def sample():
-    """The outlier score matrix over every SAMPLEth image — the distributions.
-
-    out.scores() again rather than a second set of SQL: it already knows how
-    each axis is derived. The 5% is by page (`TABLESAMPLE`): `id % SAMPLE`
-    read every row to keep a twentieth, 13s cold at 7.9M (entry 85).
-    """
-    db = dbmod.connect()
-    return out.scores(db, mat=out.matrix(db, "i.state = 'live'", sample=100 / SAMPLE))
-
-
 def totals():
     """The headline numbers, all off materialized views.
 
@@ -190,11 +177,11 @@ def clear_caches():
     `reject_kinds` and `palette_top` all come off a materialized view or a
     partial index, and `pending_counts` is fifteen near-empty index lookups
     where it was eleven seconds of anti-joins (§ 7). What stays is the numpy:
-    `scoring`, `corpus_ref` and `sample` are numpy over a sample of the corpus,
+    `scoring` and `corpus_ref` are numpy over a sample of the corpus,
     not queries.
     """
     touch()
-    for f in (scoring, corpus_ref, _sample, sample, complete_ids, cut_queue):
+    for f in (scoring, corpus_ref, _sample, complete_ids, cut_queue):
         f.cache_clear()
     thumb.cache_clear()
     cut_png.cache_clear()
@@ -261,15 +248,21 @@ def label_rows():
                      " ORDER BY n DESC LIMIT 40"),
         "models": q("SELECT model, n, len, mn, mx FROM dash_captions ORDER BY n DESC"),
         # by page, for the reason TABLESAMPLE gives above: `image_id % 7` was
-        # a scan of every caption to draw one histogram
-        "lens": [r[0] for r in q(f"SELECT length(text) FROM captions {TABLESAMPLE}")],
+        # a scan of every caption to draw one histogram. At SCORE_SAMPLE's 1 in
+        # 200, not SAMPLE's 1 in 20: 350k lengths were 2.9s of a 3s page, and
+        # 35k draw the same 24 bars.
+        "lens": [r[0] for r in q("SELECT length(text) FROM captions"
+                                 f" TABLESAMPLE SYSTEM ({SCORE_SAMPLE})")],
     }
 
 
 def dash(args):
     t = totals()
     img = max(t["img"], 1)
-    ids, score, z, names, raw = sample()
+    # `/outliers`' own sample, not a second one: its 1 in 200 is ~40k rows,
+    # and all `/` draws from it is a histogram and a median per axis. Its own
+    # 1 in 20 was 10s on the first hit after every restart (entry 85).
+    ids, score, z, names, raw, _, _ = scoring()
     # per column and guarded, as in scoring(): an axis nothing has been measured
     # on yet (cap_iso before any captions) is all-NaN and warns otherwise.
     med = {n: (np.nanmedian(raw[:, i])
@@ -374,7 +367,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 <h3>what the files look like</h3>
 <div class="cards">
 {chart("canvas size (px², log)", bars(*hist(raw[:, names.index("area")], 26, True), PAL[1]),
-       "sampled 1 in " + str(SAMPLE))}
+       f"sampled 1 in {100 / SCORE_SAMPLE:.0f}")}
 {chart("colours per image (log)",
        bars(*hist(raw[:, names.index("n_colors")], 26, True), PAL[2]),
        "after cleaning, where cleaning ran")}
@@ -395,7 +388,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 </div></div></div>
 
 <h3>distributions</h3>
-<p class="hint">Each histogram is the whole corpus sampled 1 in {SAMPLE}, clipped to its
+<p class="hint">Each histogram is the live corpus sampled 1 in {100 / SCORE_SAMPLE:.0f}, clipped to its
 1st-99th percentile. These are the axes <a href="/outliers">outlier review</a> scores
 against, so a long tail here is where the odd images live.</p>
 <div class="cards">{stat_charts}</div>
@@ -434,7 +427,8 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 <div class="card"><h4>captioners</h4><div class="scroll"><table class="tbl">
 <tr><th>model</th><th>captions</th><th>coverage</th><th>avg chars</th><th>range</th></tr>
 {modeltab}</table></div></div>
-{chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]), "sampled 1 in 7")}
+{chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]),
+       f"sampled 1 in {100 / SCORE_SAMPLE:.0f}")}
 {chart("perspective", donut([str(r[0]) for r in persp], [r[1] for r in persp]))
  if persp else '<div class="card"><h4>perspective</h4><p class="note">none yet</p></div>'}
 {chart("styles", bars([str(r[0]) for r in styles][:14], [r[1] for r in styles][:14],

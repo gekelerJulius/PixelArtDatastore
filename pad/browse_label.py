@@ -1400,8 +1400,11 @@ def label_stats(focus=None, until="", mode="subject"):
             "queue": ([{"deck": d, "have": h, "target": t, "why": w}
                        for d, _, h, t, w in queue_need()] if mode == "deck" else []),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
+                # the length bound is idx_facts_human's predicate: without it
+                # this is a scan of 71M rows (0.97s against 19ms)
                 "SELECT attr, value, count(*) FROM image_facts"
-                " WHERE source = 'human' GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
+                " WHERE source = 'human' AND length(value) <= 200"
+                " GROUP BY 1, 2 ORDER BY 1, 3 DESC")],
             # `left` is entry 14's "am I done yet", the same question /pairs
             # answers for its proved relations: at a fixed accuracy a Wald half-
             # width falls as 1/sqrt(n), so reaching CI_TARGET costs

@@ -227,4 +227,4 @@ booked pass):
 | 113 | Content tags for nouns outside the 2,000 | § 14gm — precision@50 0.848 [0.800, 0.890], +0.122 over `pixel`; a top-k query through 111's search, not a stored tag |
 | 94 | SigLIP2 squashes a non-square sprite; NaFlex retired untested | § 14gp — killed: pad -0.0032 [-0.0136, +0.0071], NaFlex aligned -0.0039 [-0.0168, +0.0084] top-1 on 1,549 non-square family images; NaFlex's square-asset win is one set of three |
 | 102 | Do the captioners and SigLIP2 fail on the same images? | § 14gq — yes: `merged` x noun head OR 4.5 [3.9, 5.3], a caption-blind reading 1.6 of a 2.3 ceiling; qwen3-vl the complementary witness (0.69), no small-sprite concentration |
-| 85 | The dashboard is 3.8s a load | § 14gs — `/` 6.1-6.4s (the corpus grew) -> 0.68s warm on three more hourly views; `pending_counts` stays live; the cold first hit is ~10s of `sample()` numpy |
+| 85 | The dashboard is 3.8s a load | § 14gs — `/` 6.1-6.4s (the corpus grew) -> 0.38s warm, ~2s cold; `/labels` 0.4s; `/label` first fetch 0.4s and tally 0.6s; `pending_counts` stays live |

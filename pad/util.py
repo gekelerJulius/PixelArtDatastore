@@ -152,6 +152,12 @@ def ci(k, n, conf=0.95):
     """
     if not n:
         return None, None
-    from scipy.stats import binomtest
-    r = binomtest(int(k), int(n)).proportion_ci(confidence_level=conf)
-    return float(r.low), float(r.high)
+    # the beta quantiles binomtest's `proportion_ci` is built on, called
+    # directly: binomtest also computes a p-value nobody reads, 2.5ms a call
+    # against 0.05ms, and /label's tally asks for ~800 of these every five
+    # answers (1.2s, § 14gs). Identical to binomtest's to the last digit.
+    from scipy.stats import beta
+    k, n, a = int(k), int(n), (1 - conf) / 2
+    lo = beta.ppf(a, k, n - k + 1) if k else 0.0
+    hi = beta.ppf(1 - a, k + 1, n - k) if k < n else 1.0
+    return float(lo), float(hi)

@@ -501,6 +501,19 @@ INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [
     "CREATE INDEX IF NOT EXISTS idx_dupe_rank ON dupe_edges (origin, cos)",
     "CREATE INDEX IF NOT EXISTS idx_member_group ON membership (group_id)",
     "CREATE INDEX IF NOT EXISTS idx_side_meta ON image_side USING gin (meta)",
+    # /label's tally polls these every five answers: 5.5k answered media and
+    # 124k human facts were each a parallel scan of a 16M / 71M-row table,
+    # 1.5s and 0.7s a poll (entry 85's follow-up, § 14gs)
+    "CREATE INDEX IF NOT EXISTS idx_human_medium ON images (human_medium, id)"
+    " WHERE human_medium IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_facts_human ON image_facts (attr, value)"
+    " WHERE source = 'human' AND length(value) <= 200",
+    # ...and every /label sub-deck reads its cards by attr alone, whose values
+    # are JSON up to 8k - outside idx_facts_attr's length bound, so each deck
+    # was a 71M-row scan, ~1s, and the first fetch after a restart walked six
+    # of them. text_pattern_ops for `LIKE 'reask:%'` under en_US collation.
+    "CREATE INDEX IF NOT EXISTS idx_facts_attr_only ON image_facts"
+    " (attr text_pattern_ops)",
 ] + TRIGRAM
 
 

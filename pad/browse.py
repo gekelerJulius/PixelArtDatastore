@@ -275,10 +275,13 @@ def serve(port=8800, host="127.0.0.1"):
     # A focused attrs draw is 150s (edges) to 270s (viewpoint) cold, and the
     # default deck reaches four of them in a row; filled here, the first card
     # of each run is a cache hit instead of a stalled page. Every sub-deck, in
-    # deck order: the dealt-out ones ahead of the live one are ~1s each, and
-    # the first fetch pays all of them.
+    # deck order: the dealt-out ones ahead of the live one were ~1s each before
+    # idx_facts_attr_only, and the first fetch pays all of them.
     import threading
     threading.Thread(target=lambda: [queue_ids(m, f or None) for d in DECK
                                      for m, _, f in [d.partition(":")]],
                      daemon=True).start()
+    # `/`'s and `/outliers`' sample, on its own thread so it is not queued
+    # behind the attrs draws: ~1.5s, which a first `/` otherwise waits on.
+    threading.Thread(target=scoring, daemon=True).start()
     ThreadingHTTPServer((host, port), H).serve_forever()
