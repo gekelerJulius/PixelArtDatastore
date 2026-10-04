@@ -236,8 +236,48 @@ _COLOUR = re.compile(r"\b(" + "|".join(sorted(COLOUR_WORDS, key=len, reverse=Tru
                      + r")\b", re.I)
 
 
+# A colour is cut out with the phrase built around it, not word by word:
+# deleting the word alone left "wearing a outfit with and accents" in 50 of
+# 500 rep merges. A shade modifier goes with its colour ("light blue"), and
+# alone it stays, as the scored filter keeps it. On § 14hb's sample: broken
+# text 42% -> 3%, content -0.010 [-0.032, +0.012] against the word filter; an
+# LLM rewrite kept a colour in 27% and was no better on content (§ 14hc).
+_C = "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
+_SHADE = r"(?:light|dark|pale|bright|deep|muted|vivid|soft|warm|cool|pastel|neon|dull|rich|metallic|dusty|faded|reddish|bluish|greenish|yellowish|pinkish|purplish|brownish|grayish|greyish)"
+_ONE = rf"(?:{_SHADE}[\s-]+)*(?:{_C})(?:s|ish)?(?:-(?:colou?red|toned|tinted|hued))?"
+_LIST = rf"{_ONE}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+and\s+|\s+or\s+|\s*-\s*and\s*-\s*|\s*/\s*|-){_ONE})*"
+_NOUNS = r"(?:tones?|hues?|shades?|colou?rs?|colou?ring|palette|colou?r\s+scheme|scheme|accents?|highlights?)"
+_PHRASES = [(re.compile(p, re.I), r) for p, r in (
+    # "in shades of red and blue", "with accents of gold"
+    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:various\s+|different\s+|several\s+)?{_NOUNS}"
+     rf"\s+of\s+{_LIST}(?:\s+{_NOUNS})?\b", ""),
+    # "in red and gold tones", "with a blue palette"
+    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:a\s+|an\s+)?{_LIST}\s+{_NOUNS}\b", ""),
+    # "a blue-haired girl": the compound goes whole
+    (rf"\b{_LIST}-[a-z]+ed\b", "\0"),
+    (rf"\b{_LIST}\b", "\0"),
+    # the article before a cut agrees with the word now after it - and only
+    # there, so "a unicorn" elsewhere is left as the captioner wrote it
+    (r"\b([Aa])n?\s+\0\s*(?=[aeio]|u(?!ni|s[aeu]))", r"\1n "),
+    (r"\b([Aa])n\s+\0\s*(?![aeiou])", r"\1 "),
+    (r"\0", ""),
+    # a colour phrase the cut emptied, or one that never named a colour:
+    # "with tones", "and a color scheme", "using a palette of to create"
+    (r"\s*,?\s*\b(?:with|in|using|featuring|and)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?"
+     r"(?:colou?r\s+)?(?:palette|scheme|gradient|tones|hues|shades)"
+     r"(?:\s+(?:of|dominated by)(?:\s+(?:tones|hues|shades|colou?rs))?)?(?=\s*[,.;]|\s+(?:against|on|to|that)\b)", ""),
+    # what the cut leaves dangling: "with and", "of ,", "and ."
+    (r"\b(?:and|or|with|of|in|featuring)\s+(?=(?:and|or)\b|[,.;])", ""),
+    (r"\s+([,.;])", r"\1"),
+    (r",\s*(?=[,.;])", ""),
+    (r"\b(?:a|an)\s+(?=(?:and|or|with)\b|[,.;])", ""),
+)]
+
+
 def uncoloured(text):
-    return re.sub(r"\s+", " ", _COLOUR.sub("", text)).strip()
+    for p, r in _PHRASES:
+        text = p.sub(r, text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def family_text(rep_merge, own_tags, rep_tags):

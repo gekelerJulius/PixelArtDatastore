@@ -72,5 +72,6 @@ browse` shows it as "family text".
 
 Not wired into a trainer. `finetune.content_rows` reads only an image's own
 captions, and adding 166k members' text to a run is a decision for that run,
-not for this entry. Stripping leaves gaps such as "armor with and tones".
-That is the text § 14hb scored, and it is left as it is.
+not for this entry. Stripping left gaps such as "armor with and tones" in 42%
+of rep merges. § 14hc cuts a colour with its phrase instead: 3% broken, and
+content within -0.010 [-0.032, +0.012] of the scored filter.

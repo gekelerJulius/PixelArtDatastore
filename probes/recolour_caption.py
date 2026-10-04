@@ -561,7 +561,127 @@ def content(strict=False):
         print(f"    {'rep merge - member merge':28s} {ci(mir['C filter (rep merge)'] - mir['A own merge'])}")
 
 
+UNCOLOUR = """Below is a caption written for a pixel-art image. Rewrite it with \
+every colour removed: no colour names, shades or colour-derived words, and no \
+phrase that only existed to carry a colour ("in shades of ...", "with ... \
+accents"). Change nothing else - keep every other detail, its order and the \
+wording - and keep it grammatical. Return only the caption.
+
+{caption}"""
+
+
+def target():
+    """Idea 3 as the target the cheap stripper is measured against: the rep's
+    merge rewritten colour-free by the LLM, one text call per family."""
+    rows = json.load(open(OUT))
+    reps = {r["rep"]: r["rep_caption"] for r in rows}
+    import time
+    t = time.time()
+    got = dict(zip(reps, util.tmap(
+        lambda c: attrs.ask(UNCOLOUR.format(caption=c), schema=None, max_tokens=400).strip(),
+        list(reps.values()), workers=attrs.PARALLEL)))
+    print(f"{len(got)} rep merges uncoloured by the LLM in {time.time() - t:.0f}s"
+          f" ({len(got) / (time.time() - t) * 60:.0f}/min)", flush=True)
+    for r in rows:
+        r["llm_uncoloured"] = got[r["rep"]]
+    json.dump(rows, open(OUT, "w"), indent=1)
+
+
+# the residue a cut leaves, as § 14hc counts it: a dangling function word, a
+# colour noun with nothing left to modify, an article that no longer agrees
+ARTEFACT = re.compile(
+    r"\b(?:with|and|of|in|a|an|or|the)\s*(?:and|or|,|\.|tones?|hues?|shades?|colou?rs?"
+    r"|palette|scheme|accents)\b|\ba\s+[aeio]\w|\ban\s+[^aeiou\s]\w|^\s*[,.]", re.I)
+
+
+def _nll(texts):
+    """Mean per-token negative log-likelihood under GPT-2 small: a fluency
+    reading that is not our own artefact regex."""
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained("openai-community/gpt2")
+    lm = AutoModelForCausalLM.from_pretrained("openai-community/gpt2").eval()
+    out = []
+    with torch.no_grad():
+        for t in texts:
+            ids = tok(t, return_tensors="pt").input_ids[:, :512]
+            out.append(lm(ids, labels=ids).loss.item())
+    return np.array(out)
+
+
+def phrase():
+    """§ 14hc: the phrase-level stripper (`variants.uncoloured`) against the
+    word filter § 14hb scored, with the LLM's colour-free rewrite as target."""
+    import sacrebleu
+    from pad import embed
+    rows = [r for r in json.load(open(OUT)) if r.get("llm_uncoloured")]
+    word = lambda t: re.sub(r"\s+", " ", variants._COLOUR.sub("", t)).strip()
+    own = lambda r: ", ".join(t for t in [x for x in _tags(r["member_wd-tagger"])
+                                          if x not in set(_tags(r["rep_wd-tagger"]))]
+                              if not colour_words(t) and "colo" not in t.lower())
+    pre = lambda r, c: (own(r) + ". " if own(r) else "") + c
+    C = {"word": [word(r["rep_caption"]) for r in rows],
+         "phrase": [variants.uncoloured(r["rep_caption"]) for r in rows],
+         "llm": [r["llm_uncoloured"] for r in rows]}
+    # text-level, per family (one rep caption each), against the LLM target
+    fam = {}
+    for r, w, p, l in zip(rows, C["word"], C["phrase"], C["llm"]):
+        fam[r["rep"]] = (w, p, l)
+    W, P, L = map(list, zip(*fam.values()))
+    print(f"{len(fam)} rep merges")
+    print(f"  colour words left   word {np.mean([bool(colour_words(t)) for t in W]):.3f}"
+          f"  phrase {np.mean([bool(colour_words(t)) for t in P]):.3f}"
+          f"  llm {np.mean([bool(colour_words(t)) for t in L]):.3f}")
+    for k, T in (("word", W), ("phrase", P), ("llm", L)):
+        n = sum(bool(ARTEFACT.search(t)) for t in T)
+        lo, hi = util.ci(n, len(T))
+        print(f"  artefacts {k:6s} {n}/{len(T)} [{lo:.3f}, {hi:.3f}]")
+    print(f"  identical to the LLM: word {np.mean([w == l for w, l in zip(W, L)]):.3f}"
+          f"  phrase {np.mean([p == l for p, l in zip(P, L)]):.3f}")
+    chr_w = np.array([sacrebleu.sentence_chrf(w, [l]).score for w, l in zip(W, L)])
+    chr_p = np.array([sacrebleu.sentence_chrf(p, [l]).score for p, l in zip(P, L)])
+    rng = np.random.default_rng(SEED)
+    boot = lambda x: np.percentile([x[rng.integers(len(x), size=len(x))].mean()
+                                    for _ in range(5000)], [2.5, 97.5])
+    d = chr_p - chr_w
+    print(f"  chrF to the LLM     word {chr_w.mean():.1f}  phrase {chr_p.mean():.1f}"
+          f"  phrase - word {d.mean():+.2f} {boot(d).round(2)}")
+    nll = {k: _nll(T) for k, T in (("word", W), ("phrase", P), ("llm", L))}
+    for k in nll:
+        print(f"  GPT-2 nll/token {k:6s} {nll[k].mean():.3f}")
+    for a, b in (("phrase", "word"), ("llm", "phrase")):
+        x = nll[a] - nll[b]
+        print(f"  nll {a} - {b} {x.mean():+.3f} {boot(x).round(3)}")
+    for tower in ("siglip2", "pixel_nouns"):
+        V = {k: embed.query_text(T, tower) for k, T in (("word", W), ("phrase", P), ("llm", L))}
+        cw, cp = (V["word"] * V["llm"]).sum(1), (V["phrase"] * V["llm"]).sum(1)
+        print(f"  {tower} cos to the LLM: word {cw.mean():.4f} phrase {cp.mean():.4f}"
+              f"  phrase - word {(cp - cw).mean():+.4f} {boot(cp - cw).round(4)}")
+
+    # the content ruler, as § 14hb: no strip() on top, each arm's text as built
+    rows, G, GR, ci = _ruler(padb.connect(), rows)
+    arms = {"A own merge": [strip(r["member_caption"]) for r in rows],
+            "C word": [word(r["rep_caption"]) for r in rows],
+            "C phrase": [variants.uncoloured(r["rep_caption"]) for r in rows],
+            "C llm": [strip(r["llm_uncoloured"]) for r in rows],
+            "3s word (§ 14hb)": [pre(r, word(r["rep_caption"])) for r in rows],
+            "3s phrase (built)": [pre(r, variants.uncoloured(r["rep_caption"])) for r in rows],
+            "3s llm": [pre(r, strip(r["llm_uncoloured"])) for r in rows]}
+    for tower in ("siglip2", "pixel_nouns"):
+        hit = {}
+        for a, texts in arms.items():
+            T = embed.query_text(texts, tower)
+            hit[a] = (np.einsum("nkd,nd->nk", G, T).argmax(1) == 0).astype(float)
+        print(f"\n{tower} text tower, R@1 of the member")
+        for a in hit:
+            print(f"  {a:22s} {ci(hit[a])}")
+        for a, b in (("C phrase", "C word"), ("C llm", "C phrase"),
+                     ("3s phrase (built)", "3s word (§ 14hb)"), ("3s llm", "3s phrase (built)"),
+                     ("3s phrase (built)", "A own merge")):
+            print(f"  {a + ' - ' + b:40s} {ci(hit[a] - hit[b])}")
+
+
 if __name__ == "__main__":
     {"prep": prep, "rewrite": rewrite, "score": score, "colourfree": colourfree,
      "content": content, "sources": sources, "remerge": remerge,
-     "close": close}[sys.argv[1]](*sys.argv[2:3] and [True])
+     "close": close, "target": target, "phrase": phrase}[sys.argv[1]](*sys.argv[2:3] and [True])

@@ -82,4 +82,5 @@ concatenation at read time, so nothing is written to the store and nothing
 new is called.
 
 Nothing deployed moves. Arm 3s is built as `variants.captions`, read-time
-only: on this sample it is the scored text word for word for 483 of 485 members.
+only: on this sample it was the scored text word for word for 483 of 485 members,
+until § 14hc replaced the word filter with a phrase cut (-0.010 [-0.032, +0.012]).

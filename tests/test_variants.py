@@ -379,6 +379,18 @@ def test_a_member_reads_its_own_tags_and_its_reps_merge_without_colour():
     assert variants.family_text("A blue knight.", None, None) == "A knight."
 
 
+def test_a_colour_goes_with_the_phrase_built_around_it():
+    u = variants.uncoloured
+    assert u("Wearing a blue outfit with red and gold accents and boots.") \
+        == "Wearing an outfit and boots."
+    assert u("A slime in shades of green and light blue, on a floor.") == "A slime, on a floor."
+    assert u("A blue-haired girl in a light pink dress.") == "A girl in a dress."
+    assert u("A unicorn on a dark background.") == "A unicorn on a dark background."
+    assert u("A sword rendered in red and gold tones.") == "A sword rendered."
+    assert u("A garden with a vibrant color palette dominated by reds, greens, and whites.") \
+        == "A garden."
+
+
 def test_the_colour_vocabulary_is_the_one_14hb_scored():
     from probes import recolour_caption as probe
     probe.colour_words("")

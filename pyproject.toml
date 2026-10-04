@@ -41,6 +41,7 @@ dependencies = [
     "en-core-web-sm",
     "nltk>=3.9", # probes: WordNet says which mined caption lemmas are nouns at all
     "matplotlib>=3.11.2",
+    "sacrebleu>=2.4", # probes: chrF of a stripped caption against an LLM's colour-free rewrite
 ]
 
 [project.scripts]
