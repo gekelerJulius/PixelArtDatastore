@@ -123,3 +123,36 @@ the object. It is dropped.
 The second run trains `near=5` seams and keeps the subject loss on the real
 half only. The f:fg loss came with composites in the subject loss: a pasted
 sprite's edge is not a drawn one.
+
+## The second seam run: the head cannot tell a seam from an outline (2026-10-05)
+
+`near=5` seams, with the subject loss on the real half only
+(`logs/pad-job-obj-student-near5.log`). It was stopped at step 4,900 of
+10,000 because the trend was flat.
+
+| step | composites, seams | composites, no seams | real median IoU | real >= 0.9 |
+|---|---|---|---|---|
+| bg.student | - | 180/500 | 0.941 | 60% |
+| 2,000 | 140 | 179 | 0.928 | 59% |
+| 4,000 | 136 | 190 | 0.924 | 58% |
+
+The mask held better than in the first run (0.924 against 0.923, 58%
+against 55%), but the seams made the cut *worse*. `--sweep` on the step
+4,000 weights (CPU) explains why:
+
+* **Seam pixels at P >= 0.5: precision 0.196, recall 0.748.** Four in five
+  predicted seam pixels lie inside one object.
+* Raising the threshold only climbs back toward the no-seam score. At 0.5,
+  0.7, 0.8, 0.9 and 0.95 the cut matches 136, 170, 176, 183 and 189 of 500;
+  the no-seam score is 190.
+* Given the true mask, the predicted seams match 212/500. Islands alone
+  match 312 on that same mask.
+
+So the head learned "a drawn edge" and not "where one object ends and
+another begins". That takes knowing what the objects are, which the 425
+ceiling assumed for free. Neither run's seam channel got past the mask's
+own islands. Raising the threshold to 0.95 throws away all of the seam's
+own signal and does no better. **The seam head on bg.student is retired.**
+The probe stays (`--ceiling` and `--sweep` are its yardsticks), and so do
+`objects.compose` and the 500-scene bank: they are the yardstick for any
+instance model that comes next.

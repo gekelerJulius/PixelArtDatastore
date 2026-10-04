@@ -39,6 +39,7 @@ from pad.db import STORE
 
 SMOKE = "--smoke" in sys.argv
 LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)   # decks only, on saved weights
+SWEEP = "--sweep" in sys.argv       # with --load: the seam threshold, and where the seams go wrong
 CEILING = "--ceiling" in sys.argv   # what a perfect head could score on the val composites, CPU, no training
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 STEPS = 0 if LOAD or CEILING else 4 if SMOKE else int(args[0]) if args else 20_000
@@ -252,6 +253,21 @@ def val_real(model):
         ious.append((t & p).sum() / (t | p).sum() if (t | p).any() else 1.0)
     return f"median IoU {np.median(ious):.3f}, >= 0.9 {np.mean(np.array(ious) >= 0.9):.0%}"
 
+
+if SWEEP:
+    hit, tp, fp, fn = {}, 0, 0, 0
+    for k in range(0, len(VAL), 32):
+        chunk = VAL[k:k + 32]
+        for (sub, seam), (_, inst) in zip(predict(stu, torch.stack([x for x, _ in chunk]),
+                                                  [i.shape for _, i in chunk]), chunk):
+            fg, truth = sub >= 0.5, objects.seams(inst, NEAR)
+            tp, fp, fn = tp + (truth & (seam >= 0.5)).sum(), fp + (~truth & (seam >= 0.5)).sum(), fn + (truth & (seam < 0.5)).sum()
+            for t in (0.5, 0.7, 0.8, 0.9, 0.95):
+                hit[t] = hit.get(t, 0) + objects.match(objects.cut(fg, seam >= t), inst)
+            hit["truth fg, seams 0.5"] = hit.get("truth fg, seams 0.5", 0) + objects.match(objects.cut(inst > 0, seam >= 0.5), inst)
+    print(f"seam px at 0.5: precision {tp / max(1, tp + fp):.3f}, recall {tp / max(1, tp + fn):.3f}", flush=True)
+    print({t: f"{v}/{len(VAL)}" for t, v in hit.items()}, flush=True)
+    sys.exit()
 
 print("bg.student:", val_composites(base), "| real:", val_real(base), flush=True)
 
