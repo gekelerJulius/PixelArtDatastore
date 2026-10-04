@@ -105,7 +105,7 @@ booked pass):
 * [30. The attribute answer key, and the instruments to score against it](todo/30-the-attribute-answer-key-and.md) — a person; no card
 * [5. `verify-tags`: the ensemble is 0.8038 and nothing reads it](todo/5-verify-tags-the-ensemble-is.md) — hours, but no consumer is asking for tag scores
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — ~100 more `/pairs` verdicts, then a minute of card
-* [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — an hour for 1, a day for 2; the counts predate the gates
+* [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — part 1 closed: no original waits behind a suspect in any stage, the gate holds all 732,216 out of the captioners (§ 14gt); left: part 2, a person's threshold and groups in `/pairs`, a day
 * [14. The ruler is the limiting instrument, not the models](todo/14-the-ruler-is-the-limiting.md) — ~800-1,200 verdicts a captioner; the entries it was to settle closed without it
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1-3 done: no held-out lift (§ 14fa), the outline detector ties the head (§ 14fb), 61 audit cards dealt (§ 14fc); left: kind held out, which § 14ey says is blind

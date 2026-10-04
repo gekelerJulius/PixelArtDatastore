@@ -23,3 +23,11 @@ like `_align`'s would amortise it; measure it standalone first (CLAUDE.md,
 What stays closed: `copy` and `recolour` are proved predicates (99/99 and 38/38
 hand cards, § 14by); `frame` against `different` cannot be handed to an
 embedding at any n (§ 14bk) and is entry 39's.
+
+**2026-10-04 - part 1 closed by measurement (§ 14gt).** No original waits
+behind a suspect in any stage: every CPU stage is at 0 and the measure/vec
+lanes take turns (§ 14dr), and the captioners' gate ends `AND NOT
+dupes.last()`, so of 732,216 live suspects only `align` pends any (607,008,
+behind its 5.18M originals). No scheduler change is built. **Left**: part 2,
+a person's threshold and N-way groups in `/pairs` - which is also what lifts
+a suspect out of the gate.
