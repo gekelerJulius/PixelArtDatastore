@@ -352,8 +352,7 @@ def pair_save(d):
     from . import dupes as dupmod
 
     if d.get("draw") == "groups":
-        if d["kind"] == "cut":
-            from . import dupes as dupmod
+        if d.get("kind") == "cut":
             with writer() as db:
                 dupmod.set_cut(db, float(d["cut"]))
             group_seeds.cache_clear()
@@ -864,8 +863,6 @@ def cuts_view(args):
         f'<a href="{u}" class="{"on" if k == mode else ""}">{n}</a>'
         for k, u, n in (("new", "/cuts", "is it a sheet?"),
                         ("regrid", "/cuts?q=regrid", "is it the right cut?")))
-    if draw == "groups":
-        return shell("pad pairs", "/pairs", group_body(queues, ask), args, cls="label")
     body = f"""<div class="filters">
   <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
   <span class="f"><span class="sub">{ask}</span></span>

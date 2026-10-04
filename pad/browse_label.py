@@ -849,8 +849,13 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             if it["id"] in again:
                 it["reask"] = "again"
     if mode == "again" and ids:
+        # the open re-ask only, by the queue's own test: an image dealt a
+        # medium re-ask and later eight noun ones stayed queued on the nouns
+        # but asked the answered medium question, forever (5 cards, 2026-10-04)
         task = dict(q("SELECT DISTINCT ON (image_id) image_id, substr(attr, 7)"
-                      " FROM image_facts WHERE attr LIKE 'reask:%%' AND image_id = ANY(?)"
+                      " FROM image_facts p WHERE attr LIKE 'reask:%%' AND image_id = ANY(?)"
+                      " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+                      "   AND a.task = substr(p.attr, 7) AND a.at >= p.at)"
                       " ORDER BY image_id, conf", (ids,)))
         items = [_strip(it, task[it["id"]], "again") for it in items if it["id"] in task]
         # entry 115's whole-card re-deal (probes/content_chips.py --reask): one
