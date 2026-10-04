@@ -102,7 +102,6 @@ booked pass):
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour, once build step 1 needs a set; `tier` answers the query until then
 * [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card
-* [16. Duplicates are tracked and worked last, never retired on a cutoff](todo/16-duplicates-are-tracked-and-worked.md) — part 1 closed: no original waits behind a suspect in any stage, the gate holds all 732,216 out of the captioners (§ 14gt); left: part 2, a person's threshold and groups in `/pairs`, a day
 * [30. The attribute answer key, and the instruments to score against it (low priority)](todo/30-the-attribute-answer-key-and.md) — the owner's cards, behind the more important decks; ~4,500 to the targets
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
@@ -228,3 +227,4 @@ booked pass):
 | 5 | `verify-tags`: the ensemble with the neighbour vote | § 14p, § 14z, § 14gv — 0.8038 on the negative control, but dominated on the chip deck by the noun head (-0.030 [-0.052, -0.006] even refit there); never had a consumer |
 | 110 | A text tower that scores any noun | § 14gf — zero-shot 0.804 on never-trained nouns, +0.258 over `pixel`; read by `pad search` (111) and, as a top-k query, the tag for any noun outside the 2,000 (113) |
 | 114 | Joint image+text tower training | § 14gw — killed: one alternating step (110's text LoRA on `pixel_content2`'s vectors) ties `pixel_nouns`, +0.001 [-0.011, +0.011] against a +0.02 bar; the towers co-adapt to the same deck level |
+| 16 | Duplicates worked last; a person's cut and groups | § 14gt, § 14gy — closed: no original waits behind a suspect; `/pairs?draw=groups` writes star verdicts and `frames` groups, and `settings.dupe_cut` is read live by `last()`; 653,257 live suspects after the rescore |

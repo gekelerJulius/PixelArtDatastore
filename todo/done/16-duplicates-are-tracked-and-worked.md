@@ -31,3 +31,14 @@ dupes.last()`, so of 732,216 live suspects only `align` pends any (607,008,
 behind its 5.18M originals). No scheduler change is built. **Left**: part 2,
 a person's threshold and N-way groups in `/pairs` - which is also what lifts
 a suspect out of the gate.
+
+**2026-10-04 - part 2 built, entry closed (§ 14gy).** The owner's design:
+a group card is a star (a seed and every suspect held against it, ≤24 shown),
+tapping marks the odd ones out, the untapped become `frame` verdicts unless
+the exact test proved a copy or recolour, and frames join a `frames` group
+with the seed as rep. They are released to get their own caption. The cut is
+`settings.dupe_cut`, set from the ladder on the same page and read live by
+`last()`. The rescore under it filled every NULL cosine: 653,257 live
+suspects, and since edges are stored only at ≥0.99 a cut can only release
+(0.995: 233,432). Left for a person, not code: cards on
+`/pairs?draw=groups` until the 0.995 row is thicker than 27/28, then a cut.

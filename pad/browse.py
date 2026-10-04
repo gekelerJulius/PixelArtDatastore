@@ -101,13 +101,17 @@ class H(BaseHTTPRequestHandler):
                 if parts[1] == "queue.json":
                     skip = set((args.get("skip") or [""])[0].split("~")) - {""}
                     draw, n = pair_draw(args), int((args.get("n") or ["8"])[0])
+                    if draw == "groups":
+                        return self._send(json.dumps(group_items(min(n, 2), skip)).encode(),
+                                          "application/json")
                     items = hand_items(n, skip) if draw == "hand" else pair_items(n, skip, draw)
                     for it in items:      # the urls, so the page never builds one
                         it["srca"] = pair_src(it, "a")
                         it["srcb"] = pair_src(it, "b")
                     return self._send(json.dumps(items).encode(), "application/json")
                 return self._send(json.dumps(
-                    hand_stats() if pair_draw(args) == "hand" else pair_stats()).encode(),
+                    {"hand": hand_stats, "groups": group_stats}.get(
+                        pair_draw(args), pair_stats)()).encode(),
                     "application/json")
             if parts[0] == "cuts" and len(parts) > 1:
                 mode = "regrid" if (args.get("q") or [""])[0] == "regrid" else "new"

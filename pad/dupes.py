@@ -20,6 +20,28 @@ VETO = 0.99
 # about this threshold has been.
 CUTS = (0.95, 0.97, 0.98, 0.985, 0.99, 0.995, 0.999)
 
+# The cut `last()` holds a suspect at, as SQL: a person's from /pairs when one
+# is set, else VETO. A subquery and not a value spliced in, because
+# `pipeline.GATE` is built once at import and a cut moved in the app has to
+# reach the running lanes without a restart. Uncorrelated, so Postgres runs it
+# once per statement as an InitPlan, not once per edge.
+CUT = f"coalesce((SELECT value FROM settings WHERE key = 'dupe_cut'), {VETO})"
+
+
+def cut(db):
+    """The cut in force."""
+    return db.execute(f"SELECT {CUT}").fetchone()[0]
+
+
+def set_cut(db, value):
+    """A person's cut from /pairs. Moves no row: an edge under it stops being
+    a suspect by SQL alone, and setting it back makes it one again."""
+    assert value in CUTS, value
+    db.execute("INSERT INTO settings (key, value, at) VALUES ('dupe_cut', ?, ?)"
+               " ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at",
+               (float(value), utcnow()))
+    db.commit()
+
 
 KINDS = ("copy", "recolour", "frame", "different")
 
@@ -423,7 +445,8 @@ def last(id_="i.id"):
     WHERE the same clause would leave those rows pending forever, which is the
     starvation rule.
 
-    Suspected is an edge that today's cosine has not cleared and that no person
+    Suspected is an edge that today's cosine has not cleared (`CUT`, which a
+    person sets in /pairs) and that no person
     has since called a frame or a different drawing. The cosine defers to
     itself only once it exists: an edge from the 2026-08-31 pass was decided on
     pixels the old cleaner had blanked (§ 14bz), so `rescore` is what lets one
@@ -440,7 +463,7 @@ def last(id_="i.id"):
     # the old edge keyed the suspect's path. Ordering on `b_id` would work the
     # *keepers* last, which is entry 16 backwards.
     return (f"EXISTS (SELECT 1 FROM dupe_edges e WHERE e.a_id = {id_}"
-            f" AND (e.cos IS NULL OR e.cos >= {VETO})"
+            f" AND (e.cos IS NULL OR e.cos >= {CUT})"
             " AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
             "      WHERE v.a_id = least(e.a_id, e.b_id)"
             "        AND v.b_id = greatest(e.a_id, e.b_id)"

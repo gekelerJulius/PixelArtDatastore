@@ -209,6 +209,124 @@ def _mix_pairs(db, items, skip):
     return out
 
 
+# Entry 16 part 2: one suspect *group* a card instead of one pair. A star -
+# an image and every live suspect still held against it - and not the
+# connected component, because the largest component is
+# 77,637 images chained one near-copy at a time, and no screen shows that.
+# No star reaches 100 (§ 14gy: 13 of 502,291 hold 25-99, 399,233 hold one);
+# GROUP_N of it shows, and the rest comes
+# back as the next card once these have answers.
+GROUP_N = 24
+
+
+@lru_cache(maxsize=1)
+def group_seeds():
+    """Every image something is still suspected of copying, in a fixed
+    permutation (the `/label` trick), so a session's sample is the corpus's."""
+    from . import dupes as dupmod
+    return [r[0] for r in q(
+        "SELECT DISTINCT e.b_id, (e.b_id * 2654435761) % 1000003 FROM dupe_edges e"
+        " JOIN images a ON a.id = e.a_id JOIN images b ON b.id = e.b_id"
+        " WHERE a.state = 'live' AND b.state = 'live'"
+        f"   AND (e.cos IS NULL OR e.cos >= {dupmod.CUT}) ORDER BY 2 LIMIT ?", (PAIR_N,))]
+
+
+def group_items(n=2, skip=()):
+    """The next `n` stars: a seed and its live, unjudged suspects, each member
+    with what the exact test proves about it against the seed."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    out = []
+    for seed in group_seeds():
+        if str(seed) in skip or len(out) >= n:
+            continue
+        rows = db.execute(
+            "SELECT e.a_id, coalesce(a.clean_path, a.path), coalesce(b.clean_path, b.path),"
+            "  max(e.cos) FROM dupe_edges e JOIN images a ON a.id = e.a_id"
+            " JOIN images b ON b.id = e.b_id"
+            " WHERE e.b_id = ? AND a.state = 'live' AND b.state = 'live'"
+            f"  AND (e.cos IS NULL OR e.cos >= {dupmod.CUT})"
+            "  AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
+            "    WHERE v.a_id = least(e.a_id, e.b_id) AND v.b_id = greatest(e.a_id, e.b_id))"
+            " GROUP BY 1, 2, 3 ORDER BY max(e.cos) DESC NULLS LAST, 1 LIMIT ?",
+            (seed, GROUP_N)).fetchall()
+        if not rows:
+            continue
+        members = [{"id": m, "src": f"/f/{m}?clean=1", "cos": c,
+                    "auto": variants.relation(sp, mp)[0]} for m, mp, sp, c in rows]
+        out.append({"key": str(seed), "seed": seed, "src": f"/f/{seed}?clean=1",
+                    "members": members})
+    return out
+
+
+def group_save(d):
+    """A person's answer to one star: the members they tapped are a different
+    image, the rest are the seed's drawing.
+
+    Untapped is a `frame` unless the exact test proved more: a proved copy or
+    recolour keeps its proof as the verdict (it stays held, and entry 17 or
+    `--apply` deals with it), and anything else the person called the same
+    drawing is a frame or pose - released from the gate to get its own
+    caption, the owner's call (2026-10-04). A copy the test cannot prove (a
+    rescale, a JPEG) lands as `frame` too; ponytail: one extra caption for it,
+    a third tap state if that turns out common. The frames join one `frames`
+    group with the seed as rep, so a sequence is a membership, not N pairs.
+    """
+    from . import dupes as dupmod
+
+    seed = int(d["seed"])
+    same = []
+    with writer() as db:
+        for m in d["members"]:
+            kind = ("different" if m["odd"] else
+                    dupmod.CLAIM.get(m.get("auto")) or "frame")
+            dupmod.judge(db, seed, int(m["id"]), kind, m.get("auto"))
+            if kind == "frame":
+                same.append(int(m["id"]))
+        if same:
+            ids = [seed] + same
+            g = db.execute("SELECT g.id FROM groups g JOIN membership m ON m.group_id = g.id"
+                           " WHERE g.kind = 'frames' AND m.image_id = ANY(?) ORDER BY g.id"
+                           " LIMIT 1", (ids,)).fetchone()
+            # ponytail: joins the first `frames` group any of these is already in
+            # and never merges two - a star that bridges two sequences leaves both
+            gid = g[0] if g else db.execute(
+                "INSERT INTO groups (kind, rep) VALUES ('frames', ?) RETURNING id",
+                (seed,)).fetchone()[0]
+            db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?, ?)"
+                           " ON CONFLICT DO NOTHING", [(i, gid) for i in ids])
+            db.commit()
+    return True
+
+
+def group_stats():
+    """The cut ladder as a person picks from it: per cut, how many edges it
+    holds and, of the judged pairs it holds, how many a person called the same
+    image (copy or recolour) - the rest it holds back from the captioners for
+    nothing. With the exact lower bound, as everywhere on this page."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    rows = db.execute(
+        "SELECT max(e.cos), v.kind FROM pair_verdicts v JOIN dupe_edges e"
+        "  ON (e.a_id, e.b_id) IN ((v.a_id, v.b_id), (v.b_id, v.a_id))"
+        " WHERE e.cos IS NOT NULL GROUP BY v.a_id, v.b_id, v.kind").fetchall()
+    held = dict(db.execute(
+        "SELECT c, (SELECT count(*) FROM dupe_edges WHERE cos >= c)"
+        " FROM unnest(?::float8[]) c", (list(dupmod.CUTS),)).fetchall())
+    ladder = []
+    for c in dupmod.CUTS:
+        at = [k for cos, k in rows if cos >= c]
+        k = sum(x in ("copy", "recolour") for x in at)
+        lo, hi = util.ci(k, len(at)) if at else (None, None)
+        ladder.append({"cut": c, "edges": held[c], "n": len(at), "same": k,
+                       "lo": lo, "hi": hi})
+    return {"cut": dupmod.cut(db), "ladder": ladder,
+            "groups": db.execute("SELECT count(*) FROM groups WHERE kind = 'frames'"
+                                 ).fetchone()[0]}
+
+
 def pair_key(it):
     """(a_id, b_id) sorted, as `dupes.judged` keys a verdict. It was the two
     paths, which `judge`'s int() refused, so no pair was saved after
@@ -232,6 +350,14 @@ def pair_src(it, side):
 def pair_save(d):
     from . import dupes as dupmod
 
+    if d.get("draw") == "groups":
+        if d["kind"] == "cut":
+            from . import dupes as dupmod
+            with writer() as db:
+                dupmod.set_cut(db, float(d["cut"]))
+            group_seeds.cache_clear()
+            return True
+        return group_save(d)
     a, b = d["key"].split("|")
     if d.get("draw") == "hand" and d["kind"] != "reject":
         with writer() as db:
@@ -288,7 +414,7 @@ HAND_ACTIONS = [
 
 def pair_draw(args):
     d = (args.get("draw") or [""])[0]
-    return d if d in ("uniform", "hand") else "boundary"
+    return d if d in ("uniform", "hand", "groups") else "boundary"
 
 
 def hand_deck():
@@ -341,14 +467,20 @@ def pairs_view(args):
         f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
         for k, u, n in (("boundary", "/pairs", "at the boundary"),
                         ("uniform", "/pairs?draw=uniform", "audit: any retirement"),
-                        ("hand", "/pairs?draw=hand", "same hand?")))
+                        ("hand", "/pairs?draw=hand", "same hand?"),
+                        ("groups", "/pairs?draw=groups", "groups: odd ones out")))
     ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
            "sample of the ones already retired" if draw == "boundary" else
            "did one artist draw both? Style, not subject: two drawings of the "
            "same character by two people are different hands - entry 109"
            if draw == "hand" else
+           "an image and every suspect still held against it: tap the ones that "
+           "are a different image, keep the rest - entry 16"
+           if draw == "groups" else
            "retirements drawn evenly from the whole pass, not from the "
            "boundary - entry 16's audit")
+    if draw == "groups":
+        return shell("pad pairs", "/pairs", group_body(queues, ask), args, cls="label")
     body = f"""<div class="filters">
   <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
   <span class="f"><span class="sub">{ask}</span></span>
@@ -400,6 +532,33 @@ def pairs_view(args):
 </details>
 <script>const DRAW = {json.dumps(draw)};</script><script src="/static/pair.js"></script>"""
     return shell("pad pairs", "/pairs", body, args, cls="label")
+
+
+def group_body(queues, ask):
+    return f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div id="pairwrap">
+  <div class="sub" id="meta"></div>
+  <div class="groupdeck" id="grid"></div>
+  <div class="actbar"><div class="row">
+    <button data-act="save" class="big"><b>save</b>
+      <small>untapped are this drawing &middot; enter</small></button>
+    <button data-act="skip">skip &middot; s</button></div></div>
+</div>
+<details open>
+  <summary>the cut: which suspects are held back</summary>
+  <p class="hint">A suspect is an edge at or above the cut that nobody has
+  called a frame or a different image; it is worked last everywhere and
+  skips the captioners. <b>same</b> is how many of the judged pairs a cut
+  holds a person called a copy or recolour - the rest it holds for nothing.
+  Raising it releases suspects by SQL alone and lowering it holds them again;
+  nothing is retired either way.</p>
+  <div class="scroll"><table class="tbl" id="ladder"></table></div>
+</details>
+<script>const DRAW = "groups";</script><script src="/static/pair.js"></script>"""
 
 
 # --------------------------------------------------------------------- /cuts
@@ -704,6 +863,8 @@ def cuts_view(args):
         f'<a href="{u}" class="{"on" if k == mode else ""}">{n}</a>'
         for k, u, n in (("new", "/cuts", "is it a sheet?"),
                         ("regrid", "/cuts?q=regrid", "is it the right cut?")))
+    if draw == "groups":
+        return shell("pad pairs", "/pairs", group_body(queues, ask), args, cls="label")
     body = f"""<div class="filters">
   <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
   <span class="f"><span class="sub">{ask}</span></span>

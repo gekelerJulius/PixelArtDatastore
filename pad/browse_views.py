@@ -550,12 +550,12 @@ def dupe_calibration():
         n = db.execute("SELECT count(*) FROM dupe_edges WHERE cos >= ?", (pick,)
                        ).fetchone()[0]
         note = (f"The lowest cut-off still holding 0.95 precision is "
-                f"<b>{pick:.3f}</b>, against <b>{dupmod.VETO}</b> in force. "
+                f"<b>{pick:.3f}</b>, against <b>{dupmod.cut(db)}</b> in force. "
                 f"{n:,} pairs sit at or above it. Lower is better as long as the "
                 "precision holds - every step up costs real duplicates, which is "
-                "the last column. Changing it is an edit to <code>dupes.VETO</code> "
-                "and a <code>pad dupes --apply</code> run, deliberately: nothing "
-                "here retires anything.")
+                "the last column. The cut that holds suspects back is set on "
+                "<a href=\"/pairs?draw=groups\">/pairs groups</a>, and nothing "
+                "there or here retires anything.")
     return {"rows": rows, "judged": judged, "note": note}
 
 

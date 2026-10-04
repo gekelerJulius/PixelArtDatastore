@@ -302,6 +302,17 @@ answers = sa.Table(
     sa.Index("answers_image", "image_id"),
 )
 
+# A number a person sets in the app and every process reads live (entry 16's
+# `dupe_cut`). A table rather than a constant because the pipeline builds its
+# gate once at import: a cut that took a code edit and a restart to move is
+# not one a person sets from /pairs.
+settings = sa.Table(
+    "settings", meta,
+    sa.Column("key", sa.Text, primary_key=True),
+    sa.Column("value", sa.Float, nullable=False),
+    _ts("at", nullable=False),
+)
+
 pair_verdicts = sa.Table(
     "pair_verdicts", meta,
     sa.Column("a_id", sa.BigInteger, sa.ForeignKey("images.id"), primary_key=True),
