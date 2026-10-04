@@ -77,3 +77,5 @@ of rep merges. § 14hc cuts a colour with its phrase instead: 3% broken, and
 content within -0.010 [-0.032, +0.012] of the scored filter. § 14hd adds
 20 hue words (a "blonde" was left in 10.8% of held-out merges) and the
 predicate/participle residue; a spaCy parse was no better and lost more words.
+v2 is what `pad browse` serves: member 2365380's family text reads "with
+hair" where its rep's merge says "blonde hair".
