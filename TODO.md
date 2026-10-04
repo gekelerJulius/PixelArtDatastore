@@ -109,6 +109,7 @@ booked pass):
 * [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — ~2 days, CPU only
 * [58. Known-palette match (low priority, likely a small population)](todo/58-known-palette-match-low-priority.md) — ~2h, no card
 * [65. A purged rejection cannot be restored from its url (low priority)](todo/65-a-purged-rejection-cannot-be.md) — ~1h; nothing needs it until someone restores one
+* [117. A lossy or resampled copy is saved as a frame (low priority)](todo/117-a-lossy-copy-is-saved-as.md) — a JPEG side on 0.43% of live suspect edges and a same-aspect resample on 2.2%; a tolerant test is easy, the labels are not (a third tap state on group cards). ~2h + 200 cards
 
 # Needs the GPU
 
@@ -116,7 +117,7 @@ booked pass):
 * [78. A domain embedder: VISReg plus a SigLIP2 map](todo/78-a-domain-embedder-visreg-plus.md) — a day of human work, ~6h of card for the 200k gate
 * [79. Feed the caption model the content half of the embedding, as a feature](todo/79-feed-the-caption-model-the.md) — § 14ex cut its premise; hours of card, behind 78
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
-* [17. Does a family member need its own merged caption?](todo/17-does-a-family-member-need.md) — yes, by a text rewrite of the rep's caption off the exact colour map: pick-rate 0.134 -> 0.595, 68% of the way to its own merge (§ 14gx); left: the owner's call on the stage, 36 min of card today
+* [17. How does a recolour get its caption? (open)](todo/17-does-a-family-member-need.md) — three ways: own caption each (pick-rate 0.814, ≥44.7h), the rep's caption with colour words rewritten off the colour map (0.595, 11.5h; owner: too far behind), or one colour-free caption per family with colour left to the palette (~0). Left: the owner's pick, after a content-only R@1 on a few hundred members (§ 14gx)
 
 ---
 

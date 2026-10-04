@@ -270,7 +270,8 @@ def group_save(d):
     drawing is a frame or pose - released from the gate to get its own
     caption, the owner's call (2026-10-04). A copy the test cannot prove (a
     rescale, a JPEG) lands as `frame` too; ponytail: one extra caption for it,
-    a third tap state if that turns out common. The frames join one `frames`
+    ~2.6% of suspect edges at most (entry 117), where a third tap state and a
+    tolerant test would go. The frames join one `frames`
     group with the seed as rep, so a sequence is a membership, not N pairs.
     """
     from . import dupes as dupmod
