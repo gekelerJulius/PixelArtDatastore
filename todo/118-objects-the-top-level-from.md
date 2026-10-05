@@ -131,7 +131,11 @@
   `m2f`) and scores a hand-fixed card against its fix. **cards4** (from
   cards2, text as a class, the tiles rights) holds 78/101 fair against
   cards2's 79: the 21 dense sheets did not move the held rights. Dealt as
-  `m2f3` (400 uniform) and `hard` (200).
+  `m2f3` (400 uniform) and `hard` (200). **m2f3 graded (2026-10-06): 337/400
+  as cut, [0.803, 0.877]** - no change from m2f2's 348 - and 376 after 39
+  joins (3 joined and still wrong); 14 merged, 9 mask, 1 split. Splits a join
+  fixes are now most of the wrongs. `hard` is 147/200 as cut, 175 after 28
+  joins. cards5 (from cards4 on these rights and joins) is training.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
