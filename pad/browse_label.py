@@ -964,6 +964,14 @@ def _mix(items, mode, focus, skip):
     return out
 
 
+def obj_join(body):
+    """/obj/join: the pieces under the tapped points become one object in the
+    card's fixed label (`objects.join`); no points drops the fix."""
+    from . import objects
+    row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
+    return bool(row) and objects.join(int(body["id"]), row[0][0], body.get("pts") or [])
+
+
 def bg_png(id_, deck="bg"):
     """/bg/<id>.png: the cleaned image and the same with what `bg.detect` calls
     background struck through, side by side - the whole of a bg card. /fg/

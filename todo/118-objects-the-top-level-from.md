@@ -93,6 +93,17 @@
   decode never crosses a montage cell (`by_cell`). `tiles` as the default
   decode fills 8 of 9 missed but adds pieces to 16 of 351 rights (grass
   tufts, text), so it is not. Close-ups have no label fix yet.
+  **Queued for the run after (2026-10-05):** `--queries=200` (new queries start
+  random: near-copies of trained ones cut objects twice, held 23 -> 10 of 30
+  before a step, random 22); training whole sheets up to 1024 px, where the
+  384 cap never showed one past the queries; 3/4 of layouts drawn from one
+  sprite's 32 SigLIP2 neighbours (`objects_bank.neighbours`), since real
+  touching objects share a sheet's style; a tenth of card samples are
+  close-ups, a sprite crossing the frame on a flat, split or banded backdrop
+  (the 8 MASK cards' backdrops, all coloured); `--deal --hard` deals the
+  cuts that 3 flips and turns disagree with (tag `hard`, not a rate); and a
+  tap on two pieces of an obj card joins them into `obj/fixed/`
+  (`objects.join`), so a split is fixed while it is graded.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

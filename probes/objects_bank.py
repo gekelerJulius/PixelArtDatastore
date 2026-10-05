@@ -47,11 +47,35 @@ print(f"{len(SPR[0]):,} sprite files train / {len(SPR[1]):,} val, {len(BACK[0]):
       f" scenes, {N_REAL:,} real", flush=True)
 
 
-def sprite(path):
-    """(RGBA cropped to its subject, its pieces) or None. A file over 384px is
+def neighbours(ids, k=32):
+    """(len(ids), k) row indices of each id's nearest SigLIP2 neighbours among
+    `ids`, -1 where an id has no vector. Real overlapping and touching objects
+    share a sheet, so they share a style; sprites drawn at random from 60k
+    files are a pixel-art knight beside a vector tree, which no real sheet is.
+    Cached by the id list, since the matmul and the vector read are minutes."""
+    import hashlib
+    from pad import dupes
+    f = Path(f"scratchpad/obj_style_{hashlib.sha1(np.asarray(ids, np.int64).tobytes()).hexdigest()[:12]}_{k}.npy")
+    if f.exists():
+        return np.load(f)
+    vid, v = dupes.vectors(db, where=f"image_id = ANY('{{{','.join(map(str, ids))}}}'::bigint[])")
+    _, cols = dupes.topk_sim(v, np.arange(len(vid)), min(k, len(vid) - 1))
+    row = {int(i): r for r, i in enumerate(ids)}
+    out = np.full((len(ids), k), -1, np.int64)
+    for i, c in zip(vid, cols):
+        nb = [row[int(vid[j])] for j in c]
+        out[row[int(i)], :len(nb)] = nb
+    f.parent.mkdir(exist_ok=True)
+    np.save(f, out)
+    print(f"style neighbours: {len(vid):,} of {len(ids):,} ids have a vector", flush=True)
+    return out
+
+
+def sprite(path, cap=384):
+    """(RGBA cropped to its subject, its pieces) or None. A file over `cap`px is
     a scene or a sheet too big to lay out several of."""
     a = bg.open_rgba(path)
-    if max(a.shape[:2]) > 384 or min(a.shape[:2]) < 4:
+    if max(a.shape[:2]) > cap or min(a.shape[:2]) < 4:
         return None
     lab = objects.pieces(a[..., 3] > 0)
     if not lab.any():
@@ -66,25 +90,42 @@ def scene(path):
     return a[:512, :512]
 
 
+# training only, and drawn from `rng` only on that split: the 500 held-out
+# composites stay the ones every run was scored on
+NB = neighbours([i for i, _ in SPR[0]]) if not SMOKE else None
+STYLE = 0.75        # the share of training layouts drawn from one sprite's neighbours
+
+
 def composite(rng, split, b=None):
     """(model input, native instance labels). A quarter are one alpha file
     whole, with its own pieces - real sheets and lineups, real spacing - and
     the rest are 1-9 single-object sprites laid out by `compose`. `b` is a
-    backdrop to use instead of a scene, flat or checker one."""
+    backdrop to use instead of a scene, flat or checker one. In training a
+    whole file may be a sheet up to 1024px - the sheets past m2f's queries
+    were all 9 of its deck's MISSED, and the 384 cap never showed it one - and
+    most layouts are one sprite's style neighbours (`neighbours`)."""
     spr, back = SPR[split], BACK[split]
     if b is None:
         b = scene(back[rng.integers(len(back))][1]) if rng.random() < 0.4 else None
     while True:
         if rng.random() < 0.25:
-            s = sprite(spr[rng.integers(len(spr))][1])
+            s = sprite(spr[rng.integers(len(spr))][1], 1024 if split == 0 else 384)
             if s is None:
                 continue
             im, inst = objects.compose([s[0]], rng, b, parts=[s[1]])
         else:
             n = int(rng.choice([1, 2, 2, 3, 3, 4, 5, 6, 8, 9]))
             got = []
+            pool = None
+            if split == 0 and NB is not None and n > 1 and rng.random() < STYLE:
+                j = int(rng.integers(len(spr)))
+                pool = [j] + [int(c) for c in NB[j] if c >= 0]
+            tries = 0
             while len(got) < n:
-                s = sprite(spr[rng.integers(len(spr))][1])
+                # a neighbourhood of sheets has no single sprite to give: then any
+                tries += 1
+                own = pool is not None and tries <= 4 * len(pool)
+                s = sprite(spr[pool[rng.integers(len(pool))] if own else rng.integers(len(spr))][1])
                 if s is not None and s[1].max() == 1:      # one object, or it is not one sprite
                     got.append(s[0])
             im, inst = objects.compose(got, rng, b, panel=0.15)

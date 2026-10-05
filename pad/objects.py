@@ -270,7 +270,7 @@ def _save(id_, lab, source, fg):
     return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
-def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=None):
+def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=None, rank=None, pool=4):
     """Deal /label?q=obj: `per` random pixel-art images of each `bg:subject`
     source, with their pieces stored beside the store as a 16-bit label PNG -
     the student's mask is a model pass, so the card's is computed now. Uniform
@@ -278,7 +278,10 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
     `deck` tags the cards (`"train"`: real student cuts graded as training
     labels, which the probes' yardstick - the first 100 - leaves out).
     `cutter(id, path, grid)` replaces `islands` with another model's labels, stamped
-    as the card's `cut` so `recut` leaves it alone (`probes/objects_m2f.py --deal=`)."""
+    as the card's `cut` so `recut` leaves it alone (`probes/objects_m2f.py --deal=`).
+    `rank(path)` deals the `per` highest-scored of `pool` x `per` candidates
+    instead: a deck of the cuts a model is least sure of, whose right share is
+    not a rate, so it carries its own `deck` tag."""
     import json
     from . import bg, pg
     from .db import utcnow
@@ -292,7 +295,17 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
             " AND hashint4(i.id::int # ?) % 1000 = 0 AND NOT EXISTS (SELECT 1 FROM image_facts c"
             "   WHERE c.image_id = i.id AND c.attr = ?) AND EXISTS (SELECT 1 FROM image_facts m"
             "   WHERE m.image_id = i.id AND m.attr = 'medium:pixel' AND m.conf >= 0.5)"
-            " LIMIT ?", (bg.SUBJECT, source, seed, CARD, per)).fetchall()
+            " LIMIT ?", (bg.SUBJECT, source, seed, CARD, per * (pool if rank else 1))).fetchall()
+        if rank:
+            score = []
+            for k, r in enumerate(rows):
+                try:
+                    score.append(rank(r[1]))
+                except Exception:
+                    score.append(-1)
+                if k % 100 == 99:
+                    print(f"  ranked {k + 1}/{len(rows)}, {sum(x > 0 for x in score)} unsure", flush=True)
+            rows = [rows[k] for k in np.argsort(score, kind="stable")[::-1][:per]]
         for k, (i, path, lossy, grid) in enumerate(rows):
             try:
                 if cutter:
@@ -357,7 +370,8 @@ def card_png(id_, path):
     f = _dir() / f"{id_}.png"
     if not f.exists():
         return None
-    lab = np.asarray(Image.open(f)).astype(np.int64)
+    # a card fixed by `join` shows the fix, so a second tap builds on the first
+    lab = np.asarray(Image.open(_fixed(id_) if _fixed(id_).exists() else f)).astype(np.int64)
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
@@ -373,6 +387,43 @@ def card_png(id_, path):
     buf = io.BytesIO()
     im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG")
     return buf.getvalue()
+
+
+def _fixed(id_):
+    """A card's hand-fixed label: `probes/objects_m2f.py --cards` trains on it
+    in place of the dealt cut, and draws it 4x."""
+    return _dir() / "fixed" / f"{id_}.png"
+
+
+def join(id_, path, pts):
+    """Join the pieces under `pts` - (x, y) in `card_png`'s pixels, either half
+    - into one, written as the card's fixed label; `pts` empty drops the fix.
+    The m2f deck's splits (hair, a held sword) were fixed by hand at 14 of 49
+    wrongs, which a tap on the card does while it is graded. Returns whether
+    anything changed."""
+    from PIL import Image
+    f = _fixed(id_)
+    if not pts:
+        if f.exists():
+            f.unlink()
+        return True
+    lab = np.asarray(Image.open(f if f.exists() else _dir() / f"{id_}.png")).astype(np.int32)
+    H, W = lab.shape
+    # card_png's geometry: image | separator | overlay, at one integer scale
+    k = max(1, min(16, 384 // max(H, W)))
+    sep = max(1, 4 // k)
+    got = set()
+    for x, y in pts:
+        u, v = int(x) // k, int(y) // k
+        u = u - W - sep if u >= W + sep else u
+        if 0 <= v < H and 0 <= u < W and lab[v, u]:
+            got.add(int(lab[v, u]))
+    if len(got) < 2:
+        return False
+    lab = np.where(np.isin(lab, list(got)), min(got), lab)
+    f.parent.mkdir(exist_ok=True)
+    Image.fromarray(_renumber(lab).astype(np.uint16)).save(f)
+    return True
 
 
 PIECES = "obj:pieces"

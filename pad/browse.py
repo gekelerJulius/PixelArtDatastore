@@ -228,6 +228,13 @@ class H(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
+        if u.path == "/obj/join":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            try:
+                done = obj_join(body)
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok" if done else b"none", "text/plain")
         if u.path == "/pairs/save":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:

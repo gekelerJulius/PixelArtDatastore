@@ -351,7 +351,8 @@ const ANN = {
         + 'attached was broken off its bearer (a loose bit of hair, a sword a pixel off '
         + 'the hand). Something drawn truly apart - a projectile in flight, a spell beside '
         + 'its caster - is its own object. MASK WRONG when backdrop is coloured. MISSED '
-        + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine.'],
+        + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine. '
+        + 'Tap two pieces to join them into one object (x undoes the fix): the next training run learns the fixed card.'],
 };
 
 function announce(c) {
@@ -722,10 +723,37 @@ const ACT = {
   },
 };
 
+// A split object card is fixed where it is graded: tap two pieces and they
+// become one object in the card's fixed label, which the next `--cards` run
+// trains on (objects.join). The m2f deck's splits - hair, a held sword - were
+// fixed by hand otherwise. `x` drops the fix.
+let picks = [], pickId = null, magged = false;
+function pick(cx, cy) {
+  const d = drawn();
+  const x = (cx - d.x) / d.w * nat.w, y = (cy - d.y) / d.h * nat.h;
+  if (x < 0 || y < 0 || x >= nat.w || y >= nat.h) return;
+  if (pickId !== cur.it.id) { picks = []; pickId = cur.it.id; }
+  picks.push([Math.floor(x), Math.floor(y)]);
+  if (picks.length < 2) return toast('now tap the piece to join it to');
+  join(picks);
+  picks = [];
+}
+function join(pts) {
+  const id = cur.it.id;
+  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts }) })
+    .then(r => r.text()).then(t => {
+      toast(t !== 'ok' ? 'tap two coloured pieces' : pts.length ? 'joined' : 'fix dropped');
+      // the server draws the fixed label; a fresh url, or the cached card stays
+      if (cur && cur.it.id === id) setShot(shotSrc(cur.it) + '?v=' + Date.now());
+    });
+}
+
 document.addEventListener('click', e => {
   // the announcement eats exactly one click, so the press that dismisses it
   // cannot also answer the card it is standing in front of
   if (!$('#announce').hidden) { dismiss(); return; }
+  // a hold that opened the loupe ends in a click too, which is not a tap
+  if (cur && cur.kind === 'obj' && e.target.closest('#shot') && !magged) return pick(e.clientX, e.clientY);
   const w2 = e.target.closest('#which [data-src]');
   if (w2) {
     useClean = w2.dataset.src === 'clean';
@@ -759,6 +787,7 @@ document.addEventListener('keydown', e => {
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
     return commit(keyed[+e.key - 1]);
+  if (e.key === 'x' && cur.kind === 'obj') { e.preventDefault(); picks = []; return join([]); }
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 
@@ -808,7 +837,7 @@ function magnify(cx, cy) {
   // under it rather than being clipped off the card.
   loupe.style.top = (top < 0 ? cy - p.y + LIFT - R : top) + 'px';
   loupe.classList.add('on');
-  mag = true;
+  mag = magged = true;
 }
 
 const unmagnify = () => { clearTimeout(hold); loupe.classList.remove('on'); mag = false; };
@@ -816,6 +845,7 @@ const unmagnify = () => { clearTimeout(hold); loupe.classList.remove('on'); mag 
 pane.addEventListener('touchstart', e => {
   if (e.touches.length > 1) { live = false; unmagnify(); return; }  // a pinch
   sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+  magged = false;
   const x = sx, y = sy;
   hold = setTimeout(() => { live = false; slide(0); magnify(x, y); }, HOLD);
   live = isYesNo(cur);                       // those questions have no yes
@@ -849,6 +879,7 @@ pane.addEventListener('contextmenu', e => e.preventDefault());
 // Desktop keeps the same gesture rather than a second one: hold the mouse down.
 pane.addEventListener('pointerdown', e => {
   if (e.pointerType === 'touch') return;
+  magged = false;
   hold = setTimeout(() => magnify(e.clientX, e.clientY), HOLD);
 });
 pane.addEventListener('pointermove', e => {

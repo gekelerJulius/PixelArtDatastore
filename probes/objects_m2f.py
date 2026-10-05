@@ -24,6 +24,9 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --deck=m2f2   # a new model's uniform deck
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --hard        # the N it is least sure of of 4N
+    ./gpu-job.sh obj-m2f-cards3 .venv/bin/python probes/objects_m2f.py 8000 --cards --queries=200 --init=PATH
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
     .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
 
@@ -44,6 +47,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from pad import bg, objects, util
+import objects_bank
 from objects_bank import SMOKE, SIZE, VAL, HELD, REAL, T, N_REAL, real_paths, composite, db
 
 LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)
@@ -54,12 +58,14 @@ BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first st
 EVAL = 2 if SMOKE else 2_000 if INIT else 4_000
 LR = 5e-5 if INIT else 1e-4
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
-QUERIES = 100       # the COCO head's; a scene with more objects is not trained on
 REPO = "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
 MONTAGE = "--montage" in sys.argv
 TILES = "--tiles" in sys.argv
+HARD = "--hard" in sys.argv     # with --deal: the cards the model is least sure of
+# with --deal: the deck's tag. A new model's uniform deck gets its own, so its rate is its own
+DECK_TAG = next((a[7:] for a in sys.argv if a.startswith("--deck=")), "hard" if HARD else "m2f")
 DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
@@ -69,10 +75,24 @@ dev = util.device()
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
 
 from transformers import Mask2FormerForUniversalSegmentation
+QK = ("model.transformer_module.queries_embedder.weight", "model.transformer_module.queries_features.weight")
+SD = torch.load(LOAD or INIT, map_location="cpu") if LOAD or INIT else None
+# a scene with more objects than queries is not trained on, and cut it leaves
+# the rest dark: the COCO head's 100 were all 9 of the m2f deck's MISSED
+# (--queries=200). A loaded model keeps the count it was trained with
+QUERIES = len(SD[QK[0]]) if LOAD else int(next((a[10:] for a in sys.argv if a.startswith("--queries=")), 100))
 m2f = Mask2FormerForUniversalSegmentation.from_pretrained(
-    REPO, num_labels=1, id2label={0: "object"}, label2id={"object": 0}, ignore_mismatched_sizes=True).to(dev)
-if LOAD or INIT:
-    m2f.load_state_dict(torch.load(LOAD or INIT, map_location=dev))
+    REPO, num_labels=1, id2label={0: "object"}, label2id={"object": 0}, num_queries=QUERIES,
+    ignore_mismatched_sizes=True).to(dev)
+if SD is not None:
+    for k in QK:
+        # new queries start random at the trained ones' scale. Near-copies of
+        # trained ones (noise 0.01 sd) cut the same object twice: held cards
+        # 23 -> 10 of 30 before a step, against 22 random
+        old = SD[k]
+        if len(old) < QUERIES:
+            SD[k] = torch.cat([old, old.std() * torch.randn(QUERIES - len(old), old.shape[1])])
+    m2f.load_state_dict(SD)
 base = bg.student()
 
 
@@ -146,7 +166,8 @@ def _right(where):
 # the training decks' rights (islands' cuts and the model's own) are real
 # images with exact instances; an eighth
 # is held out to say whether the model reproduces a cut it never saw
-RIGHT = _right("pad_json(c.value)->>'deck' IN ('train', 'm2f')") if CARDS or LOAD else []
+RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'hard') OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
+    if CARDS or LOAD else []
 # graded wrongs whose right cut is plain from the wrong one, written by hand
 # and checked by eye (`objects._dir() / "fixed"`), 14 of the m2f deck's 49:
 # 7 splits as one piece (hair, a held sword, a leaf parted from the bearer)
@@ -185,7 +206,9 @@ def card_sample(rng):
     only by channel order and inversion, which keep the palette a palette."""
     while True:
         r = rng.random()
-        if r < 0.35:
+        if r < 0.1:
+            im, inst = closeup(rng)
+        elif r < 0.38:
             a, lab = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
             H, W = lab.shape
             h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
@@ -193,14 +216,14 @@ def card_sample(rng):
             im, inst = objects.compose([a[y:y + h, x:x + w]], rng, backdrop(rng) if rng.random() < 0.3 else None,
                                        parts=[objects._renumber(lab[y:y + h, x:x + w])])
         elif r < 0.7:
-            got = [card(*SMALL[rng.integers(len(SMALL))]) for _ in range(int(rng.choice([2, 3, 4, 4, 6, 9])))]
+            got = [card(*SMALL[j]) for j in style(rng, len(SMALL), NB_SMALL, int(rng.choice([2, 3, 4, 4, 6, 9])))]
             im, inst = objects.compose([a for a, _ in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
                                        parts=[l for _, l in got], panel=0.3, sheet=0.3)
         else:
             from scipy import ndimage
             spr = []
-            for _ in range(int(rng.integers(1, 4))):
-                a, lab = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
+            for j in style(rng, len(TRAIN_C), NB_TRAIN, int(rng.integers(1, 4))):
+                a, lab = card(*TRAIN_C[j])
                 for k, sl in enumerate(ndimage.find_objects(lab), 1):
                     if sl is not None and max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) <= 256:
                         s = a[sl].copy()
@@ -222,6 +245,55 @@ def card_sample(rng):
 
 # a sheet of cards is laid out from the ones a sheet can hold
 SMALL = [r for r in TRAIN_C if max(card(*r)[1].shape) <= 256] if CARDS else []
+# objects that share a sheet share a style (`objects_bank.neighbours`): of
+# ~700 cards a card's 8 nearest are the closest the deck holds
+NB_TRAIN = objects_bank.neighbours([i for i, _ in TRAIN_C], 8) if CARDS and not SMOKE else None
+NB_SMALL = objects_bank.neighbours([i for i, _ in SMALL], 8) if CARDS and not SMOKE else None
+
+
+def style(rng, n, nb, k):
+    """`k` row indices of `n`: mostly one row and its style neighbours."""
+    j = int(rng.integers(n))
+    pool = [j] + [int(c) for c in nb[j] if c >= 0] if nb is not None and rng.random() < objects_bank.STYLE else []
+    return [pool[rng.integers(len(pool))] if pool else int(rng.integers(n)) for _ in range(k)]
+
+
+def closeup(rng):
+    """(RGB, labels) of one alpha sprite crossing the frame on a backdrop
+    that hugs it. 8 of the m2f deck's 49 wrongs were full-bleed close-ups -
+    a portrait, a dragon's head, a reindeer - whose flat or striped backdrop
+    was coloured with the subject: no training layout ever put a sprite
+    against the frame, so a backdrop round a frame-filling subject was never
+    backdrop. The crop cuts the sprite on some sides and leaves backdrop on
+    others, and the sprite stays one object however the crop parts it."""
+    spr = objects_bank.SPR[0]
+    while True:
+        s = objects_bank.sprite(spr[rng.integers(len(spr))][1])
+        if s is None or s[1].max() != 1 or min(s[0].shape[:2]) < 16:
+            continue
+        a = s[0]
+        H, W = a.shape[:2]
+        p = [int(rng.integers(0, max(1, d // 4) + 1)) for d in (H, H, W, W)]
+        a = np.pad(a, ((p[0], p[1]), (p[2], p[3]), (0, 0)))
+        H, W = a.shape[:2]
+        h, w = (int(rng.integers(d * 11 // 20, d + 1)) for d in (H, W))
+        y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+        a = a[y:y + h, x:x + w]
+        on = a[..., 3] > 0
+        if on.mean() < 0.3:
+            continue
+        b = backdrop(rng) if rng.random() < 0.3 else None
+        if b is not None:
+            rgb = np.tile(b, (-(-h // b.shape[0]), -(-w // b.shape[1]), 1))[:h, :w].astype(np.float32)
+        else:
+            c = rng.integers(0, 256, (int(rng.choice([1, 2, 6])), 3))
+            # flat, two halves (the reindeer's green over red) or bands (the portrait's stripes)
+            rows = np.arange(h) * len(c) // h if rng.random() < 0.5 else \
+                (np.arange(h) // int(rng.integers(1, max(2, h // 6)))) % len(c)
+            rgb = c[rows][:, None].repeat(w, 1).astype(np.float32)
+        al = a[..., 3:] / 255.0
+        rgb = rgb * (1 - al) + a[..., :3] * al
+        return Image.fromarray(rgb.astype(np.uint8)), objects.pieces(on).clip(max=1).astype(np.int32)
 
 
 def val_cards(model):
@@ -623,7 +695,20 @@ if DEAL:
         # not `tiles`: it fills 8 of 9 MISSED sheets but makes objects of a
         # right card's grass tufts and text too (426854 36 -> 71, 9055624 12 -> 45)
         return whole
-    print(objects.deal(db, DEAL, seed=1, sources=("student",), deck="m2f", cutter=m2f_cut),
+    def unsure(path):
+        """How many of three flipped or turned reads cut the image unlike the
+        plain one (0-3): a uniform deck is 88% right, so most graded cards
+        teach nothing new, and a cut the model changes its mind about under a
+        flip is where its wrongs are."""
+        shape = bg.open_rgba(path).shape[:2]
+        x = bg.model_x(path, SIZE)[None]
+        back = [lambda t: t, lambda t: t.flip(-1), lambda t: t.rot90(-1, (-2, -1)), lambda t: t.rot90(1, (-2, -1))]
+        got = predict(m2f, torch.cat([x, x.flip(-1), x.rot90(1, (-2, -1)), x.rot90(-1, (-2, -1))]))
+        labs = [instances(p, f(ml), shape) for (p, ml), f in zip(got, back)]
+        return sum(not objects.match(l, labs[0]) for l in labs[1:])
+    # --hard: a deck of unsure cuts, tagged apart so the uniform rate stays clean
+    print(objects.deal(db, DEAL, seed=2 if HARD else 1, sources=("student",), deck=DECK_TAG, cutter=m2f_cut,
+                       rank=unsure if HARD else None),
           "cards dealt to /label?q=obj", flush=True)
     sys.exit()
 

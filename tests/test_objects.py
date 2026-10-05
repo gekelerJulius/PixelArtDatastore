@@ -91,3 +91,18 @@ def test_store_one_writes_the_pieces(tmp_path, monkeypatch):
     assert v["n"] == 2
     assert np.asarray(Image.open(objects.piece_path(12345))).max() == 2
     assert objects._store_one((1, str(tmp_path / "missing.png"), False, None)) == (1, None)
+
+
+def test_join_maps_card_taps_to_pieces(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    lab = np.zeros((24, 24), np.uint16)
+    lab[2:8, 2:8], lab[2:8, 14:20], lab[16:22, 2:8] = 1, 2, 3
+    Image.fromarray(lab).save(tmp_path / "7.png")
+    k, sep = 16, 1                      # card_png's scale and separator at 24 px
+    over = lambda x, y: ((24 + sep + x) * k + 3, y * k + 3)     # a tap on the overlay half
+    assert not objects.join(7, None, [over(10, 10), over(4, 4)])    # backdrop and one piece
+    assert objects.join(7, None, [(4 * k, 4 * k), over(16, 4)])     # left half and right half
+    fixed = np.asarray(Image.open(tmp_path / "fixed" / "7.png"))
+    assert fixed[4, 4] == fixed[4, 16] != fixed[18, 4] and fixed.max() == 2
+    assert objects.join(7, None, []) and not (tmp_path / "fixed" / "7.png").exists()
