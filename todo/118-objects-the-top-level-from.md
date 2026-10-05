@@ -128,8 +128,10 @@
   and tiles it read 117 against 133, but those decks were dealt as cards2
   cut them, so a right there is cards2's own output: the gap measured the
   label. `val_cards` now prints the fair subset (held cards from `train` and
-  `m2f`) and scores a hand-fixed card against its fix. cards4 starts from
-  cards2.
+  `m2f`) and scores a hand-fixed card against its fix. **cards4** (from
+  cards2, text as a class, the tiles rights) holds 78/101 fair against
+  cards2's 79: the 21 dense sheets did not move the held rights. Dealt as
+  `m2f3` (400 uniform) and `hard` (200).
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

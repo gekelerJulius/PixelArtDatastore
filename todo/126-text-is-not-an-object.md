@@ -40,6 +40,9 @@
   does. `val_cards` scores held rights without their text pieces and prints
   text instances coloured as objects - the yardstick. cards4 is the first
   run. Not written: storing the text regions a cut finds.
+  **cards4 (2026-10-05):** held text cut as objects 84/87 (cards2) -> 46/87,
+  with held rights within 1 card on the fair subset (78 vs 79/101). Half way:
+  the yardstick is under 9. Its m2f3 and hard decks leave lettering dark.
 * **Time** — ~1h to count text on the graded cards (the gate), ~3h of code,
   one 8k-step run (~100 min of card), ~1h of the owner's eye on relabelled
   text pieces. No corpus pass of its own: it rides the student pass 118 runs.
