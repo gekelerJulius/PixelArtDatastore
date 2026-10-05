@@ -22,6 +22,7 @@ a flat, checker or scene backdrop.
     ./gpu-job.sh obj-m2f-real .venv/bin/python probes/objects_m2f.py 8000 --init=scratchpad/obj_m2f/step20000.pt
     PAD_DEVICE=cpu .venv/bin/python probes/objects_m2f.py --smoke     # every code path
     .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
 
 Yardsticks: the 500 held-out composites (bg.student's islands 180/500, a
 perfect seam head 425), decoded as the model's own instances (`m2f`) and as
@@ -52,7 +53,10 @@ LR = 5e-5 if INIT else 1e-4
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
 QUERIES = 100       # the COCO head's; a scene with more objects is not trained on
 REPO = "facebook/mask2former-swin-tiny-coco-instance"
-OUT = Path("scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
+DECK = "--deck" in sys.argv
+SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
+# a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
+OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
 dev = util.device()
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
@@ -197,6 +201,46 @@ def split(stored, inst, share=0.2, inside=0.6):
     return objects._renumber(out)
 
 
+def zoom(model, path, stored, share=SHARE, least=64):
+    """`stored` with each piece parted by the model run on that piece alone,
+    its box enlarged to the input: on a sheet the whole image at 512 leaves a
+    sprite a few px, and the model merged or dropped them (step 4,000 broke
+    ~10 sheet rights), while on one piece it sees one object. A piece under
+    `least` px is left alone."""
+    from scipy import ndimage
+    im = Image.open(path).convert("RGB")
+    H, W = stored.shape
+    if im.size != (W, H):           # the stored cut is on the native grid; a capped file is not
+        im = im.resize((W, H), Image.NEAREST)
+    jobs = []
+    for k, sl in enumerate(ndimage.find_objects(stored), 1):
+        if sl is None or (stored[sl] == k).sum() < least:
+            continue
+        y0, y1 = max(0, sl[0].start - 4), min(H, sl[0].stop + 4)
+        x0, x1 = max(0, sl[1].start - 4), min(W, sl[1].stop + 4)
+        jobs.append((k, y0, y1, x0, x1))
+    out, n = np.zeros_like(stored), 0
+    parted = {}
+    for c in range(0, len(jobs), 16):
+        chunk = jobs[c:c + 16]
+        xs = torch.stack([bg.model_x(im.crop((x0, y0, x1, y1)), SIZE) for _, y0, y1, x0, x1 in chunk])
+        for (k, y0, y1, x0, x1), (p, ml) in zip(chunk, predict(model, xs)):
+            inst = instances(p, ml, (y1 - y0, x1 - x0))
+            sub = split((stored[y0:y1, x0:x1] == k).astype(np.int32), inst, share)
+            if sub.max() >= 2:
+                parted[k] = (y0, y1, x0, x1, sub)
+    for k in range(1, stored.max() + 1):
+        if k in parted:
+            y0, y1, x0, x1, sub = parted[k]
+            for j in range(1, sub.max() + 1):
+                n += 1
+                out[y0:y1, x0:x1][sub == j] = n
+        else:
+            n += 1
+            out[stored == k] = n
+    return objects._renumber(out)
+
+
 def student_fg(xs, shapes):
     with torch.no_grad(), torch.autocast(**amp):
         pr = base(xs.to(dev))[-1].float().sigmoid()
@@ -298,7 +342,8 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
+if not DECK:
+    print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
 
 # --- the owner's deck ---------------------------------------------------------------------
 
@@ -309,7 +354,7 @@ rows = db.execute(
     " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' ORDER BY c.image_id"
     + (" LIMIT 5" if SMOKE else "")).fetchall()
 (OUT / "obj").mkdir(exist_ok=True)
-moved = {"m2f": [], "split": [], "fill": []}
+moved = {"m2f": [], "split": [], "fill": [], "zoom": []}
 for i, path, lossy, grid, ans in rows:
     a = bg.open_rgba(path)
     x = bg.model_x(path, SIZE)[None]
@@ -317,12 +362,15 @@ for i, path, lossy, grid, ans in rows:
     fg, = student_fg(x, [a.shape[:2]])
     stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
     own = instances(p, ml, a.shape[:2])
-    for name, lab in (("m2f", own), ("split", split(stored, own)), ("fill", fill(fg, p, ml))):
+    for name, lab in (("m2f", own), ("split", split(stored, own, SHARE)), ("fill", fill(fg, p, ml)),
+                      ("zoom", zoom(m2f, path, stored))):
         if not objects.match(lab, stored):
             moved[name].append((i, ans))
             Image.fromarray(lab.astype(np.uint16)).save(OUT / "obj" / f"{i}_{name}.png")
 for name, v in moved.items():
     print(f"obj deck student cards, {name}: {len(v)}/{len(rows)} move -", ", ".join(f"{i} {a}" for i, a in v), flush=True)
+if DECK:
+    sys.exit()
 
 # --- rate ----------------------------------------------------------------------------------
 

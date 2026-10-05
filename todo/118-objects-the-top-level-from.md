@@ -53,9 +53,17 @@
   **Mask2Former** (Swin-tiny, `probes/objects_m2f.py`) learns the composites,
   382/500 at 20k steps against islands' 180. On real sheets it takes a flat
   backdrop for an object: on the deck its own cut moves 47 cards, 33 of
-  them rights. Running now: a fine-tune from those weights with a
-  ToonOut union loss on real images and real backdrops in a third of the
-  composites (`--init=`).
+  them rights. **The fine-tune** (ToonOut union loss on real images,
+  real backdrops in a third of the composites, 8k steps) lifts real IoU from
+  0.827 to 0.894 (bg.student 0.941) but not the deck. The best decodes are
+  `split` ~78, `zoom` ~79, a gated `m2f` ~81, and qwen3-vl refereeing stored
+  vs m2f in both orders ~82 at ~1M VLM calls. The student AND NOT flat
+  backdrop, and a panel peel, move rights for every wrong. About 9 of the 22
+  wrongs are panels, cards, circles or screenshots that the student keeps as
+  the subject, so 88 needs a mask that knows a panel is backdrop (§ 14he).
+  Open, for the owner: grade real student cuts as training labels (a few
+  hundred real cards, the one thing every model here lacked), or settle for
+  storing the student pieces at ~78-82.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

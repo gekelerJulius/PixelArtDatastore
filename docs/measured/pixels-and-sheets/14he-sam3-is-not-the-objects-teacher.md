@@ -233,3 +233,75 @@ No decode gets the student near 88. The composites never showed it a real
 backdrop: they use flat, checker and `bg:scene` backdrops. More composite
 steps only widened the gap (real 0.854 at step 16,000 to 0.827 at 20,000,
 while composites rose 371 to 382).
+
+### The real-image fine-tune: the mask improves, the deck does not
+
+The 20k weights were fine-tuned for 8,000 steps (`--init=`, LR 5e-5). Two
+changes go with it. A ToonOut union loss (weight 5) is applied on real images:
+the noisy-or of class prob x mask sigmoid against the teacher at 128 px. And a
+third of the composites go on a real backdrop: a ToonOut-backdrop crop of
+>= 32 px taken from a real image, mostly flat or gradient.
+
+| step | m2f /500 | split | fill | real median IoU | real >= 0.9 |
+|---|---|---|---|---|---|
+| 2000 | 380 | 203 | 242 | 0.880 | 46% |
+| 4000 | 367 | 203 | 241 | 0.883 | 47% |
+| 6000 | 374 | 202 | 240 | 0.891 | 49% |
+| 8000 | 376 | 203 | 241 | 0.894 | 50% |
+
+Real IoU went from 0.827 to 0.894, but bg.student stays at 0.941. The
+inference rate is 46 img/s at batch 16 with the card at 100%, which is ~16h
+for the 2.6M student images. Every decode and threshold below was read on the
+deck, and every moved card was checked by eye:
+
+* **`m2f`** at step 4000 moves 37 cards. It fixes ~6 (362911's ships,
+  426855's panels, 511323's 9 figures, 485372, 586020, 371512) and breaks ~10
+  rights. The breaks are sheets where it merges or drops small sprites
+  (388251, 3176706, 3208479), plus a backdrop square (3291251).
+* **`split`** (`--share=`) only parts stored pieces. At 0.2 it moves 7 and
+  fixes 485372 and 586020, ~78. At 0.02 it moves 17, 9 of them rights, and
+  it is capped at 86 even if every merged move were a fix.
+* **`zoom`** re-runs the model per stored piece on its box crop at 512, then
+  splits. At 0.2 it moves 11: it fixes 485372 and 586020 and splits off
+  479288's backdrop circle, ~79.
+* **A gate on `m2f`** accepts it only when its union keeps the student mask
+  (IoU >= 0.95), loses no stored piece and adds pieces. That passes 362911,
+  485372, 586020 and 479288, ~81. The gate was read off this same deck, so
+  even that is optimistic.
+
+Three CPU decodes were also read on the deck:
+
+* **The student mask AND NOT `bg.detect`'s flat backdrop** (87 of the 100
+  cards have one). As a full cut it moves 62 cards, 46 of them rights. Used
+  only to part stored pieces, it moves 3 to 8 cards, all of them rights or
+  mask cards. No merged card has a backdrop-colour gap between its objects:
+  they touch, or sit within `GAP`.
+* **A panel peel**: in each stored piece, its dominant colour where it touches
+  the piece's rim is marked backdrop. It moves 19 to 22 cards, 3 of them
+  merged and 16 rights.
+* **qwen3-vl as referee** between the stored cut and `m2f`'s (one request with
+  the original and both cuts painted, run in both orders). In one order it
+  picks m2f on all 6 fixes and on 7 of 10 breaks, which is position bias.
+  Requiring both orders to agree, it takes m2f on 11 cards: 362911, 426855,
+  511323, 586020 and 3110136 are fixed by eye, 3176706 breaks, and the rest
+  are unchanged. That is ~82/100, at a VLM call on every card where the cuts
+  differ (~1M).
+
+**Why none of these reach 88.** Of the 22 wrongs, about 9 are not a cut
+problem:
+
+* a framed panel, card or circle that the student keeps as the subject
+  (422372, 466017, 467639, 543768, 367977, 477704, 3319322's coloured cells);
+* screenshots (534536);
+* `mask` cards.
+
+The objects in the rest touch. The best combination found is ~82.
+
+A web search (2026-10-05) offered nothing new for this level. CutLER/UnSAM
+are MaskCut pseudo-masks, the same family as SAM 3's automatic masks, which
+fail here. See-through (SIGGRAPH 2026) decomposes an anime character into
+its parts, which is entry 119's level, not this one.
+
+Scripts: `probes/objects_m2f.py --deck --share=` (`zoom` is its decode). The
+AND, peel and referee decodes were one-off scratch runs, and their numbers are
+the move lists above.
