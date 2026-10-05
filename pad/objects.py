@@ -180,7 +180,8 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0):
         h, w = a.shape[:2]
         al = a[..., 3:4] / 255.0
         rgb[y:y + h, x:x + w] = a[..., :3] * al + rgb[y:y + h, x:x + w] * (1 - al)
-        inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), inst[y:y + h, x:x + w])
+        # an opaque sprite's own backdrop (a whole real card) hides what it covers
+        inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), np.where(a[..., 3] > 0, 0, inst[y:y + h, x:x + w]))
     return Image.fromarray(rgb.round().astype(np.uint8)), _renumber(inst)
 
 

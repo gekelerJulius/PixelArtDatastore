@@ -305,3 +305,59 @@ its parts, which is entry 119's level, not this one.
 Scripts: `probes/objects_m2f.py --deck --share=` (`zoom` is its decode). The
 AND, peel and referee decodes were one-off scratch runs, and their numbers are
 the move lists above.
+
+### The owner's training deck (2026-10-05)
+
+`pad objects --train 400` dealt 400 more student cards. The owner graded them
+**339 right (85%), 45 merged, 12 mask and 4 split**. Of the 61 wrongs, judged
+by eye:
+
+* **~26 are a backdrop shape kept as the subject**: a panel behind a sheet,
+  tile grids, frames, UI or screenshots, a circle, a flag.
+* **~19 are touching or overlapping neighbours** made into one piece.
+* **7 of the 12 `mask` cards are full-bleed close-ups** whose subject runs
+  off the frame.
+
+This is the same split as the held-out deck's 22 wrongs.
+
+`--cards` fine-tunes from the real-image weights for 8k steps (0.68 s/step,
+GPU 76-99%). Each step trains on four samples from the right cards, two
+composites and the ToonOut union loss. The cards are augmented four ways:
+
+* 35% one card, cropped on its native grid;
+* 35% a sheet of 2-9 cards laid out by `compose`, with panels round 30% of
+  them, so each card's own backdrop is now a tile that has to be backdrop;
+* 30% the cards' pieces cut out and laid touching or overlapping, on a real
+  or flat backdrop;
+* on all of them, flips, right-angle turns, channel permutation and
+  inversion (10%).
+
+`compose` also had to change: an opaque sprite laid over another now hides
+the labels under its own backdrop.
+
+An eighth of the rights (47) is held out:
+
+| step | held rights m2f | fill | composites m2f /500 | real median IoU |
+|---|---|---|---|---|
+| start | 32 | 34 | 376 | 0.894 |
+| 2000 | 33 | 35 | 355 | 0.898 |
+| 4000 | 34 | 38 | 346 | 0.908 |
+| 6000 (best) | 35 | 39 | 356 | 0.918 |
+| 8000 | 35 | 38 | 354 | 0.911 |
+
+On the held-out deck, `m2f` moves 42 cards: 19 of the 22 wrongs and 23
+rights. Judged by eye:
+
+* It fixes ~11: 362911, 422372, 426855, 439684, 466017, 485372, 511323,
+  517203, 543768, 586020 and 3110136. Four of them are panel cards that
+  no earlier decode fixed.
+* It plainly breaks ~6: 374516, 388251, 479288, 493620, 3176706 and 3291251.
+* The other moved rights are near-identical: a shadow, a watermark or a
+  filled bubble is enough to fail `match`.
+
+That puts `m2f` at **~83/100 by eye**. On the 61 training wrongs, which were
+not trained on, it fixes ~20, mostly sheets on panels, lineups and touching
+pairs. It fixes no full-bleed close-up, tile-grid UI or screenshot. `split`
+and `zoom` move 9 deck cards each and stay at ~79-80.
+
+Script: `probes/objects_m2f.py 8000 --cards --init=scratchpad/obj_m2f_real/best.pt`.

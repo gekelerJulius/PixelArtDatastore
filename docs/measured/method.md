@@ -9,3 +9,4 @@ A section id is permanent and cited from the code, so a new section is a new fil
 |---|---|
 | [5](method/5-how-measure-this-stuff.md) | The rules that each cost a wrong conclusion: same-kind negatives, same-pipe negatives, hold out the axis, cluster-bootstrap by image |
 | [6](method/6-running-experiments.md) | Detached jobs, in-loop validation, the local VLMs, growing the hand-labelled set |
+| [14hg](method/14hg-a-card-is-one-to-two-seconds.md) | A card is **0.7-2.7s** at the median (edges 4.7s): the ~6,500 cards the owner-blocked entries owe are ~3 hours, and what binds is that three of the decks (`/style`, `/pairs`, same-hand) are pages nothing deals from (2026-10-05) |

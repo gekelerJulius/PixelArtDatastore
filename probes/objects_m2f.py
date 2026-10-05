@@ -30,7 +30,7 @@ the student's pieces parted by them (`split`); subject IoU of the instances'
 union on bg_distill's held-out real images; at the end, which of the obj
 deck's 100 student cards move (stored 78 right) and img/s beside nvidia-smi.
 """
-import subprocess, sys, time
+import functools, subprocess, sys, time
 from pathlib import Path
 
 import numpy as np
@@ -54,9 +54,10 @@ UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice w
 QUERIES = 100       # the COCO head's; a scene with more objects is not trained on
 REPO = "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
+CARDS = "--cards" in sys.argv
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
-OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
+OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
 dev = util.device()
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
@@ -108,7 +109,7 @@ def _backdrop(rng):
 def batch(step):
     rng = np.random.default_rng(step)
     xs, ms = [], []
-    while len(xs) < BATCH:
+    while len(xs) < (BATCH // 2 if CARDS else BATCH):
         x, inst = composite(rng, 0, backdrop(rng) if INIT and rng.random() < 1 / 3 else None)
         m = masks(inst)
         if m is not None and len(m) <= QUERIES:
@@ -119,7 +120,102 @@ def batch(step):
     ks = rng.integers(N_REAL, size=BATCH)
     rx = torch.stack([bg.model_x(real_paths[int(REAL[k])], SIZE) for k in ks])
     rt = torch.from_numpy(np.stack([T[k] for k in ks]).astype(np.float32) / 255)[:, None]
-    return torch.stack(xs), ms, rx, rt
+    if not CARDS:
+        return torch.stack(xs), ms, rx, rt, None, None
+    cs = [card_sample(rng) for _ in range(BATCH)]
+    return torch.stack(xs), ms, rx, rt, torch.stack([c for c, _ in cs]), [m for _, m in cs]
+
+
+# --- the owner's graded cards --------------------------------------------------------------
+
+def _right(where):
+    return [(i, p) for i, p, a in db.execute(
+        "SELECT c.image_id, i.clean_path,"
+        " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
+        " FROM image_facts c JOIN images i ON i.id = c.image_id"
+        f" WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND {where} ORDER BY 1").fetchall()
+        if a == "right"]
+
+
+# the training deck's rights are real images with exact instances; an eighth
+# is held out to say whether the model reproduces a cut it never saw
+RIGHT = _right("pad_json(c.value)->>'deck' = 'train'") if CARDS or LOAD else []
+TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
+HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
+
+
+@functools.cache
+def card(i, path):
+    """(RGBA, label) on the native grid: an upscaled file goes down by its
+    exact scale, so every crop and layout below is whole pixels."""
+    from pad import features
+    a = bg.open_rgba(path)
+    lab = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+    k = features.pixel_scale(a)
+    return a[::k, ::k], lab[::k, ::k]
+
+
+def card_sample(rng):
+    """(model input, labels) built from a right card. The 61 wrongs of the
+    training deck were ~25 panels, tiles, frames and screenshots kept as one
+    subject and ~20 touching neighbours blobbed, so beside a plain grid-aligned
+    crop the cards are laid out as a sheet of cards - each card's own backdrop
+    now a tile that is backdrop, with `compose`'s panels round some - and their
+    pieces are cut out and laid touching on a real backdrop. Colour moves
+    only by channel order and inversion, which keep the palette a palette."""
+    while True:
+        r = rng.random()
+        if r < 0.35:
+            a, lab = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
+            H, W = lab.shape
+            h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
+            y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+            im, inst = objects.compose([a[y:y + h, x:x + w]], rng, backdrop(rng) if rng.random() < 0.3 else None,
+                                       parts=[objects._renumber(lab[y:y + h, x:x + w])])
+        elif r < 0.7:
+            got = [card(*SMALL[rng.integers(len(SMALL))]) for _ in range(int(rng.choice([2, 3, 4, 4, 6, 9])))]
+            im, inst = objects.compose([a for a, _ in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
+                                       parts=[l for _, l in got], panel=0.3)
+        else:
+            from scipy import ndimage
+            spr = []
+            for _ in range(int(rng.integers(1, 4))):
+                a, lab = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
+                for k, sl in enumerate(ndimage.find_objects(lab), 1):
+                    if sl is not None and max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) <= 256:
+                        s = a[sl].copy()
+                        s[..., 3] = np.where(lab[sl] == k, s[..., 3], 0)
+                        spr.append(s)
+            if not spr:
+                continue
+            spr = [spr[j] for j in rng.permutation(len(spr))[:int(rng.integers(2, 10))]]
+            im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15)
+        if not inst.any() or inst.max() > QUERIES or max(inst.shape) > 2048:
+            continue
+        x = np.asarray(im)[..., rng.permutation(3)]
+        if rng.random() < 0.1:
+            x = 255 - x
+        m = masks(inst)
+        if m is not None:
+            return bg.model_x(Image.fromarray(np.ascontiguousarray(x)), SIZE), m
+
+
+# a sheet of cards is laid out from the ones a sheet can hold
+SMALL = [r for r in TRAIN_C if max(card(*r)[1].shape) <= 256] if CARDS else []
+
+
+def val_cards(model):
+    """Held-out rights the model's own cut, and the student's subject parted
+    by it, reproduce."""
+    own = fl = 0
+    for i, path in HELD_C:
+        stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+        x = bg.model_x(path, SIZE)[None]
+        (p, ml), = predict(model, x)
+        fg, = student_fg(x, [stored.shape])
+        own += objects.match(instances(p, ml, stored.shape), stored)
+        fl += objects.match(fill(fg, p, ml), stored)
+    return own, fl
 
 
 def union_loss(o, t):
@@ -292,9 +388,9 @@ if STEPS:
     opt = torch.optim.AdamW([{"params": bb, "lr": LR / 10}, {"params": rest, "lr": LR}], weight_decay=0.05)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, [LR / 10, LR], total_steps=STEPS, pct_start=0.03)
     rng = np.random.default_rng(0)
-    t0, tot, utot, best, oom = time.time(), 0.0, 0.0, -1, 0
+    t0, tot, utot, ctot, best, oom = time.time(), 0.0, 0.0, 0.0, -1, 0
     print(f"{len(bb)} backbone tensors at lr {LR / 10}, {len(rest)} at {LR}", flush=True)
-    for step, (x, ms, rx, rt) in enumerate(util.tmap(batch, range(STEPS), workers=1 if SMOKE else 10), 1):
+    for step, (x, ms, rx, rt, cx, cms) in enumerate(util.tmap(batch, range(STEPS), workers=1 if SMOKE else 10), 1):
         m2f.train()
         # flips and right-angle turns only: pixel art augments inside the medium
         k, fl = int(rng.integers(4)), rng.random() < 0.5
@@ -313,6 +409,12 @@ if STEPS:
                 ul = union_loss(o, aug(rt).to(dev))      # in fp32: BCE refuses autocast
                 (UNION * ul).backward()
                 utot += ul.item()
+            if cx is not None:
+                with torch.autocast(**amp):
+                    cl = m2f(pixel_values=aug(cx).to(dev), mask_labels=[aug(m).to(dev) for m in cms],
+                             class_labels=[torch.zeros(len(m), dtype=torch.long, device=dev) for m in cms]).loss
+                cl.backward()
+                ctot += cl.item()
         except torch.OutOfMemoryError:
             # a batch of crowded sheets: skipped and counted, not hours of run lost
             oom += 1
@@ -326,16 +428,19 @@ if STEPS:
         tot += loss.item()
         if step % 100 == 0 or SMOKE:
             print(f"step {step}/{STEPS}: loss {tot / (1 if SMOKE else 100):.3f}, "
-                  f"union {utot / (1 if SMOKE else 100):.3f}, "
+                  f"union {utot / (1 if SMOKE else 100):.3f}, cards {ctot / (1 if SMOKE else 100):.3f}, "
                   f"{(time.time() - t0) / step:.2f}s/step, GPU {smi()}, {oom} batches skipped", flush=True)
-            tot = utot = 0.0
+            tot = utot = ctot = 0.0
         if step % EVAL == 0 or step == STEPS:
             m2f.eval()
             v, r = val_composites(m2f), val_real(m2f)
-            print(f"  step {step}:", v, "| real:", real_str(r), flush=True)
+            c = val_cards(m2f) if CARDS else None
+            print(f"  step {step}:", v, "| real:", real_str(r),
+                  f"| held cards m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}" if c else "", flush=True)
             torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
             # the fine-tune is for the real outline; the composites only must not fall
-            score = r[0] if INIT else int(v["m2f@0.5"].split("/")[0])
+            # with cards, the held rights decide and the real outline breaks ties
+            score = c[0] + r[0] if CARDS else r[0] if INIT else int(v["m2f@0.5"].split("/")[0])
             if score > best:
                 best = score
                 torch.save(m2f.state_dict(), OUT / "best.pt")
@@ -344,31 +449,38 @@ if STEPS:
 m2f.eval()
 if not DECK:
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
+if HELD_C:
+    c = val_cards(m2f)
+    print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}", flush=True)
 
 # --- the owner's deck ---------------------------------------------------------------------
 
-rows = db.execute(
-    "SELECT c.image_id, i.clean_path, i.was_lossy, s.meta->'grid',"
-    " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
-    " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
-    " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND pad_json(c.value)->>'deck' IS NULL ORDER BY c.image_id"
-    + (" LIMIT 5" if SMOKE else "")).fetchall()
-(OUT / "obj").mkdir(exist_ok=True)
-moved = {"m2f": [], "split": [], "fill": [], "zoom": []}
-for i, path, lossy, grid, ans in rows:
-    a = bg.open_rgba(path)
-    x = bg.model_x(path, SIZE)[None]
-    (p, ml), = predict(m2f, x)
-    fg, = student_fg(x, [a.shape[:2]])
-    stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
-    own = instances(p, ml, a.shape[:2])
-    for name, lab in (("m2f", own), ("split", split(stored, own, SHARE)), ("fill", fill(fg, p, ml)),
-                      ("zoom", zoom(m2f, path, stored))):
-        if not objects.match(lab, stored):
-            moved[name].append((i, ans))
-            Image.fromarray(lab.astype(np.uint16)).save(OUT / "obj" / f"{i}_{name}.png")
-for name, v in moved.items():
-    print(f"obj deck student cards, {name}: {len(v)}/{len(rows)} move -", ", ".join(f"{i} {a}" for i, a in v), flush=True)
+# the held-out deck, then the training deck's wrongs: no right of theirs was
+# trained on, so a decode that moves one is a candidate fix to look at
+for deck in ("IS NULL", "= 'train'"):
+    rows = db.execute(
+        "SELECT * FROM (SELECT c.image_id, i.clean_path, i.was_lossy, s.meta->'grid',"
+        " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1) ans"
+        " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
+        f" WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND pad_json(c.value)->>'deck' {deck}) d"
+        + (" WHERE ans <> 'right'" if "train" in deck else "") + " ORDER BY 1" + (" LIMIT 5" if SMOKE else "")).fetchall()
+    (OUT / "obj").mkdir(exist_ok=True)
+    moved = {"m2f": [], "split": [], "fill": [], "zoom": []}
+    for i, path, lossy, grid, ans in rows:
+        a = bg.open_rgba(path)
+        x = bg.model_x(path, SIZE)[None]
+        (p, ml), = predict(m2f, x)
+        fg, = student_fg(x, [a.shape[:2]])
+        stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+        own = instances(p, ml, a.shape[:2])
+        for name, lab in (("m2f", own), ("split", split(stored, own, SHARE)), ("fill", fill(fg, p, ml)),
+                          ("zoom", zoom(m2f, path, stored))):
+            if not objects.match(lab, stored):
+                moved[name].append((i, ans))
+                Image.fromarray(lab.astype(np.uint16)).save(OUT / "obj" / f"{i}_{name}.png")
+    for name, v in moved.items():
+        print(f"obj {'training-deck wrongs' if 'train' in deck else 'deck student cards'}, {name}: {len(v)}/{len(rows)} move -",
+              ", ".join(f"{i} {a}" for i, a in v), flush=True)
 if DECK:
     sys.exit()
 

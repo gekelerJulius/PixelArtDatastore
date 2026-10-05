@@ -64,6 +64,13 @@
   The owner chose labels: `pad objects --train 400` dealt 400 student cards
   (`"deck": "train"`, 2026-10-05) to `/label?q=obj`, graded like the deck;
   the probes' yardstick reads only the first 100, so it stays held out.
+  **Graded: 339 right, 45 merged, 12 mask, 4 split.** Its wrongs are the deck's
+  again (~26 backdrop shapes kept as subject, ~19 touching neighbours, 7
+  full-bleed close-ups). A fine-tune on the rights (`--cards`: crops, sheets of
+  cards, cut-out pieces laid touching, flips, turns, channel order) lifts
+  held-out rights 32 -> 35/47, and `m2f`'s cut reaches ~83/100 on the deck by
+  eye (~11 fixes, ~6 breaks). The owner grading those 42 moved cuts would
+  replace "by eye" with a number (§ 14he).
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
