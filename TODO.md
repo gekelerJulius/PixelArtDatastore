@@ -31,7 +31,28 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-09-27)
+## Where this stands (2026-10-05)
+
+* **The gate had a hole the size of half the corpus** (§ 14hf). 3,783,316
+  live rows - the largest tier - passed as `unscored`, because `_iso` dropped
+  every arrival newer than its cached matrix. They are 84% of `attrs`'
+  backlog, and the scored rows on the same source are 85% reject. Fixed and
+  re-tiered the same day (done/120, 117 min): unscored 2,316, `attrs`' gated
+  backlog 2.63M -> **638,886** (~14 days -> ~3.4). `embed-text` (retired, done/121) and the
+  captioners' chunking (122, applied) are the same lane's smaller two.
+* **Labels are minutes, not weeks** (§ 14hg): a card is 0.7-2.7s, and every
+  owner-blocked entry together owes ~6,500 cards, ~3 hours. What binds is
+  where cards are dealt - `/style`, `/pairs` and same-hand are pages the
+  queue never reaches (123) - and how many each deck asks for: a cohort can
+  stop once its bound decides (124), and the half of a deck the store
+  already proves needs no card (125). Read a "Time" line in cards at
+  ~1.5 s/card.
+* **The corpus is 7,866,274 live** (10,844,196 rejected): pixilart 5.71M,
+  spriters 1.56M. Tiers after 120: train 1,471,750, kept 3,340, middle
+  112,195, reject 6,276,685, unscored 2,316. 269,618 live rows have a merged caption.
+
+The notes from 2026-09-27 below still hold except where the lines above
+replace their numbers.
 
 * **Every head is limited by its labels, not its vector** (§ 14ey: the
   seventh representation change inside ±.002). So the labelling itself is now
@@ -45,7 +66,7 @@ The split is a projection of the one ordering, not a second ranking.
   (103) build on the axis catalogue (§ 14ff: colour, medium, dither, aa,
   perspective and bg are stored bases; the flip is not an axis);
   VISReg's corpus-wide store (98) waits on 103's style eval.
-* **The corpus is 5,032,125 live.** Three rules have retired most of what
+* **The corpus was 5,032,125 live (2026-09-27).** Three rules have retired most of what
   arrived: the medium gate at 0.5 (1,786,603, § 14ej), the v4 reject gate
   over the whole corpus (3,251,999, entry 96) and head77's top 20% (374,875
   with families, § 14en), besides 683,307 proved duplicates. Pixilart is
@@ -91,6 +112,9 @@ booked pass):
 
 # Runs without the card
 
+* [122. Read the captioners' rate on restart](todo/122-read-the-captioners-rate.md) — florence2 x4 and wd-tagger x8 chunks a call, applied (§ 14hh); ten minutes of `./status.py 60` beside `nvidia-smi`
+* [123. One queue for every owed card](todo/123-one-queue-for-every-owed-card.md) — `/label` deals `/style` (103), same-hand (109) and `/pairs` (39) too; ~2h, and the ~3h of owed cards stop waiting on a remembered url (§ 14hg)
+* [124. Stop a cohort deck when its bound decides](todo/124-stop-a-cohort-when-its-bound-decides.md) — a replay of finished cohorts is the kill-gate, no cards; ~1h
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
@@ -103,6 +127,7 @@ booked pass):
 * [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read wait for build step 1, ~2h
 * [50. The train tier has no reader](todo/50-the-train-tier-has-no.md) — an hour, once build step 1 needs a set; `tier` answers the query until then
 * [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
+* [125. Labels the corpus already proves](todo/125-labels-the-corpus-already-proves.md) — GIF frames and sheet cells as free positives for 39 and 118; ~2h, halves 39's cards
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card
 * [30. The attribute answer key, and the instruments to score against it (low priority)](todo/30-the-attribute-answer-key-and.md) — the owner's cards, behind the more important decks; ~4,500 to the targets
 * [69. Decompose the preference score into what it is made of (low priority)](todo/69-decompose-the-preference-score-into.md) — ~a day; 68 is done (§ 14fx)

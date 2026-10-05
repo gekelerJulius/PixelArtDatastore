@@ -265,10 +265,10 @@ UNTITLED_FIRST = ("EXISTS (SELECT 1 FROM image_side s WHERE s.image_id = i.id"
                   ", i.id")
 
 
-def _caption(backend, order="i.id", where=CLEANED):
+def _caption(backend, order="i.id", where=CLEANED, chunks=1):
     def run(db, n):
         from . import caption
-        return _rows(caption.run(db, backend, limit=n, where=where, order=order))
+        return _rows(caption.run(db, backend, limit=n * chunks, where=where, order=order))
     return run
 
 
@@ -518,9 +518,14 @@ STAGES = [
     # vectors, so `vec`'s. Behind medium because it is the costlier of the two
     # and neither feeds the other - it replays medium's frozen round itself.
     ("reject", VEC, _pending("reject"), _reject),
+    # Both captioners take several chunks a call, for embed-image's reason: the
+    # tagger's 256-row chunks logged 9.2s apiece on 2026-10-05, 28 rows/s,
+    # where its forward pass is 58 img/s (§ 14h) - 4.4s of card behind ~4.8s
+    # of select and lane probing per chunk. florence2's 26.5s chunk paid the
+    # same ~5s (§ 14hh); todo/122 holds the rate this should read on restart.
     ("caption-florence2", GPU, _pending("caption-florence2"),
      _caption("florence2", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-florence2") + " AND " + GATE)),
+              where=pg.pending("caption-florence2") + " AND " + GATE, chunks=4)),
     # 16ms an image (60/s, compiled), so by cost this belongs ahead of
     # florence2's 145ms - it is behind it because of a dependency, not a price.
     # `attrs` and `artist-focus` pend on "has any caption", and a row holding
@@ -528,7 +533,7 @@ STAGES = [
     # Listing the tagger second means no row ever reaches that state.
     ("caption-wd-tagger", GPU, _pending("caption-wd-tagger"),
      _caption("wd-tagger", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-wd-tagger") + " AND " + GATE)),
+              where=pg.pending("caption-wd-tagger") + " AND " + GATE, chunks=8)),
     # grounding: every source's subject against the image, in the space
     # embed-image already filled. Same cost profile as notpix - one text
     # forward per distinct phrase, then a dot product - and it is what decides
@@ -536,7 +541,10 @@ STAGES = [
     # it scores whatever it finds and does not come back for a source that
     # arrived later.
     ("align", GPU, _pending("align"), _align),
-    ("embed-text", GPU, _pending("embed-text"), _embed("text")),
+    # `embed-text` is not a stage any more: no stage, head or gate read
+    # `emb_text`, and its 4.06M backlog was ~10h of card ahead of the LLM
+    # lanes, most of it captions of rejected rows (§ 14hh, todo/done/121).
+    # `pad embed text` fills the table on demand for its manual readers.
     # ahead of attrs and gated the same way, so it is only ever run on rows
     # attrs is about to read: it writes the one prompt slot attrs trusts above
     # every captioner, and a row focus has not reached would put the raw devlog

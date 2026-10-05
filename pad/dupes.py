@@ -735,9 +735,11 @@ def vectors(db, table="emb_image", device=None, where=None, live=True):
         return ids, v.to("cpu", torch.float16)
 
 
-def topk_sim(v, rows, k, budget=1 << 30):
+def topk_sim(v, rows, k, budget=1 << 30, q=None):
     """(values, columns): each of `v[rows]`'s k highest cosines against all of
-    `v`, itself excluded (self is scored -2), as numpy.
+    `v`, itself excluded (self is scored -2), as numpy. `q` instead of `rows`
+    is query vectors that are not rows of `v` - an arrival newer than a cached
+    corpus - so nothing is excluded.
 
     The corpus is streamed through the card in column blocks and a running
     top-k is merged per block, so the card holds the queries, one block and
@@ -757,19 +759,21 @@ def topk_sim(v, rows, k, budget=1 << 30):
     import torch
 
     dev = util.device()
-    rows = torch.as_tensor(np.asarray(rows), dtype=torch.long)
+    # a row id no query can match, so `own` below is all False
+    rows = torch.as_tensor(np.asarray(rows if q is None else np.full(len(q), -1)),
+                           dtype=torch.long)
     n, k = v.shape[0], min(k, v.shape[0])
     while True:
         dt = torch.float16 if dev == "cuda" else torch.float32
         try:
-            q = v[rows.to(v.device)].to(dev, dt)
+            qq = (v[rows.to(v.device)] if q is None else q).to(dev, dt)
             rr = rows.to(dev)
             at = torch.arange(len(rows), device=dev)
-            cols = max(k, budget // (q.element_size() * max(len(rows), 1)))
+            cols = max(k, budget // (qq.element_size() * max(len(rows), 1)))
             top = torch.full((len(rows), k), -2.0, device=dev, dtype=dt)
             col = torch.full((len(rows), k), -1, device=dev, dtype=torch.long)
             for c in range(0, n, cols):
-                sim = q @ v[c:c + cols].to(dev, dt, non_blocking=True).T
+                sim = qq @ v[c:c + cols].to(dev, dt, non_blocking=True).T
                 own = (rr >= c) & (rr < c + sim.shape[1])
                 sim[at[own], rr[own] - c] = -2
                 bv, bc = sim.topk(min(k, sim.shape[1]), dim=1)

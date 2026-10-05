@@ -65,7 +65,7 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 7 | `caption-florence2` | GPU | cleaned, `cap_florence2_at IS NULL`, **passes `GATE`** | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, `cap_wd_at IS NULL`, **passes `GATE`** | `caption.run` |
 | 9 | `align` | GPU | embedded, `aligned_at IS NULL` (cleared by every writer of a source) | `align.run` |
-| 10 | `embed-text` | GPU | captioned, `text_at IS NULL` | `embed.run_texts` |
+| 10 | ~~`embed-text`~~ | - | retired 2026-10-05; `pad embed text` on demand | `embed.run_texts` |
 | 11 | `artist-focus` | GPU | `has_meta`, tagged, `focus_at IS NULL`, **passes `GATE`**, no `merged` caption | `attrs.focus` |
 | 12 | `neighbours` | GPU | aligned, `neigh_at IS NULL` | `neighbors.run` |
 | 13 | `attrs` | GPU | tagged, `attrs_at IS NULL`, **passes `GATE`**, and **not an inherited family member** | `attrs.run` |

@@ -410,3 +410,16 @@ def test_the_restore_button_undoes_the_reject_button(tmp, monkeypatch):
     assert browse_util.restore_image(one) == 0
     assert {r[0] for r in connect(URL).execute(
         "SELECT state FROM images WHERE id IN (%s, %s)" % (one, two))} == {"live"}
+
+
+def test_topk_sim_query_outside_the_matrix(monkeypatch):
+    """A query that is not a row of `v` (an arrival newer than a cached
+    corpus) gets the same top-k as when it is a row, minus itself. `_iso` used
+    to drop these, which left 3.78M arrivals `unscored` (todo/done/120)."""
+    import torch
+    monkeypatch.setenv("PAD_DEVICE", "cpu")
+    rng = np.random.default_rng(0)
+    v = torch.nn.functional.normalize(torch.from_numpy(rng.normal(size=(300, 16))).float(), dim=1)
+    as_row, _ = dupes.topk_sim(v, [299], 5)
+    as_query, _ = dupes.topk_sim(v[:299], None, 5, q=v[299:])
+    np.testing.assert_allclose(as_row, as_query, atol=1e-6)

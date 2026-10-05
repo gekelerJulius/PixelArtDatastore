@@ -1602,9 +1602,15 @@ def _iso(db, ids, k=8):
     for as long as this process lives. The loader is still `dupes.vectors`,
     never a second copy (docs/measured/bookkeeping.md § 14du).
 
-    ponytail: the corpus matrix is read once per process and goes stale by
-    whatever arrives after; an image's isolation barely moves with a few
-    thousand neighbours more, and a restart refreshes it.
+    The corpus matrix is read once per process, so every arrival embedded
+    after that is not a row of it. Those used to be dropped, which left their
+    emb_iso NULL, their tier `unscored` and the gate open: 3.78M live rows on
+    2026-10-05, 93% of them pixilart, where the scored ones are 85% reject
+    (§ 14hf, todo/done/120). They are scored as queries against the cached matrix instead.
+
+    ponytail: the matrix itself still goes stale by whatever arrives after;
+    an image's isolation barely moves with a few thousand neighbours more,
+    and a restart refreshes it.
     """
     from .dupes import topk_sim, vectors
 
@@ -1617,18 +1623,27 @@ def _iso(db, ids, k=8):
     if len(cid) <= k:
         return
     # `vectors` returns them ORDER BY image_id, so the rows an id owns are a
-    # searchsorted away; an id with no row in the matrix has no isolation to
-    # write and is dropped rather than scored against the wrong row.
+    # searchsorted away
     want = np.array(sorted(ids), np.int64)
     j = np.searchsorted(cid, want)
     hit = (j < len(cid)) & (cid[np.clip(j, 0, len(cid) - 1)] == want)
-    want, j = want[hit], j[hit]
     # one corpus pass per 8,192 rows: the pass is the host-to-card copy
-    for a in range(0, len(j), 8192):
-        top, _ = topk_sim(_CORPUS["v"], j[a:a + 8192], k)
-        db.executemany("UPDATE image_stats SET emb_iso = ? WHERE image_id = ?",
-                       [(float(1 - b), int(i)) for i, b in zip(want[a:a + 8192], top.mean(1))])
-        db.commit()
+    for a in range(0, int(hit.sum()), 8192):
+        top, _ = topk_sim(_CORPUS["v"], j[hit][a:a + 8192], k)
+        _write_iso(db, want[hit][a:a + 8192], top)
+    miss = want[~hit]
+    for a in range(0, len(miss), 8192):
+        got, q = vectors(db, "emb_image", device="cpu",
+                         where=f"image_id IN ({','.join(map(str, miss[a:a + 8192]))})")
+        if len(got):
+            top, _ = topk_sim(_CORPUS["v"], None, k, q=q)
+            _write_iso(db, got, top)
+
+
+def _write_iso(db, ids, top):
+    db.executemany("UPDATE image_stats SET emb_iso = ? WHERE image_id = ?",
+                   [(float(1 - b), int(i)) for i, b in zip(ids, top.mean(1))])
+    db.commit()
 
 
 def tiers(db, limit=None):

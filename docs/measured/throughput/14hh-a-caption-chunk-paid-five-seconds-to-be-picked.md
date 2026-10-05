@@ -24,3 +24,11 @@ head or gate reads it, and `attrs` deletes a row's `emb_text` on every
 re-merge, so it re-pends behind the slowest stage. `embed-text` held
 4,071,540 pending rows (86% of them entry 120's leak), ~10h of card in the
 GPU lane's strict priority, ahead of `artist-focus` and `attrs`.
+
+**Retired (2026-10-05, TODO entry 121).** After § 14hf's re-tier the stage
+still held 4,062,890 pending, because it is not in `pg.GATED`: captions of
+rows that are now `reject` stay pending for it. It is out of
+`pipeline.STAGES`; the table, its `pg.PENDING` predicate and
+`embed.run_texts` stay, and `pad embed text` fills it on demand. Back in
+`GATED` it would be ~0.6M rows, if caption-side search or `cap_iso` as a
+suspects feature ever earns it.

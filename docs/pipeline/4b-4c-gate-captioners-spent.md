@@ -17,7 +17,10 @@ holds an image back from all of them until three checks have run and passed:
   arrival; `next_round` rewrites every image's, which is what moves an image
   across the gate. An arrival has no `emb_iso` - that pass is manual and
   corpus-wide - so `suspects._iso` computes it against the corpus vectors,
-  read once per process.
+  read once per process. An arrival newer than that read is scored as a
+  query against them: until 2026-10-05 it was skipped instead, and "could
+  not be scored" let 3.78M rows through (docs/measured/bookkeeping.md
+  § 14hf, TODO entry 120). `unscored` above 1% of live is that bug again.
 * **arrival** (4b) has looked, and it is not a suspected duplicate. A proved
   copy is retired as `dedupe` does; a phash neighbour at cosine >= `VETO` with
   an older keeper gets a `dupe_edges` row, and `last()` then holds it back. A

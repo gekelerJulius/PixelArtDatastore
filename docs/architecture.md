@@ -46,7 +46,7 @@ flowchart TD
 
     EMBI --> ALIGN[9 align]
     CAP --> ALIGN --> AL[(align)]
-    CAP --> ET[10 embed-text] --> EMBT[(emb_text<br/>halfvec 1024)]
+    CAP -.-> ET[10 embed-text<br/>on demand, retired] -.-> EMBT[(emb_text<br/>halfvec 1024)]
     GATE --> FOCUS[11 artist-focus] --> AT[["image_side.artist_text"]]
     AL --> NB[12 neighbours] --> CAP
     EMBI --> NB
@@ -165,8 +165,8 @@ one of them is how the incidents in `docs/measured/` happened.
 
 ## 6. What each stage costs
 
-Per image; a full pass is the rate times `./status.py`'s live count (7.9M on
-2026-10-02), and the gate means the captioners and below see only a fraction
+Per image; a full pass is the rate times `./status.py`'s live count (7,866,274 on
+2026-10-05), and the gate means the captioners and below see only a fraction
 of it. Each rate is dated by the section in `docs/measured/` it came from.
 
 | Stage | Rate | Necessary because |
@@ -178,12 +178,12 @@ of it. Each rate is dated by the section in `docs/measured/` it came from.
 | `split` | 32.8 rows/s | a sheet's grid, without cutting it |
 | `arrival`, `suspects`, `medium`, `reject` | numpy over stored vectors; `reject` ~1,000 rows/s | the gate: the card is spent only on what is probably good pixel art |
 | `caption-florence2` | 145ms | the only describer most of the corpus has |
-| `caption-wd-tagger` | 16ms | the opinion that can say nothing |
+| `caption-wd-tagger` | 16ms forward; 28 rows/s in the pipeline at one 256-row chunk a call (§ 14hh, entry 122) | the opinion that can say nothing |
 | `align` | 248 img/s | the only referee for confident invention |
-| `embed-text` | 87 rows/s | text search, `image_stats.cap_iso` |
+| ~~`embed-text`~~ | 87-116 rows/s | **out of the pipeline 2026-10-05** (entry 121): only `pad search --on emb_text` and `cap_iso` read it; `pad embed text` fills it on demand (§ 14hh) |
 | `artist-focus` | 1 call / distinct text | writes the slot `attrs` trusts most |
 | `neighbours` | 1.7% of rows | +0.078 subject accuracy where nothing else is grounded |
-| `attrs` | 127 calls/min (§ 14ai), once per family | the reconciled description |
+| `attrs` | 127-131 calls/min (§ 14ai, § 14hh), once per family; the binding stage - a 2.63M backlog was ~14 days, 84% of it the `unscored` leak (§ 14hf) | the reconciled description |
 
 Retired stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
 

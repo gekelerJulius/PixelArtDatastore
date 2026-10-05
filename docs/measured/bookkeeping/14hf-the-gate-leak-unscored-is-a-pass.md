@@ -50,3 +50,24 @@ from `emb_image` and scored as a query against the matrix
 `tests/test_dupes.py::test_topk_sim_query_outside_the_matrix` holds the
 query form to the row form. The 3.78M already stamped `unscored` keep their
 `tier_at` and will not re-pend on their own; re-pending them is entry 120.
+
+**The kill-gate (2026-10-05, `probes/retier_unscored.py trial`).** 20,000
+random unscored rows re-pended and re-tiered with the pipeline down: all left
+the pending set, and the 18,624 pixilart among them tiered **reject 83.4%
+[0.828, 0.839]**, train 15.2%, middle 1.4%, unscored 7 - against 87.0% reject
+on the already-scored pixilart rows (`pix_conf >= 0.05`, 1-in-50 sample:
+38,445 / 44,183). 3.6 points, inside entry 120's ±5, so the late `emb_iso` is
+the feature the head was fit on. Spriters 51.3% reject, r/PixelArt 67.4%.
+The trial's 600s was mostly the one-off corpus read; in the full pass a
+50,000-row batch costs **~106s to tier plus ~45s to re-pend** (one UPDATE;
+it is the partial indexes), so 3.76M rows is ~2.5h.
+
+**The pass (`probes/retier_unscored.py all`).** 3,763,331 rows in 76
+batches, **117 min**, every batch 0 left pending. Pixilart tiered reject
+2,927,427 of 3,504,170 (83.5%), train 527,043; spriters reject 91,030 of
+189,444 (48.1%). After it, live tiers are reject 6,276,685, train 1,471,750,
+middle 112,195, kept 3,340, **unscored 2,316** (0.03% of live). Gated
+pending: `attrs` **638,886** (from 2.63M), `artist-focus` 634,266,
+`caption-wd-tagger` 701,526, `caption-florence2` 228,969. `embed-text` is
+still 4,062,890 - it is not gated, so entry 121 retired it from the pipeline
+the same day (§ 14hh).
