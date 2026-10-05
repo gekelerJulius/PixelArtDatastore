@@ -104,6 +104,20 @@
   cuts that 3 flips and turns disagree with (tag `hard`, not a rate); and a
   tap on two pieces of an obj card joins them into `obj/fixed/`
   (`objects.join`), so a split is fixed while it is graded.
+  **cards2 (2026-10-05)** holds 81/101 held rights against cards1's 71 on
+  the same cards. **m2f2 graded: 348/400 as cut, [0.833, 0.901]** - no
+  change from m2f's 351 - and 372 after 24 owner joins on the card; 26
+  splits (24 joined), 11 merged, 8 mask, 7 missed. The `hard` deck (not a
+  rate) is 112/200 as cut, 136 joined. The 136 wrongs and joins are four
+  kinds: a figure's hat, hair or clothes parted from it (the 48 joins, now
+  labels, 4x); dense sheets missed or blobbed (49 of 88 wrongs, all but 2
+  past 40 pieces); close-ups on patterned backdrops coloured (17: checker,
+  polka rows, a diagonal, a dithered gradient - now drawn by `closeup`);
+  and lettering cut as objects (graded right, entry 126). `tiles` alone on
+  cuts of 40+ pieces re-cuts 47 of the 60 dense wrongs sprite by sprite and
+  moves 12 rights, mostly text parted into words: it is the deal's decode
+  past 40, and the 44 without a hand fix are re-dealt as deck `tiles` for
+  grading. A join answered wrong afterwards is not a label (11 were).
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

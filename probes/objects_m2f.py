@@ -63,6 +63,7 @@ DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
 MONTAGE = "--montage" in sys.argv
 TILES = "--tiles" in sys.argv
+DENSE = 40      # with --tiles: pieces in the whole cut before a sheet is tiled
 HARD = "--hard" in sys.argv     # with --deal: the cards the model is least sure of
 # with --deal: the deck's tag. A new model's uniform deck gets its own, so its rate is its own
 DECK_TAG = next((a[7:] for a in sys.argv if a.startswith("--deck=")), "hard" if HARD else "m2f")
@@ -166,7 +167,7 @@ def _right(where):
 # the training decks' rights (islands' cuts and the model's own) are real
 # images with exact instances; an eighth
 # is held out to say whether the model reproduces a cut it never saw
-RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'hard') OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
+RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'hard', 'tiles') OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
     if CARDS or LOAD else []
 # graded wrongs whose right cut is plain from the wrong one, written by hand
 # and checked by eye (`objects._dir() / "fixed"`), 14 of the m2f deck's 49:
@@ -175,9 +176,16 @@ RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'hard') OR pad_json(c.v
 # MISSED sheets as `tiles` cut them - failures a right cannot teach, since
 # no right holds such a piece to keep whole or a sheet past the queries
 FIXED = objects._dir() / "fixed"
-RIGHT += [(i, p) for i, p in db.execute(
-    "SELECT id, clean_path FROM images WHERE id = ANY(?) ORDER BY 1",
-    ([int(f.stem) for f in FIXED.glob("*.png")],)).fetchall()] if CARDS or LOAD else []
+# a fix is a label when the owner's last answer is "right" (joined on the card,
+# then graded: 48 of the m2f2 and hard decks, a figure's hat, hair or clothes
+# parted from it) or came before the fix (written by hand after grading). A
+# join answered wrong afterwards is still wrong: 11 were
+_fix = {int(f.stem): f.stat().st_mtime for f in FIXED.glob("*.png")}
+RIGHT += [(i, p) for i, p, a, at in db.execute(
+    "SELECT i.id, i.clean_path, a.value, extract(epoch FROM a.at)::float8 FROM images i LEFT JOIN LATERAL"
+    " (SELECT value, at FROM answers WHERE image_id = i.id AND task = 'f:obj' ORDER BY at DESC LIMIT 1) a ON true"
+    " WHERE i.id = ANY(?) ORDER BY 1", (list(_fix),)).fetchall()
+    if a != "right" and (at is None or at < _fix[i])] if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
@@ -285,6 +293,19 @@ def closeup(rng):
         b = backdrop(rng) if rng.random() < 0.3 else None
         if b is not None:
             rgb = np.tile(b, (-(-h // b.shape[0]), -(-w // b.shape[1]), 1))[:h, :w].astype(np.float32)
+        elif rng.random() < 0.5:
+            # two-colour patterns: the m2f2 and hard decks' MASK cards stood on a
+            # checkerboard (391555), polka rows (12724911), a diagonal split
+            # (11498611) and a dithered gradient (12491054)
+            yy, xx = np.mgrid[:h, :w]
+            c = rng.integers(0, 256, (2, 3))
+            n = int(rng.integers(2, max(3, min(h, w) // 4)))
+            kind = rng.integers(4)
+            idx = ((yy // n + xx // n) % 2 if kind == 0 else
+                   (yy % (2 * n) - n) ** 2 + (xx % (2 * n) - n) ** 2 < (0.6 * n) ** 2 if kind == 1 else
+                   xx / w + (yy / h if rng.random() < 0.5 else 1 - yy / h) > rng.uniform(0.6, 1.4) if kind == 2 else
+                   yy * 16 / h > np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])[yy % 4, xx % 4])
+            rgb = c[idx.astype(int)].astype(np.float32)
         else:
             c = rng.integers(0, 256, (int(rng.choice([1, 2, 6])), 3))
             # flat, two halves (the reindeer's green over red) or bands (the portrait's stripes)
@@ -660,24 +681,32 @@ if MONTAGE:
 if TILES:
     # the m2f deck's stored cut is this model's whole one (a montage's plus its
     # frames): what tiles add to a right is a break, to a MISSED a fix
+    # every model-cut deck; only cuts of at least DENSE pieces are tiled. On
+    # the 800 graded m2f/m2f2/hard cards that gate holds 51 of the 60 missed
+    # and merged sheets and 22 of ~700 rights
     rows = db.execute(
-        "SELECT c.image_id, i.clean_path, s.meta->'grid',"
+        "SELECT c.image_id, i.clean_path, s.meta->'grid', pad_json(c.value)->>'deck',"
         " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
         " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
-        " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'deck' = 'm2f' ORDER BY 1" + (" LIMIT 3" if SMOKE else "")).fetchall()
+        " WHERE c.attr = 'obj:card' AND (pad_json(c.value)->>'deck' LIKE 'm2f%' OR pad_json(c.value)->>'deck' = 'hard')"
+        " ORDER BY 1" + (" LIMIT 3" if SMOKE else "")).fetchall()
     (OUT / "tiles").mkdir(exist_ok=True)
     moved = {}
-    for i, path, grid, ans in rows:
+    for i, path, grid, deck, ans in rows:
         if grid and "cells" in grid:
             continue
         stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
-        both = missed(stored, tiles(path))
-        if both.max() > stored.max():
-            moved.setdefault(ans, []).append((i, int(stored.max()), int(both.max())))
-            Image.fromarray(np.minimum(both, 65535).astype(np.uint16)).save(OUT / "tiles" / f"{i}.png")
+        if stored.max() < DENSE:
+            continue
+        t = tiles(path)
+        both, alone = missed(stored, t), missed(np.zeros_like(stored), t, least=0)
+        moved.setdefault(ans, []).append((i, int(stored.max()), int(both.max()), int(alone.max()),
+                                          bool(objects.match(alone, stored))))
+        Image.fromarray(np.minimum(both, 65535).astype(np.uint16)).save(OUT / "tiles" / f"{i}_both.png")
+        Image.fromarray(np.minimum(alone, 65535).astype(np.uint16)).save(OUT / "tiles" / f"{i}_alone.png")
     for ans, v in sorted(moved.items()):
-        print(f"tiles add pieces to {len(v)} {ans}:", ", ".join(f"{i} {a}->{b}" for i, a, b in v), flush=True)
-    print(f"of {len(rows)} m2f-deck cards", flush=True)
+        print(f"{len(v)} {ans} (stored -> whole+tiles, tiles alone, alone matches stored):",
+              ", ".join(f"{i} {a}->{b},{c}{'=' if m else ''}" for i, a, b, c, m in v), flush=True)
     sys.exit()
 
 # --- a deck of the model's own cuts -------------------------------------------------------
@@ -692,8 +721,13 @@ if DEAL:
         whole = cut(path)
         if grid and "cells" in grid:
             return by_cell(missed(whole, [(slice(None), slice(None), cut(path, grid))]), grid)
-        # not `tiles`: it fills 8 of 9 MISSED sheets but makes objects of a
-        # right card's grass tufts and text too (426854 36 -> 71, 9055624 12 -> 45)
+        # `tiles` alone past DENSE pieces: ungated it made objects of a right
+        # card's grass tufts and text (426854 36 -> 71, 9055624 12 -> 45), but
+        # at 40 it re-cuts 47 of the 60 dense MISSED and MERGED sheets of the
+        # m2f, m2f2 and hard decks sprite by sprite, for 12 of ~1000 rights,
+        # mostly text parted into words (--tiles)
+        if whole.max() >= DENSE:
+            return missed(np.zeros_like(whole), tiles(path), least=0)
         return whole
     def unsure(path):
         """How many of three flipped or turned reads cut the image unlike the
