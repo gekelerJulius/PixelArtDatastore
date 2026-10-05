@@ -260,7 +260,7 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
     within a source, so each source's right share is a rate, not a stratum.
     `deck` tags the cards (`"train"`: real student cuts graded as training
     labels, which the probes' yardstick - the first 100 - leaves out).
-    `cutter(id, path)` replaces `islands` with another model's labels, stamped
+    `cutter(id, path, grid)` replaces `islands` with another model's labels, stamped
     as the card's `cut` so `recut` leaves it alone (`probes/objects_m2f.py --deal=`)."""
     import json
     from . import bg, pg
@@ -279,7 +279,7 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
         for k, (i, path, lossy, grid) in enumerate(rows):
             try:
                 if cutter:
-                    lab = cutter(i, path)
+                    lab = cutter(i, path, grid)
                     fg = lab > 0
                 else:
                     lab, fg = _cut(source, path, lossy, grid, model)

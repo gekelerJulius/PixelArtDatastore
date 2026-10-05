@@ -24,6 +24,7 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
+    .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
 
 Yardsticks: the 500 held-out composites (bg.student's islands 180/500, a
 perfect seam head 425), decoded as the model's own instances (`m2f`) and as
@@ -56,6 +57,7 @@ QUERIES = 100       # the COCO head's; a scene with more objects is not trained 
 REPO = "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
+MONTAGE = "--montage" in sys.argv
 DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
@@ -450,11 +452,79 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-if not (DECK or DEAL):
+if not (DECK or DEAL or MONTAGE):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
-if HELD_C and not DEAL:
+if HELD_C and not (DEAL or MONTAGE):
     c = val_cards(m2f)
     print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}", flush=True)
+
+# --- a GIF montage frame by frame -------------------------------------------------------------
+
+def cut(path, grid=None):
+    """The model's own cut, one montage frame at a time. Whole, a 38-frame
+    GIF is ~230 sprites against 100 queries, each frame squeezed to a few
+    pixels of the input: 589577 came back 75 coloured and the rest dark."""
+    a = bg.open_rgba(path)
+    lab = np.zeros(a.shape[:2], np.int32)
+    for ys, xs in objects.cells(a.shape[:2], grid):
+        if not a[ys, xs].size:
+            continue
+        (p, ml), = predict(m2f, bg.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
+        c = instances(p, ml, a[ys, xs].shape[:2])
+        lab[ys, xs] = np.where(c > 0, c + lab.max(), 0)
+    return lab
+
+
+def missed(whole, frames, cover=0.2, least=0.5):
+    """`whole` plus each per-frame piece it left dark (under `cover` of it
+    coloured) and at least `least` of its median piece. Per frame alone fixes
+    589577 but parts a panel graded right as one piece into its icons
+    (493620: 16 -> 216); a piece the whole sheet already coloured is never
+    re-cut here. Without `least`, 367976 (graded right) gained ~48 specks."""
+    out = whole.copy()
+    sizes = np.bincount(whole.ravel())[1:]
+    floor = least * np.median(sizes[sizes > 0]) if (sizes > 0).any() else 0
+    for k in range(1, frames.max() + 1):
+        m = frames == k
+        if m.sum() >= max(floor, 1) and (whole[m] > 0).mean() < cover:
+            out[m & (out == 0)] = out.max() + 1
+    return out
+
+
+if MONTAGE:
+    # every student card that is a montage: against a graded-right islands cut
+    # (exact labels) it is a match; on the m2f deck, whose stored cut is the
+    # whole-sheet one, pieces whole vs per frame and a render for the eye
+    rows = db.execute(
+        "SELECT c.image_id, i.clean_path, s.meta->'grid', pad_json(c.value)->>'deck', jsonb_exists(pad_json(c.value), 'cut'),"
+        " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
+        " FROM image_facts c JOIN images i ON i.id = c.image_id JOIN image_side s ON s.image_id = i.id"
+        " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student'"
+        " AND jsonb_exists(s.meta->'grid', 'cells') ORDER BY 1" + (" LIMIT 3" if SMOKE else "")).fetchall()
+    (OUT / "montage").mkdir(exist_ok=True)
+    hit = {"whole": 0, "frames": 0, "missed": 0}
+    n_right = 0
+    for i, path, grid, deck, m2f_cut, ans in rows:
+        stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+        whole = cut(path)
+        frames = cut(path, grid)
+        both = missed(whole, frames)
+        if ans == "right" and not m2f_cut:
+            # match's default `minor` (2% of the subject) is above every piece
+            # of a 200-sprite sheet; half the mean piece keeps them graded
+            n_right += 1
+            minor = 0.5 / max(1, stored.max())
+            hit["whole"] += bool(objects.match(whole, stored, minor=minor))
+            hit["frames"] += bool(objects.match(frames, stored, minor=minor))
+            hit["missed"] += bool(objects.match(both, stored, minor=minor))
+        Image.fromarray(frames.astype(np.uint16)).save(OUT / "montage" / f"{i}_frames.png")
+        Image.fromarray(both.astype(np.uint16)).save(OUT / "montage" / f"{i}_missed.png")
+        print(f"  {i} {deck or 'yard'} {ans}: stored {stored.max()}, whole {whole.max()}, frames {frames.max()},"
+              f" whole+missed {both.max()}"
+              f" pieces, {len(objects.cells(stored.shape, grid))} frames", flush=True)
+    print(f"montage cards {len(rows)}; on {n_right} graded-right islands cuts the cut matches:"
+          f" whole {hit['whole']}, per frame {hit['frames']}, whole+missed {hit['missed']}", flush=True)
+    sys.exit()
 
 # --- a deck of the model's own cuts -------------------------------------------------------
 
@@ -462,9 +532,11 @@ if DEAL:
     # fresh uniform student images, cut by the model: graded, the right share
     # is m2f's rate measured rather than read by eye off the moved deck cards,
     # and its rights are training labels, including the ones islands got wrong
-    def m2f_cut(i, path):
-        (p, ml), = predict(m2f, bg.model_x(path, SIZE)[None])
-        return instances(p, ml, bg.open_rgba(path).shape[:2])
+    # a montage adds what each frame cut alone finds and the sheet left dark
+    # (`missed`: 589577's ~60 dark birds, no graded right moved - --montage)
+    def m2f_cut(i, path, grid):
+        whole = cut(path)
+        return missed(whole, cut(path, grid)) if grid and "cells" in grid else whole
     print(objects.deal(db, DEAL, seed=1, sources=("student",), deck="m2f", cutter=m2f_cut),
           "cards dealt to /label?q=obj", flush=True)
     sys.exit()

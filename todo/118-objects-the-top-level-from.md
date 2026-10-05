@@ -72,7 +72,15 @@
   eye (~11 fixes, ~6 breaks). **Dealt 2026-10-05:** 400 fresh uniform student
   images cut by that model (`objects_m2f.py --load=... --deal=400`, `"deck":
   "m2f"`) - their right share is m2f's rate measured, not read by eye, and
-  their rights join `--cards`' training labels (§ 14he).
+  their rights join `--cards`' training labels (§ 14he). **Missed objects**
+  (2026-10-05): m2f has 100 queries and reads a GIF montage whole, so
+  589577's ~230 birds came back 75 coloured; the card gains a MISSED answer.
+  Each frame cut alone (`--montage`, 70 montage cards) matches 26 of 35
+  graded-right islands cuts against the whole sheet's 28 - zoomed in, it
+  parts panels into icons. The whole cut plus only the per-frame pieces it
+  left dark (`missed`, at least half its median piece) keeps 28 and fills
+  589577 and a dark snake in 8276093; the next `--deal` cuts that way. A
+  non-montage sheet past 100 objects (3397844, 63 of ~180) is not covered.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

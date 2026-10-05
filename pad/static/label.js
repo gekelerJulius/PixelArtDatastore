@@ -260,10 +260,14 @@ function layout(c) {
     [BTN('RIGHT', 'y', 'good', 'right'), BTN('WRONG', 'n', 'bad', 'wrong')],
     c.kind === 'fg' ? [BTN('no clear subject', 'b', 'mid', 'nosubject')] : []];
   // a piece is wrong one of three ways, and which way decides the fix: a
-  // merge is the gap or touching objects, a split is the gap or the mask
+  // merge is the gap or touching objects, a split is the gap or the mask.
+  // `missed` is the fourth: m2f has 100 queries, so a 230-sprite GIF montage
+  // came back with 75 coloured and the rest dark (589577, 2026-10-05) - not
+  // a backdrop error, and not fixed by what fixes one
   if (c.kind === 'obj') return [
     [BTN('RIGHT', 'y', 'good', 'right'), BTN('MERGED', 'n', 'bad', 'merged')],
-    [BTN('split', 's', 'mid', 'split'), BTN('mask wrong', 'b', 'mid', 'mask')]];
+    [BTN('split', 's', 'mid', 'split'), BTN('mask wrong', 'b', 'mid', 'mask'),
+     BTN('missed', 'm', 'mid', 'missed')]];
   if (c.kind === 'pref') return [
     PREF.map((v, i) => BTN(String(i + 1) + '<span class="w">'
                            + esc((PREFM[v] || v).split(' ')[0]) + '</span>',
@@ -346,8 +350,8 @@ const ANN = {
         + 'sheet frames, two figures side by side, an inventory grid. SPLIT when something '
         + 'attached was broken off its bearer (a loose bit of hair, a sword a pixel off '
         + 'the hand). Something drawn truly apart - a projectile in flight, a spell beside '
-        + 'its caster - is its own object. MASK WRONG when backdrop is coloured or a clear '
-        + 'subject is dark. Text or a watermark as its own piece is fine.'],
+        + 'its caster - is its own object. MASK WRONG when backdrop is coloured. MISSED '
+        + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine.'],
 };
 
 function announce(c) {
