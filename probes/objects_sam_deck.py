@@ -97,7 +97,7 @@ rows = db.execute(
     " (SELECT x.text FROM captions x WHERE x.image_id = c.image_id"
     "   ORDER BY array_position(ARRAY['merged','qwen3-vl','florence2'], x.model) NULLS LAST LIMIT 1)"
     " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
-    " WHERE c.attr = ? AND pad_json(c.value)->>'source' = 'student' ORDER BY c.image_id",
+    " WHERE c.attr = ? AND pad_json(c.value)->>'source' = 'student' AND pad_json(c.value)->>'deck' IS NULL ORDER BY c.image_id",
     (objects.CARD,)).fetchall()
 print(len(rows), "student cards", flush=True)
 

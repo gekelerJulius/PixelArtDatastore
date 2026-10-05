@@ -351,7 +351,7 @@ rows = db.execute(
     "SELECT c.image_id, i.clean_path, i.was_lossy, s.meta->'grid',"
     " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
     " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
-    " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' ORDER BY c.image_id"
+    " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND pad_json(c.value)->>'deck' IS NULL ORDER BY c.image_id"
     + (" LIMIT 5" if SMOKE else "")).fetchall()
 (OUT / "obj").mkdir(exist_ok=True)
 moved = {"m2f": [], "split": [], "fill": [], "zoom": []}

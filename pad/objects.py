@@ -252,17 +252,19 @@ def _save(id_, lab, source, fg):
     return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
-def deal(db, per=100, seed=0):
+def deal(db, per=100, seed=0, sources=("alpha", "student"), train=False):
     """Deal /label?q=obj: `per` random pixel-art images of each `bg:subject`
     source, with their pieces stored beside the store as a 16-bit label PNG -
     the student's mask is a model pass, so the card's is computed now. Uniform
-    within a source, so each source's right share is a rate, not a stratum."""
+    within a source, so each source's right share is a rate, not a stratum.
+    `train` marks the cards `"deck": "train"`: real student cuts graded as
+    training labels, which the probes' yardstick (the first 100) leaves out."""
     import json
     from . import bg, pg
     from .db import utcnow
     _dir().mkdir(exist_ok=True)
     model, cards = [], []
-    for source in ("alpha", "student"):
+    for source in sources:
         rows = db.execute(
             "SELECT i.id, i.clean_path, i.was_lossy, s.meta->'grid' FROM image_facts f"
             " JOIN images i ON i.id = f.image_id LEFT JOIN image_side s ON s.image_id = i.id"
@@ -276,7 +278,7 @@ def deal(db, per=100, seed=0):
                 lab, fg = _cut(source, path, lossy, grid, model)
             except Exception:
                 continue
-            cards.append((i, _save(i, lab, source, fg)))
+            cards.append((i, _save(i, lab, source, fg) | ({"deck": "train"} if train else {})))
             if k % 25 == 24:
                 print(f"  {source}: {k + 1}/{len(rows)}", flush=True)
     now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
@@ -312,7 +314,7 @@ def recut(db):
             continue
         if f.exists() and same(np.asarray(Image.open(f)), lab):
             continue
-        moved.append((i, CARD, "probe:pieces", json.dumps(_save(i, lab, v["source"], fg)), conf, utcnow()))
+        moved.append((i, CARD, "probe:pieces", json.dumps(v | _save(i, lab, v["source"], fg)), conf, utcnow()))
     db.executemany(pg.FACT, moved)
     db.commit()
     return len(rows), len(moved)

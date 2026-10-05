@@ -61,9 +61,9 @@
   backdrop, and a panel peel, move rights for every wrong. About 9 of the 22
   wrongs are panels, cards, circles or screenshots that the student keeps as
   the subject, so 88 needs a mask that knows a panel is backdrop (§ 14he).
-  Open, for the owner: grade real student cuts as training labels (a few
-  hundred real cards, the one thing every model here lacked), or settle for
-  storing the student pieces at ~78-82.
+  The owner chose labels: `pad objects --train 400` dealt 400 student cards
+  (`"deck": "train"`, 2026-10-05) to `/label?q=obj`, graded like the deck;
+  the probes' yardstick reads only the first 100, so it stays held out.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
