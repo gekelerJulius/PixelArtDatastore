@@ -480,6 +480,16 @@ def predict(model, xs):
     return list(zip(p, o.masks_queries_logits.float()))
 
 
+def _grid(m, shape):
+    """Kept masks on `shape`, capped at SIZE per axis, and the index arrays that
+    take a label from that grid up to `shape` (NEAREST). Every kept query at a
+    big sheet's native size was one 5.6 GB tensor at 200 queries, which OOMed
+    cards4's --deck; past SIZE the area resize only repeated pixels anyway."""
+    g = (min(shape[0], SIZE), min(shape[1], SIZE))
+    m = F.interpolate(F.interpolate(m[None], size=(SIZE, SIZE), mode="bilinear"), size=g, mode="area")[0]
+    return m, np.ix_(np.arange(shape[0]) * g[0] // shape[0], np.arange(shape[1]) * g[1] // shape[1])
+
+
 def instances(p, ml, shape, thr=0.5):
     """The model's own cut on the native grid: queries scored as Mask2Former's
     instance post-process does (class prob x mean mask prob inside the mask),
@@ -491,12 +501,12 @@ def instances(p, ml, shape, thr=0.5):
     if not keep.any():
         return lab
     # bilinear up to the input as bg.student does, then area to the grid
-    m = F.interpolate(F.interpolate(m[keep][None], size=(SIZE, SIZE), mode="bilinear"), size=shape, mode="area")[0]
+    m, up = _grid(m[keep], shape)
     w = m * s[keep][:, None, None]
     best = w.argmax(0)
     on = m.gather(0, best[None])[0] >= 0.5
     lab = np.where(on.cpu().numpy(), best.cpu().numpy() + 1, 0)
-    return objects._renumber(lab)
+    return objects._renumber(lab[up])
 
 
 def fill(fg, p, ml, thr=0.5):
@@ -508,8 +518,8 @@ def fill(fg, p, ml, thr=0.5):
     keep = s >= thr
     if not keep.any():
         return objects.pieces(fg, bridge=None)
-    m = F.interpolate(F.interpolate(m[keep][None], size=(SIZE, SIZE), mode="bilinear"), size=fg.shape, mode="area")[0]
-    best = (m * s[keep][:, None, None]).argmax(0).cpu().numpy()
+    m, up = _grid(m[keep], fg.shape)
+    best = (m * s[keep][:, None, None]).argmax(0).cpu().numpy()[up]
     return objects._renumber(np.where(fg, best + 1, 0))
 
 
@@ -905,11 +915,6 @@ if DECK:
     sys.exit()
 
 # --- rate ----------------------------------------------------------------------------------
-
-# AdamW's state still held 6.3 GB after training, and batch 16 at 200 queries
-# OOMed here at the end of cards3's run (2026-10-05)
-opt = sched = None
-torch.cuda.empty_cache()
 
 mon = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits", "-lms", "500"],
                        stdout=subprocess.PIPE, text=True)
