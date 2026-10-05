@@ -1234,6 +1234,8 @@ def add_objects(p):
     p.add_argument("--recut", action="store_true",
                    help="cut the dealt cards again with the current code; a card whose"
                         " pieces moved goes back in the deck")
+    p.add_argument("--store", action="store_true",
+                   help="store every alpha image's pieces as obj:pieces and a label PNG (CPU)")
 
 
 def cmd_objects(db, args):
@@ -1242,6 +1244,11 @@ def cmd_objects(db, args):
     if args.recut:
         n, moved = objects.recut(db)
         print(f"{n:,} cards recut, {moved:,} moved and back in /label?q=obj")
+        return
+    if args.store:
+        t0 = time.time()
+        for done, n in objects.store(db):
+            print(f"  {done:,}/{n:,} stored, {done / (time.time() - t0):.0f} img/s", flush=True)
         return
     print(f"{objects.deal(db, args.deal):,} cards dealt to /label?q=obj")
 

@@ -79,3 +79,15 @@ def test_compose_labels_every_sprite_exactly():
         assert white[inst > 0].all()
         # ...and only a sprite buried to under SPECK px goes unlabelled, as dust
         assert (white & (inst == 0)).sum() < 3 * objects.SPECK
+
+
+def test_store_one_writes_the_pieces(tmp_path, monkeypatch):
+    from PIL import Image
+    a = np.zeros((10, 20, 4), np.uint8)
+    a[2:8, 2:8] = a[2:8, 12:18] = 255
+    Image.fromarray(a).save(tmp_path / "x.png")
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    i, v = objects._store_one((12345, str(tmp_path / "x.png"), False, None))
+    assert v["n"] == 2
+    assert np.asarray(Image.open(objects.piece_path(12345))).max() == 2
+    assert objects._store_one((1, str(tmp_path / "missing.png"), False, None)) == (1, None)

@@ -48,15 +48,20 @@
   images only held the mask (real 0.924, 58%), but its seams matched 136/500
   against 190 from its own mask without them. Seam precision is 0.196: the
   head marks drawn edges, not object borders, and no threshold beats the
-  no-seam score. The seam head is retired (§ 14he). **Open (owner's call):** store the alpha
-  source now, which already passes the gate (CPU, ~1h, 3.0M images), and
-  leave the student source as islands; or gate a fine-tuned instance model
-  (Mask2Former) on img/s and the 500-scene bank first.
-* **Code ready** — partial: the deck, `--recut`, `objects.compose` /
+  no-seam score. The seam head is retired (§ 14he). **Alpha is stored**
+  (2026-10-05): 2,996,592 `obj:pieces` rows plus label PNGs, 98 min of CPU.
+  **Mask2Former** (Swin-tiny, `probes/objects_m2f.py`) learns the composites,
+  382/500 at 20k steps against islands' 180. On real sheets it takes a flat
+  backdrop for an object: on the deck its own cut moves 47 cards, 33 of
+  them rights. Running now: a fine-tune from those weights with a
+  ToonOut union loss on real images and real backdrops in a third of the
+  composites (`--init=`).
+* **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
   `./gpu-job.sh obj-student .venv/bin/python probes/objects_student.py`).
-  The corpus pass and its column are not written. Parts are entry 119.
-* **Time** — the alpha source's pass is CPU, ~1h. The student
+  The student's pass is not written. Parts are entry 119.
+* **Time** — the alpha pass is done. A Mask2Former fine-tune is about 70 min
+  of card for 8k steps at 0.51 s/step. The student
   source's pass re-runs the model (~4.5h of card for 2.6M at `bg --mask`'s
   162 img/s wall, § 14fg), in place of `bg --mask` next time.

@@ -156,3 +156,80 @@ own signal and does no better. **The seam head on bg.student is retired.**
 The probe stays (`--ceiling` and `--sweep` are its yardsticks), and so do
 `objects.compose` and the 500-scene bank: they are the yardstick for any
 instance model that comes next.
+
+## The alpha source is stored (2026-10-05)
+
+`pad objects --store` (`logs/pad-job-obj-store.log`) cut every live alpha
+`bg:subject` image with `objects.islands`. Each image gets a label PNG at
+`objects.piece_path(id)` and an `obj:pieces` fact, `{"n", "frac"}`, with conf
+n. The pass ran on the CPU in 12 processes, while the card trained the model
+below.
+
+* **2,996,592 rows in 98 min, 507 img/s**, 17 GB of label PNGs.
+* 73.0% are one piece, 11.3% two to five, and 15.7% more than five. The p99
+  is 117 pieces; the most is 58,080, on a dither field. 14 rows are n = 0.
+  These match the 200-image probe (73 / 15 / 12%).
+* The student source is not stored. Its pieces are 78/100, and no cut of
+  them has passed yet.
+
+## Mask2Former on the composites: learned them, not real sheets (2026-10-05)
+
+The seam head failed because telling where one object ends takes knowing
+what the objects are. A query-based instance model learns that directly.
+`probes/objects_m2f.py` fine-tunes `facebook/mask2former-swin-tiny-coco-instance`
+to one class, "object", on the same `objects_bank` composites. It runs at 512
+input, bf16, batch 4 (8 ran out of the card), AdamW with the backbone at a
+tenth of the rate, on a 40k-step OneCycle schedule. It takes **0.29 s/step at
+76-100% GPU, 7.8 GB** (`logs/pad-job-obj-m2f.log`). The run was stopped at
+20,000 steps.
+
+Three decodes are scored. `m2f` is the model's own instances, kept at score
+>= 0.5. `split` is the student's islands, parted by the model's instances.
+`fill` is the student's subject with each pixel given to the query that
+claims it most.
+
+| step | islands | `m2f`@0.5 | `split`@0.5 | real union median IoU | real >= 0.9 |
+|---|---|---|---|---|---|
+| 4,000 | 181 | 303 | 195 | 0.841 | 40% |
+| 8,000 | 181 | 353 | 201 | 0.831 | 38% |
+| 12,000 | 181 | 371 | 202 | 0.843 | 39% |
+| 16,000 | 181 | 371 | 202 | 0.854 | 43% |
+| 20,000 | 181 | **382** | 202 | 0.827 | 40% |
+
+On composites it is the first model to come near the 425 ceiling:
+**382/500** against the student's islands 180. The step 12,000 weights were
+scored on the CPU at thresholds 0.3 / 0.5 / 0.7:
+
+* `m2f` matches 365 / 373 / 381.
+* `split` matches 201 at every threshold.
+* `fill` matches 238 / 241 / 243.
+
+The real-image numbers below are for these step 12,000 weights. The union of
+`m2f`'s instances scores a median IoU of 0.847 against ToonOut on held-out
+real images; bg.student scores 0.941.
+
+**On the owner's deck it fails.** The 100 student cards were re-cut with each
+decode, and every card that moved was read by eye on a contact sheet:
+
+| decode | cards moved | graded right | merged | split | mask |
+|---|---|---|---|---|---|
+| `m2f` | 47 | 33 | 10 | 2 | 2 |
+| `fill` | 32 | 22 | 7 | 2 | 1 |
+| `split` | 5 | 2 | 3 | 0 | 0 |
+
+The cause is the same on most of the broken rights: a real sheet's flat
+backdrop is claimed as an object.
+
+* On 419495 (25 frames on light blue), the whole image, backdrop and all,
+  is one piece.
+* 4487218 and 3319322 lose their backdrops into objects in the same way.
+* On 3208479 it drops small sprites and blobs an ad panel.
+* `fill` inherits the backdrop query, so all of 419495's figures become one
+  piece.
+* `split` fixes 586020's tools and half of 362911's ships, and splits the
+  winged body of 465858 from its wings.
+
+No decode gets the student near 88. The composites never showed it a real
+backdrop: they use flat, checker and `bg:scene` backdrops. More composite
+steps only widened the gap (real 0.854 at step 16,000 to 0.827 at 20,000,
+while composites rose 371 to 382).

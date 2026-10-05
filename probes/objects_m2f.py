@@ -1,0 +1,339 @@
+"""Entry 118's instance model: Mask2Former (Swin-tiny, COCO instance weights)
+fine-tuned to one class, "object", on `objects_bank`'s exact composites.
+
+The seam channel on bg.student failed twice: its head marked drawn edges, not
+object borders (precision 0.196), because telling where one object ends takes
+knowing what the objects are (§ 14he). A query-based instance model answers
+"which pixels are one thing" directly, and the alpha composites label that
+exactly. Real images have no instance labels, so they are not trained on; the
+student's mask is kept as the subject in the `split` decode for that reason.
+
+The first run (40k steps, stopped at 20k) learned the composites, 382/500, but
+not real images: on the deck it took a real sheet's flat backdrop for an object
+and moved 33 of 78 rights (§ 14he). `--init=` fine-tunes from those weights
+with real images in every batch. Their ToonOut mask has no instances, but it
+does say which pixels no object may claim, so the loss there is BCE + dice of
+the instances' union (noisy-or of class prob x mask prob over the queries)
+against it. And ToonOut's backdrop is a real one: a third of composites are
+laid on a subject-free rectangle cut from a training real image, in place of
+a flat, checker or scene backdrop.
+
+    ./gpu-job.sh obj-m2f .venv/bin/python probes/objects_m2f.py [steps]
+    ./gpu-job.sh obj-m2f-real .venv/bin/python probes/objects_m2f.py 8000 --init=scratchpad/obj_m2f/step20000.pt
+    PAD_DEVICE=cpu .venv/bin/python probes/objects_m2f.py --smoke     # every code path
+    .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
+
+Yardsticks: the 500 held-out composites (bg.student's islands 180/500, a
+perfect seam head 425), decoded as the model's own instances (`m2f`) and as
+the student's pieces parted by them (`split`); subject IoU of the instances'
+union on bg_distill's held-out real images; at the end, which of the obj
+deck's 100 student cards move (stored 78 right) and img/s beside nvidia-smi.
+"""
+import subprocess, sys, time
+from pathlib import Path
+
+import numpy as np
+sys.path.insert(0, ".")
+sys.path.insert(0, "probes")
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from pad import bg, objects, util
+from objects_bank import SMOKE, SIZE, VAL, HELD, REAL, T, N_REAL, real_paths, composite, db
+
+LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)
+INIT = next((a[7:] for a in sys.argv if a.startswith("--init=")), None)
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+STEPS = 0 if LOAD else 4 if SMOKE else int(args[0]) if args else 40_000
+BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first step
+EVAL = 2 if SMOKE else 2_000 if INIT else 4_000
+LR = 5e-5 if INIT else 1e-4
+UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
+QUERIES = 100       # the COCO head's; a scene with more objects is not trained on
+REPO = "facebook/mask2former-swin-tiny-coco-instance"
+OUT = Path("scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
+OUT.mkdir(parents=True, exist_ok=True)
+dev = util.device()
+amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
+
+from transformers import Mask2FormerForUniversalSegmentation
+m2f = Mask2FormerForUniversalSegmentation.from_pretrained(
+    REPO, num_labels=1, id2label={0: "object"}, label2id={"object": 0}, ignore_mismatched_sizes=True).to(dev)
+if LOAD or INIT:
+    m2f.load_state_dict(torch.load(LOAD or INIT, map_location=dev))
+base = bg.student()
+
+
+def masks(inst):
+    """(n, SIZE, SIZE) float instance masks at the input's size, NEAREST."""
+    big = np.asarray(Image.fromarray(inst.astype(np.int32)).resize((SIZE, SIZE), Image.NEAREST))
+    ks = [k for k in np.unique(big) if k]
+    return torch.from_numpy(np.stack([big == k for k in ks]).astype(np.float32)) if ks else None
+
+
+def backdrop(rng):
+    """A subject-free rectangle of a training real image, or None: the best
+    of 64 random boxes that miss ToonOut's mask (dilated 2 px) by an
+    integral image, from the first of 8 images that has one (46 of 200 do;
+    they are mostly flat or gradient). 32 px is the least a layout tiles from
+    without the tile repeat being the picture."""
+    for _ in range(8):
+        b = _backdrop(rng)
+        if b is not None:
+            return b
+
+
+def _backdrop(rng):
+    from scipy import ndimage
+    k = int(rng.integers(N_REAL))
+    a = bg.open_rgba(real_paths[int(REAL[k])])[..., :3]
+    H, W = a.shape[:2]
+    t = np.asarray(Image.fromarray(np.asarray(T[k])).resize((W, H), Image.NEAREST)) >= 128
+    ii = np.pad(ndimage.binary_dilation(t, iterations=2).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    best, area = None, 32 * 32 - 1
+    for _ in range(64):
+        y0, y1 = np.sort(rng.integers(0, H + 1, 2))
+        x0, x1 = np.sort(rng.integers(0, W + 1, 2))
+        if (y1 - y0) * (x1 - x0) > area and y1 - y0 >= 32 and x1 - x0 >= 32 \
+                and ii[y1, x1] - ii[y0, x1] - ii[y1, x0] + ii[y0, x0] == 0:
+            best, area = a[y0:y1, x0:x1], (y1 - y0) * (x1 - x0)
+    return best
+
+
+def batch(step):
+    rng = np.random.default_rng(step)
+    xs, ms = [], []
+    while len(xs) < BATCH:
+        x, inst = composite(rng, 0, backdrop(rng) if INIT and rng.random() < 1 / 3 else None)
+        m = masks(inst)
+        if m is not None and len(m) <= QUERIES:
+            xs.append(x)
+            ms.append(m)
+    if not INIT:
+        return torch.stack(xs), ms, None, None
+    ks = rng.integers(N_REAL, size=BATCH)
+    rx = torch.stack([bg.model_x(real_paths[int(REAL[k])], SIZE) for k in ks])
+    rt = torch.from_numpy(np.stack([T[k] for k in ks]).astype(np.float32) / 255)[:, None]
+    return torch.stack(xs), ms, rx, rt
+
+
+def union_loss(o, t):
+    """BCE + dice of the instances' union against the real mask: no query may
+    claim backdrop, and together they must cover the subject."""
+    p = o.class_queries_logits.float().softmax(-1)[..., 0]
+    m = o.masks_queries_logits.float().sigmoid()
+    u = 1 - torch.exp(torch.log1p(-(p[..., None, None] * m).clamp(max=1 - 1e-6)).sum(1))
+    t = F.interpolate(t, size=u.shape[-2:], mode="area")[:, 0]
+    u = u.clamp(1e-6, 1 - 1e-6)
+    bce = F.binary_cross_entropy(u, t)
+    dice = 1 - (2 * (u * t).sum((1, 2)) + 1) / (u.sum((1, 2)) + t.sum((1, 2)) + 1)
+    return bce + dice.mean()
+
+
+# --- decode -----------------------------------------------------------------------
+
+def predict(model, xs):
+    """(object probability per query, mask logits per query at 128) per image."""
+    with torch.no_grad(), torch.autocast(**amp):
+        o = model(pixel_values=xs.to(dev))
+    p = o.class_queries_logits.float().softmax(-1)[..., 0]
+    return list(zip(p, o.masks_queries_logits.float()))
+
+
+def instances(p, ml, shape, thr=0.5):
+    """The model's own cut on the native grid: queries scored as Mask2Former's
+    instance post-process does (class prob x mean mask prob inside the mask),
+    each pixel to the kept query that claims it most."""
+    m = ml.sigmoid()
+    s = p * ((m * (m > 0.5)).sum((1, 2)) / (m > 0.5).sum((1, 2)).clamp(min=1))
+    keep = s >= thr
+    lab = np.zeros(shape, np.int32)
+    if not keep.any():
+        return lab
+    # bilinear up to the input as bg.student does, then area to the grid
+    m = F.interpolate(F.interpolate(m[keep][None], size=(SIZE, SIZE), mode="bilinear"), size=shape, mode="area")[0]
+    w = m * s[keep][:, None, None]
+    best = w.argmax(0)
+    on = m.gather(0, best[None])[0] >= 0.5
+    lab = np.where(on.cpu().numpy(), best.cpu().numpy() + 1, 0)
+    return objects._renumber(lab)
+
+
+def fill(fg, p, ml, thr=0.5):
+    """The student's subject, each pixel to the kept query that claims it most:
+    the outline is the one f:fg measured (real IoU 0.941 against the model's
+    own 0.841 at step 4,000), and only the parting is the model's."""
+    m = ml.sigmoid()
+    s = p * ((m * (m > 0.5)).sum((1, 2)) / (m > 0.5).sum((1, 2)).clamp(min=1))
+    keep = s >= thr
+    if not keep.any():
+        return objects.pieces(fg, bridge=None)
+    m = F.interpolate(F.interpolate(m[keep][None], size=(SIZE, SIZE), mode="bilinear"), size=fg.shape, mode="area")[0]
+    best = (m * s[keep][:, None, None]).argmax(0).cpu().numpy()
+    return objects._renumber(np.where(fg, best + 1, 0))
+
+
+def split(stored, inst, share=0.2, inside=0.6):
+    """`stored` pieces, each parted where two or more of `inst`'s objects hold
+    `share` of it and lie mostly inside it: the model only parts, so the
+    student's subject, which f:fg measured, stays the subject (as SAM 3's
+    split did, § 14he)."""
+    from scipy import ndimage
+    out, n = np.zeros_like(stored), 0
+    for k in range(1, stored.max() + 1):
+        P = stored == k
+        ks = [j for j in np.unique(inst[P]) if j and (inst[P] == j).sum() >= share * P.sum()
+              and (inst[P] == j).sum() >= inside * (inst == j).sum()]
+        if len(ks) < 2:
+            n += 1
+            out[P] = n
+            continue
+        held = np.where(P & np.isin(inst, ks), inst, 0)
+        iy, ix = ndimage.distance_transform_edt(held == 0, return_indices=True)[1]
+        for j in ks:
+            n += 1
+            out[P & (held[iy, ix] == j)] = n
+    return objects._renumber(out)
+
+
+def student_fg(xs, shapes):
+    with torch.no_grad(), torch.autocast(**amp):
+        pr = base(xs.to(dev))[-1].float().sigmoid()
+    return [F.interpolate(p[None], size=s, mode="area")[0, 0].cpu().numpy() >= 0.5 for p, s in zip(pr, shapes)]
+
+
+def val_composites(model, thrs=(0.5,)):
+    hit = {}
+    for k in range(0, len(VAL), 16):
+        chunk = VAL[k:k + 16]
+        xs = torch.stack([x for x, _ in chunk])
+        shapes = [i.shape for _, i in chunk]
+        for (p, ml), fg, (_, inst) in zip(predict(model, xs), student_fg(xs, shapes), chunk):
+            isl = objects.pieces(fg, bridge=None)
+            hit["islands"] = hit.get("islands", 0) + objects.match(isl, inst)
+            for t in thrs:
+                own = instances(p, ml, inst.shape, t)
+                hit[f"m2f@{t}"] = hit.get(f"m2f@{t}", 0) + objects.match(own, inst)
+                hit[f"split@{t}"] = hit.get(f"split@{t}", 0) + objects.match(split(isl, own), inst)
+                hit[f"fill@{t}"] = hit.get(f"fill@{t}", 0) + objects.match(fill(fg, p, ml, t), inst)
+    return {k: f"{v}/{len(VAL)}" for k, v in hit.items()}
+
+
+def val_real(model):
+    ious = []
+    for k in HELD:
+        (p, ml), = predict(model, bg.model_x(real_paths[int(REAL[k])], SIZE)[None])
+        t, q = T[k] >= 128, instances(p, ml, (SIZE, SIZE)) > 0
+        ious.append((t & q).sum() / (t | q).sum() if (t | q).any() else 1.0)
+    return float(np.median(ious)), float(np.mean(np.array(ious) >= 0.9))
+
+
+def real_str(r):
+    return f"union median IoU {r[0]:.3f}, >= 0.9 {r[1]:.0%}"
+
+
+def smi():
+    return subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader"],
+                          capture_output=True, text=True).stdout.strip() or "?"
+
+
+# --- train -----------------------------------------------------------------------------
+
+if STEPS:
+    bb = [p for n, p in m2f.named_parameters() if ".encoder." in n and "pixel_level_module" in n]
+    ids = {id(p) for p in bb}
+    rest = [p for p in m2f.parameters() if id(p) not in ids]
+    # the backbone at a tenth of the rate, as Mask2Former's own recipe trains it
+    opt = torch.optim.AdamW([{"params": bb, "lr": LR / 10}, {"params": rest, "lr": LR}], weight_decay=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, [LR / 10, LR], total_steps=STEPS, pct_start=0.03)
+    rng = np.random.default_rng(0)
+    t0, tot, utot, best, oom = time.time(), 0.0, 0.0, -1, 0
+    print(f"{len(bb)} backbone tensors at lr {LR / 10}, {len(rest)} at {LR}", flush=True)
+    for step, (x, ms, rx, rt) in enumerate(util.tmap(batch, range(STEPS), workers=1 if SMOKE else 10), 1):
+        m2f.train()
+        # flips and right-angle turns only: pixel art augments inside the medium
+        k, fl = int(rng.integers(4)), rng.random() < 0.5
+        aug = lambda t: (t.flip(-1) if fl else t).rot90(k, (-2, -1))
+        x, ms = aug(x).to(dev), [aug(m).to(dev) for m in ms]
+        opt.zero_grad()
+        try:
+            with torch.autocast(**amp):
+                loss = m2f(pixel_values=x, mask_labels=ms,
+                           class_labels=[torch.zeros(len(m), dtype=torch.long, device=dev) for m in ms]).loss
+            loss.backward()
+            if rx is not None:
+                # its own backward, so the two halves' graphs never share the card
+                with torch.autocast(**amp):
+                    o = m2f(pixel_values=aug(rx).to(dev))
+                ul = union_loss(o, aug(rt).to(dev))      # in fp32: BCE refuses autocast
+                (UNION * ul).backward()
+                utot += ul.item()
+        except torch.OutOfMemoryError:
+            # a batch of crowded sheets: skipped and counted, not hours of run lost
+            oom += 1
+            del x, ms
+            opt.zero_grad()
+            torch.cuda.empty_cache()
+            continue
+        torch.nn.utils.clip_grad_norm_(m2f.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        tot += loss.item()
+        if step % 100 == 0 or SMOKE:
+            print(f"step {step}/{STEPS}: loss {tot / (1 if SMOKE else 100):.3f}, "
+                  f"union {utot / (1 if SMOKE else 100):.3f}, "
+                  f"{(time.time() - t0) / step:.2f}s/step, GPU {smi()}, {oom} batches skipped", flush=True)
+            tot = utot = 0.0
+        if step % EVAL == 0 or step == STEPS:
+            m2f.eval()
+            v, r = val_composites(m2f), val_real(m2f)
+            print(f"  step {step}:", v, "| real:", real_str(r), flush=True)
+            torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
+            # the fine-tune is for the real outline; the composites only must not fall
+            score = r[0] if INIT else int(v["m2f@0.5"].split("/")[0])
+            if score > best:
+                best = score
+                torch.save(m2f.state_dict(), OUT / "best.pt")
+    m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
+
+m2f.eval()
+print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
+
+# --- the owner's deck ---------------------------------------------------------------------
+
+rows = db.execute(
+    "SELECT c.image_id, i.clean_path, i.was_lossy, s.meta->'grid',"
+    " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
+    " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
+    " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' ORDER BY c.image_id"
+    + (" LIMIT 5" if SMOKE else "")).fetchall()
+(OUT / "obj").mkdir(exist_ok=True)
+moved = {"m2f": [], "split": [], "fill": []}
+for i, path, lossy, grid, ans in rows:
+    a = bg.open_rgba(path)
+    x = bg.model_x(path, SIZE)[None]
+    (p, ml), = predict(m2f, x)
+    fg, = student_fg(x, [a.shape[:2]])
+    stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+    own = instances(p, ml, a.shape[:2])
+    for name, lab in (("m2f", own), ("split", split(stored, own)), ("fill", fill(fg, p, ml))):
+        if not objects.match(lab, stored):
+            moved[name].append((i, ans))
+            Image.fromarray(lab.astype(np.uint16)).save(OUT / "obj" / f"{i}_{name}.png")
+for name, v in moved.items():
+    print(f"obj deck student cards, {name}: {len(v)}/{len(rows)} move -", ", ".join(f"{i} {a}" for i, a in v), flush=True)
+
+# --- rate ----------------------------------------------------------------------------------
+
+mon = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits", "-lms", "500"],
+                       stdout=subprocess.PIPE, text=True)
+xs = torch.stack([x for x, _ in VAL[:16]])
+t1 = time.time()
+for _ in range(1 if SMOKE else 20):
+    predict(m2f, xs)
+    torch.cuda.synchronize() if amp["enabled"] else None
+rate = (1 if SMOKE else 20) * len(xs) / (time.time() - t1)
+mon.terminate()
+u = [float(l) for l in mon.stdout.read().split() if l.strip()]
+print(f"{rate:.0f} img/s on the model at batch {len(xs)}, GPU {np.mean(u[2:] or u or [0]):.0f}%", flush=True)

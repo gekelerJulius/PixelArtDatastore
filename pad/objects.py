@@ -344,3 +344,60 @@ def card_png(id_, path):
     buf = io.BytesIO()
     im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG")
     return buf.getvalue()
+
+
+PIECES = "obj:pieces"
+
+
+def piece_path(id_):
+    """The stored label PNG of a live image's pieces, a thousand ids to a
+    directory: 3.0M files in one is a directory nothing can list."""
+    return _dir() / "pieces" / str(id_ // 1000) / f"{id_}.png"
+
+
+def _store_one(row):
+    """(id, value) for one alpha image, its pieces written as 8-bit when they
+    fit, or (id, None) when the file does not decode."""
+    from PIL import Image
+    from . import bg
+    i, path, lossy, grid = row
+    try:
+        a = bg.open_rgba(path)
+        lab = islands(a, a[..., 3] > 0, True, bool(lossy), grid)
+    except Exception:
+        return i, None
+    f = piece_path(i)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(lab.astype(np.uint8) if lab.max() < 256 else np.minimum(lab, 65535).astype(np.uint16)).save(f)
+    return i, {"n": int(lab.max()), "frac": round(float((lab > 0).mean()), 4)}
+
+
+def store(db, workers=12, commit=2000):
+    """Write every live alpha image's pieces: the label PNG at `piece_path`
+    and an `obj:pieces` fact {"n", "frac"} (source alpha, conf n). Only the
+    alpha source, which the deck passed at 98/100; the student's pieces are
+    not stored until a cut of its masks passes too (TODO 118). Resumable: the
+    pending set is the alpha `bg:subject` rows with no `obj:pieces`. CPU, in
+    processes - `ndimage.label` holds the GIL. Yields (done, total)."""
+    import json
+    from multiprocessing import get_context
+    from . import bg, dupes, pg
+    from .db import utcnow
+    rows = db.execute(
+        "SELECT i.id, i.clean_path, i.was_lossy, s.meta->'grid' FROM image_facts f"
+        " JOIN images i ON i.id = f.image_id LEFT JOIN image_side s ON s.image_id = i.id"
+        " WHERE f.attr = ? AND f.source = 'alpha' AND i.state = 'live' AND i.clean_path IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM image_facts p WHERE p.image_id = i.id AND p.attr = ?)"
+        f" ORDER BY {dupes.last()}, i.id", (bg.SUBJECT, PIECES)).fetchall()
+    out, done = [], 0
+    with get_context("forkserver").Pool(workers) as pool:
+        for i, v in pool.imap(_store_one, [tuple(r) for r in rows], chunksize=64):
+            done += 1
+            # an undecodable file is recorded with n = 0, or it stays pending forever
+            v = v or {"n": 0, "frac": 0.0, "unreadable": True}
+            out.append((i, PIECES, "alpha", json.dumps(v), float(v["n"]), utcnow()))
+            if len(out) >= commit or done == len(rows):
+                db.executemany(pg.FACT, out)
+                db.commit()
+                out = []
+                yield done, len(rows)

@@ -30,12 +30,12 @@ from pathlib import Path
 
 import numpy as np
 sys.path.insert(0, ".")
+sys.path.insert(0, "probes")
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from pad import db as d, bg, objects, util
-from pad.db import STORE
+from pad import bg, objects, util
 
 SMOKE = "--smoke" in sys.argv
 LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)   # decks only, on saved weights
@@ -45,91 +45,18 @@ args = [a for a in sys.argv[1:] if not a.startswith("--")]
 STEPS = 0 if LOAD or CEILING else 4 if SMOKE else int(args[0]) if args else 20_000
 BATCH = 4 if SMOKE else 16          # half real, half composite
 EVAL = 2 if SMOKE else 2_000
-N_VAL = 8 if SMOKE else 500
 LR, SIZE = 1e-4, 512
 SEAM_W = 5.0                        # seams are ~1% of a composite's pixels
 # seams reach across `cut`'s glue: at near=1 they marked only touching borders,
 # objects 1-4 px apart were glued anyway, and a perfect head capped at 320/500
 # against islands' 312; near=5 caps at 383 (--ceiling, § 14he)
 NEAR = 5
-CACHE = Path("scratchpad/bg_distill_20000")   # probes/bg_distill.py's teacher masks
 OUT = Path("scratchpad/obj_student")
 OUT.mkdir(parents=True, exist_ok=True)
 dev = util.device(fallback=not CEILING)
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.float16, enabled=str(dev).startswith("cuda"))
-db = d.connect()
 
-# --- data -------------------------------------------------------------------------
-
-def bank(sql, n):
-    """Ids split by hash: a tenth is held out, so a val composite's sprites
-    and backdrop were never trained on. Ordered, or every run draws other
-    sprites and the baseline moved 158 -> 191 -> 166 of the same 500."""
-    ids = [r[0] for r in db.execute(sql + " ORDER BY 1 LIMIT ?", (n,)).fetchall()]
-    paths = dict(db.execute("SELECT id, clean_path FROM images WHERE id = ANY(?)", (ids,)).fetchall())
-    return ([(i, paths[i]) for i in ids if i % 10], [(i, paths[i]) for i in ids if not i % 10])
-
-
-# alpha images that are pixel art and not on a deck: the pieces `islands` cut
-# from them are right on 98 of 100 cards
-SPR = bank("SELECT f.image_id FROM image_facts f JOIN images i ON i.id = f.image_id"
-           " WHERE f.attr = 'bg:subject' AND f.source = 'alpha' AND i.state = 'live'"
-           " AND i.clean_path IS NOT NULL AND hashint4(i.id::int # 7) % 20 = 0"
-           " AND NOT EXISTS (SELECT 1 FROM image_facts c WHERE c.image_id = i.id AND c.attr = 'obj:card')"
-           " AND EXISTS (SELECT 1 FROM image_facts m WHERE m.image_id = i.id AND m.attr = 'medium:pixel'"
-           "   AND m.conf >= 0.5)", 400 if SMOKE else 60_000)
-BACK = bank("SELECT image_id FROM image_facts WHERE attr = 'bg:scene' AND source = 'head' AND conf >= 0.9"
-            " AND hashint4(image_id::int # 7) % 50 = 0", 100 if SMOKE else 5_000)
-REAL = np.load(CACHE / "ids.npy")
-T = np.load(CACHE / "teacher.npy", mmap_mode="r")
-N_REAL = 20_000                     # bg_distill's split: the last 300 are held out
-real_paths = dict(db.execute("SELECT id, clean_path FROM images WHERE id = ANY(?)",
-                             ([int(i) for i in REAL],)).fetchall())
-print(f"{len(SPR[0]):,} sprite files train / {len(SPR[1]):,} val, {len(BACK[0]):,} / {len(BACK[1]):,}"
-      f" scenes, {N_REAL:,} real", flush=True)
-
-
-def sprite(path):
-    """(RGBA cropped to its subject, its pieces) or None. A file over 384px is
-    a scene or a sheet too big to lay out several of."""
-    a = bg.open_rgba(path)
-    if max(a.shape[:2]) > 384 or min(a.shape[:2]) < 4:
-        return None
-    lab = objects.pieces(a[..., 3] > 0)
-    if not lab.any():
-        return None
-    ys, xs = np.flatnonzero(lab.any(1)), np.flatnonzero(lab.any(0))
-    box = (slice(ys[0], ys[-1] + 1), slice(xs[0], xs[-1] + 1))
-    return a[box], lab[box]
-
-
-def scene(path):
-    a = bg.open_rgba(path)[..., :3]
-    return a[:512, :512]
-
-
-def composite(rng, split):
-    """(model input, native instance labels). A quarter are one alpha file
-    whole, with its own pieces - real sheets and lineups, real spacing - and
-    the rest are 1-9 single-object sprites laid out by `compose`."""
-    spr, back = SPR[split], BACK[split]
-    b = scene(back[rng.integers(len(back))][1]) if rng.random() < 0.4 else None
-    while True:
-        if rng.random() < 0.25:
-            s = sprite(spr[rng.integers(len(spr))][1])
-            if s is None:
-                continue
-            im, inst = objects.compose([s[0]], rng, b, parts=[s[1]])
-        else:
-            n = int(rng.choice([1, 2, 2, 3, 3, 4, 5, 6, 8, 9]))
-            got = []
-            while len(got) < n:
-                s = sprite(spr[rng.integers(len(spr))][1])
-                if s is not None and s[1].max() == 1:      # one object, or it is not one sprite
-                    got.append(s[0])
-            im, inst = objects.compose(got, rng, b, panel=0.15)
-        if max(inst.shape) <= 1024 and inst.any():
-            return bg.model_x(im, SIZE), inst
+from objects_bank import SPR, BACK, REAL, T, N_REAL, real_paths, composite, VAL, HELD, N_VAL, db
 
 
 def targets(inst):
@@ -176,9 +103,6 @@ def predict(model, xs, shapes):
         out.append((p[0], p[1] if len(p) > 1 else None))
     return out
 
-
-val_rng = np.random.default_rng(10**9)
-VAL = [composite(val_rng, 1) for _ in range(N_VAL)]
 
 
 def at_output(t, shape, w=1.0):
@@ -241,8 +165,6 @@ def val_composites(model):
                 hit["seams"] += objects.match(objects.cut(fg, seam >= 0.5), inst)
     return {k: f"{v}/{len(VAL)}" for k, v in hit.items()}
 
-
-HELD = range(N_REAL, len(REAL)) if not SMOKE else range(N_REAL, N_REAL + 8)
 
 
 def val_real(model):
