@@ -123,6 +123,13 @@
   (about 15 of 225 on 3335715), so only the 21 rights are labels - the
   first dense sheets cards4 trains on. cards4 also learns text as its own
   class (entry 126), so its cut leaves lettering dark, and that is right.
+  **cards3** (200 queries, close-ups, the joins) held 80/101 against
+  cards2's 81 - no gain. On the 170 held cards that now include m2f2, hard
+  and tiles it read 117 against 133, but those decks were dealt as cards2
+  cut them, so a right there is cards2's own output: the gap measured the
+  label. `val_cards` now prints the fair subset (held cards from `train` and
+  `m2f`) and scores a hand-fixed card against its fix. cards4 starts from
+  cards2.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:
