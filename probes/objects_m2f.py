@@ -23,6 +23,7 @@ a flat, checker or scene backdrop.
     PAD_DEVICE=cpu .venv/bin/python probes/objects_m2f.py --smoke     # every code path
     .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
 
 Yardsticks: the 500 held-out composites (bg.student's islands 180/500, a
 perfect seam head 425), decoded as the model's own instances (`m2f`) and as
@@ -55,6 +56,7 @@ QUERIES = 100       # the COCO head's; a scene with more objects is not trained 
 REPO = "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
+DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
 OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
@@ -137,9 +139,10 @@ def _right(where):
         if a == "right"]
 
 
-# the training deck's rights are real images with exact instances; an eighth
+# the training decks' rights (islands' cuts and the model's own) are real
+# images with exact instances; an eighth
 # is held out to say whether the model reproduces a cut it never saw
-RIGHT = _right("pad_json(c.value)->>'deck' = 'train'") if CARDS or LOAD else []
+RIGHT = _right("pad_json(c.value)->>'deck' IN ('train', 'm2f')") if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
 HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
 
@@ -447,11 +450,24 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-if not DECK:
+if not (DECK or DEAL):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
-if HELD_C:
+if HELD_C and not DEAL:
     c = val_cards(m2f)
     print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}", flush=True)
+
+# --- a deck of the model's own cuts -------------------------------------------------------
+
+if DEAL:
+    # fresh uniform student images, cut by the model: graded, the right share
+    # is m2f's rate measured rather than read by eye off the moved deck cards,
+    # and its rights are training labels, including the ones islands got wrong
+    def m2f_cut(i, path):
+        (p, ml), = predict(m2f, bg.model_x(path, SIZE)[None])
+        return instances(p, ml, bg.open_rgba(path).shape[:2])
+    print(objects.deal(db, DEAL, seed=1, sources=("student",), deck="m2f", cutter=m2f_cut),
+          "cards dealt to /label?q=obj", flush=True)
+    sys.exit()
 
 # --- the owner's deck ---------------------------------------------------------------------
 

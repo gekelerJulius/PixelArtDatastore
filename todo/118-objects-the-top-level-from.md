@@ -69,8 +69,10 @@
   full-bleed close-ups). A fine-tune on the rights (`--cards`: crops, sheets of
   cards, cut-out pieces laid touching, flips, turns, channel order) lifts
   held-out rights 32 -> 35/47, and `m2f`'s cut reaches ~83/100 on the deck by
-  eye (~11 fixes, ~6 breaks). The owner grading those 42 moved cuts would
-  replace "by eye" with a number (§ 14he).
+  eye (~11 fixes, ~6 breaks). **Dealt 2026-10-05:** 400 fresh uniform student
+  images cut by that model (`objects_m2f.py --load=... --deal=400`, `"deck":
+  "m2f"`) - their right share is m2f's rate measured, not read by eye, and
+  their rights join `--cards`' training labels (§ 14he).
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

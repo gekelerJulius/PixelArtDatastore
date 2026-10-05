@@ -253,13 +253,15 @@ def _save(id_, lab, source, fg):
     return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
-def deal(db, per=100, seed=0, sources=("alpha", "student"), train=False):
+def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=None):
     """Deal /label?q=obj: `per` random pixel-art images of each `bg:subject`
     source, with their pieces stored beside the store as a 16-bit label PNG -
     the student's mask is a model pass, so the card's is computed now. Uniform
     within a source, so each source's right share is a rate, not a stratum.
-    `train` marks the cards `"deck": "train"`: real student cuts graded as
-    training labels, which the probes' yardstick (the first 100) leaves out."""
+    `deck` tags the cards (`"train"`: real student cuts graded as training
+    labels, which the probes' yardstick - the first 100 - leaves out).
+    `cutter(id, path)` replaces `islands` with another model's labels, stamped
+    as the card's `cut` so `recut` leaves it alone (`probes/objects_m2f.py --deal=`)."""
     import json
     from . import bg, pg
     from .db import utcnow
@@ -276,10 +278,15 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), train=False):
             " LIMIT ?", (bg.SUBJECT, source, seed, CARD, per)).fetchall()
         for k, (i, path, lossy, grid) in enumerate(rows):
             try:
-                lab, fg = _cut(source, path, lossy, grid, model)
+                if cutter:
+                    lab = cutter(i, path)
+                    fg = lab > 0
+                else:
+                    lab, fg = _cut(source, path, lossy, grid, model)
             except Exception:
                 continue
-            cards.append((i, _save(i, lab, source, fg) | ({"deck": "train"} if train else {})))
+            cards.append((i, _save(i, lab, source, fg) | ({"deck": deck} if deck else {})
+                          | ({"cut": cutter.__name__} if cutter else {})))
             if k % 25 == 24:
                 print(f"  {source}: {k + 1}/{len(rows)}", flush=True)
     now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
@@ -306,6 +313,8 @@ def recut(db):
     model, moved = [], []
     for k, (i, v, conf, path, lossy, grid) in enumerate(rows):
         v = json.loads(v) if isinstance(v, str) else v
+        if "cut" in v:
+            continue    # another model's cut, not islands'
         f = _dir() / f"{i}.png"
         if k % 25 == 24:
             print(f"  {k + 1}/{len(rows)}, {len(moved)} moved", flush=True)

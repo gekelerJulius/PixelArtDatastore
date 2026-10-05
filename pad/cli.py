@@ -1253,7 +1253,7 @@ def cmd_objects(db, args):
             print(f"  {done:,}/{n:,} stored, {done / (time.time() - t0):.0f} img/s", flush=True)
         return
     if args.train:
-        n = objects.deal(db, args.train, sources=("student",), train=True)
+        n = objects.deal(db, args.train, sources=("student",), deck="train")
     else:
         n = objects.deal(db, args.deal)
     print(f"{n:,} cards dealt to /label?q=obj")
