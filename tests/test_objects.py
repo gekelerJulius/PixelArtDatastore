@@ -71,7 +71,7 @@ def test_compose_labels_every_sprite_exactly():
     s = np.zeros((8, 6, 4), np.uint8)
     s[1:7, 1:5] = 255     # white; seed 0 draws no white backdrop
     for _ in range(20):
-        im, inst = objects.compose([s, s, s], rng, panel=0.5)
+        im, inst = objects.compose([s, s, s], rng, panel=0.5, sheet=0.5)
         assert np.asarray(im).shape[:2] == inst.shape
         assert 1 <= inst.max() <= 3     # a pile may bury one under the others
         # every labelled pixel is sprite and every sprite pixel is labelled

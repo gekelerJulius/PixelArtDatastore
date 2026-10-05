@@ -81,6 +81,18 @@
   left dark (`missed`, at least half its median piece) keeps 28 and fills
   589577 and a dark snake in 8276093; the next `--deal` cuts that way. A
   non-montage sheet past 100 objects (3397844, 63 of ~180) is not covered.
+  **m2f deck graded (2026-10-05): 351/400 right, [0.841, 0.908]** (islands
+  78/100): 18 merged, 14 split, 9 missed, 8 mask. The wrongs are four kinds:
+  sheets past the queries (all 9 missed), a sheet's cells or bands coloured
+  as the object (~10), montage frames joined (4), hair or a held item parted
+  from its bearer (~7), and 8 full-bleed close-ups. For the next run:
+  `compose(sheet=)` lays card layouts on one sheet's panels (flush cells
+  with border lines, a band behind a row); 14 wrongs fixed by hand into
+  `obj/fixed/` (splits as one piece, montages per cell, 4 missed sheets as
+  overlapping `tiles` cut them), drawn 4x; and the deck's 351 rights. The
+  decode never crosses a montage cell (`by_cell`). `tiles` as the default
+  decode fills 8 of 9 missed but adds pieces to 16 of 351 rights (grass
+  tufts, text), so it is not. Close-ups have no label fix yet.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

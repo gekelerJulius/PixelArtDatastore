@@ -112,7 +112,7 @@ def match(a, b, iou=0.5, minor=0.02):
     return True
 
 
-def compose(sprites, rng, back=None, parts=None, panel=0.0):
+def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
     the student-mask failures the deck found - neighbours touching, drawn
@@ -121,7 +121,12 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0):
     scene to crop the backdrop from, else it is flat or a checker; `parts`
     gives a sprite's own label image (a whole alpha file of several
     objects); `panel` is the chance each sprite sits on a flat card, which
-    is backdrop. Integer scales and whole-pixel offsets only."""
+    is backdrop. `sheet` is the chance the layout sits on one sheet's
+    panels - a grid's cells tiled flush with their border lines, or one band
+    behind a row - which the m2f deck's merges were (~10 of 49 wrongs: a
+    ripped sheet's cells and bands coloured as the object). It draws from
+    `rng` only when set, so the held-out composites stay the ones every run
+    was scored on. Integer scales and whole-pixel offsets only."""
     from PIL import Image
     n = len(sprites)
     sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in
@@ -167,14 +172,26 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0):
             yy, xx = np.mgrid[:H, :W]
             rgb = np.where((((yy // p) + (xx // p)) % 2 == 1)[..., None], c2, rgb).astype(np.float32)
     inst = np.zeros((H, W), np.int32)
+
+    def card(ys, xs, fill, line):
+        rgb[ys, xs] = fill
+        rgb[ys, xs][[0, -1]] = rgb[ys, xs][:, [0, -1]] = line
+
+    if sheet and mode in ("grid", "row") and rng.random() < sheet:
+        fill, line = rng.integers(0, 256, (2, 3))
+        if mode == "grid":
+            for k in range(n):
+                y0, x0 = m + (k // cols) * ch, m + (k % cols) * cw
+                card(slice(y0, y0 + ch), slice(x0, x0 + cw), fill, line)
+        else:
+            card(slice(m, H - m), slice(m, W - m), fill, line)
     for (y, x), a in zip(at, sprites):
         if rng.random() < panel:
             # a card behind the sprite, border and all: backdrop, so every
             # card goes down before any sprite does
             pad, (h, w) = int(rng.integers(1, 5)), a.shape[:2]
             ys, xs = slice(max(0, y + m - pad), y + m + h + pad), slice(max(0, x + m - pad), x + m + w + pad)
-            rgb[ys, xs] = rng.integers(0, 256, 3)
-            rgb[ys, xs][[0, -1]] = rgb[ys, xs][:, [0, -1]] = rng.integers(0, 256, 3)
+            card(ys, xs, rng.integers(0, 256, 3), rng.integers(0, 256, 3))
     for (y, x), a, p in zip(at, sprites, parts):
         y, x = y + m, x + m
         h, w = a.shape[:2]

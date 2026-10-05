@@ -25,6 +25,7 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
+    .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
 
 Yardsticks: the 500 held-out composites (bg.student's islands 180/500, a
 perfect seam head 425), decoded as the model's own instances (`m2f`) and as
@@ -58,6 +59,7 @@ REPO = "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
 MONTAGE = "--montage" in sys.argv
+TILES = "--tiles" in sys.argv
 DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
@@ -145,7 +147,19 @@ def _right(where):
 # images with exact instances; an eighth
 # is held out to say whether the model reproduces a cut it never saw
 RIGHT = _right("pad_json(c.value)->>'deck' IN ('train', 'm2f')") if CARDS or LOAD else []
+# graded wrongs whose right cut is plain from the wrong one, written by hand
+# and checked by eye (`objects._dir() / "fixed"`), 14 of the m2f deck's 49:
+# 7 splits as one piece (hair, a held sword, a leaf parted from the bearer)
+# and 6629506 as its two panels, 2 montages cut per cell (`by_cell`), and 4
+# MISSED sheets as `tiles` cut them - failures a right cannot teach, since
+# no right holds such a piece to keep whole or a sheet past the queries
+FIXED = objects._dir() / "fixed"
+RIGHT += [(i, p) for i, p in db.execute(
+    "SELECT id, clean_path FROM images WHERE id = ANY(?) ORDER BY 1",
+    ([int(f.stem) for f in FIXED.glob("*.png")],)).fetchall()] if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
+# a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
+TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
 HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
 
 
@@ -155,7 +169,8 @@ def card(i, path):
     exact scale, so every crop and layout below is whole pixels."""
     from pad import features
     a = bg.open_rgba(path)
-    lab = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+    f = FIXED / f"{i}.png"
+    lab = np.asarray(Image.open(f if f.exists() else objects._dir() / f"{i}.png")).astype(np.int32)
     k = features.pixel_scale(a)
     return a[::k, ::k], lab[::k, ::k]
 
@@ -180,7 +195,7 @@ def card_sample(rng):
         elif r < 0.7:
             got = [card(*SMALL[rng.integers(len(SMALL))]) for _ in range(int(rng.choice([2, 3, 4, 4, 6, 9])))]
             im, inst = objects.compose([a for a, _ in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
-                                       parts=[l for _, l in got], panel=0.3)
+                                       parts=[l for _, l in got], panel=0.3, sheet=0.3)
         else:
             from scipy import ndimage
             spr = []
@@ -194,7 +209,7 @@ def card_sample(rng):
             if not spr:
                 continue
             spr = [spr[j] for j in rng.permutation(len(spr))[:int(rng.integers(2, 10))]]
-            im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15)
+            im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15, sheet=0.3)
         if not inst.any() or inst.max() > QUERIES or max(inst.shape) > 2048:
             continue
         x = np.asarray(im)[..., rng.permutation(3)]
@@ -452,9 +467,9 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-if not (DECK or DEAL or MONTAGE):
+if not (DECK or DEAL or MONTAGE or TILES):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
-if HELD_C and not (DEAL or MONTAGE):
+if HELD_C and not (DEAL or MONTAGE or TILES):
     c = val_cards(m2f)
     print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}", flush=True)
 
@@ -475,19 +490,63 @@ def cut(path, grid=None):
     return lab
 
 
-def missed(whole, frames, cover=0.2, least=0.5):
-    """`whole` plus each per-frame piece it left dark (under `cover` of it
-    coloured) and at least `least` of its median piece. Per frame alone fixes
-    589577 but parts a panel graded right as one piece into its icons
-    (493620: 16 -> 216); a piece the whole sheet already coloured is never
-    re-cut here. Without `least`, 367976 (graded right) gained ~48 specks."""
+def tiles(path):
+    """[(rows, cols, labels)] of the model's cut of overlapping square tiles,
+    half a side apart, minus every piece touching a tile edge that is not
+    the image's - its neighbour tile holds it whole. A sheet past 100 objects
+    left most of them dark however it was squeezed: 7 of the m2f deck's 9
+    MISSED are not montages (3397844's beads, 4396615's crewmates). On the
+    m2f deck it adds pieces to 8 of them and to 16 of 351 rights, 2 of those
+    by the dozen (backdrop tufts, text), so it is not the default decode;
+    its near-complete cuts of four MISSED sheets are training labels."""
+    from scipy import ndimage
+    a = bg.open_rgba(path)
+    H, W = a.shape[:2]
+    s = max(64, min(H, W, -(-max(H, W) // 2)))
+    starts = lambda n: sorted({*range(0, max(1, n - s + 1), s // 2), max(0, n - s)})
+    out = []
+    for y in starts(H):
+        for x in starts(W):
+            ys, xs = slice(y, y + s), slice(x, x + s)
+            (p, ml), = predict(m2f, bg.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
+            c = instances(p, ml, a[ys, xs].shape[:2])
+            h, w = c.shape
+            inner = np.zeros_like(c, bool)
+            inner[0, :], inner[-1, :], inner[:, 0], inner[:, -1] = y > 0, y + h < H, x > 0, x + w < W
+            c[np.isin(c, np.unique(c[inner & (c > 0)]))] = 0
+            out.append((ys, xs, c))
+    return out
+
+
+def by_cell(lab, grid):
+    """`lab` with no piece across a montage cell, as `objects.islands` cuts:
+    the whole sheet's cut joined touching frames (559786's heads, 5496472's
+    sheep, 4 of the m2f deck's 18 MERGED)."""
+    out = np.zeros_like(lab)
+    for ys, xs in objects.cells(lab.shape, grid):
+        c = lab[ys, xs]
+        inv = np.unique(c, return_inverse=True)[1].reshape(c.shape) + (c.min() > 0)     # 1.. for pieces
+        out[ys, xs] = np.where(c > 0, inv + out.max(), 0)
+    return objects._renumber(out)
+
+
+def missed(whole, parts, cover=0.2, least=0.5):
+    """`whole` plus each piece of `parts` (rows, cols, labels - a montage's
+    frames, or `tiles`) it left dark (under `cover` of it coloured, counting
+    what an earlier tile added, so an overlap is added once) and at least
+    `least` of its median piece. Per frame alone fixes 589577 but parts a
+    panel graded right as one piece into its icons (493620: 16 -> 216); a
+    piece the whole sheet already coloured is never re-cut here. Without
+    `least`, 367976 (graded right) gained ~48 specks."""
     out = whole.copy()
     sizes = np.bincount(whole.ravel())[1:]
     floor = least * np.median(sizes[sizes > 0]) if (sizes > 0).any() else 0
-    for k in range(1, frames.max() + 1):
-        m = frames == k
-        if m.sum() >= max(floor, 1) and (whole[m] > 0).mean() < cover:
-            out[m & (out == 0)] = out.max() + 1
+    for ys, xs, lab in parts:
+        o = out[ys, xs]                 # a view: writes land in `out`
+        for k in range(1, lab.max() + 1):
+            m = lab == k
+            if m.sum() >= max(floor, 1) and (o[m] > 0).mean() < cover:
+                o[m & (o == 0)] = out.max() + 1
     return out
 
 
@@ -508,7 +567,7 @@ if MONTAGE:
         stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
         whole = cut(path)
         frames = cut(path, grid)
-        both = missed(whole, frames)
+        both = missed(whole, [(slice(None), slice(None), frames)])
         if ans == "right" and not m2f_cut:
             # match's default `minor` (2% of the subject) is above every piece
             # of a 200-sprite sheet; half the mean piece keeps them graded
@@ -526,6 +585,29 @@ if MONTAGE:
           f" whole {hit['whole']}, per frame {hit['frames']}, whole+missed {hit['missed']}", flush=True)
     sys.exit()
 
+if TILES:
+    # the m2f deck's stored cut is this model's whole one (a montage's plus its
+    # frames): what tiles add to a right is a break, to a MISSED a fix
+    rows = db.execute(
+        "SELECT c.image_id, i.clean_path, s.meta->'grid',"
+        " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
+        " FROM image_facts c JOIN images i ON i.id = c.image_id LEFT JOIN image_side s ON s.image_id = i.id"
+        " WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'deck' = 'm2f' ORDER BY 1" + (" LIMIT 3" if SMOKE else "")).fetchall()
+    (OUT / "tiles").mkdir(exist_ok=True)
+    moved = {}
+    for i, path, grid, ans in rows:
+        if grid and "cells" in grid:
+            continue
+        stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+        both = missed(stored, tiles(path))
+        if both.max() > stored.max():
+            moved.setdefault(ans, []).append((i, int(stored.max()), int(both.max())))
+            Image.fromarray(np.minimum(both, 65535).astype(np.uint16)).save(OUT / "tiles" / f"{i}.png")
+    for ans, v in sorted(moved.items()):
+        print(f"tiles add pieces to {len(v)} {ans}:", ", ".join(f"{i} {a}->{b}" for i, a, b in v), flush=True)
+    print(f"of {len(rows)} m2f-deck cards", flush=True)
+    sys.exit()
+
 # --- a deck of the model's own cuts -------------------------------------------------------
 
 if DEAL:
@@ -536,7 +618,11 @@ if DEAL:
     # (`missed`: 589577's ~60 dark birds, no graded right moved - --montage)
     def m2f_cut(i, path, grid):
         whole = cut(path)
-        return missed(whole, cut(path, grid)) if grid and "cells" in grid else whole
+        if grid and "cells" in grid:
+            return by_cell(missed(whole, [(slice(None), slice(None), cut(path, grid))]), grid)
+        # not `tiles`: it fills 8 of 9 MISSED sheets but makes objects of a
+        # right card's grass tufts and text too (426854 36 -> 71, 9055624 12 -> 45)
+        return whole
     print(objects.deal(db, DEAL, seed=1, sources=("student",), deck="m2f", cutter=m2f_cut),
           "cards dealt to /label?q=obj", flush=True)
     sys.exit()
