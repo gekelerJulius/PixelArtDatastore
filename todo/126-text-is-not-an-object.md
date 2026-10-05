@@ -22,9 +22,24 @@
   not a corpus stage. Yardstick: on the graded obj cards, text pieces
   counted as objects fall to under a tenth of today's while held rights
   stay within 2 cards; the kill-gate first is the share of graded cards that
-  carry text at all (under 5% and this waits behind 118).
-* **Code ready** — no. `objects_bank.composite` and `objects_m2f.py`'s
-  card samplers are where the text goes in; the class head is one argument.
+  carry text at all (under 5% and this waits behind 118). **Gate passed
+  (2026-10-05):** RapidOCR (PP-OCRv6, CPU, `probes/objects_text.py`) finds
+  text on 331 of 1,600 graded obj cards, 20.7% [0.187, 0.228]; about 4 in
+  30 of its hits are sprite edges read as words (feet, a sword strip), so
+  its boxes are checked by eye before they are labels: 20 of the 237 cards
+  with text pieces had whole sprites, panels or blobs inside a box and are
+  dropped (`objects_m2f.TEXTBOX`). The owner chose
+  this over a corpus-wide OCR stage (2026-10-05).
+* **Code ready** — yes for training: `objects_m2f.py` has two classes (a
+  one-class checkpoint gains the text row as a copy of the object row 4
+  logits down), `text_of` turns a card's pieces inside its OCR boxes into
+  one text instance per box, a crop keeps them as text while a sheet of cards
+  or a cut-out drops them to backdrop, `lettering` draws 1-3 lines of 13 OFL
+  pixel fonts on 30% of card samples (a quarter inside a sprite, where they
+  stay the sprite's), and the union loss counts text as subject, as ToonOut
+  does. `val_cards` scores held rights without their text pieces and prints
+  text instances coloured as objects - the yardstick. cards4 is the first
+  run. Not written: storing the text regions a cut finds.
 * **Time** — ~1h to count text on the graded cards (the gate), ~3h of code,
   one 8k-step run (~100 min of card), ~1h of the owner's eye on relabelled
   text pieces. No corpus pass of its own: it rides the student pass 118 runs.

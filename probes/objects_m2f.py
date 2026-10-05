@@ -1,5 +1,7 @@
 """Entry 118's instance model: Mask2Former (Swin-tiny, COCO instance weights)
-fine-tuned to one class, "object", on `objects_bank`'s exact composites.
+fine-tuned on `objects_bank`'s exact composites to two classes, "object" and
+"text": lettering standing on the backdrop is not an object (entry 126), and
+a class of its own leaves it out of the cut in the same forward pass.
 
 The seam channel on bg.student failed twice: its head marked drawn edges, not
 object borders (precision 0.196), because telling where one object ends takes
@@ -36,7 +38,7 @@ the student's pieces parted by them (`split`); subject IoU of the instances'
 union on bg_distill's held-out real images; at the end, which of the obj
 deck's 100 student cards move (stored 78 right) and img/s beside nvidia-smi.
 """
-import functools, subprocess, sys, time
+import functools, json, string, subprocess, sys, time
 from pathlib import Path
 
 import numpy as np
@@ -82,9 +84,19 @@ SD = torch.load(LOAD or INIT, map_location="cpu") if LOAD or INIT else None
 # the rest dark: the COCO head's 100 were all 9 of the m2f deck's MISSED
 # (--queries=200). A loaded model keeps the count it was trained with
 QUERIES = len(SD[QK[0]]) if LOAD else int(next((a[10:] for a in sys.argv if a.startswith("--queries=")), 100))
+# text is the second class (entry 126). A one-class checkpoint gains its row
+# between object and no-object as a copy of the object row 4 logits down, so
+# at step 0 nothing is text and the object cut is the checkpoint's own
+LABELS = len(SD["class_predictor.bias"]) - 1 if LOAD else 2
+if SD is not None and len(SD["class_predictor.bias"]) - 1 < LABELS:
+    w, b, e = SD["class_predictor.weight"], SD["class_predictor.bias"], SD["criterion.empty_weight"]
+    SD["class_predictor.weight"] = torch.cat([w[:1], w[:1], w[1:]])
+    SD["class_predictor.bias"] = torch.cat([b[:1], b[:1] - 4, b[1:]])
+    SD["criterion.empty_weight"] = torch.cat([e[:1], e[:1], e[1:]])
+NAMES = ["object", "text"][:LABELS]
 m2f = Mask2FormerForUniversalSegmentation.from_pretrained(
-    REPO, num_labels=1, id2label={0: "object"}, label2id={"object": 0}, num_queries=QUERIES,
-    ignore_mismatched_sizes=True).to(dev)
+    REPO, num_labels=LABELS, id2label=dict(enumerate(NAMES)), label2id={n: k for k, n in enumerate(NAMES)},
+    num_queries=QUERIES, ignore_mismatched_sizes=True).to(dev)
 if SD is not None:
     for k in QK:
         # new queries start random at the trained ones' scale. Near-copies of
@@ -97,11 +109,13 @@ if SD is not None:
 base = bg.student()
 
 
-def masks(inst):
-    """(n, SIZE, SIZE) float instance masks at the input's size, NEAREST."""
+def masks(inst, txt=frozenset()):
+    """((n, SIZE, SIZE) float instance masks at the input's size, NEAREST,
+    (n,) classes, 1 for the ids in `txt`), or None."""
     big = np.asarray(Image.fromarray(inst.astype(np.int32)).resize((SIZE, SIZE), Image.NEAREST))
     ks = [k for k in np.unique(big) if k]
-    return torch.from_numpy(np.stack([big == k for k in ks]).astype(np.float32)) if ks else None
+    return (torch.from_numpy(np.stack([big == k for k in ks]).astype(np.float32)),
+            torch.tensor([int(k in txt) for k in ks])) if ks else None
 
 
 def backdrop(rng):
@@ -139,7 +153,7 @@ def batch(step):
     while len(xs) < (BATCH // 2 if CARDS else BATCH):
         x, inst = composite(rng, 0, backdrop(rng) if INIT and rng.random() < 1 / 3 else None)
         m = masks(inst)
-        if m is not None and len(m) <= QUERIES:
+        if m is not None and len(m[0]) <= QUERIES:
             xs.append(x)
             ms.append(m)
     if not INIT:
@@ -187,21 +201,56 @@ RIGHT += [(i, p) for i, p, a, at in db.execute(
     " WHERE i.id = ANY(?) ORDER BY 1", (list(_fix),)).fetchall()
     if a != "right" and (at is None or at < _fix[i])] if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
+# OCR boxes on the graded cards in label pixels (`probes/objects_text.py`):
+# where the cards' lettering is, which the cut coloured as objects
+_tf = objects._dir() / "text.json"
+TEXTBOX = json.loads(_tf.read_text()) if _tf.exists() and (CARDS or LOAD) else {}
+# its false hits, by eye over all 237 cards with text pieces (2026-10-05):
+# 20 where whole sprites, panels or blobs fell inside a box - feet, sprite rows,
+# flames, hearts, jars, a cactus. Dropped whole: their real lettering stays an object
+TEXTBOX = {k: v for k, v in TEXTBOX.items() if int(k) not in {
+    168140, 3174639, 3186221, 3196652, 3221216, 3222247, 3474171, 5753735, 5813187,
+    6070225, 7122608, 7157536, 7415015, 7553225, 8158813, 8276093, 8545671, 9055625,
+    11498611, 14311806}}
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
 HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
 
 
+def text_of(i, lab):
+    """(`lab` without its text pieces, text instances): a piece is text when
+    half its pixels lie inside the card's OCR boxes, and the text pieces of
+    one box are one instance. Lettering drawn on a sprite (a shirt's logo) is
+    under half of that sprite, so the sprite keeps it whole - the instance
+    decides, never the pixel, so no sprite gets a hole (entry 126)."""
+    polys = TEXTBOX.get(str(i))
+    if not polys:
+        return lab, np.zeros_like(lab)
+    from PIL import ImageDraw
+    bx = Image.new("I", (lab.shape[1], lab.shape[0]))
+    for k, b in enumerate(polys, 1):
+        ImageDraw.Draw(bx).polygon([tuple(p) for p in b], fill=k)
+    bx = np.asarray(bx).astype(np.int64)
+    n, nb = int(lab.max()) + 1, len(polys) + 1
+    hit = np.bincount((lab * nb + bx).ravel(), minlength=n * nb).reshape(n, nb)
+    txt = hit[:, 1:].sum(1) * 2 >= np.maximum(hit.sum(1), 1)
+    txt[0] = False
+    box = hit[:, 1:].argmax(1) + 1
+    return np.where(txt[lab], 0, lab), np.where(txt[lab], box[lab], 0)
+
+
 @functools.cache
 def card(i, path):
-    """(RGBA, label) on the native grid: an upscaled file goes down by its
-    exact scale, so every crop and layout below is whole pixels."""
+    """(RGBA, label, text instances) on the native grid: an upscaled file
+    goes down by its exact scale, so every crop and layout below is whole
+    pixels. The label holds no text: laid on a sheet or cut out, a card's
+    lettering is backdrop, and only a crop keeps it as text."""
     from pad import features
     a = bg.open_rgba(path)
     f = FIXED / f"{i}.png"
-    lab = np.asarray(Image.open(f if f.exists() else objects._dir() / f"{i}.png")).astype(np.int32)
+    lab, tl = text_of(i, np.asarray(Image.open(f if f.exists() else objects._dir() / f"{i}.png")).astype(np.int32))
     k = features.pixel_scale(a)
-    return a[::k, ::k], lab[::k, ::k]
+    return a[::k, ::k], lab[::k, ::k], tl[::k, ::k]
 
 
 def card_sample(rng):
@@ -213,25 +262,32 @@ def card_sample(rng):
     pieces are cut out and laid touching on a real backdrop. Colour moves
     only by channel order and inversion, which keep the palette a palette."""
     while True:
-        r = rng.random()
+        r, txt = rng.random(), set()
         if r < 0.1:
             im, inst = closeup(rng)
         elif r < 0.38:
-            a, lab = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
+            a, lab, tl = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
             H, W = lab.shape
             h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
             im, inst = objects.compose([a[y:y + h, x:x + w]], rng, backdrop(rng) if rng.random() < 0.3 else None,
                                        parts=[objects._renumber(lab[y:y + h, x:x + w])])
+            t = tl[y:y + h, x:x + w]
+            if t.any():
+                # one sprite is laid at its margin unscaled, so the crop's text sits there too
+                t = np.pad(t, (inst.shape[0] - h) // 2)
+                top = inst.max()
+                inst = np.where(t > 0, t + top, inst)
+                txt = {int(k) + top for k in np.unique(t) if k}
         elif r < 0.7:
             got = [card(*SMALL[j]) for j in style(rng, len(SMALL), NB_SMALL, int(rng.choice([2, 3, 4, 4, 6, 9])))]
-            im, inst = objects.compose([a for a, _ in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
-                                       parts=[l for _, l in got], panel=0.3, sheet=0.3)
+            im, inst = objects.compose([g[0] for g in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
+                                       parts=[g[1] for g in got], panel=0.3, sheet=0.3)
         else:
             from scipy import ndimage
             spr = []
             for j in style(rng, len(TRAIN_C), NB_TRAIN, int(rng.integers(1, 4))):
-                a, lab = card(*TRAIN_C[j])
+                a, lab, _ = card(*TRAIN_C[j])
                 for k, sl in enumerate(ndimage.find_objects(lab), 1):
                     if sl is not None and max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) <= 256:
                         s = a[sl].copy()
@@ -241,12 +297,15 @@ def card_sample(rng):
                 continue
             spr = [spr[j] for j in rng.permutation(len(spr))[:int(rng.integers(2, 10))]]
             im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15, sheet=0.3)
+        if rng.random() < TEXT_P:
+            im, inst, more = lettering(rng, im, inst)
+            txt |= more
         if not inst.any() or inst.max() > QUERIES or max(inst.shape) > 2048:
             continue
         x = np.asarray(im)[..., rng.permutation(3)]
         if rng.random() < 0.1:
             x = 255 - x
-        m = masks(inst)
+        m = masks(inst, txt)
         if m is not None:
             return bg.model_x(Image.fromarray(np.ascontiguousarray(x)), SIZE), m
 
@@ -257,6 +316,58 @@ SMALL = [r for r in TRAIN_C if max(card(*r)[1].shape) <= 256] if CARDS else []
 # ~700 cards a card's 8 nearest are the closest the deck holds
 NB_TRAIN = objects_bank.neighbours([i for i, _ in TRAIN_C], 8) if CARDS and not SMOKE else None
 NB_SMALL = objects_bank.neighbours([i for i, _ in SMALL], 8) if CARDS and not SMOKE else None
+
+
+TEXT_P = 0.3     # card samples given pixel-font lettering
+FONTS = sorted((objects._dir() / "fonts").glob("*.ttf"))     # OFL pixel fonts from google/fonts
+WORDS = ["HP", "MP", "LV", "EXP", "Idle", "Walk", "Run", "Jump", "Attack", "Hurt", "Dead", "Climb",
+         "GAME OVER", "PRESS START", "SCORE", "LEVEL", "Frame", "Sprite sheet", "by", "Credits",
+         "Items", "Weapons", "Tiles", "Enemies", "Boss", "v1.0", "Free", "x2", "NEW!"]
+
+
+def lettering(rng, im, inst):
+    """(image, labels, text ids): 1-3 lines in a pixel font at an integer
+    scale. On the backdrop a line is one text instance; one in four is drawn
+    inside a sprite and stays that sprite's (a shirt's logo, the robot's
+    "R"), so the class is learnt from where letters stand as well as from
+    their shapes."""
+    from PIL import ImageDraw, ImageFont
+    rgb, inst, txt = np.asarray(im.convert("RGB")).copy(), inst.copy(), set()
+    H, W = inst.shape
+    for _ in range(int(rng.integers(1, 4))):
+        s = (str(rng.choice(WORDS)) if rng.random() < 0.5 else
+             "".join(rng.choice(list(string.ascii_letters + string.digits + "    .:!?-@"), int(rng.integers(2, 16)))))
+        s = s.upper() if rng.random() < 0.3 else s
+        f = ImageFont.truetype(str(FONTS[rng.integers(len(FONTS))]), int(rng.choice([8, 8, 10, 12, 16, 24])))
+        l, t, r_, b = f.getbbox(s)
+        if r_ <= l or b <= t:
+            continue
+        g = Image.new("1", (r_, b))
+        d = ImageDraw.Draw(g)
+        d.fontmode = "1"     # no antialiasing: letters made of whole pixels
+        d.text((0, 0), s, font=f, fill=1)
+        k = int(rng.choice([1, 1, 2, 3]))
+        g = np.asarray(g)[t:, l:].repeat(k, 0).repeat(k, 1)
+        h, w = g.shape
+        if not g.any() or h >= H or w >= W:
+            continue
+        logo = rng.random() < 0.25 and inst.any()
+        for _ in range(20):
+            y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+            u = inst[y:y + h, x:x + w][g]
+            if (u.min() > 0 and (u == u[0]).all()) if logo else not inst[y:y + h, x:x + w].any():
+                break
+        else:
+            continue
+        c = rng.integers(0, 256, 3)
+        if abs(c.mean() - rgb[y:y + h, x:x + w].mean()) < 64:
+            c = 255 - c       # letters nobody could read are not text to anyone
+        rgb[y:y + h, x:x + w][g] = c
+        if not logo:
+            top = inst.max() + 1
+            inst[y:y + h, x:x + w][g] = top
+            txt.add(int(top))
+    return Image.fromarray(rgb), inst, txt
 
 
 def style(rng, n, nb, k):
@@ -319,22 +430,29 @@ def closeup(rng):
 
 def val_cards(model):
     """Held-out rights the model's own cut, and the student's subject parted
-    by it, reproduce."""
-    own = fl = 0
+    by it, reproduce - their text pieces left out, since text is not an
+    object - and (text instances the cut colours as an object, all of them):
+    entry 126's yardstick, a covered half counting as coloured."""
+    own = fl = tx = tn = 0
     for i, path in HELD_C:
-        stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)
+        stored, tl = text_of(i, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32))
         x = bg.model_x(path, SIZE)[None]
         (p, ml), = predict(model, x)
         fg, = student_fg(x, [stored.shape])
-        own += objects.match(instances(p, ml, stored.shape), stored)
+        inst = instances(p, ml, stored.shape)
+        own += objects.match(inst, stored)
         fl += objects.match(fill(fg, p, ml), stored)
-    return own, fl
+        for k in np.unique(tl)[1:]:
+            tx += (inst[tl == k] > 0).mean() >= 0.5
+            tn += 1
+    return own, fl, int(tx), tn
 
 
 def union_loss(o, t):
     """BCE + dice of the instances' union against the real mask: no query may
     claim backdrop, and together they must cover the subject."""
-    p = o.class_queries_logits.float().softmax(-1)[..., 0]
+    # anything but no-object: ToonOut's subject takes lettering in with the art
+    p = 1 - o.class_queries_logits.float().softmax(-1)[..., -1]
     m = o.masks_queries_logits.float().sigmoid()
     u = 1 - torch.exp(torch.log1p(-(p[..., None, None] * m).clamp(max=1 - 1e-6)).sum(1))
     t = F.interpolate(t, size=u.shape[-2:], mode="area")[:, 0]
@@ -508,12 +626,11 @@ if STEPS:
         # flips and right-angle turns only: pixel art augments inside the medium
         k, fl = int(rng.integers(4)), rng.random() < 0.5
         aug = lambda t: (t.flip(-1) if fl else t).rot90(k, (-2, -1))
-        x, ms = aug(x).to(dev), [aug(m).to(dev) for m in ms]
+        x, ms = aug(x).to(dev), [(aug(m).to(dev), c.to(dev)) for m, c in ms]
         opt.zero_grad()
         try:
             with torch.autocast(**amp):
-                loss = m2f(pixel_values=x, mask_labels=ms,
-                           class_labels=[torch.zeros(len(m), dtype=torch.long, device=dev) for m in ms]).loss
+                loss = m2f(pixel_values=x, mask_labels=[m for m, _ in ms], class_labels=[c for _, c in ms]).loss
             loss.backward()
             if rx is not None:
                 # its own backward, so the two halves' graphs never share the card
@@ -524,8 +641,8 @@ if STEPS:
                 utot += ul.item()
             if cx is not None:
                 with torch.autocast(**amp):
-                    cl = m2f(pixel_values=aug(cx).to(dev), mask_labels=[aug(m).to(dev) for m in cms],
-                             class_labels=[torch.zeros(len(m), dtype=torch.long, device=dev) for m in cms]).loss
+                    cl = m2f(pixel_values=aug(cx).to(dev), mask_labels=[aug(m).to(dev) for m, _ in cms],
+                             class_labels=[c.to(dev) for _, c in cms]).loss
                 cl.backward()
                 ctot += cl.item()
         except torch.OutOfMemoryError:
@@ -549,7 +666,8 @@ if STEPS:
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
             print(f"  step {step}:", v, "| real:", real_str(r),
-                  f"| held cards m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}" if c else "", flush=True)
+                  f"| held cards m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}"
+                  if c else "", flush=True)
             torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
             # the fine-tune is for the real outline; the composites only must not fall
             # with cards, the held rights decide and the real outline breaks ties
@@ -564,7 +682,8 @@ if not (DECK or DEAL or MONTAGE or TILES):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
 if HELD_C and not (DEAL or MONTAGE or TILES):
     c = val_cards(m2f)
-    print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}", flush=True)
+    print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)},"
+          f" text as object {c[2]}/{c[3]}", flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
 

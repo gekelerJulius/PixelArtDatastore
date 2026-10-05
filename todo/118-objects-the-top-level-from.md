@@ -118,6 +118,11 @@
   moves 12 rights, mostly text parted into words: it is the deal's decode
   past 40, and the 44 without a hand fix are re-dealt as deck `tiles` for
   grading. A join answered wrong afterwards is not a label (11 were).
+  **`tiles` graded: 21/44 right** (all 44 were wrong as first cut), 16
+  missed, 7 merged; the missed ones leave a few sprites of a sheet dark
+  (about 15 of 225 on 3335715), so only the 21 rights are labels - the
+  first dense sheets cards4 trains on. cards4 also learns text as its own
+  class (entry 126), so its cut leaves lettering dark, and that is right.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

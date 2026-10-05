@@ -42,6 +42,8 @@ dependencies = [
     "nltk>=3.9", # probes: WordNet says which mined caption lemmas are nouns at all
     "matplotlib>=3.11.2",
     "sacrebleu>=2.4", # probes: chrF of a stripped caption against an LLM's colour-free rewrite
+    "rapidocr>=3", # entry 126: where an image's text is, on CPU
+    "onnxruntime>=1.20", # rapidocr's runtime
 ]
 
 [project.scripts]
