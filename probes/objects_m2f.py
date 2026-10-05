@@ -898,6 +898,11 @@ if DECK:
 
 # --- rate ----------------------------------------------------------------------------------
 
+# AdamW's state still held 6.3 GB after training, and batch 16 at 200 queries
+# OOMed here at the end of cards3's run (2026-10-05)
+opt = sched = None
+torch.cuda.empty_cache()
+
 mon = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits", "-lms", "500"],
                        stdout=subprocess.PIPE, text=True)
 xs = torch.stack([x for x, _ in VAL[:16]])
