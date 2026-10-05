@@ -215,6 +215,12 @@ TEXTBOX = {k: v for k, v in TEXTBOX.items() if int(k) not in {
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
 HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
+# held cards whose label no candidate model cut: m2f2, hard and tiles were
+# dealt as cards2 cut them, so a right there is cards2's own output and its
+# 133/170 against cards3's 117 measured the label - 81 vs 80 on the rest
+FAIR_C = {i for i, d in db.execute(
+    "SELECT image_id, pad_json(value)->>'deck' FROM image_facts WHERE attr = 'obj:card' AND image_id = ANY(?)",
+    ([i for i, _ in HELD_C],)).fetchall() if d in ("train", "m2f")} if HELD_C else set()
 
 
 def text_of(i, lab):
@@ -433,19 +439,21 @@ def val_cards(model):
     by it, reproduce - their text pieces left out, since text is not an
     object - and (text instances the cut colours as an object, all of them):
     entry 126's yardstick, a covered half counting as coloured."""
-    own = fl = tx = tn = 0
+    own = fl = tx = tn = fair = 0
     for i, path in HELD_C:
-        stored, tl = text_of(i, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32))
+        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
+        stored, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
         x = bg.model_x(path, SIZE)[None]
         (p, ml), = predict(model, x)
         fg, = student_fg(x, [stored.shape])
         inst = instances(p, ml, stored.shape)
-        own += objects.match(inst, stored)
+        ok = objects.match(inst, stored)
+        own, fair = own + ok, fair + ok * (i in FAIR_C)
         fl += objects.match(fill(fg, p, ml), stored)
         for k in np.unique(tl)[1:]:
             tx += (inst[tl == k] > 0).mean() >= 0.5
             tn += 1
-    return own, fl, int(tx), tn
+    return own, fl, int(tx), tn, int(fair)
 
 
 def union_loss(o, t):
@@ -666,7 +674,7 @@ if STEPS:
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
             print(f"  step {step}:", v, "| real:", real_str(r),
-                  f"| held cards m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}"
+                  f"| held cards m2f {c[0]}/{len(HELD_C)} (fair {c[4]}/{len(FAIR_C)}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}"
                   if c else "", flush=True)
             torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
             # the fine-tune is for the real outline; the composites only must not fall
@@ -683,7 +691,7 @@ if not (DECK or DEAL or MONTAGE or TILES):
 if HELD_C and not (DEAL or MONTAGE or TILES):
     c = val_cards(m2f)
     print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)},"
-          f" text as object {c[2]}/{c[3]}", flush=True)
+          f" text as object {c[2]}/{c[3]}, fair m2f {c[4]}/{len(FAIR_C)}", flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
 
