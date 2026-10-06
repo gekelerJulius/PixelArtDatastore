@@ -76,9 +76,14 @@ None of these is an architecture, and each one feeds whichever arm wins.
   * pixels that move together across GIF frames are parts;
   * GIF frames and sheet cells are one object each (entry 125);
   * a sprite repeated on one sheet is one class.
-* **Owner joins.** A join says two pieces have one parent and were visually
-  separable, which is a level-2 label on a real image. There are 249 joined
-  pairs so far.
+* **Owner joins, with caution.** Every owner label so far targets the
+  entire object. A join says only that two pieces make one top-level object.
+  Some joins put back distinct things (a hat on its wearer), which are real
+  children. Others repair an arbitrary cut whose halves mean nothing alone,
+  and in a working tree the parent is the leaf there. Joins therefore train
+  the top level, and train parts only after the two kinds are split (entry
+  127). This also limits the probe above: its 0.853 is "same top-level
+  object", not "parent of a part".
 * **Teacher→student distillation.** cards5's cut, filtered by flip
   agreement (the `hard` logic), labels unlabelled real images at the top
   level. The winning model can then be distilled into a light student if

@@ -11,15 +11,17 @@
   [object-hierarchy](../docs/model-research/object-hierarchy.md); this is #1.
 * **Improvement** — fine-tune `tue-mps/eomt-dinov3-coco-instance-large-640`
   with classes object / part / text and a parent pointer per query, trained
-  on exact synthetic trees, recolour and motion parts, the owner's joins,
-  and the graded cards. Run it in three phases, each with its own gate:
+  on exact synthetic trees, recolour and motion parts, and the graded
+  cards and joins. The owner's labels are whole objects only, so every
+  level below the top comes from the proved sources. Run it in three phases, each with its own gate:
   * **Phase 1, flat** (the same data and classes as cards5). It must beat
     cards5's fair held score, and then a fresh 400 dealt from it must reach
     **≥ 366/400 right as cut**, which is the 88% lower bound.
   * **Phase 2, tree.** The top level must not fall on fair held. Parent
     accuracy must be at least 0.80 on held-out synthetic trees, and on the
-    held-out fifth of the joins the joined pieces must come out under one
-    parent at least 0.80 of the time.
+    held-out fifth of the joins the joined pieces must come out inside one
+    top-level object at least 0.80 of the time (where they sit below that
+    is not graded, see the joins' caveat).
   * **Phase 3, naming.** This goes to entry 119's gate.
 * **Code ready** — partial. These pieces exist:
   * `probes/objects_m2f.py`: the training loop, `--cards`, `val_cards`,
@@ -105,9 +107,20 @@ yardstick changes. The label sources, all exact or proved:
   frame carries the same tree, so frames are also a consistency pair (the
   same parent sets, up to masks moving). Gate this source on 50 by eye
   before it trains, because idle bobbing moves the whole sprite.
-* **Owner joins.** The pieces of a join are siblings under one top-level
-  parent on a real image. Hold out a fifth by image as the yardstick, and
-  train on the rest.
+* **Owner joins: top level only.** Every owner label so far targets the
+  *entire* object (owner, 2026-10-06). A join therefore says only that its
+  pieces form one top-level object. It does not say they are parts. Some
+  joins put back distinct things, such as a hat on its wearer, and those
+  pieces are real children. Others repair a cut that parted an object for
+  no reason. Those halves mean nothing on their own, so in a working tree
+  the parent is already the leaf, or the real leaves are cut somewhere else
+  entirely. So joins train the top-level mask and the root pointer, and
+  never the part loss or a leaf. A joined piece is unsupervised below the
+  top level (ignored in matching), not a negative either. Hold out a fifth
+  by image as the top-level yardstick. To use them for parts, a
+  one-question pass over the joins ("were these two pieces distinct
+  things?", ~249 cards, minutes at the owner's pace) splits the two kinds
+  first. Nothing is built on them until it has run.
 * **Pseudo-labels.** cards5's cut on unlabelled student images, kept where
   three flips and turns agree (the inverse of `--hard`), adds real images at
   the top level only, with no part loss.
@@ -129,5 +142,5 @@ their neighbours. This is entry 119's probe, and it gates this phase.
 | top level, rate | a fresh 400 deal at `/label?q=obj` | ≥ 366/400 (lb 0.88) |
 | text | held text pieces read as objects | below cards5's |
 | parent accuracy | held-out synthetic trees (exact) | ≥ 0.80 |
-| joins under one parent | held-out fifth of the 249 | ≥ 0.80, `util.ci` |
+| joins inside one top-level object | held-out fifth of the 249 | ≥ 0.80, `util.ci` |
 | parts on real images | a 200-card parts deck (entry 119's grade) | after phase 2 |
