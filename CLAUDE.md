@@ -106,6 +106,25 @@ equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
 (§ 14cj). A person's reject takes the file's byte copies with it
 (`ingest.retire_copies`).
 
+**A label deck or a training set draws only from images that pass both gates.**
+That is `state = 'live' AND {pg.gate_sql()}`. The medium half is
+`human_medium` / `pix_conf`, and the reject half is the suspects `tier`.
+The `reject` tier alone is 79% of live rows (6.28M of 7.87M on 2026-10-07), so
+a pool that is only `live`, or `live` plus a `medium:pixel` fact, is mostly
+images the corpus would not keep. Entry 127's object cards were
+**2,552 of 3,002** reject tier before anyone looked (2026-10-07). Each of
+those costs a card and teaches the model on art that is not the target. The
+gate is applied to the deal, to the deck's serving query and to the training
+rows, because each is filtered separately.
+
+There are two exceptions. The first is the decks that grade the gates
+themselves: medium, suspects/holdout/rejectlike, and readgate. They exist to
+see the rows on both sides of the gate. The second is a stated reason in a
+comment, for example a probe whose question is how a model fails on bad
+images. Before you deal, count the gated pool. The gate keeps about one row
+in seven of a hash slice, so widen the slice rather than drop the gate
+(`objects.deal(width=)`).
+
 **Never delete an image or a row.** Rejection is `ingest.retire`: the same row
 with `state = 'rejected'` and a `reason`, its id, vector, captions and edges
 untouched, and `pad restore` is one UPDATE back. A too-aggressive rule is
