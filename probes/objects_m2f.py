@@ -84,10 +84,15 @@ ADAM8 = "--adam8" in sys.argv
 CHUNK = int(next((a[8:] for a in sys.argv if a.startswith("--chunk=")), 2 if EOMT else BATCH))
 EVAL = 2 if SMOKE else 2_000 if INIT or EOMT else 4_000
 LR = 5e-5 if INIT else 1e-4
-LLRD = 0.8          # EoMT's layer-wise decay: block i of 24 trains at LR x 0.8^(23-i)
+LLRD = 0.8          # EoMT's layer-wise decay: block i of L trains at LR x 0.8^(L-1-i)
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
 PARENT = 2.0        # the parent pointer's cross-entropy, at the class loss's weight
-REPO = "tue-mps/eomt-dinov3-coco-instance-large-640" if EOMT else "facebook/mask2former-swin-tiny-coco-instance"
+# --small / --base: the same EoMT-DINOv3 at ViT-S (12 blocks, 384 wide) or
+# ViT-B (12, 768), to iterate on a training recipe at a fraction of L's 3.3
+# s/step before L trains the winner. Below L only the COCO panoptic heads are
+# published; the class head is re-initialised either way. A --load says it too
+SCALE = "small" if "--small" in sys.argv else "base" if "--base" in sys.argv else "large"
+REPO = f"tue-mps/eomt-dinov3-coco-{'instance' if SCALE == 'large' else 'panoptic'}-{SCALE}-640" if EOMT else "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
 MONTAGE = "--montage" in sys.argv
@@ -111,7 +116,8 @@ SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2)) 
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
 OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else \
     Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}"
-         f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}") if EOMT else \
+         f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}"
+         f"{'' if SCALE == 'large' else '_' + SCALE}") if EOMT else \
     Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
 # EoMT trains on every source from step 0
@@ -141,9 +147,15 @@ if SD is not None and len(SD["class_predictor.bias"]) - 1 < LABELS:
     SD["class_predictor.bias"] = torch.cat([b[:1], b[:1] - 4, b[1:]])
     SD["criterion.empty_weight"] = torch.cat([e[:1], e[:1], e[1:]])
 NAMES = ["object", "text", "part"][:LABELS]
+FRESH_Q = EOMT and not LOAD and SCALE != "large" and QUERIES <= 200
 m2f = AutoModelForUniversalSegmentation.from_pretrained(
     REPO, num_labels=LABELS, id2label=dict(enumerate(NAMES)), label2id={n: k for k, n in enumerate(NAMES)},
-    num_queries=QUERIES, ignore_mismatched_sizes=True).to(dev)
+    **{} if FRESH_Q else {"num_queries": QUERIES}, ignore_mismatched_sizes=True).to(dev)
+if FRESH_Q:
+    # the panoptic heads carry 200 trained queries: keep the first QUERIES of
+    # them rather than let a count mismatch re-draw every one at random
+    m2f.query = torch.nn.Embedding.from_pretrained(m2f.query.weight[:QUERIES].detach().clone(), freeze=False)
+    m2f.config.num_queries = QUERIES
 if TREE:
     class Parent(torch.nn.Module):
         """p(parent = j) for each query over the other queries and a root slot:
@@ -1073,12 +1085,13 @@ N_JOIN = sum(objects._fixed(i).exists() for i, _ in HELD_C)
 
 if STEPS:
     if EOMT:
-        # EoMT's layer-wise decay: block i of 24 at LR x 0.8^(23-i), the patch
+        # EoMT's layer-wise decay: block i of L at LR x 0.8^(L-1-i), the patch
         # embedding below the first block, everything that reads queries at LR
+        L = m2f.config.num_hidden_layers
         def lr_of(n):
             if n.startswith("layers."):
-                return LR * LLRD ** (23 - int(n.split(".")[1]))
-            return LR * LLRD ** 24 if n.startswith("embeddings.") else LR
+                return LR * LLRD ** (L - 1 - int(n.split(".")[1]))
+            return LR * LLRD ** L if n.startswith("embeddings.") else LR
         groups = {}
         for n, p in m2f.named_parameters():
             groups.setdefault(lr_of(n), []).append(p)
