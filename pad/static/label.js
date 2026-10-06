@@ -10,7 +10,7 @@
 // the card itself, so nothing that belongs back is kept out by this.
 const gone = new Set();
 let Q = [], later = [], cur = null, skipped = [], last = null,
-    sess = 0, streak = 0, t0 = 0, pre = new Image();
+    sess = 0, streak = 0, t0 = 0, pre = {};
 // What `suspects.pending` counts, refreshed by tally(). It starts at 0 rather
 // than unknown on purpose: the first render happens before any stats have
 // arrived, so the empty state must read as "done" until something says
@@ -438,8 +438,9 @@ function render() {
   cur = Q[0];
   answers(cur);
   // the housekeeping reject is not offered where the answer itself rejects, or
-  // where the card is grading a detector rather than the image
-  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg', 'obj'].concat(MULTI).includes(cur.kind);
+  // where the card is grading a detector rather than the image. An object card
+  // is a training label, so a bad image there is one to retire (owner, 2026-10-07)
+  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg'].concat(MULTI).includes(cur.kind);
   $('#ask').className = '';
   cells(null);
   if (!cur) {
@@ -514,7 +515,13 @@ function render() {
                                 + a[1] + '</div>' : '<div class="q">' + a[0] + '</div>')
     + (a[2] ? '<div class="why">' + a[2] + '</div>' : '');
   if (cur.kind === 'subject' || cur.kind === 'name') $('#subj').focus();
-  if (Q[1]) pre.src = Q[1].it.imgs ? Q[1].it.imgs[0].src : shotSrc(Q[1].it);   // decoded already
+  // three ahead, decoded already: a sheet's object card is megabytes, and one
+  // ahead left a big card still loading when a quick grade reached it
+  // Keyed by url and kept while the card is in view, so a load in flight is
+  // never retargeted or dropped before it lands.
+  const want = Q.slice(0, 4).map(c => c.it.imgs ? c.it.imgs[0].src : shotSrc(c.it));
+  for (const u of Object.keys(pre)) if (!want.includes(u)) delete pre[u];
+  for (const u of want) if (!pre[u]) { pre[u] = new Image(); pre[u].src = u; }
   announce(cur);
 }
 

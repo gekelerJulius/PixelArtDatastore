@@ -340,7 +340,7 @@ def _save(id_, lab, source, fg, sub=""):
     return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
-def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=None, rank=None, pool=4):
+def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=None, rank=None, pool=4, width=1):
     """Deal /label?q=obj: `per` random pixel-art images of each `bg:subject`
     source, with their pieces stored beside the store as a 16-bit label PNG -
     the student's mask is a model pass, so the card's is computed now. Uniform
@@ -351,7 +351,12 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
     as the card's `cut` so `recut` leaves it alone (`probes/objects_m2f.py --deal=`).
     `rank(path)` deals the `per` highest-scored of `pool` x `per` candidates
     instead: a deck of the cuts a model is least sure of, whose right share is
-    not a rate, so it carries its own `deck` tag."""
+    not a rate, so it carries its own `deck` tag.
+    Only images past the captioners' gate (`pg.gate_sql`): 2,552 of the first
+    3,002 cards were suspects' `reject` tier, which the owner graded as images
+    that should not be there (2026-10-07). The gate keeps about one student
+    image in seven, so `width` widens the id slice, in thousandths, to fill
+    a deck."""
     import json
     from . import bg, pg
     from .db import utcnow
@@ -362,10 +367,10 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
             "SELECT i.id, i.clean_path, i.was_lossy, s.meta->'grid' FROM image_facts f"
             " JOIN images i ON i.id = f.image_id LEFT JOIN image_side s ON s.image_id = i.id"
             " WHERE f.attr = ? AND f.source = ? AND i.state = 'live' AND i.clean_path IS NOT NULL"
-            " AND hashint4(i.id::int # ?) % 1000 = 0 AND NOT EXISTS (SELECT 1 FROM image_facts c"
+            f" AND {pg.gate_sql()} AND hashint4(i.id::int # ?) % 1000 < ? AND NOT EXISTS (SELECT 1 FROM image_facts c"
             "   WHERE c.image_id = i.id AND c.attr = ?) AND EXISTS (SELECT 1 FROM image_facts m"
             "   WHERE m.image_id = i.id AND m.attr = 'medium:pixel' AND m.conf >= 0.5)"
-            " LIMIT ?", (bg.SUBJECT, source, seed, CARD, per * (pool if rank else 1))).fetchall()
+            " LIMIT ?", (bg.SUBJECT, source, seed, width, CARD, per * (pool if rank else 1))).fetchall()
         if rank:
             score = []
             for k, r in enumerate(rows):
@@ -442,22 +447,51 @@ def card_png(id_, path, sub=""):
     if not f.exists():
         return None
     # a card fixed by `join` shows the fix, so a second tap builds on the first
-    lab = np.asarray(Image.open(_fixed(id_) if _fixed(id_).exists() and not sub else f)).astype(np.int64)
+    src = _fixed(id_) if _fixed(id_).exists() and not sub else f
+    # keyed on the label's mtime, so a `join` fix re-renders and nothing else does
+    key = (id_, sub, str(src), src.stat().st_mtime_ns)
+    if key in _CARDS:
+        return _CARDS[key]
+    lab = np.asarray(Image.open(src))
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
     # golden-angle hues, so neighbouring labels never share a colour
-    h = (np.arange(lab.max() + 1) * 0.618) % 1
-    pal = (np.stack([np.cos(2 * np.pi * (h - t)) for t in (0, 1 / 3, 2 / 3)], 1) * 90 + 150)
-    alpha = a[..., 3:4] / 255.0
-    base = a[..., :3] * alpha + 40 * (1 - alpha)
-    over = np.where(lab[..., None] > 0, 0.3 * base + 0.7 * pal[lab], base / 4)
+    h = (np.arange(int(lab.max()) + 1) * 0.618) % 1
+    pal = (np.stack([np.cos(2 * np.pi * (h - t)) for t in (0, 1 / 3, 2 / 3)], 1) * 90 + 150).astype(np.uint16)
+    # integer blends (piece 179/256, image 77/256, backdrop a quarter): the
+    # float64 version took 1.45s of a 4.5 MP sheet's 2.2s card, which with
+    # the PNG's 0.54s was the owner's wait between big cards; this is 0.4s
+    # and differs by at most 1 in a channel
+    al = a[..., 3:4].astype(np.uint16)
+    base = ((a[..., :3] * al + 40 * (255 - al)) // 255).astype(np.uint8)
+    over = np.where(lab[..., None] > 0, ((77 * base.astype(np.uint16) + 179 * pal[lab]) >> 8).astype(np.uint8),
+                    base >> 2)
     k = max(1, min(16, 384 // max(lab.shape)))
-    both = np.concatenate([base, np.full((lab.shape[0], max(1, 4 // k), 3), 255), over], 1)
-    im = Image.fromarray(both.astype(np.uint8))
+    both = np.concatenate([base, np.full((lab.shape[0], max(1, 4 // k), 3), 255, np.uint8), over], 1)
+    im = Image.fromarray(both)
     buf = io.BytesIO()
-    im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG")
-    return buf.getvalue()
+    # level 3: 0.4s against level 6's 0.7s on that sheet, for an 11% larger file
+    im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG", compress_level=3)
+    while len(_CARDS) >= 48:
+        _CARDS.pop(next(iter(_CARDS)), None)
+    _CARDS[key] = buf.getvalue()
+    return _CARDS[key]
+
+
+# rendered cards, oldest first: `warm` fills it ahead of the deck, so a big
+# sheet's render is paid while the owner grades the card before it
+# ponytail: 48 cards in process memory (~3 MB each at worst); a disk cache if browse restarts often
+_CARDS = {}
+
+
+def warm(ids_paths, sub=""):
+    """Render cards into `_CARDS` ahead of being asked for them."""
+    for i, path in ids_paths:
+        try:
+            card_png(i, path, sub)
+        except Exception:
+            pass
 
 
 # a second model's cut of an image whose card is already graded (/label?q=objb,

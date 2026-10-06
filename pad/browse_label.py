@@ -559,9 +559,13 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # Only an answer after the deal counts, so re-stamping a card's `at`
         # asks it again: entry 106's 18 owner-right, second-wrong cards,
         # re-read under the moon/window/halo clause added after the first read.
+        # An object card is a training label, so only an image past the
+        # captioners' gate is one: 2,552 of 3,002 were suspects' `reject` tier
+        # (owner, 2026-10-07). bg and fg grade a detector, not the image.
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = ? AND i.state = 'live'"
+            + (f" AND {pg.gate_sql()}" if mode in ("obj", "objb") else "") +
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND ((a.task = ? AND a.at >= p.at) OR (a.task = ? AND a.value = 'true')))"
             " ORDER BY p.conf LIMIT ?", (mode + ":card", "f:" + mode, "v:" + mode, QUEUE_N))]
@@ -901,6 +905,14 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             " AND image_id = ANY(?)", (mode + ":card", ids))}
         for it in items:
             it["bg"], it["props"], it["tags"] = said.get(it["id"]), [], []
+        if mode in ("obj", "objb"):
+            # a sheet's card is up to 2.5 MB of PNG rendered on request - several
+            # seconds a big card with the page waiting on it - so the next few
+            # render now, while the owner grades the ones before them
+            from . import objects
+            head = q("SELECT id, clean_path FROM images WHERE id = ANY(?)", ([it["id"] for it in items[:8]],))
+            threading.Thread(target=objects.warm, args=([tuple(r) for r in head], objects.B if mode == "objb" else ""),
+                             daemon=True).start()
     if mode in MIX or mode in ("attrs", "subject", "members"):
         items = _mix(items, mode, focus, skip)
     return items

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0, ".")
 
-from pad import db as d, bg, objects
+from pad import db as d, bg, objects, pg
 
 SMOKE = "--smoke" in sys.argv
 N_VAL = 8 if SMOKE else 500
@@ -85,15 +85,19 @@ def bank(sql, n):
 
 
 # alpha images that are pixel art and not on a deck: the pieces `islands` cut
-# from them are right on 98 of 100 cards
+# from them are right on 98 of 100 cards. Past the captioners' gate too, so the
+# model learns its cuts on the pixel art the corpus keeps: 21,256 of the 135,165
+# in the old twentieth were, so the slice is a quarter now, under the same cap
 SPR = bank("SELECT f.image_id FROM image_facts f JOIN images i ON i.id = f.image_id"
            " WHERE f.attr = 'bg:subject' AND f.source = 'alpha' AND i.state = 'live'"
-           " AND i.clean_path IS NOT NULL AND hashint4(i.id::int # 7) % 20 = 0"
+           f" AND i.clean_path IS NOT NULL AND {pg.gate_sql()} AND hashint4(i.id::int # 7) % 4 = 0"
            " AND NOT EXISTS (SELECT 1 FROM image_facts c WHERE c.image_id = i.id AND c.attr = 'obj:card')"
            " AND EXISTS (SELECT 1 FROM image_facts m WHERE m.image_id = i.id AND m.attr = 'medium:pixel'"
            "   AND m.conf >= 0.5)", 400 if SMOKE else 60_000)
-BACK = bank("SELECT image_id FROM image_facts WHERE attr = 'bg:scene' AND source = 'head' AND conf >= 0.9"
-            " AND hashint4(image_id::int # 7) % 50 = 0", 100 if SMOKE else 5_000)
+# gated as the sprites are: 5,484 of the old fiftieth's 19,398, so a tenth now
+BACK = bank("SELECT f.image_id FROM image_facts f JOIN images i ON i.id = f.image_id"
+            " WHERE f.attr = 'bg:scene' AND f.source = 'head' AND f.conf >= 0.9 AND i.state = 'live'"
+            f" AND {pg.gate_sql()} AND hashint4(f.image_id::int # 7) % 10 = 0", 100 if SMOKE else 5_000)
 REAL = np.load(CACHE / "ids.npy")
 T = np.load(CACHE / "teacher.npy", mmap_mode="r")
 N_REAL = 20_000                     # bg_distill's split: the last 300 are held out

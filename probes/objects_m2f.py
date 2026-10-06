@@ -31,7 +31,7 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --deck=m2f2   # a new model's uniform deck
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --hard        # the N it is least sure of of 4N
-    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=800 --hard --window --deck=hard2 --seed=3   # long and multi-piece first
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=800 --hard --window --deck=hard3 --seed=4 --width=10   # long and multi-piece first, gated
     ./gpu-job.sh obj-m2f-cards3 .venv/bin/python probes/objects_m2f.py 8000 --cards --queries=200 --init=PATH
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
     .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
@@ -55,7 +55,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from pad import bg, objects, util
+from pad import bg, objects, pg, util
 import objects_bank
 from objects_bank import SMOKE, SIZE, PIX, VAL, HELD, REAL, T, N_REAL, real_paths, composite, db
 
@@ -109,6 +109,9 @@ DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # wi
 # the deal's hash sample: decks 1 and 2 drew theirs, and seed 2 has 1,893 undealt
 # left, under the 4N an 800-card --hard deck ranks
 SEED = int(next((a[7:] for a in sys.argv if a.startswith("--seed=")), 2 if HARD else 1))
+# with --deal: the hash slice in thousandths. The captioners' gate keeps ~1 in 7
+# student images (`objects.deal`), so a gated 800-card --hard deck needs ~10
+WIDTH = int(next((a[8:] for a in sys.argv if a.startswith("--width=")), 1))
 # with --load: cut N uniform unlabelled student images and keep the ones flips agree on, as labels (PSEUDO)
 # phase 1 proper: the encoder alone, without cards5's own cut as 40% of the
 # card samples (the tree+pseudo run sat at fair 70-75, below its teacher's 77)
@@ -465,12 +468,16 @@ def _right(where):
         "SELECT c.image_id, i.clean_path,"
         " (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1)"
         " FROM image_facts c JOIN images i ON i.id = c.image_id"
-        f" WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND {where} ORDER BY 1").fetchall()
+        f" WHERE c.attr = 'obj:card' AND pad_json(c.value)->>'source' = 'student' AND {where}"
+        f" AND i.state = 'live' AND {pg.gate_sql()} ORDER BY 1").fetchall()
         if a == "right"]
 
 
 # the training decks' rights (islands' cuts and the model's own) are real
-# images with exact instances; an eighth
+# images with exact instances - live and past the captioners' gate only, since
+# the owner graded the suspects' `reject` tier as images that should not be
+# there (2026-10-07): 316 of 2,194 rights then, so the held eighth shrinks too
+# and a gated run is compared with an older one on the gated held cards; an eighth
 # is held out to say whether the model reproduces a cut it never saw
 RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'tiles') OR pad_json(c.value)->>'deck' LIKE 'hard%'"
                " OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
@@ -490,7 +497,7 @@ _fix = {int(f.stem): f.stat().st_mtime for f in FIXED.glob("*.png")}
 RIGHT += [(i, p) for i, p, a, at in db.execute(
     "SELECT i.id, i.clean_path, a.value, extract(epoch FROM a.at)::float8 FROM images i LEFT JOIN LATERAL"
     " (SELECT value, at FROM answers WHERE image_id = i.id AND task = 'f:obj' ORDER BY at DESC LIMIT 1) a ON true"
-    " WHERE i.id = ANY(?) ORDER BY 1", (list(_fix),)).fetchall()
+    f" WHERE i.id = ANY(?) AND i.state = 'live' AND {pg.gate_sql()} ORDER BY 1", (list(_fix),)).fetchall()
     if a != "right" and (at is None or at < _fix[i])] if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
 # cards5's cut on uniform unlabelled student images where three flips and
@@ -1584,7 +1591,7 @@ if DEAL or PSEUDO_N:
                 "SELECT i.id, i.clean_path FROM image_facts f JOIN images i ON i.id = f.image_id"
                 " LEFT JOIN image_side s ON s.image_id = i.id"
                 " WHERE f.attr = ? AND f.source = 'student' AND i.state = 'live' AND i.clean_path IS NOT NULL"
-                " AND NOT coalesce(jsonb_exists(s.meta->'grid', 'cells'), false)"
+                f" AND {pg.gate_sql()} AND NOT coalesce(jsonb_exists(s.meta->'grid', 'cells'), false)"
                 " AND hashint4(i.id::int # ?) % 1000 = 0 AND NOT EXISTS (SELECT 1 FROM image_facts c"
                 "   WHERE c.image_id = i.id AND c.attr = ?) AND EXISTS (SELECT 1 FROM image_facts m"
                 "   WHERE m.image_id = i.id AND m.attr = 'medium:pixel' AND m.conf >= 0.5)",
@@ -1607,7 +1614,7 @@ if DEAL or PSEUDO_N:
         sys.exit()
     # --hard: a deck of unsure cuts, tagged apart so the uniform rate stays clean
     print(objects.deal(db, DEAL, seed=SEED, sources=("student",), deck=DECK_TAG, cutter=m2f_cut,
-                       rank=unsure if HARD else None),
+                       rank=unsure if HARD else None, width=WIDTH),
           "cards dealt to /label?q=obj", flush=True)
     sys.exit()
 
