@@ -31,6 +31,7 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --deck=m2f2   # a new model's uniform deck
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --hard        # the N it is least sure of of 4N
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal=800 --hard --window --deck=hard2 --seed=3   # long and multi-piece first
     ./gpu-job.sh obj-m2f-cards3 .venv/bin/python probes/objects_m2f.py 8000 --cards --queries=200 --init=PATH
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
     .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
@@ -105,6 +106,9 @@ HARD = "--hard" in sys.argv     # with --deal: the cards the model is least sure
 # with --deal: the deck's tag. A new model's uniform deck gets its own, so its rate is its own
 DECK_TAG = next((a[7:] for a in sys.argv if a.startswith("--deck=")), "hard" if HARD else "m2f")
 DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
+# the deal's hash sample: decks 1 and 2 drew theirs, and seed 2 has 1,893 undealt
+# left, under the 4N an 800-card --hard deck ranks
+SEED = int(next((a[7:] for a in sys.argv if a.startswith("--seed=")), 2 if HARD else 1))
 # with --load: cut N uniform unlabelled student images and keep the ones flips agree on, as labels (PSEUDO)
 # phase 1 proper: the encoder alone, without cards5's own cut as 40% of the
 # card samples (the tree+pseudo run sat at fair 70-75, below its teacher's 77)
@@ -467,7 +471,8 @@ def _right(where):
 # the training decks' rights (islands' cuts and the model's own) are real
 # images with exact instances; an eighth
 # is held out to say whether the model reproduces a cut it never saw
-RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'hard', 'tiles') OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
+RIGHT = _right("(pad_json(c.value)->>'deck' IN ('train', 'tiles') OR pad_json(c.value)->>'deck' LIKE 'hard%'"
+               " OR pad_json(c.value)->>'deck' LIKE 'm2f%')") \
     if CARDS or LOAD else []
 # graded wrongs whose right cut is plain from the wrong one, written by hand
 # and checked by eye (`objects._dir() / "fixed"`), 14 of the m2f deck's 49:
@@ -764,8 +769,9 @@ def val_cards(model):
         inst = instances(p, ml, stored.shape)
         ok = objects.match(inst, stored)
         own, fair, jn = own + ok, fair + ok * (i in FAIR_C), jn + ok * fixed
-        alt += ok or any(objects.match(inst, r) for r in held_refs(i)[1:])
-        per[i] = int(ok)
+        a = ok or any(objects.match(inst, r) for r in held_refs(i)[1:])
+        alt += a
+        per[i] = [int(ok), int(a)]      # (its own cut, any right cut): held_cmp.py --any reads the second
         h, t = objects.found(inst, stored)
         if t >= 2:
             ph, pt, fh, ft = ph + h, pt + t, fh + h * (i in FAIR_C), ft + t * (i in FAIR_C)
@@ -1195,7 +1201,7 @@ if STEPS:
 m2f.eval()
 DEAL_HELD = "--deal-held" in sys.argv     # with --load: deal the held rights this cut misses (objb)
 DECODE = int(next((a[9:] for a in sys.argv if a.startswith("--decode=")), SIZE * 3 // 2))
-WINDOW = "--window" in sys.argv     # with --deal-held: long images through window_cut
+WINDOW = "--window" in sys.argv     # with --deal-held or --deal: long images through window_cut
 HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
 
 
@@ -1465,7 +1471,9 @@ if DEAL or PSEUDO_N:
     # a montage adds what each frame cut alone finds and the sheet left dark
     # (`missed`: 589577's ~60 dark birds, no graded right moved - --montage)
     def m2f_cut(i, path, grid):
-        whole = cut(path)
+        # --window: the decode the graded objb deck passed 218/241 held cuts of
+        # (DECODE), long images in windows - the misses it left were long
+        whole = window_cut(path, bg.open_rgba(path).shape[:2], DECODE) if WINDOW else cut(path)
         if grid and "cells" in grid:
             return by_cell(missed(whole, [(slice(None), slice(None), cut(path, grid))]), grid)
         # `tiles` alone past DENSE pieces: ungated it made objects of a right
@@ -1478,15 +1486,18 @@ if DEAL or PSEUDO_N:
         return whole
     def unsure(path):
         """How many of three flipped or turned reads cut the image unlike the
-        plain one (0-3): a uniform deck is 88% right, so most graded cards
-        teach nothing new, and a cut the model changes its mind about under a
-        flip is where its wrongs are."""
+        plain one (0-3), plus one for a long image and one for a multi-piece
+        cut: a uniform deck is 88% right, so most graded cards teach nothing
+        new, a cut the model changes its mind about under a flip is where its
+        wrongs are, and the owner's objb grades put 9 of 11 real misses on
+        long cards and 9 of 11 on multi-piece ones."""
         shape = bg.open_rgba(path).shape[:2]
         x = objects_bank.model_x(path, SIZE)[None]
         back = [lambda t: t, lambda t: t.flip(-1), lambda t: t.rot90(-1, (-2, -1)), lambda t: t.rot90(1, (-2, -1))]
         got = predict(m2f, torch.cat([x, x.flip(-1), x.rot90(1, (-2, -1)), x.rot90(-1, (-2, -1))]))
         labs = [instances(p, f(ml), shape) for (p, ml), f in zip(got, back)]
-        return sum(not objects.match(l, labs[0]) for l in labs[1:])
+        return sum(not objects.match(l, labs[0]) for l in labs[1:]) \
+            + (len(objects.windows(shape)) > 1) + (labs[0].max() >= 2)
     if PSEUDO_N:
         # the deal's sampling under seeds no deck used (decks are 1 and 2), so
         # a pseudo label is never a card some later deal grades. Montages and
@@ -1520,7 +1531,7 @@ if DEAL or PSEUDO_N:
         print(f"pseudo labels: {len(kept)} of {min(PSEUDO_N, len(rows))} agree under three flips and turns", flush=True)
         sys.exit()
     # --hard: a deck of unsure cuts, tagged apart so the uniform rate stays clean
-    print(objects.deal(db, DEAL, seed=2 if HARD else 1, sources=("student",), deck=DECK_TAG, cutter=m2f_cut,
+    print(objects.deal(db, DEAL, seed=SEED, sources=("student",), deck=DECK_TAG, cutter=m2f_cut,
                        rank=unsure if HARD else None),
           "cards dealt to /label?q=obj", flush=True)
     sys.exit()

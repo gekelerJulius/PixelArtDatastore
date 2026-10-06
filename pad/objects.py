@@ -129,7 +129,7 @@ def found(a, b, iou=0.5, minor=0.02):
     return hit, len(pb)
 
 
-def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
+def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
     the student-mask failures the deck found - neighbours touching, drawn
@@ -143,11 +143,13 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
     behind a row - which the m2f deck's merges were (~10 of 49 wrongs: a
     ripped sheet's cells and bands coloured as the object). It draws from
     `rng` only when set, so the held-out composites stay the ones every run
-    was scored on. Integer scales and whole-pixel offsets only."""
+    was scored on. `cols` forces a grid that many cells wide - 1 is a tall
+    strip, n a wide one - at one scale, as a real sheet is drawn. Integer
+    scales and whole-pixel offsets only."""
     from PIL import Image
     n = len(sprites)
     sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in
-               zip(sprites, rng.choice([1, 1, 1, 1, 1, 2], n))] if n > 1 else list(sprites)
+               zip(sprites, rng.choice([1, 1, 1, 1, 1, 2], n))] if n > 1 and not cols else list(sprites)
     parts = parts or [None] * n
     parts = [(a[..., 3] > 0).astype(np.int32) if p is None else
              np.repeat(np.repeat(p, a.shape[0] // p.shape[0], 0), a.shape[1] // p.shape[1], 1)
@@ -155,7 +157,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
     hs, ws = np.array([a.shape[0] for a in sprites]), np.array([a.shape[1] for a in sprites])
     # gap between neighbours: negative overlaps, 0-2 touches or nearly
     gap = lambda: int(rng.choice([-6, -3, -1, 0, 0, 1, 1, 2, 4, 8]))
-    mode = "one" if n == 1 else rng.choice(["row", "grid", "pile"])
+    mode = "one" if n == 1 else "grid" if cols else rng.choice(["row", "grid", "pile"])
     if mode == "one":
         at = [(0, 0)]
     elif mode == "row":
@@ -164,7 +166,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
             at.append((hs.max() - h, x))           # standing on one line
             x = max(0, x + w + gap())
     elif mode == "grid":
-        cols = int(np.ceil(np.sqrt(n)))
+        cols = cols or int(np.ceil(np.sqrt(n)))
         g = max(0, gap())
         ch, cw = hs.max() + g, ws.max() + g
         at = [((k // cols) * ch + (ch - g - h) // 2, (k % cols) * cw + (cw - g - w) // 2)

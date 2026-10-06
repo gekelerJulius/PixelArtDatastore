@@ -150,6 +150,47 @@ def scene(path):
 # composites stay the ones every run was scored on
 NB = neighbours([i for i, _ in SPR[0]]) if not SMOKE else None
 STYLE = 0.75        # the share of training layouts drawn from one sprite's neighbours
+# the share of training layouts that are one big sheet (owner, 2026-10-06): the
+# held misses are multi-piece and long cards, and the composites were median
+# 127 px against the held files' 90th percentile of 864
+SHEET_P = 0.5
+SHEET_MAX = 2048
+
+
+def big_sheet(rng, spr, b):
+    """(image, labels) of 12-180 placements of 3-12 style-neighbour sprites
+    as one wide, tall or big grid - a real sheet repeats a few drawings - or
+    None when the bank gave too few. A long one is cut to one of
+    `objects.windows`' squares half the time, which is what the window decode
+    hands the model."""
+    j = int(rng.integers(len(spr)))
+    pool = [j] + [int(c) for c in NB[j] if c >= 0] if NB is not None else None
+    got, k = [], int(rng.integers(3, 13))
+    for t in range(60):
+        if len(got) == k:
+            break
+        own = pool is not None and t < 4 * len(pool)
+        s = sprite(spr[pool[rng.integers(len(pool))] if own else rng.integers(len(spr))][1], 96)
+        if s is not None and s[1].max() == 1:
+            got.append(s[0])
+    if len(got) < 3:
+        return None
+    cell = max(max(a.shape[:2]) for a in got) + 2
+    along = max(2, SHEET_MAX // cell)       # cells that fit the long side
+    shape = rng.choice(["wide", "tall", "big"])
+    if shape == "big":
+        cols = int(rng.integers(2, min(along, 14) + 1))
+        n = cols * int(rng.integers(2, min(along, 180 // cols) + 1))
+    else:
+        lines = int(rng.integers(1, 4))
+        n = min(180, lines * int(rng.integers(max(2, along // 4), along + 1)))
+        cols = -(-n // lines) if shape == "wide" else lines
+    im, inst = objects.compose([got[i] for i in rng.integers(len(got), size=n)], rng, b, cols=cols)
+    ws = objects.windows(inst.shape)
+    if len(ws) > 1 and rng.random() < 0.5:
+        ys, xs = ws[int(rng.integers(len(ws)))]
+        im, inst = im.crop((xs.start, ys.start, xs.stop, ys.stop)), objects._renumber(inst[ys, xs])
+    return im, inst
 
 
 def composite(rng, split, b=None):
@@ -159,12 +200,19 @@ def composite(rng, split, b=None):
     backdrop to use instead of a scene, flat or checker one. In training a
     whole file may be a sheet up to 1024px - the sheets past m2f's queries
     were all 9 of its deck's MISSED, and the 384 cap never showed it one - and
-    most layouts are one sprite's style neighbours (`neighbours`)."""
+    most layouts are one sprite's style neighbours (`neighbours`). Half of
+    training draws are a `big_sheet` up to SHEET_MAX instead; the 500 held-out
+    composites never are, so their scores stay comparable across runs."""
     spr, back = SPR[split], BACK[split]
     if b is None:
         b = scene(back[rng.integers(len(back))][1]) if rng.random() < 0.4 else None
     while True:
-        if rng.random() < 0.25:
+        if split == 0 and rng.random() < SHEET_P:
+            got = big_sheet(rng, spr, b)
+            if got is None:
+                continue
+            im, inst = got
+        elif rng.random() < 0.25:
             s = sprite(spr[rng.integers(len(spr))][1], 1024 if split == 0 else 384)
             if s is None:
                 continue
@@ -185,7 +233,7 @@ def composite(rng, split, b=None):
                 if s is not None and s[1].max() == 1:      # one object, or it is not one sprite
                     got.append(s[0])
             im, inst = objects.compose(got, rng, b, panel=0.15)
-        if max(inst.shape) <= 1024 and inst.any():
+        if max(inst.shape) <= (SHEET_MAX if split == 0 else 1024) and inst.any():
             return model_x(im, SIZE), inst
 
 

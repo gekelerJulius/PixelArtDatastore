@@ -81,6 +81,18 @@ def test_compose_labels_every_sprite_exactly():
         assert (white & (inst == 0)).sum() < 3 * objects.SPECK
 
 
+def test_compose_cols_lays_strips_at_one_scale():
+    rng = np.random.default_rng(0)
+    s = np.zeros((8, 6, 4), np.uint8)
+    s[1:7, 1:5] = 255
+    for cols, n in ((1, 12), (12, 12), (4, 12)):
+        _, inst = objects.compose([s] * n, rng, cols=cols)
+        assert inst.max() == n          # one scale: every sprite the same 6x4 piece
+        assert {int((inst == k).sum()) for k in range(1, n + 1)} == {24}
+        rows = -(-n // cols)
+        assert (inst.shape[0] > inst.shape[1]) == (rows > cols)
+
+
 def test_store_one_writes_the_pieces(tmp_path, monkeypatch):
     from PIL import Image
     a = np.zeros((10, 20, 4), np.uint8)
