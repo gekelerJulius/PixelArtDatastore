@@ -354,7 +354,12 @@ tail -f logs/pad-job-finetune-build.log
 ```
 
 Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
-is 5.5 minutes of text tower), so an interrupted one resumes.
+is 5.5 minutes of text tower), so an interrupted one resumes. **A training run
+saves on a 30-minute clock of train time, not on a step count**: one
+overwritten `last.pt`, plus `best.pt` whenever the intermediate eval improves
+(`probes/objects_m2f.py`'s `EVAL_S`). Evals every 2,000 steps cost nothing on
+EoMT-S and were 1.8 h on EoMT-L at 896, so when the owner stopped that run at
+step 1,400 it had saved nothing.
 
 **Reduced precision is the default on the card; fp32 needs a reason.** The
 4070 is Ada (sm_89), and bf16 runs on its tensor cores. Train under
