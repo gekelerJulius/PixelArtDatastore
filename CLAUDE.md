@@ -109,13 +109,16 @@ equal `sha256`, or equal `pix_sha` whose *original* files decode equal, because
 **A label deck or a training set draws only from images that pass both gates.**
 That is `state = 'live' AND {pg.gate_sql()}`. The medium half is
 `human_medium` / `pix_conf`, and the reject half is the suspects `tier`.
-The `reject` tier alone is 79% of live rows (6.28M of 7.87M on 2026-10-07), so
-a pool that is only `live`, or `live` plus a `medium:pixel` fact, is mostly
-images the corpus would not keep. Entry 127's object cards were
-**2,552 of 3,002** reject tier before anyone looked (2026-10-07). Each of
-those costs a card and teaches the model on art that is not the target. The
-gate is applied to the deal, to the deck's serving query and to the training
-rows, because each is filtered separately.
+Two different gates use the word "reject". The `reject` stage retires live rows
+over its cut (5.46M retired by 2026-10-07). Suspects' `tier = 'reject'` retires
+nothing. Since REJECT_SEARCH went off on 2026-09-14 it has meant "not certified
+clean": v38's P(bad) >= 0.0143. That covers 79% of live rows (6.28M of 7.87M,
+2026-10-07), including 78% of pixeljoint, so the tier says "unproven", not
+"bad". The rule still holds, because a deck is spent on the certified pool.
+Entry 127's object cards were **2,552 of 3,002** reject tier before anyone
+looked, and the owner saw the bad ones while labelling. The gate is applied to
+the deal, to the deck's serving query and to the training rows, because each is
+filtered separately.
 
 There are two exceptions. The first is the decks that grade the gates
 themselves: medium, suspects/holdout/rejectlike, and readgate. They exist to
