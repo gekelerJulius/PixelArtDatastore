@@ -82,7 +82,10 @@ BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first st
 # (2.25x the tokens) a chunk of 2 ran out of memory on every step: --chunk=1
 ADAM8 = "--adam8" in sys.argv
 CHUNK = int(next((a[8:] for a in sys.argv if a.startswith("--chunk=")), 2 if EOMT else BATCH))
-EVAL = 2 if SMOKE else 2_000 if INIT or EOMT else 4_000
+# evals by the clock, not by step: 2,000 steps was 1.8 h of EoMT-L at 896 with no
+# checkpoint, and the run stopped at 1,400 lost all of it. An eval is ~1.5 min (the
+# s/step average over the step-2000 one), so every 30 min is ~5% at any model size
+EVAL_S = 0 if SMOKE else 30 * 60
 LR = 5e-5 if INIT else 1e-4
 LLRD = 0.8          # EoMT's layer-wise decay: block i of L trains at LR x 0.8^(L-1-i)
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
@@ -1124,6 +1127,7 @@ if STEPS:
         (share * (o.loss + PARENT * pl)).backward()
         return o.loss.item() * share, pl.item() * share
 
+    t_eval = time.time()
     for step, (x, ms, rx, rt, cx, cms) in enumerate(util.tmap(batch, range(STOP), workers=1 if SMOKE else 10), 1):
         m2f.train()
         # flips and right-angle turns only: pixel art augments inside the medium
@@ -1170,19 +1174,22 @@ if STEPS:
                   f"parent {ptot / d:.3f}, {(time.time() - t0) / step:.2f}s/step, GPU {smi()}, "
                   f"{oom} batches skipped", flush=True)
             tot = utot = ctot = ptot = 0.0
-        if step % EVAL == 0 or step == STOP:
+        if time.time() - t_eval >= EVAL_S or step == STOP:
             m2f.eval()
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
             print(f"  step {step}:", v, "| real:", real_str(r), "|", cards_str(c) if c else "",
                   "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
-            torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
+            # one file overwritten rather than one per eval: 16 evals of L are 20 GB
+            torch.save(m2f.state_dict(), OUT / "last.pt")
             # the fine-tune is for the real outline; the composites only must not fall
             # with cards, the held rights decide and the real outline breaks ties
             score = c[0] + r[0] if CARDS else r[0] if INIT else int(v["m2f@0.5"].split("/")[0])
             if score > best:
                 best = score
                 torch.save(m2f.state_dict(), OUT / "best.pt")
+                print(f"  best so far: step {step}", flush=True)
+            t_eval = time.time()
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
