@@ -1,7 +1,7 @@
 ## 127. The object tree: EoMT-DINOv3 with parent pointers, trained on labels the corpus proves
 
 * **Status quo** — the object cut is a flat Mask2Former on Swin-T (entry
-  118). Five fine-tunes have held 78-81/101 fair, and dealt decks sit at
+  118). Six fine-tunes have held 77-81/101 fair, and dealt decks sit at
   337-351/400, against the 88% lower bound (366/400 under `util.ci`). Nothing
   below the top level exists, and the owner's joins (hats, hair and held
   items parted from their bearer) are the largest kind of wrong left. Of

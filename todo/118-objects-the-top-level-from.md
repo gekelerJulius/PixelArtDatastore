@@ -135,7 +135,10 @@
   as cut, [0.803, 0.877]** - no change from m2f2's 348 - and 376 after 39
   joins (3 joined and still wrong); 14 merged, 9 mask, 1 split. Splits a join
   fixes are now most of the wrongs. `hard` is 147/200 as cut, 175 after 28
-  joins. cards5 (from cards4 on these rights and joins) is training.
+  joins. **cards5** (from cards4 on these rights and joins) holds 77/101
+  fair against cards4's 78, text as object 49/87 against 46: the m2f3/hard
+  labels did not move the held rights either. Five Swin-T fine-tunes sit at
+  77-81, so the next lever is the encoder (entry 127), not more cards.
   **Frozen backbones** (`probes/backbones.py`, `models/`, 2026-10-06): 249
   owner-joined pairs against 252 separate neighbours on right cards, folds
   by image (geometry alone 0.527). Cosine of pooled features is near or
