@@ -512,5 +512,13 @@ generated sheets, and on real ones the cell decode remains a tie within
   decode, seed 3, and ranked on long and multi-piece images.
 - The S control's 55 held misses at `/label?q=objb`.
 
-**Next**: `objects.keep_rights`, then S + sheets + the hard2 labels, compared
-with `held_cmp --any`.
+**Gated (owner, 2026-10-07).** 2,552 of the 3,002 object cards were
+suspects' `reject` tier, which the owner graded as images that should not be
+there. Cards, deals, training rights, the sprite bank and backdrops now pass
+`pg.gate_sql` and `state = 'live'` first. That leaves 316 of 2,194 graded
+rights and 67 of hard2's open cards. `hard3`, 730 gated cards (L flat,
+window decode, seed 4, `--width=10`), replaces the rest.
+
+**Next**: `objects.keep_rights`, then S + sheets + the hard2/hard3 labels,
+retraining the S control gated too. Compare with `held_cmp --any` on the
+gated held cards.
