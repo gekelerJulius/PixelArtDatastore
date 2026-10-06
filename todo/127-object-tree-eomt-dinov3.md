@@ -356,3 +356,38 @@ left is pieces on multi-piece cards, which the per-piece count now reports.
 Crediting the 50 second cuts in the eval would favour this model's cuts over
 any challenger's (only its alternatives were graded), so they stay out of the
 scored deck. A fair version deals every challenger's misses the same way.
+
+**What the 73 grades say past the count (2026-10-06).** The script is
+`scratchpad/objb_islands.py` (scratchpad, because nothing below is quoted as a
+model's score).
+- **Most real misses are long images.** 9 of the 11 misses have an aspect of
+  1.5 or more. Over the 240 held cards, 9 of the 45 long ones are missed against
+  2 of the 195 others (Fisher OR 24, p 6e-6). The acceptable share is 0.78
+  (CI 0.63-0.89) on long cards against 0.93 (0.89-0.96) on the rest.
+- **Six of the misses are a collapse, not a bad partition.** The student's
+  subject is under a third of gold's, at fractions 0.002, 0, 0.148, 0.171,
+  0.04 and 0.026, and five of those six are long images. The graded cut was
+  `bg.model_x`'s square squash, which flattens a 4:1 strip fourfold. `--pix`
+  stops the squash, but it letterboxes, so the same strip keeps only a quarter
+  of the canvas's short side. The two misses past the queries are long sheets
+  too: 806 and 129 gold pieces against 100 queries.
+- **Next step: decode a long image in square windows along its long axis.**
+  Each window gets the short side's integer scale and its own 100 queries,
+  and instances are stitched where windows overlap. That is one change for
+  both failures, and the yardstick is the 45 long held cards.
+- **Subject extent is a convention of its own.** 19 of the 50 rights fail
+  `match` on the 0.8 subject gate alone, with IoU as low as 0.12. In 11 the
+  student kept the figure and gold kept the scene or frame as well; in 4 it
+  was the other way round. The same "student smaller" shape is also 6 of the
+  11 misses, so no rule over the masks separates convention from error.
+- **Granularity is a tree level.** Of the 31 rights whose subject agrees, 22
+  have fewer pieces than gold, mostly one piece against gold's two to four,
+  while only 5 coarser cuts were graded merged. So the whole and its parts
+  are both right on most multi-piece cards, and a flat cut can only be
+  scored against one of them.
+- **Together these say a card has a set of right cuts, not one.** The held
+  score should match any cut the owner graded right for that card, and each
+  challenger's cuts that match none should be dealt before two models are
+  compared. That deck costs minutes, at 0.7-2.7 s/card. It also removes the
+  bias against crediting this model's 50, because every challenger gets the
+  same chance.
