@@ -136,6 +136,15 @@
   joins (3 joined and still wrong); 14 merged, 9 mask, 1 split. Splits a join
   fixes are now most of the wrongs. `hard` is 147/200 as cut, 175 after 28
   joins. cards5 (from cards4 on these rights and joins) is training.
+  **Frozen backbones** (`probes/backbones.py`, `models/`, 2026-10-06): 249
+  owner-joined pairs against 252 separate neighbours on right cards, folds
+  by image (geometry alone 0.527). Cosine of pooled features is near or
+  below chance for every arm - part-splitting encoders do not say "same
+  object" by similarity - but a learned pair readout does: EoMT-DINOv3-L
+  COCO 0.853, C-RADIOv4-H 0.812, DINOv3-L 0.768, EUPE-B 0.767, LingBot-L
+  0.763, our cards4 Swin-T 0.741 (trained on some of these cards), Swin-T
+  COCO 0.632. So a parts-up merge or tree head on EoMT-DINOv3 is the next
+  architecture to try; only a fine-tune on the deck settles it.
 * **Code ready** — partial: `pad objects --store` (alpha, done), the deck, `--recut`, `objects.compose` /
   `seams` / `cut` / `match` and the training script (CPU smoke and a
   200-step card run pass every path, 2026-10-05:

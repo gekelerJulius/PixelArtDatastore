@@ -44,6 +44,7 @@ dependencies = [
     "sacrebleu>=2.4", # probes: chrF of a stripped caption against an LLM's colour-free rewrite
     "rapidocr>=3", # entry 126: where an image's text is, on CPU
     "onnxruntime>=1.20", # rapidocr's runtime
+    "open-clip-torch>=3.3.0",
 ]
 
 [project.scripts]
