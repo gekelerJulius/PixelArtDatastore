@@ -157,14 +157,15 @@ SHEET_P = 0.5
 SHEET_MAX = 2048
 
 
-def big_sheet(rng, spr, b):
+def big_sheet(rng, spr, b, crop=True):
     """(image, labels) of 12-180 placements of 3-12 style-neighbour sprites
     as one wide, tall or big grid - a real sheet repeats a few drawings - or
     None when the bank gave too few. A long one is cut to one of
     `objects.windows`' squares half the time, which is what the window decode
-    hands the model."""
+    hands the model. `crop=False` keeps every sheet whole (--cells' val set),
+    and a held-out bank draws at random: NB indexes the training bank."""
     j = int(rng.integers(len(spr)))
-    pool = [j] + [int(c) for c in NB[j] if c >= 0] if NB is not None else None
+    pool = [j] + [int(c) for c in NB[j] if c >= 0] if NB is not None and spr is SPR[0] else None
     got, k = [], int(rng.integers(3, 13))
     for t in range(60):
         if len(got) == k:
@@ -187,7 +188,7 @@ def big_sheet(rng, spr, b):
         cols = -(-n // lines) if shape == "wide" else lines
     im, inst = objects.compose([got[i] for i in rng.integers(len(got), size=n)], rng, b, cols=cols)
     ws = objects.windows(inst.shape)
-    if len(ws) > 1 and rng.random() < 0.5:
+    if crop and len(ws) > 1 and rng.random() < 0.5:
         ys, xs = ws[int(rng.integers(len(ws)))]
         im, inst = im.crop((xs.start, ys.start, xs.stop, ys.stop)), objects._renumber(inst[ys, xs])
     return im, inst

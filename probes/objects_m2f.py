@@ -120,10 +120,11 @@ PSEUDO_N = int(next((a[9:] for a in sys.argv if a.startswith("--pseudo=")), 0))
 # the subject, so their p x mask may not sum past 1 at a pixel (`union_loss`)
 OVERLAP = float(next((a[10:] for a in sys.argv if a.startswith("--overlap=")), 0))
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
-# a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
+# a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's;
+# _sheets marks the runs trained on big sheets (2026-10-06), so none lands on an older run's folder
 OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else \
     Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}"
-         f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}"
+         f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}{'_sheets' if objects_bank.SHEET_P else ''}"
          f"{'' if SCALE == 'large' else '_' + SCALE}") if EOMT else \
     Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
@@ -1202,6 +1203,7 @@ m2f.eval()
 DEAL_HELD = "--deal-held" in sys.argv     # with --load: deal the held rights this cut misses (objb)
 DECODE = int(next((a[9:] for a in sys.argv if a.startswith("--decode=")), SIZE * 3 // 2))
 WINDOW = "--window" in sys.argv     # with --deal-held or --deal: long images through window_cut
+CELLS = int(next((a[8:] for a in sys.argv if a.startswith("--cells=")), 0))   # with --load: N whole val big sheets + the graded gutter sheets
 HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
 
 
@@ -1218,7 +1220,7 @@ def window_cut(path, shape, size=SIZE):
     ws = objects.windows(shape)
     if len(ws) == 1:
         return whole_cut(path, shape, size)
-    im = Image.open(path).convert("RGBA")
+    im = (path if isinstance(path, Image.Image) else Image.open(path)).convert("RGBA")
     if im.size != shape[::-1]:      # the stored cut is on the native grid; a capped file is not
         im = im.resize(shape[::-1], Image.NEAREST)
     cuts = []
@@ -1259,10 +1261,10 @@ def held_by(cut_fn):
     return per
 
 
-if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD):
+if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
-if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD):
+if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
     print("final", cards_str(val_cards(m2f)), flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
@@ -1366,6 +1368,79 @@ if DEAL_HELD:
                              for o, (i, v) in zip(order, dealt)])
     db.commit()
     print(f"{agree}/{len(HELD_C)} held cards reproduced; {len(dealt)} dealt to /label?q=objb", flush=True)
+    sys.exit()
+
+def ink_boxes(a, grid):
+    """Each gutter cell's ink bbox (`groups.detect_sheet`'s grid, the
+    backdrop by `groups._bg_mask`) and the ink mask."""
+    from pad import groups
+    ink = ~groups._bg_mask(a)
+    boxes = []
+    for y0, y1 in grid[0]:
+        for x0, x1 in grid[1]:
+            r, c = np.nonzero(ink[y0:y1, x0:x1])
+            if len(r) >= objects.SPECK:
+                boxes.append((y0 + r.min(), y0 + r.max() + 1, x0 + c.min(), x0 + c.max() + 1))
+    return boxes, ink
+
+
+def cell_cut(a, boxes, ink, size):
+    """The model's cut of each sheet cell cropped to its ink: a cell holds
+    one drawing on a known backdrop, so the crop is the sprite filling the
+    input at a small size, not 1/60th of a 640 squash of the whole sheet.
+    `size` 0 is no model: each cell's ink is one object."""
+    lab = np.zeros(a.shape[:2], np.int32)
+    if not size:
+        for k, (y0, y1, x0, x1) in enumerate(boxes, 1):
+            lab[y0:y1, x0:x1][ink[y0:y1, x0:x1]] = k
+        return objects._renumber(lab)
+    for k in range(0, len(boxes), 32):
+        chunk = boxes[k:k + 32]
+        xs = torch.stack([objects_bank.model_x(Image.fromarray(np.ascontiguousarray(a[y0:y1, x0:x1])), size)
+                          for y0, y1, x0, x1 in chunk])
+        for (y0, y1, x0, x1), (p, ml) in zip(chunk, predict(m2f, xs)):
+            c = instances(p, ml, (y1 - y0, x1 - x0), size=size)
+            lab[y0:y1, x0:x1] = np.where(c > 0, c + lab.max(), lab[y0:y1, x0:x1])
+    return objects._renumber(lab)
+
+
+if CELLS:
+    from pad import groups
+    rng = np.random.default_rng(0)
+    sheets = []     # (name, RGBA on the label's grid, labels): the val bank's sprites, never trained on
+    while len(sheets) < CELLS:
+        got = objects_bank.big_sheet(rng, objects_bank.SPR[1], None, crop=False)
+        if got is not None:
+            sheets.append((f"val{len(sheets)}", np.asarray(got[0].convert("RGBA")), got[1]))
+    n_val = len(sheets)
+    for i, path in RIGHT:     # train cards too: 41 of 1,848 rights are gutter sheets, 4 of them held
+        ref = held_refs(i)[0]
+        im = Image.open(path).convert("RGBA")
+        a = np.asarray(im if im.size == ref.shape[::-1] else im.resize(ref.shape[::-1], Image.NEAREST))
+        if groups.detect_sheet(a):
+            sheets.append((i, a, ref))
+    from scipy import ndimage
+    # a val sheet's grid is known, and its every cell one single-object sprite, so
+    # the cell's ink bbox is the label's: detect_sheet found 3 of 12 of them and
+    # passed none, since 3-12 drawings fail its equal-ink test and gap 0 leaves no gutter
+    boxes = [([(y.start, y.stop, x.start, x.stop) for y, x in ndimage.find_objects(ref)], ref > 0)
+             for _, _, ref in sheets[:n_val]] + [ink_boxes(a, groups.detect_sheet(a)) for _, a, _ in sheets[n_val:]]
+    print(f"{n_val} val sheets ({sum(len(b) for b, _ in boxes[:n_val])} cells), {len(sheets) - n_val} graded gutter sheets"
+          f" ({sum(len(b) for b, _ in boxes[n_val:])} cells)", flush=True)
+    res = {}
+    # no model is right by construction on the val sheets; on the graded ones it is the yardstick
+    for name, fn in (("window", None), *((f"cells {s}", s) for s in (640, 320, 192)), ("cells, no model", 0)):
+        t, r = time.time(), {}
+        for (k, a, ref), (bx, ink) in zip(sheets, boxes):
+            c = window_cut(Image.fromarray(a), ref.shape) if fn is None else cell_cut(a, bx, ink, fn)
+            h, tot = objects.found(c, ref)
+            r[k] = (int(objects.match(c, ref)), int(h), int(tot))
+        res[name] = r
+        val, real = [v for k, v in r.items() if str(k).startswith("val")], [v for k, v in r.items() if not str(k).startswith("val")]
+        print(f"{name}: val sheets all right {sum(v[0] for v in val)}/{len(val)}, pieces {sum(v[1] for v in val)}/{sum(v[2] for v in val)}"
+              f" | graded sheets all right {sum(v[0] for v in real)}/{len(real)}, pieces {sum(v[1] for v in real)}/{sum(v[2] for v in real)}"
+              f" | {time.time() - t:.0f}s, {smi()}", flush=True)
+    (OUT / "cells.json").write_text(json.dumps({k: {str(i): v for i, v in r.items()} for k, r in res.items()}))
     sys.exit()
 
 if HELD_ONLY:
