@@ -52,11 +52,9 @@
   queries vs 93. Compile alone against eager agrees at a median of 0.9992,
   min 0.985. Training, batch 2 with checkpointing, compiled: bf16 **0.48**
   s/step at 9.5 GiB, FP8 **0.54** at 10.1 GiB, so FP8 is **12% slower**
-  (eager: 0.54 vs 0.76). Batch 2 × 1805 tokens is too few rows for the FP8
-  GEMMs to pay for their casts, and the weight-gradient inner dim needs
-  `pad_inner_dim=True` (3610 is not a multiple of 16). **So FP8 training
-  does not pay at our batch sizes, and no 2k-step quality arm was booked
-  for a slower config.** FP8 *inference* on the trained EoMT tree
+  (eager: 0.54 vs 0.76). **That 12% was an artifact**, re-measured below:
+  the arms ran one after another in one process, and a compiled model's
+  memory is not handed back when it is dropped. FP8 *inference* on the trained EoMT tree
   checkpoint (`objects_m2f.py --load=... --eomt --fp8`; the PerRow kernel
   asserts bf16 weights, so the layers are cast before `quantize_`) ran at
   **37 img/s against bf16's 31** at batch 16 (+19%, GPU 95% against 99%).
@@ -73,6 +71,32 @@
   per-card dump was overwritten by the FP8 eval. **Rule so far: FP8 for
   inference of a big ViT encoder (+9-19%), bf16 for training.** Workloads 3-4
   are not run.
+* **Re-measured, one arm per process (`probes/fp8_sweep.py`,
+  2026-10-06).** The raw GEMM is not the limit: `torch._scaled_mm` runs
+  99-118 TFLOPS against bf16's 51-60 at every ViT-L shape from M = 3,616
+  (batch 2) to 28,928, so **1.9-2.1x at batch 2 already**. The step at
+  batch 2, checkpointed and compiled, GPU 98-100% in every arm:
+
+  | arm | AdamW | fused AdamW | encoder only (no matched loss) | peak |
+  |---|---|---|---|---|
+  | bf16 | 0.47 s | 0.44 s | 0.37 s | 9.2 GiB |
+  | FP8 tensorwise | 0.44 s | 0.44 s | **0.34 s** | 9.2 GiB |
+  | FP8 rowwise | 0.54 s | 0.54 s | 0.44 s | 9.2 GiB |
+
+  So tensorwise FP8 ties bf16 on the trainer's step and is 9% faster on the
+  encoder's own forward and backward. The 2x GEMM is diluted by everything
+  that stays in bf16 or fp32: attention, norms, GELU, the casts, the
+  checkpoint's recompute, the matched loss (0.07-0.10 s), and AdamW over
+  fp32 master weights. Rowwise is 20% slower. **FP8 frees no memory**:
+  peak is 9.2 GiB in all three, and **every arm runs out of the card at
+  batch 4**, because the weights stay fp32 masters and the saved
+  activations stay bf16. The card is also already at 98-100% at batch 2,
+  and bf16's GEMM gains only 52 -> 58 TFLOPS from batch 2 to 16, so a
+  bigger batch would buy about 10% on the GEMMs, not a step change. What
+  would buy the batch is the ~4.8 GB of fp32 weights, gradients and Adam
+  state: 8-bit Adam, or freezing the bottom blocks that LLRD 0.8 already
+  holds near lr 0. **Rule unchanged in practice: FP8 for inference, bf16
+  for training. It no longer rests on "batch 2 is too small".**
 * **Code ready** — partial: `probes/eomt_gate.py`, `objects_m2f.py --fp8`. `torchao` is added as a dependency (`uv add
   torchao`; check that its version matches torch 2.14 and supports sm_89
   float8). The trainers, `val_cards`, `pad bench embed` and

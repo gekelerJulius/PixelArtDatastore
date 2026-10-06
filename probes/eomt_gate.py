@@ -10,7 +10,7 @@ real images (bg_distill's), so a speedup that moves the cut is visible.
     systemctl --user stop pad-pipeline.scope
     ./gpu-job.sh eomt-gate .venv/bin/python probes/eomt_gate.py
 """
-import subprocess, sys, time
+import dataclasses, subprocess, sys, time
 sys.path.insert(0, ".")
 
 import numpy as np
@@ -39,7 +39,7 @@ class Smi:
         self.peak = torch.cuda.max_memory_allocated() / 2**30
 
 
-def model(fp8=None, train=False, compile_=False):
+def model(fp8=None, train=False, compile_=False, recipe=None):
     from transformers import AutoModelForUniversalSegmentation
     # inference keeps COCO's head, so the agreement test compares real cuts
     m = AutoModelForUniversalSegmentation.from_pretrained(
@@ -52,7 +52,10 @@ def model(fp8=None, train=False, compile_=False):
         # 200 queries + 5 prefix + 1600 patches is 1805 tokens, so the weight
         # gradient's inner dim (batch x tokens) is not a multiple of 16 that
         # the FP8 GEMM needs: padded, or the backward refuses
-        convert_to_float8_training(m, config=Float8LinearConfig(pad_inner_dim=True),
+        # recipe: None is tensorwise (the default), "rowwise" the finer scale
+        cfg = Float8LinearConfig.from_recipe_name(recipe) if recipe else Float8LinearConfig()
+        cfg = dataclasses.replace(cfg, pad_inner_dim=True)
+        convert_to_float8_training(m, config=cfg,
                                    module_filter_fn=lambda mod, fqn: fqn.startswith("layers."))
     elif fp8 == "infer":
         from torchao.quantization import quantize_, Float8DynamicActivationFloat8WeightConfig, PerRow
@@ -85,13 +88,16 @@ def checkpointed(m):
     return m
 
 
-def step(m, n):
-    checkpointed(m)
-    opt = torch.optim.AdamW(m.parameters(), lr=1e-5)
+def step(m, n, b=2, ckpt=True, fused=False, loss=True):
+    """s/step at batch b. loss=False backpropagates the masks' mean instead of
+    Mask2Former's matched loss, so the encoder's share of a step is readable."""
+    if ckpt:
+        checkpointed(m)
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-5, fused=fused)
     rng = np.random.default_rng(0)
-    xs = torch.randn(2, 3, 640, 640, device=dev)
+    xs = torch.randn(b, 3, 640, 640, device=dev)
     ml = []
-    for _ in range(2):
+    for _ in range(b):
         k = int(rng.integers(3, 30))
         lab = torch.zeros(k, 640, 640, device=dev)
         for j in range(k):
@@ -103,8 +109,8 @@ def step(m, n):
     def one():
         opt.zero_grad()
         with torch.autocast(**amp):
-            loss = m(pixel_values=xs, mask_labels=ml, class_labels=cl).loss
-        loss.backward()
+            o = m(pixel_values=xs, mask_labels=ml, class_labels=cl) if loss else m(pixel_values=xs)
+        (o.loss if loss else o.masks_queries_logits.float().mean()).backward()
         opt.step()
     for _ in range(3):
         one()

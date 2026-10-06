@@ -180,9 +180,8 @@ if SD is not None:
             SD[k] = torch.cat([old, old.std() * torch.randn(QUERIES - len(old), old.shape[1])])
     m2f.load_state_dict(SD)
 if FP8 and LOAD:
-    # entry 129: FP8 training was slower than bf16 at this shape (0.54 against
-    # 0.48 s/step compiled; batch 2's GEMMs are too small to pay for the
-    # casts), so FP8 is only tried where it measured faster - inference, +9%
+    # entry 129: FP8 training ties bf16 at batch 2 (0.44 s/step both, fused
+    # AdamW) and frees no memory, so it is only used where it pays - inference, +19%
     from torchao.quantization import quantize_, Float8DynamicActivationFloat8WeightConfig, PerRow
     # PerRow refuses fp32 weights, and the trainer's checkpoint is fp32 master weights
     m2f.layers.to(torch.bfloat16)
