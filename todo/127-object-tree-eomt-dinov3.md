@@ -343,3 +343,16 @@ the 640 flat run: the optimizer and the canvas both changed.
 own fact (`objb:card`), task (`f:objb`) and folder (`objects.B`), so no graded
 card or fix is touched. A right there is a second acceptable cut; the share of
 them bounds how much of the held gap is convention rather than error.
+
+**Graded (2026-10-06): 50/73 are right** (0.68, 95% CI 0.57-0.79): 5 merged,
+3 split, 4 mask, 11 missed. So the flat 960 decode is acceptable on 218/241
+held cards (0.90), not 168, and on 95/101 fair (19/25 of the fair misses were
+right). The misses that are real errors sit on multi-piece cards: rights are
+28/32 where the student cut one piece (CI 0.71-0.96) and 22/40 where it cut two
+or more (0.38-0.71), and 9 of the 11 misses are there. Two consequences:
+`held cards m2f` is mostly measuring agreement with one convention - a 5-card
+gap between two models is inside what a second grading moves - and the lever
+left is pieces on multi-piece cards, which the per-piece count now reports.
+Crediting the 50 second cuts in the eval would favour this model's cuts over
+any challenger's (only its alternatives were graded), so they stay out of the
+scored deck. A fair version deals every challenger's misses the same way.
