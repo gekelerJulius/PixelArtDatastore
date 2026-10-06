@@ -422,5 +422,25 @@ once S shows a gap paired held can confirm. Every run now writes
 same cards with a 95% interval in cards. Its resolution, on L's own runs: tree
 vs flat +1 [-7.1, +9.1] of 241; flat vs cards5 (Swin-T) +7 [-6.1, +20.1] -
 paired is about half the +-14 of two totals, and still blind to a 2-card recipe.
-First S pair (queued as `pad-job-small-gate`, after pix896's held): flat squash
-640 against pix896 overlap.
+
+**First S pair (2026-10-06).** S runs at 0.39 s/step at 640 (GPU 56-91% in
+single reads, 4.2 GB) and 0.76 at 896 (86-100%, 6.4 GB), so a 640 recipe is
+under an hour. Best checkpoints, held cards of 241:
+
+| run | held | fair /101 | text as object /87 | pieces /503 | composites /500 |
+|---|---|---|---|---|---|
+| L flat squash 640 (reference) | 163 | 74 | 27 | | 389 |
+| S flat squash 640, 200 queries, 8k (best 4,643) | 153 | 68 | 27 | **365** | 319 |
+| S pix896 overlap, 100 queries, 4k, adam8 (best 2,000) | 152 | 69 | **47** | 269 | 282 |
+
+- **S costs L about 10 held cards**: -10 [-20.7, +0.7] (10 wins, 20 losses).
+  Text read as an object is the same 27, so S keeps that ranking.
+- **pix896 against the S control: -1 held [-10.4, +8.4]**, so blind to a
+  recipe under 9 cards, but it loses ~96 pieces and gains 20 text-as-object.
+  That run also changed queries, steps and optimizer, so it says nothing
+  about `--pix` alone yet.
+- **Window decode does not rescue long cards on that checkpoint**
+  (`--held --long`, CPU): window 25/45 against whole 23, +2 [-2.8, +6.8];
+  1792 whole +2 [-1.9, +5.9]; window at 1344 +0 [-5.5, +5.5].
+- Next (`scratchpad/small_iter2.sh`): the control's 200 queries, 8k, 640 and
+  AdamW with `--pix --overlap=1`, then `--pix` alone.
