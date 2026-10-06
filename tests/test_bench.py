@@ -61,4 +61,6 @@ def test_by_source_partitions_the_eval_set_and_reports_missing_as_zero(db):
     got = list(by_source(db, ["no-such-captioner"], n=200, source="opus"))
     assert len(got) > 1, "the opus set spans several sources"
     assert sum(n for _, n, _ in got) == len(evalset(db, 200, source="opus")[0])
-    assert all(sc == [0.0, 0.0] for _, _, sc in got)
+    # nan, not 0, for a source none of whose rows has a written subject
+    # (score_subjects scores only those) - hf:opengameart's one row, 2026-10
+    assert all((sc[0] == 0.0 or sc[0] != sc[0]) and sc[1] == 0.0 for _, _, sc in got)

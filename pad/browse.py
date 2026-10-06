@@ -86,7 +86,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(avg_png(), "image/png")
             if parts[0] == "label" and len(parts) > 1:
                 only = (args.get("only") or [""])[0]
-                skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                # a multi-image card is known by its key (`hand:1|2`), the rest by id
+                skip = {int(i) if i.isdigit() else i
+                        for i in (args.get("skip") or [""])[0].split(",") if i}
                 focus, _ = label_focus((args.get("focus") or [""])[0],
                                        (args.get("until") or [""])[0])
                 items = (label_details([int(only)]) if only.isdigit() else
@@ -104,13 +106,13 @@ class H(BaseHTTPRequestHandler):
                     if draw == "groups":
                         return self._send(json.dumps(group_items(min(n, 2), skip)).encode(),
                                           "application/json")
-                    items = hand_items(n, skip) if draw == "hand" else pair_items(n, skip, draw)
+                    items = pair_items(n, skip, draw)
                     for it in items:      # the urls, so the page never builds one
                         it["srca"] = pair_src(it, "a")
                         it["srcb"] = pair_src(it, "b")
                     return self._send(json.dumps(items).encode(), "application/json")
                 return self._send(json.dumps(
-                    {"hand": hand_stats, "groups": group_stats}.get(
+                    {"groups": group_stats}.get(
                         pair_draw(args), pair_stats)()).encode(),
                     "application/json")
             if parts[0] == "cuts" and len(parts) > 1:
@@ -128,11 +130,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(json.dumps(
                     ab_items(int((args.get("n") or ["4"])[0]), skip)
                     if parts[1] == "queue.json" else ab_stats()).encode(), "application/json")
-            if parts[0] == "style" and len(parts) > 1:
-                skip = [int(i) for i in (args.get("skip") or [""])[0].split(",") if i]
-                return self._send(json.dumps(
-                    style_items(int((args.get("n") or ["6"])[0]), skip)
-                    if parts[1] == "queue.json" else style_stats()).encode(), "application/json")
+            # these two decks are /label cards now; an old bookmark lands there
+            if parts[0] == "style" or (parts[0] == "pairs" and pair_draw(args) == "hand"):
+                self.send_response(302)
+                self.send_header("Location", "/label?q=" + ("style" if parts[0] == "style"
+                                                             else "hand"))
+                self.end_headers()
+                return
             if parts[0] in ("cut", "cutdisk") and parts[1].split(".")[0].isdigit():
                 blob = (cut_png if parts[0] == "cut" else cutdisk_png)(
                     int(parts[1].split(".")[0]))
@@ -179,7 +183,7 @@ class H(BaseHTTPRequestHandler):
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
-                                "rejects", "dupes", "pairs", "cuts", "ab", "style", "i", "static"):
+                                "rejects", "dupes", "pairs", "cuts", "ab", "i", "static"):
                 return self.send_error(404)
             body = (label_view(mode_of((args.get("q") or [""])[0]),
                                (args.get("focus") or [""])[0],
@@ -188,7 +192,6 @@ class H(BaseHTTPRequestHandler):
                     pairs_view(args) if parts[0] == "pairs" else
                     cuts_view(args) if parts[0] == "cuts" else
                     ab_view(args) if parts[0] == "ab" else
-                    style_view(args) if parts[0] == "style" else
                     outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
@@ -207,6 +210,7 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 got = (label_save(body) if u.path.endswith("save")
+                       else multi_undo(body) if body.get("mode") in ("hand", "style", "pair")
                        else label_undo(int(body["id"]), body.get("models"),
                                        body.get("path")))
             except Exception as ex:
@@ -214,10 +218,10 @@ class H(BaseHTTPRequestHandler):
             # an undo that brought an image back names the id it came back as
             return self._send(str(got).encode() if type(got) is int else b"ok",
                               "text/plain")
-        if u.path in ("/ab/save", "/style/save"):
+        if u.path == "/ab/save":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
-                (ab_save if u.path == "/ab/save" else style_save)(body)
+                ab_save(body)
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")

@@ -42,8 +42,8 @@ The split is a projection of the one ordering, not a second ranking.
   captioners' chunking (122, applied) are the same lane's smaller two.
 * **Labels are minutes, not weeks** (§ 14hg): a card is 0.7-2.7s, and every
   owner-blocked entry together owes ~6,500 cards, ~3 hours. What binds is
-  where cards are dealt - `/style`, `/pairs` and same-hand are pages the
-  queue never reaches (123) - and how many each deck asks for: a cohort can
+  how many each deck asks for (`/label` deals style, same-hand and pair
+  cards since done/123): a cohort can
   stop once its bound decides (124), and the half of a deck the store
   already proves needs no card (125). Read a "Time" line in cards at
   ~1.5 s/card.
@@ -113,7 +113,6 @@ booked pass):
 # Runs without the card
 
 * [122. Read the captioners' rate on restart](todo/122-read-the-captioners-rate.md) — florence2 x4 and wd-tagger x8 chunks a call, applied (§ 14hh); ten minutes of `./status.py 60` beside `nvidia-smi`
-* [123. One queue for every owed card](todo/123-one-queue-for-every-owed-card.md) — `/label` deals `/style` (103), same-hand (109) and `/pairs` (39) too; ~2h, and the ~3h of owed cards stop waiting on a remembered url (§ 14hg)
 * [124. Stop a cohort deck when its bound decides](todo/124-stop-a-cohort-when-its-bound-decides.md) — a replay of finished cohorts is the kill-gate, no cards; ~1h
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss

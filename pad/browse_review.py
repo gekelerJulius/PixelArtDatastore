@@ -290,11 +290,21 @@ def group_save(d):
             g = db.execute("SELECT g.id FROM groups g JOIN membership m ON m.group_id = g.id"
                            " WHERE g.kind = 'frames' AND m.image_id = ANY(?) ORDER BY g.id"
                            " LIMIT 1", (ids,)).fetchone()
-            # ponytail: joins the first `frames` group any of these is already in
-            # and never merges two - a star that bridges two sequences leaves both
             gid = g[0] if g else db.execute(
                 "INSERT INTO groups (kind, rep) VALUES ('frames', ?) RETURNING id",
                 (seed,)).fetchone()[0]
+            # a star that bridges two sequences makes them one: fold every
+            # other `frames` group these are in into the first
+            other = [r[0] for r in db.execute(
+                "SELECT DISTINCT g.id FROM groups g JOIN membership m ON m.group_id = g.id"
+                " WHERE g.kind = 'frames' AND m.image_id = ANY(?) AND g.id <> ?",
+                (ids, gid)).fetchall()]
+            if other:
+                db.execute("INSERT INTO membership (image_id, group_id) SELECT image_id, ?"
+                           " FROM membership WHERE group_id = ANY(?) ON CONFLICT DO NOTHING",
+                           (gid, other))
+                db.execute("DELETE FROM membership WHERE group_id = ANY(?)", (other,))
+                db.execute("DELETE FROM groups WHERE id = ANY(?)", (other,))
             db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?, ?)"
                            " ON CONFLICT DO NOTHING", [(i, gid) for i in ids])
             db.commit()
@@ -359,11 +369,6 @@ def pair_save(d):
             return True
         return group_save(d)
     a, b = d["key"].split("|")
-    if d.get("draw") == "hand" and d["kind"] != "reject":
-        with writer() as db:
-            answers.record(db, "hand", int(a), d["kind"], utcnow(), deck="hand", other=int(b))
-            db.commit()
-        return True
     if d["kind"] == "reject":
         # deliberately writes no pair_verdicts row: that matrix scores what
         # `variants.relation()` said about a pair, and "neither of these is
@@ -399,21 +404,16 @@ def pair_stats():
 
 
 
-# "Did one artist draw both?" (entry 109). The same page as the duplicate
-# pairs because it is the same card - two images and one key press - with a
-# different question. The deck is a file a probe dealt, and it carries ids
-# only: whether a pair is one author, two, or a proposed merge is looked up
-# when the answers are scored, so the page cannot leak it.
+# "Did one artist draw both?" (entry 109), a /label deck (`multi_items`). The
+# deck is a file a probe dealt, and it carries ids only: whether a pair is one
+# author, two, or a proposed merge is looked up when the answers are scored,
+# so the card cannot leak it.
 HAND_FILE = "author_hand/deck.json"     # written by probes/author_hand.py deck
-HAND_ACTIONS = [
-    ("same", "y", "one artist drew both", ""),
-    ("different", "n", "two different hands", ""),
-    ("unsure", "u", "these two cannot say", ""),
-]
 
 
 def pair_draw(args):
     d = (args.get("draw") or [""])[0]
+    # `hand` is not a draw here any more; browse.py redirects it to /label
     return d if d in ("uniform", "hand", "groups") else "boundary"
 
 
@@ -459,7 +459,7 @@ def pairs_view(args):
     btns = "".join(
         f'<button data-kind="{k}" data-k="{key}" class="big"><b>{k}</b>'
         f"<small>{e(face)} &middot; {key}</small></button>"
-        for k, key, face, _ in (HAND_ACTIONS if pair_draw(args) == "hand" else PAIR_ACTIONS))
+        for k, key, face, _ in PAIR_ACTIONS)
     draw = pair_draw(args)
     # the switch, not a url to know about: `?draw=` fails
     # tests/test_browse_reachable.py without it, which is the rule
@@ -467,13 +467,9 @@ def pairs_view(args):
         f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
         for k, u, n in (("boundary", "/pairs", "at the boundary"),
                         ("uniform", "/pairs?draw=uniform", "audit: any retirement"),
-                        ("hand", "/pairs?draw=hand", "same hand?"),
                         ("groups", "/pairs?draw=groups", "groups: odd ones out")))
     ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
            "sample of the ones already retired" if draw == "boundary" else
-           "did one artist draw both? Style, not subject: two drawings of the "
-           "same character by two people are different hands - entry 109"
-           if draw == "hand" else
            "an image and every suspect still held against it: tap the ones that "
            "are a different image, keep the rest - entry 16"
            if draw == "groups" else
@@ -1035,29 +1031,6 @@ def style_stats():
           " FROM image_facts WHERE attr IN (?, ?)",
           (STYLE_ANSWER, STYLE_CARD, STYLE_ANSWER, STYLE_CARD))[0]
     return {"judged": r[0], "total": r[1]}
-
-
-def style_view(args):
-    body = """<div class="filters">
-  <span class="f"><span class="sub">which of B and C is closer in <b>style</b> to A?
-    The hand, not the subject: palette, outline, shading, proportions. If neither
-    is near it, that is an answer, not a skip - entry 103.</span></span>
-  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
-</div>
-<div id="stylewrap">
-  <div class="pairdeck">
-    <figure><img id="ia"><figcaption class="sub"><b>A</b> &middot; the reference</figcaption></figure>
-    <figure><img id="ib"><figcaption class="sub"><b>B</b></figcaption></figure>
-    <figure><img id="ic"><figcaption class="sub"><b>C</b></figcaption></figure>
-  </div>
-  <div class="actbar"><div class="row">
-    <button data-pick="b" class="big"><b>B</b><small>closer &middot; b</small></button>
-    <button data-pick="none" class="big"><b>all different</b><small>neither is A's style &middot; n</small></button>
-    <button data-pick="c" class="big"><b>C</b><small>closer &middot; c</small></button></div>
-    <div class="row"><button data-act="skip">skip &middot; s</button></div></div>
-</div>
-<script src="/static/style.js"></script>"""
-    return shell("pad style", "/style", body, args, cls="label")
 
 
 # Ordering is always "most similar first" now. It used to flip with the method

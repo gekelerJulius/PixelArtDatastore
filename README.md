@@ -112,7 +112,7 @@ with what it is for and what was measured.
 | `pad/finetune.py` | LoRA over the SigLIP2 towers |
 | `pad/visreg.py`, `pad/viscache.py` | TODO entry 78: a ViT-S/8 on native RGBA pixels and its cache |
 | **People** | |
-| `pad/browse*.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/`): `browse` is the server and the facade, then `browse_util` (shell and helpers), `browse_views` (the read-only pages), `browse_review` (`/pairs`, `/cuts`), `browse_dash` (aggregates), `browse_label` (the `/label` decks). No url-only features — `tests/test_browse_reachable.py` |
+| `pad/browse*.py` | The review UI (stdlib `http.server`, Pico.css + `pad/static/`): `browse` is the server and the facade, then `browse_util` (shell and helpers), `browse_views` (the read-only pages), `browse_review` (`/pairs`, `/cuts`, `/ab` - stats pages; their cards are dealt by `/label`), `browse_dash` (aggregates), `browse_label` (the `/label` decks). No url-only features — `tests/test_browse_reachable.py` |
 | `pad/answers.py` | The answer log: every human answer in order, and the undo |
 | **Outside `pad/`** | |
 | `probes/` | The scripts behind every quoted number, with the files they wrote; work in progress lives in the untracked `scratchpad/` |

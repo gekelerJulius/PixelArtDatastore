@@ -61,7 +61,7 @@ flowchart TD
     NB -.clears aligned_at.-> ALIGN
     ATTRS -.clears aligned_at.-> ALIGN
 
-    PEOPLE[/label, /pairs, /cuts/] --> ANS[(answers, verdicts,<br/>pair_verdicts, image_facts)]
+    PEOPLE[/label/] --> ANS[(answers, verdicts,<br/>pair_verdicts, image_facts)]
     ANS -.human_medium, kept tier,<br/>frame / different.-> GATE
 ```
 

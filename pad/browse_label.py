@@ -46,7 +46,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "obj", "objb", "content")
+         "readgate", "bg", "fg", "obj", "objb", "content", "hand", "style", "pair")
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -61,6 +61,12 @@ QUEUE = (
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
+    # two dealt cohorts that are each a whole entry's yardstick and nothing
+    # else (109: 500 cards decide whether the author merge ships; 103: 360
+    # decide which style arm wins), in TODO rank order. They lived on their own
+    # pages, which is why they sat unopened (entry 123).
+    ("hand", None, None, "entry 109: did one artist draw both?"),
+    ("style", None, None, "entry 103: which of two is closer in style"),
     # three small cohorts that decide whether a stage gets built: whether a
     # scene answer is separable enough to train (bg), whether a learned
     # subject mask - ToonOut's first, now its distilled student's - can be
@@ -80,6 +86,9 @@ QUEUE = (
     # four because 101's gate and 108's calibration are bound by its image
     # count: every arm's CI there is wider than the effects left to measure.
     ("content", None, None, "is this noun in the image? the content tagger's truth"),
+    # entry 39 wants ~100 more frame/different verdicts, and every answer also
+    # releases a suspected duplicate to the captioners or keeps it held
+    ("pair", None, None, "entry 39: a suspected duplicate - same drawing or not"),
     # flat, so no deck (§ 14ez): +.0000-.0005 per 100 cards. Kept at 0 rather
     # than deleted so the dashboard says why, and a re-read curve that climbs
     # again is one number.
@@ -757,8 +766,8 @@ def deck_items(n, skip):
             it.setdefault("deck", mode)
             if focus and "reask" not in it:
                 it["task"] = [focus]
-            seen.add(it["id"])
-            _run["dealt"].add(it["id"])
+            seen.add(it.get("key", it["id"]))
+            _run["dealt"].add(it.get("key", it["id"]))
         out += got
     return out
 
@@ -791,6 +800,8 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
     if mode == "deck":
         return deck_items(n, skip)
+    if mode in ("hand", "style", "pair"):
+        return multi_items(mode, n, skip)
     if mode == "worklist":
         # the list alone, so the cohort ends when it is answered; the attrs
         # queue would carry on into its quota draw
@@ -953,7 +964,7 @@ def _mix(items, mode, focus, skip):
     else:
         tasks = MIX[mode]
     keys = answers.draw(dbmod.connect(), tasks, k,
-                        skip=[it["id"] for it in items] + [int(i) for i in skip])
+                        skip=[it["id"] for it in items] + [i for i in skip if isinstance(i, int)])
     by = {it["id"]: it for it in label_details([i for _, i in keys])}
     out = list(items)
     for task, i in keys:
@@ -963,6 +974,118 @@ def _mix(items, mode, focus, skip):
                 it["deck"] = mode       # the same question, in this deck's words
             out.insert(random.randrange(len(out) + 1), it)
     return out
+
+
+def multi_items(mode, n, skip):
+    """The cards of several images and one question: `hand` (two images),
+    `style` (A, then B and C) and `pair` (a suspected duplicate and the image
+    it is suspected of). One image is on many of them, so a card is known by
+    `key`, and `imgs` is what it shows, in order."""
+    from .browse_review import group_items, hand_items, style_items
+    keys = {k for k in skip if isinstance(k, str)}
+    if mode == "hand":
+        out = [{"id": c["a"], "key": "hand:" + c["key"], "a": c["a"], "b": c["b"],
+                "imgs": [{"id": c[s], "src": f"/f/{c[s]}?clean=1", "more": c["more_" + s]}
+                         for s in "ab"]}
+               for c in hand_items(n, {k[5:] for k in keys if k.startswith("hand:")})]
+    elif mode == "style":
+        # A's id only: B and C's arms are what the deck scores, so no hint
+        out = [{"id": c["id"], "key": f"style:{c['id']}",
+                "imgs": [{"src": c[s], "tag": s.upper()} for s in "abc"]}
+               for c in style_items(n, [int(k[6:]) for k in keys if k.startswith("style:")])]
+    else:
+        # a star split into pairs: one image against one, which a person reads
+        # at a glance, where the 24-member grid had to be searched. A proved
+        # copy or recolour is asked too, without its proof on the card: the
+        # verdict is what `dupes.agreement` scores the proof against, so
+        # writing the proof as the answer unseen would score it against itself.
+        # Every star gives a card, so n + len(skip) stars always deal n.
+        out = []
+        for st in group_items(n + len(keys)):
+            for m in st["members"]:
+                k = f"pair:{st['seed']}|{m['id']}"
+                if k not in keys:
+                    out.append({"id": st["seed"], "key": k, "seed": st["seed"], "m": m["id"],
+                                "auto": m["auto"],
+                                "imgs": [{"id": st["seed"], "src": st["src"]},
+                                         {"id": m["id"], "src": m["src"]}]})
+    for it in out:
+        it["deck"] = mode
+    return out[:n]
+
+
+def dealt(deck):
+    """{have, target} for a dealt cohort whose size is known, so its row reads
+    "120 / 500" and not "until dealt out"; {} for the rest."""
+    from .browse_review import hand_stats, style_stats
+    if deck == "hand":
+        s = hand_stats()
+        return {"have": s["n"], "target": s["total"]}
+    if deck == "style":
+        s = style_stats()
+        return {"have": s["judged"], "target": s["total"]}
+    if deck == "pair":
+        # entry 39's yardstick: 150 frame/different pairs. Not the unjudged
+        # edges - 653k of them, 5.7s to count, and no one deals those out
+        return {"have": q("SELECT count(*) FROM pair_verdicts"
+                          " WHERE kind IN ('frame', 'different')")[0][0], "target": 150}
+    return {}
+
+
+def multi_save(d):
+    """One answer to a `multi_items` card, written where its old page wrote it."""
+    from .browse_review import style_save, group_save
+    mode, now = d["mode"], utcnow()
+    if mode == "style":
+        style_save({"id": d["id"], "pick": d["value"]})
+    elif mode == "hand":
+        if d["value"] not in ("same", "different", "unsure"):
+            raise ValueError(d["value"])
+        with writer() as db:
+            answers.record(db, "hand", int(d["a"]), d["value"], now, deck="hand",
+                           other=int(d["b"]))
+            db.commit()
+    else:
+        if d["value"] not in ("same", "different"):
+            raise ValueError(d["value"])
+        group_save({"seed": d["seed"], "members": [
+            {"id": d["m"], "odd": d["value"] == "different", "auto": d.get("auto")}]})
+    return True
+
+
+def multi_undo(d):
+    """Take back a `multi_items` answer: the newest one, as `_undo` does."""
+    from .browse_review import STYLE_ANSWER
+    with writer() as db:
+        if d["mode"] == "style":
+            db.execute("DELETE FROM image_facts WHERE image_id = ? AND attr = ?"
+                       " AND source = 'human'", (int(d["id"]), STYLE_ANSWER))
+        elif d["mode"] == "hand":
+            answers.undo(db, "hand", int(d["a"]), other=int(d["b"]))
+        else:
+            seed, m = int(d["seed"]), int(d["m"])
+            _, after = answers.undo(db, "pair", min(seed, m), other=max(seed, m))
+            if after != "frame":
+                # group_save put a frame in the seed's `frames` group; it stays
+                # if another frame verdict ties it to a member there
+                db.execute("DELETE FROM membership x WHERE x.image_id = ? AND x.group_id IN"
+                           " (SELECT g.id FROM groups g JOIN membership s ON s.group_id = g.id"
+                           "  WHERE g.kind = 'frames' AND s.image_id = ?)"
+                           " AND NOT EXISTS (SELECT 1 FROM pair_verdicts v JOIN membership o"
+                           "  ON o.group_id = x.group_id AND o.image_id <> ?"
+                           "  AND o.image_id IN (v.a_id, v.b_id)"
+                           "  WHERE v.kind = 'frame' AND ? IN (v.a_id, v.b_id))",
+                           (m, seed, m, m))
+                # and a group that was only this pair is the seed alone now
+                lone = [r[0] for r in db.execute(
+                    "SELECT g.id FROM groups g JOIN membership s ON s.group_id = g.id"
+                    " WHERE g.kind = 'frames' AND s.image_id = ? AND (SELECT count(*)"
+                    "  FROM membership x WHERE x.group_id = g.id) = 1", (seed,)).fetchall()]
+                if lone:
+                    db.execute("DELETE FROM membership WHERE group_id = ANY(?)", (lone,))
+                    db.execute("DELETE FROM groups WHERE id = ANY(?)", (lone,))
+        db.commit()
+    return d["id"]
 
 
 def obj_join(body):
@@ -1210,6 +1333,8 @@ def label_save(d):
     if d.get("mode") in ("random", "gate"):
         d = dict(d, mode="medium")
     deck = d.get("mode")
+    if deck in ("hand", "style", "pair"):
+        return multi_save(d)
     if deck in ("prefhi", "readgate"):
         d = dict(d, mode="pref")
     if d.get("mode") == "medium" and kind:
@@ -1424,7 +1549,7 @@ def label_stats(focus=None, until="", mode="subject"):
     return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
             "worklist": len(worklist_head(label_focus(focus, until)[0])),
             # entry 99: where each sub-deck of the one deck stands against its target
-            "queue": ([{"deck": d, "have": h, "target": t, "why": w}
+            "queue": ([{"deck": d, "have": h, "target": t, "why": w} | dealt(d)
                        for d, _, h, t, w in queue_need()] if mode == "deck" else []),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
                 # the length bound is idx_facts_human's predicate: without it
@@ -1555,6 +1680,9 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=objb", "objects, second cut"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),
+                     ("/label?q=hand", "same artist?"),
+                     ("/label?q=style", "closer in style?"),
+                     ("/label?q=pair", "same drawing?"),
                      ("/label?q=pref", "my score 1-5"),
                      ("/label?q=prefhi", "my score, ranked")))
     # One deck is the page now; these stay as links inside a closed <details>
@@ -1705,6 +1833,9 @@ def label_view(mode="subject", focus="", until=""):
       best-measured row on the page.</p>
     </details>
     <table id="tally" class="tbl"></table>
+    <p class="sub">decks with nothing owed, kept for their tables:
+      <a href="/pairs">duplicate pairs</a> &middot; <a href="/cuts">sheet cuts</a>
+      &middot; <a href="/ab">sheet a/b</a></p>
 </details>
 <script>const MEDIA = {media};
 const MEDV = {json.dumps({"true": TRUE, "pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};

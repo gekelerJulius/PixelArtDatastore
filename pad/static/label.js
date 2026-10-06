@@ -36,6 +36,11 @@ const M = c => (c && (c.deck || (c.it && c.it.deck))) || QMODE;
 const TAGP = c => ({ tagconf: 'tagc:', content: 'noun:' })[M(c)] || 'tag:';
 
 const $ = s => document.querySelector(s);
+// A card's identity. A multi-image card (hand, style, pair) shares its images
+// with other cards, so the server names it by `key`; every other card is its id.
+const K = it => it.key || it.id;
+// the cards that show several images and ask one thing about them
+const MULTI = ['hand', 'style', 'pair'];
 // which file the deck shows. The stages all read the cleaned image, so that is
 // the default - but a repair that invented a palette is only visible against
 // the original, and reaching it used to mean editing the url.
@@ -65,6 +70,32 @@ function setShot(src) {
   shotImg.src = src || '';
   $('#shot').style.backgroundImage = (src ? 'url("' + src + '"), ' : 'none, ') + CHK;
 }
+// A multi-image card draws each image as its own `.cell` inside #shot, a
+// background like #shot itself and for the same reason (the long-tap menu).
+// Each keeps an <img> for its natural size, which the loupe maps through.
+// `more` is an artist's other images, a strip under the side they belong to.
+function cells(imgs, kind) {
+  const shot = $('#shot');
+  shot.className = imgs ? 'multi ' + kind : '';
+  shot.textContent = '';
+  if (!imgs) return;
+  const cell = (src, tag) => {
+    const d = document.createElement('div'), im = new Image();
+    if (!useClean) src = src.replace('?clean=1', '');
+    d.className = 'cell'; d._img = im; im.src = src;
+    d.style.backgroundImage = 'url("' + src + '"), ' + CHK;
+    if (tag) d.dataset.tag = tag;
+    return d;
+  };
+  imgs.forEach(m => {
+    if (!(m.more && m.more.length)) return shot.appendChild(cell(m.src, m.tag));
+    const side = document.createElement('div'), strip = document.createElement('div');
+    side.className = 'side'; strip.className = 'strip';
+    m.more.forEach(u => strip.appendChild(cell(u)));
+    side.append(cell(m.src, m.tag), strip);
+    shot.appendChild(side);
+  });
+}
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
                      clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); };
@@ -89,7 +120,7 @@ function questions(it) {
   // calibrates never see one either, and a reference image primes the answer
   if (QM === 'suspects' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
-  if (QM === 'bg' || QM === 'fg' || QM === 'obj') return [{ it: it, kind: QM }];
+  if (QM === 'bg' || QM === 'fg' || QM === 'obj' || MULTI.includes(QM)) return [{ it: it, kind: QM }];
   // a second model's cut asks the obj question of a card graded right once
   if (QM === 'objb') return [{ it: it, kind: 'obj' }];
   // an override card asks exactly what the list named about this image, and
@@ -153,14 +184,14 @@ function fill() { return filling = filling || _fill().finally(() => { filling = 
 // chips parked, every ~5 images, until a reload (2026-10-01).
 async function _fill() {
   if (Q.length + later.length <= 12) {
-    const held = new Set(Q.concat(later).map(c => c.it.id));
+    const held = new Set(Q.concat(later).map(c => K(c.it)));
     const r = await fetch('/label/queue.json?n=12&q=' + QMODE + '&focus='
                           + encodeURIComponent(FOCUS || '') + '&until='
                           + encodeURIComponent(UNTIL)
                           + '&skip=' + skipped.concat([...held]).join(','));
-    const have = new Set(Q.concat(later).map(c => c.it.id).concat([...gone]));
+    const have = new Set(Q.concat(later).map(c => K(c.it)).concat([...gone]));
     for (const it of await r.json()) {
-      if (have.has(it.id)) continue;
+      if (have.has(K(it))) continue;
       const qs = questions(it);
       if (qs.length) Q.push(qs.shift());
       later.push(...qs);
@@ -229,6 +260,16 @@ const ASK = {
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
                  'a few words; this becomes the ground truth a future '
                  + 'captioner is scored against'],
+  // the three comparisons: the question is the whole card, the note says what
+  // to look at, because each asks for one property and the eye goes to another
+  hand: c => ['did one artist draw both?', '',
+              'judge the hand, not the subject: line, shading, palette habits, proportions'],
+  style: c => ['which is closer in style to A?', '',
+               'the hand, not the subject: palette, outline, shading, proportions'
+               + ' &middot; NEITHER when both are far from A'],
+  pair: c => ['the same drawing?', '',
+              'SAME: a copy, another frame, pose or recolour of it &middot; '
+              + 'DIFFERENT: another character or object, however alike'],
 };
 
 // the two questions answered by yes or no; the other two carry their own answer
@@ -277,6 +318,14 @@ function layout(c) {
     [BTN('not pixel art', 'p', 'mid', null, 'notpix')]];
   if (c.kind === 'attr')
     return [ASKED[c.attr][1].map((v, i) => BTN(esc(v), String(i + 1), 'opt', v))];
+  // left and right are the swipe's (SWIPE): different left, same right
+  if (c.kind === 'hand') return [
+    [BTN('DIFFERENT', 'n', 'bad', 'different'), BTN('SAME ARTIST', 'y', 'good', 'same')],
+    [BTN("can't tell", 'c', 'mid', 'unsure')]];
+  if (c.kind === 'pair') return [
+    [BTN('DIFFERENT', 'n', 'bad', 'different'), BTN('SAME', 'y', 'good', 'same')]];
+  if (c.kind === 'style') return [
+    [BTN('B', 'b', 'opt', 'b'), BTN('NEITHER', 'n', 'opt mid', 'none'), BTN('C', 'c', 'opt', 'c')]];
   if (c.kind === 'subject' || c.kind === 'name') return null;   // the typed answers
   return [[BTN('&#10005; NO', 'n', 'bad', null, 'no'), BTN('&#10003; YES', 'y', 'good', null, 'yes')]];
 }
@@ -341,6 +390,19 @@ const ANN = {
        + 'is graded too - sky struck and ground kept can be right. NO CLEAR SUBJECT '
        + 'only when no mask could be right: a full-bleed texture, a scene with '
        + 'nothing separable.'],
+  hand: ['Did one artist draw both?', 'Two images, maybe by one person. Judge how '
+         + 'they are drawn - line, shading, how colours are picked, proportions - not '
+         + 'what they show: one character drawn by two people is DIFFERENT. Swipe right '
+         + "for same, left for different; can't tell when the two give nothing to go on."],
+  style: ['Which is closer in style to A?', 'A is on top; pick whichever of B and C '
+          + 'looks more like it was drawn the same way - palette, outline, shading, '
+          + 'proportions - not the one showing the same thing. NEITHER when both are '
+          + 'far from A; that is an answer, not a skip. Swipe left for B, right for C.'],
+  pair: ['Are these the same drawing?', 'A detector thinks these two are copies. SAME '
+         + 'when it is one drawing: an exact copy, a recolour, another animation frame '
+         + 'or pose of the same thing. DIFFERENT when it is another character or object, '
+         + 'even drawn alike. SAME releases it to get its own caption; DIFFERENT clears '
+         + 'the suspicion. Swipe right for same, left for different.'],
   // the owner's definition (2026-10-04): islands cannot make a part, so the
   // card grades the top level only, and a head or a shoe is never a piece here
   obj: ['Is each coloured piece one top-level object?', 'Left is the image, right colours '
@@ -377,8 +439,9 @@ function render() {
   answers(cur);
   // the housekeeping reject is not offered where the answer itself rejects, or
   // where the card is grading a detector rather than the image
-  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg', 'obj'].includes(cur.kind);
+  $('#retire').hidden = !cur || ['junk', 'pref', 'bg', 'fg', 'obj'].concat(MULTI).includes(cur.kind);
   $('#ask').className = '';
+  cells(null);
   if (!cur) {
     setShot(null);
     $('#meta').textContent = '';
@@ -404,6 +467,12 @@ function render() {
       ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
       : QMODE === 'obj'
       ? 'Every object card has an answer. <code>pad objects --deal 100</code> deals more.'
+      : QMODE === 'hand'
+      ? 'Every same-artist card has an answer. <code>probes/author_hand.py</code> scores them.'
+      : QMODE === 'style'
+      ? 'Every style card has an answer. <code>probes/style_triplets.py</code> scores them.'
+      : QMODE === 'pair'
+      ? 'No suspected duplicate is left to ask about.'
       : QMODE === 'holdout'
       ? 'Every test card has an answer. The frozen model is scored on them once.'
       : QMODE === 'pref' || QMODE === 'prefhi'
@@ -430,16 +499,22 @@ function render() {
     return;
   }
   const a = ASK[cur.kind](cur);
-  setShot(shotSrc(cur.it));
-  $('#meta').innerHTML = '<a href="/i/' + cur.it.id + '" target="_blank">#' + cur.it.id
-    + '</a> &middot; ' + cur.it.source + ' &middot; ' + cur.it.size;
+  if (cur.it.imgs) {
+    setShot(null); cells(cur.it.imgs, cur.kind);
+    $('#meta').innerHTML = cur.it.imgs.filter(m => m.id).map(m => '<a href="/i/' + m.id
+      + '" target="_blank">#' + m.id + '</a>').join(' &middot; ');
+  } else {
+    setShot(shotSrc(cur.it));
+    $('#meta').innerHTML = '<a href="/i/' + cur.it.id + '" target="_blank">#' + cur.it.id
+      + '</a> &middot; ' + cur.it.source + ' &middot; ' + cur.it.size;
+  }
   // with a subject (a caption, a tag) the question is its label and the subject
   // is the big line; without one the question is
   $('#ask').innerHTML = (a[1] ? '<div class="chiplab">' + a[0] + '</div><div class="q">'
                                 + a[1] + '</div>' : '<div class="q">' + a[0] + '</div>')
     + (a[2] ? '<div class="why">' + a[2] + '</div>' : '');
   if (cur.kind === 'subject' || cur.kind === 'name') $('#subj').focus();
-  if (Q[1]) pre.src = shotSrc(Q[1].it);   // the next image, decoded already
+  if (Q[1]) pre.src = Q[1].it.imgs ? Q[1].it.imgs[0].src : shotSrc(Q[1].it);   // decoded already
   announce(cur);
 }
 
@@ -464,6 +539,11 @@ function payload(c, ans, notpix) {
     if (typeof notpix === 'string') b.medium = notpix;
   }
   else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj') b.value = ans;
+  // what the card's own save needs to find its row again (multi_save/_undo)
+  else if (MULTI.includes(c.kind)) {
+    ['a', 'b', 'seed', 'm', 'auto'].forEach(k => { if (k in c.it) b[k] = c.it[k]; });
+    b.value = ans;
+  }
   else if (c.kind === 'junk') {
     b.keep = ans;
     if (notpix) b.notpix = true;
@@ -487,7 +567,8 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
                    : c.kind === 'obj' ? ['attr:' + M(c)]
-                   : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
+                   : c.kind === 'attr' ? ['attr:' + c.attr]
+                   : MULTI.includes(c.kind) ? [] : ['is_pixel_art'];
 
 function bar() {
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
@@ -507,7 +588,8 @@ async function commit(ans, notpix) {
   // the card itself, not just its id: undo used to re-ask `questions()`, which
   // shuffles, so correcting an attribute handed back a *different* attribute of
   // the same image and the wrong answer stayed written.
-  last = { id: c.it.id, models: written(c, notpix, ans), card: c, was: was };
+  last = { id: c.it.id, models: written(c, notpix, ans), card: c, was: was,
+           multi: MULTI.includes(c.kind) ? payload(c, ans) : null };
   last.models.forEach(m => { c.it.answered[m] = 1; });
   if (c.kind === 'medium') c.it.medium = ans;
   if (c.kind === 'attr') c.it.attrs[c.attr] = ans;
@@ -522,7 +604,7 @@ async function commit(ans, notpix) {
   // The response is checked, because the card is already gone: a 500 or a
   // dropped LAN used to lose the verdict silently and the image came back a
   // session later looking like a queue that repeats itself.
-  gone.add(c.it.id);
+  gone.add(K(c.it));
   const r = await fetch('/label/save',
                         { method: 'POST', body: JSON.stringify(payload(c, ans, notpix)) })
                   .catch(() => null);
@@ -653,9 +735,9 @@ async function tally() {
            : s.media.map(m => row(esc(m.medium), '', 'n=' + m.n))).join('');
 }
 
-const drop = id => {                        // every card of one image, gone
-  Q = Q.filter(c => c.it.id !== id);
-  later = later.filter(c => c.it.id !== id);
+const drop = k => {                          // every card of one image, gone
+  Q = Q.filter(c => K(c.it) !== k);
+  later = later.filter(c => K(c.it) !== k);
 };
 
 // One table, two input methods: every key and every button names an action
@@ -679,7 +761,7 @@ const ACT = {
     return cur.kind === 'pref' ? commit('notpix', true) : commit(true, true);
   },
   write: () => commit($('#subj').value),
-  skip: () => { if (cur) { skipped.push(cur.it.id); drop(cur.it.id); streak = 0;
+  skip: () => { if (cur) { skipped.push(K(cur.it)); drop(K(cur.it)); streak = 0;
                            bar(); render(); fill(); } },
   // the one action here that takes a row out of the corpus, and on a phone it
   // sits a thumb-width from `skip` - hence the confirm the keyboard also gets.
@@ -713,7 +795,7 @@ const ACT = {
     // a rejected card comes back through `pad restore`, under a new id, and
     // the server answers with it: the card is re-drawn from that one
     fetch('/label/undo', { method: 'POST', body: JSON.stringify(
-                             { id: u.id, models: u.models, path: c.it.path }) })
+                             u.multi || { id: u.id, models: u.models, path: c.it.path }) })
       .then(r => r.text()).then(t => {
         if (/^\d+$/.test(t) && +t !== c.it.id) { c.it.id = +t; if (cur === c) render(); }
         toast('undone'); sess = Math.max(0, sess - 1); streak = 0; bar(); tally(); });
@@ -762,7 +844,7 @@ document.addEventListener('click', e => {
     useClean = w2.dataset.src === 'clean';
     document.querySelectorAll('#which [data-src]').forEach(
       x => x.classList.toggle('on', x === w2));
-    if (cur) setShot(shotSrc(cur.it));
+    if (cur) render();
     return;
   }
   if (e.target.closest('#ask .why')) return $('#ask').classList.toggle('open');
@@ -800,12 +882,15 @@ document.addEventListener('keydown', e => {
 const pane = $('#pane'), ghost = $('#ghost');
 let sx = 0, sy = 0, live = false;
 const THROW = 65;
+// what a throw answers on a card that is not yes/no: [left, right]
+const SWIPE = { hand: ['different', 'same'], pair: ['different', 'same'], style: ['b', 'c'] };
 
 function slide(dx) {
   pane.style.transition = dx ? 'none' : 'transform .18s';
   pane.style.transform = dx ? 'translateX(' + dx + 'px) rotate(' + dx / 45 + 'deg)' : '';
-  ghost.textContent = dx > 0 ? '✓' : '✕';
-  ghost.style.color = dx > 0 ? 'var(--good)' : 'var(--bad)';
+  const st = cur && cur.kind === 'style';
+  ghost.textContent = st ? (dx > 0 ? 'C' : 'B') : dx > 0 ? '✓' : '✕';
+  ghost.style.color = st ? 'var(--accent)' : dx > 0 ? 'var(--good)' : 'var(--bad)';
   ghost.style.opacity = Math.min(1, Math.abs(dx) / 90);
 }
 
@@ -815,23 +900,31 @@ function slide(dx) {
 // covering, and it tracks the finger until the touch ends - one gesture in and
 // out, no zoom state to undo before the next card.
 const loupe = $('#loupe'), ZOOM = 5, R = 84, LIFT = 76, HOLD = 280;
-let hold = null, mag = false;
+let hold = null, mag = false, magT = null;
 
 // #shot's background is `contain`, so the element's box is not the image's
 // box. Mapping through the natural size is what keeps the loupe on the pixel
 // touched - the same arithmetic `contain` does, run backwards.
-function drawn() {
-  const b = $('#shot').getBoundingClientRect();
-  const s = Math.min(b.width / nat.w, b.height / nat.h);
-  const w = nat.w * s, h = nat.h * s;
+function drawn(t) {
+  const b = (t ? t.el : $('#shot')).getBoundingClientRect();
+  const n = t ? { w: t.img.naturalWidth, h: t.img.naturalHeight } : nat;
+  const s = Math.min(b.width / n.w, b.height / n.h);
+  const w = n.w * s, h = n.h * s;
   return { x: b.x + (b.width - w) / 2, y: b.y + (b.height - h) / 2, w: w, h: h };
 }
 
+// which image the hold is on, chosen when it starts: the loupe can sit over
+// the finger once it flips under it, and would then be the element there
+function under(cx, cy) {
+  const el = document.elementFromPoint(cx, cy), c = el && el.closest('#shot .cell');
+  return c ? { el: c, img: c._img } : { el: $('#shot'), img: shotImg };
+}
 function magnify(cx, cy) {
-  if (!shotImg.complete || !shotImg.naturalWidth) return;
-  const d = drawn(), p = pane.getBoundingClientRect();
+  const t = magT = magT || under(cx, cy);
+  if (!t.img.complete || !t.img.naturalWidth) return;
+  const d = drawn(t), p = pane.getBoundingClientRect();
   const px = R - (cx - d.x) * ZOOM, py = R - (cy - d.y) * ZOOM;
-  loupe.style.backgroundImage = 'url("' + shotImg.src + '"), ' + CHK;
+  loupe.style.backgroundImage = 'url("' + t.img.src + '"), ' + CHK;
   loupe.style.backgroundSize = (d.w * ZOOM) + 'px ' + (d.h * ZOOM) + 'px, 24px 24px';
   loupe.style.backgroundPosition = px + 'px ' + py + 'px, 0 0';
   const top = cy - p.y - R - LIFT;
@@ -843,7 +936,7 @@ function magnify(cx, cy) {
   mag = magged = true;
 }
 
-const unmagnify = () => { clearTimeout(hold); loupe.classList.remove('on'); mag = false; };
+const unmagnify = () => { clearTimeout(hold); loupe.classList.remove('on'); mag = false; magT = null; };
 
 pane.addEventListener('touchstart', e => {
   if (e.touches.length > 1) { live = false; unmagnify(); return; }  // a pinch
@@ -851,7 +944,7 @@ pane.addEventListener('touchstart', e => {
   magged = false;
   const x = sx, y = sy;
   hold = setTimeout(() => { live = false; slide(0); magnify(x, y); }, HOLD);
-  live = isYesNo(cur);                       // those questions have no yes
+  live = isYesNo(cur) || !!(cur && SWIPE[cur.kind]);   // the rest have no left or right
 }, { passive: true });
 
 pane.addEventListener('touchmove', e => {
@@ -871,8 +964,8 @@ pane.addEventListener('touchend', e => {
   live = false;
   const dx = e.changedTouches[0].clientX - sx;
   slide(0);
-  if (dx > THROW) ACT.yes();
-  else if (dx < -THROW) ACT.no();
+  const sw = SWIPE[cur.kind];
+  if (Math.abs(dx) > THROW) sw ? commit(sw[dx > 0 ? 1 : 0]) : dx > 0 ? ACT.yes() : ACT.no();
 }, { passive: true });
 pane.addEventListener('touchcancel', unmagnify, { passive: true });
 // the long press belongs to the loupe. Without this Android opens its image

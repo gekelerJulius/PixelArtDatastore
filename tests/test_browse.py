@@ -112,7 +112,7 @@ def test_every_tab_reaches_a_route_that_renders(db):
               "labels": browse.labels_view, "groups": browse.groups_view,
               "dupes": browse.dupes_view, "outliers": browse.outlier_view,
               "rejects": browse.rejects, "pairs": browse.pairs_view,
-              "cuts": browse.cuts_view, "ab": browse.ab_view, "style": browse.style_view}
+              "cuts": browse.cuts_view, "ab": browse.ab_view}
     for url, name in browse.VIEWS:
         u = urllib.parse.urlparse(url)
         part = u.path.strip("/")

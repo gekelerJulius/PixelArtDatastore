@@ -60,14 +60,6 @@ async function commit(kind) {
 async function tally() {
   const s = await (await fetch('/pairs/stats.json?draw=' + DRAW)).json();
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
-  if (DRAW === 'hand') {
-    // counts only: how the answers split is the measurement, and it is scored
-    // against labels this page never sees (probes/author_hand.py)
-    $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
-      + s.n + ' of ' + s.total + ' cards';
-    $('#goal').textContent = Object.entries(s.hand).map(e => e[0] + ' ' + e[1]).join(' · ');
-    return;
-  }
   $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
     + s.n.toLocaleString() + ' pairs judged';
   const cell = {};

@@ -47,7 +47,7 @@ META_FIRST = ["title", "description", "caption_normalized", "tags", "category",
 # canvases offline, and a layout that does the same would make the tool
 # unusable rather than plainer.
 STATIC = ("pico.min.css", "app.css",
-          "label.js", "pair.js", "cut.js", "dupe.js", "ab.js", "style.js")
+          "label.js", "pair.js", "cut.js", "dupe.js", "ab.js")
 
 
 def static(name):
@@ -85,10 +85,11 @@ def pagerbar(path, args, page, more):
 
 # Every view, in the order they are worked. `/label` carries its own queue
 # switch rather than a second tab, so this list is the whole app.
+# /pairs, /cuts and /ab have no tab: what is still owed of them is dealt as
+# /label cards, and their tables are linked from its "stats & help"
 VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
-         ("/pairs", "pairs"), ("/labels", "labels"), ("/groups", "sheets"),
-         ("/cuts", "cuts"), ("/ab", "a/b"), ("/style", "style"), ("/dupes", "dupes"), ("/outliers", "outliers"),
-         ("/rejects", "rejects"))
+         ("/labels", "labels"), ("/groups", "sheets"), ("/dupes", "dupes"),
+         ("/outliers", "outliers"), ("/rejects", "rejects"))
 
 
 def nav(here="", args=None):

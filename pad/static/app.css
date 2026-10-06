@@ -531,6 +531,7 @@ main.deckpage { padding-bottom: 16px; }
    image and the alpha checker, and label.js sets both because assigning one
    replaces the list. */
 .pane { grid-area: pane; position: relative; min-height: 0; min-width: 0;
+  container-type: size;
   /* pinch-zoom stays on as the fallback the browser gives for free; pan-y is
      what leaves the yes/no drag a horizontal gesture only. */
   touch-action: pan-y pinch-zoom; }
@@ -541,6 +542,33 @@ main.deckpage { padding-bottom: 16px; }
   background-position: center, 0 0;
   background-image: none, repeating-conic-gradient(var(--chk1) 0 25%, var(--chk2) 0 50%);
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* A comparison card: each image a `.cell` of its own, as large as the pane
+   allows. The pane's shape picks the arrangement, not the screen's (a
+   container query): two images side by side when the pane is wide, stacked
+   when it is tall, so a phone in portrait gets each at full width. A style
+   card puts its reference A across the top, B and C under it, and all three
+   in a row once the pane is wide enough to give each a square. */
+#shot.multi { display: grid; gap: 4px; background: none;
+  grid-auto-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); grid-auto-flow: column; }
+@container (max-aspect-ratio: 4/5) { #shot.multi { grid-auto-flow: row; } }
+#shot.multi.style { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr)); }
+#shot.multi.style > :first-child { grid-column: 1 / -1; outline: 2px solid var(--accent);
+  outline-offset: -2px; }
+@container (min-aspect-ratio: 9/5) {
+  #shot.multi.style { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 1fr; }
+  #shot.multi.style > :first-child { grid-column: auto; }
+}
+.cell { position: relative; min-width: 0; min-height: 0; border-radius: var(--r);
+  image-rendering: pixelated; background-repeat: no-repeat, repeat;
+  background-size: contain, 24px 24px; background-position: center, 0 0; }
+.cell[data-tag]::after { content: attr(data-tag); position: absolute; top: 4px; left: 4px;
+  padding: 0 7px; border-radius: 6px; font: 700 .95rem system-ui;
+  background: var(--panel); color: var(--fg); box-shadow: var(--shadow); }
+.side { display: grid; gap: 4px; min-width: 0; min-height: 0;
+  grid-template-rows: minmax(0, 1fr) clamp(36px, 18%, 72px); }
+.strip { display: grid; gap: 4px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+
 /* The loupe: background-image + `pixelated`, not a canvas. The magnified
    thing is the file the <img> already decoded, so the browser scales it for
    nothing, and a 24px sprite at 5x is the whole reason this exists. */
