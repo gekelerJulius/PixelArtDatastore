@@ -414,6 +414,38 @@ def card_png(id_, path, sub=""):
 CARD_B, B = "objb:card", "b"
 
 
+# every objb cut the owner graded right, kept past the next deal, which
+# rewrites `B`: the held yardstick's other answers (entry 127). Of the 73
+# held misses graded, 50 were right - 19 a different subject extent, 22 a
+# coarser level of the same tree - so one stored cut per card scored a
+# convention, not an error
+ALT = "alt"
+
+
+def keep_rights(db):
+    """Copy each `B` cut whose last answer since its deal is right into
+    `ALT` as `<id>-<hash>.png` - named by content, so it is idempotent and
+    two models' right cuts of one card both stay. Returns how many are kept."""
+    import hashlib
+    (_dir() / ALT).mkdir(exist_ok=True)
+    for i, in db.execute(
+            "SELECT f.image_id FROM image_facts f WHERE f.attr = ? AND (SELECT a.value FROM answers a"
+            " WHERE a.image_id = f.image_id AND a.task = 'f:objb' AND a.at >= f.at ORDER BY a.at DESC LIMIT 1) = 'right'",
+            (CARD_B,)).fetchall():
+        b = (_dir() / B / f"{i}.png").read_bytes()
+        out = _dir() / ALT / f"{i}-{hashlib.sha1(b).hexdigest()[:8]}.png"
+        if not out.exists():
+            out.write_bytes(b)
+    return len(list((_dir() / ALT).glob("*.png")))
+
+
+def refs(id_):
+    """A card's right cuts as label PNGs: its own (the fix when there is one)
+    first, then every kept objb right (`keep_rights`)."""
+    return [_fixed(id_) if _fixed(id_).exists() else _dir() / f"{id_}.png",
+            *sorted((_dir() / ALT).glob(f"{id_}-*.png"))]
+
+
 def _fixed(id_):
     """A card's hand-fixed label: `probes/objects_m2f.py --cards` trains on it
     in place of the dealt cut, and draws it 4x."""

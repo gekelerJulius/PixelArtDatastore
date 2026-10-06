@@ -501,6 +501,11 @@ HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
 FAIR_C = {i for i, d in db.execute(
     "SELECT image_id, pad_json(value)->>'deck' FROM image_facts WHERE attr = 'obj:card' AND image_id = ANY(?)",
     ([i for i, _ in HELD_C],)).fetchall() if d in ("train", "m2f")} if HELD_C else set()
+# the held cards' other right cuts (`objects.keep_rights`): a cut matching any
+# of them is right by the owner's answer. Gold alone still picks checkpoints -
+# the 50 kept so far are one model's cuts, and crediting them would favour it
+# until each challenger's misses are dealt too (--deal-held)
+N_ALT = objects.keep_rights(db) if HELD_C else 0
 LOSSY_C = {i for i, in db.execute("SELECT id FROM images WHERE id = ANY(?) AND was_lossy",
                                    ([i for i, _ in HELD_C],)).fetchall()} if HELD_C else set()
 
@@ -525,6 +530,12 @@ def text_of(i, lab):
     txt[0] = False
     box = hit[:, 1:].argmax(1) + 1
     return np.where(txt[lab], 0, lab), np.where(txt[lab], box[lab], 0)
+
+
+@functools.cache
+def held_refs(i):
+    """The held card's right cuts, its own first, text pieces left out."""
+    return [text_of(i, np.asarray(Image.open(f)).astype(np.int32))[0] for f in objects.refs(i)]
 
 
 @functools.cache
@@ -723,7 +734,7 @@ def val_cards(model):
     by it, reproduce - their text pieces left out, since text is not an
     object - and (text instances the cut colours as an object, all of them):
     entry 126's yardstick, a covered half counting as coloured."""
-    own = fl = tx = tn = fair = jn = sn = sf = 0
+    own = fl = tx = tn = fair = jn = sn = sf = alt = 0
     ph = pt = fh = ft = 0       # pieces found on multi-piece cards, all and fair
     per, per_thr = {}, {}
     for i, path in HELD_C:
@@ -736,6 +747,7 @@ def val_cards(model):
         inst = instances(p, ml, stored.shape)
         ok = objects.match(inst, stored)
         own, fair, jn = own + ok, fair + ok * (i in FAIR_C), jn + ok * fixed
+        alt += ok or any(objects.match(inst, r) for r in held_refs(i)[1:])
         per[i] = int(ok)
         h, t = objects.found(inst, stored)
         if t >= 2:
@@ -753,7 +765,7 @@ def val_cards(model):
         (OUT / "held_cards.json").write_text(json.dumps({"per": per, "fair": sorted(FAIR_C), "thr": per_thr}))
         print("held cards by keep threshold:", {t: f"{sum(v.values())}/{len(v)} (fair {sum(v.get(i, 0) for i in FAIR_C)})"
                                                 for t, v in per_thr.items()}, flush=True)
-    return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf), ph, pt, fh, ft
+    return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf), ph, pt, fh, ft, int(alt)
 
 
 def snap(lab, path):
@@ -1043,7 +1055,8 @@ def smi():
 # --- train -----------------------------------------------------------------------------
 
 def cards_str(c):
-    return (f"held cards m2f {c[0]}/{len(HELD_C)} (fair {c[4]}/{len(FAIR_C)}, joins {c[5]}/{N_JOIN}),"
+    return (f"held cards m2f {c[0]}/{len(HELD_C)} (any right cut {c[12]}, {N_ALT} kept;"
+            f" fair {c[4]}/{len(FAIR_C)}, joins {c[5]}/{N_JOIN}),"
             f" snap {c[6]} (fair {c[7]}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]},"
             f" pieces on multi-piece cards {c[8]}/{c[9]} (fair {c[10]}/{c[11]})")
 
@@ -1186,12 +1199,13 @@ def letterbox_cut(path, shape):
 
 
 def held_by(cut_fn):
-    """{card: right} on the held cards, scored as val_cards scores them."""
+    """{card: (matches its own cut, matches any right cut)} on the held cards."""
     per = {}
     for i, path in HELD_C:
-        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
-        stored, _ = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
-        per[i] = int(objects.match(cut_fn(path, stored.shape), stored))
+        own, *rest = held_refs(i)
+        c = cut_fn(path, own.shape)
+        ok = bool(objects.match(c, own))
+        per[i] = (int(ok), int(ok or any(objects.match(c, r) for r in rest)))
     return per
 
 
@@ -1282,16 +1296,17 @@ if DEAL_HELD:
     # the held rights this model's cut does not reproduce, dealt to
     # /label?q=objb: a right that the cut misses may be a second acceptable
     # cut rather than a wrong one, and `match` cannot tell them apart. A cut
-    # that reproduces the card is right by the owner's own answer and is not
-    # asked. Decoded at DECODE, the best of the --held decodes (960: 168/241)
+    # that reproduces any right cut (`held_refs`) is right by the owner's own
+    # answer and is not asked, so dealing every challenger's rest is what
+    # makes "any right cut" a fair comparison. Each deal rewrites `objects.B`,
+    # which is why the rights are kept (N_ALT, above) before it runs. Decoded
+    # at DECODE, the best of the --held decodes (960: 168/241)
     from pad import pg
     from pad.db import utcnow
     dealt, agree = [], 0
     for k, (i, path) in enumerate(HELD_C):
-        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
-        stored, _ = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
-        cut = whole_cut(path, stored.shape, DECODE)
-        if objects.match(cut, stored):
+        cut = whole_cut(path, held_refs(i)[0].shape, DECODE)
+        if any(objects.match(cut, r) for r in held_refs(i)):
             agree += 1
             continue
         dealt.append((i, objects._save(i, cut, "student", cut > 0, objects.B)
@@ -1317,8 +1332,9 @@ if HELD_ONLY:
                      (f"route {big} at 4+", routed), ("whole+tiles", tiled)):
         t = time.time()
         res[name] = held_by(fn)
-        print(f"held cards, {name}: {sum(res[name].values())}/{len(HELD_C)}"
-              f" (fair {sum(v for i, v in res[name].items() if i in FAIR_C)}/{len(FAIR_C)}), {time.time() - t:.0f}s", flush=True)
+        print(f"held cards, {name}: {sum(v for v, _ in res[name].values())}/{len(HELD_C)}"
+              f" (any right cut {sum(a for _, a in res[name].values())};"
+              f" fair {sum(v for i, (v, _) in res[name].items() if i in FAIR_C)}/{len(FAIR_C)}), {time.time() - t:.0f}s", flush=True)
     (OUT / "held_decodes.json").write_text(json.dumps({"per": res, "fair": sorted(FAIR_C)}))
     sys.exit()
 

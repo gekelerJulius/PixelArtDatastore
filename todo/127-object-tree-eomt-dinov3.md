@@ -391,3 +391,12 @@ model's score).
   compared. That deck costs minutes, at 0.7-2.7 s/card. It also removes the
   bias against crediting this model's 50, because every challenger gets the
   same chance.
+
+**Held cards score against every right cut (2026-10-06).** `objects.keep_rights`
+copies each objb cut graded right into `obj/alt/<id>-<hash>.png` before the next
+deal rewrites `obj/b/` (50 so far, all held), and `objects.refs` is a card's own
+cut plus those. The probe prints `any right cut N` beside the gold count; gold
+still picks checkpoints, because the 50 are one model's cuts. The comparison
+protocol between two models: `--load=<ckpt> --deal-held` for each (it now deals
+only cuts that match none of the right cuts), grade /label?q=objb, then compare
+`any right cut` paired. The per-piece count stays against the card's own cut.
