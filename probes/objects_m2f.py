@@ -1372,7 +1372,9 @@ if HELD_ONLY:
     # fix 1's yardstick: the 45 held cards past objects.LONG, 35 acceptable at the graded 960 squash
     long_c = [i for i, _ in HELD_C if len(objects.windows(held_refs(i)[0].shape)) > 1]
     res = {}
-    for name, fn in (("whole", whole_cut), ("letterbox", letterbox_cut),
+    # --pix already pads to the square, and letterbox_cut's own crop of the
+    # logits then left _crop a zero-height window to cut again
+    for name, fn in (("whole", whole_cut), *((("letterbox", letterbox_cut),) if not PIX else ()),
                      (f"{SIZE * 3 // 2}", lambda path, shape: whole_cut(path, shape, SIZE * 3 // 2)),
                      (f"{big}", lambda path, shape: whole_cut(path, shape, big)),
                      (f"route {big} at 4+", routed), ("whole+tiles", tiled),
