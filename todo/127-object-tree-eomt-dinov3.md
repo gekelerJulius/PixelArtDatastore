@@ -470,3 +470,47 @@ window decode, paired:
   holding two pieces, which a crop cannot part.
 - So it is not a decode to adopt for the corpus. The sheets-trained runs below
   decide whether the whole decode closes the val gap on its own.
+
+**Half the training composites as big sheets (S, 2026-10-06).** Same S recipe
+as the control (200 queries, 8000 steps, 640, AdamW, no pseudo), with
+`SHEET_P` 0.5: half of all composites are wide, tall or large sheets up to
+2,048 px. 0.41 s/step, GPU 85-97%, 4.7 GB. Paired against the control
+re-scored with the any-right-cut column (152 own, 180 any):
+
+| run | held own | held any | fair | text | pieces | composites |
+|---|---|---|---|---|---|---|
+| S control | 152 | 180 | - | - | - | - |
+| S + sheets (best, step 4493) | 160, **+8 [-0.7, +16.7]** | 187, +7 [-2.4, +16.4] | 70 | 41 | 358 | 310 |
+| S + sheets + tree (step 8000) | 155 | 184, +4 [-5.6, +13.6]; -3 [-12.0, +6.0] vs sheets | 66 | 41 | 360 | 324 |
+
+- The sheets run is the best held recipe so far. Its interval does not quite
+  clear 0, so confirm it on L only once the hard2 labels below are trained in.
+- The tree costs nothing measurable on held cards (-3, within +-9), and it
+  adds top level 110/200 with parent right 0.504. It is not yet worth a
+  recipe of its own.
+- On the val sheets the training helps the decode it was aimed at. With the
+  sheets checkpoint the window decode goes from 101 to 119 of 200,
+  +18 [+7.6, +28.4]. On the 40 real gutter sheets it is level,
+  -1 [-5.4, +3.4].
+
+The cell decode, re-run on the sheets checkpoint, paired against its own
+window decode:
+
+| decode | 200 val sheets | 40 graded gutter sheets |
+|---|---|---|
+| window | 119 | 29 |
+| cells at 640 | 164, +45 [+31.6, +58.4] | 29, +0 [-2.8, +2.8] |
+| cells at 320 | 150, +31 [+17.1, +44.9] | 30, +1 [-0.9, +2.9] |
+| cells at 192 | 148, +29 [+15.0, +43.0] | 27, -2 [-5.9, +1.9] |
+
+The verdict above stands. Sheet training closed about a third of the gap on
+generated sheets, and on real ones the cell decode remains a tie within
++-3 cards of 40.
+
+**Decks dealt, awaiting the owner.**
+- 800 hard2 cards at `/label?q=obj`. These were cut by L flat with the window
+  decode, seed 3, and ranked on long and multi-piece images.
+- The S control's 55 held misses at `/label?q=objb`.
+
+**Next**: `objects.keep_rights`, then S + sheets + the hard2 labels, compared
+with `held_cmp --any`.
