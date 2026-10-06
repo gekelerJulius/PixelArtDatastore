@@ -76,6 +76,7 @@ OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad
 OUT.mkdir(parents=True, exist_ok=True)
 dev = util.device()
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
+torch.set_float32_matmul_precision("high")   # TF32 for what autocast leaves in fp32 (the union loss)
 
 from transformers import Mask2FormerForUniversalSegmentation
 QK = ("model.transformer_module.queries_embedder.weight", "model.transformer_module.queries_features.weight")

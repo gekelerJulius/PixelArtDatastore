@@ -356,6 +356,17 @@ tail -f logs/pad-job-finetune-build.log
 Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
 is 5.5 minutes of text tower), so an interrupted one resumes.
 
+**Reduced precision is the default on the card; fp32 needs a reason.** The
+4070 is Ada (sm_89), and bf16 runs on its tensor cores. Train under
+`torch.autocast("cuda", torch.bfloat16)`. bf16 has fp32's exponent range, so
+it needs no `GradScaler`, which fp16 does. Load inference models in bf16 (or
+fp16 where a model ships in it), and call
+`torch.set_float32_matmul_precision("high")` so whatever autocast leaves in
+fp32 runs as TF32. A loss that refuses autocast (BCE) stays fp32 with a
+comment saying so. The older probes' fp16 + `GradScaler` predate this rule
+and are not a pattern to copy. FP8 also exists on Ada, but it is a library
+(torchao) and a measured trial, not a default.
+
 **A CPU bench does not need the card at all.** llama-swap's models are
 `taskset`ed to the 8 P-cores, so cores 8-19 are idle while the GPU is busy and
 `PAD_DEVICE=cpu` runs an embedder there: SigLIP2 measures 55.9 img/min on them,
