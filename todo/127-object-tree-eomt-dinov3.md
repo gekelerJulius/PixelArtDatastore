@@ -442,5 +442,31 @@ under an hour. Best checkpoints, held cards of 241:
 - **Window decode does not rescue long cards on that checkpoint**
   (`--held --long`, CPU): window 25/45 against whole 23, +2 [-2.8, +6.8];
   1792 whole +2 [-1.9, +5.9]; window at 1344 +0 [-5.5, +5.5].
-- Next (`scratchpad/small_iter2.sh`): the control's 200 queries, 8k, 640 and
-  AdamW with `--pix --overlap=1`, then `--pix` alone.
+- **Pixel-exact input is what costs text and pieces, not the overlap
+  penalty.** Same 200 queries, 8k, 640 and AdamW as the control:
+  pix + overlap 158 held (+5 [-4.8, +14.8]), 40 text, 307 pieces, 289
+  composites; pix alone 153 held (+0 [-9.6, +9.6]), 37 text, 354 pieces,
+  286 composites. Squash stays the base.
+
+**Per-cell sheet decode (`--cells=200`, S control, 2026-10-06).** Each cell
+cropped to its ink on the known backdrop and cut on its own, against the
+window decode, paired:
+
+| decode | 200 val sheets, all right | 40 graded gutter sheets | GPU time |
+|---|---|---|---|
+| window | 101 | 30 | 86 s |
+| cells at 640 | 156, +55 [+40.3, +69.7] | 29, -1 [-5.4, +3.4] | 139 s |
+| cells at 320 | 140, +39 [+23.6, +54.4] | 28, -2 [-6.8, +2.8] | 77 s |
+| cells at 192 | 140, +39 [+23.9, +54.1] | 25, -5 [-10.7, +0.7] | 57 s |
+| cells, ink as one object | 200 (by construction) | 29, -1 [-6.2, +4.2] | 29 s |
+
+- On the generated sheets the cell crop is a large win, but those sheets
+  are the window decode's worst case: a model never trained on a 180-sprite
+  sheet, and a grid given by the labels.
+- On real sheets it is level within +-5 cards of 40, which is the whole
+  population it applies to: `groups.detect_sheet` finds a grid on **41 of
+  1,848 graded rights (2%)**, and on 0 of 12 generated ones (3-12 drawings
+  fail its equal-ink test; gap 0 leaves no gutter). Real misses are cells
+  holding two pieces, which a crop cannot part.
+- So it is not a decode to adopt for the corpus. The sheets-trained runs below
+  decide whether the whole decode closes the val gap on its own.
