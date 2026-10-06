@@ -775,8 +775,9 @@ def val_cards(model):
         for k in np.unique(tl)[1:]:
             tx += (inst[tl == k] > 0).mean() >= 0.5
             tn += 1
-    if LOAD:   # per card, so two checkpoints are compared paired (McNemar): 101 cards alone carry a 4.4-card SD
-        (OUT / "held_cards.json").write_text(json.dumps({"per": per, "fair": sorted(FAIR_C), "thr": per_thr}))
+    # per card on every run, so two recipes are compared paired (probes/held_cmp.py): 101 cards alone carry a 4.4-card SD
+    (OUT / "held_cards.json").write_text(json.dumps({"per": per, "fair": sorted(FAIR_C), "thr": per_thr}))
+    if LOAD:
         print("held cards by keep threshold:", {t: f"{sum(v.values())}/{len(v)} (fair {sum(v.get(i, 0) for i in FAIR_C)})"
                                                 for t, v in per_thr.items()}, flush=True)
     return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf), ph, pt, fh, ft, int(alt)

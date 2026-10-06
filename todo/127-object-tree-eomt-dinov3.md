@@ -413,3 +413,14 @@ pieces) gets 4, subject IoU 0 -> 0.49; the 129-piece sheet 3209928 goes 104 -> 1
 pieces, subject 0.72 -> 0.90; 3118712 subject 0.25 -> 0.37; 551152 loses one of
 its 2 pieces at the seam. Yardstick on pix896 after its run (queued as
 `pad-job-after-pix896`): `long N/45 any` for window vs whole.
+
+**Recipes iterate on EoMT-S, L confirms a gap (owner's call, 2026-10-06).** L is
+3.3 s/step at pix896, so a recipe costs ~4 h. `--small` (660692f) trains the
+same model at ViT-S, assumed to rank recipes as L does; a recipe goes to L only
+once S shows a gap paired held can confirm. Every run now writes
+`held_cards.json`, and `probes/held_cmp.py A B` gives B's wins and losses on the
+same cards with a 95% interval in cards. Its resolution, on L's own runs: tree
+vs flat +1 [-7.1, +9.1] of 241; flat vs cards5 (Swin-T) +7 [-6.1, +20.1] -
+paired is about half the +-14 of two totals, and still blind to a 2-card recipe.
+First S pair (queued as `pad-job-small-gate`, after pix896's held): flat squash
+640 against pix896 overlap.
