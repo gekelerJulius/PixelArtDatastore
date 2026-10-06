@@ -14,7 +14,9 @@ from pad import db as d, bg, objects
 
 SMOKE = "--smoke" in sys.argv
 N_VAL = 8 if SMOKE else 500
-SIZE = 512
+# EoMT-DINOv3 is built for 640 (its 40x40 token grid is fixed by the config);
+# the composites are the same 500 scenes at either size, matched on the native grid
+SIZE = 640 if "--eomt" in sys.argv else 512
 CACHE = Path("scratchpad/bg_distill_20000")   # probes/bg_distill.py's teacher masks
 db = d.connect()
 

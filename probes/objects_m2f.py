@@ -23,6 +23,9 @@ a flat, checker or scene backdrop.
     ./gpu-job.sh obj-m2f .venv/bin/python probes/objects_m2f.py [steps]
     ./gpu-job.sh obj-m2f-real .venv/bin/python probes/objects_m2f.py 8000 --init=scratchpad/obj_m2f/step20000.pt
     PAD_DEVICE=cpu .venv/bin/python probes/objects_m2f.py --smoke     # every code path
+    .venv/bin/python probes/objects_m2f.py --load=scratchpad/obj_m2f_cards5/best.pt --pseudo=4000   # labels for --eomt
+    ./gpu-job.sh obj-eomt .venv/bin/python probes/objects_m2f.py 8000 --eomt --tree --queries=200
+    .venv/bin/python probes/objects_m2f.py --load=scratchpad/obj_eomt_tree/best.pt --eomt --fp8   # FP8 inference
     .venv/bin/python probes/objects_m2f.py --load=PATH                # decks only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deck         # the owner's deck only
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N       # N fresh cards cut by it, to /label?q=obj
@@ -38,8 +41,11 @@ the student's pieces parted by them (`split`); subject IoU of the instances'
 union on bg_distill's held-out real images; at the end, which of the obj
 deck's 100 student cards move (stored 78 right) and img/s beside nvidia-smi.
 """
-import functools, json, string, subprocess, sys, time
+import functools, json, os, string, subprocess, sys, time
 from pathlib import Path
+# EoMT-L's step peaks at ~11.7 GB of the card's 12: without expandable
+# segments the smoke's steps 2-4 all failed to allocate, on fragmentation
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
 sys.path.insert(0, ".")
@@ -54,13 +60,32 @@ from objects_bank import SMOKE, SIZE, VAL, HELD, REAL, T, N_REAL, real_paths, co
 
 LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)
 INIT = next((a[7:] for a in sys.argv if a.startswith("--init=")), None)
+# entry 127: EoMT-DINOv3-L in place of Swin-T. Five Swin-T fine-tunes sat at
+# 77-81/101 fair, and EoMT's encoder read "same object" best of seven frozen
+# ones (0.853 against Swin-T's 0.632, probes/backbones.py). It trains from
+# COCO on everything at once - composites, the real union loss and the cards -
+# since the three-stage Swin curriculum was there to rescue a small encoder
+EOMT = "--eomt" in sys.argv
+# with --eomt: a parent pointer per query and a third class, "part" (entry
+# 127 phase 2). Trees come from exact labels only: an item laid over a
+# bearer's edge, and a recolour family's colour sets
+TREE = "--tree" in sys.argv
+FP8 = "--fp8" in sys.argv       # torchao float8 training on the encoder's Linears (entry 129)
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 STEPS = 0 if LOAD else 4 if SMOKE else int(args[0]) if args else 40_000
+# --stop=N ends after N steps of a STEPS-long schedule: the FP8 arm is read
+# against the bf16 run's own step-N eval, so both saw the same learning rates
+STOP = int(next((a[7:] for a in sys.argv if a.startswith("--stop=")), STEPS))
 BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first step
-EVAL = 2 if SMOKE else 2_000 if INIT else 4_000
+# EoMT-L at 640 is 0.54 s and 9.8 GiB for a step of 2 with checkpointing
+# (probes/eomt_gate.py): every group goes through in chunks of 2
+CHUNK = 2 if EOMT else BATCH
+EVAL = 2 if SMOKE else 2_000 if INIT or EOMT else 4_000
 LR = 5e-5 if INIT else 1e-4
+LLRD = 0.8          # EoMT's layer-wise decay: block i of 24 trains at LR x 0.8^(23-i)
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
-REPO = "facebook/mask2former-swin-tiny-coco-instance"
+PARENT = 2.0        # the parent pointer's cross-entropy, at the class loss's weight
+REPO = "tue-mps/eomt-dinov3-coco-instance-large-640" if EOMT else "facebook/mask2former-swin-tiny-coco-instance"
 DECK = "--deck" in sys.argv
 CARDS = "--cards" in sys.argv
 MONTAGE = "--montage" in sys.argv
@@ -70,34 +95,81 @@ HARD = "--hard" in sys.argv     # with --deal: the cards the model is least sure
 # with --deal: the deck's tag. A new model's uniform deck gets its own, so its rate is its own
 DECK_TAG = next((a[7:] for a in sys.argv if a.startswith("--deck=")), "hard" if HARD else "m2f")
 DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # with --load: deal N cards cut by the model
+# with --load: cut N uniform unlabelled student images and keep the ones flips agree on, as labels (PSEUDO)
+# phase 1 proper: the encoder alone, without cards5's own cut as 40% of the
+# card samples (the tree+pseudo run sat at fair 70-75, below its teacher's 77)
+NOPSEUDO = "--no-pseudo" in sys.argv
+PSEUDO_N = int(next((a[9:] for a in sys.argv if a.startswith("--pseudo=")), 0))
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
-OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
+OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else \
+    Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}") if EOMT else \
+    Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
+# EoMT trains on every source from step 0
+CARDS, INIT = CARDS or (EOMT and not LOAD), INIT or (EOMT and not LOAD)
 dev = util.device()
 amp = dict(device_type=str(dev).split(":")[0], dtype=torch.bfloat16, enabled=str(dev).startswith("cuda"))
 torch.set_float32_matmul_precision("high")   # TF32 for what autocast leaves in fp32 (the union loss)
 
-from transformers import Mask2FormerForUniversalSegmentation
-QK = ("model.transformer_module.queries_embedder.weight", "model.transformer_module.queries_features.weight")
-SD = torch.load(LOAD or INIT, map_location="cpu") if LOAD or INIT else None
+from transformers import AutoModelForUniversalSegmentation
+QK = ("query.weight",) if EOMT else \
+    ("model.transformer_module.queries_embedder.weight", "model.transformer_module.queries_features.weight")
+# an --eomt run's INIT is set above only to switch the real images on: it starts from COCO
+SD = torch.load(LOAD or INIT, map_location="cpu") if LOAD or (INIT and not EOMT) else None
 # a scene with more objects than queries is not trained on, and cut it leaves
 # the rest dark: the COCO head's 100 were all 9 of the m2f deck's MISSED
 # (--queries=200). A loaded model keeps the count it was trained with
 QUERIES = len(SD[QK[0]]) if LOAD else int(next((a[10:] for a in sys.argv if a.startswith("--queries=")), 100))
 # text is the second class (entry 126). A one-class checkpoint gains its row
 # between object and no-object as a copy of the object row 4 logits down, so
-# at step 0 nothing is text and the object cut is the checkpoint's own
-LABELS = len(SD["class_predictor.bias"]) - 1 if LOAD else 2
+# at step 0 nothing is text and the object cut is the checkpoint's own.
+# "part" is the third, under --tree: a query that is a piece of another
+LABELS = len(SD["class_predictor.bias"]) - 1 if LOAD else 3 if TREE else 2
+TREE = TREE or LABELS == 3
 if SD is not None and len(SD["class_predictor.bias"]) - 1 < LABELS:
     w, b, e = SD["class_predictor.weight"], SD["class_predictor.bias"], SD["criterion.empty_weight"]
     SD["class_predictor.weight"] = torch.cat([w[:1], w[:1], w[1:]])
     SD["class_predictor.bias"] = torch.cat([b[:1], b[:1] - 4, b[1:]])
     SD["criterion.empty_weight"] = torch.cat([e[:1], e[:1], e[1:]])
-NAMES = ["object", "text"][:LABELS]
-m2f = Mask2FormerForUniversalSegmentation.from_pretrained(
+NAMES = ["object", "text", "part"][:LABELS]
+m2f = AutoModelForUniversalSegmentation.from_pretrained(
     REPO, num_labels=LABELS, id2label=dict(enumerate(NAMES)), label2id={n: k for k, n in enumerate(NAMES)},
     num_queries=QUERIES, ignore_mismatched_sizes=True).to(dev)
+if TREE:
+    class Parent(torch.nn.Module):
+        """p(parent = j) for each query over the other queries and a root slot:
+        a bilinear q_i A B^T q_j, the learned pair readout that read "same
+        object" at 0.853 on EoMT's frozen features (probes/backbones.py),
+        made a head. Registered on the model so it saves and trains with it."""
+        def __init__(self, d=m2f.config.hidden_size, k=256):
+            super().__init__()
+            self.a, self.b, self.root = torch.nn.Linear(d, k), torch.nn.Linear(d, k), torch.nn.Linear(d, 1)
+
+        def forward(self, q):
+            s = self.a(q) @ self.b(q).transpose(1, 2) / self.a.out_features ** 0.5
+            s = s.masked_fill(torch.eye(q.shape[1], dtype=torch.bool, device=q.device), float("-inf"))
+            return torch.cat([s, self.root(q)], -1).float()      # (B, Q, Q + 1): the last column is root
+    m2f.parent_head = Parent().to(dev)
+if EOMT:
+    # the checkpoint's attn_mask_probs is -1 in all four blocks: masked
+    # attention was annealed off in COCO training, so neither train nor eval
+    # masks (the forward skips it at <= 0 in eval, and disables every query's
+    # mask at < 1 in train). Left as loaded, the two read alike
+    assert (m2f.attn_mask_probs <= 0).all(), m2f.attn_mask_probs
+    if STEPS:
+        # its layers are GradientCheckpointingLayers but the class does not say
+        # so: without it a step of 2 at 640 does not fit beside the optimizer
+        type(m2f).supports_gradient_checkpointing = True
+        m2f.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    if amp["enabled"]:
+        # per block, so the state_dict keys stay the checkpoint's: 0.54 -> 0.48
+        # s/step, 24.8 -> 32.9 img/s at batch 8 (probes/eomt_gate.py). The one
+        # forward is seen with and without a mask, in train and eval and at
+        # batch 1, 2 and 16: the default 8 recompiles ran out in the gate
+        torch._dynamo.config.recompile_limit = 64
+        for layer in m2f.layers:
+            layer.compile()
 if SD is not None:
     for k in QK:
         # new queries start random at the trained ones' scale. Near-copies of
@@ -107,16 +179,195 @@ if SD is not None:
         if len(old) < QUERIES:
             SD[k] = torch.cat([old, old.std() * torch.randn(QUERIES - len(old), old.shape[1])])
     m2f.load_state_dict(SD)
+if FP8 and LOAD:
+    # entry 129: FP8 training was slower than bf16 at this shape (0.54 against
+    # 0.48 s/step compiled; batch 2's GEMMs are too small to pay for the
+    # casts), so FP8 is only tried where it measured faster - inference, +9%
+    from torchao.quantization import quantize_, Float8DynamicActivationFloat8WeightConfig, PerRow
+    # PerRow refuses fp32 weights, and the trainer's checkpoint is fp32 master weights
+    m2f.layers.to(torch.bfloat16)
+    quantize_(m2f, Float8DynamicActivationFloat8WeightConfig(granularity=PerRow()),
+              filter_fn=lambda mod, fqn: isinstance(mod, torch.nn.Linear) and fqn.startswith("layers."))
 base = bg.student()
+
+if TREE:
+    # the parent loss needs the final layer's matching. The criterion runs
+    # once per layer, the final one last, so the last indices stashed are it
+    _match = m2f.criterion.matcher.forward
+    def _stash(*a, **k):
+        m2f.indices = _match(*a, **k)
+        return m2f.indices
+    m2f.criterion.matcher.forward = _stash
+
+    def _labels(class_queries_logits, class_labels, indices):
+        """The class loss with an unmatched query free to be a part: the
+        labels name a handful of parts at most, so a query on an unlabelled
+        hand is not a mistake, and plain CE would call it one."""
+        c = m2f.criterion
+        lp = class_queries_logits.float().log_softmax(-1)
+        B, Q, _ = lp.shape
+        tgt = torch.full((B, Q), LABELS, dtype=torch.long, device=lp.device)
+        b, q = c._get_predictions_permutation_indices(indices)
+        tgt[b, q] = torch.cat([t[j] for t, (_, j) in zip(class_labels, indices)])
+        hit = lp.gather(-1, tgt[..., None])[..., 0]
+        free = torch.logsumexp(lp[..., [2, LABELS]], -1)
+        w = c.empty_weight[tgt]
+        nll = -torch.where(tgt == LABELS, free, hit) * w
+        return {"loss_cross_entropy": nll.sum() / w.sum()}
+    m2f.criterion.loss_labels = _labels
+
+
+def parent_loss(o, parents):
+    """Cross-entropy of each matched query's pointer against its target's
+    parent's query, or root. A target whose parent is -2 is unsupervised
+    below the top level and takes no loss."""
+    logit = m2f.parent_head(o.last_hidden_state[:, :QUERIES])
+    rows, cols = [], []
+    for b, ((qi, ti), par) in enumerate(zip(m2f.indices, parents)):
+        q_of = dict(zip(ti.tolist(), qi.tolist()))
+        for q, t in zip(qi.tolist(), ti.tolist()):
+            p = int(par[t])
+            if p == -1 or p in q_of:
+                rows.append((b, q))
+                cols.append(QUERIES if p == -1 else q_of[p])
+    if not rows:
+        return logit.sum() * 0
+    b, q = zip(*rows)
+    return F.cross_entropy(logit[list(b), list(q)], torch.tensor(cols, device=logit.device))
+
+
+def _big(lab):
+    return np.asarray(Image.fromarray(lab.astype(np.int32)).resize((SIZE, SIZE), Image.NEAREST))
 
 
 def masks(inst, txt=frozenset()):
     """((n, SIZE, SIZE) float instance masks at the input's size, NEAREST,
-    (n,) classes, 1 for the ids in `txt`), or None."""
-    big = np.asarray(Image.fromarray(inst.astype(np.int32)).resize((SIZE, SIZE), Image.NEAREST))
+    (n,) classes, 1 for the ids in `txt`, (n,) parents, all root), or None:
+    every flat label - a composite's sprites, a graded card's pieces - is the
+    top level, which is what the owner graded."""
+    big = _big(inst)
     ks = [k for k in np.unique(big) if k]
     return (torch.from_numpy(np.stack([big == k for k in ks]).astype(np.float32)),
-            torch.tensor([int(k in txt) for k in ks])) if ks else None
+            torch.tensor([int(k in txt) for k in ks]), torch.full((len(ks),), -1)) if ks else None
+
+
+# --- trees: an item laid over a bearer's edge -------------------------------------------------
+
+# SigLIP2 zero-shot over the sprite bank, ranked by margin and cut where the
+# contact sheet stops being items (probes/objects_attach.py, --item=880)
+_att = json.loads(Path("scratchpad/obj_attach.json").read_text()) if TREE else {}
+_spr = dict(objects_bank.SPR[0] + objects_bank.SPR[1])
+ATTACH = [[[(i, _spr[i]) for i in _att.get(g, []) if i in _spr and (i % 10 > 0) == (s == 0)]
+           for g in ("item", "bearer")] for s in (0, 1)]
+# a smoke's 400-sprite bank holds none of them: any sprite stands in, for the code paths
+ATTACH = [a if all(a) else [objects_bank.SPR[s]] * 2 for s, a in enumerate(ATTACH)]
+
+
+def unit(rng, split):
+    """(RGBA, labels 1 = bearer, 2 = item) of one top-level object with two
+    children: a hat, a held weapon or a shield laid across a figure's edge.
+    The owner's joins - a hat, hair or a held item parted from its bearer -
+    were ~48 of the m2f2 and hard decks' wrongs; here the same failure has an
+    exact label. The item's longer side is 0.25-0.7 of the bearer's by integer
+    scales, and it goes on top three times in four (a hand in front of a
+    sword's grip is the other quarter)."""
+    items, bearers = ATTACH[split]
+    while True:
+        b = objects_bank.sprite(bearers[rng.integers(len(bearers))][1])
+        t = objects_bank.sprite(items[rng.integers(len(items))][1])
+        if b is None or t is None or b[1].max() != 1 or min(b[0].shape[:2]) < 12:
+            continue
+        b, t = b[0], t[0][:, ::-1] if rng.random() < 0.5 else t[0]
+        r = max(t.shape[:2]) / max(b.shape[:2])
+        kb, kt = (int(np.ceil(r / 0.7)), 1) if r > 0.7 else (1, max(1, int(0.45 / r))) if r < 0.25 else (1, 1)
+        if max(kb, kt) > 4:
+            continue
+        b, t = (np.repeat(np.repeat(a, k, 0), k, 1) for a, k in ((b, kb), (t, kt)))
+        ob = b[..., 3] > 0
+        edge = ob & ~np.pad(ob, 1)[2:, 1:-1] | ob & ~np.pad(ob, 1)[:-2, 1:-1] \
+            | ob & ~np.pad(ob, 1)[1:-1, 2:] | ob & ~np.pad(ob, 1)[1:-1, :-2]
+        ey, ex = np.argwhere(edge)[rng.integers(edge.sum())]
+        h, w = t.shape[:2]
+        ty, tx = ey - h // 2 + int(rng.integers(-h // 4, h // 4 + 1)), ex - w // 2 + int(rng.integers(-w // 4, w // 4 + 1))
+        y0, x0 = min(0, ty), min(0, tx)
+        H, W = max(b.shape[0], ty + h) - y0, max(b.shape[1], tx + w) - x0
+        canvas, lab = np.zeros((H, W, 4), np.uint8), np.zeros((H, W), np.int32)
+        by, bx, ty, tx = -y0, -x0, ty - y0, tx - x0
+        ot = t[..., 3] > 0
+        inside = np.zeros((H, W), bool)
+        inside[by:by + b.shape[0], bx:bx + b.shape[1]] = ob
+        tm = np.zeros((H, W), bool)
+        tm[ty:ty + h, tx:tx + w] = ot
+        # it has to touch and has to stick out: wholly inside is a drawn detail, apart is two objects
+        if not (tm & inside).any() or (tm & ~inside).sum() < 0.3 * tm.sum():
+            continue
+        top = rng.random() < 0.75
+        for (y, x, a, m, k) in ((by, bx, b, ob, 1), (ty, tx, t, ot, 2))[::1 if top else -1]:
+            canvas[y:y + a.shape[0], x:x + a.shape[1]][m] = a[m]
+            lab[y:y + a.shape[0], x:x + a.shape[1]][m] = k
+        if (lab == 1).sum() >= 16 and (lab == 2).sum() >= 16:
+            return canvas, lab
+
+
+def tree_composite(rng, split, b=None):
+    """(RGB, flat fine labels, flat top-level labels) of 1-6 objects laid out
+    by `compose`, at least one of them a `unit`. `compose` draws the same
+    layout from the same rng, so it runs twice - once on the children's
+    labels and once on the units' - and the two label images line up."""
+    import copy
+    from objects_bank import BACK, scene
+    spr = objects_bank.SPR[split]
+    if b is None:
+        b = scene(BACK[split][rng.integers(len(BACK[split]))][1]) if rng.random() < 0.4 else None
+    n = int(rng.choice([1, 2, 2, 3, 4, 6]))
+    got, fine = [], []
+    while len(got) < n:
+        if not got or rng.random() < 0.5:
+            a, lab = unit(rng, split)
+        else:
+            s = objects_bank.sprite(spr[rng.integers(len(spr))][1])
+            if s is None or s[1].max() != 1:
+                continue
+            a, lab = s[0], (s[0][..., 3] > 0).astype(np.int32)
+        got.append(a)
+        fine.append(lab)
+    r2 = copy.deepcopy(rng)
+    im, fl = objects.compose(got, rng, b, parts=fine, panel=0.15)
+    _, cl = objects.compose(got, r2, b, parts=[(f > 0).astype(np.int32) for f in fine], panel=0.15)
+    return im, fl, cl
+
+
+def tree_masks(fl, cl):
+    """(masks, classes, parents) of a tree: every top-level object (class 0,
+    parent root) and, under one with two or more children, each child
+    (class 2, parent that object). A child goes to the object holding most
+    of its pixels."""
+    fb, cb = _big(fl), _big(cl)
+    obj = [k for k in np.unique(cb) if k]
+    up = {}
+    for f in np.unique(fb):
+        if f:
+            v = np.bincount(cb[fb == f], minlength=cb.max() + 1)
+            v[0] = 0
+            if v.any():
+                up.setdefault(int(v.argmax()), []).append(int(f))
+    ms, cs, ps = [cb == k for k in obj], [0] * len(obj), [-1] * len(obj)
+    for j, k in enumerate(obj):
+        if len(up.get(int(k), [])) >= 2:
+            for f in up[int(k)]:
+                ms.append(fb == f)
+                cs.append(2)
+                ps.append(j)
+    return torch.from_numpy(np.stack(ms).astype(np.float32)), torch.tensor(cs), torch.tensor(ps)
+
+
+TREE_P = 0.35       # the share of composites that are trees
+TREE_VAL = []
+if TREE:
+    _vr = np.random.default_rng(10**9 + 1)
+    for _ in range(8 if SMOKE else 200):
+        im, fl, cl = tree_composite(_vr, 1)
+        TREE_VAL.append((im, fl, cl))
 
 
 def backdrop(rng):
@@ -152,14 +403,20 @@ def batch(step):
     rng = np.random.default_rng(step)
     xs, ms = [], []
     while len(xs) < (BATCH // 2 if CARDS else BATCH):
-        x, inst = composite(rng, 0, backdrop(rng) if INIT and rng.random() < 1 / 3 else None)
-        m = masks(inst)
+        b = backdrop(rng) if INIT and rng.random() < 1 / 3 else None
+        if TREE and rng.random() < TREE_P:
+            im, fl, cl = tree_composite(rng, 0, b)
+            x, m = bg.model_x(im, SIZE), tree_masks(fl, cl)
+        else:
+            x, inst = composite(rng, 0, b)
+            m = masks(inst)
         if m is not None and len(m[0]) <= QUERIES:
             xs.append(x)
             ms.append(m)
     if not INIT:
-        return torch.stack(xs), ms, None, None
-    ks = rng.integers(N_REAL, size=BATCH)
+        return torch.stack(xs), ms, None, None, None, None
+    # EoMT's step is four chunks of 2; real images get one of them
+    ks = rng.integers(N_REAL, size=CHUNK if EOMT else BATCH)
     rx = torch.stack([bg.model_x(real_paths[int(REAL[k])], SIZE) for k in ks])
     rt = torch.from_numpy(np.stack([T[k] for k in ks]).astype(np.float32) / 255)[:, None]
     if not CARDS:
@@ -202,6 +459,15 @@ RIGHT += [(i, p) for i, p, a, at in db.execute(
     " WHERE i.id = ANY(?) ORDER BY 1", (list(_fix),)).fetchall()
     if a != "right" and (at is None or at < _fix[i])] if CARDS or LOAD else []
 TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
+# cards5's cut on uniform unlabelled student images where three flips and
+# turns agree with it - the inverse of --hard (`--pseudo=N`). Only the top
+# level, and 0.4 of the plain crops (~11% of card samples): its uniform rate
+# was 337/400, so agreement has to filter, and a pseudo label must not outvote
+# an owner's
+PSEUDO_DIR = Path("scratchpad/obj_pseudo")
+PSEUDO_P = 0.4
+PSEUDO = [tuple(r) for r in json.loads((PSEUDO_DIR / "rows.json").read_text())][:8 if SMOKE else None] \
+    if EOMT and STEPS and not NOPSEUDO and (PSEUDO_DIR / "rows.json").exists() else []
 # OCR boxes on the graded cards in label pixels (`probes/objects_text.py`):
 # where the cards' lettering is, which the cut coloured as objects
 _tf = objects._dir() / "text.json"
@@ -222,6 +488,8 @@ HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
 FAIR_C = {i for i, d in db.execute(
     "SELECT image_id, pad_json(value)->>'deck' FROM image_facts WHERE attr = 'obj:card' AND image_id = ANY(?)",
     ([i for i, _ in HELD_C],)).fetchall() if d in ("train", "m2f")} if HELD_C else set()
+LOSSY_C = {i for i, in db.execute("SELECT id FROM images WHERE id = ANY(?) AND was_lossy",
+                                   ([i for i, _ in HELD_C],)).fetchall()} if HELD_C else set()
 
 
 def text_of(i, lab):
@@ -255,7 +523,8 @@ def card(i, path):
     from pad import features
     a = bg.open_rgba(path)
     f = FIXED / f"{i}.png"
-    lab, tl = text_of(i, np.asarray(Image.open(f if f.exists() else objects._dir() / f"{i}.png")).astype(np.int32))
+    f = f if f.exists() else PSEUDO_DIR / f"{i}.png" if (PSEUDO_DIR / f"{i}.png").exists() else objects._dir() / f"{i}.png"
+    lab, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
     k = features.pixel_scale(a)
     return a[::k, ::k], lab[::k, ::k], tl[::k, ::k]
 
@@ -273,7 +542,8 @@ def card_sample(rng):
         if r < 0.1:
             im, inst = closeup(rng)
         elif r < 0.38:
-            a, lab, tl = card(*TRAIN_C[rng.integers(len(TRAIN_C))])
+            rows = PSEUDO if PSEUDO and rng.random() < PSEUDO_P else TRAIN_C
+            a, lab, tl = card(*rows[rng.integers(len(rows))])
             H, W = lab.shape
             h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
@@ -440,28 +710,105 @@ def val_cards(model):
     by it, reproduce - their text pieces left out, since text is not an
     object - and (text instances the cut colours as an object, all of them):
     entry 126's yardstick, a covered half counting as coloured."""
-    own = fl = tx = tn = fair = 0
+    own = fl = tx = tn = fair = jn = sn = sf = 0
+    per, per_thr = {}, {}
     for i, path in HELD_C:
-        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
+        fixed = objects._fixed(i).exists()
+        f = objects._fixed(i) if fixed else objects._dir() / f"{i}.png"
         stored, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
         x = bg.model_x(path, SIZE)[None]
         (p, ml), = predict(model, x)
         fg, = student_fg(x, [stored.shape])
         inst = instances(p, ml, stored.shape)
         ok = objects.match(inst, stored)
-        own, fair = own + ok, fair + ok * (i in FAIR_C)
+        own, fair, jn = own + ok, fair + ok * (i in FAIR_C), jn + ok * fixed
+        per[i] = int(ok)
+        if LOAD:   # the keep threshold was set on Swin; EoMT's class head is calibrated by its own loss weights
+            for thr in (0.3, 0.7):
+                per_thr.setdefault(thr, {})[i] = int(objects.match(instances(p, ml, stored.shape, thr), stored))
         fl += objects.match(fill(fg, p, ml), stored)
+        s = objects.match(snap(inst, path), stored) if i not in LOSSY_C else ok
+        sn, sf = sn + s, sf + s * (i in FAIR_C)
         for k in np.unique(tl)[1:]:
             tx += (inst[tl == k] > 0).mean() >= 0.5
             tn += 1
-    return own, fl, int(tx), tn, int(fair)
+    if LOAD:   # per card, so two checkpoints are compared paired (McNemar): 101 cards alone carry a 4.4-card SD
+        (OUT / "held_cards.json").write_text(json.dumps({"per": per, "fair": sorted(FAIR_C), "thr": per_thr}))
+        print("held cards by keep threshold:", {t: f"{sum(v.values())}/{len(v)} (fair {sum(v.get(i, 0) for i in FAIR_C)})"
+                                                for t, v in per_thr.items()}, flush=True)
+    return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf)
+
+
+def snap(lab, path):
+    """`lab` with each 4-connected region of one exact colour given its
+    majority label: pixel art's edges are colour edges, and the cut's come
+    up from 160 px by bilinear. Lossless files only - JPEG noise makes every
+    pixel its own region."""
+    from skimage.measure import label
+    a = np.asarray(Image.open(path).convert("RGBA")).astype(np.int64)
+    if a.shape[:2] != lab.shape:
+        return lab
+    c = ((a[..., 0] << 24) | (a[..., 1] << 16) | (a[..., 2] << 8) | a[..., 3])
+    reg = label(c + 1, background=0, connectivity=1)
+    n, k = reg.max() + 1, lab.max() + 1
+    vote = np.bincount((reg * k + lab).ravel(), minlength=n * k).reshape(n, k)
+    return vote.argmax(1)[reg].astype(lab.dtype)
+
+
+def val_tree(model):
+    """On TREE_VAL's held-out trees: (top-level cuts right, parent pointers
+    right of the nodes some query found, of the children alone, nodes found).
+    Nodes and kept queries (class not no-object) are paired one-to-one by
+    IoU (linear_sum_assignment, as training's matcher pairs them), and a
+    node is found when its pair's IoU is at least 0.5; a child's pointer is
+    right when it names its parent's query, an object's when it names root.
+    Pointers choose among kept queries and root, as a decode would. A
+    best-IoU argmax per node read 0.55-0.62 against a train CE of 0.1-0.2: a
+    unit whose bearer fills most of it gave bearer and unit the same query,
+    and a pointer to itself is impossible (the head's diagonal is -inf)."""
+    top = right = n = cr = cn = found = total = 0
+    for im, fl, cl in TREE_VAL:
+        x = bg.model_x(im, SIZE)[None].to(dev)
+        with torch.no_grad(), torch.autocast(**amp):
+            o = model(pixel_values=x)
+            pl = model.parent_head(o.last_hidden_state[:, :QUERIES])[0].float().cpu()
+        sm = o.class_queries_logits.float().softmax(-1)[0]
+        kept = (sm.argmax(-1) != LABELS).cpu()
+        pl[:, :QUERIES][:, ~kept] = float("-inf")
+        ptr = pl.argmax(-1)
+        top += objects.match(instances(sm[:, 0], o.masks_queries_logits[0].float(), cl.shape), cl)
+        ms, cs, ps = tree_masks(fl, cl)
+        pm = F.interpolate(o.masks_queries_logits.float(), size=(SIZE, SIZE), mode="bilinear")[0].cpu() > 0
+        inter = torch.einsum("qhw,thw->qt", pm.float(), ms)
+        iou = inter / (pm.sum((1, 2))[:, None] + ms.sum((1, 2))[None] - inter).clamp(min=1)
+        iou[~kept] = -1
+        from scipy.optimize import linear_sum_assignment
+        qi, ti = linear_sum_assignment(-iou.numpy())
+        q = torch.full((len(ms),), -1, dtype=torch.long)
+        best = torch.full((len(ms),), -1.0)
+        q[ti], best[ti] = torch.as_tensor(qi), iou[qi, ti]
+        total += len(ms)
+        for t in range(len(ms)):
+            if best[t] < 0.5:
+                continue
+            found += 1
+            want = QUERIES if ps[t] < 0 else int(q[ps[t]]) if best[ps[t]] >= 0.5 else None
+            if want is None:
+                continue
+            ok = int(ptr[q[t]]) == want
+            right, n = right + ok, n + 1
+            if ps[t] >= 0:
+                cr, cn = cr + ok, cn + 1
+    return top, right / max(n, 1), cr / max(cn, 1), found / max(total, 1)
 
 
 def union_loss(o, t):
     """BCE + dice of the instances' union against the real mask: no query may
     claim backdrop, and together they must cover the subject."""
     # anything but no-object: ToonOut's subject takes lettering in with the art
-    p = 1 - o.class_queries_logits.float().softmax(-1)[..., -1]
+    # - and not a part, which lies inside an object and need not cover anything
+    sm = o.class_queries_logits.float().softmax(-1)
+    p = sm[..., 0] + sm[..., 1]
     m = o.masks_queries_logits.float().sigmoid()
     u = 1 - torch.exp(torch.log1p(-(p[..., None, None] * m).clamp(max=1 - 1e-6)).sum(1))
     t = F.interpolate(t, size=u.shape[-2:], mode="area")[:, 0]
@@ -588,6 +935,8 @@ def zoom(model, path, stored, share=SHARE, least=64):
 
 
 def student_fg(xs, shapes):
+    if SIZE != 512:     # the student was trained at 512; model_x's resize is bilinear too
+        xs = F.interpolate(xs, size=(512, 512), mode="bilinear", antialias=True)
     with torch.no_grad(), torch.autocast(**amp):
         pr = base(xs.to(dev))[-1].float().sigmoid()
     return [F.interpolate(p[None], size=s, mode="area")[0, 0].cpu().numpy() >= 0.5 for p, s in zip(pr, shapes)]
@@ -595,8 +944,9 @@ def student_fg(xs, shapes):
 
 def val_composites(model, thrs=(0.5,)):
     hit = {}
-    for k in range(0, len(VAL), 16):
-        chunk = VAL[k:k + 16]
+    # EoMT-L keeps its optimizer state on the card through an eval: 8 at a time
+    for k in range(0, len(VAL), 8 if EOMT else 16):
+        chunk = VAL[k:k + (8 if EOMT else 16)]
         xs = torch.stack([x for x, _ in chunk])
         shapes = [i.shape for _, i in chunk]
         for (p, ml), fg, (_, inst) in zip(predict(model, xs), student_fg(xs, shapes), chunk):
@@ -614,7 +964,8 @@ def val_real(model):
     ious = []
     for k in HELD:
         (p, ml), = predict(model, bg.model_x(real_paths[int(REAL[k])], SIZE)[None])
-        t, q = T[k] >= 128, instances(p, ml, (SIZE, SIZE)) > 0
+        t = T[k] >= 128
+        q = instances(p, ml, t.shape) > 0
         ious.append((t & q).sum() / (t | q).sum() if (t | q).any() else 1.0)
     return float(np.median(ious)), float(np.mean(np.array(ious) >= 0.9))
 
@@ -630,43 +981,79 @@ def smi():
 
 # --- train -----------------------------------------------------------------------------
 
+def cards_str(c):
+    return (f"held cards m2f {c[0]}/{len(HELD_C)} (fair {c[4]}/{len(FAIR_C)}, joins {c[5]}/{N_JOIN}),"
+            f" snap {c[6]} (fair {c[7]}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}")
+
+
+def tree_str(t):
+    return (f"tree: top level {t[0]}/{len(TREE_VAL)}, parent right {t[1]:.3f} (children {t[2]:.3f}),"
+            f" nodes found {t[3]:.3f}")
+
+
+# held cards with a hand fix: the joins' yardstick - joined pieces as one top-level object
+N_JOIN = sum(objects._fixed(i).exists() for i, _ in HELD_C)
+
 if STEPS:
-    bb = [p for n, p in m2f.named_parameters() if ".encoder." in n and "pixel_level_module" in n]
-    ids = {id(p) for p in bb}
-    rest = [p for p in m2f.parameters() if id(p) not in ids]
-    # the backbone at a tenth of the rate, as Mask2Former's own recipe trains it
-    opt = torch.optim.AdamW([{"params": bb, "lr": LR / 10}, {"params": rest, "lr": LR}], weight_decay=0.05)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, [LR / 10, LR], total_steps=STEPS, pct_start=0.03)
+    if EOMT:
+        # EoMT's layer-wise decay: block i of 24 at LR x 0.8^(23-i), the patch
+        # embedding below the first block, everything that reads queries at LR
+        def lr_of(n):
+            if n.startswith("layers."):
+                return LR * LLRD ** (23 - int(n.split(".")[1]))
+            return LR * LLRD ** 24 if n.startswith("embeddings.") else LR
+        groups = {}
+        for n, p in m2f.named_parameters():
+            groups.setdefault(lr_of(n), []).append(p)
+        groups = [{"params": v, "lr": k} for k, v in sorted(groups.items())]
+    else:
+        bb = [p for n, p in m2f.named_parameters() if ".encoder." in n and "pixel_level_module" in n]
+        ids = {id(p) for p in bb}
+        # the backbone at a tenth of the rate, as Mask2Former's own recipe trains it
+        groups = [{"params": bb, "lr": LR / 10}, {"params": [p for p in m2f.parameters() if id(p) not in ids], "lr": LR}]
+    opt = torch.optim.AdamW(groups, weight_decay=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, [g["lr"] for g in groups], total_steps=STEPS, pct_start=0.03)
     rng = np.random.default_rng(0)
-    t0, tot, utot, ctot, best, oom = time.time(), 0.0, 0.0, 0.0, -1, 0
-    print(f"{len(bb)} backbone tensors at lr {LR / 10}, {len(rest)} at {LR}", flush=True)
-    for step, (x, ms, rx, rt, cx, cms) in enumerate(util.tmap(batch, range(STEPS), workers=1 if SMOKE else 10), 1):
+    t0, tot, utot, ctot, ptot, best, oom = time.time(), 0.0, 0.0, 0.0, 0.0, -1, 0
+    print(f"{len(groups)} lr groups, {min(g['lr'] for g in groups):.2e} to {LR}", flush=True)
+
+    def seg(x, ms, share):
+        """Mask2Former's loss (+ the parent pointer's) on one chunk, backward
+        at `share` of the step, so chunks of 2 add up to the batch's mean."""
+        with torch.autocast(**amp):
+            o = m2f(pixel_values=x, mask_labels=[m for m, _, _ in ms], class_labels=[c for _, c, _ in ms])
+        pl = parent_loss(o, [p for _, _, p in ms]) if TREE else torch.zeros((), device=dev)
+        (share * (o.loss + PARENT * pl)).backward()
+        return o.loss.item() * share, pl.item() * share
+
+    for step, (x, ms, rx, rt, cx, cms) in enumerate(util.tmap(batch, range(STOP), workers=1 if SMOKE else 10), 1):
         m2f.train()
         # flips and right-angle turns only: pixel art augments inside the medium
         k, fl = int(rng.integers(4)), rng.random() < 0.5
         aug = lambda t: (t.flip(-1) if fl else t).rot90(k, (-2, -1))
-        x, ms = aug(x).to(dev), [(aug(m).to(dev), c.to(dev)) for m, c in ms]
+        ms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in ms]
         opt.zero_grad()
         try:
-            with torch.autocast(**amp):
-                loss = m2f(pixel_values=x, mask_labels=[m for m, _ in ms], class_labels=[c for _, c in ms]).loss
-            loss.backward()
+            # each group, and each chunk of one, its own backward, so no two graphs share the card
+            for j in range(0, len(x), CHUNK):
+                a, b = seg(aug(x[j:j + CHUNK]).to(dev), ms[j:j + CHUNK], min(CHUNK, len(x) - j) / len(x))
+                tot, ptot = tot + a, ptot + b
             if rx is not None:
-                # its own backward, so the two halves' graphs never share the card
                 with torch.autocast(**amp):
                     o = m2f(pixel_values=aug(rx).to(dev))
                 ul = union_loss(o, aug(rt).to(dev))      # in fp32: BCE refuses autocast
                 (UNION * ul).backward()
                 utot += ul.item()
             if cx is not None:
-                with torch.autocast(**amp):
-                    cl = m2f(pixel_values=aug(cx).to(dev), mask_labels=[aug(m).to(dev) for m, _ in cms],
-                             class_labels=[c.to(dev) for _, c in cms]).loss
-                cl.backward()
-                ctot += cl.item()
+                cms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in cms]
+                for j in range(0, len(cx), CHUNK):
+                    a, b = seg(aug(cx[j:j + CHUNK]).to(dev), cms[j:j + CHUNK], min(CHUNK, len(cx) - j) / len(cx))
+                    ctot, ptot = ctot + a, ptot + b
         except torch.OutOfMemoryError:
             # a batch of crowded sheets: skipped and counted, not hours of run lost
             oom += 1
+            print(f"  step {step}: out of memory, {len(cms or [])} card samples of up to"
+                  f" {max((len(c) for _, c, _ in cms or []), default=0)} pieces", flush=True)
             del x, ms
             opt.zero_grad()
             torch.cuda.empty_cache()
@@ -674,19 +1061,18 @@ if STEPS:
         torch.nn.utils.clip_grad_norm_(m2f.parameters(), 1.0)
         opt.step()
         sched.step()
-        tot += loss.item()
         if step % 100 == 0 or SMOKE:
-            print(f"step {step}/{STEPS}: loss {tot / (1 if SMOKE else 100):.3f}, "
-                  f"union {utot / (1 if SMOKE else 100):.3f}, cards {ctot / (1 if SMOKE else 100):.3f}, "
-                  f"{(time.time() - t0) / step:.2f}s/step, GPU {smi()}, {oom} batches skipped", flush=True)
-            tot = utot = ctot = 0.0
-        if step % EVAL == 0 or step == STEPS:
+            d = 1 if SMOKE else 100
+            print(f"step {step}/{STEPS}: loss {tot / d:.3f}, union {utot / d:.3f}, cards {ctot / d:.3f}, "
+                  f"parent {ptot / d:.3f}, {(time.time() - t0) / step:.2f}s/step, GPU {smi()}, "
+                  f"{oom} batches skipped", flush=True)
+            tot = utot = ctot = ptot = 0.0
+        if step % EVAL == 0 or step == STOP:
             m2f.eval()
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
-            print(f"  step {step}:", v, "| real:", real_str(r),
-                  f"| held cards m2f {c[0]}/{len(HELD_C)} (fair {c[4]}/{len(FAIR_C)}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}"
-                  if c else "", flush=True)
+            print(f"  step {step}:", v, "| real:", real_str(r), "|", cards_str(c) if c else "",
+                  "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
             torch.save(m2f.state_dict(), OUT / f"step{step}.pt")
             # the fine-tune is for the real outline; the composites only must not fall
             # with cards, the held rights decide and the real outline breaks ties
@@ -697,12 +1083,11 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-if not (DECK or DEAL or MONTAGE or TILES):
-    print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)), flush=True)
-if HELD_C and not (DEAL or MONTAGE or TILES):
-    c = val_cards(m2f)
-    print(f"held training-deck rights: m2f {c[0]}/{len(HELD_C)}, fill {c[1]}/{len(HELD_C)},"
-          f" text as object {c[2]}/{c[3]}, fair m2f {c[4]}/{len(FAIR_C)}", flush=True)
+if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N):
+    print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
+          "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
+if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N):
+    print("final", cards_str(val_cards(m2f)), flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
 
@@ -849,7 +1234,7 @@ if TILES:
 
 # --- a deck of the model's own cuts -------------------------------------------------------
 
-if DEAL:
+if DEAL or PSEUDO_N:
     # fresh uniform student images, cut by the model: graded, the right share
     # is m2f's rate measured rather than read by eye off the moved deck cards,
     # and its rights are training labels, including the ones islands got wrong
@@ -878,6 +1263,38 @@ if DEAL:
         got = predict(m2f, torch.cat([x, x.flip(-1), x.rot90(1, (-2, -1)), x.rot90(-1, (-2, -1))]))
         labs = [instances(p, f(ml), shape) for (p, ml), f in zip(got, back)]
         return sum(not objects.match(l, labs[0]) for l in labs[1:])
+    if PSEUDO_N:
+        # the deal's sampling under seeds no deck used (decks are 1 and 2), so
+        # a pseudo label is never a card some later deal grades. Montages and
+        # dense sheets are left out: their cut is a patchwork of decodes
+        PSEUDO_DIR.mkdir(exist_ok=True)
+        rows, kept, seed = [], [], 101
+        while len(rows) < PSEUDO_N and seed < 110:
+            rows += db.execute(
+                "SELECT i.id, i.clean_path FROM image_facts f JOIN images i ON i.id = f.image_id"
+                " LEFT JOIN image_side s ON s.image_id = i.id"
+                " WHERE f.attr = ? AND f.source = 'student' AND i.state = 'live' AND i.clean_path IS NOT NULL"
+                " AND NOT coalesce(jsonb_exists(s.meta->'grid', 'cells'), false)"
+                " AND hashint4(i.id::int # ?) % 1000 = 0 AND NOT EXISTS (SELECT 1 FROM image_facts c"
+                "   WHERE c.image_id = i.id AND c.attr = ?) AND EXISTS (SELECT 1 FROM image_facts m"
+                "   WHERE m.image_id = i.id AND m.attr = 'medium:pixel' AND m.conf >= 0.5)",
+                (bg.SUBJECT, seed, objects.CARD)).fetchall()
+            seed += 1
+        for k, (i, path) in enumerate(rows[:PSEUDO_N]):
+            try:
+                if unsure(path):
+                    continue
+                lab = cut(path)
+            except Exception:
+                continue
+            if 0 < lab.max() < DENSE:
+                Image.fromarray(lab.astype(np.uint16)).save(PSEUDO_DIR / f"{i}.png")
+                kept.append((i, path))
+            if k % 200 == 199:
+                print(f"  pseudo: {k + 1}/{PSEUDO_N} cut, {len(kept)} kept", flush=True)
+        (PSEUDO_DIR / "rows.json").write_text(json.dumps(kept))
+        print(f"pseudo labels: {len(kept)} of {min(PSEUDO_N, len(rows))} agree under three flips and turns", flush=True)
+        sys.exit()
     # --hard: a deck of unsure cuts, tagged apart so the uniform rate stays clean
     print(objects.deal(db, DEAL, seed=2 if HARD else 1, sources=("student",), deck=DECK_TAG, cutter=m2f_cut,
                        rank=unsure if HARD else None),

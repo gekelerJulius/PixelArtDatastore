@@ -144,3 +144,78 @@ their neighbours. This is entry 119's probe, and it gates this phase.
 | parent accuracy | held-out synthetic trees (exact) | ≥ 0.80 |
 | joins inside one top-level object | held-out fifth of the 249 | ≥ 0.80, `util.ci` |
 | parts on real images | a 200-card parts deck (entry 119's grade) | after phase 2 |
+
+### Measured
+
+**Phase 0 (2026-10-06, `probes/eomt_gate.py`).** Inference 32.9 img/s at
+batch 8 compiled, so the 2.6M student images are about a day. A training step
+at batch 2 with checkpointing is 0.48 s at 9.5 GiB. The checkpoint's
+`attn_mask_probs` is all -1, so it never masks in training or inference, and
+the trainer asserts that.
+
+**Tree + pseudo run (8k steps, 2026-10-06).** Setup: `objects_m2f.py 8000
+--eomt --tree --queries=200`, with LLRD 0.8, cards5's recipe, 35% of
+composites as trees with attachment units (`probes/objects_attach.py`), and
+2,782 three-flip-agreed pseudo-labels at 40% of card samples. It ran at 1.75
+s/step with the GPU at 91-100% and 11.8 GB, and 2.5% of batches were skipped
+on OOM by dense card chunks.
+
+| step | fair held | joins | text as object | tree top level | parent right* |
+|---|---|---|---|---|---|
+| 2000 | **75**/101 | 12/16 | 33/87 | 109/200 | 0.548 |
+| 4000 | 70 | 11/16 | 28/87 | 101/200 | 0.553 |
+| 6000 (best) | 72 | 10/16 | 42/87 | 115/200 | 0.569 |
+| 8000 | 71 | 10/16 | 40/87 | 126/200 | 0.618 |
+
+\* The parent column was read through a many-to-one best-IoU pairing, and the
+train CE was 0.1-0.2. A bearer that fills most of its unit gives the bearer
+and the unit one query, and a self-pointer is impossible, so the metric is
+now one-to-one (`linear_sum_assignment`). Re-scored that way the best
+checkpoint reads **0.572** (children 0.557, nodes found 0.975,
+`logs/eomt-eval-bf16b.log`), so the pairing was not the gap. The pointer head
+itself misses the 0.80 bar while the nodes are found. The next arm is to read
+the parent off the masks (the smallest kept mask that contains a node), which
+needs no head and is a yardstick for whether the head adds anything.
+
+The best checkpoint scores 31 img/s at batch 16 on the trainer's decode,
+with the GPU at 99%.
+
+**Verdict on top-level fair held: 71-75 against cards5's 77, so not above
+it.** This run mixed the encoder, the tree and the pseudo-labels. The
+pseudo-labels are cards5's own cut, and their teacher's errors are 40% of
+the card samples. So phase 1 proper, the flat arm with no pseudo-labels
+(`--no-pseudo`, `logs/eomt-flat.log`), runs next.
+
+**Phase 1, flat, no pseudo-labels (8k steps, 2026-10-06).** Setup:
+`objects_m2f.py 8000 --eomt --queries=200 --no-pseudo`. It ran at 1.72
+s/step with the GPU at 85-100% and 11.7 GB, and 173 batches (2.2%) were
+skipped on OOM.
+
+| step | fair held | all held | joins | text as object | real union IoU |
+|---|---|---|---|---|---|
+| 2000 | 72/101 | 157/241 | 12/16 | 27/87 | 0.904 |
+| 4000 (kept) | 74 | 163 | 12/16 | 27/87 | 0.911 |
+| 6000 | **76** | 159 | 10/16 | 29/87 | 0.924 |
+| 8000 | 75 | 162 | 9/16 | 30/87 | 0.925 |
+
+The kept checkpoint gets 389/500 on composites. Changing the keep threshold
+between 0.3 and 0.7 moves it by at most 1/500.
+
+**Paired against cards5 on the same held cards** (per-card dumps
+`held_cards.json`; bootstrap 95% CI of the difference, exact McNemar):
+
+| arm | fair (cards5 78) | EoMT wins / losses | diff, cards | all (cards5 170) | wins / losses | diff, cards |
+|---|---|---|---|---|---|---|
+| flat | 74 | 5 / 9 | [-11, +3] | 163 | 19 / 26 | [-20, +6] |
+| tree (fp8 eval) | 73 | 5 / 10 | [-13, +2] | 162 | 17 / 25 | [-21, +5] |
+
+**Verdict, phase 1: fails its first gate.** On fair held cards EoMT gains at
+most +3 cards over cards5 at 95%, the same size as the spread between cards
+runs. So no 400-card deal was dealt. The encoder does buy what the frozen
+probe predicted: joins go to 12/16 against cards5's 5, and text read as an
+object to 27/87 against 49, which passes the text gate. Those gains are paid
+for elsewhere on the deck (26 losses against 19 wins over all 241). The
+pseudo-labels are what cost text: 27/87 flat against 40-42/87 with them,
+though the tree head is in that arm too. Following the phase-1 rule, the flat
+cut stays on Swin. Phase 2's parent bar is missed at 0.572 (above), and the
+joins bar was not reached on the held fifth (9-12/16).

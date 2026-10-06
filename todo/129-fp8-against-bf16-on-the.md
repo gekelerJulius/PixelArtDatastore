@@ -44,7 +44,36 @@
   The rule should name the threshold: the model size or matmul share above
   which FP8 pays, whether it ever pays for training at our batch sizes, and
   which stored models must stay bf16 because their vectors would move.
-* **Code ready** — no. `torchao` is added as a dependency (`uv add
+* **Measured, workloads 1-2 (EoMT-DINOv3-L at 640, `probes/eomt_gate.py`,
+  2026-10-06).** Inference, layers compiled, batch 8: bf16 32.9 img/s,
+  FP8 (row-wise dynamic) 35.9, so **+9%**, both at GPU 100%, peak 3.4 vs
+  3.5 GiB. FP8's cut against bf16 on 64 held real images (COCO head): union
+  IoU median 0.9956, min 0.000 (one image's cut flipped), and kept 94
+  queries vs 93. Compile alone against eager agrees at a median of 0.9992,
+  min 0.985. Training, batch 2 with checkpointing, compiled: bf16 **0.48**
+  s/step at 9.5 GiB, FP8 **0.54** at 10.1 GiB, so FP8 is **12% slower**
+  (eager: 0.54 vs 0.76). Batch 2 × 1805 tokens is too few rows for the FP8
+  GEMMs to pay for their casts, and the weight-gradient inner dim needs
+  `pad_inner_dim=True` (3610 is not a multiple of 16). **So FP8 training
+  does not pay at our batch sizes, and no 2k-step quality arm was booked
+  for a slower config.** FP8 *inference* on the trained EoMT tree
+  checkpoint (`objects_m2f.py --load=... --eomt --fp8`; the PerRow kernel
+  asserts bf16 weights, so the layers are cast before `quantize_`) ran at
+  **37 img/s against bf16's 31** at batch 16 (+19%, GPU 95% against 99%).
+  Quality matched bf16 on every yardstick:
+  * held cards: 162/241 against 161 (fair 73 against 72);
+  * joins: 9/16 against 10;
+  * text as object: 43/87 against 42;
+  * composites: 395/500 against 399;
+  * real union IoU: 0.912 against 0.910;
+  * parent: 0.570 against 0.572.
+
+  The bound is ±4/500 on composites and ±1 card on held, a quarter of the
+  3-card spread between cards runs. This is not a TOST, because the bf16
+  per-card dump was overwritten by the FP8 eval. **Rule so far: FP8 for
+  inference of a big ViT encoder (+9-19%), bf16 for training.** Workloads 3-4
+  are not run.
+* **Code ready** — partial: `probes/eomt_gate.py`, `objects_m2f.py --fp8`. `torchao` is added as a dependency (`uv add
   torchao`; check that its version matches torch 2.14 and supports sm_89
   float8). The trainers, `val_cards`, `pad bench embed` and
   `models/backbones.py` exist.
