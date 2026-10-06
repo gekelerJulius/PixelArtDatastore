@@ -766,6 +766,7 @@ def val_tree(model):
     unit whose bearer fills most of it gave bearer and unit the same query,
     and a pointer to itself is impossible (the head's diagonal is -inf)."""
     top = right = n = cr = cn = found = total = 0
+    cright = ccr = rn = rr = 0
     for im, fl, cl in TREE_VAL:
         x = bg.model_x(im, SIZE)[None].to(dev)
         with torch.no_grad(), torch.autocast(**amp):
@@ -786,6 +787,22 @@ def val_tree(model):
         q = torch.full((len(ms),), -1, dtype=torch.long)
         best = torch.full((len(ms),), -1.0)
         q[ti], best[ti] = torch.as_tensor(qi), iou[qi, ti]
+        # the parent from the masks alone: the smallest kept mask, larger than
+        # the node's, holding at least 0.8 of it - root when none does. No head,
+        # so it is the yardstick for whether the learned pointer adds anything
+        kq = kept.nonzero()[:, 0]
+        km = pm[kq].float().flatten(1)
+        area = km.sum(1)
+        inter_k = km @ km.t()
+        hold = inter_k / area[:, None].clamp(min=1)        # [a, b]: share of a inside b
+        same = inter_k / (area[:, None] + area[None] - inter_k).clamp(min=1) >= 0.8
+        # a near-copy of the node is not its parent: the first try, without
+        # `same`, read 0.045, since kept queries carry duplicates a hair larger
+        ok_p = (hold >= 0.8) & (area[None] > area[:, None]) & ~same
+        cptr = torch.full((QUERIES,), QUERIES, dtype=torch.long)
+        for a in range(len(kq)):
+            if ok_p[a].any():
+                cptr[kq[a]] = kq[torch.where(ok_p[a], area, float("inf")).argmin()]
         total += len(ms)
         for t in range(len(ms)):
             if best[t] < 0.5:
@@ -795,10 +812,18 @@ def val_tree(model):
             if want is None:
                 continue
             ok = int(ptr[q[t]]) == want
-            right, n = right + ok, n + 1
+            # by mask, not by query: kept queries carry duplicates of a
+            # parent, and the smallest container need not be the one the
+            # matcher paired - query identity read 0.097 for that alone
+            c = int(cptr[q[t]])
+            cok = c == QUERIES if ps[t] < 0 else c < QUERIES and iou[c, ps[t]] >= 0.5
+            right, n, cright = right + ok, n + 1, cright + cok
             if ps[t] >= 0:
-                cr, cn = cr + ok, cn + 1
-    return top, right / max(n, 1), cr / max(cn, 1), found / max(total, 1)
+                cr, cn, ccr = cr + ok, cn + 1, ccr + cok
+            else:
+                rn, rr = rn + 1, rr + cok
+    return (top, right / max(n, 1), cr / max(cn, 1), found / max(total, 1), cright / max(n, 1), ccr / max(cn, 1),
+            rr / max(rn, 1))
 
 
 def union_loss(o, t):
@@ -827,17 +852,17 @@ def predict(model, xs):
     return list(zip(p, o.masks_queries_logits.float()))
 
 
-def _grid(m, shape):
+def _grid(m, shape, size=SIZE):
     """Kept masks on `shape`, capped at SIZE per axis, and the index arrays that
     take a label from that grid up to `shape` (NEAREST). Every kept query at a
     big sheet's native size was one 5.6 GB tensor at 200 queries, which OOMed
     cards4's --deck; past SIZE the area resize only repeated pixels anyway."""
-    g = (min(shape[0], SIZE), min(shape[1], SIZE))
-    m = F.interpolate(F.interpolate(m[None], size=(SIZE, SIZE), mode="bilinear"), size=g, mode="area")[0]
+    g = (min(shape[0], size), min(shape[1], size))
+    m = F.interpolate(F.interpolate(m[None], size=(size, size), mode="bilinear"), size=g, mode="area")[0]
     return m, np.ix_(np.arange(shape[0]) * g[0] // shape[0], np.arange(shape[1]) * g[1] // shape[1])
 
 
-def instances(p, ml, shape, thr=0.5):
+def instances(p, ml, shape, thr=0.5, size=SIZE):
     """The model's own cut on the native grid: queries scored as Mask2Former's
     instance post-process does (class prob x mean mask prob inside the mask),
     each pixel to the kept query that claims it most."""
@@ -848,7 +873,7 @@ def instances(p, ml, shape, thr=0.5):
     if not keep.any():
         return lab
     # bilinear up to the input as bg.student does, then area to the grid
-    m, up = _grid(m[keep], shape)
+    m, up = _grid(m[keep], shape, size)
     w = m * s[keep][:, None, None]
     best = w.argmax(0)
     on = m.gather(0, best[None])[0] >= 0.5
@@ -987,7 +1012,7 @@ def cards_str(c):
 
 def tree_str(t):
     return (f"tree: top level {t[0]}/{len(TREE_VAL)}, parent right {t[1]:.3f} (children {t[2]:.3f}),"
-            f" nodes found {t[3]:.3f}")
+            f" nodes found {t[3]:.3f}; parent by containment {t[4]:.3f} (children {t[5]:.3f}, roots {t[6]:.3f})")
 
 
 # held cards with a hand fix: the joins' yardstick - joined pieces as one top-level object
@@ -1082,10 +1107,48 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
-if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N):
+HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
+
+
+def whole_cut(path, shape, size=SIZE):
+    if EOMT:    # RoPE reads any size, but the prefix tokens' reshape is fixed at init to 640's 40x40
+        m2f.grid_size = (size // 16, size // 16)
+    (p, ml), = predict(m2f, bg.model_x(path, size)[None])
+    return instances(p, ml, shape, size=size)
+
+
+def letterbox_cut(path, shape):
+    """The image padded to a square with its commonest border colour, so the
+    model's square input does not stretch it: model_x squashes a 1200x600
+    sheet's sprites to half their width."""
+    from pad import caption
+    im = caption.prepare(path)
+    w, h = im.size
+    a = np.asarray(im)
+    edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    cols, n = np.unique(edge, axis=0, return_counts=True)
+    sq = Image.new("RGB", (max(w, h),) * 2, tuple(int(v) for v in cols[n.argmax()]))
+    sq.paste(im, (0, 0))
+    (p, ml), = predict(m2f, bg.model_x(sq, SIZE)[None])
+    g = ml.shape[-1]
+    ml = ml[:, :max(1, round(g * h / max(w, h))), :max(1, round(g * w / max(w, h)))]
+    return instances(p, ml, shape)
+
+
+def held_by(cut_fn):
+    """{card: right} on the held cards, scored as val_cards scores them."""
+    per = {}
+    for i, path in HELD_C:
+        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
+        stored, _ = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
+        per[i] = int(objects.match(cut_fn(path, stored.shape), stored))
+    return per
+
+
+if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
-if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N):
+if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY):
     print("final", cards_str(val_cards(m2f)), flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
@@ -1163,6 +1226,26 @@ def missed(whole, parts, cover=0.2, least=0.5):
             if m.sum() >= max(floor, 1) and (o[m] > 0).mean() < cover:
                 o[m & (o == 0)] = out.max() + 1
     return out
+
+
+if HELD_ONLY:
+    if TREE:
+        print(tree_str(val_tree(m2f)), flush=True)
+    big = SIZE * 2
+    # route: the whole cut first; a sheet it parts into 4+ pieces is cut again at 2x
+    routed = lambda path, shape: (lambda c: whole_cut(path, shape, big) if c.max() >= 4 else c)(whole_cut(path, shape))
+    tiled = lambda path, shape: missed(whole_cut(path, shape), tiles(path))
+    res = {}
+    for name, fn in (("whole", whole_cut), ("letterbox", letterbox_cut),
+                     (f"{SIZE * 3 // 2}", lambda path, shape: whole_cut(path, shape, SIZE * 3 // 2)),
+                     (f"{big}", lambda path, shape: whole_cut(path, shape, big)),
+                     (f"route {big} at 4+", routed), ("whole+tiles", tiled)):
+        t = time.time()
+        res[name] = held_by(fn)
+        print(f"held cards, {name}: {sum(res[name].values())}/{len(HELD_C)}"
+              f" (fair {sum(v for i, v in res[name].items() if i in FAIR_C)}/{len(FAIR_C)}), {time.time() - t:.0f}s", flush=True)
+    (OUT / "held_decodes.json").write_text(json.dumps({"per": res, "fair": sorted(FAIR_C)}))
+    sys.exit()
 
 
 if MONTAGE:
