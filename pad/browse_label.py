@@ -58,6 +58,12 @@ MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gat
 # the owner; a head whose curve is flat has no deck here. `random` is last and
 # never empty - a deck that ends is a deck that stops being opened.
 QUEUE = (
+    # entry 127's next training run waits on these two: 800 hard cuts by the
+    # large model and the 55 held cards the small one gets wrong. Ahead of
+    # everything while they are open (owner, 2026-10-07); dealt-out decks
+    # drop out on their own.
+    ("obj", None, None, "the subject split into its objects"),
+    ("objb", None, None, "a second model's split of a card already graded right"),
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
@@ -67,16 +73,13 @@ QUEUE = (
     # pages, which is why they sat unopened (entry 123).
     ("hand", None, None, "entry 109: did one artist draw both?"),
     ("style", None, None, "entry 103: which of two is closer in style"),
-    # three small cohorts that decide whether a stage gets built: whether a
-    # scene answer is separable enough to train (bg), whether a learned
+    # two small cohorts that decide whether a stage gets built: whether a
+    # scene answer is separable enough to train (bg), and whether a learned
     # subject mask - ToonOut's first, now its distilled student's - can be
-    # trusted corpus-wide (fg), and whether that mask's islands are its
-    # objects (obj, entry 118). Ahead of the attrs four,
-    # whose best gain is .0185 per 100 cards.
+    # trusted corpus-wide (fg). Ahead of the attrs four, whose best gain is
+    # .0185 per 100 cards.
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "a model's backdrop behind a main subject"),
-    ("obj", None, None, "the subject split into its objects"),
-    ("objb", None, None, "a second model's split of a card already graded right"),
     # entry 107's low-colour deck, the worklist's dither head and nothing behind
     # it: 100 cards decide the `dither.of` change, and as attrs:dither's head
     # they sat behind ~2,000 viewpoint cards (2026-10-01)
