@@ -49,7 +49,7 @@ let useClean = true;
 // with the strike in view, a strike across a sky read as WRONG and not as a
 // scene - a sprite on sky over a ground strip was answered both ways.
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
-  : ['bg', 'fg', 'obj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : ['bg', 'fg', 'obj', 'objb'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -90,6 +90,8 @@ function questions(it) {
   if (QM === 'suspects' || QM === 'holdout')
     return [{ it: it, kind: 'junk' }];
   if (QM === 'bg' || QM === 'fg' || QM === 'obj') return [{ it: it, kind: QM }];
+  // a second model's cut asks the obj question of a card graded right once
+  if (QM === 'objb') return [{ it: it, kind: 'obj' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QM === 'attrs' && it.task && it.task.length) {
@@ -483,7 +485,8 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'subject' ? ['gt-human']
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
-                   : c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj' ? ['attr:' + c.kind]
+                   : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
+                   : c.kind === 'obj' ? ['attr:' + M(c)]
                    : c.kind === 'attr' ? ['attr:' + c.attr] : ['is_pixel_art'];
 
 function bar() {
@@ -753,7 +756,7 @@ document.addEventListener('click', e => {
   // cannot also answer the card it is standing in front of
   if (!$('#announce').hidden) { dismiss(); return; }
   // a hold that opened the loupe ends in a click too, which is not a tap
-  if (cur && cur.kind === 'obj' && e.target.closest('#shot') && !magged) return pick(e.clientX, e.clientY);
+  if (cur && cur.kind === 'obj' && M(cur) === 'obj' && e.target.closest('#shot') && !magged) return pick(e.clientX, e.clientY);
   const w2 = e.target.closest('#which [data-src]');
   if (w2) {
     useClean = w2.dataset.src === 'clean';
@@ -787,7 +790,7 @@ document.addEventListener('keydown', e => {
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
     return commit(keyed[+e.key - 1]);
-  if (e.key === 'x' && cur.kind === 'obj') { e.preventDefault(); picks = []; return join([]); }
+  if (e.key === 'x' && cur.kind === 'obj' && M(cur) === 'obj') { e.preventDefault(); picks = []; return join([]); }
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 

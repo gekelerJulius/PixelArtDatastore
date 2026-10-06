@@ -324,3 +324,22 @@ carry duplicates of a parent.
 
 The query-identity scoring read 0.097 for duplicates alone, and that figure
 is withdrawn.
+
+### The run with the review's fixes, and the owner's deck on the misses (2026-10-06)
+
+`--pix` replaces `bg.model_x`'s bilinear squash: alpha over grey 128, the
+largest integer NEAREST factor that fits, centred on a canvas padded with the
+commonest border colour - labels, teacher masks and decoded logits all through
+the same `place()` box. `--overlap=1` penalises the union loss's blanket query
+(`relu(sum p_q m_q - 1)`). `val_cards` adds pieces found one-to-one on
+multi-piece cards (`objects.found`). Flat (no pseudo), 896 canvas: 960 ran out
+of memory in every chunking, and 896 fits only at `--chunk=1` with
+bitsandbytes' 8-bit AdamW (`--adam8`; the fp32 moments are 2.4 GB on EoMT-L),
+11.2 GB, 3.35 s/step at 95% - 4,000 steps is 3.7 h. Two confounds against
+the 640 flat run: the optimizer and the canvas both changed.
+
+`--deal-held` dealt the 73 held rights the flat 960 decode does not reproduce
+(168/241, as `--held` measured) to `/label?q=objb`: the student's cut, its
+own fact (`objb:card`), task (`f:objb`) and folder (`objects.B`), so no graded
+card or fix is touched. A right there is a second acceptable cut; the share of
+them bounds how much of the held gap is convention rather than error.

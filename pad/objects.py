@@ -112,6 +112,23 @@ def match(a, b, iou=0.5, minor=0.02):
     return True
 
 
+def found(a, b, iou=0.5, minor=0.02):
+    """(pieces of `b` over `minor` that `a` cuts one-to-one at IoU >= `iou`,
+    all of them): `match` per piece. A card is all or nothing, so the 89
+    multi-piece held cards, where the misses are, carry 547 pieces of
+    evidence but only 89 card outcomes (entry 127)."""
+    big = lambda l: [k for k in range(1, l.max() + 1) if (l == k).sum() >= minor * (l > 0).sum()]
+    free, hit, pb = set(big(a)), 0, big(b)
+    for k in pb:
+        m = b == k
+        ious = {j: (m & (a == j)).sum() / (m | (a == j)).sum() for j in free}
+        j = max(ious, key=ious.get, default=None)
+        if j is not None and ious[j] >= iou:
+            hit += 1
+            free.discard(j)
+    return hit, len(pb)
+
+
 def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
@@ -264,9 +281,10 @@ def _cut(source, path, lossy, grid, model):
     return islands(a, fg, source == "alpha", bool(lossy), grid), fg
 
 
-def _save(id_, lab, source, fg):
+def _save(id_, lab, source, fg, sub=""):
     from PIL import Image
-    Image.fromarray(np.minimum(lab, 65535).astype(np.uint16)).save(_dir() / f"{id_}.png")
+    (_dir() / sub).mkdir(exist_ok=True)
+    Image.fromarray(np.minimum(lab, 65535).astype(np.uint16)).save(_dir() / sub / f"{id_}.png")
     return {"source": source, "n": int(lab.max()), "frac": round(float(fg.mean()), 3)}
 
 
@@ -360,18 +378,19 @@ def recut(db):
     return len(rows), len(moved)
 
 
-def card_png(id_, path):
+def card_png(id_, path, sub=""):
     """The image and its pieces side by side at one integer NEAREST scale,
     each piece one flat colour over a dimmed copy, the background darkened.
-    None when the card was not dealt or the file has changed shape since."""
+    None when the card was not dealt or the file has changed shape since.
+    `sub` is a second cut's folder (`B`), which no fix applies to."""
     import io
     from PIL import Image
     from . import bg
-    f = _dir() / f"{id_}.png"
+    f = _dir() / sub / f"{id_}.png"
     if not f.exists():
         return None
     # a card fixed by `join` shows the fix, so a second tap builds on the first
-    lab = np.asarray(Image.open(_fixed(id_) if _fixed(id_).exists() else f)).astype(np.int64)
+    lab = np.asarray(Image.open(_fixed(id_) if _fixed(id_).exists() and not sub else f)).astype(np.int64)
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
@@ -387,6 +406,12 @@ def card_png(id_, path):
     buf = io.BytesIO()
     im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG")
     return buf.getvalue()
+
+
+# a second model's cut of an image whose card is already graded (/label?q=objb,
+# entry 127): its own fact, answer task and label folder, so the graded card,
+# its label and its fix - which are training labels - are never touched
+CARD_B, B = "objb:card", "b"
 
 
 def _fixed(id_):

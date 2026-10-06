@@ -46,7 +46,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "obj", "content")
+         "readgate", "bg", "fg", "obj", "objb", "content")
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -70,6 +70,7 @@ QUEUE = (
     ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
     ("fg", None, None, "a model's backdrop behind a main subject"),
     ("obj", None, None, "the subject split into its objects"),
+    ("objb", None, None, "a second model's split of a card already graded right"),
     # entry 107's low-colour deck, the worklist's dither head and nothing behind
     # it: 100 cards decide the `dither.of` change, and as attrs:dither's head
     # they sat behind ~2,000 viewpoint cards (2026-10-01)
@@ -538,7 +539,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND a.task = 'f:pref' AND a.at >= p.at)"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
-    if mode in ("bg", "fg", "obj"):
+    if mode in ("bg", "fg", "obj", "objb"):
         # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
         # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
         # answer instead: a right one is not asked twice, but a wrong one is,
@@ -878,7 +879,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
-    if mode in ("bg", "fg", "obj") and ids:
+    if mode in ("bg", "fg", "obj", "objb") and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
         said = {i: json.loads(v) for i, v in q(
@@ -982,10 +983,10 @@ def bg_png(id_, deck="bg"):
     row = q("SELECT clean_path, was_lossy, path FROM images WHERE id=?", (id_,))
     if not row or not row[0][0]:
         return None
-    if deck == "obj":
+    if deck in ("obj", "objb"):
         from . import objects
         try:
-            return objects.card_png(id_, row[0][0])
+            return objects.card_png(id_, row[0][0], objects.B if deck == "objb" else "")
         except Exception:
             return None
     try:
@@ -1230,7 +1231,7 @@ def label_save(d):
         if d.get("mode") == mode:
             return reject_like_save(id_, bool(d.get("keep")), now, model,
                                     bool(d.get("notpix")), kind, reask or deck)
-    if deck in ("bg", "fg", "obj"):
+    if deck in ("bg", "fg", "obj", "objb"):
         # three answers, so a fact and not a verdict: right, wrong, and the
         # one that is neither - `scene` (the fill is a painted sky) on bg,
         # `nosubject` on fg, where there is no main subject to be behind;
@@ -1551,6 +1552,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=bg", "background detector"),
                      ("/label?q=fg", "subject vs backdrop"),
                      ("/label?q=obj", "objects"),
+                     ("/label?q=objb", "objects, second cut"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),
                      ("/label?q=pref", "my score 1-5"),

@@ -56,7 +56,7 @@ from PIL import Image
 
 from pad import bg, objects, util
 import objects_bank
-from objects_bank import SMOKE, SIZE, VAL, HELD, REAL, T, N_REAL, real_paths, composite, db
+from objects_bank import SMOKE, SIZE, PIX, VAL, HELD, REAL, T, N_REAL, real_paths, composite, db
 
 LOAD = next((a[7:] for a in sys.argv if a.startswith("--load=")), None)
 INIT = next((a[7:] for a in sys.argv if a.startswith("--init=")), None)
@@ -78,8 +78,10 @@ STEPS = 0 if LOAD else 4 if SMOKE else int(args[0]) if args else 40_000
 STOP = int(next((a[7:] for a in sys.argv if a.startswith("--stop=")), STEPS))
 BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first step
 # EoMT-L at 640 is 0.54 s and 9.8 GiB for a step of 2 with checkpointing
-# (probes/eomt_gate.py): every group goes through in chunks of 2
-CHUNK = 2 if EOMT else BATCH
+# (probes/eomt_gate.py): every group goes through in chunks of 2. At 960
+# (2.25x the tokens) a chunk of 2 ran out of memory on every step: --chunk=1
+ADAM8 = "--adam8" in sys.argv
+CHUNK = int(next((a[8:] for a in sys.argv if a.startswith("--chunk=")), 2 if EOMT else BATCH))
 EVAL = 2 if SMOKE else 2_000 if INIT or EOMT else 4_000
 LR = 5e-5 if INIT else 1e-4
 LLRD = 0.8          # EoMT's layer-wise decay: block i of 24 trains at LR x 0.8^(23-i)
@@ -100,10 +102,16 @@ DEAL = int(next((a[7:] for a in sys.argv if a.startswith("--deal=")), 0))   # wi
 # card samples (the tree+pseudo run sat at fair 70-75, below its teacher's 77)
 NOPSEUDO = "--no-pseudo" in sys.argv
 PSEUDO_N = int(next((a[9:] for a in sys.argv if a.startswith("--pseudo=")), 0))
+# the union loss's blanket: on 82% of tree-val top-level objects a larger kept
+# mask held the object (parent by containment, roots 0.180) - one query over
+# the whole subject satisfies a noisy-or for free. Top-level objects partition
+# the subject, so their p x mask may not sum past 1 at a pixel (`union_loss`)
+OVERLAP = float(next((a[10:] for a in sys.argv if a.startswith("--overlap=")), 0))
 SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2))     # with --load: only the deck, which the CPU reads in minutes
 # a --load writes its deck cuts beside the weights it read, so no run's cuts overwrite another's
 OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else \
-    Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}") if EOMT else \
+    Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}"
+         f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}") if EOMT else \
     Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
 # EoMT trains on every source from step 0
@@ -157,6 +165,7 @@ if EOMT:
     # masks (the forward skips it at <= 0 in eval, and disables every query's
     # mask at < 1 in train). Left as loaded, the two read alike
     assert (m2f.attn_mask_probs <= 0).all(), m2f.attn_mask_probs
+    m2f.grid_size = (SIZE // 16, SIZE // 16)     # the config's is 640's; --size= trains at another
     if STEPS:
         # its layers are GradientCheckpointingLayers but the class does not say
         # so: without it a step of 2 at 640 does not fit beside the optimizer
@@ -236,6 +245,8 @@ def parent_loss(o, parents):
 
 
 def _big(lab):
+    if PIX:
+        return objects_bank.pix_label(lab.astype(np.int32), SIZE)
     return np.asarray(Image.fromarray(lab.astype(np.int32)).resize((SIZE, SIZE), Image.NEAREST))
 
 
@@ -405,7 +416,7 @@ def batch(step):
         b = backdrop(rng) if INIT and rng.random() < 1 / 3 else None
         if TREE and rng.random() < TREE_P:
             im, fl, cl = tree_composite(rng, 0, b)
-            x, m = bg.model_x(im, SIZE), tree_masks(fl, cl)
+            x, m = objects_bank.model_x(im, SIZE), tree_masks(fl, cl)
         else:
             x, inst = composite(rng, 0, b)
             m = masks(inst)
@@ -416,8 +427,11 @@ def batch(step):
         return torch.stack(xs), ms, None, None, None, None
     # EoMT's step is four chunks of 2; real images get one of them
     ks = rng.integers(N_REAL, size=CHUNK if EOMT else BATCH)
-    rx = torch.stack([bg.model_x(real_paths[int(REAL[k])], SIZE) for k in ks])
-    rt = torch.from_numpy(np.stack([T[k] for k in ks]).astype(np.float32) / 255)[:, None]
+    rx = torch.stack([objects_bank.model_x(real_paths[int(REAL[k])], SIZE) for k in ks])
+    # the teacher's square mask stands for the native image: under --pix it is
+    # placed where its image is, so the canvas around it is backdrop
+    rt = torch.from_numpy(np.stack([objects_bank.pix_label(np.asarray(T[k]), SIZE, Image.open(real_paths[int(REAL[k])]).size[::-1],
+                                                           Image.BILINEAR) if PIX else T[k] for k in ks]).astype(np.float32) / 255)[:, None]
     if not CARDS:
         return torch.stack(xs), ms, rx, rt, None, None
     cs = [card_sample(rng) for _ in range(BATCH)]
@@ -583,7 +597,7 @@ def card_sample(rng):
             x = 255 - x
         m = masks(inst, txt)
         if m is not None:
-            return bg.model_x(Image.fromarray(np.ascontiguousarray(x)), SIZE), m
+            return objects_bank.model_x(Image.fromarray(np.ascontiguousarray(x)), SIZE), m
 
 
 # a sheet of cards is laid out from the ones a sheet can hold
@@ -710,18 +724,22 @@ def val_cards(model):
     object - and (text instances the cut colours as an object, all of them):
     entry 126's yardstick, a covered half counting as coloured."""
     own = fl = tx = tn = fair = jn = sn = sf = 0
+    ph = pt = fh = ft = 0       # pieces found on multi-piece cards, all and fair
     per, per_thr = {}, {}
     for i, path in HELD_C:
         fixed = objects._fixed(i).exists()
         f = objects._fixed(i) if fixed else objects._dir() / f"{i}.png"
         stored, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
-        x = bg.model_x(path, SIZE)[None]
+        x = objects_bank.model_x(path, SIZE)[None]
         (p, ml), = predict(model, x)
         fg, = student_fg(x, [stored.shape])
         inst = instances(p, ml, stored.shape)
         ok = objects.match(inst, stored)
         own, fair, jn = own + ok, fair + ok * (i in FAIR_C), jn + ok * fixed
         per[i] = int(ok)
+        h, t = objects.found(inst, stored)
+        if t >= 2:
+            ph, pt, fh, ft = ph + h, pt + t, fh + h * (i in FAIR_C), ft + t * (i in FAIR_C)
         if LOAD:   # the keep threshold was set on Swin; EoMT's class head is calibrated by its own loss weights
             for thr in (0.3, 0.7):
                 per_thr.setdefault(thr, {})[i] = int(objects.match(instances(p, ml, stored.shape, thr), stored))
@@ -735,7 +753,7 @@ def val_cards(model):
         (OUT / "held_cards.json").write_text(json.dumps({"per": per, "fair": sorted(FAIR_C), "thr": per_thr}))
         print("held cards by keep threshold:", {t: f"{sum(v.values())}/{len(v)} (fair {sum(v.get(i, 0) for i in FAIR_C)})"
                                                 for t, v in per_thr.items()}, flush=True)
-    return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf)
+    return own, fl, int(tx), tn, int(fair), int(jn), int(sn), int(sf), ph, pt, fh, ft
 
 
 def snap(lab, path):
@@ -768,7 +786,7 @@ def val_tree(model):
     top = right = n = cr = cn = found = total = 0
     cright = ccr = rn = rr = 0
     for im, fl, cl in TREE_VAL:
-        x = bg.model_x(im, SIZE)[None].to(dev)
+        x = objects_bank.model_x(im, SIZE)[None].to(dev)
         with torch.no_grad(), torch.autocast(**amp):
             o = model(pixel_values=x)
             pl = model.parent_head(o.last_hidden_state[:, :QUERIES])[0].float().cpu()
@@ -839,30 +857,47 @@ def union_loss(o, t):
     u = u.clamp(1e-6, 1 - 1e-6)
     bce = F.binary_cross_entropy(u, t)
     dice = 1 - (2 * (u * t).sum((1, 2)) + 1) / (u.sum((1, 2)) + t.sum((1, 2)) + 1)
-    return bce + dice.mean()
+    over = F.relu((p[..., None, None] * m).sum(1) - 1).mean() if OVERLAP else 0
+    return bce + dice.mean() + OVERLAP * over
 
 
 # --- decode -----------------------------------------------------------------------
 
 def predict(model, xs):
     """(object probability per query, mask logits per query at 128) per image."""
+    if EOMT:    # RoPE reads any size, but the prefix tokens' reshape is set at init to 640's 40x40
+        model.grid_size = (xs.shape[-2] // 16, xs.shape[-1] // 16)
     with torch.no_grad(), torch.autocast(**amp):
         o = model(pixel_values=xs.to(dev))
     p = o.class_queries_logits.float().softmax(-1)[..., 0]
     return list(zip(p, o.masks_queries_logits.float()))
 
 
-def _grid(m, shape, size=SIZE):
+def _crop(m, size, native):
+    """(`m`'s window over the image `pix_x` placed for a `native` image, the
+    input-sized grid that window stands for); the whole of `m` without --pix."""
+    if not PIX:
+        return m, (size, size)
+    y0, x0, oh, ow = objects_bank.place(*native, size)
+    f = m.shape[-1] / size
+    ys = slice(int(y0 * f), max(int(y0 * f) + 1, int(np.ceil((y0 + oh) * f))))
+    xs = slice(int(x0 * f), max(int(x0 * f) + 1, int(np.ceil((x0 + ow) * f))))
+    return m[..., ys, xs], (oh, ow)
+
+
+def _grid(m, shape, size=SIZE, native=None):
     """Kept masks on `shape`, capped at SIZE per axis, and the index arrays that
     take a label from that grid up to `shape` (NEAREST). Every kept query at a
     big sheet's native size was one 5.6 GB tensor at 200 queries, which OOMed
-    cards4's --deck; past SIZE the area resize only repeated pixels anyway."""
-    g = (min(shape[0], size), min(shape[1], size))
-    m = F.interpolate(F.interpolate(m[None], size=(size, size), mode="bilinear"), size=g, mode="area")[0]
+    cards4's --deck; past SIZE the area resize only repeated pixels anyway.
+    `native` is the image's own shape when `shape` is another grid for it."""
+    m, up = _crop(m, size, native or shape)
+    g = (min(shape[0], up[0]), min(shape[1], up[1]))
+    m = F.interpolate(F.interpolate(m[None], size=up, mode="bilinear"), size=g, mode="area")[0]
     return m, np.ix_(np.arange(shape[0]) * g[0] // shape[0], np.arange(shape[1]) * g[1] // shape[1])
 
 
-def instances(p, ml, shape, thr=0.5, size=SIZE):
+def instances(p, ml, shape, thr=0.5, size=SIZE, native=None):
     """The model's own cut on the native grid: queries scored as Mask2Former's
     instance post-process does (class prob x mean mask prob inside the mask),
     each pixel to the kept query that claims it most."""
@@ -873,7 +908,7 @@ def instances(p, ml, shape, thr=0.5, size=SIZE):
     if not keep.any():
         return lab
     # bilinear up to the input as bg.student does, then area to the grid
-    m, up = _grid(m[keep], shape, size)
+    m, up = _grid(m[keep], shape, size, native)
     w = m * s[keep][:, None, None]
     best = w.argmax(0)
     on = m.gather(0, best[None])[0] >= 0.5
@@ -940,7 +975,7 @@ def zoom(model, path, stored, share=SHARE, least=64):
     parted = {}
     for c in range(0, len(jobs), 16):
         chunk = jobs[c:c + 16]
-        xs = torch.stack([bg.model_x(im.crop((x0, y0, x1, y1)), SIZE) for _, y0, y1, x0, x1 in chunk])
+        xs = torch.stack([objects_bank.model_x(im.crop((x0, y0, x1, y1)), SIZE) for _, y0, y1, x0, x1 in chunk])
         for (k, y0, y1, x0, x1), (p, ml) in zip(chunk, predict(model, xs)):
             inst = instances(p, ml, (y1 - y0, x1 - x0))
             sub = split((stored[y0:y1, x0:x1] == k).astype(np.int32), inst, share)
@@ -963,7 +998,8 @@ def student_fg(xs, shapes):
         xs = F.interpolate(xs, size=(512, 512), mode="bilinear", antialias=True)
     with torch.no_grad(), torch.autocast(**amp):
         pr = base(xs.to(dev))[-1].float().sigmoid()
-    return [F.interpolate(p[None], size=s, mode="area")[0, 0].cpu().numpy() >= 0.5 for p, s in zip(pr, shapes)]
+    return [F.interpolate(_crop(p, SIZE, s)[0][None], size=s, mode="area")[0, 0].cpu().numpy() >= 0.5
+            for p, s in zip(pr, shapes)]
 
 
 def val_composites(model, thrs=(0.5,)):
@@ -987,9 +1023,10 @@ def val_composites(model, thrs=(0.5,)):
 def val_real(model):
     ious = []
     for k in HELD:
-        (p, ml), = predict(model, bg.model_x(real_paths[int(REAL[k])], SIZE)[None])
+        path = real_paths[int(REAL[k])]
+        (p, ml), = predict(model, objects_bank.model_x(path, SIZE)[None])
         t = T[k] >= 128
-        q = instances(p, ml, t.shape) > 0
+        q = instances(p, ml, t.shape, native=Image.open(path).size[::-1]) > 0
         ious.append((t & q).sum() / (t | q).sum() if (t | q).any() else 1.0)
     return float(np.median(ious)), float(np.mean(np.array(ious) >= 0.9))
 
@@ -1007,7 +1044,8 @@ def smi():
 
 def cards_str(c):
     return (f"held cards m2f {c[0]}/{len(HELD_C)} (fair {c[4]}/{len(FAIR_C)}, joins {c[5]}/{N_JOIN}),"
-            f" snap {c[6]} (fair {c[7]}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]}")
+            f" snap {c[6]} (fair {c[7]}), fill {c[1]}/{len(HELD_C)}, text as object {c[2]}/{c[3]},"
+            f" pieces on multi-piece cards {c[8]}/{c[9]} (fair {c[10]}/{c[11]})")
 
 
 def tree_str(t):
@@ -1035,7 +1073,14 @@ if STEPS:
         ids = {id(p) for p in bb}
         # the backbone at a tenth of the rate, as Mask2Former's own recipe trains it
         groups = [{"params": bb, "lr": LR / 10}, {"params": [p for p in m2f.parameters() if id(p) not in ids], "lr": LR}]
-    opt = torch.optim.AdamW(groups, weight_decay=0.05)
+    # at 960 the first step fits and every later one ran out in composites at a
+    # 10.6 GB peak: AdamW's two fp32 moments arrive with step 1 (2.4 GB on
+    # EoMT-L). bitsandbytes' 8-bit moments are a quarter of that
+    if ADAM8:
+        import bitsandbytes as bnb
+        opt = bnb.optim.AdamW8bit(groups, weight_decay=0.05)
+    else:
+        opt = torch.optim.AdamW(groups, weight_decay=0.05)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, [g["lr"] for g in groups], total_steps=STEPS, pct_start=0.03)
     rng = np.random.default_rng(0)
     t0, tot, utot, ctot, ptot, best, oom = time.time(), 0.0, 0.0, 0.0, 0.0, -1, 0
@@ -1057,17 +1102,22 @@ if STEPS:
         aug = lambda t: (t.flip(-1) if fl else t).rot90(k, (-2, -1))
         ms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in ms]
         opt.zero_grad()
+        phase = "composites"
         try:
             # each group, and each chunk of one, its own backward, so no two graphs share the card
             for j in range(0, len(x), CHUNK):
                 a, b = seg(aug(x[j:j + CHUNK]).to(dev), ms[j:j + CHUNK], min(CHUNK, len(x) - j) / len(x))
                 tot, ptot = tot + a, ptot + b
+            phase = "union"
             if rx is not None:
-                with torch.autocast(**amp):
-                    o = m2f(pixel_values=aug(rx).to(dev))
-                ul = union_loss(o, aug(rt).to(dev))      # in fp32: BCE refuses autocast
-                (UNION * ul).backward()
-                utot += ul.item()
+                # chunked like the groups above: whole, it was the step that ran out at 960
+                for j in range(0, len(rx), CHUNK):
+                    with torch.autocast(**amp):
+                        o = m2f(pixel_values=aug(rx[j:j + CHUNK]).to(dev))
+                    ul = union_loss(o, aug(rt[j:j + CHUNK]).to(dev))      # in fp32: BCE refuses autocast
+                    (UNION * ul * min(CHUNK, len(rx) - j) / len(rx)).backward()
+                    utot += ul.item() * min(CHUNK, len(rx) - j) / len(rx)
+            phase = "cards"
             if cx is not None:
                 cms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in cms]
                 for j in range(0, len(cx), CHUNK):
@@ -1076,7 +1126,7 @@ if STEPS:
         except torch.OutOfMemoryError:
             # a batch of crowded sheets: skipped and counted, not hours of run lost
             oom += 1
-            print(f"  step {step}: out of memory, {len(cms or [])} card samples of up to"
+            print(f"  step {step}: out of memory in {phase} at {torch.cuda.max_memory_allocated() >> 20} MiB peak, {len(cms or [])} card samples of up to"
                   f" {max((len(c) for _, c, _ in cms or []), default=0)} pieces", flush=True)
             del x, ms
             opt.zero_grad()
@@ -1107,13 +1157,13 @@ if STEPS:
     m2f.load_state_dict(torch.load(OUT / "best.pt", map_location=dev))
 
 m2f.eval()
+DEAL_HELD = "--deal-held" in sys.argv     # with --load: deal the held rights this cut misses (objb)
+DECODE = int(next((a[9:] for a in sys.argv if a.startswith("--decode=")), SIZE * 3 // 2))
 HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
 
 
 def whole_cut(path, shape, size=SIZE):
-    if EOMT:    # RoPE reads any size, but the prefix tokens' reshape is fixed at init to 640's 40x40
-        m2f.grid_size = (size // 16, size // 16)
-    (p, ml), = predict(m2f, bg.model_x(path, size)[None])
+    (p, ml), = predict(m2f, objects_bank.model_x(path, size)[None])
     return instances(p, ml, shape, size=size)
 
 
@@ -1129,7 +1179,7 @@ def letterbox_cut(path, shape):
     cols, n = np.unique(edge, axis=0, return_counts=True)
     sq = Image.new("RGB", (max(w, h),) * 2, tuple(int(v) for v in cols[n.argmax()]))
     sq.paste(im, (0, 0))
-    (p, ml), = predict(m2f, bg.model_x(sq, SIZE)[None])
+    (p, ml), = predict(m2f, objects_bank.model_x(sq, SIZE)[None])
     g = ml.shape[-1]
     ml = ml[:, :max(1, round(g * h / max(w, h))), :max(1, round(g * w / max(w, h)))]
     return instances(p, ml, shape)
@@ -1145,10 +1195,10 @@ def held_by(cut_fn):
     return per
 
 
-if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY):
+if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
-if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY):
+if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD):
     print("final", cards_str(val_cards(m2f)), flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
@@ -1162,7 +1212,7 @@ def cut(path, grid=None):
     for ys, xs in objects.cells(a.shape[:2], grid):
         if not a[ys, xs].size:
             continue
-        (p, ml), = predict(m2f, bg.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
+        (p, ml), = predict(m2f, objects_bank.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
         c = instances(p, ml, a[ys, xs].shape[:2])
         lab[ys, xs] = np.where(c > 0, c + lab.max(), 0)
     return lab
@@ -1186,7 +1236,7 @@ def tiles(path):
     for y in starts(H):
         for x in starts(W):
             ys, xs = slice(y, y + s), slice(x, x + s)
-            (p, ml), = predict(m2f, bg.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
+            (p, ml), = predict(m2f, objects_bank.model_x(Image.fromarray(np.ascontiguousarray(a[ys, xs])), SIZE)[None])
             c = instances(p, ml, a[ys, xs].shape[:2])
             h, w = c.shape
             inner = np.zeros_like(c, bool)
@@ -1227,6 +1277,31 @@ def missed(whole, parts, cover=0.2, least=0.5):
                 o[m & (o == 0)] = out.max() + 1
     return out
 
+
+if DEAL_HELD:
+    # the held rights this model's cut does not reproduce, dealt to
+    # /label?q=objb: a right that the cut misses may be a second acceptable
+    # cut rather than a wrong one, and `match` cannot tell them apart. A cut
+    # that reproduces the card is right by the owner's own answer and is not
+    # asked. Decoded at DECODE, the best of the --held decodes (960: 168/241)
+    from pad import pg
+    from pad.db import utcnow
+    dealt, agree = [], 0
+    for k, (i, path) in enumerate(HELD_C):
+        f = objects._fixed(i) if objects._fixed(i).exists() else objects._dir() / f"{i}.png"
+        stored, _ = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
+        cut = whole_cut(path, stored.shape, DECODE)
+        if objects.match(cut, stored):
+            agree += 1
+            continue
+        dealt.append((i, objects._save(i, cut, "student", cut > 0, objects.B)
+                      | {"deck": "held", "cut": f"{LOAD}@{DECODE}"}))
+    now, order = utcnow(), np.random.default_rng(0).permutation(len(dealt))
+    db.executemany(pg.FACT, [(i, objects.CARD_B, "probe:pieces", json.dumps(v), float(o), now)
+                             for o, (i, v) in zip(order, dealt)])
+    db.commit()
+    print(f"{agree}/{len(HELD_C)} held cards reproduced; {len(dealt)} dealt to /label?q=objb", flush=True)
+    sys.exit()
 
 if HELD_ONLY:
     if TREE:
@@ -1340,7 +1415,7 @@ if DEAL or PSEUDO_N:
         teach nothing new, and a cut the model changes its mind about under a
         flip is where its wrongs are."""
         shape = bg.open_rgba(path).shape[:2]
-        x = bg.model_x(path, SIZE)[None]
+        x = objects_bank.model_x(path, SIZE)[None]
         back = [lambda t: t, lambda t: t.flip(-1), lambda t: t.rot90(-1, (-2, -1)), lambda t: t.rot90(1, (-2, -1))]
         got = predict(m2f, torch.cat([x, x.flip(-1), x.rot90(1, (-2, -1)), x.rot90(-1, (-2, -1))]))
         labs = [instances(p, f(ml), shape) for (p, ml), f in zip(got, back)]
@@ -1398,7 +1473,7 @@ for deck in ("IS NULL", "= 'train'"):
     moved = {"m2f": [], "split": [], "fill": [], "zoom": []}
     for i, path, lossy, grid, ans in rows:
         a = bg.open_rgba(path)
-        x = bg.model_x(path, SIZE)[None]
+        x = objects_bank.model_x(path, SIZE)[None]
         (p, ml), = predict(m2f, x)
         fg, = student_fg(x, [a.shape[:2]])
         stored = np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32)

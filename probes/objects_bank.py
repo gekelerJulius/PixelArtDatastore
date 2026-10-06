@@ -16,7 +16,61 @@ SMOKE = "--smoke" in sys.argv
 N_VAL = 8 if SMOKE else 500
 # EoMT-DINOv3 is built for 640 (its 40x40 token grid is fixed by the config);
 # the composites are the same 500 scenes at either size, matched on the native grid
-SIZE = 640 if "--eomt" in sys.argv else 512
+SIZE = int(next((a[7:] for a in sys.argv if a.startswith("--size=")), 640 if "--eomt" in sys.argv else 512))
+# --pix: the input is `pix_x`'s, not `bg.model_x`'s. model_x's final BILINEAR
+# squash was a non-integer factor on 200 of 241 held cards and stretched 92 of
+# them, and the held cards it fails are the multi-piece ones (0.34 right with
+# a piece under 64 tokens against 0.83 for one piece, probes/obj_held_pre.py)
+PIX = "--pix" in sys.argv
+GREY = 128      # what alpha = 0 shows: one fixed backdrop, so junk RGB under it is never read
+
+
+def place(h, w, size):
+    """(y0, x0, oh, ow): where an h x w image sits on `pix_x`'s size x size
+    canvas - enlarged by the largest integer that fits, centred, or NEAREST-
+    shrunk to fit when it is bigger than the canvas (16% of held cards)."""
+    s = max(h, w)
+    k = size // s
+    oh, ow = (h * k, w * k) if k else (max(1, h * size // s), max(1, w * size // s))
+    return (size - oh) // 2, (size - ow) // 2, oh, ow
+
+
+def pix_x(path, size):
+    """(3, size, size) input: alpha over GREY, enlarged by an integer with
+    NEAREST at its own aspect, the rest of the canvas its commonest border
+    colour - backdrop, which every label leaves 0. ImageNet's statistics,
+    which DINOv3 was trained under."""
+    import torch
+    from PIL import Image
+    im = path.copy() if isinstance(path, Image.Image) else Image.open(path)
+    im = im.convert("RGBA")
+    a = np.asarray(im).astype(np.float32)
+    al = a[..., 3:] / 255
+    a = (a[..., :3] * al + GREY * (1 - al)).round().astype(np.uint8)
+    y0, x0, oh, ow = place(*a.shape[:2], size)
+    a = np.asarray(Image.fromarray(a).resize((ow, oh), Image.NEAREST))
+    edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    cols, n = np.unique(edge, axis=0, return_counts=True)
+    out = np.empty((size, size, 3), np.uint8)
+    out[:] = cols[n.argmax()]
+    out[y0:y0 + oh, x0:x0 + ow] = a
+    mean = torch.tensor([0.485, 0.456, 0.406])[:, None, None]
+    std = torch.tensor([0.229, 0.224, 0.225])[:, None, None]
+    return (torch.from_numpy(out).permute(2, 0, 1).float() / 255 - mean) / std
+
+
+def pix_label(lab, size, shape=None, mode=None):
+    """`lab` (native, or any grid standing for a `shape` image - the teacher's
+    square masks) placed where `pix_x` puts its image, 0 elsewhere."""
+    from PIL import Image
+    y0, x0, oh, ow = place(*(shape or lab.shape), size)
+    out = np.zeros((size, size), lab.dtype)
+    out[y0:y0 + oh, x0:x0 + ow] = np.asarray(Image.fromarray(lab).resize((ow, oh), mode or Image.NEAREST))
+    return out
+
+
+def model_x(path, size):
+    return pix_x(path, size) if PIX else bg.model_x(path, size)
 CACHE = Path("scratchpad/bg_distill_20000")   # probes/bg_distill.py's teacher masks
 db = d.connect()
 
@@ -132,7 +186,7 @@ def composite(rng, split, b=None):
                     got.append(s[0])
             im, inst = objects.compose(got, rng, b, panel=0.15)
         if max(inst.shape) <= 1024 and inst.any():
-            return bg.model_x(im, SIZE), inst
+            return model_x(im, SIZE), inst
 
 
 val_rng = np.random.default_rng(10**9)
