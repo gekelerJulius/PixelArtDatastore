@@ -231,6 +231,56 @@ def cells(shape, grid):
             for r in range(grid["rows"]) for c in range(grid["cols"])]
 
 
+LONG = 1.5      # the aspect past which a square input fails: 9 of 45 held cards missed against 2 of 195
+
+
+def windows(shape):
+    """(rows, cols) slices of a long image's square windows, the short side
+    each, half a side apart along the long axis and the last flush with the
+    end; the whole image when it is under LONG. Letterboxed, a 4:1 strip is a
+    quarter of the model's input and its 100 queries; squashed, it is drawn 4x
+    narrow - 6 of the 11 objb misses were a collapsed subject, 5 of them long."""
+    h, w = shape
+    s, n = min(h, w), max(h, w)
+    if n < LONG * s:
+        return [(slice(0, h), slice(0, w))]
+    starts = sorted({*range(0, n - s + 1, max(1, s // 2)), n - s})
+    return [(slice(0, h), slice(o, o + s)) if w > h else (slice(o, o + s), slice(0, w)) for o in starts]
+
+
+def stitch(shape, cuts, held=0.5):
+    """One label image from each window's cut, [(rows, cols, labels)]. A
+    piece clear of the window's inner edges is placed first, since its window
+    saw it whole; a piece meeting one may be half an object, so it is placed
+    after and joined to the piece already there when it covers `held` of that
+    piece's part of the window - the overlap, where both windows saw the same
+    pixels. Otherwise it is a new piece on the pixels still free, when most
+    of it is free - mostly covered, it is pieces already placed, merged."""
+    H, W = shape
+    first, after = [], []
+    for ys, xs, lab in cuts:
+        h, w = lab.shape
+        inner = np.zeros((h, w), bool)
+        inner[0, :], inner[-1, :] = ys.start > 0, ys.start + h < H
+        inner[:, 0] |= xs.start > 0
+        inner[:, -1] |= xs.start + w < W
+        for k in range(1, lab.max() + 1):
+            m = lab == k
+            if m.any():
+                (after if (m & inner).any() else first).append((-int(m.sum()), ys, xs, m))
+    out, n = np.zeros(shape, np.int32), 0
+    for _, ys, xs, m in sorted(first, key=lambda t: t[0]) + sorted(after, key=lambda t: t[0]):
+        o = out[ys, xs]                 # a view: writes land in `out`
+        under = o[m]
+        j = np.bincount(under[under > 0]).argmax() if (under > 0).any() else 0
+        if j and (m & (o == j)).sum() >= held * (o == j).sum():
+            o[m & (o == 0)] = j
+        elif (under == 0).mean() >= held:
+            n += 1
+            o[m & (o == 0)] = n
+    return _renumber(out)
+
+
 def islands(a, fg, exact, lossy=False, grid=None):
     """`pieces` of the subject mask `fg` of RGBA `a`, never across a montage
     cell. A GIF's frames keep their own opaque backdrop, so its montage is

@@ -106,3 +106,15 @@ def test_join_maps_card_taps_to_pieces(tmp_path, monkeypatch):
     fixed = np.asarray(Image.open(tmp_path / "fixed" / "7.png"))
     assert fixed[4, 4] == fixed[4, 16] != fixed[18, 4] and fixed.max() == 2
     assert objects.join(7, None, []) and not (tmp_path / "fixed" / "7.png").exists()
+
+
+def test_stitch_rebuilds_a_long_cut_from_its_windows():
+    gold = np.zeros((10, 41), np.int32)
+    gold[2:5, 2:5] = 1          # inside the first window
+    gold[6:9, 3:38] = 2         # a bar across every window
+    gold[1:4, 22:25] = 3        # in the overlap of two windows
+    gold[2:6, 36:40] = 4        # against the far end
+    ws = objects.windows(gold.shape)
+    assert len(ws) > 2 and objects.windows((10, 14)) == [(slice(0, 10), slice(0, 14))]
+    cuts = [(ys, xs, np.unique(gold[ys, xs], return_inverse=True)[1].reshape(10, 10)) for ys, xs in ws]
+    assert objects.same(objects.stitch(gold.shape, cuts), gold)

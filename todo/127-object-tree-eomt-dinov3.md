@@ -400,3 +400,16 @@ still picks checkpoints, because the 50 are one model's cuts. The comparison
 protocol between two models: `--load=<ckpt> --deal-held` for each (it now deals
 only cuts that match none of the right cuts), grade /label?q=objb, then compare
 `any right cut` paired. The per-piece count stays against the card's own cut.
+
+**Long images decode in square windows (code ready, 2026-10-06).** `objects.windows`
+lays square windows half a side apart along the long axis of an image past
+`objects.LONG` (1.5), `window_cut` runs each at the short side's integer scale
+with its own queries, and `objects.stitch` joins pieces across the overlaps
+(test: a gold cut cropped per window stitches back to itself). `--held` prints
+`window` and `window <1.5x>` with a `long` column; `--long` scores only the 45
+long held cards; `--deal-held --window` deals its misses. CPU diagnostic on the
+old squash checkpoint, first 6 long held cards: the collapsed 416224 (whole 0
+pieces) gets 4, subject IoU 0 -> 0.49; the 129-piece sheet 3209928 goes 104 -> 138
+pieces, subject 0.72 -> 0.90; 3118712 subject 0.25 -> 0.37; 551152 loses one of
+its 2 pieces at the seam. Yardstick on pix896 after its run (queued as
+`pad-job-after-pix896`): `long N/45 any` for window vs whole.

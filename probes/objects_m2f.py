@@ -494,7 +494,9 @@ TEXTBOX = {k: v for k, v in TEXTBOX.items() if int(k) not in {
     11498611, 14311806}}
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
-HELD_C = [r for r in RIGHT if not r[0] % 8][:4 if SMOKE else None]
+# --long: only the held cards past objects.LONG, fix 1's yardstick in a fifth of the decode time
+_long = lambda i: len(objects.windows(Image.open(objects.refs(i)[0]).size[::-1])) > 1
+HELD_C = [r for r in RIGHT if not r[0] % 8 and ("--long" not in sys.argv or _long(r[0]))][:4 if SMOKE else None]
 # held cards whose label no candidate model cut: m2f2, hard and tiles were
 # dealt as cards2 cut them, so a right there is cards2's own output and its
 # 133/170 against cards3's 117 measured the label - 81 vs 80 on the rest
@@ -1172,12 +1174,33 @@ if STEPS:
 m2f.eval()
 DEAL_HELD = "--deal-held" in sys.argv     # with --load: deal the held rights this cut misses (objb)
 DECODE = int(next((a[9:] for a in sys.argv if a.startswith("--decode=")), SIZE * 3 // 2))
+WINDOW = "--window" in sys.argv     # with --deal-held: long images through window_cut
 HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
 
 
 def whole_cut(path, shape, size=SIZE):
     (p, ml), = predict(m2f, objects_bank.model_x(path, size)[None])
     return instances(p, ml, shape, size=size)
+
+
+def window_cut(path, shape, size=SIZE):
+    """`whole_cut` on an image under objects.LONG; a longer one is cut in
+    square windows along its long axis (`objects.windows`), each at the
+    integer scale of the short side with its own queries, and stitched where
+    they overlap (`objects.stitch`)."""
+    ws = objects.windows(shape)
+    if len(ws) == 1:
+        return whole_cut(path, shape, size)
+    im = Image.open(path).convert("RGBA")
+    if im.size != shape[::-1]:      # the stored cut is on the native grid; a capped file is not
+        im = im.resize(shape[::-1], Image.NEAREST)
+    cuts = []
+    for c in range(0, len(ws), 16):
+        chunk = ws[c:c + 16]
+        xs = torch.stack([objects_bank.model_x(im.crop((x.start, y.start, x.stop, y.stop)), size) for y, x in chunk])
+        cuts += [(y, x, instances(p, ml, (y.stop - y.start, x.stop - x.start), size=size))
+                 for (y, x), (p, ml) in zip(chunk, predict(m2f, xs))]
+    return objects.stitch(shape, cuts)
 
 
 def letterbox_cut(path, shape):
@@ -1305,12 +1328,12 @@ if DEAL_HELD:
     from pad.db import utcnow
     dealt, agree = [], 0
     for k, (i, path) in enumerate(HELD_C):
-        cut = whole_cut(path, held_refs(i)[0].shape, DECODE)
+        cut = (window_cut if WINDOW else whole_cut)(path, held_refs(i)[0].shape, DECODE)
         if any(objects.match(cut, r) for r in held_refs(i)):
             agree += 1
             continue
         dealt.append((i, objects._save(i, cut, "student", cut > 0, objects.B)
-                      | {"deck": "held", "cut": f"{LOAD}@{DECODE}"}))
+                      | {"deck": "held", "cut": f"{LOAD}@{DECODE}{' window' if WINDOW else ''}"}))
     now, order = utcnow(), np.random.default_rng(0).permutation(len(dealt))
     db.executemany(pg.FACT, [(i, objects.CARD_B, "probe:pieces", json.dumps(v), float(o), now)
                              for o, (i, v) in zip(order, dealt)])
@@ -1325,17 +1348,22 @@ if HELD_ONLY:
     # route: the whole cut first; a sheet it parts into 4+ pieces is cut again at 2x
     routed = lambda path, shape: (lambda c: whole_cut(path, shape, big) if c.max() >= 4 else c)(whole_cut(path, shape))
     tiled = lambda path, shape: missed(whole_cut(path, shape), tiles(path))
+    # fix 1's yardstick: the 45 held cards past objects.LONG, 35 acceptable at the graded 960 squash
+    long_c = [i for i, _ in HELD_C if len(objects.windows(held_refs(i)[0].shape)) > 1]
     res = {}
     for name, fn in (("whole", whole_cut), ("letterbox", letterbox_cut),
                      (f"{SIZE * 3 // 2}", lambda path, shape: whole_cut(path, shape, SIZE * 3 // 2)),
                      (f"{big}", lambda path, shape: whole_cut(path, shape, big)),
-                     (f"route {big} at 4+", routed), ("whole+tiles", tiled)):
+                     (f"route {big} at 4+", routed), ("whole+tiles", tiled),
+                     ("window", window_cut), (f"window {SIZE * 3 // 2}", lambda path, shape: window_cut(path, shape, SIZE * 3 // 2))):
         t = time.time()
         res[name] = held_by(fn)
         print(f"held cards, {name}: {sum(v for v, _ in res[name].values())}/{len(HELD_C)}"
               f" (any right cut {sum(a for _, a in res[name].values())};"
-              f" fair {sum(v for i, (v, _) in res[name].items() if i in FAIR_C)}/{len(FAIR_C)}), {time.time() - t:.0f}s", flush=True)
-    (OUT / "held_decodes.json").write_text(json.dumps({"per": res, "fair": sorted(FAIR_C)}))
+              f" fair {sum(v for i, (v, _) in res[name].items() if i in FAIR_C)}/{len(FAIR_C)};"
+              f" long {sum(res[name][i][1] for i in long_c)}/{len(long_c)} any), {time.time() - t:.0f}s", flush=True)
+    (OUT / "held_decodes.json").write_text(json.dumps({"per": {k: {i: list(v) for i, v in r.items()} for k, r in res.items()},
+                                                       "fair": sorted(FAIR_C), "long": long_c}))
     sys.exit()
 
 
