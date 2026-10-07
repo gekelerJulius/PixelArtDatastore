@@ -81,6 +81,20 @@ def test_compose_labels_every_sprite_exactly():
         assert (white & (inst == 0)).sum() < 3 * objects.SPECK
 
 
+def test_compose_near_keeps_labels_and_the_held_stream():
+    s = np.zeros((8, 6, 4), np.uint8)
+    s[1:7, 1:5] = (40, 30, 50, 255)
+    plain = [objects.compose([s, s], np.random.default_rng(k)) for k in range(20)]
+    again = [objects.compose([s, s], np.random.default_rng(k), near=0.0) for k in range(20)]
+    assert all((np.asarray(a[0]) == np.asarray(b[0])).all() for a, b in zip(plain, again))
+    close = 0
+    for k in range(20):
+        im, inst = objects.compose([s], np.random.default_rng(k), near=1.0)
+        assert int((inst > 0).sum()) == 24      # the label is the alpha, whatever the ground
+        close += np.abs(np.asarray(im)[0, 0].astype(int) - (40, 30, 50)).max() <= 32
+    assert close >= 14      # a quarter are checkers, whose corner may be the other colour
+
+
 def test_compose_cols_lays_strips_at_one_scale():
     rng = np.random.default_rng(0)
     s = np.zeros((8, 6, 4), np.uint8)

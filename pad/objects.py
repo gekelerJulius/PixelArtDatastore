@@ -24,6 +24,13 @@ GAP = 2
 BRIDGE = 0.2
 SPECK = 4       # pieces under this many pixels are dust
 FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a sprite
+# the share of training composites' flat grounds, sheet fills and panels drawn
+# in one of the sprites' own shades. A uniform RGB ground lands within 40 of a
+# given shade on ~3% of draws, and artists do it all the time: ~8 of hard2/3's
+# 27 wrong masks were a part the ground's shade (a black hoodie on dark
+# purple), and 5 of the 8 measurable ones closed when only the ground was
+# recoloured (entry 127, 2026-10-07)
+NEAR = 0.5
 CARD = "obj:card"
 
 
@@ -129,7 +136,7 @@ def found(a, b, iou=0.5, minor=0.02):
     return hit, len(pb)
 
 
-def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None):
+def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None, near=0.0):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
     the student-mask failures the deck found - neighbours touching, drawn
@@ -143,7 +150,9 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
     behind a row - which the m2f deck's merges were (~10 of 49 wrongs: a
     ripped sheet's cells and bands coloured as the object). It draws from
     `rng` only when set, so the held-out composites stay the ones every run
-    was scored on. `cols` forces a grid that many cells wide - 1 is a tall
+    was scored on, and so does `near`: the chance a flat ground, a sheet's fill
+    or a panel takes a shade of a sprite it sits behind, off by at most 0-32 a
+    channel - 0 is the black-on-black case only the shape can part. `cols` forces a grid that many cells wide - 1 is a tall
     strip, n a wide one - at one scale, as a real sheet is drawn. Integer
     scales and whole-pixel offsets only."""
     from PIL import Image
@@ -176,6 +185,17 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         at = [(int(rng.integers(0, max(1, side - h + 1))), int(rng.integers(0, max(1, side - w + 1))))
               for h, w in zip(hs, ws)]
     m = int(rng.choice([0, 1, 2, 4, 8, 16]))
+
+    def shade(c, a=None):
+        if not near or rng.random() >= near:
+            return c
+        a = sprites[int(rng.integers(n))] if a is None else a
+        px = a[a[..., 3] > 0][:, :3]
+        if not len(px):
+            return c
+        j = int(rng.choice([0, 8, 16, 32]))
+        return np.clip(px[int(rng.integers(len(px)))].astype(int) + rng.integers(-j, j + 1, 3), 0, 255)
+
     H = max(y + h for (y, _), h in zip(at, hs)) + 2 * m
     W = max(x + w for (_, x), w in zip(at, ws)) + 2 * m
     if back is not None:
@@ -185,6 +205,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         rgb = b[y0:y0 + H, x0:x0 + W, :3].astype(np.float32)
     else:
         c1, c2 = rng.integers(0, 256, (2, 3))
+        c1 = shade(c1)
         rgb = np.broadcast_to(c1, (H, W, 3)).astype(np.float32)
         if rng.random() < 0.25:
             p = int(rng.choice([4, 8, 16]))
@@ -198,6 +219,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
 
     if sheet and mode in ("grid", "row") and rng.random() < sheet:
         fill, line = rng.integers(0, 256, (2, 3))
+        fill = shade(fill)
         if mode == "grid":
             for k in range(n):
                 y0, x0 = m + (k // cols) * ch, m + (k % cols) * cw
@@ -210,7 +232,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
             # card goes down before any sprite does
             pad, (h, w) = int(rng.integers(1, 5)), a.shape[:2]
             ys, xs = slice(max(0, y + m - pad), y + m + h + pad), slice(max(0, x + m - pad), x + m + w + pad)
-            card(ys, xs, rng.integers(0, 256, 3), rng.integers(0, 256, 3))
+            card(ys, xs, shade(rng.integers(0, 256, 3), a), rng.integers(0, 256, 3))
     for (y, x), a, p in zip(at, sprites, parts):
         y, x = y + m, x + m
         h, w = a.shape[:2]

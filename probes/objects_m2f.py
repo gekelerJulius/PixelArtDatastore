@@ -343,6 +343,7 @@ def unit(rng, split):
 
 
 def tree_composite(rng, split, b=None):
+    near = objects.NEAR * (split == 0)
     """(RGB, flat fine labels, flat top-level labels) of 1-6 objects laid out
     by `compose`, at least one of them a `unit`. `compose` draws the same
     layout from the same rng, so it runs twice - once on the children's
@@ -365,8 +366,8 @@ def tree_composite(rng, split, b=None):
         got.append(a)
         fine.append(lab)
     r2 = copy.deepcopy(rng)
-    im, fl = objects.compose(got, rng, b, parts=fine, panel=0.15)
-    _, cl = objects.compose(got, r2, b, parts=[(f > 0).astype(np.int32) for f in fine], panel=0.15)
+    im, fl = objects.compose(got, rng, b, parts=fine, panel=0.15, near=near)
+    _, cl = objects.compose(got, r2, b, parts=[(f > 0).astype(np.int32) for f in fine], panel=0.15, near=near)
     return im, fl, cl
 
 
@@ -602,7 +603,7 @@ def card_sample(rng):
             h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
             im, inst = objects.compose([a[y:y + h, x:x + w]], rng, backdrop(rng) if rng.random() < 0.3 else None,
-                                       parts=[objects._renumber(lab[y:y + h, x:x + w])])
+                                       parts=[objects._renumber(lab[y:y + h, x:x + w])], near=objects.NEAR)
             t = tl[y:y + h, x:x + w]
             if t.any():
                 # one sprite is laid at its margin unscaled, so the crop's text sits there too
@@ -613,7 +614,7 @@ def card_sample(rng):
         elif r < 0.7:
             got = [card(*SMALL[j]) for j in style(rng, len(SMALL), NB_SMALL, int(rng.choice([2, 3, 4, 4, 6, 9])))]
             im, inst = objects.compose([g[0] for g in got], rng, backdrop(rng) if rng.random() < 0.3 else None,
-                                       parts=[g[1] for g in got], panel=0.3, sheet=0.3)
+                                       parts=[g[1] for g in got], panel=0.3, sheet=0.3, near=objects.NEAR)
         else:
             from scipy import ndimage
             spr = []
@@ -627,7 +628,7 @@ def card_sample(rng):
             if not spr:
                 continue
             spr = [spr[j] for j in rng.permutation(len(spr))[:int(rng.integers(2, 10))]]
-            im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15, sheet=0.3)
+            im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15, sheet=0.3, near=objects.NEAR)
         if rng.random() < TEXT_P:
             im, inst, more = lettering(rng, im, inst)
             txt |= more
