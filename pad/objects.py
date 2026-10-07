@@ -24,13 +24,41 @@ GAP = 2
 BRIDGE = 0.2
 SPECK = 4       # pieces under this many pixels are dust
 FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a sprite
-# the share of training composites' flat grounds, sheet fills and panels drawn
-# in one of the sprites' own shades. A uniform RGB ground lands within 40 of a
-# given shade on ~3% of draws, and artists do it all the time: ~8 of hard2/3's
-# 27 wrong masks were a part the ground's shade (a black hoodie on dark
-# purple), and 5 of the 8 measurable ones closed when only the ground was
-# recoloured (entry 127, 2026-10-07)
-NEAR = 0.5
+# what `compose(hard=True)` may do to a training composite, each with a label
+# that stays exact because it moves with the pixels and with nothing else:
+#   near     a ground, fill or panel in a sprite's own shade. A uniform RGB
+#            ground lands within 40 of a given shade on ~3% of draws and
+#            artists do it all the time: ~8 of hard2/3's 27 wrong masks were a
+#            part the ground's shade (a black hoodie on dark purple), and 5 of
+#            the 8 measurable ones closed when only the ground was recoloured
+#   cells    every cell of a sheet on its own ground
+#   nest     panels of several sprites, each panel its own ground, laid out as
+#            a sheet: 383080's frames, whose icon panel was missed in each
+#   clutter  frames, grid lines, a floor, drop shadows and glows, all backdrop:
+#            18847738 and 385814 took them for the subject
+#   repeat   one or two sprites many times, flipped and channel-swapped: a
+#            sheet's instances are counted, not its kinds (40+ pieces: 64% right)
+#   scale    integer scales to 6x, a small icon beside a large figure
+#   outline  the outer ring taken off, or a 1 px sticker outline put on
+#   crop     the image edge through the layout
+#   drop     rectangles painted over the picture; what they hide leaves the label
+#   lossy    JPEG, a non-integer bilinear resize or a 4-16 colour palette. The
+#            one that leaves the medium on purpose (CLAUDE.md, "augment inside
+#            the medium"): the owner asked for the damage real files carry
+# (entry 127, 2026-10-07)
+HARD = ("near", "cells", "nest", "clutter", "repeat", "scale", "outline", "crop", "drop", "lossy")
+POST = {"crop", "drop", "lossy"}
+
+
+def dial(rng):
+    """Which of HARD one training composite gets: none on 15% - the easy
+    images, which keep a clean sprite's cut exact - one on 35%, two or three
+    on 35% and all of them on 15%."""
+    r = rng.random()
+    k = 0 if r < 0.15 else 1 if r < 0.5 else int(rng.integers(2, 4)) if r < 0.85 else len(HARD)
+    return set(rng.choice(HARD, k, replace=False).tolist())
+
+
 CARD = "obj:card"
 
 
@@ -136,7 +164,7 @@ def found(a, b, iou=0.5, minor=0.02):
     return hit, len(pb)
 
 
-def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None, near=0.0):
+def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None, near=0.0, hard=None):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
     the student-mask failures the deck found - neighbours touching, drawn
@@ -152,14 +180,59 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
     `rng` only when set, so the held-out composites stay the ones every run
     was scored on, and so does `near`: the chance a flat ground, a sheet's fill
     or a panel takes a shade of a sprite it sits behind, off by at most 0-32 a
-    channel - 0 is the black-on-black case only the shape can part. `cols` forces a grid that many cells wide - 1 is a tall
+    channel - 0 is the black-on-black case only the shape can part. `hard` is
+    True for `dial`'s draw of HARD, or the set itself. `cols` forces a grid that many cells wide - 1 is a tall
     strip, n a wide one - at one scale, as a real sheet is drawn. Integer
     scales and whole-pixel offsets only."""
     from PIL import Image
+    on = dial(rng) if hard is True else set(hard or ())
+    near = near or float("near" in on)
     n = len(sprites)
-    sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in
-               zip(sprites, rng.choice([1, 1, 1, 1, 1, 2], n))] if n > 1 and not cols else list(sprites)
-    parts = parts or [None] * n
+    sprites = list(sprites)
+    parts = [p if p is None else np.repeat(np.repeat(p, a.shape[0] // p.shape[0], 0), a.shape[1] // p.shape[1], 1)
+             for a, p in zip(sprites, parts or [None] * n)]
+    if "nest" in on and n >= 4 and not cols:
+        # a panel is an opaque sprite with its own labels, which the paint
+        # loop below already takes (a whole real card is one)
+        k = int(rng.integers(2, min(4, n // 2) + 1))
+        tiles = [compose([sprites[i] for i in g], rng, parts=[parts[i] for i in g], panel=panel, near=near,
+                         hard=on - POST - {"nest"}) for g in np.array_split(rng.permutation(n), k)]
+        sprites = [np.dstack([np.asarray(im), np.full(lab.shape, 255, np.uint8)]) for im, lab in tiles]
+        parts = [lab for _, lab in tiles]
+        n, cols, on, panel, sheet = k, int(rng.integers(1, k + 1)), on & POST, 0.0, 0.0
+    if "repeat" in on:
+        if n > 2 and not cols:
+            pick = rng.integers(int(rng.integers(1, 3)), size=n)
+            sprites, parts = [sprites[i] for i in pick], [parts[i] for i in pick]
+        for i in range(n):
+            sprites[i] = sprites[i][..., [*rng.permutation(3), 3]]
+            if rng.random() < 0.5:
+                sprites[i], parts[i] = sprites[i][:, ::-1], parts[i] if parts[i] is None else parts[i][:, ::-1]
+    if "outline" in on:
+        from scipy import ndimage
+        grow = rng.random() < 0.5
+        oc = rng.integers(0, 256, 3) if rng.random() < 0.5 else np.full(3, rng.choice([0, 255]))
+        for i, (a, p) in enumerate(zip(sprites, parts)):
+            fg = a[..., 3] > 0
+            core = ndimage.binary_erosion(fg, border_value=0)
+            if fg.all() or (not grow and core.sum() * 2 < fg.sum()):
+                continue        # a whole card has no outline, and a thin sprite is all outline
+            if grow:
+                a, fg = np.pad(a, ((1, 1), (1, 1), (0, 0))), np.pad(fg, 1)
+                new = ndimage.binary_dilation(fg) & ~fg
+                a[new] = (*oc, 255)
+                if p is not None:
+                    p = np.pad(p, 1)
+                    p = np.where(new, ndimage.maximum_filter(p, 3), p)
+            else:
+                a = a.copy()
+                a[..., 3] = np.where(core, a[..., 3], 0)
+                p = p if p is None else np.where(core, p, 0)
+            sprites[i], parts[i] = a, p
+    if n > 1 and not cols:
+        ks = [min(k, max(1, 256 // max(a.shape[:2]))) for a, k in zip(sprites, rng.choice([1, 1, 2, 3, 4, 6], n))] \
+            if "scale" in on else rng.choice([1, 1, 1, 1, 1, 2], n)
+        sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in zip(sprites, ks)]
     parts = [(a[..., 3] > 0).astype(np.int32) if p is None else
              np.repeat(np.repeat(p, a.shape[0] // p.shape[0], 0), a.shape[1] // p.shape[1], 1)
              for a, p in zip(sprites, parts)]
@@ -211,28 +284,55 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
             p = int(rng.choice([4, 8, 16]))
             yy, xx = np.mgrid[:H, :W]
             rgb = np.where((((yy // p) + (xx // p)) % 2 == 1)[..., None], c2, rgb).astype(np.float32)
+    rgb = np.array(rgb)     # the flat ground is a read-only broadcast
     inst = np.zeros((H, W), np.int32)
 
     def card(ys, xs, fill, line):
         rgb[ys, xs] = fill
         rgb[ys, xs][[0, -1]] = rgb[ys, xs][:, [0, -1]] = line
 
-    if sheet and mode in ("grid", "row") and rng.random() < sheet:
+    if "clutter" in on:
+        for _ in range(int(rng.integers(1, 4))):
+            kind, c, t = rng.choice(["frame", "lines", "floor"]), rng.integers(0, 256, 3), int(rng.integers(1, 4))
+            if kind == "frame":
+                y0, x0 = int(rng.integers(0, H // 2 + 1)), int(rng.integers(0, W // 2 + 1))
+                v = rgb[y0:int(rng.integers(y0, H)) + 1, x0:int(rng.integers(x0, W)) + 1]
+                v[:t] = v[-t:] = v[:, :t] = v[:, -t:] = c
+            elif kind == "lines":
+                q = int(rng.choice([8, 16, 24, 32]))
+                rgb[::q] = c
+                if rng.random() < 0.7:
+                    rgb[:, ::q] = c
+            else:
+                rgb[int(rng.integers(H // 2, H)):] = c
+    if mode in ("grid", "row") and ("cells" in on or (sheet and rng.random() < sheet)):
         fill, line = rng.integers(0, 256, (2, 3))
         fill = shade(fill)
         if mode == "grid":
             for k in range(n):
                 y0, x0 = m + (k // cols) * ch, m + (k % cols) * cw
-                card(slice(y0, y0 + ch), slice(x0, x0 + cw), fill, line)
+                f = shade(rng.integers(0, 256, 3), sprites[k]) if "cells" in on else fill
+                card(slice(y0, y0 + ch), slice(x0, x0 + cw), f, f if "cells" in on and rng.random() < 0.5 else line)
         else:
             card(slice(m, H - m), slice(m, W - m), fill, line)
     for (y, x), a in zip(at, sprites):
-        if rng.random() < panel:
+        if rng.random() < (max(panel, 0.7) if "cells" in on and mode != "grid" else panel):
             # a card behind the sprite, border and all: backdrop, so every
             # card goes down before any sprite does
             pad, (h, w) = int(rng.integers(1, 5)), a.shape[:2]
             ys, xs = slice(max(0, y + m - pad), y + m + h + pad), slice(max(0, x + m - pad), x + m + w + pad)
             card(ys, xs, shade(rng.integers(0, 256, 3), a), rng.integers(0, 256, 3))
+    if "clutter" in on and rng.random() < 0.7:
+        from scipy import ndimage
+        sh = np.zeros((H, W), bool)
+        for (y, x), a in zip(at, sprites):
+            if not (a[..., 3] > 0).all():
+                sh[y + m:y + m + a.shape[0], x + m:x + m + a.shape[1]] |= a[..., 3] > 0
+        if rng.random() < 0.5:      # a drop shadow, down and to a side
+            sh, c = ndimage.shift(sh.astype(np.uint8), (int(rng.integers(1, 5)), int(rng.integers(-3, 4))), order=0) > 0, 0
+        else:                       # a glow
+            sh, c = ndimage.binary_dilation(sh, iterations=int(rng.integers(1, 4))), rng.integers(128, 256, 3)
+        rgb[sh] = rgb[sh] * 0.5 + c * 0.5
     for (y, x), a, p in zip(at, sprites, parts):
         y, x = y + m, x + m
         h, w = a.shape[:2]
@@ -240,7 +340,33 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         rgb[y:y + h, x:x + w] = a[..., :3] * al + rgb[y:y + h, x:x + w] * (1 - al)
         # an opaque sprite's own backdrop (a whole real card) hides what it covers
         inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), np.where(a[..., 3] > 0, 0, inst[y:y + h, x:x + w]))
-    return Image.fromarray(rgb.round().astype(np.uint8)), _renumber(inst)
+    rgb = rgb.round().astype(np.uint8)
+    if "crop" in on and min(H, W) >= 16:
+        h, w = int(rng.integers(H // 2, H + 1)), int(rng.integers(W // 2, W + 1))
+        y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+        rgb, inst, H, W = np.ascontiguousarray(rgb[y:y + h, x:x + w]), inst[y:y + h, x:x + w].copy(), h, w
+    if "drop" in on:
+        for _ in range(int(rng.integers(1, 4))):
+            h, w = int(rng.integers(1, max(2, H // 4))), int(rng.integers(1, max(2, W // 4)))
+            y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+            # mostly a colour the picture already has: a blank that reads as ground
+            c = rgb[int(rng.integers(H)), int(rng.integers(W))].copy() if rng.random() < 0.7 else rng.integers(0, 256, 3)
+            rgb[y:y + h, x:x + w], inst[y:y + h, x:x + w] = c, 0
+    im = Image.fromarray(rgb)
+    if "lossy" in on:
+        kind = rng.choice(["jpeg", "resize", "palette"])
+        if kind == "jpeg":
+            import io
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=int(rng.integers(20, 90)))
+            im = Image.open(buf).convert("RGB")
+        elif kind == "resize":
+            f = min(rng.uniform(0.6, 1.8), 2048 / max(H, W))
+            size = max(8, round(W * f)), max(8, round(H * f))
+            im, inst = im.resize(size, Image.BILINEAR), np.asarray(Image.fromarray(inst).resize(size, Image.NEAREST))
+        else:
+            im = im.quantize(int(rng.integers(4, 17)), dither=Image.Dither(int(rng.choice([0, 3])))).convert("RGB")
+    return im, _renumber(inst)
 
 
 def cells(shape, grid):

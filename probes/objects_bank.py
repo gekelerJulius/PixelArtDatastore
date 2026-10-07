@@ -190,7 +190,7 @@ def big_sheet(rng, spr, b, crop=True):
         lines = int(rng.integers(1, 4))
         n = min(180, lines * int(rng.integers(max(2, along // 4), along + 1)))
         cols = -(-n // lines) if shape == "wide" else lines
-    im, inst = objects.compose([got[i] for i in rng.integers(len(got), size=n)], rng, b, cols=cols, near=objects.NEAR)
+    im, inst = objects.compose([got[i] for i in rng.integers(len(got), size=n)], rng, b, cols=cols, hard=True)
     ws = objects.windows(inst.shape)
     if crop and len(ws) > 1 and rng.random() < 0.5:
         ys, xs = ws[int(rng.integers(len(ws)))]
@@ -221,7 +221,7 @@ def composite(rng, split, b=None):
             s = sprite(spr[rng.integers(len(spr))][1], 1024 if split == 0 else 384)
             if s is None:
                 continue
-            im, inst = objects.compose([s[0]], rng, b, parts=[s[1]], near=objects.NEAR * (split == 0))
+            im, inst = objects.compose([s[0]], rng, b, parts=[s[1]], hard=split == 0)
         else:
             n = int(rng.choice([1, 2, 2, 3, 3, 4, 5, 6, 8, 9]))
             got = []
@@ -237,7 +237,7 @@ def composite(rng, split, b=None):
                 s = sprite(spr[pool[rng.integers(len(pool))] if own else rng.integers(len(spr))][1])
                 if s is not None and s[1].max() == 1:      # one object, or it is not one sprite
                     got.append(s[0])
-            im, inst = objects.compose(got, rng, b, panel=0.15, near=objects.NEAR * (split == 0))
+            im, inst = objects.compose(got, rng, b, panel=0.15, hard=split == 0)
         if max(inst.shape) <= (SHEET_MAX if split == 0 else 1024) and inst.any():
             return model_x(im, SIZE), inst
 

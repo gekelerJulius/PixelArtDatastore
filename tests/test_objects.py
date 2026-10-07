@@ -95,6 +95,20 @@ def test_compose_near_keeps_labels_and_the_held_stream():
     assert close >= 14      # a quarter are checkers, whose corner may be the other colour
 
 
+def test_compose_hard_keeps_image_and_label_aligned():
+    s = np.zeros((12, 10, 4), np.uint8)
+    s[1:11, 1:9] = (200, 40, 40, 255)
+    for k in range(60):
+        rng = np.random.default_rng(k)
+        im, inst = objects.compose([s] * 6, rng, panel=0.3, sheet=0.3, hard=set(objects.HARD) if k % 2 else True)
+        assert np.asarray(im).shape[:2] == inst.shape and inst.max() <= 6
+    # no labelled pixel is ever backdrop or clutter (a grown outline is the sprite, in its own colour)
+    for k in range(40):
+        im, inst = objects.compose([s] * 6, np.random.default_rng(k), hard=set(objects.HARD) - {"lossy", "repeat", "near", "outline"})
+        red = (np.asarray(im) == (200, 40, 40)).all(-1)
+        assert red[inst > 0].all()
+
+
 def test_compose_cols_lays_strips_at_one_scale():
     rng = np.random.default_rng(0)
     s = np.zeros((8, 6, 4), np.uint8)
