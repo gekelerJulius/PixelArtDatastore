@@ -181,3 +181,14 @@ def test_pair_png_zooms_to_the_two_pieces(tmp_path, monkeypatch):
     px = np.asarray(im.convert("RGB"))
     assert px[:, px.shape[1] // 2:, 2].max() > 200       # B is blue on the overlay half
     assert objects.pair_png(7, str(tmp_path / "x.png"), "join-9") is None
+
+
+def test_compose_repeat_never_buries_a_copy():
+    s = np.zeros((12, 10, 4), np.uint8)
+    s[1:11, 1:9] = (200, 40, 40, 255)
+    t = s.copy()
+    t[..., :3] = 90
+    for k in range(40):
+        _, inst = objects.compose([s, t, s, t, s], np.random.default_rng(k), hard={"repeat", "crowd"})
+        size = np.bincount(inst.ravel())[1:].tolist()
+        assert len(size) == 5 and set(size) <= {80, 320}      # whole, at 1x or 2x

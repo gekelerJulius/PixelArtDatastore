@@ -37,10 +37,13 @@ FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a s
 #   clutter  frames, grid lines, a floor, drop shadows and glows, all backdrop:
 #            18847738 and 385814 took them for the subject
 #   repeat   one or two sprites many times, flipped and channel-swapped: a
-#            sheet's instances are counted, not its kinds (40+ pieces: 64% right)
+#            sheet's instances are counted, not its kinds (40+ pieces: 64% right).
+#            Copies never overlap: one buried under its twin left a rim the
+#            owner read as a wrong label, and nothing in the picture says otherwise
 #   scale    integer scales to 6x, a small icon beside a large figure
 #   outline  the outer ring taken off, or a 1 px sticker outline put on
-#   crop     the image edge through the layout
+#   crop     the image edge through the layout, never to under 32 px: a 35 px
+#            sprite cropped to 16 and then JPEG'd was unreadable to the owner
 #   crowd    neighbours touching or overlapping, never apart: merged is the
 #            largest wrong class of hard2/3 (58 of 112)
 #   drop     rectangles painted over the picture. One in the ground's colour
@@ -209,8 +212,10 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         sprites = [np.dstack([np.asarray(im), np.full(lab.shape, 255, np.uint8)]) for im, lab in tiles]
         parts = [lab for _, lab in tiles]
         n, cols, on, panel, sheet = k, int(rng.integers(1, k + 1)), on & POST, 0.0, 0.0
+    twin = False
     if "repeat" in on:
         if n > 2 and not cols:
+            twin = True
             pick = rng.integers(int(rng.integers(1, 3)), size=n)
             sprites, parts = [sprites[i] for i in pick], [parts[i] for i in pick]
         for i in range(n):
@@ -247,8 +252,10 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
              for a, p in zip(sprites, parts)]
     hs, ws = np.array([a.shape[0] for a in sprites]), np.array([a.shape[1] for a in sprites])
     # gap between neighbours: negative overlaps, 0-2 touches or nearly
-    gap = lambda: int(rng.choice([-12, -6, -6, -3, -3, -1, 0, 0] if "crowd" in on else [-6, -3, -1, 0, 0, 1, 1, 2, 4, 8]))
+    gap = lambda: max(0 if twin else -99, int(rng.choice([-12, -6, -6, -3, -3, -1, 0, 0] if "crowd" in on else [-6, -3, -1, 0, 0, 1, 1, 2, 4, 8])))
     mode = "one" if n == 1 else "grid" if cols else rng.choice(["row", "grid", "pile"])
+    if twin and mode == "pile":
+        mode = "grid"
     if mode == "one":
         at = [(0, 0)]
     elif mode == "row":
@@ -352,7 +359,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), np.where(a[..., 3] > 0, 0, inst[y:y + h, x:x + w]))
     rgb = rgb.round().astype(np.uint8)
     if "crop" in on and min(H, W) >= 16:
-        h, w = int(rng.integers(H // 3, H + 1)), int(rng.integers(W // 3, W + 1))
+        h, w = int(rng.integers(max(H // 3, min(H, 32)), H + 1)), int(rng.integers(max(W // 3, min(W, 32)), W + 1))
         y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
         rgb, inst, H, W = np.ascontiguousarray(rgb[y:y + h, x:x + w]), inst[y:y + h, x:x + w].copy(), h, w
     if "drop" in on:
@@ -371,10 +378,11 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         if kind == "jpeg":
             import io
             buf = io.BytesIO()
-            im.save(buf, "JPEG", quality=int(rng.integers(8, 60)))
+            # 8x8 blocks at quality 8 leave nothing of a picture a few blocks wide
+            im.save(buf, "JPEG", quality=max(int(rng.integers(8, 60)), 40 * (min(inst.shape) < 48)))
             im = Image.open(buf).convert("RGB")
         elif kind == "resize":
-            f = min(rng.uniform(0.4, 2.2), 2048 / max(inst.shape))
+            f = min(max(rng.uniform(0.4, 2.2), min(1.0, 32 / min(inst.shape))), 2048 / max(inst.shape))
             size = max(8, round(inst.shape[1] * f)), max(8, round(inst.shape[0] * f))
             im, inst = im.resize(size, Image.BILINEAR), np.asarray(Image.fromarray(inst).resize(size, Image.NEAREST))
         else:
