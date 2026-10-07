@@ -104,9 +104,13 @@ def test_compose_hard_keeps_image_and_label_aligned():
         assert np.asarray(im).shape[:2] == inst.shape and inst.max() <= 6
     # no labelled pixel is ever backdrop or clutter (a grown outline is the sprite, in its own colour)
     for k in range(40):
-        im, inst = objects.compose([s] * 6, np.random.default_rng(k), hard=set(objects.HARD) - {"lossy", "repeat", "near", "outline"})
+        im, inst = objects.compose([s] * 6, np.random.default_rng(k), hard=set(objects.HARD) - {"lossy", "repeat", "near", "outline", "drop"})
         red = (np.asarray(im) == (200, 40, 40)).all(-1)
         assert red[inst > 0].all()
+        # a gap in the ground's colour keeps the label, but never over most of an object
+        im, inst = objects.compose([s] * 6, np.random.default_rng(k), hard={"drop"})
+        red = (np.asarray(im) == (200, 40, 40)).all(-1)
+        assert all(red[inst == j].mean() >= 0.5 for j in range(1, inst.max() + 1))
 
 
 def test_compose_cols_lays_strips_at_one_scale():

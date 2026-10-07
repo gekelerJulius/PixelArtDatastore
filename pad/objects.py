@@ -41,21 +41,30 @@ FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a s
 #   scale    integer scales to 6x, a small icon beside a large figure
 #   outline  the outer ring taken off, or a 1 px sticker outline put on
 #   crop     the image edge through the layout
-#   drop     rectangles painted over the picture; what they hide leaves the label
-#   lossy    JPEG, a non-integer bilinear resize or a 4-16 colour palette. The
+#   crowd    neighbours touching or overlapping, never apart: merged is the
+#            largest wrong class of hard2/3 (58 of 112)
+#   drop     rectangles painted over the picture. One in the ground's colour
+#            is a gap, and the object under it keeps its label: it is the same
+#            picture as a part drawn in the ground's shade, which `near` labels
+#            as the object, and a viewer completes both. Any other colour is a
+#            thing laid on top, and what it hides leaves the label - as does a
+#            gap over more than half of an object, which is no longer there to
+#            complete
+#   lossy    JPEG, a non-integer bilinear resize or a 2-12 colour palette. The
 #            one that leaves the medium on purpose (CLAUDE.md, "augment inside
 #            the medium"): the owner asked for the damage real files carry
 # (entry 127, 2026-10-07)
-HARD = ("near", "cells", "nest", "clutter", "repeat", "scale", "outline", "crop", "drop", "lossy")
+HARD = ("near", "cells", "nest", "clutter", "repeat", "scale", "outline", "crowd", "crop", "drop", "lossy")
 POST = {"crop", "drop", "lossy"}
 
 
 def dial(rng):
-    """Which of HARD one training composite gets: none on 15% - the easy
-    images, which keep a clean sprite's cut exact - one on 35%, two or three
-    on 35% and all of them on 15%."""
+    """Which of HARD one training composite gets: none on 10% - the easy
+    images, which keep a clean sprite's cut exact - one on 20%, two to four
+    on 35% and all of them on 35%. The owner read ten all-on composites of a
+    15% top level with milder settings as too easy (2026-10-07)."""
     r = rng.random()
-    k = 0 if r < 0.15 else 1 if r < 0.5 else int(rng.integers(2, 4)) if r < 0.85 else len(HARD)
+    k = 0 if r < 0.1 else 1 if r < 0.3 else int(rng.integers(2, 5)) if r < 0.65 else len(HARD)
     return set(rng.choice(HARD, k, replace=False).tolist())
 
 
@@ -230,7 +239,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
                 p = p if p is None else np.where(core, p, 0)
             sprites[i], parts[i] = a, p
     if n > 1 and not cols:
-        ks = [min(k, max(1, 256 // max(a.shape[:2]))) for a, k in zip(sprites, rng.choice([1, 1, 2, 3, 4, 6], n))] \
+        ks = [min(k, max(1, 256 // max(a.shape[:2]))) for a, k in zip(sprites, rng.choice([1, 1, 2, 3, 4, 6, 8], n))] \
             if "scale" in on else rng.choice([1, 1, 1, 1, 1, 2], n)
         sprites = [np.repeat(np.repeat(a, k, 0), k, 1) for a, k in zip(sprites, ks)]
     parts = [(a[..., 3] > 0).astype(np.int32) if p is None else
@@ -238,7 +247,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
              for a, p in zip(sprites, parts)]
     hs, ws = np.array([a.shape[0] for a in sprites]), np.array([a.shape[1] for a in sprites])
     # gap between neighbours: negative overlaps, 0-2 touches or nearly
-    gap = lambda: int(rng.choice([-6, -3, -1, 0, 0, 1, 1, 2, 4, 8]))
+    gap = lambda: int(rng.choice([-12, -6, -6, -3, -3, -1, 0, 0] if "crowd" in on else [-6, -3, -1, 0, 0, 1, 1, 2, 4, 8]))
     mode = "one" if n == 1 else "grid" if cols else rng.choice(["row", "grid", "pile"])
     if mode == "one":
         at = [(0, 0)]
@@ -258,6 +267,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         at = [(int(rng.integers(0, max(1, side - h + 1))), int(rng.integers(0, max(1, side - w + 1))))
               for h, w in zip(hs, ws)]
     m = int(rng.choice([0, 1, 2, 4, 8, 16]))
+    ground = None
 
     def shade(c, a=None):
         if not near or rng.random() >= near:
@@ -266,7 +276,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         px = a[a[..., 3] > 0][:, :3]
         if not len(px):
             return c
-        j = int(rng.choice([0, 8, 16, 32]))
+        j = int(rng.choice([0, 0, 4, 8, 16] if on else [0, 8, 16, 32]))
         return np.clip(px[int(rng.integers(len(px)))].astype(int) + rng.integers(-j, j + 1, 3), 0, 255)
 
     H = max(y + h for (y, _), h in zip(at, hs)) + 2 * m
@@ -278,7 +288,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         rgb = b[y0:y0 + H, x0:x0 + W, :3].astype(np.float32)
     else:
         c1, c2 = rng.integers(0, 256, (2, 3))
-        c1 = shade(c1)
+        c1 = ground = shade(c1)
         rgb = np.broadcast_to(c1, (H, W, 3)).astype(np.float32)
         if rng.random() < 0.25:
             p = int(rng.choice([4, 8, 16]))
@@ -292,7 +302,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         rgb[ys, xs][[0, -1]] = rgb[ys, xs][:, [0, -1]] = line
 
     if "clutter" in on:
-        for _ in range(int(rng.integers(1, 4))):
+        for _ in range(int(rng.integers(1, 7))):
             kind, c, t = rng.choice(["frame", "lines", "floor"]), rng.integers(0, 256, 3), int(rng.integers(1, 4))
             if kind == "frame":
                 y0, x0 = int(rng.integers(0, H // 2 + 1)), int(rng.integers(0, W // 2 + 1))
@@ -342,30 +352,33 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         inst[y:y + h, x:x + w] = np.where(p > 0, p + inst.max(), np.where(a[..., 3] > 0, 0, inst[y:y + h, x:x + w]))
     rgb = rgb.round().astype(np.uint8)
     if "crop" in on and min(H, W) >= 16:
-        h, w = int(rng.integers(H // 2, H + 1)), int(rng.integers(W // 2, W + 1))
+        h, w = int(rng.integers(H // 3, H + 1)), int(rng.integers(W // 3, W + 1))
         y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
         rgb, inst, H, W = np.ascontiguousarray(rgb[y:y + h, x:x + w]), inst[y:y + h, x:x + w].copy(), h, w
     if "drop" in on:
-        for _ in range(int(rng.integers(1, 4))):
-            h, w = int(rng.integers(1, max(2, H // 4))), int(rng.integers(1, max(2, W // 4)))
+        gap = np.zeros((H, W), bool)
+        for _ in range(int(rng.integers(1, 7))):
+            h, w = int(rng.integers(1, max(2, H // 3))), int(rng.integers(1, max(2, W // 3)))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
-            # mostly a colour the picture already has: a blank that reads as ground
-            c = rgb[int(rng.integers(H)), int(rng.integers(W))].copy() if rng.random() < 0.7 else rng.integers(0, 256, 3)
-            rgb[y:y + h, x:x + w], inst[y:y + h, x:x + w] = c, 0
+            if ground is not None and rng.random() < 0.5:
+                rgb[y:y + h, x:x + w], gap[y:y + h, x:x + w] = ground, True
+            else:
+                rgb[y:y + h, x:x + w], inst[y:y + h, x:x + w], gap[y:y + h, x:x + w] = rng.integers(0, 256, 3), 0, False
+        size, hid = np.bincount(inst.ravel()), np.bincount(inst[gap], minlength=inst.max() + 1)
+        inst[gap & (hid * 2 > size)[inst]] = 0
     im = Image.fromarray(rgb)
-    if "lossy" in on:
-        kind = rng.choice(["jpeg", "resize", "palette"])
+    for kind in rng.permutation(["jpeg", "resize", "palette"])[:int(rng.integers(1, 3))] if "lossy" in on else ():
         if kind == "jpeg":
             import io
             buf = io.BytesIO()
-            im.save(buf, "JPEG", quality=int(rng.integers(20, 90)))
+            im.save(buf, "JPEG", quality=int(rng.integers(8, 60)))
             im = Image.open(buf).convert("RGB")
         elif kind == "resize":
-            f = min(rng.uniform(0.6, 1.8), 2048 / max(H, W))
-            size = max(8, round(W * f)), max(8, round(H * f))
+            f = min(rng.uniform(0.4, 2.2), 2048 / max(inst.shape))
+            size = max(8, round(inst.shape[1] * f)), max(8, round(inst.shape[0] * f))
             im, inst = im.resize(size, Image.BILINEAR), np.asarray(Image.fromarray(inst).resize(size, Image.NEAREST))
         else:
-            im = im.quantize(int(rng.integers(4, 17)), dither=Image.Dither(int(rng.choice([0, 3])))).convert("RGB")
+            im = im.quantize(int(rng.integers(2, 13)), dither=Image.Dither(int(rng.choice([0, 3])))).convert("RGB")
     return im, _renumber(inst)
 
 
