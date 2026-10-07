@@ -33,6 +33,7 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --hard        # the N it is least sure of of 4N
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=800 --hard --window --deck=hard3 --seed=4 --width=10   # long and multi-piece first, gated
     ./gpu-job.sh obj-m2f-cards3 .venv/bin/python probes/objects_m2f.py 8000 --cards --queries=200 --init=PATH
+    .venv/bin/python probes/objects_m2f.py --load=PATH --deal-merged  # the merged cards as pair cards, cut by it
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
     .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
 
@@ -71,6 +72,15 @@ EOMT = "--eomt" in sys.argv
 # 127 phase 2). Trees come from exact labels only: an item laid over a
 # bearer's edge, and a recolour family's colour sets
 TREE = "--tree" in sys.argv
+# --pairs: the owner's pair cards as real parts in the parent loss (PAIR_P)
+PAIRS_ON = "--pairs" in sys.argv
+# --no-dial: composites as they were before `objects.dial` and the three-level
+# trees, the control a harder recipe is read against. --name= keeps two
+# recipes with one set of model flags in two folders
+NODIAL = "--no-dial" in sys.argv
+NAME = next((a[7:] for a in sys.argv if a.startswith("--name=")), "")
+if NODIAL:
+    objects.dial = lambda rng: set()
 FP8 = "--fp8" in sys.argv       # torchao float8 training on the encoder's Linears (entry 129)
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 STEPS = 0 if LOAD else 4 if SMOKE else int(args[0]) if args else 40_000
@@ -128,7 +138,7 @@ SHARE = float(next((a[8:] for a in sys.argv if a.startswith("--share=")), 0.2)) 
 OUT = Path(LOAD).with_suffix("") / f"share{SHARE}" if LOAD else \
     Path(f"scratchpad/obj_eomt{'_tree' if TREE else ''}{'_nopseudo' if NOPSEUDO else ''}{'_fp8' if FP8 else ''}"
          f"{f'_pix{SIZE}' if PIX else ''}{'_overlap' if OVERLAP else ''}{'_sheets' if objects_bank.SHEET_P else ''}"
-         f"{'' if SCALE == 'large' else '_' + SCALE}") if EOMT else \
+         f"{'' if SCALE == 'large' else '_' + SCALE}{'_' + NAME if NAME else ''}") if EOMT else \
     Path("scratchpad/obj_m2f_cards" if CARDS else "scratchpad/obj_m2f_real" if INIT else "scratchpad/obj_m2f")
 OUT.mkdir(parents=True, exist_ok=True)
 # EoMT trains on every source from step 0
@@ -439,15 +449,15 @@ def tree_composite(rng, split, b=None, deep=0.0):
     return out[-1][0], [lab for _, lab in out]
 
 
-def tree_masks(labs):
+def tree_masks(labs, txt=frozenset()):
     """(masks, classes, parents) of a tree from its label images, top level
-    first: every top-level object (class 0, parent root) and, under a node
+    first: every top-level object (class 0, or 1 for the ids in `txt`, parent root) and, under a node
     with two or more children at the next level, each child (class 2, parent
     that node). A child goes to the node holding most of its pixels, and an
     only child is its parent over again, so its own children hang off that."""
     big = [_big(l) for l in labs]
     obj = [k for k in np.unique(big[0]) if k]
-    ms, cs, ps = [big[0] == k for k in obj], [0] * len(obj), [-1] * len(obj)
+    ms, cs, ps = [big[0] == k for k in obj], [int(k in txt) for k in obj], [-1] * len(obj)
     at = {int(k): j for j, k in enumerate(obj)}
     for hi, lo in zip(big, big[1:]):
         up = {}
@@ -516,7 +526,7 @@ def batch(step):
     while len(xs) < (BATCH // 2 if CARDS else BATCH):
         b = backdrop(rng) if INIT and rng.random() < 1 / 3 else None
         if TREE and rng.random() < TREE_P:
-            im, labs = tree_composite(rng, 0, b, DEEP)
+            im, labs = tree_composite(rng, 0, b, 0.0 if NODIAL else DEEP)
             x, m = objects_bank.model_x(im, SIZE), tree_masks(labs)
         else:
             x, inst = composite(rng, 0, b)
@@ -577,7 +587,15 @@ RIGHT += [(i, p) for i, p, a, at in db.execute(
     " (SELECT value, at FROM answers WHERE image_id = i.id AND task = 'f:obj' ORDER BY at DESC LIMIT 1) a ON true"
     f" WHERE i.id = ANY(?) AND i.state = 'live' AND {pg.gate_sql()} ORDER BY 1", (list(_fix),)).fetchall()
     if a != "right" and (at is None or at < _fix[i])] if CARDS or LOAD else []
-TRAIN_C = [r for r in RIGHT if r[0] % 8][:8 if SMOKE else None]
+# the pair cards (`objects.pair_answers`): which pieces of a join are parts,
+# and which joins were two things. A fifth of their images is held out whole,
+# top level too, beside the eighth: 146 images carry a part and an eighth of
+# them is 18, too few to read a parent pointer on
+PAIRS = objects.pair_answers(db) if CARDS or LOAD else {}
+PAIR_HELD = {i for i in PAIRS if not i % 5}
+# a smoke's handful starts with the pair cards, or it never walks their code
+_sm = lambda rows, n: sorted(rows, key=lambda r: r[0] not in PAIRS)[:n] if SMOKE else rows
+TRAIN_C = _sm([r for r in RIGHT if r[0] % 8 and r[0] not in PAIR_HELD], 8)
 # cards5's cut on uniform unlabelled student images where three flips and
 # turns agree with it - the inverse of --hard (`--pseudo=N`). Only the top
 # level, and 0.4 of the plain crops (~11% of card samples): its uniform rate
@@ -599,10 +617,13 @@ TEXTBOX = {k: v for k, v in TEXTBOX.items() if int(k) not in {
     6070225, 7122608, 7157536, 7415015, 7553225, 8158813, 8276093, 8545671, 9055625,
     11498611, 14311806}}
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
+# a card with a graded part: 146 of ~2,000, and the only real image below the top level
+PAIR_C = [r for r in TRAIN_C if any(rel in objects.PART for _, rel in PAIRS.get(r[0], ()))] if PAIRS_ON else []
+PAIR_P = 0.3        # of the plain crops, so ~8% of card samples
 TRAIN_C += [r for r in TRAIN_C if (FIXED / f"{r[0]}.png").exists()] * 3
 # --long: only the held cards past objects.LONG, fix 1's yardstick in a fifth of the decode time
 _long = lambda i: len(objects.windows(Image.open(objects.refs(i)[0]).size[::-1])) > 1
-HELD_C = [r for r in RIGHT if not r[0] % 8 and ("--long" not in sys.argv or _long(r[0]))][:4 if SMOKE else None]
+HELD_C = _sm([r for r in RIGHT if (not r[0] % 8 or r[0] in PAIR_HELD) and ("--long" not in sys.argv or _long(r[0]))], 4)
 # held cards whose label no candidate model cut: m2f2, hard and tiles were
 # dealt as cards2 cut them, so a right there is cards2's own output and its
 # 133/170 against cards3's 117 measured the label - 81 vs 80 on the rest
@@ -643,12 +664,18 @@ def text_of(i, lab):
 @functools.cache
 def held_refs(i):
     """The held card's right cuts, its own first, text pieces left out."""
-    return [text_of(i, np.asarray(Image.open(f)).astype(np.int32))[0] for f in objects.refs(i)]
+    return [text_of(i, levels(i, f)[0] if k == 0 else np.asarray(Image.open(f)).astype(np.int32))[0]
+            for k, f in enumerate(objects.refs(i))]
+
+
+def levels(i, f):
+    """(top level, parts) of the label file `f`, as the pair cards corrected it."""
+    return objects.pair_levels(i, np.asarray(Image.open(f)).astype(np.int32), PAIRS.get(i, ()))
 
 
 @functools.cache
 def card(i, path):
-    """(RGBA, label, text instances) on the native grid: an upscaled file
+    """(RGBA, label, text instances, parts) on the native grid: an upscaled file
     goes down by its exact scale, so every crop and layout below is whole
     pixels. The label holds no text: laid on a sheet or cut out, a card's
     lettering is backdrop, and only a crop keeps it as text."""
@@ -656,9 +683,10 @@ def card(i, path):
     a = bg.open_rgba(path)
     f = FIXED / f"{i}.png"
     f = f if f.exists() else PSEUDO_DIR / f"{i}.png" if (PSEUDO_DIR / f"{i}.png").exists() else objects._dir() / f"{i}.png"
-    lab, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
+    lab, fine = levels(i, f)
+    lab, tl = text_of(i, lab)
     k = features.pixel_scale(a)
-    return a[::k, ::k], lab[::k, ::k], tl[::k, ::k]
+    return a[::k, ::k], lab[::k, ::k], tl[::k, ::k], np.where(lab > 0, fine, 0)[::k, ::k]
 
 
 def card_sample(rng):
@@ -670,19 +698,24 @@ def card_sample(rng):
     pieces are cut out and laid touching on a real backdrop. Colour moves
     only by channel order and inversion, which keep the palette a palette."""
     while True:
-        r, txt = rng.random(), set()
+        r, txt, fine = rng.random(), set(), None
         if r < 0.1:
             im, inst = closeup(rng)
         elif r < 0.38:
-            rows = PSEUDO if PSEUDO and rng.random() < PSEUDO_P else TRAIN_C
-            a, lab, tl = card(*rows[rng.integers(len(rows))])
+            rows = PAIR_C if PAIR_C and rng.random() < PAIR_P else PSEUDO if PSEUDO and rng.random() < PSEUDO_P else TRAIN_C
+            a, lab, tl, fl = card(*rows[rng.integers(len(rows))])
             H, W = lab.shape
             h, w = (int(rng.integers(max(8, s * 2 // 5), s + 1)) if rng.random() < 0.7 else s for s in (H, W))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
-            im, inst = objects.compose([a[y:y + h, x:x + w]], rng, backdrop(rng) if rng.random() < 0.3 else None,
-                                       parts=[objects._renumber(lab[y:y + h, x:x + w])],
-                                       # the crop's text is laid by the margin below, so the geometry stays put
-                                       hard=not tl[y:y + h, x:x + w].any())
+            b = backdrop(rng) if rng.random() < 0.3 else None
+            # the crop's text is laid by the margin below, so the geometry stays put
+            kw = dict(hard=not tl[y:y + h, x:x + w].any())
+            if rows is PAIR_C:
+                # the same layout from the same draws, once per level (`tree_composite`)
+                import copy
+                fine = objects.compose([a[y:y + h, x:x + w]], copy.deepcopy(rng), b,
+                                       parts=[objects._renumber(fl[y:y + h, x:x + w])], **kw)[1]
+            im, inst = objects.compose([a[y:y + h, x:x + w]], rng, b, parts=[objects._renumber(lab[y:y + h, x:x + w])], **kw)
             t = tl[y:y + h, x:x + w]
             if t.any():
                 # one sprite is laid at its margin unscaled, so the crop's text sits there too
@@ -698,7 +731,7 @@ def card_sample(rng):
             from scipy import ndimage
             spr = []
             for j in style(rng, len(TRAIN_C), NB_TRAIN, int(rng.integers(1, 4))):
-                a, lab, _ = card(*TRAIN_C[j])
+                a, lab, *_ = card(*TRAIN_C[j])
                 for k, sl in enumerate(ndimage.find_objects(lab), 1):
                     if sl is not None and max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) <= 256:
                         s = a[sl].copy()
@@ -708,7 +741,7 @@ def card_sample(rng):
                 continue
             spr = [spr[j] for j in rng.permutation(len(spr))[:int(rng.integers(2, 10))]]
             im, inst = objects.compose(spr, rng, backdrop(rng) if rng.random() < 0.6 else None, panel=0.15, sheet=0.3, hard=True)
-        if rng.random() < TEXT_P:
+        if fine is None and rng.random() < TEXT_P:
             im, inst, more = lettering(rng, im, inst)
             txt |= more
         if not inst.any() or inst.max() > QUERIES or max(inst.shape) > 2048:
@@ -716,7 +749,7 @@ def card_sample(rng):
         x = np.asarray(im)[..., rng.permutation(3)]
         if rng.random() < 0.1:
             x = 255 - x
-        m = masks(inst, txt)
+        m = masks(inst, txt) if fine is None or fine.shape != inst.shape else tree_masks([inst, fine], txt)
         if m is not None:
             return objects_bank.model_x(Image.fromarray(np.ascontiguousarray(x)), SIZE), m
 
@@ -850,7 +883,7 @@ def val_cards(model):
     for i, path in HELD_C:
         fixed = objects._fixed(i).exists()
         f = objects._fixed(i) if fixed else objects._dir() / f"{i}.png"
-        stored, tl = text_of(i, np.asarray(Image.open(f)).astype(np.int32))
+        stored, tl = text_of(i, levels(i, f)[0])
         x = objects_bank.model_x(path, SIZE)[None]
         (p, ml), = predict(model, x)
         fg, = student_fg(x, [stored.shape])
@@ -967,6 +1000,43 @@ def val_tree(model, val=None):
                 rn, rr = rn + 1, rr + cok
     return (top, right / max(n, 1), cr / max(cn, 1), found / max(total, 1), cright / max(n, 1), ccr / max(cn, 1),
             rr / max(rn, 1))
+
+
+# held images with a graded part, as two-level trees `val_tree` reads
+def _pair_val(i):
+    top, fine = levels(i, objects.refs(i)[0])
+    top = text_of(i, top)[0]
+    return [top, np.where(top > 0, fine, 0)]
+
+
+PAIR_VAL = [(path, _pair_val(i)) for i, path in HELD_C if any(rel in objects.PART for _, rel in PAIRS.get(i, ()))]
+
+
+def val_pairs(model):
+    """The pair cards on held images: per answer, (pairs whose two pieces the
+    top-level cut puts in one object, pairs) - a part or a `same` belongs in
+    one, a `separate` in two - and, with a parent head, `val_tree` on the
+    held images whose join holds a graded part. Per pair to held_pairs.json,
+    so two runs are compared on the same pairs."""
+    got, per = {}, {}
+    for i, path in HELD_C:
+        if i not in PAIRS:
+            continue
+        (p, ml), = predict(model, objects_bank.model_x(path, SIZE)[None])
+        for key, rel in PAIRS[i]:
+            pm = np.asarray(Image.open(objects.pair_path(i, key)))
+            inst = instances(p, ml, pm.shape)
+            la, lb = (int(np.bincount(inst[pm == k]).argmax()) if (pm == k).any() else 0 for k in (1, 2))
+            g = "part" if rel in objects.PART else rel
+            per[f"{i}:{key}"] = [g, int(la == lb and la > 0)]
+            got[g] = [got.get(g, [0, 0])[0] + per[f"{i}:{key}"][1], got.get(g, [0, 0])[1] + 1]
+    (OUT / "held_pairs.json").write_text(json.dumps(per))
+    s = "pairs in one object: " + ", ".join(f"{g} {k}/{n}" for g, (k, n) in sorted(got.items()))
+    if TREE and PAIR_VAL:
+        t = val_tree(model, PAIR_VAL)
+        s += (f" | real parts on {len(PAIR_VAL)} held images: top level {t[0]}, parent right {t[1]:.3f}"
+              f" (children {t[2]:.3f}), nodes found {t[3]:.3f}; by containment {t[4]:.3f} (children {t[5]:.3f})")
+    return s
 
 
 def union_loss(o, t):
@@ -1183,6 +1253,12 @@ def tree_str(t):
             f" nodes found {t[3]:.3f}; parent by containment {t[4]:.3f} (children {t[5]:.3f}, roots {t[6]:.3f})")
 
 
+if CARDS:
+    # said before a run is an hour in: --pairs with no part node would train the control again
+    print(f"{len(set(TRAIN_C))} training cards, {len(HELD_C)} held ({len(PAIR_HELD & {i for i, _ in HELD_C})} for the pairs,"
+          f" {len(PAIR_VAL)} with a graded part); {len(PAIR_C)} pair cards in the parent loss,"
+          f" {sum(int((tree_masks([c[1], c[3]])[1] == 2).sum()) for c in (card(*r) for r in PAIR_C))} part nodes", flush=True)
+
 # held cards with a hand fix: the joins' yardstick - joined pieces as one top-level object
 N_JOIN = sum(objects._fixed(i).exists() for i, _ in HELD_C)
 
@@ -1278,7 +1354,7 @@ if STEPS:
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
             print(f"  step {step}:", v, "| real:", real_str(r), "|", cards_str(c) if c else "",
-                  "|", trees(m2f) if TREE else "", flush=True)
+                  "|", trees(m2f) if TREE else "", "|", val_pairs(m2f) if CARDS else "", flush=True)
             # one file overwritten rather than one per eval: 16 evals of L are 20 GB
             torch.save(m2f.state_dict(), OUT / "last.pt")
             # the fine-tune is for the real outline; the composites only must not fall
@@ -1353,10 +1429,11 @@ def held_by(cut_fn):
     return per
 
 
-if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
+SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS or "--deal-merged" in sys.argv
+if not (DECK or SKIP):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", trees(m2f) if TREE else "", flush=True)
-if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
+if HELD_C and not SKIP:
     print("final", cards_str(val_cards(m2f)), flush=True)
 
 # --- a GIF montage frame by frame -------------------------------------------------------------
@@ -1495,6 +1572,19 @@ def cell_cut(a, boxes, ink, size):
             lab[y0:y1, x0:x1] = np.where(c > 0, c + lab.max(), lab[y0:y1, x0:x1])
     return objects._renumber(lab)
 
+
+if "--deal-merged" in sys.argv:
+    def finer(path, shape):
+        """The cut with parts beside objects: a merged piece's two figures
+        are two objects to a model that parts them, and a part when it does not."""
+        x = objects_bank.model_x(path, SIZE)[None]
+        m2f.grid_size = (x.shape[-2] // 16, x.shape[-1] // 16)
+        with torch.no_grad(), torch.autocast(**amp):
+            o = m2f(pixel_values=x.to(dev))
+        sm = o.class_queries_logits.float().softmax(-1)[0]
+        return instances(sm[:, 0] + (sm[:, 2] if TREE else 0), o.masks_queries_logits[0].float(), shape)
+    print("pairs dealt to /label?q=objp, merged cards read, cards parted:", objects.deal_merged(db, finer), flush=True)
+    sys.exit()
 
 if CELLS:
     from pad import groups

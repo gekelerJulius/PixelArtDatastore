@@ -34,9 +34,9 @@ FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a s
 #   cells    every cell of a sheet on its own ground
 #   nest     panels of several sprites, each panel its own ground, laid out as
 #            a sheet: 383080's frames, whose icon panel was missed in each
-#   clutter  frames, grid lines, a floor, drop shadows and glows, all backdrop:
-#            18847738 and 385814 took them for the subject. Under `near` they
-#            take a sprite's shade too
+#   clutter  frames, grid lines, a floor, a disc or diamond behind a figure,
+#            drop shadows and glows, all backdrop: 18847738 and 385814 took
+#            them for the subject. Under `near` they take a sprite's shade too
 #   tex      a mottled ground, 2-4 colours in 1-8 px blocks: with `near` they
 #            are the sprites' own colours, so no single shade parts the two
 #   repeat   one or two sprites many times, flipped and channel-swapped: a
@@ -351,6 +351,20 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
             pad, (h, w) = int(rng.integers(1, 5)), a.shape[:2]
             ys, xs = slice(max(0, y + m - pad), y + m + h + pad), slice(max(0, x + m - pad), x + m + w + pad)
             card(ys, xs, shade(rng.integers(0, 256, 3), a), rng.integers(0, 256, 3))
+    if "clutter" in on:
+        # a flat disc or diamond behind a figure, backdrop as a card is: the
+        # hard3 merges read by eye were a figure fused with the sun or circle
+        # behind it, and a card's straight border is the one shape a panel
+        # ever taught. It may reach past the figure, as a sun does
+        yy, xx = np.mgrid[:H, :W]
+        for (y, x), a in zip(at, sprites):
+            if rng.random() < 0.3:
+                h, w = a.shape[:2]
+                ry, rx = (max(2.0, d * rng.uniform(0.3, 0.9)) for d in (h, w))
+                if rng.random() < 0.5:
+                    ry = rx = max(ry, rx)
+                u, v = np.abs(yy - (y + m + h / 2)) / ry, np.abs(xx - (x + m + w / 2)) / rx
+                rgb[u + v <= 1 if rng.random() < 0.3 else u * u + v * v <= 1] = shade(rng.integers(0, 256, 3), a)
     if "clutter" in on and rng.random() < 0.7:
         from scipy import ndimage
         sh = np.zeros((H, W), bool)
@@ -781,10 +795,8 @@ def deal_joins(db, seed=0):
     label only - some put a hat back on its wearer, others repair a cut whose
     halves mean nothing - and the answer here is what tells the two apart, so
     a part loss can train on them. Gated like every label deck."""
-    import json
     from PIL import Image
     from . import pg
-    from .db import utcnow
     pair_path(0, 0).parent.mkdir(exist_ok=True)
     live = {r[0] for r in db.execute(
         f"SELECT i.id FROM images i WHERE i.id = ANY(?) AND i.state = 'live' AND {pg.gate_sql()}",
@@ -805,11 +817,104 @@ def deal_joins(db, seed=0):
                 Image.fromarray(((a == p) + 2 * (a == got[0])).astype(np.uint8)).save(pair_path(i, f"join-{k}"))
                 cards.append((i, f"join-{k}"))
                 k += 1
+    return _deal_pairs(db, cards, "joins", seed)
+
+
+def _deal_pairs(db, cards, deck, seed):
+    import json
+    from . import pg
+    from .db import utcnow
     now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, PAIR, key, json.dumps({"key": key, "deck": "joins"}), float(o), now)
+    n = db.executemany(pg.FACT_KEEP, [(i, PAIR, key, json.dumps({"key": key, "deck": deck}), float(o), now)
                                       for o, (i, key) in zip(order, cards)]).rowcount
     db.commit()
     return n
+
+
+def deal_merged(db, finer, seed=0, share=0.1, per=4):
+    """Deal the cards graded `merged` as pair cards cut by a newer model:
+    `finer(path, shape)` is its label image, and where two or more of its
+    pieces each hold `share` of one stored piece, each is paired (A) with the
+    largest (B), at most `per` a card. A join repairs a split and nothing
+    repaired a merge - 247 of 3,275 gated grades trained nothing - and
+    `separate` on one of these is the cut the join tool cannot make. An image
+    dealt once is skipped: its masks are what the answers were given against.
+    Returns (pairs dealt, merged cards read, cards the model parted)."""
+    from PIL import Image
+    from . import pg
+    pair_path(0, 0).parent.mkdir(exist_ok=True)
+    rows = db.execute(
+        "SELECT c.image_id, i.clean_path FROM image_facts c JOIN images i ON i.id = c.image_id"
+        f" WHERE c.attr = ? AND i.state = 'live' AND {pg.gate_sql()} AND (SELECT a.value FROM answers a"
+        " WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1) = 'merged' ORDER BY 1",
+        (CARD,)).fetchall()
+    cards, hit = [], 0
+    for r, (i, path) in enumerate(rows):
+        cut = _dir() / f"{i}.png"
+        if not cut.exists() or pair_path(i, "merged-0").exists():
+            continue
+        a = np.asarray(Image.open(cut)).astype(np.int64)
+        b = finer(path, a.shape)
+        k = 0
+        for g in np.unique(a)[1:]:
+            size = np.bincount(b[a == g])
+            size[0] = 0
+            got = [p for p in np.argsort(-size) if size[p] >= max(4 * SPECK, share * (a == g).sum())]
+            for p in got[1:]:
+                if k < per:
+                    Image.fromarray((((a == g) & (b == p)) + 2 * ((a == g) & (b == got[0]))).astype(np.uint8)).save(pair_path(i, f"merged-{k}"))
+                    cards.append((i, f"merged-{k}"))
+                    k += 1
+        hit += k > 0
+        if r % 50 == 49:
+            print(f"  merged cards: {r + 1}/{len(rows)} read, {len(cards)} pairs on {hit}", flush=True)
+    return _deal_pairs(db, cards, "merged", seed), len(rows), hit
+
+
+def pair_answers(db):
+    """{image id: [(pair key, the owner's last answer since its deal)]} of the
+    graded pair cards, gated as the deck is."""
+    from . import pg
+    out = {}
+    for i, key, v in db.execute(
+            "SELECT p.image_id, p.source, (SELECT a.value FROM answers a WHERE a.image_id = p.image_id"
+            " AND a.task = 'f:objp:' || p.source AND a.at >= p.at ORDER BY a.at DESC LIMIT 1)"
+            " FROM image_facts p JOIN images i ON i.id = p.image_id"
+            f" WHERE p.attr = ? AND i.state = 'live' AND {pg.gate_sql()} ORDER BY 1, 2", (PAIR,)).fetchall():
+        if v in RELS:
+            out.setdefault(i, []).append((key, v))
+    return out
+
+
+PART = ("a_of_b", "b_of_a", "parts")
+
+
+def pair_levels(id_, lab, rels):
+    """(top level, parts) label images of a joined card from its pair answers
+    (`rels`, `pair_answers`' list). A piece graded `separate` leaves the join
+    at both levels: 20 of 342 joins were two things. One graded a part is its
+    own label under the join at the second level, and the rest of the join is
+    its sibling - which piece bears which is not kept, since the composites'
+    trees name a bearer's remainder a part as well (`tree_masks`), so
+    `a_of_b`, `b_of_a` and `parts` are one target. `same` stays inside its
+    neighbour, and a `mask` piece belongs to no part: its join was graded
+    right, its outline was not."""
+    from PIL import Image
+    top, fine, n = lab.copy(), lab.copy(), int(lab.max())
+    for key, rel in rels:
+        f = pair_path(id_, key)
+        a = np.asarray(Image.open(f)) == 1 if f.exists() else None
+        if a is None or a.shape != lab.shape or rel == "same":
+            continue
+        a &= lab > 0
+        if rel == "mask":
+            fine[a] = 0
+            continue
+        n += 1
+        fine[a] = n
+        if rel == "separate":
+            top[a] = n
+    return top, fine
 
 
 def pair_png(id_, path, key):

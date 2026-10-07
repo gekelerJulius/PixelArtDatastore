@@ -192,3 +192,20 @@ def test_compose_repeat_never_buries_a_copy():
         _, inst = objects.compose([s, t, s, t, s], np.random.default_rng(k), hard={"repeat", "crowd"})
         size = np.bincount(inst.ravel())[1:].tolist()
         assert len(size) == 5 and set(size) <= {80, 320}      # whole, at 1x or 2x
+
+
+def test_pair_levels_parts_stay_under_the_join_and_separate_leaves(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    (tmp_path / "pairs").mkdir()
+    lab = np.zeros((10, 40), np.int32)
+    lab[2:8, 2:30], lab[2:8, 32:38] = 1, 2        # a join of four pieces, and a bystander
+    for k, x in enumerate((2, 8, 14, 20)):
+        pm = np.zeros(lab.shape, np.uint8)
+        pm[2:8, x:x + 4], pm[2:8, 24:30] = 1, 2
+        Image.fromarray(pm).save(objects.pair_path(7, f"join-{k}"))
+    top, fine = objects.pair_levels(7, lab, [("join-0", "a_of_b"), ("join-1", "same"), ("join-2", "mask"),
+                                             ("join-3", "separate"), ("join-9", "parts")])
+    assert top[4, 3] == top[4, 9] == top[4, 15] == top[4, 25] == 1 and top[4, 21] not in (0, 1, 2)
+    assert fine[4, 3] not in (0, 1) and fine[4, 9] == fine[4, 25] == 1 and fine[4, 15] == 0
+    assert fine[4, 21] == top[4, 21] and (top[:, 32:] == lab[:, 32:]).all() and (fine[:, 32:] == lab[:, 32:]).all()
