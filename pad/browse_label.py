@@ -916,6 +916,14 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         items = [it for it in items if it["id"] in said]
         for it in items:
             it["bg"], it["props"], it["tags"] = said[it["id"]], [], []
+            # keyed by pair, not image: label.js drops a card whose key it has
+            # already answered, so on an image id the second pair of an image
+            # never arrived - 29 of 371 pairs on 13 images sat open behind
+            # "queue empty" (2026-10-07)
+            it["key"] = f"objp:{it['id']}:{it['bg']['key']}"
+        # ponytail: a skipped pair hides its image's later pairs until a reload;
+        # pick the first open pair not in `skip` in the SQL if that bites
+        items = [it for it in items if it["key"] not in skip]
     if mode in ("bg", "fg", "obj", "objb") and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
@@ -1408,7 +1416,7 @@ def label_save(d):
                 "SELECT 1 FROM image_facts WHERE image_id = ? AND attr = 'objp:card' AND source = ?", (id_, d.get("pair"))):
             return False
         _answer(id_, now, [(f"f:objp:{d['pair']}", d["value"])], reask or deck, act=False)
-        JUDGED.add(id_)
+        # not JUDGED: that hides the image, and its other pairs with it
         return True
     if deck in ("bg", "fg", "obj", "objb"):
         # three answers, so a fact and not a verdict: right, wrong, and the
