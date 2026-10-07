@@ -296,14 +296,53 @@ ATTACH = [[[(i, _spr[i]) for i in _att.get(g, []) if i in _spr and (i % 10 > 0) 
 ATTACH = [a if all(a) else [objects_bank.SPR[s]] * 2 for s, a in enumerate(ATTACH)]
 
 
-def unit(rng, split):
-    """(RGBA, labels 1 = bearer, 2 = item) of one top-level object with two
-    children: a hat, a held weapon or a shield laid across a figure's edge.
-    The owner's joins - a hat, hair or a held item parted from its bearer -
-    were ~48 of the m2f2 and hard decks' wrongs; here the same failure has an
-    exact label. The item's longer side is 0.25-0.7 of the bearer's by integer
-    scales, and it goes on top three times in four (a hand in front of a
-    sword's grip is the other quarter)."""
+def _fit(b, t):
+    """Integer scales (b's, t's) that bring t's longer side to 0.25-0.7 of
+    b's, or None past 4x."""
+    r = max(t.shape[:2]) / max(b.shape[:2])
+    kb, kt = (int(np.ceil(r / 0.7)), 1) if r > 0.7 else (1, max(1, int(0.45 / r))) if r < 0.25 else (1, 1)
+    return None if max(kb, kt) > 4 else (kb, kt)
+
+
+def _up(a, k):
+    return np.repeat(np.repeat(a, k, 0), k, 1)
+
+
+def _attach(a, anchor, t, rng):
+    """`t` laid across the edge of `anchor`, a mask on the RGBA `a`: (canvas,
+    where t shows, a placer for arrays the shape of `a`, one for `t`'s), or
+    None. It goes on top three times in four (a hand in front of a sword's
+    grip is the other quarter)."""
+    ob = anchor
+    edge = ob & ~np.pad(ob, 1)[2:, 1:-1] | ob & ~np.pad(ob, 1)[:-2, 1:-1] \
+        | ob & ~np.pad(ob, 1)[1:-1, 2:] | ob & ~np.pad(ob, 1)[1:-1, :-2]
+    ey, ex = np.argwhere(edge)[rng.integers(edge.sum())]
+    h, w = t.shape[:2]
+    ty, tx = ey - h // 2 + int(rng.integers(-h // 4, h // 4 + 1)), ex - w // 2 + int(rng.integers(-w // 4, w // 4 + 1))
+    y0, x0 = min(0, ty), min(0, tx)
+    H, W = max(a.shape[0], ty + h) - y0, max(a.shape[1], tx + w) - x0
+
+    def put(y, x):
+        return lambda z: np.pad(z, ((y, H - y - z.shape[0]), (x, W - x - z.shape[1])) + ((0, 0),) * (z.ndim - 2))
+    pa, pt = put(-y0, -x0), put(ty - y0, tx - x0)
+    inside, tm = pa(anchor), pt(t[..., 3] > 0)
+    # it has to touch and has to stick out: wholly inside is a drawn detail, apart is two objects
+    if not (tm & inside).any() or (tm & ~inside).sum() < 0.3 * tm.sum():
+        return None
+    show = tm if rng.random() < 0.75 else tm & ~pa(a[..., 3] > 0)
+    canvas = pa(a)
+    canvas[show] = pt(t)[show]
+    return canvas, show, pa, pt
+
+
+def unit(rng, split, more=0):
+    """(RGBA, labels 1 = bearer, 2.. = items) of one top-level object with
+    two children: a hat, a held weapon or a shield laid across a figure's
+    edge. The owner's joins - a hat, hair or a held item parted from its
+    bearer - were ~48 of the m2f2 and hard decks' wrongs; here the same
+    failure has an exact label. The item's longer side is 0.25-0.7 of the
+    bearer's by integer scales. `more` tries that many further items on the
+    same bearer, each a child of its own (a sword, a shield and a hat)."""
     items, bearers = ATTACH[split]
     while True:
         b = objects_bank.sprite(bearers[rng.integers(len(bearers))][1])
@@ -311,86 +350,123 @@ def unit(rng, split):
         if b is None or t is None or b[1].max() != 1 or min(b[0].shape[:2]) < 12:
             continue
         b, t = b[0], t[0][:, ::-1] if rng.random() < 0.5 else t[0]
-        r = max(t.shape[:2]) / max(b.shape[:2])
-        kb, kt = (int(np.ceil(r / 0.7)), 1) if r > 0.7 else (1, max(1, int(0.45 / r))) if r < 0.25 else (1, 1)
-        if max(kb, kt) > 4:
+        k = _fit(b, t)
+        if k is None:
             continue
-        b, t = (np.repeat(np.repeat(a, k, 0), k, 1) for a, k in ((b, kb), (t, kt)))
-        ob = b[..., 3] > 0
-        edge = ob & ~np.pad(ob, 1)[2:, 1:-1] | ob & ~np.pad(ob, 1)[:-2, 1:-1] \
-            | ob & ~np.pad(ob, 1)[1:-1, 2:] | ob & ~np.pad(ob, 1)[1:-1, :-2]
-        ey, ex = np.argwhere(edge)[rng.integers(edge.sum())]
-        h, w = t.shape[:2]
-        ty, tx = ey - h // 2 + int(rng.integers(-h // 4, h // 4 + 1)), ex - w // 2 + int(rng.integers(-w // 4, w // 4 + 1))
-        y0, x0 = min(0, ty), min(0, tx)
-        H, W = max(b.shape[0], ty + h) - y0, max(b.shape[1], tx + w) - x0
-        canvas, lab = np.zeros((H, W, 4), np.uint8), np.zeros((H, W), np.int32)
-        by, bx, ty, tx = -y0, -x0, ty - y0, tx - x0
-        ot = t[..., 3] > 0
-        inside = np.zeros((H, W), bool)
-        inside[by:by + b.shape[0], bx:bx + b.shape[1]] = ob
-        tm = np.zeros((H, W), bool)
-        tm[ty:ty + h, tx:tx + w] = ot
-        # it has to touch and has to stick out: wholly inside is a drawn detail, apart is two objects
-        if not (tm & inside).any() or (tm & ~inside).sum() < 0.3 * tm.sum():
+        b, t = _up(b, k[0]), _up(t, k[1])
+        got = _attach(b, b[..., 3] > 0, t, rng)
+        if got is None:
             continue
-        top = rng.random() < 0.75
-        for (y, x, a, m, k) in ((by, bx, b, ob, 1), (ty, tx, t, ot, 2))[::1 if top else -1]:
-            canvas[y:y + a.shape[0], x:x + a.shape[1]][m] = a[m]
-            lab[y:y + a.shape[0], x:x + a.shape[1]][m] = k
-        if (lab == 1).sum() >= 16 and (lab == 2).sum() >= 16:
+        canvas, show, pa, _ = got
+        lab = np.where(show, 2, pa((b[..., 3] > 0).astype(np.int32)))
+        for _ in range(more):
+            t = objects_bank.sprite(items[rng.integers(len(items))][1])
+            k = t is not None and _fit(b, t[0])
+            # the bearer is drawn: an item that would need it larger is skipped
+            got = k and k[0] == 1 and (lab == 1).any() and _attach(canvas, lab == 1, _up(t[0], k[1]), rng)
+            if got:
+                canvas, show, pa, _ = got
+                lab = np.where(show, lab.max() + 1, pa(lab))
+        # a later item may bury an earlier one
+        if np.bincount(lab.ravel(), minlength=3)[1:].min() >= 16:
             return canvas, lab
 
 
-def tree_composite(rng, split, b=None):
-    """(RGB, flat fine labels, flat top-level labels) of 1-6 objects laid out
-    by `compose`, at least one of them a `unit`. `compose` draws the same
-    layout from the same rng, so it runs twice - once on the children's
-    labels and once on the units' - and the two label images line up."""
+def unit3(rng, split):
+    """(RGBA, child labels, grandchild labels) of three levels: a `unit` that
+    is itself the item of a larger bearer - a rider, lance in hand, on a
+    mount. The owner asked for objects composing into objects (2026-10-07);
+    the parent pointer takes any depth, so only the data was two levels. A
+    grandchild never touches the outer bearer: a lance against the mount
+    could be either's, and nothing in the picture would say whose."""
+    from scipy import ndimage
+    bearers = ATTACH[split][1]
+    while True:
+        t, tl = unit(rng, split, int(rng.integers(0, 2)))
+        b = objects_bank.sprite(bearers[rng.integers(len(bearers))][1])
+        if b is None or b[1].max() != 1 or min(b[0].shape[:2]) < 12:
+            continue
+        k = _fit(b[0], t)
+        if k is None:
+            continue
+        b, t, tl = _up(b[0], k[0]), _up(t, k[1]), _up(tl, k[1])
+        got = _attach(b, b[..., 3] > 0, t, rng)
+        if got is None:
+            continue
+        canvas, show, pa, pt = got
+        fine = np.where(show, pt(tl) + 1, pa((b[..., 3] > 0).astype(np.int32)))     # 1 the mount, 2 the rider, 3.. theirs
+        if np.bincount(fine.ravel(), minlength=4)[1:].min() < 16 \
+                or (ndimage.binary_dilation(fine >= 3, np.ones((3, 3))) & (fine == 1)).any():
+            continue
+        return canvas, np.minimum(fine, 2), fine
+
+
+DEEP = 0.5      # the share of a training tree's units that are three levels
+
+
+def tree_composite(rng, split, b=None, deep=0.0):
+    """(RGB, [label images, top level first]) of 1-6 objects laid out by
+    `compose`, at least one of them a `unit`. `compose` draws the same
+    layout from the same rng, so it runs once per level and the label images
+    line up. `deep` is the chance a unit is a `unit3`, and gives the others
+    up to two more items; at 0 it draws nothing extra and the levels are
+    two, so TREE_VAL stays the trees every run was scored on."""
     import copy
     from objects_bank import BACK, scene
     spr = objects_bank.SPR[split]
     if b is None:
         b = scene(BACK[split][rng.integers(len(BACK[split]))][1]) if rng.random() < 0.4 else None
     n = int(rng.choice([1, 2, 2, 3, 4, 6]))
-    got, fine = [], []
+    got, labs = [], []
     while len(got) < n:
         if not got or rng.random() < 0.5:
-            a, lab = unit(rng, split)
+            if deep and rng.random() < deep:
+                a, *lv = unit3(rng, split)
+            else:
+                a, lab = unit(rng, split, int(rng.integers(0, 3)) if deep else 0)
+                lv = [lab, lab]
         else:
             s = objects_bank.sprite(spr[rng.integers(len(spr))][1])
             if s is None or s[1].max() != 1:
                 continue
-            a, lab = s[0], (s[0][..., 3] > 0).astype(np.int32)
+            a = s[0]
+            lv = [(a[..., 3] > 0).astype(np.int32)] * 2
         got.append(a)
-        fine.append(lab)
-    r2 = copy.deepcopy(rng)
-    im, fl = objects.compose(got, rng, b, parts=fine, panel=0.15, hard=split == 0)
-    _, cl = objects.compose(got, r2, b, parts=[(f > 0).astype(np.int32) for f in fine], panel=0.15, hard=split == 0)
-    return im, fl, cl
+        labs.append([(lv[0] > 0).astype(np.int32), *lv[0 if deep else 1:]])
+    # the finest level goes through `rng` itself, as it always has
+    rs = [copy.deepcopy(rng) for _ in labs[0][:-1]] + [rng]
+    out = [objects.compose(got, r, b, parts=[l[d] for l in labs], panel=0.15, hard=split == 0) for d, r in enumerate(rs)]
+    return out[-1][0], [lab for _, lab in out]
 
 
-def tree_masks(fl, cl):
-    """(masks, classes, parents) of a tree: every top-level object (class 0,
-    parent root) and, under one with two or more children, each child
-    (class 2, parent that object). A child goes to the object holding most
-    of its pixels."""
-    fb, cb = _big(fl), _big(cl)
-    obj = [k for k in np.unique(cb) if k]
-    up = {}
-    for f in np.unique(fb):
-        if f:
-            v = np.bincount(cb[fb == f], minlength=cb.max() + 1)
-            v[0] = 0
-            if v.any():
-                up.setdefault(int(v.argmax()), []).append(int(f))
-    ms, cs, ps = [cb == k for k in obj], [0] * len(obj), [-1] * len(obj)
-    for j, k in enumerate(obj):
-        if len(up.get(int(k), [])) >= 2:
-            for f in up[int(k)]:
-                ms.append(fb == f)
-                cs.append(2)
-                ps.append(j)
+def tree_masks(labs):
+    """(masks, classes, parents) of a tree from its label images, top level
+    first: every top-level object (class 0, parent root) and, under a node
+    with two or more children at the next level, each child (class 2, parent
+    that node). A child goes to the node holding most of its pixels, and an
+    only child is its parent over again, so its own children hang off that."""
+    big = [_big(l) for l in labs]
+    obj = [k for k in np.unique(big[0]) if k]
+    ms, cs, ps = [big[0] == k for k in obj], [0] * len(obj), [-1] * len(obj)
+    at = {int(k): j for j, k in enumerate(obj)}
+    for hi, lo in zip(big, big[1:]):
+        up = {}
+        for f in np.unique(lo):
+            if f:
+                v = np.bincount(hi[lo == f], minlength=hi.max() + 1)
+                v[0] = 0
+                if v.any():
+                    up.setdefault(int(v.argmax()), []).append(int(f))
+        nxt = {}
+        for k in sorted(set(up) & set(at)):
+            for f in up[k]:
+                nxt[f] = at[k]
+                if len(up[k]) >= 2:
+                    nxt[f] = len(ms)
+                    ms.append(lo == f)
+                    cs.append(2)
+                    ps.append(at[k])
+        at = nxt
     return torch.from_numpy(np.stack(ms).astype(np.float32)), torch.tensor(cs), torch.tensor(ps)
 
 
@@ -399,8 +475,10 @@ TREE_VAL = []
 if TREE:
     _vr = np.random.default_rng(10**9 + 1)
     for _ in range(8 if SMOKE else 200):
-        im, fl, cl = tree_composite(_vr, 1)
-        TREE_VAL.append((im, fl, cl))
+        TREE_VAL.append(tree_composite(_vr, 1))
+    # three levels, held out the same way and scored beside the two-level set, which no deeper tree may move
+    _vr = np.random.default_rng(10**9 + 2)
+    TREE_VAL3 = [tree_composite(_vr, 1, deep=DEEP) for _ in range(8 if SMOKE else 200)]
 
 
 def backdrop(rng):
@@ -438,8 +516,8 @@ def batch(step):
     while len(xs) < (BATCH // 2 if CARDS else BATCH):
         b = backdrop(rng) if INIT and rng.random() < 1 / 3 else None
         if TREE and rng.random() < TREE_P:
-            im, fl, cl = tree_composite(rng, 0, b)
-            x, m = objects_bank.model_x(im, SIZE), tree_masks(fl, cl)
+            im, labs = tree_composite(rng, 0, b, DEEP)
+            x, m = objects_bank.model_x(im, SIZE), tree_masks(labs)
         else:
             x, inst = composite(rng, 0, b)
             m = masks(inst)
@@ -818,8 +896,8 @@ def snap(lab, path):
     return vote.argmax(1)[reg].astype(lab.dtype)
 
 
-def val_tree(model):
-    """On TREE_VAL's held-out trees: (top-level cuts right, parent pointers
+def val_tree(model, val=None):
+    """On TREE_VAL's held-out trees, or `val`'s: (top-level cuts right, parent pointers
     right of the nodes some query found, of the children alone, nodes found).
     Nodes and kept queries (class not no-object) are paired one-to-one by
     IoU (linear_sum_assignment, as training's matcher pairs them), and a
@@ -831,7 +909,8 @@ def val_tree(model):
     and a pointer to itself is impossible (the head's diagonal is -inf)."""
     top = right = n = cr = cn = found = total = 0
     cright = ccr = rn = rr = 0
-    for im, fl, cl in TREE_VAL:
+    for im, labs in TREE_VAL if val is None else val:
+        cl = labs[0]
         x = objects_bank.model_x(im, SIZE)[None].to(dev)
         with torch.no_grad(), torch.autocast(**amp):
             o = model(pixel_values=x)
@@ -841,7 +920,7 @@ def val_tree(model):
         pl[:, :QUERIES][:, ~kept] = float("-inf")
         ptr = pl.argmax(-1)
         top += objects.match(instances(sm[:, 0], o.masks_queries_logits[0].float(), cl.shape), cl)
-        ms, cs, ps = tree_masks(fl, cl)
+        ms, cs, ps = tree_masks(labs)
         pm = F.interpolate(o.masks_queries_logits.float(), size=(SIZE, SIZE), mode="bilinear")[0].cpu() > 0
         inter = torch.einsum("qhw,thw->qt", pm.float(), ms)
         iou = inter / (pm.sum((1, 2))[:, None] + ms.sum((1, 2))[None] - inter).clamp(min=1)
@@ -1095,6 +1174,10 @@ def cards_str(c):
             f" pieces on multi-piece cards {c[8]}/{c[9]} (fair {c[10]}/{c[11]})")
 
 
+def trees(model):
+    return tree_str(val_tree(model)) + " | three levels " + tree_str(val_tree(model, TREE_VAL3))[6:]
+
+
 def tree_str(t):
     return (f"tree: top level {t[0]}/{len(TREE_VAL)}, parent right {t[1]:.3f} (children {t[2]:.3f}),"
             f" nodes found {t[3]:.3f}; parent by containment {t[4]:.3f} (children {t[5]:.3f}, roots {t[6]:.3f})")
@@ -1195,7 +1278,7 @@ if STEPS:
             v, r = val_composites(m2f), val_real(m2f)
             c = val_cards(m2f) if CARDS else None
             print(f"  step {step}:", v, "| real:", real_str(r), "|", cards_str(c) if c else "",
-                  "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
+                  "|", trees(m2f) if TREE else "", flush=True)
             # one file overwritten rather than one per eval: 16 evals of L are 20 GB
             torch.save(m2f.state_dict(), OUT / "last.pt")
             # the fine-tune is for the real outline; the composites only must not fall
@@ -1272,7 +1355,7 @@ def held_by(cut_fn):
 
 if not (DECK or DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
-          "|", tree_str(val_tree(m2f)) if TREE else "", flush=True)
+          "|", trees(m2f) if TREE else "", flush=True)
 if HELD_C and not (DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS):
     print("final", cards_str(val_cards(m2f)), flush=True)
 
@@ -1454,7 +1537,7 @@ if CELLS:
 
 if HELD_ONLY:
     if TREE:
-        print(tree_str(val_tree(m2f)), flush=True)
+        print(trees(m2f), flush=True)
     big = SIZE * 2
     # route: the whole cut first; a sheet it parts into 4+ pieces is cut again at 2x
     routed = lambda path, shape: (lambda c: whole_cut(path, shape, big) if c.max() >= 4 else c)(whole_cut(path, shape))

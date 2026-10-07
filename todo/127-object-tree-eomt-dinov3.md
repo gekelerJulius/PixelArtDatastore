@@ -519,6 +519,30 @@ there. Cards, deals, training rights, the sprite bank and backdrops now pass
 rights and 67 of hard2's open cards. `hard3`, 730 gated cards (L flat,
 window decode, seed 4, `--width=10`), replaces the rest.
 
-**Next**: `objects.keep_rights`, then S + sheets + the hard2/hard3 labels,
-retraining the S control gated too. Compare with `held_cmp --any` on the
-gated held cards.
+**Harder composites and three-level trees (code ready, untrained, 2026-10-07).**
+Nothing here is measured on a model yet: the card is held for the owner.
+- `objects.compose(hard=)` takes `objects.dial`'s draw of twelve hardenings
+  (`objects.HARD`, each with the deck failure it copies): 10% of training
+  composites get none, 20% one, 35% two to four, 35% all. The owner read
+  thirty all-on renders in three rounds and set the level. Held-out
+  composites take none, so every earlier score still compares.
+- The gap rule, the owner's: a rectangle that shows the backdrop behind the
+  sprites keeps the object's label, a flat colour is a thing on top and
+  removes it, and a gap over more than half of an object removes it too.
+- Two renders the owner could not read set floors: copies of one sprite never
+  overlap, and no crop, resize or lossy pass takes a picture under 32 px.
+- Trees are three levels (`unit3`: a bearer whose item is itself a bearer
+  with items) and a bearer takes up to three items. The parent pointer and
+  its loss already took any depth, so only the data and `tree_masks`
+  changed. `TREE_VAL` is byte-identical (sha `851fe47e` before and after);
+  a second held set, `TREE_VAL3` (142 of its 200 trees reach three levels),
+  is scored beside it as "three levels".
+- Cost: an all-on composite is 262 ms on one core against 230 before, and a
+  hard training tree 75 ms.
+- Pair cards at `/label?q=objp` (371 on 233 images) ask the owner how two
+  pieces relate, which is the only real-image source of levels below the top.
+
+**Next**: `objects.keep_rights`, then S + sheets + the hard2/hard3 labels
+with the dial and the deep trees, retraining the S control gated too.
+Compare with `held_cmp --any` on the gated held cards, and read "three
+levels" against the two-level line of the same run.

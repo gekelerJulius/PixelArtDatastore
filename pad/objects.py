@@ -35,7 +35,10 @@ FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a s
 #   nest     panels of several sprites, each panel its own ground, laid out as
 #            a sheet: 383080's frames, whose icon panel was missed in each
 #   clutter  frames, grid lines, a floor, drop shadows and glows, all backdrop:
-#            18847738 and 385814 took them for the subject
+#            18847738 and 385814 took them for the subject. Under `near` they
+#            take a sprite's shade too
+#   tex      a mottled ground, 2-4 colours in 1-8 px blocks: with `near` they
+#            are the sprites' own colours, so no single shade parts the two
 #   repeat   one or two sprites many times, flipped and channel-swapped: a
 #            sheet's instances are counted, not its kinds (40+ pieces: 64% right).
 #            Copies never overlap: one buried under its twin left a rim the
@@ -45,19 +48,25 @@ FULL = 0.95     # a montage cell this much "subject" is an opaque frame, not a s
 #   crop     the image edge through the layout, never to under 32 px: a 35 px
 #            sprite cropped to 16 and then JPEG'd was unreadable to the owner
 #   crowd    neighbours touching or overlapping, never apart: merged is the
-#            largest wrong class of hard2/3 (58 of 112)
-#   drop     rectangles painted over the picture. One in the ground's colour
-#            is a gap, and the object under it keeps its label: it is the same
-#            picture as a part drawn in the ground's shade, which `near` labels
-#            as the object, and a viewer completes both. Any other colour is a
-#            thing laid on top, and what it hides leaves the label - as does a
-#            gap over more than half of an object, which is no longer there to
-#            complete
-#   lossy    JPEG, a non-integer bilinear resize or a 2-12 colour palette. The
-#            one that leaves the medium on purpose (CLAUDE.md, "augment inside
+#            largest wrong class of hard2/3 (58 of 112). A row's overlap is up
+#            to half a sprite's width: 12 px was nothing on a 6x figure
+#   drop     rectangles painted over the picture, and 1-2 px lines right
+#            across it - a sheet's grid drawn over its sprites. One that
+#            shows what is behind the sprites is a gap, and the object under
+#            it keeps its label: it is the same picture as a part drawn in the
+#            ground's shade, which `near` labels as the object, and a viewer
+#            completes both. It is the backdrop as painted and not the flat
+#            ground's colour, which on a card, a cell or a scene was one more
+#            coloured rectangle that kept the label. A flat colour is a thing laid
+#            on top, and what it hides leaves the label - as does a gap over
+#            more than half of an object, which is no longer there to complete
+#   lossy    JPEG, a non-integer bilinear resize, a 2-12 colour palette, or
+#            all three where the picture is 96 px or more. The one that leaves the medium on purpose (CLAUDE.md, "augment inside
 #            the medium"): the owner asked for the damage real files carry
-# (entry 127, 2026-10-07)
-HARD = ("near", "cells", "nest", "clutter", "repeat", "scale", "outline", "crowd", "crop", "drop", "lossy")
+# The owner read ten all-on composites twice: the first ten as too easy, and
+# of the second "1-8 are good ... could even be made harder", which is `tex`,
+# the lines and the deeper overlap. (entry 127, 2026-10-07)
+HARD = ("near", "cells", "nest", "clutter", "tex", "repeat", "scale", "outline", "crowd", "crop", "drop", "lossy")
 POST = {"crop", "drop", "lossy"}
 
 
@@ -252,7 +261,8 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
              for a, p in zip(sprites, parts)]
     hs, ws = np.array([a.shape[0] for a in sprites]), np.array([a.shape[1] for a in sprites])
     # gap between neighbours: negative overlaps, 0-2 touches or nearly
-    gap = lambda: max(0 if twin else -99, int(rng.choice([-12, -6, -6, -3, -3, -1, 0, 0] if "crowd" in on else [-6, -3, -1, 0, 0, 1, 1, 2, 4, 8])))
+    gap = lambda w=0: max(0 if twin else float("-inf"), int(-w * rng.choice([0.5, 0.35, 0.25, 0.15, 0.1, 0.05, 0, 0]) if "crowd" in on
+                                                   else rng.choice([-6, -3, -1, 0, 0, 1, 1, 2, 4, 8])))
     mode = "one" if n == 1 else "grid" if cols else rng.choice(["row", "grid", "pile"])
     if twin and mode == "pile":
         mode = "grid"
@@ -262,7 +272,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         x, at = 0, []
         for h, w in zip(hs, ws):
             at.append((hs.max() - h, x))           # standing on one line
-            x = max(0, x + w + gap())
+            x = max(0, x + w + gap(w))
     elif mode == "grid":
         cols = cols or int(np.ceil(np.sqrt(n)))
         g = max(0, gap())
@@ -270,11 +280,10 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         at = [((k // cols) * ch + (ch - g - h) // 2, (k % cols) * cw + (cw - g - w) // 2)
               for k, (h, w) in enumerate(zip(hs, ws))]
     else:
-        side = int(np.sqrt((hs * ws).sum()) * 1.2)
+        side = int(np.sqrt((hs * ws).sum()) * (1.0 if "crowd" in on else 1.2))
         at = [(int(rng.integers(0, max(1, side - h + 1))), int(rng.integers(0, max(1, side - w + 1))))
               for h, w in zip(hs, ws)]
     m = int(rng.choice([0, 1, 2, 4, 8, 16]))
-    ground = None
 
     def shade(c, a=None):
         if not near or rng.random() >= near:
@@ -295,9 +304,12 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         rgb = b[y0:y0 + H, x0:x0 + W, :3].astype(np.float32)
     else:
         c1, c2 = rng.integers(0, 256, (2, 3))
-        c1 = ground = shade(c1)
+        c1 = shade(c1)
         rgb = np.broadcast_to(c1, (H, W, 3)).astype(np.float32)
-        if rng.random() < 0.25:
+        if "tex" in on and rng.random() < 0.5:
+            cs, p = np.array([shade(c) for c in rng.integers(0, 256, (int(rng.integers(2, 5)), 3))]), int(rng.choice([1, 2, 4, 8]))
+            rgb = np.kron(cs[rng.integers(len(cs), size=(-(-H // p), -(-W // p)))], np.ones((p, p, 1)))[:H, :W].astype(np.float32)
+        elif rng.random() < 0.25:
             p = int(rng.choice([4, 8, 16]))
             yy, xx = np.mgrid[:H, :W]
             rgb = np.where((((yy // p) + (xx // p)) % 2 == 1)[..., None], c2, rgb).astype(np.float32)
@@ -310,7 +322,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
 
     if "clutter" in on:
         for _ in range(int(rng.integers(1, 7))):
-            kind, c, t = rng.choice(["frame", "lines", "floor"]), rng.integers(0, 256, 3), int(rng.integers(1, 4))
+            kind, c, t = rng.choice(["frame", "lines", "floor"]), shade(rng.integers(0, 256, 3)), int(rng.integers(1, 4))
             if kind == "frame":
                 y0, x0 = int(rng.integers(0, H // 2 + 1)), int(rng.integers(0, W // 2 + 1))
                 v = rgb[y0:int(rng.integers(y0, H)) + 1, x0:int(rng.integers(x0, W)) + 1]
@@ -350,6 +362,7 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         else:                       # a glow
             sh, c = ndimage.binary_dilation(sh, iterations=int(rng.integers(1, 4))), rng.integers(128, 256, 3)
         rgb[sh] = rgb[sh] * 0.5 + c * 0.5
+    bare = rgb.round().astype(np.uint8) if "drop" in on else None
     for (y, x), a, p in zip(at, sprites, parts):
         y, x = y + m, x + m
         h, w = a.shape[:2]
@@ -362,19 +375,24 @@ def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None
         h, w = int(rng.integers(max(H // 3, min(H, 32)), H + 1)), int(rng.integers(max(W // 3, min(W, 32)), W + 1))
         y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
         rgb, inst, H, W = np.ascontiguousarray(rgb[y:y + h, x:x + w]), inst[y:y + h, x:x + w].copy(), h, w
+        bare = bare if bare is None else bare[y:y + h, x:x + w]
     if "drop" in on:
         gap = np.zeros((H, W), bool)
-        for _ in range(int(rng.integers(1, 7))):
+        for _ in range(int(rng.integers(2, 11))):
             h, w = int(rng.integers(1, max(2, H // 3))), int(rng.integers(1, max(2, W // 3)))
+            if rng.random() < 0.3:
+                h, w = (min(H, int(rng.integers(1, 3))), W) if rng.random() < 0.5 else (H, min(W, int(rng.integers(1, 3))))
             y, x = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
-            if ground is not None and rng.random() < 0.5:
-                rgb[y:y + h, x:x + w], gap[y:y + h, x:x + w] = ground, True
+            if rng.random() < 0.5:
+                rgb[y:y + h, x:x + w], gap[y:y + h, x:x + w] = bare[y:y + h, x:x + w], True
             else:
                 rgb[y:y + h, x:x + w], inst[y:y + h, x:x + w], gap[y:y + h, x:x + w] = rng.integers(0, 256, 3), 0, False
         size, hid = np.bincount(inst.ravel()), np.bincount(inst[gap], minlength=inst.max() + 1)
         inst[gap & (hid * 2 > size)[inst]] = 0
     im = Image.fromarray(rgb)
-    for kind in rng.permutation(["jpeg", "resize", "palette"])[:int(rng.integers(1, 3))] if "lossy" in on else ():
+    # all three on a 32x76 strip of ships left a smear I could not count the ships in: one kind under 48 px, two under 96
+    for kind in rng.permutation(["jpeg", "resize", "palette"])[:min(int(rng.integers(1, 4)), 1 + (min(inst.shape) >= 48) + (min(inst.shape) >= 96))] \
+            if "lossy" in on else ():
         if kind == "jpeg":
             import io
             buf = io.BytesIO()
