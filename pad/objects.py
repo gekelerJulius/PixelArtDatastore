@@ -731,6 +731,90 @@ def join(id_, path, pts):
     return True
 
 
+# --- pair cards: how two pieces relate ------------------------------------------------------
+
+# /label?q=objp asks one thing about two highlighted pieces, zoomed to their
+# box: the same thing cut in two, one a part of the other, both parts of one
+# thing, or separate objects. A whole card's "merged" or "split" forces one
+# flat level on a tree and was the owner's intuition at the moment of grading
+# (2026-10-07); a pair has a stable answer, gives the parent pointer directly,
+# and a 60-piece sheet need not be perfect to yield a label. Each pair is its
+# own fact (`source` is its key) and its own 1/2 mask, so a later join or
+# re-deal of the card it came from cannot move what was graded
+PAIR = "objp:card"
+RELS = ("same", "a_of_b", "b_of_a", "parts", "separate", "mask")
+
+
+def pair_path(id_, key):
+    return _dir() / "pairs" / f"{id_}-{key}.png"
+
+
+def deal_joins(db, seed=0):
+    """Deal the owner's joins as pair cards: every piece a `join` fix put back
+    (A), against the largest piece of its group (B). A join is a top-level
+    label only - some put a hat back on its wearer, others repair a cut whose
+    halves mean nothing - and the answer here is what tells the two apart, so
+    a part loss can train on them. Gated like every label deck."""
+    import json
+    from PIL import Image
+    from . import pg
+    from .db import utcnow
+    pair_path(0, 0).parent.mkdir(exist_ok=True)
+    live = {r[0] for r in db.execute(
+        f"SELECT i.id FROM images i WHERE i.id = ANY(?) AND i.state = 'live' AND {pg.gate_sql()}",
+        ([int(f.stem) for f in (_dir() / "fixed").glob("*.png")],)).fetchall()}
+    cards = []
+    for i in sorted(live):
+        cut = _dir() / f"{i}.png"
+        if not cut.exists():
+            continue
+        a, b = np.asarray(Image.open(cut)).astype(np.int64), np.asarray(Image.open(_fixed(i))).astype(np.int64)
+        if a.shape != b.shape:
+            continue
+        m = (a > 0) & (b > 0)
+        size, k = np.bincount(a.ravel()), 0
+        for g in np.unique(b[m]):
+            got = sorted(np.unique(a[m & (b == g)]), key=lambda p: -size[p])
+            for p in got[1:]:
+                Image.fromarray(((a == p) + 2 * (a == got[0])).astype(np.uint8)).save(pair_path(i, f"join-{k}"))
+                cards.append((i, f"join-{k}"))
+                k += 1
+    now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
+    n = db.executemany(pg.FACT_KEEP, [(i, PAIR, key, json.dumps({"key": key, "deck": "joins"}), float(o), now)
+                                      for o, (i, key) in zip(order, cards)]).rowcount
+    db.commit()
+    return n
+
+
+def pair_png(id_, path, key):
+    """A pair card: the image cropped to the two pieces' box with a margin,
+    beside the same with A orange and B blue and the rest dimmed by half -
+    context, since "part of" is read off what surrounds a piece. One integer
+    NEAREST scale, as `card_png`."""
+    import io
+    from PIL import Image
+    from . import bg
+    f = pair_path(id_, key)
+    if not f.exists():
+        return None
+    lab, a = np.asarray(Image.open(f)), bg.open_rgba(path)
+    if lab.shape != a.shape[:2] or not lab.any():
+        return None
+    ys, xs = np.nonzero(lab)
+    pad = max(4, (max(ys.max() - ys.min(), xs.max() - xs.min()) + 1) // 4)
+    sl = (slice(max(0, ys.min() - pad), ys.max() + pad + 1), slice(max(0, xs.min() - pad), xs.max() + pad + 1))
+    lab, a = lab[sl], a[sl]
+    al = a[..., 3:4].astype(np.uint16)
+    base = ((a[..., :3] * al + 40 * (255 - al)) // 255).astype(np.uint8)
+    pal = np.array([[0, 0, 0], [255, 140, 0], [60, 140, 255]], np.uint16)
+    over = np.where(lab[..., None] > 0, ((77 * base.astype(np.uint16) + 179 * pal[lab]) >> 8).astype(np.uint8), base >> 1)
+    k = max(1, min(16, 448 // max(lab.shape)))
+    im = Image.fromarray(np.concatenate([base, np.full((lab.shape[0], max(1, 4 // k), 3), 255, np.uint8), over], 1))
+    buf = io.BytesIO()
+    im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG", compress_level=3)
+    return buf.getvalue()
+
+
 PIECES = "obj:pieces"
 
 

@@ -54,6 +54,7 @@ let useClean = true;
 // with the strike in view, a strike across a sky read as WRONG and not as a
 // scene - a sprite on sky over a ground strip was answered both ways.
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
+  : (it.deck || QMODE) === 'objp' ? '/objp/' + it.id + '/' + it.bg.key + '.png'
   : ['bg', 'fg', 'obj', 'objb'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
@@ -123,6 +124,7 @@ function questions(it) {
   if (QM === 'bg' || QM === 'fg' || QM === 'obj' || MULTI.includes(QM)) return [{ it: it, kind: QM }];
   // a second model's cut asks the obj question of a card graded right once
   if (QM === 'objb') return [{ it: it, kind: 'obj' }];
+  if (QM === 'objp') return [{ it: it, kind: 'objp' }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QM === 'attrs' && it.task && it.task.length) {
@@ -255,6 +257,8 @@ const ASK = {
   obj: c => ['is each coloured piece one object?', '',
              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' · ' + c.it.bg.source + ' mask · ') : '')
              + 'attached (worn, held, ridden) belongs to its bearer &middot; parts are never graded'],
+  objp: c => ['how do the orange and the blue piece relate?', '',
+              'the rest of the image is dimmed &middot; judge the two pieces, not the cut around them'],
   name: c => ['name a thing in this image', '',
               'one noun, or a few with commas &middot; the captioners disagree on it'],
   subject: c => ['every caption here was wrong &mdash; what is it?', '',
@@ -311,6 +315,13 @@ function layout(c) {
     [BTN('RIGHT', 'y', 'good', 'right'), BTN('MERGED', 'n', 'bad', 'merged')],
     [BTN('split', 's', 'mid', 'split'), BTN('mask wrong', 'b', 'mid', 'mask'),
      BTN('missed', 'm', 'mid', 'missed')]];
+  // six relations, because "one object" hides three: an arbitrary cut has
+  // no parts, a hat is a part of its wearer, and a head and a torso are both
+  // parts of a third thing neither of them is
+  if (c.kind === 'objp') return [
+    [BTN('SAME THING', 'y', 'good', 'same'), BTN('SEPARATE', 'n', 'bad', 'separate')],
+    [BTN('orange part of blue', 'o', 'mid', 'a_of_b'), BTN('blue part of orange', 'b', 'mid', 'b_of_a'),
+     BTN('both parts', 'p', 'mid', 'parts'), BTN('mask wrong', 'm', 'mid', 'mask')]];
   if (c.kind === 'pref') return [
     PREF.map((v, i) => BTN(String(i + 1) + '<span class="w">'
                            + esc((PREFM[v] || v).split(' ')[0]) + '</span>',
@@ -417,6 +428,13 @@ const ANN = {
         + 'its caster - is its own object. MASK WRONG when backdrop is coloured. MISSED '
         + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine. '
         + 'Tap two pieces to join them into one object (x undoes the fix): the next training run learns the fixed card.'],
+  objp: ['How do the orange and the blue piece relate?', 'The card is zoomed to two pieces of one cut; '
+         + 'everything else is dimmed. SAME THING when the cut between them is arbitrary and neither half '
+         + 'means anything alone (a figure cut at the waist by a seam). ORANGE PART OF BLUE / BLUE PART OF '
+         + 'ORANGE when one is a real thing that belongs to the other: a hat, a held sword, a shield on its '
+         + 'bearer. BOTH PARTS when each is a real part of one thing that is neither of them (a head and a '
+         + 'torso, two wheels). SEPARATE when they are two objects that only touch or sit near by layout. '
+         + 'MASK WRONG when either piece is not a thing at all - backdrop, a shadow, half of two objects.'],
 };
 
 function announce(c) {
@@ -466,6 +484,8 @@ function render() {
       ? 'Every background card has an answer. <code>pad bg --deal 20</code> deals more.'
       : QMODE === 'fg'
       ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
+      : QMODE === 'objp'
+      ? 'Every pair card has an answer. <code>pad objects --pairs</code> deals the joins made since.'
       : QMODE === 'obj'
       ? 'Every object card has an answer. <code>pad objects --deal 100</code> deals more.'
       : QMODE === 'hand'
@@ -546,6 +566,7 @@ function payload(c, ans, notpix) {
     if (typeof notpix === 'string') b.medium = notpix;
   }
   else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj') b.value = ans;
+  else if (c.kind === 'objp') { b.value = ans; b.pair = c.it.bg.key; }
   // what the card's own save needs to find its row again (multi_save/_undo)
   else if (MULTI.includes(c.kind)) {
     ['a', 'b', 'seed', 'm', 'auto'].forEach(k => { if (k in c.it) b[k] = c.it[k]; });
@@ -574,6 +595,7 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
                    : c.kind === 'obj' ? ['attr:' + M(c)]
+                   : c.kind === 'objp' ? ['attr:objp:' + c.it.bg.key]
                    : c.kind === 'attr' ? ['attr:' + c.attr]
                    : MULTI.includes(c.kind) ? [] : ['is_pixel_art'];
 

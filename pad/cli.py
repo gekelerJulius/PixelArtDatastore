@@ -1238,6 +1238,8 @@ def add_objects(p):
                         " pieces moved goes back in the deck")
     p.add_argument("--store", action="store_true",
                    help="store every alpha image's pieces as obj:pieces and a label PNG (CPU)")
+    p.add_argument("--pairs", action="store_true",
+                   help="deal the joined pieces of every fixed card to /label?q=objp as pair cards")
 
 
 def cmd_objects(db, args):
@@ -1246,6 +1248,9 @@ def cmd_objects(db, args):
     if args.recut:
         n, moved = objects.recut(db)
         print(f"{n:,} cards recut, {moved:,} moved and back in /label?q=obj")
+        return
+    if args.pairs:
+        print(f"{objects.deal_joins(db):,} pair cards dealt to /label?q=objp")
         return
     if args.store:
         t0 = time.time()

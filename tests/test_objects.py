@@ -162,3 +162,22 @@ def test_stitch_rebuilds_a_long_cut_from_its_windows():
     assert len(ws) > 2 and objects.windows((10, 14)) == [(slice(0, 10), slice(0, 14))]
     cuts = [(ys, xs, np.unique(gold[ys, xs], return_inverse=True)[1].reshape(10, 10)) for ys, xs in ws]
     assert objects.same(objects.stitch(gold.shape, cuts), gold)
+
+
+def test_pair_png_zooms_to_the_two_pieces(tmp_path, monkeypatch):
+    import io
+    from PIL import Image
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    a = np.zeros((40, 200, 4), np.uint8)
+    a[4:12, 4:12] = a[4:12, 14:20] = a[20:30, 150:190] = (200, 40, 40, 255)
+    Image.fromarray(a).save(tmp_path / "x.png")
+    lab = np.zeros((40, 200), np.uint8)
+    lab[4:12, 4:12], lab[4:12, 14:20] = 1, 2
+    (tmp_path / "pairs").mkdir()
+    Image.fromarray(lab).save(objects.pair_path(7, "join-0"))
+    im = Image.open(io.BytesIO(objects.pair_png(7, str(tmp_path / "x.png"), "join-0")))
+    # a 16 px pair on a 200 px sheet fills the card: the far sprite is cropped away
+    assert im.width > 2 * 16 * 8 and im.height >= 8 * 8
+    px = np.asarray(im.convert("RGB"))
+    assert px[:, px.shape[1] // 2:, 2].max() > 200       # B is blue on the overlay half
+    assert objects.pair_png(7, str(tmp_path / "x.png"), "join-9") is None
