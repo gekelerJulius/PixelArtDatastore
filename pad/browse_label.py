@@ -827,14 +827,24 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
         for it in items:
             it["deck"] = "attrs"
         return items
+    said = {}
     def take(fresh=False):
-        # objp reads past JUDGED: its card is a pair and its SQL already drops
-        # the answered ones, while JUDGED holds images. The 629 pairs dealt on
-        # the cards the owner had just marked "merged" in `obj` were all
-        # hidden by that answer, and one unrelated open pair kept the rescue
-        # below from firing (2026-10-08).
-        return [i for i in queue_ids(mode, focus, fresh)
-                if (mode == "objp" or i not in JUDGED) and i not in HIDDEN and i not in skip][:n]
+        ids = queue_ids(mode, focus, fresh)
+        if mode == "objp":
+            # The pair is chosen before the cut to n, and past the cards in
+            # hand. Chosen after it, the first n images of the cached list
+            # were all the deck could see: answer them out and it read as
+            # dealt out with 600 pairs open, and a pair in hand hid its
+            # image's next one (2026-10-08). It also reads past JUDGED, which
+            # holds images: the pairs dealt on cards just answered in `obj`
+            # were all hidden by that answer.
+            said.update((i, json.loads(v)) for i, v in q(
+                "SELECT DISTINCT ON (p.image_id) p.image_id, p.value FROM image_facts p"
+                f" WHERE p.attr = 'objp:card' AND p.image_id = ANY(?) AND {PAIR_OPEN}"
+                " AND NOT ('objp:' || p.image_id || ':' || p.source = ANY(?))"
+                " ORDER BY p.image_id, p.conf", (ids, [str(k) for k in skip])))
+            return [i for i in ids if i in said and i not in HIDDEN][:n]
+        return [i for i in ids if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
     ids = take()
     if len(ids) < n:                      # the cached list is spent
         ids = take(fresh=True)
@@ -913,12 +923,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
-    if mode == "objp" and ids:
-        said = {i: json.loads(v) for i, v in q(
-            "SELECT DISTINCT ON (p.image_id) p.image_id, p.value FROM image_facts p"
-            f" WHERE p.attr = 'objp:card' AND p.image_id = ANY(?) AND {PAIR_OPEN}"
-            " ORDER BY p.image_id, p.conf", (ids,))}
-        items = [it for it in items if it["id"] in said]
+    if mode == "objp":
         for it in items:
             it["bg"], it["props"], it["tags"] = said[it["id"]], [], []
             # keyed by pair, not image: label.js drops a card whose key it has
@@ -926,9 +931,6 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             # never arrived - 29 of 371 pairs on 13 images sat open behind
             # "queue empty" (2026-10-07)
             it["key"] = f"objp:{it['id']}:{it['bg']['key']}"
-        # ponytail: a skipped pair hides its image's later pairs until a reload;
-        # pick the first open pair not in `skip` in the SQL if that bites
-        items = [it for it in items if it["key"] not in skip]
     if mode in ("bg", "fg", "obj", "objb") and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
