@@ -58,12 +58,12 @@ MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gat
 # the owner; a head whose curve is flat has no deck here. `random` is last and
 # never empty - a deck that ends is a deck that stops being opened.
 QUEUE = (
-    # entry 127's next training run waits on these two: 800 hard cuts by the
-    # large model and the 55 held cards the small one gets wrong. Ahead of
-    # everything while they are open (owner, 2026-10-07); dealt-out decks
-    # drop out on their own.
-    ("obj", None, None, "the subject split into its objects"),
-    ("objb", None, None, "a second model's split of a card already graded right"),
+    # entry 127's tree labels. The two decks they replace, `obj` and `objb`
+    # ("is each coloured piece one object?"), left this list with 449 and 55
+    # cards open: what counts as one object was the owner's intuition on the
+    # day, and a yes/no on a cut says nothing about what composes into what
+    # (owner, 2026-10-07). Their cards and answers are untouched and both
+    # still open by name.
     ("objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),

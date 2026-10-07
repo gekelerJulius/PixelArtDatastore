@@ -508,9 +508,10 @@ generated sheets, and on real ones the cell decode remains a tie within
 +-3 cards of 40.
 
 **Decks dealt, awaiting the owner.**
-- 800 hard2 cards at `/label?q=obj`. These were cut by L flat with the window
-  decode, seed 3, and ranked on long and multi-piece images.
-- The S control's 55 held misses at `/label?q=objb`.
+- Pair cards at `/label?q=objp`, 233 images open, head of the default deck.
+- `obj` (449 gated cards open) and `objb` (the S control's 55 held misses)
+  left the default deck on 2026-10-07 (owner): the pair cards replace their
+  question. Both still open by name, cards and answers untouched.
 
 **Gated (owner, 2026-10-07).** 2,552 of the 3,002 object cards were
 suspects' `reject` tier, which the owner graded as images that should not be
