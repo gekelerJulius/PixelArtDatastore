@@ -89,6 +89,9 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # snapshot holds dead tuples off vacuum, which is a different problem with a
 # different tool (`pg_stat_activity`, `idle_in_transaction_session_timeout`).
 
+# stop-all.sh stops Postgres to hand its 24 GB back; every job below needs it.
+systemctl is-active --quiet postgresql@17-main || sudo systemctl start postgresql@17-main
+
 start pad-pipeline 64G $PY -m pad run
 # The restart loop this used to carry inline now lives in start(), where it is
 # outside the scope and therefore survives an oom-kill. The scrape needs it for

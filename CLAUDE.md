@@ -416,7 +416,8 @@ one. The stage models (`embed`, `caption`) pass `fallback=False` - a GPU lane
 quietly on the CPU looks alive at a fraction of its rate.
 
 `pad-scrape` is CPU and network only, so leave it up; `./stop-all.sh` takes
-both and is for a shutdown, not for development. llama-swap is a third holder
+both and Postgres too (its 24 GB of shared_buffers, for a shutdown or a RAM-hungry
+guest like Strata; sudo), not for development. llama-swap is a third holder
 of the card and unloads on its own idle timeout (`attrs.unload()` asks it to).
 Nothing is lost by stopping: every stage is resumable by construction, so a
 stop costs the in-flight chunk. Leaving the pipeline down afterwards is the
