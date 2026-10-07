@@ -508,7 +508,7 @@ generated sheets, and on real ones the cell decode remains a tie within
 +-3 cards of 40.
 
 **Decks dealt, awaiting the owner.**
-- Pair cards at `/label?q=objp`, 233 images open, head of the default deck.
+- Pair cards at `/label?q=objp`: 342 of 371 graded, 29 open, head of the default deck.
 - `obj` (449 gated cards open) and `objb` (the S control's 55 held misses)
   left the default deck on 2026-10-07 (owner): the pair cards replace their
   question. Both still open by name, cards and answers untouched.
@@ -542,6 +542,33 @@ Nothing here is measured on a model yet: the card is held for the owner.
   hard training tree 75 ms.
 - Pair cards at `/label?q=objp` (371 on 233 images) ask the owner how two
   pieces relate, which is the only real-image source of levels below the top.
+
+**The owner's grades of 2026-10-07: 342 pair cards, 1,078 hard2/hard3 cards.**
+Scripts are in the session scratchpad; nothing here is a model's score.
+Both decks are hard picks, so none of this is a corpus rate.
+
+| deck (cut) | n | right as cut | joined, then right | merged | mask | missed | split |
+|---|---|---|---|---|---|---|---|
+| hard2 | 538 | 423, 0.79 [0.75, 0.82] | 33 | 37 | 23 | 20 | 2 |
+| hard3 (L flat, window) | 540 | 380, 0.70 [0.66, 0.74] | 37 | 71 | 27 | 21 | 4 |
+
+- **Merged is the largest miss and has no label.** 108 cards today, 247 of
+  3,275 gated grades in all. By eye (12 of hard3's): two figures that touch
+  or overlap, and a figure with the flat shape behind it. A join repairs a
+  split; nothing repairs a merge, so none of the 247 trains anything.
+- **What a split is, from the pair cards** (342 pairs, 233 images, all cuts
+  by the student): orange part of blue 132, blue part of orange 9, both parts
+  57, same thing 51, mask wrong 73, separate 20. So 198 pairs on 146 images
+  are real parent/child labels, the first on real images. 20 pairs on 15
+  images say the join itself was wrong.
+- **"Same" and "mask wrong" are one failure: a ragged second mask.** A has
+  three or more components on 98 of those 124 pairs, against 62 of the 198
+  part pairs. 275 of 342 pairs touch.
+- **Absorbing ragged pieces at decode is not the fix.** "3+ components and
+  30% of the rim on one neighbour" fires on 78 of the 124, and on 187 of
+  6,075 pieces (3.1%) of multi-piece cards graded right as cut.
+- 29 pairs on 13 images were never served (a pair card was keyed by image,
+  dd92e94); they are open at `/label?q=objp`.
 
 **Next**: `objects.keep_rights`, then S + sheets + the hard2/hard3 labels
 with the dial and the deep trees, retraining the S control gated too.
