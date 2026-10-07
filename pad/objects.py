@@ -354,9 +354,10 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
     not a rate, so it carries its own `deck` tag.
     Only images past the captioners' gate (`pg.gate_sql`): 2,552 of the first
     3,002 cards were suspects' `reject` tier, which the owner graded as images
-    that should not be there (2026-10-07). The gate keeps about one student
-    image in seven, so `width` widens the id slice, in thousandths, to fill
-    a deck."""
+    that should not be there (2026-10-07). With that tier in it the gate
+    kept about one student image in seven; the tier left the gate the same
+    day (pg.GATE). `width` widens the id slice, in thousandths, to fill a
+    deck."""
     import json
     from . import bg, pg
     from .db import utcnow

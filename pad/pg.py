@@ -370,10 +370,16 @@ emb_text = vectors("emb_text", 1024)
 # over exactly it. The yardstick is § 14dw's table under 0.1s a probe.
 LIVE = "state = 'live'"
 
-# The captioners' gate (pipeline.GATE), as a predicate rather than three
+# The captioners' gate (pipeline.GATE), as a predicate rather than
 # correlated EXISTS. `dupes.last` stays an ORDER BY and is not part of it.
+# It read `tier IN ('train', 'kept', 'unscored')` as well until 2026-10-07.
+# Suspects' v38 was fit on 2.16M rows on 09-17 and called 79% of a 7.87M-row
+# corpus "not certified" (78% of pixeljoint), so 4.1M live rows sat uncaptioned
+# beside an idle card. Every one had already survived the `reject` stage,
+# which retires what a person would throw away (5.46M). A live row is the
+# reject half of the gate now; `tier` is still written and gates nothing.
 GATE = ("(human_medium = 'pixel art' OR (coalesce(human_medium, 'unclear') = 'unclear'"
-        " AND pix_conf >= {conf})) AND tier IN ({tiers}) AND arrival_at IS NOT NULL")
+        " AND pix_conf >= {conf})) AND arrival_at IS NOT NULL")
 
 PENDING = {
     "clean":             "clean_path IS NULL",
@@ -404,34 +410,32 @@ PENDING = {
 # ...of which these three are what the gate holds back (pipeline.GATE).
 GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
 
-# The gate's two literals, copied here rather than imported: an index predicate
-# is frozen DDL, so `medium.GATE` or `suspects.PASS` moving on its own would
+# The gate's literal, copied here rather than imported: an index predicate
+# is frozen DDL, so `medium.GATE` moving on its own would
 # leave four partial indexes the planner silently stops matching - back to the
 # filter-on-every-row plan, with nothing to notice it. `pad/pg.py` must also
 # stay importable without torch (`pad stats` pays 4s otherwise), and
 # `pad.medium` is not. tests/test_pg_gate.py asserts the two agree, so drift is
 # a test failure and a new Alembic revision rather than a slow stage.
 GATE_CONF = 0.05
-GATE_TIERS = ("train", "kept", "unscored")
 
 
-def gate_sql(conf=GATE_CONF, tiers=GATE_TIERS):
-    return GATE.format(conf=float(conf),
-                       tiers=", ".join(repr(str(t)) for t in tiers))
+def gate_sql(conf=GATE_CONF):
+    return GATE.format(conf=float(conf))
 
 
 def pending(stage, gate=None, live=True):
-    """The WHERE for one stage. `gate` is (medium.GATE, suspects.PASS).
+    """The WHERE for one stage. `gate` is medium.GATE.
 
     Interpolated rather than parameterised: callers splice this into a larger
-    statement (an ORDER BY, a LIMIT, a join) and the two numbers in it are
-    module constants, never anything a user typed.
+    statement (an ORDER BY, a LIMIT, a join) and the number in it is a
+    module constant, never anything a user typed.
     """
     w = [PENDING[stage]]
     if live:
         w.insert(0, LIVE)
     if gate and stage in GATED:
-        w.append(gate_sql(*gate))
+        w.append(gate_sql(gate))
     return " AND ".join(w)
 
 
@@ -469,8 +473,8 @@ def _pend_index(stage, predicate):
     """The partial index for one pending set, gate included where there is one.
 
     The gate has to be *in the predicate* and not merely implied by it. Without
-    it the planner matched the index but re-read `human_medium`, `pix_conf`,
-    `tier` and `arrival_at` off the heap for every row it returned, which is a
+    it the planner matched the index but re-read `human_medium`, `pix_conf`
+    and `arrival_at` off the heap for every row it returned, which is a
     filter that gets more expensive exactly as the backlog drains (§ 14dz).
     """
     w = f"{LIVE} AND {predicate}"
@@ -480,8 +484,9 @@ def _pend_index(stage, predicate):
         # A new name, not the old one rebuilt: the migration then creates this
         # one CONCURRENTLY *before* dropping its predecessor, so the four
         # stages are never a minute without an index, and a build that fails
-        # leaves the old one still serving. Revision 0003.
-        name += "_gated"
+        # leaves the old one still serving. Revision 0003; 0013 did the same
+        # again (`_gated` -> `_gate2`) when the tier left the predicate.
+        name += "_gate2"
     return f"CREATE INDEX IF NOT EXISTS {name} ON images (id) WHERE {w}"
 
 

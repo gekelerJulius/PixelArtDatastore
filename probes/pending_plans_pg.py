@@ -18,11 +18,11 @@ import sqlalchemy as sa
 
 from pad import pg
 
-# the live constants, not a copy: pending()'s gate is (medium.GATE, suspects.PASS)
+# the live constant, not a copy: pending()'s gate is medium.GATE
 # and a stale literal here measures a predicate the pipeline does not run.
-from pad import medium, suspects
+from pad import medium
 
-GATE = (medium.GATE, suspects.PASS)
+GATE = medium.GATE
 
 bad = []
 with pg.engine().connect() as c:

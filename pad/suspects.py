@@ -1555,7 +1555,9 @@ def retire_fires(db, name, apply=False):
 # later round that moves it in makes it pend again, because the gate is SQL
 # over the row `next_round` rewrites.
 TIER = "suspects:tier"
-PASS = ("train", "kept", "unscored")    # the tiers the captioners work
+# the tiers the captioners worked until 2026-10-07, when the tier left the
+# gate (pg.GATE); the suspects decks still read it
+PASS = ("train", "kept", "unscored")
 _CORPUS = {}
 
 

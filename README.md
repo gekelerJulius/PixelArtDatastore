@@ -32,8 +32,9 @@ scrape → ingest → clean → sign → measure → embed-image
 grid, `sign` hashes each image twice so a recolour is provably the same drawing,
 `measure` writes every per-image statistic off one decode. The second line is
 the gate, all CPU over the stored vector: `arrival` retires proved copies and
-marks near ones, `suspects` and `medium` say whether it is good pixel art at
-all, `reject` retires what a person would throw away. Only what passes is
+marks near ones, `medium` says whether it is pixel art at all, `reject`
+retires what a person would throw away, and `suspects` writes a tier that has
+gated nothing since 2026-10-07. Only what passes is
 captioned: the two `caption` stages run a captioner and a tagger, `align` scores every caption against the
 image itself, `artist-focus` keeps the part of the artist's post that is about
 the picture, `neighbours` asks the nearest images' artists when nothing is

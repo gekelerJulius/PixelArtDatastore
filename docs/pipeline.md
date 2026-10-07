@@ -78,7 +78,8 @@ The numbers are stable identifiers cited from the prose and from
 inserted in the middle takes a letter. They are priority *within* a lane, not a
 global sequence: all four lanes run at once. `GATE` (`pg.GATE` plus
 `NOT dupes.last()`) is three scalars on the row - `pix_conf` or
-`human_medium`, `tier`, `arrival_at` - and applies to `pg.GATED`.
+`human_medium`, `arrival_at` - and applies to `pg.GATED`. `tier` left it on
+2026-10-07 (4c below).
 
 * [1. `clean` — undo lossy damage, recover the native grid](pipeline/1-clean-undo-lossy-damage-recover.md)
 * [2. `measure` — one decode, every column of `image_stats`](pipeline/2-measure-one-decode-every-stat.md)

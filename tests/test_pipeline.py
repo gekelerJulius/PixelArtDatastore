@@ -358,9 +358,10 @@ def test_every_runner_works_suspected_duplicates_last():
         d.execute(dupes.first("SELECT id FROM images i", "true", limit)).fetchall()
 
 
-def test_the_gate_lets_through_only_what_passes_all_three_checks():
-    """medium, the suspects tier and the arrival check, each able to hold an
-    image back on its own, and a person's answer outranking both models."""
+def test_the_gate_lets_through_only_what_passes_every_check():
+    """medium and the arrival check, each able to hold an image back on its
+    own, a person's answer outranking the model, and the suspects tier holding
+    nothing: a live row has already survived the `reject` stage (pg.GATE)."""
     from pad import suspects
 
     d = scratch()
@@ -372,7 +373,7 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     # stage per call (redesign § 14dw).
     probes = {1: (0.9, "train", True),       # passes
               2: (0.01, "train", True),      # medium holds it
-              3: (0.9, "middle", True),      # suspects holds it
+              3: (0.9, "reject", True),      # suspects no longer holds it
               4: (0.9, "train", False),      # not checked for duplicates yet
               5: (0.01, "kept", True),       # a person said pixel art
               6: (0.9, "unscored", True)}    # a suspected duplicate
@@ -384,7 +385,7 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     d.execute("INSERT INTO dupe_edges (a_id, b_id, origin, cos, at)"
               " VALUES (6, 1, 'arrival', 0.999, now())")   # 6 is the suspect
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]
-    assert got == [1, 5], got
+    assert got == [1, 3, 5], got
     assert suspects.tier_of(0.1, True, False, 0.95, 0.17) == "train"
     assert suspects.tier_of(0.5, True, False, 0.95, 0.17) == "middle"
     assert suspects.tier_of(0.99, True, True, 0.95, 0.17) == "kept"

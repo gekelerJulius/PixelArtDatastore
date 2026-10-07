@@ -179,22 +179,20 @@ CLEANED = "clean_path IS NOT NULL"
 # What the captioners are spent on (owner, 2026-09-15). Everything below them
 # reads a caption - align, embed-text, artist-focus, neighbours, attrs - so
 # holding an image back here holds it back from all of them. It waits for the
-# three checks, and passes all of them:
+# two checks, and passes both:
 #  * medium says pixel art at P >= medium.GATE, or a person said so;
-#  * the latest suspects round put it in its train tier, or a person kept it,
-#    or it could not be scored (suspects.tier_of);
 #  * `dupes.arrive` has looked, and it is not a suspected duplicate.
+# The suspects tier was a third until 2026-10-07 (see pg.GATE): a row the
+# `reject` stage left live is what stands in for it.
 # A skip, never a retirement: a new round rewrites the probe rows this reads,
 # and a /pairs answer lifts `last()`, so an image re-pends by SQL alone.
-# The three checks are columns on the core now (`pix_conf`, `tier`,
+# The checks are columns on the core now (`pix_conf`,
 # `arrival_at`), where each was a correlated EXISTS over `image_probes` - the
 # gate three GPU stages share, 3.2-8.3s a call each (§ 14dw). The fourth is
 # still an ORDER BY clause used as a WHERE, which is what `last()` is not
 # allowed to be anywhere else: for a *new* row the owner's rule is skip, and a
 # person's `different`/`frame` in /pairs releases it by SQL alone.
-GATE = (pg.GATE.format(conf=medium.GATE,
-                       tiers=", ".join(repr(t) for t in suspects.PASS))
-        + f" AND NOT {dupes.last()}")
+GATE = pg.gate_sql(medium.GATE) + f" AND NOT {dupes.last()}"
 # ...and the likeliest pixel art first, after the originals (`dupes.last`).
 # `pix_conf` is a column on the core now rather than a correlated subquery
 # over `image_probes`: the gate three GPU stages share was an anti-join per
@@ -462,7 +460,8 @@ STAGES = [
     ("split", VEC, _pending("split"), _split),
     # the gate's two CPU checks, behind embed-image because both read the
     # vector: a proved copy retired and a near one marked before anything is
-    # spent on it, then the latest suspects round's tier (see GATE)
+    # spent on it. The suspects tier is still written for arrivals but has
+    # gated nothing since 2026-10-07 (pg.GATE)
     ("arrival", VEC, _pending("arrival"), _arrival),
     ("suspects", VEC, _pending("suspects"), _tiers),
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
