@@ -828,8 +828,13 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             it["deck"] = "attrs"
         return items
     def take(fresh=False):
+        # objp reads past JUDGED: its card is a pair and its SQL already drops
+        # the answered ones, while JUDGED holds images. The 629 pairs dealt on
+        # the cards the owner had just marked "merged" in `obj` were all
+        # hidden by that answer, and one unrelated open pair kept the rescue
+        # below from firing (2026-10-08).
         return [i for i in queue_ids(mode, focus, fresh)
-                if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
+                if (mode == "objp" or i not in JUDGED) and i not in HIDDEN and i not in skip][:n]
     ids = take()
     if len(ids) < n:                      # the cached list is spent
         ids = take(fresh=True)
