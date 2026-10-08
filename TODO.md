@@ -43,8 +43,7 @@ The split is a projection of the one ordering, not a second ranking.
 * **Labels are minutes, not weeks** (§ 14hg): a card is 0.7-2.7s, and every
   owner-blocked entry together owes ~6,500 cards, ~3 hours. What binds is
   how many each deck asks for (`/label` deals style, same-hand and pair
-  cards since done/123): a cohort can
-  stop once its bound decides (124), and the half of a deck the store
+  cards since done/123), and the half of a deck the store
   already proves needs no card (125). Read a "Time" line in cards at
   ~1.5 s/card.
 * **The corpus is 7,866,274 live** (10,844,196 rejected): pixilart 5.71M,
@@ -113,7 +112,6 @@ booked pass):
 # Runs without the card
 
 * [122. Read the captioners' rate on restart](todo/122-read-the-captioners-rate.md) — florence2 x4 and wd-tagger x8 chunks a call, applied (§ 14hh); ten minutes of `./status.py 60` beside `nvidia-smi`
-* [124. Stop a cohort deck when its bound decides](todo/124-stop-a-cohort-when-its-bound-decides.md) — a replay of finished cohorts is the kill-gate, no cards; ~1h
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
 * [13. Medium tags: the starved kinds, by the medium deck](todo/13-medium-tags-the-starved-kinds.md) — the kind head now writes the caption's opening (§ 14ex); digital painting and screenshot are the kinds it gets wrong. ~340 cards a round
@@ -259,3 +257,4 @@ booked pass):
 | 16 | Duplicates worked last; a person's cut and groups | § 14gt, § 14gy — closed: no original waits behind a suspect; `/pairs?draw=groups` writes star verdicts and `frames` groups, and `settings.dupe_cut` is read live by `last()`; 653,257 live suspects after the rescore |
 | 78 | A domain embedder: VISReg plus a SigLIP2 map | § 14ey — 70,600-step run; heads +.0018 pixel AUC only, not adopted; stacked +.037 [+.033, +.041] mAP@10 on held-out authors, so storing it is entry 98 |
 | 79 | Feed the captioner the content half of the embedding | § 14ex, § 14fd — ruled out: the opening was not holding the subject back (-0.014 [-0.044, +0.017]), and the subtractive span is no better than the stored vector on content (KnownWorld ≤ +0.000, neighbours ≤ +0.016) |
+| 124 | Stop a cohort deck when its interval has decided the question | § 14hi — dropped: the stop agrees with the full deck on 4/4 finished bar-bearing cohorts, but saves 141/2,236 cards, 6.31% [5.33%, 7.39%], under the 10% that drops it, and the two cohorts holding the most cards never stop |
