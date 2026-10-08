@@ -612,6 +612,38 @@ parent loss.
   it parts 12 into figures (`--deal-merged=<ids>` previews, deals nothing).
   615 old pairs are still open in the deck.
 
-**Next**: void the 615 open `merged-*` pairs and re-deal as `merged2` from
-`ctl`'s `best.pt`; decode parents by containment and measure it on the held
-pairs; drop the dial from the default S recipe.
+### The merged deck's second cut was blind on sheets, the model is not worse (2026-10-08)
+
+The 615 open `merged-*` pairs were voided (`objp:card:void`) and 303 dealt as
+`merged2`. The owner graded 10 of the first 17 `mask` and asked whether the
+model had got worse at cutting.
+
+- **It has not.** The older checkpoints re-scored on today's 374 held cards
+  (`--load --deck`, `held_cmp.py`), with `objects.parted` counting which way
+  a card is wrong:
+
+  | checkpoint | held right | objects cut apart (cards) | pieces merging two (cards) |
+  |---|---|---|---|
+  | S `ctl` (dealt both decks) | 231 | 68 (41) | 60 (34) |
+  | S sheets + tree, 10-06 | 226 | 79 (41) | 53 (31) |
+  | S sheets, 10-06 | 225 | 92 (52) | 79 (36) |
+  | L flat, 10-06 | 240 | 31 (25) | 107 (32) |
+
+  The 10-06 S tree run to `ctl` is +5 cards, 95% [-6.6, +16.6], so `ctl` is
+  not worse by more than 7 cards (1.8% of 374). 29 of the 374 are pair
+  images the older runs trained on, which favours them. L cuts half as many
+  objects apart as any S and merges nearly twice as many pieces.
+- **The deal was the fault.** `finer` cut the whole image squashed to 640,
+  and merged cards are sheets: 125 of the 303 pairs came from images longer
+  than 640 px, and A spanned under 4 of the model's 16 px patches on 136.
+  The 10 `mask` grades have a median span of 1.4 patches. The deck also
+  shows only one kind of error by construction, every place the model
+  divides a stored piece, so a wrong split always becomes a card.
+- **Fix: each stored piece is cut on its own crop** (`zoom`, which the deck
+  eval already had). On the 12 answered images it deals 26 pairs on 9, and
+  by eye they are figure against figure or figure against its dust cloud;
+  the half skulls and the head without its body are gone. Dealt as `merged3`.
+
+**Next**: void the open `merged2-*` pairs once the owner allows it; decode
+parents by containment and measure it on the held pairs; drop the dial from
+the default S recipe.

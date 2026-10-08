@@ -185,6 +185,20 @@ def found(a, b, iou=0.5, minor=0.02):
     return hit, len(pb)
 
 
+def parted(a, b, share=0.2, minor=0.02):
+    """How many of `b`'s pieces over `minor` cut `a` divides: two or more of
+    `a`'s pieces each hold `share` of it. `match` says a card is wrong and not
+    which way; `parted(cut, gold)` counts objects cut apart and
+    `parted(gold, cut)` pieces that merge two - the pair deck dealt from a
+    model's cut shows only the first kind (2026-10-08)."""
+    n = 0
+    for k in range(1, b.max() + 1):
+        m = b == k
+        if m.sum() >= minor * (b > 0).sum():
+            n += (np.bincount(a[m])[1:] >= share * m.sum()).sum() >= 2
+    return int(n)
+
+
 def compose(sprites, rng, back=None, parts=None, panel=0.0, sheet=0.0, cols=None, near=0.0, hard=None):
     """(RGB image, instance labels) of `sprites` (RGBA arrays, each one
     object) laid out as a sheet, a lineup or a pile on an opaque backdrop:
@@ -833,7 +847,7 @@ def _deal_pairs(db, cards, deck, seed):
 
 def deal_merged(db, finer, seed=0, share=0.1, per=4, key="merged", only=None):
     """Deal the cards graded `merged` as pair cards cut by a newer model:
-    `finer(path, shape)` is its label image, and where two or more of its
+    `finer(path, stored cut)` is its label image, and where two or more of its
     pieces each hold `share` of one stored piece, each is paired (A) with the
     largest (B), at most `per` a card. A join repairs a split and nothing
     repaired a merge - 247 of 3,275 gated grades trained nothing - and
@@ -860,7 +874,7 @@ def deal_merged(db, finer, seed=0, share=0.1, per=4, key="merged", only=None):
         if not cut.exists() or (only is None and pair_path(i, f"{key}-0").exists()) or (only is not None and i not in only):
             continue
         a = np.asarray(Image.open(cut)).astype(np.int64)
-        b = finer(path, a.shape)
+        b = finer(path, a)
         k = 0
         for g in np.unique(a)[1:]:
             size = np.bincount(b[a == g])

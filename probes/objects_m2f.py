@@ -893,6 +893,7 @@ def val_cards(model):
         a = ok or any(objects.match(inst, r) for r in held_refs(i)[1:])
         alt += a
         per[i] = [int(ok), int(a)]      # (its own cut, any right cut): held_cmp.py --any reads the second
+        per[i] += [objects.parted(inst, stored), objects.parted(stored, inst)]     # objects cut apart, pieces merging two
         h, t = objects.found(inst, stored)
         if t >= 2:
             ph, pt, fh, ft = ph + h, pt + t, fh + h * (i in FAIR_C), ft + t * (i in FAIR_C)
@@ -1574,20 +1575,20 @@ def cell_cut(a, boxes, ink, size):
 
 
 if any(a.split("=")[0] == "--deal-merged" for a in sys.argv):
-    def finer(path, shape):
-        """The top-level cut, snapped to the drawing's colour regions. Parts
-        beside objects was the first deal's cut and it overlapped: a part's
-        query took the outline of the object's, so most pairs were a figure
-        and its own rim."""
-        x = objects_bank.model_x(path, SIZE)[None]
-        m2f.grid_size = (x.shape[-2] // 16, x.shape[-1] // 16)
-        with torch.no_grad(), torch.autocast(**amp):
-            o = m2f(pixel_values=x.to(dev))
-        lab = instances(o.class_queries_logits.float().softmax(-1)[0][:, 0], o.masks_queries_logits[0].float(), shape)
+    def finer(path, stored):
+        """Each stored piece cut on its own crop (`zoom`), snapped to the
+        drawing's colour regions. The whole image at 640 was the second
+        deal's cut and it is blind on sheets: 125 of its 303 pairs came from
+        images longer than 640 px and A spanned under 4 patches on 136, so
+        the model drew half a skull and a head without its body - the owner
+        graded 10 of the first 17 `mask`, median span 1.4 patches
+        (2026-10-08). Parts beside objects was the first deal's cut and it
+        overlapped: a part's query took the outline of the object's."""
+        lab = zoom(m2f, path, stored)
         return lab if path.lower().endswith((".jpg", ".jpeg")) else snap(lab, path)
     try_ = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--deal-merged=")), None)
     print("pairs dealt to /label?q=objp, merged cards read, cards parted:", objects.deal_merged(
-        db, finer, **(dict(key="try", only={int(i) for i in try_.split(",")}) if try_ else dict(key="merged2"))), flush=True)
+        db, finer, **(dict(key="try", only={int(i) for i in try_.split(",")}) if try_ else dict(key="merged3"))), flush=True)
     sys.exit()
 
 if CELLS:

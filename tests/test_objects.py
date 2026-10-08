@@ -209,3 +209,12 @@ def test_pair_levels_parts_stay_under_the_join_and_separate_leaves(tmp_path, mon
     assert top[4, 3] == top[4, 9] == top[4, 15] == top[4, 25] == 1 and top[4, 21] not in (0, 1, 2)
     assert fine[4, 3] not in (0, 1) and fine[4, 9] == fine[4, 25] == 1 and fine[4, 15] == 0
     assert fine[4, 21] == top[4, 21] and (top[:, 32:] == lab[:, 32:]).all() and (fine[:, 32:] == lab[:, 32:]).all()
+
+
+def test_parted_tells_a_split_from_a_merge():
+    gold = np.zeros((10, 30), np.int32)
+    gold[2:8, 2:12], gold[2:8, 16:26] = 1, 2
+    cut = gold.copy()
+    cut[2:8, 7:12] = 3                             # the first object cut in half
+    assert (objects.parted(cut, gold), objects.parted(gold, cut)) == (1, 0)
+    assert (objects.parted((gold > 0).astype(np.int32), gold), objects.parted(gold, (gold > 0).astype(np.int32))) == (0, 1)
