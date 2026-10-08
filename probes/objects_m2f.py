@@ -1429,7 +1429,7 @@ def held_by(cut_fn):
     return per
 
 
-SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS or "--deal-merged" in sys.argv
+SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS or any(a.split("=")[0] == "--deal-merged" for a in sys.argv)
 if not (DECK or SKIP):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", trees(m2f) if TREE else "", flush=True)
@@ -1573,17 +1573,21 @@ def cell_cut(a, boxes, ink, size):
     return objects._renumber(lab)
 
 
-if "--deal-merged" in sys.argv:
+if any(a.split("=")[0] == "--deal-merged" for a in sys.argv):
     def finer(path, shape):
-        """The cut with parts beside objects: a merged piece's two figures
-        are two objects to a model that parts them, and a part when it does not."""
+        """The top-level cut, snapped to the drawing's colour regions. Parts
+        beside objects was the first deal's cut and it overlapped: a part's
+        query took the outline of the object's, so most pairs were a figure
+        and its own rim."""
         x = objects_bank.model_x(path, SIZE)[None]
         m2f.grid_size = (x.shape[-2] // 16, x.shape[-1] // 16)
         with torch.no_grad(), torch.autocast(**amp):
             o = m2f(pixel_values=x.to(dev))
-        sm = o.class_queries_logits.float().softmax(-1)[0]
-        return instances(sm[:, 0] + (sm[:, 2] if TREE else 0), o.masks_queries_logits[0].float(), shape)
-    print("pairs dealt to /label?q=objp, merged cards read, cards parted:", objects.deal_merged(db, finer), flush=True)
+        lab = instances(o.class_queries_logits.float().softmax(-1)[0][:, 0], o.masks_queries_logits[0].float(), shape)
+        return lab if path.lower().endswith((".jpg", ".jpeg")) else snap(lab, path)
+    try_ = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--deal-merged=")), None)
+    print("pairs dealt to /label?q=objp, merged cards read, cards parted:", objects.deal_merged(
+        db, finer, **(dict(key="try", only={int(i) for i in try_.split(",")}) if try_ else dict(key="merged2"))), flush=True)
     sys.exit()
 
 if CELLS:

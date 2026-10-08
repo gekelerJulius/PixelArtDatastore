@@ -831,7 +831,7 @@ def _deal_pairs(db, cards, deck, seed):
     return n
 
 
-def deal_merged(db, finer, seed=0, share=0.1, per=4):
+def deal_merged(db, finer, seed=0, share=0.1, per=4, key="merged", only=None):
     """Deal the cards graded `merged` as pair cards cut by a newer model:
     `finer(path, shape)` is its label image, and where two or more of its
     pieces each hold `share` of one stored piece, each is paired (A) with the
@@ -839,7 +839,13 @@ def deal_merged(db, finer, seed=0, share=0.1, per=4):
     repaired a merge - 247 of 3,275 gated grades trained nothing - and
     `separate` on one of these is the cut the join tool cannot make. An image
     dealt once is skipped: its masks are what the answers were given against.
+    A is one solid region: its largest connected component, kept only when a
+    3x3 opening leaves half of it. The first deal took every pixel the model
+    gave a second query, and those were outlines, halos and speckle - the
+    owner graded 11 of the first 14 `mask` (2026-10-08). `only` is a preview:
+    those ids' masks are written under `key` and nothing is dealt.
     Returns (pairs dealt, merged cards read, cards the model parted)."""
+    from scipy import ndimage
     from PIL import Image
     from . import pg
     pair_path(0, 0).parent.mkdir(exist_ok=True)
@@ -851,7 +857,7 @@ def deal_merged(db, finer, seed=0, share=0.1, per=4):
     cards, hit = [], 0
     for r, (i, path) in enumerate(rows):
         cut = _dir() / f"{i}.png"
-        if not cut.exists() or pair_path(i, "merged-0").exists():
+        if not cut.exists() or (only is None and pair_path(i, f"{key}-0").exists()) or (only is not None and i not in only):
             continue
         a = np.asarray(Image.open(cut)).astype(np.int64)
         b = finer(path, a.shape)
@@ -859,16 +865,19 @@ def deal_merged(db, finer, seed=0, share=0.1, per=4):
         for g in np.unique(a)[1:]:
             size = np.bincount(b[a == g])
             size[0] = 0
-            got = [p for p in np.argsort(-size) if size[p] >= max(4 * SPECK, share * (a == g).sum())]
+            floor = max(4 * SPECK, share * (a == g).sum())
+            got = [p for p in np.argsort(-size) if size[p] >= floor]
             for p in got[1:]:
-                if k < per:
-                    Image.fromarray((((a == g) & (b == p)) + 2 * ((a == g) & (b == got[0]))).astype(np.uint8)).save(pair_path(i, f"merged-{k}"))
-                    cards.append((i, f"merged-{k}"))
+                cc, n = ndimage.label((a == g) & (b == p))
+                m = cc == 1 + np.argmax(np.bincount(cc.ravel())[1:]) if n else cc > 0
+                if k < per and m.sum() >= floor and 2 * ndimage.binary_opening(m, np.ones((3, 3), bool)).sum() >= m.sum():
+                    Image.fromarray((m + 2 * ((a == g) & (b == got[0]))).astype(np.uint8)).save(pair_path(i, f"{key}-{k}"))
+                    cards.append((i, f"{key}-{k}"))
                     k += 1
         hit += k > 0
         if r % 50 == 49:
             print(f"  merged cards: {r + 1}/{len(rows)} read, {len(cards)} pairs on {hit}", flush=True)
-    return _deal_pairs(db, cards, "merged", seed), len(rows), hit
+    return (cards if only is not None else _deal_pairs(db, cards, "merged", seed)), len(rows), hit
 
 
 def pair_answers(db):

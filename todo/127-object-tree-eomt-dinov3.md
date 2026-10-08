@@ -574,3 +574,44 @@ Both decks are hard picks, so none of this is a corpus rate.
 with the dial and the deep trees, retraining the S control gated too.
 Compare with `held_cmp --any` on the gated held cards, and read "three
 levels" against the two-level line of the same run.
+
+### Three S runs: the harder dial costs real cards, pair labels move nothing (2026-10-08)
+
+EoMT-S, 8,000 steps each, same 374 gated held cards (`logs/eomt-s-{ctl,dial,pairs}.log`,
+`probes/held_cmp.py`). `ctl` is the gated labels alone, `dial` adds the
+harder dial and the three-level trees, `pairs` adds the pair answers to the
+parent loss.
+
+| | ctl | dial | pairs |
+|---|---|---|---|
+| held cards right | 231/374 | 215 | 220 |
+| ... any right cut | 255 | 236 | 241 |
+| fair | 72/102 | 67 | 69 |
+| joins | 30/51 | 28 | 25 |
+| pieces, multi-piece cards | 946/1169 | 897 | 858 |
+| three-level trees, top level | 56/200 | 69 | 69 |
+| pairs in one object, `part` | 42/53 | 39 | 41 |
+| real parts (39 held images): children's parent | 0.048 | 0.047 | 0.115 |
+| ... by containment | 0.512 | 0.512 | 0.529 |
+
+- **The dial and the deep trees cost 16 held cards**: ctl to dial is -16,
+  95% [-28.6, -3.4] (`--any`: -19, [-32.6, -5.4]). They buy 13 three-level
+  tops on their own synthetic set and nothing on a real card. The composite
+  rows are not comparable across the two, the dial changes what is drawn.
+- **Pair labels in the parent loss: no measurable effect.** dial to pairs is
+  +5 cards, 95% [-4.8, +14.8]; the probe cannot see under about 10 cards
+  (2.7% of 374) either way.
+- **The parent head does not work on real parts.** Children's parent right
+  is 0.05-0.12 on the 39 held images in all three runs, against 0.51-0.53 by
+  plain containment. Synthetic trees read 0.59.
+- **No gap that an L run would be asked to widen.** L is not booked.
+- **The merged deck's first cut was unusable**: the owner graded 11 of the
+  first 14 `mask`. It cut with parts beside objects, and a part's query took
+  the object's rim. `deal_merged` now takes the top-level cut snapped to
+  colour regions and keeps A only as one solid region; on the same 16 images
+  it parts 12 into figures (`--deal-merged=<ids>` previews, deals nothing).
+  615 old pairs are still open in the deck.
+
+**Next**: void the 615 open `merged-*` pairs and re-deal as `merged2` from
+`ctl`'s `best.pt`; decode parents by containment and measure it on the held
+pairs; drop the dial from the default S recipe.
