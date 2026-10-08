@@ -1008,6 +1008,41 @@ def pair_levels(id_, lab, rels):
     return top, fine
 
 
+def merged_card(id_, a, lab, rels, lossy=False):
+    """(RGBA, top level, parts) of a card graded `merged`, from the pair cards
+    dealt on it (`deal_merged`; `rels` is `pair_answers`' list): the label a
+    merged grade never had. Sides graded `separate` are an object each, and a
+    pair graded a part relation is one object with A a part of it. Every other
+    sprite of the card is one nobody graded, so it goes transparent rather
+    than into the backdrop's label; what `sprites` peeled (a cell's fill, a
+    frame) stays, since that ground is what the cut merged the sprites with.
+    None when no pair says what a piece is (`same`, `mask`)."""
+    from PIL import Image
+    from scipy import ndimage
+    from . import bg
+    top, fine, n = np.zeros(lab.shape, np.int32), np.zeros(lab.shape, np.int32), 0
+    for key, rel in rels:
+        f = pair_path(id_, key)
+        m = np.asarray(Image.open(f)) if f.exists() else None
+        if m is None or m.shape != lab.shape or rel not in PART + ("separate",):
+            continue
+        for s in ([m == 1, m == 2] if rel == "separate" else [m > 0]):
+            # a sprite is A on one card and its neighbour's B on the next
+            if s.any() and 2 * (top[s] > 0).sum() < s.sum():
+                n += 1
+                top[s & (top == 0)] = fine[s & (top == 0)] = n
+        if rel != "separate":
+            n += 1
+            fine[(m == 1) & (top > 0)] = n
+    if not n:
+        return None
+    a, back = a.copy(), bg.detect(a, lossy)[2]
+    for g, sl in enumerate(ndimage.find_objects(lab), 1):
+        if sl is not None:
+            a[sl][(sprites(a[sl], (lab[sl] == g) & ~back[sl], lossy) > 0) & (top[sl] == 0), 3] = 0
+    return a, top, fine
+
+
 def pair_png(id_, path, key):
     """A pair card: the image cropped to the two pieces' box with a margin,
     beside the same with A orange and B blue and the rest dimmed by half -

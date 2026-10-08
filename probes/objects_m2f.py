@@ -615,6 +615,16 @@ TEXTBOX = {k: v for k, v in TEXTBOX.items() if int(k) not in {
     168140, 3174639, 3186221, 3196652, 3221216, 3222247, 3474171, 5753735, 5813187,
     6070225, 7122608, 7157536, 7415015, 7553225, 8158813, 8276093, 8545671, 9055625,
     11498611, 14311806}}
+# the cards graded `merged`, labelled by the pair cards dealt on them
+# (`objects.merged_card`): 265 grades that trained nothing, since a merge has
+# no join to repair it. Held out by the same ids as the rights; like a fix it
+# is the failure itself, so 4x. A hand fix of the same card outranks it
+MERGED = {i: (p, bool(lossy)) for i, p, lossy in db.execute(
+    "SELECT id, clean_path, was_lossy FROM images WHERE id = ANY(?) ORDER BY 1",
+    ([i for i, rs in PAIRS.items() if i % 8 and i not in PAIR_HELD and i not in {r[0] for r in RIGHT}
+      and any(k.startswith("merged") and rel in objects.PART + ("separate",) for k, rel in rs)],)).fetchall()
+    if (objects._dir() / f"{i}.png").exists()} if CARDS else {}
+TRAIN_C += [(i, p) for i, (p, _) in MERGED.items()] * 4
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 # a card with a graded part: 146 of ~2,000, and the only real image below the top level
 PAIR_C = [r for r in TRAIN_C if any(rel in objects.PART for _, rel in PAIRS.get(r[0], ()))] if PAIRS_ON else []
@@ -682,10 +692,16 @@ def card(i, path):
     a = bg.open_rgba(path)
     f = FIXED / f"{i}.png"
     f = f if f.exists() else PSEUDO_DIR / f"{i}.png" if (PSEUDO_DIR / f"{i}.png").exists() else objects._dir() / f"{i}.png"
-    lab, fine = levels(i, f)
+    k, box = features.pixel_scale(a), (slice(None), slice(None))
+    if i in MERGED:
+        a, lab, fine = objects.merged_card(i, a, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32), PAIRS[i], MERGED[i][1])
+        # only the graded sprites and the ground between them: the rest of the sheet is ungraded
+        ys, xs = np.nonzero(lab[::k, ::k])
+        box = (slice(max(ys.min() - 4, 0), ys.max() + 5), slice(max(xs.min() - 4, 0), xs.max() + 5))
+    else:
+        lab, fine = levels(i, f)
     lab, tl = text_of(i, lab)
-    k = features.pixel_scale(a)
-    return a[::k, ::k], lab[::k, ::k], tl[::k, ::k], np.where(lab > 0, fine, 0)[::k, ::k]
+    return a[::k, ::k][box], lab[::k, ::k][box], tl[::k, ::k][box], np.where(lab > 0, fine, 0)[::k, ::k][box]
 
 
 def card_sample(rng):
@@ -1254,9 +1270,11 @@ def tree_str(t):
 
 
 if CARDS:
-    # said before a run is an hour in: --pairs with no part node would train the control again
+    # said before a run is an hour in: --pairs with no part node would train the control again,
+    # and a merged card that cannot be built would stop a loader thread at its first draw
+    print(f"merged cards: {sum(int(card(i, p)[1].max()) for i, (p, _) in MERGED.items())} graded sprites on {len(MERGED)}", flush=True)
     print(f"{len(set(TRAIN_C))} training cards, {len(HELD_C)} held ({len(PAIR_HELD & {i for i, _ in HELD_C})} for the pairs,"
-          f" {len(PAIR_VAL)} with a graded part); {len(PAIR_C)} pair cards in the parent loss,"
+          f" {len(PAIR_VAL)} with a graded part); {len(MERGED)} merged cards labelled by their pairs; {len(PAIR_C)} pair cards in the parent loss,"
           f" {sum(int((tree_masks([c[1], c[3]])[1] == 2).sum()) for c in (card(*r) for r in PAIR_C))} part nodes", flush=True)
 
 # held cards with a hand fix: the joins' yardstick - joined pieces as one top-level object
