@@ -90,6 +90,8 @@ BATCH = 2 if SMOKE else 4        # 8 ran out of the card's 12 GB on its first st
 # EoMT-L at 640 is 0.54 s and 9.8 GiB for a step of 2 with checkpointing
 # (probes/eomt_gate.py): every group goes through in chunks of 2. At 960
 # (2.25x the tokens) a chunk of 2 ran out of memory on every step: --chunk=1
+# By 2026-10-08 a chunk of 2 at 640 ran out on most steps too (the 10-06 runs sat at
+# 11.7 of 12 GB and skipped 2%); --chunk=1 is 9.6 GB, 1.79 s/step against 1.72, none skipped
 ADAM8 = "--adam8" in sys.argv
 CHUNK = int(next((a[8:] for a in sys.argv if a.startswith("--chunk=")), 2 if EOMT else BATCH))
 # evals by the clock, not by step: 2,000 steps was 1.8 h of EoMT-L at 896 with no
@@ -1326,13 +1328,15 @@ if STEPS:
         # flips and right-angle turns only: pixel art augments inside the medium
         k, fl = int(rng.integers(4)), rng.random() < 0.5
         aug = lambda t: (t.flip(-1) if fl else t).rot90(k, (-2, -1))
-        ms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in ms]
+        # masks go to the card a chunk at a time: a batch of big sheets is hundreds of
+        # 640x640 masks, and held there through the card phase EoMT-L ran out on every step
+        put = lambda ts: [(aug(m).to(dev), c.to(dev), p) for m, c, p in ts]
         opt.zero_grad()
         phase = "composites"
         try:
             # each group, and each chunk of one, its own backward, so no two graphs share the card
             for j in range(0, len(x), CHUNK):
-                a, b = seg(aug(x[j:j + CHUNK]).to(dev), ms[j:j + CHUNK], min(CHUNK, len(x) - j) / len(x))
+                a, b = seg(aug(x[j:j + CHUNK]).to(dev), put(ms[j:j + CHUNK]), min(CHUNK, len(x) - j) / len(x))
                 tot, ptot = tot + a, ptot + b
             phase = "union"
             if rx is not None:
@@ -1345,9 +1349,8 @@ if STEPS:
                     utot += ul.item() * min(CHUNK, len(rx) - j) / len(rx)
             phase = "cards"
             if cx is not None:
-                cms = [(aug(m).to(dev), c.to(dev), p) for m, c, p in cms]
                 for j in range(0, len(cx), CHUNK):
-                    a, b = seg(aug(cx[j:j + CHUNK]).to(dev), cms[j:j + CHUNK], min(CHUNK, len(cx) - j) / len(cx))
+                    a, b = seg(aug(cx[j:j + CHUNK]).to(dev), put(cms[j:j + CHUNK]), min(CHUNK, len(cx) - j) / len(cx))
                     ctot, ptot = ctot + a, ptot + b
         except torch.OutOfMemoryError:
             # a batch of crowded sheets: skipped and counted, not hours of run lost
