@@ -889,15 +889,45 @@ def crops(top, fine, n=CROP_N, reach=CROP_REACH, side=CROP_SIDE):
     return card, np.array(boxes, np.int32).reshape(-1, 4)
 
 
+def solid(top, fine):
+    """`fine` with every piece a connected blob that has an interior: a
+    component under 16 px, under 2% of its object, or with under a fifth of
+    its pixels surviving a 3x3 erosion goes to the nearest piece that passes,
+    and an object left with one is not opened at all. Of the 10,255 pieces
+    first dealt under 1,656 objects 56% were disconnected and 32% a rim: the
+    part queries mostly claim an object whole, and what they leave at its
+    edge was dealt as a second piece ("a weird outline around the parent",
+    2026-10-08)."""
+    # ponytail: a real part 1-2 px wide (a sword, a whip) has no interior and is lost; a part head trained on joins is the upgrade
+    from scipy import ndimage
+    out, n, eight = np.zeros_like(fine), 0, np.ones((3, 3), bool)
+    for t, sl in enumerate(ndimage.find_objects(top), 1):
+        if sl is None:
+            continue
+        m, f = top[sl] == t, fine[sl]
+        keep, k = np.zeros(m.shape, np.int32), 0
+        for v in np.unique(f[m]):
+            cc, c = ndimage.label(m & (f == v), eight)
+            for j, s in enumerate(ndimage.find_objects(cc), 1):
+                p = np.pad(cc[s] == j, 1)
+                if p.sum() >= max(16, 0.02 * m.sum()) and ndimage.binary_erosion(p, eight).sum() >= 0.2 * p.sum():
+                    k += 1
+                    keep[s][p[1:-1, 1:-1]] = k
+        if k > 1:
+            iy, ix = ndimage.distance_transform_edt(keep == 0, return_distances=False, return_indices=True)
+            keep = keep[iy, ix]
+        out[sl][m] = (keep[m] if k > 1 else 1) + n
+        n += max(k, 1)
+    return out
+
+
 def save_join(id_, top, fine, keep=False):
     """Deal one image's join cards: the proposal's objects, the finer pieces
     `open` shows (each inside one object) and the crops. Returns a fact
     value for each crop, `key` its number. `keep` leaves the owner's taps:
     the same proposal, cut into cards differently."""
     _jfile(id_).parent.mkdir(parents=True, exist_ok=True)
-    key = np.where(top > 0, top.astype(np.int64) * (int(fine.max()) + 1) + fine, 0)
-    # + 1 on an image with no backdrop, or its first piece is numbered 0
-    fine = np.unique(key, return_inverse=True)[1].reshape(top.shape) + int(key.min() > 0)
+    fine = solid(top, fine)
     card, boxes = crops(top, fine)
     np.savez_compressed(_jfile(id_), top=top.astype(np.uint16), fine=fine.astype(np.uint16), card=card, boxes=boxes)
     if not keep and _jfile(id_, True).exists():     # a re-deal is a new proposal; the old taps name its pieces

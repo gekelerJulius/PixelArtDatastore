@@ -288,3 +288,14 @@ def test_parted_tells_a_split_from_a_merge():
     cut[2:8, 7:12] = 3                             # the first object cut in half
     assert (objects.parted(cut, gold), objects.parted(gold, cut)) == (1, 0)
     assert (objects.parted((gold > 0).astype(np.int32), gold), objects.parted(gold, (gold > 0).astype(np.int32))) == (0, 1)
+
+
+def test_solid_keeps_blobs_and_drops_the_rim():
+    top = np.zeros((24, 24), np.int32)
+    top[2:22, 2:22] = 1
+    fine = np.where(top > 0, 1, 0)
+    fine[3:21, 3:12], fine[3:21, 12:21] = 2, 3      # two halves inside a 1 px rim
+    out = objects.solid(top, fine)
+    assert len(np.unique(out[top > 0])) == 2 and (out[top == 0] == 0).all()
+    fine[3:21, 3:21] = 2                            # one part and its rim: nothing to open
+    assert len(np.unique(objects.solid(top, fine)[top > 0])) == 1
