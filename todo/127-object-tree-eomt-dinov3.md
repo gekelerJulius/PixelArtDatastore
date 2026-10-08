@@ -642,7 +642,9 @@ model had got worse at cutting.
 - **Fix: each stored piece is cut on its own crop** (`zoom`, which the deck
   eval already had). On the 12 answered images it deals 26 pairs on 9, and
   by eye they are figure against figure or figure against its dust cloud;
-  the half skulls and the head without its body are gone. Dealt as `merged3`.
+  the half skulls and the head without its body are gone. Dealt as `merged3`:
+  235 pairs on 115 of the 247 images, and about 22 of the first 30 are two
+  whole things by eye. 286 `merged2` pairs are still open beside them.
 
 **Next**: void the open `merged2-*` pairs once the owner allows it; decode
 parents by containment and measure it on the held pairs; drop the dial from
