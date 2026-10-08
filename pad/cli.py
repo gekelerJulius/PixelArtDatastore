@@ -1240,6 +1240,9 @@ def add_objects(p):
                    help="store every alpha image's pieces as obj:pieces and a label PNG (CPU)")
     p.add_argument("--pairs", action="store_true",
                    help="deal the joined pieces of every fixed card to /label?q=objp as pair cards")
+    p.add_argument("--merged", metavar="KEY",
+                   help="deal the cards graded merged to /label?q=objp as pairs of neighbouring"
+                        " sprites cut by the backdrop, their masks under KEY (CPU)")
 
 
 def cmd_objects(db, args):
@@ -1251,6 +1254,9 @@ def cmd_objects(db, args):
         return
     if args.pairs:
         print(f"{objects.deal_joins(db):,} pair cards dealt to /label?q=objp")
+        return
+    if args.merged:
+        print("pairs dealt to /label?q=objp, merged cards read, cards with a pair:", objects.deal_merged(db, key=args.merged))
         return
     if args.store:
         t0 = time.time()

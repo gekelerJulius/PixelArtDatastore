@@ -845,47 +845,115 @@ def _deal_pairs(db, cards, deck, seed):
     return n
 
 
-def deal_merged(db, finer, seed=0, share=0.1, per=4, key="merged", only=None):
-    """Deal the cards graded `merged` as pair cards cut by a newer model:
-    `finer(path, stored cut)` is its label image, and where two or more of its
-    pieces each hold `share` of one stored piece, each is paired (A) with the
-    largest (B), at most `per` a card. A join repairs a split and nothing
-    repaired a merge - 247 of 3,275 gated grades trained nothing - and
-    `separate` on one of these is the cut the join tool cannot make. An image
-    dealt once is skipped: its masks are what the answers were given against.
-    A is one solid region: its largest connected component, kept only when a
-    3x3 opening leaves half of it. The first deal took every pixel the model
-    gave a second query, and those were outlines, halos and speckle - the
-    owner graded 11 of the first 14 `mask` (2026-10-08). `only` is a preview:
-    those ids' masks are written under `key` and nothing is dealt.
-    Returns (pairs dealt, merged cards read, cards the model parted)."""
+def sprites(a, piece, lossy=False):
+    """Label image of the drawings inside `piece` (a mask over RGBA `a`): its
+    `pieces` once each one's own backdrop is peeled off. A sheet's cells carry
+    a second backdrop colour the image's border never shows, and a model's
+    mask clips one to a blob, so the fill is read off the island's own rim,
+    not a box's: the one colour on half of it (`bg.BORDER_FLAT`), where it is
+    connected to that rim. An outline is one colour on the rim as well and
+    is what the 3x3 opening spares - it is a pixel wide and a fill is not.
+    ponytail: a sprite drawn flat to its edge with no outline would be peeled
+    too, so a peel that leaves under a fifth of the island is made only of a
+    box (`FULL`), which is a cell however small its sprite, and a white ghost
+    keeps its body; a colour model of the sheet if that bites."""
+    from scipy import ndimage
+    from . import bg
+    from .clean import FLAT_TOL
+    fg, eight, tol = piece.copy(), np.ones((3, 3), bool), FLAT_TOL if lossy else 0
+    for _ in range(4):      # a sheet's gutters, a cell's frame, its fill, a panel inside it
+        p = pieces(fg)
+        for j, sl in enumerate(ndimage.find_objects(p), 1):
+            m = p[sl] == j
+            if m.sum() < 64:
+                continue
+            rim, box = m & ~ndimage.binary_erosion(m, eight), m.mean() > FULL
+            cols, n = np.unique(a[sl][rim], axis=0, return_counts=True)
+            back = np.zeros_like(m)
+            # two cells side by side are one box with two fills on its rim, so
+            # a box peels each colour on a fifth of it; a blob only the one on half
+            for c in cols[n >= (0.2 if box else bg.BORDER_FLAT) * rim.sum()]:
+                fill = bg._close(a[sl], c, tol) & m
+                cc, _ = ndimage.label(fill, eight)
+                fill &= np.isin(cc, np.unique(cc[fill & rim]))
+                # a box's own pixel-wide line is a cell's frame, not a sprite's outline
+                wide = ndimage.binary_opening(fill, eight)
+                if box:
+                    back |= fill
+                elif 2 * wide.sum() >= fill.sum():
+                    # only the ground's wide part: a figure outlined in the
+                    # ground's colour was cut along every line inside it
+                    back |= ndimage.binary_dilation(wide, eight) & fill
+            if back.any() and (box or 5 * (m & ~back).sum() >= m.sum()):
+                fg[sl] &= ~back
+    return pieces(fg)
+
+
+def _flat(a, m):
+    """Whether over half of mask `m` is the commonest colour on its own rim."""
+    from scipy import ndimage
+    cols, n = np.unique(a[m & ~ndimage.binary_erosion(m, np.ones((3, 3), bool))], axis=0, return_counts=True)
+    return 2 * (a[m] == cols[n.argmax()]).all(-1).sum() > m.sum()
+
+
+def deal_merged(db, seed=0, share=0.2, per=4, key="merged", only=None):
+    """Deal the cards graded `merged` as pair cards: inside each stored piece,
+    two neighbouring `sprites` (A and the one nearest it), at most `per` a
+    card. A join repairs a split and nothing repaired a merge - 247 of 3,275
+    gated grades trained nothing - and `separate` on one of these is the cut
+    the join tool cannot make. An image dealt once under `key` is skipped: its
+    masks are what the answers were given against.
+    Both sides are cut by the backdrop, not by a model. Three deals took a
+    newer model's cut of the piece, and a card graded `merged` is one the
+    model family cannot cut: A was an outline, then half a skull, and B, "the
+    rest of the piece", was still three ships - the owner graded 11 of 14,
+    10 of 17 and 13 of 16 `mask` (2026-10-08). A sprite is dealt when it holds
+    `share` of the piece's largest and a 3x3 opening leaves half of it, so
+    dust and line work stay out. `only` is a preview: those ids' masks are
+    written under `key` and nothing is dealt.
+    Returns (pairs dealt, merged cards read, cards with a pair)."""
     from scipy import ndimage
     from PIL import Image
-    from . import pg
+    from . import bg, pg
     pair_path(0, 0).parent.mkdir(exist_ok=True)
     rows = db.execute(
-        "SELECT c.image_id, i.clean_path FROM image_facts c JOIN images i ON i.id = c.image_id"
+        "SELECT c.image_id, i.clean_path, i.was_lossy FROM image_facts c JOIN images i ON i.id = c.image_id"
         f" WHERE c.attr = ? AND i.state = 'live' AND {pg.gate_sql()} AND (SELECT a.value FROM answers a"
         " WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1) = 'merged' ORDER BY 1",
         (CARD,)).fetchall()
-    cards, hit = [], 0
-    for r, (i, path) in enumerate(rows):
+    cards, hit, eight = [], 0, np.ones((3, 3), bool)
+    for r, (i, path, lossy) in enumerate(rows):
         cut = _dir() / f"{i}.png"
         if not cut.exists() or (only is None and pair_path(i, f"{key}-0").exists()) or (only is not None and i not in only):
             continue
-        a = np.asarray(Image.open(cut)).astype(np.int64)
-        b = finer(path, a)
-        k = 0
-        for g in np.unique(a)[1:]:
-            size = np.bincount(b[a == g])
-            size[0] = 0
-            floor = max(4 * SPECK, share * (a == g).sum())
-            got = [p for p in np.argsort(-size) if size[p] >= floor]
-            for p in got[1:]:
-                cc, n = ndimage.label((a == g) & (b == p))
-                m = cc == 1 + np.argmax(np.bincount(cc.ravel())[1:]) if n else cc > 0
-                if k < per and m.sum() >= floor and 2 * ndimage.binary_opening(m, np.ones((3, 3), bool)).sum() >= m.sum():
-                    Image.fromarray((m + 2 * ((a == g) & (b == got[0]))).astype(np.uint8)).save(pair_path(i, f"{key}-{k}"))
+        lab, a = np.asarray(Image.open(cut)).astype(np.int32), bg.open_rgba(path)
+        if lab.shape != a.shape[:2]:
+            continue
+        back, k = bg.detect(a, bool(lossy))[2], 0
+        for g, sl in enumerate(ndimage.find_objects(lab), 1):
+            if sl is None or k >= per:
+                continue
+            p = sprites(a[sl], (lab[sl] == g) & ~back[sl], bool(lossy))
+            size, box = np.bincount(p.ravel()), ndimage.find_objects(p)
+            # a side that fills its box is a cell `sprites` could not peel (a
+            # textured or gradient fill), and one that is mostly its own rim's
+            # colour is a cell it would not (a small sprite on a large fill), a
+            # letter or line art: 72 previewed box sides were 60-odd of those
+            big = [j for j in range(1, len(size)) if size[j] >= max(4 * SPECK, share * size[1])
+                   and 2 * ndimage.binary_opening(np.pad(p[box[j - 1]] == j, 1), eight).sum() >= size[j]
+                   and size[j] <= 0.8 * p[box[j - 1]].size and not _flat(a[sl][box[j - 1]], p[box[j - 1]] == j)]
+            if len(big) < 2:
+                continue
+            at, seen = np.array(ndimage.center_of_mass(p > 0, p, big)), set()
+            for n, j in enumerate(big):
+                d = ((at - at[n]) ** 2).sum(1)
+                d[n] = np.inf
+                b = big[int(d.argmin())]
+                if k < per and (b, j) not in seen:
+                    seen.add((j, b))
+                    m = np.zeros(lab.shape, np.uint8)
+                    m[sl] = (p == j) + 2 * (p == b)
+                    Image.fromarray(m).save(pair_path(i, f"{key}-{k}"))
                     cards.append((i, f"{key}-{k}"))
                     k += 1
         hit += k > 0

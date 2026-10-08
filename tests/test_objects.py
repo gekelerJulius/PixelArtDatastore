@@ -211,6 +211,28 @@ def test_pair_levels_parts_stay_under_the_join_and_separate_leaves(tmp_path, mon
     assert fine[4, 21] == top[4, 21] and (top[:, 32:] == lab[:, 32:]).all() and (fine[:, 32:] == lab[:, 32:]).all()
 
 
+def test_sprites_peels_each_cell_and_keeps_a_ground_coloured_outline():
+    a = np.zeros((24, 48, 4), np.uint8)
+    a[..., 3] = 255
+    a[:, :24, :3], a[:, 24:, :3] = (0, 200, 200), (200, 0, 200)     # two cells, a fill each
+    a[6:18, 6:18, :3] = a[6:18, 30:42, :3] = (20, 20, 20)           # outlined, a face inside
+    a[7:17, 7:17, :3] = a[7:17, 31:41, :3] = (200, 30, 30)
+    a[9:11, 9:15, :3] = a[9:11, 33:39, :3] = (250, 250, 250)
+    for x in (6, 30):                               # not a rectangle: that is a cell, and is peeled
+        a[6:10, x:x + 4, :3] = a[14:18, x + 8:x + 12, :3] = a[0, x - 6, :3]
+    p = objects.sprites(a, np.ones((24, 48), bool))
+    assert p.max() == 2 and {int((p == j).sum()) for j in (1, 2)} == {112} and p[12, 12] != p[12, 36]
+    # a figure on black whose inner lines are black too stays one piece
+    b = np.zeros((40, 40, 4), np.uint8)
+    b[..., 3] = 255
+    b[8:32, 8:32, :3] = (220, 160, 120)
+    b[8:32, 20, :3] = 0
+    b[8:14, 8:14, :3] = b[26:32, 26:32, :3] = 0     # not a rectangle either
+    m = np.ones((40, 40), bool)
+    m[:20, :6] = False                              # a blob, not a box
+    assert objects.sprites(b, m).max() == 1
+
+
 def test_parted_tells_a_split_from_a_merge():
     gold = np.zeros((10, 30), np.int32)
     gold[2:8, 2:12], gold[2:8, 16:26] = 1, 2

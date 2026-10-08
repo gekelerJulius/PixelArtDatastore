@@ -33,7 +33,6 @@ a flat, checker or scene backdrop.
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=N --hard        # the N it is least sure of of 4N
     .venv/bin/python probes/objects_m2f.py --load=PATH --deal=800 --hard --window --deck=hard3 --seed=4 --width=10   # long and multi-piece first, gated
     ./gpu-job.sh obj-m2f-cards3 .venv/bin/python probes/objects_m2f.py 8000 --cards --queries=200 --init=PATH
-    .venv/bin/python probes/objects_m2f.py --load=PATH --deal-merged  # the merged cards as pair cards, cut by it
     .venv/bin/python probes/objects_m2f.py --load=PATH --montage      # GIF montages: whole sheet vs per frame
     .venv/bin/python probes/objects_m2f.py --load=PATH --tiles        # the m2f deck: what overlapping tiles add
 
@@ -1430,7 +1429,7 @@ def held_by(cut_fn):
     return per
 
 
-SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS or any(a.split("=")[0] == "--deal-merged" for a in sys.argv)
+SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS
 if not (DECK or SKIP):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", trees(m2f) if TREE else "", flush=True)
@@ -1573,23 +1572,6 @@ def cell_cut(a, boxes, ink, size):
             lab[y0:y1, x0:x1] = np.where(c > 0, c + lab.max(), lab[y0:y1, x0:x1])
     return objects._renumber(lab)
 
-
-if any(a.split("=")[0] == "--deal-merged" for a in sys.argv):
-    def finer(path, stored):
-        """Each stored piece cut on its own crop (`zoom`), snapped to the
-        drawing's colour regions. The whole image at 640 was the second
-        deal's cut and it is blind on sheets: 125 of its 303 pairs came from
-        images longer than 640 px and A spanned under 4 patches on 136, so
-        the model drew half a skull and a head without its body - the owner
-        graded 10 of the first 17 `mask`, median span 1.4 patches
-        (2026-10-08). Parts beside objects was the first deal's cut and it
-        overlapped: a part's query took the outline of the object's."""
-        lab = zoom(m2f, path, stored)
-        return lab if path.lower().endswith((".jpg", ".jpeg")) else snap(lab, path)
-    try_ = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--deal-merged=")), None)
-    print("pairs dealt to /label?q=objp, merged cards read, cards parted:", objects.deal_merged(
-        db, finer, **(dict(key="try", only={int(i) for i in try_.split(",")}) if try_ else dict(key="merged3"))), flush=True)
-    sys.exit()
 
 if CELLS:
     from pad import groups
