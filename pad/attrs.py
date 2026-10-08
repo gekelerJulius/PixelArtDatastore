@@ -390,8 +390,10 @@ def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
                                 "json_schema": {"name": "facets", "schema": schema}}}
            if schema else {}),
     }).encode()
+    # PAD_LLM_KEY: llama-swap wants no key, Strata (:8085) refuses without one
+    key = os.environ.get("PAD_LLM_KEY")
     req = urllib.request.Request(f"{host}/chat/completions", body,
-                                 {"Content-Type": "application/json"})
+                                 {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})})
     out = json.loads(util.urlopen_retry(req))["choices"][0]["message"]["content"]
     return json.loads(out) if schema else out
 

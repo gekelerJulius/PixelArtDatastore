@@ -782,7 +782,37 @@ label by joining. Checked on the 374 held cards before building it (L tree
   separate over two pieces, which is exactly what a join card labels. Not
   built; it needs the labels first.
 
-**Next**: the owner grades the join deck; then S, 3,000 steps, `--cards`
-with the join labels against the same recipe without them; decode parents
-by containment and measure it on the held pairs; drop the dial from the
-default S recipe.
+**The join deck is dropped (2026-10-08): "not efficient anymore and really
+tedious to label".** 827 open `objj` cards voided (`objj:card:void`), the 4
+answered kept. The owner authored geometry part by part because nothing
+proposed a part worth keeping. `probes/parts_teachers.py` asks who can: 50
+crops of pieces the owner graded a part on the pair cards (`a_of_b`,
+`b_of_a`, `parts`), found = IoU >= 0.5 with that piece, whose outline is a
+model's.
+
+| teacher | parts found of 50 | 95% CI |
+|---|---|---|
+| colour regions under 3 taps (the `cut` gesture) | 15 | [0.18, 0.45] |
+| SAM 2.1 L, 3 taps | 33 | [0.51, 0.79] |
+| **SAM 3 tracker, 3 taps** | **36** | [0.58, 0.84] |
+| SAM 3 tracker, 3 taps, best of its 3 masks | 43 | [0.73, 0.94] |
+| SAM 3 tracker, 1 tap | 23 | [0.32, 0.61] |
+| qwen3-vl boxes (best box against the part's box) | 25 | [0.36, 0.64] |
+| Strata swift-1.5-iq2_xs boxes | 31 | [0.47, 0.75] |
+| SAM 3 text prompts, qwen3-vl's part names | 12 | [0.13, 0.38] |
+| SAM 3 tracker, qwen3-vl's boxes as prompts | 27 | [0.39, 0.68] |
+| SAM 3 tracker, Strata's boxes as prompts | 30 | [0.45, 0.74] |
+
+Zero-shot, crops NEAREST-enlarged to ~1024. The VLM rows are recall of one
+graded part among a median of 7-8 named; what the other boxes hold is
+unread. Strata against qwen3-vl is 6 cards on 50, inside the noise, at
+4.8 s a crop. By eye several "misses" of the tap arms are the label: a
+reflection, one of two figures. SAM 3's text route stays dead for parts
+(7 crops with no mask at all), as it was for objects (§ 14he). LPC's
+generator is cloned to `/home/juli/Datasets/LPC/gen` (88,114 layer PNGs;
+body, head, hair, torso, legs, feet stack into exact masks on a 64 px
+frame) and is not scored yet.
+
+**Next**: fine-tune SAM 3's tracker decoder on exact labels (alpha sprites,
+composites, LPC layers) with simulated taps; a tap deck where three taps
+make a part; a parent always contains its child, enforced in the decode.
