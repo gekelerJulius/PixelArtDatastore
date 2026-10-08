@@ -823,7 +823,7 @@ def join(id_, path, pts):
 # Its own fact, answer task and folder, like `B`: `obj/<id>.png` and its fix
 # are training labels `merged_card` still reads
 CARD_J, J = "objj:card", "j"
-OPS = ("join", "group", "open", "bad", "drop")
+OPS = ("join", "group", "open", "cut", "bad", "drop")
 # A join card is a crop of its image, and an image is as many cards as it
 # takes: the owner grades on a phone, and of the 280 whole-image cards first
 # dealt 84 had over 12 pieces and 48 were over 1024 px (p50 48 pieces, the
@@ -966,11 +966,15 @@ def join_state(id_):
     return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool)}
 
 
-def edit(id_, op, pts, key=1):
+def edit(id_, op, pts, key=1, path=None):
     """One gesture on crop `key` of a join card, `pts` as `join` takes them.
     `join`: the two tapped pieces become one piece. `group`: their objects
     become one, the pieces kept as its parts. `open`: the tapped piece is
-    replaced by the finer pieces dealt under it, each its own object. `bad`:
+    replaced by the finer pieces dealt under it, each its own object. `cut`:
+    the one-colour region under the tap (of the image at `path`) leaves its
+    piece as a part of the same object - a foot the model left in the body
+    had no gesture: `open` found nothing finer, and grouping the loose foot
+    to it made "body + a foot" a part (2026-10-08). `bad`:
     the tapped piece's outline is wrong (again: it is not). `drop`: the
     crop's pieces back to the deal. Returns whether anything changed."""
     st = join_state(id_)
@@ -995,6 +999,18 @@ def edit(id_, op, pts, key=1):
         if new.max() == new.min():
             return False
         obj[m] = piece[m] = new
+    elif op == "cut" and at and path:
+        # ponytail: exact colour, so an outline is one region round the whole sprite and a lossy file's is a pixel; a drawn lasso if that bites
+        from scipy import ndimage
+        from . import bg
+        a = bg.open_rgba(path)
+        if a.shape[:2] != piece.shape:
+            return False
+        m = piece == piece[at[0]]
+        cc = ndimage.label(m & (a == a[at[0]]).all(-1))[0]
+        if (cc == cc[at[0]]).sum() == m.sum():
+            return False
+        piece[cc == cc[at[0]]] = max(int(obj.max()), int(piece.max())) + 1
     elif op == "bad" and at:
         m = piece == piece[at[0]]
         bad[m] = ~bad[m].any()

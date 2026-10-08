@@ -175,6 +175,15 @@ def test_join_card_gestures(tmp_path, monkeypatch):
     assert top[18, 16] == 0 and rgba[18, 16, 3] == 0 and rgba[18, 4, 3] == 255      # the bad piece is not a label
     assert top[18, 4] == fine[18, 4] and top[4, 4] == top[4, 16] and len({fine[4, 4], fine[4, 16], top[4, 4]}) == 3
     assert objects.edit(7, "drop", []) and objects.join_state(7)["obj"].max() == 3
+    # cut: the tapped colour leaves its piece as a part of the same object
+    from PIL import Image
+    img = np.full((24, 24, 4), 255, np.uint8)
+    img[2:5, 2:8, :3] = 0
+    Image.fromarray(img).save(tmp_path / "a.png")
+    assert objects.edit(7, "cut", [tap(4, 3)], path=tmp_path / "a.png")
+    assert not objects.edit(7, "cut", [tap(16, 4)], path=tmp_path / "a.png")      # one colour: nothing to cut
+    st = objects.join_state(7)
+    assert st["obj"][3, 4] == st["obj"][6, 4] and st["piece"][3, 4] != st["piece"][6, 4]
 
 
 def test_join_cards_are_crops_no_object_is_cut_by(tmp_path, monkeypatch):

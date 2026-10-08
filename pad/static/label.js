@@ -261,7 +261,7 @@ const ASK = {
               (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' proposed · '
                               + (c.it.bg.of > 1 ? 'crop ' + c.it.bg.key + ' of ' + c.it.bg.of + ' · ' : '')) : '')
               + 'tap two pieces: <b>j</b>oin makes them one piece, <b>g</b>roup one object of two parts &middot; '
-              + '<b>o</b>pen parts a piece that holds two things &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
+              + '<b>o</b>pen parts a piece that holds two things &middot; <b>c</b>ut pulls the colour you tap out as a part &middot; <b>z</b>oom &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
   objp: c => ['how do the orange and the blue piece relate?', '',
               'the rest of the image is dimmed &middot; judge the two pieces, not the cut around them'],
   name: c => ['name a thing in this image', '',
@@ -328,8 +328,9 @@ function layout(c) {
   // why no tap could finish it
   if (c.kind === 'objj') return [
     [BTN('DONE', 'y', 'good', 'right'), BTN("CAN'T SPLIT", 'n', 'bad', 'merged')],
-    ['join', 'group', 'open', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
-    [BTN('missed', 'm', 'mid', 'missed'), BTN('mask wrong', 'b', 'mid', 'mask')]];
+    ['join', 'group', 'open', 'cut', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
+    [BTN(zoom ? 'zoom out' : 'zoom', 'z', zoom || zarm ? 'good' : 'mid', null, 'zoom'),
+     BTN('missed', 'm', 'mid', 'missed'), BTN('mask wrong', 'b', 'mid', 'mask')]];
   if (c.kind === 'objp') return [
     [BTN('SAME THING', 'y', 'good', 'same'), BTN('SEPARATE', 'n', 'bad', 'separate')],
     [BTN('orange part of blue', 'o', 'mid', 'a_of_b'), BTN('blue part of orange', 'b', 'mid', 'b_of_a'),
@@ -445,7 +446,10 @@ const ANN = {
          + 'them was useless, they are one piece. GROUP (g), then tap two: each piece is right, and together they '
          + 'are one object - a rider and a horse, a head and a body. OPEN (o), then tap one piece that holds two '
          + 'things: it falls into the finer pieces the model has under it, each its own object, to join or group '
-         + 'again. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
+         + 'again. CUT (c), then tap inside a piece: the patch of one colour under the tap becomes its own part of the '
+         + 'same object - for a part the model left inside another, like a foot in a body: cut its colours out, '
+         + 'join them into one foot, and group a loose second foot to the body. ZOOM (z), then tap: the card is '
+         + 'three times as large around that spot and taps still work; zoom again to go back. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
          + 'x starts the card over. A big image comes as several cards, each a crop of it: the dimmed pieces at '
          + 'its edge belong to a neighbouring card and are there to join across the cut, not to grade. '
          + 'Pieces you leave alone are separate objects. DONE when every colour is one '
@@ -477,6 +481,7 @@ const dismiss = () => { $('#announce').hidden = true; };
 
 function render() {
   cur = Q[0];
+  setZoom(null);
   answers(cur);
   // the housekeeping reject is not offered where the answer itself rejects, or
   // where the card is grading a detector rather than the image. An object card
@@ -798,7 +803,8 @@ const drop = k => {                          // every card of one image, gone
 // here, so the phone cannot drift from the keyboard.
 const ACT = {
   // a join card's gesture: the next taps mean this, and the row relights
-  ...Object.fromEntries(['join', 'group', 'open', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
+  ...Object.fromEntries(['join', 'group', 'open', 'cut', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
+  zoom: () => { if (zoom) setZoom(null); else { zarm = true; toast('tap where to zoom in'); } answers(cur); },
   yes: () => commit(true),
   no: () => commit(false),
   // a keep that says why: the image stays, and the round it was dealt in counts
@@ -872,16 +878,32 @@ const ACT = {
 // mean (objects.edit): `jop` is which, and stays across cards - a sheet of
 // split sprites is thirty joins in a row.
 let picks = [], pickId = null, magged = false, jop = 'join';
-const JOP = { j: 'join', g: 'group', o: 'open', d: 'bad' };
+const JOP = { j: 'join', g: 'group', o: 'open', c: 'cut', d: 'bad' };
+// A join card is the image and its pieces side by side, so on a phone a piece
+// is a quarter of the screen wide at best and a foot is under the finger
+// ("i need more zoom", 2026-10-08). The loupe only looks; this is a view a
+// tap still lands in: `zoom` is its centre in the card's pixels, and `drawn`
+// is the one place both the taps and the loupe learn of it.
+const ZIN = 3;
+let zoom = null, zarm = false;
+function setZoom(z) {
+  zoom = z; zarm = false;
+  const s = $('#shot').style;
+  if (!z) { s.backgroundSize = s.backgroundPosition = ''; return; }
+  const d = drawn(), b = $('#shot').getBoundingClientRect();
+  s.backgroundSize = d.w + 'px ' + d.h + 'px, 24px 24px';
+  s.backgroundPosition = (d.x - b.x) + 'px ' + (d.y - b.y) + 'px, 0 0';
+}
 const tappable = c => c && (c.kind === 'objj' || c.kind === 'obj' && M(c) === 'obj');
 function pick(cx, cy) {
   const d = drawn();
   const x = (cx - d.x) / d.w * nat.w, y = (cy - d.y) / d.h * nat.h;
   if (x < 0 || y < 0 || x >= nat.w || y >= nat.h) return;
+  if (zarm) { setZoom({ x: x, y: y }); return answers(cur); }
   if (pickId !== cur.it.id) { picks = []; pickId = cur.it.id; }
   picks.push([Math.floor(x), Math.floor(y)]);
   const op = cur.kind === 'objj' ? jop : null;
-  if (op !== 'open' && op !== 'bad' && picks.length < 2) return toast('now tap the piece to ' + (op || 'join') + ' it to');
+  if (!['open', 'bad', 'cut'].includes(op) && picks.length < 2) return toast('now tap the piece to ' + (op || 'join') + ' it to');
   join(picks, op);
   picks = [];
 }
@@ -890,8 +912,9 @@ function join(pts, op) {
   fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined, key: cur.it.bg && cur.it.bg.key }) })
     .then(r => r.text()).then(t => {
       toast(t !== 'ok' ? (op === 'open' ? 'the model has nothing finer under it' : op === 'bad' ? 'tap a coloured piece'
+                          : op === 'cut' ? 'that colour is the whole piece'
                           : 'tap two different coloured pieces')
-            : { join: 'joined', group: 'grouped', open: 'opened', bad: 'marked', drop: 'started over' }[op]
+            : { join: 'joined', group: 'grouped', open: 'opened', cut: 'cut out', bad: 'marked', drop: 'started over' }[op]
               || (pts.length ? 'joined' : 'fix dropped'));
       // the server draws the fixed label; a fresh url, or the cached card stays
       if (cur && cur.it.id === id) setShot(shotSrc(cur.it) + '?v=' + Date.now());
@@ -939,6 +962,7 @@ document.addEventListener('keydown', e => {
     return commit(keyed[+e.key - 1]);
   if (e.key === 'x' && tappable(cur)) { e.preventDefault(); picks = []; return join([], cur.kind === 'objj' ? 'drop' : null); }
   if (cur.kind === 'objj' && JOP[e.key]) { e.preventDefault(); return ACT['j' + JOP[e.key]](); }
+  if (cur.kind === 'objj' && e.key === 'z') { e.preventDefault(); return ACT.zoom(); }
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 
@@ -974,9 +998,11 @@ let hold = null, mag = false, magT = null;
 function drawn(t) {
   const b = (t ? t.el : $('#shot')).getBoundingClientRect();
   const n = t ? { w: t.img.naturalWidth, h: t.img.naturalHeight } : nat;
-  const s = Math.min(b.width / n.w, b.height / n.h);
+  const z = zoom && (!t || t.img === shotImg);
+  const s = Math.min(b.width / n.w, b.height / n.h) * (z ? ZIN : 1);
   const w = n.w * s, h = n.h * s;
-  return { x: b.x + (b.width - w) / 2, y: b.y + (b.height - h) / 2, w: w, h: h };
+  return z ? { x: b.x + b.width / 2 - zoom.x * s, y: b.y + b.height / 2 - zoom.y * s, w: w, h: h }
+           : { x: b.x + (b.width - w) / 2, y: b.y + (b.height - h) / 2, w: w, h: h };
 }
 
 // which image the hold is on, chosen when it starts: the loupe can sit over

@@ -1166,7 +1166,9 @@ def obj_join(body):
     card's fixed label (`objects.join`); no points drops the fix."""
     from . import objects
     if body.get("op"):      # a join card's gesture (`objects.edit`), on its own state
-        return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [], int(body["key"]))
+        row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
+        return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [], int(body["key"]),
+                                                          row and row[0][0])
     row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
     return bool(row) and objects.join(int(body["id"]), row[0][0], body.get("pts") or [])
 

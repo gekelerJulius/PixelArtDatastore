@@ -757,6 +757,7 @@ label by joining. Checked on the 374 held cards before building it (L tree
   rest of the image's pieces transparent. The owner's earlier taps were
   kept.
 - **`open` shows only solid pieces (`objects.solid`, 2026-10-08).** The owner: opened parts "are not distinct objects, often not even connected, or just a weird outline around the parent". Measured on the 279 dealt images: of 10,255 fine pieces under 1,656 objects 56% were disconnected, 32% a rim, and 162 objects had only clean pieces. The part queries mostly claim an object whole and the unclaimed edge was dealt as a second piece. Now a piece is a connected blob with an interior and the rest goes to the nearest one: 6,642 pieces under 1,497 objects, rims 0%. What is left is the model's real part level, which is weak; it is trained by the joins, not fixed by a rule.
+- **`cut` and `zoom` on the join card (2026-10-08).** `cut` makes the one-colour region under a tap its own part of the same object, for a part the model left inside another (a foot in a body, where `open` had nothing finer); `zoom` is a 3x view a tap still lands in. Neither is tried on a phone yet.
 
 ### Can training iterate faster (2026-10-08)
 
