@@ -646,6 +646,72 @@ model had got worse at cutting.
   235 pairs on 115 of the 247 images, and about 22 of the first 30 are two
   whole things by eye. The 286 open `merged2` pairs were voided.
 
-**Next**: decode
-parents by containment and measure it on the held pairs; drop the dial from
-the default S recipe.
+### The merged deck is cut by the backdrop now, and an L run on every label (2026-10-08)
+
+The owner graded 13 of `merged3`'s first 16 `mask`: two objects, one of them
+merged with other things, and cuts through the middle of an object.
+
+- **A model cut cannot deal this deck.** A card graded `merged` is a card
+  the model cut wrongly, so asking the same model for a finer cut returns
+  its own mistake as side A or B. `objects.sprites` asks the backdrop
+  instead: inside each stored piece it peels the cell's fill and frame and
+  what is left, connected, is a sprite. No model is in it.
+- **Three filters came from looking at the previews** (375 pairs, then 297,
+  then 236). A side that fills over 0.8 of its box is a cell fill, not a
+  sprite. A side whose pixels are over half one rim colour is a flat panel
+  (`_flat`). And a blob's ground is peeled only where it is wide, so an
+  outline in the ground's colour stays on its figure.
+- **Dealt as `merged4`: 236 pairs on 95 of the 247 images**, the 219 open
+  `merged3` pairs voided. About 26 of the first 30 are two whole clean
+  sprites by eye. What is left wrong is slivers of an illustration, a few
+  cells that kept their fill, and candle outlines.
+- **The recipe uses every label that states a target.** Rights and hand
+  fixes as before, the join pairs under `--tree --pairs`, and new: a card
+  graded `merged` trains from its own pair cards (`objects.merged_card`).
+  `separate` makes each side an object, a part answer makes the pair one
+  object with A under it, and every sprite no pair speaks for goes
+  transparent so it is not taught as backdrop. `--no-dial --no-pseudo` are
+  the S runs' measured best. A wrong grade without a pair card (`missed`,
+  `split`, `mask`) says a cut is wrong and not what is right, so it trains
+  nothing, and ungraded backdrop sprites are not used as labels.
+- **Today that new path is 7 training images** (12 graded sprites): the
+  three older merged decks were mostly `mask`. It reads the deck at start-up,
+  so every `merged4` answer joins the next run with no code.
+
+- **EoMT-L on that recipe ties L flat on held cards and merges less.**
+  8,000 steps from the COCO heads, `--eomt --tree --pairs --no-dial
+  --no-pseudo --queries=200 --chunk=1 --name=all`, about 4.8 h with evals, best at
+  step 7,155 (`logs/pad-job-eomt-l-all.log`,
+  `scratchpad/obj_eomt_tree_nopseudo_sheets_all/best.pt`).
+
+  | | L flat, 10-06 | S `ctl` | L all labels |
+  |---|---|---|---|
+  | held cards right | 240/374 | 231 | 239 |
+  | ... any right cut | 277 | 255 | 268 |
+  | fair | 74/102 | 72 | 77 |
+  | joins | - | 30/51 | 28/51 |
+  | pieces, multi-piece cards | - | 946/1169 | 970 |
+  | objects cut apart (cards) | 31 (25) | 68 (41) | 72 (33) |
+  | pieces merging two (cards) | 107 (32) | 60 (34) | 45 (26) |
+  | synthetic trees, parent right | - | - | 0.715 |
+  | real parts (39 held images): children's parent | - | 0.048 | 0.224 |
+  | ... by containment | - | 0.512 | 0.459 |
+
+  Against L flat it is -1 card, 95% [-14.7, +12.7], so no worse by more
+  than 15 cards (3.9% of 374) and not shown better; on any right cut -9,
+  [-22.1, +4.1]. Against S `ctl` it is +8, [-7.2, +23.2]. L flat trained on
+  29 of the held pair images, which favours it. Both L checkpoints were
+  picked by this same held set, one of eight evals each.
+- **What moved is the kind of error.** Pieces merging two objects fell from
+  107 to 45, the lowest of any run, and objects cut apart rose from 31 to
+  72. That is the trade the tree asks for (parts are cut, then pointed at
+  their parent), and the pointer is not good enough to undo it yet: 0.22 of
+  real children name their parent, under containment's 0.46.
+- **EoMT-L at 640 no longer fits in chunks of two.** Every step ran out of
+  memory in the card phase, with the 10-06 flat command too, which sat at
+  11.7 of 12 GB then. `--chunk=1` is 9.6 GB and 1.79 s/step against 1.72,
+  with no batch skipped in 8,000 (the 10-06 runs skipped 2%).
+
+**Next**: grade `merged4` (236 pairs), which is where the recipe's new
+labels come from; decode parents by containment and measure it on the held
+pairs; drop the dial from the default S recipe.
