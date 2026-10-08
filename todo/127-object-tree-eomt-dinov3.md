@@ -826,7 +826,37 @@ the CPU: **0.7-1.1 s a tap** end to end on small crops, 3.2 s on a 2022x2867
 one, and the probe's IoU reproduced from stored features (0.937).
 Zero-shot cuts are ragged by eye, which is the fine-tune's job.
 
-**Next**: the owner's taps are the real-image labels; fine-tune SAM 3's
-tracker decoder on them plus exact labels (alpha sprites, composites, LPC
-layers via `sheet_definitions`) with simulated taps, gated on
-`probes/parts_teachers.py`'s 50 crops (36 now).
+### The decoder fine-tuned on exact labels (2026-10-08)
+
+`probes/parts_sam_ft.py` trains the prompt encoder and mask decoder (4.22M
+weights) with the image encoder frozen, so the 11 GB of stored features stay
+valid. Half the samples are LPC characters stacked from `sheet_definitions`
+layers (each layer a part, a fifth of the definitions held out), half
+`objects.compose` layouts of alpha sprites; three simulated taps a part. 60
+minutes of card, 0.91 s a step, utilisation bursty near 70% - the loader
+starves it, untuned.
+
+| train min | top mask /50 | best of 3 /50 | mean IoU | held LPC top |
+|---|---|---|---|---|
+| 0 | 36 [0.58, 0.84] | 43 | 0.680 | 0.545 |
+| 10 | 44 | 47 | 0.771 | 0.835 |
+| 30 | 39 | 47 | 0.723 | 0.860 |
+| 60 | 46 [0.81, 0.98] | 47 | 0.789 | 0.880 |
+
+Three caveats on that. The intervals overlap at n = 50; `best.pt` was picked
+on the same 50 crops it is quoted on; and the top-mask count wobbled 39-46
+between evals while best-of-3 sat at 47, so what moved is mostly the masks
+and less the score that ranks them. On eight live cards with taps in the top
+third of an object (`scratchpad`, no truth) the tuned outlines are cleaner -
+a mage whole with its staff where zero-shot left a ragged torso - but it
+also reaches for the whole object more often: 4 of 8 first masks cover
+>= 0.89 of the object against 2 of 8. `FULL` skips those and OTHER CUT walks
+the rest. The weights are `obj/j/heads.pt`; removing the file is zero-shot.
+
+Two taps 60 ms apart wrote one card's file at once and left it unreadable
+(`Bad CRC-32`); `edit` is serialised and writes beside-then-renames now, and
+the card was salvaged (objects and pieces; its `bad` marks, if any, lost).
+
+**Next**: the owner's taps are the clean test and the real-image training
+set - a tap's points are not stored yet, only its result, so store them
+before quoting a number on them. Then VLM boxes as pre-filled proposals.

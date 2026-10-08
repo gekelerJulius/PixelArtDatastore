@@ -10,6 +10,9 @@ the student keeping a noisy backdrop (probes/objects.py). Parts - a head, a
 hand - are not islands, so they are not here; this is what the deck at
 /label?q=obj scores before a corpus pass is booked.
 """
+import functools
+import threading
+
 import numpy as np
 
 # native px: a sword held a pixel off the hand, a floating eye.
@@ -966,7 +969,7 @@ SAM = "facebook/sam3"
 TAP_SIDE = 1024         # the probe's input: the crop enlarged by an integer towards this
 TAP_MIN = 256           # an object under 16x16 px has no part a finger can tap three times
 _SAM, _TAP = {}, {}
-_SAM_LOCK = __import__("threading").Lock()
+_SAM_LOCK = threading.Lock()
 
 
 def _sam(dev):
@@ -974,8 +977,19 @@ def _sam(dev):
     with _SAM_LOCK:
         if dev not in _SAM:
             from transformers import Sam3TrackerModel, Sam3TrackerProcessor
-            _SAM[dev] = Sam3TrackerModel.from_pretrained(SAM).eval().to(dev), Sam3TrackerProcessor.from_pretrained(SAM)
+            model = Sam3TrackerModel.from_pretrained(SAM).eval()
+            if _heads().exists():
+                import torch
+                torch.nn.ModuleList([model.prompt_encoder, model.mask_decoder]).load_state_dict(torch.load(_heads(), map_location="cpu"))
+            _SAM[dev] = model.to(dev), Sam3TrackerProcessor.from_pretrained(SAM)
     return _SAM[dev]
+
+
+def _heads():
+    """SAM's prompt encoder and mask decoder as probes/parts_sam_ft.py
+    trained them on exact pixel-art parts. The vision encoder is the
+    download's, so the features `tap_feats` stored serve either."""
+    return _dir() / J / "heads.pt"
 
 
 def _tfile(id_, key):
@@ -1075,6 +1089,22 @@ def join_state(id_):
     return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool)}
 
 
+# ponytail: one lock for every card; a lock per image if two people ever label at once
+_EDIT = threading.Lock()
+
+
+def _serial(f):
+    """`edit` reads a card, changes it and writes it back, and browse answers
+    each request on its own thread: two taps 60 ms apart wrote 5695987's file
+    at once and left it unreadable (2026-10-08)."""
+    @functools.wraps(f)
+    def g(*a, **k):
+        with _EDIT:
+            return f(*a, **k)
+    return g
+
+
+@_serial
 def edit(id_, op, pts, key=1, path=None, alt=0):
     """One gesture on crop `key` of a join card, `pts` as `join` takes them.
     `tap`: SAM's mask for the taps, clipped to the object under the first,
@@ -1172,7 +1202,10 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
         return False
     f = _jfile(id_, True)
     f.parent.mkdir(exist_ok=True)
-    np.savez_compressed(f, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad)
+    # written beside and renamed: a reader that met the half-written file died of "Bad CRC-32 for file 'piece.npy'"
+    tmp = f.with_name(f.stem + ".tmp.npz")
+    np.savez_compressed(tmp, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad)
+    tmp.replace(f)
     return True
 
 
