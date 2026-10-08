@@ -184,6 +184,12 @@ def test_join_card_gestures(tmp_path, monkeypatch):
     assert not objects.edit(7, "cut", [tap(16, 4)], path=tmp_path / "a.png")      # one colour: nothing to cut
     st = objects.join_state(7)
     assert st["obj"][3, 4] == st["obj"][6, 4] and st["piece"][3, 4] != st["piece"][6, 4]
+    # line: a stroke from backdrop to backdrop severs the piece it crosses; one that stops inside does not
+    assert not objects.edit(7, "line", [tap(15, 5), tap(17, 5)])
+    assert objects.edit(7, "line", [tap(12, 5), tap(21, 5)])
+    st = objects.join_state(7)
+    assert st["obj"][3, 16] == st["obj"][7, 16] and st["piece"][3, 16] != st["piece"][7, 16]
+    assert (st["piece"][2:8, 14:20] > 0).all() and len(np.unique(st["piece"][2:8, 14:20])) == 2
 
 
 def test_join_cards_are_crops_no_object_is_cut_by(tmp_path, monkeypatch):

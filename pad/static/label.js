@@ -328,7 +328,7 @@ function layout(c) {
   // why no tap could finish it
   if (c.kind === 'objj') return [
     [BTN('DONE', 'y', 'good', 'right'), BTN("CAN'T SPLIT", 'n', 'bad', 'merged')],
-    ['join', 'group', 'open', 'cut', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
+    ['join', 'group', 'open', 'cut', 'line', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
     [BTN(zoom ? 'zoom out' : 'zoom', 'z', zoom || zarm ? 'good' : 'mid', null, 'zoom'),
      BTN('missed', 'm', 'mid', 'missed'), BTN('mask wrong', 'b', 'mid', 'mask')]];
   if (c.kind === 'objp') return [
@@ -448,7 +448,8 @@ const ANN = {
          + 'things: it falls into the finer pieces the model has under it, each its own object, to join or group '
          + 'again. CUT (c), then tap inside a piece: the patch of one colour under the tap becomes its own part of the '
          + 'same object - for a part the model left inside another, like a foot in a body: cut its colours out, '
-         + 'join them into one foot, and group a loose second foot to the body. ZOOM (z), then tap: the card is '
+         + 'join them into one foot, and group a loose second foot to the body. LINE (l), then tap twice, either side of a piece: it is cut '
+         + 'along the line between the taps, both sides parts of the same object - for a foot the colour of its body. ZOOM (z), then tap: the card is '
          + 'three times as large around that spot and taps still work; zoom again to go back. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
          + 'x starts the card over. A big image comes as several cards, each a crop of it: the dimmed pieces at '
          + 'its edge belong to a neighbouring card and are there to join across the cut, not to grade. '
@@ -803,7 +804,7 @@ const drop = k => {                          // every card of one image, gone
 // here, so the phone cannot drift from the keyboard.
 const ACT = {
   // a join card's gesture: the next taps mean this, and the row relights
-  ...Object.fromEntries(['join', 'group', 'open', 'cut', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
+  ...Object.fromEntries(['join', 'group', 'open', 'cut', 'line', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
   zoom: () => { if (zoom) setZoom(null); else { zarm = true; toast('tap where to zoom in'); } answers(cur); },
   yes: () => commit(true),
   no: () => commit(false),
@@ -878,7 +879,7 @@ const ACT = {
 // mean (objects.edit): `jop` is which, and stays across cards - a sheet of
 // split sprites is thirty joins in a row.
 let picks = [], pickId = null, magged = false, jop = 'join';
-const JOP = { j: 'join', g: 'group', o: 'open', c: 'cut', d: 'bad' };
+const JOP = { j: 'join', g: 'group', o: 'open', c: 'cut', l: 'line', d: 'bad' };
 // A join card is the image and its pieces side by side, so on a phone a piece
 // is a quarter of the screen wide at best and a foot is under the finger
 // ("i need more zoom", 2026-10-08). The loupe only looks; this is a view a
@@ -903,7 +904,7 @@ function pick(cx, cy) {
   if (pickId !== cur.it.id) { picks = []; pickId = cur.it.id; }
   picks.push([Math.floor(x), Math.floor(y)]);
   const op = cur.kind === 'objj' ? jop : null;
-  if (!['open', 'bad', 'cut'].includes(op) && picks.length < 2) return toast('now tap the piece to ' + (op || 'join') + ' it to');
+  if (!['open', 'bad', 'cut'].includes(op) && picks.length < 2) return toast(op === 'line' ? 'now tap where the line ends' : 'now tap the piece to ' + (op || 'join') + ' it to');
   join(picks, op);
   picks = [];
 }
@@ -913,8 +914,9 @@ function join(pts, op) {
     .then(r => r.text()).then(t => {
       toast(t !== 'ok' ? (op === 'open' ? 'the model has nothing finer under it' : op === 'bad' ? 'tap a coloured piece'
                           : op === 'cut' ? 'that colour is the whole piece'
+                          : op === 'line' ? 'the line has to cross the piece from edge to edge'
                           : 'tap two different coloured pieces')
-            : { join: 'joined', group: 'grouped', open: 'opened', cut: 'cut out', bad: 'marked', drop: 'started over' }[op]
+            : { join: 'joined', group: 'grouped', open: 'opened', cut: 'cut out', line: 'cut along the line', bad: 'marked', drop: 'started over' }[op]
               || (pts.length ? 'joined' : 'fix dropped'));
       // the server draws the fixed label; a fresh url, or the cached card stays
       if (cur && cur.it.id === id) setShot(shotSrc(cur.it) + '?v=' + Date.now());

@@ -823,7 +823,7 @@ def join(id_, path, pts):
 # Its own fact, answer task and folder, like `B`: `obj/<id>.png` and its fix
 # are training labels `merged_card` still reads
 CARD_J, J = "objj:card", "j"
-OPS = ("join", "group", "open", "cut", "bad", "drop")
+OPS = ("join", "group", "open", "cut", "line", "bad", "drop")
 # A join card is a crop of its image, and an image is as many cards as it
 # takes: the owner grades on a phone, and of the 280 whole-image cards first
 # dealt 84 had over 12 pieces and 48 were over 1024 px (p50 48 pieces, the
@@ -974,7 +974,10 @@ def edit(id_, op, pts, key=1, path=None):
     the one-colour region under the tap (of the image at `path`) leaves its
     piece as a part of the same object - a foot the model left in the body
     had no gesture: `open` found nothing finer, and grouping the loose foot
-    to it made "body + a foot" a part (2026-10-08). `bad`:
+    to it made "body + a foot" a part (2026-10-08). `line`: the piece the
+    stroke between the two taps crosses most falls apart along it, into parts
+    of the same object - `cut` reads colour, and a foot is the body's colour
+    ("does not work if foot is the same colour", 2026-10-08). `bad`:
     the tapped piece's outline is wrong (again: it is not). `drop`: the
     crop's pieces back to the deal. Returns whether anything changed."""
     st = join_state(id_)
@@ -1011,6 +1014,28 @@ def edit(id_, op, pts, key=1, path=None):
         if (cc == cc[at[0]]).sum() == m.sum():
             return False
         piece[cc == cc[at[0]]] = max(int(obj.max()), int(piece.max())) + 1
+    elif op == "line" and len(pts) >= 2:
+        from PIL import Image, ImageDraw
+        from scipy import ndimage
+        ends = _taps((y1 - y0, x1 - x0), pts)[:2]      # either end may be off every piece: a stroke has to overshoot to sever
+        if len(ends) < 2:
+            return False
+        im = Image.new("1", piece.shape[::-1])
+        ImageDraw.Draw(im).line([(u + x0, v + y0) for v, u in ends], fill=1)
+        seg = np.array(im)
+        under = piece[seg & (piece > 0)]
+        if not under.size:
+            return False
+        m = piece == np.bincount(under).argmax()
+        # 4-connected, which a one-pixel diagonal stroke still separates
+        cc, n = ndimage.label(m & ~seg)
+        if n < 2:
+            return False
+        # the stroke's own pixels go to whichever side is nearest
+        near = ndimage.distance_transform_edt(cc == 0, return_distances=False, return_indices=True)
+        cc = np.where(m, cc[tuple(near)], 0)
+        keep = np.bincount(cc[m]).argmax()
+        piece[m & (cc != keep)] = cc[m & (cc != keep)] + max(int(obj.max()), int(piece.max()))
     elif op == "bad" and at:
         m = piece == piece[at[0]]
         bad[m] = ~bad[m].any()
