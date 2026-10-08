@@ -651,11 +651,12 @@ def recut(db):
     return len(rows), len(moved)
 
 
-def card_png(id_, path, sub=""):
+def card_png(id_, path, sub="", key=None):
     """The image and its pieces side by side at one integer NEAREST scale,
     each piece one flat colour over a dimmed copy, the background darkened.
     None when the card was not dealt or the file has changed shape since.
-    `sub` is a second cut's folder (`B`), which no fix applies to."""
+    `sub` is a second cut's folder (`B`), which no fix applies to; `key` is
+    the crop of a join card (`crops`)."""
     import io
     from PIL import Image
     from . import bg
@@ -666,14 +667,18 @@ def card_png(id_, path, sub=""):
     src = _jfile(id_, True) if sub == J and _jfile(id_, True).exists() else \
         _fixed(id_) if _fixed(id_).exists() and not sub else f
     # keyed on the label's mtime, so a `join` fix re-renders and nothing else does
-    key = (id_, sub, str(src), src.stat().st_mtime_ns)
-    if key in _CARDS:
-        return _CARDS[key]
+    ck = (id_, sub, key, str(src), src.stat().st_mtime_ns)
+    if ck in _CARDS:
+        return _CARDS[ck]
     st = join_state(id_) if sub == J else None
     lab = st["obj"] if st else np.asarray(Image.open(src))
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
+    if st:
+        y0, y1, x0, x1 = st["boxes"][int(key) - 1]
+        own = st["card"][y0:y1, x0:x1] == int(key)
+        a, lab, st = a[y0:y1, x0:x1], lab[y0:y1, x0:x1], {k: st[k][y0:y1, x0:x1] for k in ("piece", "bad")}
     # golden-angle hues, so neighbouring labels never share a colour
     h = (np.arange(int(lab.max()) + 1) * 0.618) % 1
     pal = (np.stack([np.cos(2 * np.pi * (h - t)) for t in (0, 1 / 3, 2 / 3)], 1) * 90 + 150).astype(np.uint16)
@@ -693,6 +698,8 @@ def card_png(id_, path, sub=""):
         edge[1:] |= (p[1:] != p[:-1]) & (lab[1:] == lab[:-1])
         over = np.where((edge & (lab > 0))[..., None], over >> 1, over)
         over = np.where(st["bad"][..., None], np.uint8(110), over)
+        # a neighbouring crop's pieces, in view for a join across the cut: dimmed, they are that card's to grade
+        over = np.where((own | (lab == 0))[..., None], over, over >> 1)
     k = max(1, min(16, 384 // max(lab.shape)))
     both = np.concatenate([base, np.full((lab.shape[0], max(1, 4 // k), 3), 255, np.uint8), over], 1)
     im = Image.fromarray(both)
@@ -701,8 +708,8 @@ def card_png(id_, path, sub=""):
     im.resize((im.width * k, im.height * k), Image.NEAREST).save(buf, "PNG", compress_level=3)
     while len(_CARDS) >= 48:
         _CARDS.pop(next(iter(_CARDS)), None)
-    _CARDS[key] = buf.getvalue()
-    return _CARDS[key]
+    _CARDS[ck] = buf.getvalue()
+    return _CARDS[ck]
 
 
 # rendered cards, oldest first: `warm` fills it ahead of the deck, so a big
@@ -817,54 +824,135 @@ def join(id_, path, pts):
 # are training labels `merged_card` still reads
 CARD_J, J = "objj:card", "j"
 OPS = ("join", "group", "open", "bad", "drop")
+# A join card is a crop of its image, and an image is as many cards as it
+# takes: the owner grades on a phone, and of the 280 whole-image cards first
+# dealt 84 had over 12 pieces and 48 were over 1024 px (p50 48 pieces, the
+# largest 1,162) - "not really possible" (2026-10-08). Cut by where the pieces
+# lie and not by the sheet's grid, which 30 of the 280 had stored.
+CROP_N = 12         # pieces on a card
+# ...and a card's side in its smaller pieces' sides (their lower quartile): a
+# piece is a thumb's width of half a phone screen. A fixed 384 px instead
+# made 3,198 cards of the 279 images at a median of ONE piece each
+CROP_REACH = 10
+CROP_SIDE = 384     # an object under this is never cut by its parts
+CROP_PER = 8                    # cards dealt of one image: a sheet's 100th crop is its first again
 
 
 def _jfile(id_, fixed=False):
     return _dir() / J / ("fixed" if fixed else "") / f"{id_}.npz"
 
 
-def save_join(id_, top, fine):
-    """Deal one join card: the proposal's objects and the finer pieces
-    `open` shows, each fine piece inside one object."""
+def crops(top, fine, n=CROP_N, reach=CROP_REACH, side=CROP_SIDE):
+    """(card, boxes): the 1-based crop that owns each piece's pixels, and each
+    crop's (y0, y1, x0, x1) with a margin. The pieces are halved along their
+    longer spread until a group is `n` of them no further apart than `reach`
+    of their own sides, so no proposed object is cut by a card's edge -
+    except one wider than `side` whose finer pieces would not fit a card
+    either, which is cut by those: it is a merged sheet as often as one big
+    drawing, and `open` on it is otherwise `fine.max()` pieces on one card."""
+    from scipy import ndimage
+    tb, fb = ndimage.find_objects(top), ndimage.find_objects(fine)
+    under, m = {}, int(fine.max()) + 1
+    # one scalar key: `np.unique(axis=1)` over the pixel pairs was most of 140 s for 279 images
+    for v in np.unique(top[top > 0].astype(np.int64) * m + fine[top > 0]):
+        under.setdefault(int(v // m), []).append(int(v % m))
+    card, k = np.zeros(top.shape, np.uint16), 0
+
+    def go(us):
+        ext = [max(u[2][ax].stop for u in us) - min(u[2][ax].start for u in us) for ax in (0, 1)]
+        if len(us) == 1 and us[0][0] is top and max(ext) > side:
+            fs = [(fine, f, fb[f - 1]) for f in under[us[0][1]]]
+            return go(fs) if wide(fs, ext) else leaf(us)
+        if wide(us, ext):
+            ax = ext[1] > ext[0]
+            us = sorted(us, key=lambda u: u[2][ax].start + u[2][ax].stop)
+            return go(us[:len(us) // 2]), go(us[len(us) // 2:])
+        leaf(us)
+
+    def wide(us, ext):
+        small = np.percentile([max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) for _, _, sl in us], 25)
+        return len(us) > n or len(us) > 1 and max(ext) > reach * small
+
+    def leaf(us):
+        nonlocal k
+        k += 1
+        for lab, i, sl in us:
+            card[sl][lab[sl] == i] = k
+
+    if top.max():
+        go([(top, i + 1, sl) for i, sl in enumerate(tb) if sl])
+    boxes = []
+    for ys, xs in ndimage.find_objects(card):
+        # enough ground to see what a lone 15 px piece is a piece of
+        m = max(8, max(ys.stop - ys.start, xs.stop - xs.start) // 4)
+        boxes.append((max(ys.start - m, 0), min(ys.stop + m, top.shape[0]), max(xs.start - m, 0), min(xs.stop + m, top.shape[1])))
+    return card, np.array(boxes, np.int32).reshape(-1, 4)
+
+
+def save_join(id_, top, fine, keep=False):
+    """Deal one image's join cards: the proposal's objects, the finer pieces
+    `open` shows (each inside one object) and the crops. Returns a fact
+    value for each crop, `key` its number. `keep` leaves the owner's taps:
+    the same proposal, cut into cards differently."""
     _jfile(id_).parent.mkdir(parents=True, exist_ok=True)
     key = np.where(top > 0, top.astype(np.int64) * (int(fine.max()) + 1) + fine, 0)
-    fine = np.unique(key, return_inverse=True)[1].reshape(top.shape)
-    np.savez_compressed(_jfile(id_), top=top.astype(np.uint16), fine=fine.astype(np.uint16))
-    if _jfile(id_, True).exists():      # a re-deal is a new proposal; the old taps name its pieces
+    # + 1 on an image with no backdrop, or its first piece is numbered 0
+    fine = np.unique(key, return_inverse=True)[1].reshape(top.shape) + int(key.min() > 0)
+    card, boxes = crops(top, fine)
+    np.savez_compressed(_jfile(id_), top=top.astype(np.uint16), fine=fine.astype(np.uint16), card=card, boxes=boxes)
+    if not keep and _jfile(id_, True).exists():     # a re-deal is a new proposal; the old taps name its pieces
         _jfile(id_, True).unlink()
-    return {"source": "student", "n": int(top.max()), "frac": round(float((top > 0).mean()), 3)}
+    return [{"key": str(g + 1), "source": "student", "n": len(np.unique(top[card == g + 1])), "of": len(boxes)}
+            for g in range(len(boxes))]
+
+
+def deal_join(db, cards, seed=0, per=CROP_PER):
+    """Write the join deck's facts, [(image id, `save_join`'s values)]: at
+    most `per` crops an image, drawn at random, in one shuffled order."""
+    import json
+    from . import pg
+    from .db import utcnow
+    rng = np.random.default_rng(seed)
+    rows = [(i, v) for i, vs in cards for g in sorted(rng.permutation(len(vs))[:per]) for v in [vs[g]]]
+    now, order = utcnow(), rng.permutation(len(rows))
+    db.executemany(pg.FACT, [(i, CARD_J, v["key"], json.dumps(v), float(o), now) for o, (i, v) in zip(order, rows)])
+    db.commit()
+    return len(rows)
 
 
 def join_state(id_):
     """A join card as it stands: `obj` (the object each pixel belongs to),
     `piece` (the finest graded unit - an object's parts when it has several),
     `bad` (pieces whose outline is wrong: training ignores them) and the
-    dealt `fine`. Untouched, every proposed object is one piece."""
+    dealt `top`, `fine`, `card` and `boxes`. Untouched, every proposed object
+    is one piece."""
     z = np.load(_jfile(id_))
-    top, fine = z["top"].astype(np.int32), z["fine"].astype(np.int32)
+    top = z["top"].astype(np.int32)
+    st = {"top": top, "fine": z["fine"].astype(np.int32), "card": z["card"], "boxes": z["boxes"]}
     f = _jfile(id_, True)
     if f.exists():
         e = np.load(f)
-        return {"obj": e["obj"].astype(np.int32), "piece": e["piece"].astype(np.int32), "bad": e["bad"], "fine": fine}
-    return {"obj": top, "piece": top.copy(), "bad": np.zeros(top.shape, bool), "fine": fine}
+        return st | {"obj": e["obj"].astype(np.int32), "piece": e["piece"].astype(np.int32), "bad": e["bad"]}
+    return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool)}
 
 
-def edit(id_, op, pts):
-    """One gesture on a join card, `pts` as `join` takes them. `join`: the
-    two tapped pieces become one piece. `group`: their objects become one,
-    the pieces kept as its parts. `open`: the tapped piece is replaced by the
-    finer pieces dealt under it, each its own object. `bad`: the tapped
-    piece's outline is wrong (again: it is not). `drop`: back to the deal.
-    Returns whether anything changed."""
-    f = _jfile(id_, True)
-    if op == "drop":
-        if f.exists():
-            f.unlink()
-        return True
+def edit(id_, op, pts, key=1):
+    """One gesture on crop `key` of a join card, `pts` as `join` takes them.
+    `join`: the two tapped pieces become one piece. `group`: their objects
+    become one, the pieces kept as its parts. `open`: the tapped piece is
+    replaced by the finer pieces dealt under it, each its own object. `bad`:
+    the tapped piece's outline is wrong (again: it is not). `drop`: the
+    crop's pieces back to the deal. Returns whether anything changed."""
     st = join_state(id_)
     obj, piece, bad = st["obj"], st["piece"], st["bad"]
-    at = [(v, u) for v, u in _taps(obj.shape, pts) if piece[v, u]]
-    if op in ("join", "group") and len(at) >= 2:
+    y0, y1, x0, x1 = st["boxes"][int(key) - 1]
+    at = [(v + y0, u + x0) for v, u in _taps((y1 - y0, x1 - x0), pts) if piece[v + y0, u + x0]]
+    if op == "drop":
+        # ponytail: a neighbour's piece joined to one of these stays joined to it; whole-image undo if that bites
+        own = st["card"] == int(key)
+        obj[own] = piece[own] = st["top"][own]
+        bad[own] = False
+    elif op in ("join", "group") and len(at) >= 2:
         (a, b) = at[:2]
         if (obj if op == "group" else piece)[a] == (obj if op == "group" else piece)[b]:
             return False
@@ -882,25 +970,28 @@ def edit(id_, op, pts):
         bad[m] = ~bad[m].any()
     else:
         return False
+    f = _jfile(id_, True)
     f.parent.mkdir(exist_ok=True)
     np.savez_compressed(f, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad)
     return True
 
 
-def join_card(id_, a):
-    """(RGBA, top level, parts) of a join card as the owner left it, the
-    triple `merged_card` returns: an object of one piece is itself at the
-    parts level, an object of several has each as its own label there, and a
-    piece marked bad goes transparent - its object is real and its outline is
-    not, which is neither an object's label nor the backdrop's."""
+def join_card(id_, a, keys):
+    """(RGBA, top level, parts) of a join card's crops `keys` as the owner
+    left them, the triple `merged_card` returns: an object of one piece is
+    itself at the parts level, an object of several has each as its own label
+    there, and a piece marked bad goes transparent - its object is real and
+    its outline is not, which is neither an object's label nor the
+    backdrop's. So does every piece of a crop not in `keys`: not graded."""
     st = join_state(id_)
-    top = np.where(st["bad"], 0, st["obj"])
+    out = st["bad"] | (st["card"] > 0) & ~np.isin(st["card"], [int(k) for k in keys])
+    top = np.where(out, 0, st["obj"])
     # an object's piece count: its distinct (object, piece) pairs
     pairs = np.unique(np.stack([top.ravel(), st["piece"].ravel()]), axis=1)
     many = np.bincount(pairs[0], minlength=int(top.max()) + 1) > 1
     many[0] = False
     a = a.copy()
-    a[st["bad"], 3] = 0
+    a[out, 3] = 0
     return a, top, np.where(many[top], st["piece"] + int(top.max()), top)
 
 

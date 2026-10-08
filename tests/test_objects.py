@@ -171,10 +171,33 @@ def test_join_card_gestures(tmp_path, monkeypatch):
     assert st["piece"][18, 4] == st["piece"][18, 10] != st["piece"][18, 16]
     assert st["obj"][4, 4] == st["obj"][4, 16] and st["piece"][4, 4] != st["piece"][4, 16]
     assert st["bad"][18, 16] and not st["bad"][18, 4]
-    rgba, top, fine = objects.join_card(7, np.full((24, 24, 4), 255, np.uint8))
+    rgba, top, fine = objects.join_card(7, np.full((24, 24, 4), 255, np.uint8), [1])
     assert top[18, 16] == 0 and rgba[18, 16, 3] == 0 and rgba[18, 4, 3] == 255      # the bad piece is not a label
     assert top[18, 4] == fine[18, 4] and top[4, 4] == top[4, 16] and len({fine[4, 4], fine[4, 16], top[4, 4]}) == 3
     assert objects.edit(7, "drop", []) and objects.join_state(7)["obj"].max() == 3
+
+
+def test_join_cards_are_crops_no_object_is_cut_by(tmp_path, monkeypatch):
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    top = np.zeros((40, 400), np.int32)
+    for k in range(20):                                 # a strip of 20 sprites: two cards of ten
+        top[10:30, k * 20 + 2:k * 20 + 18] = k + 1
+    vals = objects.save_join(7, top, top.copy())
+    st = objects.join_state(7)
+    assert [v["n"] for v in vals] == [10, 10] and len(st["boxes"]) == 2
+    assert all(len(np.unique(st["card"][top == k + 1])) == 1 for k in range(20))
+    y0, y1, x0, x1 = st["boxes"][1]
+    k = 384 // max(y1 - y0, x1 - x0)
+    tap = lambda x, y: ((x - x0) * k, (y - y0) * k)     # a tap is in the crop's pixels
+    assert objects.edit(7, "join", [tap(210, 20), tap(230, 20)], 2)
+    st = objects.join_state(7)
+    assert st["piece"][20, 210] == st["piece"][20, 230] != st["piece"][20, 250]
+    rgba, lab, _ = objects.join_card(7, np.full((40, 400, 4), 255, np.uint8), ["2"])
+    assert lab[20, 210] and not lab[20, 10] and rgba[20, 10, 3] == 0 and rgba[5, 10, 3] == 255    # crop 1 was not graded
+    assert objects.edit(7, "drop", [], 2) and objects.join_state(7)["piece"][20, 210] != objects.join_state(7)["piece"][20, 230]
+    # one object wider than a card, with more under it than a card holds, is cut by its finer pieces
+    big = np.ones((40, 400), np.int32)
+    assert len(objects.save_join(8, big, top)) > 1 and objects.join_state(8)["card"].min() == 1
 
 
 def test_stitch_rebuilds_a_long_cut_from_its_windows():

@@ -633,15 +633,16 @@ MERGED = {i: (p, bool(lossy)) for i, p, lossy in db.execute(
 # the join cards graded DONE (/label?q=objj): the owner's taps on the model's
 # own proposal, both levels at once (`objects.join_card`). It outranks the
 # pair-card label of the same image, which graded two of its sprites; held
-# out by the same ids, and 4x like the merged cards it replaces
-JOINED = dict(db.execute(
-    "SELECT c.image_id, i.clean_path FROM image_facts c JOIN images i ON i.id = c.image_id"
+# out by the same ids, and 4x like the merged cards it replaces. An image is
+# several cards (`objects.crops`), and trains on the crops graded DONE
+JOINED = {i: (p, ks) for i, p, ks in db.execute(
+    "SELECT c.image_id, i.clean_path, array_agg(c.source) FROM image_facts c JOIN images i ON i.id = c.image_id"
     f" WHERE c.attr = ? AND i.state = 'live' AND {pg.gate_sql()} AND c.image_id % 8 <> 0 AND (SELECT a.value FROM answers a"
-    "   WHERE a.image_id = c.image_id AND a.task = 'f:objj' AND a.at >= c.at ORDER BY a.at DESC LIMIT 1) = 'right'",
-    (objects.CARD_J,)).fetchall()) if CARDS else {}
+    "   WHERE a.image_id = c.image_id AND a.task = 'f:objj:' || c.source AND a.at >= c.at ORDER BY a.at DESC LIMIT 1) = 'right'"
+    " GROUP BY 1, 2", (objects.CARD_J,)).fetchall()} if CARDS else {}
 JOINED = {i: p for i, p in JOINED.items() if i not in PAIR_HELD and i not in {r[0] for r in RIGHT}}
 MERGED = {i: v for i, v in MERGED.items() if i not in JOINED}
-TRAIN_C += ([(i, p) for i, (p, _) in MERGED.items()] + list(JOINED.items())) * 4
+TRAIN_C += ([(i, p) for i, (p, _) in MERGED.items()] + [(i, p) for i, (p, _) in JOINED.items()]) * 4
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 # a card with a graded part: 146 of ~2,000, and the only real image below the top level
 PAIR_C = [r for r in TRAIN_C if any(rel in objects.PART for _, rel in PAIRS.get(r[0], ()))] if PAIRS_ON else []
@@ -710,13 +711,13 @@ def card(i, path):
     f = FIXED / f"{i}.png"
     f = f if f.exists() else PSEUDO_DIR / f"{i}.png" if (PSEUDO_DIR / f"{i}.png").exists() else objects._dir() / f"{i}.png"
     k, box = features.pixel_scale(a), (slice(None), slice(None))
-    if i in JOINED:
-        a, lab, fine = objects.join_card(i, a)
-    elif i in MERGED:
-        a, lab, fine = objects.merged_card(i, a, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32), PAIRS[i], MERGED[i][1])
+    if i in JOINED or i in MERGED:
+        a, lab, fine = objects.join_card(i, a, JOINED[i][1]) if i in JOINED else objects.merged_card(
+            i, a, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32), PAIRS[i], MERGED[i][1])
         # only the graded sprites and the ground between them: the rest of the sheet is ungraded
         ys, xs = np.nonzero(lab[::k, ::k])
-        box = (slice(max(ys.min() - 4, 0), ys.max() + 5), slice(max(xs.min() - 4, 0), xs.max() + 5))
+        if len(ys):     # a crop answered DONE with every piece marked bad has none
+            box = (slice(max(ys.min() - 4, 0), ys.max() + 5), slice(max(xs.min() - 4, 0), xs.max() + 5))
     else:
         lab, fine = levels(i, f)
     lab, tl = text_of(i, lab)
@@ -1784,14 +1785,10 @@ if DEAL_JOIN:
         top, fine = (tidy(window_cut(path, shape, DECODE, functools.partial(finest, part=p)), path, bool(lossy))
                      for p in (2.0, 0.9))       # no part scores 2: the top level alone, text with it
         if top.max():
-            dealt.append((i, objects.save_join(i, top, fine) | {"cut": f"{LOAD}@{DECODE} window"}))
+            dealt.append((i, [v | {"cut": f"{LOAD}@{DECODE} window"} for v in objects.save_join(i, top, fine)]))
         if k % 25 == 24:
             print(f"  {k + 1}/{len(rows)}", flush=True)
-    now, order = utcnow(), np.random.default_rng(0).permutation(len(dealt))
-    db.executemany(pg.FACT, [(i, objects.CARD_J, "probe:pieces", json.dumps(v), float(o), now)
-                             for o, (i, v) in zip(order, dealt)])
-    db.commit()
-    print(f"{len(dealt)} join cards dealt to /label?q=objj", flush=True)
+    print(f"{objects.deal_join(db, dealt)} join cards on {len(dealt)} images dealt to /label?q=objj", flush=True)
     sys.exit()
 
 if HELD_ONLY:

@@ -54,8 +54,8 @@ let useClean = true;
 // with the strike in view, a strike across a sky read as WRONG and not as a
 // scene - a sprite on sky over a ground strip was answered both ways.
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
-  : (it.deck || QMODE) === 'objp' ? '/objp/' + it.id + '/' + it.bg.key + '.png'
-  : ['bg', 'fg', 'obj', 'objb', 'objj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : ['objp', 'objj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '/' + it.bg.key + '.png'
+  : ['bg', 'fg', 'obj', 'objb'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -258,7 +258,8 @@ const ASK = {
              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' · ' + c.it.bg.source + ' mask · ') : '')
              + 'attached (worn, held, ridden) belongs to its bearer &middot; parts are never graded'],
   objj: c => ['make each colour one object', '',
-              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' proposed · ') : '')
+              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' proposed · '
+                              + (c.it.bg.of > 1 ? 'crop ' + c.it.bg.key + ' of ' + c.it.bg.of + ' · ' : '')) : '')
               + 'tap two pieces: <b>j</b>oin makes them one piece, <b>g</b>roup one object of two parts &middot; '
               + '<b>o</b>pen parts a piece that holds two things &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
   objp: c => ['how do the orange and the blue piece relate?', '',
@@ -445,7 +446,9 @@ const ANN = {
          + 'are one object - a rider and a horse, a head and a body. OPEN (o), then tap one piece that holds two '
          + 'things: it falls into the finer pieces the model has under it, each its own object, to join or group '
          + 'again. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
-         + 'x starts the card over. Pieces you leave alone are separate objects. DONE when every colour is one '
+         + 'x starts the card over. A big image comes as several cards, each a crop of it: the dimmed pieces at '
+         + 'its edge belong to a neighbouring card and are there to join across the cut, not to grade. '
+         + 'Pieces you leave alone are separate objects. DONE when every colour is one '
          + 'object. CAN\'T SPLIT when a piece still holds two things after opening it. MISSED when clear objects '
          + 'are dark. MASK WRONG when backdrop is coloured.'],
   objp: ['How do the orange and the blue piece relate?', 'The card is zoomed to two pieces of one cut; '
@@ -587,8 +590,8 @@ function payload(c, ans, notpix) {
     b.value = notpix ? 'notpix' : ans;
     if (typeof notpix === 'string') b.medium = notpix;
   }
-  else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj' || c.kind === 'objj') b.value = ans;
-  else if (c.kind === 'objp') { b.value = ans; b.pair = c.it.bg.key; }
+  else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj') b.value = ans;
+  else if (c.kind === 'objp' || c.kind === 'objj') { b.value = ans; b.pair = c.it.bg.key; }
   // what the card's own save needs to find its row again (multi_save/_undo)
   else if (MULTI.includes(c.kind)) {
     ['a', 'b', 'seed', 'm', 'auto'].forEach(k => { if (k in c.it) b[k] = c.it[k]; });
@@ -616,8 +619,8 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
-                   : c.kind === 'obj' || c.kind === 'objj' ? ['attr:' + M(c)]
-                   : c.kind === 'objp' ? ['attr:objp:' + c.it.bg.key]
+                   : c.kind === 'obj' ? ['attr:' + M(c)]
+                   : c.kind === 'objp' || c.kind === 'objj' ? ['attr:' + c.kind + ':' + c.it.bg.key]
                    : c.kind === 'attr' ? ['attr:' + c.attr]
                    : MULTI.includes(c.kind) ? [] : ['is_pixel_art'];
 
@@ -884,7 +887,7 @@ function pick(cx, cy) {
 }
 function join(pts, op) {
   const id = cur.it.id;
-  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined }) })
+  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined, key: cur.it.bg && cur.it.bg.key }) })
     .then(r => r.text()).then(t => {
       toast(t !== 'ok' ? (op === 'open' ? 'the model has nothing finer under it' : op === 'bad' ? 'tap a coloured piece'
                           : 'tap two different coloured pieces')

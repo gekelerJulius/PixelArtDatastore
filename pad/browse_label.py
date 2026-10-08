@@ -262,9 +262,16 @@ def worklist_head(focus=None):
 # question, and an image with four left has to come back or the queue would
 # empty itself after one keystroke per image.
 JUDGED = set()
-# a pair card (`objects.PAIR`, alias p) with no answer since it was dealt
-PAIR_OPEN = ("NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-             " AND a.task = 'f:objp:' || p.source AND a.at >= p.at)")
+# the decks with several cards an image, each its own fact (alias p) keyed by
+# `source`: a pair of pieces (`objects.PAIR`), a crop of a join card
+# (`objects.CARD_J`)
+KEYED = ("objp", "objj")
+
+
+def key_open(mode):
+    """SQL: the keyed card p has no answer since it was dealt."""
+    return ("NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+            f" AND a.task = 'f:{mode}:' || p.source AND a.at >= p.at)")
 
 
 # Where entry 13's review queue starts. `notpix.FLOOR` (+0.049) is documented
@@ -562,14 +569,14 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND a.task = 'f:pref' AND a.at >= p.at)"
             " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
-    if mode == "objp":
+    if mode in KEYED:
         # an image is in the deck while one of its pairs has no answer since
         # its deal; `label_items` puts the first such pair on the card
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            f" WHERE p.attr = 'objp:card' AND i.state = 'live' AND {pg.gate_sql()} AND {PAIR_OPEN}"
+            f" WHERE p.attr = '{mode}:card' AND i.state = 'live' AND {pg.gate_sql()} AND {key_open(mode)}"
             " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
-    if mode in ("bg", "fg", "obj", "objb", "objj"):
+    if mode in ("bg", "fg", "obj", "objb"):
         # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
         # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
         # answer instead: a right one is not asked twice, but a wrong one is,
@@ -837,7 +844,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     said = {}
     def take(fresh=False):
         ids = queue_ids(mode, focus, fresh)
-        if mode == "objp":
+        if mode in KEYED:
             # The pair is chosen before the cut to n, and past the cards in
             # hand. Chosen after it, the first n images of the cached list
             # were all the deck could see: answer them out and it read as
@@ -847,8 +854,8 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             # were all hidden by that answer.
             said.update((i, json.loads(v)) for i, v in q(
                 "SELECT DISTINCT ON (p.image_id) p.image_id, p.value FROM image_facts p"
-                f" WHERE p.attr = 'objp:card' AND p.image_id = ANY(?) AND {PAIR_OPEN}"
-                " AND NOT ('objp:' || p.image_id || ':' || p.source = ANY(?))"
+                f" WHERE p.attr = '{mode}:card' AND p.image_id = ANY(?) AND {key_open(mode)}"
+                f" AND NOT ('{mode}:' || p.image_id || ':' || p.source = ANY(?))"
                 " ORDER BY p.image_id, p.conf", (ids, [str(k) for k in skip])))
             return [i for i in ids if i in said and i not in HIDDEN][:n]
         return [i for i in ids if i not in JUDGED and i not in HIDDEN and i not in skip][:n]
@@ -930,15 +937,15 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
-    if mode == "objp":
+    if mode in KEYED:
         for it in items:
             it["bg"], it["props"], it["tags"] = said[it["id"]], [], []
             # keyed by pair, not image: label.js drops a card whose key it has
             # already answered, so on an image id the second pair of an image
             # never arrived - 29 of 371 pairs on 13 images sat open behind
             # "queue empty" (2026-10-07)
-            it["key"] = f"objp:{it['id']}:{it['bg']['key']}"
-    if mode in ("bg", "fg", *OBJ) and ids:
+            it["key"] = f"{mode}:{it['id']}:{it['bg']['key']}"
+    if mode in ("bg", "fg", *OBJ) and mode not in KEYED and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
         said = {i: json.loads(v) for i, v in q(
@@ -1159,12 +1166,12 @@ def obj_join(body):
     card's fixed label (`objects.join`); no points drops the fix."""
     from . import objects
     if body.get("op"):      # a join card's gesture (`objects.edit`), on its own state
-        return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [])
+        return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [], int(body["key"]))
     row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
     return bool(row) and objects.join(int(body["id"]), row[0][0], body.get("pts") or [])
 
 
-def bg_png(id_, deck="bg"):
+def bg_png(id_, deck="bg", key=None):
     """/bg/<id>.png: the cleaned image and the same with what `bg.detect` calls
     background struck through, side by side - the whole of a bg card. /fg/
     strikes the model's backdrop (ToonOut, or the student since the second
@@ -1177,7 +1184,7 @@ def bg_png(id_, deck="bg"):
     if deck in OBJ:
         from . import objects
         try:
-            return objects.card_png(id_, row[0][0], OBJ[deck])
+            return objects.card_png(id_, row[0][0], OBJ[deck], key)
         except Exception:
             return None
     try:
@@ -1424,14 +1431,14 @@ def label_save(d):
         if d.get("mode") == mode:
             return reject_like_save(id_, bool(d.get("keep")), now, model,
                                     bool(d.get("notpix")), kind, reask or deck)
-    if deck == "objp":
+    if deck in KEYED:
         from . import objects
         # a pair is its own key, so two pairs of one image are two answers and
         # not a re-ask of each other
-        if d.get("value") not in objects.RELS or not q(
-                "SELECT 1 FROM image_facts WHERE image_id = ? AND attr = 'objp:card' AND source = ?", (id_, d.get("pair"))):
+        if d.get("value") not in (objects.RELS if deck == "objp" else ("right", "merged", "missed", "mask")) or not q(
+                "SELECT 1 FROM image_facts WHERE image_id = ? AND attr = ? AND source = ?", (id_, deck + ":card", d.get("pair"))):
             return False
-        _answer(id_, now, [(f"f:objp:{d['pair']}", d["value"])], reask or deck, act=False)
+        _answer(id_, now, [(f"f:{deck}:{d['pair']}", d["value"])], reask or deck, act=False)
         # not JUDGED: that hides the image, and its other pairs with it
         return True
     if deck in ("bg", "fg", *OBJ):

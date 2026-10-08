@@ -142,10 +142,11 @@ class H(BaseHTTPRequestHandler):
                     int(parts[1].split(".")[0]))
                 return (self._send(blob, "image/png") if blob
                         else self.send_error(404))
-            if parts[0] == "objp":
-                blob = len(parts) > 2 and pair_png(int(parts[1]), parts[2].rsplit(".", 1)[0])
+            if parts[0] in ("objp", "objj"):
+                blob = len(parts) > 2 and (pair_png if parts[0] == "objp" else lambda i, k: bg_png(i, "objj", k))(
+                    int(parts[1]), parts[2].rsplit(".", 1)[0])
                 return self._send(blob, "image/png") if blob else self.send_error(404)
-            if parts[0] in ("bg", "fg", "obj", "objb", "objj"):
+            if parts[0] in ("bg", "fg", "obj", "objb"):
                 blob = bg_png(int(parts[1].split(".")[0]), parts[0])
                 return self._send(blob, "image/png") if blob else self.send_error(404)
             if parts[:2] == ["dupes", "calibration.json"]:

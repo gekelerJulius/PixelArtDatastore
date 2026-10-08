@@ -744,6 +744,18 @@ label by joining. Checked on the 374 held cards before building it (L tree
 - **Training reads them already.** `--cards` takes a join card answered
   DONE as top + parts through `objects.join_card`, 4x like the other owner
   cards. No DONE answer exists yet, so that path has not run in training.
+- **A join card is a crop, and an image is several cards.** Whole-image
+  cards were "not really possible" on a phone (owner, 2026-10-08): 84 of
+  the 280 had over 12 pieces, 48 were over 1024 px (p50 48 pieces, one of
+  1,162). `objects.crops` halves the pieces by position until a card holds
+  at most 12, no further apart than 10 of their own sides; an object over
+  384 px whose parts would not fit a card is cut by its parts. Only 30 of
+  the 280 have a stored sheet grid, so the grid is not used. 279 images
+  are 2,104 crops (167 images stay one card, p50 4 pieces a card), and at
+  most 8 crops an image are dealt: 831 cards. Each crop is its own answer
+  (`f:objj:<crop>`); training keeps the crops answered DONE and makes the
+  rest of the image's pieces transparent. The owner's earlier taps were
+  kept.
 
 ### Can training iterate faster (2026-10-08)
 
