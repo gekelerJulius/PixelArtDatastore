@@ -152,6 +152,31 @@ def test_join_maps_card_taps_to_pieces(tmp_path, monkeypatch):
     assert objects.join(7, None, []) and not (tmp_path / "fixed" / "7.png").exists()
 
 
+def test_join_card_gestures(tmp_path, monkeypatch):
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    top = np.zeros((24, 24), np.int32)
+    top[2:8, 2:8], top[2:8, 14:20], top[16:22, 2:20] = 1, 2, 3      # 3 holds two things
+    fine = np.zeros_like(top)
+    fine[16:22, 2:8], fine[16:22, 12:20] = 1, 2
+    objects.save_join(7, top, fine)
+    tap = lambda x, y: (x * 16 + 3, y * 16 + 3)         # card_png's scale at 24 px
+    assert not objects.edit(7, "join", [tap(4, 4), tap(10, 10)])    # a piece and backdrop
+    assert objects.edit(7, "open", [tap(4, 18)]) and not objects.edit(7, "open", [tap(4, 4)])
+    st = objects.join_state(7)
+    assert len({st["obj"][18, 4], st["obj"][18, 10], st["obj"][18, 16]}) == 3
+    assert objects.edit(7, "join", [tap(4, 18), tap(10, 18)])       # the sliver between is the left thing's
+    assert objects.edit(7, "group", [tap(4, 4), tap(16, 4)]) and not objects.edit(7, "group", [tap(4, 4), tap(16, 4)])
+    assert objects.edit(7, "bad", [tap(16, 18)])
+    st = objects.join_state(7)
+    assert st["piece"][18, 4] == st["piece"][18, 10] != st["piece"][18, 16]
+    assert st["obj"][4, 4] == st["obj"][4, 16] and st["piece"][4, 4] != st["piece"][4, 16]
+    assert st["bad"][18, 16] and not st["bad"][18, 4]
+    rgba, top, fine = objects.join_card(7, np.full((24, 24, 4), 255, np.uint8))
+    assert top[18, 16] == 0 and rgba[18, 16, 3] == 0 and rgba[18, 4, 3] == 255      # the bad piece is not a label
+    assert top[18, 4] == fine[18, 4] and top[4, 4] == top[4, 16] and len({fine[4, 4], fine[4, 16], top[4, 4]}) == 3
+    assert objects.edit(7, "drop", []) and objects.join_state(7)["obj"].max() == 3
+
+
 def test_stitch_rebuilds_a_long_cut_from_its_windows():
     gold = np.zeros((10, 41), np.int32)
     gold[2:5, 2:5] = 1          # inside the first window

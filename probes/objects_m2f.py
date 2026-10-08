@@ -100,6 +100,10 @@ CHUNK = int(next((a[8:] for a in sys.argv if a.startswith("--chunk=")), 2 if EOM
 EVAL_S = 0 if SMOKE else 30 * 60
 LR = 5e-5 if INIT else 1e-4
 LLRD = 0.8          # EoMT's layer-wise decay: block i of L trains at LR x 0.8^(L-1-i)
+# --freeze=N: the patch embedding and the first N blocks do not train. Under
+# LLRD block 0 of L already trains at 0.6% of LR and block 12 at 8.6%, so
+# their backward pass is most of a step spent on weights that barely move
+FREEZE = int(next((a[9:] for a in sys.argv if a.startswith("--freeze=")), 0))
 UNION = 5.0         # the union loss's weight: Mask2Former's own mask and dice weights are 5
 PARENT = 2.0        # the parent pointer's cross-entropy, at the class loss's weight
 # --small / --base: the same EoMT-DINOv3 at ViT-S (12 blocks, 384 wide) or
@@ -626,7 +630,18 @@ MERGED = {i: (p, bool(lossy)) for i, p, lossy in db.execute(
     ([i for i, rs in PAIRS.items() if i % 8 and i not in PAIR_HELD and i not in {r[0] for r in RIGHT}
       and any(k.startswith("merged") and rel in objects.PART + ("separate",) for k, rel in rs)],)).fetchall()
     if (objects._dir() / f"{i}.png").exists()} if CARDS else {}
-TRAIN_C += [(i, p) for i, (p, _) in MERGED.items()] * 4
+# the join cards graded DONE (/label?q=objj): the owner's taps on the model's
+# own proposal, both levels at once (`objects.join_card`). It outranks the
+# pair-card label of the same image, which graded two of its sprites; held
+# out by the same ids, and 4x like the merged cards it replaces
+JOINED = dict(db.execute(
+    "SELECT c.image_id, i.clean_path FROM image_facts c JOIN images i ON i.id = c.image_id"
+    f" WHERE c.attr = ? AND i.state = 'live' AND {pg.gate_sql()} AND c.image_id % 8 <> 0 AND (SELECT a.value FROM answers a"
+    "   WHERE a.image_id = c.image_id AND a.task = 'f:objj' AND a.at >= c.at ORDER BY a.at DESC LIMIT 1) = 'right'",
+    (objects.CARD_J,)).fetchall()) if CARDS else {}
+JOINED = {i: p for i, p in JOINED.items() if i not in PAIR_HELD and i not in {r[0] for r in RIGHT}}
+MERGED = {i: v for i, v in MERGED.items() if i not in JOINED}
+TRAIN_C += ([(i, p) for i, (p, _) in MERGED.items()] + list(JOINED.items())) * 4
 # a fixed wrong is the failure itself, one in ~80 cards: drawn 4x as often
 # a card with a graded part: 146 of ~2,000, and the only real image below the top level
 PAIR_C = [r for r in TRAIN_C if any(rel in objects.PART for _, rel in PAIRS.get(r[0], ()))] if PAIRS_ON else []
@@ -695,7 +710,9 @@ def card(i, path):
     f = FIXED / f"{i}.png"
     f = f if f.exists() else PSEUDO_DIR / f"{i}.png" if (PSEUDO_DIR / f"{i}.png").exists() else objects._dir() / f"{i}.png"
     k, box = features.pixel_scale(a), (slice(None), slice(None))
-    if i in MERGED:
+    if i in JOINED:
+        a, lab, fine = objects.join_card(i, a)
+    elif i in MERGED:
         a, lab, fine = objects.merged_card(i, a, np.asarray(Image.open(objects._dir() / f"{i}.png")).astype(np.int32), PAIRS[i], MERGED[i][1])
         # only the graded sprites and the ground between them: the rest of the sheet is ungraded
         ys, xs = np.nonzero(lab[::k, ::k])
@@ -1076,14 +1093,15 @@ def union_loss(o, t):
 
 # --- decode -----------------------------------------------------------------------
 
-def predict(model, xs):
-    """(object probability per query, mask logits per query at 128) per image."""
+def predict(model, xs, full=False):
+    """(object probability per query, mask logits per query at 128) per image;
+    `full` is every class's probability, for a decode that reads parts and text."""
     if EOMT:    # RoPE reads any size, but the prefix tokens' reshape is set at init to 640's 40x40
         model.grid_size = (xs.shape[-2] // 16, xs.shape[-1] // 16)
     with torch.no_grad(), torch.autocast(**amp):
         o = model(pixel_values=xs.to(dev))
-    p = o.class_queries_logits.float().softmax(-1)[..., 0]
-    return list(zip(p, o.masks_queries_logits.float()))
+    p = o.class_queries_logits.float().softmax(-1)
+    return list(zip(p if full else p[..., 0], o.masks_queries_logits.float()))
 
 
 def _crop(m, size, native):
@@ -1127,6 +1145,57 @@ def instances(p, ml, shape, thr=0.5, size=SIZE, native=None):
     on = m.gather(0, best[None])[0] >= 0.5
     lab = np.where(on.cpu().numpy(), best.cpu().numpy() + 1, 0)
     return objects._renumber(lab[up])
+
+
+def finest(sm, ml, shape, thr=0.5, size=SIZE, native=None, part=0.5):
+    """The cut dealt for joining (`--propose`): each pixel of an object or of
+    text to the part that claims it most, kept at `part` - the finest level
+    the queries hold, since a tap joins two pieces and nothing on the card
+    parts one. A part is keyed with the object under it, so a part mask laid
+    across two objects is still two pieces, and it colours nothing the top
+    level left dark: unmatched queries are free to be parts (`_labels`), and
+    one of them claimed the whole backdrop on most of the 30 cards previewed."""
+    m = ml.sigmoid()
+    q = (m * (m > 0.5)).sum((1, 2)) / (m > 0.5).sum((1, 2)).clamp(min=1)
+    lv = []
+    for cls, t in (([0, 1], thr), ([2], part))[:LABELS - 1]:
+        s = sm[:, cls].sum(-1) * q
+        keep = s >= t
+        if not keep.any():
+            lv.append(np.zeros(shape, np.int64))
+            continue
+        g, up = _grid(m[keep], shape, size, native)
+        best = (g * s[keep][:, None, None]).argmax(0)
+        on = g.gather(0, best[None])[0] >= 0.5
+        lv.append(np.where(on.cpu().numpy(), best.cpu().numpy() + 1, 0)[up].astype(np.int64))
+    key = lv[0] * (lv[-1].max() + 1) + lv[-1] * (len(lv) > 1) * (lv[0] > 0)
+    return (np.unique(key, return_inverse=True)[1].reshape(shape) + (key.min() > 0)).astype(np.int32)
+
+
+def tidy(lab, path, lossy=False, least=0.05):
+    """A proposal cut for the card: snapped to the file's colour regions
+    (`snap`, lossless only), then each label parted where its pixels lie more
+    than 2 px apart - a query holding two sprites of a sheet is the merge a
+    join cannot undo, and backdrop between them is all that says so. Only a
+    fragment of `least` of the label's largest (and 16 px) is its own piece:
+    every one split off was 1,855 pieces on one sheet, 197 at the held cards' p90."""
+    from scipy import ndimage
+    if not lossy:
+        lab = snap(lab, path)
+    out, n, eight = np.zeros_like(lab), 0, np.ones((3, 3), bool)
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        if sl is None:
+            continue
+        m = np.pad(lab[sl] == k, 1)
+        cc, c = ndimage.label(ndimage.binary_dilation(m, eight), eight)
+        cc = (cc * m)[1:-1, 1:-1]
+        size = np.bincount(cc.ravel(), minlength=c + 1)
+        size[0] = 0
+        own = size >= max(16, least * size.max())
+        to = np.where(own, np.arange(c + 1), size.argmax())
+        out[sl] = np.where(cc > 0, to[cc] + n, out[sl])
+        n += c
+    return objects._renumber(out)
 
 
 def fill(fg, p, ml, thr=0.5):
@@ -1276,7 +1345,7 @@ if CARDS:
     # and a merged card that cannot be built would stop a loader thread at its first draw
     print(f"merged cards: {sum(int(card(i, p)[1].max()) for i, (p, _) in MERGED.items())} graded sprites on {len(MERGED)}", flush=True)
     print(f"{len(set(TRAIN_C))} training cards, {len(HELD_C)} held ({len(PAIR_HELD & {i for i, _ in HELD_C})} for the pairs,"
-          f" {len(PAIR_VAL)} with a graded part); {len(MERGED)} merged cards labelled by their pairs; {len(PAIR_C)} pair cards in the parent loss,"
+          f" {len(PAIR_VAL)} with a graded part); {len(MERGED)} merged cards labelled by their pairs, {len(JOINED)} join cards; {len(PAIR_C)} pair cards in the parent loss,"
           f" {sum(int((tree_masks([c[1], c[3]])[1] == 2).sum()) for c in (card(*r) for r in PAIR_C))} part nodes", flush=True)
 
 # held cards with a hand fix: the joins' yardstick - joined pieces as one top-level object
@@ -1293,6 +1362,9 @@ if STEPS:
             return LR * LLRD ** L if n.startswith("embeddings.") else LR
         groups = {}
         for n, p in m2f.named_parameters():
+            if FREEZE and (n.startswith("embeddings.") or n.startswith("layers.") and int(n.split(".")[1]) < FREEZE):
+                p.requires_grad_(False)
+                continue
             groups.setdefault(lr_of(n), []).append(p)
         groups = [{"params": v, "lr": k} for k, v in sorted(groups.items())]
     else:
@@ -1394,21 +1466,25 @@ DECODE = int(next((a[9:] for a in sys.argv if a.startswith("--decode=")), SIZE *
 WINDOW = "--window" in sys.argv     # with --deal-held or --deal: long images through window_cut
 CELLS = int(next((a[8:] for a in sys.argv if a.startswith("--cells=")), 0))   # with --load: N whole val big sheets + the graded gutter sheets
 HELD_ONLY = "--held" in sys.argv     # with --load: the tree, then the held cards under each decode, and exit
+PROPOSE = "--propose" in sys.argv   # with --load: the join card's cut (`finest` + `tidy`) on the held cards, and 30 merged cards to look at
+# with --load: deal N join cards (/label?q=objj) - the cut as proposal, the owner's taps as the label
+DEAL_JOIN = int(next((a[12:] for a in sys.argv if a.startswith("--deal-join=")), 0))
 
 
-def whole_cut(path, shape, size=SIZE):
-    (p, ml), = predict(m2f, objects_bank.model_x(path, size)[None])
-    return instances(p, ml, shape, size=size)
+def whole_cut(path, shape, size=SIZE, dec=None):
+    """`dec` is the decode: `instances` (the top level), or `finest`."""
+    (p, ml), = predict(m2f, objects_bank.model_x(path, size)[None], bool(dec))
+    return (dec or instances)(p, ml, shape, size=size)
 
 
-def window_cut(path, shape, size=SIZE):
+def window_cut(path, shape, size=SIZE, dec=None):
     """`whole_cut` on an image under objects.LONG; a longer one is cut in
     square windows along its long axis (`objects.windows`), each at the
     integer scale of the short side with its own queries, and stitched where
     they overlap (`objects.stitch`)."""
     ws = objects.windows(shape)
     if len(ws) == 1:
-        return whole_cut(path, shape, size)
+        return whole_cut(path, shape, size, dec)
     im = (path if isinstance(path, Image.Image) else Image.open(path)).convert("RGBA")
     if im.size != shape[::-1]:      # the stored cut is on the native grid; a capped file is not
         im = im.resize(shape[::-1], Image.NEAREST)
@@ -1416,8 +1492,8 @@ def window_cut(path, shape, size=SIZE):
     for c in range(0, len(ws), 16):
         chunk = ws[c:c + 16]
         xs = torch.stack([objects_bank.model_x(im.crop((x.start, y.start, x.stop, y.stop)), size) for y, x in chunk])
-        cuts += [(y, x, instances(p, ml, (y.stop - y.start, x.stop - x.start), size=size))
-                 for (y, x), (p, ml) in zip(chunk, predict(m2f, xs))]
+        cuts += [(y, x, (dec or instances)(p, ml, (y.stop - y.start, x.stop - x.start), size=size))
+                 for (y, x), (p, ml) in zip(chunk, predict(m2f, xs, bool(dec)))]
     return objects.stitch(shape, cuts)
 
 
@@ -1450,7 +1526,7 @@ def held_by(cut_fn):
     return per
 
 
-SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS
+SKIP = DEAL or MONTAGE or TILES or PSEUDO_N or HELD_ONLY or DEAL_HELD or CELLS or PROPOSE or DEAL_JOIN
 if not (DECK or SKIP):
     print("final:", val_composites(m2f, (0.3, 0.5, 0.7)), "| real:", real_str(val_real(m2f)),
           "|", trees(m2f) if TREE else "", flush=True)
@@ -1631,6 +1707,91 @@ if CELLS:
               f" | graded sheets all right {sum(v[0] for v in real)}/{len(real)}, pieces {sum(v[1] for v in real)}/{sum(v[2] for v in real)}"
               f" | {time.time() - t:.0f}s, {smi()}", flush=True)
     (OUT / "cells.json").write_text(json.dumps({k: {str(i): v for i, v in r.items()} for k, r in res.items()}))
+    sys.exit()
+
+def joined(prop, gold):
+    """(`prop` with each piece given to the `gold` object most of it lies on,
+    taps that took, pieces lying mostly on nothing): the card after the best
+    joins a person could make. A card this does not make right is one no
+    join repairs - a piece over two objects, or an object left dark."""
+    n, g = int(prop.max()) + 1, int(gold.max()) + 1
+    hit = np.bincount((prop.astype(np.int64) * g + gold).ravel(), minlength=n * g).reshape(n, g)
+    to = hit.argmax(1)
+    to[0] = 0
+    k = np.bincount(to[1:], minlength=g)[1:]
+    return to[prop], int((k - 1).clip(min=0).sum()), int((to[1:] == 0).sum())
+
+
+if PROPOSE:
+    lossy_of = dict(db.execute("SELECT id, was_lossy FROM images WHERE id = ANY(?)", ([i for i, _ in HELD_C],)).fetchall())
+    decs = (("top level", None, False), ("top level, tidied", None, True),
+            *((f"finest, parts at {t}, tidied", functools.partial(finest, part=t), True) for t in (0.5, 0.7, 0.9)))
+    res = {}
+    for name, dec, td in decs:
+        t, r = time.time(), {}
+        for i, path in HELD_C:
+            gold = held_refs(i)[0]
+            c = window_cut(path, gold.shape, DECODE, dec)
+            if td:
+                c = tidy(c, path, bool(lossy_of.get(i)))
+            # the gold holds no text and the proposal's text pieces are pieces: off, as the gold has them
+            c = np.where(text_of(i, levels(i, objects.refs(i)[0])[0])[1] > 0, 0, c)
+            j, taps, loose = joined(c, gold)
+            r[i] = (int(objects.match(c, gold)), int(objects.match(j, gold)), objects.parted(gold, c), objects.parted(c, gold),
+                    int(c.max()), int(gold.max()), taps, loose)
+        res[name] = r
+        v = np.array(list(r.values()))
+        print(f"{name}: right as cut {v[:, 0].sum()}/{len(v)}, right after the best joins {v[:, 1].sum()}"
+              f" | cards with a piece over two objects {(v[:, 2] > 0).sum()} ({v[:, 2].sum()} pieces),"
+              f" objects cut apart {v[:, 3].sum()} | pieces a card p50 {np.median(v[:, 4]):.0f} p90 {np.percentile(v[:, 4], 90):.0f}"
+              f" (gold {np.median(v[:, 5]):.0f}, {np.percentile(v[:, 5], 90):.0f}), taps p50 {np.median(v[:, 6]):.0f}"
+              f" p90 {np.percentile(v[:, 6], 90):.0f} mean {v[:, 6].mean():.1f}, pieces on nothing {v[:, 7].sum()}"
+              f" | {time.time() - t:.0f}s", flush=True)
+    (OUT / "propose.json").write_text(json.dumps({k: {str(i): v for i, v in r.items()} for k, r in res.items()}))
+    # the cards the owner graded merged4 pairs on, then other merged cards: the cuts the pair decks failed on
+    rows = db.execute(
+        "SELECT c.image_id, i.clean_path, i.was_lossy, (SELECT count(*) FROM answers a WHERE a.image_id = c.image_id"
+        " AND a.task LIKE 'f:objp:merged4-%') n FROM image_facts c JOIN images i ON i.id = c.image_id"
+        f" WHERE c.attr = 'obj:card' AND i.state = 'live' AND {pg.gate_sql()} AND (SELECT a.value FROM answers a"
+        " WHERE a.image_id = c.image_id AND a.task = 'f:obj' ORDER BY a.at DESC LIMIT 1) = 'merged'"
+        " ORDER BY n DESC, hashint4(c.image_id::int) LIMIT 30").fetchall()
+    (OUT / "propose").mkdir(exist_ok=True)
+    for i, path, lossy, n in rows:
+        shape = bg.open_rgba(path).shape[:2]
+        for name, dec in (("top", None), ("fine", finest), ("fine9", functools.partial(finest, part=0.9))):
+            c = tidy(window_cut(path, shape, DECODE, dec), path, bool(lossy))
+            Image.fromarray(np.minimum(c, 65535).astype(np.uint16)).save(OUT / "propose" / f"{i}_{name}.png")
+        print(f"  {i}: {n} merged4 answers, {c.max()} pieces", flush=True)
+    sys.exit()
+
+if DEAL_JOIN:
+    # the object cards graded merged or split and not yet a join card, a
+    # merged one first: the cuts the whole-card grade could only call wrong,
+    # which are not held cards (those are rights). Top level tidied, with
+    # text, and the 0.9 parts under it for `open` (`objects.J`'s comment
+    # has the held-card numbers that chose them)
+    from pad.db import utcnow
+    rows = db.execute(
+        "SELECT c.image_id, i.clean_path, i.was_lossy FROM image_facts c JOIN images i ON i.id = c.image_id,"
+        " LATERAL (SELECT a.value FROM answers a WHERE a.image_id = c.image_id AND a.task = 'f:obj'"
+        "   ORDER BY a.at DESC LIMIT 1) v"
+        f" WHERE c.attr = 'obj:card' AND i.state = 'live' AND {pg.gate_sql()} AND v.value IN ('merged', 'split')"
+        " AND NOT EXISTS (SELECT 1 FROM image_facts j WHERE j.image_id = c.image_id AND j.attr = ?)"
+        " ORDER BY v.value, hashint4(c.image_id::int) LIMIT ?", (objects.CARD_J, DEAL_JOIN)).fetchall()
+    dealt = []
+    for k, (i, path, lossy) in enumerate(rows):
+        shape = bg.open_rgba(path).shape[:2]
+        top, fine = (tidy(window_cut(path, shape, DECODE, functools.partial(finest, part=p)), path, bool(lossy))
+                     for p in (2.0, 0.9))       # no part scores 2: the top level alone, text with it
+        if top.max():
+            dealt.append((i, objects.save_join(i, top, fine) | {"cut": f"{LOAD}@{DECODE} window"}))
+        if k % 25 == 24:
+            print(f"  {k + 1}/{len(rows)}", flush=True)
+    now, order = utcnow(), np.random.default_rng(0).permutation(len(dealt))
+    db.executemany(pg.FACT, [(i, objects.CARD_J, "probe:pieces", json.dumps(v), float(o), now)
+                             for o, (i, v) in zip(order, dealt)])
+    db.commit()
+    print(f"{len(dealt)} join cards dealt to /label?q=objj", flush=True)
     sys.exit()
 
 if HELD_ONLY:

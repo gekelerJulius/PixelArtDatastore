@@ -46,7 +46,11 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "obj", "objb", "objp", "content", "hand", "style", "pair")
+         "readgate", "bg", "fg", "obj", "objb", "objj", "objp", "content", "hand", "style", "pair")
+
+# the object decks that are one card of pieces, by their label folder under
+# the store's obj/ (`objects.B`, `objects.J`)
+OBJ = {"obj": "", "objb": "b", "objj": "j"}
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
 # (sub-deck, task it labels, target, why), in priority order. The first
@@ -64,6 +68,9 @@ QUEUE = (
     # day, and a yes/no on a cut says nothing about what composes into what
     # (owner, 2026-10-07). Their cards and answers are untouched and both
     # still open by name.
+    # ahead of the pairs: one join card labels every piece of an image, and
+    # the model chose its pieces, not a rule (owner, 2026-10-08)
+    ("objj", None, None, "join the model's pieces into objects: the object tree's labels"),
     ("objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
@@ -562,7 +569,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             f" WHERE p.attr = 'objp:card' AND i.state = 'live' AND {pg.gate_sql()} AND {PAIR_OPEN}"
             " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
-    if mode in ("bg", "fg", "obj", "objb"):
+    if mode in ("bg", "fg", "obj", "objb", "objj"):
         # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
         # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
         # answer instead: a right one is not asked twice, but a wrong one is,
@@ -576,7 +583,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         return [r[0] for r in q(
             "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
             " WHERE p.attr = ? AND i.state = 'live'"
-            + (f" AND {pg.gate_sql()}" if mode in ("obj", "objb") else "") +
+            + (f" AND {pg.gate_sql()}" if mode in OBJ else "") +
             " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
             "   AND ((a.task = ? AND a.at >= p.at) OR (a.task = ? AND a.value = 'true')))"
             " ORDER BY p.conf LIMIT ?", (mode + ":card", "f:" + mode, "v:" + mode, QUEUE_N))]
@@ -931,7 +938,7 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             # never arrived - 29 of 371 pairs on 13 images sat open behind
             # "queue empty" (2026-10-07)
             it["key"] = f"objp:{it['id']}:{it['bg']['key']}"
-    if mode in ("bg", "fg", "obj", "objb") and ids:
+    if mode in ("bg", "fg", *OBJ) and ids:
         # what the deal said, for the card's caption; a bg overlay is recomputed
         # by /bg/<id>.png, so a changed detector is judged as it is now
         said = {i: json.loads(v) for i, v in q(
@@ -939,13 +946,13 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
             " AND image_id = ANY(?)", (mode + ":card", ids))}
         for it in items:
             it["bg"], it["props"], it["tags"] = said.get(it["id"]), [], []
-        if mode in ("obj", "objb"):
+        if mode in OBJ:
             # a sheet's card is up to 2.5 MB of PNG rendered on request - several
             # seconds a big card with the page waiting on it - so the next few
             # render now, while the owner grades the ones before them
             from . import objects
             head = q("SELECT id, clean_path FROM images WHERE id = ANY(?)", ([it["id"] for it in items[:8]],))
-            threading.Thread(target=objects.warm, args=([tuple(r) for r in head], objects.B if mode == "objb" else ""),
+            threading.Thread(target=objects.warm, args=([tuple(r) for r in head], OBJ[mode]),
                              daemon=True).start()
     if mode in MIX or mode in ("attrs", "subject", "members"):
         items = _mix(items, mode, focus, skip)
@@ -1151,6 +1158,8 @@ def obj_join(body):
     """/obj/join: the pieces under the tapped points become one object in the
     card's fixed label (`objects.join`); no points drops the fix."""
     from . import objects
+    if body.get("op"):      # a join card's gesture (`objects.edit`), on its own state
+        return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [])
     row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
     return bool(row) and objects.join(int(body["id"]), row[0][0], body.get("pts") or [])
 
@@ -1165,10 +1174,10 @@ def bg_png(id_, deck="bg"):
     row = q("SELECT clean_path, was_lossy, path FROM images WHERE id=?", (id_,))
     if not row or not row[0][0]:
         return None
-    if deck in ("obj", "objb"):
+    if deck in OBJ:
         from . import objects
         try:
-            return objects.card_png(id_, row[0][0], objects.B if deck == "objb" else "")
+            return objects.card_png(id_, row[0][0], OBJ[deck])
         except Exception:
             return None
     try:
@@ -1425,7 +1434,7 @@ def label_save(d):
         _answer(id_, now, [(f"f:objp:{d['pair']}", d["value"])], reask or deck, act=False)
         # not JUDGED: that hides the image, and its other pairs with it
         return True
-    if deck in ("bg", "fg", "obj", "objb"):
+    if deck in ("bg", "fg", *OBJ):
         # three answers, so a fact and not a verdict: right, wrong, and the
         # one that is neither - `scene` (the fill is a painted sky) on bg,
         # `nosubject` on fg, where there is no main subject to be behind;
@@ -1747,6 +1756,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=fg", "subject vs backdrop"),
                      ("/label?q=obj", "objects"),
                      ("/label?q=objb", "objects, second cut"),
+                     ("/label?q=objj", "objects, join the pieces"),
                      ("/label?q=objp", "objects, pairs"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),

@@ -55,7 +55,7 @@ let useClean = true;
 // scene - a sprite on sky over a ground strip was answered both ways.
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
   : (it.deck || QMODE) === 'objp' ? '/objp/' + it.id + '/' + it.bg.key + '.png'
-  : ['bg', 'fg', 'obj', 'objb'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : ['bg', 'fg', 'obj', 'objb', 'objj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -124,7 +124,7 @@ function questions(it) {
   if (QM === 'bg' || QM === 'fg' || QM === 'obj' || MULTI.includes(QM)) return [{ it: it, kind: QM }];
   // a second model's cut asks the obj question of a card graded right once
   if (QM === 'objb') return [{ it: it, kind: 'obj' }];
-  if (QM === 'objp') return [{ it: it, kind: 'objp' }];
+  if (QM === 'objp' || QM === 'objj') return [{ it: it, kind: QM }];
   // an override card asks exactly what the list named about this image, and
   // nothing else - that is the whole point of naming it.
   if (QM === 'attrs' && it.task && it.task.length) {
@@ -257,6 +257,10 @@ const ASK = {
   obj: c => ['is each coloured piece one object?', '',
              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' · ' + c.it.bg.source + ' mask · ') : '')
              + 'attached (worn, held, ridden) belongs to its bearer &middot; parts are never graded'],
+  objj: c => ['make each colour one object', '',
+              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' proposed · ') : '')
+              + 'tap two pieces: <b>j</b>oin makes them one piece, <b>g</b>roup one object of two parts &middot; '
+              + '<b>o</b>pen parts a piece that holds two things &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
   objp: c => ['how do the orange and the blue piece relate?', '',
               'the rest of the image is dimmed &middot; judge the two pieces, not the cut around them'],
   name: c => ['name a thing in this image', '',
@@ -318,6 +322,13 @@ function layout(c) {
   // six relations, because "one object" hides three: an arbitrary cut has
   // no parts, a hat is a part of its wearer, and a head and a torso are both
   // parts of a third thing neither of them is
+  // the second row is the gesture a tap makes, not an answer: the lit one
+  // is the mode. DONE grades the card as it now stands; the other three say
+  // why no tap could finish it
+  if (c.kind === 'objj') return [
+    [BTN('DONE', 'y', 'good', 'right'), BTN("CAN'T SPLIT", 'n', 'bad', 'merged')],
+    ['join', 'group', 'open', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
+    [BTN('missed', 'm', 'mid', 'missed'), BTN('mask wrong', 'b', 'mid', 'mask')]];
   if (c.kind === 'objp') return [
     [BTN('SAME THING', 'y', 'good', 'same'), BTN('SEPARATE', 'n', 'bad', 'separate')],
     [BTN('orange part of blue', 'o', 'mid', 'a_of_b'), BTN('blue part of orange', 'b', 'mid', 'b_of_a'),
@@ -428,6 +439,15 @@ const ANN = {
         + 'its caster - is its own object. MASK WRONG when backdrop is coloured. MISSED '
         + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine. '
         + 'Tap two pieces to join them into one object (x undoes the fix): the next training run learns the fixed card.'],
+  objj: ['Make each colour one object', 'Right is the model\'s proposal: one colour is one object, a darker '
+         + 'line inside a colour is a part. Your taps make the label. JOIN (j), then tap two pieces: the cut between '
+         + 'them was useless, they are one piece. GROUP (g), then tap two: each piece is right, and together they '
+         + 'are one object - a rider and a horse, a head and a body. OPEN (o), then tap one piece that holds two '
+         + 'things: it falls into the finer pieces the model has under it, each its own object, to join or group '
+         + 'again. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
+         + 'x starts the card over. Pieces you leave alone are separate objects. DONE when every colour is one '
+         + 'object. CAN\'T SPLIT when a piece still holds two things after opening it. MISSED when clear objects '
+         + 'are dark. MASK WRONG when backdrop is coloured.'],
   objp: ['How do the orange and the blue piece relate?', 'The card is zoomed to two pieces of one cut; '
          + 'everything else is dimmed. SAME THING when the cut between them is arbitrary and neither half '
          + 'means anything alone (a figure cut at the waist by a seam). ORANGE PART OF BLUE / BLUE PART OF '
@@ -484,6 +504,8 @@ function render() {
       ? 'Every background card has an answer. <code>pad bg --deal 20</code> deals more.'
       : QMODE === 'fg'
       ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
+      : QMODE === 'objj'
+      ? 'Every join card has an answer. <code>probes/objects_m2f.py --load=... --deal-join=100</code> deals more (GPU).'
       : QMODE === 'objp'
       ? 'Every pair card has an answer. <code>pad objects --pairs</code> deals the joins made since.'
       : QMODE === 'obj'
@@ -565,7 +587,7 @@ function payload(c, ans, notpix) {
     b.value = notpix ? 'notpix' : ans;
     if (typeof notpix === 'string') b.medium = notpix;
   }
-  else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj') b.value = ans;
+  else if (c.kind === 'bg' || c.kind === 'fg' || c.kind === 'obj' || c.kind === 'objj') b.value = ans;
   else if (c.kind === 'objp') { b.value = ans; b.pair = c.it.bg.key; }
   // what the card's own save needs to find its row again (multi_save/_undo)
   else if (MULTI.includes(c.kind)) {
@@ -594,7 +616,7 @@ const written = (c, notpix, ans) => c.kind === 'caption' ? c.p.models
                    : c.kind === 'junk' ? (m => notpix ? [m, m + ':notpix'] : [m])(JUNKM(c))
                    : c.kind === 'pref' ? ['attr:pref']
                    : c.kind === 'bg' || c.kind === 'fg' ? ['attr:' + c.kind]
-                   : c.kind === 'obj' ? ['attr:' + M(c)]
+                   : c.kind === 'obj' || c.kind === 'objj' ? ['attr:' + M(c)]
                    : c.kind === 'objp' ? ['attr:objp:' + c.it.bg.key]
                    : c.kind === 'attr' ? ['attr:' + c.attr]
                    : MULTI.includes(c.kind) ? [] : ['is_pixel_art'];
@@ -772,6 +794,8 @@ const drop = k => {                          // every card of one image, gone
 // One table, two input methods: every key and every button names an action
 // here, so the phone cannot drift from the keyboard.
 const ACT = {
+  // a join card's gesture: the next taps mean this, and the row relights
+  ...Object.fromEntries(['join', 'group', 'open', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
   yes: () => commit(true),
   no: () => commit(false),
   // a keep that says why: the image stays, and the round it was dealt in counts
@@ -841,22 +865,31 @@ const ACT = {
 // become one object in the card's fixed label, which the next `--cards` run
 // trains on (objects.join). The m2f deck's splits - hair, a held sword - were
 // fixed by hand otherwise. `x` drops the fix.
-let picks = [], pickId = null, magged = false;
+// A join card (objj) is made of the same taps, and four things a tap can
+// mean (objects.edit): `jop` is which, and stays across cards - a sheet of
+// split sprites is thirty joins in a row.
+let picks = [], pickId = null, magged = false, jop = 'join';
+const JOP = { j: 'join', g: 'group', o: 'open', d: 'bad' };
+const tappable = c => c && (c.kind === 'objj' || c.kind === 'obj' && M(c) === 'obj');
 function pick(cx, cy) {
   const d = drawn();
   const x = (cx - d.x) / d.w * nat.w, y = (cy - d.y) / d.h * nat.h;
   if (x < 0 || y < 0 || x >= nat.w || y >= nat.h) return;
   if (pickId !== cur.it.id) { picks = []; pickId = cur.it.id; }
   picks.push([Math.floor(x), Math.floor(y)]);
-  if (picks.length < 2) return toast('now tap the piece to join it to');
-  join(picks);
+  const op = cur.kind === 'objj' ? jop : null;
+  if (op !== 'open' && op !== 'bad' && picks.length < 2) return toast('now tap the piece to ' + (op || 'join') + ' it to');
+  join(picks, op);
   picks = [];
 }
-function join(pts) {
+function join(pts, op) {
   const id = cur.it.id;
-  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts }) })
+  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined }) })
     .then(r => r.text()).then(t => {
-      toast(t !== 'ok' ? 'tap two coloured pieces' : pts.length ? 'joined' : 'fix dropped');
+      toast(t !== 'ok' ? (op === 'open' ? 'the model has nothing finer under it' : op === 'bad' ? 'tap a coloured piece'
+                          : 'tap two different coloured pieces')
+            : { join: 'joined', group: 'grouped', open: 'opened', bad: 'marked', drop: 'started over' }[op]
+              || (pts.length ? 'joined' : 'fix dropped'));
       // the server draws the fixed label; a fresh url, or the cached card stays
       if (cur && cur.it.id === id) setShot(shotSrc(cur.it) + '?v=' + Date.now());
     });
@@ -867,7 +900,7 @@ document.addEventListener('click', e => {
   // cannot also answer the card it is standing in front of
   if (!$('#announce').hidden) { dismiss(); return; }
   // a hold that opened the loupe ends in a click too, which is not a tap
-  if (cur && cur.kind === 'obj' && M(cur) === 'obj' && e.target.closest('#shot') && !magged) return pick(e.clientX, e.clientY);
+  if (tappable(cur) && e.target.closest('#shot') && !magged) return pick(e.clientX, e.clientY);
   const w2 = e.target.closest('#which [data-src]');
   if (w2) {
     useClean = w2.dataset.src === 'clean';
@@ -901,7 +934,8 @@ document.addEventListener('keydown', e => {
               : cur.kind === 'attr' ? ASKED[cur.attr][1] : null;
   if (keyed && e.key >= '1' && e.key <= '9' && keyed[+e.key - 1])
     return commit(keyed[+e.key - 1]);
-  if (e.key === 'x' && cur.kind === 'obj' && M(cur) === 'obj') { e.preventDefault(); picks = []; return join([]); }
+  if (e.key === 'x' && tappable(cur)) { e.preventDefault(); picks = []; return join([], cur.kind === 'objj' ? 'drop' : null); }
+  if (cur.kind === 'objj' && JOP[e.key]) { e.preventDefault(); return ACT['j' + JOP[e.key]](); }
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 

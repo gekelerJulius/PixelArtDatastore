@@ -712,6 +712,62 @@ merged with other things, and cuts through the middle of an object.
   11.7 of 12 GB then. `--chunk=1` is 9.6 GB and 1.79 s/step against 1.72,
   with no batch skipped in 8,000 (the 10-06 runs skipped 2%).
 
-**Next**: grade `merged4` (236 pairs), which is where the recipe's new
-labels come from; decode parents by containment and measure it on the held
-pairs; drop the dial from the default S recipe.
+### The owner joins the model's pieces: the join deck (2026-10-08)
+
+The owner's fail labels read as masks mixing text and character and cut on
+straight lines, and their proposal was to let the model over-split and to
+label by joining. Checked on the 374 held cards before building it (L tree
+`best.pt`, window decode at 960, `--propose`):
+
+| decode | right as cut | right after the best joins | cards with a piece over two objects (pieces) | objects cut apart | pieces a card p50, p90 (gold 2, 17) | taps p50 / p90 / mean |
+|---|---|---|---|---|---|---|
+| top level | 243 | 278 | 30 (47) | 45 | 1, 15 | 0 / 1 / 0.6 |
+| top level, tidied | 234 | 284 | 26 (40) | 49 | 2, 16 | 0 / 2 / 2.0 |
+| finest, parts 0.5, tidied | 50 | 306 | 23 (31) | 231 | 12, 85 | 8 / 56 / 28.5 |
+| finest, parts 0.9, tidied | 51 | 305 | 24 (34) | 192 | 11, 74 | 8 / 44 / 19.4 |
+
+- **Joining is worth 50 to 72 cards of 374, and the fine level is 22 of
+  them at eight taps a card.** It un-merges 3 of 26 merge-cards, so about
+  23 cards (6%) cannot be fixed by joining at either level (overlapping
+  characters, two faces in one blob). The part threshold barely moves it.
+- **So the deck deals the top level and keeps the fine pieces one tap
+  away.** `/label?q=objj`: *join* (j) two pieces that are one thing, *group*
+  (g) pieces that are right and together make an object (kept as parts),
+  *open* (o) a piece into the model's finer ones, *bad* (d) an outline that
+  is wrong and is left out of training, x undoes the card. DONE / CAN'T
+  SPLIT / missed / mask wrong are the answers. `objects.edit`,
+  `objects.join_card`, `tests/test_objects.py::test_join_card_gestures`.
+- **Dealt: 280 cards** (`--deal-join`), the owner's 247 `merged` and 33
+  `split` object cards. Pieces a card p50 4.5, p90 68; 54 are one piece and
+  need *open*. The 216 open `merged4` pairs are voided (20 answered kept):
+  one join card asks what several pair cards did.
+- **Training reads them already.** `--cards` takes a join card answered
+  DONE as top + parts through `objects.join_card`, 4x like the other owner
+  cards. No DONE answer exists yet, so that path has not run in training.
+
+### Can training iterate faster (2026-10-08)
+
+- **More steps bought nothing the yardstick can see.** L tree, held right
+  by eval: 221 (step 1,019), 222, 232 (3,066), 227, 224, 229, 239 (7,155),
+  233 (8,000). S: 157 at 4,591 against 158 at 8,000 (of 241). The swing
+  between neighbouring evals is 5 to 9 cards, the size of every recipe
+  difference measured so far, and `best.pt` is a peak picked on the held
+  set. 3,000 steps is the run length until the held set is larger.
+- **Freezing the first 20 of L's 24 blocks (`--freeze=20`) is 1.16 s/step
+  at 6.5 GB against 1.78 at 9.7 GB**, 1.53x, `--chunk=1` both. Loss at step
+  200 is 12.25 against 11.21, held 189/374 at step 200; not run to the end,
+  so its final score is unknown. Layer decay 0.8 already leaves block 0 at
+  0.6% of the learning rate.
+- **LoRA is not a speed-up.** The forward and the backward through every
+  block still run; it saves optimiser memory. **SegFormer is semantic**, has
+  no instances or parents, and gives up the features that read "same
+  object" best (0.853 against Swin-T's 0.632). S stays the iteration model
+  (0.39-0.52 s/step, 4x L).
+- **The fast loop is a pair head on frozen features**: join / group /
+  separate over two pieces, which is exactly what a join card labels. Not
+  built; it needs the labels first.
+
+**Next**: the owner grades the join deck; then S, 3,000 steps, `--cards`
+with the join labels against the same recipe without them; decode parents
+by containment and measure it on the held pairs; drop the dial from the
+default S recipe.

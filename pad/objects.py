@@ -659,16 +659,18 @@ def card_png(id_, path, sub=""):
     import io
     from PIL import Image
     from . import bg
-    f = _dir() / sub / f"{id_}.png"
+    f = _jfile(id_) if sub == J else _dir() / sub / f"{id_}.png"
     if not f.exists():
         return None
     # a card fixed by `join` shows the fix, so a second tap builds on the first
-    src = _fixed(id_) if _fixed(id_).exists() and not sub else f
+    src = _jfile(id_, True) if sub == J and _jfile(id_, True).exists() else \
+        _fixed(id_) if _fixed(id_).exists() and not sub else f
     # keyed on the label's mtime, so a `join` fix re-renders and nothing else does
     key = (id_, sub, str(src), src.stat().st_mtime_ns)
     if key in _CARDS:
         return _CARDS[key]
-    lab = np.asarray(Image.open(src))
+    st = join_state(id_) if sub == J else None
+    lab = st["obj"] if st else np.asarray(Image.open(src))
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
@@ -683,6 +685,14 @@ def card_png(id_, path, sub=""):
     base = ((a[..., :3] * al + 40 * (255 - al)) // 255).astype(np.uint8)
     over = np.where(lab[..., None] > 0, ((77 * base.astype(np.uint16) + 179 * pal[lab]) >> 8).astype(np.uint8),
                     base >> 2)
+    if st:
+        # a join card colours by object; a part is a darker line inside its
+        # object's colour, and a piece marked bad is flat grey
+        p, edge = st["piece"], np.zeros(lab.shape, bool)
+        edge[:, 1:] |= (p[:, 1:] != p[:, :-1]) & (lab[:, 1:] == lab[:, :-1])
+        edge[1:] |= (p[1:] != p[:-1]) & (lab[1:] == lab[:-1])
+        over = np.where((edge & (lab > 0))[..., None], over >> 1, over)
+        over = np.where(st["bad"][..., None], np.uint8(110), over)
     k = max(1, min(16, 384 // max(lab.shape)))
     both = np.concatenate([base, np.full((lab.shape[0], max(1, 4 // k), 3), 255, np.uint8), over], 1)
     im = Image.fromarray(both)
@@ -754,6 +764,22 @@ def _fixed(id_):
     return _dir() / "fixed" / f"{id_}.png"
 
 
+def _taps(shape, pts):
+    """`pts` - (x, y) in `card_png`'s pixels, either half - as (row, column)
+    of the label, those off the image dropped."""
+    H, W = shape
+    # card_png's geometry: image | separator | overlay, at one integer scale
+    k = max(1, min(16, 384 // max(H, W)))
+    sep = max(1, 4 // k)
+    out = []
+    for x, y in pts:
+        u, v = int(x) // k, int(y) // k
+        u = u - W - sep if u >= W + sep else u
+        if 0 <= v < H and 0 <= u < W:
+            out.append((v, u))
+    return out
+
+
 def join(id_, path, pts):
     """Join the pieces under `pts` - (x, y) in `card_png`'s pixels, either half
     - into one, written as the card's fixed label; `pts` empty drops the fix.
@@ -767,22 +793,115 @@ def join(id_, path, pts):
             f.unlink()
         return True
     lab = np.asarray(Image.open(f if f.exists() else _dir() / f"{id_}.png")).astype(np.int32)
-    H, W = lab.shape
-    # card_png's geometry: image | separator | overlay, at one integer scale
-    k = max(1, min(16, 384 // max(H, W)))
-    sep = max(1, 4 // k)
-    got = set()
-    for x, y in pts:
-        u, v = int(x) // k, int(y) // k
-        u = u - W - sep if u >= W + sep else u
-        if 0 <= v < H and 0 <= u < W and lab[v, u]:
-            got.add(int(lab[v, u]))
+    got = {int(lab[v, u]) for v, u in _taps(lab.shape, pts) if lab[v, u]}
     if len(got) < 2:
         return False
     lab = np.where(np.isin(lab, list(got)), min(got), lab)
     f.parent.mkdir(exist_ok=True)
     Image.fromarray(_renumber(lab).astype(np.uint16)).save(f)
     return True
+
+
+# --- join cards: the model proposes, the owner joins ------------------------------------------
+
+# /label?q=objj (entry 127, 2026-10-08): the model's top-level cut with the
+# finer one under it, and the owner's taps make the label - the whole-card
+# grades could only say a cut was wrong, and a pair card asked about pieces a
+# rule had chosen. Two levels, because "these are one" has two meanings the
+# owner asked to keep apart: `join` (the split was useless: one piece) and
+# `group` (each piece is right, together they are one object: its parts).
+# Dealt top level and not finest: on the 374 held cards the finest cut is
+# right after joins on 306 against 284, at a median of 8 taps a card against
+# 0, so the fine pieces are one tap away (`open`) instead of on every card.
+# Its own fact, answer task and folder, like `B`: `obj/<id>.png` and its fix
+# are training labels `merged_card` still reads
+CARD_J, J = "objj:card", "j"
+OPS = ("join", "group", "open", "bad", "drop")
+
+
+def _jfile(id_, fixed=False):
+    return _dir() / J / ("fixed" if fixed else "") / f"{id_}.npz"
+
+
+def save_join(id_, top, fine):
+    """Deal one join card: the proposal's objects and the finer pieces
+    `open` shows, each fine piece inside one object."""
+    _jfile(id_).parent.mkdir(parents=True, exist_ok=True)
+    key = np.where(top > 0, top.astype(np.int64) * (int(fine.max()) + 1) + fine, 0)
+    fine = np.unique(key, return_inverse=True)[1].reshape(top.shape)
+    np.savez_compressed(_jfile(id_), top=top.astype(np.uint16), fine=fine.astype(np.uint16))
+    if _jfile(id_, True).exists():      # a re-deal is a new proposal; the old taps name its pieces
+        _jfile(id_, True).unlink()
+    return {"source": "student", "n": int(top.max()), "frac": round(float((top > 0).mean()), 3)}
+
+
+def join_state(id_):
+    """A join card as it stands: `obj` (the object each pixel belongs to),
+    `piece` (the finest graded unit - an object's parts when it has several),
+    `bad` (pieces whose outline is wrong: training ignores them) and the
+    dealt `fine`. Untouched, every proposed object is one piece."""
+    z = np.load(_jfile(id_))
+    top, fine = z["top"].astype(np.int32), z["fine"].astype(np.int32)
+    f = _jfile(id_, True)
+    if f.exists():
+        e = np.load(f)
+        return {"obj": e["obj"].astype(np.int32), "piece": e["piece"].astype(np.int32), "bad": e["bad"], "fine": fine}
+    return {"obj": top, "piece": top.copy(), "bad": np.zeros(top.shape, bool), "fine": fine}
+
+
+def edit(id_, op, pts):
+    """One gesture on a join card, `pts` as `join` takes them. `join`: the
+    two tapped pieces become one piece. `group`: their objects become one,
+    the pieces kept as its parts. `open`: the tapped piece is replaced by the
+    finer pieces dealt under it, each its own object. `bad`: the tapped
+    piece's outline is wrong (again: it is not). `drop`: back to the deal.
+    Returns whether anything changed."""
+    f = _jfile(id_, True)
+    if op == "drop":
+        if f.exists():
+            f.unlink()
+        return True
+    st = join_state(id_)
+    obj, piece, bad = st["obj"], st["piece"], st["bad"]
+    at = [(v, u) for v, u in _taps(obj.shape, pts) if piece[v, u]]
+    if op in ("join", "group") and len(at) >= 2:
+        (a, b) = at[:2]
+        if (obj if op == "group" else piece)[a] == (obj if op == "group" else piece)[b]:
+            return False
+        obj[obj == obj[b]] = obj[a]
+        if op == "join":
+            piece[piece == piece[b]] = piece[a]
+    elif op == "open" and at:
+        m = piece == piece[at[0]]
+        new = np.unique(st["fine"][m], return_inverse=True)[1] + max(int(obj.max()), int(piece.max())) + 1
+        if new.max() == new.min():
+            return False
+        obj[m] = piece[m] = new
+    elif op == "bad" and at:
+        m = piece == piece[at[0]]
+        bad[m] = ~bad[m].any()
+    else:
+        return False
+    f.parent.mkdir(exist_ok=True)
+    np.savez_compressed(f, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad)
+    return True
+
+
+def join_card(id_, a):
+    """(RGBA, top level, parts) of a join card as the owner left it, the
+    triple `merged_card` returns: an object of one piece is itself at the
+    parts level, an object of several has each as its own label there, and a
+    piece marked bad goes transparent - its object is real and its outline is
+    not, which is neither an object's label nor the backdrop's."""
+    st = join_state(id_)
+    top = np.where(st["bad"], 0, st["obj"])
+    # an object's piece count: its distinct (object, piece) pairs
+    pairs = np.unique(np.stack([top.ravel(), st["piece"].ravel()]), axis=1)
+    many = np.bincount(pairs[0], minlength=int(top.max()) + 1) > 1
+    many[0] = False
+    a = a.copy()
+    a[st["bad"], 3] = 0
+    return a, top, np.where(many[top], st["piece"] + int(top.max()), top)
 
 
 # --- pair cards: how two pieces relate ------------------------------------------------------
