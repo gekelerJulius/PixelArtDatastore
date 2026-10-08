@@ -813,6 +813,20 @@ generator is cloned to `/home/juli/Datasets/LPC/gen` (88,114 layer PNGs;
 body, head, hair, torso, legs, feet stack into exact masks on a 64 px
 frame) and is not scored yet.
 
-**Next**: fine-tune SAM 3's tracker decoder on exact labels (alpha sprites,
-composites, LPC layers) with simulated taps; a tap deck where three taps
-make a part; a parent always contains its child, enforced in the decode.
+## The tap deck (2026-10-08)
+
+`/label?q=objj` is now one object a card and three taps a part
+(`objects.edit`'s `tap`): SAM 3's tracker cuts, the mask is clipped to the
+object under the first tap - a parent contains its child by construction -
+and OTHER CUT walks its other masks. `pad objects --taps` dealt **1,087
+cards on 270 images** from the dropped deck's stored proposals, with the
+encoder's features beside each (10.6 MB a card fp16, 11 GB; 10 min of card
+at 49% utilisation, not tuned for a one-off). The decoder runs in browse on
+the CPU: **0.7-1.1 s a tap** end to end on small crops, 3.2 s on a 2022x2867
+one, and the probe's IoU reproduced from stored features (0.937).
+Zero-shot cuts are ragged by eye, which is the fine-tune's job.
+
+**Next**: the owner's taps are the real-image labels; fine-tune SAM 3's
+tracker decoder on them plus exact labels (alpha sprites, composites, LPC
+layers via `sheet_definitions`) with simulated taps, gated on
+`probes/parts_teachers.py`'s 50 crops (36 now).

@@ -314,3 +314,35 @@ def test_solid_keeps_blobs_and_drops_the_rim():
     assert len(np.unique(out[top > 0])) == 2 and (out[top == 0] == 0).all()
     fine[3:21, 3:21] = 2                            # one part and its rim: nothing to open
     assert len(np.unique(objects.solid(top, fine)[top > 0])) == 1
+
+
+def test_tap_makes_a_part_inside_its_object(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(objects, "_dir", lambda: tmp_path)
+    top = np.zeros((24, 24), np.int32)
+    top[2:22, 2:12], top[2:22, 14:22] = 1, 2
+    objects.save_join(7, top, top.copy(), n=1, side=1 << 30)
+    Image.fromarray(np.full((24, 24, 4), 255, np.uint8)).save(tmp_path / "a.png")
+    st = objects.join_state(7)
+    assert len(st["boxes"]) == 2                        # one object a card
+    y0, y1, x0, x1 = st["boxes"][0]
+    k = 384 // max(y1 - y0, x1 - x0)
+    tap = lambda x, y: ((x - x0) * k, (y - y0) * k)
+
+    # SAM's three masks: one spilling into the neighbour, a tighter one, the whole crop
+    def masks(id_, key, a, pts):
+        ms = [np.zeros(a.shape[:2], bool) for _ in range(3)]
+        ms[0][4 - y0:10 - y0, :], ms[1][4 - y0:8 - y0, 4 - x0:8 - x0], ms[2][:] = True, True, True
+        return ms
+    monkeypatch.setattr(objects, "tap_masks", masks)
+    assert objects.edit(7, "tap", [tap(5, 5), tap(6, 6), tap(7, 5)], 1, tmp_path / "a.png")
+    st = objects.join_state(7)
+    part = st["piece"] == st["piece"][5, 5]
+    assert part.sum() == 60 and (st["obj"][part] == 1).all()       # clipped to its object: the parent contains it
+    assert (st["obj"] == top).all() and st["piece"][5, 16] == 2
+    # alt takes the first mask back and makes the next the part; the whole object is never one
+    assert objects.edit(7, "tap", [tap(5, 5), tap(6, 6), tap(7, 5)], 1, tmp_path / "a.png", alt=1)
+    st = objects.join_state(7)
+    assert (st["piece"] == st["piece"][5, 5]).sum() == 16 and st["piece"][9, 5] == 1
+    assert objects.edit(7, "tap", [tap(5, 5)], 1, tmp_path / "a.png", alt=2) and (objects.join_state(7)["piece"] > 2).sum() == 60
+    assert objects.card_png(7, tmp_path / "a.png", objects.J, 1)

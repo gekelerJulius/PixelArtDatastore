@@ -672,15 +672,18 @@ def card_png(id_, path, sub="", key=None):
         return _CARDS[ck]
     st = join_state(id_) if sub == J else None
     lab = st["obj"] if st else np.asarray(Image.open(src))
+    # a tap card is one object, and what the owner checks is the part a tap
+    # made: coloured by object it was a darker line inside one colour
+    hue = st["piece"] if st else lab
     a = bg.open_rgba(path)
     if lab.shape != a.shape[:2]:
         return None
     if st:
         y0, y1, x0, x1 = st["boxes"][int(key) - 1]
         own = st["card"][y0:y1, x0:x1] == int(key)
-        a, lab, st = a[y0:y1, x0:x1], lab[y0:y1, x0:x1], {k: st[k][y0:y1, x0:x1] for k in ("piece", "bad")}
+        a, lab, hue, st = a[y0:y1, x0:x1], lab[y0:y1, x0:x1], hue[y0:y1, x0:x1], {k: st[k][y0:y1, x0:x1] for k in ("piece", "bad")}
     # golden-angle hues, so neighbouring labels never share a colour
-    h = (np.arange(int(lab.max()) + 1) * 0.618) % 1
+    h = (np.arange(int(hue.max()) + 1) * 0.618) % 1
     pal = (np.stack([np.cos(2 * np.pi * (h - t)) for t in (0, 1 / 3, 2 / 3)], 1) * 90 + 150).astype(np.uint16)
     # integer blends (piece 179/256, image 77/256, backdrop a quarter): the
     # float64 version took 1.45s of a 4.5 MP sheet's 2.2s card, which with
@@ -688,7 +691,7 @@ def card_png(id_, path, sub="", key=None):
     # and differs by at most 1 in a channel
     al = a[..., 3:4].astype(np.uint16)
     base = ((a[..., :3] * al + 40 * (255 - al)) // 255).astype(np.uint8)
-    over = np.where(lab[..., None] > 0, ((77 * base.astype(np.uint16) + 179 * pal[lab]) >> 8).astype(np.uint8),
+    over = np.where(lab[..., None] > 0, ((77 * base.astype(np.uint16) + 179 * pal[hue]) >> 8).astype(np.uint8),
                     base >> 2)
     if st:
         # a join card colours by object; a part is a darker line inside its
@@ -823,7 +826,7 @@ def join(id_, path, pts):
 # Its own fact, answer task and folder, like `B`: `obj/<id>.png` and its fix
 # are training labels `merged_card` still reads
 CARD_J, J = "objj:card", "j"
-OPS = ("join", "group", "open", "cut", "line", "bad", "drop")
+OPS = ("tap", "join", "group", "open", "cut", "line", "bad", "drop")
 # A join card is a crop of its image, and an image is as many cards as it
 # takes: the owner grades on a phone, and of the 280 whole-image cards first
 # dealt 84 had over 12 pieces and 48 were over 1024 px (p50 48 pieces, the
@@ -921,14 +924,14 @@ def solid(top, fine):
     return out
 
 
-def save_join(id_, top, fine, keep=False):
+def save_join(id_, top, fine, keep=False, **how):
     """Deal one image's join cards: the proposal's objects, the finer pieces
-    `open` shows (each inside one object) and the crops. Returns a fact
-    value for each crop, `key` its number. `keep` leaves the owner's taps:
-    the same proposal, cut into cards differently."""
+    `open` shows (each inside one object) and the crops (`how` is `crops`'s).
+    Returns a fact value for each crop, `key` its number. `keep` leaves the
+    owner's taps: the same proposal, cut into cards differently."""
     _jfile(id_).parent.mkdir(parents=True, exist_ok=True)
     fine = solid(top, fine)
-    card, boxes = crops(top, fine)
+    card, boxes = crops(top, fine, **how)
     np.savez_compressed(_jfile(id_), top=top.astype(np.uint16), fine=fine.astype(np.uint16), card=card, boxes=boxes)
     if not keep and _jfile(id_, True).exists():     # a re-deal is a new proposal; the old taps name its pieces
         _jfile(id_, True).unlink()
@@ -938,7 +941,8 @@ def save_join(id_, top, fine, keep=False):
 
 def deal_join(db, cards, seed=0, per=CROP_PER):
     """Write the join deck's facts, [(image id, `save_join`'s values)]: at
-    most `per` crops an image, drawn at random, in one shuffled order."""
+    most `per` crops an image, drawn at random, in one shuffled order.
+    Returns the (image id, value) dealt."""
     import json
     from . import pg
     from .db import utcnow
@@ -947,7 +951,112 @@ def deal_join(db, cards, seed=0, per=CROP_PER):
     now, order = utcnow(), rng.permutation(len(rows))
     db.executemany(pg.FACT, [(i, CARD_J, v["key"], json.dumps(v), float(o), now) for o, (i, v) in zip(order, rows)])
     db.commit()
-    return len(rows)
+    return rows
+
+
+# --- tap parts: three taps say where, SAM 3 says which pixels -------------------------------
+
+# The join gestures made a part out of what the model or a colour already
+# held, and the owner found them "really tedious" (2026-10-08). On 50 graded
+# parts SAM 3's tracker found 36 from three taps zero-shot and 43 with the
+# right one of its three masks picked, against 15 for `cut`'s colour regions
+# and 12 for its own text prompts (probes/parts_teachers.py) - so a tap card
+# is one object, three taps are a part, and `alt` walks the other masks.
+SAM = "facebook/sam3"
+TAP_SIDE = 1024         # the probe's input: the crop enlarged by an integer towards this
+TAP_MIN = 256           # an object under 16x16 px has no part a finger can tap three times
+_SAM, _TAP = {}, {}
+_SAM_LOCK = __import__("threading").Lock()
+
+
+def _sam(dev):
+    # locked: browse warms it on one thread while the first tap asks on another, and two loads are 2x 3 GB
+    with _SAM_LOCK:
+        if dev not in _SAM:
+            from transformers import Sam3TrackerModel, Sam3TrackerProcessor
+            _SAM[dev] = Sam3TrackerModel.from_pretrained(SAM).eval().to(dev), Sam3TrackerProcessor.from_pretrained(SAM)
+    return _SAM[dev]
+
+
+def _tfile(id_, key):
+    return _dir() / J / "feat" / f"{id_}-{key}.npz"
+
+
+def _tap_view(a):
+    """A crop as SAM sees it: on grey 40 (alpha is not a colour), enlarged by
+    an integer with NEAREST. Returns (image, factor)."""
+    from PIL import Image
+    al = a[..., 3:4].astype(np.uint16)
+    im = Image.fromarray(((a[..., :3] * al + 40 * (255 - al)) // 255).astype(np.uint8))
+    k = max(1, TAP_SIDE // max(im.size))
+    return im.resize((im.width * k, im.height * k), Image.NEAREST), k
+
+
+def tap_feats(id_, key, a, dev=None):
+    """Store SAM's image features of crop `a` (RGBA): the encoder is the
+    whole cost of a tap and wants the card, the decoder that reads them runs
+    on a core while the pipeline keeps the GPU."""
+    import torch
+    from . import util
+    dev = dev or util.device()
+    model, proc = _sam(dev)
+    px = proc(images=_tap_view(a)[0], return_tensors="pt")["pixel_values"].to(dev)
+    with torch.no_grad(), torch.autocast("cuda", torch.bfloat16, enabled=str(dev).startswith("cuda")):
+        emb = model.get_image_embeddings(px)
+    _tfile(id_, key).parent.mkdir(parents=True, exist_ok=True)
+    np.savez(_tfile(id_, key), *[e.float().cpu().numpy().astype(np.float16) for e in emb])
+
+
+def tap_masks(id_, key, a, pts):
+    """SAM's masks of crop `a` for the taps `pts` (row, column), on the
+    crop's own grid, the one it scores highest first."""
+    import torch
+    from PIL import Image
+    if not _tfile(id_, key).exists():       # a card dealt before features were: ~10 s of encoder on the CPU, once
+        tap_feats(id_, key, a, "cpu")
+    model, proc = _sam("cpu")
+    z = np.load(_tfile(id_, key))
+    k = max(1, TAP_SIDE // max(a.shape[:2]))
+    size = [[a.shape[0] * k, a.shape[1] * k]]
+    inp = proc(input_points=[[[[u * k + k / 2, v * k + k / 2] for v, u in pts]]], input_labels=[[[1] * len(pts)]],
+               original_sizes=size, return_tensors="pt")
+    with torch.no_grad():
+        o = model(image_embeddings=[torch.from_numpy(z[f]).float() for f in z.files], input_points=inp["input_points"],
+                  input_labels=inp["input_labels"], multimask_output=True)
+    ms = proc.post_process_masks(o.pred_masks, size)[0][0].numpy() > 0
+    # a native pixel is in when most of it is
+    return [np.asarray(Image.fromarray(ms[i].astype(np.uint8) * 255).resize(a.shape[1::-1], Image.BOX)) >= 128
+            for i in o.iou_scores[0, 0].argsort(descending=True).tolist()]
+
+
+def deal_taps(db, per=CROP_PER, seed=0):
+    """Deal the dropped join deck's proposals again as tap cards, one object
+    a card, with SAM's features beside each (GPU). The proposal is the stored
+    one - no model is run for it - and an image with a join card the owner
+    answered keeps that card. Returns how many were dealt."""
+    from . import bg, pg
+    rows = db.execute(
+        "SELECT DISTINCT c.image_id, i.clean_path FROM image_facts c JOIN images i ON i.id = c.image_id"
+        f" WHERE c.attr = ? AND i.state = 'live' AND {pg.gate_sql()} AND NOT EXISTS"
+        " (SELECT 1 FROM image_facts j WHERE j.image_id = c.image_id AND j.attr = ?)", (CARD_J + ":void", CARD_J)).fetchall()
+    cards, arts = [], {}
+    for i, path in rows:
+        z, a = np.load(_jfile(i)), bg.open_rgba(path)
+        if z["top"].shape != a.shape[:2]:
+            continue
+        # side past any image: an object is never cut by its parts here, the parts are what the taps make
+        vals = save_join(i, z["top"], z["fine"], n=1, side=1 << 30)
+        card = np.load(_jfile(i))["card"]
+        size = np.bincount(card.ravel(), minlength=len(vals) + 1)
+        cards.append((i, [v | {"cut": "tap"} for v in vals if size[int(v["key"])] >= TAP_MIN]))
+        arts[i] = a
+    dealt = deal_join(db, cards, seed, per)
+    for n, (i, v) in enumerate(dealt):
+        y0, y1, x0, x1 = join_state(i)["boxes"][int(v["key"]) - 1]
+        tap_feats(i, v["key"], arts[i][y0:y1, x0:x1])
+        if n % 100 == 99:
+            print(f"  features {n + 1}/{len(dealt)}", flush=True)
+    return len(dealt)
 
 
 def join_state(id_):
@@ -966,9 +1075,12 @@ def join_state(id_):
     return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool)}
 
 
-def edit(id_, op, pts, key=1, path=None):
+def edit(id_, op, pts, key=1, path=None, alt=0):
     """One gesture on crop `key` of a join card, `pts` as `join` takes them.
-    `join`: the two tapped pieces become one piece. `group`: their objects
+    `tap`: SAM's mask for the taps, clipped to the object under the first,
+    becomes a part of it - a parent contains its child because the child is
+    cut out of it; `alt` > 0 takes the last tap back and makes SAM's next
+    mask the part instead. `join`: the two tapped pieces become one piece. `group`: their objects
     become one, the pieces kept as its parts. `open`: the tapped piece is
     replaced by the finer pieces dealt under it, each its own object. `cut`:
     the one-colour region under the tap (of the image at `path`) leaves its
@@ -989,6 +1101,23 @@ def edit(id_, op, pts, key=1, path=None):
         own = st["card"] == int(key)
         obj[own] = piece[own] = st["top"][own]
         bad[own] = False
+    elif op == "tap" and at and path:
+        from . import bg
+        a = bg.open_rgba(path)
+        if a.shape[:2] != piece.shape:
+            return False
+        # ponytail: the piece map before the last tap lives in this process, so `alt` after a restart stacks a second part; `x` clears it
+        if alt and (id_, int(key)) in _TAP:
+            piece = _TAP[id_, int(key)].copy()
+        _TAP.clear()
+        _TAP[id_, int(key)] = piece.copy()
+        own = obj == obj[at[0]]
+        ms = [own[y0:y1, x0:x1] & m for m in tap_masks(id_, key, a[y0:y1, x0:x1], [(v - y0, u - x0) for v, u in at])]
+        # all of an object is not a part of it: tapped high on a milk carton, SAM's first mask was the carton less 20 px
+        ms = [m for m in ms if m.any() and m.sum() < FULL * own.sum()]
+        if not ms:
+            return False
+        piece[y0:y1, x0:x1][ms[alt % len(ms)]] = max(int(obj.max()), int(piece.max())) + 1
     elif op in ("join", "group") and len(at) >= 2:
         (a, b) = at[:2]
         if (obj if op == "group" else piece)[a] == (obj if op == "group" else piece)[b]:

@@ -1788,7 +1788,7 @@ if DEAL_JOIN:
             dealt.append((i, [v | {"cut": f"{LOAD}@{DECODE} window"} for v in objects.save_join(i, top, fine)]))
         if k % 25 == 24:
             print(f"  {k + 1}/{len(rows)}", flush=True)
-    print(f"{objects.deal_join(db, dealt)} join cards on {len(dealt)} images dealt to /label?q=objj", flush=True)
+    print(f"{len(objects.deal_join(db, dealt))} join cards on {len(dealt)} images dealt to /label?q=objj", flush=True)
     sys.exit()
 
 if HELD_ONLY:

@@ -70,7 +70,7 @@ QUEUE = (
     # still open by name.
     # ahead of the pairs: one join card labels every piece of an image, and
     # the model chose its pieces, not a rule (owner, 2026-10-08)
-    ("objj", None, None, "join the model's pieces into objects: the object tree's labels"),
+    ("objj", None, None, "tap three times in each part of an object: the object tree's part labels"),
     ("objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
     ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
     ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
@@ -937,6 +937,10 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     if mode == "readgate":
         for it in items:
             it["deck"] = "readgate"
+    if mode == "objj" and items:
+        # SAM's decoder, loaded while the first card is looked at: the first tap otherwise waits 16 s for it
+        from . import objects
+        threading.Thread(target=objects._sam, args=("cpu",), daemon=True).start()
     if mode in KEYED:
         for it in items:
             it["bg"], it["props"], it["tags"] = said[it["id"]], [], []
@@ -1168,7 +1172,7 @@ def obj_join(body):
     if body.get("op"):      # a join card's gesture (`objects.edit`), on its own state
         row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
         return body["op"] in objects.OPS and objects.edit(int(body["id"]), body["op"], body.get("pts") or [], int(body["key"]),
-                                                          row and row[0][0])
+                                                          row and row[0][0], int(body.get("alt") or 0))
     row = q("SELECT clean_path FROM images WHERE id=?", (int(body["id"]),))
     return bool(row) and objects.join(int(body["id"]), row[0][0], body.get("pts") or [])
 
@@ -1765,7 +1769,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=fg", "subject vs backdrop"),
                      ("/label?q=obj", "objects"),
                      ("/label?q=objb", "objects, second cut"),
-                     ("/label?q=objj", "objects, join the pieces"),
+                     ("/label?q=objj", "objects, tap the parts"),
                      ("/label?q=objp", "objects, pairs"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),

@@ -257,11 +257,10 @@ const ASK = {
   obj: c => ['is each coloured piece one object?', '',
              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' · ' + c.it.bg.source + ' mask · ') : '')
              + 'attached (worn, held, ridden) belongs to its bearer &middot; parts are never graded'],
-  objj: c => ['make each colour one object', '',
-              (c.it.bg ? esc(c.it.bg.n + ' piece' + (c.it.bg.n === 1 ? '' : 's') + ' proposed · '
-                              + (c.it.bg.of > 1 ? 'crop ' + c.it.bg.key + ' of ' + c.it.bg.of + ' · ' : '')) : '')
-              + 'tap two pieces: <b>j</b>oin makes them one piece, <b>g</b>roup one object of two parts &middot; '
-              + '<b>o</b>pen parts a piece that holds two things &middot; <b>c</b>ut pulls the colour you tap out as a part &middot; <b>z</b>oom &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
+  objj: c => ['tap three times inside each part', '',
+              (c.it.bg && c.it.bg.of > 1 ? esc('object ' + c.it.bg.key + ' of ' + c.it.bg.of + ' · ') : '')
+              + 'three taps make a part &middot; <b>a</b> tries another cut of the same taps &middot; <b>j</b>oin makes two parts one &middot; '
+              + '<b>z</b>oom &middot; ba<b>d</b> greys a wrong outline &middot; <b>x</b> starts over'],
   objp: c => ['how do the orange and the blue piece relate?', '',
               'the rest of the image is dimmed &middot; judge the two pieces, not the cut around them'],
   name: c => ['name a thing in this image', '',
@@ -328,7 +327,9 @@ function layout(c) {
   // why no tap could finish it
   if (c.kind === 'objj') return [
     [BTN('DONE', 'y', 'good', 'right'), BTN("CAN'T SPLIT", 'n', 'bad', 'merged')],
-    ['join', 'group', 'open', 'cut', 'line', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
+    // group and open are the dropped join deck's: a tap card is one object, and nothing is dealt under it
+    [...['tap', 'join', 'cut', 'line', 'bad'].map(o => BTN(o, o === 'bad' ? 'd' : o[0], o === jop ? 'good' : 'mid', null, 'j' + o)),
+     BTN('other cut', 'a', 'mid', null, 'jalt')],
     [BTN(zoom ? 'zoom out' : 'zoom', 'z', zoom || zarm ? 'good' : 'mid', null, 'zoom'),
      BTN('missed', 'm', 'mid', 'missed'), BTN('mask wrong', 'b', 'mid', 'mask')]];
   if (c.kind === 'objp') return [
@@ -441,20 +442,16 @@ const ANN = {
         + 'its caster - is its own object. MASK WRONG when backdrop is coloured. MISSED '
         + 'when clear objects are left dark, uncoloured. Text or a watermark as its own piece is fine. '
         + 'Tap two pieces to join them into one object (x undoes the fix): the next training run learns the fixed card.'],
-  objj: ['Make each colour one object', 'Right is the model\'s proposal: one colour is one object, a darker '
-         + 'line inside a colour is a part. Your taps make the label. JOIN (j), then tap two pieces: the cut between '
-         + 'them was useless, they are one piece. GROUP (g), then tap two: each piece is right, and together they '
-         + 'are one object - a rider and a horse, a head and a body. OPEN (o), then tap one piece that holds two '
-         + 'things: it falls into the finer pieces the model has under it, each its own object, to join or group '
-         + 'again. CUT (c), then tap inside a piece: the patch of one colour under the tap becomes its own part of the '
-         + 'same object - for a part the model left inside another, like a foot in a body: cut its colours out, '
-         + 'join them into one foot, and group a loose second foot to the body. LINE (l), then tap twice, either side of a piece: it is cut '
-         + 'along the line between the taps, both sides parts of the same object - for a foot the colour of its body. ZOOM (z), then tap: the card is '
+  objj: ['Tap three times inside each part', 'The card is one object. Tap three times inside a part of it - a head, '
+         + 'an arm, a held sword - spread over the part and away from its edge: it gets its own colour on the right. '
+         + 'OTHER CUT (a) when the colour took too much or too little: the same taps, the model\'s next guess (it has up to three). '
+         + 'A part never leaves its object. Whatever you leave in the object\'s first colour is just the rest of it. '
+         + 'JOIN (j), then tap two parts: they are one. CUT (c), then tap: the patch of one colour under the tap becomes a part. '
+         + 'LINE (l), then tap twice, either side of a part: it is cut along the line between the taps. ZOOM (z), then tap: the card is '
          + 'three times as large around that spot and taps still work; zoom again to go back. BAD (d), then tap a piece whose outline is wrong: it turns grey and is left out of training. '
-         + 'x starts the card over. A big image comes as several cards, each a crop of it: the dimmed pieces at '
-         + 'its edge belong to a neighbouring card and are there to join across the cut, not to grade. '
-         + 'Pieces you leave alone are separate objects. DONE when every colour is one '
-         + 'object. CAN\'T SPLIT when a piece still holds two things after opening it. MISSED when clear objects '
+         + 'x starts the card over. The dimmed pieces at the edge are other objects, each with a card of its own. '
+         + 'DONE when every part you can name has a colour - also when the object has none. '
+         + 'CAN\'T SPLIT when the object is really two things. MISSED when clear objects '
          + 'are dark. MASK WRONG when backdrop is coloured.'],
   objp: ['How do the orange and the blue piece relate?', 'The card is zoomed to two pieces of one cut; '
          + 'everything else is dimmed. SAME THING when the cut between them is arbitrary and neither half '
@@ -514,7 +511,7 @@ function render() {
       : QMODE === 'fg'
       ? 'Every subject card has an answer. <code>pad bg --deal-fg 75</code> deals more (GPU).'
       : QMODE === 'objj'
-      ? 'Every join card has an answer. <code>probes/objects_m2f.py --load=... --deal-join=100</code> deals more (GPU).'
+      ? 'Every tap card has an answer. <code>pad objects --taps</code> deals the stored proposals (GPU).'
       : QMODE === 'objp'
       ? 'Every pair card has an answer. <code>pad objects --pairs</code> deals the joins made since.'
       : QMODE === 'obj'
@@ -804,7 +801,9 @@ const drop = k => {                          // every card of one image, gone
 // here, so the phone cannot drift from the keyboard.
 const ACT = {
   // a join card's gesture: the next taps mean this, and the row relights
-  ...Object.fromEntries(['join', 'group', 'open', 'cut', 'line', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
+  ...Object.fromEntries(['tap', 'join', 'group', 'open', 'cut', 'line', 'bad'].map(o => ['j' + o, () => { jop = o; picks = []; answers(cur); }])),
+  // the same three taps, SAM's next mask: it found 36 of 50 parts with its first and 43 with one of its three
+  jalt: () => lastTap && lastTap.id === cur.it.id + '/' + cur.it.bg.key ? join(lastTap.pts, 'tap', ++lastTap.alt) : toast('tap a part first'),
   zoom: () => { if (zoom) setZoom(null); else { zarm = true; toast('tap where to zoom in'); } answers(cur); },
   yes: () => commit(true),
   no: () => commit(false),
@@ -878,8 +877,8 @@ const ACT = {
 // A join card (objj) is made of the same taps, and four things a tap can
 // mean (objects.edit): `jop` is which, and stays across cards - a sheet of
 // split sprites is thirty joins in a row.
-let picks = [], pickId = null, magged = false, jop = 'join';
-const JOP = { j: 'join', g: 'group', o: 'open', c: 'cut', l: 'line', d: 'bad' };
+let picks = [], pickId = null, magged = false, jop = 'tap', lastTap = null;
+const JOP = { t: 'tap', j: 'join', c: 'cut', l: 'line', d: 'bad' };
 // A join card is the image and its pieces side by side, so on a phone a piece
 // is a quarter of the screen wide at best and a foot is under the finger
 // ("i need more zoom", 2026-10-08). The loupe only looks; this is a view a
@@ -904,19 +903,24 @@ function pick(cx, cy) {
   if (pickId !== cur.it.id) { picks = []; pickId = cur.it.id; }
   picks.push([Math.floor(x), Math.floor(y)]);
   const op = cur.kind === 'objj' ? jop : null;
+  if (op === 'tap') {
+    if (picks.length < 3) return toast(3 - picks.length + ' more');
+    lastTap = { id: cur.it.id + '/' + cur.it.bg.key, pts: picks, alt: 0 };
+  }
   if (!['open', 'bad', 'cut'].includes(op) && picks.length < 2) return toast(op === 'line' ? 'now tap where the line ends' : 'now tap the piece to ' + (op || 'join') + ' it to');
   join(picks, op);
   picks = [];
 }
-function join(pts, op) {
+function join(pts, op, alt) {
   const id = cur.it.id;
-  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined, key: cur.it.bg && cur.it.bg.key }) })
+  fetch('/obj/join', { method: 'POST', body: JSON.stringify({ id: id, pts: pts, op: op || undefined, alt: alt, key: cur.it.bg && cur.it.bg.key }) })
     .then(r => r.text()).then(t => {
       toast(t !== 'ok' ? (op === 'open' ? 'the model has nothing finer under it' : op === 'bad' ? 'tap a coloured piece'
                           : op === 'cut' ? 'that colour is the whole piece'
+                          : op === 'tap' ? 'no part there: tap inside the object, or try other cut'
                           : op === 'line' ? 'the line has to cross the piece from edge to edge'
                           : 'tap two different coloured pieces')
-            : { join: 'joined', group: 'grouped', open: 'opened', cut: 'cut out', line: 'cut along the line', bad: 'marked', drop: 'started over' }[op]
+            : { tap: 'part made', join: 'joined', group: 'grouped', open: 'opened', cut: 'cut out', line: 'cut along the line', bad: 'marked', drop: 'started over' }[op]
               || (pts.length ? 'joined' : 'fix dropped'));
       // the server draws the fixed label; a fresh url, or the cached card stays
       if (cur && cur.it.id === id) setShot(shotSrc(cur.it) + '?v=' + Date.now());
@@ -965,6 +969,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'x' && tappable(cur)) { e.preventDefault(); picks = []; return join([], cur.kind === 'objj' ? 'drop' : null); }
   if (cur.kind === 'objj' && JOP[e.key]) { e.preventDefault(); return ACT['j' + JOP[e.key]](); }
   if (cur.kind === 'objj' && e.key === 'z') { e.preventDefault(); return ACT.zoom(); }
+  if (cur.kind === 'objj' && e.key === 'a') { e.preventDefault(); return ACT.jalt(); }
   if (KEYS[e.key]) { e.preventDefault(); return ACT[KEYS[e.key]](); }
 });
 
