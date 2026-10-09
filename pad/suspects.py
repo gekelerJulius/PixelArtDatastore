@@ -302,13 +302,20 @@ def _features(db, refs):
     35's top 100 were exactly that, so a rule certified on them would be
     measuring the policy.
     """
-    iso = db.execute("SELECT avg((emb_iso IS NOT NULL)::int) FROM image_stats"
+    # the bar is about the population the deck certifies, which is live. The
+    # all-rows denominator read 66.0% on 2026-10-09 while live coverage was
+    # 98.3% (8,394,872 of 8,535,622): `pad purge` and retirement keep the
+    # retired row in `image_stats`, so the guard was reading the retired half.
+    iso = db.execute("SELECT avg((s.emb_iso IS NOT NULL)::int) FROM image_stats s"
+                     " JOIN images i ON i.id = s.image_id WHERE i.state = 'live'"
                      ).fetchone()[0] or 0
     if WEIGHT.get("emb_iso") and iso < 0.9:
         # a tail over the filled slice is a tail of that slice: _robust fits
         # the median and scale on whatever is not NaN
-        raise RuntimeError(f"emb_iso is filled on {iso:.1%} of stats rows; run "
-                           "`pad outliers --iso` first")
+        raise RuntimeError(f"emb_iso is filled on {iso:.1%} of live stats rows; "
+                           "`pad outliers --iso` is dead (cmd_outliers calls the "
+                           "retired outliers.run), so fill it through the "
+                           "pipeline's `tiers` stage")
     ids, _, z, names, raw = outliers.scores(db)
     print(f"  scored {len(ids):,} images", flush=True)
     near = nearest(db, refs, ids)
@@ -1484,7 +1491,10 @@ def _eligible(db, name):
         i = int(ids[r])
         if i in seen or spent[r]:
             judged += 1
-        elif (added.get(i) or 0) > m["at"]:
+        # epoch to epoch: `added_at` is a tz-aware datetime under psycopg and
+        # `m["at"]` is `time.time()`. The bare `>` raised TypeError, which is
+        # how `pad suspects --retire` died at this check (2026-10-09).
+        elif added.get(i) and added[i].timestamp() > m["at"]:
             late += 1
         else:
             out.append(i)
