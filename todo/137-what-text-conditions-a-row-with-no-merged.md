@@ -13,7 +13,7 @@
 * **Improvement** — on rows that have `merged`, build each candidate's
   subject-length text (top-k nouns over a calibrated cut; florence2's first
   sentence; wd's tags; qwen3-vl) and score it where a person wrote the
-  answer: the 866 `gt-opus` subjects and knownworld, with the same subject
+  answer: the `gt-opus` subjects (377 live rows on 2026-10-09, § 14hr; 866 when written) and knownworld, with the same subject
   score `bench caption` uses, per source and split at 32px. Yardstick: a
   candidate is an accepted fallback if it is equivalent to `merged` within a
   stated bound by TOST (propose ±0.03 subject, which is under a quarter of
