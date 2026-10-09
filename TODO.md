@@ -147,7 +147,7 @@ booked pass):
 
 # Needs the GPU
 
-* [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
+* [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey), and the stacking weight stays 1/2 (§ 14ho: no w in [0.3, 0.7] beats it, authors +.0370 replicated); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
 
 ---

@@ -39,7 +39,7 @@ AUTHORS, PER, FAMILIES, GIFS, FRAMES = 1500, 10, 5000, 1000, 4
 OUT = Path(__file__).with_suffix(".json")
 
 
-def authors(c, cache, held):
+def authors(c, cache, held, seed=0, start=0, n=None):
     rows = np.flatnonzero(held & (cache.hw[:, 0] > 0))
     ids = cache.ids[rows]
     r = c.execute(
@@ -54,9 +54,11 @@ def authors(c, cache, held):
     by = {}
     for i in keep:
         by.setdefault(au[i], []).append(i)
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(seed)
     names = sorted(a for a, v in by.items() if len(v) >= 5)
-    names = [names[k] for k in rng.permutation(len(names))[:AUTHORS]]
+    # `start` is entry 98's second sample: w is tuned on authors the scored
+    # sample is not, so the first 1,500 (seed 0, start 0) are off limits.
+    names = [names[k] for k in rng.permutation(len(names))[start:start + (n or AUTHORS)]]
     pick = [(i, a) for a in names for i in by[a][:PER]]
     return np.array([i for i, _ in pick]), np.array([a for _, a in pick])
 

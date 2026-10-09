@@ -235,12 +235,15 @@ and on serving neighbours.
     curve and this rate table; the gate's result is § 14ey. Entry 78 is
     in `todo/done/` (2026-10-04).
 
-### Cheap extra, no card
+### The stacking weight, tuned 2026-10-09: it stays 1/2
 
-Try other stacking weights w in [0.3, 0.7] on `[w * siglip2, (1 - w) *
-visreg]`, from vectors already in hand. Tune w on a second held-out author
-sample, not the scored one, and check frames and variants at the chosen w.
-The 1/sqrt(2) weighting was never tuned.
+`[w * siglip2, (1 - w) * visreg]` for w in [0.3, 0.7], picked on a second
+sample of 1,500 held-out authors and checked on frames and variants
+(`probes/visreg_stack_w.py`, § 14ho). Nothing beats w = 1/2: 0.4 is within
+±.0024 of it and 0.3, 0.6 and 0.7 are below it. The author gain replicates on
+the new sample, +.0370 [+.0327, +.0414]. w = 0.7 would take the variants loss
+from -.085 to -.0165 and cost authors -.0196, which step 7's union already
+avoids paying. So the stacked loader is `hstack / sqrt(2)` as written.
 
 **2026-09-27 — whether the store is worth its day is entry 103's call.** The
 authors row is a proxy for style, confounded both ways (redrawn subjects,
