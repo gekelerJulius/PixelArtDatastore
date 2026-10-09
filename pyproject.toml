@@ -60,9 +60,11 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Tests that need the real image store are marked `store` and skipped without
-# one, so `pytest` passes on a clean checkout: `pytest -m store` runs those.
-markers = ["store: needs the live image store (PAD_STORE)"]
+# The default run is the offline suite: the 13 `store` tests render views
+# against the live corpus and are 7 min (one label deck alone is 225s) beside
+# the offline suite's 27s. `pytest -m store` runs them - a later -m wins.
+addopts = "-m 'not store'"
+markers = ["store: needs the live image store (PAD_PG)"]
 
 [tool.uv.sources]
 en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }

@@ -434,8 +434,26 @@ reads as the repo being broken and is not.
 Tests live only in `tests/` — modules carry no `demo()` self-checks
 any more, so there is one place to look and one command to run.
 
-Anything taking the `db` or `rows` fixture is auto-marked `store` and skips
-without a live corpus; `pytest -m 'not store'` is the offline suite. Prefer
+**A bare `pytest` is the offline suite, 27s; run all of it before claiming a
+change works.** It was 535s until `conftest.py` capped the thread pools:
+LightGBM and torch each took every core, and with the pipeline up every OpenMP
+barrier waited on a descheduled thread - one medium round was 228s and is 1.4s.
+A test that fits a model and is slow is that, before it is the model.
+
+**While editing, a file's tests are named after it**: `pad/<m>.py` is
+`pytest tests/test_<m>*.py`, so `suspects.py` is the eight `test_suspects*`
+files and any `browse*.py` is `tests/test_browse*`. A probe is
+`tests/test_probe_<name>.py`. A module with no file of its own is tested
+where it is used (`aa` and `dither` in `test_pixels`, `caption` in
+`test_attrs_order`, `viscache` in `test_visreg`), and `pg`, `db`, `util`,
+`ingest` and `features` sit under everything, so an edit there is the whole
+suite. A new test file takes its module's name as its prefix.
+
+Anything taking the `db` or `rows` fixture is auto-marked `store`, needs the
+live corpus and is deselected by default: `pytest -m store` is 13 tests and 7
+minutes, nearly all of it `browse` views over 8M rows, and is for after a
+schema change or a `browse*.py` edit. Nothing in either suite needs the card -
+`conftest.py` hides it. Prefer
 writing a test that builds its own images over one that needs the store.
 
 The offline suite must stay offline. Two tests in it grabbed the GPU through

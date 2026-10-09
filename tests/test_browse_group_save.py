@@ -20,6 +20,10 @@ class FakeDB:
     def fetchone(self):
         return None if "SELECT g.id" in self.sql[-1][0] else (77,)
 
+    def fetchall(self):
+        # the sequence-fold query: this fake has no other `frames` group
+        return []
+
     def commit(self):
         pass
 

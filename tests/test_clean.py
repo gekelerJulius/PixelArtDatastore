@@ -244,6 +244,7 @@ def test_a_still_animation_stays_a_still(tmp_path):
 def test_clean_measures_signs_and_judges_the_grid_it_wrote(tmp):
     """The columns `clean` fills from the pixels in hand are the ones the three
     stages it saves would have computed by decoding the file it wrote."""
+    import json
     from PIL import Image as I
     from pad import groups, pixels, variants
     d = scratch()
@@ -274,7 +275,15 @@ def test_clean_measures_signs_and_judges_the_grid_it_wrote(tmp):
         got = d.execute(f"SELECT {', '.join(pixels.COLS)} FROM image_stats"
                         " WHERE image_id=?", (r["id"],)).fetchone()
         want = pixels._job((r["id"], r["clean_path"]))[1:-1]
-        assert np.allclose(got, want), (r["id"], got, want)
+        # one column is JSONB: the job hands back the text psycopg writes and
+        # the row hands back the parsed box, so the row is not one flat array.
+        for k, c in enumerate(pixels.COLS):
+            if c == "bbox":
+                assert json.loads(want[k]) == got[k], (r["id"], c, want[k], got[k])
+            elif isinstance(want[k], float):
+                assert abs(got[k] - want[k]) < 1e-9, (r["id"], c, got[k], want[k])
+            else:
+                assert got[k] == want[k], (r["id"], c, got[k], want[k])
         a = np.asarray(I.open(r["clean_path"]).convert("RGBA"))
         assert groups.geometry(a) == r["sheet"]
     assert d.execute("SELECT count(*) FROM membership").fetchone()[0] == 2, \

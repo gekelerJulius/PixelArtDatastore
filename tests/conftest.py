@@ -31,8 +31,16 @@ os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
 # each test: with a caption job holding the card, torch cannot even create a
 # context, and AdamW.step() asks the CUDA stream about graph capture even when
 # every parameter is on the CPU - so `util.device()` answering "cpu" did not
-# save test_multitask. A hidden card is one torch never initialises.
+# save test_probe_multitask. A hidden card is one torch never initialises.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+# ...and one thread per pool. The offline suite was 535s, of which 228s was one
+# medium round and 98s five LightGBM fits on 300 rows: with the pipeline up
+# (load 20 on 20 cores) every OpenMP barrier spins waiting on a descheduled
+# sibling, 68 min of CPU for 9 of wall. Capped, the same nine files are 14s.
+# LOKY is LightGBM's half: `n_jobs=None` asks loky for the physical core count
+# and passes it explicitly, so OMP_NUM_THREADS alone left it at 118s.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
 
 import pytest
 
@@ -70,15 +78,12 @@ def _scratch():
 @pytest.fixture
 def store(_scratch):
     """An empty store. Every table truncated, ids restarted."""
-    conn = connect(_scratch)
-    names = [r[0] for r in conn.execute(
-        "SELECT tablename FROM pg_tables WHERE schemaname='public'"
-        " AND tablename <> 'alembic_version'")]
-    conn.execute(f"TRUNCATE {', '.join(names)} RESTART IDENTITY CASCADE")
-    conn.commit()
-    _store.drop_caches()     # or a cache outlives the rows it was built from
-    yield conn
-    conn.close()
+    # through `scratch()`, which first terminates every other backend on the
+    # test database: a `scratch()` test leaves its connection idle in a
+    # transaction, and a bare TRUNCATE here waited on it forever - the whole
+    # suite hung 50 min at test_palette, the first `store` test after
+    # test_outliers.
+    yield _store.scratch()
 
 
 @pytest.fixture
@@ -120,7 +125,7 @@ def rows(db):
 
 def pytest_collection_modifyitems(items):
     """Anything asking for the live corpus is marked `store` automatically, so
-    `pytest -m \'not store\'` is the offline suite and no test file has to
+    a bare `pytest` (pyproject's addopts) is the offline suite and no test file has to
     remember to say so. `store` the *fixture* is a scratch database and is
     deliberately not in this set - it needs no corpus."""
     for item in items:

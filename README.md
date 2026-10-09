@@ -193,14 +193,15 @@ probes/capgate.py qwen3-vl <challenger> -n 500              # paired, split at 3
 ## Testing
 
 ```bash
-env -u PYTHONPATH .venv/bin/python -m pytest                  # everything
-env -u PYTHONPATH .venv/bin/python -m pytest -m 'not store'   # offline suite
+env -u PYTHONPATH .venv/bin/python -m pytest                        # offline suite, 27s
+env -u PYTHONPATH .venv/bin/python -m pytest tests/test_suspects*   # one module's tests
+env -u PYTHONPATH .venv/bin/python -m pytest -m store               # live corpus, 7 min
 ```
 
 `env -u PYTHONPATH` is not decoration: `/opt/ros/jazzy` is on this machine's
 `PYTHONPATH`, its `launch` pytest plugin auto-loads, and a bare `pytest` dies in
 `ModuleNotFoundError: No module named 'lark'`. Tests that take the `db` or
-`rows` fixture need the real corpus, are marked `store`, and skip without one.
+`rows` fixture need the real corpus, are marked `store`, and run only with `-m store`.
 
 ## Conventions
 
