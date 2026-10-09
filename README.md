@@ -186,6 +186,7 @@ python -m pad search "a knight holding a shield"
 # measure a model instead of guessing
 python -m pad bench embed siglip2,dinov3 --set ~/Projects/TheKnownWorld/assets
 python -m pad bench caption florence2,qwen3-vl --set opus   # hand-labelled subjects
+python -m pad bench caption merged,qwen3-vl --set corpus --judge   # the comparison table: judged subject, floor, paired CI (needs the card)
 probes/capgate.py qwen3-vl <challenger> -n 500              # paired, split at 32px
 ```
 

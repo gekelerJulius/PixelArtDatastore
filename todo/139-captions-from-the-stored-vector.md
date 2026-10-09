@@ -8,25 +8,78 @@
   `merged` is on 616,560 live rows. The vector already names nouns better
   than any captioner (head 0.825 pair AUC on the chip deck against wd 0.726,
   florence2 0.69, `merged`'s own nouns 0.653, § 14gv; +0.016 [-0.011, +0.044]
-  behind qwen3-vl's yes/no, § 14gg), and its top 12 nouns name the
-  hand-written subject as often as qwen3-vl's first 12 words (0.528 vs 0.538,
-  § 14hr) - but in no order: the top noun is the subject on 14-18% of rows.
+  behind qwen3-vl's yes/no, § 14gg), and its z-ranked top 12 nouns name the
+  hand-written subject nearly as often as `merged` (0.703 vs 0.741, -0.036
+  [-0.071, +0.000] on 955 corpus-drawn rows, § 14hs) - but in no order: the
+  top noun is the subject on 43% of rows, 22% unstandardised. qwen3-vl alone
+  is equivalent to `merged` within ±0.046 on the same rows. A subject head
+  fitted on `merged`'s first noun reads the subject in one word as often as
+  that noun does (0.551 against 0.546, § 14ht), and 28.5% of the gated `attrs`
+  backlog is scene rows, the only ones that read prose: ~0.90M of 3.15M.
 * **Improvement** — a row's conditioning text comes from its stored vector
   plus exactly computed pixel facts, with a VLM only as a teacher on a
-  sample. Yardstick, per option below: subject on the 377 live opus-set rows
-  against `merged` (`probes/vector_text.py` prints it paired; 227-247 shared
-  rows give about ±0.07, so ±0.03 needs `merged` on the rest of the set
-  first), and the nouns it writes on the chip deck, which must not fall under
+  sample. Yardstick, per option below: `bench.judged` on `--set corpus` against
+  `merged` (§ 14hs: judged subject, its shuffled floor, the lexical hit and a
+  paired interval of ±0.035 on 991 rows; `probes/vector_text.py corpus`
+  prints it for texts that are not stored; on a list the judged rate is a
+  lower bound and the lexical hit an upper one, § 14ht), and the nouns it writes on the chip deck, which must not fall under
   the head's 0.825. A text that passes replaces `attrs` for the rows it
   covers; what that is worth is 34 days of card.
 * **Code ready** — partial: `probes/vector_text.py` (noun text, neighbour
-  caption, the paired score), `probes/strata_caption.py`, the heads in
-  `scratchpad/content_distill.npz`. No subject picker, no decoder, no view.
-* **Time** — steps 1-3 of the way forward ~5h, no card beyond ~120 `attrs`
-  calls; option 2's gate ~half a day of work and ~1h of card.
+  caption), `probes/subject_head.py` (the subject head, its label gate and
+  the subject-plus-nouns text), `bench.judged` and the 1,000 `gt-corpus` subjects (the ruler), `probes/strata_caption.py`, the heads in
+  `scratchpad/content_distill.npz`. No decoder, no view; the subject head is a probe, not a stage.
+* **Time** — steps 3-4 of the way forward ~4h; the owner's A/B deck needs
+  `/ab` generalised first (~1h, it serves entry 95's sheet deck only);
+  option 2's gate ~half a day of work and ~1h of card.
 
 Entry 137 is this entry's first rung (what the loader reads today); 134 is
 its prefix half. Both stay where they are.
+
+### The big picture after the ruler (2026-10-09, § 14hs and § 14ht)
+
+What the measurements say:
+
+1. **The subject comes from one VLM look, not from the merge.** qwen3-vl
+   alone is -0.011 [-0.045, +0.023] against `merged`; florence2 and wd-tagger
+   are 0.21-0.23 under it, so the merge is not getting its subject from them.
+2. **Most of it is in the stored vector.** The z-ranked nouns are 0.04-0.05
+   under `merged` judged (a lower bound for a list) and level or ahead
+   lexically; a subject head puts a subject word first for a matmul.
+3. **One word is a different game from twelve.** No reduction of `merged` to
+   a subject passes 0.60, and the head is at 0.551. The generator's "+
+   subject" slot is `merged`'s first *sentence*, so whether a word plus nouns
+   serves it as well is build step 3's ablation, not a caption bench.
+4. **`merged` misses the subject on a quarter of rows**, and every student of
+   it inherits that.
+5. **The ruler reads the subject only.** What `attrs`' 34 days buy beyond it
+   (relations, counts, facing) is unmeasured.
+6. **Under a third of the backlog is owed prose.** Scene rows are 28.5% of
+   the gated `attrs` backlog.
+
+Options, and what was done with each:
+
+| | Option | State |
+|---|---|---|
+| A | Subject head on the stored vector | **done, § 14ht**: equals its teacher at 0.551; the 0.741 bar was mis-set and is withdrawn |
+| B | Text LLM picks the subject from the top 12 | **ruled out**: 0.460, 0.09 under A |
+| C | Work `attrs` for the rows that read prose | counted (~0.90M of 3.15M); the order itself is entry 132, which now has a second key |
+| D | qwen3-vl alone in place of the merge, for prose rows | open: equivalent on the subject within ±0.046; the rest is the owner's A/B deck. § 14bv's -0.123 for one call was a lexical score and wants a re-read under the judge |
+| E | Prefix captioner on the vector | waits on a relations ruler |
+
+Path from here, best first:
+
+1. **Write the loader's view** (137): `merged`, else the head's subject plus
+   the z-ranked nouns over their cuts, with which one it was. The sprite model
+   stops waiting on `attrs`.
+2. **Order `attrs` scene rows first** (132), so the card goes to the rows
+   that read a paragraph: ~10 days for all of them.
+3. **Owner's deck for D**: `merged` against qwen3-vl on the 1,000 corpus rows
+   (both stored), with the Strata A/B beside it. If qwen3-vl holds, prose is
+   one call at ~200 img/min and the ~0.90M rows are ~3 days.
+4. **A relations ruler** (labels for "who is doing what to what" on the same
+   1,000 rows), only if 2-3 leave a prose backlog worth replacing; it is what
+   step 3 below and option 2 are both blind without.
 
 ### What a caption has that the vector's nouns do not
 
@@ -50,18 +103,20 @@ frames. They are computed from pixels, more exactly than a VLM writes them
 
 Each step is a gate for the one after it, and the first three need no card.
 
-1. **Sharpen the ruler first** (~1h). Every interval in § 14hr is ±0.07
-   because `merged` covers 69% of 377 rows and the hit is lexical ("rat"
-   misses "mouse"; "making" and "ui bar" cannot be hit). Run `attrs` on the
-   ~117 uncovered rows (`bench caption merged` does it; minutes of the
-   resident endpoint), and add a second hit that accepts a WordNet synonym or
-   hypernym of the label's head noun, reported beside the strict one. No
-   later step can be read at ±0.03 without this.
-2. **A subject head** (~2h). The order is the gap, and its label is free:
+1. **Sharpen the ruler first** - done, § 14hs. Not the WordNet hit proposed
+   here (0.704 agreement with a person against the judge's 0.791): a
+   name-then-compare text judge with a shuffled floor, on 1,000 subjects
+   drawn from the gated corpus with every stage's text written for them.
+   ±0.035, and a new text costs ~1,300 cached judge calls (4 minutes of card).
+2. **A subject head** - done, § 14ht: the linear head's top 1 is 0.551
+   against its teacher's 0.546 and the LLM-picked noun's 0.597; the 0.741 bar
+   below compared one word with twelve and is withdrawn; the text-LLM fallback
+   scored 0.460. As proposed: The order is the gap, and its label is free:
    the head noun of `merged`'s first noun phrase, on 616k rows. Fit a softmax
    over the 2,000 nouns on the stored vector (`content_heads.fit`'s shape,
    one label per row) and score its top 1 and top 3 as the text. Bar: top-1
-   within the ruler's bound of qwen3-vl's 0.538. If it clears, the sprite
+   within the ruler's ±0.035 of `merged`'s 0.741 on `--set corpus`; the
+   z-ranked top noun starts at 0.434. If it clears, the sprite
    model's "tags + subject" is `subject head top-1` + `P(yes) head's nouns
    over their cuts` + pixel facts, a matmul per row, and step 4 follows. If
    it does not, the same top 12 go to the text LLM for the pick (241-584
@@ -157,10 +212,18 @@ independent per-noun scores; could be option 1's ranker); the noun head on
 
 ### Ruled out, with the measurement
 
-* The nearest captioned neighbour's `merged` caption as the text: -0.151
-  [-0.212, -0.094] against `merged`, florence2-level (§ 14hr). Neighbour
+* A text LLM picking the subject from the z-ranked top 12 with no image:
+  0.460 against the subject head's 0.551 and the top noun's 0.432 (§ 14ht).
+* A wider subject head: MLP 0.528 against linear 0.551, both flat on held-out
+  agreement from epoch 2 (§ 14ht). The label is the limit, and an LLM-picked
+  label is worth at most +0.05 for ~15 h of card.
+
+* The nearest captioned neighbour's `merged` caption as the text: -0.163
+  [-0.201, -0.126] against `merged` (§ 14hs). Neighbour
   *artist* text as keywords: -0.164 (§ 14di); a naive neighbour vote (§ 2g).
-* The raw top noun as the subject: 0.144, 0.179 standardised (§ 14hr).
+* The raw top noun as the subject: 0.223, 0.434 standardised, against
+  `merged` 0.741 (§ 14hs). The raw top 12 as the text: their +0.048 over
+  `merged` is a 0.096 shuffled floor; use the z-ranked list.
 * A linear or MLP caption head as content (§ 14fd, § 14fe).
 * An image-tower LoRA for content: +0.004, variants mAP -0.048 (§ 14fv).
 * The VLM on the head's shortlist: +0.014 to +0.025 at ~88 days (§ 14gi).

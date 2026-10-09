@@ -64,3 +64,19 @@ def test_by_source_partitions_the_eval_set_and_reports_missing_as_zero(db):
     # nan, not 0, for a source none of whose rows has a written subject
     # (score_subjects scores only those) - hf:opengameart's one row, 2026-10
     assert all((sc[0] == 0.0 or sc[0] != sc[0]) and sc[1] == 0.0 for _, _, sc in got)
+
+
+def test_judged_pairs_the_floor_and_the_difference():
+    """The judge is faked with exact match, so every number is known: `good`
+    names all four subjects, `bad` names the row before's, so it scores
+    nothing and its floor - the next row's text against this row's label - all."""
+    from pad.bench import judged
+    truth = ["sword", "cat", "?", "tree; oak", "house"]
+    cands = {"good": ["sword", "cat", "x", "oak", "house"],
+             "bad": ["", "sword", "x", "cat", "tree"]}
+    fake = lambda pairs: [t in l.split("; ") for t, l in pairs]  # noqa: E731
+    good, bad = judged(cands, truth, ref="good", judge=fake)
+    assert (good["n"], good["subj"], good["floor"]) == (4, 1.0, 0.0)   # '?' is not scored
+    assert (bad["n"], bad["subj"], bad["cov"]) == (3, 0.0, 0.75)
+    assert (bad["floor"], bad["floor_n"]) == (1.0, 3)   # each text is the row before's subject
+    assert bad["diff"] == -1.0 and bad["diff_n"] == 3 and bad["diff_ci"] == (-1.0, -1.0)

@@ -1,6 +1,8 @@
 """todo/139's two no-card kill-gates: text read off the stored SigLIP2 vector
-alone, scored where someone wrote the subject by looking (`bench caption --set
-opus`: 375 gt-opus + 2 gt-human live rows on 2026-10-09).
+alone, scored by `bench.judged` where someone wrote the subject by looking:
+`opus` (375 gt-opus + 2 gt-human live rows on 2026-10-09, no pixilart) or
+`corpus` (1,000 drawn from the gated corpus, probes/corpus_subjects.py). The
+judge needs the card, so the pipeline is stopped for it.
 
 * **nouns** - the P(yes) noun head's top-k nouns as the whole text (option 1).
   Rows the head was fitted on are dropped. Not circular: the label is Opus's
@@ -11,7 +13,7 @@ opus`: 375 gt-opus + 2 gt-human live rows on 2026-10-09).
   `<COS` is the same with neighbours at cos >= COS skipped as well, because an
   unproved near-copy hands the answer over.
 
-    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/vector_text.py
+    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu .venv/bin/python probes/vector_text.py corpus
 """
 import sys
 from pathlib import Path
@@ -29,14 +31,9 @@ COS = 0.98       # under the duplicates' p50 of 0.9898 (docs/measured/duplicates
 STORED = ("merged", "qwen3-vl", "florence2", "wd-tagger")
 
 
-def hits(cands, truth, budget=bench.BUDGET):
-    return np.array([float(bench.subject_hit(c, t, budget)) if c and bench.subject_words(t)
-                     else np.nan for c, t in zip(cands, truth)])
-
-
-def main():
+def main(source="opus"):
     db = dbmod.connect()
-    ids, _, truth, _, _ = bench.evalset(db, 400, source="opus")
+    ids, _, truth, _, _ = bench.evalset(db, 1000, source=source)
     X, ok = load_vectors(db, ids)
     X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
     cands = {}
@@ -62,11 +59,13 @@ def main():
     Zp = P[pok][:20_000] @ h["vlm_W"] + h["vlm_b"]
     tops["nouns-z"] = np.argsort(-(Z - Zp.mean(0)) / Zp.std(0), axis=1)
     for name, top in tops.items():
-        for k in (1, 3, 5, 12):
+        # 1 and 12 only: every text is ~1,300 judge calls on the corpus set, and
+        # the lexical run already placed 3 and 5 between them (§ 14hr)
+        for k in (1, 12):
             cands[f"{name} top-{k}"] = [" ".join(V[j] for j in top[r, :k]) if fresh[r] else ""
                                         for r in range(len(ids))]
     for r in range(8):
-        print(f"  [{truth[r]}] raw: {cands['nouns top-5'][r]} | z: {cands['nouns-z top-5'][r]}")
+        print(f"  [{truth[r]}] raw: {cands['nouns top-12'][r]} | z: {cands['nouns-z top-12'][r]}")
     grp = {}
     for i, g in db.execute("SELECT image_id, group_id FROM membership WHERE image_id = ANY(?)",
                            (list(ids) + pid,)):
@@ -88,20 +87,11 @@ def main():
         cands[m] = [got.get(i, "") for i in ids]
 
     # the probe's own seed: these intervals are cited
-    rng = np.random.default_rng(139)
-    ref = hits(cands["merged"], truth)
-    print(f"{'text':16}{'cov':>6}{'subj':>7}{'subj@12':>9}   text - merged on shared rows, subj@12 [95%]")
-    for m, c in cands.items():
-        h12 = hits(c, truth)
-        line = (f"{m:16}{np.mean([bool(x) for x in c]):>6.2f}"
-                f"{np.nanmean(hits(c, truth, None)):>7.3f}{np.nanmean(h12):>9.3f}")
-        d = (h12 - ref)[~np.isnan(h12 - ref)]
-        if m != "merged" and len(d):
-            bs = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(2000)]
-            lo, hi = np.percentile(bs, [2.5, 97.5])
-            line += f"   {d.mean():+.3f} [{lo:+.3f}, {hi:+.3f}] n={len(d)}"
-        print(line)
-
+    print(bench.JUDGED_HEAD)
+    with bench.card() as smi:
+        for r in bench.judged(cands, truth, seed=139):
+            print(bench.judged_line(r), flush=True)
+    print(bench.judge_rate(smi))
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

@@ -759,6 +759,12 @@ def add_bench(p):
                    help="subj@12 broken down by images.source - entry 0's"
                         " yardstick. Reads stored captions only, so check the"
                         " per-source coverage column before trusting a row")
+    p.add_argument("--judge", action="store_true",
+                   help="the comparison table: an LLM judge of 'names the"
+                        " subject' with the lexical hit, a shuffled-pair floor"
+                        " and a paired interval against the first model. Reads"
+                        " stored captions only and needs the card for the judge"
+                        " (--set corpus is the corpus-representative set)")
     p.add_argument("--cosine", action="store_true",
                    help="also report R@1/family judged by Qwen3-Embedding."
                         " Off by default: it costs ~1GB of VRAM, so it OOMs"
@@ -782,6 +788,15 @@ def cmd_bench(db, args):
             print(f"{src:24}{n:>5}" + "".join(
                 f"{x:>12.3f}" if i % 2 == 0 else f"{x:>7.2f}"
                 for i, x in enumerate(sc)), flush=True)
+        return
+
+    if args.judge:
+        models = args.models.split(",")
+        print(bench.JUDGED_HEAD)
+        with bench.card() as smi:
+            for r in bench.compare(db, models, args.n, args.evalset, ref=models[0]):
+                print(bench.judged_line(r), flush=True)
+        print(bench.judge_rate(smi))
         return
 
     kw = {} if args.kind == "embed" else {"cosine": args.cosine}

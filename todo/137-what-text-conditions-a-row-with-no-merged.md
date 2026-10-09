@@ -26,6 +26,14 @@
   (`merged`, else the accepted fallbacks in order, with which one it was).
   If the noun text passes, `attrs`' backlog stops being a blocker for the
   sprite model and 132 becomes a question of which rows need `merged` at all.
+  **First read, § 14hs** (the ruler is `bench.judged` on `--set corpus`,
+  ±0.035): qwen3-vl -0.011 [-0.045, +0.023] (passes ±0.05, not ±0.03),
+  z-ranked top 12 nouns -0.036 [-0.071, +0.000], neighbour copy -0.163,
+  wd-tagger -0.209, florence2 -0.230. So the fallback order is nouns, then
+  wd-tagger or florence2 (tied); ±0.03 needs ~1,350 labelled rows.
+  **Second read, § 14ht**: with a subject head's noun in front the noun text
+  is -0.044 [-0.080, -0.008] judged and +0.030 lexical (the judge is a lower
+  bound on a list), so the view is `merged`, else subject + z-ranked nouns.
 * **Code ready** — partial: `bench caption --set opus` scores stored
   captions with no card; the noun heads and their scores exist
   (`probes/content_distill.py`); no noun-list text and no fallback view.

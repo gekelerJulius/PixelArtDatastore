@@ -353,6 +353,11 @@ what § 14eo measured.
 
 ## Taking the GPU
 
+**Development work has the highest priority on this machine.** If a probe,
+a fit or a bench would finish sooner on the card than on the idle cores, stop
+the pipeline and take the card - do not run it slowly beside the pipeline to
+spare a backlog that is days long either way (owner, 2026-10-09).
+
 **Stop the pipeline when you need the card; restart it when you are done.**
 Measuring a stage against the live corpus beats guessing at it, and a 4070 fits
 one model at a time - sharing it with a running `pad run` means an OOM, or a

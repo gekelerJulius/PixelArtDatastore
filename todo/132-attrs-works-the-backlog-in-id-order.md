@@ -20,3 +20,10 @@
   months, the question becomes which rows get `attrs` at all.
 * **Code ready** — partial: `order=` is already a parameter of the selection.
 * **Time** — an hour, plus a day's wait for the read. No card of its own.
+
+**A second key, § 14ht (2026-10-09).** Only the scene model reads a paragraph,
+and 28.5% [28.2, 28.9] of the gated pending rows have `bg:scene` P >= 0.5:
+~0.90M of 3.15M, ~10 days of the 34. So the order is scene rows first, then
+`reject_p`. `bg:scene` is an `image_facts` row, not a column, so the same
+yardstick applies harder: the selection must stay an index walk.
+
