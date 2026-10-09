@@ -29,8 +29,14 @@ start() {  # name, MemoryMax, cmd...
   systemctl --user is-active --quiet "$unit.scope" && { echo "$unit already up"; return; }
   setsid bash -c '
     unit=$1 max=$2; shift 2
+    # `auto` is three quarters of what is available at each (re)start, between
+    # 12G and the 64G the fixed wall was: a wall written for an empty 93G box
+    # is no wall on the day a guest holds 60G of it, and the kill it was meant
+    # to contain becomes the machine-wide one. Inside, util.ram_gb() reads this
+    # wall and sizes the pool to it (docs/measured/throughput.md § 14hp).
+    wall() { [ "$max" = auto ] && awk "/MemAvailable/{g=int(\$2/1048576*3/4); print (g>64?64:g<12?12:g) \"G\"}" /proc/meminfo || echo "$max"; }
     until systemd-run --user --scope -u "$unit" --collect \
-        -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
+        -p MemoryMax="$(wall)" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
         "$@"; do
       rc=$?
       # 128+SIGTERM: stop-all.sh (or a plain systemctl stop) asked for this, so
@@ -81,7 +87,7 @@ start() {  # name, MemoryMax, cmd...
 # GB), and the ceiling below carries the rest.
 export PAD_CLEAN_WORKERS=14 PAD_CLEAN_WORKER_GB=4
 # expandable segments keep the caching allocator from fragmenting VRAM across
-# the embed/caption stages; gpu_busy() already yields the card to anyone else.
+# the embed/caption stages; pipeline.fits() already holds a stage the card has no room for.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # The WAL backfill that was here went with the SQLite file (docs/redesign.md).
@@ -92,7 +98,15 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # stop-all.sh stops Postgres to hand its 24 GB back; every job below needs it.
 systemctl is-active --quiet postgresql@17-main || sudo systemctl start postgresql@17-main
 
-start pad-pipeline 64G $PY -m pad run
+# One process per lane, not four threads in one: the lanes are Python between
+# their library calls, and under one GIL embed-image ran 46.8 img/s with the
+# card at 77% against 52.3 at 88% as its own process - clean 47.4 -> 60.6
+# rows/s over the same 300s (§ 14hp). A single-lane `pad run` exits when its
+# lane is idle or has died, so each sits in its own loop; 60s is the idle
+# sleep the threads had, and a dead lane now comes back instead of staying
+# dead until the next restart.
+start pad-pipeline auto bash -c "for l in cpu measure vec gpu; do
+  (while :; do $PY -m pad run --lane \$l; sleep 60; done) & done; wait"
 # The restart loop this used to carry inline now lives in start(), where it is
 # outside the scope and therefore survives an oom-kill. The scrape needs it for
 # the same reason it always did: it has died on a transient `database is

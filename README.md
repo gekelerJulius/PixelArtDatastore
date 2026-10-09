@@ -23,7 +23,7 @@ sequence of stages, cheapest first:
 
 ```
 scrape → ingest → clean → sign → measure → embed-image
-       → split → arrival → suspects → medium → reject        (the gate)
+       → split → arrival → medium → reject                   (the gate)
        → caption-florence2 → caption-wd-tagger → align
        → embed-text → artist-focus → neighbours → attrs
 ```
@@ -32,9 +32,8 @@ scrape → ingest → clean → sign → measure → embed-image
 grid, `sign` hashes each image twice so a recolour is provably the same drawing,
 `measure` writes every per-image statistic off one decode. The second line is
 the gate, all CPU over the stored vector: `arrival` retires proved copies and
-marks near ones, `medium` says whether it is pixel art at all, `reject`
-retires what a person would throw away, and `suspects` writes a tier that has
-gated nothing since 2026-10-07. Only what passes is
+marks near ones, `medium` says whether it is pixel art at all, and `reject`
+retires what a person would throw away. Only what passes is
 captioned: the two `caption` stages run a captioner and a tagger, `align` scores every caption against the
 image itself, `artist-focus` keeps the part of the artist's post that is about
 the picture, `neighbours` asks the nearest images' artists when nothing is
@@ -100,7 +99,7 @@ with what it is for and what was measured.
 | **The gate** | |
 | `pad/medium.py` | P(pixel art) and which `attrs.MEDIA` kind, off stored vectors; rounds dealt to `/label?q=medium` |
 | `pad/notpix.py` | The zero-shot prompt lists `medium` starts from, and `reject-like` |
-| `pad/suspects.py` | The train / middle / reject tiers: rounds, calibration decks, `tiers` (the stage) |
+| `pad/suspects.py` | The train / middle / reject tiers: rounds, calibration decks, `tiers` (out of the scheduler since 2026-10-09, todo/136) |
 | `pad/reject.py` | The arrival reject gate: P(a person would throw it away), and the cut that retires |
 | `pad/pref.py` | The owner's 1-5 taste score, fitted and scored onto the pending deck |
 | **Models** | |

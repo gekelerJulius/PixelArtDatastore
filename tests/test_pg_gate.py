@@ -22,3 +22,12 @@ def test_gated_index_predicate_is_the_pending_predicate():
     for stage in pg.GATED:
         sql = pg._pend_index(stage, pg.PENDING[stage])
         assert sql.endswith(pg.pending(stage, gate=medium.GATE))
+
+
+def test_pixel_first_indexes_are_keyed_in_the_runners_order():
+    """An index on (id) under `ORDER BY -pix_conf, id LIMIT n` read and sorted
+    the whole pending set per chunk, 13.1s a select (§ 14hq)."""
+    from pad import pipeline
+    assert pipeline.BY_PIXEL == "-i.pix_conf"
+    for stage in pg.PIXEL_FIRST:
+        assert "ON images ((-pix_conf), id) WHERE" in pg._pend_index(stage, pg.PENDING[stage])

@@ -23,7 +23,7 @@ import queue
 import threading
 import time
 
-from . import dupes, groups, medium, pg, suspects, variants
+from . import dupes, groups, medium, pg, util, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
@@ -62,10 +62,9 @@ def _count(db, sql, *args):
 # llama-swap, which is the process holding it.
 LLM_ONLY = {"artist-focus", "attrs"}
 
-# `arrival` rebuilds a faiss index over every phash per call (~1s) and
-# `suspects` re-reads the round, the refs and the cosine cache, so neither is
-# worth waking for a trickle of four.
-BATCH_FLOOR = {"align": 2048, "arrival": 256, "suspects": 512}
+# `arrival` reads every live phash and rebuilds a faiss index over them per
+# call, so it is not worth waking for a trickle of four.
+BATCH_FLOOR = {"align": 2048, "arrival": 256}
 
 # Stages known to have had a full chunk of work left. The probe below is not
 # free: `id NOT IN (SELECT image_id FROM emb_image)` has to materialise 400k ids
@@ -220,12 +219,6 @@ def _pending(stage):
 def _arrival(db, n):
     # 16 chunks: 42.6 rows/s standalone against a 5.8s select.
     return dupes.arrive(db, limit=n * 16)
-
-
-def _tiers(db, n):
-    # 64 chunks a call: the fixed half (corpus medians, the refs, the round) is
-    # seconds, the per-row half is not
-    return suspects.tiers(db, limit=n * 64)
 
 
 def _embed(kind):
@@ -384,7 +377,7 @@ def _neighbours(db, n):
     # the kNN matmul wants 1.9GB of the card and the LLM behind it wants all of
     # it, so the matrix is built and dropped inside run() before the first ask -
     # which loads the same qwen3-vl the LLM stages share. Unflagged, the next
-    # GPU stage did not evict it and `gpu_busy` read it as a stranger's 9GB.
+    # GPU stage did not evict it and `fits` read it as a stranger's 9GB.
     global _llm_resident
     try:
         return _drain(neighbors.run(db, limit=n))
@@ -460,10 +453,14 @@ STAGES = [
     ("split", VEC, _pending("split"), _split),
     # the gate's two CPU checks, behind embed-image because both read the
     # vector: a proved copy retired and a near one marked before anything is
-    # spent on it. The suspects tier is still written for arrivals but has
-    # gated nothing since 2026-10-07 (pg.GATE)
+    # spent on it.
     ("arrival", VEC, _pending("arrival"), _arrival),
-    ("suspects", VEC, _pending("suspects"), _tiers),
+    # `suspects` was here. Its tier has gated nothing since 2026-10-07
+    # (pg.GATE) and the owner retired it on 2026-10-09 (todo/136); what it cost
+    # the scheduler was `_iso`'s whole-corpus matrix - 18 GB of this process's
+    # anon, loaded by a COPY that was 20 minutes into a cold cache when the
+    # lane was stopped, with `arrival`, `medium` and `reject` parked behind it
+    # (§ 14hp). The column, its pending predicate and the decks are entry 136's.
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every
@@ -618,24 +615,40 @@ def pending(db):
         return [(st[0], n) for st, n in zip(STAGES, ex.map(one, STAGES))]
 
 
-def gpu_busy(reserve_mb=2500):
-    """True when someone else is using the GPU we would need.
+# What a stage has to be able to get before it is worth starting, measured
+# standalone as the peak beside it (probes/throughput_matrix.py, § 14hp). A
+# stage that does not fit is skipped and the lane runs the next one that does:
+# the old test was one number for the whole lane, 2.5 GB free or sleep, so a
+# stranger's 4 GB parked `caption-wd-tagger` (2.4 GB) and a stranger's 9 GB
+# let `caption-florence2` (8.4 GB) start and die of CUDA OOM once a minute.
+LLM_MB = 9000         # qwen3-vl at -ngl 99, the three LLM stages' model
+VRAM_MB = {"embed-image": 3600, "caption-florence2": 3300, "caption-wd-tagger": 2600,
+           "align": 3600, "artist-focus": LLM_MB, "neighbours": LLM_MB, "attrs": LLM_MB}
+# ...and the same for RAM: `neighbors.topk` reads the whole live corpus to
+# the CPU, 7.9M x 1152 fp16.
+RAM_GB = {"neighbours": 20}
 
-    Lets the pipeline run in the background while the machine is in use: it
-    gives way rather than fighting for VRAM, and picks up again when free.
-    """
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            return False
-        free, _ = torch.cuda.mem_get_info()
-        # our own caching allocator holds VRAM between stages and would look
-        # like a third party hogging the card - i.e. the pipeline would wait
-        # forever for itself. Only memory we cannot reclaim counts as busy.
-        free += torch.cuda.memory_reserved()
-        return free / 1e6 < reserve_mb
-    except Exception:
+
+def fits(name):
+    """Is there card and RAM for this stage right now?"""
+    if RAM_GB.get(name, 0) > util.ram_gb():
         return False
+    need = VRAM_MB.get(name, 0)
+    if not need:
+        return True
+    if name in LLM_ONLY:
+        from . import attrs
+        if _llm_resident or attrs.resident():
+            return True
+    try:
+        # the LLM our own stages loaded is ours to take back: `_evict_llm`
+        # does that the moment a card-hungry stage is picked. Counted as a
+        # stranger's, nothing card-hungry was ever picked and nothing evicted:
+        # embed-image sat from 10:10 until a restart at 23:17 on 2026-09-15
+        # with ~102k pending (TODO entry 62).
+        return need <= util.vram_mb() + (LLM_MB if _llm_resident else 0)
+    except Exception:
+        return True
 
 
 def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
@@ -647,33 +660,17 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     Returns (stage_name, items_done) or None when everything is complete.
     """
     stages = [st for st in STAGES if lane in (None, st[1])]
-    # ...unless what holds the card is the model our own LLM stages loaded. Then
-    # the busy card is ours to take back, and `_evict_llm` below does that the
-    # moment a card-hungry stage is picked. Without this clause nothing
-    # card-hungry was ever picked, so nothing evicted: on 2026-09-15 embed-image,
-    # and behind it split, arrival, suspects and so the captioners' gate, sat
-    # from 10:10 until a restart at 23:17 with ~102k pending (TODO entry 62).
-    if skip_if_busy and not _llm_resident and any(st[1] == GPU for st in stages) \
-            and gpu_busy():
-        try:                          # give back what we can while we wait
-            import torch; torch.cuda.empty_cache()
-        except Exception:
-            pass
-        # loaded weights stay resident here on purpose: this branch expects to
-        # get the card back shortly. The LLM stages, which do not, call
-        # embed.free_vram() instead.
-        #
-        # ...but those same stages must not be *blocked* here, because what is
-        # holding the card is llama-swap holding the 9GB model they are about to
-        # talk to. Gating them on it deadlocks against ourselves: focus finishes
-        # a chunk, the card reads as busy, the lane sleeps 60s waiting for the
-        # model it needs to be unloaded, and then pays to load it again.
-        # `neighbours` is not on this list - its kNN matmul does want the card.
-        # Only the card's stages are held back: with `lane=None` (`--serial`,
-        # `--once`) this list also holds the CPU lanes, and filtering to
-        # LLM_ONLY alone parked `clean` behind a card it never touches.
-        stages = [st for st in stages if st[1] != GPU or st[0] in LLM_ONLY]
+    # Only what fits runs (`fits`). A lane left with nothing because the card
+    # is someone else's says so and sleeps; with `lane=None` (`--serial`,
+    # `--once`) the CPU stages are in this list too and carry on.
+    held = [st for st in stages if not fits(st[0])]
+    if skip_if_busy and held:
+        stages = [st for st in stages if st not in held]
         if not stages:
+            try:                          # give back what we can while we wait
+                import torch; torch.cuda.empty_cache()
+            except Exception:
+                pass
             return ("waiting-for-gpu", 0)
     # first pass: the cheapest stage with a batch worth starting. Second pass:
     # nothing has a full batch, so the cheapest stage with anything at all -
@@ -692,7 +689,17 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
                 _turn[st_lane] = name
                 _evict_llm(st_lane, name)
                 try:
-                    done = runner(db, chunk)
+                    try:
+                        done = runner(db, chunk)
+                    except Exception as e:
+                        if "out of memory" not in str(e):
+                            raise
+                        # it fit the card but not beside the weights the last
+                        # stages left loaded: drop those and go once more
+                        db.rollback()
+                        from . import embed
+                        embed.free_vram()
+                        done = runner(db, chunk)
                     # a full chunk proves the backlog outlives this one; anything
                     # less means re-ask next time, so the tail still reaches idle
                     _has_work.add(name) if done >= chunk else _has_work.discard(name)

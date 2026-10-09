@@ -6,6 +6,7 @@ pipeline runs whatever is pending: with the scraper trickling images in, that
 was routinely a chunk of four images — 0.4s of startup for 0.4s of work, ~400
 times an hour. loky's reusable executor is the pool instead.
 """
+import itertools
 import os
 import resource
 import time
@@ -63,14 +64,120 @@ def pool():
                                       "OPENCV_FOR_THREADS_NUM": "1"})
 
 
+# What the machine can spare *now*. The pipeline shares a desktop, a card and
+# 93 GB with whatever else is running, and every size below used to be a
+# constant picked on a quiet day: 14 workers, a 2.5 GB card reserve, a 64 GB
+# wall. Three readings, one per resource, asked again at every chunk
+# (docs/measured/throughput.md § 14hp).
+_cpu = []
+
+
+def _ours():
+    """CPU seconds of this process and every child it still has."""
+    import psutil
+    me, n = psutil.Process(), 0.0
+    for p in [me] + me.children(recursive=True):
+        try:
+            t = p.cpu_times()
+            n += t.user + t.system
+        except psutil.Error:
+            pass
+    return n
+
+
+def cores(floor=2):
+    """Cores nobody *else* is using, averaged since the last call.
+
+    Our own work is counted back in, or a pool that had filled the machine
+    would read it as full and shrink itself to the floor. Memoised for two
+    seconds: `imap` asks per job.
+    """
+    import psutil
+    now = time.monotonic()
+    if _cpu and now - _cpu[0] < 2:
+        return _cpu[3]
+    t = psutil.cpu_times()
+    busy, ours, n = sum(t) - t.idle - t.iowait, _ours(), os.cpu_count() or 2
+    # a child that exited took its seconds with it, so `ours` can run
+    # backwards and `others` over; the clamp is for that, one reading long
+    others = ((busy - _cpu[1]) - (ours - _cpu[2])) / (now - _cpu[0]) if _cpu else 0
+    _cpu[:] = now, busy, ours, max(floor, min(n, round(n - others)))
+    return _cpu[3]
+
+
+def ram_gb():
+    """GB this process can still take: the machine's MemAvailable, or what is
+    left under its cgroup's wall if that is nearer.
+
+    The wall counts page cache, which the kernel gives back, so the cgroup's
+    half is `memory.max` less anon and shmem rather than less `memory.current`.
+    ponytail: the leaf cgroup only; a limit on a parent slice is not seen.
+    """
+    import psutil
+    free = psutil.virtual_memory().available
+    try:
+        with open("/proc/self/cgroup") as f:
+            cg = "/sys/fs/cgroup" + f.read().strip().rsplit("::", 1)[1]
+        with open(cg + "/memory.max") as f:
+            cap = f.read().strip()
+        if cap != "max":
+            with open(cg + "/memory.stat") as f:
+                stat = dict(line.split() for line in f)
+            free = min(free, int(cap) - int(stat["anon"]) - int(stat["shmem"]))
+    except (OSError, KeyError, IndexError):
+        pass
+    return free / 2 ** 30
+
+
+def vram_mb():
+    """MB of card this process could have: what is free plus what torch holds.
+
+    Our own caching allocator keeps VRAM between stages and would otherwise
+    look like a third party - the pipeline waiting forever for itself. 0 with
+    no card, so a stage that needs one reads as not fitting.
+    """
+    import torch
+    if not torch.cuda.is_available():
+        return 0
+    return (torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()) / 2 ** 20
+
+
+def _many(fn, jobs):
+    return [fn(j) for j in jobs]
+
+
 def imap(fn, jobs, chunksize=1):
-    """map(fn, jobs) across the shared pool, in order.
+    """map(fn, jobs) across the shared pool, in order, with no more running
+    at once than the machine has cores and GB for.
 
     A worker that dies still raises (TerminatedWorkerError), which the pipeline
     already treats as a retryable chunk - and the retry gets a working pool
     without this module doing anything about it.
+
+    Not `pool().map`: that submits everything, so all WORKERS ran whatever
+    else the box was doing. The pool keeps its size - resizing loky respawns
+    interpreters - and the idle workers cost nothing but their RSS.
+    RLIMIT_DATA is the wall for the one worker that outgrows the budget.
     """
-    yield from pool().map(fn, jobs, chunksize=chunksize)
+    ex, futs = pool(), deque()
+    jobs = iter(jobs)
+    while chunk := list(itertools.islice(jobs, chunksize)):
+        # Half the pool is the floor on the CPU side, and RAM can still take it
+        # lower. Giving way to the last idle core read well and measured badly:
+        # beside 12 busy loops `clean` ran 26.5 rows/s with a floor of two
+        # against 58.2 not giving way at all, and beside 20 it ran 4.8 against
+        # 36.8 (§ 14hp) - on a full machine there is no idle core to wait for,
+        # and the workers' nice 5 is already what yields to the desktop.
+        # Two workers a GB: 14 of them were 4.07 GB of PSS in the running
+        # pipeline, 0.29 apiece. At one a GB a pipeline with 20 GB of machine
+        # left ran `clean` on two workers, 17.1 rows/s. An overshoot is a kill
+        # contained to the scope and one chunk redone.
+        room = min(max(WORKERS // 2, min(WORKERS, cores())), max(2, int(ram_gb() * 2)))
+        while sum(not f.done() for f in futs) >= room:
+            yield from futs.popleft().result()
+        futs.append(ex.submit(_many, fn, chunk))
+    while futs:
+        yield from futs.popleft().result()
 
 
 def tmap(fn, items, workers=4, ahead=2):

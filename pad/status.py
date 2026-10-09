@@ -95,7 +95,7 @@ def procs():
             if (proc.info["name"] or "").startswith("python"):
                 live.append((" ".join(proc.info["cmdline"] or ()), proc))
     for unit, pat in JOBS.items():
-        found = [p for cmd, p in live if pat in cmd]
+        found = [(cmd, p) for cmd, p in live if pat in cmd]
         if not found:
             yield unit, None, "", None, 0, None, True
             continue
@@ -104,7 +104,7 @@ def procs():
         # because next() found the stray and then read MemoryCurrent off the
         # scope the *other* process was in. A duplicate has to be visible, and
         # the cgroup numbers only belong to the process actually in the scope.
-        for proc in found:
+        for cmd, proc in found:
             age = datetime.timedelta(seconds=int(time.time() - proc.info["create_time"]))
             # the scope the process is really in: run-all.sh gives each scrape
             # host its own (pad-scrape-pixilart, ...), and matching the bare
@@ -112,7 +112,11 @@ def procs():
             m = re.search(rf"/({unit}(?:-[\w-]+)?)\.scope", cgroup_of(proc.pid))
             scoped, name = bool(m), m.group(1) if m else unit
             cur = prop(name, "MemoryCurrent") if scoped else None
-            yield (name, proc.pid, str(age),
+            # run-all.sh runs one `pad run --lane X` per lane, so four processes
+            # in the scope is the healthy state and the same lane twice is the
+            # duplicate (a lane napping between idle passes is simply absent)
+            lane = re.search(r"--lane (\w+)", cmd)
+            yield (name + (":" + lane.group(1) if lane else ""), proc.pid, str(age),
                    None if cur is None else cur / 2**20, peak_rss_mb(proc.pid),
                    prop(name, "MemoryMax") if scoped else None, scoped)
 

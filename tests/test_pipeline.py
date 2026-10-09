@@ -178,8 +178,8 @@ def test_a_swap_heavy_stage_waits_for_a_real_batch(monkeypatch):
 
 def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     """llama-swap holding 9GB is what makes the card look busy, and focus/attrs
-    are the stages talking to it. Gating them on gpu_busy() sleeps 60s waiting
-    for the model they are about to ask for again."""
+    are the stages talking to it. Gating them on the free card sleeps 60s
+    waiting for the model they are about to ask for again."""
     ran = []
     stages = [("embed-image", pipeline.GPU, "SELECT 1",
                lambda db, n: (ran.append("embed"), 1)[1]),
@@ -188,8 +188,10 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
-    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "_llm_resident", False)   # someone else's job
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 500)
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
+    monkeypatch.setattr(attrs, "resident", lambda: True)
+    monkeypatch.setattr(pipeline, "_llm_resident", False)   # loaded before a restart
     assert pipeline.step(None, chunk=256)[0] == "artist-focus"
     assert ran == ["focus"]
     # and with nothing but card-hungry stages left, it still waits
@@ -213,7 +215,8 @@ def test_our_own_llm_on_the_card_is_evicted_for_a_stage_above_it(monkeypatch):
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
-    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 500)
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
     monkeypatch.setattr(pipeline, "_llm_resident", True)
     monkeypatch.setattr(attrs, "unload", lambda: unloads.append(1))
     assert pipeline.step(None, chunk=256)[0] == "embed-image"
@@ -390,3 +393,54 @@ def test_the_gate_lets_through_only_what_passes_every_check():
     assert suspects.tier_of(0.5, True, False, 0.95, 0.17) == "middle"
     assert suspects.tier_of(0.99, True, True, 0.95, 0.17) == "kept"
     assert suspects.tier_of(-1, True, False, 0.95, 0.17) == "unscored"
+
+
+def test_a_stage_runs_when_it_fits_and_not_otherwise(monkeypatch):
+    """One reserve for the whole lane parked the 2.4 GB tagger behind a
+    stranger's 4 GB and let the 8.4 GB captioner start into an OOM. Each stage
+    is asked against its own need, and the LLM's 9 GB only against a card that
+    does not already hold it."""
+    monkeypatch.setattr(pipeline, "_llm_resident", False)
+    monkeypatch.setattr(attrs, "resident", lambda: False)
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 3000)
+    assert pipeline.fits("caption-wd-tagger") and pipeline.fits("clean")
+    assert not pipeline.fits("embed-image") and not pipeline.fits("attrs")
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 12000)
+    assert pipeline.fits("attrs") and pipeline.fits("neighbours")
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 12)
+    assert not pipeline.fits("neighbours") and pipeline.fits("embed-image")
+
+
+def test_imap_keeps_order_and_runs_no_more_than_there_is_room_for(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    import time
+    from pad import util
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def job(x):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.01)
+        with lock:
+            live[0] -= 1
+        return x * 2
+
+    with ThreadPoolExecutor(8) as ex:
+        monkeypatch.setattr(util, "pool", lambda: ex)
+        monkeypatch.setattr(util, "WORKERS", 8)
+        monkeypatch.setattr(util, "ram_gb", lambda: 64)
+        monkeypatch.setattr(util, "cores", lambda: 6)
+        assert list(util.imap(job, range(40), chunksize=3)) == [x * 2 for x in range(40)]
+        assert 2 <= peak[0] <= 6
+        # a full machine stops at half the pool, and only RAM takes it lower
+        peak[0] = 0
+        monkeypatch.setattr(util, "cores", lambda: 2)
+        assert len(list(util.imap(job, range(40)))) == 40 and peak[0] <= 4
+        peak[0] = 0
+        monkeypatch.setattr(util, "ram_gb", lambda: 1.2)
+        assert len(list(util.imap(job, range(40)))) == 40 and peak[0] <= 2
+    assert 2 <= util.cores() <= (os.cpu_count() or 2) and util.ram_gb() > 0

@@ -33,12 +33,16 @@ Three rules govern the order:
   1 and its floor for a long time, and answers neither "yes" nor "zero" - which
   is why `_empty` below caches "fewer than n" and not just a zero.
 * **Four lanes.** CPU stages and GPU stages never contend for the same
-  resource, so they run in parallel threads (`lanes()`), each with its own
-  connection. Serially, half the machine sat idle either way: `clean`
+  resource, so they run in parallel, each with its own connection - as four
+  threads under a bare `pad run` (`lanes()`), and as four processes,
+  `pad run --lane X` apiece, the way `run-all.sh` starts them: the lanes are
+  Python between their library calls, and one GIL held `embed-image` to 46.8
+  img/s with the card at 77% against 52.3 at 88% as its own process
+  (docs/measured/throughput.md § 14hp). Serially, half the machine sat idle either way: `clean`
   alone needs ~50% of wall time to keep up with the scraper, and the card sat
   out every minute of it. The CPU half is three lanes of its own - `cpu`
-  (`clean`), `measure` (`sign`, `measure`) and `vec` (`split`, `arrival`, `suspects`,
-  `medium`, `reject` - the five that read the image's stored vector and need
+  (`clean`), `measure` (`sign`, `measure`) and `vec` (`split`, `arrival`,
+  `medium`, `reject` - the four that read the image's stored vector and need
   no card) - because
   one lane is one stage at a time, and a scraping burst parked the whole gate
   behind `clean` with the machine 55% idle (docs/measured/throughput.md
@@ -59,7 +63,6 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 3 | `embed-image` | GPU | cleaned, `embedded_at IS NULL` | `embed.run_images("siglip2")` |
 | 4 | `split` | vec | embedded, `sheet IS NULL` | `groups.run` (detects, never cuts) |
 | 4b | `arrival` | vec | signed, embedded, `arrival_at IS NULL` | `dupes.arrive` |
-| 4c | `suspects` | vec | signed, embedded, measured, `tier_at IS NULL` | `suspects.tiers` |
 | 6 | `medium` | vec | embedded, `medium_at IS NULL` | `medium.run` (writes `image_stats.notpix` and `pix_conf` too) |
 | 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over the cut) |
 | 7 | `caption-florence2` | GPU | cleaned, `cap_florence2_at IS NULL`, **passes `GATE`** | `caption.run` |
@@ -119,15 +122,19 @@ runner for it. It replaced retiring on a cosine, which took 417,268
 images and was wrong about a third of them (TODO entry 16; docs/measured/duplicates.md
 § 14by, § 14ce, which also prices it: +0.2 to +0.4s on a selection).
 
-**`gpu_busy()`** — the pipeline yields the card rather than fighting for it, so
-it can run in the background while the machine is in use. Our own caching
-allocator is added back to the free figure; otherwise the pipeline would see its
-own reserved VRAM as a third party and wait forever for itself. `LLM_ONLY`
-(`artist-focus`, `attrs`) is exempt from the check for the same reason one step
-further out: what is holding the card is llama-swap holding the 9 GB model
-those two are about to talk to, so gating them on it sleeps 60s waiting for the
-model they need to be unloaded, then pays to load it again. `neighbours` is not
-exempt — its kNN matmul does want the card.
+**`fits(name)`** — the pipeline shares the card rather than fighting for it or
+standing aside from it: a card stage runs when its own peak (`VRAM_MB`, each
+figure measured standalone) is free, so a stranger holding 6 GB stops
+`caption-florence2` and not `embed-image` (docs/measured/throughput.md § 14hp).
+It replaced `gpu_busy()`, one 2.5 GB reserve for every stage, which parked the
+whole lane behind anything that size. Our own caching allocator is added back
+to the free figure (`util.vram_mb`); otherwise the pipeline would see its own
+reserved VRAM as a third party and wait forever for itself. `LLM_ONLY`
+(`artist-focus`, `attrs`) passes whenever llama-swap already holds their model
+(`attrs.resident`), for the same reason one step further out: gating them on
+the 9 GB they are about to talk to sleeps 60s waiting for it to be unloaded,
+then pays to load it again. `RAM_GB` is the same test against
+`util.ram_gb()` for the one stage that builds a corpus-sized matrix.
 
 **The three memos below were sized under SQLite**, where a pending probe was
 an anti-join scan (0.6s to 8s). Each is a partial-index seek now (under 0.1s,
@@ -196,7 +203,8 @@ CONCURRENTLY`, and is what a deadlock between two lanes rolls back
 ## Running it
 
 ```
-pad run                 # all four lanes, skips work while the GPU is busy elsewhere
+pad run                 # all four lanes; a card stage runs when its own peak fits beside whatever else holds the GPU
+pad run --lane gpu      # one lane as its own process (run-all.sh starts four of these)
 pad run --serial        # one thread, strict cheapest-first across all stages
 pad run --once          # a single chunk, then exit
 pad run --ignore-busy   # take the GPU even if something else is on it

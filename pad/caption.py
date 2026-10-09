@@ -13,6 +13,7 @@ import json
 import os
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -20,7 +21,7 @@ from PIL import Image
 
 from . import dupes, ingest, pg, util
 from .attrs import LLM, PARALLEL, ask
-from .db import commit_retry, utcnow
+from .db import commit_retry, connect, utcnow
 from .util import tmap
 
 # Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
@@ -493,7 +494,10 @@ def joycaption(images, prompt=PROMPT):
                         images, prompt)
 
 
-def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
+FLORENCE_MB = ((16, 9000), (8, 5200), (4, 0))
+
+
+def florence(images, task="<MORE_DETAILED_CAPTION>", batch=None):
     """Fast and small — the only backend cheap enough for the whole corpus."""
     from transformers import AutoProcessor, Florence2ForConditionalGeneration
 
@@ -512,6 +516,12 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
         return chunk, proc(text=[task] * len(chunk), images=chunk,
                            return_tensors="pt", padding=True)
 
+    # The batch is what the card has room for, read once per call: 16 peaks at
+    # 8.8 GB reserved for 11.4 img/s, 8 at 5.1 GB for 10.0 and 4 at 3.2 GB for
+    # 7.4 (640 rows each, card 93/93/85%) - so beside a stranger's 6 GB this
+    # stage runs at two thirds of its rate where it used to wait at none of it
+    # (§ 14hp). pipeline.VRAM_MB carries the smallest of the three.
+    batch = batch or next(b for b, mb in FLORENCE_MB if util.vram_mb() >= mb)
     for chunk, b in tmap(prep, map(list, itertools.batched(images, batch)), workers=2):
         b = b.to(DEVICE, torch.float16)
         with torch.inference_mode():
@@ -600,6 +610,9 @@ def run(db, backend, limit=None, where="true", order="i.id",
         " AND f.source = 'probe:siglip2') kind FROM images i",
         f"({where})" + pend, limit, order=order),
         args * 2 if limit else args).fetchall()
+    # ...and end the transaction that select opened: the writes below are on a
+    # connection of their own, so nothing else would until the pass is over
+    db.commit()
     if not rows:
         return          # nothing pending: don't pay for loading the model to
                         # find that out. `pad bench` re-runs every captioner
@@ -614,7 +627,11 @@ def run(db, backend, limit=None, where="true", order="i.id",
     inflight = collections.deque()
 
     def stream():
-        for r, im in zip(rows, tmap(prepare, (r["path"] for r in rows), workers=4)):
+        # 64 decoded ahead, not 8: the tagger pulls a batch of 32 on the thread
+        # that is about to run the forward, and with 8 ready it waited there
+        # for the other 24 - 55.1 img/s and the card at 89% against 59.6 and
+        # 98% (probes/wd_split.py, § 14hq). At MAX_PX that is 0.8 GB at worst.
+        for r, im in zip(rows, tmap(prepare, (r["path"] for r in rows), workers=4, ahead=16)):
             if im is None:
                 # the store may be locked by another stage for minutes; a row
                 # that fails to be retired just stays pending for the next run
@@ -626,26 +643,41 @@ def run(db, backend, limit=None, where="true", order="i.id",
 
     buf = []
     last = time.time()
+    # The write goes to a thread with its own connection. It is server time -
+    # an upsert and a non-HOT update of `images` per row, 2.2ms each - and on
+    # this thread it was 9.0s of an 86.1s wd-tagger run with the card waiting
+    # (§ 14hq). One worker, so batches land in order, and the next flush waits
+    # for the last: a crash still costs at most two COMMIT_EVERY of work.
+    # ponytail: connect() is the default store; pass the url if a caller ever
+    # captions another one.
+    wdb, sent = connect(), None
 
     def flush():
-        nonlocal last
-        commit_retry(db, lambda: _write(db, backend, buf))
+        nonlocal last, sent
+        if sent:
+            sent.result()
+        batch = buf[:]
         buf.clear()
+        sent = writer.submit(commit_retry, wdb, lambda: _write(wdb, backend, batch))
         last = time.time()
 
-    for text in fn(stream()):
-        row = inflight.popleft()
-        buf.append((row["id"], text))
-        # bounded in seconds, not rows: a fixed 20 rows is 100s of joycaption
-        # and 0.36s of wd-tagger, and at the tagger's rate the write ran 2.5x a
-        # second on the thread the GPU waits on - 52.5 -> 55.0
-        # img/s once it stopped (docs/measured/throughput.md § 14h). A crash costs the
-        # same COMMIT_EVERY seconds of work whatever the backend.
-        if time.time() - last >= COMMIT_EVERY:
+    with contextlib.closing(wdb), ThreadPoolExecutor(1) as writer:
+        for text in fn(stream()):
+            row = inflight.popleft()
+            buf.append((row["id"], text))
+            # bounded in seconds, not rows: a fixed 20 rows is 100s of
+            # joycaption and 0.36s of wd-tagger, and at the tagger's rate the
+            # write ran 2.5x a second on the thread the GPU waits on - 52.5 ->
+            # 55.0 img/s once it stopped (docs/measured/throughput.md § 14h).
+            # A crash costs the same COMMIT_EVERY seconds whatever the backend.
+            if time.time() - last >= COMMIT_EVERY:
+                flush()
+            yield row["path"], text
+        if buf:
             flush()
-        yield row["path"], text
-    if buf:
-        flush()
+        # raise here what the writer raised, before the caller counts the rows
+        if sent:
+            sent.result()
 
 
 # Which core stamp a backend writes. A captioner with no column here is a

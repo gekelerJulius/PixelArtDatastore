@@ -438,6 +438,11 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                 continue
             row = db.execute("SELECT image_id FROM seen WHERE md5(url) = md5(?)",
                              (it["url"],)).fetchone()
+            # ends the transaction that SELECT opened: `items` can be minutes
+            # between urls (a reddit dump, a dry author walk) and this sat
+            # "idle in transaction" for 16 of them, which a CREATE INDEX
+            # CONCURRENTLY waited out (revision 0016, 2026-10-09)
+            db.commit()
             if row and not (again and row[0] is None):
                 continue
             recent[it["url"]] = None
@@ -988,7 +993,7 @@ def reddit_authors(db):
     for a in good_authors(db):
         key = f"arctic:author:{a}"
         at = _walked(db, key)
-        yield from arctic(author=a, after=at - 86400 if at else None)
+        yield from arctic(author=a, after=at.timestamp() - 86400 if at else None)
         _walk(db, key, "reddit-authors:walked")
 
 

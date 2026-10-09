@@ -240,6 +240,12 @@ def near(db, column="phash", threshold=8, k=32, block=20000):
 
     index = faiss.IndexBinaryFlat(64)
     index.add(codes)
+    # Four threads, not faiss's default of every core: the search is 4,096
+    # queries against 9M codes, it took all 20 cores for 9.9s of a 40.9s call
+    # (6.2 cores averaged over a backlog), and `clean`'s pool was what gave way
+    # to it (§ 14hp). Upstream feeds this stage ~50 rows/s; four threads are
+    # still above that.
+    faiss.omp_set_num_threads(4)
     for i in range(0, len(codes), block):
         dist, nbr = index.search(codes[i:i + block], k + 1)   # +1: it finds itself
         r, j = np.nonzero(dist <= threshold)
@@ -848,18 +854,38 @@ def arrive(db, limit=None, threshold=8, k=32):
     # into a subquery, and these are ints straight out of the store
     dedupe(db, apply=True, where=f"i.id IN ({','.join(map(str, ids))})")
     live = dict(db.execute("SELECT id, path FROM images WHERE id = ANY(?)", (ids,)))
-    rows = db.execute("SELECT id, phash FROM images WHERE state = 'live'").fetchall()
-    all_ids = np.array([r[0] for r in rows])
+    # One binary COPY read as a numpy record, and a binary search where the
+    # dict was: as `fetchall`, two list comprehensions and a 9M-entry dict this
+    # was 17.3s a call against 5.8s (2026-10-09, 8.97M live rows), all of it
+    # Python holding the GIL the other lanes' threads wait on - the stage ran
+    # 9-16 rows/s in the pipeline (§ 14hp). psycopg's own row
+    # parser is that same per-row Python. 19 bytes of header, 2 of trailer,
+    # and each row is a field count and two length-prefixed int8s.
+    with db.pg.cursor() as cur, cur.copy(
+            "COPY (SELECT id, phash FROM images WHERE state = 'live' AND phash IS NOT NULL)"
+            " TO STDOUT (FORMAT BINARY)") as cp:
+        buf = b"".join(map(bytes, cp))
+    got = np.frombuffer(buf[19:-2], [("n", ">i2"), ("l1", ">i4"), ("id", ">i8"),
+                                     ("l2", ">i4"), ("ph", ">i8")])
+    order = np.argsort(got["id"])
+    all_ids = got["id"][order].astype(np.int64)
     codes = np.ascontiguousarray(
-        np.array([r[1] for r in rows], np.int64).view(np.uint8).reshape(-1, 8))
+        got["ph"][order].astype(np.int64).view(np.uint8).reshape(-1, 8))
     index = faiss.IndexBinaryFlat(64)
     index.add(codes)
-    row_of = {int(i): j for j, i in enumerate(all_ids)}
-    mine = [i for i in live if i in row_of]
+    # Four threads, not faiss's default of every core: the search is 4,096
+    # queries against 9M codes, it took all 20 cores for 9.9s of a 40.9s call
+    # (6.2 cores averaged over a backlog), and `clean`'s pool was what gave way
+    # to it (§ 14hp). Upstream feeds this stage ~50 rows/s; four threads are
+    # still above that.
+    faiss.omp_set_num_threads(4)
+    want = np.array(sorted(live), np.int64)
+    pos = np.searchsorted(all_ids, want).clip(max=len(all_ids) - 1)
+    here = all_ids[pos] == want
     cand = {}
-    if mine:
-        dist, nbr = index.search(codes[[row_of[i] for i in mine]], k + 1)
-        for r, i in enumerate(mine):
+    if here.any():
+        dist, nbr = index.search(codes[pos[here]], k + 1)
+        for r, i in enumerate(want[here].tolist()):
             cand[i] = [int(all_ids[n]) for d, n in zip(dist[r], nbr[r])
                        if d <= threshold and n >= 0 and int(all_ids[n]) < i]
     vec = suspects.vectors(db, set(cand) | {c for cs in cand.values() for c in cs})

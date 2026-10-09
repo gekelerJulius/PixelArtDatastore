@@ -420,6 +420,10 @@ PENDING = {
 }
 # ...of which these three are what the gate holds back (pipeline.GATE).
 GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
+# ...and these two work theirs likeliest pixel art first (pipeline.BY_PIXEL),
+# so their index is in that order. Not `attrs`: its runner filters on
+# `variants.not_inherited()` as well and was not measured.
+PIXEL_FIRST = ("caption-florence2", "caption-wd-tagger")
 
 # The gate's literal, copied here rather than imported: an index predicate
 # is frozen DDL, so `medium.GATE` moving on its own would
@@ -498,7 +502,14 @@ def _pend_index(stage, predicate):
         # leaves the old one still serving. Revision 0003; 0013 did the same
         # again (`_gated` -> `_gate2`) when the tier left the predicate.
         name += "_gate2"
-    return f"CREATE INDEX IF NOT EXISTS {name} ON images (id) WHERE {w}"
+    key = "id"
+    if stage in PIXEL_FIRST:
+        # keyed in the order the runner asks for. On (id) the planner read the
+        # whole pending set and top-N sorted it for every chunk: 4.59M rows
+        # and 35M buffer hits to return 2,048, 13.1s a select, which was 20%
+        # of `caption-wd-tagger`'s wall with the card idle behind it (§ 14hq).
+        key, name = "(-pix_conf), id", name + "_px"
+    return f"CREATE INDEX IF NOT EXISTS {name} ON images ({key}) WHERE {w}"
 
 
 INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [

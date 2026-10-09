@@ -363,11 +363,24 @@ def unload(host=LLM):
     """Ask llama-swap to evict the merge model.
 
     It holds ~9GB until its own idle timeout, and the stage after this one
-    wants the card. The pipeline survives that by waiting (pipeline.gpu_busy),
+    wants the card. The pipeline survives that by waiting (pipeline.fits),
     which is five minutes of nothing per attrs chunk.
     """
     with contextlib.suppress(Exception):
         urllib.request.urlopen(host.removesuffix("/v1") + "/unload", timeout=30).read()
+
+
+def resident(model=MODEL, host=LLM):
+    """Does llama-swap have the model up already? False if it cannot say.
+
+    The scheduler's own flag dies with the process and the 9 GB does not: a
+    restarted pipeline read its own model as a stranger's card.
+    """
+    try:
+        with urllib.request.urlopen(host.removesuffix("/v1") + "/running", timeout=5) as r:
+            return any(m.get("model") == model for m in json.load(r)["running"])
+    except Exception:
+        return False
 
 
 def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
@@ -664,7 +677,7 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
     # try/finally, because the caller does not always reach the end: the
     # pipeline's _drain raises out of this loop after eight consecutive
     # failures, and leaving the merge model resident then means 9GB of card the
-    # next stage waits on (gpu_busy) rather than uses.
+    # next stage waits on (pipeline.fits) rather than uses.
     try:
         for row, (a, err) in zip(rows, util.tmap(asker, prompts, workers)):
             if err is not None:

@@ -178,7 +178,8 @@ permanently has to leave the pending set — heal it or retire it via
 `ingest.unusable` — because the scheduler runs the cheapest stage with work, so
 one immortal failure stalls everything cheaper than it. This has happened.
 
-**Keep transactions short.** The scrapers, four pipeline lanes and the browser
+**Keep transactions short.** The scrapers, four pipeline lanes (one process
+each - `run-all.sh`, § 14hp) and the browser
 all write to one Postgres database. Commit per row or per small batch: an open
 transaction pins autovacuum and makes every `CREATE INDEX CONCURRENTLY` wait
 (`pad browse` held one for five hours - `db.connect` commits its own `SET`s
@@ -333,6 +334,8 @@ what § 14eo measured.
 * **A shared job has one helper; reach for it before writing another.** The
   2026-09-28 cleanup folded the copies into: `db.utcnow()` for every `*_at`
   stamp (a naive datetime reads as server-local time), `util.device()`,
+  `util.cores()` / `util.ram_gb()` / `util.vram_mb()` for what the machine has
+  left right now (`util.imap` and `pipeline.fits` size from them, § 14hp),
   `util.ci(k, n)` for any quoted proportion, `pg.FACT` / `pg.CAPTION` for the
   upserts, `attrs.ask` for every llama-swap request, `ingest.images_under` for
   a directory walk, `dupes.vectors` + `dupes.topk_sim` for vectors, and
