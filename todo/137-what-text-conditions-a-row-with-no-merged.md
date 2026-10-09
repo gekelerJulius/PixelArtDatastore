@@ -1,0 +1,32 @@
+## 137. What text conditions a row with no `merged` caption?
+
+* **Status quo** — `docs/generation/conditioning-text.md` cuts every prose
+  length from `merged` and never from a raw captioner. `merged` is on
+  616,560 live rows and ~6% of the train tier; `attrs` has 3.05M pending at
+  ~34 days of card (entry 132). Other text is already stored or is a matmul
+  away: the noun heads score 2,000 nouns from the stored vector for every
+  row (0.825 pair AUC on the chip deck, § 14gv), `florence2` is on 5.4M
+  rows, `wd-tagger` on 3.9M, `qwen3-vl` on 228k. The sprite model takes
+  "tags only" or "+ subject" and no paragraph, so a noun list may already be
+  all it needs. Owner, 2026-10-09: measure the noun text first; the smaller
+  captioners are the fallback for `merged` otherwise.
+* **Improvement** — on rows that have `merged`, build each candidate's
+  subject-length text (top-k nouns over a calibrated cut; florence2's first
+  sentence; wd's tags; qwen3-vl) and score it where a person wrote the
+  answer: the 866 `gt-opus` subjects and knownworld, with the same subject
+  score `bench caption` uses, per source and split at 32px. Yardstick: a
+  candidate is an accepted fallback if it is equivalent to `merged` within a
+  stated bound by TOST (propose ±0.03 subject, which is under a quarter of
+  what the merge is worth over its inputs, +0.111 § 12b); otherwise report
+  the loss with its interval and the order of fallbacks. Do not score the
+  noun text through `pixel_nouns`' own text tower: both were fitted to the
+  same P(yes) labels and the number would be measuring the label. The final
+  word is a generator ablation and belongs to build step 3; this entry only
+  decides what the loader reads until then, written as one view
+  (`merged`, else the accepted fallbacks in order, with which one it was).
+  If the noun text passes, `attrs`' backlog stops being a blocker for the
+  sprite model and 132 becomes a question of which rows need `merged` at all.
+* **Code ready** — partial: `bench caption --set opus` scores stored
+  captions with no card; the noun heads and their scores exist
+  (`probes/content_distill.py`); no noun-list text and no fallback view.
+* **Time** — ~3h on stored vectors and captions. No card.

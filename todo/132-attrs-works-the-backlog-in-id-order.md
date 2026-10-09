@@ -1,0 +1,22 @@
+## 132. `attrs` works its backlog in id order, and the train tier waits behind it
+
+* **Status quo** — `attrs.run` orders by `i.id` after `dupes.last()`. 3,048,017
+  rows are pending (2026-10-09); at the 0.96 s a call its own comment quotes
+  that is ~34 days of card, in a strict-priority lane where it is last (2 of
+  the last 400 logged chunks). The generator cuts every prose length from
+  `merged` (`docs/generation/conditioning-text.md`), and a 1% sample puts a
+  `merged` caption on 955 of 15,984 train-tier rows, ~6%. Oldest-first spends
+  the card on whatever was scraped first, while 76% of live rows are
+  `tier = 'reject'`.
+* **Improvement** — order by what a training set would take first:
+  `dupes.last()`, then `reject_p` ascending (NULLs last), then id.
+  `artist-focus` feeds the same rows and takes the same order. It stays an
+  ORDER BY, so every row is still reached. Yardstick: `EXPLAIN` shows the
+  selection is an index walk and not a sort of the pending set (a partial
+  index on `reject_p` under `attrs`' predicate if it is not); the selection
+  costs within 0.2 s of today's; and after a day of running the share of
+  train-tier rows with `merged` rises faster than the corpus-wide share.
+  Report days-to-cover the train tier at the measured rate - if it is still
+  months, the question becomes which rows get `attrs` at all.
+* **Code ready** — partial: `order=` is already a parameter of the selection.
+* **Time** — an hour, plus a day's wait for the read. No card of its own.
