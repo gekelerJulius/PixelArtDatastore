@@ -17,18 +17,22 @@ path)`, both wrote columns of the same `image_stats` row, and the decode is
 (probes/stats_pixels_decode.py, n=400). The decode is 21% of the pair, so the
 merge is 1.08x on the combined stage, plus one of the two pending scans.
 
-The scoring functions stay in `dither.py`, `aa.py` and `outliers.py`, which is
-where their measurements and their rejected alternatives are written down.
-This module is the stage: one query, one decode, fifteen columns.
+The scoring functions stay in `dither.py`, `aa.py`, `outliers.py` and `geom.py`,
+which is where their measurements and their rejected alternatives are written
+down. This module is the stage: one query, one decode, twenty columns.
 
 The cost of one predicate for all of them is that adding a stats column
 re-pends the decode for `dither` and `aa` too - a decode that column addition
-was paying anyway.
+was paying anyway. The four geometry columns of `geom.py` (entry 57) are the
+same trade, and the pass that re-measures the corpus on the wider predicate is
+the owner's attended step, not a change to ship in one go.
 """
+
+import json
 
 from PIL import Image
 
-from . import aa, dither, dupes, outliers, pg, snow
+from . import aa, dither, dupes, geom, outliers, pg, snow
 from .features import small
 from .util import imap
 from .db import utcnow
@@ -38,7 +42,11 @@ from .db import utcnow
 # of an array already in memory, against a second file decode.
 LOCAL = (("dither", dither.of, dither.MAX_SIDE), ("aa", aa.of, aa.MAX_SIDE))
 FAILED = dither.FAILED
-COLS = [c for c, _, _ in LOCAL] + outliers.COLS + ["snow"]
+COLS = [c for c, _, _ in LOCAL] + outliers.COLS + ["snow"] + geom.COLS
+# snow's position by name: `geom` joined the end of COLS and both retire sites
+# read the row positionally, so `fill` was going to `snow.retire`, which
+# retires at share >= 0.6 and returns 1.0 for every image with no alpha.
+SNOW = COLS.index("snow")
 
 # One predicate, read by the scheduler and by run() below: a stage whose
 # "pending" is written twice is a stage that eventually disagrees with itself.
@@ -69,6 +77,10 @@ def of_image(im, path=None):
     # has to be the last thing to look at this image. `snow` reads alpha,
     # which the RGB copy below has dropped.
     st_ = snow.of(im)
+    # geom on the native grid, for the same reason as `snow`: the resize below
+    # is for the outlier axes, and a `tile_unit` of the shrunken copy is not
+    # the grid the art is drawn on.
+    g = geom.of(im)
     rgb = im.convert("RGB")
     a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
     local = [fn(a[cap]) for _, fn, cap in LOCAL]
@@ -77,7 +89,9 @@ def of_image(im, path=None):
         im = im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))),
                        Image.NEAREST)
     st = outliers.measure(path, im=im)
-    return (*local, *(st[c] for c in outliers.COLS), st_)
+    return (*local, *(st[c] for c in outliers.COLS), st_, g[0], g[1],
+            # bbox is JSONB, so the list goes in as the text psycopg writes
+            json.dumps(g[2]) if g[2] is not None else None, g[3])
 
 
 def _job(args):
@@ -108,7 +122,7 @@ def run(db, limit=None, where="true", commit_every=64):
         db.executemany("UPDATE images SET measured_at=? WHERE id=?",
                        [(utcnow(), r[0]) for r in batch])
         for r in batch:
-            snow.retire(db, r[0], r[-2])
+            snow.retire(db, r[0], r[1 + SNOW])
         db.commit()
         batch.clear()
 

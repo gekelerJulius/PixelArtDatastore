@@ -1458,6 +1458,28 @@ def cmd_medium(db, args):
         print(f"  {s:<32} {n} answered, {other} not pixel art, round's kind right {right}/{n}")
 
 
+def add_palette(p):
+    p.add_argument("--limit", type=int, help="tag at most N images this run")
+    p.add_argument("--where", default="true", help="extra SQL filter on images")
+    p.add_argument("--batch", type=int, default=2000,
+                   help="rows per commit; the pass prints every batch")
+    p.add_argument("--redo", action="store_true", help="re-tag images already tagged")
+    p.add_argument("--top", type=int, default=13, help="print the N most common tags")
+
+
+def cmd_palette(db, args):
+    """Tag each image with the published palette its colours sit inside."""
+    from . import palette
+
+    for done, total in palette.run(db, args.limit, args.where, args.batch, args.redo):
+        print(f"  scanned {done}/{total}", flush=True)
+    for r in db.execute(
+            "SELECT value, count(*) FROM image_facts WHERE attr = 'palette'"
+            " GROUP BY value ORDER BY count(*) DESC LIMIT ?", (args.top,)):
+        print(f"  {r[1]:>9,}  {r[0]}")
+    print("browse them at /images?palette=<name>")
+
+
 def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
@@ -1558,6 +1580,7 @@ COMMANDS = {
     "bg":       (cmd_bg, add_bg),
     "objects":  (cmd_objects, add_objects),
     "medium":   (cmd_medium, add_medium),
+    "palette":  (cmd_palette, add_palette),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, None),
     "retire-captions": (cmd_retire_captions, add_retire_captions),

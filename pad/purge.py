@@ -27,10 +27,15 @@ from .db import STORE, commit_retry
 # the answer costs nothing and nothing downstream wants the pixels. REVIEW
 # rejections are a model's or a person's judgement, so they keep their vector
 # in `emb_image` as a training negative and their url in `meta`.
+# `manual_review` is not in the purgable half: measured 2026-10-09 on 200 rows
+# of the tier, only 13.5% [0.091, 0.190] of its urls serve the row's own bytes,
+# and 80% of the tier is a sheet cell cut by the cutter deleted in b36f521,
+# which no page leads back to (0/157 [0.000, 0.023]) - its file is the only
+# copy, so a purge there is not reversible (§ 14hk).
 DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
                  "duplicate%", "unsplit%", "source:%", "snow:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
-REVIEW = ("manual_review%", "reject_suspect%", "medium:%")
+REVIEW = ("reject_suspect%", "medium:%")
 TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW}
 # a retirement younger than this keeps its file, so a fresh rule's output can
 # still be looked at (/rejects, a `gate_deck.py --retired` deck) before it goes

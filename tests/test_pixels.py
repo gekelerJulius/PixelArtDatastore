@@ -8,6 +8,7 @@ copy of the same failed-decode test.)"""
 import numpy as np
 from PIL import Image
 
+from _store import add, scratch
 from pad import aa, dither, pixels
 
 
@@ -87,3 +88,23 @@ def test_a_1bit_dither_scores_and_a_1bit_diagonal_does_not():
     line[np.arange(32), np.arange(32)] = 255
     # a 1px diagonal is a 2x2 checkerboard at every step and never a 3x3 patch
     assert dither.of(line) == 0.0
+
+
+def test_an_opaque_image_survives_the_measure_stage(tmp_path):
+    """`fill` is 1.0 for every image with no alpha, and `snow.retire` retires at
+    share >= 0.6. When `geom` joined the end of COLS both retire sites were
+    reading the last column positionally, so every opaque row that went through
+    `run` or `clean` was retired as snow (§ 14hl)."""
+    d = scratch()
+    arr = np.zeros((64, 64, 3), np.uint8)
+    arr[16:48, 16:48] = 200          # one large opaque region: art, not noise
+    p = _png(tmp_path, arr, "sprite.png")
+    add(d, p, clean_path=p)
+    d.commit()
+    list(pixels.run(d))
+    state, reason = d.execute("SELECT state, reason FROM images WHERE path=?", (p,)).fetchone()
+    assert (state, reason) == ("live", None), (state, reason)
+    # the two columns the bug swapped, read back from the row the stage wrote
+    got = d.execute("SELECT snow, fill, tile_unit FROM image_stats WHERE image_id ="
+                    " (SELECT id FROM images WHERE path=?)", (p,)).fetchone()
+    assert got == (0.0, 1.0, 64), got

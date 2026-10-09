@@ -104,6 +104,11 @@ images = sa.Table(
     _ts("focus_at"),
     _ts("neigh_at"),
     _ts("attrs_at"),
+    # `pad palette` (entry 58). The stamp, not an anti-join on `image_facts`:
+    # three quarters of the gated corpus matches no published palette, and a
+    # `NOT EXISTS` over the facts would re-scan those rows on every run,
+    # forever. Written in the same commit as the tag.
+    _ts("palette_at"),
 
     sa.CheckConstraint(f"state IN {STATES}", name="images_state"),
 )
@@ -123,6 +128,10 @@ image_side = sa.Table(
 
 # The measurement vector. One shape that was already right: twelve axes read
 # together by the robust z-scores, so it stays wide and typed.
+# `seam`/`tile_unit`/`bbox`/`fill` (entry 57, pad/geom.py) are the four facts a
+# canvas has before a model reads it. Nullable with no default, so 0014 is a
+# catalogue change: the pass that fills them is the pending predicate widening,
+# which is the owner's attended step and not this schema change.
 image_stats = sa.Table(
     "image_stats", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -131,7 +140,9 @@ image_stats = sa.Table(
         "brightness", "contrast", "luma_range", "sat_mean", "sat_std",
         "cast_rg", "cast_yb", "colorfulness", "hue_conc", "edge_density",
         "entropy", "dom_share", "noise", "emb_iso", "cap_iso", "notpix",
-        "dither", "aa", "snow")),
+        "dither", "aa", "snow", "seam", "fill")),
+    sa.Column("tile_unit", sa.Integer),
+    sa.Column("bbox", JSONB),
 )
 
 # Categorical claims, from whoever made them. Tall because the facts really are

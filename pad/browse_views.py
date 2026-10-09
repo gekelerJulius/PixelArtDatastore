@@ -10,6 +10,7 @@ from PIL import Image
 import numpy as np
 
 from . import db as dbmod
+from . import palettes
 from . import outliers as out
 from .align import GATE
 
@@ -20,6 +21,15 @@ from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_
 
 
 SEM = 2000
+
+
+def palettes_list():
+    """The published palette dropdown, off `pad/palettes.py`'s slugs.
+
+    Thirteen hardcoded lists, so no query: the source dropdown is a materialized
+    view because `images.source` has 35 values that grow, and these never do.
+    """
+    return [("", "any palette")] + [(k, k) for k in palettes.PALETTES]
 
 # the checkboxes behind "More filters", each with the one line that says what
 # it does: the bar used to hold six of them labelled "has facets" and "was
@@ -55,6 +65,12 @@ def search(args):
     # tagged by probes/onebit.py: stats.dither scores every 1-bit image 0
     if args.get("onebit"):
         where.append("id IN (SELECT image_id FROM image_facts WHERE attr = 'onebit')")
+    # tagged by pad/palette.py: the published palette >= 90% of the image's
+    # colours sit inside (entry 58). `value` is the palette slug.
+    if args.get("palette"):
+        where.append("id IN (SELECT image_id FROM image_facts"
+                     " WHERE attr = 'palette' AND value = ?)")
+        p.append(args["palette"][0])
     if args.get("done"):
         ids = complete_ids()
         where.append(f"id IN ({','.join(map(str, ids)) or 'NULL'})")
@@ -164,6 +180,8 @@ def index(args):
                      for k, _ in on)
     if args.get("src"):
         on.append(("src", f"source: {args['src'][0]}"))
+    if args.get("palette"):
+        on.append(("palette", f"palette: {args['palette'][0]}"))
     on += [(k, lab) for k, (lab, _) in MORE.items() if args.get(k)]
     chips = "".join(f'<a class="chip" href="{off(k)}" title="remove this filter">'
                     f"{e(lab)} &times;</a>" for k, lab in on)
@@ -185,6 +203,7 @@ def index(args):
 <div class="seg match" role="radiogroup" aria-label="search in"><span class="sub">search</span>{radio}</div>
 {sel("sort", sorts, sort, "order")}
 {sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
+{sel("palette", palettes_list(), (args.get("palette") or [""])[0], "palette")}
 <details class="more"{" open" if n_more else ""}><summary>More filters{f" ({n_more})" if n_more else ""}</summary>
 <div class="opts">{more}</div>
 <p class="sub">Reviewing look-alikes one at a time is quicker as a deck:

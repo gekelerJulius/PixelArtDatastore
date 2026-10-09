@@ -504,9 +504,12 @@ def run(db, limit=None, where="true", root=None, redo=False):
             db.commit()
             yield id_, None, err
             continue
+        # `palette_at` is computed from `true_colors` and `true_palette`, both
+        # rewritten here, so the stamp goes with them (the rule every writer of
+        # a stored input follows, and § 14hm's reason for the stamp).
         db.execute(
             "UPDATE images SET clean_path=?, native_w=?, native_h=?, true_colors=?,"
-            " was_lossy=? WHERE id=?",
+            " was_lossy=?, palette_at=NULL WHERE id=?",
             (row_path[id_] if info["noop"] else info["out"],
              info["native_w"], info["native_h"],
              info["true_colors"], info["was_lossy"], id_))
@@ -581,7 +584,9 @@ def run(db, limit=None, where="true", root=None, redo=False):
         if "stats" in info:
             db.execute(pixels._SQL, (id_, *info["stats"]))
             db.execute("UPDATE images SET measured_at=? WHERE id=?", (utcnow(), id_))
-            snow.retire(db, id_, info["stats"][-1])
+            # by name: `geom` joined the end of the stats tuple, so the last
+            # column is `fill` and `snow.retire` would retire every opaque row
+            snow.retire(db, id_, info["stats"][pixels.SNOW])
         if "sig" in info:
             db.execute("UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?",
                        (*info["sig"], id_))
