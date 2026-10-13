@@ -71,8 +71,11 @@
   The bound is ±4/500 on composites and ±1 card on held, a quarter of the
   3-card spread between cards runs. This is not a TOST, because the bf16
   per-card dump was overwritten by the FP8 eval. **Rule so far: FP8 for
-  inference of a big ViT encoder (+9-19%), bf16 for training.** Workloads 3-4
-  are not run.
+  inference of a big ViT encoder (+9-19%), bf16 for training.** Workload 3
+  (2026-10-13, § 14il): SigLIP2 compiled is +37% in FP8 and its vectors
+  move - family top-1 -0.0110 [-0.0173, -0.0050] against the stored fp16 -
+  so a stored embedder stays in its dtype. Workload 4 was dropped. Closed;
+  the rule is in CLAUDE.md.
 * **Re-measured, one arm per process (`probes/fp8_sweep.py`,
   2026-10-06).** The raw GEMM is not the limit: `torch._scaled_mm` runs
   99-118 TFLOPS against bf16's 51-60 at every ViT-L shape from M = 3,616

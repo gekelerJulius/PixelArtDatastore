@@ -23,6 +23,9 @@ from .util import tmap
 # dtype is per-model on purpose: DINOv3-L overflows in float16 and returns a
 # tensor of NaN, silently - it is fp32-trained with activations outside fp16's
 # range. bfloat16 has fp32's exponent, so it costs nothing and does not.
+# siglip2 stays float16 against the bf16 default because that is what wrote
+# `emb_image`: bf16 is the same speed (63.9 against 63.3 img/s) and -0.0060
+# [-0.0111, -0.0010] family top-1 against the stored vectors (§ 14il).
 IMAGE_MODELS = {
     "siglip2":  ("google/siglip2-so400m-patch14-384", 1152, torch.float16),
     "naflex":   ("google/siglip2-so400m-patch16-naflex", 1152, torch.float16),

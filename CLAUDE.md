@@ -405,8 +405,20 @@ fp16 where a model ships in it), and call
 `torch.set_float32_matmul_precision("high")` so whatever autocast leaves in
 fp32 runs as TF32. A loss that refuses autocast (BCE) stays fp32 with a
 comment saying so. The older probes' fp16 + `GradScaler` predate this rule
-and are not a pattern to copy. FP8 also exists on Ada, but it is a library
-(torchao) and a measured trial, not a default.
+and are not a pattern to copy.
+
+**FP8 is for inference of a big encoder whose output nothing has stored, and
+only compiled.** torchao's float8 on the encoder's Linears is +9-19% on
+EoMT-L at bf16's cut quality and +37% on SigLIP2's forward (97.3 against
+71.1 img/s) - with `layer.compile()`; eager it is 0.62x of bf16 at the same
+100% card. It never trains: it ties bf16 at 0.44 s/step at batch 2 and frees
+no memory, because the masters stay fp32. And **a stored embedder keeps the
+dtype that wrote its table**: FP8 SigLIP2 is p1 cos 0.9907 to `emb_image`
+and -0.0110 [-0.0173, -0.0050] family top-1, the whole cost of § 14eo's
+wrong resize, and even bf16 is -0.0060 [-0.0111, -0.0010] against the fp16
+that is stored. Check the output is finite before reading the rate - one
+Linear (SigLIP2's block 0 `fc1`, PerRow) made every vector NaN at 100.9
+img/s (docs/measured/throughput.md § 14il).
 
 **A CPU bench does not need the card at all.** llama-swap's models are
 `taskset`ed to the 8 P-cores, so cores 8-19 are idle while the GPU is busy and
