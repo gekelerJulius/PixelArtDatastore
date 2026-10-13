@@ -56,6 +56,10 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     kinds = ["pixel art"] * 3 + ["photograph", "3d render"]
     for i in range(1, 401):
         deal_one(i, kinds[i % 5], label=i <= 250)
+    # MIN_KIND borderline answers: a negative for the pixel head and never a
+    # kind, or `caption` would open with the word
+    db.execute("UPDATE images SET human_medium = ? WHERE id = ANY(?)",
+               (medium.BORDER, [5, 55, 105, 155, 205]))
     db.commit()
 
     name, cards = medium.next_round(db)

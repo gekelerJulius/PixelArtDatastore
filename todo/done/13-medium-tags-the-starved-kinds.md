@@ -39,3 +39,13 @@ That curve does not price this entry's starved-kind strata, which add labels
 exactly where balanced accuracy averages. Measure those before raising the
 target: rarest-kind recall on stratum labels against uniform ones. Entry
 100's flip rate says whether the flat line is noise in the labels.
+
+**2026-10-14 — closed (§ 14iv).** Six of seven kinds are past 100 answers
+(vector 74). The strata are priced: the 157 kind labels `:kind:` cards
+produced buy -0.004 [-0.017, +0.010] balanced accuracy on the rows no such
+card produced, the same as 157 other kind rows, and -0.024 [-0.039, -0.008]
+against 157 rows of the same kinds from elsewhere - `deal` sends the card
+where the head already answers that kind. So the target is not raised and no
+cards are asked for; a later budget should deal a kind's *uncertain* rows.
+The probe also found `fit` about to make `borderline` a kind (-0.112 [-0.130,
+-0.094]), fixed before v5.
