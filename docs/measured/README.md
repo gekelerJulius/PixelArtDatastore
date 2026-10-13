@@ -15,7 +15,7 @@ moved between ids or deleted. A number that turns out wrong is corrected by a
 **One section is one file.** `<topic>/<id>-<slug>.md` holds the measurement;
 `<topic>.md` is the list of them with a one-line claim apiece, and this file
 is the list of topics. A new section is a new file under the next free id:
-**`14ip`**. That split is what lets two of us write up different measurements
+**`14iq`**. That split is what lets two of us write up different measurements
 without either losing the other's words, and it is why a grep for an id lands
 on one short file rather than in the middle of two thousand lines. There is no
 generated id->path map to go stale: `ls docs/measured/*/14ee*` is the lookup.

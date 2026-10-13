@@ -205,7 +205,11 @@ BY_PIXEL = "-i.pix_conf"
 # paragraph, the stored vector's nouns name the subject more often than the
 # merge these rows get (+0.087 [+0.050, +0.122], § 14hu), and scenes are 28.5%
 # of the backlog. A
-# row `scene` has not scored yet sorts last, and is still reached.
+# row `scene` has not scored yet sorts last, and is still reached. `reject_p`
+# as a key behind it was entry 132's last step and orders nothing: 1.14
+# pending rows per distinct `scene_p`. Scene rows as a bucket, then
+# `reject_p`, would reach the train tier's scene rows 5.6x sooner and waits
+# on whether `attrs` keeps scene rows at all (§ 14ip).
 BY_SCENE = "-i.scene_p, i.id"
 
 

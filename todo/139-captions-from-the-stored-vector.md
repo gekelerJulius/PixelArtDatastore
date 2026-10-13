@@ -66,7 +66,9 @@ second deck. Open, in order:
    gated scene images; 22 in: qwen3-vl over today's merge 6 of 9, over the
    merge given it 8 of 8, § 14hv). It now decides one thing: whether `attrs`
    still runs on a scene row after qwen3-vl has. `probes/merge_ablate.py
-   picks` reads it.
+   picks` reads it. If `attrs` stays on scene rows, its order becomes scene
+   rows as a bucket, then `reject_p`: 0.9 days against 5.2 to 90% of the
+   pending train-tier scene rows (§ 14ip, done/132), one index with it.
 2. **Noun text as a stored caption** (137): the head's subject + z-ranked
    nouns for every gated row. Needs the heads out of `scratchpad/` first.
 3. Done, § 14hw: `scene` is a stage on a frozen head, so new rows get

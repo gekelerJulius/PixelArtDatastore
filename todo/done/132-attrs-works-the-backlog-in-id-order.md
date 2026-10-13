@@ -36,3 +36,14 @@ in the runner. `reject_p` as the third key is not in. And the same section
 moves this entry's worth: the merge `attrs` writes for the backlog names the
 subject less often than the stored vector's nouns (0.609 against 0.696), so
 which rows get `attrs` at all is now entry 139's open question 2.
+
+**Closed, § 14ip (2026-10-13).** `reject_p` as a third key is a no-op:
+`scene_p` is a float, 1.14 pending rows per distinct value, and a key behind
+it only orders ties. Scene rows as a bucket, then `reject_p`, would reach 90%
+of `attrs`' 93,920 pending train-tier scene rows in 0.9 days against 5.2, and
+`caption-qwen3-vl`'s 56,005 in 3.8 h against 41.5. Not adopted: qwen3-vl's
+whole backlog is 48 h, and `attrs` on a scene row is the owner's caption deck
+(entry 139, open question 1), where the bucketed key now lives. The premise
+moved too: `merged` is on 29.0% of the train tier, not ~6%, and 75.5% of its
+scene rows already carry a qwen3-vl caption. The day-after read was never
+taken: `attrs` has had no card since § 14hv.
