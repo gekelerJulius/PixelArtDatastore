@@ -10,9 +10,18 @@ plate armour holding a kite shield, facing left, plain background.
 ```
 
 JSON spends tokens on syntax that a text encoder trained on prose gains nothing
-from. Pure free text loses the control handles. Every prefix field already
-exists: `style` and `perspective` from `image_facets`, `native_w`/`native_h`,
-`pixel_scale` and `n_colors` from `features`.
+from. Pure free text loses the control handles. **Four of the six prefix
+fields exist corpus-wide and two do not:**
+
+| field | source | state |
+|---|---|---|
+| medium | the gate, and the kind head's `medium:kind` | every row |
+| size, scale, colours | `native_w`/`native_h`, `pixel_scale`, `n_colors` | every row |
+| perspective | none | **dropped from the prefix.** `attrs` wrote it to 1,991 images before its facet half was paused, and no head on the stored vector names any value but "flat" at a 0.85 lower bound (`docs/measured/attributes.md § 14in`). The captioners are asked for the viewpoint, so it arrives in the prose where it applies |
+| style | none | waits on TODO 103: there is no base and no deck for it |
+
+So the example above is the design, and the first build writes `pixel art,
+64x64, 8x, 12 colours | ...` until a field clears its bar.
 
 **Three drops, all at training time:**
 

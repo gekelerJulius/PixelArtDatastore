@@ -252,6 +252,10 @@ PROBES = {"outline": "siglip2"}
 # anything about. That is `medium`'s failure exactly (99.1% one value, § 12d)
 # and a constant conditions nothing. § 14af could not see it because it scored
 # precision on 68 key rows and never looked at what the corpus was answered.
+# Asked again at 264 answers as the generator's prefix field, per claimed value:
+# side view 0.655 [0.457, 0.821] and perspective 0.548 [0.360, 0.727], and
+# neither § 14ff's 70 directions nor `attrs`' own labels as teacher do better
+# (docs/measured/attributes.md § 14in).
 NOT_SHIPPED = {"viewpoint": "naflex"}
 
 # Applied as a *quantile of the corpus's own confidences*, never as the
