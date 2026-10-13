@@ -22,8 +22,21 @@
   flat-colour regions, text through SigLIP2's tower (open vocabulary, the
   owner's choice), trained on alpha sprites + their nouns, sprites pasted on
   backdrops for instances, recolour groupings, and the neighbour-named parts.
-* **Code ready** — no. `variants.parts`, `caption.prepare`, the HNSW index
-  and `content_tags` exist; the crop + name probe and its deck do not.
+* **Code ready** — the gate is: `probes/parts_named.py` (`--draw`, `--deal`,
+  `--tally`), `variants.crop`, the `parts` deck in `/label` (priority 155,
+  `/part/<id>.png` shows the image beside the crop). The model is not.
 * **Time** — ~3h for the probe (embedding 300 crops is ~5 min on the spare
   CPU cores at 55.9 img/min, § 14b), ~300 cards. The model is days and
   waits on the gate.
+
+**2026-10-13 - dealt, waiting on cards (§ 14im).** 300 crops from 1,039 gated
+recolour families, 690 chips. Before a label: the three arms share 4 chips of
+690, zero-shot's commonest answer is "ahoge" (44 cards), and the prior has a
+noun on only 143 cards because the rest of the families' images are
+uncaptioned. The read is in the probe's docstring and § 14im: neighbours wins
+if both paired differences exclude zero on the non-circular subset (+-0.07 on
+300 cards).
+
+Left: the owner's 690 chips on 300 cards (default `/label` deck, or
+`/label?q=parts`), then `probes/parts_named.py --tally` and the verdict on
+the model.

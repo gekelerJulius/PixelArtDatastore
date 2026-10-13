@@ -46,7 +46,7 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "obj", "objb", "objj", "objp", "content", "hand", "style", "pair", "ab")
+         "readgate", "bg", "fg", "obj", "objb", "objj", "objp", "content", "parts", "hand", "style", "pair", "ab")
 
 # the object decks that are one card of pieces, by their label folder under
 # the store's obj/ (`objects.B`, `objects.J`)
@@ -103,6 +103,9 @@ QUEUE = (
     (180, "ab:caption", None, None, "todo/139: which of two captions describes the image better"),
     (170, "objj", None, None, "tap three times in each part of an object: the object tree's part labels"),
     (160, "objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
+    # entry 119's kill-gate, under the object tree's two decks as it is in
+    # TODO.md: the parts model (days of card) waits on these 300 answers
+    (155, "parts", None, None, "entry 119: is this what the cut-out part shows? three namers on trial"),
     (150, "gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     (140, "again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
     # two dealt cohorts that are each a whole entry's yardstick and nothing
@@ -150,7 +153,8 @@ assert len({r[0] for r in QUEUE if r[0]}) == sum(1 for r in QUEUE if r[0]), "two
 # what the default deck serves, first to last
 DECK = tuple(d for p, d, *_ in QUEUE if p)
 # The chip decks: the card each draws from, and the prefix its verdicts carry.
-CHIPS = {"tagconf": ("tagconf:card", "tagc:"), "content": ("content:card", "noun:")}
+CHIPS = {"tagconf": ("tagconf:card", "tagc:"), "content": ("content:card", "noun:"),
+         "parts": ("parts:card", "part:")}
 
 
 def have_counts():
@@ -1237,6 +1241,33 @@ def bg_png(id_, deck="bg", key=None):
     return buf.getvalue()
 
 
+def part_png(id_):
+    """/part/<id>.png: the image and, beside it, the part entry 119's card asks
+    about - `variants.crop` of the colours the card stored, so the owner sees
+    exactly what the namers were shown (probes/parts_named.py)."""
+    import io
+    from PIL import Image
+    from . import variants
+    row = q("SELECT i.clean_path, f.value FROM images i JOIN image_facts f"
+            " ON f.image_id = i.id AND f.attr = 'parts:card' WHERE i.id = ?", (id_,))
+    try:
+        whole = Image.open(row[0][0]).convert("RGBA")
+        part = variants.crop(row[0][0], json.loads(row[0][1])["colours"])[0]
+    except Exception:
+        return None
+    # an integer NEAREST factor, the largest that keeps the part inside the
+    # image's own height and width: a 12px hand beside a 256px sheet is a dot
+    k = max(1, min(whole.height // part.height, whole.width // part.width))
+    part = part.resize((part.width * k, part.height * k), Image.NEAREST)
+    gap = max(2, whole.width // 16)
+    out = Image.new("RGBA", (whole.width + gap + part.width, max(whole.height, part.height)))
+    out.paste(whole, (0, 0))
+    out.paste(part, (whole.width + gap, 0))
+    buf = io.BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def label_details(ids):
     """Everything the /label view shows about `ids`, in that order."""
     if not ids:
@@ -1791,6 +1822,7 @@ def label_view(mode="subject", focus="", until=""):
                      ("/label?q=objp", "objects, pairs"),
                      ("/label?q=tagconf", "tag confidence"),
                      ("/label?q=content", "is this noun in it?"),
+                     ("/label?q=parts", "name the cut-out part"),
                      ("/label?q=hand", "same artist?"),
                      ("/label?q=style", "closer in style?"),
                      ("/label?q=pair", "same drawing?"),

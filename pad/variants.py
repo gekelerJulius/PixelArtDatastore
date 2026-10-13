@@ -505,6 +505,31 @@ def parts(paths):
     return sorted(out, key=lambda p: -p["pixels"])
 
 
+def crop(path, colours):
+    """One of `parts`' parts cut out alone, as (RGB image, box), or None when
+    no opaque pixel of `path` wears the colours.
+
+    On black, and that is the choice the rule asks every model-facing cut to
+    state: the vectors a crop is matched against were written through
+    `convert("RGB")`, where a transparent backdrop is whatever sat under
+    alpha=0 - black far more often than not - so black is the backdrop the
+    corpus's own cut-out heads and swords were embedded on.
+    """
+    with Image.open(path) as im:
+        a = np.ascontiguousarray(im.convert("RGBA"))
+    cols = np.array([int.from_bytes(bytes.fromhex(c[1:]), "little") for c in colours],
+                    np.uint32)
+    m = np.isin(a.view(np.uint32)[..., 0], cols) & (a[..., 3] > 0)
+    if not m.any():
+        return None
+    ys, xs = np.nonzero(m)
+    box = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    a, m = a[box[1]:box[3], box[0]:box[2]], m[box[1]:box[3], box[0]:box[2]]
+    # alpha is not a colour: a glow at alpha 80 is shown at 80, not at full
+    rgb = a[..., :3] * (a[..., 3:] / 255.0) * m[..., None]
+    return Image.fromarray(rgb.round().astype(np.uint8)), box
+
+
 def _unscale(A, B):
     """Undo an integer nearest-neighbour upscale, or (None, None).
 

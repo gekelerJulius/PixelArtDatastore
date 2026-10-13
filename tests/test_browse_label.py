@@ -620,6 +620,23 @@ def test_the_tag_confidence_deck_asks_its_sampled_chips_under_its_own_prefix(sto
     assert bench.tag_precision(store)[0]["n"] == 0
 
 
+def test_the_parts_deck_answers_under_its_own_prefix(store):
+    """Entry 119: a `noun:` verdict says the noun is in the image; "is the
+    cut-out part a head" is a different claim about the same image and noun."""
+    import json
+    store.execute("INSERT INTO image_facts (image_id, attr, value, conf, source, at) VALUES (1, 'parts:card', ?, 0, 'probe:parts', to_timestamp(0))",
+                  (json.dumps({"tags": {"head": ["neighbours"], "knight": ["prior"]}}),))
+    store.commit()
+    (it,) = browse.label_items(5, mode="parts")
+    assert it["tags"] == ["head", "knight"] and "name" not in it
+    browse.label_save({"id": 1, "mode": "parts", "tags": ["head"], "badtags": []})
+    browse.label_save({"id": 1, "mode": "parts", "tags": ["knight"], "badtags": ["knight"]})
+    browse.label_queue.cache_clear()
+    assert browse.label_queue("parts") == []
+    got = dict(store.execute("SELECT model, ok FROM verdicts WHERE image_id = 1").fetchall())
+    assert got == {"part:head": 1, "part:knight": 0}
+
+
 def test_the_content_deck_is_pending_per_chip_not_per_verdict_count(store):
     """Entry 101: a noun typed in is a verdict no chip asked for, so a count of
     verdicts against a count of chips would retire the card with a chip still

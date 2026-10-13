@@ -33,7 +33,7 @@ const M = c => (c && (c.deck || (c.it && c.it.deck))) || QMODE;
 // below the stage's cut and must not pool with the shipped tags' precision.
 // Entry 101's chips are nouns, not wd tags at all. Per card, because under the
 // one deck the page's `?q=` does not say which deck a card came from.
-const TAGP = c => ({ tagconf: 'tagc:', content: 'noun:' })[M(c)] || 'tag:';
+const TAGP = c => ({ tagconf: 'tagc:', content: 'noun:', parts: 'part:' })[M(c)] || 'tag:';
 
 const $ = s => document.querySelector(s);
 // A card's identity. A multi-image card (hand, style, pair) shares its images
@@ -56,6 +56,7 @@ let useClean = true;
 const shotSrc = it => (it.deck || QMODE) === 'bg' && !it.canvas ? '/f/' + it.id + '?clean=1'
   : ['objp', 'objj'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '/' + it.bg.key + '.png'
   : ['bg', 'fg', 'obj', 'objb'].includes(it.deck || QMODE) ? '/' + (it.deck || QMODE) + '/' + it.id + '.png'
+  : (it.deck || QMODE) === 'parts' ? '/part/' + it.id + '.png'
   : '/f/' + it.id + (useClean && (it.deck || QMODE) !== 'readgate' ? '?clean=1' : '');
 // #shot is a div with a background, not an <img>, and that is the whole fix for
 // the loupe on Android Firefox: Gecko's long-tap menu is attached to the image
@@ -153,7 +154,7 @@ function questions(it) {
   // ...and a content image the witnesses agree on no noun for asks once for
   // a typed noun too (`name`, set by the server), until any noun outside the
   // chips is written - the only thing that card ever writes.
-  if (QM === 'tags' || QM === 'tagconf' || QM === 'content')
+  if (QM === 'tags' || QM === 'tagconf' || QM === 'content' || QM === 'parts')
     return shuffle(it.tags.filter(t => !(TAGP(it) + t in a))
              .map(t => ({ it: it, kind: 'tag', t: t }))
              .concat(it.name && !Object.keys(a).some(k => k.startsWith('noun:')
@@ -224,6 +225,9 @@ const ASK = {
   // a content chip names no source: which scorer proposed it is what is on trial
   tag: c => M(c) === 'content'
     ? ['is this in the image?', esc(c.t) + '?', '']
+    // entry 119: the right half is one part cut out of the left; which of the
+    // three namers said it is what is on trial, so no source here either
+    : M(c) === 'parts' ? ['is this what the cut-out part shows?', esc(c.t) + '?', '']
     : ['is this tag right?', esc(c.t) + '?', 'wd-tagger'],
   medium: c => ['what is this image?', '', ''],
   attr: c => [ASKED[c.attr][0], '', c.attr],

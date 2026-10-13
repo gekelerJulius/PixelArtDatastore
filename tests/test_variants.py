@@ -271,6 +271,11 @@ def test_parts_recovers_which_pixels_move_together(tmp_path):
     assert by[()]["pixels"] == int((art == 0).sum()), "the constant part"
     assert len(by[(0,)]["colours"]) == 2, "two colours that change as a set"
     assert len(by[(1,)]["colours"]) == 1
+    # the part cut out alone: its own pixels at their colour, the rest black
+    im, box = variants.crop(save("r", base), by[(1,)]["colours"])
+    assert box == (1, 1, 4, 3)
+    assert (np.asarray(im) == np.where((art == 2)[1:3, 1:4, None], [0, 200, 0], 0)).all()
+    assert variants.crop(save("r", base), ["#01020304"]) is None
 
 
 def test_attach_finds_the_family_a_row_arrives_into(draw, tmp_path):
