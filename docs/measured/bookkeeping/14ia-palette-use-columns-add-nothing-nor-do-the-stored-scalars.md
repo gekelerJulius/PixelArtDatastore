@@ -1,6 +1,6 @@
 # § 14ia. How a file uses its colours adds nothing to either gate, and neither do the scalars already stored (2026-10-11)
 
-§ 14hz said the colour count is two measurements in one number. `pad/palette.py`
+§ 14hz said the colour count is two measurements in one number. `pad/palette_use.py`
 splits it into fourteen columns (coverage counts `c50`-`c99`, `top16`/`top64`,
 `fringe`, `q5`, colours per 8x8 tile, run lengths, semi-transparency) and
 `probes/palette_features.py` asks the kill-gate question on the labelled rows
@@ -72,7 +72,7 @@ most two points on 90. The best palette column is 31st of 64 by gain (`q5`,
 
 **Not adopted, either set**: no `image_stats` column, no corpus re-measure, and
 no stored scalar in `medium.fit` - its comment at `EXTRA_PROMPTS` stays right.
-`pad/palette.py` stays as the probe's reader. The reject gate does read the
+`pad/palette_use.py` stays as the probe's reader. The reject gate does read the
 stored scalars with missing values left in; both of its arms above do, so the
 palette difference is unaffected, but its out-of-fold levels on retired rows
 carry the same pattern and have not been re-read complete-case.

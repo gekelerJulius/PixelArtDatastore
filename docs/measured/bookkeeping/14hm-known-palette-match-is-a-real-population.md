@@ -53,7 +53,7 @@ The rules the shipped code carries, each one a measured thing:
   of the gated corpus can never clear the bar, so a `NOT EXISTS` over
   `image_facts` would re-scan those rows on every run, forever.
 
-**Not run**: 1.4 h of CPU, and the stamp is an UPDATE over 7.9M rows — the
+**Not run** (it had been, and has been again: § 14ir): 1.4 h of CPU, and the stamp is an UPDATE over 7.9M rows — the
 more-than-a-handful class.
 
 Script: `probes/palette_match.py` (read-only, no writes; the tolerance sweep and

@@ -1,4 +1,4 @@
-"""Do `pad/palette.py`'s columns earn a place in the medium and reject models?
+"""Do `pad/palette_use.py`'s columns earn a place in the medium and reject models?
 (owner, 2026-10-11, after § 14hz: the colour count is no gate, so give the
 models what it was hiding.) A kill-gate on the labelled rows before any column,
 migration or corpus re-measure: both models refit out of fold by family with
@@ -18,7 +18,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, ".")
-from pad import db as dbmod, medium, palette, reject, suspects, util  # noqa: E402
+from pad import db as dbmod, medium, palette_use as palette, reject, suspects, util  # noqa: E402
 
 CACHE = "probes/palette_features.npz"
 SEED, BOOT = 0, 2000

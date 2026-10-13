@@ -11,3 +11,7 @@
 * **Code ready** - no; a numpy pass over a stored column, plus the palette
   list as a data file.
 * **Time** - ~2h, no card.
+
+**Closed 2026-10-13.** Gate cleared at 3.05% (§ 14hm); the corpus pass is run
+and the tag is on 152,590 of 5,732,745 gated rows, 2.66% (§ 14ir). `pad
+palette` again covers arrivals: it is a pass, not a stage.

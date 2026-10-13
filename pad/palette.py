@@ -1,82 +1,169 @@
-"""How a file uses its colours, where `n_colors` only counts them.
+"""Which published palette an image's colours sit inside (entry 58).
 
-The raw count is two measurements in one number (docs/measured/bookkeeping.md
-§ 14hz): 62 of the 65 rows the owner called true pixel art above 64 colours
-are pixel art, and they are over 64 for three reasons no count can tell apart
-from a painting - a scene whose sky takes a ramp per band, a sheet whose
-sprites' palettes add up, and a resample or JPEG fringe on a file that was
-drawn with 43 colours and stores 63,663. Each column here is one of those
-reasons made readable:
+The metric is nearest-colour RGB Euclidean distance: a palette contains a colour
+when one of its entries is within `TOL` of it, and an image is assigned a palette
+when `THRESH` of its colours are inside that one. `probes/palette_match.py`
+measured the two numbers that pick `TOL`: the share of the gated corpus that
+qualifies at each tolerance, and the share of the colour cube each palette
+covers at it. A 64-colour palette covers 64.6% of the cube at 48, so a match
+rate at that tolerance is the grid, not a population; at 12 the biggest palette
+covers 2.5% and the corpus rate is 3.05% [0.0259, 0.0356] over 4,990 uniform
+gated rows.
 
-* `c50` `c90` `c95` `c99` - colours it takes to cover that share of the opaque
-  pixels, and `top16` `top64` - the share the commonest k cover. A fringe is
-  many colours on few pixels, so it moves the count and not these.
-* `fringe` - share of opaque pixels in a colour that under 0.01% of them use.
-* `q5` - colours left at 5 bits a channel, over the colours there were. A
-  fringe and an anti-aliased blend collapse; a drawn palette does not.
-* `loc8` `loc8_hi` - median and 90th percentile of distinct colours per 8x8
-  tile. A pixel-art scene has hundreds of colours and a handful in any one
-  place; a painting or a render has them everywhere.
-* `run1` `run` - share of horizontal runs one pixel long, and the median run.
-  Native pixel art has both short and long runs; a file off its native grid
-  (8191x8191) has no run of one, and a photograph has little else.
-* `semi` `alphas` - share of visible pixels with 0 < alpha < 255, and how many
-  alpha levels the file has. Not a verdict on its own: 31% of transparent live
-  files have semi-transparent pixels (§ 14ep).
-
-Read on the file `clean` wrote, masked by alpha, capped by NEAREST and a
-centre crop - neither invents a colour.
+Partial-alpha colours are counted in the denominator and never matched: they are
+anti-aliased edges, and no published palette has an entry for them.
 """
+import math
+
 import numpy as np
-from PIL import Image
 
-COLS = ["c50", "c90", "c95", "c99", "top16", "top64", "fringe", "q5",
-        "loc8", "loc8_hi", "run1", "run", "semi", "alphas"]
-# counts read off at most this many pixels (a NEAREST shrink: an estimate of
-# shares, exact for no count), tiles and runs off a centre crop of the native
-# grid, because a shrink would break both
-MAX_SIDE = 1024
-TILE = 8
+from . import db as dbmod
+from . import palettes
+from . import pg
+
+ATTR, SOURCE = "palette", "palette"
+
+# Nearest-colour distance that counts as the same colour. `clean.merge_distance`
+# fits JPEG damage as ~10 at q95 and ~30 at q50, clipped to [6, 48]
+# (docs/measured/pipeline.md § 14by): 12 sits at the q95 end, where the cleaned
+# half of the corpus is. Below it the rate collapses (1.14% at 6), above it the
+# big palettes start matching everything.
+TOL = 12.0
+THRESH = 0.9
+
+# The colour-count band `features.true_palette` is defined on.
+TRUE_MAX = 32
 
 
-def of(im):
-    """The COLS of one open image, in order; NaN where it has no opaque pixel."""
-    im = im.convert("RGBA")   # a P image's transparency index is not a colour
-    x, y = max(0, (im.width - MAX_SIDE) // 2), max(0, (im.height - MAX_SIDE) // 2)
-    c = np.asarray(im.crop((x, y, min(im.width, x + MAX_SIDE), min(im.height, y + MAX_SIDE))))
-    if max(im.size) > MAX_SIDE:
-        f = MAX_SIDE / max(im.size)
-        im = im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))), Image.NEAREST)
-    a = np.asarray(im)
-    seen = a[..., 3] > 0
-    if not seen.any():
-        return (float("nan"),) * len(COLS)
-    rgb = a[..., :3].astype(np.uint32)
-    px = (rgb[..., 0] << 16 | rgb[..., 1] << 8 | rgb[..., 2])[seen]
-    u, n = np.unique(px, return_counts=True)
-    n = np.sort(n)[::-1]
-    cum = np.cumsum(n) / n.sum()
-    cover = [float(np.searchsorted(cum, s - 1e-9) + 1) for s in (0.5, 0.9, 0.95, 0.99)]
-    top = [float(cum[min(k, len(cum)) - 1]) for k in (16, 64)]
-    fringe = float(n[n < 1e-4 * n.sum()].sum() / n.sum())
-    q5 = len(np.unique(u & 0xF8F8F8)) / len(u)
+def pack():
+    """Every published palette as one (K,3) array plus each entry's palette index.
 
-    # the alpha=0 pixels are one colour here, whatever junk their RGB holds
-    cr = c[..., :3].astype(np.uint32)
-    p = np.where(c[..., 3] > 0, cr[..., 0] << 16 | cr[..., 1] << 8 | cr[..., 2], 1 << 24)
-    h, w = p.shape[0] // TILE * TILE, p.shape[1] // TILE * TILE
-    if h and w:
-        t = np.sort(p[:h, :w].reshape(h // TILE, TILE, w // TILE, TILE)
-                    .transpose(0, 2, 1, 3).reshape(-1, TILE * TILE), axis=1)
-        k = 1 + (np.diff(t, axis=1) != 0).sum(1)
-        k = k[(t != 1 << 24).any(1)]               # an empty tile says nothing
-        loc = [float(np.median(k)), float(np.quantile(k, 0.9))] if len(k) else [np.nan] * 2
-    else:
-        loc = [np.nan] * 2
-    # run lengths along each row: every row opens a run, so none crosses rows
-    start = np.ones(p.shape, bool)
-    start[:, 1:] = p[:, 1:] != p[:, :-1]
-    runs = np.diff(np.r_[np.flatnonzero(start.ravel()), p.size])
-    vis = a[..., 3][seen]
-    return (*cover, *top, fringe, q5, *loc, float((runs == 1).mean()), float(np.median(runs)),
-            float(((vis < 255).mean())), float(len(np.unique(a[..., 3]))))
+    One distance matrix per row over all K entries, then a per-palette count, is
+    cheaper than one matrix per palette and gives the same answer.
+    """
+    names = list(palettes.PALETTES)
+    arr, lab = [], []
+    for i, name in enumerate(names):
+        arr.append(palettes.rgb(name))
+        lab.append(np.full(len(palettes.PALETTES[name]), i, np.int16))
+    return np.concatenate(arr), np.concatenate(lab), names
+
+
+def colours(src) -> tuple[np.ndarray, int]:
+    """(the solid colours as (n,3) float32, the partial-alpha colour count).
+
+    `src` is a `palette` / `true_palette` array of #RRGGBBAA.
+    """
+    if not src:
+        return np.zeros((0, 3), np.float32), 0
+    solid, soft = [], 0
+    for h in src:
+        a = int(h[7:9], 16)
+        if a == 0:
+            continue                      # transparent: not a colour
+        if a < 255:
+            soft += 1                     # an anti-aliased edge, not a palette entry
+            continue
+        solid.append((int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)))
+    return np.array(solid, np.float32).reshape(-1, 3), soft
+
+
+def counts(cols: np.ndarray, pal: np.ndarray, lab: np.ndarray, tol2: float) -> np.ndarray:
+    """Per-palette count of `cols` inside that palette at this squared tolerance.
+
+    One distance matrix over all K entries, then a per-palette count, is cheaper
+    than one matrix per palette and gives the same answer.
+    """
+    inside = ((cols[:, None, :] - pal[None, :, :]) ** 2).sum(-1) <= tol2
+    c = np.zeros(int(lab.max()) + 1, np.int32)
+    for p in range(len(c)):
+        c[p] = (inside & (lab == p)).sum(1).sum()
+    return c
+
+
+def best(cols: np.ndarray, soft: int, pal: np.ndarray, lab: np.ndarray,
+         tol2: float = TOL ** 2, thresh: float = THRESH):
+    """(palette index, share of its colours inside it) for the palette holding the
+    most of `cols`, or None when no palette holds `thresh` of the row's colours.
+
+    The denominator is `len(cols) + soft`: partial-alpha colours are counted, not
+    matched, so an anti-aliased image has to clear the threshold on its solid
+    colours alone against a denominator that includes them.
+    """
+    n = len(cols) + soft
+    if n == 0:
+        return None
+    c = counts(cols, pal, lab, tol2)
+    j = int(c.argmax())
+    if c[j] < math.ceil(thresh * n):
+        return None
+    return j, c[j] / n
+
+
+
+def pick(true_colors, true_palette, stored):
+    """The colour set a row should be matched against.
+
+    `true_palette` when it is complete - `true_colors <= TRUE_MAX`, so the
+    stored array is the whole cleaned palette - and `palette` otherwise:
+    `true_palette` is `np.unique`'s sorted output truncated at 32, so on a
+    4,852-colour row its entries are the 32 *darkest* colours in the file, not
+    the colours the artwork is made of.
+    """
+    return true_palette if true_colors is not None and true_colors <= TRUE_MAX else stored
+
+def of_row(true_colors, true_palette, stored, pal, lab, names):
+    """(palette name, share) for one row's stored colour set, or None."""
+    cols, soft = colours(pick(true_colors, true_palette, stored))
+    got = best(cols, soft, pal, lab)
+    return (names[got[0]], got[1]) if got else None
+
+
+def run(db, limit=None, where="true", batch=2000, redo=False):
+    """Tag every gated live image that has no palette tag. Yields (done, total).
+
+    A numpy pass over the stored colour set, no card: 1,615 rows/s measured over
+    4,990 rows (probes/palette_match.py), so the corpus's 7.9M live images is
+    ~1.4 h on one core.
+
+    Keyset by `id`, a batch per commit: the colour arrays are JSONB, so a
+    `fetchall()` over the whole pending set would hold ~800 MB. The pending set
+    is `clean_path IS NOT NULL AND palette_at IS NULL`, stamped for every row
+    the pass scans - not an anti-join on `image_facts`, because three quarters
+    of the gated corpus matches no published palette and an anti-join would
+    re-scan those rows on every run. `clean_path` is in the predicate because
+    an uncleaned row is matched on the raw `palette` and stamped for good.
+    `total` is the gated pool: counting it with the predicate is a second pass
+    for a number that only progress needs.
+    """
+    pal, lab, names = pack()
+    gate = f"state = 'live' AND {pg.gate_sql()} AND ({where})"
+    todo = "clean_path IS NOT NULL AND palette_at IS NULL" if not redo else "clean_path IS NOT NULL"
+    total = db.execute(f"SELECT count(*) FROM images WHERE {gate}").fetchone()[0]
+    last, done = 0, 0
+    while True:
+        ids = [r[0] for r in db.execute(
+            f"SELECT id FROM images WHERE {gate} AND {todo} AND id > ?"
+            " ORDER BY id LIMIT ?", (last, batch)).fetchall()]
+        if not ids:
+            break
+        now = dbmod.utcnow()
+        out = []
+        for r in db.execute(
+                "SELECT i.id, i.true_colors, s.true_palette, s.palette"
+                " FROM images i JOIN image_side s ON s.image_id = i.id"
+                " WHERE i.id = ANY(?)", (ids,)).fetchall():
+            got = of_row(r["true_colors"], r["true_palette"], r["palette"], pal, lab, names)
+            if got:
+                out.append((r["id"], ATTR, SOURCE, got[0], round(got[1], 4), now))
+        # a re-scan replaces its own claims, as `author` does: a row that
+        # stops matching must not keep a fact its last scan did not earn.
+        db.execute("DELETE FROM image_facts WHERE source = ? AND image_id = ANY(?)",
+                   (SOURCE, ids))
+        db.executemany(pg.FACT, out)
+        db.execute("UPDATE images SET palette_at = ? WHERE id = ANY(?)", (now, ids))
+        db.commit()
+        last, done = ids[-1], done + len(ids)
+        yield done, total
+        if limit and done >= limit:
+            break
