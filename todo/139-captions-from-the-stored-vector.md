@@ -75,6 +75,15 @@ second deck. Open, in order:
    stored caption: that row would enter the merge prompt and re-pend `align`.
 3. Done, § 14hw: `scene` is a stage on a frozen head, so new rows get
    `scene_p` on their own.
+4. Done 2026-10-14, § 14iw: step 3 of "the way forward" below. Relation
+   words are in the vector beyond the caption's own nouns (`merged`: verbs
+   +0.051 [+0.046, +0.054] AUC, prepositions +0.031, counts +0.140, where a
+   noun is +0.062; qwen3-vl +0.095 / +0.097 / +0.232 against +0.147), and
+   left against right is the weak one at 0.666 [0.627, 0.707]. The label is
+   the captioner's word, not a graded relation. So step 5 is open and needs
+   nobody: **option 2's 50k-pair gate, ~half a day of work and ~1h of card**
+   (`probes/relation_words.py`). Count words (0.91-0.92 from the vector
+   alone) are a tag head for the cost of a fit.
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
@@ -165,7 +174,8 @@ Each step is a gate for the one after it, and the first three need no card.
    over their cuts` + pixel facts, a matmul per row, and step 4 follows. If
    it does not, the same top 12 go to the text LLM for the pick (241-584
    calls/min) before the idea is dropped.
-3. **What does the vector hold beyond nouns?** (~2h). Fit the same heads on
+3. **What does the vector hold beyond nouns?** - done, § 14iw: relations and
+   counts, not only nouns; the gate for step 5 passes. As proposed: Fit the same heads on
    `merged`'s verbs, prepositions and count words ("holding", "riding",
    "on top of", "two", "row of") and read held-out AUC per word against the
    nouns' own. This is the cheap gate option 2 lacked: a prefix captioner can
