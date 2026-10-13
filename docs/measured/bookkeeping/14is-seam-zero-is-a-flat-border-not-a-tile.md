@@ -55,7 +55,7 @@ reason is in the definition: `seam` asks whether the last row *equals* the
 first, which is what a frame does. A tile's last row is the *neighbour* of its
 first, so the test that would find one compares the step across the wrap with
 the steps inside the image. That is a new `seam` and a second 1h53m pass, not
-run.
+run - and § 14it measured it on a sample: it does not find them either.
 
 **`bbox` and `fill` restate `bg:subject`.** Against the stored `alpha`-source
 fraction on 1,754,239 gated rows: r 0.9936, mean |diff| 0.0065. They are the

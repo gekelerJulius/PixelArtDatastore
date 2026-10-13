@@ -147,7 +147,9 @@ def backfill(db, limit=None, batch=2000):
 # 1,500 opaque seam-0 files with a tile unit 95.6% [94.4%, 96.6%] had a
 # one-colour edge - sprites on a solid ground, not tiles (§ 14is). So the
 # border's colour count splits the two, and each value is a flag of its own:
-# `flat` is a background alpha cannot remove, `wraps` is a tile candidate.
+# `flat` is a background alpha cannot remove. `wraps` is frames and sheets, and
+# the step across the wrap finds no tiles either: at most 5 of 48 flagged
+# (§ 14it), so nothing here is a tile flag.
 EDGE, SRC = "edge", "geom"
 
 

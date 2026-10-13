@@ -32,3 +32,11 @@ flagged-seamless cards were not dealt. `bbox`/`fill` restate `bg:subject`
   background removal on it;
 - `bg:subject`'s `alpha` source could read the columns instead of its own
   pass - not costed.
+
+**Closed 2026-10-13 (§ 14it).** The tile `seam` was gated on 5,962 opaque rows
+before its pass: the step across the wrap against the steps inside flags
+sprites on a ground, and with a busy-border rule at most 5 of 48 flagged files
+are tiles, 0.104 [0.035, 0.227] by one eyeball. Not booked, no deck dealt.
+`flat` against the owner's existing cards: `bg` said scene on 0 of 14
+[0, 0.232] against 15 of 39 at `seam > 0`. `bg:subject` reading the columns
+was never costed and nothing asks for it.
