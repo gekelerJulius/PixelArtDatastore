@@ -548,7 +548,8 @@ STAGES = [
     # tagger's 256-row chunks logged 9.2s apiece on 2026-10-05, 28 rows/s,
     # where its forward pass is 58 img/s (§ 14h) - 4.4s of card behind ~4.8s
     # of select and lane probing per chunk. florence2's 26.5s chunk paid the
-    # same ~5s (§ 14hh); todo/122 holds the rate this should read on restart.
+    # same ~5s (§ 14hh). Read since: the tagger 57.4 img/s at 93% of the card
+    # (§ 14hq), florence2 10.3 rows/s at 95% - the model, not the picking (§ 14ij).
     # Ahead of the two captioners it does not need: the scene model's text is
     # this stage's, ~0.9M rows, and behind florence2 and the tagger it waited
     # out ~100 h of backlog for inputs that add nothing beside it (merge with
