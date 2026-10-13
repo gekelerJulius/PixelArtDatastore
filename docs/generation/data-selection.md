@@ -84,7 +84,9 @@ Four things in it are easy to get wrong:
   the split's components are built on.
 * **The columns are mostly empty today.** Of the 158,627 rows, 29.4% have a
   `merged` caption, 79.9% a resolved author and 0.7% a `style` or
-  `perspective` (TODO entries 137 and 134 are those two gaps).
+  `perspective` (TODO entry 134 is that gap; the caption one is closed for
+  the subject by `nouns.captions`, which has a text for every embedded row,
+  `docs/measured/captioners.md § 14iu`).
 
 Materialise each set as a table (`gen_set_<name>`) rather than re-running the
 query, so a training run is reproducible and a set can be diffed between runs.

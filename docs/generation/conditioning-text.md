@@ -35,18 +35,22 @@ So the example above is the design, and the first build writes `pixel art,
   the paragraph `merged` writes, so every length the prompt can arrive at is
   in distribution:
 
-  | Model | tags only | + subject | full `merged` |
+  | Model | tags only | + subject | full paragraph |
   |---|---|---|---|
   | sprite | 30% | 70% | - |
   | scene | 20% | 30% | 50% |
 
-  The sprite model takes no paragraphs, so it never sees the full caption. The
-  subject is the first sentence of `merged`, which the kind head writes
-  (`docs/measured/captioners.md § 14ex`).
+  The sprite model takes no paragraphs, so it never sees the full caption.
 
-**Every length is cut from the reconciled caption**, `captions.model =
-'merged'`, never from the raw per-model rows, which lose to the merge. Ranked
-the way `attrs` already ranks them, the artist's title outranks every model.
+**The subject-length text is `nouns.captions(db, ids)`**, not a cut of
+`merged`: `qwen3-vl` where it is stored, else the subject head's noun and the
+z-ranked nouns read off the stored vector, else `merged`, with which one it
+was. On the hand-written subject those are 0.728, 0.696 and 0.609 for the
+merge the backlog gets (`docs/measured/captioners.md § 14hu`, `§ 14iu`), and
+the noun text exists for every embedded row, so the sprite model does not
+wait on `attrs`. The artist's words are a field beside it, never a prefix
+(-0.058 in front). The scene model's full paragraph is `merged` until the
+owner's caption deck (TODO 139) says whether qwen3-vl replaces it.
 
 **Yardstick for the first training run:** it logs the realised empty-condition
 rate, and the rate must be 10% ± 1. It also logs the share of each prose

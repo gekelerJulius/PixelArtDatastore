@@ -69,8 +69,10 @@ second deck. Open, in order:
    picks` reads it. If `attrs` stays on scene rows, its order becomes scene
    rows as a bucket, then `reject_p`: 0.9 days against 5.2 to 90% of the
    pending train-tier scene rows (§ 14ip, done/132), one index with it.
-2. **Noun text as a stored caption** (137): the head's subject + z-ranked
-   nouns for every gated row. Needs the heads out of `scratchpad/` first.
+2. Done 2026-10-14, § 14iu (done/137): the noun text is
+   `nouns.captions(db, ids)`, computed from the stored vector at read time
+   (1,573 rows/s) with both heads frozen in `STORE/nouns/v1.npz`. Not a
+   stored caption: that row would enter the merge prompt and re-pend `align`.
 3. Done, § 14hw: `scene` is a stage on a frozen head, so new rows get
    `scene_p` on their own.
 

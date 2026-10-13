@@ -41,7 +41,16 @@
   the view's order is qwen3-vl, then the noun text, then `merged` - not
   `merged` first - and the artist's words are a field beside it. Waits on the
   owner's `/ab?deck=caption` for whether `merged` keeps a place for prose.
-* **Code ready** — partial: `bench caption --set opus` scores stored
-  captions with no card; the noun heads and their scores exist
-  (`probes/content_distill.py`); no noun-list text and no fallback view.
-* **Time** — ~3h on stored vectors and captions. No card.
+  **Closed 2026-10-14, § 14iu:** the view is `nouns.captions(db, ids)` -
+  `qwen3-vl`, else the noun text, else `merged`, with which one it was. Both
+  heads are frozen in `STORE/nouns/v1.npz` and reproduce the judged text on
+  the eval rows (lexical -0.003 [-0.007, +0.000]); 1,573 rows/s, the live
+  corpus in 61 min, no card. It is a function and not a stored caption or a
+  SQL view: a `captions` row would enter the merge prompt and re-pend
+  `align`. The TOST at ±0.03 against `merged` was never the right question
+  once § 14hu found the reference circular; the noun text is *over* the merge
+  the backlog gets. What a scene row's paragraph is stays with the owner's
+  deck in entry 139.
+* **Code ready** — yes: `pad/nouns.py`, `probes/subject_head.py store` /
+  `check`, `tests/test_nouns.py`.
+* **Time** — spent: 7 min of idle cores for the refit. No card.

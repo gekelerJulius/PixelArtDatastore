@@ -55,8 +55,9 @@ def subjects(texts, V, n_process=10):
 
 
 def train(X, y, n_out, hidden=0, epochs=8):
-    """Minibatch softmax on standardised X; returns logits(X). The last 5% of
-    rows are held out and their top-1 agreement with the teacher is printed."""
+    """Minibatch softmax on standardised X; returns logits(X) and the fitted
+    (net, mu, sd). The last 5% of rows are held out and their top-1 agreement
+    with the teacher is printed."""
     import torch
     torch.manual_seed(0)
     torch.set_num_threads(12)
@@ -85,12 +86,12 @@ def train(X, y, n_out, hidden=0, epochs=8):
     def logits(Q):
         with torch.no_grad():
             return net(torch.from_numpy((Q - mu) / sd)).numpy()
-    return logits
+    return logits, (net, mu, sd)
 
 
-def fit():
-    db = dbmod.connect()
-    ids, _, truth, _, _ = bench.evalset(db, 1000, source="corpus")
+def pool(db, ids):
+    """(noun head file, vocabulary, X, y): the gated live `merged` rows outside
+    the eval rows' families, with a vector and a vocabulary subject."""
     h = np.load("scratchpad/content_distill.npz")
     V = [str(v) for v in h["vocab"]]
     rows = db.execute(
@@ -107,6 +108,13 @@ def fit():
     top = np.bincount(y, minlength=len(V))
     print(f"{keep.sum():,} with a vector and a vocabulary subject; {(top > 0).sum()} nouns used,"
           f" most common: {', '.join(f'{V[j]} {top[j] / len(y):.3f}' for j in np.argsort(-top)[:8])}")
+    return h, V, X, y
+
+
+def fit():
+    db = dbmod.connect()
+    ids, _, truth, _, _ = bench.evalset(db, 1000, source="corpus")
+    h, V, X, y = pool(db, ids)
 
     Q, qok = load_vectors(db, list(ids))
     texts = {r[0]: r[1] for r in db.execute(
@@ -116,7 +124,7 @@ def fit():
     cands = {"merged": [texts.get(i, "") for i in ids],
              "merged's first noun": [V[j] if j >= 0 else "" for j in teach]}
     for name, hidden in (("linear", 0), ("mlp", 2048)):
-        order = np.argsort(-train(X, y, len(V), hidden)(Q), axis=1)
+        order = np.argsort(-train(X, y, len(V), hidden)[0](Q), axis=1)
         for k in (1, 3):
             cands[f"subject {name} top-{k}"] = [" ".join(V[j] for j in order[r, :k]) if qok[r] else ""
                                                 for r in range(len(ids))]
@@ -226,5 +234,61 @@ def final():
     print(bench.judge_rate(smi))
 
 
+def store():
+    """Both heads as the one file `pad/nouns.py` reads: the P(yes) noun head
+    with its z statistics, and the linear subject head with its
+    standardisation folded in. The same pool and fit as `fit`, so the eval
+    rows stay outside it and `check` can read them."""
+    from pad import nouns
+    db = dbmod.connect()
+    h, V, X, y = pool(db, list(bench.evalset(db, 1000, source="corpus")[0]))
+    net, mu, sd = train(X, y, len(V))[1]
+    W, b = net.weight.detach().numpy(), net.bias.detach().numpy()
+    Zp = X[:20_000] @ h["vlm_W"] + h["vlm_b"]
+    nouns.HEAD.parent.mkdir(exist_ok=True)
+    np.savez(nouns.HEAD, vocab=np.array(V), W=h["vlm_W"], b=h["vlm_b"], mean=Zp.mean(0),
+             std=Zp.std(0), SW=(W / sd).T.astype(np.float32), Sb=(b - W @ (mu / sd)).astype(np.float32))
+    print(f"wrote {nouns.HEAD}")
+
+
+def check(n=50_000):
+    """Is the stored head the text § 14hu judged? No card: the stored head's
+    text against the judged run's on the same eval rows (same subject, shared
+    nouns, and the lexical hit paired), then `nouns.captions`' rate on gated
+    rows."""
+    import time
+
+    from pad import nouns, util
+    db = dbmod.connect()
+    d = json.load(open(OUT))
+    Q, ok = load_vectors(db, d["ids"])
+    new = nouns.text(Q)
+    old = [" ".join([h] + [w for w in z if w != h][:11]) for h, z in zip(d["cands"]["subject linear top-1"], d["z12"])]
+    rows = [r for r in range(len(new)) if ok[r] and old[r].strip() and bench.subject_words(d["truth"][r])]
+    same = sum(new[r].split()[0] == old[r].split()[0] for r in rows)
+    lo, hi = util.ci(same, len(rows))
+    print(f"{len(rows)} eval rows; same subject word {same} = {same / len(rows):.3f} [{lo:.3f}, {hi:.3f}];"
+          f" shared words of 12: mean {np.mean([len(set(new[r].split()) & set(old[r].split())) for r in rows]):.2f}")
+    hit = np.array([[bool(bench.subject_hit(t[r], d["truth"][r])) for t in (new, old)] for r in rows], float)
+    # the probe's own seed: this interval is cited
+    g = np.random.default_rng(137)
+    boot = [np.subtract(*hit[g.integers(0, len(hit), len(hit))].mean(0)) for _ in range(2000)]
+    print(f"lexical: stored head {hit[:, 0].mean():.3f}, judged run {hit[:, 1].mean():.3f},"
+          f" difference {hit[:, 0].mean() - hit[:, 1].mean():+.3f}"
+          f" [{np.percentile(boot, 2.5):+.3f}, {np.percentile(boot, 97.5):+.3f}]")
+    for r in rows[:8]:
+        print(f"  [{d['truth'][r]}] {new[r]}")
+
+    ids = [r[0] for r in db.execute(
+        f"SELECT id FROM images WHERE state = 'live' AND {pg.gate_sql()} AND id % 100 = 37 LIMIT ?", (n,))]
+    t0 = time.time()
+    got = nouns.captions(db, ids)
+    dt = time.time() - t0
+    by = {m: sum(s == m for s, _ in got.values()) for m in ("qwen3-vl", "nouns", "merged")}
+    print(f"captions: {len(ids):,} gated rows in {dt:.1f}s = {len(ids) / dt:,.0f} rows/s; {by};"
+          f" none {len(ids) - len(got)}")
+
+
 if __name__ == "__main__":
-    {"fit": fit, "score": score, "labels": labels, "final": final}[sys.argv[1]]()
+    {"fit": fit, "score": score, "labels": labels, "final": final,
+     "store": store, "check": check}[sys.argv[1]]()
