@@ -340,9 +340,14 @@ def test_tap_makes_a_part_inside_its_object(tmp_path, monkeypatch):
     part = st["piece"] == st["piece"][5, 5]
     assert part.sum() == 60 and (st["obj"][part] == 1).all()       # clipped to its object: the parent contains it
     assert (st["obj"] == top).all() and st["piece"][5, 16] == 2
+    # the taps are stored with the part they made: crop, label, SAM's mask, row, column
+    assert st["taps"].tolist() == [[1, 3, 0, 5, 5], [1, 3, 0, 6, 6], [1, 3, 0, 5, 7]]
     # alt takes the first mask back and makes the next the part; the whole object is never one
     assert objects.edit(7, "tap", [tap(5, 5), tap(6, 6), tap(7, 5)], 1, tmp_path / "a.png", alt=1)
     st = objects.join_state(7)
     assert (st["piece"] == st["piece"][5, 5]).sum() == 16 and st["piece"][9, 5] == 1
+    assert st["taps"][:, 2].tolist() == [1, 1, 1] and len(st["taps"]) == 3      # the taken-back part's taps went with it
+    assert objects.edit(7, "bad", [tap(5, 15)], 1) and len(objects.join_state(7)["taps"]) == 3     # another gesture keeps them
     assert objects.edit(7, "tap", [tap(5, 5)], 1, tmp_path / "a.png", alt=2) and (objects.join_state(7)["piece"] > 2).sum() == 60
     assert objects.card_png(7, tmp_path / "a.png", objects.J, 1)
+    assert objects.edit(7, "drop", [], 1) and not len(objects.join_state(7)["taps"])

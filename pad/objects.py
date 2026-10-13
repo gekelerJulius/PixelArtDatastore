@@ -1076,17 +1076,20 @@ def deal_taps(db, per=CROP_PER, seed=0):
 def join_state(id_):
     """A join card as it stands: `obj` (the object each pixel belongs to),
     `piece` (the finest graded unit - an object's parts when it has several),
-    `bad` (pieces whose outline is wrong: training ignores them) and the
-    dealt `top`, `fine`, `card` and `boxes`. Untouched, every proposed object
-    is one piece."""
+    `bad` (pieces whose outline is wrong: training ignores them), `taps`
+    (what the owner pressed for each tapped part, see `edit`) and the dealt
+    `top`, `fine`, `card` and `boxes`. Untouched, every proposed object is
+    one piece."""
     z = np.load(_jfile(id_))
     top = z["top"].astype(np.int32)
     st = {"top": top, "fine": z["fine"].astype(np.int32), "card": z["card"], "boxes": z["boxes"]}
     f = _jfile(id_, True)
     if f.exists():
         e = np.load(f)
-        return st | {"obj": e["obj"].astype(np.int32), "piece": e["piece"].astype(np.int32), "bad": e["bad"]}
-    return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool)}
+        # cards edited before 2026-10-13 hold the parts and not the taps that made them
+        taps = e["taps"] if "taps" in e.files else np.zeros((0, 5), np.int32)
+        return st | {"obj": e["obj"].astype(np.int32), "piece": e["piece"].astype(np.int32), "bad": e["bad"], "taps": taps}
+    return st | {"obj": top.copy(), "piece": top.copy(), "bad": np.zeros(top.shape, bool), "taps": np.zeros((0, 5), np.int32)}
 
 
 # ponytail: one lock for every card; a lock per image if two people ever label at once
@@ -1110,7 +1113,11 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
     `tap`: SAM's mask for the taps, clipped to the object under the first,
     becomes a part of it - a parent contains its child because the child is
     cut out of it; `alt` > 0 takes the last tap back and makes SAM's next
-    mask the part instead. `join`: the two tapped pieces become one piece. `group`: their objects
+    mask the part instead. The taps are kept beside the part - rows of
+    `taps`: crop, the part's label in `piece`, which of SAM's masks, row,
+    column in the image - because the part alone cannot score a tap model or
+    train one: only the result was stored, so the owner's first taps are a
+    mask with no prompt (entry 127). `join`: the two tapped pieces become one piece. `group`: their objects
     become one, the pieces kept as its parts. `open`: the tapped piece is
     replaced by the finer pieces dealt under it, each its own object. `cut`:
     the one-colour region under the tap (of the image at `path`) leaves its
@@ -1123,7 +1130,7 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
     the tapped piece's outline is wrong (again: it is not). `drop`: the
     crop's pieces back to the deal. Returns whether anything changed."""
     st = join_state(id_)
-    obj, piece, bad = st["obj"], st["piece"], st["bad"]
+    obj, piece, bad, taps = st["obj"], st["piece"], st["bad"], st["taps"]
     y0, y1, x0, x1 = st["boxes"][int(key) - 1]
     at = [(v + y0, u + x0) for v, u in _taps((y1 - y0, x1 - x0), pts) if piece[v + y0, u + x0]]
     if op == "drop":
@@ -1131,6 +1138,7 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
         own = st["card"] == int(key)
         obj[own] = piece[own] = st["top"][own]
         bad[own] = False
+        taps = taps[taps[:, 0] != int(key)]
     elif op == "tap" and at and path:
         from . import bg
         a = bg.open_rgba(path)
@@ -1142,12 +1150,16 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
         _TAP.clear()
         _TAP[id_, int(key)] = piece.copy()
         own = obj == obj[at[0]]
-        ms = [own[y0:y1, x0:x1] & m for m in tap_masks(id_, key, a[y0:y1, x0:x1], [(v - y0, u - x0) for v, u in at])]
+        ms = [(i, own[y0:y1, x0:x1] & m) for i, m in enumerate(tap_masks(id_, key, a[y0:y1, x0:x1], [(v - y0, u - x0) for v, u in at]))]
         # all of an object is not a part of it: tapped high on a milk carton, SAM's first mask was the carton less 20 px
-        ms = [m for m in ms if m.any() and m.sum() < FULL * own.sum()]
+        ms = [(i, m) for i, m in ms if m.any() and m.sum() < FULL * own.sum()]
         if not ms:
             return False
-        piece[y0:y1, x0:x1][ms[alt % len(ms)]] = max(int(obj.max()), int(piece.max())) + 1
+        which, m = ms[alt % len(ms)]
+        new = max(int(obj.max()), int(piece.max())) + 1
+        piece[y0:y1, x0:x1][m] = new
+        # `alt` and `drop` hand a label out again, and its old taps made a part that is gone
+        taps = np.concatenate([taps[taps[:, 1] != new], [(int(key), new, which, v, u) for v, u in at]]).astype(np.int32)
     elif op in ("join", "group") and len(at) >= 2:
         (a, b) = at[:2]
         if (obj if op == "group" else piece)[a] == (obj if op == "group" else piece)[b]:
@@ -1204,7 +1216,7 @@ def edit(id_, op, pts, key=1, path=None, alt=0):
     f.parent.mkdir(exist_ok=True)
     # written beside and renamed: a reader that met the half-written file died of "Bad CRC-32 for file 'piece.npy'"
     tmp = f.with_name(f.stem + ".tmp.npz")
-    np.savez_compressed(tmp, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad)
+    np.savez_compressed(tmp, obj=obj.astype(np.uint16), piece=piece.astype(np.uint16), bad=bad, taps=taps)
     tmp.replace(f)
     return True
 

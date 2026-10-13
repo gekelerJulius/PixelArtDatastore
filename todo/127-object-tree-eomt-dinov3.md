@@ -857,6 +857,16 @@ Two taps 60 ms apart wrote one card's file at once and left it unreadable
 (`Bad CRC-32`); `edit` is serialised and writes beside-then-renames now, and
 the card was salvaged (objects and pieces; its `bad` marks, if any, lost).
 
-**Next**: the owner's taps are the clean test and the real-image training
-set - a tap's points are not stored yet, only its result, so store them
-before quoting a number on them. Then VLM boxes as pre-filled proposals.
+**Taps are stored (2026-10-13).** `objects.edit` keeps what was pressed
+beside the part it made: `taps` in the card's `obj/j/fixed/<id>.npz`, rows of
+crop, the part's label in `piece`, which of SAM's masks was kept (OTHER CUT's
+choice is a label too: the mask the owner refused is a negative), row,
+column in the image. OTHER CUT and `x` drop the taps of the part they take
+back. A row is a prompt only while its label is still in `piece` - `cut` and
+`line` reshape a part without touching its taps - so a reader checks that.
+The 10 cards edited before this hold 90 pieces that are not the deal's and
+no taps for them; they stay training masks and are not a tap test.
+
+**Next**: the owner's taps on `/label?q=objj` (1,087 cards dealt) are the
+clean test and the real-image training set; zero-shot against `obj/j/heads.pt`
+on them, paired, is the first number. Then VLM boxes as pre-filled proposals.
