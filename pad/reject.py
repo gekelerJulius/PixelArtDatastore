@@ -40,6 +40,18 @@ ranks 1-2 over 4-5 at AUC 0.77 where v4 is 0.47. Each cut is the p that loses
 1% of that source's 4-5s out of fold (owner, 2026-09-29), sources under ~150
 goods at DEFAULT. It judges what arrives from now on: rows v4 scored keep v4's
 p, and what v4 retired stays retired (no v5 band of it is <= 10% 1s).
+
+2026-10-12: the three cuts went to 0.55 on the owner's scores of 961 live
+rows under them (§ 14if): a pixilart cut there retires rows that are 0.77 1-2,
+0.22 3 and 0.016 [0.005, 0.029] 4-5, and under it the 1-2 share falls to 0.63;
+spriters is 0/188 4-5 and reddit-authors 3/187. The whole live corpus was
+re-scored by v5 for it (`run(ids=)`), because v4's p on the older rows hid
+10.0% of live pixilart that v5 already put over 0.773.
+
+2026-10-13: spriters went to 0.40 on the whole deck of 1,400: 0/350 4-5 in any
+band and 0/150 under 0.55 (ub 0.024), 1-2 flat at 0.84-0.94. The other two
+stay: under 0.55 pixilart is 0.03-0.09 4-5 and reddit-authors 6/150, with its
+1-2 share down from 0.87 to 0.73. Nothing is dealt under 0.40.
 """
 import datetime
 import json
@@ -53,10 +65,11 @@ from .db import commit_retry, utcnow
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN = ROOT / ".gate_combined_v5.pkl"
 HEAD77 = ROOT / ".head77.npz"
-# every source at DEFAULT, and a source's own cut where its 4-5s asked for one:
-# at 0.718 spriters loses 2.8% of its 4s, pixilart 3.2%, reddit-authors 2.7%
+# every source at DEFAULT (v5's out-of-fold 1%-of-4-5s cut), and a source's own
+# cut where the owner scored the live rows under it (§ 14if, 2026-10-12);
+# these three were 0.773 / 0.824 / 0.913 until then, and spriters 0.55 for a day
 DEFAULT = 0.718
-CUT = {"pixilart": 0.773, "spriters": 0.824, "reddit-authors": 0.913}
+CUT = {"pixilart": 0.55, "spriters": 0.40, "reddit-authors": 0.55}
 ARMED = True
 # No date bound any more: the pre-window corpus was measured per source before
 # it was armed there (module docstring). The first batch, arrivals since
@@ -153,13 +166,14 @@ def score(db, ids, fz=None):
     return dict(zip(ids, predict(db, ids, V, fz)))
 
 
-def run(db, limit=None, chunk=20_000):
+def run(db, limit=None, chunk=20_000, ids=None):
     """The stage: score pending rows a chunk per commit, and retire the ones
-    over CUT once ARMED. Yields (done, total)."""
+    over CUT once ARMED. Yields (done, total). `ids` re-scores those rows
+    instead, which is how a new model or cut reaches rows already stamped."""
     from . import suspects
     # newest first: the gate is for arrivals, and in id order they waited
     # behind 8.7M older rows, weeks of this lane's share (2026-09-23)
-    ids = [r[0] for r in db.execute(dupes.first(
+    ids = ids if ids is not None else [r[0] for r in db.execute(dupes.first(
         "SELECT id FROM images i", pg.pending("reject"), limit, order="i.id DESC")).fetchall()]
     for k in range(0, len(ids), chunk):
         # the range scan: `suspects.vectors`' IN form is ~870 ids/s, which was
@@ -167,17 +181,22 @@ def run(db, limit=None, chunk=20_000):
         got = suspects.fetch(db, ids[k:k + chunk])
         part = [i for i in ids[k:k + chunk] if i in got]
         now = utcnow()
-        if part:
-            p = predict(db, part, np.stack([got[i] for i in part]).astype(np.float32))
-            # one statement: the 20k-row executemany was 26s of a 39s chunk
-            db.execute("UPDATE images i SET reject_p = u.p, reject_at = ?"
-                       " FROM unnest(?::bigint[], ?::float8[]) u(id, p) WHERE i.id = u.id",
-                       (now, part, [float(a) for a in p]))
+        p = part and [float(a) for a in predict(
+            db, part, np.stack([got[i] for i in part]).astype(np.float32))]
+        db.rollback()
         # a pending row with no vector would pend forever and starve the lane
         gone = [i for i in ids[k:k + chunk] if i not in got]
-        if gone:
-            db.execute("UPDATE images SET reject_at=? WHERE id = ANY(?)", (now, gone))
-        db.commit()
+        def write():
+            if part:
+                # one statement: the 20k-row executemany was 26s of a 39s chunk
+                db.execute("UPDATE images i SET reject_p = u.p, reject_at = ?"
+                           " FROM unnest(?::bigint[], ?::float8[]) u(id, p) WHERE i.id = u.id",
+                           (now, part, p))
+            if gone:
+                db.execute("UPDATE images SET reject_at=? WHERE id = ANY(?)", (now, gone))
+        # retried: a shard of `--rescore` died here on a deadlock with another
+        # shard retiring this chunk's family members (2026-10-13)
+        commit_retry(db, write)
         if ARMED and part:
             retire(db, part)
         yield min(k + chunk, len(ids)), len(ids)

@@ -1,0 +1,67 @@
+## 140. Invented content in captions: a measure, then ways to lower it
+
+* **Status quo** — no stage measures whether a caption says things the image
+  does not show. A first reading by a judge (§ 14hx): the merge `attrs`
+  writes for the backlog carries 1.17 nouns per caption the judge cannot
+  find, and 0.640 [0.609, 0.670] of those captions carry at least one;
+  qwen3-vl alone 0.16 and 0.135. The judge is qwen3-vl itself, its
+  false-alarm rate on present nouns is 0.090 against the owner (§ 14fr), and
+  it reads nouns only. Owner, 2026-10-10: invented content counts against a
+  caption; for training a generator, less and correct beats more and wrong;
+  a slow, high-quality method is acceptable if it only has to label samples
+  for a student.
+* **Improvement** — in order, each gated by the one before:
+  1. **The truth.** The owner answers chips dealt from the captions' own
+     nouns, on the existing chip card, stratified by arm and by the judge's
+     P(yes) so the absent side is not starved. Yardstick: invention rate per
+     captioner with an interval over images, and each automatic scorer's
+     recall of the owner's "no" at a stated false-alarm rate, on rows the
+     scorer's own model did not write.
+  2. **Filter, the cheap fix.** Drop the nouns (and the sentences holding
+     them) a scorer rejects. Candidates, all on that deck: the qwen3-vl
+     yes/no (41.7 req/s), the noun head on the stored vector (a matmul,
+     0.825 pair AUC on § 14gv's chips), captioner agreement (§ 2e), and
+     their blend. Yardstick: invented nouns per caption after the filter
+     against true nouns lost, on the owner's chips.
+  3. **Prompt.** qwen3-vl's caption prompt with "only what is visible, no
+     guesses"; and the merge either retired on prose or told to add nothing
+     its inputs do not share. Yardstick: 1's rate, with `bench.judged`'s
+     subject score held within its ±0.035.
+  4. **A slow teacher and a student.** If 2 and 3 leave a rate the owner
+     will not train on: caption, verify every claim, rewrite without the
+     rejected ones, on tens of thousands of rows, then fine-tune the
+     captioner (entry 7) or a head on those. Booked only after 1 says how
+     far the cheap fixes fall short.
+* **Measured, 2026-10-11 (§ 14hy)** — 1-3 are read on 783 owner chips. The
+  judge is an ordering only (0.377 of the owner's absent nouns, AUC 0.837);
+  no prompt lowers invention per noun (~0.20-0.25, long captions 0.34-0.37);
+  the filter does: head + 4 x judge cut at 0.80 of present nouns, rewritten
+  by qwen3-vl, 0.199 -> 0.121 on stored qwen3-vl and 0.218 -> 0.136 on merge
+  + image, for 0.05-0.07 of the present nouns. **Next, in the owner's order
+  (2026-10-11):** (a) more chips on the trimmed deck, the filter arms' new
+  nouns first, so the filter rows stop leaning on a cut placed on the same
+  chips; (b) cleaner data first - refit the reject and medium models (10M
+  live rows, losing some is fine; a 32-colour hard rule is not the way,
+  § 14hz); (c) the noun head made as good as it can be, since it is half the
+  cut and 0.78 alone; then the filter again with it, and 4 only if 0.12 is
+  still too much.
+  For (b), § 14ia: palette-use columns add nothing to either gate, and the
+  scalars already stored do not either (+0.0012 complete-case; the +0.0089
+  first read was § 14fa's missing-value leak) - no medium refit. For (c),
+  § 14ib: a noun chain loses to the head as stored on both rulers (same noun
+  -0.013 with a true noun committed; within an image -0.013 at beam 3), and
+  shifting the head's biases to the caption rate costs the list 0.032.
+  § 14ic: a re-read that comes from the image loses too (explain-away -0.003
+  to -0.119 by direction, cosine NMS -0.016, WordNet siblings -0.038), since
+  related nouns are present together (0.78 of the head's lookalike pairs
+  against 0.34 of any two). No decoder on top of the head: (c) is a better
+  fit of the head itself. `noun_chain.within` is the list ruler.
+* **Code ready** — partial: `probes/caption_invented.py` (the judge's
+  reading, cached per (image, noun)); the chip card and its tally
+  (`probes/content_chips.py`, `/label?q=content`); the four judges' answers
+  on the old chips (`probes/noun_judges.py`). `deal` / `owner` / `filt` / `cut` there and
+  `caption_grounded.py`'s arms and `filter`. Not written: the filter as a
+  stage, anything past nouns (colour, count, relation).
+* **Time** — the deal ~1h, no card; the owner ~1,500 chips, under an hour at
+  their pace; the filter and its tally ~2h; a prompt arm ~10 min of card per
+  1,000 rows; the teacher is days of card and waits on 1-3.

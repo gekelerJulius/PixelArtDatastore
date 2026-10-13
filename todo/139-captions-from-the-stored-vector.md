@@ -11,11 +11,14 @@
   behind qwen3-vl's yes/no, § 14gg), and its z-ranked top 12 nouns name the
   hand-written subject nearly as often as `merged` (0.703 vs 0.741, -0.036
   [-0.071, +0.000] on 955 corpus-drawn rows, § 14hs) - but in no order: the
-  top noun is the subject on 43% of rows, 22% unstandardised. qwen3-vl alone
-  is equivalent to `merged` within ±0.046 on the same rows. A subject head
+  top noun is the subject on 43% of rows, 22% unstandardised. **That 0.741
+  was a merge that had read the label (§ 14hu): clean, the merge the backlog
+  gets is 0.609, qwen3-vl alone 0.728, and subject + z nouns 0.696.** A subject head
   fitted on `merged`'s first noun reads the subject in one word as often as
   that noun does (0.551 against 0.546, § 14ht), and 28.5% of the gated `attrs`
   backlog is scene rows, the only ones that read prose: ~0.90M of 3.15M.
+  **Since 2026-10-10 those rows get one qwen3-vl call first** (`caption-qwen3-vl`,
+  1.51M pending with the rows `attrs` had done, 193 img/min, 5.4 days, § 14hv).
 * **Improvement** — a row's conditioning text comes from its stored vector
   plus exactly computed pixel facts, with a VLM only as a teacher on a
   sample. Yardstick, per option below: `bench.judged` on `--set corpus` against
@@ -29,14 +32,51 @@
   caption), `probes/subject_head.py` (the subject head, its label gate and
   the subject-plus-nouns text), `bench.judged` and the 1,000 `gt-corpus` subjects (the ruler), `probes/strata_caption.py`, the heads in
   `scratchpad/content_distill.npz`. No decoder, no view; the subject head is a probe, not a stage.
-* **Time** — steps 3-4 of the way forward ~4h; the owner's A/B deck needs
-  `/ab` generalised first (~1h, it serves entry 95's sheet deck only);
-  option 2's gate ~half a day of work and ~1h of card.
+  The scene rows' prose is a running stage (`caption-qwen3-vl`).
+* **Time** — the noun text as a stored caption ~3h; the owner's caption
+  cards are in `/label` (300 rows, minutes); option 2's gate ~half a day of work and ~1h of card.
 
 Entry 137 is this entry's first rung (what the loader reads today); 134 is
 its prefix half. Both stay where they are.
 
-### The big picture after the ruler (2026-10-09, § 14hs and § 14ht)
+### After the ablation (2026-10-09, § 14hu) - read this first
+
+**The `merged` reference below was circular.** `build_prompt` fed the
+hand-written label into the merge; 957 of the 994 stored `merged` captions on
+`--set corpus` were written after it. Every "against `merged`" figure in this
+entry from § 14hr-14ht is withdrawn; fixed in `build_prompt`. Re-merged clean
+on the same rows (`probes/merge_ablate.py`):
+
+| text | judged subject | against qwen3-vl alone |
+|---|---|---|
+| qwen3-vl alone | 0.728 | |
+| subject head + z-ranked nouns (matmul) | 0.696 | -0.032 [-0.066, +0.003] |
+| merge, all sources | 0.693 | -0.035 [-0.057, -0.013] |
+| merge without qwen3-vl (what the backlog gets) | 0.609 | -0.119 [-0.153, -0.082] |
+
+The noun text is **+0.087 [+0.050, +0.122] over the merge `attrs` writes
+today**. So on the subject `attrs`' 34 days buy less than the store already
+holds, and one qwen3-vl call beats every merge.
+
+Done this pass: `attrs` and `artist-focus` work scene rows first
+(`images.scene_p`, revision 0017; entry 132's second key); `/ab` serves a
+second deck. Open, in order:
+
+1. **Owner: the caption cards, at the top of `/label`** (300 rows on 150
+   gated scene images; 22 in: qwen3-vl over today's merge 6 of 9, over the
+   merge given it 8 of 8, § 14hv). It now decides one thing: whether `attrs`
+   still runs on a scene row after qwen3-vl has. `probes/merge_ablate.py
+   picks` reads it.
+2. **Noun text as a stored caption** (137): the head's subject + z-ranked
+   nouns for every gated row. Needs the heads out of `scratchpad/` first.
+3. Done, § 14hw: `scene` is a stage on a frozen head, so new rows get
+   `scene_p` on their own.
+
+Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
+are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
+GPU lane, 193 img/min at 92%, 1.51M pending = 5.4 days (revision 0018).
+
+### The big picture after the ruler (2026-10-09, § 14hs and § 14ht) - superseded above where it cites `merged`
 
 What the measurements say:
 

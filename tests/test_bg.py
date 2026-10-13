@@ -54,3 +54,20 @@ def test_box_is_exclusive_and_empty_is_none():
     m[2:5, 3:9] = True
     assert bg._box(m) == ([3, 2, 9, 5], 0.09)
     assert bg._box(np.zeros((4, 4), bool)) == (None, 0.0)
+
+
+def test_the_frozen_scene_head_scores_as_the_fit_it_was_saved_from(tmp_path, monkeypatch):
+    """The stage reads two arrays off disk; the manual pass used sklearn's
+    object. One head, so a row's score does not depend on which wrote it."""
+    import numpy as np
+    from scipy.special import expit
+
+    from pad import db as dbmod
+    rng = np.random.default_rng(0)
+    X, y = rng.normal(size=(200, 8)), np.arange(200) % 2
+    X[y == 1] += 1
+    fit = bg.scene_fit(X, y)
+    monkeypatch.setattr(dbmod, "STORE", tmp_path)
+    np.savez(tmp_path / bg.SCENE_HEAD, w=fit.coef_[0], b=fit.intercept_[0])
+    w, b = bg.scene_head()
+    assert np.allclose(expit(X @ w + b), fit.predict_proba(X)[:, 1])

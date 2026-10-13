@@ -36,10 +36,24 @@ DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
                  "duplicate%", "unsplit%", "source:%", "snow:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
 REVIEW = ("reject_suspect%", "medium:%")
-TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW}
+# The reject stage's retirements were in no tier and held ~880 GB when the disk
+# reached 57 MB free (2026-10-11). Their urls still serve the row's own bytes:
+# pixilart 144/150 = 0.960 [0.915, 0.985], reddit-authors 150/150 [0.976, 1],
+# spriters archives 59/60 = 0.983 [0.911, 1.000] - those three are 98% of the
+# tier's bytes. The file is what a re-scored gate or a new representation would
+# read, so the tier went to a budget (`gb`) at first; the disk reached 0 bytes
+# free again the next day (2026-10-12) and the owner asked for all of it but a
+# sample, which is SAMPLE below.
+GATE = ("reject_gate%",)
+TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW, "gate": GATE}
 # a retirement younger than this keeps its file, so a fresh rule's output can
 # still be looked at (/rejects, a `gate_deck.py --retired` deck) before it goes
 GRACE = "1 day"
+# One unlabelled retired row in this many keeps its file, in every tier: a few
+# thousand bad images to compare against or to learn on (owner, 2026-10-12).
+# Membership is the id, so a second pass keeps the same files and the sample
+# does not shrink by 1/SAMPLE each time the purge runs.
+SAMPLE = 500
 
 # Every image a person has answered a question about. Its file is kept by
 # default: a label outlives the model it was collected for, and a new
@@ -49,7 +63,11 @@ GRACE = "1 day"
 LABELLED = ("SELECT image_id FROM verdicts"
             " UNION SELECT image_id FROM image_facts WHERE source = 'human'"
             " UNION SELECT id FROM images WHERE human_medium IS NOT NULL"
-            " UNION SELECT a_id FROM pair_verdicts UNION SELECT b_id FROM pair_verdicts")
+            " UNION SELECT a_id FROM pair_verdicts UNION SELECT b_id FROM pair_verdicts"
+            # the /label deck's answers: 280 retired rows had one and nothing above (2026-10-12).
+            # other_id is NULL on a one-image card, and one NULL makes NOT IN keep every row
+            " UNION SELECT image_id FROM answers"
+            " UNION SELECT other_id FROM answers WHERE other_id IS NOT NULL")
 
 # What survives a --meta trim on the deterministic tier. Everything dropped is
 # prose about the *post* (description, tags, collections), which is 4.7 KB per
@@ -59,10 +77,26 @@ KEEP = {"url", "page", "post_id", "sub", "id", "title", "author", "author_id", "
         "created", "score", "sheet_of", "cell"}
 
 
-def files(db, tier, apply=False, report=20_000, labelled=False):
-    """Unlink the image file behind every reject in `tier`. Returns (n, bytes).
+def files(db, tier, apply=False, report=20_000, labelled=False, gb=None, grace=GRACE):
+    """Unlink the image file behind every reject in `tier`, and the `derived/`
+    file `clean` wrote for it. Returns (n, bytes).
 
-    A LABELLED image keeps its file unless `labelled` says otherwise.
+    The derived half was missing until 2026-10-12: `derived()` keeps any file a
+    row names, retired or not, so ~390 GB of derived/ belonged to rows whose
+    original was already purged (1-in-200 id sample). It is named by the row's
+    id, so no live row shares it, and `clean_path` goes back to NULL with it -
+    a restored row is then `clean`-pending rather than a GPU stage's dangling
+    path.
+
+    A LABELLED image keeps its file unless `labelled` says otherwise, and so
+    does one row in SAMPLE. With `gb`
+    the rows come in random order and the pass stops once that much is freed.
+
+    Only a path under STORE is ever unlinked. 232 thousand rows name a file
+    somewhere else on this machine (the seed datasets, the owner's own
+    project), and without this the deterministic tier had removed 11 of
+    /home/juli/Projects/TheKnownWorld/assets' files - "blank", "too small" -
+    of which this store was never the owner (found 2026-10-11).
 
     An archive member (`<sha1>!member.png`) is a real file the scraper wrote,
     and goes like any other; a path already gone is skipped. The
@@ -71,23 +105,46 @@ def files(db, tier, apply=False, report=20_000, labelled=False):
     row is the one mistake here that is not reversible.
     """
     n = tot = 0
-    for (path,) in db.execute(
-            "SELECT path FROM images WHERE state <> 'live'"
-            f" AND coalesce(retired_at, '-infinity') < now() - interval '{GRACE}'" +
+    der, gone = str(STORE / "derived") + os.sep, []
+    for id_, path, clean in db.execute(
+            "SELECT id, path, clean_path FROM images WHERE state <> 'live' AND starts_with(path, ?)"
+            f" AND coalesce(retired_at, '-infinity') < now() - interval '{grace}'"
+            f" AND id % {SAMPLE} <> 0"
+            # a dealt card nobody has answered yet: 9,248 medium cards sat on
+            # retired rows whose derived file is all the deck has left to show
+            " AND id NOT IN (SELECT image_id FROM image_facts WHERE attr LIKE '%:card')" +
             ("" if labelled else f" AND id NOT IN ({LABELLED})") + " AND (" +
-            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")",
-            TIERS[tier]).fetchall():
-        try:
-            sz = os.path.getsize(path)
-        except OSError:
+            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")" +
+            (" ORDER BY random()" if gb else ""),
+            (str(STORE) + os.sep, *TIERS[tier])).fetchall():
+        if gb and tot >= gb * 2**30:
+            break
+        mine = clean and clean != path and clean.startswith(der)
+        sz = 0
+        for p in (path, clean) if mine else (path,):
+            try:
+                sz += os.path.getsize(p)
+            except OSError:
+                continue
+            if apply:
+                os.remove(p)
+        if mine and apply:
+            gone.append((id_,))
+            if len(gone) >= report:
+                _unclean(db, gone)
+                gone = []
+        if not sz:
             continue
-        if apply:
-            os.remove(path)
         n, tot = n + 1, tot + sz
         if n % report == 0:
-            print(f"  {n:,} files, {tot / 2**30:.1f} GB", flush=True)
+            print(f"  {n:,} rows, {tot / 2**30:.1f} GB", flush=True)
+    _unclean(db, gone)
     return n, tot
 
+
+def _unclean(db, ids):
+    commit_retry(db, lambda: db.executemany(
+        "UPDATE images SET clean_path = NULL WHERE id = ? AND state <> 'live'", ids))
 
 def derived(db, apply=False, report=200_000):
     """Drop `derived/*.png` that no live `clean_path` names. Returns (n, bytes).

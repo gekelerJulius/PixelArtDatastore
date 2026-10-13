@@ -666,39 +666,31 @@ def test_the_medium_card_acts_as_it_labels(store):
                       " AND model = 'is_pixel_art'").fetchone()[0] is False
 
 
-def test_the_one_deck_serves_the_first_unmet_target_in_runs(monkeypatch):
-    """Entry 99: the first sub-deck under its target, RUN cards in a row, then
-    the list re-read; a met target drops out, a dealt-out deck is passed over,
-    and every card is tagged with where it came from - the tag is what lets
-    one page ask a different question per card."""
-    have = {"a": 0, "b": 0}
-    nxt = {"a": 1000, "b": 2000, "random": 3000}
+def test_the_default_deck_is_served_by_priority_and_nothing_else(monkeypatch):
+    """Entry 99: the highest-priority sub-deck with cards, then the next; a
+    dealt-out deck is passed over, and every card is tagged with where it came
+    from - the tag is what lets one page ask a different question per card."""
+    left = {"empty": 0, "a": 14, "b": 100, "off": 100}
     def fake(n, skip=(), mode="subject", focus=None):
-        if mode == "empty":
-            return []
-        nxt[mode] += n
-        return [{"id": i} for i in range(nxt[mode] - n, nxt[mode])]
+        k = min(n, left[mode])
+        left[mode] -= k
+        return [{"id": f"{mode}{left[mode] + i}"} for i in range(k)]
     monkeypatch.setattr(browse_label, "label_items", fake)
-    monkeypatch.setattr(browse_label, "RUN", 5)
-    monkeypatch.setattr(browse_label, "_run", {"deck": None, "dealt": set()})
-    monkeypatch.setattr(browse_label, "queue_need", lambda: [
-        ("empty", None, None, None, ""), ("a", "a", have["a"], 3, ""),
-        ("b", "b", have["b"], 3, ""), ("random", None, None, None, "")])
+    monkeypatch.setattr(browse_label, "DECK", ("empty", "a", "b"))
 
     def deal(n):
         return [it["deck"] for it in browse_label.deck_items(n, ())]
-    # a run that fills inside one fetch re-reads the list: `a` again, not `b`
     assert deal(12) == ["a"] * 12
-    # a target met mid-run does not cut the run short...
-    have["a"] = 3
-    assert deal(2) == ["a"] * 2
-    # ...but the next run is the next unmet deck
-    assert deal(4) == ["a", "b", "b", "b"]
-    have["b"] = 3
-    assert deal(3) == ["b"] * 2 + ["random"]
-    # a deck above the run that gets cards takes over mid-run (a fresh deal)
-    have["a"] = 0
-    assert deal(2) == ["a"] * 2
+    assert deal(4) == ["a", "a", "b", "b"]
+    left["a"] = 1                      # a higher deck that gets cards leads at once
+    assert deal(2) == ["a", "b"]
+    assert left["off"] == 100
+
+
+def test_priority_is_a_unique_number_and_zero_is_off():
+    pri = {d: p for p, d, *_ in browse_label.QUEUE}
+    assert list(browse_label.DECK) == sorted((d for d in pri if pri[d]), key=lambda d: -pri[d])
+    assert browse_label.DECK[-1] == "random" and pri["medium"] == 0 and "medium" not in browse_label.DECK
 
 
 def test_a_one_attribute_sub_deck_asks_only_that_attribute(monkeypatch):
@@ -709,9 +701,7 @@ def test_a_one_attribute_sub_deck_asks_only_that_attribute(monkeypatch):
         asked.append((mode, focus))
         return [{"id": 1}]
     monkeypatch.setattr(browse_label, "label_items", fake)
-    monkeypatch.setattr(browse_label, "_run", {"deck": None, "dealt": set()})
-    monkeypatch.setattr(browse_label, "queue_need",
-                        lambda: [("attrs:outline", "outline", 0, 1, "")])
+    monkeypatch.setattr(browse_label, "DECK", ("attrs:outline",))
     (it,) = browse_label.deck_items(1, ())
     assert asked == [("attrs", "outline")]
     assert it["deck"] == "attrs" and it["task"] == ["outline"]

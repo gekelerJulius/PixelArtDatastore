@@ -23,7 +23,7 @@ import queue
 import threading
 import time
 
-from . import dupes, groups, medium, pg, util, variants
+from . import db as db_mod, dupes, groups, medium, pg, util, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
@@ -60,11 +60,15 @@ def _count(db, sql, *args):
 # or the stage would never reach zero.
 # Stages that never touch the card themselves: one http request per row to
 # llama-swap, which is the process holding it.
-LLM_ONLY = {"artist-focus", "attrs"}
+LLM_ONLY = {"artist-focus", "attrs", "caption-qwen3-vl"}
 
 # `arrival` reads every live phash and rebuilds a faiss index over them per
 # call, so it is not worth waking for a trickle of four.
-BATCH_FLOOR = {"align": 2048, "arrival": 256}
+# `embed-image` sits above an LLM stage, so waking it is two model swaps: fed
+# by the scrapers' ~350 images/min it took the card back after every
+# `caption-qwen3-vl` chunk, which ran at 130 img/min against 193 standalone
+# (§ 14hv). 8192 is one wake every ~23 minutes.
+BATCH_FLOOR = {"align": 2048, "arrival": 256, "embed-image": 8192}
 
 # Stages known to have had a full chunk of work left. The probe below is not
 # free: `id NOT IN (SELECT image_id FROM emb_image)` has to materialise 400k ids
@@ -197,6 +201,12 @@ GATE = pg.gate_sql(medium.GATE) + f" AND NOT {dupes.last()}"
 # over `image_probes`: the gate three GPU stages share was an anti-join per
 # stage per call, 3.2-8.3s each (redesign § 14dw).
 BY_PIXEL = "-i.pix_conf"
+# The two LLM stages work likeliest scene first: only the scene model reads a
+# paragraph, the stored vector's nouns name the subject more often than the
+# merge these rows get (+0.087 [+0.050, +0.122], § 14hu), and scenes are 28.5%
+# of the backlog. A
+# row `scene` has not scored yet sorts last, and is still reached.
+BY_SCENE = "-i.scene_p, i.id"
 
 
 def _pending(stage):
@@ -243,6 +253,12 @@ def _reject(db, n):
     return _reached(reject.run(db, limit=max(n, 20_000)))
 
 
+def _scene(db, n):
+    # a matmul over stored vectors: one 20k chunk a call, as `reject`
+    from . import bg
+    return _reached(bg.scene_run(db, limit=max(n, 20_000)))
+
+
 def _medium(db, n):
     # 8 chunks, for embed-image's reason: 2.25s of SELECT against ~2.8s of
     # scoring at 256 rows, 2.12s at 2048
@@ -261,6 +277,13 @@ def _caption(backend, order="i.id", where=CLEANED, chunks=1):
         from . import caption
         return _rows(caption.run(db, backend, limit=n * chunks, where=where, order=order))
     return run
+
+
+def _qwen(db, n):
+    from . import caption
+    _take_card_for_llm()
+    return _rows(caption.run(db, "qwen3-vl", limit=n, order=BY_SCENE,
+                             where=pg.pending("caption-qwen3-vl") + " AND " + GATE))
 
 
 # `neighbours_pending`, `align_unscored` and `pixels_pending` were here. Each
@@ -364,7 +387,9 @@ EXTRA = {"artist-focus": FOCUS_READY, "neighbours": _flagged()}
 def _focus(db, n):
     from . import attrs
     _take_card_for_llm()
-    return _drain(attrs.focus(db, limit=n, where=FOCUS_READY))
+    # gated in the runner too: by scene, the likeliest scenes are photographs
+    # (`-pix_conf` put the gated rows first on its own, and `-scene_p` does not)
+    return _drain(attrs.focus(db, limit=n, where=FOCUS_READY + " AND " + GATE, order=BY_SCENE))
 
 
 def _neighbours(db, n):
@@ -388,7 +413,7 @@ def _neighbours(db, n):
 def _attrs(db, n):
     from . import attrs
     _take_card_for_llm()
-    return _drain(attrs.run(db, limit=n, unload_after=False, order=BY_PIXEL))
+    return _drain(attrs.run(db, limit=n, where=GATE, unload_after=False, order=BY_SCENE))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -514,11 +539,21 @@ STAGES = [
     # vectors, so `vec`'s. Behind medium because it is the costlier of the two
     # and neither feeds the other - it replays medium's frozen round itself.
     ("reject", VEC, _pending("reject"), _reject),
+    # P(scene) on the frozen head (bg.scene_head), which is what makes a new
+    # row pending for `caption-qwen3-vl` and orders `attrs` and `artist-focus`.
+    # It was a manual pass, and 1.69M gated rows had no score (§ 14hw).
+    ("scene", VEC, _pending("scene"), _scene),
     # Both captioners take several chunks a call, for embed-image's reason: the
     # tagger's 256-row chunks logged 9.2s apiece on 2026-10-05, 28 rows/s,
     # where its forward pass is 58 img/s (§ 14h) - 4.4s of card behind ~4.8s
     # of select and lane probing per chunk. florence2's 26.5s chunk paid the
     # same ~5s (§ 14hh); todo/122 holds the rate this should read on restart.
+    # Ahead of the two captioners it does not need: the scene model's text is
+    # this stage's, ~0.9M rows, and behind florence2 and the tagger it waited
+    # out ~100 h of backlog for inputs that add nothing beside it (merge with
+    # qwen3-vl 0.693 with them, 0.690 without, § 14hu). Strict priority, so the
+    # lane is this stage until it is dealt out (§ 14hv has the days).
+    ("caption-qwen3-vl", GPU, _pending("caption-qwen3-vl"), _qwen),
     ("caption-florence2", GPU, _pending("caption-florence2"),
      _caption("florence2", order=BY_PIXEL + ", i.id",
               where=pg.pending("caption-florence2") + " AND " + GATE, chunks=4)),
@@ -623,7 +658,8 @@ def pending(db):
 # let `caption-florence2` (8.4 GB) start and die of CUDA OOM once a minute.
 LLM_MB = 9000         # qwen3-vl at -ngl 99, the three LLM stages' model
 VRAM_MB = {"embed-image": 3600, "caption-florence2": 3300, "caption-wd-tagger": 2600,
-           "align": 3600, "artist-focus": LLM_MB, "neighbours": LLM_MB, "attrs": LLM_MB}
+           "align": 3600, "artist-focus": LLM_MB, "neighbours": LLM_MB, "attrs": LLM_MB,
+           "caption-qwen3-vl": LLM_MB}
 # ...and the same for RAM: `neighbors.topk` reads the whole live corpus to
 # the CPU, 7.9M x 1152 fp16.
 RAM_GB = {"neighbours": 20}
@@ -727,10 +763,35 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     return (err, 0) if err else None
 
 
+PURGED = db_mod.STORE / ".purged"
+
+
+def _mtime(p):
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def loop(db, chunk=CHUNK, idle_sleep=60, once=False, skip_if_busy=True,
          min_batch=MIN_BATCH, lane=None):
     """Keep stepping until there is nothing left to do."""
     while True:
+        # The deterministic tier's files go once a day on the cpu lane, which
+        # is purge.GRACE, so nothing is ever due sooner. It was a command
+        # someone had to remember, and on 2026-10-11 the disk reached 57 MB
+        # free with 57.8 GB of it waiting: the scrapers had failed 25,756
+        # writes by then. The clock is a file's mtime: a lane's process ends
+        # when it idles and is started again, and with the clock in memory it
+        # purged three times in eight minutes, a minute of query each.
+        if lane in (CPU, None) and not once and time.time() - _mtime(PURGED) > 86400:
+            PURGED.touch()
+            try:
+                from . import purge
+                yield "purge", purge.files(db, "deterministic", apply=True)[0]
+            except Exception as e:
+                yield f"error purge: {e.__class__.__name__}: {e}"[:200], 0
+            db.rollback()
         got = step(db, chunk, skip_if_busy=skip_if_busy, min_batch=min_batch,
                    lane=lane)
         # a probe is a SELECT, and a SELECT opens a transaction nothing below

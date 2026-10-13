@@ -198,23 +198,33 @@ def scrapers(con, hours=24):
     did not land (a download error, a duplicate, an unusable file). `seen`
     rather than the logs for the counts, because the arctic chain logs five
     sources into one file; the logs keep the failures' kinds."""
-    from . import medium
+    from . import medium, scrape
     import datetime
+    import shutil
 
     t0 = utcnow() - datetime.timedelta(hours=hours)
     # `pix_conf` on the core, not a join to the facts: the same read as the
     # captioners' gate, and one index scan rather than 6.6M lookups (pg.py).
     q = ("SELECT source, count(*),"
          " extract(epoch FROM max(added_at) - min(added_at))::float8,"
-         " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?)"
+         " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?), sum(bytes)::float8"
          " FROM images WHERE added_at > ? AND source <> 'local' GROUP BY 1")
     fails = dict(con.execute(
         "SELECT source, count(*) FILTER (WHERE image_id IS NULL) FROM seen"
         " WHERE at > ? AND source NOT LIKE '%:%walked' AND source NOT LIKE '%:page'"
         " GROUP BY 1", (t0,)).fetchall())
+    rows = sorted(con.execute(q, (medium.GATE, t0)).fetchall(), key=lambda r: -r[1])
+    # Gross: what landed, before the reject stage retires most of it and the
+    # daily purge takes those files back, so the real date is later. `bytes`
+    # is the original alone; derived/ adds to it.
+    free = shutil.disk_usage(dbmod.STORE).free / 2**30
+    day = sum(r[5] or 0 for r in rows) / 2**30 * 24 / hours
+    left = free - scrape.FLOOR_GB
+    print(f"disk           {free:,.0f} GB free, {day:.1f} GB/day landed: "
+          + ("scrapers PARKED under" if left < 0 else f"{left / day:.0f} days to" if day else "above")
+          + f" the {scrape.FLOOR_GB:.0f} GB floor", flush=True)
     print(f"scrapers ({hours}h)        landed/h  gate  gated/h  not landed", flush=True)
-    for src, n, span, scored, ok in sorted(con.execute(q, (medium.GATE, t0)),
-                                           key=lambda r: -r[1]):
+    for src, n, span, scored, ok, _ in rows:
         # over its own span: the arctic chain finishes one sub and starts the
         # next, and a finished sub over the whole window reads as LOW
         h = max((span or 0) / 3600, 1)

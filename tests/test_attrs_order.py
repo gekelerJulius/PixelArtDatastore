@@ -88,3 +88,19 @@ def test_captioner_is_told_the_heads_medium():
     p = caption.prompt_for({**row, "kind": "3d render"})
     assert p.startswith("A 3D render, shown enlarged. First name")
     assert "Pixel art" not in p
+
+
+def test_a_failed_qwen_request_is_data_for_the_stage_and_an_error_for_a_probe(monkeypatch):
+    """`run` leaves a failed row pending and counts it; a probe must not read
+    an outage as empty captions."""
+    import pytest
+    from PIL import Image
+    from pad import caption
+
+    def down(*a, **k):
+        raise OSError("429")
+    monkeypatch.setattr(caption, "ask", down)
+    im = Image.new("RGB", (8, 8))
+    assert list(caption.llamaswap([im], soft=True)) == [None]
+    with pytest.raises(OSError):
+        list(caption.llamaswap([im]))

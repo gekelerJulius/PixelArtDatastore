@@ -108,6 +108,17 @@ V5LOW = ("gate13", 240, 60, 200_000)
 # (probes/gate_border.py). Its 60 greedy picks, with 60 uniform live unlabelled
 # images as the rate they are read against.
 BORDER = ("gate14", 60)
+# The under-cut deck (2026-10-11, § 14id): out of fold a cut of 0.70 costs ~3%
+# of a source's 4-5s, but every scored row was deck-drawn, so nothing says what
+# the live rows a lower cut would retire actually are. UNDER cards per band of
+# v5's p, uniform inside the band, from 0.55 up to each source's own cut: a
+# cut at c retires every band above c, so its read is those bands pooled.
+UNDER = ("gate15", 50, (0.55, 0.60, 0.65, 0.70))
+# Its answers (§ 14ie) were 86% 1-2 in every band, so 0.55 is not yet where the
+# good rows start: UNDER2 reads 0.40-0.55 the same way. Pixilart is 3.4M of the
+# rows in play and held 6 of the 9 4-5s, so it gets twice the cards there and
+# 50 more in each of UNDER's bands (same stratum names, so they pool).
+UNDER2 = ("gate16", 50, (0.40, 0.45, 0.50), 0.55)
 
 
 def near(db, sample=100_000, bins=10):
@@ -370,6 +381,37 @@ def border(db, seed=BORDER[0], uni=BORDER[1]):
     print(f"{added} cards dealt; answer them at /label?q=readgate")
 
 
+def under(db, seed=UNDER[0], per=UNDER[1], edges=UNDER[2], top=None, srcs=None):
+    """UNDER's deck on `/label?q=readgate`: live images under their source's
+    cut that no answer or card has touched, `per` per band of v5's p. The last
+    band ends at `top`, or at the source's cut."""
+    import os
+    import numpy as np
+    picks = []
+    for src in srcs or reject.CUT:
+        cut = top or reject.CUT[src]
+        # the stored reject_p is v4's on older rows, so it only narrows the pool; the band is v5's own p
+        rows = {i: path for i, path in db.execute(
+            "SELECT id, path FROM images i WHERE state = 'live' AND split_part(source, ':', 1) = ?"
+            "  AND reject_p BETWEEN ? AND ?"
+            "  AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = i.id)"
+            "  AND NOT EXISTS (SELECT 1 FROM image_facts f WHERE f.image_id = i.id"
+            "    AND f.attr IN (?, 'readgate:card'))"
+            " ORDER BY md5(id::text || ?) LIMIT 6000", (src, edges[0] - 0.05, cut, suspects.AGAIN, seed))}
+        db.rollback()
+        p = reject.score(db, list(rows))
+        for lo, hi in zip(edges, edges[1:] + (cut,)):
+            got = [i for i in rows if lo <= p.get(i, -1) < hi and os.path.exists(rows[i])][:per]
+            picks += [(i, rows[i], p[i], f"gate:under:{src}:{lo:.2f}-{hi:.2f}") for i in got]
+            print(f"  {src} {lo:.2f}-{hi:.3f}: {len(got)}", flush=True)
+    order = np.random.default_rng(15).permutation(len(picks))
+    now = dbmod.utcnow()
+    added = suspects._insert(db, [
+        (i, "readgate:card", json.dumps({"stratum": s, "path": path, "p": round(float(q), 4)}),
+         float(k), "siglip2", now) for k, (i, path, q, s) in zip(order, picks)])
+    print(f"{added} cards dealt; answer them at /label?q=readgate")
+
+
 def again(db, seed=0):
     """Deal AGAIN cards per look and source, shuffled into one order, on
     `suspects.AGAIN`'s path: blind, answer kept apart, nothing retired.
@@ -402,6 +444,13 @@ if __name__ == "__main__":
         v5low(db)
     elif "--border" in sys.argv:
         border(db)
+    elif "--under2" in sys.argv:
+        seed, per, edges, top = UNDER2
+        under(db, seed, per, edges, top)
+        under(db, seed, per, edges, top, srcs=("pixilart",))     # the cards above are carded, so these are the next 50
+        under(db, seed, srcs=("pixilart",))
+    elif "--under" in sys.argv:
+        under(db)
     elif "--authors" in sys.argv:
         authors(db)
     elif "--older" in sys.argv:

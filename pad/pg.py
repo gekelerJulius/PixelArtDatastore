@@ -83,6 +83,9 @@ images = sa.Table(
     sa.Column("tier", sa.Text),             # the latest suspects round's tier
     sa.Column("has_meta", sa.Boolean, nullable=False, server_default="false"),
     sa.Column("reject_p", sa.Float),        # reject.CUT reads it; the gate's P(bad)
+    # bg.SCENE's P(scene), copied beside the fact: the LLM stages work scenes
+    # first and an index key cannot reach into `image_facts`
+    sa.Column("scene_p", sa.Float),
 
     # One timestamp per stage whose pending set was an anti-join. Written in
     # the same statement as the stage's output, so there is no second site to
@@ -99,6 +102,7 @@ images = sa.Table(
     # this design exists to delete.
     _ts("cap_florence2_at"),
     _ts("cap_wd_at"),
+    _ts("cap_qwen_at"),
     _ts("aligned_at"),
     _ts("text_at"),
     _ts("focus_at"),
@@ -403,12 +407,20 @@ PENDING = {
     "suspects":          "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
                          " AND measured_at IS NOT NULL AND tier_at IS NULL",
     "medium":            "embedded_at IS NOT NULL AND medium_at IS NULL",
+    # no stamp of its own: the score is the column, and a refit rescores
+    # every row itself (bg.scene_score)
+    "scene":             "embedded_at IS NOT NULL AND scene_p IS NULL",
     # measured too: `reject.features` reads `image_stats`, and a row scored
     # before `measure` would be judged on NaNs and never rescored
     "reject":            "embedded_at IS NOT NULL AND measured_at IS NOT NULL"
                          " AND reject_at IS NULL",
     "caption-florence2": "clean_path IS NOT NULL AND cap_florence2_at IS NULL",
     "caption-wd-tagger": "clean_path IS NOT NULL AND cap_wd_at IS NULL",
+    # scene rows only: a paragraph has one reader, the scene model, and one
+    # qwen3-vl call names the subject more often than any merge of the other
+    # captioners, 0.728 against 0.609 (docs/measured/captioners.md § 14hu,
+    # § 14hv). `scene` writes the score it waits for.
+    "caption-qwen3-vl":  "clean_path IS NOT NULL AND cap_qwen_at IS NULL AND scene_p >= 0.5",
     "align":             "embedded_at IS NOT NULL AND aligned_at IS NULL",
     # "has a caption, has no text vector", which was a GROUP BY anti-join over
     # `captions` - one of the scan class this redesign is about.
@@ -419,11 +431,15 @@ PENDING = {
     "attrs":             "cap_wd_at IS NOT NULL AND attrs_at IS NULL",
 }
 # ...of which these three are what the gate holds back (pipeline.GATE).
-GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
+GATED = ("caption-florence2", "caption-wd-tagger", "caption-qwen3-vl", "artist-focus", "attrs")
 # ...and these two work theirs likeliest pixel art first (pipeline.BY_PIXEL),
 # so their index is in that order. Not `attrs`: its runner filters on
 # `variants.not_inherited()` as well and was not measured.
 PIXEL_FIRST = ("caption-florence2", "caption-wd-tagger")
+# ...and these two likeliest scene first (pipeline.BY_SCENE): only the scene
+# model reads a paragraph, and 28.5% of `attrs`' gated backlog is scenes, ~10
+# of its 34 days (docs/measured/captioners.md § 14ht, § 14hu).
+SCENE_FIRST = ("artist-focus", "attrs", "caption-qwen3-vl")
 
 # The gate's literal, copied here rather than imported: an index predicate
 # is frozen DDL, so `medium.GATE` moving on its own would
@@ -509,6 +525,10 @@ def _pend_index(stage, predicate):
         # and 35M buffer hits to return 2,048, 13.1s a select, which was 20%
         # of `caption-wd-tagger`'s wall with the card idle behind it (§ 14hq).
         key, name = "(-pix_conf), id", name + "_px"
+    if stage in SCENE_FIRST:
+        # the same, for `-scene_p, id`: on (id) `attrs` read 3.09M pending
+        # rows to return 512, 9.3s a select (§ 14hu)
+        key, name = "(-scene_p), id", name + "_sc"
     return f"CREATE INDEX IF NOT EXISTS {name} ON images ({key}) WHERE {w}"
 
 

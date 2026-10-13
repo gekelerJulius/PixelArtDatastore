@@ -1,6 +1,8 @@
 ## 132. `attrs` works its backlog in id order, and the train tier waits behind it
 
-* **Status quo** — `attrs.run` orders by `i.id` after `dupes.last()`. 3,048,017
+* **Status quo** — **2026-10-10: `caption-qwen3-vl` now runs ahead of every
+  captioner on scene rows, so `attrs` gets no card for ~5.4 days (§ 14hv), and
+  whether it follows on those rows is the owner's caption deck.** `attrs.run` orders by `i.id` after `dupes.last()`. 3,048,017
   rows are pending (2026-10-09); at the 0.96 s a call its own comment quotes
   that is ~34 days of card, in a strict-priority lane where it is last (2 of
   the last 400 logged chunks). The generator cuts every prose length from
@@ -27,3 +29,10 @@ and 28.5% [28.2, 28.9] of the gated pending rows have `bg:scene` P >= 0.5:
 `reject_p`. `bg:scene` is an `image_facts` row, not a column, so the same
 yardstick applies harder: the selection must stay an index walk.
 
+**The second key is in, § 14hu (2026-10-09).** `images.scene_p` (revision
+0017, written by `bg.scene_score`), `pipeline.BY_SCENE`, a partial index
+keyed `(-scene_p), id` under each of `attrs` and `artist-focus`, and the gate
+in the runner. `reject_p` as the third key is not in. And the same section
+moves this entry's worth: the merge `attrs` writes for the backlog names the
+subject less often than the stored vector's nouns (0.609 against 0.696), so
+which rows get `attrs` at all is now entry 139's open question 2.

@@ -21,6 +21,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -49,6 +50,13 @@ FLARESOLVERR = os.environ.get("PAD_FLARESOLVERR", "http://127.0.0.1:8191/v1")
 SEARX = os.environ.get("PAD_SEARX", "http://127.0.0.1:8081")
 PROXY = os.environ.get("PAD_PROXY")
 DATA = db.STORE / "data"
+# Below this much free space no scraper asks for another url. The disk reached
+# 0 bytes free twice (2026-10-11, 2026-10-12) with every scraper still
+# landing, and a full disk stops Postgres, not just the scrapers. The number
+# is the owner's (2026-10-13) and is a stop, not headroom: 154.1 GB landed in
+# the 24h before it was set (152.8 of it reddit-authors), so 100 GB is 16
+# hours gross and the daily purge is what keeps the disk off it (§ 14ig).
+FLOOR_GB = float(os.environ.get("PAD_DISK_FLOOR_GB", 100))
 DELAY = 1.5                    # seconds between requests to the same host
 # dumb static CDNs, no anti-bot and no rate limit worth respecting at this size
 FAST_HOSTS = {"i.redd.it": 0.15, "preview.redd.it": 0.15, "external-preview.redd.it": 0.15,
@@ -97,6 +105,18 @@ def throttle(host, delay=DELAY):
         wait = _last.get(host, 0) + delay - time.time()
         _last[host] = time.time() + max(wait, 0)
     if wait > 0:
+        time.sleep(wait)
+
+
+def room(wait=600):
+    """Block while the store's disk is under FLOOR_GB, saying so each `wait`.
+
+    A wait and not an exit: run-all.sh restarts a job that exits non-zero in
+    60s and ends one that exits 0 for good, and a parked walk keeps its place
+    in the listing, which a restart pages back to."""
+    while (free := shutil.disk_usage(db.STORE).free / 2**30) < FLOOR_GB:
+        print(f"  disk: {free:.0f} GB free, under the {FLOOR_GB:.0f} GB floor;"
+              " not landing (`pad purge` frees it)", flush=True)
         time.sleep(wait)
 
 
@@ -445,6 +465,9 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
             db.commit()
             if row and not (again and row[0] is None):
                 continue
+            # here, before the url is handed to a worker: what is already in
+            # flight still lands (workers x ahead files), nothing new starts
+            room()
             recent[it["url"]] = None
             if len(recent) > 4096:
                 del recent[next(iter(recent))]
@@ -732,6 +755,7 @@ def _ingest_bytes(db, dest, name, blob, source, license, meta):
     p = dest / re.sub(r"[^\w.!-]+", "_", name)[-120:]
     if p.exists():       # already ingested on an earlier run; leave it alone
         return None
+    room()
     p.write_bytes(blob)
     return ingest.add(db, p, source, license,
                       meta=json.dumps(meta) if meta else None)

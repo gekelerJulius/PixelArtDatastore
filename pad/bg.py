@@ -378,28 +378,70 @@ def scene_fit(X, y, w=None):
     return LogisticRegression(C=1.0, max_iter=2000).fit(X, y, sample_weight=w)
 
 
-def scene_score(db, chunk=20_000):
-    """Fit the head and write P(scene) as a `bg:scene` fact on every live
-    image with a vector, a chunk per commit. Every run rescores everything,
-    because a refit moves every score. Yields (done, total)."""
+# The head as fitted, frozen: the `scene` stage scores an arriving row with
+# the weights every stored score came from. Fitted per call instead, a row's
+# score depended on the day it arrived, and the pass was manual: 1,691,066
+# gated rows scraped after 2026-09-30 had none, so `caption-qwen3-vl` never
+# saw them (§ 14hw).
+SCENE_HEAD = "scene_head.npz"
+
+
+def scene_head(db=None, refit=False):
+    """(w, b). `refit` fits on today's tagger labels and replaces the file."""
+    from .db import STORE
+    path = STORE / SCENE_HEAD
+    if refit or not path.exists():
+        from . import suspects
+        ids, y = scene_data(db)
+        got = suspects.vectors(db, ids)
+        keep = [k for k, i in enumerate(ids) if i in got]
+        head = scene_fit(np.stack([got[ids[k]] for k in keep]), y[keep])
+        np.savez(path, w=head.coef_[0], b=head.intercept_[0])
+    d = np.load(path)
+    return d["w"], float(d["b"])
+
+
+def scene_write(db, head, ids, chunk=20_000):
+    """P(scene) for `ids` as the `bg:scene` fact and `images.scene_p`, a chunk
+    per commit. Yields (done, total)."""
+    from scipy.special import expit
+
     from . import pg, suspects
     from .db import utcnow
-    ids, y = scene_data(db)
-    got = suspects.vectors(db, ids)
-    keep = [k for k, i in enumerate(ids) if i in got]
-    head = scene_fit(np.stack([got[ids[k]] for k in keep]), y[keep])
-    live = [r[0] for r in db.execute(
-        "SELECT id FROM images WHERE state = 'live' AND clean_path IS NOT NULL ORDER BY id")]
-    now = utcnow()
-    for k in range(0, len(live), chunk):
-        v = suspects.fetch(db, live[k:k + chunk])
-        part = [i for i in live[k:k + chunk] if i in v]
+    w, b = head
+    for k in range(0, len(ids), chunk):
+        v = suspects.fetch(db, ids[k:k + chunk])
+        part = [i for i in ids[k:k + chunk] if i in v]
+        gone = [i for i in ids[k:k + chunk] if i not in v]
         if part:
-            p = head.predict_proba(np.stack([v[i] for i in part]))[:, 1]
-            db.executemany(pg.FACT, [(i, SCENE, "head", str(round(float(a), 3)), float(a), now)
+            p = expit(np.stack([v[i] for i in part]).astype(np.float32) @ w + b)
+            db.executemany(pg.FACT, [(i, SCENE, "head", str(round(float(a), 3)), float(a), utcnow())
                                      for i, a in zip(part, p)])
-            db.commit()
-        yield min(k + chunk, len(live)), len(live)
+            # the column the LLM stages pend on and are ordered by (pg.SCENE_FIRST)
+            db.executemany("UPDATE images SET scene_p = ? WHERE id = ?",
+                           [(float(a), i) for i, a in zip(part, p)])
+        if gone:
+            # stamped embedded with no vector: back to `embed-image`, or the
+            # row pends here forever (the starvation rule)
+            db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
+        db.commit()
+        yield min(k + chunk, len(ids)), len(ids)
+
+
+def scene_run(db, limit=None):
+    """The pipeline's half: embedded rows with no score, on the frozen head."""
+    from . import dupes, pg
+    rows = db.execute(dupes.first("SELECT id FROM images i", pg.pending("scene"), limit)).fetchall()
+    yield from scene_write(db, scene_head(db), [r[0] for r in rows])
+
+
+def scene_score(db):
+    """Refit the head and rescore every live image with a vector: a refit
+    moves every score, so it is the whole corpus or nothing."""
+    head = scene_head(db, refit=True)
+    live = [r[0] for r in db.execute(
+        "SELECT id FROM images WHERE state = 'live' AND embedded_at IS NOT NULL ORDER BY id")]
+    yield from scene_write(db, head, live)
 
 
 # ToonOut@1024 distilled into SegFormer-b0 at 512 (probes/bg_student.py, 20k

@@ -6,6 +6,7 @@ attrs.py, over all the descriptions at once.
 """
 import base64
 import collections
+import functools
 import contextlib
 import io
 import itertools
@@ -198,7 +199,8 @@ def _ollama(images, model, prompt, host):
         })["response"].strip()
 
 
-def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, workers=None):
+def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, workers=None,
+              soft=False):
     """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
 
     Same weights as the ollama backend above and 25x its rate: 0.4s an image
@@ -246,9 +248,17 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, wo
         buf = io.BytesIO()
         im.save(buf, format="PNG")
         url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-        return ask([{"type": "text", "text": p},
-                    {"type": "image_url", "image_url": {"url": url}}],
-                   model, host, schema=None, max_tokens=max_new).strip()
+        try:
+            return ask([{"type": "text", "text": p},
+                        {"type": "image_url", "image_url": {"url": url}}],
+                       model, host, schema=None, max_tokens=max_new).strip()
+        except Exception:                            # noqa: BLE001 - `run` counts them
+            # only for the stage (`run`): tmap re-raises in the consumer and
+            # would abandon the chunk for one bad row. A probe keeps the raise,
+            # because an outage that reads as empty captions is a working run.
+            if not soft:
+                raise
+            return None
 
     # `workers` is not a tuning knob: it is the server's slot count, and a
     # client that leads it gets 429s in 5ms. It is an argument only because a
@@ -620,6 +630,8 @@ def run(db, backend, limit=None, where="true", order="i.id",
                         # loading into a card a running caption job already
                         # fills is an OOM, not a no-op.
     fn = BACKENDS[backend]
+    if fn is llamaswap:
+        fn = functools.partial(llamaswap, soft=True)
     # prepare() is a decode plus a nearest-neighbour upscale per image, and it
     # ran on the thread that was about to sit in model.generate(). Read ahead.
     # The rows ride alongside in a queue rather than a zip(), because the
@@ -662,8 +674,18 @@ def run(db, backend, limit=None, where="true", order="i.id",
         last = time.time()
 
     with contextlib.closing(wdb), ThreadPoolExecutor(1) as writer:
+        fails = 0
         for text in fn(stream()):
             row = inflight.popleft()
+            if not text:
+                # a failed or empty answer is left pending, as `attrs` leaves
+                # its own; eight in a row is the endpoint, not the rows
+                # (pipeline._drain has the nine hours that rule cost)
+                fails += 1
+                if fails >= 8:
+                    raise RuntimeError(f"{backend}: {fails} rows failed in a row")
+                continue
+            fails = 0
             buf.append((row["id"], text))
             # bounded in seconds, not rows: a fixed 20 rows is 100s of
             # joycaption and 0.36s of wd-tagger, and at the tagger's rate the
@@ -683,7 +705,7 @@ def run(db, backend, limit=None, where="true", order="i.id",
 # Which core stamp a backend writes. A captioner with no column here is a
 # deliberate pass (`pad caption joycaption --limit n`), not a stage, and a row
 # it captions does not stop pending for one that is.
-STAMP = {"florence2": "cap_florence2_at", "wd-tagger": "cap_wd_at"}
+STAMP = {"florence2": "cap_florence2_at", "wd-tagger": "cap_wd_at", "qwen3-vl": "cap_qwen_at"}
 
 
 def _at(epoch):

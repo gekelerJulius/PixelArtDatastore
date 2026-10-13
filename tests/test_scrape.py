@@ -393,3 +393,18 @@ def test_rate_limit_cools_the_host_and_a_crawl_target_waits_it_out(monkeypatch):
             scrape.get("https://t.test/gone", delay=0)
     replies[:] = [403]
     assert scrape.get("https://t.test/b", delay=0) == b"x", "the fifth 403 in a row is waited out"
+
+
+def test_nothing_lands_under_the_disk_floor(tmp, monkeypatch, capsys):
+    class Parked(Exception):
+        pass
+
+    def parked(s):
+        raise Parked
+
+    monkeypatch.setattr(scrape, "FLOOR_GB", float("inf"))
+    monkeypatch.setattr(scrape.time, "sleep", parked)
+    monkeypatch.setattr(scrape, "get", lambda url, **kw: pytest.fail("fetched under the floor"))
+    with pytest.raises(Parked):
+        list(scrape.harvest(scratch(), [{"url": "https://x.test/a.png"}], "test", dest=tmp / "d"))
+    assert "under the" in capsys.readouterr().out and not list((tmp / "d").iterdir())

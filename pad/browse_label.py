@@ -46,21 +46,38 @@ QUEUE_N = 400
 # silently served a differently-drawn queue under the old name.
 MODES = ("deck", "subject", "members", "attrs", "tags", "notpix", "medium", "gate",
          "rejectlike", "suspects", "again", "holdout", "tagconf", "pref", "prefhi",
-         "readgate", "bg", "fg", "obj", "objb", "objj", "objp", "content", "hand", "style", "pair")
+         "readgate", "bg", "fg", "obj", "objb", "objj", "objp", "content", "hand", "style", "pair", "ab")
 
 # the object decks that are one card of pieces, by their label folder under
 # the store's obj/ (`objects.B`, `objects.J`)
 OBJ = {"obj": "", "objb": "b", "objj": "j"}
 
 # The one deck /label serves unless `?q=` names another (TODO entry 99):
-# (sub-deck, task it labels, target, why), in priority order. The first
-# sub-deck whose task is under its target and still has cards is served RUN
-# cards in a row, then the list is read again, so a met target drops out on
-# its own the way `focus_need` lapses. A None target is a deck with its own
-# end - a cohort - served until it is dealt out. The targets are what
-# probes/label_curves.py proposed off each head's learning curve, approved by
-# the owner; a head whose curve is flat has no deck here. `random` is last and
-# never empty - a deck that ends is a deck that stops being opened.
+# (priority, sub-deck, task, target, why).
+#
+# PRIORITY IS THE ONLY THING THAT PLACES A SUB-DECK IN THE DEFAULT DECK. The
+# highest priority with a card left is served, until it has none; then the
+# next. To move a deck, change its number - the order of the rows below, a
+# target and what was served last all decide nothing. Priorities are unique
+# (asserted), so there is no tie to break.
+#
+#   0     not in the default deck. Still served by name (`?q=<deck>`).
+#   1     `random`, the floor: never empty, so nothing under it is ever reached.
+#   2..   higher is served first. Leave gaps; the tens are free.
+#
+# Choosing the number, in this order:
+#   1. what the labels are worth to the pipeline: what reads them (a stage's
+#      gate, an entry's yardstick, a head's training set) and how much one
+#      card moves it. A flat learning curve is a 0 (§ 14ez).
+#   2. work that is waiting on the answers right now goes above everything
+#      that is not, with a dated comment saying what waits. When it has its
+#      answers, lower it back or let it deal out.
+#
+# The only way a deck leaves the default deck without an edit here is by
+# running out of cards. `task` and `target` are the dashboard's progress line
+# ("have / target met") and schedule nothing: a met target is a prompt to set
+# the priority to 0, which an earlier version did by itself and, with the
+# 100-card runs it needed, made the position of a deck three rules deep.
 QUEUE = (
     # entry 127's tree labels. The two decks they replace, `obj` and `objb`
     # ("is each coloured piece one object?"), left this list with 449 and 55
@@ -70,55 +87,68 @@ QUEUE = (
     # still open by name.
     # ahead of the pairs: one join card labels every piece of an image, and
     # the model chose its pieces, not a rule (owner, 2026-10-08)
-    ("objj", None, None, "tap three times in each part of an object: the object tree's part labels"),
-    ("objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
-    ("readgate", None, None, "entry 96: what the v4 gate retired, scored 1-5"),
-    ("gate", None, None, "entry 76's cohort: the gate's own yardstick"),
-    ("again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
+    # work waiting: readgate leads while the under-cut decks are open (§ 14id, § 14ie): 1,400 live rows under
+    # each source's cut decide how far the cuts can drop, and the disk is what
+    # is waiting on it (owner, 2026-10-11). Dealt out, it drops out on its own.
+    (200, "readgate", None, None, "the reject gate's cards, scored 1-5: what it retired, and what a lower cut would"),
+    # Every label task the owner has is in this deck, whatever other page
+    # also serves it: /label is the one place they go (owner, 2026-10-10).
+    # todo/140's chips: every caption arm of § 14hy is read off them
+    # (the judge edited three of the arms itself), and the deck's own query
+    # serves the newest deal first, so entry 101's older chips follow them
+    # here (owner, 2026-10-10). Entry 101's ruler: no noun had a human answer,
+    # so no content tagger had a score (probes/content_chips.py).
+    (190, "content", None, None, "is this noun in the image? the captions' and the content tagger's truth"),
+    # todo/139's cards decide what `attrs` becomes.
+    (180, "ab:caption", None, None, "todo/139: which of two captions describes the image better"),
+    (170, "objj", None, None, "tap three times in each part of an object: the object tree's part labels"),
+    (160, "objp", None, None, "how two pieces of a cut relate: the object tree's labels"),
+    (150, "gate", None, None, "entry 76's cohort: the gate's own yardstick"),
+    (140, "again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
     # two dealt cohorts that are each a whole entry's yardstick and nothing
     # else (109: 500 cards decide whether the author merge ships; 103: 360
     # decide which style arm wins), in TODO rank order. They lived on their own
     # pages, which is why they sat unopened (entry 123).
-    ("hand", None, None, "entry 109: did one artist draw both?"),
-    ("style", None, None, "entry 103: which of two is closer in style"),
+    (130, "hand", None, None, "entry 109: did one artist draw both?"),
+    (120, "style", None, None, "entry 103: which of two is closer in style"),
+    # 300 cards dealt to /ab and never opened there (0 judged, 2026-10-10)
+    (110, "ab:sheet", None, None, "a sheet captioned whole or by its cells: which text is better"),
     # two small cohorts that decide whether a stage gets built: whether a
     # scene answer is separable enough to train (bg), and whether a learned
     # subject mask - ToonOut's first, now its distilled student's - can be
     # trusted corpus-wide (fg). Ahead of the attrs four, whose best gain is
     # .0185 per 100 cards.
-    ("bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
-    ("fg", None, None, "a model's backdrop behind a main subject"),
+    (100, "bg", None, None, "canvas fill: scene or canvas on the image, then the strike"),
+    (90, "fg", None, None, "a model's backdrop behind a main subject"),
     # entry 107's low-colour deck, the worklist's dither head and nothing behind
     # it: 100 cards decide the `dither.of` change, and as attrs:dither's head
     # they sat behind ~2,000 viewpoint cards (2026-10-01)
-    ("worklist:dither", None, None, "entry 107: dither on 2-4 colour images"),
-    # entry 101's ruler: no noun has a human answer, so no content tagger has
-    # a score; a cohort dealt by probes/content_chips.py. Ahead of the attrs
-    # four because 101's gate and 108's calibration are bound by its image
-    # count: every arm's CI there is wider than the effects left to measure.
-    ("content", None, None, "is this noun in the image? the content tagger's truth"),
+    (80, "worklist:dither", None, None, "entry 107: dither on 2-4 colour images"),
     # entry 39 wants ~100 more frame/different verdicts, and every answer also
     # releases a suspected duplicate to the captioners or keeps it held
-    ("pair", None, None, "entry 39: a suspected duplicate - same drawing or not"),
-    # flat, so no deck (§ 14ez): +.0000-.0005 per 100 cards. Kept at 0 rather
+    (70, "pair", None, None, "entry 39: a suspected duplicate - same drawing or not"),
+    # flat, so priority 0 (§ 14ez): +.0000-.0005 per 100 cards. Kept rather
     # than deleted so the dashboard says why, and a re-read curve that climbs
     # again is one number.
-    ("medium", "medium", 0, "flat: pixel AUC .958 -> .963, kind .453 -> .472 over 4x"),
-    ("suspects", "reject", 0, "flat: AUC .982 -> .986 over 4x"),
-    ("prefhi", "pref", 0, "flat: weighted macro F1 .535 -> .565 over 4x"),
-    ("random", None, None, "the medium question on a uniform draw; never empty"),
+    (0, "medium", "medium", 0, "flat: pixel AUC .958 -> .963, kind .453 -> .472 over 4x"),
+    (0, "suspects", "reject", 0, "flat: AUC .982 -> .986 over 4x"),
+    (0, "prefhi", "pref", 0, "flat: weighted macro F1 .535 -> .565 over 4x"),
+    (1, "random", None, None, "the medium question on a uniform draw; never empty"),
     # the SEEN four, steepest first: gain per 100 cards now .0185, .0144,
     # .0075, .0048 (§ 14ez). `attrs:<a>` is the attrs deck focused on one.
-    # Behind `random`, so served only when asked for by name: entry 30 is low
+    # Priority 0, so served only when asked for by name: entry 30 is low
     # priority (owner, 2026-10-04) and in front they held entry 76's 200
-    # `:random` cards behind ~7,800 of theirs. Move them back above `random`
-    # once 76 has its cards.
-    ("attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
-    ("attrs:outline", "outline", 1501, "exact agreement .689 -> .716 over 4x its labels"),
-    ("attrs:edges", "edges", 1956, "exact agreement .620 -> .658 over 4x its labels"),
-    ("attrs:dither", "dither", 1934, "exact agreement .753 -> .791 over 4x its labels"),
+    # `:random` cards behind ~7,800 of theirs. Give them a number above
+    # `random`'s once 76 has its cards.
+    (0, "attrs:viewpoint", "viewpoint", 2439, "exact agreement .607 -> .665 over 4x its labels"),
+    (0, "attrs:outline", "outline", 1501, "exact agreement .689 -> .716 over 4x its labels"),
+    (0, "attrs:edges", "edges", 1956, "exact agreement .620 -> .658 over 4x its labels"),
+    (0, "attrs:dither", "dither", 1934, "exact agreement .753 -> .791 over 4x its labels"),
 )
-DECK = tuple(d for d, *_ in QUEUE)
+QUEUE = tuple(sorted(QUEUE, key=lambda r: -r[0]))
+assert len({r[0] for r in QUEUE if r[0]}) == sum(1 for r in QUEUE if r[0]), "two sub-decks share a priority"
+# what the default deck serves, first to last
+DECK = tuple(d for p, d, *_ in QUEUE if p)
 # The chip decks: the card each draws from, and the prefix its verdicts carry.
 CHIPS = {"tagconf": ("tagconf:card", "tagc:"), "content": ("content:card", "noun:")}
 
@@ -129,8 +159,8 @@ def have_counts():
 
 
 # The counts are 1-8s scans on a corpus under load, and the card fetch must
-# not wait on them every twelve cards: a count five minutes stale is at most a
-# run over its target, which the next re-read corrects.
+# not wait on them every twelve cards: they are the dashboard's progress line
+# and five minutes stale is fine.
 HAVE_TTL = 300
 _have = {"at": 0.0, "n": {}}
 
@@ -483,14 +513,18 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # card is a verdict no chip asked for.
         attr, prefix = CHIPS[mode]
         return [r[0] for r in q(
-            "WITH c AS MATERIALIZED (SELECT image_id, value FROM image_facts"
+            "WITH c AS MATERIALIZED (SELECT image_id, value, at FROM image_facts"
             "                         WHERE attr = ?)"
             " SELECT c.image_id FROM c JOIN images i ON i.id = c.image_id"
             " WHERE i.state = 'live' AND EXISTS (SELECT 1 FROM"
             "   jsonb_object_keys(pad_json(c.value)->'tags') k"
             "   WHERE NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = c.image_id"
             "                      AND v.model = ? || k))"
-            " ORDER BY (c.image_id * 2654435761) % 1000003 LIMIT ?", (attr, prefix, QUEUE_N))]
+            # the newest deal first: a deck dealt today is the one wanted now,
+            # and entry 140's 200 cards sat interleaved with 288+ of entry
+            # 101's still pending, past QUEUE_N
+            " ORDER BY c.at::date DESC, (c.image_id * 2654435761) % 1000003 LIMIT ?",
+            (attr, prefix, QUEUE_N))]
     if mode == "rejectlike":
         # entry 35: `pad reject-like`'s ranking, closest to a manual reject
         # first, minus what has an answer. Not a sample and not meant to be one:
@@ -749,49 +783,24 @@ def label_focus(focus, until):
     return (None if not need or need["met"] else need["attr"]), need
 
 
-# How many cards of one question kind the unified deck serves before it
-# re-reads QUEUE: a person answering reads the question once and then answers
-# the images, and a deck that alternates makes them re-read it every card. The
-# client announces the switch when `deck` changes.
-RUN = 100
-# The run in progress, in this process's memory like JUDGED: which sub-deck,
-# and the ids it has dealt. Ids and not a counter, because the client
-# re-fetches with the cards in hand as `skip`, and a reload re-deals them.
-_run = {"deck": None, "dealt": set()}
-
-
 def queue_need():
-    """[(deck, task, have, target, why)]: the scheduler's input and the
-    dashboard's line per sub-deck."""
+    """[(priority, deck, task, have, target, why)], QUEUE with each task's
+    count: the dashboard's line per sub-deck."""
     if time.time() - _have["at"] > HAVE_TTL:
         _have.update(at=time.time(), n=have_counts())
-    return [(d, t, t and _have["n"].get(t, 0), n, why) for d, t, n, why in QUEUE]
+    return [(p, d, t, t and _have["n"].get(t, 0), n, why) for p, d, t, n, why in QUEUE]
 
 
 def deck_items(n, skip):
-    """QUEUE's open sub-decks in order, the run in progress among them, each
-    card tagged with the one it came from. A run ends at RUN cards or when its deck
-    is dealt out, whether or not its target was met inside it."""
+    """DECK's sub-decks in priority order, each card tagged with the one it
+    came from: the highest with cards fills the fetch and the next tops it up.
+    Nothing else is consulted (see QUEUE)."""
     out, seen = [], set(skip)
-    need = queue_need()
-    open_ = [d for d, _, have, target, _ in need if target is None or have < target]
-    while len(out) < n:
-        if len(_run["dealt"]) >= RUN:
-            _run.update(deck=None, dealt=set())
-        # the run keeps its place in QUEUE, not the head of it: a run finishes
-        # even past its target, but a deck above it that gets cards takes
-        # over - 300 readgate cards dealt mid-run otherwise waited behind up
-        # to RUN cards of `random`, with nothing on the page saying why
-        for name in (d for d, *_ in need if d in open_ or d == _run["deck"]):
-            left = RUN - len(_run["dealt"]) if name == _run["deck"] else RUN
-            mode, _, focus = name.partition(":")
-            if got := label_items(min(n - len(out), left), seen, mode, focus or None):
-                if name != _run["deck"]:
-                    _run.update(deck=name, dealt=set())
-                break
-        else:
-            return out                  # every sub-deck dealt out, `random` included
-        for it in got:
+    for name in DECK:
+        if len(out) >= n:
+            break
+        mode, _, focus = name.partition(":")
+        for it in label_items(n - len(out), seen, mode, focus or None):
             # the card asks the one attribute its sub-deck is for (`it.task`
             # in label.js), not every one the image lacks. A dealt re-ask
             # already names its own deck, which is the question it asks.
@@ -799,8 +808,7 @@ def deck_items(n, skip):
             if focus and "reask" not in it:
                 it["task"] = [focus]
             seen.add(it.get("key", it["id"]))
-            _run["dealt"].add(it.get("key", it["id"]))
-        out += got
+            out.append(it)
     return out
 
 
@@ -832,8 +840,8 @@ def label_items(n=10, skip=(), mode="subject", focus=None):
     """The next `n` images to judge, with every proposal about each."""
     if mode == "deck":
         return deck_items(n, skip)
-    if mode in ("hand", "style", "pair"):
-        return multi_items(mode, n, skip)
+    if mode in ("hand", "style", "pair", "ab"):
+        return multi_items(mode, n, skip, focus)
     if mode == "worklist":
         # the list alone, so the cohort ends when it is answered; the attrs
         # queue would carry on into its quota draw
@@ -1043,14 +1051,17 @@ def _mix(items, mode, focus, skip):
     return out
 
 
-def multi_items(mode, n, skip):
+def multi_items(mode, n, skip, focus=None):
     """The cards of several images and one question: `hand` (two images),
     `style` (A, then B and C) and `pair` (a suspected duplicate and the image
     it is suspected of). One image is on many of them, so a card is known by
     `key`, and `imgs` is what it shows, in order."""
-    from .browse_review import group_items, hand_items, style_items
+    from .browse_review import AB_DECKS, ab_rows, group_items, hand_items, style_items
     keys = {k for k in skip if isinstance(k, str)}
-    if mode == "hand":
+    if mode == "ab":
+        # `?q=ab` alone is every deck, the caption one first
+        out = [c for d in ([focus] if focus in AB_DECKS else sorted(AB_DECKS)) for c in ab_rows(n, keys, d)]
+    elif mode == "hand":
         out = [{"id": c["a"], "key": "hand:" + c["key"], "a": c["a"], "b": c["b"],
                 "imgs": [{"id": c[s], "src": f"/f/{c[s]}?clean=1", "more": c["more_" + s]}
                          for s in "ab"]}
@@ -1084,7 +1095,9 @@ def multi_items(mode, n, skip):
 def dealt(deck):
     """{have, target} for a dealt cohort whose size is known, so its row reads
     "120 / 500" and not "until dealt out"; {} for the rest."""
-    from .browse_review import hand_stats, style_stats
+    from .browse_review import ab_left, hand_stats, style_stats
+    if deck.startswith("ab:"):
+        return ab_left(deck[3:])
     if deck == "hand":
         s = hand_stats()
         return {"have": s["n"], "target": s["total"]}
@@ -1103,6 +1116,9 @@ def multi_save(d):
     """One answer to a `multi_items` card, written where its old page wrote it."""
     from .browse_review import style_save, group_save
     mode, now = d["mode"], utcnow()
+    if mode == "ab":
+        from .browse_review import ab_pick
+        return ab_pick(d["key"], d["value"])
     if mode == "style":
         style_save({"id": d["id"], "pick": d["value"]})
     elif mode == "hand":
@@ -1122,7 +1138,10 @@ def multi_save(d):
 
 def multi_undo(d):
     """Take back a `multi_items` answer: the newest one, as `_undo` does."""
-    from .browse_review import STYLE_ANSWER
+    from .browse_review import STYLE_ANSWER, ab_pick
+    if d["mode"] == "ab":
+        ab_pick(d["key"])
+        return d["id"]
     with writer() as db:
         if d["mode"] == "style":
             db.execute("DELETE FROM image_facts WHERE image_id = ? AND attr = ?"
@@ -1414,7 +1433,7 @@ def label_save(d):
     if d.get("mode") in ("random", "gate"):
         d = dict(d, mode="medium")
     deck = d.get("mode")
-    if deck in ("hand", "style", "pair"):
+    if deck in ("hand", "style", "pair", "ab"):
         return multi_save(d)
     if deck in ("prefhi", "readgate"):
         d = dict(d, mode="pref")
@@ -1640,8 +1659,8 @@ def label_stats(focus=None, until="", mode="subject"):
     return {"images": n, "gt": gt, "focus": focus_need(focus_of(focus), until),
             "worklist": len(worklist_head(label_focus(focus, until)[0])),
             # entry 99: where each sub-deck of the one deck stands against its target
-            "queue": ([{"deck": d, "have": h, "target": t, "why": w} | dealt(d)
-                       for d, _, h, t, w in queue_need()] if mode == "deck" else []),
+            "queue": ([{"pri": p, "deck": d, "have": h, "target": t, "why": w} | dealt(d)
+                       for p, d, _, h, t, w in queue_need()] if mode == "deck" else []),
             "attrs": [{"attr": a, "value": v, "n": k} for a, v, k in db.execute(
                 # the length bound is idx_facts_human's predicate: without it
                 # this is a scan of 71M rows (0.97s against 19ms)
@@ -1928,7 +1947,9 @@ def label_view(mode="subject", focus="", until=""):
     <table id="tally" class="tbl"></table>
     <p class="sub">decks with nothing owed, kept for their tables:
       <a href="/pairs">duplicate pairs</a> &middot; <a href="/cuts">sheet cuts</a>
-      &middot; <a href="/ab">sheet a/b</a></p>
+      &middot; <a href="/label?q=ab">a/b texts</a>
+      &middot; <a href="/ab">sheet a/b</a>
+      &middot; <a href="/ab?deck=caption">caption a/b</a>, with the made-up counts</p>
 </details>
 <script>const MEDIA = {media};
 const MEDV = {json.dumps({"true": TRUE, "pixel": PIXEL, "notpix": NOTPIX, "border": BORDER})};

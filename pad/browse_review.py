@@ -925,24 +925,39 @@ REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
 # so neither the page nor its json knows which arm is which - the key stays in
 # the deck file and `ab_save` translates. One `image_facts` row per card, its
 # value the whole card as json: the answers are read together or not at all.
-AB_ATTR = "sheet_ab"
-AB_FILE = "sheet_ab/deck.json"      # written by probes/sheet_cells.py deck
-AB_MODELS = ("wd", "florence", "qwen")
+# A second deck rides the same page (todo/139): the same image under two
+# captions, where the subject judge cannot tell the prose apart (§ 14hs). A
+# deck is its `image_facts` attr, its file in the store and the page's one-line
+# question; a card's row names both arms (`a_is`, `b_is`), and the sheet deck's
+# rows, written before there was a second one, name only `a_is`.
+AB_DECKS = {
+    "sheet": ("sheet_ab", "sheet_ab/deck.json",       # probes/sheet_cells.py deck
+              "A and B are the whole image and its cells"),
+    "caption": ("caption_ab", "caption_ab/deck.json",  # probes/merge_ablate.py deck
+                "A and B are two ways of writing the caption"),
+}
 
 
-@lru_cache(maxsize=1)
-def ab_deck():
-    path = dbmod.STORE / AB_FILE
+def ab_name(args):
+    d = args.get("deck") if args else None
+    d = d[0] if isinstance(d, list) else d
+    return d if d in AB_DECKS else "sheet"
+
+
+@lru_cache(maxsize=None)
+def ab_deck(deck="sheet"):
+    path = dbmod.STORE / AB_DECKS[deck][1]
     return json.loads(path.read_text()) if path.exists() else []
 
 
-def ab_items(n=4, skip=()):
-    done = {r[0] for r in q("SELECT image_id FROM image_facts WHERE attr=?", (AB_ATTR,))}
+def ab_items(n=4, skip=(), deck="sheet"):
+    done = {r[0] for r in q("SELECT image_id FROM image_facts WHERE attr=?", (AB_DECKS[deck][0],))}
     out = []
-    for c in ab_deck():
+    for c in ab_deck(deck):
         if c["id"] in done or c["id"] in skip:
             continue
-        out.append({"id": c["id"], "src": f"/f/{c['id']}?clean=1", "cells": c["cells"],
+        out.append({"id": c["id"], "src": f"/f/{c['id']}?clean=1",
+                    "note": c.get("note") or f"{c['cells']} cells",
                     "rows": [{"model": r["model"], "a": r["a"], "b": r["b"]}
                              for r in c["rows"]]})
         if len(out) >= n:
@@ -951,29 +966,88 @@ def ab_items(n=4, skip=()):
 
 
 def ab_save(d):
-    card = next(c for c in ab_deck() if c["id"] == int(d["id"]))
+    deck = d.get("deck") if d.get("deck") in AB_DECKS else "sheet"
+    card = next(c for c in ab_deck(deck) if c["id"] == int(d["id"]))
     val = {}
     for r in card["rows"]:
         got = d["rows"][r["model"]]
-        side = {"a": r["a_is"], "b": "cells" if r["a_is"] == "whole" else "whole"}
+        side = {"a": r["a_is"], "b": r.get("b_is") or ("cells" if r["a_is"] == "whole" else "whole")}
         val[r["model"]] = {"pick": side.get(got["pick"], got["pick"]),
                            f"bad_{side['a']}": int(got["bad_a"]),
                            f"bad_{side['b']}": int(got["bad_b"])}
     with writer() as db:
-        db.execute(pg.FACT, (card["id"], AB_ATTR, "human", json.dumps(val), None, utcnow()))
+        db.execute(pg.FACT, (card["id"], AB_DECKS[deck][0], "human", json.dumps(val), None, utcnow()))
         db.commit()
     return True
 
 
-def ab_stats():
-    return {"judged": q("SELECT count(*) FROM image_facts WHERE attr=?", (AB_ATTR,))[0][0],
-            "total": len(ab_deck())}
+def ab_rows(n, skip=(), deck="caption"):
+    """The same decks as /label's cards (owner, 2026-10-10: one place to
+    label): one card per row of a deck card, because /label takes one answer a
+    card, known by `ab:<deck>:<id>:<row>`. The made-up-subjects counts stay on
+    /ab - two number boxes are not a swipe. The gate is re-read here, not only
+    at the deal: a row retired since must not come up."""
+    attr = AB_DECKS[deck][0]
+    said = {i: json.loads(v) for i, v in q(
+        "SELECT image_id, value FROM image_facts WHERE attr = ? AND source = 'human'", (attr,))}
+    cards = ab_deck(deck)
+    ok = {r[0] for r in q(f"SELECT id FROM images WHERE id = ANY(?) AND {pg.LIVE} AND {pg.gate_sql()}",
+                          ([c["id"] for c in cards],))}
+    out = []
+    for c in cards:
+        for r in c["rows"] if c["id"] in ok else ():
+            k = f"ab:{deck}:{c['id']}:{r['model']}"
+            if r["model"] in said.get(c["id"], {}) or k in skip:
+                continue
+            out.append({"id": c["id"], "key": k, "ta": r["a"], "tb": r["b"],
+                        "imgs": [{"id": c["id"], "src": f"/f/{c['id']}?clean=1"}]})
+            if len(out) >= n:
+                return out
+    return out
+
+
+def ab_pick(key, pick=None):
+    """One /label answer (or its undo, pick=None) merged into the card's one
+    fact, in the arms' names as `ab_save` writes them."""
+    _, deck, id_, model = key.split(":", 3)
+    if pick not in ("a", "b", "tie", None):
+        raise ValueError(pick)
+    attr = AB_DECKS[deck][0]
+    r = next(r for c in ab_deck(deck) if c["id"] == int(id_) for r in c["rows"] if r["model"] == model)
+    side = {"a": r["a_is"], "b": r.get("b_is") or ("cells" if r["a_is"] == "whole" else "whole")}
+    with writer() as db:
+        old = db.execute("SELECT value FROM image_facts WHERE image_id = ? AND attr = ?"
+                         " AND source = 'human'", (int(id_), attr)).fetchone()
+        val = json.loads(old[0]) if old else {}
+        val.pop(model, None)
+        if pick:
+            val[model] = {"pick": side.get(pick, pick)}
+        if val:
+            db.execute(pg.FACT, (int(id_), attr, "human", json.dumps(val), None, utcnow()))
+        else:
+            db.execute("DELETE FROM image_facts WHERE image_id = ? AND attr = ? AND source = 'human'",
+                       (int(id_), attr))
+        db.commit()
+    return True
+
+
+def ab_left(deck):
+    """{have, target} in rows, /label's unit."""
+    said = [json.loads(v) for (v,) in q(
+        "SELECT value FROM image_facts WHERE attr = ? AND source = 'human'", (AB_DECKS[deck][0],))]
+    return {"have": sum(len(v) for v in said), "target": sum(len(c["rows"]) for c in ab_deck(deck))}
+
+
+def ab_stats(deck="sheet"):
+    return {"judged": q("SELECT count(*) FROM image_facts WHERE attr=?", (AB_DECKS[deck][0],))[0][0],
+            "total": len(ab_deck(deck))}
 
 
 def ab_view(args):
-    warn = "" if ab_deck() else (
-        f'<p class="hint">No <code>{AB_FILE}</code> in the store yet &mdash; run'
-        " <code>python -m probes.sheet_cells deck</code>.</p>")
+    deck = ab_name(args)
+    cards = ab_deck(deck)
+    warn = "" if cards else (
+        f'<p class="hint">No <code>{AB_DECKS[deck][1]}</code> in the store yet.</p>')
     rows = "".join(
         f'<div class="abrow" data-model="{m}"><h4>{m}</h4><div class="abpair">'
         + "".join(f'<div class="abtxt"><b>{s.upper()}</b><p data-side="{s}"></p>'
@@ -982,14 +1056,15 @@ def ab_view(args):
         + '</div><div class="row">'
         + "".join(f'<button data-pick="{p}">{t}</button>'
                   for p, t in (("a", "A is better"), ("tie", "tie"), ("b", "B is better")))
-        + "</div></div>" for m in AB_MODELS)
+        + "</div></div>" for m in ([r["model"] for r in cards[0]["rows"]] if cards else ()))
     body = f"""<div class="filters">
+  <span class="f"><a href="/ab?deck=sheet">sheets</a> &middot; <a href="/ab?deck=caption">captions</a></span>
   <span class="f"><span class="sub">which text describes what is drawn better?
-    Blind: A and B are the whole image and its cells, dealt at random per row.</span></span>
+    Blind: {AB_DECKS[deck][2]}, dealt at random per row.</span></span>
   <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
 </div>
 {warn}
-<div id="abwrap">
+<div id="abwrap" data-deck="{deck}">
   <div class="cutdeck"><figure><img id="img"><figcaption class="sub" id="meta">
   </figcaption></figure></div>
   {rows}

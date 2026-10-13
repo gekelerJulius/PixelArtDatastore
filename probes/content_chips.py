@@ -254,9 +254,11 @@ def draw(db, n):
 
 
 def judged(db):
-    """[(image, noun, ok, card)] for every answered chip; the newest answer wins."""
+    """[(image, noun, ok, card)] for every answered chip; the newest answer wins.
+    This deck's cards only: `caption_invented.deal` writes the same attr under
+    its own source, with nouns from outside the vocabulary and no wd scores."""
     cards = {i: json.loads(v) for i, v in db.execute(
-        "SELECT image_id, value FROM image_facts WHERE attr = ?", (CARD,))}
+        "SELECT image_id, value FROM image_facts WHERE attr = ? AND source = 'probe:content'", (CARD,))}
     out = {}
     for i, m, ok in db.execute("SELECT image_id, model, ok FROM verdicts"
                                " WHERE model LIKE 'noun:%' AND image_id = ANY(?) ORDER BY at",

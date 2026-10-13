@@ -261,6 +261,12 @@ what § 14eo measured.
   `browse*.py` as one tree and is offline, so it costs nothing to keep passing
   - a new parameter means a new `sel()`, `check()` or `scoped()` in the same
   edit.
+* **A sub-deck's place in the default `/label` deck is its priority number in
+  `browse_label.QUEUE`, and nothing else.** Highest with cards left is served;
+  0 is off (by name only). The number comes from what the labels are worth to
+  the pipeline, then goes above the rest while work is waiting on them. Do
+  not add a second rule (row order, targets, runs) - the comment there says
+  what the last three cost.
 * **Run `./restart-browse.sh` after changing a `browse*.py`.** The page's HTML
   lives in the running process, so a reload in the browser re-serves the *old*
   view and the change reads as one that did not work. `app.css`, `label.js` and

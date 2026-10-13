@@ -146,3 +146,11 @@ start pad-scrape-retry 2G bash -c "while $PY -m pad scrape retry --workers 4; do
 # empty since creation - the dashboard read 0 sources and 0 rejects and drew
 # blank charts. ~15s an hour, CONCURRENTLY, so no reader blocks.
 start pad-dashviews 2G bash -c "while $PY -m pad dashviews; do sleep 3600; done"
+# The gate and review tiers had no job until 2026-10-13: the disk reached 0
+# bytes free twice in two days with the reject stage retiring most of what
+# landed (§ 14ig). At `pad purge`'s own one-day grace; one unlabelled row in
+# purge.SAMPLE keeps its file and every labelled one does. Not in the cpu lane
+# beside the deterministic tier (pipeline.loop): files() fetches every retired
+# row's paths at once, 4.03M of them on the largest gate pass so far, and
+# that belongs under its own wall rather than in the lane parent.
+start pad-purge 8G bash -c "while $PY -m pad purge --tier gate review --apply; do sleep 86400; done"

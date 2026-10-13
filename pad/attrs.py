@@ -383,22 +383,27 @@ def resident(model=MODEL, host=LLM):
         return False
 
 
-def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
-    """One chat completion. `prompt` is a string, or a list of OpenAI content
-    parts when an image rides along (`caption.llamaswap`). With a `schema` the
-    answer is constrained to it and comes back parsed."""
+def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, think=False):
+    """One chat completion. `prompt` is a string, a list of OpenAI content
+    parts when an image rides along (`caption.llamaswap`), or a whole list of
+    messages when the model is handed its own answer back
+    (`probes/caption_grounded.py`). With a `schema` the answer is constrained
+    to it and comes back parsed. `think` leaves the reasoning on, and
+    `max_tokens` then has to pay for it too."""
+    turns = prompt if isinstance(prompt, list) and prompt and "role" in prompt[0] \
+        else [{"role": "user", "content": prompt}]
     body = json.dumps({
-        "model": model, "messages": [{"role": "user", "content": prompt}],
+        "model": model, "messages": turns,
         "temperature": 0, "max_tokens": max_tokens,
         # Qwen3.6 reasons by default and spends the whole token budget doing it
         # before it writes a character of the answer - 39s and an empty result.
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": {"enable_thinking": think},
         # the same switch again, spelled ollama's way: it ignores
         # chat_template_kwargs (and its own `think: false`, over the OpenAI
         # route), so qwen3:4b reasons for the whole 600 tokens and returns
         # content="" with the answer in a `reasoning` field. llama.cpp ignores
         # the unknown key, so one body serves both endpoints.
-        "reasoning_effort": "none",
+        **({} if think else {"reasoning_effort": "none"}),
         **({"response_format": {"type": "json_schema",
                                 "json_schema": {"name": "facets", "schema": schema}}}
            if schema else {}),
@@ -491,7 +496,8 @@ def _attempt(fn):
     return go
 
 
-def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLEL):
+def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLEL,
+          order="i.id"):
     """Distil the artist's words down to the part that is about the artwork.
 
     Writes `image_side.artist_text`, which source_text() then puts in the prompt
@@ -509,7 +515,7 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
         "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id",
         f"({where}) AND "
         + (pg.pending("artist-focus") if not redo
-           else f"{pg.LIVE} AND i.has_meta"), limit)).fetchall()
+           else f"{pg.LIVE} AND i.has_meta"), limit, order=order)).fetchall()
     groups = {}
     for row in rows:
         groups.setdefault(raw_text(row["meta"]), []).append(row["id"])
@@ -562,6 +568,12 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
         " ('merged'" + (", 'dataset'" if blind else "")
         + "".join(f", '{m}'" for m in SKIP) + ")"
+        # a hand-written label is a caption row too (`gt-opus`, `gt-human`,
+        # `gt-corpus`), and until 2026-10-09 the merge was handed it: 1,476
+        # `merged` rows were written after their label, 957 of the 1,000
+        # corpus-set rows among them, and they scored 0.741 on the subject
+        # where a merge that had not read the answer scores 0.609 (§ 14hu)
+        " AND c.model NOT LIKE 'gt-%'"
         # the neighbour keywords are the one source with no look at this
         # image behind them, and on a 28-image sample about half of them
         # were wrong ("pixel art cherries" for boxing gloves, "kirby" for a

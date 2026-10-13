@@ -1,10 +1,11 @@
 let Q = [], cur = null, skipped = [], picks = {};
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
+const DECK = $('#abwrap').dataset.deck;
 
 async function fill() {
   if (Q.length > 1) return;
-  const got = await (await fetch('/ab/queue.json?n=4&skip=' + skipped.join(','))).json();
+  const got = await (await fetch('/ab/queue.json?deck=' + DECK + '&n=4&skip=' + skipped.join(','))).json();
   const have = new Set(Q.map(i => i.id));
   Q.push(...got.filter(i => !have.has(i.id)));
 }
@@ -13,7 +14,7 @@ function render() {
   cur = Q[0]; picks = {};
   if (!cur) { $('#abwrap').innerHTML = '<h3>nothing left to judge</h3>'; return; }
   $('#img').src = cur.src;
-  $('#meta').textContent = '#' + cur.id + ' · ' + cur.cells + ' cells';
+  $('#meta').textContent = '#' + cur.id + ' · ' + cur.note;
   for (const r of cur.rows) {
     const el = $('.abrow[data-model="' + r.model + '"]');
     el.querySelector('[data-side="a"]').textContent = r.a;
@@ -35,12 +36,12 @@ async function save() {
   }
   const id = cur.id;
   Q.shift(); render(); window.scrollTo(0, 0);
-  await fetch('/ab/save', {method: 'POST', body: JSON.stringify({id: id, rows: rows})});
+  await fetch('/ab/save', {method: 'POST', body: JSON.stringify({deck: DECK, id: id, rows: rows})});
   await fill(); if (!cur) render(); tally();
 }
 
 async function tally() {
-  const s = await (await fetch('/ab/stats.json')).json();
+  const s = await (await fetch('/ab/stats.json?deck=' + DECK)).json();
   $('#bar').textContent = s.judged + ' of ' + s.total + ' judged';
 }
 

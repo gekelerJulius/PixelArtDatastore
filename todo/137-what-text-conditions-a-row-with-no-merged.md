@@ -34,6 +34,13 @@
   **Second read, § 14ht**: with a subject head's noun in front the noun text
   is -0.044 [-0.080, -0.008] judged and +0.030 lexical (the judge is a lower
   bound on a list), so the view is `merged`, else subject + z-ranked nouns.
+  **Third read, § 14hu: the `merged` in the first two was circular** (it had
+  read the label). Clean, subject + z-ranked nouns are 0.696 against 0.609
+  for the merge the backlog gets (+0.087 [+0.050, +0.122]) and 0.728 for one
+  qwen3-vl call; the artist's words in front cost 0.058. So on the subject
+  the view's order is qwen3-vl, then the noun text, then `merged` - not
+  `merged` first - and the artist's words are a field beside it. Waits on the
+  owner's `/ab?deck=caption` for whether `merged` keeps a place for prose.
 * **Code ready** — partial: `bench caption --set opus` scores stored
   captions with no card; the noun heads and their scores exist
   (`probes/content_distill.py`); no noun-list text and no fallback view.

@@ -9,7 +9,7 @@
 # the db, so a hard stop costs at most the in-flight item.
 set -eu
 
-for unit in pad-pipeline pad-scrape pad-scrape-retry pad-scrape-pixilart pad-scrape-pixeljoint pad-scrape-spriters pad-dashviews; do
+for unit in pad-pipeline pad-scrape pad-scrape-retry pad-scrape-pixilart pad-scrape-pixeljoint pad-scrape-spriters pad-dashviews pad-purge; do
   if systemctl --user is-active --quiet "$unit.scope"; then
     echo "stopping $unit..."
     systemctl --user stop "$unit.scope" || true
@@ -20,7 +20,7 @@ done
 
 # --collect units vanish on stop; poll rather than trust the return.
 for _ in $(seq 30); do
-  systemctl --user is-active --quiet pad-pipeline.scope pad-scrape.scope pad-scrape-retry.scope pad-scrape-pixilart.scope pad-scrape-pixeljoint.scope pad-scrape-spriters.scope pad-dashviews.scope || break
+  systemctl --user is-active --quiet pad-pipeline.scope pad-scrape.scope pad-scrape-retry.scope pad-scrape-pixilart.scope pad-scrape-pixeljoint.scope pad-scrape-spriters.scope pad-dashviews.scope pad-purge.scope || break
   sleep 1
 done
 

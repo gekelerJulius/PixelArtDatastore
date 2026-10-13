@@ -230,5 +230,6 @@ And what was measured and is dead:
 * Adding an **attribute** → `facets.ASKED`; the answer is an `image_facts` row.
 * Adding a **captioner** → `captions` needs no migration; `attrs.DESCRIBERS`
   and `SMALL_FIRST`/`BIG_FIRST` do.
-* Adding a **`/label` deck or a view** → `browse_label.QUEUE` / the owning
+* Adding a **`/label` deck or a view** → a row in `browse_label.QUEUE`, whose
+  priority number is the only thing that places it in the default deck / the owning
   `browse_*` module, a control for every parameter, `./restart-browse.sh`.

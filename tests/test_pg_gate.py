@@ -31,3 +31,6 @@ def test_pixel_first_indexes_are_keyed_in_the_runners_order():
     assert pipeline.BY_PIXEL == "-i.pix_conf"
     for stage in pg.PIXEL_FIRST:
         assert "ON images ((-pix_conf), id) WHERE" in pg._pend_index(stage, pg.PENDING[stage])
+    assert pipeline.BY_SCENE == "-i.scene_p, i.id"
+    for stage in pg.SCENE_FIRST:
+        assert "ON images ((-scene_p), id) WHERE" in pg._pend_index(stage, pg.PENDING[stage])

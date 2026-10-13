@@ -40,7 +40,7 @@ const $ = s => document.querySelector(s);
 // with other cards, so the server names it by `key`; every other card is its id.
 const K = it => it.key || it.id;
 // the cards that show several images and ask one thing about them
-const MULTI = ['hand', 'style', 'pair'];
+const MULTI = ['hand', 'style', 'pair', 'ab'];
 // which file the deck shows. The stages all read the cleaned image, so that is
 // the default - but a repair that invented a palette is only visible against
 // the original, and reaching it used to mean editing the url.
@@ -275,6 +275,9 @@ const ASK = {
   style: c => ['which is closer in style to A?', '',
                'the hand, not the subject: palette, outline, shading, proportions'
                + ' &middot; NEITHER when both are far from A'],
+  // blind: the server deals the arms to A and B per card and keeps the key
+  ab: c => ['which text describes what is drawn better?', '',
+            '<b>A</b> ' + esc(c.it.ta) + '<br><br><b>B</b> ' + esc(c.it.tb)],
   pair: c => ['the same drawing?', '',
               'SAME: a copy, another frame, pose or recolour of it &middot; '
               + 'DIFFERENT: another character or object, however alike'],
@@ -349,6 +352,8 @@ function layout(c) {
     [BTN("can't tell", 'c', 'mid', 'unsure')]];
   if (c.kind === 'pair') return [
     [BTN('DIFFERENT', 'n', 'bad', 'different'), BTN('SAME', 'y', 'good', 'same')]];
+  if (c.kind === 'ab') return [
+    [BTN('A', 'a', 'opt', 'a'), BTN('TIE', 't', 'opt mid', 'tie'), BTN('B', 'b', 'opt', 'b')]];
   if (c.kind === 'style') return [
     [BTN('B', 'b', 'opt', 'b'), BTN('NEITHER', 'n', 'opt mid', 'none'), BTN('C', 'c', 'opt', 'c')]];
   if (c.kind === 'subject' || c.kind === 'name') return null;   // the typed answers
@@ -423,6 +428,10 @@ const ANN = {
           + 'looks more like it was drawn the same way - palette, outline, shading, '
           + 'proportions - not the one showing the same thing. NEITHER when both are '
           + 'far from A; that is an answer, not a skip. Swipe left for B, right for C.'],
+  ab: ['Which text describes the image better?', 'Two texts for one image, A and B, '
+       + 'dealt blind. Pick the one that says what is drawn more truly and more usefully; '
+       + 'TIE when neither is better. A made-up subject counts against a text. '
+       + 'Swipe left for A, right for B.'],
   pair: ['Are these the same drawing?', 'A detector thinks these two are copies. SAME '
          + 'when it is one drawing: an exact copy, a recolour, another animation frame '
          + 'or pose of the same thing. DIFFERENT when it is another character or object, '
@@ -562,6 +571,8 @@ function render() {
   $('#ask').innerHTML = (a[1] ? '<div class="chiplab">' + a[0] + '</div><div class="q">'
                                 + a[1] + '</div>' : '<div class="q">' + a[0] + '</div>')
     + (a[2] ? '<div class="why">' + a[2] + '</div>' : '');
+  // the two texts are the card: shown whole, not as the one-line note
+  if (cur.kind === 'ab') $('#ask').className = 'open ab';
   if (cur.kind === 'subject' || cur.kind === 'name') $('#subj').focus();
   // three ahead, decoded already: a sheet's object card is megabytes, and one
   // ahead left a big card still loading when a quick grade reached it
@@ -597,7 +608,7 @@ function payload(c, ans, notpix) {
   else if (c.kind === 'objp' || c.kind === 'objj') { b.value = ans; b.pair = c.it.bg.key; }
   // what the card's own save needs to find its row again (multi_save/_undo)
   else if (MULTI.includes(c.kind)) {
-    ['a', 'b', 'seed', 'm', 'auto'].forEach(k => { if (k in c.it) b[k] = c.it[k]; });
+    ['a', 'b', 'seed', 'm', 'auto', 'key'].forEach(k => { if (k in c.it) b[k] = c.it[k]; });
     b.value = ans;
   }
   else if (c.kind === 'junk') {
@@ -755,7 +766,7 @@ async function tally() {
     ? FLIPS(s)
     : QMODE === 'deck'
     // the one deck reads both tables it is serving cards out of
-    ? s.queue.map(p => row(esc(p.deck), p.target == null ? 'until dealt out'
+    ? s.queue.map(p => row((p.pri || 'off') + ' \u00b7 ' + esc(p.deck), p.target == null ? 'until dealt out'
         : p.have + ' / ' + p.target + (p.have >= p.target ? ' met' : ''),
         '<span class="sub">' + esc(p.why) + '</span>'))
        .concat(FLIPS(s))
@@ -980,7 +991,7 @@ const pane = $('#pane'), ghost = $('#ghost');
 let sx = 0, sy = 0, live = false;
 const THROW = 65;
 // what a throw answers on a card that is not yes/no: [left, right]
-const SWIPE = { hand: ['different', 'same'], pair: ['different', 'same'], style: ['b', 'c'] };
+const SWIPE = { hand: ['different', 'same'], pair: ['different', 'same'], style: ['b', 'c'], ab: ['a', 'b'] };
 
 function slide(dx) {
   pane.style.transition = dx ? 'none' : 'transform .18s';

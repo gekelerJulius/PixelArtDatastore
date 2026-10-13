@@ -24,7 +24,7 @@ sequence of stages, cheapest first:
 ```
 scrape → ingest → clean → sign → measure → embed-image
        → split → arrival → medium → reject                   (the gate)
-       → caption-florence2 → caption-wd-tagger → align
+       → caption-qwen3-vl (scene rows) → caption-florence2 → caption-wd-tagger → align
        → embed-text → artist-focus → neighbours → attrs
 ```
 
@@ -51,7 +51,7 @@ start resumes where it was.
 **Nothing is deleted.** A rejected image is the same row with
 `state = 'rejected'` and a `reason`: its id, captions, vector and edges all
 stay, and `pad restore` is one UPDATE back. The file's *bytes* are the one part of that which is
-re-fetchable, and `pad purge` unlinks them when the disk needs it, once a
+re-fetchable, and `pad purge` unlinks them daily (`pad-purge` in `run-all.sh`, § 14ig), once a
 rejection is a day old so a fresh rule's output can still be looked at
 ([§ 14ds](docs/measured/bookkeeping.md) - 174 GB the first time).
 

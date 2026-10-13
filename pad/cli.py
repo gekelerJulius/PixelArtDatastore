@@ -94,12 +94,18 @@ def cmd_reject(db, args):
 
 
 def add_purge(p):
-    p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
+    p.add_argument("--tier", choices=("deterministic", "review", "gate"), nargs="+",
                    help="unlink the image files behind rejects of this tier"
                         " retired over purge.GRACE (1 day) ago")
     p.add_argument("--labelled", action="store_true",
                    help="with --tier: also unlink the files of images a person"
                         " has labelled (purge.LABELLED), which are kept otherwise")
+    p.add_argument("--grace", default=None,
+                   help="with --tier: the age a retirement must have, as a"
+                        " Postgres interval (default purge.GRACE)")
+    p.add_argument("--gb", type=float,
+                   help="with --tier: stop once this much is freed, taking the"
+                        " rows in random order (the gate tier is ~880 GB)")
     p.add_argument("--derived", action="store_true",
                    help="also drop derived/*.png no live clean_path names")
     p.add_argument("--copies", action="store_true",
@@ -119,11 +125,13 @@ def add_purge(p):
 
 
 def cmd_purge(db, args):
-    """Free the disk a rejection no longer needs. Rows are never touched."""
+    """Free the disk a rejection no longer needs. No row is deleted; a purged
+    derived file takes its `clean_path` to NULL."""
     from . import purge
 
     total = 0
-    passes = [(tier, lambda db, apply, t=tier: purge.files(db, t, apply, labelled=args.labelled))
+    passes = [(tier, lambda db, apply, t=tier: purge.files(db, t, apply, labelled=args.labelled, gb=args.gb,
+                                                              grace=args.grace or purge.GRACE))
               for tier in args.tier or ()]
     passes += [(flag, getattr(purge, fn)) for flag, fn in
                [("derived", "derived"), ("copies", "copies"),
@@ -1239,7 +1247,7 @@ def add_bg(p):
                    help="store the student's subject bbox and fraction as bg:subject on every"
                         " image with P(scene) < 0.5 (GPU: stop the pipeline)")
     p.add_argument("--scene", action="store_true",
-                   help="fit the scene head and write P(scene) as bg:scene on every live image (CPU)")
+                   help="refit the scene head and rescore every live image (CPU); the `scene` stage scores new rows")
 
 
 def add_objects(p):
@@ -1385,14 +1393,28 @@ def add_reject_gate(p):
     # ~2 days, and a standalone loop is ~40s a chunk (2026-09-23)
     p.add_argument("--backlog", action="store_true",
                    help="score (and, armed, retire) every pending row now, newest first")
+    # a timestamp and not "all": a re-run with the same one skips what the
+    # killed run already re-stamped
+    p.add_argument("--rescore", metavar="BEFORE",
+                   help="re-score (and, armed, retire) live rows last scored before this"
+                        " UTC timestamp: a new model or cut reaching rows already stamped")
+    # one process is one core (63% python + 27% its backend at 316 rows/s,
+    # 2026-10-13), so 10M rows was 9 hours beside 19 idle cores
+    p.add_argument("--shard", metavar="K/N", default="0/1",
+                   help="with --rescore: only ids with id %% N = K, one process per K")
 
 
 def cmd_reject_gate(db, args):
     """The arrival reject gate: what its cut takes of the rows it has scored."""
     from . import reject
-    if args.backlog:
+    if args.backlog or args.rescore:
         t = time.time()
-        for done, total in reject.run(db):
+        k, n = map(int, args.shard.split("/"))
+        ids = args.rescore and [r[0] for r in db.execute(
+            "SELECT id FROM images WHERE state = 'live' AND reject_at < ? AND id % ? = ?"
+            " ORDER BY id DESC", (args.rescore, n, k)).fetchall()]
+        db.rollback()
+        for done, total in reject.run(db, ids=ids or None):
             print(f"\n{time.strftime('%H:%M:%S')} scored {done:,}/{total:,}"
                   f" ({done / (time.time() - t):.0f} rows/s)", flush=True)
     ids = reject.over(db)

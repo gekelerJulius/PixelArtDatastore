@@ -42,7 +42,7 @@ Three rules govern the order:
   alone needs ~50% of wall time to keep up with the scraper, and the card sat
   out every minute of it. The CPU half is three lanes of its own - `cpu`
   (`clean`), `measure` (`sign`, `measure`) and `vec` (`split`, `arrival`,
-  `medium`, `reject` - the four that read the image's stored vector and need
+  `medium`, `reject`, `scene` - the five that read the image's stored vector and need
   no card) - because
   one lane is one stage at a time, and a scraping burst parked the whole gate
   behind `clean` with the machine 55% idle (docs/measured/throughput.md
@@ -65,6 +65,8 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 4b | `arrival` | vec | signed, embedded, `arrival_at IS NULL` | `dupes.arrive` |
 | 6 | `medium` | vec | embedded, `medium_at IS NULL` | `medium.run` (writes `image_stats.notpix` and `pix_conf` too) |
 | 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over the cut) |
+| 6s | `scene` | vec | embedded, `scene_p IS NULL` | `bg.scene_run` (P(scene) on the frozen head, § 14hw) |
+| 6c | `caption-qwen3-vl` | GPU | cleaned, `cap_qwen_at IS NULL`, `scene_p >= 0.5`, **passes `GATE`**; scene rows only, likeliest first (docs/measured/captioners.md § 14hv) | `caption.run` |
 | 7 | `caption-florence2` | GPU | cleaned, `cap_florence2_at IS NULL`, **passes `GATE`** | `caption.run` |
 | 8 | `caption-wd-tagger` | GPU | cleaned, `cap_wd_at IS NULL`, **passes `GATE`** | `caption.run` |
 | 9 | `align` | GPU | embedded, `aligned_at IS NULL` (cleared by every writer of a source) | `align.run` |

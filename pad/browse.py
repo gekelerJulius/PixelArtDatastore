@@ -128,8 +128,9 @@ class H(BaseHTTPRequestHandler):
             if parts[0] == "ab" and len(parts) > 1:
                 skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
                 return self._send(json.dumps(
-                    ab_items(int((args.get("n") or ["4"])[0]), skip)
-                    if parts[1] == "queue.json" else ab_stats()).encode(), "application/json")
+                    ab_items(int((args.get("n") or ["4"])[0]), skip, ab_name(args))
+                    if parts[1] == "queue.json" else ab_stats(ab_name(args))).encode(),
+                    "application/json")
             # these two decks are /label cards now; an old bookmark lands there
             if parts[0] == "style" or (parts[0] == "pairs" and pair_draw(args) == "hand"):
                 self.send_response(302)
@@ -214,7 +215,7 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 got = (label_save(body) if u.path.endswith("save")
-                       else multi_undo(body) if body.get("mode") in ("hand", "style", "pair")
+                       else multi_undo(body) if body.get("mode") in ("hand", "style", "pair", "ab")
                        else label_undo(int(body["id"]), body.get("models"),
                                        body.get("path")))
             except Exception as ex:
@@ -291,13 +292,14 @@ def serve(port=8800, host="127.0.0.1"):
     """Localhost by default: this serves files named by the db and has no auth,
     so `--host 0.0.0.0` hands file-by-path to anyone on the LAN."""
     print(f"http://{'localhost' if host == '127.0.0.1' else host}:{port}")
-    # A focused attrs draw is 150s (edges) to 270s (viewpoint) cold, and the
-    # default deck reaches four of them in a row; filled here, the first card
-    # of each run is a cache hit instead of a stalled page. Every sub-deck, in
-    # deck order: the dealt-out ones ahead of the live one were ~1s each before
-    # idx_facts_attr_only, and the first fetch pays all of them.
+    # The default deck's sub-decks, filled in priority order so the first card
+    # of each is a cache hit instead of a stalled page: the dealt-out ones
+    # ahead of the live one were ~1s each before idx_facts_attr_only, and the
+    # first fetch pays all of them. The priority-0 decks follow, last: a
+    # focused attrs draw was 150s (edges) to 270s (viewpoint) cold, and opened
+    # by name unwarmed that is the page's first load.
     import threading
-    threading.Thread(target=lambda: [queue_ids(m, f or None) for d in DECK
+    threading.Thread(target=lambda: [queue_ids(m, f or None) for _, d, *_ in QUEUE
                                      for m, _, f in [d.partition(":")]],
                      daemon=True).start()
     # `/`'s and `/outliers`' sample, on its own thread so it is not queued
