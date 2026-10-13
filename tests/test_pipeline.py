@@ -339,14 +339,13 @@ def test_every_runner_works_suspected_duplicates_last():
     from pad import align, caption, clean, embed, groups, neighbors, pixels
     from pad import bg, medium, notpix, reject, variants
     from pad import dupes as dupes_mod
-    from pad import suspects
 
     # `outliers.run` is gone: its measure half merged into `pixels.run`, which
     # is the `measure` stage (redesign § 8).
     runners = (clean.run, variants.fill, pixels.run,
                embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
-               dupes_mod.arrive, suspects.tiers, reject.run, bg.scene_run)
+               dupes_mod.arrive, reject.run, bg.scene_run)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
                if not any(k in (src := inspect.getsource(f))
                           for k in ("dupes.last(", "dupes.first("))
@@ -365,8 +364,6 @@ def test_the_gate_lets_through_only_what_passes_every_check():
     """medium and the arrival check, each able to hold an image back on its
     own, a person's answer outranking the model, and the suspects tier holding
     nothing: a live row has already survived the `reject` stage (pg.GATE)."""
-    from pad import suspects
-
     d = scratch()
     for i in range(1, 7):
         d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, ?, 't', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0)",
@@ -389,10 +386,6 @@ def test_the_gate_lets_through_only_what_passes_every_check():
               " VALUES (6, 1, 'arrival', 0.999, now())")   # 6 is the suspect
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]
     assert got == [1, 3, 5], got
-    assert suspects.tier_of(0.1, True, False, 0.95, 0.17) == "train"
-    assert suspects.tier_of(0.5, True, False, 0.95, 0.17) == "middle"
-    assert suspects.tier_of(0.99, True, True, 0.95, 0.17) == "kept"
-    assert suspects.tier_of(-1, True, False, 0.95, 0.17) == "unscored"
 
 
 def test_a_stage_runs_when_it_fits_and_not_otherwise(monkeypatch):

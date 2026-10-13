@@ -53,7 +53,8 @@ The split is a projection of the one ordering, not a second ranking.
 * **`tier` gates nothing and nothing writes it.** `pg.gate_sql()` stopped
   reading it on 2026-10-07 and `suspects` left `STAGES` on 10-09 (§ 14hp), so
   860,447 live rows have none. A train set is a cut on `reject_p` that nobody
-  has certified (entry 50); the rest of the stage's removal is entry 136.
+  has certified (entry 50). The stage is gone from `pg.PENDING` too, with
+  its index, its tier writers and its round loop (done/136, § 14ii).
 
 The notes from 2026-09-27 below still hold except where the lines above
 replace their numbers.
@@ -113,7 +114,6 @@ booked pass):
 # Runs without the card
 
 * [132. `attrs` works its backlog in id order](todo/132-attrs-works-the-backlog-in-id-order.md) — scene rows first is in (`scene_p`, revision 0017, selection 9.3 s -> 0.6 ms, § 14hu); `reject_p` as the next key is not, and § 14hu makes which rows get `attrs` at all the bigger question (139) Since § 14hv `caption-qwen3-vl` holds the GPU lane ahead of it for ~5.4 days.
-* [136. Retire the `suspects` stage: the reject model replaced it](todo/136-retire-the-suspects-stage.md) — `tier` gates nothing since 2026-10-07; out of `STAGES` on 2026-10-09 (§ 14hp), still in `PENDING` with its index, `emb_iso` and a 50 GB training path; readers of `tier` move to `reject_p`, nothing deleted; ~3h
 * [122. Read the captioners' rate on restart](todo/122-read-the-captioners-rate.md) — florence2 x4 and wd-tagger x8 chunks a call, applied (§ 14hh); ten minutes of `./status.py 60` beside `nvidia-smi`
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
@@ -270,3 +270,4 @@ booked pass):
 | 130 | Nothing watches the disk, and nothing purges on its own | § 14ig — scrapers park under 100 GB free (0 landed and the reason printed with the floor set above free space), `./status.py` prints free space and days to the floor (154.1 GB/day gross, 12 days), `pad-purge` runs the gate and review tiers daily with one unlabelled row in 500 kept; a week's flat free space is not read yet |
 | 131 | `content_tags` reads a table nothing writes | § 14ih — `ingest.sync_tags` is the one writer (tagger, caption retirement, `pad sync-tags`); 746,146 -> 3,933,204 images, equal to the `wd-tagger` captions, 0 orphan rows; `tag = 'robot'` index-only in 101.7 ms; the unnest alternative was a seq scan of `captions` |
 | 133 | Four documents describe a store that has moved | no § — `docs/generation/data-selection.md`: the loader sketch runs as written (`probes/anneal_sketch.py`, 158,627 rows at `reject_p` <= 0.05 in 21.0s, worst window 0.32s, no seq scan of `images`; with `LIMIT` it was one, 5.4s a page, and `image_facets` per window was 193s of 220s); standing notes, README and pyproject corrected; `sqlite-vec` stays, three cited probes import it |
+| 136 | Retire the `suspects` stage | § 14ii — it held the vec lane 61.6% of its busy time at 22.6 s/1k rows, 10x `reject`; a 100k-row burst through the gate's stages 86 -> 46 min, the untouched stages within 1.2 s/1k of themselves; `idx_pend_suspects` (184 MB, 860,457 rows nothing would stamp) dropped in revision 0020; `tiers`, `_iso`, `next_round` deleted, `tier` and the decks kept as history; no reader of `images.tier` in `pad/` |

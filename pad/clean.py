@@ -551,11 +551,12 @@ def run(db, limit=None, where="true", root=None, redo=False):
             # merged stage will redo, which is the point (pg.py, § 5). The
             # reject gate's p read both the vector and the stats, and 5 of the
             # 720 band cards had been re-cleaned under it within hours.
-            # `pix_conf` and `tier` are scores of that same vector, and their
-            # pending sets are these two stamps: left set, the captioners'
-            # gate kept reading the answer for pixels that no longer exist.
+            # `pix_conf` is a score of that same vector and `medium_at` its
+            # pending set: left set, the captioners' gate kept reading the
+            # answer for pixels that no longer exist. `tier_at` went the same
+            # way until nothing pended on it (todo/done/136).
             db.execute("UPDATE images SET measured_at=NULL, aligned_at=NULL,"
-                       " reject_at=NULL, medium_at=NULL, tier_at=NULL"
+                       " reject_at=NULL, medium_at=NULL"
                        " WHERE id=?", (id_,))
             # `dupes.cos` is that same vector's dot product with another one,
             # and `veto`'s pending set is `cos IS NULL`, so leaving it means

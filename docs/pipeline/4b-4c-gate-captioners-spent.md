@@ -18,15 +18,15 @@ There were three until 2026-10-07; **suspects is no longer one of them**:
   because v38 (fit 2026-09-17 on 2.16M rows) called 79% of a 7.87M-row corpus
   "not certified" - 78% of pixeljoint - and 4.1M live rows sat uncaptioned
   beside an idle card, every one already left live by `reject` (6b), which
-  is the stage that retires what a person would throw away. The tier is
-  still written and the suspects decks still read it. `suspects.tiers` writes the tier of each
-  arrival; `next_round` rewrites every image's, which is what moves an image
-  across the gate. An arrival has no `emb_iso` - that pass is manual and
-  corpus-wide - so `suspects._iso` computes it against the corpus vectors,
-  read once per process. An arrival newer than that read is scored as a
-  query against them: until 2026-10-05 it was skipped instead, and "could
-  not be scored" let 3.78M rows through (docs/measured/bookkeeping.md
-  § 14hf, TODO entry 120). `unscored` above 1% of live is that bug again.
+  is the stage that retires what a person would throw away. **The stage
+  itself was retired on 2026-10-09** (owner; docs/measured/throughput.md
+  § 14hp, todo/done/136): it is out of `pipeline.STAGES` and `pg.PENDING`,
+  nothing writes `tier`, `tier_at` or an arrival's `emb_iso`, and
+  `suspects.tiers`, `next_round` and `_iso` are deleted. `images.tier` is
+  what v38 last said about the rows that existed then (860,457 live rows
+  have none on 2026-10-13), and the suspects / holdout / rejectlike decks
+  serve the cards already dealt. A train set is a cut on `reject_p`
+  (TODO entry 50).
 * **arrival** (4b) has looked, and it is not a suspected duplicate. A proved
   copy is retired as `dedupe` does; a phash neighbour at cosine >= `VETO` with
   an older keeper gets a `dupe_edges` row, and `last()` then holds it back. A

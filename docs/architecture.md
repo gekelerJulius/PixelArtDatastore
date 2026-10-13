@@ -29,8 +29,6 @@ flowchart TD
     EMBI --> SPLIT[4 split] --> SH[["sheet, meta.grid"]]
     EMBI --> ARR[4b arrival] --> EDGE[(dupe_edges)]
     SIG --> ARR
-    EMBI --> SUS[4c suspects] --> TIER[["tier"]]
-    ST --> SUS
     EMBI --> MED[6 medium] --> PIX[["pix_conf"]]
     MED --> FACTS[(image_facts)]
     MED --> ST
@@ -62,7 +60,7 @@ flowchart TD
     ATTRS -.clears aligned_at.-> ALIGN
 
     PEOPLE[/label/] --> ANS[(answers, verdicts,<br/>pair_verdicts, image_facts)]
-    ANS -.human_medium, kept tier,<br/>frame / different.-> GATE
+    ANS -.human_medium,<br/>frame / different.-> GATE
 ```
 
 **The backward edges are the whole scheduling problem:**
@@ -70,7 +68,7 @@ flowchart TD
 | Edge | Why it exists | What it costs |
 |---|---|---|
 | `artist-focus` (11), `neighbours` (12), `attrs` (13) → `align` (9) | each writes a source `align` scores, and clears `aligned_at` to say so | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
-| a suspects or medium **round**, or a person's answer → `GATE` | `suspects.next_round` rewrites every `tier`, a medium round every `pix_conf` | nothing to schedule: the gate is SQL over those scalars, so the image simply pends on the captioners |
+| a medium **round**, or a person's answer → `GATE` | a medium round rewrites every `pix_conf` | nothing to schedule: the gate is SQL over those scalars, so the image simply pends on the captioners |
 | ~~`split` → new `images` rows~~ | a sheet's cells were images | **gone with the cut** (entry 74): a detection is one UPDATE |
 | ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock |
 
@@ -89,7 +87,7 @@ for.
   ours; `db` imports `pg` lazily. `dupes` (`db`, `util`) is imported by every
   stage module for `dupes.last()`, so its own heavier imports stay lazy.
 * **Stage modules** — one per stage (`clean`, `variants`, `pixels`, `embed`,
-  `groups`, `suspects`, `medium`, `reject`, `caption`, `align`, `attrs`,
+  `groups`, `medium`, `reject`, `caption`, `align`, `attrs`,
   `neighbors`), each reading its predicate from `pg.PENDING` so the scheduler
   cannot drift from the runner. `ingest` is the only writer of `state`.
 * **Scorers** — `outliers`, `dither`, `aa`, `snow`, `bg`, `notpix`, `facets`,
@@ -108,7 +106,7 @@ scheduler and `neighbors` call it, and `pipeline._evict_llm` (asking
 
 | Shape | Holds | Written by |
 |---|---|---|
-| `images` scalars | what a filter or the gate reads per row: size, colours, `sheet`, `state`, `human_medium`, `pix_conf`, `tier`, `reject_p`, and one `*_at` stamp per stage | `ingest`, each stage |
+| `images` scalars | what a filter or the gate reads per row: size, colours, `sheet`, `state`, `human_medium`, `pix_conf`, `reject_p` (`tier` is history: suspects' last round, unwritten since 2026-10-09), and one `*_at` stamp per stage | `ingest`, each stage |
 | `image_side` | the wide, rarely-read half: `palette`, `true_palette`, `meta` (JSONB), `artist_text` | `ingest`, `clean`, `attrs.focus` |
 | `image_stats` | one float per axis: the outlier axes, `noise`, `dither`, `aa`, `snow`, `notpix`, `emb_iso`, `cap_iso` | `pixels.run`, `medium.score`, `pad outliers` |
 | `image_facts` `(image_id, attr, source, value, conf)` | every categorical claim, with whose it is: `human` (the `/label` answer key), `probe:<model>` (an instrument, with the confidence that lets it abstain), `attrs` (the paused facets) | `pg.FACT` — `/label`, `facets.probe`, `medium`, `suspects`, `attrs` |
@@ -160,8 +158,9 @@ one of them is how the incidents in `docs/measured/` happened.
 8. **Nothing is retired on a threshold.** A suspected duplicate is an edge
    worked last; only a proved copy - equal bytes or equal pixels - is retired.
    A cosine cut retired 417,268 images and a third were wrong (§ 14by). The
-   two learned retirements (`suspects`' reject tier, `reject`) are each bounded
-   by a human deck before they are armed.
+   two learned retirements (`suspects`' reject tier until that stage was
+   retired, and `reject`) were each bounded by a human deck before they were
+   armed.
 
 ## 6. What each stage costs
 
@@ -176,7 +175,7 @@ of it. Each rate is dated by the section in `docs/measured/` it came from.
 | `measure` | ~22ms, one decode | the outlier axes, `dither` / `aa`, and a third of `reject`'s input |
 | `embed-image` | 61.5 img/s | the whole `vec` lane, `align`, `neighbours`, every probe |
 | `split` | 32.8 rows/s | a sheet's grid, without cutting it |
-| `arrival`, `suspects`, `medium`, `reject` | numpy over stored vectors; `reject` ~1,000 rows/s | the gate: the card is spent only on what is probably good pixel art |
+| `arrival`, `medium`, `reject` | numpy over stored vectors; `reject` ~1,000 rows/s | the gate: the card is spent only on what is probably good pixel art |
 | `caption-florence2` | 145ms | the only describer most of the corpus has |
 | `caption-wd-tagger` | 16ms forward; 28 rows/s in the pipeline at one 256-row chunk a call (§ 14hh, entry 122) | the opinion that can say nothing |
 | `align` | 248 img/s | the only referee for confident invention |

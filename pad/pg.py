@@ -80,7 +80,7 @@ images = sa.Table(
     # a predicate a partial index can answer has to live on the row it filters.
     sa.Column("human_medium", sa.Text),
     sa.Column("pix_conf", sa.Float),        # medium.PIX probability
-    sa.Column("tier", sa.Text),             # the latest suspects round's tier
+    sa.Column("tier", sa.Text),             # suspects v38's tier; history, unwritten since 2026-10-09
     sa.Column("has_meta", sa.Boolean, nullable=False, server_default="false"),
     sa.Column("reject_p", sa.Float),        # reject.CUT reads it; the gate's P(bad)
     # bg.SCENE's P(scene), copied beside the fact: the LLM stages work scenes
@@ -395,7 +395,9 @@ LIVE = "state = 'live'"
 # corpus "not certified" (78% of pixeljoint), so 4.1M live rows sat uncaptioned
 # beside an idle card. Every one had already survived the `reject` stage,
 # which retires what a person would throw away (5.46M). A live row is the
-# reject half of the gate now; `tier` is still written and gates nothing.
+# reject half of the gate now. Nothing has written `tier` since the stage left
+# on 2026-10-09 and its pending set went with revision 0020 (todo/done/136):
+# the column is what v38 last said, on the rows that existed then.
 GATE = ("(human_medium = 'pixel art' OR (coalesce(human_medium, 'unclear') = 'unclear'"
         " AND pix_conf >= {conf})) AND arrival_at IS NOT NULL")
 
@@ -407,8 +409,6 @@ PENDING = {
     "split":             "embedded_at IS NOT NULL AND sheet IS NULL",
     "arrival":           "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
                          " AND arrival_at IS NULL",
-    "suspects":          "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
-                         " AND measured_at IS NOT NULL AND tier_at IS NULL",
     "medium":            "embedded_at IS NOT NULL AND medium_at IS NULL",
     # no stamp of its own: the score is the column, and a refit rescores
     # every row itself (bg.scene_score)

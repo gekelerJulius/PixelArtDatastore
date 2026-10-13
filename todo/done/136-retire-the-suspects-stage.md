@@ -29,3 +29,12 @@
 * **Code ready** — no; it is removal. `tests/test_suspects*` shrink to the
   decks that remain.
 * **Time** — ~3h. No card.
+
+**Done 2026-10-13 (docs/measured/throughput.md § 14ii).** The lane yardstick
+was read off the scheduler's log rather than a staged burst: 61.6% of the vec
+lane's busy time, 86 -> 46 minutes per 100k rows through the gate's stages.
+`browse` and `status.py` turned out to read `tier` nowhere; the readers were
+`suspects.certify`'s `tier:` cohort (deleted) and `clean`'s reset. `emb_iso`
+has no consumer but `suspects._features`, which already refuses at 83.0%
+filled, so the `pad suspects` deals need a manual `pad outliers --iso` they
+are not going to get; the stored decks are unaffected.

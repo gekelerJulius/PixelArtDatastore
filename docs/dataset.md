@@ -28,10 +28,11 @@ which it means** (`pg.LIVE`).
   not trusted, n the cells of the grid, whose geometry is
   `image_side.meta.grid = {rows, cols, cw, ch}`. Sheets are never cut.
 * **The gate's scalars** — `human_medium` (what a person said it is; outranks
-  every model), `pix_conf` (medium's P(pixel art)), `tier` (suspects),
-  `reject_p` (the reject gate), `has_meta`.
+  every model), `pix_conf` (medium's P(pixel art)), `reject_p` (the reject gate),
+  `has_meta`. `tier` is not one: it is the retired suspects stage's last
+  round, unwritten since 2026-10-09 and NULL on everything newer.
 * **One stamp per stage** — `measured_at`, `embedded_at`, `arrival_at`,
-  `tier_at`, `medium_at`, `reject_at`, `cap_florence2_at`, `cap_wd_at`,
+  `medium_at`, `reject_at`, `cap_florence2_at`, `cap_wd_at`,
   `aligned_at`, `text_at`, `focus_at`, `neigh_at`, `attrs_at`. NULL is
   pending (`pg.PENDING`).
 

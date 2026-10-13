@@ -40,5 +40,5 @@ passes (`medium`, `pad outliers`).
 
 An unreadable image still gets its stamp, with NULL columns, or it would starve
 every cheaper stage forever. It is a stage rather than a one-off pass because
-it orders `/label` sub-decks and feeds `suspects` and `reject`: a row the
-scraper adds and nothing has measured is invisible to all three.
+it orders `/label` sub-decks and feeds `reject`: a row the
+scraper adds and nothing has measured is invisible to both.

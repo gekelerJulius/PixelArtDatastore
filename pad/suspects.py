@@ -1,5 +1,16 @@
 """The reject_suspects deck: which images a rule may one day retire without asking.
 
+**The stage is retired (owner, 2026-10-09; todo/done/136).** `reject.py`'s gate
+replaced it: `tier` has gated nothing since 2026-10-07, and the round loop
+described below (`next_round`), the per-arrival `tiers` and `_iso`'s
+whole-corpus matrix are gone - the last was 18 GB of the pipeline's anon and
+the fit behind a round was oom-killed at 50 GB (§ 14hp). What is left is what
+other modules and the stored decks still use: the vector loaders, the frozen
+rounds' scorer, the deals and tallies of the suspects / again / holdout decks,
+and the pure tier arithmetic the cited probes replay. `images.tier` and the
+`suspects:tier` facts stay as the last round (v38) wrote them. The rest of
+this docstring is the method as it ran.
+
 Entry 35 measured one ranking at its top (§ 14ck). This calibrates rules
 against a person's keep/reject, to an exact 95% lower bound on precision of
 0.95 - two-sided, as `dupes.low` reads it, so 72 clean cards and not 59. Only a
@@ -61,7 +72,7 @@ import time
 import numpy as np
 
 from . import db as dbmod
-from . import dupes, outliers, pg, util
+from . import outliers, pg, util
 from .db import utcnow
 
 ATTR = MODEL = "reject_suspect"     # image_facts.attr and verdicts.model
@@ -154,18 +165,6 @@ PROBE_CARDS = 40     # per band, three bands at each cut
 # search does not stop (a person's choice). At most 25%: at 50% the first live
 # deal put a reject band at scores 0.10-0.18, a question already answered.
 STEP_MIN, STEP_MAX = 0.05, 0.25
-STABLE = 0.10        # `:top` waits until the reject tier moves less than this two rounds running
-# From 2026-09-14, after v31's tier was retired, a person put the deck on the
-# train cut: no `:top` and no reject bands, and their cards go to `:train`. The
-# bound is what holds that tier back - 542 pooled cards confirm at most 1.48%
-# rejected, 1,000 confirm 1.9%, 1,300 a full 2% (§ 14dc) - so cards are the lever.
-REJECT_SEARCH = False
-TRAIN_CARDS = 330    # uniform up to the curve's train ceiling, pooled by `_train_share`
-TIER_RANDOM_CARDS = 60
-# Old keeps asked again, a few per deck rather than 2,100 at once (the person's
-# request). Oldest answer first: 7 of 19 first answers from 2026-09-11 flipped
-# against 27 of 181 from 09-12, and 30 of 34 flips went keep -> reject (§ 14cw).
-REASK_CARDS = 40
 # never filled (raw is NaN on every row), so its z is a constant imputation
 SKIP = {"cap_iso"}
 
@@ -944,103 +943,6 @@ def pending(db):
         (ATTR, ATTR)).fetchone()[0]
 
 
-def next_round(db):
-    """Fit, freeze as the next v<N>, and deal its deck. Returns (name, cards),
-    or None when a round is already running or cards are still unanswered -
-    so the label page can ask for one every time its deck is empty."""
-    got = open_round(MODELS, LOCK, lambda: pending(db), models)
-    if not got:
-        return None
-    lock, name, done = got
-    with lock:
-        rows = tally(db)
-        first = {s: lo for s, _, _, lo, _ in rows}
-        if done and first.get(f"{done[-1]}:top", 0) >= BAR:
-            fires, added = certify(db, done[-1], TOP_CARDS, seed=len(done))
-            print(f"{done[-1]} passed once; its second look: {added} cards from {fires:,}")
-
-        m, auc = fit(db)
-        below, _, y = m.pop("cal")
-        print(f"{name}: fitted on {m['n']} cards ({m['rejected']:.0f} rejected), "
-              f"held-out AUC {auc:.3f}", flush=True)
-        ids, z, names, raw, near, ok = _features(db, freeze(db))
-        cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-        s = score_all(db, m, ids, z, names, cos, ok)
-        # Not anyone already answered: their verdict trained this fit, and an
-        # automatic filter would never act on an image a person has judged.
-        seen = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?", (ATTR,))}
-        seen |= holdout_ids(db)     # a test card dealt here would be trained on
-        family = _families(db, ids)
-        fresh = ok & ~np.isin(ids, list(seen)) & ~_spent(db, ids, family)
-        # `s >= 0` because `score_all` leaves -1 on a row with no vector
-        by = np.flatnonzero(fresh & (s >= 0))
-        by = by[np.argsort(-s[by], kind="stable")]
-        n = len(by)
-        pos = np.full(len(ids), -1)
-        pos[by] = np.arange(n)
-        share, live = _placed(below, n)
-        # The curve's train size is only a ceiling. v29-v30 read it at 46% of the
-        # population while the `:train` cards drawn there were 7/220 bad, and the
-        # 40-50% share alone 11-15%: an average of 2% over a curve lets the tier
-        # run into bands a person rejects one in eight of. The pooled cards set it.
-        tier, ceiling = _tiers(1 - share[live], y[live], n)
-        cards = np.array(db.execute(
-            "SELECT (pad_json(p.value)->>'of')::numeric - (pad_json(p.value)->>'rank')::numeric, v.ok"
-            " FROM image_facts p JOIN verdicts v ON v.image_id = p.image_id AND v.model = ?"
-            " WHERE p.attr = ? AND pad_json(p.value)->>'stratum' LIKE '%:train'"
-            " AND (pad_json(p.value)->>'rank')::numeric >= 0",
-            (ATTR, ATTR)).fetchall(), dtype=float).reshape(-1, 2)
-        share, tn, tb, ub, sure = _train_share(_placed(cards[:, 0], n)[0], cards[:, 1], ceiling / max(n, 1))
-        train = int(share * n)
-        meta = {v: json.loads((MODELS / f"{v}.json").read_text()) for v in done[-2:]}
-        last = meta[done[-1]] if done else {}
-        sizes = [meta[v].get("tier") for v in done[-2:]]
-        stable = len(sizes) == 2 and _moved(tier, sizes[1]) < STABLE and _moved(sizes[1], sizes[0]) < STABLE
-        # a certified round at about this size already answers `:top`'s
-        # question; its own `--retire` is the action, not another 220 cards
-        held = next((v for v in reversed(done) if _certified(rows, v) and
-                     _moved(tier, json.loads((MODELS / f"{v}.json").read_text()).get("tier")) < STABLE),
-                    None) if stable else None
-        steps = _step(tier, last.get("tier")), _step(train, last.get("train"))
-        m.update(t=float(s[by[tier - 1]]) if tier else 1.01, t_train=float(s[by[n - train]]) if train else -1.0,
-                 tier=tier, train=train, train_ceiling=ceiling, train_confirmed=sure, of=n, steps=steps,
-                 fires=tier, at=time.time())
-        (MODELS / f"{name}.json").write_text(json.dumps(m))
-        # every scored image's tier under this round, which is what moves an
-        # image across pipeline.GATE: the captioners pend on the rewritten row
-        write_tiers(db, name, m, ids, s, ok)
-        rng = np.random.default_rng(len(done) + 1)
-        # `:top` first, so `_pick` keeps it whole: it is the reject tier's
-        # certification row, and a card a probe would also want must not be
-        # pulled out of the cohort the two-pass protocol reads.
-        strata = [(f"{name}:top", by[:tier], TOP_CARDS)] if stable and not held and REJECT_SEARCH else []
-        # over the ceiling, not the set size: the cards are what may widen it,
-        # and a pool that tracked the size could only ever confirm or shrink it
-        # ponytail: pooled unweighted, which leans to the clean bottom once the
-        # pools stop covering the same share - 45% at v29, 87% at v36, where it
-        # read 1.41% against 1.60% weighted (§ 14dc, probes/suspects_train_weighted.py);
-        # weight by 1/coverage if that gap nears TRAIN_UB
-        strata += [(f"{name}:train", by[n - ceiling:], TRAIN_CARDS), (f"{name}:random", by, TIER_RANDOM_CARDS)]
-        strata += _probe_strata(name, by, tier, train, *steps,
-                                sides=("rband", "tband") if REJECT_SEARCH else ("tband",))
-        picks = _pick(strata, rng, family)
-        # Not `near` for any pool above: that name is the near-duplicate lookup
-        # `_features` returned, which `_card` reads, and clobbering it crashed
-        # v21's deal with an out-of-bounds `near[i]`.
-        added = _insert(db, _deal(db, picks, ids, z, names, raw, near, ATTR, rng, pos=pos, model=name, of=n))
-        again = draw_reask(db, REASK_CARDS, added, rng)
-        print(f"{name}: reject tier {tier:,} of {n:,} (s >= {m['t']:.4f}), train tier {train:,}"
-              f" (s <= {m['t_train']:.4f}); probes {steps[0]:.0%} / {steps[1]:.0%} apart; "
-              + ("the reject search is paused (REJECT_SEARCH)" if not REJECT_SEARCH else
-                 f"{held} is already certified at this size" if held else
-                 "`:top` dealt" if stable else "not stable two rounds yet, so no `:top`"))
-        print(f"  train tier from pooled :train cards: {tb}/{tn} rejected, ub {ub:.3f} - "
-              + ("confirmed" if sure else f"NOT confirmed (ub > {TRAIN_UB}): widest at <= {TRAIN_BAD:.0%}")
-              + f"; the curve's ceiling is {ceiling:,}")
-        print(f"{name}: {added} cards dealt, {again} old keeps asked again")
-        return name, added
-
-
 def _pick(strata, rng, family=None):
     """{row: (stratum, p)} drawn from [(stratum, pool, cards)]; an earlier
     stratum keeps a row both would take, and the later one draws another.
@@ -1279,35 +1181,6 @@ def _fires(rule, card, vec=None):
     return bool(np.all(rule(*args)))
 
 
-def _tier_cohort(db, attr, tier, n, seed):
-    """Uniform cards over a live tier (entry 77), read as a disagreement rate.
-
-    A tier is not a rule: it is the column `write_tiers` wrote, so there is no
-    fire set to reconstruct and no snapshot to keep - nothing here is fitted on
-    these cards, only counted. That is why this does not go through `_features`,
-    which is a corpus-wide robust fit and today refuses to run at all until
-    `pad outliers --iso` has filled every row. Same shape as `medium.deal_gate`:
-    an id, a stratum and a shuffled `conf`, which is all the deck queue reads.
-    """
-    pool = [i for i, in db.execute(
-        "SELECT i.id FROM images i WHERE i.state = 'live' AND i.tier = ?"
-        " AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id AND v.model = ?)"
-        " AND NOT EXISTS (SELECT 1 FROM image_facts p WHERE p.image_id = i.id AND p.attr = ?)",
-        (tier, ATTR, attr))]
-    if not pool:
-        return 0, 0
-    rng = np.random.default_rng(seed)
-    pick = rng.choice(pool, min(n, len(pool)), replace=False)
-    now = utcnow()
-    db.executemany(pg.FACT, [
-        _fact(int(i), attr, json.dumps({"stratum": attr, "tier": tier,
-                                        "p": min(n, len(pool)) / len(pool)}),
-              float(k), "siglip2", now)
-        for k, i in zip(rng.permutation(len(pick)), pick)])
-    db.commit()
-    return len(pool), len(pick)
-
-
 def certify(db, name, n=TOP_CARDS, seed=0):
     """Add up to n cards drawn uniformly from where rule `name` fires.
 
@@ -1323,8 +1196,6 @@ def certify(db, name, n=TOP_CARDS, seed=0):
     the part of the fire set not yet in it.
     """
     attr = f"certify:{name}"
-    if name.startswith("tier:"):
-        return _tier_cohort(db, attr, name[len("tier:"):], n, seed)
     ids, z, names, raw, near, ok = _features(db, freeze(db))
     cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
     if name.startswith("group:"):
@@ -1556,139 +1427,3 @@ def retire_fires(db, name, apply=False):
           f"{f', {skipped:,} skipped (gone or since answered)' if skipped else ''}\n"
           f"undo: pad restore --reason '{reason}', then --reason '{reason}: recolour of %'")
     return n
-
-
-# --- the pipeline's half: every image's tier under the latest round ---------
-# A round froze its two cuts and wrote nothing per image, so an arrival had no
-# score at all until someone dealt the next round. The owner's gate
-# (2026-09-15): an image outside the train tier skips the captioners, and a
-# later round that moves it in makes it pend again, because the gate is SQL
-# over the row `next_round` rewrites.
-TIER = "suspects:tier"
-# the tiers the captioners worked until 2026-10-07, when the tier left the
-# gate (pg.GATE); the suspects decks still read it
-PASS = ("train", "kept", "unscored")
-_CORPUS = {}
-
-
-def tier_of(s, ok, kept, t, t_train):
-    """One image's tier. A person's keep outranks the model, and no score is
-    not evidence either way, so neither is held back."""
-    if kept:
-        return "kept"
-    if not ok or s < 0:
-        return "unscored"
-    return "train" if s <= t_train else "reject" if s >= t else "middle"
-
-
-def write_tiers(db, name, m, ids, s, ok, chunk=20_000):
-    kept = {i for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ?"
-                                   " GROUP BY image_id HAVING bool_and(ok)", (ATTR,))}
-    now, rows = utcnow(), []
-    for j, i in enumerate(map(int, ids)):
-        rows.append(_fact(i, TIER, tier_of(s[j], ok[j], i in kept, m["t"], m["t_train"]),
-                          float(s[j]), name, now))
-        if len(rows) == chunk or j == len(ids) - 1:
-            db.executemany(pg.FACT, rows)
-            # `tier` and `tier_at` are the captioners' gate and this stage's
-            # pending set: a predicate a partial index can answer has to live
-            # on the row it filters, so the fact is written twice and both in
-            # this transaction (pg.py).
-            db.executemany("UPDATE images SET tier=?, tier_at=? WHERE id=?",
-                           [(r[3], r[5], r[0]) for r in rows])
-            db.commit()
-            rows = []
-
-
-def _iso(db, ids, k=8):
-    """`outliers.isolation`'s emb_iso for rows that have none, against the
-    corpus as it was when this process first asked. That pass is corpus-wide
-    and manual (2.2h), and an arrival has no value until it runs - which left
-    every arrival `unscored` and the gate open.
-
-    The corpus matrix stays in RAM (`device="cpu"`) and `dupes.topk_sim`
-    streams it through the card: at 6.1M x 1152 it is 14 GB of fp16, which the
-    card cannot hold, and the whole-matrix `chunk_sim` this used fell back to a
-    CPU fp16 matmul that held the vec lane 40+ minutes on one arrival batch
-    (2026-09-23). Resident on the card it would also have starved the gpu lane
-    for as long as this process lives. The loader is still `dupes.vectors`,
-    never a second copy (docs/measured/bookkeeping.md § 14du).
-
-    The corpus matrix is read once per process, so every arrival embedded
-    after that is not a row of it. Those used to be dropped, which left their
-    emb_iso NULL, their tier `unscored` and the gate open: 3.78M live rows on
-    2026-10-05, 93% of them pixilart, where the scored ones are 85% reject
-    (§ 14hf, todo/done/120). They are scored as queries against the cached matrix instead.
-
-    ponytail: the matrix itself still goes stale by whatever arrives after;
-    an image's isolation barely moves with a few thousand neighbours more,
-    and a restart refreshes it.
-    """
-    from .dupes import topk_sim, vectors
-
-    if not ids:
-        return
-    if "v" not in _CORPUS:
-        _CORPUS["ids"], _CORPUS["v"] = vectors(db, "emb_image", device="cpu")
-        print(f"  suspects: {len(_CORPUS['ids']):,} corpus vectors for emb_iso", flush=True)
-    cid = _CORPUS["ids"]
-    if len(cid) <= k:
-        return
-    # `vectors` returns them ORDER BY image_id, so the rows an id owns are a
-    # searchsorted away
-    want = np.array(sorted(ids), np.int64)
-    j = np.searchsorted(cid, want)
-    hit = (j < len(cid)) & (cid[np.clip(j, 0, len(cid) - 1)] == want)
-    # one corpus pass per 8,192 rows: the pass is the host-to-card copy
-    for a in range(0, int(hit.sum()), 8192):
-        top, _ = topk_sim(_CORPUS["v"], j[hit][a:a + 8192], k)
-        _write_iso(db, want[hit][a:a + 8192], top)
-    miss = want[~hit]
-    for a in range(0, len(miss), 8192):
-        got, q = vectors(db, "emb_image", device="cpu",
-                         where=f"image_id IN ({','.join(map(str, miss[a:a + 8192]))})")
-        if len(got):
-            top, _ = topk_sim(_CORPUS["v"], None, k, q=q)
-            _write_iso(db, got, top)
-
-
-def _write_iso(db, ids, top):
-    db.executemany("UPDATE image_stats SET emb_iso = ? WHERE image_id = ?",
-                   [(float(1 - b), int(i)) for i, b in zip(ids, top.mean(1))])
-    db.commit()
-
-
-def tiers(db, limit=None):
-    """Write the tier of every pending image; returns how many. One call
-    takes all of them: the fixed half (corpus medians, frozen refs, the round)
-    is what costs, and it is the same for ten rows or ten thousand."""
-    done = models()
-    if not done:
-        return 0
-    name = done[-1]
-    m = json.loads((MODELS / f"{name}.json").read_text())
-    pend = [r[0] for r in db.execute(dupes.first(
-        "SELECT id FROM images i", pg.pending("suspects"), limit))]
-    if not pend:
-        return 0
-    if "ref" not in _CORPUS:
-        _CORPUS["ref"] = outliers.robust(db)
-    _iso(db, [i for i, in db.execute(
-        f"SELECT image_id FROM image_stats WHERE emb_iso IS NULL AND image_id IN ({','.join(map(str, pend))})")])
-    ids, _, z, names, raw = outliers.scores(db, f"i.id IN ({','.join(map(str, pend))})", _CORPUS["ref"])
-    refs = freeze(db)
-    near = nearest(db, refs, ids)
-    sha = dict(db.execute(f"SELECT id, sha256 FROM images WHERE id IN ({','.join(map(str, pend))})"))
-    measured = ~np.isnan(raw[:, [j for j, n in enumerate(names) if n not in SKIP]]).any(1)
-    if {"area", "alpha_ratio"} <= set(names):       # as `_features` builds it
-        col = _opaque(raw[:, names.index("area")], raw[:, names.index("alpha_ratio")])
-        names, z = names + [DERIVED], np.column_stack([z, col])
-    ok = measured & np.array([sha.get(int(i)) not in refs[1] and int(i) in near for i in ids])
-    cos = np.array([near.get(int(i), (np.nan, ""))[0] for i in ids])
-    s = score_all(db, m, ids, z, names, cos, ok)
-    write_tiers(db, name, m, ids, s, ok)
-    # a pending row `scores` did not return has no stats row any more; it
-    # still has to leave the pending set
-    rest = sorted(set(pend) - set(map(int, ids)))
-    write_tiers(db, name, m, rest, np.full(len(rest), -1.0), np.zeros(len(rest), bool))
-    return len(pend)

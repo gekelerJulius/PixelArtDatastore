@@ -28,7 +28,7 @@ near-duplicates are left for `pad dupes` to judge.
 | `pixeljoint` | pixeljoint.com, every artwork page by id, newest first (~165k) | unknown, user uploads | plain http, `id='mainimg'` on `/pixelart/<id>.htm`, else its `og:image` |
 | `spriters` | The Spriters Resource, every platform (pixel-era first, 3D-era last), every sheet | game rips | Cloudflare, but the cf_clearance cookie flaresolverr earns is honoured from httpx (`scrape.CF_HOSTS`); the png is guessed and a 404 reads the asset page for the real link, a gif or a zip of sheets; sheets land whole and `split` records their grid (it never cuts) |
 | `arctic` | Arctic Shift, the pushshift archive kept current: `--sub all` is the dump subs' catch-up plus new pixel subs, `--sub fanart` the game fan-art subs | unknown, user posts | JSON API, no auth, 100 posts a request |
-| `reddit-authors` | every post, in any sub, by an author with 5+ live images and 90%+ kept | unknown, user posts | Arctic Shift by author; medium and the suspects tier gate what is not pixel art |
+| `reddit-authors` | every post, in any sub, by an author with 5+ live images and 90%+ kept | unknown, user posts | Arctic Shift by author; medium and the reject stage gate what is not pixel art |
 | `itch` | itch.io free pixel-art asset packs | free, terms vary per project | flaresolverr; listing → project page → full-size screenshots + title + description |
 | `reddit` | r/PixelArt and friends, every image post incl. galleries | unknown, user posts | headless Chromium via playwright, see below |
 

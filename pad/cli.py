@@ -1164,8 +1164,6 @@ def cmd_rejectlike(db, args):
 
 
 def add_suspects(p):
-    p.add_argument("--tiers", action="store_true",
-                   help="write every pending image's tier under the latest round (the pipeline's stage)")
     p.add_argument("--seed", type=int, default=0, help="the draw's random seed")
     p.add_argument("--certify", metavar="RULE",
                    help="instead of the pilot, a uniform draw from where rule"
@@ -1173,9 +1171,6 @@ def add_suspects(p):
     p.add_argument("--n", type=int, default=100,
                    help="cards for --certify (72 certifies a clean sweep at"
                         " two-sided lb 0.95, ~93 one with one miss)")
-    p.add_argument("--round", action="store_true",
-                   help="fit on every answer so far and deal the next deck;"
-                        " /label?q=suspects runs this itself when it empties")
     p.add_argument("--uniform", type=int, metavar="N",
                    help="instead: deal N cards drawn uniformly over the whole"
                         " scored population - entry 45's unbiased stratum,"
@@ -1200,11 +1195,8 @@ def add_suspects(p):
 
 
 def cmd_suspects(db, args):
-    """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
+    """Draw the pilot deck, or one rule's certify cohort."""
     from . import suspects
-    if args.tiers:
-        return print(f"{suspects.tiers(db):,} tiers written")
-
     if args.uniform:
         return suspects.draw_uniform(db, args.uniform)
     if args.keep:
@@ -1219,9 +1211,7 @@ def cmd_suspects(db, args):
         return suspects.draw_holdout(db, args.holdout, args.seed)
     if args.retire:
         return suspects.retire_fires(db, args.retire, args.apply)
-    if args.round:
-        suspects.next_round(db)
-    elif args.certify:
+    if args.certify:
         fires, added = suspects.certify(db, args.certify, args.n, args.seed)
         print(f"{args.certify} fires on {fires:,} images; {added:,} cards added")
     else:

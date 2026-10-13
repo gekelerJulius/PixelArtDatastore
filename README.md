@@ -99,7 +99,7 @@ with what it is for and what was measured.
 | **The gate** | |
 | `pad/medium.py` | P(pixel art) and which `attrs.MEDIA` kind, off stored vectors; rounds dealt to `/label?q=medium` |
 | `pad/notpix.py` | The zero-shot prompt lists `medium` starts from, and `reject-like` |
-| `pad/suspects.py` | The train / middle / reject tiers: rounds, calibration decks, `tiers` (out of the scheduler since 2026-10-09, todo/136) |
+| `pad/suspects.py` | The retired suspects stage (todo/done/136): what is left is the vector loaders (`vectors`, `fetch`) other modules use, the frozen rounds' scorer and the stored decks |
 | `pad/reject.py` | The arrival reject gate: P(a person would throw it away), and the cut that retires |
 | `pad/pref.py` | The owner's 1-5 taste score, fitted and scored onto the pending deck |
 | **Models** | |

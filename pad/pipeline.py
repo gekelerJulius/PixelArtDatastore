@@ -485,7 +485,8 @@ STAGES = [
     # the scheduler was `_iso`'s whole-corpus matrix - 18 GB of this process's
     # anon, loaded by a COPY that was 20 minutes into a cold cache when the
     # lane was stopped, with `arrival`, `medium` and `reject` parked behind it
-    # (§ 14hp). The column, its pending predicate and the decks are entry 136's.
+    # (§ 14hp). Its pending predicate and index went with revision 0020; the
+    # column and the decks stay as history (todo/done/136).
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every

@@ -111,8 +111,9 @@ That is `state = 'live' AND {pg.gate_sql()}`. The medium half is
 `human_medium` / `pix_conf`. The reject half is `state = 'live'` itself: the
 `reject` stage retires live rows over its cut (5.48M by 2026-10-07), so a
 live row has survived it. Two different things use the word "reject", and
-the other one is not a gate. Suspects' `tier = 'reject'` retires nothing and
-since 2026-10-07 gates nothing. It has meant "not certified clean" since
+the other one is not a gate. Suspects' `tier = 'reject'` retires nothing,
+since 2026-10-07 gates nothing, and since 2026-10-09 nothing writes it: the
+stage is retired and the column is history (§ 14ii). It has meant "not certified clean" since
 REJECT_SEARCH went off on 2026-09-14 (v38's P(bad) >= 0.0143), which was 79%
 of live rows and 78% of pixeljoint, and as the captioners' gate it held 4.1M
 live rows uncaptioned beside an idle card. So `pg.gate_sql()` no longer reads

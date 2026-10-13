@@ -317,7 +317,8 @@ ROUND_AT = {}
 
 def deal_round(cmd):
     """An answered-out deck deals its next round: `pad <cmd> --round`, for the
-    suspects deck (TODO entry 43) and the medium deck.
+    medium deck. The suspects deck did too until its round loop was retired
+    (todo/done/136); it serves the cards already dealt and then stays empty.
 
     Through gpu-job.sh rather than as a child: this server lives in its own
     scope, and `restart-browse.sh` would take a round down with it. The round
@@ -561,8 +562,6 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             " GROUP BY p.image_id"
             " ORDER BY bool_or(p.attr LIKE 'certify:%') DESC, min(p.conf) LIMIT ?",
             (QUEUE_N,))]
-        if not ids:
-            deal_round("suspects")
         return ids
     if mode in ("medium", "gate"):
         # `medium.next_round`'s cards, in the shuffled order it wrote as conf.
@@ -1694,9 +1693,9 @@ def label_stats(focus=None, until="", mode="subject"):
                            [{"k": s, "n": n, "neg": g, "lo": lo, "hi": hi}
                             for s, n, g, lo, hi in suspects.tally(db)]
                            if mode in ("suspects", "deck") else []),
-            # What `suspects.next_round` counts, which is not what the deck can
-            # show: the round will not deal while this is above zero, so an
-            # empty deck with a pending card is a stall and must say so.
+            # What a round counts, which is not what the deck can show:
+            # `medium.next_round` will not deal while this is above zero, so
+            # an empty deck with a pending card is a stall and must say so.
             "pending": (suspects.pending(db) if mode == "suspects" else
                         medium.pending(db) if mode == "medium" else 0),
             "medium": ([{"k": s, "n": n, "other": o, "right": r}
@@ -1888,12 +1887,13 @@ def label_view(mode="subject", focus="", until=""):
       back. Both answers are kept, so the table reads what fraction of the top
       25, 50 and 100 were junk - the precision of the ranking, which is the
       whole question.</p>''' if mode == "rejectlike" else ''}
-      {'''<p class="hint"><b>Reject suspects.</b> Each round fits a model on
-      every answer so far and deals bands where it thinks the reject and train
+      {'''<p class="hint"><b>Reject suspects.</b> Each round fitted a model on
+      every answer so far and dealt bands where it thought the reject and train
       tiers end, a sample of each tier and a few random images - shuffled, and
       not told which. Would you reject it?
       <kbd>y</kbd> keeps, <kbd>n</kbd> rejects for real, <kbd>u</kbd> undoes.
-      When the deck is empty the next round is dealt by itself. A
+      The rounds are retired: these are the cards already dealt, and no more
+      follow. A
       <code>v&lt;N&gt;:top</code> row is that round's rule's precision; it
       retires nothing by itself until it has cleared 0.95 twice.</p>''' if mode == "suspects" else ''}
       {'''<p class="hint"><b>My score.</b> A uniform random live image,

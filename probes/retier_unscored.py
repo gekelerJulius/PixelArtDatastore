@@ -1,4 +1,7 @@
-"""TODO entry 120: re-pend the live rows stamped `unscored` and let
+"""(`suspects.tiers` was deleted with the stage, todo/done/136: this runs at
+fb8e395 or earlier, and is kept as the evidence for § 14hf.)
+
+TODO entry 120: re-pend the live rows stamped `unscored` and let
 `suspects.tiers` re-tier them (docs/measured/bookkeeping.md § 14hf).
 
     probes/retier_unscored.py trial [N]   # N random rows (20,000), timed, mix printed
