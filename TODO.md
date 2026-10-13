@@ -44,7 +44,7 @@ The split is a projection of the one ordering, not a second ranking.
   owner-blocked entry together owes ~6,500 cards, ~3 hours. What binds is
   how many each deck asks for (`/label` deals style, same-hand and pair
   cards since done/123), and the half of a deck the store
-  already proves needs no card (125). Read a "Time" line in cards at
+  already proves needs no card (though not 39's: § 14io). Read a "Time" line in cards at
   ~1.5 s/card.
 * **The corpus is 5,749,197 live** (17,443,351 rejected): pixilart 4.10M,
   spriters 1.04M. It was 8,925,027 on 2026-10-09; the reject gate has retired
@@ -131,8 +131,7 @@ booked pass):
 * [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read wait for build step 1, ~2h
 * [50. The train set is a cut on `reject_p` nobody has certified](todo/50-the-train-tier-has-no.md) — 8.5M gated rows, 573,433 at `reject_p` <= 0.05; the suspects listing was tried and dropped with the stage (136). Left: a deck under a candidate cut (bar <= 2%, ub <= 3%) and one frozen id file; an hour + ~300 cards, once build step 1 needs a set
 * [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
-* [125. Labels the corpus already proves](todo/125-labels-the-corpus-already-proves.md) — GIF frames and sheet cells as free positives for 39 and 118; ~2h, halves 39's cards
-* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card
+* [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card; a GIF's own frames do not stand in for them (recall 0.587 against 0.909, § 14io), and on those proved frames the instrument is at chance against `different` (AUC 0.475 [0.385, 0.564])
 * [30. The attribute answer key, and the instruments to score against it (low priority)](todo/30-the-attribute-answer-key-and.md) — the owner's cards, behind the more important decks; ~4,500 to the targets
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
 * [57. Tile and sprite geometry in the `pixels` stage (low priority)](todo/57-tile-and-sprite-geometry-in.md) — the four columns are wired and measured: **1.007x** the `measure` stage, **6.9 h** of CPU at 7.9M live (§ 14hl); left is the pass and the owner's 300 flagged-seamless cards
@@ -272,3 +271,4 @@ booked pass):
 
 | 129 | FP8 against bf16 on the 4070 | § 14il — FP8 for compiled inference of a big encoder nothing has stored (+9-19% EoMT-L, +37% SigLIP2's forward, 0.62x eager), never for training (ties at 0.44 s/step, no memory freed), never for a stored embedder: SigLIP2 family top-1 -0.0110 [-0.0173, -0.0050] against fp16, and bf16 -0.0060 [-0.0111, -0.0010]; rule in CLAUDE.md |
 | 134 | The generator's prefix reads facets that are on 1,991 images | § 14in — killed on its gate: against 264 human `viewpoint` answers only "flat" clears a 0.85 lower bound, from the full vector (0.648 strict), § 14ff's 70 directions (0.644) or `attrs`' labels as teacher (0.534); side view 0.655 [0.457, 0.821], perspective 0.548 [0.360, 0.727]; no fact written, the prefix drops perspective (it is in the prose), style waits on 103, and `conditioning-text.md` lists each field's source |
+| 125 | Labels the corpus already proves | § 14io — killed for 39: 300 proved GIF frame pairs read 0.587 "same" against 0.909 on the 22 hand frames, -0.322 [-0.437, -0.179] against a +-0.05 bound, AUC 0.475 against the hand `different` pairs; the free half is dropped and 39 keeps its cards. The sheet-cells half for 118 was not run (118 stopped asking for labels) |
