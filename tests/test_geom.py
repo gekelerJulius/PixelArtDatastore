@@ -93,3 +93,25 @@ def test_the_rgb_under_a_transparent_edge_is_not_a_seam():
     # the same canvas with the junk under a real edge is a seam
     a[0, :, 3] = 255
     assert geom.seam(Image.fromarray(a, "RGBA")) > 0.1
+
+
+def test_the_backfill_job_answers_for_a_file_and_gives_up_on_a_missing_one(tmp_path):
+    a = np.zeros((16, 16, 4), np.uint8)
+    a[4:8, 2:10] = 255
+    p = tmp_path / "a.png"
+    Image.fromarray(a, "RGBA").save(p)
+    # the id goes last: the row is the UPDATE's parameters in order
+    assert geom._job((7, p))[1:] == (16, "[2, 4, 10, 8]", 32 / 256, 7)
+    assert geom._job((8, tmp_path / "gone.png")) is None
+
+
+def test_a_flat_border_is_not_a_tile_and_a_textured_one_that_wraps_is():
+    """Both canvases are seam 0. Only the border's colour count tells a sprite
+    on a solid ground from a tile."""
+    a = np.full((16, 16, 3), 40, np.uint8)
+    a[4:12, 4:12] = 200                                # a sprite on a solid ground
+    assert geom.seam(Image.fromarray(a)) == 0.0 and geom.edge(Image.fromarray(a)) == "flat"
+    t = np.tile(np.array([[10, 240], [240, 10]], np.uint8), (8, 8))
+    t = np.stack([np.roll(t, 1, 0)] * 3, -1)
+    t[-1], t[:, -1] = t[0], t[:, 0]                    # last row and column repeat the first
+    assert geom.seam(Image.fromarray(t)) == 0.0 and geom.edge(Image.fromarray(t)) == "wraps"

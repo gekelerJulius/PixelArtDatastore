@@ -90,3 +90,116 @@ def of(im):
     return (seam(im), unit(w, h),
             [int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1] if len(ys) else None,
             float(m.mean()))
+
+
+def _job(args):
+    """Pool worker for `backfill`: (seam, tile_unit, bbox, fill, id), or None
+    for a file that will not open."""
+    import json
+
+    from PIL import Image
+    id_, path = args
+    try:
+        with Image.open(path) as im:
+            s, u, b, f = of(im)
+        return s, u, json.dumps(b) if b is not None else None, f, id_
+    except Exception:
+        return None
+
+
+def backfill(db, limit=None, batch=2000):
+    """Fill the four columns on rows `measure` stamped before they existed;
+    yields (filled, unreadable, last id) per batch.
+
+    Its own pass and not a wider `pg.PENDING["measure"]`: re-pending re-runs the
+    whole stage at 37.6 ms/img for 0.26 ms of geometry, and recomputes `snow` on
+    the rows where it is NULL, which `pixels.run` then hands to `snow.retire`
+    (docs/measured/bookkeeping.md § 14hl, § 14is).
+
+    Keyset on the two primary keys, so a re-run walks past what is done on an
+    index. An unreadable file keeps its NULLs and is read again by the next
+    run: this is a pass, not a stage, and nothing waits below it.
+    """
+    from .util import imap
+    done = bad = last = 0
+    while limit is None or done + bad < limit:
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path, i.path) FROM image_stats s"
+            " JOIN images i ON i.id = s.image_id"
+            # both keys bounded so neither index is walked from its start. The
+            # rate is the files' size and not the query: reddit's ids average
+            # 1.2 Mpx and ran at ~300 rows/s, the whole pass at 481 (§ 14is)
+            " WHERE i.state = 'live' AND s.seam IS NULL AND s.image_id > ? AND i.id > ?"
+            " ORDER BY s.image_id LIMIT ?",
+            (last, last, min(batch, limit - done - bad) if limit else batch)).fetchall()
+        if not rows:
+            return
+        last = rows[-1][0]
+        out = [r for r in imap(_job, [tuple(r) for r in rows], chunksize=32) if r]
+        db.executemany("UPDATE image_stats SET seam=?, tile_unit=?, bbox=?::jsonb, fill=?"
+                       " WHERE image_id=? AND seam IS NULL", out)
+        db.commit()
+        done, bad = done + len(out), bad + len(rows) - len(out)
+        yield done, bad, last
+
+
+# A zero `seam` says the edges wrap, and a flat border wraps with itself: on
+# 1,500 opaque seam-0 files with a tile unit 95.6% [94.4%, 96.6%] had a
+# one-colour edge - sprites on a solid ground, not tiles (§ 14is). So the
+# border's colour count splits the two, and each value is a flag of its own:
+# `flat` is a background alpha cannot remove, `wraps` is a tile candidate.
+EDGE, SRC = "edge", "geom"
+
+
+def edge(im):
+    """'flat' when the top row and left column hold one colour, else 'wraps'.
+    Asked only of a seam-0 file, whose other two edges are the same pixels."""
+    w, h = im.size
+    e = np.concatenate([_strip(im, (0, 0, w, 1))[0], _strip(im, (0, 0, 1, h))[:, 0]])
+    return "flat" if (e == e[0]).all() else "wraps"
+
+
+def _edge_job(args):
+    from PIL import Image
+    id_, path = args
+    try:
+        with Image.open(path) as im:
+            return id_, edge(im)
+    except Exception:
+        return None
+
+
+def edges(db, limit=None, batch=2000):
+    """Write the `edge` fact on every live opaque seam-0 row without one;
+    yields (flat, wraps, unreadable, last id) per batch.
+
+    A pass like `backfill`, re-run for arrivals: 0.29 of opaque rows are asked,
+    so it is not worth a second decode inside `measure` for the rest.
+    """
+    from . import pg
+    from .db import utcnow
+    from .util import imap
+    flat = wraps = bad = last = 0
+    while limit is None or flat + wraps + bad < limit:
+        rows = db.execute(
+            "SELECT i.id, COALESCE(i.clean_path, i.path) FROM image_stats s"
+            " JOIN images i ON i.id = s.image_id"
+            " WHERE i.state = 'live' AND s.seam = 0 AND s.fill >= 1"
+            # `attr || ''`: with no statistics for a new attr the planner
+            # expected one `edge` row, materialised them all through
+            # idx_facts_attr_only and looped each batch against the lot. The
+            # concatenation hides that index, so it probes the primary key
+            " AND s.image_id > ? AND i.id > ? AND NOT EXISTS (SELECT 1 FROM image_facts f"
+            " WHERE f.image_id = i.id AND f.attr || '' = ? AND f.source = ?)"
+            " ORDER BY s.image_id LIMIT ?",
+            (last, last, EDGE, SRC, min(batch, limit - flat - wraps - bad) if limit else batch)).fetchall()
+        if not rows:
+            return
+        last = rows[-1][0]
+        out = [r for r in imap(_edge_job, [tuple(r) for r in rows], chunksize=32) if r]
+        now = utcnow()
+        db.executemany(pg.FACT, [(i, EDGE, SRC, v, None, now) for i, v in out])
+        db.commit()
+        f = sum(v == "flat" for _, v in out)
+        flat, wraps, bad = flat + f, wraps + len(out) - f, bad + len(rows) - len(out)
+        yield flat, wraps, bad, last

@@ -11,7 +11,24 @@
   Yardstick: a person checks 300 images flagged seamless for precision, and
   the stage's rate is measured before and after on the same 400 rows
   (probes/pixels_decode.py).
-* **Code ready** - no. `pixels.COLS` is the slot. New `stats` columns mean
-  an Alembic revision, and a wider pending predicate re-pends all 5.03M live rows:
-  ~31h of CPU at the rate measured on 689k (4.2h); re-measure it first.
-* **Time** - ~half a day, then the CPU pass.
+* **Code ready** - yes for what exists: `pad/geom.py`, `pad geom` and
+  `pad geom --edges`. No for a tile test (see Left).
+* **Time** - ~half a day for a `seam` that finds tiles, then a ~2h CPU pass.
+
+**2026-10-13 (§ 14is).** The pass is run: every live row has the four columns
+(4,864,419 backfilled in 1h53m, 8 unreadable). `seam = 0` turned out to be a
+flat border, not a tile: 97.0% of the 705,228 opaque seam-0 rows have a
+one-colour edge. That is now the `edge` fact (`flat` | `wraps`, source `geom`).
+`flat` is a working solid-ground flag on 11.9% of the gated corpus. `wraps` is
+frames and sprite sheets on a 48-file contact sheet, so the 300
+flagged-seamless cards were not dealt. `bbox`/`fill` restate `bg:subject`
+(r 0.9936).
+
+**Left:**
+- a `seam` that finds tiles: the step across the wrap against the steps
+  inside the image (edge *equality* is what a frame has), a ~2h re-pass, and
+  only then the owner's 300 cards, which also need a `/label` deck;
+- `flat` read against the owner's `fg` / `bg` cards before anything keys a
+  background removal on it;
+- `bg:subject`'s `alpha` source could read the columns instead of its own
+  pass - not costed.

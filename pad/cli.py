@@ -1507,6 +1507,29 @@ def cmd_palette(db, args):
     print("browse them at /images?palette=<name>")
 
 
+def add_geom(p):
+    p.add_argument("--limit", type=int, help="fill at most N images this run")
+    p.add_argument("--edges", action="store_true",
+                   help="write the edge fact (flat | wraps) on opaque seam-0 rows instead")
+
+
+def cmd_geom(db, args):
+    """Fill seam / tile_unit / bbox / fill on rows measured before the columns existed."""
+    import time
+
+    from . import geom
+
+    t = time.time()
+    if args.edges:
+        for flat, wraps, bad, last in geom.edges(db, args.limit):
+            print(f"  flat {flat:,}  wraps {wraps:,}  unreadable {bad:,}  at id {last:,}"
+                  f"  {(flat + wraps + bad) / (time.time() - t):,.0f} rows/s", flush=True)
+        return
+    for done, bad, last in geom.backfill(db, args.limit):
+        print(f"  filled {done:,}  unreadable {bad:,}  at id {last:,}"
+              f"  {(done + bad) / (time.time() - t):,.0f} rows/s", flush=True)
+
+
 def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
@@ -1633,6 +1656,7 @@ COMMANDS = {
     "objects":  (cmd_objects, add_objects),
     "medium":   (cmd_medium, add_medium),
     "palette":  (cmd_palette, add_palette),
+    "geom":     (cmd_geom, add_geom),
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, None),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
