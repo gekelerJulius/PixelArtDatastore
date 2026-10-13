@@ -53,3 +53,12 @@
 6. Write the numbers into this entry, add a ledger row in
    `docs/model-research/the-ledger.md` either way, and move the entry up or
    out.
+
+**Killed, § 14ik (2026-10-13), at 8 of the 50 images by the owner's call.**
+528 s/img with the card at 98% (GGUF Q3_K_M, CPU offload), so no corpus
+pass. (a) 0/4 of cards5's wrongs [0.000, 0.602] against 0.80 with the bottom
+layer as backdrop, 1/4 with an oracle choosing it; 0/8 pooled. (c) a median
+33.1% of opaque layer pixels off the source palette by ΔE > 5 against 2%,
+1 of 8 images inside the bar; the alpha does stay on the native grid (1.0%
+half-covered cells). (b) was not dealt: its only consumer is (c). Entry 129's
+third arm (FP8 on this model) goes with it.

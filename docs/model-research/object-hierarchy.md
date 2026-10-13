@@ -40,7 +40,9 @@ trained on instances carries it best.
    hides. It would be the only arm that recovers occluded pixels, which is
    what an augmentation that moves objects needs. Its risks are cost (a 20B
    MMDiT) and the medium (diffusion output is not on the pixel grid or the
-   palette). **Probe: entry 128.**
+   palette). **Measured and ruled out, § 14ik:** both risks are what it
+   costs - 528 s/img, a third of its pixels off the palette - and its layers
+   are scene depth, not objects (0/4 of cards5's wrongs).
 5. **Language-first tree plus grounding.** An MLLM writes the tree as text
    ("knight: helmet, sword, shield"), and a grounder places each node
    (LangHOPS-style). Labels are semantic by construction. Grounding is the

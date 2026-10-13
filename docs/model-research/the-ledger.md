@@ -73,6 +73,13 @@
   no longer a reason not to *measure* it (the sidecar recipe above is five
   minutes, § 14cd); it is still a reason it could not become a stage, and the
   licence is the older half of this rejection anyway.
+- **`Qwen/Qwen-Image-Layered`** — object-hierarchy arm 4, measured and lost
+  (§ 14ik). It fits the 4070 only as GGUF Q3_K_M with CPU offload: 528 s/img
+  with the card at 98%, 43 years for 2.6M images. As a cut it matched 0 of 4
+  of cards5's wrongs [0.000, 0.602] against a bar of 0.80, because it layers
+  by scene depth, not by object. Its layers keep the native grid and repaint
+  the colours (a median 33% of opaque pixels off the source palette, bar 2%),
+  so it is not an augmentation source either.
 - **`baidu/Unlimited-OCR`** — 3B/image for a capability no stage consumes.
 - **`perplexity-ai/pplx-pii-masking`** (600M, MIT) — not a pipeline stage; it
   belongs to a corpus *release* checklist. Hours of CPU on the day that matters.

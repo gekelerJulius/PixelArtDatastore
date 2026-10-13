@@ -37,6 +37,8 @@
   4. **Inference, a 20B diffusion model.** Qwen-Image-Layered (entry 128).
      Here FP8 may be what makes the model fit at all, which is a reason of a
      different kind from speed.
+     **Dropped, § 14ik (2026-10-13):** it fits as GGUF Q3_K_M and is ruled
+     out on its output, so nothing is left for FP8 to make fit.
 
   The LLM stages (llama.cpp quantisations) are a separate question and are
   not in scope.
