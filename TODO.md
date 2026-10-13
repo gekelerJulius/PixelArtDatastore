@@ -111,7 +111,6 @@ booked pass):
 
 # Runs without the card
 
-* [131. `content_tags` reads a table nothing writes](todo/131-content-tags-reads-a-table-nothing-writes.md) — `image_tags` stops at 2026-09-15 and 746,146 images; 3,372,925 live images have a `wd-tagger` caption; ~1.5h with the migration
 * [132. `attrs` works its backlog in id order](todo/132-attrs-works-the-backlog-in-id-order.md) — scene rows first is in (`scene_p`, revision 0017, selection 9.3 s -> 0.6 ms, § 14hu); `reject_p` as the next key is not, and § 14hu makes which rows get `attrs` at all the bigger question (139) Since § 14hv `caption-qwen3-vl` holds the GPU lane ahead of it for ~5.4 days.
 * [133. Four documents describe a store that has moved](todo/133-docs-that-describe-a-store-that-moved.md) — this file's standing notes, README's `embed-text`, pyproject's SQLite and `sqlite-vec`, and data-selection's query sketch against a schema that is gone; an hour
 * [136. Retire the `suspects` stage: the reject model replaced it](todo/136-retire-the-suspects-stage.md) — `tier` gates nothing since 2026-10-07; out of `STAGES` on 2026-10-09 (§ 14hp), still in `PENDING` with its index, `emb_iso` and a 50 GB training path; readers of `tier` move to `reject_p`, nothing deleted; ~3h
@@ -269,3 +268,4 @@ booked pass):
 | 65 | A purged rejection cannot be restored from its url | § 14hk — 13.5% [0.091, 0.190] of the tier's urls serve their own bytes, 94.2% of the tier has no file, and `manual_review` is out of `purge.REVIEW` |
 | 138 | `caption-wd-tagger` leaves 30% of the card idle | § 14hq — 38.7 -> 57.4 img/s, card 66% -> 93%: the pending select sorted the whole backlog per call (13.1s -> 56ms, revision 0016), the write sat on the card's thread and the decode read-ahead was 8 under a batch of 32; the copy to the card is worth <= 1.2% |
 | 130 | Nothing watches the disk, and nothing purges on its own | § 14ig — scrapers park under 100 GB free (0 landed and the reason printed with the floor set above free space), `./status.py` prints free space and days to the floor (154.1 GB/day gross, 12 days), `pad-purge` runs the gate and review tiers daily with one unlabelled row in 500 kept; a week's flat free space is not read yet |
+| 131 | `content_tags` reads a table nothing writes | § 14ih — `ingest.sync_tags` is the one writer (tagger, caption retirement, `pad sync-tags`); 746,146 -> 3,933,204 images, equal to the `wd-tagger` captions, 0 orphan rows; `tag = 'robot'` index-only in 101.7 ms; the unnest alternative was a seq scan of `captions` |

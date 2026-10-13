@@ -29,3 +29,15 @@ def test_only_the_recomputable_ones_move():
     d.execute("INSERT INTO captions SELECT * FROM captions_retired")
     d.commit()
     assert d.execute("SELECT count(*) FROM captions").fetchone()[0] == 12
+
+
+def test_a_wd_caption_and_its_tags_move_together():
+    d = _db()
+    tags = lambda: sorted(tuple(r) for r in d.execute(
+        "SELECT image_id, tag FROM content_tags WHERE kind = 'tag'"))
+    d.execute("INSERT INTO captions VALUES (1, 'wd-tagger', 'robot, 1girl, robot', now())")
+    d.execute("INSERT INTO image_tags VALUES (1, 'stale', 'wd-tagger', now())")
+    assert ingest.sync_tags(d, [1, 2]) == 2      # a repeated tag is one row
+    assert tags() == [(1, "1girl"), (1, "robot")]   # and a re-tag drops the old ones
+    list(ingest.retire_captions(d, [1]))
+    assert tags() == []

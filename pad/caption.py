@@ -722,4 +722,6 @@ def _write(db, backend, buf):
     if col := STAMP.get(backend):
         db.executemany(f"UPDATE images SET {col} = ?, aligned_at = NULL"
                        f" WHERE id = ?", [(now, i) for i, _ in buf])
+    if backend == "wd-tagger":
+        ingest.sync_tags(db, [i for i, _ in buf])
     return len(buf)

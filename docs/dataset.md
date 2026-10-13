@@ -44,7 +44,7 @@ All keyed by `image_id`.
 | `image_side` | image | `palette`, `true_palette`, `meta` (JSONB: title / description / tags / page url as the source gave it, `grid`, `gt_class`), `artist_text` (`artist-focus`'s distillation; `""` is an answer) |
 | `image_stats` | image | float axes: the outlier measurements, `noise`, `dither`, `aa`, `snow`, `notpix`, `emb_iso`, `cap_iso` — rankings, each shipped as precision at a coverage (§ 14af) |
 | `image_facts` | (image, attr, source) | every categorical claim: `source = 'human'` is the `/label` answer key, `probe:<model>` an instrument's claim with its `conf`, `attrs` the paused facets. Written through `pg.FACT`. A superseded question is renamed (`edges@v1`), never deleted |
-| `image_tags` | (image, tag, source) | wd-tagger's tags as rows: 14.2M over 746k images. **No stage writes it**: its newest row is 2026-09-15, while `captions` holds 1.17M `wd-tagger` rows (2026-10-02) — the comma list there is the current source |
+| `image_tags` | (image, tag, source) | wd-tagger's tags as rows: 75.5M over 3.93M images (2026-10-13). The comma list in `captions` is the source; `ingest.sync_tags` copies it here in the writer's transaction and `pad sync-tags` rebuilds it (§ 14ih) |
 | `captions` | (image, model) | every model's raw text, `merged` (attrs' reconciliation), `dataset`, and the hand-typed `gt-opus` / `gt-human` subjects. `captions_retired` holds those written from pixels that are gone |
 | `align` | (image, source) | a source's subject phrase scored against the image (SigLIP2 cosine) |
 | `verdicts` | (image, model) | a person's yes/no on a proposal: a caption, a tag (`tag:<name>`), `is_pixel_art`, `reject_like` |

@@ -173,6 +173,9 @@ image_facts = sa.Table(
 # and force every single-valued write to DELETE before INSERT to avoid
 # accumulating contradictory answers. Its own table keeps that upsert clean and
 # gives /label's GROUP BY a narrow one to scan (2026-09-18; redesign.md § 3).
+# The comma list in `captions` is the source and `ingest.sync_tags` the only
+# writer: for three weeks nothing was, and the table stood at those 746k images
+# while the list reached 3.93M (entry 131, § 14ih).
 image_tags = sa.Table(
     "image_tags", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -758,8 +761,10 @@ VIEWS = {
     # actually want provenance.
     #
     # Named `content_tags` and not `image_tags` because the latter is a table
-    # now - wd-tagger's 14.2M rows, § 3 - and this is the union of it with the
-    # facets. It is built on `image_facets`, so an inherited facet is a tag
+    # now - wd-tagger's tags as rows, § 3 - and this is the union of it with the
+    # facets. A table and not an unnest of the caption's list: `tag = ?` does
+    # not push through an unnest, so that arm was a seq scan of `captions`
+    # against an index-only scan of `idx_tag` (§ 14ih). It is built on `image_facets`, so an inherited facet is a tag
     # here for free.
     "content_tags":
         "SELECT image_id, 'tag' AS kind, tag FROM image_tags"

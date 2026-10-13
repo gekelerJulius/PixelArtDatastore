@@ -405,6 +405,30 @@ def add_gt(db, root, source="local", license=None):
     db.commit()
 
 
+def sync_tags(db, ids):
+    """Make `image_tags` say what `captions`' wd-tagger lists say, for `ids`.
+
+    The table is `content_tags`' tag arm and nothing wrote it for three weeks:
+    it stopped at 746,146 images while `captions` reached 3.93M, so the
+    documented tag query missed four tagged images in five (entry 131). The
+    view cannot unnest the comma list instead - `WHERE tag = ?` does not push
+    through an unnest, and that plan is a parallel seq scan of `captions`
+    (§ 14ih). So the list stays the source and this is the one statement pair
+    every writer of it calls: the tagger's write, a retirement (the list is
+    gone, so the rows go), a restore and the backfill. Replace, not upsert: a
+    re-tag drops tags too. The caller's transaction.
+    """
+    ids = list(ids)
+    db.execute("DELETE FROM image_tags WHERE image_id = ANY(?)"
+               " AND source = 'wd-tagger'", (ids,))
+    return db.execute(
+        "INSERT INTO image_tags (image_id, tag, source, at)"
+        " SELECT c.image_id, t, c.model, c.created_at FROM captions c,"
+        " LATERAL unnest(string_to_array(c.text, ', ')) t"
+        " WHERE c.image_id = ANY(?) AND c.model = 'wd-tagger' AND t <> ''"
+        " ON CONFLICT DO NOTHING", (ids,)).rowcount
+
+
 def retire_captions(db, ids, chunk=5000, keep=("gt-%", "dataset")):
     """Move the model-written captions of `ids` into `captions_retired`.
 
@@ -447,8 +471,10 @@ def retire_captions(db, ids, chunk=5000, keep=("gt-%", "dataset")):
                        f" ON CONFLICT (image_id, model) DO UPDATE"
                        f" SET text=EXCLUDED.text, created_at=EXCLUDED.created_at",
                        [part] + args)
-            return db.execute(f"DELETE FROM captions WHERE {sel}",
-                              [part] + args).rowcount
+            n = db.execute(f"DELETE FROM captions WHERE {sel}",
+                           [part] + args).rowcount
+            sync_tags(db, part)
+            return n
 
         # commit_retry, not a bare execute: this runs beside whatever else is
         # writing, and a repair that dies halfway is the one thing it must not do

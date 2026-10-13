@@ -1543,7 +1543,32 @@ def cmd_retire_captions(db, args):
                   flush=True)
     print(f"moved {moved:,} captions to `captions_retired`\n"
           "  restore with: INSERT INTO captions SELECT * FROM captions_retired"
-          " ON CONFLICT DO NOTHING;")
+          " ON CONFLICT DO NOTHING;  then `pad sync-tags`")
+
+
+def add_sync_tags(p):
+    p.add_argument("--window", type=int, default=20000, help="ids per transaction")
+
+
+def cmd_sync_tags(db, args):
+    """Rebuild `image_tags` from the wd-tagger captions, a window of ids at a time."""
+    import time
+
+    from . import ingest
+    from .db import commit_retry
+
+    top = db.execute("SELECT max(id) FROM images").fetchone()[0] or 0
+    db.commit()
+    rows, t = 0, time.time()
+    # by id window and not by caption: a tag whose caption was retired has no
+    # caption row to find it by, and has to go as well
+    for lo in range(0, top + 1, args.window):
+        ids = range(lo, lo + args.window)
+        rows += commit_retry(db, lambda ids=ids: ingest.sync_tags(db, ids)) or 0
+        if (lo // args.window) % 50 == 0:
+            print(f"  id {lo:,}/{top:,}, {rows:,} tags, {time.time() - t:.0f}s",
+                  flush=True)
+    print(f"{rows:,} tags in {time.time() - t:.0f}s")
 
 
 def add_visreg(p):
@@ -1621,6 +1646,7 @@ COMMANDS = {
     "reject-gate": (cmd_reject_gate, add_reject_gate),
     "pref-deck": (cmd_pref_deck, None),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
+    "sync-tags": (cmd_sync_tags, add_sync_tags),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
