@@ -56,10 +56,19 @@
   related nouns are present together (0.78 of the head's lookalike pairs
   against 0.34 of any two). No decoder on top of the head: (c) is a better
   fit of the head itself. `noun_chain.within` is the list ruler.
+  **2026-10-13, § 14iq: (c) is closed.** The head refit to convergence is
+  +0.0001 [-0.0068, +0.0074] on the same noun across images, a fifth of the
+  +0.033 a qwen3-vl P(yes) label is worth, and +0.013 within an image (the
+  jointly-fit bias). On this entry's own 1,245 chips no arm beats the stored
+  head beside the judge (-0.002 to -0.027 in the cut's AUC; absent among kept
+  0.144-0.165 against 0.138): the P(yes) head is redundant with the judge
+  that taught it. The stored head stays in the cut.
+  **Left:** (a), the owner's chips on the trimmed deck; then the filter read
+  again on them, and 4 only if ~0.12 is still too much.
 * **Code ready** — partial: `probes/caption_invented.py` (the judge's
   reading, cached per (image, noun)); the chip card and its tally
   (`probes/content_chips.py`, `/label?q=content`); the four judges' answers
-  on the old chips (`probes/noun_judges.py`). `deal` / `owner` / `filt` / `cut` there and
+  on the old chips (`probes/noun_judges.py`). `probes/noun_refit.py` (the head's refits, § 14iq). `deal` / `owner` / `filt` / `cut` there and
   `caption_grounded.py`'s arms and `filter`. Not written: the filter as a
   stage, anything past nouns (colour, count, relation).
 * **Time** — the deal ~1h, no card; the owner ~1,500 chips, under an hour at
