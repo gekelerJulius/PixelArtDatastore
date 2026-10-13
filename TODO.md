@@ -31,7 +31,7 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-10-05)
+## Where this stands (2026-10-13)
 
 * **The gate had a hole the size of half the corpus** (§ 14hf). 3,783,316
   live rows - the largest tier - passed as `unscored`, because `_iso` dropped
@@ -46,9 +46,14 @@ The split is a projection of the one ordering, not a second ranking.
   cards since done/123), and the half of a deck the store
   already proves needs no card (125). Read a "Time" line in cards at
   ~1.5 s/card.
-* **The corpus is 7,866,274 live** (10,844,196 rejected): pixilart 5.71M,
-  spriters 1.56M. Tiers after 120: train 1,471,750, kept 3,340, middle
-  112,195, reject 6,276,685, unscored 2,316. 269,618 live rows have a merged caption.
+* **The corpus is 5,749,197 live** (17,443,351 rejected): pixilart 4.10M,
+  spriters 1.04M. It was 8,925,027 on 2026-10-09; the reject gate has retired
+  6.43M rows since 10-05, the per-source cuts on v5 among them (§ 14ie,
+  § 14if). 263,044 live rows have a merged caption.
+* **`tier` gates nothing and nothing writes it.** `pg.gate_sql()` stopped
+  reading it on 2026-10-07 and `suspects` left `STAGES` on 10-09 (§ 14hp), so
+  860,447 live rows have none. A train set is a cut on `reject_p` that nobody
+  has certified (entry 50); the rest of the stage's removal is entry 136.
 
 The notes from 2026-09-27 below still hold except where the lines above
 replace their numbers.
@@ -74,10 +79,6 @@ replace their numbers.
   are now read (990 cards, § 14fl): v4 could not rank its own mistakes, and
   v5 replaced it on 2026-09-29. The medium gate's loss share still rests on a
   denominator dealt before `borderline` existed (entry 76).
-* **v36 still writes `tier`, and nothing trains on it yet.** Live is 799,343
-  train / 55,760 middle / 3,092,053 reject: the owner's call stands that the
-  reject tier stays live and only skips the captioners. The suspects loop
-  that fed it is closed (entries 43 and 46 in `done/`).
 * **The captioners are told things now** - the layout of a montage (§ 14ew)
   and the kind head's medium (§ 14ex) - so the kind head's weak kinds are
   written into captions, which is why entry 13 moved up.
@@ -112,7 +113,6 @@ booked pass):
 # Runs without the card
 
 * [132. `attrs` works its backlog in id order](todo/132-attrs-works-the-backlog-in-id-order.md) — scene rows first is in (`scene_p`, revision 0017, selection 9.3 s -> 0.6 ms, § 14hu); `reject_p` as the next key is not, and § 14hu makes which rows get `attrs` at all the bigger question (139) Since § 14hv `caption-qwen3-vl` holds the GPU lane ahead of it for ~5.4 days.
-* [133. Four documents describe a store that has moved](todo/133-docs-that-describe-a-store-that-moved.md) — this file's standing notes, README's `embed-text`, pyproject's SQLite and `sqlite-vec`, and data-selection's query sketch against a schema that is gone; an hour
 * [136. Retire the `suspects` stage: the reject model replaced it](todo/136-retire-the-suspects-stage.md) — `tier` gates nothing since 2026-10-07; out of `STAGES` on 2026-10-09 (§ 14hp), still in `PENDING` with its index, `emb_iso` and a 50 GB training path; readers of `tier` move to `reject_p`, nothing deleted; ~3h
 * [122. Read the captioners' rate on restart](todo/122-read-the-captioners-rate.md) — florence2 x4 and wd-tagger x8 chunks a call, applied (§ 14hh); ten minutes of `./status.py 60` beside `nvidia-smi`
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
@@ -269,3 +269,4 @@ booked pass):
 | 138 | `caption-wd-tagger` leaves 30% of the card idle | § 14hq — 38.7 -> 57.4 img/s, card 66% -> 93%: the pending select sorted the whole backlog per call (13.1s -> 56ms, revision 0016), the write sat on the card's thread and the decode read-ahead was 8 under a batch of 32; the copy to the card is worth <= 1.2% |
 | 130 | Nothing watches the disk, and nothing purges on its own | § 14ig — scrapers park under 100 GB free (0 landed and the reason printed with the floor set above free space), `./status.py` prints free space and days to the floor (154.1 GB/day gross, 12 days), `pad-purge` runs the gate and review tiers daily with one unlabelled row in 500 kept; a week's flat free space is not read yet |
 | 131 | `content_tags` reads a table nothing writes | § 14ih — `ingest.sync_tags` is the one writer (tagger, caption retirement, `pad sync-tags`); 746,146 -> 3,933,204 images, equal to the `wd-tagger` captions, 0 orphan rows; `tag = 'robot'` index-only in 101.7 ms; the unnest alternative was a seq scan of `captions` |
+| 133 | Four documents describe a store that has moved | no § — `docs/generation/data-selection.md`: the loader sketch runs as written (`probes/anneal_sketch.py`, 158,627 rows at `reject_p` <= 0.05 in 21.0s, worst window 0.32s, no seq scan of `images`; with `LIMIT` it was one, 5.4s a page, and `image_facets` per window was 193s of 220s); standing notes, README and pyproject corrected; `sqlite-vec` stays, three cited probes import it |

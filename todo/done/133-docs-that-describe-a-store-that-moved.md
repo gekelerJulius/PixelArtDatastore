@@ -18,3 +18,11 @@
   `sqlite-vec`; no `embed-text` outside "stages that left the list".
 * **Code ready** — n/a, prose and one dependency line.
 * **Time** — an hour.
+
+**Done 2026-10-13.** All four fixed in place; the sketch is
+`probes/anneal_sketch.py` and its numbers are in `data-selection.md`. One
+line of the yardstick was not met on purpose: `sqlite-vec` stays, because the
+premise that only comments mention it was wrong - `probes/medium_gate.py`,
+`medium_features.py` and `medium_kinds.py` import it to read the retired
+SQLite file (now a symlink to cold storage), and § 4f cites their numbers.
+The dependency line says so.

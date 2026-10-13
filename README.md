@@ -25,7 +25,7 @@ sequence of stages, cheapest first:
 scrape → ingest → clean → sign → measure → embed-image
        → split → arrival → medium → reject                   (the gate)
        → caption-qwen3-vl (scene rows) → caption-florence2 → caption-wd-tagger → align
-       → embed-text → artist-focus → neighbours → attrs
+       → artist-focus → neighbours → attrs
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native

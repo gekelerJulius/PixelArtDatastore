@@ -9,8 +9,9 @@ sets are needed. All of them share these rules:
   or down-weight suspected duplicates (`dupe_edges`, the predicate
   `dupes.last()` builds). A recolour is not one - it is a second answer to the
   colour half of the condition, and the best positive pair the embedder had.
-* **Rebalance by source and author.** 53% OGA means the model learns OGA's house
-  style as "pixel art". Cap per-source and per-author contribution — a
+* **Rebalance by source and author.** Pixilart is 71% of live rows
+  (4.10M of 5.75M, 2026-10-13), so the model learns its house style as
+  "pixel art". Cap per-source and per-author contribution — a
   per-`image_author.author` sampling weight of `1/sqrt(n)` or a hard cap. A
   spriters row's key is its game (`kind = 'game'`): a weight and a split key,
   never an author-style label, because a game has several artists.
@@ -36,27 +37,54 @@ The four sets:
 
 | Set | Contents |
 |---|---|
-| `sprite-pretrain` | everything cleaned and not rejected, no `notpix` cutoff, all styles, style tag present |
-| `sprite-anneal` | `notpix` below threshold, single-subject, `sheet = 0`, alpha preserved, and a `pref_pred` quantile cut — the head that writes it put 423 of its top 432 at a true 4-or-5 against a 12.9% base (docs/measured/bookkeeping.md § 14em). Size is the knob, not the threshold, and TODO entry 86 carries the diversity yardstick |
+| `sprite-pretrain` | every live row past the gate (`state = 'live' AND pg.gate_sql()`), no tighter medium cut, all styles, style tag present |
+| `sprite-anneal` | `pix_conf` above a cut tighter than the gate's (the `notpix` stage this row used to name is retired, docs/measured/bookkeeping.md § 14de), `reject_p` under a certified cut (TODO entry 50), single-subject, `sheet = 0`, alpha preserved, and a `pref_pred` quantile cut — the head that writes it put 423 of its top 432 at a true 4-or-5 against a 12.9% base (docs/measured/bookkeeping.md § 14em). Size is the knob, not the threshold, and TODO entry 86 carries the diversity yardstick |
 | `scene` | pixel art only, larger `native_w`, quality-ramped |
 | `refpairs` | (reference, target) tuples from groups, author-matched pairs, crops, and pack pairs — each row tagged with its provenance so the mix can be reweighted |
 
-Sketch of the shape these queries take (adjust to the real schema):
+The shape these queries take. `probes/anneal_sketch.py` is this, run as
+written on 2026-10-13: 158,627 rows at `reject_p <= 0.05` in 21.0s over 104
+windows (worst 0.32s), every plan a range walk of `images_pkey`.
 
-```sql
--- sprite-anneal: single subjects, clean, deduped, group-aware
-SELECT i.id, COALESCE(i.clean_path, i.path) AS file, i.caption, i.style,
-       i.perspective, i.native_w, i.native_h, i.pixel_scale, i.n_colors,
-       i.group_id
+```python
+from pad import db, dupes, pg
+
+# sprite-anneal candidates: single subjects, clean, gated, group-aware
+ROWS = f"""
+SELECT i.id, i.clean_path AS file, c.text AS caption,
+       i.native_w, i.native_h, i.pixel_scale, i.n_colors,
+       a.author, a.kind AS author_kind,
+       ARRAY(SELECT m.group_id FROM membership m WHERE m.image_id = i.id) AS groups
 FROM images i
-JOIN stats s ON s.image_id = i.id
-WHERE i.clean_path IS NOT NULL
-  AND i.sheet = 0
-  AND s.notpix < :cutoff
+LEFT JOIN captions c ON c.image_id = i.id AND c.model = 'merged'
+LEFT JOIN image_author a ON a.image_id = i.id
+WHERE i.id > ? AND i.id <= ? AND {pg.LIVE} AND {pg.gate_sql()}
+  AND i.clean_path IS NOT NULL AND i.sheet = 0
   AND i.native_w <= 128 AND i.native_h <= 128
-  -- a rejected image is not in `images` at all; a suspected duplicate is
-  AND NOT EXISTS (SELECT 1 FROM dupe_edges e WHERE e.path = i.path);
+  AND i.reject_p <= ?
+  AND NOT {dupes.last()}
+ORDER BY i.id"""
+
+FACETS = ("SELECT image_id, family, family_kind, style, perspective"
+          " FROM image_facets WHERE image_id = ANY(?)")
 ```
+
+Four things in it are easy to get wrong:
+
+* **A rejected image is still a row**, so the query says `state = 'live'`, and
+  the medium half of the gate is `pg.gate_sql()`, never a literal copied from
+  it.
+* **Read it in id windows, not with `LIMIT`.** The planner estimates 5
+  matching rows, so `ORDER BY i.id LIMIT 2048` is a parallel sequential scan
+  of `images` and a top-N sort: 5.4s and 3.6M buffers for the first page.
+* **Facets come from `image_facets`, once per set.** The view pivots every
+  `attrs` fact whatever the id list is, ~2.7s a call; asked per window it was
+  193s of a 220s read. `family` is the variant or copy family the dedupe rule
+  takes one image from, and `groups` is every `membership` group, the edges
+  the split's components are built on.
+* **The columns are mostly empty today.** Of the 158,627 rows, 29.4% have a
+  `merged` caption, 79.9% a resolved author and 0.7% a `style` or
+  `perspective` (TODO entries 137 and 134 are those two gaps).
 
 Materialise each set as a table (`gen_set_<name>`) rather than re-running the
 query, so a training run is reproducible and a set can be diffed between runs.

@@ -1,7 +1,7 @@
 [project]
 name = "pixelartdatastore"
 version = "0.1.0"
-description = "Scrape, clean, embed and caption a pixel art corpus into one SQLite store."
+description = "Scrape, clean, embed and caption a pixel art corpus into one Postgres + pgvector store."
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.16", # replaces `pad migrate` and db.SCHEMA_VERSION
@@ -29,7 +29,8 @@ dependencies = [
     # hand-rolled versions of these were being
     # rewritten once an experiment
     "scipy>=1.18.1", # clean's KD-tree, groups' union-find
-    "sqlite-vec>=0.1.9",
+    "sqlite-vec>=0.1.9", # probes/medium_{gate,features,kinds}.py only: they read the
+    # retired SQLite file's vec0 tables, and § 4f cites their numbers
     "timm>=1.0.28",
     "torch>=2.13.0",
     "torchvision>=0.28.0",
