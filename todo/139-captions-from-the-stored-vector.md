@@ -123,10 +123,12 @@ second deck. Open, in order:
 7. **Left: the trade is the owner's call, and the whole-caption cards are
    its ruler.** Writing the scene backlog with the student costs ~0.037 of
    the subject for 42 h of card, and adds counts and relations.
-   * **Ruler** (~100 owner cards, minutes): the student's paragraph against
-     stored `qwen3-vl` on `/ab?deck=caption` (`probes/merge_ablate.py deck`
-     with the student's texts as an arm). Booking the swap needs the
-     student's share of the decided at least 0.4 at its lower bound.
+   * **Ruler** (149 owner cards, minutes): the student's paragraph against
+     stored `qwen3-vl` on the corpus ruler's gated scene rows, dealt
+     2026-10-14 as `ab:student` at the top of `/label` (210)
+     (`probes/prefix_caption.py deck --full`; read with `picks`). Booking the
+     swap needs the student's share of the decided at least 0.4 at its lower
+     bound. When dealt out, drop its priority to 0.
    * **Closing the gap needs a different input,** not more pairs: the image
      tower's patch tokens in place of the pooled vector. That is a new
      probe with a re-encode of every row (~3.8 h of card per pass,

@@ -38,6 +38,12 @@ row - it leans against prefix, not for it.
 epoch, into its own directory, scored beside the 50k run's texts:
 
     ./gpu-job.sh prefix-cap-full env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py full --full
+
+The owner's whole-caption cards (step 7), dealt from the full run's texts and
+read back:
+
+    env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py deck --full
+    env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py picks
 """
 import json
 import sys
@@ -356,8 +362,56 @@ def score():
     print(bench.judge_rate(smi))
 
 
+def deck():
+    """todo/139 step 7: the owner's whole-caption cards, the full student's
+    paragraph against stored qwen3-vl on the corpus ruler's rows (held out of
+    training). Scene rows only, as merge_ablate's deck, because the scene
+    backlog is what the student would write; sides dealt blind."""
+    import random
+
+    from pad import bench, pg
+    from pad import db as dbmod
+    db = dbmod.connect()
+    ids, _, _, _, _ = bench.evalset(db, 1000, source="corpus")
+    gen = json.loads((OUT / "qwen3-vl-prefix" / "texts.json").read_text())["corpus"]
+    ref = dict(db.execute("SELECT image_id, text FROM captions WHERE model = 'qwen3-vl'"
+                          " AND image_id = ANY(?)", (list(ids),)))
+    scene = dict(db.execute(
+        "SELECT i.id, f.conf FROM images i JOIN image_facts f ON f.image_id = i.id"
+        f" AND f.attr = 'bg:scene' AND f.source = 'head' WHERE i.id = ANY(?) AND {pg.LIVE}"
+        f" AND {pg.gate_sql()} AND f.conf >= 0.5", (list(ids),)))
+    rng, cards = random.Random(139), []
+    for i in ids:
+        if i not in scene or not ref.get(i) or not gen.get(str(i)):
+            continue
+        a, b = "stored qwen3-vl", "prefix student"
+        t = {a: ref[i], b: gen[str(i)]}
+        a, b = (a, b) if rng.random() < 0.5 else (b, a)
+        cards.append({"id": i, "note": f"P(scene) {scene[i]:.2f}",
+                      "rows": [{"model": "student", "a": t[a], "b": t[b], "a_is": a, "b_is": b}]})
+    print(f"{len(scene)} gated scene rows of {len(ids)}, dealing {len(cards)}")
+    path = dbmod.STORE / "student_ab" / "deck.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(cards))
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
+    if cmd == "deck":
+        deck()
+        sys.exit()
+    if cmd == "picks":
+        from collections import Counter
+
+        from pad import db as dbmod
+        from pad import util
+        n = Counter(json.loads(v)["student"]["pick"] for (v,) in dbmod.connect().execute(
+            "SELECT value FROM image_facts WHERE attr = 'student_ab' AND source = 'human'"))
+        k, d = n["prefix student"], n["prefix student"] + n["stored qwen3-vl"]
+        lo, hi = util.ci(k, d) if d else (0, 1)
+        # step 7's bar: the swap is booked if the student's lower bound is >= 0.4
+        print(f"{dict(n)} | student of the decided {k}/{d} = {k / max(d, 1):.2f} [{lo:.2f}, {hi:.2f}]")
+        sys.exit()
     if cmd == "data":
         for t in (("qwen3-vl",) if FULL else ("merged", "qwen3-vl")):
             data(t)

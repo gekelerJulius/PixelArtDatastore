@@ -90,6 +90,10 @@ QUEUE = (
     # work waiting: readgate leads while the under-cut decks are open (§ 14id, § 14ie): 1,400 live rows under
     # each source's cut decide how far the cuts can drop, and the disk is what
     # is waiting on it (owner, 2026-10-11). Dealt out, it drops out on its own.
+    # work waiting: todo/139 step 7 - whether the prefix student writes the
+    # scene backlog's paragraphs (3.5 h of card against 46 h) is these cards'
+    # call, since its subject TOST failed (§ 14iz) (owner, 2026-10-14)
+    (210, "ab:student", None, None, "todo/139: the vector's captioner against qwen3-vl, whole caption"),
     (200, "readgate", None, None, "the reject gate's cards, scored 1-5: what it retired, and what a lower cut would"),
     # Every label task the owner has is in this deck, whatever other page
     # also serves it: /label is the one place they go (owner, 2026-10-10).

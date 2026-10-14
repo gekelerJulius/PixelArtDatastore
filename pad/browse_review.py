@@ -935,6 +935,9 @@ AB_DECKS = {
               "A and B are the whole image and its cells"),
     "caption": ("caption_ab", "caption_ab/deck.json",  # probes/merge_ablate.py deck
                 "A and B are two ways of writing the caption"),
+    # todo/139 step 7: the prefix student's paragraph against its teacher's
+    "student": ("student_ab", "student_ab/deck.json",  # probes/prefix_caption.py deck
+                "A and B are two ways of writing the caption"),
 }
 
 
