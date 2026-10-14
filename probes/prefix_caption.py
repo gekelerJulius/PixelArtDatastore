@@ -33,6 +33,11 @@ row - it leans against prefix, not for it.
     ./gpu-job.sh prefix-cap env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py all
     ... prefix_caption.py train merged prefix     # one arm; resumes from last.pt
     ... prefix_caption.py score                   # the judge wants the card too
+
+`--full` is step 6: the prefix arm on every live `qwen3-vl` caption, one
+epoch, into its own directory, scored beside the 50k run's texts:
+
+    ./gpu-job.sh prefix-cap-full env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py full --full
 """
 import json
 import sys
@@ -41,13 +46,16 @@ from pathlib import Path
 
 import numpy as np
 
-OUT = Path("scratchpad/prefix_caption")
+FULL = "--full" in sys.argv
+GATE = Path("scratchpad/prefix_caption")
+OUT = GATE.with_name("prefix_caption_full") if FULL else GATE
 LM = "Qwen/Qwen3-0.6B"
-N, HELD = 50_000, 2_000
+N, HELD = (10**7 if FULL else 50_000), 2_000
 K = 8               # soft tokens; ClipCap's MLP mapper used 10 on a 512-d CLIP
 # 16, not 32: the logits and their gradient are ~14 bytes x 151,669 words a caption
 # token, and 32 captions of ~70 tokens were 9.3 GB of a 12 GB card before the LM's own
-EPOCHS, BATCH, LR = 2, 16, 2e-4
+# one epoch on the full set is 18x the gate's two, ~2.7 h at its 0.17 s/step
+EPOCHS, BATCH, LR = (1 if FULL else 2), 16, 2e-4
 MAXTOK = 128        # merged's longest caption in 2,000 is 92 words
 # the house clock (CLAUDE.md): a save every 30 min of train time, whatever a step costs
 EVAL_S = 30 * 60
@@ -84,9 +92,13 @@ def data(teacher):
     fams = {g for _, g in db.execute(
         f"SELECT f.image_id, f.id FROM ({pg._FAMILY}) f WHERE f.image_id = ANY(?)", (ev + chips,))}
     # 0.8 of 75k is 60k train rows before the eval families leave
-    rows, X, held = rw.load(teacher, 75_000)
+    rows, X, held = rw.load(teacher, N if FULL else 75_000)
     keep = np.array([r[0] not in set(ev + chips) and r[2] not in fams for r in rows])
     split = {"train": np.flatnonzero(keep & ~held)[:N], "held": np.flatnonzero(keep & held)[:HELD]}
+    if FULL:
+        # only the 2,000 rows' own families leave the fit, not the whole held fifth
+        fam = np.array([r[2] if r[2] is not None else -r[0] for r in rows])
+        split["train"] = np.flatnonzero(keep & ~np.isin(fam, fam[split["held"]]))
     D = {}
     for s, j in split.items():
         D[f"ids_{s}"], D[f"X_{s}"] = np.array([rows[i][0] for i in j]), X[j]
@@ -102,7 +114,9 @@ def data(teacher):
                 + (f", {r[4]} frames" if (r[4] or 1) > 1 else "") for r in db.execute(
             "SELECT id, COALESCE(native_w, width), COALESCE(native_h, height), n_colors, n_frames"
             " FROM images WHERE id = ANY(?)", (ids,))}
-        D[f"nouns_{s}"] = np.array(nouns.text(D[f"X_{s}"]))
+        # chunked: argsort over the whole vocab for 900k rows at once is ~50 GB
+        D[f"nouns_{s}"] = np.array([t for a in range(0, len(ids), 50_000)
+                                    for t in nouns.text(D[f"X_{s}"][a:a + 50_000])])
         D[f"prompt_{s}"] = np.array([f"{fact[i]}\nnouns: {n}\ncaption:"
                                      for i, n in zip(ids, D[f"nouns_{s}"])])
         print(f"  {teacher} {s}: {len(ids):,} rows, e.g. {D[f'prompt_{s}'][0]!r}", flush=True)
@@ -262,25 +276,30 @@ def relations(name, runs):
     S[D["fam_held"][:, None] == D["fam_train"][None]] = -1
     S[S >= COS] = -1
     arms = {"knn": D["text_train"][S.argmax(1)].tolist(), "nouns": D["nouns_held"].tolist()}
-    arms.update({a: [runs[f"{name}-{a}"]["held"].get(i, "") for i in ids]
-                 for a in ("text", "prefix") if f"{name}-{a}" in runs})
+    got = {k[len(name) + 1:]: r["held"] for k, r in runs.items() if k.startswith(name + "-")}
+    # the 50k run's held rows are mostly the same md5 prefix; compare on the shared ones
+    j = [k for k, i in enumerate(ids) if all(i in g for g in got.values())]
+    ids, T = [ids[k] for k in j], [T[k] for k in j]
+    arms = {a: [v[k] for k in j] for a, v in arms.items()}
+    arms.update({a: [g[i] for i in ids] for a, g in got.items()})
+    base = "text" if "text" in arms else "prefix50k"
     sets = {a: rw.parse(t) for a, t in {"teacher": T, **arms}.items()}
     # the probe's own seed: these intervals are cited
     rng = np.random.default_rng(139)
     J = rng.integers(0, len(T), (1000, len(T)))
     print(f"\n{name}: micro-F1 of written words against the teacher's caption, {len(T):,} held-out rows"
           f" (a teacher caption has {np.mean([len(s) for s in T and sets['teacher']]):.1f})")
-    print("class        " + "".join(f"{a:>9}" for a in arms) + "   next row   prefix - text [95%]")
+    print("class        " + "".join(f"{a:>10}" for a in arms) + f"   next row   prefix - {base} [95%]")
     for c, label in RELATION.items():
         cut = {a: [{w for w in s if w[0] == c} for s in v] for a, v in sets.items()}
         cnt = {a: f1(cut[a], cut["teacher"]) for a in arms}
-        line = f"{label:12} " + "".join(f"{micro(cnt[a]):9.3f}" for a in arms)
+        line = f"{label:12} " + "".join(f"{micro(cnt[a]):10.3f}" for a in arms)
         if "prefix" in arms:
             nxt = cut["teacher"][1:] + cut["teacher"][:1]
-            bs = np.array([micro(cnt["prefix"][j]) - micro(cnt["text"][j]) for j in J])
+            bs = np.array([micro(cnt["prefix"][j]) - micro(cnt[base][j]) for j in J])
             lo, hi = np.percentile(bs, [2.5, 97.5])
             line += (f"   {micro(f1(cut['prefix'], nxt)):8.3f}   "
-                     f"{micro(cnt['prefix']) - micro(cnt['text']):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+                     f"{micro(cnt['prefix']) - micro(cnt[base]):+.3f} [{lo:+.3f}, {hi:+.3f}]")
         print(line, flush=True)
 
 
@@ -292,6 +311,8 @@ def score():
     from pad import db as dbmod
     db = dbmod.connect()
     runs = {p.parent.name: json.loads(p.read_text()) for p in sorted(OUT.glob("*/texts.json"))}
+    if FULL:
+        runs["qwen3-vl-prefix50k"] = json.loads((GATE / "qwen3-vl-prefix" / "texts.json").read_text())
     for name, r in runs.items():
         print(f"{name}: held loss {r['held_loss']:.4f}; {r['rate']}")
     teachers = sorted({n.rsplit("-", 1)[0] for n in runs})
@@ -327,7 +348,8 @@ def score():
     with bench.card() as smi:
         # every table after the first is its answers again, from the cache; against
         # qwen3-vl is the student against its own teacher
-        for ref in ["nouns", "qwen3-vl"] + [f"{t}-text" for t in teachers]:
+        for ref in [r for r in ["nouns", "qwen3-vl", "qwen3-vl-prefix50k"] + [f"{t}-text" for t in teachers]
+                    if r in cands]:
             print(f"\njudged subject on --set corpus, against {ref}\n{bench.JUDGED_HEAD}")
             for r in bench.judged(cands, truth, ref=ref, seed=139):
                 print(bench.judged_line(r), flush=True)
@@ -337,11 +359,15 @@ def score():
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "data":
-        for t in ("merged", "qwen3-vl"):
+        for t in (("qwen3-vl",) if FULL else ("merged", "qwen3-vl")):
             data(t)
     elif cmd == "train":
         train(sys.argv[2], sys.argv[3])
     elif cmd == "score":
+        score()
+    elif cmd == "full":
+        import subprocess
+        subprocess.run([sys.executable, __file__, "train", "qwen3-vl", "prefix"] + sys.argv[2:], check=True)
         score()
     elif cmd == "all":
         # one process an arm: the LM's memory goes back before the judge loads

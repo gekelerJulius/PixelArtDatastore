@@ -34,7 +34,7 @@
   `scratchpad/content_distill.npz`. `probes/prefix_caption.py` (the prefix captioner and its text-only control, § 14ix). No view; the subject head and the decoder are probes, not stages.
   The scene rows' prose is a running stage (`caption-qwen3-vl`).
 * **Time** — the owner's caption cards are in `/label` (300 rows,
-  minutes); option 2's full-set run ~2h of work and ~3-6h of card (its 50k
+  minutes); option 2's full-set run is done (2.58 h of card, § 14iz; its 50k
   gate took 1h40, § 14ix).
 
 Entry 137 is this entry's first rung (what the loader reads today); 134 is
@@ -108,13 +108,29 @@ second deck. Open, in order:
    of it. **The ruler shrank**: `reject_gate:v5` retired 452 of the 1,000
    `gt-corpus` rows on 2026-10-13, so `--set corpus` is 546-547 rows and
    about ±0.042.
-6. **Left, needs nobody: the full-set run.** The same probe on all 902,291
-   live `qwen3-vl` captions (~3 h of card an epoch). Yardstick: a TOST
-   against `qwen3-vl` on the subject within ±0.042 on `--set corpus`, and
-   relation F1 against the teacher on held-out rows at or above this gate's.
-   If it holds, `caption-qwen3-vl`'s backlog becomes a student pass of
-   hours, and whether relations are *right* is the owner's ruler (the
-   relations deck, "the big picture" item 4).
+6. Done 2026-10-14, § 14iz: the full-set run **fails the subject half of its
+   bar**. On 905,072 pairs, one epoch, 2.58 h of card:
+   * held loss 0.937 → 0.745;
+   * relation F1 at or above the 50k gate's: counts +0.069
+     [+0.020, +0.114], nouns +0.030, verbs and prepositions flat;
+   * the subject against `qwen3-vl` is -0.037 [-0.077, +0.004], against a
+     ±0.042 bar.
+
+   Every text off the pooled vector sits at 0.734-0.742 (the noun text, both
+   students) against the teacher's 0.777. So the gap is the input, not the
+   data. Rate: 42.0 img/s at 97%, so the scene backlog would take 3.5 h
+   against 46 h.
+7. **Left: the trade is the owner's call, and the whole-caption cards are
+   its ruler.** Writing the scene backlog with the student costs ~0.037 of
+   the subject for 42 h of card, and adds counts and relations.
+   * **Ruler** (~100 owner cards, minutes): the student's paragraph against
+     stored `qwen3-vl` on `/ab?deck=caption` (`probes/merge_ablate.py deck`
+     with the student's texts as an arm). Booking the swap needs the
+     student's share of the decided at least 0.4 at its lower bound.
+   * **Closing the gap needs a different input,** not more pairs: the image
+     tower's patch tokens in place of the pooled vector. That is a new
+     probe with a re-encode of every row (~3.8 h of card per pass,
+     § 14v), not a decoder change.
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
@@ -149,7 +165,7 @@ Options, and what was done with each:
 | B | Text LLM picks the subject from the top 12 | **ruled out**: 0.460, 0.09 under A |
 | C | Work `attrs` for the rows that read prose | counted (~0.90M of 3.15M); the order itself is entry 132, which now has a second key |
 | D | qwen3-vl alone in place of the merge, for prose rows | open: equivalent on the subject within ±0.046; the rest is the owner's A/B deck. § 14bv's -0.123 for one call was a lexical score and wants a re-read under the judge |
-| E | Prefix captioner on the vector | **50k gate passed, § 14ix** (qwen3-vl teacher): relations beyond the text arm, subject level with the noun text; the full-set run is open |
+| E | Prefix captioner on the vector | **50k gate passed, § 14ix**; **full set fails the subject TOST, § 14iz**: -0.037 [-0.077, +0.004] against qwen3-vl, level with the noun text, counts +0.069 over 50k, 13x the teacher's rate; the swap is the owner's call on the whole-caption cards |
 
 Path from here, best first:
 
