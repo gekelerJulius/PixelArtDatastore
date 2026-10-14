@@ -938,6 +938,9 @@ AB_DECKS = {
     # todo/139 step 7: the prefix student's paragraph against its teacher's
     "student": ("student_ab", "student_ab/deck.json",  # probes/prefix_caption.py deck
                 "A and B are two ways of writing the caption"),
+    # todo/139: Qwen3-VL-4B, 1.49x the 8B with the subject level (probes/cheap_teacher.py)
+    "teacher4b": ("teacher4b_ab", "teacher4b_ab/deck.json",  # probes/cheap_teacher.py deck
+                  "A and B are two ways of writing the caption"),
 }
 
 

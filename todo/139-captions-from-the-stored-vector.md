@@ -133,6 +133,16 @@ second deck. Open, in order:
      tower's patch tokens in place of the pooled vector. That is a new
      probe with a re-encode of every row (~3.8 h of card per pass,
      § 14v), not a decoder change.
+8. **A cheaper teacher that reads the pixels (2026-10-15, § 14ja).**
+   Qwen3-VL-4B Q8 is level with the 8B on the subject, +0.004 [-0.031,
+   +0.040] on the ±0.042 bar, at 1.49x the rate, so the scene backlog would
+   take ~31 h against 46 h. The 2B (2.0x, -0.070) fails, and the 8B at
+   Q4_K_M is no faster (0.97x).
+   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, behind the
+   student's deck; `probes/cheap_teacher.py picks`, the same 0.4 bar). If
+   it passes, adoption still needs a vision soak and a decision about the
+   llama-swap entry `attrs` and `artist-focus` share (141, 144). When the
+   deck is dealt out, set its priority to 0.
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the

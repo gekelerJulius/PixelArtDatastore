@@ -94,6 +94,10 @@ QUEUE = (
     # scene backlog's paragraphs (3.5 h of card against 46 h) is these cards'
     # call, since its subject TOST failed (§ 14iz) (owner, 2026-10-14)
     (210, "ab:student", None, None, "todo/139: the vector's captioner against qwen3-vl, whole caption"),
+    # work waiting: todo/139 - the 4B captioner is level on the subject at
+    # 1.49x the 8B (probes/cheap_teacher.py); the whole caption is these
+    # cards' call, behind the student's deck (owner, 2026-10-15)
+    (205, "ab:teacher4b", None, None, "todo/139: qwen3-vl 4B against the 8B, whole caption"),
     (200, "readgate", None, None, "the reject gate's cards, scored 1-5: what it retired, and what a lower cut would"),
     # Every label task the owner has is in this deck, whatever other page
     # also serves it: /label is the one place they go (owner, 2026-10-10).
