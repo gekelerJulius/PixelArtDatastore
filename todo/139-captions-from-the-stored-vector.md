@@ -31,10 +31,11 @@
 * **Code ready** — partial: `probes/vector_text.py` (noun text, neighbour
   caption), `probes/subject_head.py` (the subject head, its label gate and
   the subject-plus-nouns text), `bench.judged` and the 1,000 `gt-corpus` subjects (the ruler), `probes/strata_caption.py`, the heads in
-  `scratchpad/content_distill.npz`. No decoder, no view; the subject head is a probe, not a stage.
+  `scratchpad/content_distill.npz`. `probes/prefix_caption.py` (the prefix captioner and its text-only control, § 14ix). No view; the subject head and the decoder are probes, not stages.
   The scene rows' prose is a running stage (`caption-qwen3-vl`).
-* **Time** — the noun text as a stored caption ~3h; the owner's caption
-  cards are in `/label` (300 rows, minutes); option 2's gate ~half a day of work and ~1h of card.
+* **Time** — the owner's caption cards are in `/label` (300 rows,
+  minutes); option 2's full-set run ~2h of work and ~3-6h of card (its 50k
+  gate took 1h40, § 14ix).
 
 Entry 137 is this entry's first rung (what the loader reads today); 134 is
 its prefix half. Both stay where they are.
@@ -84,6 +85,28 @@ second deck. Open, in order:
    nobody: **option 2's 50k-pair gate, ~half a day of work and ~1h of card**
    (`probes/relation_words.py`). Count words (0.91-0.92 from the vector
    alone) are a tag head for the cost of a fit.
+5. Done 2026-10-14, § 14ix: option 2's 50k gate passes for the `qwen3-vl`
+   teacher (`probes/prefix_caption.py`, 1h40 of card). Qwen3-0.6B + LoRA on
+   8 soft tokens of the vector beside the noun text writes relation words
+   the same decoder without the vector cannot: verbs +0.056 [+0.044, +0.068]
+   micro-F1 against the teacher's caption, prepositions +0.046, counts
+   +0.278, all over the neighbour copy. On the subject it is level with the
+   noun text (-0.007 [-0.051, +0.033]), +0.046 [+0.007, +0.084] over its
+   text arm and -0.042 [-0.081, +0.000] behind qwen3-vl, at 39 img/s with
+   the card at 97% (12x `caption-qwen3-vl`; today's 535k scene backlog in
+   3.8 h). `merged` is the worse teacher: its student loses the subject to
+   the noun text by 0.071. A caption names nouns far under the head (chip
+   deck 0.546 against 0.825), so it goes beside the noun text, not in place
+   of it. **The ruler shrank**: `reject_gate:v5` retired 452 of the 1,000
+   `gt-corpus` rows on 2026-10-13, so `--set corpus` is 546-547 rows and
+   about ±0.042.
+6. **Left, needs nobody: the full-set run.** The same probe on all 902,291
+   live `qwen3-vl` captions (~3 h of card an epoch). Yardstick: a TOST
+   against `qwen3-vl` on the subject within ±0.042 on `--set corpus`, and
+   relation F1 against the teacher on held-out rows at or above this gate's.
+   If it holds, `caption-qwen3-vl`'s backlog becomes a student pass of
+   hours, and whether relations are *right* is the owner's ruler (the
+   relations deck, "the big picture" item 4).
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
@@ -118,7 +141,7 @@ Options, and what was done with each:
 | B | Text LLM picks the subject from the top 12 | **ruled out**: 0.460, 0.09 under A |
 | C | Work `attrs` for the rows that read prose | counted (~0.90M of 3.15M); the order itself is entry 132, which now has a second key |
 | D | qwen3-vl alone in place of the merge, for prose rows | open: equivalent on the subject within ±0.046; the rest is the owner's A/B deck. § 14bv's -0.123 for one call was a lexical score and wants a re-read under the judge |
-| E | Prefix captioner on the vector | waits on a relations ruler |
+| E | Prefix captioner on the vector | **50k gate passed, § 14ix** (qwen3-vl teacher): relations beyond the text arm, subject level with the noun text; the full-set run is open |
 
 Path from here, best first:
 

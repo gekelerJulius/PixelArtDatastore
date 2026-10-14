@@ -1,0 +1,352 @@
+"""todo/139 option 2's gate: a prefix captioner on the stored SigLIP2 vector
+(ClipCap's shape), 50k pairs, an hour of card. A small mapper turns the 1152-d
+vector into K soft tokens of a small LM with a LoRA; the pixel facts and
+`nouns.text` (the subject head's noun + the z-ranked nouns) ride beside it as
+plain text, and the LM writes the teacher's caption.
+
+§ 14iw said the vector holds relation words beyond the caption's nouns, per
+word and by a logistic. This asks the question a decoder has to answer: does
+it get them out in a sentence? So there are two arms on identical rows:
+
+* **prefix** - soft tokens from the vector + the facts and nouns as text.
+* **text** - the facts and nouns only. A fluent LM around the noun list, and
+  the control: whatever prefix does not beat it on is prose, not the vector.
+
+Read on three things, none of which trains on its own rows (the corpus
+subjects, the chip deck's images and every family of either are out of the
+fit; a fifth of the remaining *families* are held out):
+
+* `bench.judged` on `--set corpus` - the subject, against the noun text the
+  store already gives for a matmul (0.696, § 14hu) and against the text arm.
+* relation words on 2,000 held-out rows: micro-F1 of the generated caption's
+  verbs / prepositions / count words against the teacher's own, with nouns as
+  the scale, the nearest train neighbour's caption (the floor the entry
+  names: a decoder can always learn to copy it) and the *next* row's teacher
+  caption (what every caption shares: "against a dark background"). **The
+  label is the captioner's word** - nobody has graded a relation.
+* the chip deck: a (present, absent) pair ordered by "the caption names it".
+
+Both heads in `nouns.text` were fitted on `merged` rows that may sit in the
+held-out fifth, which makes the *text* arm's nouns better there than on a new
+row - it leans against prefix, not for it.
+
+    ./gpu-job.sh prefix-cap env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py all
+    ... prefix_caption.py train merged prefix     # one arm; resumes from last.pt
+    ... prefix_caption.py score                   # the judge wants the card too
+"""
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+OUT = Path("scratchpad/prefix_caption")
+LM = "Qwen/Qwen3-0.6B"
+N, HELD = 50_000, 2_000
+K = 8               # soft tokens; ClipCap's MLP mapper used 10 on a 512-d CLIP
+# 16, not 32: the logits and their gradient are ~14 bytes x 151,669 words a caption
+# token, and 32 captions of ~70 tokens were 9.3 GB of a 12 GB card before the LM's own
+EPOCHS, BATCH, LR = 2, 16, 2e-4
+MAXTOK = 128        # merged's longest caption in 2,000 is 92 words
+# the house clock (CLAUDE.md): a save every 30 min of train time, whatever a step costs
+EVAL_S = 30 * 60
+COS = 0.98          # a neighbour above it is an unproved copy (vector_text.py)
+SMOKE = "--smoke" in sys.argv
+RELATION = {"VERB": "verb", "ADP": "preposition", "NUM": "count", "NOUN": "noun"}
+
+
+def f1(G, T):
+    """Per row (hits, written, wanted) for two lists of sets; micro-F1 of any
+    resample is 2 * hits / (written + wanted) over its rows."""
+    return np.array([(len(g & t), len(g), len(t)) for g, t in zip(G, T)], float)
+
+
+def micro(c):
+    return 2 * c[:, 0].sum() / max(c[:, 1:].sum(), 1)
+
+
+def data(teacher):
+    """The rows both arms train on, cut once and kept: `captions` grows under a
+    running pipeline, so the same md5-ordered LIMIT an hour later is other rows."""
+    f = OUT / f"{teacher}-data.npz"
+    if f.exists():
+        return dict(np.load(f))
+    sys.path.insert(0, str(Path(__file__).parent))
+    import content_chips as cc
+    import relation_words as rw
+
+    from pad import bench, nouns, pg
+    from pad import db as dbmod
+    db = dbmod.connect()
+    ev = list(bench.evalset(db, 1000, source="corpus")[0])
+    chips = sorted({r[0] for r in cc.judged(db)})
+    fams = {g for _, g in db.execute(
+        f"SELECT f.image_id, f.id FROM ({pg._FAMILY}) f WHERE f.image_id = ANY(?)", (ev + chips,))}
+    # 0.8 of 75k is 60k train rows before the eval families leave
+    rows, X, held = rw.load(teacher, 75_000)
+    keep = np.array([r[0] not in set(ev + chips) and r[2] not in fams for r in rows])
+    split = {"train": np.flatnonzero(keep & ~held)[:N], "held": np.flatnonzero(keep & held)[:HELD]}
+    D = {}
+    for s, j in split.items():
+        D[f"ids_{s}"], D[f"X_{s}"] = np.array([rows[i][0] for i in j]), X[j]
+        D[f"text_{s}"] = np.array([" ".join(rows[i][1].split()) for i in j])
+        D[f"fam_{s}"] = np.array([rows[i][2] if rows[i][2] is not None else -rows[i][0] for i in j])
+    for s, ids in (("corpus", ev), ("chips", chips)):
+        Xs, ok = rw.load_vectors(db, ids)
+        D[f"ids_{s}"], D[f"X_{s}"] = np.array(ids)[ok], Xs[ok]
+    for s in ("train", "held", "corpus", "chips"):
+        ids = D[f"ids_{s}"].tolist()
+        # native_*: the grid the picture was drawn on, where `clean` found one
+        fact = {r[0]: f"{r[1]}x{r[2]} px" + (f", {r[3]} colours" if r[3] else "")
+                + (f", {r[4]} frames" if (r[4] or 1) > 1 else "") for r in db.execute(
+            "SELECT id, COALESCE(native_w, width), COALESCE(native_h, height), n_colors, n_frames"
+            " FROM images WHERE id = ANY(?)", (ids,))}
+        D[f"nouns_{s}"] = np.array(nouns.text(D[f"X_{s}"]))
+        D[f"prompt_{s}"] = np.array([f"{fact[i]}\nnouns: {n}\ncaption:"
+                                     for i, n in zip(ids, D[f"nouns_{s}"])])
+        print(f"  {teacher} {s}: {len(ids):,} rows, e.g. {D[f'prompt_{s}'][0]!r}", flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    np.savez(f, **D)
+    return D
+
+
+def train(teacher, arm):
+    import torch
+    from peft import LoraConfig, get_peft_model, get_peft_model_state_dict, set_peft_model_state_dict
+    from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedule_with_warmup
+
+    from pad import bench, util
+    torch.manual_seed(139)
+    torch.set_float32_matmul_precision("high")
+    D, dev = data(teacher), util.device()
+    out = OUT / f"{teacher}-{arm}"
+    out.mkdir(parents=True, exist_ok=True)
+    tok = AutoTokenizer.from_pretrained(LM)
+    lm = get_peft_model(AutoModelForCausalLM.from_pretrained(LM), LoraConfig(
+        r=16, lora_alpha=32, target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        task_type="CAUSAL_LM")).to(dev)
+    emb = lm.get_input_embeddings()
+    core = lm.get_base_model()
+    d, k = emb.embedding_dim, K if arm == "prefix" else 0
+    mapper = torch.nn.Sequential(torch.nn.Linear(1152, 2048), torch.nn.GELU(),
+                                 torch.nn.Linear(2048, K * d)).to(dev)
+    # stored vectors are unit-norm, ~0.03 a coordinate
+    mu, sd = D["X_train"].mean(0), D["X_train"].std(0) + 1e-6
+    P = {s: tok(D[f"prompt_{s}"].tolist())["input_ids"] for s in ("train", "held", "corpus", "chips")}
+    C = {s: [t[:MAXTOK] + [tok.eos_token_id] for t in
+             tok([" " + t for t in D[f"text_{s}"].tolist()])["input_ids"]] for s in ("train", "held")}
+    cast = torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda")
+
+    def soft(s, idx):
+        x = torch.from_numpy((D[f"X_{s}"][idx] - mu) / sd).to(dev)
+        return mapper(x).view(len(idx), K, d)[:, :k]
+
+    def loss(s, idx):
+        seqs = [P[s][i] + C[s][i] for i in idx]
+        T = max(map(len, seqs))
+        ids = torch.full((len(idx), T), tok.pad_token_id)
+        lab = torch.full((len(idx), k + T), -100)
+        att = torch.zeros((len(idx), k + T), dtype=torch.long)
+        for r, (i, q) in enumerate(zip(idx, seqs)):
+            ids[r, :len(q)] = torch.tensor(q)
+            lab[r, k + len(P[s][i]):k + len(q)] = torch.tensor(C[s][i])
+            att[r, :k + len(q)] = 1
+        lab = lab.to(dev)[:, 1:]
+        with cast:
+            e = torch.cat([soft(s, idx), emb(ids.to(dev))], 1)
+            h = core.model(inputs_embeds=e, attention_mask=att.to(dev)).last_hidden_state[:, :-1]
+            # the head on caption positions only: `labels=` builds fp32 logits for
+            # prompt position too, 3.3 GB at batch 32
+            return torch.nn.functional.cross_entropy(core.lm_head(h[lab >= 0]).float(), lab[lab >= 0])
+
+    def held_loss(n=512):
+        lm.eval()
+        with torch.no_grad():
+            v = float(np.mean([loss("held", np.arange(a, a + 64)).item() for a in range(0, n, 64)]))
+        lm.train()
+        return v
+
+    n = 256 if SMOKE else len(P["train"])
+    per = n // BATCH
+    steps = EPOCHS * per
+    opt = torch.optim.AdamW([p for m in (lm, mapper) for p in m.parameters() if p.requires_grad],
+                            lr=LR, weight_decay=0.01)
+    sched = get_cosine_schedule_with_warmup(opt, min(100, steps // 10), steps)
+    step, best = 0, float("inf")
+    if (out / "last.pt").exists():
+        ck = torch.load(out / "last.pt", map_location=dev)
+        mapper.load_state_dict(ck["mapper"])
+        set_peft_model_state_dict(lm, ck["lora"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        step, best = ck["step"], ck["best"]
+        print(f"{teacher}-{arm}: resumed at step {step}/{steps}", flush=True)
+
+    def save():
+        nonlocal best
+        v = held_loss()
+        new, best = v < best, min(v, best)
+        ck = {"mapper": mapper.state_dict(), "lora": get_peft_model_state_dict(lm),
+              "opt": opt.state_dict(), "sched": sched.state_dict(), "step": step, "best": best}
+        torch.save(ck, out / "last.pt")
+        if new:
+            torch.save(ck, out / "best.pt")
+        print(f"  step {step}/{steps}: held loss {v:.4f}{' (best)' if new else ''}", flush=True)
+        return v
+
+    lm.train()
+    t0 = t_eval = time.time()
+    tot, start, v = 0.0, step, None
+    with bench.card() as smi:
+        while step < steps:
+            e, b = divmod(step, per)
+            if not b or step == start:
+                perm = np.random.default_rng(139 + e).permutation(n)
+            out_ = loss("train", perm[b * BATCH:(b + 1) * BATCH])
+            out_.backward()
+            torch.nn.utils.clip_grad_norm_(opt.param_groups[0]["params"], 1.0)
+            opt.step()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+            tot += out_.item()
+            if step % 100 == 0:
+                print(f"  {teacher}-{arm} step {step}/{steps}: loss {tot / 100:.4f},"
+                      f" {(time.time() - t0) / (step - start):.3f} s/step", flush=True)
+                tot = 0.0
+            if time.time() - t_eval >= EVAL_S or step == steps:
+                v = save()
+                t_eval = time.time()
+    if step > start:
+        print(f"{teacher}-{arm}: {step - start} steps, " + bench.rate(smi, (step - start) * BATCH), flush=True)
+
+    lm.eval()
+    texts, n_gen = {}, 0
+    with bench.card() as smi, torch.no_grad(), cast:
+        pad = emb(torch.tensor([tok.pad_token_id], device=dev))
+        for s in ("corpus", "held", "chips"):
+            ids, got = D[f"ids_{s}"][:64 if SMOKE else None], []
+            for a in range(0, len(ids), 96):
+                idx = np.arange(a, min(a + 96, len(ids)))
+                T, pre = max(len(P[s][i]) for i in idx), soft(s, idx)
+                # left-padded so the prefix sits against the prompt, as it trained
+                e = torch.stack([torch.cat([pad.expand(T - len(P[s][i]), -1).to(pre.dtype), pre[r],
+                                            emb(torch.tensor(P[s][i], device=dev)).to(pre.dtype)])
+                                 for r, i in enumerate(idx)])
+                att = torch.tensor([[0] * (T - len(P[s][i])) + [1] * (k + len(P[s][i])) for i in idx],
+                                   device=dev)
+                o = lm.generate(inputs_embeds=e, attention_mask=att, max_new_tokens=MAXTOK,
+                                do_sample=False, eos_token_id=tok.eos_token_id,
+                                pad_token_id=tok.pad_token_id)
+                got += [" ".join(t.split()) for t in tok.batch_decode(o, skip_special_tokens=True)]
+                print(f"  {teacher}-{arm} wrote {s} {len(got)}/{len(ids)}", flush=True)
+            texts[s] = dict(zip(map(str, ids.tolist()), got))
+            n_gen += len(got)
+    line = bench.rate(smi, n_gen, corpus=5_764_023)
+    print(f"{teacher}-{arm} generation: {line}", flush=True)
+    for i, t in list(texts["corpus"].items())[:5]:
+        print(f"    {i}: {t}", flush=True)
+    (out / "texts.json").write_text(json.dumps(
+        {**texts, "held_loss": v if v is not None else best, "rate": line}))
+
+
+def relations(name, runs):
+    """Micro-F1 of written relation words against the teacher's, held-out rows."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    import relation_words as rw
+    D = data(name)
+    ids, T = [str(i) for i in D["ids_held"].tolist()], D["text_held"].tolist()
+    # the floor the entry names: the nearest train row of another family
+    S = D["X_held"] @ D["X_train"].T
+    S[D["fam_held"][:, None] == D["fam_train"][None]] = -1
+    S[S >= COS] = -1
+    arms = {"knn": D["text_train"][S.argmax(1)].tolist(), "nouns": D["nouns_held"].tolist()}
+    arms.update({a: [runs[f"{name}-{a}"]["held"].get(i, "") for i in ids]
+                 for a in ("text", "prefix") if f"{name}-{a}" in runs})
+    sets = {a: rw.parse(t) for a, t in {"teacher": T, **arms}.items()}
+    # the probe's own seed: these intervals are cited
+    rng = np.random.default_rng(139)
+    J = rng.integers(0, len(T), (1000, len(T)))
+    print(f"\n{name}: micro-F1 of written words against the teacher's caption, {len(T):,} held-out rows"
+          f" (a teacher caption has {np.mean([len(s) for s in T and sets['teacher']]):.1f})")
+    print("class        " + "".join(f"{a:>9}" for a in arms) + "   next row   prefix - text [95%]")
+    for c, label in RELATION.items():
+        cut = {a: [{w for w in s if w[0] == c} for s in v] for a, v in sets.items()}
+        cnt = {a: f1(cut[a], cut["teacher"]) for a in arms}
+        line = f"{label:12} " + "".join(f"{micro(cnt[a]):9.3f}" for a in arms)
+        if "prefix" in arms:
+            nxt = cut["teacher"][1:] + cut["teacher"][:1]
+            bs = np.array([micro(cnt["prefix"][j]) - micro(cnt["text"][j]) for j in J])
+            lo, hi = np.percentile(bs, [2.5, 97.5])
+            line += (f"   {micro(f1(cut['prefix'], nxt)):8.3f}   "
+                     f"{micro(cnt['prefix']) - micro(cnt['text']):+.3f} [{lo:+.3f}, {hi:+.3f}]")
+        print(line, flush=True)
+
+
+def score():
+    sys.path.insert(0, str(Path(__file__).parent))
+    import content_chips as cc
+
+    from pad import bench
+    from pad import db as dbmod
+    db = dbmod.connect()
+    runs = {p.parent.name: json.loads(p.read_text()) for p in sorted(OUT.glob("*/texts.json"))}
+    for name, r in runs.items():
+        print(f"{name}: held loss {r['held_loss']:.4f}; {r['rate']}")
+    teachers = sorted({n.rsplit("-", 1)[0] for n in runs})
+    for t in teachers:
+        relations(t, runs)
+
+    rows = cc.judged(db)
+    top, wide = cc.load_vocab(), cc.load_vocab(wide=True)
+    known = {k: set(wide[:k]) for k in (len(top), len(wide))}
+    rows = [r for r in rows if r[1] in known[r[3].get("vocab", len(top))]]
+    cards = {i: c for i, _, _, c in rows}
+    scorers = {"merged (stored)": lambda n, c: float(n in c["cap"].get("merged", ()))}
+    for name, r in runs.items():
+        for i, s in zip(r["chips"], cc.nouns(list(r["chips"].values()))):
+            if int(i) in cards:
+                cards[int(i)].setdefault("gen", {})[name] = s
+        scorers[name] = lambda n, c, name=name: float(n in c.get("gen", {}).get(name, ()))
+    print(f"\nchip deck, {len(rows)} chips on {len(cards)} images: same-noun (present, absent)"
+          " pairs ordered right by 'the caption names it'")
+    for name, sc in scorers.items():
+        v, k, lo, hi, _ = cc.pairs(rows, sc)
+        print(f"  {name:18} {v:.3f} [{lo:.3f}, {hi:.3f}] over {k:,} pairs", flush=True)
+
+    ids, _, truth, _, _ = bench.evalset(db, 1000, source="corpus")
+    cands = {name: [r["corpus"].get(str(i), "") for i in ids] for name, r in runs.items()}
+    D = data(teachers[0])
+    noun = dict(zip(D["ids_corpus"].tolist(), D["nouns_corpus"].tolist()))
+    cands["nouns"] = [noun.get(i, "") for i in ids]
+    for m in ("merged", "qwen3-vl"):
+        got = dict(db.execute("SELECT image_id, text FROM captions WHERE model = ?"
+                              " AND image_id = ANY(?)", (m, list(ids))))
+        cands[m] = [got.get(i, "") for i in ids]
+    with bench.card() as smi:
+        # every table after the first is its answers again, from the cache; against
+        # qwen3-vl is the student against its own teacher
+        for ref in ["nouns", "qwen3-vl"] + [f"{t}-text" for t in teachers]:
+            print(f"\njudged subject on --set corpus, against {ref}\n{bench.JUDGED_HEAD}")
+            for r in bench.judged(cands, truth, ref=ref, seed=139):
+                print(bench.judged_line(r), flush=True)
+    print(bench.judge_rate(smi))
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "data":
+        for t in ("merged", "qwen3-vl"):
+            data(t)
+    elif cmd == "train":
+        train(sys.argv[2], sys.argv[3])
+    elif cmd == "score":
+        score()
+    elif cmd == "all":
+        # one process an arm: the LM's memory goes back before the judge loads
+        import subprocess
+        for t in ("merged", "qwen3-vl"):
+            for a in ("prefix", "text"):
+                subprocess.run([sys.executable, __file__, "train", t, a] + sys.argv[2:], check=True)
+        score()
