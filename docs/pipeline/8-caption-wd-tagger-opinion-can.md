@@ -19,3 +19,8 @@ pass — on the calling thread it doubled the stage. Folding its two resamples
 into one is another 3.4x and is deliberately *not* done: it changes the tags
 (mean Jaccard 0.84 over 64 images) and there is no labelled set here to say
 which set is better. The cost is already hidden behind the card.
+
+**What reads it** (§ 14iy): `content_tags` through `ingest.sync_tags`, and the
+pending clauses of `artist-focus` and `attrs`. The noun head on the stored
+vector beats it on the owner's chips (0.825 against 0.726, § 14gv) for no
+card, so replacing the tag arm is todo/143.

@@ -47,3 +47,10 @@ copied onto the member: an `image_facts` row with source `attrs` keeps meaning
 "what `attrs` computed for this image", so a re-run stays targetable and a family that later splits does not
 leave a wrong answer behind. See `variants.not_inherited()` for the pending
 clause and stage 2b for where the families come from.
+
+**What it buys now (§ 14iy, 2026-10-14).** With the facets paused, the call
+writes only `merged`, and the conditioning text (`nouns.captions`) reads
+`merged` only on a row with no vector. On the subject the noun text beats it
+by +0.087 (§ 14hu). On the owner's whole-caption cards for scene rows,
+qwen3-vl alone is preferred over the merge given it, 20 of 28. Retiring the
+stage is todo/141.

@@ -15,3 +15,7 @@ from the ollama and HF-chat backends. The knob that exists here is which token,
 and on the 150 hardest images `<CAPTION>` beat `<MORE_DETAILED_CAPTION>` at
 half the cost (74ms against 145ms). Measured on failures only, so it is
 TODO.md entry 2 and not yet a change.
+
+**Its one real reader is `attrs`' prompt** (§ 14iy): `align`, a `verify`
+feature and the label cards' proposals are the rest. Retiring the stage
+follows `attrs` (todo/142).

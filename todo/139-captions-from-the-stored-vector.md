@@ -70,6 +70,14 @@ second deck. Open, in order:
    picks` reads it. If `attrs` stays on scene rows, its order becomes scene
    rows as a bucket, then `reject_p`: 0.9 days against 5.2 to 90% of the
    pending train-tier scene rows (§ 14ip, done/132), one index with it.
+   **Read 2026-10-14 (§ 14iy), 84 cards:**
+   * qwen3-vl alone against the merge given it plus the artist's words:
+     20 of 28 decided, 0.71 [0.51, 0.87];
+   * qwen3-vl against today's merge: 40 of 72, 0.56 [0.43, 0.67].
+
+   So a merge on a scene row after qwen3-vl is not wanted. Nothing reads
+   `merged` on a sprite row either, so the cut is entry 141 (the whole
+   stage). The owner calls it.
 2. Done 2026-10-14, § 14iu (done/137): the noun text is
    `nouns.captions(db, ids)`, computed from the stored vector at read time
    (1,573 rows/s) with both heads frozen in `STORE/nouns/v1.npz`. Not a
