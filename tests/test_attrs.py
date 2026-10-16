@@ -20,7 +20,7 @@ def store(meta):
     db = scratch()
     # signed, because `attrs` will not spend 8.4s on a row nobody has
     # checked for a family yet (variants.not_inherited)
-    # has_meta and cap_wd_at are what `artist-focus` pends on (pg.PENDING)
+    # has_meta is what `artist-focus` pends on (pg.PENDING); cap_wd_at was, until todo/143
     add(db, "/a.png", id=1, width=16, height=16, n_colors=4, bytes=10,
         shape_sha="sig", palette="[]", meta=json.dumps(meta),
         has_meta=True, cap_wd_at=NOW)

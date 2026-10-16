@@ -66,12 +66,13 @@ In `pad/pipeline.py:STAGES` order, which is the order they are tried in:
 | 6 | `medium` | vec | embedded, `medium_at IS NULL` | `medium.run` (writes `image_stats.notpix` and `pix_conf` too) |
 | 6b | `reject` | vec | embedded, measured, `reject_at IS NULL` | `reject.run` (P(bad); retires over the cut) |
 | 6s | `scene` | vec | embedded, `scene_p IS NULL` | `bg.scene_run` (P(scene) on the frozen head, § 14hw) |
+| 6n | `noun-tags` | vec | embedded, `nountag_at IS NULL` | `nouns.tag_run` (`content_tags`' tag arm off the stored vector, source `nouns:v1`, § 14jd) |
 | 6c | `caption-qwen3-vl` | GPU | cleaned, `cap_qwen_at IS NULL`, `scene_p >= 0.5`, **passes `GATE`**; scene rows only, likeliest first (docs/measured/captioners.md § 14hv); Qwen3-VL-4B since 2026-10-16 18:10 UTC (§ 14ja) | `caption.run` |
 | 7 | ~~`caption-florence2`~~ | - | retired 2026-10-16 (todo/done/142); `pad caption florence2 --limit n` | `caption.run` |
-| 8 | `caption-wd-tagger` | GPU | cleaned, `cap_wd_at IS NULL`, **passes `GATE`** | `caption.run` |
+| 8 | ~~`caption-wd-tagger`~~ | - | retired 2026-10-17 for `noun-tags` (todo/done/143, docs/measured/captioners.md § 14jd); `pad caption wd-tagger --limit n` | `caption.run` |
 | 9 | `align` | GPU | embedded, `aligned_at IS NULL` (cleared by every writer of a source) | `align.run` |
 | 10 | ~~`embed-text`~~ | - | retired 2026-10-05; `pad embed text` on demand | `embed.run_texts` |
-| 11 | `artist-focus` | GPU | `has_meta`, tagged, `focus_at IS NULL`, **passes `GATE`**, no `merged` caption; on the 4B since 2026-10-16 | `attrs.focus` |
+| 11 | `artist-focus` | GPU | `has_meta`, `focus_at IS NULL`, **passes `GATE`** (it waited on the tagger until 2026-10-17, revision 0021); on the 4B since 2026-10-16 | `attrs.focus` |
 | 12 | ~~`neighbours`~~ | - | retired 2026-10-16 with `attrs`, its one reader (todo/done/141) | `neighbors.run` |
 | 13 | ~~`attrs`~~ | - | retired 2026-10-16 (todo/done/141): its `merged` caption had no reader on a row with a vector; `pad attrs --limit n` | `attrs.run` |
 

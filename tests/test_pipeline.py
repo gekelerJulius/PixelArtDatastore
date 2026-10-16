@@ -298,16 +298,15 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     vec_table(d, "emb_image", 4)
     sql = dict((name, s) for name, _, s, _ in pipeline.STAGES)
     assert pipeline.SPLIT_READY in sql["split"]
-    assert pipeline.FOCUS_READY in sql["artist-focus"]
     # and the runners' own queries accept them. `artist_text` is on image_side
     # now, which is what the runner joins.
     for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
-                         (pipeline.FOCUS_READY, "NOT EXISTS (SELECT 1 FROM"
+                         (pipeline.GATE, "NOT EXISTS (SELECT 1 FROM"
                           " image_side s WHERE s.image_id = i.id"
                           " AND s.artist_text IS NOT NULL)")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
-    # the gate is in both the captioners' pending sets and the rows they run on
-    for name in ("caption-wd-tagger",):
+    # the gate is in the gated LLM stages' pending sets and the rows they run on
+    for name in ("artist-focus", "caption-qwen3-vl"):
         assert pipeline.GATE in sql[name], name
     d.execute(f"SELECT id FROM images i WHERE ({pipeline.CLEANED} AND {pipeline.GATE})"
               f" ORDER BY {pipeline.BY_PIXEL.format('i.id')}").fetchall()

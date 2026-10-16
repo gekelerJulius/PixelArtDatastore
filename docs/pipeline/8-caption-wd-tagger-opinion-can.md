@@ -1,5 +1,6 @@
 # 8. `caption-wd-tagger` — the opinion that can say nothing
 
+> **Retired as a stage 2026-10-17** (todo/done/143, docs/measured/captioners.md § 14jd). It held 3.39M rows, ~16 h of card. Its reader was `content_tags`, and the stored noun head's sigmoid at 0.35 beats it there on the owner's chips: precision +0.124 [+0.106, +0.143] and recall +0.092 [+0.068, +0.114] at the same tag count. `noun-tags` (6n) writes that arm off the stored vector now. The stored lists stay; `pad caption wd-tagger --limit n` writes a sample. What follows is the stage as it ran.
 
 A 315M illustration tagger, not a describer: a comma list of what it
 recognises and silence otherwise, which is the opposite failure mode to a

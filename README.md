@@ -24,8 +24,8 @@ sequence of stages, cheapest first:
 ```
 scrape → ingest → clean → sign → measure → embed-image
        → split → arrival → medium → reject                   (the gate)
-       → caption-qwen3-vl (scene rows) → caption-florence2 → caption-wd-tagger → align
-       → artist-focus → neighbours → attrs
+       → scene → noun-tags → caption-qwen3-vl (scene rows) → align
+       → artist-focus
 ```
 
 `ingest` filters the junk, `clean` repairs JPEG damage and restores the native
@@ -34,11 +34,11 @@ grid, `sign` hashes each image twice so a recolour is provably the same drawing,
 the gate, all CPU over the stored vector: `arrival` retires proved copies and
 marks near ones, `medium` says whether it is pixel art at all, and `reject`
 retires what a person would throw away. Only what passes is
-captioned: the two `caption` stages run a captioner and a tagger, `align` scores every caption against the
-image itself, `artist-focus` keeps the part of the artist's post that is about
-the picture, `neighbours` asks the nearest images' artists when nothing is
-grounded, and `attrs` reconciles the lot into one description — once per
-recolour family. Every stage, what makes it pending and why it sits where it
+captioned: `scene` and `noun-tags` read P(scene) and the content tags off the
+stored vector, `caption-qwen3-vl` writes a caption for scene rows, `align`
+scores every caption against the image itself, and `artist-focus` keeps the
+part of the artist's post that is about the picture. `attrs`, `neighbours`,
+florence2 and the wd tagger are retired (todo/done/141-143). Every stage, what makes it pending and why it sits where it
 does: [docs/pipeline.md](docs/pipeline.md).
 
 Four ideas carry most of the design:

@@ -31,15 +31,16 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-10-13)
+## Where this stands (2026-10-17)
 
 * **Most of the GPU lane's backlog writes text nothing reads** (§ 14iy,
   2026-10-14). `attrs` is 1.89M rows and 10-21 days, and its `merged` is
   read only on a row with no vector. florence2 (65 h) feeds `attrs`. The
   tagger (14.5 h) feeds `content_tags`, which the noun head does better.
   141, 142 and 144 are done (2026-10-16): `attrs`, `neighbours` and
-  florence2 are retired and `qwen3-vl` is Qwen3-VL-4B (§ 14ja). 143 is the
-  rest.
+  florence2 are retired and `qwen3-vl` is Qwen3-VL-4B (§ 14ja). 143 closed
+  the rest on 2026-10-17: the tagger is retired, and `noun-tags` writes
+  `content_tags` off the stored vector (§ 14jd).
 * **The gate had a hole the size of half the corpus** (§ 14hf). 3,783,316
   live rows - the largest tier - passed as `unscored`, because `_iso` dropped
   every arrival newer than its cached matrix. They are 84% of `attrs`'
@@ -121,7 +122,6 @@ booked pass):
 
 # Runs without the card
 
-* [143. `content_tags` from the noun head instead of `caption-wd-tagger`](todo/143-content-tags-from-the-noun-head.md) — 3.00M pending, 14.5 h, and the tagger gates `artist-focus`; the head is 0.825 on the chips against wd's 0.726 (§ 14gv); ~2 h, cut picked on the deck
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
 * [109. Who made this image: author claims, merges, and an author space](todo/109-who-made-this-image.md) — `image_author` resolves a person or game on 97.4% of live rows, 76,940 reposts flagged (§ 14fz); author head +0.024 / +0.057 mAP@10 (§ 14ga); title names fail the bar at 0.79 (§ 14gb), signatures at 4% (§ 14gc) and no cut makes a same-hand cluster (§ 14gd), so none of the three passes is booked; one handle on two sites in one copy or recolour family merges without a card, 424 edges (§ 14ge); left: the owner's 500 "same hand?" cards and the call on the title flag
@@ -141,14 +141,12 @@ booked pass):
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
 * [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — the rate is measured: **150 frames/s** one frame at a time, so the corpus's 18.96M frames in 910,096 live animated rows is **2.9 h on the 12 E-cores**; 99.8% of frames carry a duration, and 67% are already a montage with a recorded grid (§ 14hn). Left: the sequence table, the row detector, and the owner's 100-card check (bar 0.80)
 * [117. A lossy or resampled copy is saved as a frame (low priority)](todo/117-a-lossy-copy-is-saved-as.md) — a JPEG side on 0.43% of live suspect edges and a same-aspect resample on 2.2%; a tolerant test is easy, the labels are not (a third tap state on group cards). ~2h + 200 cards
-* [135. `dupe_edges.relation` holds a float inside a category (low priority)](todo/135-a-float-inside-dupe-edges-relation.md) — hundreds of `moved 0.0xx` strings on ~150k edges; one revision to `moved` plus a numeric column; ~1.5h, waits for the next `dupe_edges` migration
 
 # Needs the GPU
 
-* [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — the 2B is 2.0x and -0.070 on the subject (§ 14ja); a LoRA on k-centre-drawn teacher captions; ~1 day + 4-6 h of card; read the backlog's eta first
+* [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — not booked on its own eta gate (2026-10-17): the 4B clears the 351k backlog in ~26 h, before the student would exist, and has 2x the heaviest day of scene arrivals; re-open if the pending set holds above ~450k for a week
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey), and the stacking weight stays 1/2 (§ 14ho: no w in [0.3, 0.7] beats it, authors +.0370 replicated); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
-* [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
 
 ---
 
@@ -288,3 +286,6 @@ booked pass):
 | 145 | A captioner on SigLIP2's patch tokens | § 14jc — killed: the 9x9 patch grid is -0.016 [-0.049, +0.018] against the pooled student on the subject and -0.057 [-0.097, -0.016] against the 4B on a ±0.042 bar; held loss 0.926 against 0.937 |
 | 147 | Speculative decoding on `qwen3-vl` | § 14jb — killed: a Qwen3-VL-2B draft is 0.45x (n-max 3) and 0.27x (n-max 8) of the plain 4B's 354.4 img/min, accepting 7.2% / 2.7% of drafted tokens, because the draft never sees the image; `ngram-mod` is 0.99x |
 | 13 | Medium tags: the starved kinds, by the medium deck | § 14iv — closed: six of seven kinds are past 100 answers, and the 157 labels the `:kind:` strata produced buy -0.004 [-0.017, +0.010] balanced accuracy, -0.024 [-0.039, -0.008] against the same kinds' rows from elsewhere; the deck stays at 0. `borderline` kept out of the kind head before v5 (-0.112 [-0.130, -0.094] as a class) |
+| 143 | `content_tags` from the noun head instead of `caption-wd-tagger` | § 14jd — the head's sigmoid at 0.35 against wd at 0.35 on 5,729 owner chips: precision +0.124 [+0.106, +0.143], recall +0.092 [+0.068, +0.114], same tag count; `noun-tags` is a `vec` stage (revision 0021), the tagger left `STAGES` (3.39M rows, ~16 h of card), `artist-focus` stops waiting on `cap_wd_at` |
+| 135 | `dupe_edges.relation` holds a float inside a category | revision 0022 — `moved` plus `dpix`, 132,873 edges over 936 distances with equal counts before and after; `relation` has 6 values |
+| 7 | CapFilt round two: fine-tune the captioner | superseded — Florence-2 is retired (142); a fine-tuned captioner is 146 |

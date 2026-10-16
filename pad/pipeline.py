@@ -263,6 +263,12 @@ def _scene(db, n):
     return _reached(bg.scene_run(db, limit=max(n, 20_000)))
 
 
+def _noun_tags(db, n):
+    # a matmul over stored vectors: one 20k chunk a call, as `scene`
+    from . import nouns
+    return _reached(nouns.tag_run(db, limit=max(n, 20_000)))
+
+
 def _medium(db, n):
     # 8 chunks, for embed-image's reason: 2.25s of SELECT against ~2.8s of
     # scoring at 256 rows, 2.12s at 2048
@@ -363,21 +369,11 @@ def _drain(gen, tolerate=8):
     return done
 
 
-# Same for focus, and here the drift had teeth: `attrs.focus` selects on
-# `artist_text IS NULL` alone, so once the backlog thins it would spend LLM
-# calls distilling rows that have no caption yet - rows `attrs` will not read -
-# while the pending count this stage is scheduled on stayed where it was.
-#
-# "attrs has not answered this row" is the merged caption, not `style`. It was
-# `style IS NULL` until attrs' facet half was paused (attrs.FIELDS_CAPTION):
-# the stage stopped writing that column outside `--facets`, so the gate went
-# from excluding every answered row to excluding **3,245 of 404,763** of them
-# (2026-09-09) and focus was distilling text for rows the merge had already
-# read. Exactly the drift the paragraph above describes, and the same fix the
-# `attrs` pending clause took - both stages now test the column attrs writes.
-FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
-               "             AND c.model = 'merged')"
-               " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
+# `FOCUS_READY` was here: "has a caption and no `merged` yet", so focus
+# distilled only rows `attrs` was about to read. `attrs` is retired (todo/141)
+# and the readers left (`align`'s artist source, finetune's pairs, the detail
+# page) need no caption; with the tagger gone too (todo/143) it would have
+# held every row without a scene caption pending here and unreachable.
 
 
 def _flagged():
@@ -385,7 +381,7 @@ def _flagged():
     return neighbors.FLAGGED.format(gate=align.GATE)
 
 
-EXTRA = {"artist-focus": FOCUS_READY, "neighbours": _flagged()}
+EXTRA = {"neighbours": _flagged()}
 
 
 def _focus(db, n):
@@ -393,7 +389,7 @@ def _focus(db, n):
     _take_card_for_llm()
     # gated in the runner too: by scene, the likeliest scenes are photographs
     # (`-pix_conf` put the gated rows first on its own, and `-scene_p` does not)
-    return _drain(attrs.focus(db, limit=n, where=FOCUS_READY + " AND " + GATE, order=BY_SCENE))
+    return _drain(attrs.focus(db, limit=n, where=GATE, order=BY_SCENE))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -524,6 +520,11 @@ STAGES = [
     # row pending for `caption-qwen3-vl` and orders `attrs` and `artist-focus`.
     # It was a manual pass, and 1.69M gated rows had no score (§ 14hw).
     ("scene", VEC, _pending("scene"), _scene),
+    # `content_tags`' tag arm: the noun head's P(yes) >= 0.35 over the stored
+    # vector, 12.1 tags a row; beats wd-tagger at its cut on both precision
+    # and recall on the owner's chips (§ 14jd). Every live row, not the gate's
+    # half: it costs a vector read.
+    ("noun-tags", VEC, _pending("noun-tags"), _noun_tags),
     # Both captioners take several chunks a call, for embed-image's reason: the
     # tagger's 256-row chunks logged 9.2s apiece on 2026-10-05, 28 rows/s,
     # where its forward pass is 58 img/s (§ 14h) - 4.4s of card behind ~4.8s
@@ -542,13 +543,12 @@ STAGES = [
     # qwen3-vl's and the noun head beats it on the chip deck (§ 14gv, § 14iy).
     # The 694k stored captions stay and `verify`, `align` and the decks still
     # read them; `pad caption florence2 --limit n` writes a sample.
-    # 16ms an image (60/s, compiled). `artist-focus` pends on `cap_wd_at`,
-    # an ordering left from `attrs`, which read both; todo/143 replaces the
-    # tagger with the noun head and drops that clause (a revision: it is the
-    # partial index's predicate).
-    ("caption-wd-tagger", GPU, _pending("caption-wd-tagger"),
-     _caption("wd-tagger", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-wd-tagger") + " AND " + GATE, chunks=8)),
+    # `caption-wd-tagger` was here, retired as a stage (todo/done/143,
+    # 2026-10-17): 3.39M gated rows, ~16 h of card, for `content_tags`' tag
+    # arm, which the noun head writes better off the stored vector on `vec`
+    # (`noun-tags`, § 14jd). Its 3.93M stored lists stay, and `verify`, the
+    # scene head's labels and the tag decks still read them;
+    # `pad caption wd-tagger --limit n` writes a sample.
     # grounding: every source's subject against the image, in the space
     # embed-image already filled. Same cost profile as notpix - one text
     # forward per distinct phrase, then a dot product - and it is what decides

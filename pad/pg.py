@@ -103,6 +103,9 @@ images = sa.Table(
     _ts("cap_florence2_at"),
     _ts("cap_wd_at"),
     _ts("cap_qwen_at"),
+    # `noun-tags`' stamp: the tags are rows of `image_tags`, so no score
+    # column can stand in for it the way `scene_p` does
+    _ts("nountag_at"),
     _ts("aligned_at"),
     _ts("text_at"),
     _ts("focus_at"),
@@ -263,6 +266,11 @@ dupe_edges = sa.Table(
     # veto's pending set, because that set is "cos IS NULL" (revision 0002).
     sa.Column("score", sa.Float),
     sa.Column("cos", sa.Float),
+    # `variants.audit`'s third number, on `relation = 'moved'` only: the share
+    # of pixels that differ between the two files. A third column and not
+    # `score`, for the reason above - it was the string `moved 0.017`, one
+    # relation per thousandth (todo/done/135, revision 0022).
+    sa.Column("dpix", sa.Float),
     _ts("at", nullable=False),
 )
 
@@ -424,12 +432,17 @@ PENDING = {
     # captioners, 0.728 against 0.609 (docs/measured/captioners.md § 14hu,
     # § 14hv). `scene` writes the score it waits for.
     "caption-qwen3-vl":  "clean_path IS NOT NULL AND cap_qwen_at IS NULL AND scene_p >= 0.5",
+    # the noun head's tags (nouns.tag_run), every live row with a vector:
+    # wd-tagger's `content_tags` arm without its card or its gate (todo/143)
+    "noun-tags":         "embedded_at IS NOT NULL AND nountag_at IS NULL",
     "align":             "embedded_at IS NOT NULL AND aligned_at IS NULL",
     # "has a caption, has no text vector", which was a GROUP BY anti-join over
     # `captions` - one of the scan class this redesign is about.
     "embed-text":        "text_at IS NULL AND (cap_florence2_at IS NOT NULL"
                          " OR cap_wd_at IS NOT NULL)",
-    "artist-focus":      "has_meta AND focus_at IS NULL AND cap_wd_at IS NOT NULL",
+    # `cap_wd_at IS NOT NULL` was here, an ordering left from `attrs`; the
+    # tagger left `STAGES` (todo/143), so it would strand every new row
+    "artist-focus":      "has_meta AND focus_at IS NULL",
     "neighbours":        "aligned_at IS NOT NULL AND neigh_at IS NULL",
     "attrs":             "cap_wd_at IS NOT NULL AND attrs_at IS NULL",
 }

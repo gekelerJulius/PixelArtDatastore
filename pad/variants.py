@@ -589,11 +589,15 @@ def audit(db, limit=None, progress=None):
     def one(r):
         kind, dpix, _ = relation(r[2], r[1])
         # the undecided half is recorded as what it is - a pair no test can
-        # name - with the number /pairs orders it by, rather than as a guess
-        return (r[0], r[3]), kind or (f"moved {dpix:.3f}" if dpix is not None else "")
+        # name - with the number /pairs orders it by, rather than as a guess.
+        # The number is its own column: inside the string it was 940 distinct
+        # relations and a parse for "moved less than x" (todo/done/135)
+        if kind:
+            return (r[0], r[3]), kind, None
+        return (r[0], r[3]), ("moved" if dpix is not None else ""), dpix
 
-    for id_, kind in tmap(one, rows, workers=6):
-        buf.append((kind, *id_))
+    for id_, kind, dpix in tmap(one, rows, workers=6):
+        buf.append((kind, dpix, *id_))
         if len(buf) >= CHUNK:
             done += _flush_relations(db, buf)
             buf = []
@@ -610,7 +614,7 @@ def _flush_relations(db, buf):
         # by both ids: an image can hold a `dedupe` and an `apply` edge to two
         # different keepers, and keyed on a_id alone the last one's relation
         # was written over both
-        "UPDATE dupe_edges SET relation=? WHERE a_id=? AND b_id=?"
+        "UPDATE dupe_edges SET relation=?, dpix=? WHERE a_id=? AND b_id=?"
         " AND origin IN ('dedupe', 'apply')", buf))
     return len(buf)
 
@@ -623,7 +627,7 @@ def audit_summary(db):
     """
     rows = [(r[0], r[1]) for r in db.execute(
         "SELECT CASE WHEN relation = '' THEN 'unreadable now'"
-        "            WHEN relation LIKE 'moved%' THEN 'no exact answer'"
+        "            WHEN relation = 'moved' THEN 'no exact answer'"
         "            ELSE relation END k, count(*)"
         " FROM dupe_edges WHERE origin IN ('dedupe', 'apply')"
         " AND relation IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]
