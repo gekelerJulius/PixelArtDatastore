@@ -299,7 +299,7 @@ def _qwen(db, n):
 
 def _align(db, n):
     from . import align
-    # 8 chunks at a time, as _neighbours does: 26% of this stage was its own
+    # 8 chunks at a time: 26% of this stage was its own
     # pending query at the scheduler's chunk of 256 (0.37s against ~1.03s of
     # work), and 4% at 2048. `batch` moves with `limit` because align.run's
     # 2048 default is the 2.6GiB activation cli.add_align warns about, and
@@ -394,30 +394,6 @@ def _focus(db, n):
     # gated in the runner too: by scene, the likeliest scenes are photographs
     # (`-pix_conf` put the gated rows first on its own, and `-scene_p` does not)
     return _drain(attrs.focus(db, limit=n, where=FOCUS_READY + " AND " + GATE, order=BY_SCENE))
-
-
-def _neighbours(db, n):
-    from . import neighbors
-    # 8 chunks' worth at a time. Reading 694k stored vectors out of the store to
-    # build the kNN matrix costs 23s however many images are then compared
-    # against it, so at the scheduler's chunk of 256 that fixed cost is 6% of
-    # the stage and at 2048 it is under 1%.
-    n *= 8
-    # the kNN matmul wants 1.9GB of the card and the LLM behind it wants all of
-    # it, so the matrix is built and dropped inside run() before the first ask -
-    # which loads the same qwen3-vl the LLM stages share. Unflagged, the next
-    # GPU stage did not evict it and `fits` read it as a stranger's 9GB.
-    global _llm_resident
-    try:
-        return _drain(neighbors.run(db, limit=n))
-    finally:
-        _llm_resident = True
-
-
-def _attrs(db, n):
-    from . import attrs
-    _take_card_for_llm()
-    return _drain(attrs.run(db, limit=n, where=GATE, unload_after=False, order=BY_SCENE))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -560,14 +536,16 @@ STAGES = [
     # qwen3-vl 0.693 with them, 0.690 without, § 14hu). Strict priority, so the
     # lane is this stage until it is dealt out (§ 14hv has the days).
     ("caption-qwen3-vl", GPU, _pending("caption-qwen3-vl"), _qwen),
-    ("caption-florence2", GPU, _pending("caption-florence2"),
-     _caption("florence2", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-florence2") + " AND " + GATE, chunks=4)),
-    # 16ms an image (60/s, compiled), so by cost this belongs ahead of
-    # florence2's 145ms - it is behind it because of a dependency, not a price.
-    # `attrs` and `artist-focus` pend on "has any caption", and a row holding
-    # nothing but a comma list of tags is not a row either of them should read.
-    # Listing the tagger second means no row ever reaches that state.
+    # `caption-florence2` was here, and is retired as a stage (todo/done/142,
+    # 2026-10-16): 2.4M rows, 65 h of card, and its one reader that mattered was
+    # `attrs`' prompt, retired with it. Its subject is 0.21-0.23 under
+    # qwen3-vl's and the noun head beats it on the chip deck (§ 14gv, § 14iy).
+    # The 694k stored captions stay and `verify`, `align` and the decks still
+    # read them; `pad caption florence2 --limit n` writes a sample.
+    # 16ms an image (60/s, compiled). `artist-focus` pends on `cap_wd_at`,
+    # an ordering left from `attrs`, which read both; todo/143 replaces the
+    # tagger with the noun head and drops that clause (a revision: it is the
+    # partial index's predicate).
     ("caption-wd-tagger", GPU, _pending("caption-wd-tagger"),
      _caption("wd-tagger", order=BY_PIXEL + ", i.id",
               where=pg.pending("caption-wd-tagger") + " AND " + GATE, chunks=8)),
@@ -582,29 +560,20 @@ STAGES = [
     # `emb_text`, and its 4.06M backlog was ~10h of card ahead of the LLM
     # lanes, most of it captions of rejected rows (§ 14hh, todo/done/121).
     # `pad embed text` fills the table on demand for its manual readers.
-    # ahead of attrs and gated the same way, so it is only ever run on rows
-    # attrs is about to read: it writes the one prompt slot attrs trusts above
-    # every captioner, and a row focus has not reached would put the raw devlog
-    # back into it. Same model on the same llama-swap, so no swap between them.
+    # the artist's own words, distilled: `align`'s `artist` source and the
+    # embedder fine-tune's pairs read it. On the shared qwen3-vl entry, the 4B
+    # since 2026-10-16: on 300 distinct post texts it says NONE where the 8B
+    # did 0.947 [0.915, 0.969] of the time (the 8B re-run 0.993), and its
+    # extracts are paraphrases, word Jaccard 0.61 (probes/focus_4b.py, § 14ja).
     ("artist-focus", GPU, _pending("artist-focus"), _focus),
-    # only the images align says nothing describes - 1.7% of the corpus. It is
-    # ahead of attrs for the same reason artist-focus is: it writes a source
-    # attrs reads, and a row attrs has already merged would need redoing.
-    ("neighbours", GPU, _pending("neighbours"), _neighbours),
-    # ...and only once per variant family. `attrs` is the stage that decides
-    # whether this corpus is describable at all - 0.96s a call, 5.4 days for
-    # the 484,753 rows that pend on it (docs/measured/throughput.md § 14g; it was 8.4s and
-    # 68 days on the 35B) - and 26.6% of the signed corpus is a
-    # recolour of another row, whose facets it would answer identically. The
-    # other members read them through `image_facets`; see variants.SHARED for
-    # what a palette can and cannot change.
-    # pending is the stage's own stamp, `attrs_at`. It was `style IS NULL` until
-    # the facet half of this stage was paused (attrs.FIELDS_CAPTION): the stage
-    # no longer writes `style`, and a pending set keyed on a column the stage
-    # does not write is a stage that never finishes and starves everything
-    # cheaper than it.
-    ("attrs", GPU, _pending("attrs") + " AND " + variants.not_inherited(),
-     _attrs),
+    # `neighbours` and `attrs` were here, and are retired as stages
+    # (todo/done/141, 2026-10-16). `attrs` held 1.89M rows, 10-21 days of card,
+    # writing a `merged` caption with no reader on a row with a vector:
+    # `nouns.captions` reaches it only on a row with none, the noun text beats
+    # it on the subject by +0.087, and on the owner's cards qwen3-vl alone beat
+    # the merge, 0.71 [0.51, 0.87] of the decided (§ 14iy). `neighbours`' one
+    # reader was `attrs`. Every stored `merged` row stays; `pad attrs --limit n`
+    # and `neighbors.run` write a teacher sample.
     # `caption-joycaption` was here, last, and it is retired as a *stage*. At
     # ~5s an image it held 1,036,009 rows it was never going to finish (68
     # days), so it was a sampled pass wearing a stage's clothes - and being the
@@ -662,7 +631,9 @@ def pending(db):
 # the old test was one number for the whole lane, 2.5 GB free or sleep, so a
 # stranger's 4 GB parked `caption-wd-tagger` (2.4 GB) and a stranger's 9 GB
 # let `caption-florence2` (8.4 GB) start and die of CUDA OOM once a minute.
-LLM_MB = 9000         # qwen3-vl at -ngl 99, the three LLM stages' model
+# qwen3-vl at -ngl 99, the two LLM stages' model: the 4B since 2026-10-16,
+# 7,107 MiB peak over its 20,000-row soak (§ 14ja); the 8B was 9000
+LLM_MB = 7200
 VRAM_MB = {"embed-image": 3600, "caption-florence2": 3300, "caption-wd-tagger": 2600,
            "align": 3600, "artist-focus": LLM_MB, "neighbours": LLM_MB, "attrs": LLM_MB,
            "caption-qwen3-vl": LLM_MB}

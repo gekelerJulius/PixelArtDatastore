@@ -5,9 +5,10 @@
   * `ingest.sync_tags` → `image_tags` → `content_tags` (browse `tag=`/`obj=`
     filters, `verify`);
   * the frozen scene head's weak labels (§ 14fg);
-  * the pending clauses of `artist-focus` and `attrs`
+  * the pending clause of `artist-focus` (`attrs` was retired 2026-10-16)
     (`cap_wd_at IS NOT NULL`), so every row waits for the tagger before
-    either runs.
+    it runs. Dropping that clause changes `pg.PENDING` and its partial
+    index, so it is an Alembic revision.
 
   On the owner's chip deck the noun head on the stored vector scores 0.825
   pair AUC against wd's 0.726 (§ 14gv). It is a matmul at 1,573 rows/s on the

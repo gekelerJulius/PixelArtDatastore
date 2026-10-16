@@ -27,3 +27,5 @@
 * **Code ready** — yes, one tuple out of `STAGES` plus the docs.
 * **Time** — ~30 minutes, no card. It saves 65 h. It is behind 141, because
   while `attrs` runs, florence2 is what `attrs` reads on a sprite row.
+
+**Done 2026-10-16** — `caption-florence2` left `pipeline.STAGES` with `attrs`, its one real reader; 2.40M pending rows and ~65 h of card not spent; stored florence2 captions stay (§ 14iy).

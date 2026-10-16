@@ -1,5 +1,7 @@
 # 11. `artist-focus` — what the artist said *about the picture*
 
+> **Since 2026-10-16 it runs on Qwen3-VL-4B**, the shared `qwen3-vl` entry. On 300 distinct post texts the 4B says NONE where the 8B did 0.947 [0.915, 0.969] of the time, against the 8B re-run's own 0.993, and its extracts paraphrase the 8B's (word Jaccard 0.61 against the re-run's 0.93; `probes/focus_4b.py`, docs/measured/captioners.md § 14ja). `attrs`, the reader its "ahead of attrs" ordering below was for, is retired; `align` and the fine-tune's pairs read it.
+
 
 The next stage trusts the artist's words above all four vision models, and on
 the reddit sources those words are mostly not about the picture: a devlog, a

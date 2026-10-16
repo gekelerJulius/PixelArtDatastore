@@ -37,3 +37,5 @@
   The halfway version keeps scene rows only, via `scene_p >= 0.5` in
   `pg.PENDING["attrs"]` plus its partial index (a revision). It saves 1.31M
   rows, ~7-14 days.
+
+**Done 2026-10-16** — retired with the switch to Qwen3-VL-4B: `attrs` and `neighbours` (which fed only it) left `pipeline.STAGES`; `pg.PENDING`, the gate and the partial indexes are untouched, as with `embed-text`, so no revision; stored `merged` captions stay and `nouns.captions` still falls back to them (§ 14iy, § 14ja).

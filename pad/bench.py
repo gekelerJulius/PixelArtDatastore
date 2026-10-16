@@ -442,6 +442,10 @@ JUDGE_SCHEMA = {"type": "object", "required": ["names", "ok"],
 # its own texts: 296 calls/min at 90% of the card is 22 minutes for five
 # methods on the corpus set and nothing on a re-run
 JUDGE_CACHE = "scratchpad/subject-judge.json"
+# The 8B, by name: the pipeline's `qwen3-vl` became the 4B on 2026-10-16
+# (§ 14ja), and every judged number in docs/measured and the cache above were
+# read by the 8B, so a judge that followed the stage would move the ruler
+JUDGE_MODEL = "qwen3-vl-8b"
 
 
 def judge(pairs):
@@ -457,7 +461,7 @@ def judge(pairs):
 
     def one(tl):
         return attrs.ask(JUDGE.format(text=tl[0][:600], label=tl[1].replace(";", " or")),
-                         schema=JUDGE_SCHEMA, max_tokens=60)["ok"]
+                         JUDGE_MODEL, schema=JUDGE_SCHEMA, max_tokens=60)["ok"]
     for k, (tl, ok) in enumerate(zip(todo, util.tmap(one, todo, workers=attrs.PARALLEL)), 1):
         seen[key(*tl)] = bool(ok)
         if k % 500 == 0 or k == len(todo):

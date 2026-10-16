@@ -1,5 +1,7 @@
 # 13. `attrs` — reconcile the ensemble into facets
 
+> **Retired as a stage 2026-10-16** (todo/done/141, docs/measured/captioners.md § 14iy). Its facet fields were already paused, so it wrote only the `merged` caption, and nothing read that on a row with a vector: `nouns.captions` reaches it only on a row with none, the noun text beats it on the subject by +0.087 [+0.050, +0.122], and on the owner's whole-caption cards qwen3-vl alone beat the merge, 20 of 28 decided, 0.71 [0.51, 0.87]. 1.89M pending rows, 10-21 days of card, left the queue. Every stored `merged` row stays; `pad attrs --limit n` writes a teacher sample. What follows is the stage as it ran.
+
 
 One text model reads every caption for an image plus the deterministic features
 (size, colour count, palette, supplied as ground truth it may not contradict)

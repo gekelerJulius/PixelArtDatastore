@@ -1,5 +1,7 @@
 # 12. `neighbours` — what the artists of the *nearest* images called them
 
+> **Retired as a stage 2026-10-16** with `attrs`, its one reader (todo/done/141). `neighbors.run` stays callable. What follows is the stage as it ran.
+
 
 For 11,496 images (1.7%) align scores **every** source below `GATE`: florence2
 invented a subject, the tagger reached for its nearest anime prior, the post

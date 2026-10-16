@@ -154,21 +154,18 @@ second deck. Open, in order:
    1.32x the 8B's 240.4 standalone, which puts the 479,688 pending
    `caption-qwen3-vl` rows at ~25 h against ~33 h. The texts are kept in
    `scratchpad/cheap_teacher/soak-4b.json` (untracked).
-   **Left, the owner's calls:**
-   * **Which entry serves the stage.** (a) `caption-qwen3-vl` asks
-     `qwen3-vl-4b`, and the 8B stays for `attrs` and `artist-focus`. The
-     two do not fit on the card together, so each lane switch is a reload.
-     That is cheap while caption's strict priority keeps it on the card,
-     but not measured. (b) Move the shared `qwen3-vl` entry to the 4B. Then
-     `attrs` and `artist-focus` change model unmeasured, and each needs its
-     own bench. (c) Retire `attrs` (141) and take `artist-focus` off the VLM
-     (144), so only the caption stage is left and (a) costs no reloads.
-     Recommended: (c), else (a).
-   * **The model name the stage writes.** Readers ask for
-     `captions.model = 'qwen3-vl'` (`nouns.captions`, `finetune.CAPTIONERS`,
-     `verify.INSTRUMENTS`, the label proposers). One option is to keep that
-     name and record the 4B in a stamp or a meta field; the other is a new
-     name that each reader must learn.
+   **Decided and done 2026-10-16 (the owner: "retire what we can retire
+   and switch completely to 4B"):** option (b) with (c)'s retirements. The
+   shared `qwen3-vl` llama-swap entry serves the 4B (alias `qwen3-vl-4b`);
+   the 8B stays as `qwen3-vl-8b`, the judge `bench.JUDGE_MODEL` asks so that
+   judged numbers stay on one ruler, and the way back. `attrs`, `neighbours`
+   and florence2 left `STAGES` (141, 142); `artist-focus` stays and runs on
+   the 4B after its text bench (144, § 14ja). The stage keeps writing
+   `model = 'qwen3-vl'`, so no reader changes: a caption written after
+   **2026-10-16 18:10 UTC** is the 4B's, and `captions.created_at`
+   says which. `pipeline.LLM_MB` is 7200, the soak's 7,107 MiB peak.
+   Leftovers: 145 (patch tokens), 146 (distil the 2B), 147 (speculative
+   decoding).
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
@@ -388,3 +385,5 @@ which the vector already has. A teacher is wanted for item 3 of the gap
 cards, Strata's caption against qwen3-vl's on the same image, "which
 describes it better" (`/ab` exists). At 32.7 img/min a 50k teacher set is
 ~25 h of card with the pipeline down, so the cards come first.
+
+**Done 2026-10-16** — the student on the pooled vector is capped at 0.74 on the subject and lost the owner's whole-caption cards, 0.33 [0.22, 0.45] (§ 14iz); Qwen3-VL-4B is level on the subject, not worse on the cards, 0.58 [0.42, 0.73], held a 20,000-row soak with 0 failures and now serves `caption-qwen3-vl` and `artist-focus` (§ 14ja).

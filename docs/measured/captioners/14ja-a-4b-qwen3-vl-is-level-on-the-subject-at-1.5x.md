@@ -1,4 +1,4 @@
-# § 14ja. Qwen3-VL-4B Q8 names the subject as well as the 8B and is not worse on the owner's whole-caption cards (0.58 [0.42, 0.73] of 43), +0.004 [-0.031, +0.040] on a ±0.042 bar, at 1.49x its rate; the 2B is 2.0x and -0.070 [-0.110, -0.031]; the 8B at Q4_K_M is level and no faster (2026-10-15)
+# § 14ja. Qwen3-VL-4B Q8 names the subject as well as the 8B and is not worse on the owner's whole-caption cards (0.58 [0.42, 0.73] of 43), +0.004 [-0.031, +0.040] on a ±0.042 bar, at 1.49x its rate, and serves `qwen3-vl` from 2026-10-16; the 2B is 2.0x and -0.070 [-0.110, -0.031]; the 8B at Q4_K_M is level and no faster (2026-10-15)
 
 todo/139, after § 14iz. § 14iz put the student's limit on its input, one
 pooled vector, so this tries the other way to a faster `caption-qwen3-vl`:
@@ -80,5 +80,33 @@ flags, -np 6). Nothing was written to the store. The result: 62.8 min at
 failed** (upper bound 0.00018), no empty texts, and no abort in
 `llama-server.log` (`probes/cheap_teacher.py soak`). That is 1.32x the 8B's
 240.4 standalone, lower than the ruler's 1.49x on the pending rows' own
-images. Adoption is the owner's choice of entry and caption name
-(todo/139 step 8).
+images.
+
+## The switch (2026-10-16 18:10 UTC)
+
+The owner chose the whole switch. The shared `qwen3-vl` llama-swap entry
+serves the 4B (alias `qwen3-vl-4b`, the same flags), and `attrs`,
+`neighbours` and florence2 are retired, so only `caption-qwen3-vl` and
+`artist-focus` use it. The 8B stays as the entry `qwen3-vl-8b`:
+`bench.JUDGE_MODEL` asks it, because every judged subject number here and
+before was read by the 8B and a judge that moves moves the ruler. The stage
+keeps writing `model = 'qwen3-vl'`; `captions.created_at` after the switch
+marks the 4B's. `pipeline.LLM_MB` went from 9000 to 7200 (the soak's peak
+7,107 MiB).
+
+**`artist-focus` on the 4B, its text path.** The 300 distinct post texts over
+`FOCUS_MIN` that the 8B already distilled, seed 144, asked again
+(`probes/focus_4b.py`):
+
+| | says NONE where the stored 8B did, and not where it did not | word Jaccard of the non-empty pairs |
+|---|---|---|
+| 8B re-run (noise floor) | 0.993 [0.976, 0.999] | 0.934 |
+| 4B | **0.947 [0.915, 0.969]** | 0.612 |
+
+The bar was the lower bound clear of 0.9 (todo/144), which it is. The 4B
+rewords where the 8B extracts. That is acceptable for a field that conditions
+text, but it is not the same answer, so a row's `artist_text` changes style at
+the switch.
+
+Probes that ask `attrs.MODEL` without a model now get the 4B. Only the
+judge is pinned to the 8B.

@@ -1,5 +1,7 @@
 # 7. `caption-florence2` — the fast captioner
 
+> **Retired as a stage 2026-10-16** (todo/done/142, docs/measured/captioners.md § 14iy). It held 2.4M rows, 65 h of card, and its one reader that mattered was `attrs`' prompt, retired the same day. Its subject is 0.21-0.23 under qwen3-vl's, and the noun head beats it on the chip deck. The 694k stored captions stay; `pad caption florence2 --limit n` writes a sample. What follows is the stage as it ran.
+
 
 The first real VLM pass, and the only captioner most of the corpus has. The
 prompt names the subject *before* describing anything else, and never says

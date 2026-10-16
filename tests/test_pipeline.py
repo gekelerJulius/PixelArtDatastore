@@ -307,7 +307,7 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
                           " AND s.artist_text IS NOT NULL)")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
     # the gate is in both the captioners' pending sets and the rows they run on
-    for name in ("caption-florence2", "caption-wd-tagger"):
+    for name in ("caption-wd-tagger",):
         assert pipeline.GATE in sql[name], name
     d.execute(f"SELECT id FROM images i WHERE ({pipeline.CLEANED} AND {pipeline.GATE})"
               f" ORDER BY {pipeline.BY_PIXEL.format('i.id')}").fetchall()
