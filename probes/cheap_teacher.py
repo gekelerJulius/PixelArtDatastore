@@ -124,14 +124,14 @@ def picks():
         "SELECT value FROM image_facts WHERE attr = 'teacher4b_ab' AND source = 'human'"))
     k, d = n["qwen3-vl-4b"], n["qwen3-vl-4b"] + n["stored qwen3-vl"]
     lo, hi = util.ci(k, d) if d else (0, 1)
-    # the same bar as the student's: the swap is booked if the 4B's lower bound is >= 0.4
+    # owner's bar, 2026-10-16: not measurably worse than the 8B. Fail as soon as
+    # the upper bound is under 0.5; pass needs 60 decided first, because with a
+    # handful every upper bound clears 0.5 and the test would be blind. At 60 a
+    # coin-flip share's lower bound is ~0.37, which is the bound a pass quotes
     print(f"{dict(n)} | 4B of the decided {k}/{d} = {k / max(d, 1):.2f} [{lo:.2f}, {hi:.2f}]")
-    # futility: the fewest of the cards still unlabelled it must win, every one decided,
-    # for the bar to be reachable; against its share so far that is how far off it is
-    left = len(json.loads((dbmod.STORE / "teacher4b_ab" / "deck.json").read_text())) - sum(n.values())
-    need = next((w for w in range(left + 1) if util.ci(k + w, d + left)[0] >= 0.4), None)
-    print(f"{left} cards left; the bar needs {need} of them won" if need is not None
-          else f"{left} cards left; the bar is out of reach")
+    print("fail: measurably worse" if d and hi < 0.5 else
+          f"pass: not measurably worse, share >= {lo:.2f}" if d >= 60 else
+          f"open: {60 - d} more decided cards")
 
 
 if __name__ == "__main__":

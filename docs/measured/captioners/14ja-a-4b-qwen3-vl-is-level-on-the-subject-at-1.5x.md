@@ -50,8 +50,10 @@ The rate is 547 rows, not a soak.
   was that it misses small details. So the 4B gets the student's ruler: 149
   blind whole-caption cards against stored qwen3-vl on the same gated scene
   rows (`probes/cheap_teacher.py deck`, `ab:teacher4b`, 205 in `/label`
-  behind `ab:student`). The bar is also the student's: the 4B's share of
-  the decided is at least 0.4 at its lower bound (`picks`).
+  behind `ab:student`). The bar (the owner's, 2026-10-16) is that the 4B is not
+  measurably worse. It fails once the upper bound on its share of the decided is
+  under 0.5, and passes at 60 decided if that has not happened, quoting the
+  lower bound (`picks`).
 * **One llama-swap entry serves three stages** (CLAUDE.md). Moving the
   `qwen3-vl` entry to the 4B would move `attrs` and `artist-focus` too,
   unless those stages are retired first (entries 141 and 144) or the 4B gets

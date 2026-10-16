@@ -141,7 +141,7 @@ second deck. Open, in order:
    +0.040] on the ±0.042 bar, at 1.49x the rate, so the scene backlog would
    take ~31 h against 46 h. The 2B (2.0x, -0.070) fails, and the 8B at
    Q4_K_M is no faster (0.97x).
-   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, now first; `probes/cheap_teacher.py picks`, the same 0.4 bar). If
+   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, now first; `probes/cheap_teacher.py picks`; owner's bar, 2026-10-16: not measurably worse, so fail once the upper bound is under 0.5, pass at 60 decided if it is not). If
    it passes, adoption still needs a vision soak and a decision about the
    llama-swap entry `attrs` and `artist-focus` share (141, 144). When the
    deck is dealt out, set its priority to 0.
