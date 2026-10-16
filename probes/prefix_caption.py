@@ -39,6 +39,12 @@ epoch, into its own directory, scored beside the 50k run's texts:
 
     ./gpu-job.sh prefix-cap-full env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py full --full
 
+todo/145, the patch arm: SigLIP2's 9x9-pooled patch grid as 81 more soft
+tokens behind the pooled prefix, on the same 50k rows, scored beside them and
+against the 4B:
+
+    ./gpu-job.sh patch-cap env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/prefix_caption.py patch
+
 The owner's whole-caption cards (step 7), dealt from the full run's texts and
 read back:
 
@@ -58,6 +64,7 @@ OUT = GATE.with_name("prefix_caption_full") if FULL else GATE
 LM = "Qwen/Qwen3-0.6B"
 N, HELD = (10**7 if FULL else 50_000), 2_000
 K = 8               # soft tokens; ClipCap's MLP mapper used 10 on a 512-d CLIP
+G = 9               # the patch arm's grid side (todo/145, `tokens`)
 # 16, not 32: the logits and their gradient are ~14 bytes x 151,669 words a caption
 # token, and 32 captions of ~70 tokens were 9.3 GB of a 12 GB card before the LM's own
 # one epoch on the full set is 18x the gate's two, ~2.7 h at its 0.17 s/step
@@ -131,6 +138,69 @@ def data(teacher):
     return D
 
 
+def pool_grid(h):
+    """(B, g*g, C) row-major patch tokens -> (B, G*G, C), each cell the mean of
+    its (g/G)^2 patches, still row-major."""
+    import torch
+    B, n, C = h.shape
+    g = int(n ** 0.5)
+    h = torch.nn.functional.avg_pool2d(h.view(B, g, g, C).permute(0, 3, 1, 2), g // G)
+    return h.permute(0, 2, 3, 1).reshape(B, G * G, C)
+
+
+def tokens(teacher):
+    """todo/145: SigLIP2's patch grid for every row of data(), 3x3-pooled to
+    G x G and kept as fp16 beside it. The pooled vector is one 1152-d point and
+    cannot hold facing, counts or lettering (§ 14ff, § 14iz); the grid is
+    27x27 at patch 14, so 9x9 is an exact pool and 81 soft tokens.
+
+    The same forward's pooled output is read against the stored vector, which
+    says the image and its preprocessing are the ones `emb_image` was written
+    from."""
+    import torch
+
+    from pad import embed
+    from pad import db as dbmod
+    D = data(teacher)
+    model, _ = embed._load("siglip2")
+    db = dbmod.connect()
+    for s in ("corpus", "chips", "held", "train"):
+        f = OUT / f"{teacher}-tokens-{s}.npy"
+        if f.exists():
+            continue
+        ids = D[f"ids_{s}"].tolist()
+        path = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images WHERE id = ANY(?)",
+                               (ids,)))
+        db.commit()
+        at = {p: j for j, p in enumerate(path[i] for i in ids)}
+        T = np.lib.format.open_memmap(f.with_suffix(".part.npy"), "w+", np.float16,
+                                      (len(ids), G * G, 1152))
+        ok, cos, t0 = np.zeros(len(ids), bool), [], time.time()
+        paths = [path[i] for i in ids]
+        chunks = (paths[a:a + 32] for a in range(0, len(paths), 32))
+        with torch.inference_mode():
+            for chunk, px in embed._prepped(chunks, embed.IMAGE_MODEL):
+                if px is None:
+                    continue
+                o = model.vision_model(pixel_values=torch.from_numpy(embed._take(px)).to(
+                    embed.DEVICE, model.dtype))
+                j = np.array([at[p] for p in chunk])
+                T[j] = pool_grid(o.last_hidden_state).cpu().numpy()
+                ok[j] = True
+                v = embed._norm(o.pooler_output)
+                cos += (v * D[f"X_{s}"][j]).sum(1).tolist()
+                if ok.sum() % 3200 < len(j):
+                    print(f"  tokens {s} {ok.sum():,}/{len(ids):,} {time.time() - t0:.0f}s,"
+                          f" cos to stored p1 {np.percentile(cos, 1):.4f}", flush=True)
+        T.flush()
+        del T
+        np.save(f.with_name(f"{teacher}-tokens-{s}-ok.npy"), ok)
+        f.with_suffix(".part.npy").rename(f)
+        print(f"tokens {s}: {ok.sum():,} of {len(ids):,} decoded in {time.time() - t0:.0f}s;"
+              f" pooled cos to stored p1 {np.percentile(cos, 1):.4f} p50 {np.median(cos):.4f}",
+              flush=True)
+
+
 def train(teacher, arm):
     import torch
     from peft import LoraConfig, get_peft_model, get_peft_model_state_dict, set_peft_model_state_dict
@@ -148,9 +218,15 @@ def train(teacher, arm):
         task_type="CAUSAL_LM")).to(dev)
     emb = lm.get_input_embeddings()
     core = lm.get_base_model()
-    d, k = emb.embedding_dim, K if arm == "prefix" else 0
+    d, k = emb.embedding_dim, {"prefix": K, "text": 0, "patch": K + G * G}[arm]
     mapper = torch.nn.Sequential(torch.nn.Linear(1152, 2048), torch.nn.GELU(),
                                  torch.nn.Linear(2048, K * d)).to(dev)
+    # the patch arm keeps the pooled prefix and adds the grid behind it, one
+    # token a cell: the question is what the grid holds that the vector does not
+    proj = torch.nn.Sequential(torch.nn.LayerNorm(1152), torch.nn.Linear(1152, 2048), torch.nn.GELU(),
+                               torch.nn.Linear(2048, d)).to(dev)
+    Tk = {s: np.load(OUT / f"{teacher}-tokens-{s}.npy", mmap_mode="r" if s == "train" else None)
+          for s in ("train", "held", "corpus", "chips")} if arm == "patch" else {}
     # stored vectors are unit-norm, ~0.03 a coordinate
     mu, sd = D["X_train"].mean(0), D["X_train"].std(0) + 1e-6
     P = {s: tok(D[f"prompt_{s}"].tolist())["input_ids"] for s in ("train", "held", "corpus", "chips")}
@@ -160,7 +236,10 @@ def train(teacher, arm):
 
     def soft(s, idx):
         x = torch.from_numpy((D[f"X_{s}"][idx] - mu) / sd).to(dev)
-        return mapper(x).view(len(idx), K, d)[:, :k]
+        if arm != "patch":
+            return mapper(x).view(len(idx), K, d)[:, :k]
+        t = torch.from_numpy(np.asarray(Tk[s][idx])).to(dev)
+        return torch.cat([mapper(x).view(len(idx), K, d), proj(t.float())], 1)
 
     def loss(s, idx):
         seqs = [P[s][i] + C[s][i] for i in idx]
@@ -190,13 +269,14 @@ def train(teacher, arm):
     n = 256 if SMOKE else len(P["train"])
     per = n // BATCH
     steps = EPOCHS * per
-    opt = torch.optim.AdamW([p for m in (lm, mapper) for p in m.parameters() if p.requires_grad],
+    opt = torch.optim.AdamW([p for m in (lm, mapper, proj) for p in m.parameters() if p.requires_grad],
                             lr=LR, weight_decay=0.01)
     sched = get_cosine_schedule_with_warmup(opt, min(100, steps // 10), steps)
     step, best = 0, float("inf")
     if (out / "last.pt").exists():
         ck = torch.load(out / "last.pt", map_location=dev)
         mapper.load_state_dict(ck["mapper"])
+        proj.load_state_dict(ck["proj"])
         set_peft_model_state_dict(lm, ck["lora"])
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
@@ -207,7 +287,7 @@ def train(teacher, arm):
         nonlocal best
         v = held_loss()
         new, best = v < best, min(v, best)
-        ck = {"mapper": mapper.state_dict(), "lora": get_peft_model_state_dict(lm),
+        ck = {"mapper": mapper.state_dict(), "proj": proj.state_dict(), "lora": get_peft_model_state_dict(lm),
               "opt": opt.state_dict(), "sched": sched.state_dict(), "step": step, "best": best}
         torch.save(ck, out / "last.pt")
         if new:
@@ -351,10 +431,15 @@ def score():
         got = dict(db.execute("SELECT image_id, text FROM captions WHERE model = ?"
                               " AND image_id = ANY(?)", (m, list(ids))))
         cands[m] = [got.get(i, "") for i in ids]
+    # the 4B serves qwen3-vl since 2026-10-16 (§ 14ja), so todo/145's gate is against it
+    four = Path("scratchpad/cheap_teacher/4b-q8.json")
+    if four.exists():
+        got = json.loads(four.read_text())["texts"]
+        cands["qwen3-vl-4b"] = [got.get(str(i), "") for i in ids]
     with bench.card() as smi:
         # every table after the first is its answers again, from the cache; against
         # qwen3-vl is the student against its own teacher
-        for ref in [r for r in ["nouns", "qwen3-vl", "qwen3-vl-prefix50k"] + [f"{t}-text" for t in teachers]
+        for ref in [r for r in ["nouns", "qwen3-vl", "qwen3-vl-4b", "qwen3-vl-prefix", "qwen3-vl-prefix50k"] + [f"{t}-text" for t in teachers]
                     if r in cands]:
             print(f"\njudged subject on --set corpus, against {ref}\n{bench.JUDGED_HEAD}")
             for r in bench.judged(cands, truth, ref=ref, seed=139):
@@ -421,6 +506,8 @@ if __name__ == "__main__":
     if cmd == "data":
         for t in (("qwen3-vl",) if FULL else ("merged", "qwen3-vl")):
             data(t)
+    elif cmd == "tokens":
+        tokens("qwen3-vl")
     elif cmd == "train":
         train(sys.argv[2], sys.argv[3])
     elif cmd == "score":
@@ -428,6 +515,13 @@ if __name__ == "__main__":
     elif cmd == "full":
         import subprocess
         subprocess.run([sys.executable, __file__, "train", "qwen3-vl", "prefix"] + sys.argv[2:], check=True)
+        score()
+    elif cmd == "patch":
+        # todo/145's gate: the grid, then the arm, each in its own process -
+        # SigLIP2 held in this one left the LM 3.1 GB short and it OOM'd
+        import subprocess
+        subprocess.run([sys.executable, __file__, "tokens"], check=True)
+        subprocess.run([sys.executable, __file__, "train", "qwen3-vl", "patch"] + sys.argv[2:], check=True)
         score()
     elif cmd == "all":
         # one process an arm: the LM's memory goes back before the judge loads

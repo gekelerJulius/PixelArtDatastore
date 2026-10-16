@@ -28,3 +28,5 @@
   small now: the 4B writes the scene backlog in ~3 days, so this pays only if
   the corpus keeps growing at today's rate, or if the generator wants facing
   and counts.
+
+**Done 2026-10-16** — killed on the gate (§ 14jc). The decoder was trained on the same 50k pairs with SigLIP2's 27x27 grid pooled to 9x9 (81 tokens) after the 8 pooled-vector tokens. On the subject it scores 0.718 [0.678, 0.755], -0.057 [-0.097, -0.016] against the 4B on the ±0.042 bar and -0.016 [-0.049, +0.018] against the pooled student, so it is level with the pooled student, which is the kill line. Held loss is 0.926 against 0.937. Words and chip deck are level; counts are +0.034. The VLM's subject is not in SigLIP2's tokens in a form a 0.6B decoder takes from 50k pairs.

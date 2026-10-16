@@ -145,9 +145,7 @@ booked pass):
 
 # Needs the GPU
 
-* [147. Speculative decoding on the `qwen3-vl` entry](todo/147-speculative-decoding-for-qwen3-vl.md) — the 4B is decode-bound (465 s decode against 62 s prompt, § 14ja); a draft model is output-identical, so the yardstick is the rate; ~1 h, config only
 * [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — the 2B is 2.0x and -0.070 on the subject (§ 14ja); a LoRA on k-centre-drawn teacher captions; ~1 day + 4-6 h of card; read the backlog's eta first
-* [145. A captioner on SigLIP2's patch tokens](todo/145-a-patch-token-student.md) — the pooled-vector student is capped at 0.74 on the subject and lost the owner's cards 0.33 [0.22, 0.45] (§ 14iz); a projector over the patch grid, gated on 50k pairs against the 4B; ~1 day + 2 h of card
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey), and the stacking weight stays 1/2 (§ 14ho: no w in [0.3, 0.7] beats it, authors +.0370 replicated); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037
 * [7. CapFilt round two: fine-tune the captioner](todo/7-capfilt-round-two-fine-tune.md) — days of card per round
@@ -287,4 +285,6 @@ booked pass):
 | 142 | Retire `caption-florence2` | § 14iy — retired 2026-10-16 with `attrs`, its one real reader; 2.40M rows, 65 h of card not spent |
 | 144 | `artist-focus` off the 8B | § 14ja — stays a stage, on the 4B: empty agreement with the 8B's stored answers 0.947 [0.915, 0.969] of 300 texts (8B re-run 0.993), word Jaccard 0.612 against 0.934 - the 4B paraphrases where the 8B extracts (`probes/focus_4b.py`) |
 | 139 | Captions from the stored vector | § 14iz, § 14ja — the prefix student on the pooled vector is capped at 0.74 on the subject and loses the owner's cards 0.33 [0.22, 0.45]; Qwen3-VL-4B is level on the subject +0.004 [-0.031, +0.040], not worse on the cards 0.58 [0.42, 0.73], 0 of 20,000 failed in the soak at 318.5 img/min, and serves `qwen3-vl` from 2026-10-16 18:10 UTC; leftovers are 145-147 |
+| 145 | A captioner on SigLIP2's patch tokens | § 14jc — killed: the 9x9 patch grid is -0.016 [-0.049, +0.018] against the pooled student on the subject and -0.057 [-0.097, -0.016] against the 4B on a ±0.042 bar; held loss 0.926 against 0.937 |
+| 147 | Speculative decoding on `qwen3-vl` | § 14jb — killed: a Qwen3-VL-2B draft is 0.45x (n-max 3) and 0.27x (n-max 8) of the plain 4B's 354.4 img/min, accepting 7.2% / 2.7% of drafted tokens, because the draft never sees the image; `ngram-mod` is 0.99x |
 | 13 | Medium tags: the starved kinds, by the medium deck | § 14iv — closed: six of seven kinds are past 100 answers, and the 157 labels the `:kind:` strata produced buy -0.004 [-0.017, +0.010] balanced accuracy, -0.024 [-0.039, -0.008] against the same kinds' rows from elsewhere; the deck stays at 0. `borderline` kept out of the kind head before v5 (-0.112 [-0.130, -0.094] as a class) |
