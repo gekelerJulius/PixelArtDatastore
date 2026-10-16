@@ -16,6 +16,7 @@ through llama-swap's qwen3-vl (so no challenger may be up), against the 8B Q8
 re-generated here: the stored captions were written under older prompts, and
 the re-generated 8B is the same harness as the candidates.
 """
+import collections
 import json
 import sys
 import time
@@ -115,6 +116,56 @@ def deck():
     path.write_text(json.dumps(cards))
 
 
+def soak(n):
+    """The vision soak adoption waits on: the stage's own next n rows (its
+    pending clause, gate and scene-first order, pipeline.py) through
+    llama-swap's `qwen3-vl-4b` entry at the production slot count. 547 rows
+    was a rate, and § 14g's -np 8 ran 480 rows clean before it segfaulted;
+    the 8B's abort came every sixteen minutes (§ 14cc), so an hour is the
+    floor. Nothing is written to the store; the texts are kept for adoption."""
+    from pad import bench, caption, dupes, pg, pipeline, util
+    from pad import db as dbmod
+    db = dbmod.connect()
+    rows = db.execute(dupes.first(
+        "SELECT id, COALESCE(clean_path, path) path, alpha_ratio, (SELECT s.meta->'grid'"
+        " FROM image_side s WHERE s.image_id = i.id) grid, (SELECT f.value FROM"
+        " image_facts f WHERE f.image_id = i.id AND f.attr = 'medium:kind'"
+        " AND f.source = 'probe:siglip2') kind FROM images i",
+        f"({pg.pending('caption-qwen3-vl')} AND {pipeline.GATE})", n,
+        order=pipeline.BY_SCENE)).fetchall()
+    db.commit()
+
+    def prep(r):
+        im = caption.prepare(r["path"])
+        if im is not None:
+            im.info["prompt"] = caption.prompt_for(dict(r))
+        return im
+    # an undecodable row drops out of what the server sees; its id goes in the
+    # queue only when its image is handed over, so the answers stay aligned
+    sent = collections.deque()
+
+    def ims():
+        for r, im in zip(rows, util.tmap(prep, rows, workers=4)):
+            if im is not None:
+                sent.append(r["id"])
+                yield im
+    out, fails = {}, 0
+    with bench.card() as smi:
+        t0 = time.time()
+        for k, text in enumerate(caption.llamaswap(ims(), model="qwen3-vl-4b", soft=True)):
+            i = sent.popleft()
+            if text is None:
+                fails += 1
+            else:
+                out[i] = text
+            if k % 1000 == 0:
+                print(f"  {k}/{len(rows)} {time.time() - t0:.0f}s failed {fails}", flush=True)
+    line = bench.rate(smi, k + 1)
+    print(f"{line} | {fails} failed of {k + 1}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "soak-4b.json").write_text(json.dumps({"rate": line, "fails": fails, "texts": out}))
+
+
 def picks():
     from collections import Counter
 
@@ -127,12 +178,16 @@ def picks():
     # owner's bar, 2026-10-16: not measurably worse than the 8B. Fail as soon as
     # the upper bound is under 0.5; pass needs 60 decided first, because with a
     # handful every upper bound clears 0.5 and the test would be blind. At 60 a
-    # coin-flip share's lower bound is ~0.37, which is the bound a pass quotes
+    # coin-flip share's lower bound is ~0.37, which is the bound a pass quotes.
+    # Pass early once losing every card to 60 would still leave the upper bound
+    # >= 0.5: no card left can fail it (closed this way at 25 of 43, 2026-10-16)
     print(f"{dict(n)} | 4B of the decided {k}/{d} = {k / max(d, 1):.2f} [{lo:.2f}, {hi:.2f}]")
     print("fail: measurably worse" if d and hi < 0.5 else
-          f"pass: not measurably worse, share >= {lo:.2f}" if d >= 60 else
+          f"pass: not measurably worse, share >= {lo:.2f}" if d >= 60 or
+          util.ci(k, max(d, 60))[1] >= 0.5 else
           f"open: {60 - d} more decided cards")
 
 
 if __name__ == "__main__":
-    {"gen": lambda: gen(sys.argv[2]), "score": score, "deck": deck, "picks": picks}[sys.argv[1]]()
+    {"gen": lambda: gen(sys.argv[2]), "score": score, "deck": deck, "picks": picks,
+     "soak": lambda: soak(int(sys.argv[2]))}[sys.argv[1]]()

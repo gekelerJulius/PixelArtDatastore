@@ -98,8 +98,10 @@ QUEUE = (
     (0, "ab:student", None, None, "todo/139: the vector's captioner against qwen3-vl, whole caption"),
     # work waiting: todo/139 - the 4B captioner is level on the subject at
     # 1.49x the 8B (probes/cheap_teacher.py); the whole caption is these
-    # cards' call, behind the student's deck (owner, 2026-10-15)
-    (205, "ab:teacher4b", None, None, "todo/139: qwen3-vl 4B against the 8B, whole caption"),
+    # cards' call, behind the student's deck (owner, 2026-10-15). Off
+    # 2026-10-16: passed, 25 of 43 decided, 0.58 [0.42, 0.73], and no card left
+    # could have failed it
+    (0, "ab:teacher4b", None, None, "todo/139: qwen3-vl 4B against the 8B, whole caption"),
     (200, "readgate", None, None, "the reject gate's cards, scored 1-5: what it retired, and what a lower cut would"),
     # Every label task the owner has is in this deck, whatever other page
     # also serves it: /label is the one place they go (owner, 2026-10-10).

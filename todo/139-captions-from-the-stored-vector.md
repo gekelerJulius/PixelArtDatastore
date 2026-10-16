@@ -141,10 +141,34 @@ second deck. Open, in order:
    +0.040] on the ±0.042 bar, at 1.49x the rate, so the scene backlog would
    take ~31 h against 46 h. The 2B (2.0x, -0.070) fails, and the 8B at
    Q4_K_M is no faster (0.97x).
-   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, now first; `probes/cheap_teacher.py picks`; owner's bar, 2026-10-16: not measurably worse, so fail once the upper bound is under 0.5, pass at 60 decided if it is not). If
-   it passes, adoption still needs a vision soak and a decision about the
-   llama-swap entry `attrs` and `artist-focus` share (141, 144). When the
-   deck is dealt out, set its priority to 0.
+   **The owner's cards pass it (2026-10-16):** the 4B won 25, stored
+   qwen3-vl 18, with 1 tie, 0.58 [0.42, 0.73] of the decided, on the bar
+   "not measurably worse". The deck was closed at 43 decided, because no
+   card left could have failed it (priority 0).
+   **The vision soak** runs the stage's own next 20,000 rows through a
+   llama-swap entry of its own, `qwen3-vl-4b` (added 2026-10-16, beside
+   `qwen3-vl`; `probes/cheap_teacher.py soak`). Nothing is written to the
+   store. **It held:** 20,000 rows in 62.8 min at 318.5 img/min (card 89%,
+   181 W, 7.1 GB peak), 0 failed requests (upper bound 0.00018), 0 empty
+   texts, and nothing in `llama-server.log` or llama-swap's journal. That is
+   1.32x the 8B's 240.4 standalone, which puts the 479,688 pending
+   `caption-qwen3-vl` rows at ~25 h against ~33 h. The texts are kept in
+   `scratchpad/cheap_teacher/soak-4b.json` (untracked).
+   **Left, the owner's calls:**
+   * **Which entry serves the stage.** (a) `caption-qwen3-vl` asks
+     `qwen3-vl-4b`, and the 8B stays for `attrs` and `artist-focus`. The
+     two do not fit on the card together, so each lane switch is a reload.
+     That is cheap while caption's strict priority keeps it on the card,
+     but not measured. (b) Move the shared `qwen3-vl` entry to the 4B. Then
+     `attrs` and `artist-focus` change model unmeasured, and each needs its
+     own bench. (c) Retire `attrs` (141) and take `artist-focus` off the VLM
+     (144), so only the caption stage is left and (a) costs no reloads.
+     Recommended: (c), else (a).
+   * **The model name the stage writes.** Readers ask for
+     `captions.model = 'qwen3-vl'` (`nouns.captions`, `finetune.CAPTIONERS`,
+     `verify.INSTRUMENTS`, the label proposers). One option is to keep that
+     name and record the 4B in a stamp or a meta field; the other is a new
+     name that each reader must learn.
 
 Done 2026-10-10 (§ 14hv): the 1,214 live label-contaminated `merged` rows
 are re-merged; `caption-qwen3-vl` is a stage, scene rows only, first in the
