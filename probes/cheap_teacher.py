@@ -126,6 +126,12 @@ def picks():
     lo, hi = util.ci(k, d) if d else (0, 1)
     # the same bar as the student's: the swap is booked if the 4B's lower bound is >= 0.4
     print(f"{dict(n)} | 4B of the decided {k}/{d} = {k / max(d, 1):.2f} [{lo:.2f}, {hi:.2f}]")
+    # futility: the fewest of the cards still unlabelled it must win, every one decided,
+    # for the bar to be reachable; against its share so far that is how far off it is
+    left = len(json.loads((dbmod.STORE / "teacher4b_ab" / "deck.json").read_text())) - sum(n.values())
+    need = next((w for w in range(left + 1) if util.ci(k + w, d + left)[0] >= 0.4), None)
+    print(f"{left} cards left; the bar needs {need} of them won" if need is not None
+          else f"{left} cards left; the bar is out of reach")
 
 
 if __name__ == "__main__":

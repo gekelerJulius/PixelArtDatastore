@@ -88,3 +88,14 @@ decides it. Three readings bear on it:
 * **Relation F1 is agreement with qwen3-vl,** not graded truth.
 * **The run ruled something out:** waiting for more teacher captions to
   train on will not close the subject gap.
+
+## The owner's cards (2026-10-16)
+
+On 81 of the 149 `ab:student` cards, stored qwen3-vl won 49, the student 24,
+and 8 were ties. The student's share of the decided is **0.33 [0.22, 0.45]**.
+The upper bound is under 0.5, so on the whole caption the student is worse
+than its teacher, not level with it. To reach the 0.4 bar it would have had
+to win 45 of the 68 cards left, against the 0.33 it has won so far. The deck
+was closed there (`probes/prefix_caption.py picks`). The owner's read of the
+cards: the student was often close, but missed small details or was less
+precise. **The swap is not booked.**

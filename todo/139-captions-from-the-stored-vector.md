@@ -120,8 +120,11 @@ second deck. Open, in order:
    students) against the teacher's 0.777. So the gap is the input, not the
    data. Rate: 42.0 img/s at 97%, so the scene backlog would take 3.5 h
    against 46 h.
-7. **Left: the trade is the owner's call, and the whole-caption cards are
-   its ruler.** Writing the scene backlog with the student costs ~0.037 of
+7. **Closed 2026-10-16, not booked (§ 14iz).** On the owner's cards
+   qwen3-vl won 49, the student 24, with 8 ties: 0.33 [0.22, 0.45] of the
+   decided. The bar needed 45 of the 68 cards left, so the deck was closed
+   (priority 0). The student misses small details. As planned before the
+   cards: Writing the scene backlog with the student costs ~0.037 of
    the subject for 42 h of card, and adds counts and relations.
    * **Ruler** (149 owner cards, minutes): the student's paragraph against
      stored `qwen3-vl` on the corpus ruler's gated scene rows, dealt
@@ -138,8 +141,7 @@ second deck. Open, in order:
    +0.040] on the ±0.042 bar, at 1.49x the rate, so the scene backlog would
    take ~31 h against 46 h. The 2B (2.0x, -0.070) fails, and the 8B at
    Q4_K_M is no faster (0.97x).
-   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, behind the
-   student's deck; `probes/cheap_teacher.py picks`, the same 0.4 bar). If
+   **Left: 149 whole-caption cards**, `ab:teacher4b` (205, now first; `probes/cheap_teacher.py picks`, the same 0.4 bar). If
    it passes, adoption still needs a vision soak and a decision about the
    llama-swap entry `attrs` and `artist-focus` share (141, 144). When the
    deck is dealt out, set its priority to 0.

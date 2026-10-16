@@ -92,8 +92,10 @@ QUEUE = (
     # is waiting on it (owner, 2026-10-11). Dealt out, it drops out on its own.
     # work waiting: todo/139 step 7 - whether the prefix student writes the
     # scene backlog's paragraphs (3.5 h of card against 46 h) is these cards'
-    # call, since its subject TOST failed (§ 14iz) (owner, 2026-10-14)
-    (210, "ab:student", None, None, "todo/139: the vector's captioner against qwen3-vl, whole caption"),
+    # call, since its subject TOST failed (§ 14iz) (owner, 2026-10-14).
+    # Off 2026-10-16: 24 of 73 decided, 0.33 [0.22, 0.45], and the bar needed
+    # 45 of the 68 cards left, so the rest would not have moved it
+    (0, "ab:student", None, None, "todo/139: the vector's captioner against qwen3-vl, whole caption"),
     # work waiting: todo/139 - the 4B captioner is level on the subject at
     # 1.49x the 8B (probes/cheap_teacher.py); the whole caption is these
     # cards' call, behind the student's deck (owner, 2026-10-15)
