@@ -5,7 +5,7 @@
 CPU and network only, so it runs alongside the GPU pipeline (`pad run`).
 Everything lands in `data/<source>/`, is inserted with `source`, `license` and a
 `meta` JSON blob (title / description / alt text / tags / page url), and is then
-picked up by the normal pipeline: clean → embed → caption → attrs.
+picked up by the normal pipeline: clean → embed → gate → caption.
 
 `seen(url)` records every url that has been fetched, so re-running a source is
 cheap and only picks up what is new. A download that failed with anything but

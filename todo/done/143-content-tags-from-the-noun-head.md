@@ -40,4 +40,5 @@
   * `caption-wd-tagger` left `STAGES`, and `artist-focus` no longer pends on `cap_wd_at`.
 * **The checks:** the scene head's weak labels, `verify`'s population and `browse_label`'s comma-list counts all read the stored wd lists. Those stay.
 * **Yardstick 2 is in progress.** The backfill started 00:45 on 10-17 with 6.15M pending, at ~9,300 rows/min in the vec lane, which is ~11 h. Its cost is the `image_tags` INSERT, not the matmul.
+* **Yardstick 2 passes (2026-10-17 06:15 UTC).** 359 rows pending of 6,351,115 live. Of the 130,394 live rows with no `image_tags` row, 129,852 are not embedded yet (they pend upstream), and 542 were stamped with no noun over the cut, which counts as an answer.
 * **Not done:** `content_tags` is source-agnostic, so the 3.93M rows that already had wd tags now carry both sets. Dropping wd's from the view is a separate call.

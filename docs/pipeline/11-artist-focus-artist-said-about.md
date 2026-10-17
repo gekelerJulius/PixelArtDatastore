@@ -27,12 +27,13 @@ Three things it is worth knowing:
 * **It extracts, it never describes.** Asked to describe the artwork from a
   devlog that never mentions it, the model invents a subject out of the only
   nouns it has ("a roguelike combat scene") — and that fabrication then lands
-  in the slot `attrs` trusts most. Told the opposite, it discards any text that
+  in the slot `attrs` trusted most. Told the opposite, it discards any text that
   mentions a game at all: 26 of a 30-row sample came back `NONE`, including
   "Nissan HardBody Trophy Truck" and "the test greenhouse scene". The few-shot
   examples in `FOCUS_PROMPT` are what holds both ends; prose rules alone got
   one failure or the other.
 
-It runs immediately ahead of `attrs`, gated the same way, on the same model on
-the same llama-swap — so the two run back to back without a model swap, and
-`attrs` never reads a row this stage has not seen.
+It shares `caption-qwen3-vl`'s model on the same llama-swap and its scene-first
+order, so the two run back to back without a model swap. Until 2026-10-16 it
+ran immediately ahead of `attrs`, so that `attrs` never read a row this stage
+had not seen.

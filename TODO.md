@@ -33,17 +33,16 @@ The split is a projection of the one ordering, not a second ranking.
 
 ## Where this stands (2026-10-17)
 
-* **Most of the GPU lane's backlog writes text nothing reads** (§ 14iy,
-  2026-10-14). `attrs` is 1.89M rows and 10-21 days, and its `merged` is
-  read only on a row with no vector. florence2 (65 h) feeds `attrs`. The
-  tagger (14.5 h) feeds `content_tags`, which the noun head does better.
-  141, 142 and 144 are done (2026-10-16): `attrs`, `neighbours` and
-  florence2 are retired and `qwen3-vl` is Qwen3-VL-4B (§ 14ja). 143 closed
-  the rest on 2026-10-17: the tagger is retired, and `noun-tags` writes
-  `content_tags` off the stored vector (§ 14jd).
+* **The end of the pipeline is three stages, not seven** (2026-10-17). Most
+  of the GPU backlog wrote text nothing read (§ 14iy): `attrs` (1.89M rows,
+  10-21 days), `neighbours` and florence2 left on 2026-10-16 (done/141, 142),
+  and the tagger on 2026-10-17 for `noun-tags`, which writes `content_tags`
+  off the stored vector (done/143, § 14jd). What is left past the gate is
+  `caption-qwen3-vl` (Qwen3-VL-4B on scene rows, § 14ja), `align` and
+  `artist-focus`.
 * **The gate had a hole the size of half the corpus** (§ 14hf). 3,783,316
   live rows - the largest tier - passed as `unscored`, because `_iso` dropped
-  every arrival newer than its cached matrix. They are 84% of `attrs`'
+  every arrival newer than its cached matrix. They were 84% of `attrs`'
   backlog, and the scored rows on the same source are 85% reject. Fixed and
   re-tiered the same day (done/120, 117 min): unscored 2,316, `attrs`' gated
   backlog 2.63M -> **638,886** (~14 days -> ~3.4). `embed-text` (retired, done/121) and the

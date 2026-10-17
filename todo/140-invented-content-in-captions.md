@@ -2,7 +2,7 @@
 
 * **Status quo** — no stage measures whether a caption says things the image
   does not show. A first reading by a judge (§ 14hx): the merge `attrs`
-  writes for the backlog carries 1.17 nouns per caption the judge cannot
+  wrote for the backlog (retired 2026-10-16, done/141) carries 1.17 nouns per caption the judge cannot
   find, and 0.640 [0.609, 0.670] of those captions carry at least one;
   qwen3-vl alone 0.16 and 0.135. The judge is qwen3-vl itself, its
   false-alarm rate on present nouns is 0.090 against the owner (§ 14fr), and
@@ -25,12 +25,12 @@
      against true nouns lost, on the owner's chips.
   3. **Prompt.** qwen3-vl's caption prompt with "only what is visible, no
      guesses"; and the merge either retired on prose or told to add nothing
-     its inputs do not share. Yardstick: 1's rate, with `bench.judged`'s
+     its inputs do not share (retired outright, 2026-10-16). Yardstick: 1's rate, with `bench.judged`'s
      subject score held within its ±0.035.
   4. **A slow teacher and a student.** If 2 and 3 leave a rate the owner
      will not train on: caption, verify every claim, rewrite without the
      rejected ones, on tens of thousands of rows, then fine-tune the
-     captioner (entry 7) or a head on those. Booked only after 1 says how
+     captioner (done/7 was superseded by 142's 4B) or a head on those. Booked only after 1 says how
      far the cheap fixes fall short.
 * **Measured, 2026-10-11 (§ 14hy)** — 1-3 are read on 783 owner chips. The
   judge is an ordering only (0.377 of the owner's absent nouns, AUC 0.837);

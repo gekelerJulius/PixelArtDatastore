@@ -31,3 +31,5 @@
 Deliberately *not* here: refitting the head on the enlarged deck before the
 cut is taken. § 14em's 97.9% is the deployed fit's own prospective number,
 and a refit invalidates it without anything yet asking for a better one.
+
+**2026-10-17 (§ 14je)** - a model on 35 blind taste cards: exact 22/35, within one point 26/26, a point low at 4-5. A pre-screen at most; the scores stay the owner's.

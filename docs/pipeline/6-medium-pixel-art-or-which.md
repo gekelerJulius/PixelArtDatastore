@@ -27,7 +27,7 @@ and the edge cosines. Repaired by `pad notpix --redo`, and by every future round
 
 `medium` is still a ranking, not a verdict, and nothing is retired for it:
 `/label?q=notpix` and `/label?q=medium` ask a person what the worst-scoring
-images *are* and write `images.human_medium`, which `attrs` reads as a fact
+images *are* and write `images.human_medium`, which the gate reads as a fact (and `attrs` did)
 (entry 13, closed: docs/measured/bookkeeping.md § 14iv).
 
 The stage only scores what arrived since the last round, with the round frozen

@@ -774,7 +774,7 @@ VIEWS = {
     # actually want provenance.
     #
     # Named `content_tags` and not `image_tags` because the latter is a table
-    # now - wd-tagger's tags as rows, § 3 - and this is the union of it with the
+    # now - tags as rows, the noun head's and the retired wd-tagger's, § 3 - and this is the union of it with the
     # facets. A table and not an unnest of the caption's list: `tag = ?` does
     # not push through an unnest, so that arm was a seq scan of `captions`
     # against an index-only scan of `idx_tag` (§ 14ih). It is built on `image_facets`, so an inherited facet is a tag

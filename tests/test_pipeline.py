@@ -318,7 +318,7 @@ def test_evict_llm_only_for_stages_that_want_the_card(monkeypatch):
     monkeypatch.setattr(pipeline, "_llm_resident", True)
     monkeypatch.setattr(attrs, "unload", lambda: calls.append(1))
 
-    pipeline._evict_llm(pipeline.GPU, "attrs")          # same resident model
+    pipeline._evict_llm(pipeline.GPU, "artist-focus")   # same resident model
     pipeline._evict_llm(pipeline.CPU, "clean")          # not the card at all
     assert calls == [] and pipeline._llm_resident
 

@@ -60,7 +60,7 @@ def _count(db, sql, *args):
 # or the stage would never reach zero.
 # Stages that never touch the card themselves: one http request per row to
 # llama-swap, which is the process holding it.
-LLM_ONLY = {"artist-focus", "attrs", "caption-qwen3-vl"}
+LLM_ONLY = {"artist-focus", "caption-qwen3-vl"}
 
 # `arrival` reads every live phash and rebuilds a faiss index over them per
 # call, so it is not worth waking for a trickle of four.
@@ -199,17 +199,17 @@ GATE = pg.gate_sql(medium.GATE) + f" AND NOT {dupes.last()}"
 # ...and the likeliest pixel art first, after the originals (`dupes.last`).
 # `pix_conf` is a column on the core now rather than a correlated subquery
 # over `image_probes`: the gate three GPU stages share was an anti-join per
-# stage per call, 3.2-8.3s each (redesign § 14dw).
+# stage per call, 3.2-8.3s each (redesign § 14dw). No runner orders by it
+# since florence2 and the tagger were retired (2026-10-16/17); the wd probes
+# still do.
 BY_PIXEL = "-i.pix_conf"
 # The two LLM stages work likeliest scene first: only the scene model reads a
 # paragraph, the stored vector's nouns name the subject more often than the
-# merge these rows get (+0.087 [+0.050, +0.122], § 14hu), and scenes are 28.5%
-# of the backlog. A
+# merge these rows got (+0.087 [+0.050, +0.122], § 14hu), and scenes were
+# 28.5% of the backlog. A
 # row `scene` has not scored yet sorts last, and is still reached. `reject_p`
 # as a key behind it was entry 132's last step and orders nothing: 1.14
-# pending rows per distinct `scene_p`. Scene rows as a bucket, then
-# `reject_p`, would reach the train tier's scene rows 5.6x sooner and waits
-# on whether `attrs` keeps scene rows at all (§ 14ip).
+# pending rows per distinct `scene_p` (§ 14ip).
 BY_SCENE = "-i.scene_p, i.id"
 
 

@@ -77,9 +77,9 @@ wrapper serves; `/home/juli/llama.cpp` is the retired one and answers it wrong
 (§ 14cc). The rebuild was worth 1.26x on its own (docs/measured/throughput.md
 § 14s), and the next one was -2.7% and was not adopted.
 
-**One llama-swap entry now serves three stages, so bench a config change on
-every path it touches.** `caption`, `attrs` and `artist-focus` all talk to
-`qwen3-vl`, which is deliberate - it is what stops the pipeline swapping the
+**One llama-swap entry serves two stages, so bench a config change on
+every path it touches.** `caption` and `artist-focus` both talk to `qwen3-vl`
+(and `attrs` did, until it was retired on 2026-10-16), which is deliberate - it is what stops the pipeline swapping the
 card's contents every time the scheduler alternates lanes. It also means a
 config that measures faster can be broken: `-np 8` ran **480 rows of `attrs`
 text with no error and segfaulted the server the first request that carried an
@@ -93,7 +93,7 @@ copy from a recolour from an animation frame - all of them sit at p50 0.98980
 (docs/measured/duplicates.md § 13) - so nothing decides this by threshold any more.
 `variants.py` proves `copy` and `recolour` exactly and groups them; `/pairs`
 asks a person about the rest. A recolour is kept: it is a second answer to the
-colour half of what `attrs` conditions on, the embedder fine-tune's best
+colour half of what the generator conditions on, the embedder fine-tune's best
 positive pair, and part of a free segmentation (`variants.parts`). The
 over-weighting it causes is a sampling problem, not a storage one. **Nor is a
 suspected duplicate retired on a cutoff**: one `pad dupes --apply` did that to
@@ -292,7 +292,8 @@ what § 14eo measured.
 * Imports of torch/transformers/scipy stay **inside** the function that needs
   them. `pad stats` must not pay 4 seconds to load torch.
 * **Facets are read through `image_facets`, never off `images` directly.**
-  `attrs` runs once per variant family (`groups.rep`) and the other members
+  `attrs` ran once per variant family (`groups.rep`, retired 2026-10-16 with
+  its facts kept) and the other members
   inherit the colour-independent columns - `variants.SHARED` - through that
   view. an `image_facts` row with source `attrs` means "what attrs computed for
   *this* image", and the

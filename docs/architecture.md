@@ -3,8 +3,8 @@
 [pipeline.md](pipeline.md) says what each stage does and why it sits where it
 does; [dataset.md](dataset.md) lists every table. This file says what depends
 on what — which is a different graph, and the difference is the point: **the
-stage order is a cost ordering, not a dependency ordering**, and three stages
-re-pend a stage above them. That is why `pipeline._empty` is a TTL and not
+stage order is a cost ordering, not a dependency ordering**, and a stage
+can re-pend one above it (`artist-focus` does; three did until 2026-10-16). That is why `pipeline._empty` is a TTL and not
 invalidation-by-dependency, and it is the first thing to know before moving
 anything.
 
@@ -38,26 +38,17 @@ flowchart TD
     PIX --> GATE{{GATE}}
     TIER --> GATE
     EDGE --> GATE
-    GATE --> F2[7 caption-florence2] --> CAP[(captions)]
-    GATE --> WD[8 caption-wd-tagger] --> CAP
-    WD --> TAGS[(image_tags)]
+    EMBI --> SCENE[6s scene] --> SP[["scene_p"]]
+    EMBI --> NT[6n noun-tags] --> TAGS[(image_tags)]
+    GATE --> QW[6c caption-qwen3-vl] --> CAP[(captions)]
+    SP --> QW
 
     EMBI --> ALIGN[9 align]
     CAP --> ALIGN --> AL[(align)]
     CAP -.-> ET[10 embed-text<br/>on demand, retired] -.-> EMBT[(emb_text<br/>halfvec 1024)]
     GATE --> FOCUS[11 artist-focus] --> AT[["image_side.artist_text"]]
-    AL --> NB[12 neighbours] --> CAP
-    EMBI --> NB
-    GATE --> ATTRS[13 attrs]
-    CAP --> ATTRS
-    AL --> ATTRS
-    AT --> ATTRS
-    FAM --> ATTRS
-    ATTRS --> CAPM[["captions('merged')"]]
 
     FOCUS -.clears aligned_at.-> ALIGN
-    NB -.clears aligned_at.-> ALIGN
-    ATTRS -.clears aligned_at.-> ALIGN
 
     PEOPLE[/label/] --> ANS[(answers, verdicts,<br/>pair_verdicts, image_facts)]
     ANS -.human_medium,<br/>frame / different.-> GATE
@@ -67,7 +58,7 @@ flowchart TD
 
 | Edge | Why it exists | What it costs |
 |---|---|---|
-| `artist-focus` (11), `neighbours` (12), `attrs` (13) → `align` (9) | each writes a source `align` scores, and clears `aligned_at` to say so | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
+| `artist-focus` (11) → `align` (9) | it writes a source `align` scores, and clears `aligned_at` to say so (`neighbours` and `attrs` did too until 2026-10-16) | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
 | a medium **round**, or a person's answer → `GATE` | a medium round rewrites every `pix_conf` | nothing to schedule: the gate is SQL over those scalars, so the image simply pends on the captioners |
 | ~~`split` → new `images` rows~~ | a sheet's cells were images | **gone with the cut** (entry 74): a detection is one UPDATE |
 | ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock |
@@ -171,20 +162,18 @@ of it. Each rate is dated by the section in `docs/measured/` it came from.
 | Stage | Rate | Necessary because |
 |---|---|---|
 | `clean` | ~50% of wall while scraping | everything downstream would measure the JPEG damage |
-| `sign` | 1.0ms | one `attrs` call saved per recolour |
+| `sign` | 1.0ms | copies and recolours proved exactly, and a family's members inherit its facets |
 | `measure` | ~22ms, one decode | the outlier axes, `dither` / `aa`, and a third of `reject`'s input |
-| `embed-image` | 61.5 img/s | the whole `vec` lane, `align`, `neighbours`, every probe |
+| `embed-image` | 61.5 img/s | the whole `vec` lane, `align`, every probe |
 | `split` | 32.8 rows/s | a sheet's grid, without cutting it |
 | `arrival`, `medium`, `reject` | numpy over stored vectors; `reject` ~1,000 rows/s | the gate: the card is spent only on what is probably good pixel art |
-| `caption-florence2` | 145ms | the only describer most of the corpus has |
-| `caption-wd-tagger` | 16ms forward; 28 rows/s in the pipeline at one 256-row chunk a call (§ 14hh, entry 122) | the opinion that can say nothing |
+| `scene`, `noun-tags` | numpy over stored vectors; `scene` 745 rows/s (§ 14hw) | which rows get a caption, and `content_tags`' tag arm, for no card (§ 14jd) |
+| `caption-qwen3-vl` | 318.5 img/min on the 4B, card 89% (§ 14ja) | the one describer, on scene rows |
 | `align` | 248 img/s | the only referee for confident invention |
 | ~~`embed-text`~~ | 87-116 rows/s | **out of the pipeline 2026-10-05** (entry 121): only `pad search --on emb_text` and `cap_iso` read it; `pad embed text` fills it on demand (§ 14hh) |
-| `artist-focus` | 1 call / distinct text | writes the slot `attrs` trusts most |
-| `neighbours` | 1.7% of rows | +0.078 subject accuracy where nothing else is grounded |
-| `attrs` | 127-131 calls/min (§ 14ai, § 14hh), once per family; the binding stage - a 2.63M backlog was ~14 days, 84% of it the `unscored` leak (§ 14hf) | the reconciled description |
+| `artist-focus` | 1 call / distinct text | the artist's words, cut to what is about the picture |
 
-Retired stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
+`caption-florence2`, `caption-wd-tagger`, `neighbours` and `attrs` left on 2026-10-16/17 (todo/done/141-143). Retired stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
 
 ## 7. Propose, then verify — the half that survived
 
@@ -194,17 +183,19 @@ is not evidence.** The rest of that design was outside advice written before
 anything was measured (the transcript is in git at `8911501`); what became of
 it:
 
-* **Several cheap opinions, each scored against the image.** florence2 and
+* **Several cheap opinions, each scored against the image** - as built until
+  2026-10-16; since then qwen3-vl on scene rows, the noun head's tags and the
+  artist's words are what is left (todo/done/141-143). florence2 and
   wd-tagger on everything, qwen3-vl on the slices entry 0 reached (§ 14t),
   joycaption on a sample, and the artist's words through `artist-focus`.
   `align` scores every source separately in SigLIP2 space, so "which of these
   describes the picture" is a rank, not a belief.
 * **A gate, and an abstention behind it.** Below `align.GATE` (0.109) on every
-  source, `neighbours` asks what the artists of the nearest images called
-  theirs, and needs a `QUORUM` to write anything. An image with no
+  source, `neighbours` asked (until 2026-10-16) what the artists of the nearest images called
+  theirs, and needed a `QUORUM` to write anything. An image with no
   determinable subject gets none.
 * **The artist's text raises recall and never overrides the image**: it
-  outranks the models in `attrs` only above `ARTIST_GATE` (§ 2f), and pasted
+  outranked the models in `attrs` only above `ARTIST_GATE` (§ 2f), and pasted
   into a single sighted call with nothing checking it, it is worth nothing
   (§ 14bv).
 
@@ -227,8 +218,8 @@ And what was measured and is dead:
 * Adding a **column** → `pg.py` and a revision, then `EXPLAIN` over every
   query the column introduces.
 * Adding an **attribute** → `facets.ASKED`; the answer is an `image_facts` row.
-* Adding a **captioner** → `captions` needs no migration; `attrs.DESCRIBERS`
-  and `SMALL_FIRST`/`BIG_FIRST` do.
+* Adding a **captioner** → `captions` needs no migration; a reader of it
+  does - `nouns.captions` is the one that picks a row's text.
 * Adding a **`/label` deck or a view** → a row in `browse_label.QUEUE`, whose
   priority number is the only thing that places it in the default deck / the owning
   `browse_*` module, a control for every parameter, `./restart-browse.sh`.

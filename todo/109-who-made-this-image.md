@@ -120,3 +120,5 @@ same pass: 51,538 families, 80,938 rows flagged.
    unknown, an unflagged repost is a wrong label), or drop it - one `DELETE
    FROM image_facts WHERE source = 'title'` and `pad authors`.
 3. `pad authors` again when the pixeljoint backfill ends.
+
+**2026-10-17 (§ 14je)** - a model labelled 30 answered `hand` cards blind: 20/22 [0.708, 0.989] where both decided, 7/7 of its "same" right. Too few for the merge bar; a blind round on the other ~113 answered cards says whether it may pre-label the 357 open ones.

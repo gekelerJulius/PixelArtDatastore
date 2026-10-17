@@ -33,3 +33,5 @@ holds the clusters.
 Left: the owner's call on a few dozen cards from cluster 552's retirements;
 restore it through `pad restore` if they keep. v36's tier is no longer a gate,
 so its half of the plan is moot.
+
+**2026-10-17 (§ 14je)** - a model on 40 blind reject cards: 24/40 [0.433, 0.751], chance. The owner's line is not a model's to draw.

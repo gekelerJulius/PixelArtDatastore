@@ -93,7 +93,7 @@ with what it is for and what was measured.
 | `pad/objects.py` | The top level of an image's objects: the subject mask's islands (`pieces`), dealt to `/label?q=obj` (TODO 118) |
 | `pad/facets.py` | What is recorded per image, by who can answer it: MEASURED, SEEN (a person in `/label`), SAID; and the probes over stored vectors |
 | **Relations** | |
-| `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, families in `groups` + `membership`, one `attrs` call per family |
+| `pad/variants.py` | Copies and recolours, decided exactly: two hashes per image, families in `groups` + `membership`, which `image_facets` reads for inherited facets |
 | `pad/dupes.py` | Hash and embedding pairs, `dupe_edges`, `last()` (the ORDER BY every runner starts with), the `arrival` stage, and the one vector loader and matmul (`vectors`, `topk_sim`) |
 | `pad/groups.py` | Sprite-sheet grid detection (never cuts), `rep` |
 | **The gate** | |
@@ -107,8 +107,8 @@ with what it is for and what was measured.
 | `pad/embed.py` | SigLIP2 image vectors, Qwen3 text vectors; `IMAGE_MODELS` |
 | `pad/caption.py` | The captioner backends (transformers, llama-swap); `prepare`, the one integer-NEAREST upscale |
 | `pad/align.py` | Does a caption describe the image? A SigLIP2 cosine over stored vectors |
-| `pad/attrs.py` | `ask` (every llama-swap request), `focus` (distil the artist's words), `run` (reconcile into `merged`) |
-| `pad/neighbors.py` | For images nothing describes: keywords a quorum of the nearest images' artists agree on |
+| `pad/attrs.py` | `ask` (every llama-swap request), `focus` (distil the artist's words); `run` is the retired stage (todo/done/141) |
+| `pad/neighbors.py` | The retired `neighbours` stage (todo/done/142): keywords a quorum of the nearest images' artists agree on |
 | `pad/bench.py`, `pad/verify.py` | Score embedders and captioners on labelled sprites; rank tag verifiers on a negative control |
 | `pad/finetune.py` | LoRA over the SigLIP2 towers |
 | `pad/visreg.py`, `pad/viscache.py` | TODO entry 78: a ViT-S/8 on native RGBA pixels and its cache |

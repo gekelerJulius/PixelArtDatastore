@@ -36,4 +36,5 @@ There were three until 2026-10-07; **suspects is no longer one of them**:
 Nothing here is a retirement except the proved copy, and nothing strands: each
 check is a row a stage writes, and the gate is SQL over those rows, so a new
 round or a person's answer re-pends an image with no bookkeeping. Within the
-captioners and `attrs`, work is ordered by P(pixel art), highest first.
+two LLM stages, work is ordered likeliest scene first (`pipeline.BY_SCENE`);
+until they were retired, florence2 and the tagger went by P(pixel art).

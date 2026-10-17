@@ -127,13 +127,13 @@ images and was wrong about a third of them (TODO entry 16; docs/measured/duplica
 
 **`fits(name)`** — the pipeline shares the card rather than fighting for it or
 standing aside from it: a card stage runs when its own peak (`VRAM_MB`, each
-figure measured standalone) is free, so a stranger holding 6 GB stops
-`caption-florence2` and not `embed-image` (docs/measured/throughput.md § 14hp).
+figure measured standalone) is free, so a stranger holding 6 GB stopped
+`caption-florence2` (since retired) and not `embed-image` (docs/measured/throughput.md § 14hp).
 It replaced `gpu_busy()`, one 2.5 GB reserve for every stage, which parked the
 whole lane behind anything that size. Our own caching allocator is added back
 to the free figure (`util.vram_mb`); otherwise the pipeline would see its own
 reserved VRAM as a third party and wait forever for itself. `LLM_ONLY`
-(`artist-focus`, `attrs`) passes whenever llama-swap already holds their model
+(`artist-focus`, `caption-qwen3-vl`) passes whenever llama-swap already holds their model
 (`attrs.resident`), for the same reason one step further out: gating them on
 the 9 GB they are about to talk to sleeps 60s waiting for it to be unloaded,
 then pays to load it again. `RAM_GB` is the same test against

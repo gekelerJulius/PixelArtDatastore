@@ -9,7 +9,7 @@
   the bands underneath both exclude zero: **+0.114 [+0.023, +0.205] below 32px
   (0.341 against 0.227, and florence2's 0.170)** and -0.119 [-0.208, -0.030]
   at or above. That is § 2d's condition on a fifth model, and below 32px is
-  where `attrs.rank()` still hands the answer to florence2. **Both yardsticks
+  where `attrs.rank()` handed the answer to florence2 until both were retired (2026-10-16). **Both yardsticks
   are in (§ 14ch):** at 500 rows the split holds (+0.103 [+0.037, +0.168]
   below 32px, n=214), and in the merge it shrinks to **+0.037 [-0.005,
   +0.079]**, inside the ±0.042 that sample resolves. 113 img/min at 90% util,

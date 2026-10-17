@@ -35,3 +35,5 @@
   the deck is `objects.deal`-shaped and has no `reject_p` slice yet.
 * **Time** — an hour plus ~300 cards per candidate cut (minutes at the
   owner's pace). No card. Worth it only once build step 1 needs a set.
+
+**2026-10-17 (§ 14je)** - a model on 40 blind reject cards: 24/40 [0.433, 0.751], chance, so the certifying cards stay the owner's.

@@ -32,9 +32,10 @@ which it means** (`pg.LIVE`).
   `has_meta`. `tier` is not one: it is the retired suspects stage's last
   round, unwritten since 2026-10-09 and NULL on everything newer.
 * **One stamp per stage** — `measured_at`, `embedded_at`, `arrival_at`,
-  `medium_at`, `reject_at`, `cap_florence2_at`, `cap_wd_at`,
-  `aligned_at`, `text_at`, `focus_at`, `neigh_at`, `attrs_at`. NULL is
-  pending (`pg.PENDING`).
+  `medium_at`, `reject_at`, `scene_p`, `nountag_at`, `cap_qwen_at`,
+  `aligned_at`, `focus_at`. NULL is pending (`pg.PENDING`). `cap_florence2_at`,
+  `cap_wd_at`, `text_at`, `neigh_at` and `attrs_at` belong to retired stages
+  and are written only by an on-demand sample.
 
 ## Side tables
 
@@ -44,9 +45,9 @@ All keyed by `image_id`.
 |---|---|---|
 | `image_side` | image | `palette`, `true_palette`, `meta` (JSONB: title / description / tags / page url as the source gave it, `grid`, `gt_class`), `artist_text` (`artist-focus`'s distillation; `""` is an answer) |
 | `image_stats` | image | float axes: the outlier measurements, `noise`, `dither`, `aa`, `snow`, `notpix`, `emb_iso`, `cap_iso` — rankings, each shipped as precision at a coverage (§ 14af) |
-| `image_facts` | (image, attr, source) | every categorical claim: `source = 'human'` is the `/label` answer key, `probe:<model>` an instrument's claim with its `conf`, `attrs` the paused facets. Written through `pg.FACT`. A superseded question is renamed (`edges@v1`), never deleted |
-| `image_tags` | (image, tag, source) | wd-tagger's tags as rows: 75.5M over 3.93M images (2026-10-13). The comma list in `captions` is the source; `ingest.sync_tags` copies it here in the writer's transaction and `pad sync-tags` rebuilds it (§ 14ih) |
-| `captions` | (image, model) | every model's raw text, `merged` (attrs' reconciliation), `dataset`, and the hand-typed `gt-opus` / `gt-human` subjects. `captions_retired` holds those written from pixels that are gone |
+| `image_facts` | (image, attr, source) | every categorical claim: `source = 'human'` is the `/label` answer key, `probe:<model>` an instrument's claim with its `conf`, `attrs` the facets it wrote before it was paused and then retired (2026-10-16). Written through `pg.FACT`. A superseded question is renamed (`edges@v1`), never deleted |
+| `image_tags` | (image, tag, source) | tags as rows, by `source`: `nouns:v1` is the `noun-tags` stage's (the noun head off the stored vector, § 14jd, from 2026-10-17); `wd-tagger` is the retired tagger's 75.5M over 3.93M images, copied from its comma list in `captions` by `ingest.sync_tags` (`pad sync-tags` rebuilds that half, § 14ih) |
+| `captions` | (image, model) | every model's raw text, `merged` (the retired `attrs`' reconciliation), `dataset`, and the hand-typed `gt-opus` / `gt-human` subjects. `captions_retired` holds those written from pixels that are gone |
 | `align` | (image, source) | a source's subject phrase scored against the image (SigLIP2 cosine) |
 | `verdicts` | (image, model) | a person's yes/no on a proposal: a caption, a tag (`tag:<name>`), `is_pixel_art`, `reject_like` |
 | `answers` | answer | the log: every human answer in the order given, with its deck and whether it was a re-ask (`pad/answers.py`). The tables above hold the current state; this holds the history and the undo |
@@ -69,10 +70,10 @@ artist called `pixelrobot` and every url with "robot" in the slug. The
 
 ```sql
 SELECT DISTINCT image_id FROM content_tags WHERE tag = 'robot';               -- any content axis
-SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    -- what attrs named
+SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    -- what attrs named before it was retired
 ```
 
-`kind` is `tag` (wd-tagger), `source` (the uploader's tags), a scalar facet
+`kind` is `tag` (every `image_tags` source: the noun head, and the retired wd-tagger), `source` (the uploader's tags), a scalar facet
 (`style`, `medium`, `perspective`, `setting`, `time_of_day`) or a list facet
 (`object`, `character`, ...). Author, title and url are deliberately not in it
 - `image_author` has one resolved key per image (`pixilart/x`, `reddit/x`,

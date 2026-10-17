@@ -9,9 +9,9 @@ challenger has to beat, and the last column is where that number came from.
 | 1 | Image embedder (`emb_image`) | `siglip2-so400m-patch14-384` | 0.188 cat@1 pixelgpt, 0.870 class@1 assets | `bench.py` header |
 | 2 | Image embedder, fine-tuned | `emb_pixel_img` (LoRA on the same tower) | margin 40.0% → 26.7%, dup cosine 0.4505 → 0.8393 | § 14bi, § 14bg |
 | 3 | Text embedder (`emb_text`) | `Qwen3-Embedding-0.6B`, 1024d | never been a bottleneck; it is also the *ruler* for slot 4 | `embed.TEXT_MODEL` |
-| 4 | Captioner | qwen3-vl, then florence2 / joycaption by size (`attrs.rank`) | subj@12 0.396 on 500 `opus` rows; 0.257 below 32px, where Eagle2.5 reads 0.360 | § 14ch |
-| 5 | Reconciler (`merged`) | qwen3-vl behind llama-swap | one call does not replace four stages: 12 points of subject worse, twice | § 14bv |
-| 6 | Tagger | `wd-eva02-large-tagger-v3` | its own threshold defines the label, so score it on the non-circular subset only | CLAUDE.md |
+| 4 | Captioner | Qwen3-VL-4B as `qwen3-vl`, scene rows only (§ 14ja); florence2 and `attrs.rank`'s size order retired 2026-10-16 | subj@12 0.396 on 500 `opus` rows; 0.257 below 32px, where Eagle2.5 reads 0.360 | § 14ch |
+| 5 | Reconciler (`merged`) | none since 2026-10-16 (todo/done/141); was qwen3-vl behind llama-swap | one call does not replace four stages: 12 points of subject worse, twice | § 14bv |
+| 6 | Tagger | the noun head on the stored vector (`noun-tags`, § 14jd); `wd-eva02-large-tagger-v3` until 2026-10-17 | its own threshold defines the label, so score it on the non-circular subset only | CLAUDE.md |
 | 7 | Tag verifier / grounding | whole-image cosine | **AUC 0.9348** on hand-written subjects, 0.6170 on wd's own tags; ensemble 0.8038 | § 14p, § 14z |
 | 8 | Attribute probe | logistic regression over stored vectors | 0.72–0.75 on `outline` **whatever the backbone is** — this slot has a ceiling, not an incumbent | § 14ae |
 
