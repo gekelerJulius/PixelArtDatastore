@@ -35,3 +35,5 @@ restore it through `pad restore` if they keep. v36's tier is no longer a gate,
 so its half of the plan is moot.
 
 **2026-10-17 (§ 14je)** - a model on 40 blind reject cards: 24/40 [0.433, 0.751], chance. The owner's line is not a model's to draw.
+
+**2026-10-17 (§ 14jf)** - read one card at a time: 28/40 [0.53, 0.83]. Better than chance, still not the owner's line.

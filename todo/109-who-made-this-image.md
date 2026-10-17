@@ -122,3 +122,5 @@ same pass: 51,538 families, 80,938 rows flagged.
 3. `pad authors` again when the pixeljoint backfill ends.
 
 **2026-10-17 (§ 14je)** - a model labelled 30 answered `hand` cards blind: 20/22 [0.708, 0.989] where both decided, 7/7 of its "same" right. Too few for the merge bar; a blind round on the other ~113 answered cards says whether it may pre-label the 357 open ones.
+
+**2026-10-17 (§ 14jf)** - the larger round is not worth running. Read one card at a time, which beats a contact sheet by +0.158 [+0.022, +0.294], my "same" was wrong on 2 of 17 independent cards (ub 0.36 against the 5% merge bar). The open cards stay the owner's.

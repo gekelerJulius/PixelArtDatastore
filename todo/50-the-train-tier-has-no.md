@@ -37,3 +37,5 @@
   owner's pace). No card. Worth it only once build step 1 needs a set.
 
 **2026-10-17 (§ 14je)** - a model on 40 blind reject cards: 24/40 [0.433, 0.751], chance, so the certifying cards stay the owner's.
+
+**2026-10-17 (§ 14jf)** - read one card at a time: 28/40 [0.53, 0.83]. Better than chance, still not the owner's line.
