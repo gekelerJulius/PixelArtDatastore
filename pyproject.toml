@@ -59,6 +59,7 @@ pad = "pad.cli:main"
 dev = [
     "py-spy>=0.4.2",
     "pytest>=8.4.0",
+    "ruff>=0.17.1",
 ]
 
 [tool.pytest.ini_options]

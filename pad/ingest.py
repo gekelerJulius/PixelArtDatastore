@@ -334,14 +334,17 @@ def images_under(root):
 
 def add_dir(db, root, source="local", license=None):
     """Yields (path, id_or_None, error_or_None) as it goes."""
-    for n, p in enumerate(images_under(root)):
+    for p in images_under(root):
+        # per file, not per 500: a failed statement aborts the transaction, so
+        # the batch's commit was a rollback of every row it had already
+        # reported added. ~1ms of commit against ~100ms of extract.
         try:
-            yield str(p), add(db, p, source, license), None
-        except Exception as e:  # a corrupt download must not kill the run
-            yield str(p), None, e
-        if n % 500 == 0:  # don't hold 100k rows in one transaction
+            id_ = add(db, p, source, license)
             db.commit()
-    db.commit()
+            yield str(p), id_, None
+        except Exception as e:  # a corrupt download must not kill the run
+            db.rollback()
+            yield str(p), None, e
 
 
 # A tree whose directory names *are* the label: face/face_03.png is class
@@ -373,7 +376,6 @@ def add_gt(db, root, source="local", license=None):
     that the dupes stage has to find again - with the better label on the copy.
     """
     root = Path(root).resolve()
-    n = 0
     for p in images_under(root):
         cls, subject = path_label(p, root)
         try:
@@ -397,12 +399,11 @@ def add_gt(db, root, source="local", license=None):
                     "     || EXCLUDED.meta",
                     (id_, json.dumps({"gt_class": cls, "gt": subject})))
                 db.execute("UPDATE images SET has_meta=true WHERE id=?", (id_,))
+            db.commit()       # per file, for add_dir's reason
             yield str(p), id_, None
         except Exception as e:
+            db.rollback()
             yield str(p), None, e
-        if (n := n + 1) % 200 == 0:
-            db.commit()
-    db.commit()
 
 
 def sync_tags(db, ids):

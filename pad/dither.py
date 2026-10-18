@@ -22,7 +22,7 @@ on photographs, so that footprint is only reachable behind the notpix gate.
 import numpy as np
 from PIL import Image
 
-from .features import small
+from .features import on_black, small
 
 # |dRGB|_1 between the two alternating colours. A checkerboard of two *unrelated*
 # colours is a chequered floor tile, not dithering; the whole point of dithering
@@ -65,4 +65,4 @@ def of(a):
 
 def score(path):
     """`of` over one file, for a probe or a test with no stage around it."""
-    return of(small(Image.open(path).convert("RGB"), MAX_SIDE))
+    return of(small(on_black(Image.open(path)), MAX_SIDE))

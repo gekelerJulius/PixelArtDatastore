@@ -496,6 +496,9 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                 # wiped data/lpc; never unlink a path the db references.
                 db.commit()   # per member: a 231-png archive is not one transaction
             except Exception as e:
+                # or the aborted transaction fails the `seen` write below and
+                # takes the whole crawl down with it
+                db.rollback()
                 err = e
         item = err and json.dumps(meta | {"url": url, "license": it.get("license") or license,
                                           "resolve": getattr(it.get("resolve"), "__name__", None)})

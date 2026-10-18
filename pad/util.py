@@ -97,7 +97,10 @@ def cores(floor=2):
     if _cpu and now - _cpu[0] < 2:
         return _cpu[3]
     t = psutil.cpu_times()
-    busy, ours, n = sum(t) - t.idle - t.iowait, _ours(), os.cpu_count() or 2
+    # guest time is already inside user/nice on Linux, so `sum(t)` counted a
+    # running VM (Strata) twice and the pool shrank for cores that were free
+    busy = sum(t) - t.idle - t.iowait - getattr(t, "guest", 0) - getattr(t, "guest_nice", 0)
+    ours, n = _ours(), os.cpu_count() or 2
     # a child that exited took its seconds with it, so `ours` can run
     # backwards and `others` over; the clamp is for that, one reading long
     others = ((busy - _cpu[1]) - (ours - _cpu[2])) / (now - _cpu[0]) if _cpu else 0

@@ -170,7 +170,6 @@ def _mix_pairs(db, items, skip):
     or recolour: that answer is settled by the pixels, not by a person."""
     import random
 
-    from . import answers
     k = sum(random.random() < answers.SHARE for _ in items)
     if not k:
         return items

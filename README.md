@@ -166,6 +166,9 @@ with what it is for and what was measured.
 # daily snapshot at 04:30 (pad-backup.timer): last 3 days + ~1 and ~2 weeks old; one on demand
 ./backup-db.sh                      # pg_dump -Fc to the external disk
 
+# nightly at 05:30 (pad-evals.timer, logs/pad-evals.log): DRIFT marks a head that moved
+python -m pad evals                 # --dry measures without storing
+
 # ingest, review, curate
 python -m pad ingest ~/some/sprites --source local
 python -m pad notpix --top 40       # then label, don't reject: /label?q=notpix

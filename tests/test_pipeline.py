@@ -394,14 +394,13 @@ def test_a_stage_runs_when_it_fits_and_not_otherwise(monkeypatch):
     does not already hold it."""
     monkeypatch.setattr(pipeline, "_llm_resident", False)
     monkeypatch.setattr(attrs, "resident", lambda: False)
-    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
     monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 3000)
-    assert pipeline.fits("caption-wd-tagger") and pipeline.fits("clean")
-    assert not pipeline.fits("embed-image") and not pipeline.fits("attrs")
+    assert pipeline.fits("clean")
+    assert not pipeline.fits("embed-image") and not pipeline.fits("caption-qwen3-vl")
+    monkeypatch.setattr(attrs, "resident", lambda: True)
+    assert pipeline.fits("caption-qwen3-vl") and not pipeline.fits("align")
     monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 12000)
-    assert pipeline.fits("attrs") and pipeline.fits("neighbours")
-    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 12)
-    assert not pipeline.fits("neighbours") and pipeline.fits("embed-image")
+    assert pipeline.fits("align") and pipeline.fits("embed-image")
 
 
 def test_imap_keeps_order_and_runs_no_more_than_there_is_room_for(monkeypatch):

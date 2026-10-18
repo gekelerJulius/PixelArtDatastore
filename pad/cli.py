@@ -1087,6 +1087,21 @@ def add_status(p):
                    help="sample rates over this many seconds")
 
 
+def cmd_evals(db, args):
+    """Every stored head against the owner's key; flags a move past the last run."""
+    from . import evals
+
+    rows = [(r, None, False) for r in evals.measure(db)] if args.dry else evals.run(db)
+    for (head, metric, v, lo, hi, n), prev, flag in rows:
+        was = f"  was {prev['value']:.4f} ({prev['at']:%Y-%m-%d})" if prev else ""
+        print(f"{'DRIFT ' if flag else '      '}{head:7s} {metric:9s} {v:.4f}"
+              f" [{lo:.4f}, {hi:.4f}]  n={n:,}{was}")
+
+
+def add_evals(p):
+    p.add_argument("--dry", action="store_true", help="measure and print, store nothing")
+
+
 def cmd_stats(db, args):
     """Corpus totals."""
     row = db.execute(
@@ -1674,6 +1689,7 @@ COMMANDS = {
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),
     "browse":   (cmd_browse, add_browse),
+    "evals":    (cmd_evals, add_evals),
     "status":   (cmd_status, add_status),
     "stats":    (cmd_stats, None),
     "dashviews": (cmd_dashviews, None),

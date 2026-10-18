@@ -223,10 +223,9 @@ def _pending(stage):
     if stage in pg.GATED:
         w += " AND " + GATE
     # `pg.PENDING` is only the indexable half: an EXISTS cannot go in a partial
-    # index's predicate. What the runner adds on top has to be here too, or the
-    # stage pends rows it will not run and never stamps - the starvation rule.
-    if stage in EXTRA:
-        w += " AND " + EXTRA[stage]
+    # index's predicate. A runner that filters on more than this has to say so
+    # here too, or the stage pends rows it will not run and never stamps - the
+    # starvation rule (`neighbors.FLAGGED` was the last one, retired with it).
     return f"SELECT i.id FROM images i WHERE {w}"
 
 
@@ -280,13 +279,6 @@ def _medium(db, n):
 UNTITLED_FIRST = ("EXISTS (SELECT 1 FROM image_side s WHERE s.image_id = i.id"
                   " AND coalesce(s.meta->>'title', s.meta->>'text') IS NOT NULL)"
                   ", i.id")
-
-
-def _caption(backend, order="i.id", where=CLEANED, chunks=1):
-    def run(db, n):
-        from . import caption
-        return _rows(caption.run(db, backend, limit=n * chunks, where=where, order=order))
-    return run
 
 
 def _qwen(db, n):
@@ -374,14 +366,6 @@ def _drain(gen, tolerate=8):
 # and the readers left (`align`'s artist source, finetune's pairs, the detail
 # page) need no caption; with the tagger gone too (todo/143) it would have
 # held every row without a scene caption pending here and unreachable.
-
-
-def _flagged():
-    from . import align, neighbors
-    return neighbors.FLAGGED.format(gate=align.GATE)
-
-
-EXTRA = {"neighbours": _flagged()}
 
 
 def _focus(db, n):
@@ -590,7 +574,6 @@ STAGES = [
 LANES = (CPU, MEASURE, VEC, GPU)
 
 
-
 def pending_iter(db):
     """(stage, count) per stage, yielded as each count lands.
 
@@ -634,18 +617,15 @@ def pending(db):
 # qwen3-vl at -ngl 99, the two LLM stages' model: the 4B since 2026-10-16,
 # 7,107 MiB peak over its 20,000-row soak (§ 14ja); the 8B was 9000
 LLM_MB = 7200
-VRAM_MB = {"embed-image": 3600, "caption-florence2": 3300, "caption-wd-tagger": 2600,
-           "align": 3600, "artist-focus": LLM_MB, "neighbours": LLM_MB, "attrs": LLM_MB,
+VRAM_MB = {"embed-image": 3600, "align": 3600, "artist-focus": LLM_MB,
            "caption-qwen3-vl": LLM_MB}
-# ...and the same for RAM: `neighbors.topk` reads the whole live corpus to
-# the CPU, 7.9M x 1152 fp16.
-RAM_GB = {"neighbours": 20}
+# A RAM_GB twin went with `neighbours`, its one entry (20 GB: `neighbors.topk`
+# read the whole live corpus to the CPU); bring it back with the next stage
+# that loads the corpus.
 
 
 def fits(name):
-    """Is there card and RAM for this stage right now?"""
-    if RAM_GB.get(name, 0) > util.ram_gb():
-        return False
+    """Is there card for this stage right now?"""
     need = VRAM_MB.get(name, 0)
     if not need:
         return True

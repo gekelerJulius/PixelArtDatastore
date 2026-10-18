@@ -33,7 +33,7 @@ import json
 from PIL import Image
 
 from . import aa, dither, dupes, geom, outliers, pg, snow
-from .features import small
+from .features import on_black, small
 from .util import imap
 from .db import utcnow
 
@@ -81,7 +81,7 @@ def of_image(im, path=None):
     # is for the outlier axes, and a `tile_unit` of the shrunken copy is not
     # the grid the art is drawn on.
     g = geom.of(im)
-    rgb = im.convert("RGB")
+    rgb = on_black(im)
     a = {cap: small(rgb, cap) for _, _, cap in LOCAL}
     local = [fn(a[cap]) for _, fn, cap in LOCAL]
     if im.width * im.height > STATS_MAX:

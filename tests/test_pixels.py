@@ -39,6 +39,16 @@ def test_a_blended_edge_scores_and_a_hard_one_does_not(tmp_path):
     assert aa.score(_png(tmp_path, hard, "hard.png")) == 0.0
 
 
+def test_the_rgb_under_clear_pixels_is_not_read(tmp_path):
+    # a dither and a blended edge drawn where alpha=0: junk the file carries,
+    # which convert("RGB") scored as the drawing (§ 14jg)
+    y, x = np.mgrid[:64, :64]
+    for img, fn in ((np.where(((x + y) % 2)[..., None], [40, 60, 90], [70, 90, 120]), dither),
+                    (_ramp(), aa)):
+        rgba = np.dstack([img, np.zeros((64, 64), np.uint8)])
+        assert fn.score(_png(tmp_path, rgba, "clear.png")) == 0.0
+
+
 def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
     """The two footprints are opposites: alternating *pure* pixels, so no pixel
     is ever between its two neighbours - that is the whole distinction."""

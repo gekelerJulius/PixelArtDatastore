@@ -122,7 +122,6 @@ def detect(a, lossy=False, depth=0):
     from .features import _as_uint32
     vals, counts = np.unique(_as_uint32(ring), return_counts=True)
     order = counts.argsort()[::-1]
-    share = counts[order] / len(ring)
     unpack = lambda v: np.array([v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255], np.uint8)
     c1 = unpack(int(vals[order[0]]))
     # a lossy fill is many near colours, so the shares are of what matches the
@@ -201,7 +200,7 @@ def deal(db, per=QUOTA, scan=SCAN_MAX, seed=0):
     from . import pg
     from .db import utcnow
     have = {r[0] for r in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
-    got, seen, rows = {}, 0, []
+    got, seen = {}, 0
     rng = np.random.default_rng(seed)
     buckets = ["alpha", "none", "checker"] + ["flat:" + f for f in FAMILIES]
     full = lambda: all(len(got.get(b, ())) >= per for b in buckets)

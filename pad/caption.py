@@ -530,7 +530,8 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=None):
     # 8.8 GB reserved for 11.4 img/s, 8 at 5.1 GB for 10.0 and 4 at 3.2 GB for
     # 7.4 (640 rows each, card 93/93/85%) - so beside a stranger's 6 GB this
     # stage runs at two thirds of its rate where it used to wait at none of it
-    # (§ 14hp). pipeline.VRAM_MB carries the smallest of the three.
+    # (§ 14hp). pipeline.VRAM_MB carried the smallest of the three while florence2
+    # was a stage.
     batch = batch or next(b for b, mb in FLORENCE_MB if util.vram_mb() >= mb)
     for chunk, b in tmap(prep, map(list, itertools.batched(images, batch)), workers=2):
         b = b.to(DEVICE, torch.float16)

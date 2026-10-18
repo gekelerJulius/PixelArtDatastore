@@ -14,7 +14,7 @@ from . import palettes
 from . import outliers as out
 from .align import GATE
 
-from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, check,
+from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS,
         clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, pagerbar, q,
         rej_button, rst_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
         swatches)
@@ -132,7 +132,8 @@ def search(args):
         where.append(f"id IN ("
                      f" SELECT image_id FROM image_facts"
                      f"  WHERE attr IN ('style', 'objects') AND value LIKE {a}"
-                     f" UNION ALL SELECT id FROM images WHERE path LIKE {a}"
+                     # the state predicate is what lets `idx_path_trgm_live` serve it
+                     f" UNION ALL SELECT id FROM images WHERE state = 'live' AND path LIKE {a}"
                      f" UNION ALL SELECT image_id FROM image_side"
                      f"  WHERE meta->>'title' LIKE {a}"
                      f"     OR meta->>'description' LIKE {a}"

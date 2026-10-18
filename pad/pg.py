@@ -339,6 +339,21 @@ settings = sa.Table(
     _ts("at", nullable=False),
 )
 
+# One row per (head, metric) per `pad evals` run: each stored head's
+# predictions against the owner's key, so a column going stale shows up as a
+# move here and is not found by accident, as `notpix` was on 28.5% of rows
+# (§ 14de, todo/done/151).
+evals = sa.Table(
+    "evals", meta,
+    sa.Column("head", sa.Text, primary_key=True),
+    sa.Column("metric", sa.Text, primary_key=True),
+    _ts("at", primary_key=True),
+    sa.Column("value", sa.Float, nullable=False),
+    sa.Column("lo", sa.Float),
+    sa.Column("hi", sa.Float),
+    sa.Column("n", sa.Integer, nullable=False),
+)
+
 pair_verdicts = sa.Table(
     "pair_verdicts", meta,
     sa.Column("a_id", sa.BigInteger, sa.ForeignKey("images.id"), primary_key=True),
@@ -501,7 +516,10 @@ def pending(stage, gate=None, live=True):
 # the documented ceiling and a debug tool can live with it.
 TRIGRAM = [
     "CREATE EXTENSION IF NOT EXISTS pg_trgm",
-    "CREATE INDEX IF NOT EXISTS idx_path_trgm ON images USING gin (path gin_trgm_ops)",
+    # live rows only: search is, and over every state it was 7.5 GB for the
+    # 26% of rows anything reads (0024)
+    "CREATE INDEX IF NOT EXISTS idx_path_trgm_live ON images USING gin (path gin_trgm_ops)"
+    " WHERE state = 'live'",
     "CREATE INDEX IF NOT EXISTS idx_cap_text_trgm ON captions USING gin (text gin_trgm_ops)",
     # no length predicate, unlike idx_facts_attr: btree's 2704-byte key limit is
     # what that one is working around and GIN indexes trigrams, not the value.
@@ -548,7 +566,14 @@ def _pend_index(stage, predicate):
     return f"CREATE INDEX IF NOT EXISTS {name} ON images ({key}) WHERE {w}"
 
 
-INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [
+# Stages that left `pipeline.STAGES` but keep their predicate for a manual
+# `--limit n` sample. Nothing stamps them, so a partial index over one only
+# grows with every arrival: these five were 1.39 GB on 2026-10-17, written on
+# every insert, `embed_text`'s with 0 scans (revision 0023; 0020 was the same
+# for `suspects`). A sample run can afford the scan.
+RETIRED = ("caption-florence2", "caption-wd-tagger", "embed-text", "neighbours", "attrs")
+
+INDEXES = [_pend_index(s, p) for s, p in PENDING.items() if s not in RETIRED] + [
     "CREATE INDEX IF NOT EXISTS idx_sha ON images (sha256)",
     "CREATE INDEX IF NOT EXISTS idx_dims ON images (width, height)",
     "CREATE INDEX IF NOT EXISTS idx_pix_sha ON images (pix_sha)",

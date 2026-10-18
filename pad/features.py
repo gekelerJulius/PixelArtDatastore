@@ -139,6 +139,20 @@ def fit(im: Image.Image) -> Image.Image:
     return im
 
 
+def on_black(im: Image.Image) -> Image.Image:
+    """`im` as RGB composited onto black, which `convert("RGB")` is not: that
+    reads the junk under alpha=0 as colour and a semi-transparent pixel at full
+    strength. Masking those pixels out instead cost `aa` -0.056 [-0.102,
+    -0.018] AUC on the owner's edges answers, because a sprite on transparency
+    anti-aliases *through* alpha; on black that edge stays a ramp, +0.009
+    [-0.002, +0.030] (docs/measured/attributes.md § 14jg).
+    """
+    if "A" not in im.getbands() and "transparency" not in im.info:
+        return im.convert("RGB")
+    im = im.convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", im.size, (0, 0, 0, 255)), im).convert("RGB")
+
+
 def small(im: Image.Image, cap: int) -> np.ndarray:
     """`im` as an int16 RGB array, at most `cap` on its long side.
 
