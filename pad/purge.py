@@ -19,7 +19,7 @@ import contextlib
 import json
 import os
 
-from .db import STORE, commit_retry
+from .db import STORE, _sql, commit_retry
 
 # Two tiers, because they differ in what is worth keeping, not in how they are
 # deleted. DETERMINISTIC rejections are a rule about the file itself (it is
@@ -106,7 +106,12 @@ def files(db, tier, apply=False, report=20_000, labelled=False, gb=None, grace=G
     """
     n = tot = 0
     der, gone = str(STORE / "derived") + os.sep, []
-    for id_, path, clean in db.execute(
+    # a named cursor, WITH HOLD so `_unclean`'s commits do not close it: the
+    # fetchall this was held every retired row under STORE at once and was
+    # oom-killed at the scope's 8G every minute for a day (1,362 kills to
+    # 2026-10-18), so the purge freed nothing while the disk filled
+    cur = db.pg.cursor("purge", withhold=True)
+    cur.execute(_sql(
             "SELECT id, path, clean_path FROM images WHERE state <> 'live' AND starts_with(path, ?)"
             f" AND coalesce(retired_at, '-infinity') < now() - interval '{grace}'"
             f" AND id % {SAMPLE} <> 0"
@@ -115,8 +120,9 @@ def files(db, tier, apply=False, report=20_000, labelled=False, gb=None, grace=G
             " AND id NOT IN (SELECT image_id FROM image_facts WHERE attr LIKE '%:card')" +
             ("" if labelled else f" AND id NOT IN ({LABELLED})") + " AND (" +
             " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")" +
-            (" ORDER BY random()" if gb else ""),
-            (str(STORE) + os.sep, *TIERS[tier])).fetchall():
+            (" ORDER BY random()" if gb else ""), True),
+            (str(STORE) + os.sep, *TIERS[tier]))
+    for id_, path, clean in cur:
         if gb and tot >= gb * 2**30:
             break
         mine = clean and clean != path and clean.startswith(der)
@@ -138,6 +144,7 @@ def files(db, tier, apply=False, report=20_000, labelled=False, gb=None, grace=G
         n, tot = n + 1, tot + sz
         if n % report == 0:
             print(f"  {n:,} rows, {tot / 2**30:.1f} GB", flush=True)
+    cur.close()
     _unclean(db, gone)
     return n, tot
 
