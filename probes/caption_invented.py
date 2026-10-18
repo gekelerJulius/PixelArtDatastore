@@ -21,6 +21,8 @@ the judge itself edited (`caption_grounded`'s verify arms).
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/caption_invented.py deal 100   # then /label
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/caption_invented.py owner
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/caption_invented.py filt    # which score finds them
+    env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/caption_invented.py held    # the filter on cards the cut never saw
+    taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=. PAD_DEVICE=cpu OMP_NUM_THREADS=12 .venv/bin/python probes/caption_invented.py combine
 """
 import json
 import sys
@@ -346,6 +348,100 @@ def filt():
         print(f"{k:36s}{out}")
 
 
+def held():
+    """Entry 140 (a): the filter read on cards none of whose chips existed when
+    `cut` was placed. `cut` is fitted on the same chips that then grade the
+    arm, so § 14hy's rows were partly the cut fitting itself; a card is
+    "fit" if any of its chips was answered before 2026-10-11 (§ 14hy's 783).
+    Paired over images, bootstrap seed 0."""
+    db = dbmod.connect()
+    cards, ok = chips(db)
+    old = {r[0] for r in db.execute("SELECT DISTINCT image_id FROM verdicts WHERE model LIKE 'noun:%%'"
+                                    " AND at < '2026-10-11' AND image_id = ANY(?)", (list(cards),))}
+    whole = lambda a, i: a in cards[i]["cap"] and all((i, w) in ok for w in cards[i]["cap"][a])  # noqa: E731
+    rng = np.random.default_rng(0)
+    pairs = [(b, f"{b} {k}") for b in FILTER for k in ("drop", "filter")]
+    pairs += [("stored qwen3-vl", "strict"), ("merge + image", "merge + image verify")]
+
+    def stat(m):
+        pb, pa = (m[:, 0] - m[:, 1]).sum(), (m[:, 2] - m[:, 3]).sum()
+        rb, ra = m[:, 1].sum() / m[:, 0].sum(), m[:, 3].sum() / max(m[:, 2].sum(), 1)
+        return rb, ra, ra - rb, pa / pb
+    for base, arm in pairs:
+        for name, keep in (("all", cards), ("held-out", [i for i in cards if i not in old]), ("fit", old)):
+            both = [i for i in keep if whole(base, i) and whole(arm, i) and cards[i]["cap"][base]]
+            if len(both) < 10:
+                continue
+            n = np.array([[len(cards[i]["cap"][a]), sum(not ok[i, w] for w in cards[i]["cap"][a])]
+                          for i in both for a in (base, arm)]).reshape(len(both), 4)
+            B = np.array([stat(n[rng.integers(0, len(n), len(n))]) for _ in range(2000)])
+            s, (lo, hi) = stat(n), np.percentile(B, [2.5, 97.5], axis=0)
+            print(f"{arm:22s} vs {base:16s} {name:8s} {len(both):3d}  {s[0]:.3f} -> {s[1]:.3f}  {s[2]:+.3f}"
+                  f" [{lo[2]:+.3f}, {hi[2]:+.3f}]  present kept {s[3]:.3f} [{lo[3]:.3f}, {hi[3]:.3f}]")
+
+
+def combine():
+    """Does a combiner fitted on the owner's chips (GroupKFold by image) beat
+    `cut`'s hand-set head + 4 x judge? Read as AUC and as the absent share at
+    `KEEP` of present nouns, which is the number the filter lives on."""
+    import lightgbm as lgb
+    from sklearn.linear_model import LogisticRegressionCV
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import GroupKFold, cross_val_predict
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    import content_chips as cc
+    db = dbmod.connect()
+    cards, ok = chips(db)
+    rows = [(i, w, o, cards[i]) for (i, w), o in ok.items()]
+    yes = json.load(open(CACHE))
+    nlp, wit = _nlp(), {}
+    for m in ("florence2", "wd-tagger"):
+        got = db.execute("SELECT image_id, text FROM captions WHERE model = ? AND image_id = ANY(?)",
+                         (m, list(cards))).fetchall()
+        wit[m] = dict(zip([r[0] for r in got], nouns([r[1] for r in got], nlp)))
+    H = cc.heads(db, rows)
+    db.rollback()
+    lg = lambda p: np.log((p + 1e-4) / (1 - p + 1e-4))  # noqa: E731
+    R = []
+    for i, w, o, c in rows:
+        p = yes.get(str(i), {}).get(w)
+        if p is None or w not in cc.HEADCOL or "heads" not in c:
+            continue
+        hp = H["head:plain"](w, c)
+        R.append((i, o, [p, lg(p), hp, H["head:feature"](w, c), H["head:zeroshot"](w, c),
+                         sum(w in v for v in c["cap"].values()), len(c["tags"]),
+                         w in wit["florence2"].get(i, ()), w in wit["wd-tagger"].get(i, ()),
+                         # the noun against the rest of its card: the list ruler's signal
+                         hp - np.mean([H["head:plain"](x, c) for x in c["tags"] if x in cc.HEADCOL])]))
+    g, y = np.array([r[0] for r in R]), np.array([r[1] for r in R])
+    X = np.array([r[2] for r in R], float)
+    base = X[:, 2] + 4 * X[:, 0]
+    cv10 = GroupKFold(10)
+    fit = cross_val_predict(make_pipeline(StandardScaler(), LogisticRegressionCV(cv=5, max_iter=2000)), X, y,
+                            groups=g, cv=cv10, method="decision_function")
+    gb = cross_val_predict(lgb.LGBMClassifier(n_estimators=150, num_leaves=7, learning_rate=0.03,
+                                              min_child_samples=20, n_jobs=4, verbose=-1),
+                           X, y, groups=g, cv=cv10, method="predict_proba")[:, 1]
+    rng, imgs = np.random.default_rng(0), np.unique(g)
+    idx = {i: np.flatnonzero(g == i) for i in imgs}
+
+    def at(s, yy):
+        k = s >= np.quantile(s[yy], 1 - KEEP)
+        return (~yy[k]).mean()
+    print(f"{len(y)} chips, {len(imgs)} images, {1 - y.mean():.3f} absent")
+    for name, s in (("judge", X[:, 0]), ("head + 4 judge", base), ("logistic CV", fit), ("lightgbm CV", gb)):
+        B = []
+        for _ in range(2000):
+            j = np.concatenate([idx[i] for i in rng.choice(imgs, len(imgs))])
+            B.append((roc_auc_score(y[j], s[j]) - roc_auc_score(y[j], base[j]), at(s[j], y[j]) - at(base[j], y[j])))
+        lo, hi = np.percentile(B, [2.5, 97.5], axis=0)
+        a = roc_auc_score(y, s)
+        print(f"{name:16s} AUC {a:.3f}  vs head+4judge {a - roc_auc_score(y, base):+.3f} [{lo[0]:+.3f}, {hi[0]:+.3f}]"
+              f"   absent@{KEEP} {at(s, y):.3f}  diff {at(s, y) - at(base, y):+.3f} [{lo[1]:+.3f}, {hi[1]:+.3f}]")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "main"
-    {"main": main, "owner": owner, "filt": filt, "deal": lambda: deal(*map(int, sys.argv[2:]))}[cmd]()
+    {"main": main, "owner": owner, "filt": filt, "held": held, "combine": combine, "deal": lambda: deal(*map(int, sys.argv[2:]))}[cmd]()

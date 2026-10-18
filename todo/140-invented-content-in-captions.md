@@ -63,12 +63,22 @@
   head beside the judge (-0.002 to -0.027 in the cut's AUC; absent among kept
   0.144-0.165 against 0.138): the P(yes) head is redundant with the judge
   that taught it. The stored head stays in the cut.
-  **Left:** (a), the owner's chips on the trimmed deck; then the filter read
-  again on them, and 4 only if ~0.12 is still too much.
+  **2026-10-18, § 14jj: (a) is read** on 1,845 chips (138 images). On cards
+  the cut never saw, the merge + image filter holds (0.148 -> 0.091, -0.057
+  [-0.086, -0.030], 0.92 of present nouns kept). The stored qwen3-vl filter
+  mostly does not: -0.014 [-0.056, +0.012], against -0.070 on the cards it
+  was fit on, so § 14hy's 0.121 was mostly the cut fitting itself. A
+  combiner fitted on the chips does not move the cut (-0.008 to -0.013, no
+  interval excludes 0).
+  **Left:** the filter is a stage only for merge-style captions, and none
+  is written now. For stored qwen3-vl (~0.14-0.18 absent per noun) it is
+  step 4 or the rate as it is - the owner's call. 727 dealt chips are
+  unanswered, and finishing them tightens the stored held-out bound (59
+  cards).
 * **Code ready** — partial: `probes/caption_invented.py` (the judge's
   reading, cached per (image, noun)); the chip card and its tally
   (`probes/content_chips.py`, `/label?q=content`); the four judges' answers
-  on the old chips (`probes/noun_judges.py`). `probes/noun_refit.py` (the head's refits, § 14iq). `deal` / `owner` / `filt` / `cut` there and
+  on the old chips (`probes/noun_judges.py`). `probes/noun_refit.py` (the head's refits, § 14iq). `deal` / `owner` / `filt` / `held` / `combine` / `cut` there and
   `caption_grounded.py`'s arms and `filter`. Not written: the filter as a
   stage, anything past nouns (colour, count, relation).
 * **Time** — the deal ~1h, no card; the owner ~1,500 chips, under an hour at

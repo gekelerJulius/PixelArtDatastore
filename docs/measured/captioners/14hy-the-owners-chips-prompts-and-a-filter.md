@@ -87,3 +87,6 @@ pipeline stopped). Paired, on the cards whole for the arm and its base:
   And a rewrite's new noun is unanswered (8 and 11 chips), so a card that
   gained one is not whole yet: the filter rows lean to rewrites that added
   nothing until the owner answers them.
+* **Superseded in part by § 14jj (2026-10-18).** On cards the cut never saw,
+  the stored qwen3-vl filter is -0.014 [-0.056, +0.012], not this table's
+  -0.078, while merge + image holds at -0.057 [-0.086, -0.030].
