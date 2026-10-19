@@ -1,0 +1,770 @@
+[
+ {
+  "id": 331423,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/13becd42d08cdec578f247ee2b93fa96e5a7d438.gif",
+  "truth": "frog game screen",
+  "qwen3-vl": "A green, pixelated monster with glowing eyes and a jagged mouth.\n\nThe animation shows a small, green, pixel-art monster performing a simple attack sequence \u2014 it lunges forward, then recoils slightly \u2014 against a solid green background, rendered in a retro 8-bit style with dominant green and dark gray tones.",
+  "minicpm-v4.7-1b": "A green, pixelated battle scene. The animation shows a static, repetitive battle scene with consistent elements, viewed from a fixed, art-style perspective, dominated by greens and grays.",
+  "video": "A green mound with a glowing face, labeled for actions. The animation shows a green mound with a face, illustrating various actions like idle, run, hurt, die, and attack, all in pixel art, using dominant green and yellow colors."
+ },
+ {
+  "id": 598561,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/0eb6dd5f26d8928918994cbdd1974a8d2f5478f9.gif",
+  "truth": "title banner",
+  "qwen3-vl": "A pixelated \u201cLYAN\u201d logo in neon pink against a starry void.\n\nThe animation shows the logo subtly pulsing and shifting with tiny, glitchy pixel artifacts drifting across it, rendered in a retro 8-bit pixel art style with dominant deep purples and magentas, viewed from a static, slightly elevated perspective.",
+  "minicpm-v4.7-1b": "The animation depicts repeating pink text on a starry background. Across the frames, the text changes slightly, viewed from a static, pixel art perspective, with dominant pink and dark purple colors.",
+  "video": "The animation depicts a pixelated space scene with the name \"LYAN.\"  \n\nAcross the frames, the motion is a small rocket ascending, with the art style being pixel art and the dominant colors being pink, purple, and dark space."
+ },
+ {
+  "id": 648252,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/e356a3b44d571b55bed673fcd3ebb0eb8095ec3e.gif",
+  "truth": "character with brown hair",
+  "qwen3-vl": "A pixelated character with brown hair and a teal-and-orange outfit.\n\nThe animation shows the character standing still in a grid of 10 frames, with the final frame in the bottom-right corner being black, suggesting a cut or end state, rendered in 8-bit pixel art with dominant teal, orange, and brown tones.",
+  "minicpm-v4.7-1b": "A pixelated character in a teal and brown outfit. The animation shows the character's pose changing across frames, viewed in pixel art style with dominant teal, brown, and yellow colors.",
+  "video": "Pixelated character with brown hair and orange accents.\nThe animation shows a character's static pose evolving subtly, viewed from front, in pixel art, dominated by brown, orange, and teal."
+ },
+ {
+  "id": 655651,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_gamedevscreens/9574ac788fe855f6ed30ba84cce327da14a393f2.gif",
+  "truth": "shrine scene",
+  "qwen3-vl": "A blue armored figure stands before a stone altar.\n\nThe animation shows a pixel-art character in blue and gold armor slowly lowering their head in a solemn, repetitive motion, viewed from a fixed top-down perspective against a muted teal and gray stone environment.",
+  "minicpm-v4.7-1b": "A static pixel art figure in a blue robe.  \nThe animation shows no motion or change; it\u2019s a fixed art style with dominant blues and grays.",
+  "video": "Prayer at an altar.  \nThe animation shows a figure in prayer moving through frames, viewed from behind, rendered in pixel art with dominant blue and muted tones."
+ },
+ {
+  "id": 344268,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/0888b470c1c628d5a0ecf0a4e5825e78b26b6146.gif",
+  "truth": "rocket",
+  "qwen3-vl": "A pair of pixelated torches.\n\nThe animation shows two torches, initially unlit, igniting one by one from left to right against a dark background, rendered in a retro pixel art style with dominant orange, red, and gray tones.",
+  "minicpm-v4.7-1b": "Pixel sword with flame effect. The sword\u2019s flame changes color across frames, viewed in pixel art style with dominant red, yellow, and orange hues.",
+  "video": "Pixel rocket ascending.  \nThe rocket grows taller and brighter through the frames, viewed in pixel art, dominated by black, red, gray, yellow, and orange."
+ },
+ {
+  "id": 597460,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/ba51e470604a68e5aa07689d6faeb075ce0a3ee9.gif",
+  "truth": "man in black coat",
+  "qwen3-vl": "A pixelated man in a dark suit and sunglasses walking forward.\n\nAcross the frames, the man strides rightward across a green field marked with yellow dashed lines, rendered in 8-bit pixel art with dominant green and black tones.",
+  "minicpm-v4.7-1b": "A pixelated detective in a trench coat. Across the frames, the detective\u2019s pose and stance change, rendered in a retro pixel art style with green and yellow tones.",
+  "video": "Pixelated detective in a trench coat.  \nThe detective\u2019s posture shifts subtly across frames, creating a calm, static art style dominated by green and black."
+ },
+ {
+  "id": 629433,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/40988104236d17cc1ff530e7a02599ff2759557c.gif",
+  "truth": "platformer scene",
+  "qwen3-vl": "A pixelated city street battle between two anthropomorphic dogs.\n\nThe animation shows a pixel-art battle between a white dog with red markings and a grey dog with black markings, as they fight on a city street with buildings and traffic, viewed from a top-down perspective, rendered in a retro 8-bit style with dominant blues, greys, and reds.",
+  "minicpm-v4.7-1b": "A running cityscape with animals. Across the frames, motion and action evolve within the pixel art, viewed from a static, top-down perspective, dominated by bright blue, green, and beige colors.",
+  "video": "Rats race down a city street.  \nThe animation shows rats moving and attacking, viewed from a static street-level perspective, in pixel art with dominant blues, grays, and yellows."
+ },
+ {
+  "id": 598402,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/14fde7c184a61e3519359c634d35a9a8dddaaee3.gif",
+  "truth": "throne room",
+  "qwen3-vl": "A glowing blue portal in a stone temple.\n\nThe animation shows a blue energy aura pulsing and expanding around a circular portal as it opens, viewed from a fixed, eye-level perspective in pixel art style with dominant dark gray, red, and cyan tones.",
+  "minicpm-v4.7-1b": "Portal entrance with glowing blue ring.  \nThe animation shows a static portal structure with a red staircase; the art style is pixelated, and the dominant colors are gray, blue, and red.",
+  "video": "A stone portal with a glowing blue ring.  \nThe animation shows the portal\u2019s blue ring shifting slightly across frames, viewed from front, pixel art style, dominated by blue and red."
+ },
+ {
+  "id": 281493,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/395c50377f6bb7d45e8f40d2c41dd7ccfec3806d.gif",
+  "truth": "knight character",
+  "qwen3-vl": "A pixelated green and brown creature with a red top hat.\n\nThe animation shows four identical pixel-art creatures, each with a green face, brown body, and red hat, standing still in a 2x2 grid against a teal background, rendered in a retro 8-bit style with dominant greens, browns, and reds.",
+  "minicpm-v4.7-1b": "Green pixelated face with red top.\nThe animation shows a static green face with a red top, rendered in pixel art, using green, brown, and red.",
+  "video": "Pixel warrior with sword.  \nThe character remains static in pixel art form, showing no motion; art style is retro blocky, dominated by green, red, and brown tones."
+ },
+ {
+  "id": 597619,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/e104233320e0e6b8f0c9ecda518965f81ed1e5f0.gif",
+  "truth": "hooded character",
+  "qwen3-vl": "A lime-green raincoat-clad figure holding a glowing orb.\n\nThe animation shows a single pixel-art character in a yellow raincoat standing still, holding a glowing orange orb in their right hand, against a dark brown background, rendered in a 16-bit retro style with dominant lime green and orange hues.",
+  "minicpm-v4.7-1b": "A repeating pixel character holding a glowing object. Across the frames, the character maintains a static pose with slight variations in the glowing object, viewed from a fixed perspective, rendered in pixel art with dominant yellow and dark background colors.",
+  "video": "A hooded figure in a yellow raincoat holding a flame.  \nThe animation shows the figure\u2019s posture and flame changing subtly across frames, viewed from front, pixel art style, dominated by yellow and dark tones."
+ },
+ {
+  "id": 460304,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArt/f45ca9bb5819691988511b12936f1d46d5c47e95.gif",
+  "truth": "ghost ship artwork",
+  "qwen3-vl": "A spectral ship with a skull helm sails through stormy seas.\n\nThe animation shows a ghostly vessel, its skeletal figurehead and lightning-encrusted hull moving through dark, churning waters, rendered in pixel art with a dominant palette of deep blues, purples, and stark white highlights, viewed from a side profile.",
+  "minicpm-v4.7-1b": "Ghost ship; The animation shows a static grid of pixel art depicting a ghost ship, viewed from a fixed art style with dominant dark and light colors.",
+  "video": "Pixel ghost ship animation.  \nThe animation shows a ghost ship\u2019s transformation through waves, viewed from a static pixel art style with dominant blues and blacks."
+ },
+ {
+  "id": 597259,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/3bbb9adf696011fdfe99403fabd1ece9f2cd2885.gif",
+  "truth": "plumber character",
+  "qwen3-vl": "A pixelated Mario character in red overalls and a blue hat.\n\nThe animation shows Mario standing still, then slowly raising his arms upward in a salute-like gesture, rendered in 8-bit pixel art with dominant red, brown, and yellow tones, viewed from a front-facing perspective.",
+  "minicpm-v4.7-1b": "Mario in various poses.  \nThe animation shows changing positions and stances of a pixelated character, viewed from a static, art-style perspective, dominated by red, beige, and yellow.",
+  "video": "Mario pixel art.  \nThe character remains static in a pixelated, retro style, showing no motion \u2014 just consistent form against a yellow backdrop."
+ },
+ {
+  "id": 597524,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/ceefa82ba49a3938ce1b07ef6b4172c96679746e.gif",
+  "truth": "man in shirt",
+  "qwen3-vl": "A pixelated character with a peach face, red cheeks, and a grey torso. The character\u2019s arms and legs extend outward from the torso, then retract inward, suggesting a simple, rhythmic motion like a bouncing or swaying gesture, viewed from a direct frontal perspective in a 16-bit pixel art style with dominant grey, peach, and red tones.",
+  "minicpm-v4.7-1b": "A pixelated male figure in a red vest and gray pants.\nThe animation shows the figure's posture changing subtly across frames, viewed from a static art style with dominant red, gray, and black colors.",
+  "video": "Pixelated man in red and white checkered shirt.\nThe animation shows a static pixel art figure with no motion; art style is low-resolution pixel graphics, and the dominant colors are red, white, gray, and black."
+ },
+ {
+  "id": 608943,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/79741db55ccdd5e24c2e4214dbbf2242e17abdf2.gif",
+  "truth": "coin",
+  "qwen3-vl": "Coin collection.\n\nThe animation shows three golden coins, each with a \u201cC\u201d symbol, being dropped one by one from above into a row of three slots below, with the middle coin briefly appearing as a vertical stack before settling, all rendered in 8-bit pixel art against a deep red background using warm gold and orange tones.",
+  "minicpm-v4.7-1b": "Golden coins with a 'C' emblem. The animation shows coins changing orientation and form, viewed from a static, pixel art perspective, with dominant colors of gold and red.",
+  "video": "Golden coin with a 'C' emblem.  \nThe coin\u2019s details shift subtly across the frames, viewed from front, in pixel art, dominated by gold, orange, and red."
+ },
+ {
+  "id": 656759,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_gamedevscreens/d3838abb4427825818d341439eb274b3d6656a6f.gif",
+  "truth": "countryside",
+  "qwen3-vl": "A train journey through a mountain valley.\n\nThe animation shows a steam train moving steadily from left to right across a pixel-art landscape of rolling green hills, distant snow-capped mountains, and a small town, viewed from a fixed side perspective with dominant greens, blues, and earthy browns.",
+  "minicpm-v4.7-1b": "A mountain castle scene.  \nThe animation shows a static landscape repeating across frames, viewed from a fixed perspective, rendered in pixel art with dominant greens, blues, and whites.",
+  "video": "Alpine castle in a mountainous landscape. The castle and surrounding hills change subtly across the frames, viewed from a static art style with dominant greens, blues, and whites."
+ },
+ {
+  "id": 597666,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/d8f05d88abff59de5079a49d8d6d02cd7a2fd37f.gif",
+  "truth": "landscape silhouette",
+  "qwen3-vl": "A row of pixelated, stylized cat heads on shelves.\n\nAcross the frames, the cats\u2019 expressions subtly shift from neutral to surprised, with one cat in the third row from the top briefly turning its head to the right, all rendered in a retro pixel art style with dominant warm orange and dark brown tones against a speckled background.",
+  "minicpm-v4.7-1b": "A repeating pixel pattern. Across the frames, the pattern shifts subtly, viewed in pixel art style with dominant orange and black colors.",
+  "video": "Pixelated cats on a desert. The animation shows the cats shifting position and lighting up, viewed from a static, pixel art perspective, with dominant orange and black tones."
+ },
+ {
+  "id": 649550,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/bb387fbbb39a0819691aea2b743800b08864e878.gif",
+  "truth": "elf girl",
+  "qwen3-vl": "A pixel-art elf girl transforming from nude to fully clothed.\n\nThe animation shows a pixel-art elf girl gradually donning a white, form-fitting outfit across four stages, rendered in a 16-bit retro style with dominant purples, oranges, and whites against a black background, viewed from a static front-facing perspective.",
+  "minicpm-v4.7-1b": "The animation depicts a character\u2019s color transformation. Across the frames, the character\u2019s color changes from orange to white, viewed in pixel art style with dominant orange and white colors.",
+  "video": "Pixelated elf character with orange hair.  \nThe animation shows a gradual transformation from orange to white, viewed from front, in pixel art style, dominated by orange and white."
+ },
+ {
+  "id": 615216,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/4e11e4328a2bb4cafb776dc1e8f377b9f6d607dc.gif",
+  "truth": "corridor interior",
+  "qwen3-vl": "A flooded, decaying hallway with green, hand-like objects floating in the water.\n\nThe animation depicts a first-person perspective navigating a grim, industrial corridor through rising water and debris, rendered in a gritty, low-poly 3D style with dominant reds, browns, and murky grays, evoking a horror or survival atmosphere.",
+  "minicpm-v4.7-1b": "A flooded, dilapidated ship interior.  \nThe animation shows a sequence of changing scenes within a derelict ship, with motion, art style, and dominant red and dark tones.",
+  "video": "Flooded hallway with water.  \nThe water flows down the hallway, creating ripples, viewed from a first-person perspective with pixel art and dominant red, white, and dark tones."
+ },
+ {
+  "id": 608901,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/c3acedb07ac753334cfe72e252933a7c6dbf8d29.gif",
+  "truth": "mushroom",
+  "qwen3-vl": "A cluster of red-capped mushrooms.\n\nThe animation shows a group of pixel-art mushrooms, rendered in a retro 8-bit style with dominant red and white tones, subtly shifting their positions as if gently swaying or growing in place from a top-down perspective.",
+  "minicpm-v4.7-1b": "Pixel red-and-white mushrooms. The frames show a sequence of mushroom variations, viewed from front, pixel art, red and white.",
+  "video": "Red-capped mushroom with white stem.  \nThe mushroom\u2019s cap and spots shift slightly across the frames, viewed from front, pixel art, dominant red and white."
+ },
+ {
+  "id": 598028,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/3c4dd4663687009ee5e666d1c1cc591fd095c54b.gif",
+  "truth": "monster card",
+  "qwen3-vl": "A pixelated robot monster with glowing red eyes and a green-and-black armored body.\n\nAcross the frames, the monster\u2019s head tilts and its right arm extends and retracts in a mechanical, rhythmic motion, viewed from a top-down perspective in a retro pixel art style dominated by dark grays, blacks, and vibrant reds and greens.",
+  "minicpm-v4.7-1b": "Pixel monster card; The card displays a static monster illustration across the frames, viewed from a fixed angle, with a retro pixel art style and dominant colors of gray, orange, and pink.",
+  "video": "Pixelated zombie monster card.  \nThe card shows a static pixel art monster with health and stats, viewed from front, in retro art style with dominant colors of gray, red, and teal."
+ },
+ {
+  "id": 282047,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/891ff39baf79dfa6c1ae9b1afce8602cf1b57716.gif",
+  "truth": "tree",
+  "qwen3-vl": "A pixelated mushroom farm.\n\nThe animation shows three green-capped mushrooms transforming into three white-capped mushrooms, viewed from a top-down perspective in a pixel art style with dominant earthy greens and browns.",
+  "minicpm-v4.7-1b": "Pixel trees growing or changing. Across the frames, the trees evolve in form and texture, viewed from a static, pixel-art perspective, with dominant greens and whites.",
+  "video": "Pixel tree growing.  \nThe tree\u2019s light green and white layers shift upward, rendered in pixel art, with dominant mint and white tones."
+ },
+ {
+  "id": 597647,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/352c8fd732431bc85da3cf14c04187e6ced2607b.gif",
+  "truth": "night scene",
+  "qwen3-vl": "A pixelated black figure with a white sword and red aura stands before a yellow symbol on a sandy ground.\n\nThe animation shows the figure slowly raising its sword upward in a pixel-art style against a bright blue sky and green hills, viewed from a side perspective, with dominant colors of blue, green, yellow, and black.",
+  "minicpm-v4.7-1b": "Pixelated character facing a sign, moving left.  \nThe animation shows a static pixel art scene with a character and sign, using a retro art style dominated by blue, green, and beige.",
+  "video": "A pixelated, dark, shadowy figure stands in a desert-like landscape.  \nThe animation shows the figure\u2019s posture and surroundings changing subtly across frames, viewed from a static, art-style perspective, with dominant blues, greens, and yellows."
+ },
+ {
+  "id": 343036,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/e404d86cab3ba85a642ad85162604ace61cc045e.gif",
+  "truth": "cowboy gunslinger",
+  "qwen3-vl": "Pixelated soldier firing a rifle.\n\nThe animation shows a pixel-art soldier in a side profile, running forward while firing a rifle, with the muzzle flash cycling through different stages across the frames, rendered in a retro 8-bit style with dominant blues, purples, and orange-yellow muzzle flashes.",
+  "minicpm-v4.7-1b": "A pixelated soldier firing a weapon.\nThe animation shows the soldier's weapon firing and movement across frames, viewed in pixel art style with dominant colors of blue, brown, and yellow.",
+  "video": "A pixelated armed man in motion.  \nThe animation shows the character\u2019s action\u2014holding a weapon and firing\u2014across the frames, viewed from front, in pixel art, dominated by purple, brown, and orange."
+ },
+ {
+  "id": 350664,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/searx_pixel art/75e67793b554f61283155b917e81e48f58d55ec7.gif",
+  "truth": "character",
+  "qwen3-vl": "A purple pixelated robot head.\n\nThe animation shows four identical robot heads, each with a single glowing cyan eye, subtly shifting their gaze from left to right across the frames, rendered in a retro pixel art style with dominant purples and cyans, viewed from a direct frontal perspective.",
+  "minicpm-v4.7-1b": "Purple blocky eyes. The animation shows a static purple pixel art figure with cyan eyes, viewed from front, using a retro art style with dominant purple and cyan colors.",
+  "video": "A purple pixelated blob with cyan eyes.  \nThe animation shows a static, pixelated purple figure with cyan eyes, rendered in art style against a white background, dominated by purple and black."
+ },
+ {
+  "id": 640288,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/810691df01d368ff45f47138ec178a04d4706e44.gif",
+  "truth": "mage",
+  "qwen3-vl": "Devilish love letter delivery.\n\nA pixel-art devil character, rendered in deep reds and purples with glowing yellow eyes, walks across the screen while throwing pink hearts, then ignites a fire, and finally drops a flaming skull as the animation concludes, viewed from a top-down perspective.",
+  "minicpm-v4.7-1b": "A pixelated character performing actions. Across the frames, the animation shows a sequence of movements, actions, and changes, viewed in pixel art style with dominant colors of red, purple, and orange.",
+  "video": "Pixelated devil holding a heart.  \nThe character\u2019s pose and gestures evolve through the frames, showing motion and change, rendered in pixel art with dominant red, purple, and yellow hues."
+ },
+ {
+  "id": 636440,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/e5dd86f15aad5ad5ec3249c82b2daa9434614184.gif",
+  "truth": "hockey mask",
+  "qwen3-vl": "A pixelated robot head transforming through stages.\n\nThe animation shows a pixel-art robot head morphing from a stylized, angular design into a more rounded, simplified form across the frames, viewed from a fixed frontal perspective with dominant yellow and gray tones.",
+  "minicpm-v4.7-1b": "Pixelated geometric shapes evolving.  \nThe animation shows a sequence of geometric shapes changing form, viewed in pixel art style with dominant white and gray tones.",
+  "video": "Pixelated face with black and gray features.  \nThe animation shows a face\u2019s gradual transformation through pixelated motion, viewed from front, in a retro art style dominated by white, black, and gray."
+ },
+ {
+  "id": 633018,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/feb07c5e81ff89dd050e89674b29547b0f7d9f5b.gif",
+  "truth": "mouse creature",
+  "qwen3-vl": "A pixelated cat character performing a dance. Across the frames, the cat transitions from standing upright to a wide, joyful pose with arms outstretched, rendered in a 16-bit pixel art style with dominant purples, pinks, and dark grays against a transparent background.",
+  "minicpm-v4.7-1b": "Pixel mouse character. The animation shows a mouse character\u2019s various poses and angles, rendered in pixel art, with a focus on motion, action, and the art style, dominated by light purple, black, and pink.",
+  "video": "Pixel mouse with pink ears.  \nThe character\u2019s form shifts subtly through the 12 frames, viewed from front, in pixel art, dominated by light purple, pink, and dark gray."
+ },
+ {
+  "id": 598557,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/d7e7e48c9b9534eed5e9ac2ef18d0c67c91d4a31.gif",
+  "truth": "goblin character",
+  "qwen3-vl": "A pixelated green zombie.\n\nThe animation shows two identical green pixel-art zombies, one standing still and the other slowly lowering its arms and head as if collapsing, rendered in a retro 8-bit style with dominant lime and dark green hues.",
+  "minicpm-v4.7-1b": "Green pixelated figure. The animation shows a green pixel art figure changing posture across frames, viewed from a static, pixelated perspective, with dominant green and white colors.",
+  "video": "Green pixelated alien figure.  \nThe character\u2019s form shifts subtly across frames, rendered in pixel art, with dominant green and white tones."
+ },
+ {
+  "id": 648075,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/bfb68feed37a9b60c1abd2a6a3e3318292291654.gif",
+  "truth": "closeup",
+  "qwen3-vl": "A pixel-art animation of a stylized, symmetrical breast with white, branching patterns and pink nipples, set against a dark background. The animation shows a slow, subtle pulsing or dripping motion of the white patterns, viewed from a static, top-down perspective in a 16-bit pixel art style dominated by muted skin tones, black, and stark white.",
+  "minicpm-v4.7-1b": "Masturbation with white liquid. The animation shows a consistent motion of white liquid dripping and flowing across the torso, viewed from a frontal pixel art perspective, with dominant tones of pink, beige, and white.",
+  "video": "A pixel art depiction of a torso with white liquid spilling from the chest.  \nThe animation shows the white liquid spreading and dripping across the frames, viewed from a frontal art style with dominant skin tones and white, set against a dark background."
+ },
+ {
+  "id": 598166,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/b981a32cbfcfad25926c2ea86a2a59cf31e771ed.gif",
+  "truth": "dark interior",
+  "qwen3-vl": "A glowing red screen illuminates a dark, pixelated control room.\n\nAcross the frames, a single red rectangular screen in the upper right corner pulses and changes its color from red to white to blue, while the rest of the room remains static, viewed from a top-down perspective in a retro pixel art style dominated by deep purples, blues, and stark reds.",
+  "minicpm-v4.7-1b": "A neon-lit arcade or night scene. The animation shows a static scene with changing neon signs and lighting, viewed from a fixed perspective, rendered in pixel art with dominant purples, blues, and pinks.",
+  "video": "A person running through a cluttered room.  \nThe animation shows motion and change across the frames, viewed from a static art style with dominant purples, pinks, and grays."
+ },
+ {
+  "id": 647895,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/28c132600be34d43f532630f28241cd7979dedeb.gif",
+  "truth": "line-art figures",
+  "qwen3-vl": "A pixelated bulldog lunges forward.\n\nThe animation shows a pixel-art bulldog in a crouched, aggressive stance lunging toward the viewer, with its mouth open and paws extended, across a simple white background with a red-outlined picture frame behind it; the art style is low-resolution pixel art with black outlines and red accents, dominated by black, white, and red.",
+  "minicpm-v4.7-1b": "Crawling gargoyle in a red frame.  \nThe animation shows the gargoyle\u2019s posture changing subtly across frames, viewed from a static, pixel-art perspective, with dominant black and white tones.",
+  "video": "A monstrous creature crouches in front of a framed image.  \nAcross the frames, the creature\u2019s posture shifts slightly, the art style remains pixelated, and the dominant colors are black, white, and red."
+ },
+ {
+  "id": 598726,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/83ac4314240cf26c395ad89fca7e0df6aaf2af05.gif",
+  "truth": "elf running",
+  "qwen3-vl": "A pixelated green-haired character running.\n\nThe animation shows a single character in a 16-bit pixel art style, running from left to right across three rows of frames, viewed from a side perspective, with dominant colors of lime green, brown, and dark gray.",
+  "minicpm-v4.7-1b": "Running figure. Motion, action, pixel art, dominant greens, browns, light.",
+  "video": "Running pixel character.  \nThe animation shows continuous motion, viewed from a front-facing pixel art style, dominated by light green, teal, and brown tones."
+ },
+ {
+  "id": 652140,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/e41a30c24083f22eeb187760f19aa5e7b7af3913.gif",
+  "truth": "red-cloaked warrior",
+  "qwen3-vl": "A pixelated warrior with a red hat and green hair. The warrior swings a sword in a circular motion while seated on a red cushion, rendered in 8-bit pixel art with dominant reds, greens, and blues, viewed from a top-down perspective.",
+  "minicpm-v4.7-1b": "A pixelated warrior in combat.  \nThe animation shows a warrior in combat, viewed from a static pixel art perspective, with a retro style and dominant reds and greens.",
+  "video": "A pixelated warrior with two swords.  \nThe character strikes a dynamic pose, motion, art style, and dominant red/green/white."
+ },
+ {
+  "id": 598000,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/5f8bb1feeabc2addd699f1c926f78b5a417c8451.gif",
+  "truth": "map screens",
+  "qwen3-vl": "A pixelated Pok\u00e9mon battle scene with a trainer and a Pok\u00e9mon facing off against a wild Pok\u00e9mon.\n\nThe animation shows a Pok\u00e9mon battle unfolding in a pixel-art style, with the trainer and their Pok\u00e9mon confronting a wild enemy in a grassy, rocky, and waterlogged terrain, rendered in dominant blues, browns, and greens with black outlines.",
+  "minicpm-v4.7-1b": "A grid of pixel art frames showing a pattern. The animation depicts a repeating pixel art sequence with changes in color and layout, viewed from a static, top-down perspective, rendered in a retro art style with dominant earthy and blue tones.",
+  "video": "Water scene with a mermaid and sea creatures.  \nThe animation shows a transition from water to land, viewed from a top-down pixel art style, dominated by blues and earth tones."
+ },
+ {
+  "id": 275656,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/932792014e82e61d4c342406fe4edd093d81efb4.gif",
+  "truth": "red creature",
+  "qwen3-vl": "A pixelated fox character\u2019s animation cycle.\n\nThe animation shows a fox transitioning from idle to walking, then attacking with a sword, taking damage, and finally dying, rendered in 8-bit pixel art with a muted grey background and dominant orange, brown, and red tones.",
+  "minicpm-v4.7-1b": "Idle animation. The animation shows a static, pixel art character in a grid, displaying various states like walking, attacking, and dying, viewed from a fixed, top-down art style with dominant pixelated colors.",
+  "video": "Pixelated food item with horns, pixel art, dominant warm tones.  \nThe animation shows a food object transforming through attack and hurt stages, viewed from center against gray."
+ },
+ {
+  "id": 598021,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/dbae93a7de4c4a410a59a4aaee0332fc662a2844.gif",
+  "truth": "white-haired woman",
+  "qwen3-vl": "A pixel-art woman in a black and orange outfit with a sword, standing in a combat-ready pose. The animation shows her performing a small, rhythmic side-to-side stepping motion while holding her sword, viewed from a side profile against a dark grey background, rendered in 16-bit pixel art with dominant black, orange, and skin tones.",
+  "minicpm-v4.7-1b": "A pixel art warrior with a sword. The animation shows the character in a consistent pose with slight variations in stance and sword position, viewed from a fixed perspective, using a pixel art style with dominant dark and light colors.",
+  "video": "A pixelated female warrior with a weapon.  \nThe animation shows the character\u2019s pose shifting slightly across frames, viewed from the back, rendered in pixel art with black, white, and tan tones."
+ },
+ {
+  "id": 597675,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/c5a7581252cdeb6bad3a137ec400dcab4d8de4d6.gif",
+  "truth": "flaming skull",
+  "qwen3-vl": "A row of flaming skulls.\n\nThe animation shows four identical pixel-art skulls, each with glowing red eyes and fiery orange mouths, subtly pulsing and exhaling flames across the frames from a top-down, static perspective, rendered in a retro 8-bit style with dominant shades of gray, red, and orange.",
+  "minicpm-v4.7-1b": "Fire-emitting skull. Across the frames, the animation shows a consistent, static skull with flickering flames, rendered in pixel art with dominant grey, orange, and red tones.",
+  "video": "Fire-emitting skull. The skull\u2019s eyes and jaw glow with flames, moving forward in pixel art, dominated by red, yellow, and gray."
+ },
+ {
+  "id": 506833,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArt/50d5421e8d957776de50b1dd7620f85231e89861.gif",
+  "truth": "arcade room",
+  "qwen3-vl": "A couple walking through an art gallery.\n\nThe animation shows a couple strolling slowly through a dimly lit, pixel-art gallery, their silhouettes moving from left to right past rows of glowing, colorful paintings, viewed from a low-angle perspective with dominant purples, blues, and vibrant neon accents.",
+  "minicpm-v4.7-1b": "Art gallery with pixelated paintings changing hues.  \nAcross the frames, the paintings\u2019 colors shift subtly, viewed from a still, symmetrical gallery perspective, rendered in pixel art with dominant purples, reds, and greens.",
+  "video": "Pixel art gallery display.  \nThe figures watch as frames change, viewed from a seated perspective, in a retro pixel art style with dominant blues, reds, and greens."
+ },
+ {
+  "id": 598173,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/1c2352dbd7fecadbe07b7756e1b503bc44f0aa00.gif",
+  "truth": "grim reaper",
+  "qwen3-vl": "A grim reaper standing in a desolate graveyard.\n\nThe animation shows a static, pixel-art reaper in a bleak, blue-toned cemetery, with lightning striking the ground in the final frames, viewed from a distant, slightly elevated perspective.",
+  "minicpm-v4.7-1b": "A hooded figure in a barren landscape.  \nThe animation shows the figure\u2019s posture and surroundings changing subtly, viewed from a static, pixel-art perspective, with dominant blue and black tones.",
+  "video": "Grim Reaper standing in a graveyard.  \nThe animation shows the Grim Reaper\u2019s presence and subtle changes across frames, viewed from a static, pixel-art perspective, with dominant blues and blacks."
+ },
+ {
+  "id": 597233,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/0974326940a31b70d95f6404cdc63c8c24c3ca22.gif",
+  "truth": "face",
+  "qwen3-vl": "A pixelated hamburger being eaten.\n\nThe animation shows a pixel-art hamburger being consumed from left to right across three frames, viewed from a top-down perspective, rendered in a retro 8-bit style with dominant brown, red, and green hues, ending in a black void.",
+  "minicpm-v4.7-1b": "A pixelated sheep with a red, green, and yellow band.  \nThe animation shows the sheep\u2019s band changing subtly across frames, viewed from a static, pixel-art perspective, dominated by white, brown, red, green, and yellow.",
+  "video": "A pixelated sheep with white wool.\nThe animation shows a sheep's gradual color and form shift, viewed from front, in pixel art style, dominated by white, brown, red, green, yellow, and gray."
+ },
+ {
+  "id": 646852,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/47e68cd714017fadd9739cd26bd18dbd96ad7583.gif",
+  "truth": "white creature",
+  "qwen3-vl": "A pixelated character wearing a blue headband and beige shorts.\n\nThe animation shows the character\u2019s head tilting back and then forward, with the headband sliding down to reveal a pair of pink-rimmed glasses in the final frame, rendered in a 16-bit pixel art style with a dominant pale yellow background and blue and beige tones.",
+  "minicpm-v4.7-1b": "Blue underwear changing shape. Across the frames, the underwear changes form, viewed from the back, in a pixel art style with dominant blue and skin tones.",
+  "video": "A pixelated blue rectangle with a brown base.  \nThe animation shows a simple, static pixel art figure evolving subtly in form and detail across the frames, viewed from front, in pixel art style, dominated by light blue, black, and beige."
+ },
+ {
+  "id": 640287,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/1f9f8f52f3b2c699dc3fd1ac9cf84c808bc3782c.gif",
+  "truth": "businessman with gun",
+  "qwen3-vl": "A pixelated man in a suit throwing a rock.  \nThe animation shows a man in a dark suit and red tie throwing a rock, which explodes into a cloud of grey pixels, followed by the man being transformed into a striped prisoner uniform, all rendered in 8-bit pixel art with dominant shades of blue, orange, and grey.",
+  "minicpm-v4.7-1b": "A pixelated character performing a series of actions. The animation shows a character's movement and transformation through a sequence of frames, viewed from a static, pixel art perspective, with dominant colors of purple, orange, and gray.",
+  "video": "A pixelated adventurer with a staff.  \nThe frames show the adventurer\u2019s motion and action, viewed from front, in pixel art style with dominant orange, blue, and red colors."
+ },
+ {
+  "id": 597242,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/7a3fc8f1b1f9ce5967ab0946feaa993cc3431d64.gif",
+  "truth": "grenade",
+  "qwen3-vl": "A pixelated green apple with a starburst effect.\n\nThe animation shows a green apple with a starburst effect, followed by a sequence of white pixelated snowflakes falling, and finally a dark, textured surface with scattered white pixels, all rendered in a pixel art style with dominant green and white tones, viewed from a top-down perspective.",
+  "minicpm-v4.7-1b": "Green pumpkin with a sparkle. The animation shows a green pumpkin with a sparkle changing through stages, viewed in pixel art style with dominant green and white colors.",
+  "video": "Green gem with white plus sign.  \nThe animation shows a green pixelated gem with a white plus, changing through stages of light and shape, viewed from front, pixel art, dominant green and white."
+ },
+ {
+  "id": 640292,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/940575dd395012c99e70cc689c1b77502c23490f.gif",
+  "truth": "character with staff",
+  "qwen3-vl": "A pixelated dragon eating a meal.\n\nThe animation shows a red and teal dragon with a yellow beak and tail, progressively lowering its head to eat from a plate of food, while steam rises from the dish, rendered in a 16-bit pixel art style with dominant reds, teals, and yellows against a transparent background.",
+  "minicpm-v4.7-1b": "A pixelated creature undergoing transformation. Across the frames, the creature changes form and state, viewed in pixel art style with dominant red, cyan, and yellow colors.",
+  "video": "A pixelated red dragon with a shield and flame.  \nThe animation shows a character\u2019s motion and change through the keyframes, viewed from front, in pixel art style, dominated by red, cyan, and yellow."
+ },
+ {
+  "id": 344345,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/53b6a5826d07e9cc5fbeb8036fe20cdede626207.gif",
+  "truth": "dungeon room",
+  "qwen3-vl": "A row of glowing Halloween lanterns on a dark brick wall.\n\nAcross the frames, the lanterns pulse with warm light, their glowing orange interiors flickering rhythmically against the static dark brick background, viewed from a fixed eye-level perspective in a pixel-art style dominated by deep blacks and vibrant oranges.",
+  "minicpm-v4.7-1b": "A collection of glowing lanterns. Across the frames, the lanterns change light and shape, viewed in pixel art with warm orange and dark tones.",
+  "video": "A collection of varied lanterns displayed. Across the frames, the lanterns change slightly in form and position, viewed from a front perspective, rendered in pixel art with dominant orange, gray, and dark brick tones."
+ },
+ {
+  "id": 285988,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/bf31eb14613f0e8490511c7a76ba2e3cc14bd126.gif",
+  "truth": "mushroom character",
+  "qwen3-vl": "A pixelated robot head with a green visor and red helmet.\n\nThe robot head subtly rotates clockwise across the frames, viewed from a fixed frontal perspective, rendered in 8-bit pixel art with dominant red, green, and black tones.",
+  "minicpm-v4.7-1b": "Red-faced pixel character. Across the frames, the character\u2019s expression changes, viewed in pixel art with red and white dominant colors.",
+  "video": "Pixelated red bird with green accents.  \nThe animation shows a small red bird with green details, viewed frontally, in pixel art style, dominated by red, green, and black."
+ },
+ {
+  "id": 648498,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/7682849c0ea5614b28cc686b2c7457580763695d.gif",
+  "truth": "white-haired character",
+  "qwen3-vl": "A pixelated character with light green hair and purple skin.  \nThe animation shows the character\u2019s head turning from left to right in a slow, deliberate motion, viewed from a fixed frontal perspective, rendered in 8-bit pixel art with dominant purples and light greens against a solid lavender background.",
+  "minicpm-v4.7-1b": "A pixelated character with white hair. The animation shows a character's face changing expressions, viewed from a static art style with dominant purple and white colors.",
+  "video": "A pixelated character with light hair and purple features.  \nThe animation shows a character\u2019s face and hair changing slightly across frames, viewed from a front-facing perspective, in pixel art style, dominated by light purple, white, and dark purple."
+ },
+ {
+  "id": 598306,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/40a210f72d255b9dbe8443f42c6700ec38c1153b.gif",
+  "truth": "face",
+  "qwen3-vl": "A pixelated character head with spiky black hair and glowing eyes.\n\nAcross the frames, the character\u2019s eyes pulse with changing, vibrant color gradients\u2014starting with magenta, shifting through blue, green, yellow, and red\u2014while the character\u2019s face remains static, viewed from a direct frontal perspective in a 8-bit pixel art style dominated by saturated, glowing hues against a stark white background.",
+  "minicpm-v4.7-1b": "A pixelated character undergoing color transformation. Across the frames, the character\u2019s appearance changes through vibrant hues, viewed in pixel art style with dominant colors of pink, purple, blue, green, etc.",
+  "video": "A pixelated character with a pink background.  \nThe animation shows a color transition across frames, viewed from front, in pixel art style, dominated by pink, red, and magenta."
+ },
+ {
+  "id": 353583,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArt/6b3c55ec4f6aa088b3d3ecfe468b40cb98efbd35.gif",
+  "truth": "knight",
+  "qwen3-vl": "A knight in blue armor and a white horned helmet.\n\nThe animation shows three identical knight sprites\u2014each holding a sword and shield\u2014alternating between facing left and right in a rhythmic, side-to-side motion, viewed from a top-down perspective in pixel art style with dominant magenta and blue hues.",
+  "minicpm-v4.7-1b": "A row of armored pixel soldiers. Across the frames, the soldiers' poses and accessories change, viewed from a static pixel art perspective, with dominant pink and light blue colors.",
+  "video": "A knight with horns and a helmet.  \nThe animation shows a static pixel art depiction of armored figures, rendered in art style with dominant light blue, gray, and brown tones."
+ },
+ {
+  "id": 648609,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/4649aead29138a0d4b1a5f92008aeb59368c6a7f.gif",
+  "truth": "body closeup",
+  "qwen3-vl": "A pixelated, stylized breast.  \nThe animation shows four identical pixel-art breasts, each with a dark purple nipple and a subtle shadow, subtly shifting position and orientation across the frames against a pale peach background, rendered in a retro 8-bit art style with dominant purples and beige tones.",
+  "minicpm-v4.7-1b": "A pixelated abstract shape. Across the frames, the shape shifts subtly, viewed in pixel art with muted tones of beige and gray.",
+  "video": "A pixelated bird in flight.  \nThe animation shows the bird\u2019s form shifting subtly across the frames, viewed from a static, pixel-art perspective, with dominant shades of mauve and beige."
+ },
+ {
+  "id": 650402,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/05e0d1125842d3e4a8822a37920738fdba1271ca.gif",
+  "truth": "cat",
+  "qwen3-vl": "A pixelated blue and white robot.  \nThe robot remains stationary in all frames except the last, where its right side is abruptly cut off by black, suggesting a glitch or cut-off frame, viewed from a top-down perspective in 8-bit pixel art with dominant olive green and blue tones.",
+  "minicpm-v4.7-1b": "A static pixelated figure. Motion, art style, dominant blues and grays.",
+  "video": "A pixelated figure in a blue hood.  \nThe figure shifts slightly across the frames, maintaining a seated posture, rendered in pixel art with dominant blue, white, and olive tones."
+ },
+ {
+  "id": 597481,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/6fbb68002c8820d7368f8901395a2a22f86afc8f.gif",
+  "truth": "sprite preview ui",
+  "qwen3-vl": "A pixelated character in a red coat and blue pants runs across a plain beige ground.\n\nThe animation shows a simple, side-view pixel art character repeatedly switching between idle and running states, rendered in a retro 8-bit style with dominant beige, red, and blue tones, viewed from a fixed, eye-level perspective.",
+  "minicpm-v4.7-1b": "Idle character alternates between running and idling.\nThe animation shows the motion and change of running and idling, viewed from a static, pixel art perspective, dominated by earthy browns and muted blues.",
+  "video": "Idle character stands still; motion and action show transformation through pixel art, viewed from a top-down perspective, dominated by earthy browns, blues, and muted reds."
+ },
+ {
+  "id": 597535,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/940940c071ec4b1f10f872ff8d3dd984076701be.gif",
+  "truth": "smiley face",
+  "qwen3-vl": "A row of pixelated yellow smiley faces.\n\nThe animation shows a sequence of facial expressions\u2014starting with wide, toothy grins, transitioning to a more neutral or slightly sad look, and ending with a simple, content smile\u2014rendered in a retro 8-bit pixel art style with dominant yellow and red tones, viewed from a direct frontal perspective.",
+  "minicpm-v4.7-1b": "Laughter expressions. Across the frames, the animation shows varying stages of a smiling face, viewed in pixel art style with dominant yellow and red colors.",
+  "video": "Limerick face with tongue out.  \nThe animation shows a limerick pixel art face changing subtly, viewed from front, pixel art style, dominant yellow and red."
+ },
+ {
+  "id": 483011,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArt/147f67d63d723c7cdf3777b287608683692fc7de.gif",
+  "truth": "character on beach",
+  "qwen3-vl": "A pixelated green and yellow robot walking across a brown ground with a blue background.\n\nThe animation shows a small robot with a green body, yellow torso, and black head moving forward in a step-by-step sequence across a flat terrain, viewed from a top-down perspective in a retro pixel art style, dominated by earthy browns, deep blues, and bright greens.",
+  "minicpm-v4.7-1b": "A pixelated soldier walking. Motion, art style, dominant colors are pixel art, soldier walking, brown and blue.",
+  "video": "A pixelated figure in a yellow and green outfit.  \nThe figure changes posture and color details across the frames, viewed from front, in pixel art, dominated by blue, brown, and yellow."
+ },
+ {
+  "id": 597252,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/c2e1be8ff4a3cdff1f8d00224dcb3a58a79fe9cb.gif",
+  "truth": "jumping character",
+  "qwen3-vl": "A blonde-haired character in a dark robe with red stripes.\n\nThe animation shows the character transitioning from a jumping pose to a standing, fists-clenched stance, then to a walking motion, all rendered in a pixel-art style with a dominant palette of dark blue, red, and yellow against a white lined background, viewed from a fixed front-facing perspective.",
+  "minicpm-v4.7-1b": "A pixelated character in a striped dress. The animation shows a character in a striped dress performing a series of motion, action, in the pixel art style, with dominant colors of blue, red, and beige.",
+  "video": "A pixelated blonde character in a dark dress with red stripes. The animation shows a character transitioning from a floating pose to a crouched stance, across the viewing perspective of a lined background, in pixel art style with dominant dark blue, red, and blonde tones."
+ },
+ {
+  "id": 350606,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/searx_pixel art/db80477049d1251faeac1f208182ddc4df53812a.gif",
+  "truth": "creature",
+  "qwen3-vl": "A pixelated robot head with glowing yellow eyes.  \nThe animation shows the robot\u2019s eyes blinking rapidly, viewed from a front-facing perspective in a pixel art style using dominant dark blue, red, and yellow tones.",
+  "minicpm-v4.7-1b": "Pixel spaceship. Motion, action, art style, dominant colors: pixelated, black, yellow, red.",
+  "video": "Pixelated flying object with glowing tip.\nThe animation shows a moving pixel art figure evolving through frames, viewed from side, in a retro art style with dominant yellow, orange, and dark tones."
+ },
+ {
+  "id": 648629,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/361271098bc083fafa7ba325bed7dbaed1b51e3e.gif",
+  "truth": "platformer level",
+  "qwen3-vl": "A pixel-art animated GIF depicting a dark, atmospheric scene with two figures on a wooden platform, one holding a torch and the other a white, ghostly figure, set against a backdrop of tall, shadowy wooden structures. The animation shows the torchbearer slowly moving forward while the ghostly figure remains stationary, viewed from a fixed side perspective in a 16-bit pixel art style dominated by deep purples, blacks, and muted browns.",
+  "minicpm-v4.7-1b": "A static pixel art scene with two figures. The motion, action, and viewing perspective remain consistent across the frames, showcasing the art style and dominant colors.",
+  "video": "Two soldiers holding a skull in a dark, pixel art scene.  \nThe motion shows a soldier presenting a skull while another stands nearby, with changes in posture and focus across the frames, viewed from a static, top-down art style dominated by dark blues, blacks, and earthy browns."
+ },
+ {
+  "id": 598187,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/8685f7dc8ca3d714ab9d7a82ee39ae7c1a8b0f11.gif",
+  "truth": "magic circle",
+  "qwen3-vl": "A fiery red dragon coiled in a forest clearing.\n\nThe animation shows the dragon slowly uncoiling and rising to its feet, then turning and walking away across a forest floor of autumn leaves, rendered in pixel art with a dominant palette of deep reds, oranges, and purples from a top-down perspective.",
+  "minicpm-v4.7-1b": "A glowing, serpentine creature winding through autumn trees.  \nThe animation shows the creature\u2019s evolving form and position across frames, viewed in pixel art style with dominant reds, oranges, and dark purples.",
+  "video": "A coiling red dragon in a autumn forest.  \nThe dragon\u2019s head rises and opens its mouth, revealing motion and action, viewed from a static pixel art perspective, dominated by warm reds, oranges, and deep maroons."
+ },
+ {
+  "id": 343957,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/efb5e93d637d7ee2945d03748af18e68dcfa2a38.gif",
+  "truth": "pink creature",
+  "qwen3-vl": "A pixelated skeleton rising from a black void.  \nThe animation shows a skeletal figure slowly ascending from a black void, rendered in a pixel art style with dominant pale pink and dark gray tones, viewed from a top-down perspective.",
+  "minicpm-v4.7-1b": "Skeletons with red eyes. The animation shows a static pixel art of skeletal figures, viewed from a fixed perspective, using a limited palette of pale pink, black, and red.",
+  "video": "A blocky, pixelated skeleton.  \nThe skeleton\u2019s form shifts slightly across frames, viewed from front, in pixel art, dominated by pink, red, and dark gray."
+ },
+ {
+  "id": 341942,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/d998a52134816a9b756f87761493c8caf663ddef.gif",
+  "truth": "shop interior",
+  "qwen3-vl": "A pixel-art Christmas market stall with a smiling vendor and a pink pig mascot.\n\nThe animation shows a festive market stall with a smiling vendor and a pink pig mascot, slowly rotating its festive decorations and goods as the camera pans across a row of identical stalls under a light blue sky, rendered in a charming 8-bit pixel art style with dominant reds, greens, and browns.",
+  "minicpm-v4.7-1b": "A pixel art village with houses and plants.  \nThe animation shows a static village scene; art style is pixel art, dominant colors are browns, reds, and blues.",
+  "video": "Christmas market stalls. The animation shows the changing of the market stalls across the frames, viewed from a static art style with dominant winter and festive colors."
+ },
+ {
+  "id": 597859,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/7a83697ac2d90f62b8c46a554c08c8e974d628a0.gif",
+  "truth": "clown face",
+  "qwen3-vl": "A pixelated clown face with a red nose and wide eyes.\n\nThe animation shows a transition from a cheerful, multi-eyed clown face to a single, more sinister clown face with a red nose and wide, staring eyes, rendered in a pixel art style with dominant magenta, yellow, and teal colors, viewed from a direct frontal perspective.",
+  "minicpm-v4.7-1b": "Clown face variations.  \nThe animation shows a clown\u2019s face changing expressions across frames, viewed from front, pixel art style, with dominant colors of white, pink, yellow, and teal.",
+  "video": "Clown face with red eyes.  \nThe animation shows a pixelated clown face changing expression and details across frames, viewed from front, in pixel art style, dominated by white, pink, yellow, and teal."
+ },
+ {
+  "id": 598388,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/d9df83d5a40a0e2879aeac79ca4b15fde64c83ab.gif",
+  "truth": "mech figure",
+  "qwen3-vl": "A white robot hanging from a bar. The robot swings back and forth in a pendulum motion, viewed from a side profile in pixel art style with dominant olive green and white colors.",
+  "minicpm-v4.7-1b": "A robotic figure lifting weights.  \nThe animation shows a robotic figure lifting weights, across the frames, motion, art style pixel art, dominant colors white and brown.",
+  "video": "A mechanical arm lifting weights.  \nThe animation shows the mechanical arm moving upward and outward across the frames, rendered in pixel art, with a focus on white, green, and brown tones."
+ },
+ {
+  "id": 617729,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/9d9828375fafdd2f13e5e69086515711ea787519.gif",
+  "truth": "boy character",
+  "qwen3-vl": "A pixel-art elf warrior walking forward while holding a sword.\n\nThe animation shows a small, pixelated elf with brown hair and a red shirt walking steadily from left to right across the screen, holding a sword in his right hand, rendered in a retro 8-bit style with dominant reds, browns, and purples against a stark black background.",
+  "minicpm-v4.7-1b": "A pixelated man in a red shirt and blue pants. The animation shows the man\u2019s posture and action changing subtly across the frames, viewed in pixel art style with dominant red, blue, and black colors.",
+  "video": "A pixelated boy with a knife.  \nThe animation shows the boy holding a knife and moving slightly, viewed from front, in pixel art style, dominated by red, purple, and brown."
+ },
+ {
+  "id": 341208,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/8f1ed09e643fe94f84b2492eda9964faa3f34b9a.gif",
+  "truth": "jack-o-lantern",
+  "qwen3-vl": "A pixelated jack-o'-lantern with a carved grin and glowing eyes.\n\nThe animation shows the jack-o'-lantern subtly rotating clockwise across the frames, viewed from a top-down perspective, rendered in 8-bit pixel art with dominant orange and brown tones.",
+  "minicpm-v4.7-1b": "A jack-o'-lantern appears and shifts position.  \nThe animation shows the jack-o'-lantern changing position across frames, rendered in pixel art with a textured background, dominated by orange and brown tones.",
+  "video": "A menacing pixelated jack-o\u2019-lantern.  \nThe pumpkin\u2019s grinning face shifts slightly across the frames, viewed from a top-down pixel art perspective, with dominant orange and brown tones."
+ },
+ {
+  "id": 597799,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/c045474d5bdf1fcf97c3f54487cd1c8b55710fd7.gif",
+  "truth": "brick wall",
+  "qwen3-vl": "A flickering candle in a stone archway.\n\nThe animation shows a single candle\u2019s flame gently pulsing and wavering in a dark, pixel-art dungeon archway, viewed from a fixed perspective with dominant charcoal, grey, and orange-yellow tones.",
+  "minicpm-v4.7-1b": "A lone torchlit brick wall scene.  \nAcross the frames, the torchlight glows and casts shifting shadows, viewed from a static, pixelated art style dominated by dark grays and warm yellows.",
+  "video": "A lone figure holding a torch in a stone alcove.  \nThe figure holds a torch, casting light across the stone wall, viewed from a static, pixel-art perspective, with dominant grays, blacks, and warm yellow tones."
+ },
+ {
+  "id": 598446,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/43e54bb4c34e1de139b7e7ecbd1be71674cde424.gif",
+  "truth": "cloaked character",
+  "qwen3-vl": "Pixelated flower character.\n\nThe animation shows a small, pixel-art flower with a blue hat and pink petals slowly rotating clockwise, viewed from a top-down perspective, rendered in a retro 8-bit style with dominant pastel pinks, purples, and greens against a transparent background.",
+  "minicpm-v4.7-1b": "Older woman with cane. The animation shows a sequence of changes in posture and movement, viewed from a pixel art style, dominated by purple, green, and brown.",
+  "video": "Old grandmother with blue hair.  \nThe character shows subtle motion and change across the frames, viewed from front, pixel art style, dominated by blue, pink, green, and brown."
+ },
+ {
+  "id": 330121,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/528eefbb8087aea4ded51babbea8dee3f7487a10.gif",
+  "truth": "blond boy",
+  "qwen3-vl": "A pixelated boy with blonde hair and a striped shirt.\n\nThe animation shows the boy\u2019s arms swinging back and forth as he walks forward, rendered in 8-bit pixel art with dominant colors of yellow, blue, and red against a transparent background.",
+  "minicpm-v4.7-1b": "A pixelated boy in blue pants and a striped shirt.  \nThe animation shows the same boy in identical poses across frames, rendered in pixel art with dominant yellow, blue, and white colors.",
+  "video": "A pixelated blond-haired boy.  \nThe character\u2019s hair and clothing shift slightly across frames, showing a gentle motion, viewed from front, pixel art, dominated by yellow, blue, and white."
+ },
+ {
+  "id": 640290,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/8cfa5d221ddf7bf8db45ad99902b629c0ea79e77.gif",
+  "truth": "elf archer",
+  "qwen3-vl": "Pixelated elf character performing a dance routine.\n\nThe animation shows a pixel-art elf in a red outfit and green hat dancing rhythmically to music notes, with the character\u2019s arms and posture changing across frames, viewed from a fixed front-facing perspective, rendered in dominant reds, greens, and purples against a transparent background.",
+  "minicpm-v4.7-1b": "A dancing elf in red and green.\nThe animation shows a character\u2019s motion and action, viewed from a pixel art perspective, with dominant red and green colors.",
+  "video": "Jester with a wand.  \nThe animation shows a jester\u2019s motion and change through the frames, viewed from front, pixel art style, dominated by green, red, and brown."
+ },
+ {
+  "id": 597280,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/3b325fa7ce7390f34e2618e61965b43805db1601.gif",
+  "truth": "stick figure",
+  "qwen3-vl": "A stick figure melting into a puddle.\n\nAcross the frames, a simple stick figure slowly melts from top to bottom, its limbs and head dissolving into a puddle on the ground, all rendered in pixel art with a dominant cyan background and black outlines, viewed from a fixed overhead perspective.",
+  "minicpm-v4.7-1b": "Stick figure melting. The animation shows a stick figure melting and dripping, viewed from a static, pixel art perspective, with dominant colors of cyan and black.",
+  "video": "A stick figure with a smiling face.  \nThe animation shows the stick figure\u2019s face changing from neutral to a wide smile, across the frames, viewed from front. Pixel art, dominant colors are cyan and black, depicting a simple, evolving expression."
+ },
+ {
+  "id": 598547,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/2e9820236ffbb4df5d699dfa08fbe413ab30b209.gif",
+  "truth": "corridor scene",
+  "qwen3-vl": "A man in a suit walks through a dimly lit, repeating corridor.\n\nAcross the frames, the man strides forward in a rhythmic, pixel-art walk cycle through a stone-walled tunnel with glowing yellow panels, viewed from a fixed eye-level perspective, rendered in a retro 8-bit style dominated by cool grays, blues, and stark yellow highlights.",
+  "minicpm-v4.7-1b": "A uniformed figure stands in a brick corridor.\n\nThe figure remains stationary; the art style is pixelated, and the dominant colors are shades of blue, gray, and yellow.",
+  "video": "A pixelated businessman stands in a building.  \nThe frames show a character in a suit and bag moving slightly forward, maintaining the same art style, with dominant blues, grays, and yellows."
+ },
+ {
+  "id": 598540,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/73b39ddb36834c95f2abd2e0b7f261fdb4c9eebb.gif",
+  "truth": "plant monster",
+  "qwen3-vl": "A green, pixel-art creature with leafy hair and a striped outfit.\n\nThe animation shows the creature slowly raising its arms and head, with small grey particles or smoke drifting upward from its body, rendered in a 16-bit pixel art style with dominant dark and lime green hues against a black background.",
+  "minicpm-v4.7-1b": "A green, pixelated character with hair and clothing.\n\nThe animation shows a green, pixelated character with hair and clothing, with changes in expression and movement, viewed from a static, art-style perspective, dominated by green and black.",
+  "video": "Green-haired pixelated figure holding a dark object.  \nThe animation shows a character\u2019s subtle pose and detail evolution across frames, viewed from front, in pixel art style, dominated by green and black."
+ },
+ {
+  "id": 672239,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_gamedevscreens/09298e8e9c0c1aa13e155dc3b7d7489dafaddc4b.gif",
+  "truth": "dog",
+  "qwen3-vl": "A pixelated white dog with tan and gray markings.\n\nThe animation shows the dog\u2019s head tilting slightly from left to right as it looks forward, rendered in 8-bit pixel art with a dark purple background, dominated by white, tan, and gray.",
+  "minicpm-v4.7-1b": "A pixelated beagle. The animation shows the beagle moving slightly across the frames, viewed from a static art style with dominant beige, white, and dark purple colors.",
+  "video": "A pixelated dog. The dog changes position slightly across the frames, viewed from a static art style with dominant brown, white, and gray colors."
+ },
+ {
+  "id": 597990,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/23a63f798cdefb3994e9027b6bc19e78dcda1345.gif",
+  "truth": "character lying down",
+  "qwen3-vl": "A pair of pixelated glasses.\n\nThe animation shows two identical pixel-art glasses, rendered in a retro 8-bit style with dominant teal, red, and blue tones, remaining static in place throughout the sequence, viewed from a direct frontal perspective.",
+  "minicpm-v4.7-1b": "A pixelated character lying down.\n\nThe animation shows a static character in a pixel art style, with dominant red, blue, and beige colors, across the four frames.",
+  "video": "A pixelated character lying down.  \nThe character remains in the same position across the frames, shown in pixel art style with dominant red, blue, and beige tones."
+ },
+ {
+  "id": 339546,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/ecf85a6e3ad6e751b9a3e5de1c226b234f750b8a.png",
+  "truth": "gold stars",
+  "qwen3-vl": "A row of golden pixelated stars.\n\nThe animation shows a static display of identical, glowing yellow-gold stars arranged in four horizontal rows, rendered in a retro pixel art style with no motion or change across the frames, viewed from a direct frontal perspective against a transparent background.",
+  "minicpm-v4.7-1b": "Stars forming a pattern.  \nThe animation shows stars changing position across frames, viewed from a flat, pixel art perspective, with dominant yellow and white tones.",
+  "video": "Pixelated gold stars forming a star rating.\nStars progress from five to six across the frames, viewed from front, pixel art, gold and black."
+ },
+ {
+  "id": 597296,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/518140e09fccb083da34e520b753612c71c93d90.gif",
+  "truth": "man with bottle",
+  "qwen3-vl": "A bearded man waving a green bottle.\n\nThe animation shows a pixel-art man with a beard and messy hair, wearing a dark sweater and pants, waving a green bottle in a rhythmic, looping motion from side to side, viewed from a fixed front-facing perspective, rendered in a 8-bit style with dominant dark blues, greys, and green.",
+  "minicpm-v4.7-1b": "A pixelated man holding a bottle. The animation shows a man in a blue robe holding a green bottle, with various poses\u2014raising, gesturing, or adjusting the bottle\u2014displaying motion, action, and art style against a transparent background, dominated by blue, brown, and green.",
+  "video": "A pixelated bearded man holding a green object.  \nThe animation shows the man\u2019s posture shifting subtly across frames, viewed from front, pixel art style, dominated by brown, gray, and green."
+ },
+ {
+  "id": 640291,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/fcb4c1b0f84e4b953900e7d122f21a1f6f6b2b43.gif",
+  "truth": "businessman with umbrella",
+  "qwen3-vl": "Detective with cane and hat.\n\nThe animation shows a pixel-art detective in a dark suit and top hat, initially holding a cane, then raising it in a flourish, and finally dropping to the ground as the cane falls beside him, viewed from a top-down perspective with dominant dark blues, blacks, and reds.",
+  "minicpm-v4.7-1b": "A row of pixelated figures performing actions.  \nAcross the frames, the motion, action, or change evolves, viewed from a static pixel art perspective, with dominant pixelated colors.",
+  "video": "A pixelated businessman with a briefcase.  \nThe character\u2019s attire and objects change subtly across frames, viewed from front, in pixel art style, dominated by dark blues, reds, and browns."
+ },
+ {
+  "id": 350612,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/searx_pixel art/4c082f7d689d3c79fcaa74518d9a558fe07f2e0e.gif",
+  "truth": "hooded figure",
+  "qwen3-vl": "A purple-robed figure with glowing yellow eyes.\n\nThe animation shows a single, static pixel-art character standing still in a dark purple robe with glowing yellow eyes, viewed from the front, rendered in a simple 8-bit style with dominant purples and yellows.",
+  "minicpm-v4.7-1b": "Shadow figure. The shadow figure remains the same, shown in pixel art, with a dark purple hue and yellow eyes, across the frames.",
+  "video": "Shadow figure with glowing eyes.  \nThe character remains static in pixel art, viewed from front, using a dark purple and black color scheme."
+ },
+ {
+  "id": 597266,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/8aa9ee7b41e46c7e916fff4e97e2c522146bb9ff.gif",
+  "truth": "top-down map",
+  "qwen3-vl": "A pixelated dungeon map with a central altar.\n\nThe animation shows a small, pixelated character moving across the dungeon floor from left to right, navigating through rooms and corridors, rendered in a top-down, 8-bit pixel art style with dominant green and brown tones.",
+  "minicpm-v4.7-1b": "A repeating pixel map layout. Across the frames, the animation shows a static, repetitive pixel art pattern with consistent colors and structure, viewed from a top-down perspective.",
+  "video": "A pixelated dungeon with a character. The animation shows the character moving through the dungeon, with changes in position and action, viewed from a top-down art style, dominated by teal and brown."
+ },
+ {
+  "id": 598582,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/ab03168c8aaf5d70191067c0b3646d151f149612.gif",
+  "truth": "green character",
+  "qwen3-vl": "A pixelated deer skeleton running.\n\nAcross the frames, a greenish-brown skeletal deer with antlers runs from left to right across a purple grid background, with a crescent moon appearing in the final row, rendered in a retro 8-bit art style using dominant purples and greens.",
+  "minicpm-v4.7-1b": "Skeleton walking. Motion, art style, dominant colors are pixelated skeleton walking.",
+  "video": "Pixelated antelope in mid-walk. The antelope moves forward in a pixel art animation, viewed from a frontal perspective, using a palette of muted browns, whites, and a purple background."
+ },
+ {
+  "id": 597474,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/40c01a021529b5ee5baff5b6584c2bef5969235a.gif",
+  "truth": "photo of wall",
+  "qwen3-vl": "A hand pulling a door open.\n\nAcross the frames, a hand progressively pulls a door ajar from the inside, revealing a darkened room beyond, rendered in pixel art with a muted palette of beige, brown, and grey, viewed from a fixed interior perspective.",
+  "minicpm-v4.7-1b": "A hand reaching for a door.  \nThe animation shows a hand moving toward and interacting with a door, rendered in pixel art, using beige, brown, and white tones.",
+  "video": "A slightly ajar door revealing a dark room.  \nThe animation shows the door opening and closing, viewed from a side perspective, rendered in pixel art with beige, brown, and gold tones."
+ },
+ {
+  "id": 334186,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/76eabb34571447252030be0389d3ec1804470d48.gif",
+  "truth": "character preview ui",
+  "qwen3-vl": "A pixelated green slime blob.\n\nAcross the frames, a small, pixelated green slime blob slowly expands and spreads outward in a smooth, organic motion, viewed from a top-down perspective against a muted gray background, rendered in a retro pixel art style with dominant teal and dark gray tones.",
+  "minicpm-v4.7-1b": "A grid of pixel art keyframes. Across the frames, the motion, action, or change evolves within a static art style, using dominant teal and purple tones.",
+  "video": "Premium preview animation;  \nThe frames show evolving pixel art of two characters with effects, viewed from a static, art-style perspective, dominated by gray, teal, and black."
+ },
+ {
+  "id": 636443,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/acbcc17583dbb6f82a7f7cf0a8a0b604d3d3346c.gif",
+  "truth": "cube creature",
+  "qwen3-vl": "Red pixelated cubes with white eyes.\n\nThe animation shows a grid of identical red, blocky cubes with white eyes, each subtly shifting their gaze from left to right across the frames, rendered in a retro pixel art style with dominant red and yellow hues.",
+  "minicpm-v4.7-1b": "Red cubes with white faces. The animation shows a repeating pattern of red cubes with white faces, viewed from a static, pixelated art style, dominated by red and white.",
+  "video": "Pixelated red fruit with a white eye.  \nThe animation shows a red, textured fruit with a white eye, evolving subtly across frames in a pixel art style, dominated by red and yellow."
+ },
+ {
+  "id": 647827,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/1ac3db14af3aca27f60d555ef5513c0f0d5cae71.gif",
+  "truth": "body closeup",
+  "qwen3-vl": "A pixelated character\u2019s buttocks wearing a red cap.\n\nThe animation shows a single pixel-art character\u2019s rear end, wearing a red cap, wiggling and shifting slightly across frames, viewed from a low-angle side perspective, rendered in 8-bit style with dominant purples, pinks, and reds against a dark background.",
+  "minicpm-v4.7-1b": "A repeating row of buttocks in pixel art. The animation shows the same buttocks in a static, repetitive pattern, viewed from behind, using a pixel art style with dominant reds and skin tones.",
+  "video": "A pixelated red-haired figure with pink and purple tones.  \nThe animation shows a figure with red hair and pink/purple shading, viewed from a close-up, using a retro pixel art style with dominant reds, pinks, and purples."
+ },
+ {
+  "id": 598748,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/3b53bb16b82246e325253952937f573b94e5f9ae.gif",
+  "truth": "young man",
+  "qwen3-vl": "A young man scratching his head and then pointing at himself.\n\nThe animation shows a pixel-art character in a red shirt and blue jeans, starting with him scratching his head in confusion, then pointing to his own chest, and finally standing still with a neutral expression, viewed from the front in a 2D style with dominant red, blue, and gray tones.",
+  "minicpm-v4.7-1b": "First frame: a man making a hand gesture.\n\nThe animation shows a man\u2019s hand and arm movements in a pixel art style, using dominant red, blue, and black colors.",
+  "video": "Pixelated student with backpack.  \nThe animation shows a character\u2019s changing actions\u2014hand to face, adjusting shirt, checking watch\u2014within the pixel art style, dominated by red, blue, and gray."
+ },
+ {
+  "id": 640289,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/23e81862248781db81ed051d4cc4ef0e7565ff86.gif",
+  "truth": "winged character",
+  "qwen3-vl": "Pixelated warrior wielding a glowing sword.\n\nThe animation shows a pixel-art warrior with blonde hair and a green loincloth swinging a sword that emits yellow sparks, culminating in a fiery explosion at the end, viewed from a top-down perspective with dominant fiery orange, yellow, and brown tones.",
+  "minicpm-v4.7-1b": "A pixelated character performing a series of actions. Across the frames, the motion, action, or change is a sequence of movements and effects, viewed in pixel art style with dominant colors of brown, white, and orange.",
+  "video": "A pixelated blonde girl holding a white object.  \nThe animation shows progressive motion and color change, viewed from front, in a retro pixel art style with dominant yellows, browns, and teals."
+ },
+ {
+  "id": 597302,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/5eaba1e33c08c03eb26e25ae4134cb4a582dfa06.gif",
+  "truth": "character sitting",
+  "qwen3-vl": "A pixelated character being struck by a hammer.\n\nThe animation shows a small, blond-haired figure being repeatedly hit by a hammer, starting with a neutral stance, then recoiling, and finally collapsing backward as the hammer strikes, rendered in a 16-bit pixel art style with a dominant beige background and dark brown/black accents.",
+  "minicpm-v4.7-1b": "A bald, simple figure in pixel art. The animation shows a figure\u2019s changing poses and actions, viewed from a static, pixelated perspective, with dominant beige and black colors.",
+  "video": "A pixelated character with light hair and a brown outfit. The animation shows the character's motion and changes through the frames, viewed from a front perspective, using a pixel art style with dominant beige, brown, and black colors."
+ },
+ {
+  "id": 647521,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/0fbd57159847c84ea6fc9bfeca8ee4fc32558506.gif",
+  "truth": "treasure chest",
+  "qwen3-vl": "A pixel-art dragon with a purple gemmed chest, shown in a repeating pattern.\n\nThe animation depicts a static, tiled grid of identical pixel-art dragons with open mouths and outstretched arms, rendered in a retro 8-bit style with dominant dark reds, browns, and purples against a black background, viewed from a direct frontal perspective.",
+  "minicpm-v4.7-1b": "A repeating pixel art figure in a wooden chest.  \nThe animation shows the same figure in a wooden chest across the frames, viewed from a static, repeating perspective, rendered in pixel art with dominant colors of brown, blue, and black.",
+  "video": "A fox-like creature in a treasure chest with sharp teeth.  \nThe animation shows the creature\u2019s expression and posture changing across frames, viewed from front, pixel art style, dominated by browns, blues, and purples."
+ },
+ {
+  "id": 598180,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/f9cf9a49bd7a461b682950dfe1c811703eba1bba.gif",
+  "truth": "forest with deer",
+  "qwen3-vl": "A deer and a wolf traverse a snowy forest under a full moon.\n\nThe animation shows a black deer and a black wolf moving side-by-side across a frozen, pixel-art landscape of bare trees and snow, under a starry sky with a large pink moon, rendered in a top-down perspective with dominant cool blues and purples accented by pink and dark reds.",
+  "minicpm-v4.7-1b": "Night scene with a tree, moon, and animals.  \nThe animation shows a static pixel art landscape with consistent elements, viewed from a fixed perspective, using a combination of art style and dominant blue and pink colors.",
+  "video": "Nighttime forest scene with an owl and deer.  \nThe scene shows subtle changes in light and form across the frames, viewed from a static, pixel-art perspective, dominated by blues, purples, and pinks."
+ },
+ {
+  "id": 597351,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/4e99873b1c32dd2033c7e668e4bc55da2e81d068.gif",
+  "truth": "poop",
+  "qwen3-vl": "A smiling poop emoji.\n\nThe animation shows a cheerful poop emoji being tossed, spinning, and then exploding into pixelated fragments, viewed from a top-down perspective in a pixel art style with dominant brown and beige tones.",
+  "minicpm-v4.7-1b": "Pixelated poop with smiling face.\n\nThe animation shows a sequence of pixelated poop with a smiling face, varying slightly in orientation and form, rendered in a retro art style with dominant brown and white colors.",
+  "video": "Pixelated poop with a face.  \nThe animation shows the poop\u2019s face changing expression across frames, viewed from front, pixel art style, dominated by brown, white, and black."
+ },
+ {
+  "id": 332711,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/itch/3b0f2f0db5a18b0b755b49ffa2a754f00acd9e21.gif",
+  "truth": "town map",
+  "qwen3-vl": "A pixelated river valley with repeating farm plots and small figures.\n\nThe animation shows a static, tiled landscape of a pixel-art river valley with repeating farm plots, wooden fences, green trees, and small figures standing on platforms, rendered in a top-down perspective with dominant greens, browns, and blues.",
+  "minicpm-v4.7-1b": "Two characters on a bridge over a stream.  \nThe animation shows the characters moving across bridges over a stream, viewed in pixel art style with dominant orange, blue, and green colors.",
+  "video": "Two characters on a bridge over a river.  \nThe animation shows the characters standing still on the bridge, with no motion\u2014art style is pixelated and colorful, dominated by greens, blues, and browns."
+ },
+ {
+  "id": 598208,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/ddb053d57f5e6bab579f2af05c095e37e5465ddc.gif",
+  "truth": "city street",
+  "qwen3-vl": "A purple-lit urban staircase alleyway.\n\nThe animation shows a slow, upward pan across a pixel-art alleyway with stairs and posters, rendered in a retro 8-bit style with dominant purples and blues, viewed from a low-angle perspective.",
+  "minicpm-v4.7-1b": "Staircase in pixel art;  \nThe scene shows a staircase with building details, viewed from a fixed angle, rendered in pixel art with dominant purple and blue tones.",
+  "video": "A purple-hued Japanese apartment stairway.  \nThe scene shifts subtly in motion, rendered in pixel art, dominated by lavender and violet tones."
+ },
+ {
+  "id": 598008,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_AnimatedPixelArt/73866804816e332d15101ebe5058bccc8cd344f1.gif",
+  "truth": "viking",
+  "qwen3-vl": "A pixelated Viking warrior with teal hair and a beard.\n\nThe animation shows the warrior\u2019s head turning slowly from left to right, with the final frame revealing \u201cGM\u201d text beneath, rendered in a 16-bit pixel art style with dominant teal, gray, and black tones against a light cyan background.",
+  "minicpm-v4.7-1b": "Viking face animation. The animation shows a Viking\u2019s face changing subtly across frames, viewed from front, pixel art style, with dominant teal, gray, and yellow colors.",
+  "video": "Viking with teal hair and horns.  \nThe animation shows a static pixel art character with no motion, viewed from front, in art style, dominated by teal, gray, and light blue."
+ },
+ {
+  "id": 609122,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_IndieDev/cd677e809c802f227784b600769b18c2e814639e.gif",
+  "truth": "slime",
+  "qwen3-vl": "A blue, blobby creature with horns and a wide grin, surrounded by red, spiky minions and purple bats, in a pixel-art battle scene. The animation shows the blue creature moving across the screen, attacking the red minions while purple bats swarm around, rendered in a 16-bit retro style with dominant blues, reds, and purples against a gray background.",
+  "minicpm-v4.7-1b": "A blue blob battles red and purple creatures.  \nThe animation shows a blue blob facing red and purple enemies, with pixel art and dominant blue, red, and gray colors.",
+  "video": "A blue, blob-like creature with a spike. The animation shows a sequence of changes, with the pink line moving across the scene, viewed from a static, art-style perspective, dominated by light blue, red, and purple hues."
+ },
+ {
+  "id": 388291,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArt/08b6c870dd06438fcb0fdab9a2e1087ff9fa5dc6.gif",
+  "truth": "blond character",
+  "qwen3-vl": "A pixelated blonde-haired character in green and brown attire.\n\nThe animation shows the character walking forward in a side profile, with the final frame cutting to black, rendered in 8-bit pixel art with dominant earthy tones of green, brown, and yellow against a stark white background.",
+  "minicpm-v4.7-1b": "A pixelated blond character in green and brown. The animation shows the character\u2019s pose changing across frames, viewed in pixel art style with dominant green, beige, and black.",
+  "video": "A pixelated blond-haired character in green and brown.  \nThe animation shows the character\u2019s pose shifting subtly across frames, viewed from front, in pixel art style, dominated by yellow, green, and brown."
+ },
+ {
+  "id": 649737,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/d4ed249b07245a885750162cc40200a26f7f02e8.gif",
+  "truth": "bedroom scene",
+  "qwen3-vl": "A red-haired woman petting a black dog under a wooden fence.\n\nThe animation shows the woman gently stroking the dog\u2019s head from left to right across the frames, viewed from a side perspective in pixel art style with dominant earthy browns, deep blues, and vibrant reds.",
+  "minicpm-v4.7-1b": "A woman and a black dog interacting. The animation shows a woman and a black dog in a consistent, static scene with minimal motion, viewed from a fixed perspective, using a pixel art style with dominant earthy browns, blues, and reds.",
+  "video": "A red-haired girl sitting on the ground with a black dog.  \nThe animation shows the girl\u2019s hand moving toward the dog across the frames, maintaining the same pixel art style with dominant blue, brown, and red colors."
+ },
+ {
+  "id": 649557,
+  "path": "/home/juli/Datasets/PixelArtDatastore/data/reddit_PixelArtNSFW/7246c763fe5c6e75884b96ac5558a37462a9bf2f.gif",
+  "truth": "nude figures",
+  "qwen3-vl": "A pixel-art demoness in a top hat and pink lingerie lounges on a throne, surrounded by glowing pink tendrils and fiery red background. The animation shows her slowly shifting her pose and gaze across the frames, viewed from a fixed, slightly elevated perspective, rendered in a retro 16-bit style with dominant reds, pinks, and oranges.",
+  "minicpm-v4.7-1b": "A repeating pixel art figure in a red-lit setting.  \nThe animation shows the same figure in a static pose across frames, viewed from a fixed perspective, rendered in pixel art with dominant reds and oranges.",
+  "video": "A witch in a dungeon setting. The animation shows a transformation or progression from a seated, back-facing figure to a reclining, active pose, viewed from a static, pixel art perspective, with dominant reds, oranges, and dark tones."
+ }
+]

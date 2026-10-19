@@ -462,6 +462,39 @@ def eagle(images, prompt=PROMPT):
     yield from _hf_chat(repo, images, prompt, attn="sdpa")
 
 
+def minicpm(images, prompt=PROMPT, repo="openbmb/MiniCPM-V-4.7-1B", mode="16x"):
+    """MiniCPM-V 4.7: SigLIP2 tower + Qwen3.5 decoder, transformers >= 5.18.
+
+    Its own function rather than _hf_chat because `downsample_mode` has to
+    reach both the template (placeholder count) and generate (the encoder),
+    and because it reads each row's prompt_for() the way llamaswap does -
+    _hf_chat sends every row the bare PROMPT, so a GIF montage would be asked
+    as a still and the comparison with qwen3-vl would not be like for like.
+    Runs in `.venv-mcpv` (the main venv's transformers is 5.17).
+    """
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    model, proc = _load(repo, lambda: (
+        AutoModelForImageTextToText.from_pretrained(
+            repo, dtype=torch.bfloat16, device_map=DEVICE).eval(),
+        AutoProcessor.from_pretrained(repo)))
+    for im in images:
+        p = im.info.get("prompt", prompt)
+        # the same 768 ceiling llamaswap applies, so both models see one image
+        if max(im.size) > LLM_MAX_PX:
+            im = im.copy()
+            im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
+        msgs = [{"role": "user", "content": [{"type": "image", "image": im},
+                                             {"type": "text", "text": p}]}]
+        b = proc.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True,
+                                     return_dict=True, return_tensors="pt",
+                                     downsample_mode=mode, enable_thinking=False
+                                     ).to(model.device)
+        with torch.inference_mode():
+            out = model.generate(**b, downsample_mode=mode, max_new_tokens=160,
+                                 do_sample=False)
+        yield proc.decode(out[0, b["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+
+
 def internvl(images, prompt=PROMPT):
     yield from _hf_chat("OpenGVLab/InternVL3_5-8B-HF", images, prompt)
 
@@ -530,9 +563,13 @@ BACKENDS = {
     "internvl3.5-8b": internvl,
     "joycaption": joycaption,
     "eagle2.5-8b": eagle,
+    "minicpm-v4.7-1b": minicpm,
+    "minicpm-v4.7-1b-4x": lambda ims, **kw: minicpm(ims, mode="4x", **kw),
     # slot 4/5 challengers, each served on CHALLENGER by name
     "qwen3.8-27b": lambda ims, **kw: gguf(ims, "qwen3.8-27b", **kw),
     "spark-x2.5-4b": lambda ims, **kw: gguf(ims, "spark-x2.5-4b", **kw),
+    "minicpm-v4.7-35b": lambda ims, **kw: gguf(ims, "minicpm-v4.7-35b", **kw),
+    "minicpm-v4.7-1b-q8": lambda ims, **kw: gguf(ims, "minicpm-v4.7-1b-q8", **kw),
 }
 
 

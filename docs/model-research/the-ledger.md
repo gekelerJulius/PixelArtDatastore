@@ -49,6 +49,39 @@
   time — +0.026 [-0.019, +0.071] on assets, -0.020 [-0.048, +0.008] on
   pixelgpt — so not a second pass either.
 
+### Measured on this corpus and ruled out (2026-10-19, § 14jm)
+
+- **`openbmb/MiniCPM-V-4.7-1B`** — slot 4, measured and lost. As a GGUF at
+  production's `-np 6` it runs at 1.48x the 4B's rate, but it is -0.061
+  [-0.101, -0.020] on the judged subject, the Qwen3-VL-2B's trade again. Its
+  native video input was the GIF hope. On GIFs it ties the montage
+  (+0.000 [-0.094, +0.094], n=96), and its motion sentences are
+  boilerplate. Apache-2.0, transformers ≥ 5.18 (`.venv-mcpv`).
+- **`openbmb/MiniCPM-V-4.7-35B-A3B`** (GGUF Q4_K_M) — slot 4, measured and
+  lost. It fits the 4070 only with `--n-cpu-moe 24`, which gives 41 img/min
+  at 50% card. On the judged subject it is -0.042 [-0.083, -0.004] against
+  the 8B. Opus's +0.057 lexical "win" was generic nouns scoring.
+
+### Read off the 2026-10-19 trending list and not measured
+
+- **`LiquidAI/d1-3B`, `Cloudflare/clef-flash`**: decision models. They return
+  a probability per schema option and no free text, so they could only serve
+  slot 8, whose ceiling is the labels.
+- **`openbmb/Trident-Qwen3VL-2B`, `ATH-MaaS/Ovis-Omni-Embedding-3B`**: slot 1
+  VLM-embedders. WeMM-Embedding-2B is the prior against this class (§ 14cd),
+  and a new embedder means a re-embed of the corpus. `facebook/meta-encoder`
+  is 29.8B and gated.
+- **`google/embeddinggemma-2`**: slot 3 has never been the bottleneck.
+- **`pixai-labs/pixai-tagger-v1.0`**: an anime tagger. Slot 6 is now the
+  noun head, which beat wd-tagger outright (§ 14jd).
+- **`MCG-NJU/OneStreamer-4B`, `ZhuYuhan/VideoJev-4B`**: streaming-video QA
+  and temporal grounding, not captioning.
+- **Qwen3.8-Flash-Next, DeepSeek-V4.1-Flash, Nemotron-3.5 VL 74B/120B,
+  Muse-Spark**: past one 4070. The 35B-A3B above shows what CPU-offloaded
+  experts cost.
+- **MOSS-Image, Qwen-Image-2.1-Turbo, flux-3-image-klein**: generators. They
+  are consumers of this dataset, not stages (docs/generation.md).
+
 ### Ruled out, with the reason
 
 - **`sentence-transformers/all-MiniLM-L6-v2`** — slot 3, strictly worse than

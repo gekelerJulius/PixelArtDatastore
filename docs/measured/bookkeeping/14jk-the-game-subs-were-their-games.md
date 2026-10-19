@@ -59,6 +59,17 @@ was 1,107 rows, 636 of them IndieDev and 371 gamedevscreens.
 PixelDungeon and Playdate; `FANART_SUBS` and `--sub fanart` are deleted. Kept
 under the cut, they would still have added screens at the rates above.
 
-**Not done:** r/PixelArt's own p90 is +0.007, so its top decile probably holds
-screenshots as well. Nothing was cut there: it is the art baseline the cuts
-were read against, and no sample of it has been looked at.
+**r/PixelArt is left alone (owner, 2026-10-19).** Its top band (shot >= 0.03,
+4,988 rows) read as ~90-95% art on a 96-image sample: artists' own game
+mockups, maps and tilesets, with ~3-6% title cards and text screens. A cut
+would cost 15-30 good images per bad one.
+
+**The gates catch none of this.** At `GATE_CONF` 0.05, 0 of the 372,622
+retired rows fail `pg.gate_sql()` and over 99% of each sub's live remainder
+passes it, because `MEDIA_MEANS` counts a game's screenshot as pixel art. Read
+by eye on 2026-10-19, the band 0.006 under each cut is still ~85% screens in
+Terraria and Stardew (~30k rows) and ~50% in PixelDungeon and Undertale. In the dev subs, ~15-25% of what was
+retired is mockup and sheet art of the kind r/PixelArt keeps. Both were
+accepted as they stand. What the cuts left is for the gate models to learn,
+and that needs screenshot negatives, since the medium gate passes these by
+definition.
