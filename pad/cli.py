@@ -641,7 +641,9 @@ def cmd_outliers(db, args):
 
 def add_finetune(p):
     p.add_argument("--build", action="store_true",
-                   help="score the candidate pairs and cache them, then stop")
+                   help="score the candidate pairs and cache them, then stop. Needed"
+                        " before any text run: the cache goes stale as the corpus"
+                        " moves, and ~80 min of card at 4.22M texts (TODO 152)")
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--batch", type=int, default=48)
     p.add_argument("--lr", type=float, default=1e-4)
@@ -658,8 +660,13 @@ def add_finetune(p):
                    help="weight of the anchor to the frozen base embedding"
                         " (--image only); 0 disables it, which is the run that"
                         " cost fine grain 0.6247 -> 0.6110")
-    p.add_argument("--val-every", type=int, default=250,
-                   help="steps between held-out validations; 0 disables")
+    p.add_argument("--no-val", action="store_true",
+                   help="skip held-out validation (a CPU smoke: it is cuda-only);"
+                        " last.pt is still written on the clock")
+    p.add_argument("--eval-min", type=float, default=30,
+                   help="minutes of train time between validations and checkpoints")
+    p.add_argument("--resume", action="store_true",
+                   help="continue from this run's last.pt under emb_pixel-ckpt/")
     p.add_argument("--content", metavar="NPZ", default=None,
                    help="adapt the image tower on captions + noun P(yes) from"
                         " this label file (probes/content_distill.py labels)."
@@ -675,6 +682,7 @@ def cmd_finetune(db, args):
     """Adapt SigLIP2 to this corpus with a LoRA over both towers."""
     from . import finetune
 
+    fit = {"val": not args.no_val, "eval_s": args.eval_min * 60, "resume": args.resume}
     if args.build:
         rows = finetune.candidates(db)
         print(f"  {len(rows)} candidate pairs")
@@ -688,7 +696,7 @@ def cmd_finetune(db, args):
         run = finetune.train_content(
             db, args.content, args.steps, lr=args.lr if args.lr != 1e-4 else 2e-5,
             drift=4.0 if args.drift is None else args.drift,
-            val_every=args.val_every, limit=args.limit or None, noun_text=args.noun_text)
+            limit=args.limit or None, noun_text=args.noun_text, **fit)
         for done, total, loss, metrics in run:
             if metrics:
                 print(f"  step {done}/{total}  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}"
@@ -708,11 +716,11 @@ def cmd_finetune(db, args):
             db, args.epochs, args.batch if args.batch != 48 else 24,
             args.lr if args.lr != 1e-4 else 2e-5, limit=args.limit or None,
             drift=finetune.DRIFT if args.drift is None else args.drift,
-            val_every=args.val_every)
+            **fit)
     else:
         run = finetune.train(
             db, args.epochs, args.batch, args.lr, limit=args.limit or None,
-            freeze_image=args.freeze_image, val_every=args.val_every)
+            freeze_image=args.freeze_image, **fit)
     out = None
     for done, total, loss, metrics in run:
         if metrics:

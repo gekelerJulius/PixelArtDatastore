@@ -149,3 +149,13 @@ def test_the_gate_retires_on_recall_and_borderline_is_not_a_cost():
     _, _, over, done = medium.retire_gate(db, apply=True, cut=0.05)
     assert over > medium.LOSS and done == 0
     assert len(medium._gated(db, cut=0.05)) == 40
+
+
+def test_a_row_stamped_embedded_with_no_vector_goes_back_to_embed():
+    """medium pends on embedded rows, so one with no stored vector would be
+    asked for it forever and stall every stage cheaper than this one."""
+    db = scratch()
+    i = add(db, "/x/1.png", embedded_at=NOW)
+    db.commit()
+    list(medium.score(db, {"kinds": ["photo"]}, "m", [i]))
+    assert db.execute("SELECT embedded_at FROM images WHERE id = ?", (i,)).fetchone()[0] is None

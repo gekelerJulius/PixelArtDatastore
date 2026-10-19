@@ -37,7 +37,7 @@ import re
 
 import numpy as np
 
-from . import util
+from . import pg, util
 from pathlib import Path
 
 from .db import STORE
@@ -63,23 +63,31 @@ HELD_OUT = """SELECT i.id FROM images i LEFT JOIN image_side s ON s.image_id = i
 # 'caption_normalized: ' prefix those rows used to carry: the prefix was a
 # labelling bug and the rows have been healed, which would have silently let
 # 19,969 duplicates back in.
+# Live rows past both gates (CLAUDE.md), joined here and not left to score():
+# that drops a row without a live vector only after its text has been through
+# the text tower, and on 2026-10-19 18.0M of 23.9M titles sat on retired rows -
+# 10.27M distinct texts and 3.2 h of card where the live ones are 4.22M.
+_GATED = f" JOIN images i ON i.id = {{}}.image_id AND i.state = 'live' AND {pg.gate_sql()}"
 SOURCES = {
-    "dataset": "SELECT image_id, text FROM captions WHERE model='dataset'",
-    "artist": "SELECT s.image_id, s.artist_text FROM image_side s"
-              " JOIN images i ON i.id = s.image_id"
-              " WHERE s.artist_text <> '' AND i.source <> 'pixelgpt'",
-    "title": "SELECT image_id, meta->>'title' FROM image_side"
-             " WHERE NULLIF(meta->>'title','') IS NOT NULL",
-    "alt": "SELECT image_id, meta->>'alt' FROM image_side"
-           " WHERE NULLIF(meta->>'alt','') IS NOT NULL",
+    "dataset": "SELECT c.image_id, c.text FROM captions c" + _GATED.format("c")
+               + " WHERE c.model = 'dataset'",
+    "artist": "SELECT s.image_id, s.artist_text FROM image_side s" + _GATED.format("s")
+              + " WHERE s.artist_text <> '' AND i.source <> 'pixelgpt'",
+    "title": "SELECT s.image_id, s.meta->>'title' FROM image_side s" + _GATED.format("s")
+             + " WHERE NULLIF(s.meta->>'title','') IS NOT NULL",
+    "alt": "SELECT s.image_id, s.meta->>'alt' FROM image_side s" + _GATED.format("s")
+           + " WHERE NULLIF(s.meta->>'alt','') IS NOT NULL",
 }
 
-# One validation pass costs ~30s on 800 images, against ~4s/step of training,
-# so every 250 steps is under 2% overhead and turns a 4.5h blind run into a
-# curve. The first run had none, finished 0.018 worse on fine grain than the
-# model it started from, and could not say at which step that happened.
+# One validation pass costs ~30s on 800 images. The first run had none,
+# finished 0.018 worse on fine grain than the model it started from, and could
+# not say at which step that happened.
 VAL_N = 800
-VAL_EVERY = 250
+# Validation, `last.pt` and `best.pt` run on a clock of train time, not a step
+# count (CLAUDE.md): 250 steps was 17 minutes at the text run's 4s/step and is
+# hours on anything bigger, and a stopped run should cost one interval. Eval
+# time is off the clock, and so is under 2% of it at 30s a pass.
+EVAL_S = 30 * 60
 # Words on more than a fifth of the held-out captions are vocabulary, not
 # content ("with", "face", "wooden"), so a negative drawn from the head is
 # usually true of the image too and the metric measures how generic a phrase
@@ -148,6 +156,11 @@ MARGIN_MOD = 50
 # for the same reason, chosen so ~1,200 rows come off the front of the range.
 BG_MOD = 811
 
+# REBUILD BEFORE THE NEXT TEXT RUN (TODO entry 152): the file on disk is the
+# 2026-09-06 build over a corpus a ninth this size, `dataset()` refuses it, and
+# `pad finetune --build` is ~80 min of text tower plus the negatives pass on
+# today's 4.22M distinct texts - book the card for it (docs/measured/embedder.md
+# § 14jl). Only `train` reads it; --image and --content draw their own pairs.
 CACHE = STORE / "trainpairs.npz"
 # The text tower is 5.5 minutes of the build and the negatives pass is another
 # 4; caching the halfway point separately means an interrupted build resumes
@@ -180,12 +193,12 @@ def score(db, rows, batch=512):
     """Cosine and random-image rank for every candidate pair. Writes CACHE.
 
     One text forward per *distinct* text, exactly as align.run does it, then
-    the negatives come out of the image matrix already on the card - the whole
-    corpus is 845k x 1152, which is 1.9 GB in fp16.
+    the negatives come out of the live image matrix in host memory, a chunk at a
+    time to the card.
     """
     import torch
 
-    from . import embed
+    from . import dupes, embed
 
     texts = sorted({t for _, _, t in rows})
     if TEXTCACHE.exists() and (tv := np.load(TEXTCACHE)).shape[0] == len(texts):
@@ -198,29 +211,28 @@ def score(db, rows, batch=512):
         np.save(TEXTCACHE, tv)
     ti = {t: n for n, t in enumerate(texts)}
 
-    iid, iv = [], []
-    for r in db.execute("SELECT image_id, v FROM emb_image"):
-        iid.append(r[0])
-        iv.append(r[1].to_numpy().astype(np.float32))
-    pos = {v: n for n, v in enumerate(iid)}
+    # dupes.vectors, onto the CPU: the list-of-rows read this replaces was
+    # written for 845k x 1152 and at 5.9M live it is 13.5 GB of fp16 - past the
+    # card, and ~100 GB as Python floats over every emb_image row. Only each
+    # 8,192-row chunk's gather goes to the card.
+    iid, IV = dupes.vectors(db, device="cpu")
+    pos = {v: n for n, v in enumerate(iid.tolist())}
     rows = [r for r in rows if r[0] in pos]
 
     dev = util.device()
-    IV = torch.from_numpy(np.vstack(iv)).to(dev, torch.float16)
     TV = torch.from_numpy(tv).to(dev, torch.float16)
     ids = np.array([i for i, _, _ in rows], np.int64)
     tix = np.array([ti[t] for _, _, t in rows], np.int64)
-    prow = torch.tensor([pos[i] for i in ids], device=dev)
+    prow = torch.tensor([pos[i] for i in ids])
     rng = np.random.default_rng(0)
     cos = np.empty(len(rows), np.float32)
     rank = np.empty(len(rows), np.float32)
     for i in range(0, len(rows), 8192):
         sl = slice(i, min(i + 8192, len(rows)))
         t = TV[torch.from_numpy(tix[sl]).to(dev)]
-        true = (t * IV[prow[sl]]).sum(1)
-        neg = torch.from_numpy(
-            rng.integers(0, len(iid), (sl.stop - sl.start, NEGATIVES))).to(dev)
-        nc = torch.einsum("bd,brd->br", t, IV[neg])
+        true = (t * IV[prow[sl]].to(dev)).sum(1)
+        neg = torch.from_numpy(rng.integers(0, len(iid), (sl.stop - sl.start, NEGATIVES)))
+        nc = torch.einsum("bd,brd->br", t, IV[neg].to(dev))
         cos[sl] = true.float().cpu().numpy()
         rank[sl] = (true[:, None] > nc).float().mean(1).cpu().numpy()
         yield len(texts) + i, len(texts) + len(rows)
@@ -234,10 +246,19 @@ def dataset(db, rank_min=RANK_MIN, cap=TEXT_CAP):
     """[(path, text)] - the pairs that survive the rank filter and the cap.
 
     Best rank first so the cap keeps a text's strongest images, not its first.
+    Refuses a cache that names a retired image: the corpus moves under it, and
+    2026-09-06's build had 537,150 of 1,081,267 pairs on retired images by
+    2026-10-19, which crashed on a KeyError or trained on what the gates reject.
     """
+    if not CACHE.exists():
+        raise SystemExit(f"no {CACHE}: run `pad finetune --build` first (TODO entry 152)")
     d = np.load(CACHE, allow_pickle=True)
     ids, tix, rank, texts = d["ids"], d["tix"], d["rank"], d["texts"]
-    paths = dict(db.execute("SELECT id, COALESCE(clean_path, path) FROM images"))
+    paths = dict(db.execute(f"SELECT id, COALESCE(clean_path, path) FROM images WHERE {pg.LIVE}"))
+    if gone := sum(int(i) not in paths for i in ids):
+        raise SystemExit(f"{CACHE} is stale: {gone:,} of {len(ids):,} pairs name an image that"
+                         " is no longer live. Rebuild it with `pad finetune --build`"
+                         " (~80 min of card at 2026-10-19's corpus, TODO entry 152)")
     seen, out = {}, []
     for j in np.argsort(-rank):
         if rank[j] < rank_min:
@@ -262,6 +283,10 @@ def families(db, ink_min=INK_MIN, cap=FAM_CAP, held=True):
         " JOIN membership m ON m.image_id = i.id"
         " JOIN groups g ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
         f" WHERE i.clean_path IS NOT NULL AND m.group_id % {MARGIN_MOD} <> 0"
+        # ordered, or the seeded shuffle permutes a list Postgres hands back in
+        # whatever order a synchronised seqscan joined at: two calls disagreed
+        # on the first 64 pairs, so no run was reproducible
+        " ORDER BY m.group_id, i.id"
     ).fetchall()
     fam = {}
     for v, i, path, ink in rows:
@@ -380,11 +405,9 @@ def outdir(limit=None):
 
 
 def _auc(pos, neg):
-    """Mann-Whitney U over n*m. sklearn for one number is out of proportion."""
-    from scipy.stats import rankdata
-
-    r = rankdata(np.r_[pos, neg])[:len(pos)]
-    return float((r.sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
+    """Mann-Whitney U over n*m: P(pos above neg), ties at half."""
+    from scipy.stats import mannwhitneyu
+    return float(mannwhitneyu(pos, neg, method="asymptotic").statistic / (len(pos) * len(neg)))
 
 
 def valset(db, n=VAL_N, seed=0):
@@ -488,6 +511,37 @@ def validate(model, proc, tok, val, batch=32):
 
 
 
+
+
+# LoRA's targets: SigLIP2's attention projections, in one tower or both.
+BOTH_TOWERS = ["q_proj", "k_proj", "v_proj", "out_proj"]
+TEXT_TOWER = r"text_model\..*\.(q_proj|k_proj|v_proj|out_proj)"
+IMAGE_TOWER = r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"
+
+
+def _base():
+    """`emb_pixel` when it exists, else stock SigLIP2: its text tower is worth
+    capAUC 0.9926 against 0.9612 and its image tower is bit-identical to base,
+    so starting there keeps the finished half and adapts the unfinished one."""
+    from .embed import IMAGE_MODEL
+    return str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
+
+
+def _model(base, dev="cuda", dtype=None):
+    """(model, processor, tokenizer) out of one directory; bf16 on the card."""
+    import torch
+    from transformers import AutoModel, AutoProcessor, AutoTokenizer
+    dtype = dtype or (torch.bfloat16 if dev == "cuda" else torch.float32)
+    return (AutoModel.from_pretrained(base, dtype=dtype).to(dev),
+            AutoProcessor.from_pretrained(base), AutoTokenizer.from_pretrained(base))
+
+
+def _lora(model, r, targets):
+    from peft import LoraConfig, get_peft_model
+    return get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.05,
+                                            bias="none", target_modules=targets))
+
+
 def _trainable(model, lr, steps):
     """(optimiser, schedule, steps) for a PEFT-wrapped model, checkpointing on.
 
@@ -520,8 +574,145 @@ def _epoch(rows, batch, ep):
             for i in range(0, len(rows) - batch + 1, batch))
 
 
+def _pair_loss(logits):
+    """SigLIP's sigmoid loss over a square batch: +1 on the diagonal, -1 off it.
+    Written out because `return_loss` is the cross-modal one at SigLIP's own
+    temperature, and three of the runs here are not that."""
+    import torch
+    import torch.nn.functional as F
+    n = len(logits)
+    return -F.logsigmoid((2 * torch.eye(n, device=logits.device) - 1) * logits).sum() / n
+
+
+def _leash(e, ids, anchor):
+    """Mean (1 - cos) of each row of `e` to its stored base vector, over the
+    rows `anchor` has one for; zero with none. The base vectors are already in
+    the store, so the anchor is a table read rather than a second tower
+    resident on a 12GB card."""
+    import torch
+    import torch.nn.functional as F
+    keep = [k for k, i in enumerate(ids) if i in anchor]
+    if not keep:
+        return e.new_zeros(())
+    b = F.normalize(torch.tensor(np.array([anchor[ids[k]] for k in keep]), device=e.device), dim=-1)
+    return (1 - (e[keep] * b).sum(-1)).mean()
+
+
+def _fit(model, opts, sched, total, raw, step, out, evaluate=None, better=None,
+         prep=None, workers=6, patience=2, eval_s=EVAL_S, keep=None, w=None, resume=False):
+    """The loop the four runs share. Yields (done, total, report, metrics).
+
+    `raw` is the run's batches before `prep` (threads, `workers` of them), and
+    `step(batch)` -> (loss, report); this backs the loss off and steps every
+    optimiser in `opts`. Every `eval_s` of train time and at the end it calls
+    `evaluate()`, writes `best.pt` when `better(metrics, best, step-0 metrics)`
+    says so, and overwrites `last.pt` under CKPT/<out's name>. `last.pt` holds
+    the adapter, the optimisers, the schedule, `keep`'s modules, `w`'s
+    first-batch weights and how far into `raw` the run was, so `resume` costs a
+    stopped run one interval. `patience` evaluations without a better one end
+    it, and the adapter left in `model` is the best one's.
+
+    One file each, overwritten, not one per evaluation: a run never reads back
+    any but the best, and per-step directories were what every run left behind.
+    """
+    import itertools
+    import os
+    import time
+
+    import torch
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+
+    d = CKPT / out.name
+    d.mkdir(parents=True, exist_ok=True)
+    keep, w = keep or {}, {} if w is None else w
+    s = {"k": 0, "done": 0, "best": None, "bad": 0, "base": None, "at": 0}
+
+    def save(name):
+        torch.save({**s, "w": w, "adapter": get_peft_model_state_dict(model),
+                    "opts": [o.state_dict() for o in opts], "sched": sched.state_dict(),
+                    "keep": {n: m.state_dict() for n, m in keep.items()}}, d / f"{name}.tmp")
+        # renamed into place: a kill mid-write keeps the previous file whole
+        os.replace(d / f"{name}.tmp", d / f"{name}.pt")
+
+    def load(name):
+        c = torch.load(d / f"{name}.pt", map_location="cpu", weights_only=False)
+        set_peft_model_state_dict(model, c["adapter"])
+        for n, m in keep.items():
+            m.load_state_dict(c["keep"][n])
+        return c
+
+    if resume and (d / "last.pt").exists():
+        c = load("last")
+        for o, x in zip(opts, c["opts"]):
+            o.load_state_dict(x)
+        sched.load_state_dict(c["sched"])
+        s.update({k: c[k] for k in s})
+        w.update(c["w"])
+        print(f"  resumed {d / 'last.pt'} at step {s['done']}", flush=True)
+    elif evaluate:
+        # Step 0, before any gradient: without it a run reports capAUC 0.9611
+        # and nothing to compare it against, and the numbers in the docs came
+        # from a valset that has since changed (wd-tagger tags -> human caption
+        # content words), so they are not the baseline either.
+        s["base"] = evaluate()
+        yield 0, total, float("nan"), s["base"]
+
+    def check():
+        m = evaluate() if evaluate else None
+        if m is not None:
+            if better(m, s["best"] and s["best"][1], s["base"]):
+                s["best"], s["bad"] = (s["done"], m), 0
+                save("best")
+            else:
+                s["bad"] += 1
+        s["at"] = s["done"]
+        save("last")
+        return m
+
+    mark, report = time.monotonic(), None
+    batches = itertools.islice(raw, s["k"], None)
+    for got in util.tmap(prep, batches, workers) if prep else batches:
+        s["k"] += 1
+        if got is None:
+            continue
+        loss, report = step(got)
+        loss.backward()
+        for o in opts:
+            o.step()
+        sched.step()
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        s["done"] += 1
+        m = None
+        if time.monotonic() - mark >= eval_s:
+            m = check()
+            mark = time.monotonic()
+        yield s["done"], total, report, m
+        if s["bad"] >= patience:
+            break
+    else:
+        # the end is evaluated too, or the last stretch of a run never competes
+        if s["at"] != s["done"]:
+            yield s["done"], total, report, check()
+
+    # The best checkpoint, not the last step. OneCycle anneals to a near-zero
+    # LR, so the final weights are wherever the last few hundred noisy batches
+    # left the model, which is not where it was best.
+    if s["best"] and s["best"][0] != s["done"]:
+        load("best")
+
+
+def _save(model, proc, tok, out):
+    """Merged, not an adapter: embed._load calls AutoModel.from_pretrained and a
+    merged directory needs no branch there, in bench, or in any consumer."""
+    model.merge_and_unload().save_pretrained(out)
+    proc.save_pretrained(out)
+    tok.save_pretrained(out)
+    return out
+
+
 def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
-          freeze_image=False, val_every=VAL_EVERY, patience=4):
+          freeze_image=False, val=True, eval_s=EVAL_S, patience=2, resume=False):
     """LoRA on both towers with SigLIP's own sigmoid loss. Yields progress.
 
     The sigmoid loss is what makes this fit a 4070 at all: it is pairwise, so
@@ -534,35 +725,25 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
     by rescaling rather than by learning the domain.
     """
     import torch
-    from peft import LoraConfig, get_peft_model
-    from transformers import AutoModel, AutoProcessor, AutoTokenizer
 
     from .caption import prepare
     from .embed import IMAGE_MODEL
-    from .util import tmap
 
     rows = dataset(db)
     out = outdir(limit)
     if limit:
         rows = rows[:limit]
-    model = AutoModel.from_pretrained(IMAGE_MODEL, dtype=torch.bfloat16).cuda()
-    proc = AutoProcessor.from_pretrained(IMAGE_MODEL)
-    tok = AutoTokenizer.from_pretrained(IMAGE_MODEL)
+    model, proc, tok = _model(IMAGE_MODEL)
     # Crossing the two runs' towers says which one moved: with the base image
     # tower, the adapted *text* tower scores 0.6226 against base 0.6247 on
     # single tags (CI [-0.0055, +0.0012], indistinguishable) while lifting
     # caption AUC 0.961 -> 0.989. With the adapted image tower it is 0.6110,
     # CI [-0.0193, -0.0080]. The whole regression is the image tower, which is
     # also the only tower `emb_image` stores - so freezing it both protects
-    # every downstream threshold and costs almost none of the gain.
-    targets = (r"text_model\..*\.(q_proj|k_proj|v_proj|out_proj)" if freeze_image
-               else ["q_proj", "k_proj", "v_proj", "out_proj"])
-    model = get_peft_model(model, LoraConfig(
-        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
-        # Both towers by default: the domain gap is in the text tower too
-        # ("sprite sheet", "tileset", "16x16" mean nothing to a model trained
-        # on alt-text).
-        target_modules=targets))
+    # every downstream threshold and costs almost none of the gain. Both towers
+    # otherwise: the domain gap is in the text tower too ("sprite sheet",
+    # "tileset", "16x16" mean nothing to a model trained on alt-text).
+    model = _lora(model, r, TEXT_TOWER if freeze_image else BOTH_TOWERS)
     opt, sched, steps = _trainable(model, lr, epochs * (len(rows) // batch))
 
     def prep(chunk):
@@ -575,78 +756,30 @@ def train(db, epochs=1, batch=48, lr=1e-4, r=16, workers=6, limit=None,
                 tok([t for t, _ in got], padding="max_length", max_length=64,
                     truncation=True, return_tensors="pt"))
 
-    val = valset(db) if val_every else None
-    best, bad, done = None, 0, 0
-    if val:
-        # Step 0, before any gradient: without it a run reports capAUC 0.9611
-        # and nothing to compare it against, and the numbers in the docs came
-        # from a valset that has since changed (wd-tagger tags -> human caption
-        # content words), so they are not the baseline either. One validate()
-        # call, and every run explains itself.
-        yield 0, steps, float("nan"), validate(model, proc, tok, val)
-    CKPT.mkdir(parents=True, exist_ok=True)
+    def step(got):
+        px, ids = got
+        # not `out`: that name holds the output directory this function
+        # returns, and shadowing it turned save_pretrained(out) into
+        # save_pretrained(SiglipOutput) after four hours of training.
+        fwd = model(input_ids=ids["input_ids"].cuda(),
+                    pixel_values=px["pixel_values"].to("cuda", torch.bfloat16),
+                    return_loss=True)
+        return fwd.loss, fwd.loss.item()
 
-    def checkpoint(step, tag):
-        """The adapter, not the merge: 32MB against 2.2GB, so it is affordable
-        every few hundred steps and a crash costs one interval, not the run."""
-        model.save_pretrained(str(CKPT / f"step{step}"))
-        (CKPT / f"step{step}" / "metric.json").write_text(
-            json.dumps({"step": step, "tag_auc": tag}))
-
-    for ep in range(epochs):
-        for got in tmap(prep, _epoch(rows, batch, ep), workers):
-            if got is None:
-                continue
-            px, ids = got
-            # not `out`: that name holds the output directory this function
-            # returns, and shadowing it turned save_pretrained(out) into
-            # save_pretrained(SiglipOutput) after four hours of training.
-            fwd = model(input_ids=ids["input_ids"].cuda(),
-                        pixel_values=px["pixel_values"].to("cuda", torch.bfloat16),
-                        return_loss=True)
-            fwd.loss.backward()
-            opt.step()
-            sched.step()
-            opt.zero_grad(set_to_none=True)
-            done += 1
-            metrics = None
-            if val_every and done % val_every == 0:
-                cap, tag = validate(model, proc, tok, val)
-                metrics = (cap, tag)
-                checkpoint(done, tag)
-                # Selection is on fine grain, not on the loss and not on the
-                # caption metric: those two agreed with each other and with
-                # nothing that mattered for the whole of the first run.
-                if best is None or tag > best[1]:
-                    best, bad = (done, tag), 0
-                else:
-                    bad += 1
-                    if bad >= patience:
-                        yield done, steps, fwd.loss.item(), metrics
-                        break
-            yield done, steps, fwd.loss.item(), metrics
-        else:
-            continue
-        break
-
-    # The best checkpoint by fine grain, not the last step. OneCycle anneals to
-    # a near-zero LR, so the final weights are wherever the last few hundred
-    # noisy batches left the model, which is not where it was best.
-    if best and best[0] != done:
-        from peft import PeftModel
-
-        model = model.unload()
-        model = PeftModel.from_pretrained(model, str(CKPT / f"step{best[0]}"))
-    # merged, not an adapter: embed._load calls AutoModel.from_pretrained and a
-    # merged directory needs no branch there, in bench, or in any consumer.
-    model.merge_and_unload().save_pretrained(out)
-    proc.save_pretrained(out)
-    tok.save_pretrained(out)
-    return out
+    v = valset(db) if val else None
+    yield from _fit(
+        model, [opt], sched, steps, (c for ep in range(epochs) for c in _epoch(rows, batch, ep)),
+        step, out, evaluate=(lambda: validate(model, proc, tok, v)) if v else None,
+        # Selection is on fine grain, not on the loss and not on the caption
+        # metric: those two agreed with each other and with nothing that
+        # mattered for the whole of the first run.
+        better=lambda m, best, _: best is None or m[1] > best[1],
+        prep=prep, workers=workers, patience=patience, eval_s=eval_s, resume=resume)
+    return _save(model, proc, tok, out)
 
 
 def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
-                drift=DRIFT, val_every=VAL_EVERY, patience=4, base=None):
+                drift=DRIFT, val=True, eval_s=EVAL_S, patience=2, base=None, resume=False):
     """LoRA on the *image* tower, supervised by variant families. Yields progress.
 
     The other half of entry 1. The text run is finished and saturated - 2.08x
@@ -659,13 +792,10 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     Three things differ from `train()` and each is a measurement, not a taste:
 
     * **The loss is image-image.** SigLIP's own sigmoid loss, but over a batch
-      of family pairs rather than (image, text). `return_loss` cannot be used -
-      it is the cross-modal one - so it is written out here, ~6 lines, at
-      `PAIR_SCALE`/`PAIR_BIAS` rather than at SigLIP's own temperature, which
-      is calibrated for a cosine range this head does not operate in.
-    * **A drift anchor, free.** The base image embedding of every training image
-      is already in `emb_image`, so anchoring costs a table read instead of a
-      second 1.14B-param tower on a 12GB card. Without it this is the run that
+      of family pairs rather than (image, text), at `PAIR_SCALE`/`PAIR_BIAS`
+      rather than at SigLIP's own temperature, which is calibrated for a
+      cosine range this head does not operate in.
+    * **A drift anchor, free** (`_leash`). Without it this is the run that
       took fine grain 0.6247 -> 0.6110 (§ 4).
     * **Selection is on the margin, guarded by tag AUC.** Picking the highest
       tag AUC picks the tower that moved least.
@@ -675,42 +805,29 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
     """
     import torch
     import torch.nn.functional as F
-    from peft import LoraConfig, get_peft_model
-    from transformers import AutoModel, AutoProcessor, AutoTokenizer
 
     from .caption import prepare
-    from .embed import IMAGE_MODEL
-    from .util import tmap
+    from .suspects import vectors
 
     rows = families(db)
     out = (IMG_ADAPTER.with_name(IMG_ADAPTER.name + "-smoke") if limit
            else IMG_ADAPTER)
     if limit:
         rows = rows[:limit]
-    # `emb_pixel` and not stock SigLIP2: its text tower is worth capAUC 0.9926
-    # against 0.9612 and its image tower is bit-identical to base, so starting
-    # here keeps the finished half and adapts the unfinished one.
-    base = base or (str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL)
     # PAD_DEVICE, so a shape bug is found on the E-cores while the pipeline
     # still holds the card, not in the middle of the window booked to measure
-    # this. `--val-every 0` for that run: validate() and margin() are cuda-only.
+    # this. `--no-val` for that run: validate() and margin() are cuda-only.
     dev = util.device()
     dtype = torch.bfloat16 if dev == "cuda" else torch.float32
-    model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
-    proc = AutoProcessor.from_pretrained(base)
-    tok = AutoTokenizer.from_pretrained(base)
+    model, proc, tok = _model(base or _base(), dev, dtype)
 
     anchor = {}
     if drift:
         want = {i for r in rows for i in (r[0], r[2])}
-        for i, blob in db.execute("SELECT image_id, v FROM emb_image"):
-            if i in want:
-                anchor[i] = blob.to_numpy().astype(np.float32)
+        anchor = vectors(db, want)
         print(f"  drift anchor: {len(anchor)} of {len(want)} images have a base vector")
 
-    model = get_peft_model(model, LoraConfig(
-        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
-        target_modules=r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    model = _lora(model, r, IMAGE_TOWER)
     # After the PEFT wrap, for `_trainable`'s reasons. Checkpointing stays on
     # for CPU too: turning it off to make a smoke run finish took the
     # E-core run from a 15-minute timeout to 14.5GB of activations and a kill,
@@ -732,77 +849,29 @@ def train_image(db, epochs=1, batch=24, lr=2e-5, r=16, workers=6, limit=None,
         return ([x for ia, _, ib, _ in got for x in (ia, ib)],
                 proc(images=ims, return_tensors="pt"))
 
-    val = valset(db) if val_every else None
-    ms = marginset(db) if val_every else None
-    best, bad, done = None, 0, 0
-    if val:
-        yield 0, steps, float("nan"), (*validate(model, proc, tok, val), margin(model, proc, ms))
-    CKPT.mkdir(parents=True, exist_ok=True)
+    def step(got):
+        ids, px = got
+        f = model.get_image_features(pixel_values=px["pixel_values"].to(dev, dtype))
+        e = F.normalize((f if torch.is_tensor(f) else f.pooler_output).float(), dim=-1)
+        a, b = e[0::2], e[1::2]
+        loss = _pair_loss(PAIR_SCALE * a @ b.T + PAIR_BIAS)
+        if drift:
+            loss = loss + drift * _leash(e, ids, anchor)
+        return loss, loss.item()
 
-    def feats(px):
-        f = model.get_image_features(
-            pixel_values=px["pixel_values"].to(dev, dtype))
-        f = f if torch.is_tensor(f) else f.pooler_output
-        return F.normalize(f.float(), dim=-1)
-
-    for ep in range(epochs):
-        for got in tmap(prep, _epoch(rows, batch, ep), workers):
-            if got is None:
-                continue
-            ids, px = got
-            e = feats(px)
-            a, b = e[0::2], e[1::2]
-            # SigLIP's sigmoid loss, image-image: +1 on the diagonal, -1 off it.
-            n = len(a)
-            z = 2 * torch.eye(n, device=e.device) - 1
-            loss = -F.logsigmoid(
-                z * (PAIR_SCALE * a @ b.T + PAIR_BIAS)).sum() / n
-            if drift:
-                base_v = torch.tensor(
-                    np.array([anchor[i] for i in ids if i in anchor]),
-                    device=e.device)
-                if len(base_v):
-                    keep = [k for k, i in enumerate(ids) if i in anchor]
-                    base_v = F.normalize(base_v, dim=-1)
-                    loss = loss + drift * (1 - (e[keep] * base_v).sum(-1)).mean()
-            loss.backward()
-            opt.step()
-            sched.step()
-            opt.zero_grad(set_to_none=True)
-            done += 1
-            metrics = None
-            if val_every and done % val_every == 0:
-                cap, tag = validate(model, proc, tok, val)
-                viol = margin(model, proc, ms)
-                metrics = (cap, tag, viol)
-                model.save_pretrained(str(CKPT / f"img{done}"))
-                (CKPT / f"img{done}" / "metric.json").write_text(json.dumps(
-                    {"step": done, "cap_auc": cap, "tag_auc": tag, "violating": viol}))
-                # Lower is better, and tag AUC is a floor rather than a target:
-                # a tower that wins the margin by forgetting what a sprite is
-                # has moved the number this run was booked for and broken the
-                # eleven stages that read `emb_image`.
-                if best is None or (viol < best[1] and tag >= best[2] - 0.01):
-                    best, bad = (done, viol, tag), 0
-                else:
-                    bad += 1
-                    if bad >= patience:
-                        yield done, steps, loss.item(), metrics
-                        break
-            yield done, steps, loss.item(), metrics
-        else:
-            continue
-        break
-
-    if best and best[0] != done:
-        from peft import PeftModel
-
-        model = model.unload()
-        model = PeftModel.from_pretrained(model, str(CKPT / f"img{best[0]}"))
-    model.merge_and_unload().save_pretrained(out)
-    proc.save_pretrained(out)
-    tok.save_pretrained(out)
-    return out
+    v = valset(db) if val else None
+    ms = marginset(db) if val else None
+    yield from _fit(
+        model, [opt], sched, steps, (c for ep in range(epochs) for c in _epoch(rows, batch, ep)),
+        step, out,
+        evaluate=(lambda: (*validate(model, proc, tok, v), margin(model, proc, ms))) if v else None,
+        # Lower is better, and tag AUC is a floor rather than a target: a tower
+        # that wins the margin by forgetting what a sprite is has moved the
+        # number this run was booked for and broken the eleven stages that
+        # read `emb_image`.
+        better=lambda m, best, _: best is None or (m[2] < best[2] and m[1] >= best[1] - 0.01),
+        prep=prep, workers=workers, patience=patience, eval_s=eval_s, resume=resume)
+    return _save(model, proc, tok, out)
 
 
 # --- the image tower on content ------------------------------------------------
@@ -857,8 +926,8 @@ def content_rows(db, noun_ids):
 
 
 def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
-                  drift=4.0, noun_w=None, val_every=VAL_EVERY, patience=4, limit=None,
-                  noun_text=None):
+                  drift=4.0, noun_w=None, val=True, eval_s=EVAL_S, patience=2, limit=None,
+                  noun_text=None, resume=False):
     """LoRA on the image tower, on captions and noun P(yes). Yields progress.
 
     Half of each batch is a labelled row (caption + 2,000 P(yes)), half a
@@ -886,13 +955,9 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
     """
     import torch
     import torch.nn.functional as F
-    from peft import LoraConfig, PeftModel, get_peft_model
-    from transformers import AutoModel, AutoProcessor, AutoTokenizer
 
     from .caption import prepare
-    from .embed import IMAGE_MODEL
     from .suspects import vectors
-    from .util import tmap
 
     z = np.load(nouns)
     S, X0 = z["S"], z["X"]
@@ -906,12 +971,9 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
           flush=True)
     out = CONTENT_ADAPTER.with_name(CONTENT_ADAPTER.name + ("2" if noun_text else "")
                                     + ("-smoke" if limit else ""))
-    base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
     dev = util.device()
     dtype = torch.bfloat16 if dev == "cuda" else torch.float32
-    model = AutoModel.from_pretrained(base, dtype=dtype).to(dev)
-    proc = AutoProcessor.from_pretrained(base)
-    tok = AutoTokenizer.from_pretrained(base)
+    model, proc, tok = _model(_base(), dev, dtype)
     scale, bias = model.logit_scale.exp().item(), model.logit_bias.item()
 
     def pooled(x):
@@ -941,7 +1003,6 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
             b = tok(V, padding="max_length", max_length=64, truncation=True, return_tensors="pt")
             NT = F.normalize(pooled(model.get_text_features(
                 input_ids=b["input_ids"].to(dev))).float(), dim=-1)
-        text_w = None
         # Its own scale and bias, trained, as SigLIP trains them: with the
         # model's pair fixed the smoke run's term started at 75.9 against the
         # head's 8.6, and a mismatch two numbers can absorb would otherwise be
@@ -985,12 +1046,12 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
               f" warm-started, loss {loss.item():.3f}", flush=True)
     del Xw, Sw
 
-    model = get_peft_model(model, LoraConfig(
-        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
-        target_modules=r"vision_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    model = _lora(model, r, IMAGE_TOWER)
     opt, sched, steps = _trainable(model, lr, steps)
+    keep = {"head": lin}
     if NT is not None:
         hopt.add_param_group({"params": [tsb], "weight_decay": 0.0})
+        keep["tsb"] = torch.nn.ParameterList([tsb])
 
     def feats(px):
         f = pooled(model.get_image_features(pixel_values=px["pixel_values"].to(dev, dtype)))
@@ -1019,7 +1080,7 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
         model.eval()
         Z = []
         with torch.no_grad():
-            for got in tmap(prep, (held[s:s + 32] for s in range(0, len(held), 32)), workers):
+            for got in util.tmap(prep, (held[s:s + 32] for s in range(0, len(held), 32)), workers):
                 if got is not None:
                     Z.append((got[2], head(feats(got[3]))))
         model.train()
@@ -1027,21 +1088,13 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
         idx = torch.tensor([pos[k] for ks, _ in Z for k in ks], device=dev)
         return F.binary_cross_entropy_with_logits(torch.cat([z for _, z in Z]), hS[idx]).item()
 
-    val = valset(db) if val_every else None
-    best, bad, done = None, 0, 0
-    ck = "content2-" if noun_text else "content"   # run 1's checkpoints stay readable
-    if val:
-        cap0, tag0 = validate(model, proc, tok, val)
-        yield 0, steps, float("nan"), (cap0, tag0, noun_bce())
-    CKPT.mkdir(parents=True, exist_ok=True)
-    for got in tmap(prep, batches(), workers):
-        if got is None:
-            continue
+    # the first-batch weights, kept by name so a resumed run reuses them
+    w = {} if noun_w is None else {"noun": noun_w}
+
+    def step(got):
         ids, ti, ks, px = got
         e = feats(px)
-        n = len(e)
-        logits = scale * e @ T[ti].to(dev).float().T + bias
-        cap = -F.logsigmoid((2 * torch.eye(n, device=dev) - 1) * logits).sum() / n
+        cap = _pair_loss(scale * e @ T[ti].to(dev).float().T + bias)
         lab = ks >= 0
         nl = (F.binary_cross_entropy_with_logits(
             head(e[torch.from_numpy(lab).to(dev)]), torch.from_numpy(S[ks[lab]]).to(dev),
@@ -1049,57 +1102,34 @@ def train_content(db, nouns, steps=2700, batch=48, lr=2e-5, r=16, workers=6,
         # equal weight on the first batch unless told otherwise: summed over
         # 2,000 nouns the BCE is ~20x a caption row's loss, and a fixed
         # weight guessed before seeing either would just pick the winner
-        if noun_w is None and lab.any():
-            noun_w = cap.item() / max(nl.item(), 1e-6)
-            print(f"  noun weight {noun_w:.4f} (caption {cap.item():.3f} / noun {nl.item():.3f})",
+        if "noun" not in w and lab.any():
+            w["noun"] = cap.item() / max(nl.item(), 1e-6)
+            print(f"  noun weight {w['noun']:.4f} (caption {cap.item():.3f} / noun {nl.item():.3f})",
                   flush=True)
-        loss = cap + (noun_w or 0.0) * nl
+        loss = cap + w.get("noun", 0.0) * nl
         tl = e.new_zeros(())
         if NT is not None and lab.any():
             tl = F.binary_cross_entropy_with_logits(
                 tsb[0].exp() * e[torch.from_numpy(lab).to(dev)] @ NT.T + tsb[1],
                 torch.from_numpy(S[ks[lab]]).to(dev), reduction="sum") / lab.sum()
-            if text_w is None:
-                text_w = cap.item() / max(tl.item(), 1e-6)
-                print(f"  noun-text weight {text_w:.4f} (noun-text {tl.item():.3f})", flush=True)
-            loss = loss + text_w * tl
-        keep = [j for j, i in enumerate(ids) if i in anchor]
-        lv = e.new_zeros(())
-        if drift and keep:
-            bv = F.normalize(torch.tensor(np.array([anchor[ids[j]] for j in keep]), device=dev), dim=-1)
-            lv = (1 - (e[keep] * bv).sum(-1)).mean()
-            loss = loss + drift * lv
-        loss.backward()
-        opt.step()
-        hopt.step()
-        sched.step()
-        opt.zero_grad(set_to_none=True)
-        hopt.zero_grad(set_to_none=True)
-        done += 1
-        metrics = None
-        if val_every and done % val_every == 0:
-            c, t = validate(model, proc, tok, val)
-            metrics = (c, t, noun_bce())
-            model.save_pretrained(str(CKPT / f"{ck}{done}"))
-            torch.save(lin.state_dict(), CKPT / f"{ck}{done}" / "head.pt")
-            (CKPT / f"{ck}{done}" / "metric.json").write_text(json.dumps(
-                {"step": done, "cap_auc": c, "tag_auc": t, "noun_bce": metrics[2]}))
-            # tag AUC is a floor against the step-0 tower, not the best one:
-            # the floor is "still knows what a sprite is", which is absolute
-            if metrics[2] < (best[1] if best else 1e9) and t >= tag0 - 0.01:
-                best, bad = (done, metrics[2]), 0
-            elif (bad := bad + 1) >= patience:
-                yield done, steps, loss.item(), metrics
-                break
-        yield done, steps, (cap.item(), nl.item(), lv.item(), tl.item()), metrics
+            if "text" not in w:
+                w["text"] = cap.item() / max(tl.item(), 1e-6)
+                print(f"  noun-text weight {w['text']:.4f} (noun-text {tl.item():.3f})", flush=True)
+            loss = loss + w["text"] * tl
+        lv = _leash(e, ids, anchor) if drift else e.new_zeros(())
+        loss = loss + drift * lv
+        return loss, (cap.item(), nl.item(), lv.item(), tl.item())
 
-    if best and best[0] != done:
-        model = model.unload()
-        model = PeftModel.from_pretrained(model, str(CKPT / f"{ck}{best[0]}"))
-    model.merge_and_unload().save_pretrained(out)
-    proc.save_pretrained(out)
-    tok.save_pretrained(out)
-    return out
+    v = valset(db) if val else None
+    yield from _fit(
+        model, [opt, hopt], sched, steps, batches(), step, out,
+        evaluate=(lambda: (*validate(model, proc, tok, v), noun_bce())) if v else None,
+        # tag AUC is a floor against the step-0 tower, not the best one:
+        # the floor is "still knows what a sprite is", which is absolute
+        better=lambda m, best, m0: m[2] < (best[2] if best else 1e9) and m[1] >= m0[1] - 0.01,
+        prep=prep, workers=workers, patience=patience, eval_s=eval_s, keep=keep, w=w,
+        resume=resume)
+    return _save(model, proc, tok, out)
 
 
 # --- the text tower on nouns (entry 110) ----------------------------------------
@@ -1123,8 +1153,9 @@ def noun_split(V):
     return np.array([0 if x < 2 else 1 if x == 2 else 2 for x in d])
 
 
+
 def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=16,
-                val_every=VAL_EVERY, patience=4, limit=None, image=None):
+                val=True, eval_s=EVAL_S, patience=2, limit=None, image=None, resume=False):
     """LoRA on the text tower, on noun P(yes) and captions. Yields progress.
 
     `image` = (registry name, load) puts that name's image tower in place of
@@ -1147,10 +1178,7 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
     """
     import torch
     import torch.nn.functional as F
-    from peft import LoraConfig, PeftModel, get_peft_model
-    from transformers import AutoModel, AutoProcessor, AutoTokenizer
 
-    from .embed import IMAGE_MODEL
     from .suspects import vectors
 
     z = np.load(nouns)
@@ -1171,6 +1199,7 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
         X = X / np.linalg.norm(X, axis=1, keepdims=True)
         cv = {i: got[i] for i, *_ in caps if i in got}
     else:
+        base = _base()
         cv = vectors(db, [i for i, *_ in caps])
     caps = [(cv[i], t) for i, _, t, _ in caps if i in cv]
     print(f"  {cut:,} train rows, {len(X) - cut:,} held; nouns {len(tr)} train,"
@@ -1178,13 +1207,8 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
 
     out = NOUN_ADAPTER.with_name(NOUN_ADAPTER.name + (f"-{image[0]}" if image else "")
                                  + ("-smoke" if limit else ""))
-    tag = f"-{image[0]}-" if image else ""
-    if not image:
-        base = str(ADAPTER) if ADAPTER.exists() else IMAGE_MODEL
     dev = util.device()
-    model = AutoModel.from_pretrained(base, dtype=torch.bfloat16).to(dev)
-    proc = AutoProcessor.from_pretrained(base)
-    tok = AutoTokenizer.from_pretrained(base)
+    model, proc, tok = _model(base, dev, torch.bfloat16)
     scale, bias = model.logit_scale.exp().item(), model.logit_bias.item()
     prompts = tok([NOUN_TEMPLATE.format(w) for w in V], padding="max_length", max_length=64,
                   truncation=True, return_tensors="pt")["input_ids"].to(dev)
@@ -1226,19 +1250,12 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
             return tuple(F.binary_cross_entropy_with_logits(z[:, c], Sg[cut:][:, c]).item()
                          for c in (tr, sel))
 
-    model = get_peft_model(model, LoraConfig(
-        r=r, lora_alpha=2 * r, lora_dropout=0.05, bias="none",
-        target_modules=r"text_model\..*\.(q_proj|k_proj|v_proj|out_proj)"))
+    model = _lora(model, r, TEXT_TOWER)
     opt, sched, steps = _trainable(model, lr, steps)
     topt = torch.optim.Adam([tsb], lr=1e-3)
+    w = {}
 
-    val = valset(db) if val_every else None
-    best, bad, done, cap_w = None, 0, 0, None
-    if val:
-        cap0, tag0 = validate(model, proc, tok, val)
-        yield 0, steps, float("nan"), (cap0, tag0, *held_bce())
-    CKPT.mkdir(parents=True, exist_ok=True)
-    for step in range(steps):
+    def step(step):
         g = torch.Generator().manual_seed(step)
         rows = torch.randint(0, cut, (rb,), generator=g).to(dev)
         cols = torch.from_numpy(tr[torch.randperm(len(tr), generator=g)[:nb].numpy()]).to(dev)
@@ -1249,40 +1266,18 @@ def train_nouns(db, nouns, vocab, steps=2000, rb=512, nb=256, cb=64, lr=1e-4, r=
         I = F.normalize(torch.tensor(np.array([v for v, _ in cb_rows]), device=dev).float(), dim=-1)
         C = text(tok([t for _, t in cb_rows], padding="max_length", max_length=64,
                      truncation=True, return_tensors="pt")["input_ids"].to(dev))
-        n = len(I)
-        logits = scale * I @ C.T + bias
-        cap = -F.logsigmoid((2 * torch.eye(n, device=dev) - 1) * logits).sum() / n
-        if cap_w is None:
-            cap_w = nl.item() / max(cap.item(), 1e-6)
-            print(f"  caption weight {cap_w:.5f} (noun {nl.item():.4f} / caption {cap.item():.3f})",
+        cap = _pair_loss(scale * I @ C.T + bias)
+        if "cap" not in w:
+            w["cap"] = nl.item() / max(cap.item(), 1e-6)
+            print(f"  caption weight {w['cap']:.5f} (noun {nl.item():.4f} / caption {cap.item():.3f})",
                   flush=True)
-        loss = nl + cap_w * cap
-        loss.backward()
-        opt.step()
-        topt.step()
-        sched.step()
-        opt.zero_grad(set_to_none=True)
-        topt.zero_grad(set_to_none=True)
-        done += 1
-        metrics = None
-        if val_every and done % val_every == 0:
-            c, t = validate(model, proc, tok, val)
-            metrics = (c, t, *held_bce())
-            model.save_pretrained(str(CKPT / f"nouns{tag}{done}"))
-            (CKPT / f"nouns{tag}{done}" / "metric.json").write_text(json.dumps(
-                {"step": done, "cap_auc": c, "tag_auc": t, "train_bce": metrics[2],
-                 "select_bce": metrics[3], "scale_bias": tsb.tolist()}))
-            if metrics[3] < (best[1] if best else 1e9) and t >= tag0 - 0.01:
-                best, bad = (done, metrics[3]), 0
-            elif (bad := bad + 1) >= patience:
-                yield done, steps, loss.item(), metrics
-                break
-        yield done, steps, (nl.item(), cap.item()), metrics
+        return nl + w["cap"] * cap, (nl.item(), cap.item())
 
-    if best and best[0] != done:
-        model = model.unload()
-        model = PeftModel.from_pretrained(model, str(CKPT / f"nouns{tag}{best[0]}"))
-    model.merge_and_unload().save_pretrained(out)
-    proc.save_pretrained(out)
-    tok.save_pretrained(out)
-    return out
+    v = valset(db) if val else None
+    yield from _fit(
+        model, [opt, topt], sched, steps, range(steps), step, out,
+        evaluate=(lambda: (*validate(model, proc, tok, v), *held_bce())) if v else None,
+        better=lambda m, best, m0: m[3] < (best[3] if best else 1e9) and m[1] >= m0[1] - 0.01,
+        patience=patience, eval_s=eval_s, keep={"tsb": torch.nn.ParameterList([tsb])}, w=w,
+        resume=resume)
+    return _save(model, proc, tok, out)

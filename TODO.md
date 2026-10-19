@@ -143,6 +143,8 @@ booked pass):
 
 # Needs the GPU
 
+* [152. Rebuild the text run's pair cache before the next text fine-tune](todo/152-rebuild-the-text-pair-cache.md) — `trainpairs.npz` is half retired rows and `pad finetune` refuses it (§ 14jl); `--build` is ~80 min of card on 4.22M live texts, after chunking the text cache and pricing the titles. Only when a text run is booked
+
 * [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — not booked on its own eta gate (2026-10-17): the 4B clears the 351k backlog in ~26 h, before the student would exist, and has 2x the heaviest day of scene arrivals; re-open if the pending set holds above ~450k for a week
 
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey), and the stacking weight stays 1/2 (§ 14ho: no w in [0.3, 0.7] beats it, authors +.0370 replicated); store + stage a day, ~1h15 of card, booked only if 103's triplets agree with authors +.037

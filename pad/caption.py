@@ -13,7 +13,6 @@ import itertools
 import json
 import os
 import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -25,7 +24,7 @@ from .attrs import LLM, PARALLEL, ask
 from .db import commit_retry, connect, utcnow
 from .util import tmap
 
-# Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
+# Read by the chat backends only: Florence-2 is task-token driven
 # and florence() below sends <MORE_DETAILED_CAPTION> instead, so the captioner
 # most of this corpus has never sees a word of this.
 # Subject first, and no mention of a "sprite" or a "character" anywhere in the
@@ -169,43 +168,13 @@ def _load(name, loader):
     return _loaded[name]
 
 
-# --- ollama backend: no python model code, unloads itself -------------------
-
-def _post(host, path, obj):
-    req = urllib.request.Request(f"{host}{path}", json.dumps(obj).encode(),
-                                 {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        return json.loads(r.read())
-
-
-def ollama(images, model="qwen3-vl:8b", prompt=PROMPT, host="http://localhost:11434"):
-    """ollama keeps the model resident for five minutes after the last request,
-    and 6.7GB of a 12GB card is enough to OOM whichever torch backend runs
-    next. Hand the card back when the batch is done."""
-    try:
-        yield from _ollama(images, model, prompt, host)
-    finally:
-        with contextlib.suppress(Exception):
-            _post(host, "/api/generate", {"model": model, "keep_alive": 0})
-
-
-def _ollama(images, model, prompt, host):
-    for im in images:
-        buf = io.BytesIO()
-        im.save(buf, format="PNG")
-        yield _post(host, "/api/generate", {
-            "model": model, "prompt": prompt, "stream": False,
-            "images": [base64.b64encode(buf.getvalue()).decode()],
-        })["response"].strip()
-
-
 def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, workers=None,
               soft=False):
     """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
 
-    Same weights as the ollama backend above and 25x its rate: 0.4s an image
-    against ~10s, because llama-swap keeps the model resident with the vision
-    tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
+    Same weights as the ollama backend it replaced and 25x its rate: 0.4s an
+    image against ~10s, because llama-swap keeps the model resident with the
+    vision tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
     the ollama path at Q4_K_M and is not evidence about this one.
     `ask` turns thinking off, or Qwen spends the whole budget thinking and
     returns an empty string with no error - which looks exactly like a working run.
@@ -555,9 +524,7 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=None):
 
 
 BACKENDS = {
-    "qwen3-vl:8b": ollama,
     "qwen3-vl": llamaswap,
-    "qwen3.5-hybrid": lambda ims, **kw: ollama(ims, model="qwen3.5-hybrid:latest", **kw),
     "wd-tagger": tagger,
     "florence2": florence,
     "internvl3.5-8b": internvl,

@@ -320,6 +320,86 @@ def key_open(mode):
             f" AND a.task = 'f:{mode}:' || p.source AND a.at >= p.at)")
 
 
+def _unjudged(model):
+    return ("NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = p.image_id"
+            f" AND v.model = '{model}')")
+
+
+def _unanswered(task, since=True):
+    return ("NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
+            f" AND a.task = {task}" + (" AND a.at >= p.at)" if since else ")"))
+
+
+# The decks that serve cards somebody dealt as `image_facts` rows: (which rows,
+# open while, live only, past the gate, order). Grouped by image when one image
+# can hold several cards; `conf` is the order the dealer wrote, shuffled unless
+# it says DESC. Ties go to the § 2c hash: `prefhi`'s first 400 cards shared one
+# conf, so its deck reshuffled - and changed members - on every cache refresh.
+DEALT = {
+    # entry 35: `pad reject-like`'s ranking, closest to a manual reject first.
+    # Not a sample and not meant to be one: the yardstick is precision at the
+    # top of exactly this order, so the deck serves it in that order.
+    "rejectlike": ("p.attr = 'reject_like'", _unjudged("reject_like"), True, False, "p.conf DESC"),
+    # `medium.next_round`'s cards. Answered means `human_medium` is set, however
+    # it got set - the fit reads that column, so an image a chip elsewhere named
+    # is not asked twice. Live only: a card whose image has since been retired -
+    # by the gate, by a dupe, or by the person pressing reject on the card
+    # itself, which writes no `human_medium` - was dealt forever: 83 of one
+    # 210-card deck, rendering "0x0" because a retired row is unmeasured.
+    "medium": ("p.attr = 'medium:card'", "i.human_medium IS NULL", True, False, "p.conf"),
+    # entry 76's cohort split off as its own sub-deck rather than ordered first
+    # inside `medium`: under DECK it has to outrank the suspects backlog, and
+    # ordering cannot reach across two decks.
+    "gate": ("p.attr = 'medium:card' AND p.value LIKE '%:gate%'", "i.human_medium IS NULL",
+             True, False, "p.conf"),
+    # `pad reask --deal`'s cards, `reask:<task>`. No state filter: a re-ask is
+    # drawn from retired images too (entry 100), and the point is to ask about
+    # them again.
+    "again": ("p.attr LIKE 'reask:%'", _unanswered("substr(p.attr, 7)"), False, False,
+              "min(p.conf)"),
+    # entry 96: a sample of what the v4 gate retired, per source and band,
+    # scored on the pref scale - `pad reask --readgate` moved entry 76's
+    # unanswered `gate:v4` cards here. Retired by construction, so no state
+    # filter, and answered by any pref score given after the deal.
+    "readgate": ("p.attr = 'readgate:card'", _unanswered("'f:pref'"), False, False, "p.conf"),
+    # the model search's test deck: fresh images, so live ones only
+    "holdout": ("p.attr = 'reject_suspect:holdout'", _unjudged("reject_suspect:holdout"),
+                True, False, "p.conf"),
+    # `pad pref-deck`'s cards, highest predicted score first: `pref` answers
+    # "what does the deck look like", this answers "where are the 4s and 5s" -
+    # docs/measured/bookkeeping.md § 14el, weighted ridge is the pick when the
+    # job is not missing them.
+    "prefhi": ("p.attr = 'pref_pred'", "NOT EXISTS (SELECT 1 FROM image_facts a"
+               " WHERE a.image_id = p.image_id AND a.attr = 'pref')", True, False, "p.conf DESC"),
+    # an image is in the deck while one of its pairs has no answer since its
+    # deal; `label_items` puts the first such pair on the card
+    **{m: (f"p.attr = '{m}:card'", key_open(m), True, True, "min(p.conf)") for m in KEYED},
+    # `pad bg --deal` / `--deal-fg`'s cards. A bg card judged before `scene`
+    # was an answer holds a `v:bg` answer instead: a right one is not asked
+    # twice, but a wrong one is, because 16 of those 40 were a painted sky that
+    # `scene` now names. Only an answer after the deal counts, so re-stamping a
+    # card's `at` asks it again: entry 106's 18 owner-right, second-wrong
+    # cards, re-read under the moon/window/halo clause added after the first
+    # read. An object card is a training label, so only an image past the
+    # captioners' gate is one: 2,552 of 3,002 were suspects' `reject` tier
+    # (owner, 2026-10-07). bg and fg grade a detector, not the image.
+    **{m: (f"p.attr = '{m}:card'", _unanswered(f"'f:{m}'") + " AND "
+           + _unanswered(f"'v:{m}' AND a.value = 'true'", since=False),
+           True, m in OBJ, "p.conf") for m in ("bg", "fg", "obj", "objb")},
+}
+
+
+def dealt_sql(mode):
+    """One DEALT deck's queue, `LIMIT ?` left for QUEUE_N."""
+    attr, open_, live, gate, order = DEALT[mode]
+    where = [attr, open_] + (["i.state = 'live'"] if live else []) + ([pg.gate_sql()] if gate else [])
+    return ("SELECT p.image_id FROM image_facts p"
+            + (" JOIN images i ON i.id = p.image_id" if live else "")
+            + " WHERE " + " AND ".join(f"({w})" for w in where)
+            + (" GROUP BY p.image_id" if order.startswith("min(") else "")
+            + f" ORDER BY {order}, {pg.draw('p.image_id')} LIMIT ?")
+
+
 # Where entry 13's review queue starts. `notpix.FLOOR` (+0.049) is documented
 # as a floor under any rule and catches 17% of real negatives; r/PixelArt sits
 # at p50 -0.045 / p95 +0.002, so a queue at 0.000 catches 77% of them while
@@ -432,7 +512,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # are provenance rather than a training unit and have no viewpoint of
         # their own; known non-pixel-art, which nothing here is arguing about;
         # and family members, because a recolour inherits its representative's
-        # answers the way `variants.SHARED` already works.
+        # colour-independent facets (`pg.COLOURED`'s complement).
         #
         # `notpix < 0` is the bottom 90% of that score: "anti-aliased" is
         # trivially true of a photograph, and 5 of the 12 first anti-aliased
@@ -465,7 +545,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             f"      - ({facets.settled_sql('i.source', focus)})"
             "   AND NOT EXISTS (SELECT 1 FROM verdicts v WHERE v.image_id = i.id"
             "                    AND v.model = 'is_pixel_art' AND NOT v.ok)"
-            f"  AND (i.id * 2654435761) % 1000003 < {SLICE}")
+            f"  AND {pg.draw('i.id')} < {SLICE}")
         lab = (f"SELECT i.id id, {cols}{frm}"
                "  JOIN image_facts a ON a.image_id = i.id AND a.source = 'human'"
                f" WHERE a.attr IN ({only}) AND a.value <> 'unclear'")
@@ -484,7 +564,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # extra steps.
         need = " + ".join(
             f"(coalesce(l_{k}.n, 0) + row_number() OVER (PARTITION BY c.{k}"
-            f"   ORDER BY (c.id * 2654435761) % 1000003)) * t_{k}.s / q_{k}.e"
+            f"   ORDER BY {pg.draw('c.id')})) * t_{k}.s / q_{k}.e"
             for k, _, _ in AXES)
         # CROSS JOIN t_{k}, spelled out: it is a one-row total and sqlite took
         # a bare `JOIN` with no ON as one. Postgres does not.
@@ -519,7 +599,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             # the same § 2c draw as every other queue here, so per-tag precision
             # measured from this deck pools with the 450 verdicts entry 14's
             # labelling already produced as a side effect.
-            " ORDER BY (i.id * 2654435761) % 1000003 LIMIT ?", (QUEUE_N,))]
+            f" ORDER BY {pg.draw('i.id')} LIMIT ?", (QUEUE_N,))]
     if mode in CHIPS:
         # entry 12's deck (probes/tag_confidence.py): chips drawn to fill
         # wd-tagger probability bands, below the stage's 0.35 cut as well; and
@@ -540,19 +620,8 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             # the newest deal first: a deck dealt today is the one wanted now,
             # and entry 140's 200 cards sat interleaved with 288+ of entry
             # 101's still pending, past QUEUE_N
-            " ORDER BY c.at::date DESC, (c.image_id * 2654435761) % 1000003 LIMIT ?",
+            f" ORDER BY c.at::date DESC, {pg.draw('c.image_id')} LIMIT ?",
             (attr, prefix, QUEUE_N))]
-    if mode == "rejectlike":
-        # entry 35: `pad reject-like`'s ranking, closest to a manual reject
-        # first, minus what has an answer. Not a sample and not meant to be one:
-        # the yardstick is precision at the top of exactly this order, so the
-        # deck serves it in that order and nothing else.
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'reject_like' AND i.state = 'live'"
-            "   AND NOT EXISTS (SELECT 1 FROM verdicts v"
-            "   WHERE v.image_id = p.image_id AND v.model = 'reject_like')"
-            " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "suspects":
         # every round and `--certify` cohort, in the shuffled order each wrote
         # as `conf`; an image in two cohorts is one card, because one verdict
@@ -579,77 +648,11 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
             " ORDER BY bool_or(p.attr LIKE 'certify:%') DESC, min(p.conf) LIMIT ?",
             (QUEUE_N,))]
         return ids
-    if mode in ("medium", "gate"):
-        # `medium.next_round`'s cards, in the shuffled order it wrote as conf.
-        # `gate` is entry 76's cohort split off as its own sub-deck rather than
-        # ordered first inside this one: under DECK it has to outrank the
-        # suspects backlog, and ordering cannot reach across two decks.
-        only = " AND p.value LIKE '%:gate%'" if mode == "gate" else ""
-        # Answered means `human_medium` is set, however it got set - the fit
-        # reads that column, so an image a chip elsewhere named is not asked twice.
-        ids = [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'medium:card' AND i.human_medium IS NULL"
-            # a card whose image has since been retired - by the gate, by a
-            # dupe, or by the person pressing reject on the card itself, which
-            # writes no `human_medium` - was dealt forever: 83 of one 210-card
-            # deck, rendering "0x0" because a retired row is unmeasured.
-            " AND i.state = 'live'" + only +
-            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
+    if mode in DEALT:
+        ids = [r[0] for r in q(dealt_sql(mode), (QUEUE_N,))]
         if not ids and mode == "medium":
             deal_round("medium")
         return ids
-    if mode == "again":
-        # `pad reask --deal`'s cards, `reask:<task>`, in the shuffled order it
-        # wrote as conf. No state filter: a re-ask is drawn from retired images
-        # too (entry 100), and the point is to ask about them again.
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p WHERE p.attr LIKE 'reask:%%'"
-            " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-            "   AND a.task = substr(p.attr, 7) AND a.at >= p.at)"
-            " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
-    if mode == "readgate":
-        # entry 96: a sample of what the v4 gate retired, per source and band,
-        # scored on the pref scale - `pad reask --readgate` moved entry 76's
-        # unanswered `gate:v4` cards here. Retired by construction, so no
-        # state filter, and answered by any pref score given after the deal.
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p WHERE p.attr = 'readgate:card'"
-            " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-            "   AND a.task = 'f:pref' AND a.at >= p.at)"
-            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
-    if mode in KEYED:
-        # an image is in the deck while one of its pairs has no answer since
-        # its deal; `label_items` puts the first such pair on the card
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            f" WHERE p.attr = '{mode}:card' AND i.state = 'live' AND {pg.gate_sql()} AND {key_open(mode)}"
-            " GROUP BY p.image_id ORDER BY min(p.conf) LIMIT ?", (QUEUE_N,))]
-    if mode in ("bg", "fg", "obj", "objb"):
-        # `pad bg --deal` / `--deal-fg`'s cards, in the shuffled order it wrote
-        # as conf. A bg card judged before `scene` was an answer holds a `v:bg`
-        # answer instead: a right one is not asked twice, but a wrong one is,
-        # because 16 of those 40 were a painted sky that `scene` now names.
-        # Only an answer after the deal counts, so re-stamping a card's `at`
-        # asks it again: entry 106's 18 owner-right, second-wrong cards,
-        # re-read under the moon/window/halo clause added after the first read.
-        # An object card is a training label, so only an image past the
-        # captioners' gate is one: 2,552 of 3,002 were suspects' `reject` tier
-        # (owner, 2026-10-07). bg and fg grade a detector, not the image.
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = ? AND i.state = 'live'"
-            + (f" AND {pg.gate_sql()}" if mode in OBJ else "") +
-            " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = p.image_id"
-            "   AND ((a.task = ? AND a.at >= p.at) OR (a.task = ? AND a.value = 'true')))"
-            " ORDER BY p.conf LIMIT ?", (mode + ":card", "f:" + mode, "v:" + mode, QUEUE_N))]
-    if mode == "holdout":
-        # the model search's test deck: fresh images, so live ones only
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'reject_suspect:holdout' AND i.state = 'live' AND NOT EXISTS (SELECT 1 FROM verdicts v"
-            "   WHERE v.image_id = p.image_id AND v.model = 'reject_suspect:holdout')"
-            " ORDER BY p.conf LIMIT ?", (QUEUE_N,))]
     if mode == "pref":
         # Uniform over live images, by rejection sampling on the id space: 4,000
         # random ids joined on the primary key is 7ms, where `ORDER BY random()`
@@ -663,24 +666,12 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # `not_inherited` excludes those too - which would have made the sample
         # a sample of the signed half.
         return [r[0] for r in q(
-            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
-            "                  ::bigint id FROM generate_series(1, 4000))"
+            f"{pg.random_ids(4000)}"
             " SELECT i.id FROM p JOIN images i ON i.id = p.id"
             " WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
             f"  AND NOT {variants.member('i')}"
             "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = i.id"
             "                    AND a.attr = 'pref') LIMIT ?", (QUEUE_N,))]
-    if mode == "prefhi":
-        # `pad pref-deck`'s cards, highest predicted score first: the sample
-        # above answers "what does the deck look like", this answers "where
-        # are the 4s and 5s" - docs/measured/bookkeeping.md § 14el, weighted
-        # ridge is the pick when the job is not missing them.
-        return [r[0] for r in q(
-            "SELECT p.image_id FROM image_facts p JOIN images i ON i.id = p.image_id"
-            " WHERE p.attr = 'pref_pred' AND i.state = 'live'"
-            "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = p.image_id"
-            "                    AND a.attr = 'pref')"
-            " ORDER BY p.conf DESC LIMIT ?", (QUEUE_N,))]
     if mode == "random":
         # The fallback under DECK, so the deck never ends. The same uniform
         # rejection-sampling draw as `pref` above and for the same reason -
@@ -688,8 +679,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         # question, which is the one thing every live image can answer and the
         # one the gate is built out of.
         return [r[0] for r in q(
-            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
-            "                  ::bigint id FROM generate_series(1, 4000))"
+            f"{pg.random_ids(4000)}"
             " SELECT i.id FROM p JOIN images i ON i.id = p.id"
             " WHERE i.state = 'live' AND i.clean_path IS NOT NULL"
             "   AND i.human_medium IS NULL LIMIT ?", (QUEUE_N,))]
@@ -715,7 +705,7 @@ def label_queue(mode="subject", focus=None, stamp=None, epoch=0):
         "     seen AS (SELECT image_id, max(at) at FROM verdicts GROUP BY image_id),"
         "     cand AS (SELECT i.id, coalesce(s.at, 'epoch') > ? warm,"
         "                     ROW_NUMBER() OVER (PARTITION BY i.source"
-        "                       ORDER BY (i.id * 2654435761) % 1000003) rn"
+        f"                       ORDER BY {pg.draw('i.id')}) rn"
         "                FROM images i JOIN multi m ON m.image_id = i.id"
         "                LEFT JOIN ans a ON a.image_id = i.id"
         "                LEFT JOIN seen s ON s.image_id = i.id"

@@ -63,27 +63,21 @@ def tag_run(db, limit=None, chunk=20_000):
     from .db import utcnow
     ids = [r[0] for r in db.execute(dupes.first(
         "SELECT id FROM images i", pg.pending("noun-tags"), limit)).fetchall()]
-    for k in range(0, len(ids), chunk):
-        part = ids[k:k + chunk]
-        v = suspects.fetch(db, part)
-        have = [i for i in part if i in v]
-        gone = [i for i in part if i not in v]
+    for done, have, V, gone in suspects.chunks(db, ids, chunk):
         now = utcnow()
         if have:
             db.execute("DELETE FROM image_tags WHERE image_id = ANY(?) AND source = ?",
                        (have, SOURCE))
             db.executemany(
                 "INSERT INTO image_tags (image_id, tag, source, at) VALUES (?,?,?,?)",
-                [(i, t, SOURCE, now) for i, ts in
-                 zip(have, tags(np.stack([v[i] for i in have]).astype(np.float32)))
-                 for t in ts])
+                [(i, t, SOURCE, now) for i, ts in zip(have, tags(V)) for t in ts])
             db.execute("UPDATE images SET nountag_at = ? WHERE id = ANY(?)", (now, have))
         if gone:
             # stamped embedded with no vector: back to `embed-image`, or the
             # row pends here forever (bg.scene_write's rule)
             db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
         db.commit()
-        yield min(k + chunk, len(ids)), len(ids)
+        yield done, len(ids)
 
 
 def captions(db, ids):

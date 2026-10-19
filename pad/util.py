@@ -9,6 +9,7 @@ times an hour. loky's reusable executor is the pool instead.
 import itertools
 import os
 import resource
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -145,6 +146,13 @@ def vram_mb():
     return (torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()) / 2 ** 20
 
 
+def smi():
+    """nvidia-smi's "util%, W, MiB" for the card, as it prints it; '' with none."""
+    return subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,memory.used",
+                           "--format=csv,noheader,nounits"],
+                          capture_output=True, text=True).stdout.strip()
+
+
 def _many(fn, jobs):
     return [fn(j) for j in jobs]
 
@@ -270,4 +278,28 @@ def ci(k, n, conf=0.95):
     k, n, a = int(k), int(n), (1 - conf) / 2
     lo = beta.ppf(a, k, n - k + 1) if k else 0.0
     hi = beta.ppf(1 - a, k + 1, n - k) if k < n else 1.0
+    return float(lo), float(hi)
+
+
+def boot(fn, *cols, n=2000, seed=0):
+    """(lo, hi) of the 95% percentile bootstrap of fn(*cols), resampling rows
+    together - paired, because the columns are scores of one item, and
+    resampling them apart would understate the correlation and widen every
+    interval. A resample fn refuses with ValueError (one class left) is skipped.
+
+    Not `scipy.stats.bootstrap`: its resampling draws a different stream, and
+    the intervals `verify.ci` and `pad evals` already published were drawn by
+    exactly this one - `n` draws of `integers(0, len, len)` off one seeded
+    Generator, the same stream as the (n, len) matrix `verify.ci` drew.
+    """
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    m, got = len(cols[0]), []
+    for _ in range(n):
+        i = rng.integers(0, m, m)
+        try:
+            got.append(fn(*(c[i] for c in cols)))
+        except ValueError:
+            pass
+    lo, hi = np.quantile(got, [0.025, 0.975])
     return float(lo), float(hi)

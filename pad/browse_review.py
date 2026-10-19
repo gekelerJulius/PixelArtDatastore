@@ -74,7 +74,7 @@ def pair_queue(draw="boundary"):
             for r in q("WITH p AS (SELECT a.path, k.id, k.path ipath,"
                        "   ROW_NUMBER() OVER (PARTITION BY k.id"
                        "     ORDER BY a.path) rn,"
-                       "   (k.id * 2654435761) % 1000003 h"
+                       f"   {pg.draw('k.id')} h"
                        "   , a.id rid"
                        "  FROM dupe_edges e JOIN images a ON a.id = e.a_id"
                        "  JOIN images k ON k.id = e.b_id"
@@ -106,7 +106,7 @@ def uniform_retirements():
                        " JOIN images k ON k.id = e.b_id"
                        " WHERE e.origin IN ('dedupe', 'apply')"
                        "   AND a.state <> 'live'"
-                       " ORDER BY (e.a_id * 2654435761) % 1000003 LIMIT ?",
+                       f" ORDER BY {pg.draw('e.a_id')} LIMIT ?",
                        (PAIR_N,))]
 
 
@@ -224,7 +224,7 @@ def group_seeds():
     permutation (the `/label` trick), so a session's sample is the corpus's."""
     from . import dupes as dupmod
     return [r[0] for r in q(
-        "SELECT DISTINCT e.b_id, (e.b_id * 2654435761) % 1000003 FROM dupe_edges e"
+        f"SELECT DISTINCT e.b_id, {pg.draw('e.b_id')} FROM dupe_edges e"
         " JOIN images a ON a.id = e.a_id JOIN images b ON b.id = e.b_id"
         " WHERE a.state = 'live' AND b.state = 'live'"
         f"   AND (e.cos IS NULL OR e.cos >= {dupmod.CUT}) ORDER BY 2 LIMIT ?", (PAIR_N,))]
@@ -619,7 +619,7 @@ def regrid_queue():
         r, c = (int(x) for x in new.split("x"))
         out.append({"id": int(id_), "disk": disk, "grid": new, "cells": r * c,
                     "weak": min(r, c) == 1 or r * c < CUT_WEAK})
-    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    out.sort(key=lambda it: pg.draw_key(it["id"]))
     return out
 
 
@@ -646,7 +646,7 @@ def cut_queue():
                     "weak": min(r, c) == 1 or r * c < CUT_WEAK})
     # the same deterministic hash order /label draws in: straight down the csv
     # is id order, which is upload order, which is one scrape at a time.
-    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    out.sort(key=lambda it: pg.draw_key(it["id"]))
     return out
 
 

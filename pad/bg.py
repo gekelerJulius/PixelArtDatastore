@@ -196,9 +196,7 @@ def deal(db, per=QUOTA, scan=SCAN_MAX, seed=0):
     until every bucket is full or `scan` images have been read. Stratified,
     so the rare kinds get judged at all - which also means the deck's accuracy
     is per bucket, never a corpus rate."""
-    import json
     from . import pg
-    from .db import utcnow
     have = {r[0] for r in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
     got, seen = {}, 0
     rng = np.random.default_rng(seed)
@@ -206,8 +204,7 @@ def deal(db, per=QUOTA, scan=SCAN_MAX, seed=0):
     full = lambda: all(len(got.get(b, ())) >= per for b in buckets)
     while seen < scan and not full():
         batch = db.execute(
-            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
-            "                  ::bigint id FROM generate_series(1, 4000))"
+            f"{pg.random_ids(4000)}"
             " SELECT i.id, i.clean_path, i.was_lossy FROM p JOIN images i ON i.id = p.id"
             " WHERE i.state = 'live' AND i.clean_path IS NOT NULL").fetchall()
         for r in batch:
@@ -225,12 +222,7 @@ def deal(db, per=QUOTA, scan=SCAN_MAX, seed=0):
                                       "frac": round(float(mask.mean()), 3)}))
         print(f"  {seen:,} read, " + ", ".join(f"{k} {len(v)}" for k, v in sorted(got.items())),
               flush=True)
-    cards = [c for v in got.values() for c in v]
-    now, order = utcnow(), rng.permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, CARD, "probe:bg", json.dumps(v), float(k), now)
-                                      for k, (i, v) in zip(order, cards)]).rowcount
-    db.commit()
-    return n
+    return pg.deal(db, CARD, [(i, "probe:bg", v) for b in got.values() for i, v in b], rng)
 
 
 # The second definition: what is behind a clear main subject, painted or not.
@@ -303,18 +295,15 @@ def deal_fg(db, per=75, scan=20_000, seed=0):
     art, of each FG_KINDS, with the student's mask stored for the card. GPU.
     The first 150 were ToonOut@1024's (source probe:toonout); the same draw
     again makes the two right shares comparable."""
-    import json
     from PIL import Image
     from . import pg
-    from .db import utcnow
     have = {r[0] for r in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (FG,))}
     got, seen = {k: [] for k in FG_KINDS}, 0
     model, out = student(), _fg_dir()
     out.mkdir(exist_ok=True)
     while seen < scan and any(len(v) < per for v in got.values()):
         batch = db.execute(
-            "WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
-            "                  ::bigint id FROM generate_series(1, 2000))"
+            f"{pg.random_ids(2000)}"
             " SELECT i.id, i.clean_path, i.was_lossy FROM p JOIN images i ON i.id = p.id"
             " WHERE i.state = 'live' AND i.clean_path IS NOT NULL AND EXISTS"
             # the gates reject what is not pixel art, so its failures cost nothing
@@ -335,12 +324,8 @@ def deal_fg(db, per=75, scan=20_000, seed=0):
             Image.fromarray(pr).save(out / f"{i}.png")
             got[kind].append((i, {"kind": kind, "frac": round(float((pr < 128).mean()), 3)}))
         print(f"  {seen:,} read, " + ", ".join(f"{k} {len(v)}" for k, v in got.items()), flush=True)
-    cards = [c for v in got.values() for c in v]
-    now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, FG, "probe:student", json.dumps(v), float(k), now)
-                                      for k, (i, v) in zip(order, cards)]).rowcount
-    db.commit()
-    return n
+    return pg.deal(db, FG, [(i, "probe:student", v) for b in got.values() for i, v in b],
+                   np.random.default_rng(seed))
 
 
 # Entry 106's scene head: P(the image is a scene, not a subject on a canvas),
@@ -408,12 +393,9 @@ def scene_write(db, head, ids, chunk=20_000):
     from . import pg, suspects
     from .db import utcnow
     w, b = head
-    for k in range(0, len(ids), chunk):
-        v = suspects.fetch(db, ids[k:k + chunk])
-        part = [i for i in ids[k:k + chunk] if i in v]
-        gone = [i for i in ids[k:k + chunk] if i not in v]
+    for done, part, V, gone in suspects.chunks(db, ids, chunk):
         if part:
-            p = expit(np.stack([v[i] for i in part]).astype(np.float32) @ w + b)
+            p = expit(V @ w + b)
             db.executemany(pg.FACT, [(i, SCENE, "head", str(round(float(a), 3)), float(a), utcnow())
                                      for i, a in zip(part, p)])
             # the column the LLM stages pend on and are ordered by (pg.SCENE_FIRST)
@@ -424,7 +406,7 @@ def scene_write(db, head, ids, chunk=20_000):
             # row pends here forever (the starvation rule)
             db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
         db.commit()
-        yield min(k + chunk, len(ids)), len(ids)
+        yield done, len(ids)
 
 
 def scene_run(db, limit=None):

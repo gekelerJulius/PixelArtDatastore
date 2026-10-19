@@ -757,11 +757,9 @@ def draw_again(db, uniform=100, uncertain=100, seed=0):
         for i in rng.choice(pool, min(k, len(pool)), replace=False):
             picks[int(i)] = stratum
         print(f"  {stratum}: {min(k, len(pool))} of {len(pool):,}")
-    now, order = utcnow(), rng.permutation(len(picks))
-    rows = [(i, AGAIN, json.dumps({"stratum": s, "path": snap[i][0].get("path"),
-                                   "oof": float(score[i])}), float(k), "siglip2", now)
-            for k, (i, s) in zip(order, picks.items())]
-    added = _insert(db, rows)
+    added = pg.deal(db, AGAIN, [(i, "probe:siglip2", {"stratum": s, "path": snap[i][0].get("path"),
+                                                      "oof": float(score[i])})
+                                for i, s in picks.items()], rng)
     print(f"{added} cards re-dealt; answer them at /label?q=again")
     return added
 
@@ -913,6 +911,18 @@ def fetch(db, ids):
             "SELECT image_id, v FROM emb_image WHERE image_id BETWEEN ? AND ?"
             " ORDER BY image_id", (lo, hi)) if i in want}
     return vectors(db, list(want))
+
+
+def chunks(db, ids, n=20_000):
+    """(done, part, V, gone) per `n` ids, in order: the ids with a stored
+    vector, those vectors stacked (None when there are none) and the ids with
+    none, which each stage settles its own way so they leave its pending set.
+    The scoring stages' shared loop, through `fetch`'s range scan."""
+    for k in range(0, len(ids), n):
+        got = fetch(db, ids[k:k + n])
+        part = [i for i in ids[k:k + n] if i in got]
+        gone = [i for i in ids[k:k + n] if i not in got]
+        yield min(k + n, len(ids)), part, np.stack([got[i] for i in part]) if part else None, gone
 
 
 def fire_mask(db, name, ids, z, names, raw, cos, ok):

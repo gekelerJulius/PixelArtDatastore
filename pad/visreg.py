@@ -21,15 +21,10 @@ SLICES = 4096
 N_GLOBAL = 2
 
 
-def _torch():
-    import torch
-    return torch
-
-
 def net(ckpt=12):
     """The backbone plus its two heads, as one Module."""
     import timm
-    torch = _torch()
+    import torch
     nn = torch.nn
 
     class Net(nn.Module):
@@ -79,7 +74,7 @@ def visreg(z, lam, slices=SLICES, n_global=N_GLOBAL):
     the per-view batch, is what the bs16 failures in the paper's issue #6 were
     about. Keep it >= 256.
     """
-    torch = _torch()
+    import torch
     z = z.float()
     _, b, d = z.shape
     pred = (z - z[:n_global].mean(0)).square().mean()
@@ -99,7 +94,7 @@ def visreg(z, lam, slices=SLICES, n_global=N_GLOBAL):
 
 
 def _loader(ds, batch, workers, train, pin=True):
-    torch = _torch()
+    import torch
     # `pin` off on the CPU: pinning takes a CUDA context, and on a card the
     # pipeline has filled that is an OOM for a pass that never touches it
     return torch.utils.data.DataLoader(
@@ -108,9 +103,7 @@ def _loader(ds, batch, workers, train, pin=True):
 
 
 def _smi():
-    r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,memory.used",
-                        "--format=csv,noheader,nounits"], capture_output=True, text=True)
-    return r.stdout.strip().replace(", ", "/")
+    return util.smi().replace(", ", "/")
 
 
 def _cos(a, b, c):
@@ -132,7 +125,7 @@ def train(db, name, steps, batch=256, lr=1e-3, lam=0.6, wd=0.05, warm=0.02,
     and keeps a numbered one every `every_h` hours for the yardsticks' curve,
     each scored on the spot by `score` while training waits.
     """
-    torch = _torch()
+    import torch
     cache = viscache.Cache()
     held = viscache.held_out(db, cache)
     tgt, has = viscache.targets(db, cache)
@@ -142,7 +135,7 @@ def train(db, name, steps, batch=256, lr=1e-3, lam=0.6, wd=0.05, warm=0.02,
     out = viscache.ROOT / "runs" / name
     out.mkdir(parents=True, exist_ok=True)
 
-    dev = os.environ.get("PAD_DEVICE") or "cuda"      # cpu: the smoke test, not a run
+    dev = util.device(fallback=False)      # cpu: the smoke test, not a run
     torch.backends.cuda.matmul.allow_tf32 = True
     model = net(ckpt).to(dev)
     decay = [p for n, p in model.named_parameters() if p.ndim > 1 and "pos_embed" not in n]
@@ -235,7 +228,8 @@ def score(path):
     """probes/visreg_eval.py on `path`, blocking, so the run pauses rather than
     sharing the card. A separate process: whatever it throws, the run goes on -
     a lost curve point is cheaper than a lost day of card."""
-    _torch().cuda.empty_cache()     # the eval's model + batches fit in what training leaves
+    import torch
+    torch.cuda.empty_cache()     # the eval's model + batches fit in what training leaves
     t = time.time()
     print(f"== score {path.name}", flush=True)
     r = subprocess.run([sys.executable, "-u", "probes/visreg_eval.py", str(path)],
@@ -246,7 +240,7 @@ def score(path):
 
 
 def load(path, dev=None):
-    torch = _torch()
+    import torch
     dev = dev or util.device()
     model = net(ckpt=0)
     model.load_state_dict(torch.load(path, map_location="cpu")["model"])
@@ -255,7 +249,7 @@ def load(path, dev=None):
 
 def vectors(model, dev, cache, rows, batch=512, workers=8):
     """The stored vector (fp16, DIM) of G1 for each cache row in `rows`, in order."""
-    torch = _torch()
+    import torch
     out = np.empty((len(rows), DIM), np.float16)
     k = 0
     with torch.no_grad(), torch.autocast(dev.split(":")[0], torch.bfloat16, enabled=dev != "cpu"):

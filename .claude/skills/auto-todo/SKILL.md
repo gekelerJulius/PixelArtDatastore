@@ -14,16 +14,12 @@ stop.
 
 ## 0. Starting the run
 
-Two forms, both one command:
-
-* `./todo-run.sh` - **foreground**: arms goal mode over RPC, submits
-  `/skill:auto-todo`, and streams the run to this terminal - goal state with
-  its token count, turn boundaries, the assistant's text, each tool call and
-  its result truncated. Ctrl-C stops the run.
-* `./auto-todo.sh` - detached in a `pad-autotodo` scope. `./auto-todo.sh
-  status` shows the scope and the last frames, `tail -f
-  logs/auto-todo.log` watches it, `./auto-todo.sh stop` stops it. Use this
-  when the run must outlive the terminal.
+`./auto-todo.sh` starts it detached in a `pad-autotodo` scope, so it outlives
+the terminal. `./auto-todo.sh watch` streams it as text - goal state with its
+token count, turn boundaries, the assistant's text, each tool call and its
+result truncated - and Ctrl-C there stops the watching, not the run.
+`./auto-todo.sh status` shows the scope and the last frames, `./auto-todo.sh
+stop` stops it.
 
 This skill cannot arm continuation by itself: goal mode is host-side, and a
 model has no goal tool in a TUI session. The run is a second session on the

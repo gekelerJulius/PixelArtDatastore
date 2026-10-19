@@ -576,9 +576,7 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
     kept about one student image in seven; the tier left the gate the same
     day (pg.GATE). `width` widens the id slice, in thousandths, to fill a
     deck."""
-    import json
     from . import bg, pg
-    from .db import utcnow
     _dir().mkdir(exist_ok=True)
     model, cards = [], []
     for source in sources:
@@ -613,11 +611,8 @@ def deal(db, per=100, seed=0, sources=("alpha", "student"), deck=None, cutter=No
                           | ({"cut": cutter.__name__} if cutter else {})))
             if k % 25 == 24:
                 print(f"  {source}: {k + 1}/{len(rows)}", flush=True)
-    now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, CARD, "probe:pieces", json.dumps(v), float(k), now)
-                                      for k, (i, v) in zip(order, cards)]).rowcount
-    db.commit()
-    return n
+    return pg.deal(db, CARD, [(i, "probe:pieces", v) for i, v in cards],
+                   np.random.default_rng(seed))
 
 
 def recut(db):
@@ -946,14 +941,10 @@ def deal_join(db, cards, seed=0, per=CROP_PER):
     """Write the join deck's facts, [(image id, `save_join`'s values)]: at
     most `per` crops an image, drawn at random, in one shuffled order.
     Returns the (image id, value) dealt."""
-    import json
     from . import pg
-    from .db import utcnow
     rng = np.random.default_rng(seed)
     rows = [(i, v) for i, vs in cards for g in sorted(rng.permutation(len(vs))[:per]) for v in [vs[g]]]
-    now, order = utcnow(), rng.permutation(len(rows))
-    db.executemany(pg.FACT, [(i, CARD_J, v["key"], json.dumps(v), float(o), now) for o, (i, v) in zip(order, rows)])
-    db.commit()
+    pg.deal(db, CARD_J, [(i, v["key"], v) for i, v in rows], rng, keep=False)
     return rows
 
 
@@ -1290,14 +1281,9 @@ def deal_joins(db, seed=0):
 
 
 def _deal_pairs(db, cards, deck, seed):
-    import json
     from . import pg
-    from .db import utcnow
-    now, order = utcnow(), np.random.default_rng(seed).permutation(len(cards))
-    n = db.executemany(pg.FACT_KEEP, [(i, PAIR, key, json.dumps({"key": key, "deck": deck}), float(o), now)
-                                      for o, (i, key) in zip(order, cards)]).rowcount
-    db.commit()
-    return n
+    return pg.deal(db, PAIR, [(i, key, {"key": key, "deck": deck}) for i, key in cards],
+                   np.random.default_rng(seed))
 
 
 def sprites(a, piece, lossy=False):

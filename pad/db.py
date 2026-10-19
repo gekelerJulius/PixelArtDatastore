@@ -134,7 +134,7 @@ class Conn:
         self.pg.close()
 
 
-def connect(url=None, **_):
+def connect(url=None):
     """One connection to the store. `url` overrides PAD_PG, as `path` did."""
     from pgvector.psycopg import register_vector
 

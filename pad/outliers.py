@@ -292,20 +292,14 @@ def corpus(db, where="true", mat=None):   # "true", not "1": Postgres wants a bo
     return ref, med, names
 
 
-def robust(db, where="true"):
-    """{axis: (median, scale) or None} over every image with stats. A few new
-    rows z-scored among themselves would sit at their own median, so a stage
-    scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
-    return corpus(db, where)[0]
-
-
 def scores(db, where="true", ref=None, mat=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
     "unusual". Score counts only the part of each |z| past MILD, added in
     quadrature: extreme on one axis and mildly odd on many both surface.
-    `ref` is `robust(db)`: z against the corpus rather than against `where`.
+    `ref` is `corpus(db)[0]`: z against the corpus rather than against `where`.
+    A few new rows z-scored among themselves would sit at their own median.
     """
     ids, x, raw, names = mat if mat is not None else matrix(db, where)
     if not len(ids):

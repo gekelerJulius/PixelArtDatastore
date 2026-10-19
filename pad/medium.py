@@ -202,18 +202,6 @@ def soft_pixel(db):
     return out
 
 
-def pixelness(db):
-    """{image_id: recency-weighted mean SCORE over its medium answers}, the
-    newest answer weighing twice the oldest as `answers.share` weighs them,
-    raised to the taste score's floor (`PREF`)."""
-    from . import answers
-    got = {i: sum(w * SCORE.get(k, 0.0) for k, w in sh.items())
-           for i, sh in answers.soft(db, "medium").items()}
-    for i, k in pref_medium(db).items():
-        got[i] = max(got.get(i, 0.0), SCORE[k])
-    return got
-
-
 def split_ids(db):
     """Images that resolve to a plain "pixel art" answered only before
     TRUE_SINCE, whose file a card can still show: the re-ask that splits them
@@ -412,11 +400,9 @@ def score(db, m, name, ids, chunk=20_000):
     `notpix.FLOOR`, the attrs deck's gate, `/label?q=notpix`'s order, dither's
     stipple footprint, and generation.md.
     """
-    for k in range(0, len(ids), chunk):
-        got = suspects.fetch(db, ids[k:k + chunk])
-        part = [i for i in ids[k:k + chunk] if i in got]
+    for done, part, V, gone in suspects.chunks(db, ids, chunk):
         if part:
-            p, q, zs = predict(m, np.stack([got[i] for i in part]))
+            p, q, zs = predict(m, V)
             kinds, conf = top(m, p, q)
             now = utcnow()
             db.executemany(
@@ -437,10 +423,14 @@ def score(db, m, name, ids, chunk=20_000):
             db.executemany(
                 "UPDATE images SET pix_conf=?, medium_at=? WHERE id=?",
                 [(float(a), now, i) for i, a in zip(part, p)])
-            db.commit()
         else:
             p, q = np.empty(0), np.empty((0, len(m["kinds"])))
-        yield min(k + chunk, len(ids)), len(ids), part, p, q
+        if gone:
+            # stamped embedded with no vector: back to `embed-image`, or the
+            # row pends here forever (bg.scene_write's rule)
+            db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
+        db.commit()
+        yield done, len(ids), part, p, q
 
 
 def run(db, limit=None):
@@ -516,12 +506,10 @@ def deal(db, m, name, ids, p, q, seed=None):
     strata.append((f"{name}:random", rows, RANDOM_CARDS))
     picks = suspects._pick(strata, rng, family)
     kinds, _ = top(m, p, q)
-    now, order = utcnow(), rng.permutation(len(picks))
-    added = suspects._insert(db, [
-        (int(ids[r]), CARD, json.dumps({"stratum": s, "p": w, "model": name,
-                                        "pix": float(p[r]), "kind": str(kinds[r])}),
-         float(k), "siglip2", now)
-        for k, (r, (s, w)) in zip(order, picks.items())])
+    added = pg.deal(db, CARD, [
+        (ids[r], "probe:siglip2", {"stratum": s, "p": w, "model": name,
+                                   "pix": float(p[r]), "kind": str(kinds[r])})
+        for r, (s, w) in picks.items()], rng)
     print(f"{name}: {added} cards dealt from {len(rows):,} unanswered images")
     return added
 
@@ -604,14 +592,11 @@ def deal_gate(db, n=GATE_CARDS, seed=0, cut=None, floor=None):
     pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
     p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
                         " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
-    now = utcnow()
-    added = suspects._insert(db, [
-        (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
-                                   "pix": p.get(int(i)), "kind": "gate",
-                                   "cut": GATE if cut is None else cut,
-                                   "floor": floor}),
-         float(k), "siglip2", now)
-        for k, i in zip(rng.permutation(len(pick)), pick)])
+    added = pg.deal(db, CARD, [
+        (i, "probe:siglip2", {"stratum": f"{name}:gate", "p": 1.0, "model": name,
+                              "pix": p.get(int(i)), "kind": "gate",
+                              "cut": GATE if cut is None else cut, "floor": floor})
+        for i in pick], rng)
     print(f"{name}: {added} gate cards from {len(pool):,} held-back images"
           f" below p={GATE if cut is None else cut}"
           + ("" if floor is None else f" and at or above p={floor}"))

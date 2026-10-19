@@ -4,7 +4,7 @@
 #   ./auto-todo.sh            # start detached; the terminal returns
 #   ./auto-todo.sh stop       # stop it
 #   ./auto-todo.sh status     # scope state and the last frames
-#   tail -f logs/auto-todo.log
+#   ./auto-todo.sh watch      # the run as readable text; Ctrl-C leaves it running
 #
 # Goal mode is host-side: the RPC command {type:"goal", op:"create", objective}
 # is the only way to arm it, and a model has no goal tool in a TUI session - a
@@ -36,6 +36,10 @@ case ${1:-start} in
   status)
     systemctl --user is-active "$UNIT.scope" || true
     tail -4 "$LOG" 2>/dev/null || true
+    ;;
+  watch)
+    # from the top of the log, so a watch started late still shows the goal
+    tail -n +1 -f "$LOG" | python3 -u todo-run-render.py
     ;;
   start)
     if systemctl --user is-active --quiet "$UNIT.scope"; then

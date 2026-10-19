@@ -89,7 +89,6 @@ import glob
 import itertools
 import os
 import re
-import subprocess
 import threading
 import time
 
@@ -118,11 +117,8 @@ def card(every=1.0):
 
     def watch():
         while not stop.wait(every):
-            r = subprocess.run(
-                ["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,memory.used",
-                 "--format=csv,noheader,nounits"], capture_output=True, text=True)
-            if r.stdout.strip():
-                seen.append([float(x) for x in r.stdout.strip().split(", ")])
+            if r := util.smi():
+                seen.append([float(x) for x in r.split(", ")])
 
     t = threading.Thread(target=watch, daemon=True)
     t.start()

@@ -152,14 +152,6 @@ def _flush(db, buf):
     return len(buf)
 
 
-# The facets a recolour provably shares with its family, and the ones it does
-# not. The split is not a judgement call: these are the columns a palette
-# cannot change. `time_of_day`, `mood` and `setting` are exactly the ones it
-# can - a blue recolour reads as night - so a member is left with NULL there
-# rather than a guess. Read through the `image_facets` view, never copied.
-SHARED = ("style", "medium", "perspective", "objects", "characters",
-          "items", "scenery")
-
 # Which member the expensive stages run on. Ordered by what makes its answer
 # the best one to inherit: the artist's own words are the source `attrs` ranks
 # above every captioner, then how well anything said about it matches the

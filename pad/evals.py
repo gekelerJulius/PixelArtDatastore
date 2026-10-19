@@ -19,7 +19,7 @@ prediction was answered after it). Quote the probe for accuracy, this for
 import numpy as np
 
 from .db import utcnow
-from .util import ci
+from .util import boot, ci
 
 BOOTS = 200
 
@@ -62,18 +62,9 @@ NOUNS = ("SELECT v.ok, EXISTS (SELECT 1 FROM image_tags t WHERE t.image_id = v.i
 
 
 def _boot(fn, *cols, seed=0):
-    """(point, lo, hi): a 95% bootstrap over rows, seeded so two runs on the
-    same rows give the same interval and only a real move flags."""
-    rng = np.random.default_rng(seed)
-    n, got = len(cols[0]), []
-    for _ in range(BOOTS):
-        i = rng.integers(0, n, n)
-        try:
-            got.append(fn(*(c[i] for c in cols)))
-        except ValueError:    # a resample with one class
-            pass
-    lo, hi = np.quantile(got, [0.025, 0.975])
-    return float(fn(*cols)), float(lo), float(hi)
+    """(point, lo, hi), seeded so two runs on the same rows give the same
+    interval and only a real move flags."""
+    return (float(fn(*cols)), *boot(fn, *cols, n=BOOTS, seed=seed))
 
 
 def measure(db):

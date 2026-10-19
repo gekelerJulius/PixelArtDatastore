@@ -90,15 +90,15 @@ def score(db, chunk=20_000):
         "   AND NOT EXISTS (SELECT 1 FROM image_facts a WHERE a.image_id = i.id"
         "                    AND a.attr = 'pref')")]
     now = utcnow()
-    for k in range(0, len(ids), chunk):
-        part_ids = ids[k:k + chunk]
-        got = suspects.fetch(db, part_ids)
-        part = [i for i in part_ids if i in got]
+    for done, part, V, gone in suspects.chunks(db, ids, chunk):
         if part:
-            V = np.stack([got[i] for i in part]).astype(np.float32)
             X = medium._x({"text": np.asarray(m["text"], dtype=np.float32)}, V)
             p = np.clip(mdl.predict(X), 1, 5)
             db.executemany(pg.FACT, [(i, ATTR, SOURCE, str(round(float(a), 3)),
                                       float(a), now) for i, a in zip(part, p)])
-            db.commit()
-        yield min(k + chunk, len(ids)), len(ids)
+        if gone:
+            # stamped embedded with no vector: back to `embed-image`, or the
+            # row pends here forever (bg.scene_write's rule)
+            db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
+        db.commit()
+        yield done, len(ids)

@@ -840,6 +840,41 @@ FACT = ("INSERT INTO image_facts (image_id, attr, source, value, conf, at)"
 # snapshot somebody's answer was given against (`suspects.draw`).
 FACT_KEEP = FACT[:FACT.index(" DO UPDATE")] + " DO NOTHING"
 
+
+def deal(db, attr, cards, rng, keep=True):
+    """Write `cards`, [(image_id, source, value)], as `attr` facts in a fresh
+    `rng` permutation (the conf the deck serves them by) and commit. Returns
+    the rows written. `keep=False` re-deals over an existing card."""
+    import json
+
+    from .db import utcnow
+    now, order = utcnow(), rng.permutation(len(cards))
+    n = db.executemany(FACT_KEEP if keep else FACT,
+                       [(int(i), attr, src, json.dumps(v), float(o), now)
+                        for o, (i, src, v) in zip(order, cards)]).rowcount
+    db.commit()
+    return n
+
+
+def draw(col):
+    """A fixed pseudo-random order over ids, as SQL: the /label draw. A cut on
+    it (`< k`) is a uniform slice that stays put between page loads, which
+    `random()` is not. `draw_key` is the same order in Python."""
+    return f"({col} * 2654435761) % 1000003"
+
+
+def draw_key(i):
+    return (i * 2654435761) % 1000003
+
+
+def random_ids(n):
+    """A CTE `p(id)` of `n` uniform draws over the id range. Joined on the
+    primary key it is 7ms, where `ORDER BY random()` over 4.75M rows is 6.5s;
+    every id equally likely makes the surviving rows uniform over whatever
+    the join keeps."""
+    return (f"WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
+            f"::bigint id FROM generate_series(1, {int(n)}))")
+
 # ...and one for a caption: one text per (image, model), the newest wins. Five
 # writers spelled it out and the one in /label left the conflict clause off, so
 # a typed subject on a re-asked card was a UniqueViolation.

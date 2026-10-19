@@ -175,17 +175,13 @@ def run(db, limit=None, chunk=20_000, ids=None):
     # behind 8.7M older rows, weeks of this lane's share (2026-09-23)
     ids = ids if ids is not None else [r[0] for r in db.execute(dupes.first(
         "SELECT id FROM images i", pg.pending("reject"), limit, order="i.id DESC")).fetchall()]
-    for k in range(0, len(ids), chunk):
-        # the range scan: `suspects.vectors`' IN form is ~870 ids/s, which was
-        # the whole of `score`'s 862 rows/s on 20k arrivals (2026-09-23)
-        got = suspects.fetch(db, ids[k:k + chunk])
-        part = [i for i in ids[k:k + chunk] if i in got]
+    # the range scan: `suspects.vectors`' IN form is ~870 ids/s, which was
+    # the whole of `score`'s 862 rows/s on 20k arrivals (2026-09-23)
+    for done, part, V, gone in suspects.chunks(db, ids, chunk):
         now = utcnow()
-        p = part and [float(a) for a in predict(
-            db, part, np.stack([got[i] for i in part]).astype(np.float32))]
+        p = part and [float(a) for a in predict(db, part, V)]
         db.rollback()
-        # a pending row with no vector would pend forever and starve the lane
-        gone = [i for i in ids[k:k + chunk] if i not in got]
+        # `gone`: a pending row with no vector would pend forever and starve the lane
         def write():
             if part:
                 # one statement: the 20k-row executemany was 26s of a 39s chunk
@@ -199,7 +195,7 @@ def run(db, limit=None, chunk=20_000, ids=None):
         commit_retry(db, write)
         if ARMED and part:
             retire(db, part)
-        yield min(k + chunk, len(ids)), len(ids)
+        yield done, len(ids)
 
 
 def over(db, ids=None):

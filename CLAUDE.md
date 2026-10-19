@@ -294,7 +294,7 @@ what § 14eo measured.
 * **Facets are read through `image_facets`, never off `images` directly.**
   `attrs` ran once per variant family (`groups.rep`, retired 2026-10-16 with
   its facts kept) and the other members
-  inherit the colour-independent columns - `variants.SHARED` - through that
+  inherit the colour-independent columns - `pg.FACETS` less `pg.COLOURED` - through that
   view. an `image_facts` row with source `attrs` means "what attrs computed for
   *this* image", and the
   difference is the point: copying an answer into a member would make a re-run
@@ -390,8 +390,10 @@ recognise it). `gpu-job.sh` wraps the job in `setsid` + `systemd-run --user
 tail -f logs/pad-job-finetune-build.log
 ```
 
-Long passes should also checkpoint their expensive half (`finetune.TEXTCACHE`
-is 5.5 minutes of text tower), so an interrupted one resumes. **A training run
+Long passes should also checkpoint their expensive half, so an interrupted one
+resumes. `finetune.TEXTCACHE` was 5.5 minutes of text tower and is ~80 now,
+written only at the end - and the cache it feeds is stale, so the next text
+run starts with this build (TODO entry 152, § 14jl). **A training run
 saves on a 30-minute clock of train time, not on a step count**: one
 overwritten `last.pt`, plus `best.pt` whenever the intermediate eval improves
 (`probes/objects_m2f.py`'s `EVAL_S`). Evals every 2,000 steps cost nothing on

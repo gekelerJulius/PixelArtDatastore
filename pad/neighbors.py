@@ -56,14 +56,6 @@ NEIGHBOUR_TEXT = """SELECT i.id, COALESCE(
   WHERE i.id = ANY(?)"""
 
 
-# `flagged`'s HAVING as a per-row predicate, for the scheduler's pending query
-# (pipeline.EXTRA, while `neighbours` was a stage). Without it the stage pended every aligned row - 2,091,811 on
-# 2026-10-02, 1.48M of them with no align row at all - against a runner that
-# takes only the flagged ones, so a drained tail read as "pending by its query,
-# but ran 0 rows" every minute and the GPU lane never reached idle.
-FLAGGED = "(SELECT max(a.cos) FROM align a WHERE a.image_id = i.id) < {gate}"
-
-
 def flagged(db, limit=None):
     """Images whose every scored source is below align's gate.
 

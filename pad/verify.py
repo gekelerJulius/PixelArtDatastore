@@ -36,12 +36,12 @@ def auc(t, f):
     badly scaled is still a usable ensemble feature, and every candidate here
     is on a different scale.
     """
+    from scipy.stats import mannwhitneyu
     m = ~(np.isnan(t) | np.isnan(f))
     t, f = t[m], f[m]
     if not len(t):
         return float("nan"), 0
-    return float((np.greater.outer(t, f).sum()
-                  + .5 * np.equal.outer(t, f).sum()) / (len(t) * len(f))), int(m.sum())
+    return float(mannwhitneyu(t, f, method="asymptotic").statistic / (len(t) * len(f))), int(m.sum())
 
 
 def ci(t, f, n=2000, seed=0):
@@ -55,9 +55,8 @@ def ci(t, f, n=2000, seed=0):
     t, f = t[m], f[m]
     if len(t) < 2:
         return float("nan"), float("nan")
-    rng = np.random.default_rng(seed)
-    a = [auc(t[i], f[i])[0] for i in rng.integers(len(t), size=(n, len(t)))]
-    return tuple(np.percentile(a, [2.5, 97.5]))
+    from .util import boot
+    return boot(lambda t, f: auc(t, f)[0], t, f, n=n, seed=seed)
 
 
 def _tag_words(text):

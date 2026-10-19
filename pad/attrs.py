@@ -704,9 +704,8 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
             db.commit()
             yield row["id"], a, None
     finally:
-        # the pipeline passes False and decides for itself: attrs, artist-focus
-        # and the qwen3-vl captioner are now one resident model, so evicting it
-        # at every chunk end paid a ~9GB reload ~15x an hour to help nobody.
-        # A standalone `pad attrs` still has to hand the card back.
+        # a standalone `pad attrs` hands the card back. False was the pipeline's,
+        # while attrs was a stage sharing qwen3-vl with the captioner: evicting
+        # it at every chunk end paid a ~9GB reload ~15x an hour (§ 14aa).
         if unload_after:
             unload()
