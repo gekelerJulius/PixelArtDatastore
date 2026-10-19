@@ -115,11 +115,12 @@ start pad-pipeline auto bash -c "for l in cpu measure vec gpu; do
 # which ends the loop.
 # The dumps are exhausted (every pass since logged 0 new), so reddit now comes
 # from Arctic Shift: the dump subs' 2026 catch-up and the new pixel subs, then
-# every post by a known-good author, then the fan-art subs (owner, 2026-09-15).
-# One chain, because all three share one API host and its rate limit; each
+# every post by a known-good author. The fan-art subs were dropped: mostly the
+# game's own screenshots (owner, 2026-10-18, docs/measured/bookkeeping.md § 14jk).
+# One chain, because both share one API host and its rate limit; each
 # step is resumable, so a restart re-pages cheaply off `seen`.
 start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
-  && $PY -m pad scrape reddit-authors --workers 8 && $PY -m pad scrape arctic --sub fanart --workers 8"
+  && $PY -m pad scrape reddit-authors --workers 8"
 # different hosts, so separate jobs: each is throttled per host on its own.
 # A walk that reaches its end exits 0, which used to end the job for good and
 # leave everything posted afterwards unasked; the loop re-walks, and a re-walk

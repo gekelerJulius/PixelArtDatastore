@@ -186,11 +186,47 @@ REFUSED_RUN = 5
 PATIENT_AFTER = 100
 _strikes, _refused = {}, {}
 
+# "Indefinitely" had no end: reddit-authors sat 22h on deleted ArtStation
+# images, re-asking each every 900s up to strike 181, and retry:pixilart reached
+# strike 1,705 the same way (2026-10-18). Both CDNs are S3 behind Cloudflare,
+# and S3 answers a missing object with a 403 AccessDenied - while the same hosts
+# served 200s to every live url. So that body is an answer about the url
+# (S3_GONE, permanent like a 404), and any host still refusing PATIENT_MAX after
+# its first refusal is declared FAILING in the log, skipped, and re-probed by
+# one request each PROBE_EVERY: a host that is really limiting us gets its hour
+# and comes back on its own; one that never does is a line in `pad status`.
+S3_GONE = b"<Code>AccessDenied</Code>"
+PATIENT_MAX, PROBE_EVERY = 3600, 3600
+_refusing, _failing = {}, {}
+
+
+class FailingHost(httpx.ConnectError):
+    """Skipped: the host has refused everything for PATIENT_MAX."""
+
+
+class Gone(Exception):
+    """An S3 AccessDenied: the object is gone, an answer like a 404."""
+
+
+def _skip(host):
+    if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
+        raise DeadHost(f"{host}: dead host, skipped")
+    with _throttle_lock:
+        t = _failing.get(host)
+        if t is None:
+            return
+        if time.time() - t < PROBE_EVERY:
+            raise FailingHost(f"{host}: failing host, skipped")
+        _failing[host] = time.time()       # this request is the probe; the rest wait
+
 
 def _answered(host):
     _oks[host] = _oks.get(host, 0) + 1
     _strikes[host] = max(_strikes.get(host, 0) - 1, 0)
     _refused[host] = 0
+    _refusing.pop(host, None)
+    if _failing.pop(host, None):
+        print(f"!! host {host} answering again", flush=True)
 
 
 def _limited(host, code, headers=None):
@@ -204,7 +240,15 @@ def _limited(host, code, headers=None):
     wait = min(int(ra) if ra.isdigit() else COOL_BASE * 2 ** (n - 1), COOL_MAX)
     with _throttle_lock:
         _last[host] = max(_last.get(host, 0), time.time() + wait)
-    print(f"  cooling {host}: {code}, {wait}s (strike {n})", flush=True)
+        since = _refusing.setdefault(host, time.time())
+        if time.time() - since >= PATIENT_MAX:
+            _failing[host] = time.time()
+    if host in _failing:
+        print(f"!! FAILING HOST {host}: {code} on everything for"
+              f" {(time.time() - since) / 3600:.1f}h (strike {n}); skipping its urls,"
+              f" one probe every {PROBE_EVERY // 60} min", flush=True)
+    else:
+        print(f"  cooling {host}: {code}, {wait}s (strike {n})", flush=True)
     return True
 
 
@@ -217,8 +261,7 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
                          if referer else {})
     if accept:                # i.redd.it content-negotiates: ask for text/html
         headers["Accept"] = accept   # and it hands back the post page, not the png
-    if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
-        raise DeadHost(f"{host}: dead host, skipped")
+    _skip(host)
     attempt = 0
     while True:
         throttle(host, delay)
@@ -236,6 +279,9 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
             return r.content
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
+            if code == 403 and S3_GONE in e.response.content[:512]:
+                _answered(host)            # the host is fine; the object is not
+                raise Gone(url) from e
             limited = _limited(host, code, e.response.headers)
             # an exhausted 429 is the one sign of a limited IP: the host moves
             # to the VPN for the rest of the run (owner, 2026-09-15). Not reddit,
@@ -243,7 +289,7 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
             if (code == 429 and attempt >= retries - 1 and BLOCK_PROXY
                     and not host.endswith(("reddit.com", "redd.it"))):
                 _blocked.add(host)
-            if not (limited and _oks.get(host, 0) >= PATIENT_AFTER):
+            if not (limited and _oks.get(host, 0) >= PATIENT_AFTER and host not in _failing):
                 # 403/404/410 is an answer, not a hiccup: retrying it only spends
                 # the throttle again on a url the host will keep refusing
                 if code in (403, 404, 410) or attempt >= retries - 1:
@@ -269,6 +315,7 @@ def get_text(url, cf=False, retries=3, **kw):
     body = json.dumps({"cmd": "request.get", "url": url,
                        "maxTimeout": 60000}).encode()
     for attempt in itertools.count():
+        _skip(host)
         throttle(host, 0)                  # waits out a cool-down, nothing else
         throttle("flaresolverr", 2.0)
         req = urllib.request.Request(FLARESOLVERR, body,
@@ -279,7 +326,8 @@ def get_text(url, cf=False, retries=3, **kw):
         if code < 400:
             _answered(host)
             return s["response"]
-        if not (_limited(host, code, s.get("headers")) and _oks.get(host, 0) >= PATIENT_AFTER) \
+        if not (_limited(host, code, s.get("headers")) and _oks.get(host, 0) >= PATIENT_AFTER
+                and host not in _failing) \
                 and attempt >= retries - 1:
             raise urllib.error.HTTPError(url, code, "via flaresolverr", None, None)
 
@@ -402,7 +450,7 @@ _big_decode = threading.Lock()
 # Until 2026-09-15 `seen` recorded a timeout exactly like a 404, and a url once
 # in `seen` is never asked again, so every transient failure was lost for good.
 # An answer stays final; anything else is asked again after a day.
-PERMANENT = ("404", "410", "NoImage")
+PERMANENT = ("404", "410", "NoImage", "Gone")
 RETRY_AFTER, RETRY_TRIES = 86400, 3
 
 
@@ -955,13 +1003,14 @@ def _walk(db, key, source):
 # 100 posts a request, `x-ratelimit-reset` when pushed.
 ARCTIC = "https://arctic-shift.photon-reddit.com/api/posts/search"
 # The dump's subs first (catch-up from 2026-01-01), then pixel-art subs never
-# scraped, then game fan-art subs, whose posts are mostly screenshots and memes
-# that medium gates out (owner, 2026-09-15). Order is crawl order.
-ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "gamedevscreens", "IndieDev",
-               "PixelArtTutorials", "aseprite", "pico8", "gbstudio", "Playdate", "PixelDungeon",
-               "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies", "Unity2D",
-               "RPGMaker", "gamemaker")
-FANART_SUBS = ("Terraria", "StardewValley", "Undertale", "Deltarune")
+# scraped. Order is crawl order. The game subs (Terraria, StardewValley,
+# Undertale, Deltarune, PixelDungeon) and the game-dev subs (gamedevscreens,
+# IndieDev, RPGMaker, Unity2D, gamemaker, gbstudio, pico8, Playdate) are gone:
+# a pixel-art game's screenshot passes medium by definition, and 52-97% of what
+# each gave was its game, retired as `game-screenshot:<sub>` (owner 2026-10-18,
+# docs/measured/bookkeeping.md § 14jk).
+ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "PixelArtTutorials", "aseprite",
+               "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies")
 NEGATIVE_SUBS = ("itookapicture", "DigitalArt", "blender")   # docs/sources.md
 
 

@@ -395,6 +395,49 @@ def test_rate_limit_cools_the_host_and_a_crawl_target_waits_it_out(monkeypatch):
     assert scrape.get("https://t.test/b", delay=0) == b"x", "the fifth 403 in a row is waited out"
 
 
+def test_an_s3_denial_is_gone_and_a_host_that_never_answers_is_skipped(monkeypatch, capsys):
+    """The 2026-10-18 stall: deleted ArtStation/Pixilart objects answer S3's
+    403 AccessDenied, which cooled a crawl target forever. That body is an
+    answer about the url; a real refusal past PATIENT_MAX is FAILING, skipped,
+    and probed once per PROBE_EVERY until the host answers again."""
+    import httpx
+
+    replies = []
+
+    def handler(request):
+        code, body = replies.pop(0) if replies else (200, b"x")
+        return httpx.Response(code, content=body)
+
+    monkeypatch.setattr(scrape, "_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(scrape.time, "sleep", lambda *_: None)
+    for name in ("_fails", "_oks", "_strikes", "_refused", "_last", "_refusing", "_failing"):
+        monkeypatch.setattr(scrape, name, {})
+    scrape._oks["t.test"] = scrape.PATIENT_AFTER
+
+    s3 = b'<?xml version="1.0"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message>'
+    replies[:] = [(403, s3)] * (scrape.REFUSED_RUN + 2)
+    for _ in range(scrape.REFUSED_RUN + 2):
+        with pytest.raises(scrape.Gone):
+            scrape.get("https://t.test/deleted", delay=0)
+    assert not scrape._strikes.get("t.test") and scrape._kind(scrape.Gone("u")) in scrape.PERMANENT
+
+    # refusing since before PATIENT_MAX: the next limit gives up instead of waiting
+    scrape._refused["t.test"] = scrape.REFUSED_RUN
+    scrape._refusing["t.test"] = time.time() - scrape.PATIENT_MAX
+    replies[:] = [(403, b"<html>blocked")] * 10
+    with pytest.raises(httpx.HTTPStatusError):
+        scrape.get("https://t.test/a", delay=0)
+    assert "!! FAILING HOST t.test" in capsys.readouterr().out
+    with pytest.raises(scrape.FailingHost):
+        scrape.get("https://t.test/b", delay=0)
+
+    # an hour on, one probe goes through; it answers and the host is back
+    scrape._failing["t.test"] -= scrape.PROBE_EVERY
+    replies[:] = []
+    assert scrape.get("https://t.test/c", delay=0) == b"x"
+    assert "t.test" not in scrape._failing and "answering again" in capsys.readouterr().out
+
+
 def test_nothing_lands_under_the_disk_floor(tmp, monkeypatch, capsys):
     class Parked(Exception):
         pass

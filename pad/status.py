@@ -240,6 +240,16 @@ def scrapers(con, hours=24):
         last = sh(f"grep -E 'failed [{{]' {log} | tail -1")
         if last:
             print(f"    {log[5:-4]:22} {last.strip()}", flush=True)
+        # the hosts scrape._limited gave up on, by each host's last word in the
+        # log's recent tail (a failing host re-says it every probe): a stall on
+        # one CDN read as a healthy 24h rate here for a day (2026-10-18)
+        said = {}
+        for line in sh(f"tail -n 50000 {log} | grep -aE '^!! (FAILING HOST|host) '").splitlines():
+            w = line.split()
+            said[w[3 if w[1] == "FAILING" else 2].rstrip(":")] = line
+        for host, line in said.items():
+            if "FAILING" in line:
+                print(f"    {log[5:-4]:22} {line}", flush=True)
 
 
 def report(con, window=0):

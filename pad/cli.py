@@ -966,7 +966,7 @@ SCRAPERS = {
     "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
                                       f"reddit:{a.sub}", None),
     "reddit-dump":  lambda s, a, db: (s.reddit_dump(a.dump, a.sub), f"reddit:{a.sub}", None),
-    # --sub all: scrape.ARCTIC_SUBS in order; fanart: scrape.FANART_SUBS
+    # --sub all: scrape.ARCTIC_SUBS in order
     "arctic":       lambda s, a, db: (s.arctic(db, a.sub), f"reddit:{a.sub}", None),
     "reddit-authors": lambda s, a, db: (s.reddit_authors(db), "reddit-authors", None),
     "oga":          None,   # hf_oga: its own path into ingest
@@ -988,8 +988,8 @@ def _scrape_jobs(scrape, db, args):
                 yield f"reddit-dump:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.reddit_dump(args.dump, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
-        elif name == "arctic" and args.sub in ("all", "fanart"):
-            for sub in scrape.ARCTIC_SUBS if args.sub == "all" else scrape.FANART_SUBS:
+        elif name == "arctic" and args.sub == "all":
+            for sub in scrape.ARCTIC_SUBS:
                 yield f"arctic:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.arctic(db, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
