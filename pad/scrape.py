@@ -465,9 +465,10 @@ def retry(db):
     from before `seen.item` existed is asked bare, without its title."""
     rows = db.execute(
         "SELECT source, url, item FROM seen WHERE image_id IS NULL AND err IS NOT NULL"
-        " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ?"
+        " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ? AND source <> ALL(?)"
         " ORDER BY source",
-        (list(PERMANENT), RETRY_TRIES, utcnow() - datetime.timedelta(seconds=RETRY_AFTER))).fetchall()
+        (list(PERMANENT), RETRY_TRIES, utcnow() - datetime.timedelta(seconds=RETRY_AFTER),
+         [f"reddit:{s}" for s in DROPPED_SUBS])).fetchall()
     print(f"retry: {len(rows)} urls", flush=True)
     for source, group in itertools.groupby(rows, key=lambda r: r[0]):
         items = []
@@ -1011,6 +1012,11 @@ ARCTIC = "https://arctic-shift.photon-reddit.com/api/posts/search"
 # docs/measured/bookkeeping.md § 14jk).
 ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "PixelArtTutorials", "aseprite",
                "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies")
+# and `retry` skips their failed urls, which kept landing Terraria at 67/h
+# after the drop (2026-10-19)
+DROPPED_SUBS = ("Terraria", "StardewValley", "Undertale", "Deltarune", "PixelDungeon",
+                "gamedevscreens", "IndieDev", "RPGMaker", "Unity2D", "gamemaker", "gbstudio",
+                "pico8", "Playdate")
 NEGATIVE_SUBS = ("itookapicture", "DigitalArt", "blender")   # docs/sources.md
 
 
