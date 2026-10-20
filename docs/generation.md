@@ -7,8 +7,15 @@ so that implementation can start without redoing the survey.
 **One section is one file under [generation/](generation/); this file is the reading order.**
 
 Nothing here is built yet. Everything it depends on — `clean`, `groups`,
-`image_stats.notpix`, `emb_image`, `attrs`, `variants`, `dupe_edges` — already is.
+`variants`, `dupe_edges`, `emb_image`, the gate (`pix_conf`, `reject_p`),
+`image_author` and `nouns.captions` — already is (2026-10-19; `attrs`, which an
+earlier draft leaned on, is retired). Each build step is a TODO entry:
+[build order](generation/build-order.md) names them.
 
+* [The first approach: one recipe from the three drafts](generation/first-approach.md) (draft, 2026-10-20)
+* [The target: pixel art like the 4s and 5s](generation/the-target.md) (draft, 2026-10-19)
+* [Learning pixel art at the root: output space, loss, data](generation/learning-pixel-art.md) (draft, 2026-10-20)
+* [Dithering: the in-between colour, drawn with two](generation/dithering.md) (draft, 2026-10-20)
 * [Requirements](generation/requirements.md)
 * [The split](generation/the-split.md)
 * [Why the split falls where it does](generation/why-split-falls-where.md)

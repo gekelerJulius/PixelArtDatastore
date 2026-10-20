@@ -50,6 +50,8 @@ dependencies = [
     "scikit-image>=0.26.0",
     "diffusers>=0.41.0",
     "gguf>=0.19.0",
+    "iris-3b",
+    "omegaconf>=2.3.1",
 ]
 
 [project.scripts]
@@ -72,3 +74,12 @@ markers = ["store: needs the live image store (PAD_PG)"]
 
 [tool.uv.sources]
 en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+iris-3b = { git = "https://github.com/speridlabs/iris-3b", rev = "13fcf6a4f7fcb36561eac3daa5ad30d0b0a1822e" }
+
+[tool.uv]
+# iris-3b's trainer needs dion (an optimiser from git) and wandb; the model,
+# sampler and text encoder we import need neither, so neither is installed
+override-dependencies = [
+    "dion @ git+https://github.com/microsoft/dion.git@58d38adb5fcd403a116cb16157a5ca824f8538a5 ; sys_platform == 'never'",
+    "wandb ; sys_platform == 'never'",
+]

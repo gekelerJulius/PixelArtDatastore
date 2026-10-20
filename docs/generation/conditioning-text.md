@@ -49,8 +49,10 @@ was. On the hand-written subject those are 0.728, 0.696 and 0.609 for the
 merge the backlog gets (`docs/measured/captioners.md § 14hu`, `§ 14iu`), and
 the noun text exists for every embedded row, so the sprite model does not
 wait on `attrs`. The artist's words are a field beside it, never a prefix
-(-0.058 in front). The scene model's full paragraph is `merged` until the
-owner's caption deck (TODO 139) says whether qwen3-vl replaces it.
+(-0.058 in front). The scene model's full paragraph is `qwen3-vl`'s: the
+owner's caption cards preferred it alone over the merge, 20 of 28 (§ 14iy), and
+`attrs`, which wrote `merged`, is retired. Its invented-content rate (~0.15) is
+TODO 140's, and the owner's call.
 
 **Yardstick for the first training run:** it logs the realised empty-condition
 rate, and the rate must be 10% ± 1. It also logs the share of each prose

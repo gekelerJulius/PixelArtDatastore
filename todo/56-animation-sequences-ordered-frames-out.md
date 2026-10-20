@@ -1,4 +1,4 @@
-## 56. Animation sequences: ordered frames out of sheets and GIFs (low priority)
+## 56. Animation sequences: ordered frames out of sheets and GIFs
 
 * **Status quo** - nothing records an animation as an ordered sequence.
   `groups.split` wrote 1,428,930 cells with `meta.cell = [row, col]`, dropping
@@ -25,3 +25,9 @@
   detector and the GIF frame extraction are not written.
 * **Time** - ~2 days of work, CPU only. Time GIF extraction on 1,000 files
   first; the rate is unmeasured.
+
+**2026-10-19** - no longer only "if it is ever wanted": the frames are the
+character half of the generator's reference pairs (entry 155), since no
+`animation` group kind exists and asset packs have almost no source left.
+567,938 live animated files. The GIF half (frames and durations, 2.9 h of
+E-cores, § 14hn) is what 155 needs first; the sheet-row detector can follow.

@@ -31,7 +31,14 @@ The split is a projection of the one ordering, not a second ranking.
 
 ---
 
-## Where this stands (2026-10-17)
+## Where this stands (2026-10-19)
+
+* **The pipeline has drained** (2026-10-20): every stage is at 0 pending,
+  `artist-focus`'s 1.42M included, and arrivals (~180/h) clear in minutes.
+  What the predicates still hold back on purpose is `caption-qwen3-vl` on the
+  4.31M gated non-scene rows, whose subject text is the noun head's (0.696
+  against qwen3-vl's 0.728, § 14hu, unmeasured on sprites). The generator
+  entries lead now.
 
 * **The end of the pipeline is three stages, not seven** (2026-10-17). Most
   of the GPU backlog wrote text nothing read (§ 14iy): `attrs` (1.89M rows,
@@ -91,9 +98,11 @@ replace their numbers.
   and the kind head's medium (§ 14ex) - so the kind head's weak kinds are
   written into captions. Entry 13's kind strata do not fix that: their
   labels buy nothing a kind label from elsewhere does not (§ 14iv).
-* **The generator entries (86, 89-93) are design corrections**: cheap now,
-  worth something only when build step 1 starts. The half-hour doc fixes sit
-  high because a wrong design doc is copied into code; the rest wait.
+* **The generator is next** (2026-10-19): every stage but `artist-focus` is at 0
+  pending, so 153 (the sets) and 92 (the bench) head the list, and 50, 86,
+  93 and 155 are their parts. Phase 1 is dropped (done/154). klein trains at
+  8x (done/158, § 14jn); 156 and 157 are the models, and 157 is built only if it
+  beats 156's sprite arm.
 * **The instruments** (5, 14, 17, 30, 39) are labelling budgets with no
   consumer asking; they sit low until one does.
 
@@ -121,6 +130,18 @@ booked pass):
 
 # Runs without the card
 
+**The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
+
+* [153. Build step 1: the four `gen_set_*` tables](todo/153-build-step-1-the-training-sets.md) — nothing exists in `pad/`; the query (`anneal_sketch`), the component split (`split_leak`) and the text (`nouns.captions`) do. 5.86M gated rows, 70% pixilart, so per-author weights; ~1-1.5 days, CPU
+* [50. The train set is a cut on `reject_p` nobody has certified](todo/50-the-train-tier-has-no.md) — 5,856,918 gated rows, 689,823 at `reject_p` <= 0.05 (2026-10-19); the suspects listing was tried and dropped with the stage (136). Left: a deck under a candidate cut (bar <= 2%, ub <= 3%) and one frozen id file; an hour + ~300 cards, and 153's anneal table needs it now
+* [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in 153's anneal table
+* [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read are 153's loader, ~2h
+* [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day; it is build step 2, `pad bench gen` with evaluation.md's per-output table, built before any model
+* [155. Reference pairs for style and character copy](todo/155-reference-pairs-for-style-and-character.md) — two of the four musts and the one set with no query; no `animation` group kind, OGA is 12,245 rows so asset-pack pairs have no source; count per provenance, then 100 cards each at a 0.80 lower bound; ~a day + ~500 cards
+* [56. Animation sequences: ordered frames out of sheets and GIFs](todo/56-animation-sequences-ordered-frames-out.md) — the rate is measured: **150 frames/s** one frame at a time, so the corpus's 18.96M frames in 910,096 live animated rows is **2.9 h on the 12 E-cores**; 99.8% of frames carry a duration, and 67% are already a montage with a recorded grid (§ 14hn). Now the character half of 155's pairs (no `animation` group kind exists). Left: the GIF frames first, then the sequence table, the row detector, and the owner's 100-card check (bar 0.80)
+
+**The rest, without the card:**
+
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
 * [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
 * [109. Who made this image: author claims, merges, and an author space](todo/109-who-made-this-image.md) — `image_author` resolves a person or game on 97.4% of live rows, 76,940 reposts flagged (§ 14fz); author head +0.024 / +0.057 mAP@10 (§ 14ga); title names fail the bar at 0.79 (§ 14gb), signatures at 4% (§ 14gc) and no cut makes a same-hand cluster (§ 14gd), so none of the three passes is booked; one handle on two sites in one copy or recolour family merges without a card, 424 edges (§ 14ge); left: the owner's 500 "same hand?" cards and the call on the title flag
@@ -131,17 +152,16 @@ booked pass):
 * [119. Parts, named by their neighbours, then a palette-native segmenter](todo/119-parts-named-by-their-neighbours.md) — 300 part crops named three ways are dealt (§ 14im, deck `parts`); **next is the owner's 300 cards**, then `--tally`; the model waits on it
 * [48. Which styles did the gates wipe out?](todo/48-does-a-tier-wipe-out.md) — read (§ 14gr): the gates empty 274 clusters (4.2M images) and a person kept 1.1% [0.6, 1.7] of the retirements scored there, no more than where they only thin. Left: the owner's cards on cluster 552 (spriters, kept 5/9)
 * [140. Invented content in captions: a measure, then ways to lower it](todo/140-invented-content-in-captions.md) — § 14jj, 1,845 owner chips: out of sample the filter (noun head + judge cut, rewritten by qwen3-vl) holds on merge + image (0.148 -> 0.091) and mostly not on stored qwen3-vl (-0.014 [-0.056, +0.012]; § 14hy's 0.121 was the cut fitting its own chips); no prompt, refit head or fitted combiner moves the cut; left is step 4 for stored qwen3-vl or accepting its ~0.15, owner's call, and the 727 unanswered chips
-* [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in build step 1, so it waits for it
-* [93. There is no augmentation policy for the generator](todo/93-no-augmentation-policy-for-the.md) — the policy is written (`docs/generation/augmentation.md`); the transform and a paired 200-card read wait for build step 1, ~2h
-* [50. The train set is a cut on `reject_p` nobody has certified](todo/50-the-train-tier-has-no.md) — 8.5M gated rows, 573,433 at `reject_p` <= 0.05; the suspects listing was tried and dropped with the stage (136). Left: a deck under a candidate cut (bar <= 2%, ub <= 3%) and one frozen id file; an hour + ~300 cards, once build step 1 needs a set
-* [92. Generator eval has no distribution metric, no memorisation check, no human read](todo/92-generator-eval-has-no-distribution.md) — ~a day, in build step 5
 * [39. Can a VLM tell an animation frame from a different sprite?](todo/39-can-a-vlm-tell-an.md) — the 54 labels the conversion dropped are restored; ~96 more `/pairs` verdicts, then a minute of card; a GIF's own frames do not stand in for them (recall 0.587 against 0.909, § 14io), and on those proved frames the instrument is at chance against `different` (AUC 0.475 [0.385, 0.564])
 * [30. The attribute answer key, and the instruments to score against it (low priority)](todo/30-the-attribute-answer-key-and.md) — the owner's cards, behind the more important decks; ~4,500 to the targets
 * [104. Measured pixel evidence for the medium heads: across sources, and as a label audit](todo/104-measured-evidence-for-the-medium-heads.md) — 1, 2 and 4 done: no held-out lift for pixel (§ 14fa) or kind (§ 14gu, +0.004 [-0.005, +0.013] accuracy), the outline detector ties the head (§ 14fb); left: the owner's 61 audit cards (§ 14fc)
-* [56. Animation sequences: ordered frames out of sheets and GIFs (low priority)](todo/56-animation-sequences-ordered-frames-out.md) — the rate is measured: **150 frames/s** one frame at a time, so the corpus's 18.96M frames in 910,096 live animated rows is **2.9 h on the 12 E-cores**; 99.8% of frames carry a duration, and 67% are already a montage with a recorded grid (§ 14hn). Left: the sequence table, the row detector, and the owner's 100-card check (bar 0.80)
 * [117. A lossy or resampled copy is saved as a frame (low priority)](todo/117-a-lossy-copy-is-saved-as.md) — a JPEG side on 0.43% of live suspect edges and a same-aspect resample on 2.2%; a tolerant test is easy, the labels are not (a third tap state on group cards). ~2h + 200 cards
 
 # Needs the GPU
+
+* [156. Build steps 3, 4 and 6: the scene LoRA on klein-4B, reference conditioning, handoff](todo/156-scene-lora-on-klein.md) — klein stands: `Z-Image-Edit` is unreleased (Tongyi-MAI's HF, 2026-10-19); scene LoRA plus a sprite arm (157's bar) and a grid snap inside the sampler; trains at 8x (6x to fit 1024; § 14jn); a 200-step kill-gate prices the run; waits on 153 and 92
+
+* [157. Build step 5: the sprite model, from scratch - if it can beat klein](todo/157-sprite-model-from-scratch.md) — x-prediction pixel-space transformer, PixelDiT and PixelU shapes both in the kill-gate, REG from `emb_image`, REPA and timestep-shift benches first, no phase 1; built only if it beats 156's sprite arm, whose VAE loses close-shade palettes (§ 14jn); waits on 153, 92 and 156, its anneal on 50 and 86
 
 * [152. Rebuild the text run's pair cache before the next text fine-tune](todo/152-rebuild-the-text-pair-cache.md) — `trainpairs.npz` is half retired rows and `pad finetune` refuses it (§ 14jl); `--build` is ~80 min of card on 4.22M live texts, after chunking the text cache and pricing the titles. Only when a text run is booked
 
@@ -290,3 +310,5 @@ booked pass):
 | 143 | `content_tags` from the noun head instead of `caption-wd-tagger` | § 14jd — the head's sigmoid at 0.35 against wd at 0.35 on 5,729 owner chips: precision +0.124 [+0.106, +0.143], recall +0.092 [+0.068, +0.114], same tag count; `noun-tags` is a `vec` stage (revision 0021), the tagger left `STAGES` (3.39M rows, ~16 h of card), `artist-focus` stops waiting on `cap_wd_at` |
 | 135 | `dupe_edges.relation` holds a float inside a category | revision 0022 — `moved` plus `dpix`, 132,873 edges over 936 distances with equal counts before and after; `relation` has 6 values |
 | 7 | CapFilt round two: fine-tune the captioner | superseded — Florence-2 is retired (142); a fine-tuned captioner is 146 |
+| 154 | The sprite model's phase 1 has no non-pixel data on disk | decided (owner, 2026-10-19) — phase 1 dropped: the gated pool is 5.86M (2.49M sprite-sized), its data was the medium gate's purged rejects (2 of 9,003 on disk), breadth comes from the text encoder, REG/REPA and scene crops; the purge is unchanged, and 157 now has to beat klein's sprite arm (156, 158) |
+| 158 | klein's VAE round trip: which integer scales survive | § 14jn — VAE 8x/32 ch; 0 of 5,153 round trips exact (2-4 level drift), so scored on structure: from 6x `clean` finds the scale on 0.94-0.99 and the drawing survives where shades are 16+ levels apart (0.977 [0.942, 0.994] at 8x) and not under 4 (0.116); train at 8x, scenes over ~170 px have no grid-safe scale in 1024 |

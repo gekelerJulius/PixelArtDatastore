@@ -1,15 +1,46 @@
 # Sprite model
 
 
+**It has to beat klein on sprites, or it is not built.** From scratch is
+acceptable only if it measurably wins ([requirements](requirements.md)), and
+the thing it has to win against is the scene model's own route applied to a
+sprite: klein with a LoRA on integer-upscaled sprites, snapped through
+`clean`, background keyed out for alpha. Its VAE keeps the drawing on
+palettes 16+ levels apart and merges close-shade ramps (§ 14jn), so that
+is where this model can win. TODO 156 trains the sprite arm; TODO 157's bar is to beat both on `pad bench gen`'s on-grid rate,
+palette and prompt cosine.
+
 ### Architecture
 
-A pixel-space DiT in the PixelDiT family: patch-level blocks for global
-structure, pixel-level blocks for exactness, no VAE. Target ~200–400M
-parameters — sized to train on one 4070 in weeks, not months.
+A pixel-space diffusion transformer, no VAE, ~200–400M parameters - sized to
+train on one 4070 in weeks, not months. Two shapes are open and the
+kill-gate of TODO 157 runs both before either is booked:
 
-* **Channels: 4.** RGBA. Alpha in pixel art is binary, not a matte, so this is
-  an easy channel to learn and it removes the need for any transparency
-  machinery.
+* **PixelDiT** (arXiv 2511.20645): patch-level blocks for global structure,
+  pixel-level blocks for exactness. The design this section was written on.
+* **A plain transformer with U-shaped skips** (PixelU, arXiv 2606.27760),
+  which finds a complex pixel decoder buys nothing once the model predicts
+  the clean image. Simpler, so it is the default unless PixelDiT wins.
+
+Three choices hold for both, and each is a photo default that is wrong here:
+
+* **x-prediction.** The network outputs the clean image (JiT, PixelU), not
+  the noise or the velocity, and the flow-matching loss is taken on it. A
+  sprite is flat regions of a dozen colours: the clean target sits on that
+  palette manifold, while a noise target is full-rank in every pixel. It
+  also puts a clean estimate in hand for an auxiliary loss (hard edges, a
+  palette term), which is a bench arm and not a default.
+* **The timestep shift is re-fit, not copied.** SD3's shift is set for
+  512-1024 px photographs; a 64 px, 12-colour sprite loses its palette at
+  far less noise. A short sweep at the first stage picks it.
+* **The RGB under alpha 0 is not a target.** It is undefined and 5.5% of live
+  files carry junk there (`exact=True` keeps it for the hashes), so the loss
+  masks the colour channels where alpha is 0 or the model learns the junk.
+
+* **Channels: 4.** RGBA. Alpha is one more channel rather than the
+  transparency machinery a latent model needs; it is not 1-bit (a quarter of
+  transparent files carry drawn glows and shadows), and [alpha](alpha.md)
+  says which files are thresholded at export.
 * **Resolution stages: 32 → 64 → 128, each a pixel budget, bucketed.** Native,
   not upscaled. A 64×64 sprite is 12,288 values; the whole point of this model
   is that the data is tiny. A stage is s² pixels rather than an s×s square. Its
@@ -74,38 +105,45 @@ FD-DINOv2 *and* FD on SigLIP2, because a DINOv2 target is partly scored by
 itself on the first. It should be in from the first training run, not added
 later.
 
-### Curriculum: the `notpix` anneal
+### Curriculum: a quality anneal, no phase 1
 
-Broad first, narrow at the end. Non-pixel digital art teaches silhouette,
-anatomy, composition and colour relationships — knowledge that transfers to a
-64×64 knight. Pixel art teaches grid, palette and dithering, which is a much
-narrower thing and does not need a million images.
+Broad first, narrow at the end, and pixel art from the first step. An
+earlier design opened with 40% of steps on smooth digital painting, so that
+silhouette and anatomy came from non-pixel art before the anneal narrowed to
+the grid, with a 5-10% replay of it in phase 3 to stop the semantics
+decaying. **It was dropped on 2026-10-19 (owner, TODO done/154)**, for four
+reasons:
 
-The knob is **not** a binary pixel-art flag. It is `image_stats.notpix`, which is
-already a continuous ranking of how unlike pixel art an image looks.
+* It answered a shortage that is gone. It was written against ~1.35M images;
+  the gated pool is 5.86M, 2.49M of them sprite-sized and 3.29M over 128 px
+  (TODO 153's counts).
+* Its data was never digital painting. It is the medium gate's ~1.80M
+  retirements - photos, 3D, voxels, screenshots, low effort - and `pad-purge`
+  deletes their files (2 of 9,003 on disk), which it goes on doing.
+* The semantic breadth arrives cheaper: a pretrained text encoder, REG and
+  REPA against encoders that already know what a watermill is (PixelDiT2,
+  arXiv 2609.24919, grounds a pixel denoiser on a frozen encoder the same
+  way), and grid-aligned native crops of the 3.29M scenes, which are pixel
+  art and on disk.
+* If an eval shows vocabulary gaps, the filler is the scene model's own
+  output: klein sprites snapped through `clean`, made on our card for the
+  concepts that are missing, not someone else's paintings.
+
+The knob is quality inside pixel art, the scene model's ramp:
 
 | Phase | ~Steps | Data |
 |---|---|---|
-| 1 | 40% | no cutoff — everything, including smooth digital painting |
-| 2 | 40% | sample-weighted by `notpix`, weight sliding toward the low end |
-| 3 | 20% | hard cutoff at the review-established threshold, low LR, **5–10% replay of phase-1 data** |
+| 1 | 70% | `sprite-pretrain`: every gated row that fits a stage, plus grid-aligned native crops of scenes |
+| 2 | 30% | `gen_set_sprite_anneal` (TODO 153: a `pix_conf` cut tighter than the gate's, 50's `reject_p` cut, 86's taste cut), low LR, 10% replay of phase 1 so its breadth does not decay |
 
-The replay in phase 3 is load-bearing: without it the semantic knowledge from
-phase 1 decays while the style locks in, and the model forgets what a watermill
-is at exactly the moment it learns to draw pixels.
-
-**Tag the style in phases 1 and 2.** Put `pixel art` / `digital painting` /
-`photo` in the conditioning prefix from the start. Then the model never unlearns
-anything — it learns the styles as distinct conditions and the anneal sharpens
-the pixel-art mode rather than fighting the others. This also yields a CFG
-handle at inference, and incidentally produces the style-contrast set that
-[sources.md](../sources.md) wanted Lexica for.
+The split is a starting guess for the per-phase checkpoints to correct.
+There is no style tag: without non-pixel data the medium is a constant.
 
 Two process rules:
 
 * **Do not run the resolution curriculum and the style anneal at once.**
-  Resolution stages first, then anneal style inside the final stage, or a
+  Resolution stages first, then the quality anneal inside the final stage, or a
   quality change cannot be attributed to either.
-* **Checkpoint at every phase boundary.** The end of the anneal is not
-  automatically the best model; grid integrity and `notpix`-on-outputs will show
+* **Checkpoint at every phase boundary** as well as on the 30-minute clock. The end of the anneal is not
+  automatically the best model; grid integrity and `medium.notpix_of` on outputs will show
   where it peaked.

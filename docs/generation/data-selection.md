@@ -9,8 +9,8 @@ sets are needed. All of them share these rules:
   or down-weight suspected duplicates (`dupe_edges`, the predicate
   `dupes.last()` builds). A recolour is not one - it is a second answer to the
   colour half of the condition, and the best positive pair the embedder had.
-* **Rebalance by source and author.** Pixilart is 71% of live rows
-  (4.10M of 5.75M, 2026-10-13), so the model learns its house style as
+* **Rebalance by source and author.** Pixilart is 70% of live rows
+  (4.11M of 5.88M, 2026-10-19), so the model learns its house style as
   "pixel art". Cap per-source and per-author contribution — a
   per-`image_author.author` sampling weight of `1/sqrt(n)` or a hard cap. A
   spriters row's key is its game (`kind = 'game'`): a weight and a split key,
@@ -37,7 +37,7 @@ The four sets:
 
 | Set | Contents |
 |---|---|
-| `sprite-pretrain` | every live row past the gate (`state = 'live' AND pg.gate_sql()`), no tighter medium cut, all styles, style tag present |
+| `sprite-pretrain` | every live row past the gate (`state = 'live' AND pg.gate_sql()`), no tighter medium cut, plus grid-aligned native crops of scenes. The sprite model's first phase; it has no non-pixel phase before it (done/154) |
 | `sprite-anneal` | `pix_conf` above a cut tighter than the gate's (the `notpix` stage this row used to name is retired, docs/measured/bookkeeping.md § 14de), `reject_p` under a certified cut (TODO entry 50), single-subject, `sheet = 0`, alpha preserved, and a `pref_pred` quantile cut — the head that writes it put 423 of its top 432 at a true 4-or-5 against a 12.9% base (docs/measured/bookkeeping.md § 14em). Size is the knob, not the threshold, and TODO entry 86 carries the diversity yardstick |
 | `scene` | pixel art only, larger `native_w`, quality-ramped |
 | `refpairs` | (reference, target) tuples from groups, author-matched pairs, crops, and pack pairs — each row tagged with its provenance so the mix can be reweighted |
@@ -56,7 +56,7 @@ SELECT i.id, i.clean_path AS file, c.text AS caption,
        a.author, a.kind AS author_kind,
        ARRAY(SELECT m.group_id FROM membership m WHERE m.image_id = i.id) AS groups
 FROM images i
-LEFT JOIN captions c ON c.image_id = i.id AND c.model = 'merged'
+LEFT JOIN captions c ON c.image_id = i.id AND c.model = 'merged'  -- the sketch as timed; the set reads its text from nouns.captions
 LEFT JOIN image_author a ON a.image_id = i.id
 WHERE i.id > ? AND i.id <= ? AND {pg.LIVE} AND {pg.gate_sql()}
   AND i.clean_path IS NOT NULL AND i.sheet = 0
@@ -83,7 +83,7 @@ Four things in it are easy to get wrong:
   takes one image from, and `groups` is every `membership` group, the edges
   the split's components are built on.
 * **The columns are mostly empty today.** Of the 158,627 rows, 29.4% have a
-  `merged` caption, 79.9% a resolved author and 0.7% a `style` or
+  `merged` caption (nothing writes more since `attrs` was retired, 2026-10-16), 79.9% a resolved author and 0.7% a `style` or
   `perspective` (TODO entry 134 is that gap; the caption one is closed for
   the subject by `nouns.captions`, which has a text for every embedded row,
   `docs/measured/captioners.md § 14iu`).
