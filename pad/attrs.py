@@ -424,6 +424,19 @@ def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, th
 # reason this slot outranks four vision models.
 FOCUS_MIN = 120
 
+# Above this, the text is spam and only its head can be about the picture. The
+# whole of it went to the model until 2026-10-19, and the stage stalled: under
+# the gate and scene order the first pending texts were 62k chars of "NYAN",
+# 101k of pi and 122k of "#challenge" (25k-102k tokens against a 12,288 context),
+# each a 400 that left its row pending, so every chunk died on the same eight.
+# The bound is the slot, not the context: `-c 12288 --kv-unified -np 6` is one
+# pool for six requests, ~2,048 tokens each when all are busy, and 4,000 chars
+# ran out of it mid-answer ("Context size has been exceeded", a 500). Digits and
+# CJK tokenise at one char a token, so a char cap is a token cap only at 1:1:
+# 356 prompt + 1,400 text + 200 answer fits. It cuts 0.65% of the texts asked,
+# keeping their head (p99 1,164 chars, 618 of a 0.5% sample).
+FOCUS_MAX = 1400
+
 # Extraction, never description. Two opposite failures, both measured on a
 # 30-row sample of reddit posts:
 #   - asked to "describe the artwork" from a devlog that never mentions it, the
@@ -524,7 +537,7 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
         if len(text) < FOCUS_MIN:
             return unlabel(text)
         if text not in _focus_memo:
-            out = ask(FOCUS_PROMPT.format(text=text), model, schema=None,
+            out = ask(FOCUS_PROMPT.format(text=text[:FOCUS_MAX]), model, schema=None,
                       max_tokens=200).strip()
             _focus_memo[text] = "" if out.upper().startswith("NONE") else out
         return _focus_memo[text]

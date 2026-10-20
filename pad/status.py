@@ -257,8 +257,13 @@ def report(con, window=0):
     seen_units = set()
     for unit, pid, age, cur, hwm, cap, scoped in procs():
         if not pid:
-            print(f"{unit:21} " + ("not running (one pass per start)"
-                                   if unit in ONESHOT else "DOWN"), flush=True)
+            # a caught-up lane exits on "idle: 0" and sleeps 60s in the scope's
+            # loop, so with all four asleep at once there is no `pad run` to
+            # find - which printed DOWN over a healthy pipeline (2026-10-20)
+            up = sh(f"systemctl --user is-active {unit}.scope").strip() == "active"
+            print(f"{unit:21} " + ("not running (one pass per start)" if unit in ONESHOT
+                                   else "idle (scope up, lanes between passes)" if up
+                                   else "DOWN"), flush=True)
             continue
         # "no accounting" is a normal state (a scope started outside
         # run-all.sh), not an error: say so and keep printing.

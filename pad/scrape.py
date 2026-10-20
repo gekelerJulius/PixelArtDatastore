@@ -449,8 +449,11 @@ _big_decode = threading.Lock()
 
 # Until 2026-09-15 `seen` recorded a timeout exactly like a 404, and a url once
 # in `seen` is never asked again, so every transient failure was lost for good.
-# An answer stays final; anything else is asked again after a day.
-PERMANENT = ("404", "410", "NoImage", "Gone")
+# An answer stays final; anything else is asked again after a day. 401 is an
+# answer too: all 2,029 of them were wixmp (DeviantArt) urls whose signed
+# ?token= had expired, and retrying a dead token only re-spends the throttle
+# (2026-10-20). 403 stays retryable - it can be a limit on us (_limited).
+PERMANENT = ("401", "404", "410", "NoImage", "Gone")
 RETRY_AFTER, RETRY_TRIES = 86400, 3
 
 
