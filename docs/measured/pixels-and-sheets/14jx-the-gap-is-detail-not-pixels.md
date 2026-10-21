@@ -183,3 +183,17 @@ MSE's whatever the critic knows, so it is a floor as well as a cap, and an
 untrained critic's gradient went into the LoRA at half MSE's strength. The
 trainer now gives the critic 1,000 steps alone and then scales the term by
 its running accuracy over chance (zero at 0.5, full at 0.65).
+
+**The 1 h map result was one good draw of a noisy trajectory.** Resumed for
+a second hour, the same arm benched pixel C2ST 0.617 [0.515, 0.709], SigLIP
+0.822, edge p50 0.096, held-out loss at t = 0.1 0.0473. Nothing in the resume
+was wrong (keys, optimizer and data order restore), and the learning rate is
+constant. The trainer's own history shows the cause: tags' held-out loss at
+t = 0.1 read 0.041 at step 13,294 and 0.073 at step 17,008 (`s9000`), and
+the map arm's evals ran 0.0428, 0.0390, 0.0411, 0.0473. At LR 1e-4 with no
+weight averaging the LoRA wanders, and detail swings with it, so every bench
+here, `s9000`'s 0.663 included, scored one snapshot. The trainer now keeps an
+EMA of the LoRA (0.9995, ~2,000 steps); evals, `best.pt` and the sampler
+read it. The map arm restarts from its 1 h checkpoint with the EMA and
+`ROT=0`, benched each hour, and it is the EMA trend, not one snapshot, that
+decides whether more training pays.

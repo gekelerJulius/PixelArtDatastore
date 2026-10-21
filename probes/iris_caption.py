@@ -90,6 +90,11 @@ D_WARM, D_FULL = 1000, 0.65
 # scene has its sky at the side or below (the map arm drew a lighthouse prompt sideways,
 # s9000 upside down). 0 keeps the left-right flip only.
 ROT = int(os.environ.get("ROT", "1"))
+# Constant LR with no averaging left the weights wandering: tags' held-out loss at t = 0.1 read
+# 0.041 at step 13,294 and 0.073 at 17,008, and the map arm's bench went pixel C2ST 0.513 -> 0.617
+# and edge 0.151 -> 0.096 between its 1 h and 2 h snapshots (§ 14jx). Every bench was one draw of
+# a noisy trajectory. Evals, best.pt and the sampler read an EMA instead (~2,000 steps, ~17 min).
+EMA = float(os.environ.get("EMA", "0.9995"))
 EVAL_T = (0.1, 0.3, 0.5, 0.8)
 
 
@@ -228,6 +233,7 @@ def train():
 
     model = load(cfg).requires_grad_(False).cpu()
     model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model)
+    names = [n for n, p in model.named_parameters() if "lora_" in n]
     lora = [p for n, p in model.named_parameters() if "lora_" in n]
     for p in lora:
         p.data = p.data.float()
@@ -236,7 +242,7 @@ def train():
     state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "pos": 0}
     if os.path.exists(f"{OUT}/last.pt"):
         ck = torch.load(f"{OUT}/last.pt")
-        model.load_state_dict(ck["lora"], strict=False)
+        model.load_state_dict(ck.get("lora_raw", ck["lora"]), strict=False)
         state = ck["state"]
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
     else:
@@ -288,12 +294,22 @@ def train():
         with torch.autocast("cuda", torch.bfloat16):
             return model(x, t * 1000, y[None].cuda(), y_mask=torch.ones(1, len(y), dtype=torch.long, device="cuda")).x
 
+    def swap():
+        for p, e in zip(lora, ema):
+            tmp = p.data.clone()
+            p.data.copy_(e)
+            e.copy_(tmp)
+
     def save(name):
-        torch.save({"lora": {n: p.detach() for n, p in model.named_parameters() if "lora_" in n},
+        # "lora" is the EMA, so every reader of a checkpoint samples the average; the raw
+        # weights ride along for the optimizer to resume on
+        torch.save({"lora": dict(zip(names, (e.clone() for e in ema))),
+                    "lora_raw": {n: p.detach() for n, p in zip(names, lora)},
                     "opt": opt.state_dict(), "state": state,
                     "disc": disc.state_dict(), "d_opt": d_opt.state_dict()}, f"{OUT}/{name}")
 
     def evaluate():
+        swap()
         model.eval()
         loss = {t: [] for t in EVAL_T}
         gap = []
@@ -309,6 +325,7 @@ def train():
                         nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
                         gap.append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
         model.train()
+        swap()
         m = {str(t): float(np.mean(v)) for t, v in loss.items()}
         m["edge_gap"] = float(np.mean(gap))  # x0 at t=0.3 minus its real's edge share; 0 is real density
         print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
@@ -319,6 +336,8 @@ def train():
 
     model.cuda()
     opt = torch.optim.AdamW(lora, lr=LR)
+    resumed_ema = ck is not None and "lora_raw" in ck
+    ema = [(ck["lora"][n] if resumed_ema else p.detach()).float().clone().to(p.device) for n, p in zip(names, lora)]
     if ck is not None:
         opt.load_state_dict(ck["opt"])
         if "disc" in ck:
@@ -382,6 +401,8 @@ def train():
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            with torch.no_grad():
+                torch._foreach_lerp_(ema, [p.detach() for p in lora], 1 - EMA)
             if extra.get("adv") is not None:  # the critic learns on the same x0, detached
                 d_real, d_fake = critic(real, t), critic(nat.detach(), t)
                 d_acc = 0.99 * d_acc + 0.01 * float(((d_real > 0).float().mean() + (d_fake < 0).float().mean()) / 2)
