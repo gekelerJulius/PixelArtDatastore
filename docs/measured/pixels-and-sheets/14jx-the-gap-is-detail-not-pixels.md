@@ -216,3 +216,15 @@ loss keeps falling while detail falls with it, so at EDGE = 0.5 MSE wins
 and more of this arm is not more of the result. The encoder now runs 4
 captions at a time, and the next arms start from the 30 min EMA weights
 with EDGE = 1.5, alone and with the gated critic (`scratchpad/chain_p.sh`).
+
+**Tripling the detail weight moves the trainer's number and not the
+samples'.** `EDGE = 1.5` for an hour from the 30 min EMA weights
+(`matched_x0_e15`, no OOM) narrows held-out edge_gap -0.0110 -> -0.0098 at
+an unchanged loss (t = 0.1 0.0349), and benches worse than its start on
+every critic: pal pixel C2ST 0.682 [0.584, 0.778], SigLIP 0.617
+[0.517, 0.715], pref 3.44, edge p50 0.102, large-canvas foreground edge
+0.133 against real 0.264; dith 0.667 / 0.649 with dither 0.020. The detail
+term grades one-step x0 at t < 0.5. A 50-step CFG trajectory through the
+palette projection is not that x0, and it lands on the same smooth drawing
+whatever the weight, so a bigger weight on the same term is not the lever.
+The gated-critic arm runs next from the same start.
