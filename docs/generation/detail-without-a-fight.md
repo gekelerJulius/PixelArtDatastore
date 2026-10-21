@@ -172,6 +172,71 @@ samples:**
 5. **Discriminator guidance** on DDO's samples, if DDO stalls. Then 163,
    then 166.
 
+## Where it is lost, measured (2026-10-22)
+
+- **Projection:** pal against snap at CFG 3 is edge p50 0.127 against 0.140
+  (real 0.156), with SigLIP preferring pal (0.572 against 0.628). Projecting
+  late (T_FIT 0.2, T_FREEZE 0.1) is 0.137, pixel 0.618, SigLIP 0.587.
+  Adopted.
+- **Autoguidance** alone at weight 2 washes the samples out (Lrange 0.43,
+  pixel 0.822, SigLIP 0.893). Dropped.
+- **SDEdit from the bench's own real.** C2ST is void here, because each fake
+  is compared with the real it started from (SigLIP 0.11).
+
+  | start t0 | paired fake-real edge | large-canvas fg edge (real 0.264) |
+  |---|---|---|
+  | 1.0 | -0.038 | 0.190 |
+  | 0.7 | -0.024 | |
+  | 0.5 | -0.011 | 0.266 |
+
+  From t0 = 0.5 the network draws the reals' detail. The deficit is laid
+  down between t 0.7 and 0.5, where structure is placed, so every fix aims
+  there.
+
+## If X, then Y
+
+- **CFG 1 against CFG 3.**
+  - If CFG 1 has more detail and less background, guidance simplifies the
+    layout, and the interval runs should confirm it.
+  - If CFG 1 is messier, or the two are equal, guidance is not the cause,
+    and the interval runs are expected to be null.
+- **Guidance interval (0.22, 0.84) and (0, 0.7).**
+  - If one lifts edge and lowers background share with both C2STs inside
+    their CIs, it becomes the default sampler, with late projection, and DDO
+    is re-benched with it.
+  - If (0, 0.7) lifts detail but loses the prompt's composition, the high-t
+    guidance is needed but too strong there. Try a ramped scale (1.5 at
+    t > 0.7, 3 below) or APG, about 1 h each.
+  - If both are null, drop the guidance family (APG, CFG-Zero*) unrun.
+- **DDO's 1 h kill-gate** (alpha 4, tau 1e-3).
+  - *Crash or OOM.* It is two graphs plus two reference forwards at 3B. Fall
+    back to reference losses computed first under no_grad, or to alternating
+    real and fake steps.
+  - *Divergence.* That is d_real or d_fake running away, or held-out loss
+    rising. Raise tau to 1e-2 (smaller beta) and set alpha 1, as 30 min
+    arms.
+  - *Null.* If d stays near 0, beta is too weak: tau 3e-4. If d separates
+    and the samples do not move, the reference samples are stale, so run
+    round 2 on fresh samples. Check the colour and size statistics of fakes
+    against reals first. A discriminator that learns colour count instead
+    of detail moves nothing useful.
+  - *Pass.* Run self-play rounds: fresh 512 samples from the new weights,
+    reference := new weights, 1 h each, benched each round. Continue while
+    both C2STs fall. Then the alpha/tau grid and an n = 256 bench.
+  - *One critic up, one down.* Read the arm stats (colours, Lrange, dither)
+    for what it traded, and pair it with late projection.
+- **TODO 162 SIZE arm.** If large-canvas detail rises, size tags join the
+  default prompts and the next DDO round. If it is null, 162 closes.
+- **If DDO and the sampler stall together:** the t 0.5-0.7 window is a
+  capacity question after all. Run T_MU > 0 (logit-normal shifted towards
+  high t, MSE kept) for 1 h; it is the positive reweighting that cannot
+  fight MSE. Then discriminator guidance on DDO's sample set, then 163.
+- **Not on the card, built while it is busy:**
+  - a prompt-following number: SigLIP text-to-image score of each sample
+    against its caption, beside the matched real's;
+  - dither-conditioned data: oversample dithered reals with the tag, since
+    the model ignores it at 0.011.
+
 [Kynkäänniemi et al. 2024]: https://arxiv.org/abs/2404.07724
 [Sadat et al. 2024]: https://arxiv.org/abs/2410.02416
 [Fan et al. 2025]: https://arxiv.org/abs/2503.18886
