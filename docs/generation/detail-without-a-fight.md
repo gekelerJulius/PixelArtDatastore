@@ -220,6 +220,24 @@ samples:**
   shading does not; its CI spans 0 on every guided arm. Dither is weak.
   Shading is the next prompt-following gap after dither.
 
+  The cause of the shading gap is the colour count. The sampler gave every
+  fake 15-16 colours whatever the prompt asked. Crisp-tagged reals use 14
+  well-separated colours (nearest neighbour p50 0.079 Oklab, soft share
+  0.003). Soft-tagged reals use 44.5 colours in fine ramps (0.016). The
+  fakes sit at 0.05 for both: near-duplicate colours on crisp drawings
+  (soft share 0.24-0.26 against 0.003), too few for ramps on soft ones.
+  The style line already states a budget ("at most 8 colours"), and the
+  projection ignored it. `NCOL=real` (oracle) and `NCOL=prompt` are queued
+  at the head of chain-q.
+
+  Dither on request does arrive, at a third of the asked-for amount: 13
+  of the 64 prompts carry "Dithered shading", and EMA30 dithers 0.028 on
+  them against 0.007 on the rest (reals 0.090 against 0.004). The
+  earlier "ignored at 0.011" was the mean over all 64 prompts. On the
+  first `map` weights it was truly ignored (0.012 against 0.014), so the
+  tag is being learned with training. The `dith` projection adds little
+  on top (0.030-0.033) and costs SigLIP (0.754-0.829).
+
 ## If X, then Y
 
 - **CFG 1 against CFG 3.**
@@ -260,8 +278,9 @@ samples:**
   fight MSE. Then discriminator guidance on DDO's sample set, then 163.
 - **Not on the card, built while it is busy:**
   - ~~a prompt-following number~~: built, above;
-  - dither-conditioned data: oversample dithered reals with the tag, since
-    the model ignores it at 0.011.
+  - dither-conditioned data: not needed as stated. 20% of the training
+    set carries the tag, and it is followed at a third and rising. Longer
+    training is the cheaper lever.
 
 [Kynkäänniemi et al. 2024]: https://arxiv.org/abs/2404.07724
 [Sadat et al. 2024]: https://arxiv.org/abs/2410.02416
