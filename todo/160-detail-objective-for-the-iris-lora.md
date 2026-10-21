@@ -19,3 +19,17 @@
   MaskGIT refiner (`probes/pix_render.py`, best pixel C2ST so far 0.634) on
   detail-matched targets, then rank or late-block unfreezing, and adversarial
   few-step distillation last (days).
+
+**Decision tree, read off chain-l's two benches** (gaming flags first: an
+edge gap above zero, isolated share over 0.051, or noisy pairs at a better
+C2ST void an arm's win):
+* **one arm closes >= half the edge gap** -> resume it from `last.pt` while
+  it keeps improving at the 30-min evals; then the other term on top; then
+  100 steps / CFG 4.5 on the winner; then 161 to certify.
+* **both help a little** -> combined arm, 1 h; still short -> 162.
+* **small canvases close, big ones do not** -> 162 (b), scale in the caption.
+* **neither moves edge share** -> 162 (a), then 163 (the refiner), then 164
+  (capacity), then 166; TODO 157 only after 166.
+* **the discriminator saturates** (d_acc pinned at 0.9, generator term
+  flat) -> raise the instance noise, not the weight; **it never learns**
+  (d_acc ~ 0.5) -> no signal, rerun with less noise before reading it.
