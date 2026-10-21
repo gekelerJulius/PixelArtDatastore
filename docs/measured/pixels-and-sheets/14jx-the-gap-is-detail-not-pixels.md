@@ -143,3 +143,43 @@ Each arm is 1 h from `s9000` and is read on this bench, whose critics are
 retrained from scratch and never seen by the training discriminator. An edge
 gap that overshoots above zero, isolated-pixel share above the reals' 0.051,
 or a pixel C2ST that falls while pairs look noisy, means the term is gamed.
+
+## Result: the detail map closes the pixel gap in one hour; the first critic arm fed the LoRA noise
+
+**Forcing "dense intricate detail" into every prompt** (`s9000`, no training)
+raised edge p50 0.076 -> 0.121 and cut background share 0.40 -> 0.30, but
+moved neither critic (pixel 0.656 [0.559, 0.748], SigLIP 0.838). The model
+can draw denser on request; edge share alone is not what the critics read.
+
+**`DETAIL=map`, `EDGE=0.5`, 1 h from `s9000`** (step 7,188):
+
+| arm | pixel C2ST | SigLIP C2ST | pref | edge p50 | fg edge >= 144 px | soft | isolated |
+|---|---|---|---|---|---|---|---|
+| `s9000` pal | 0.663 | 0.854 | 2.81 | 0.076 | 0.122 | 0.540 | 0.030 |
+| map pal | **0.513 [0.414, 0.610]** | **0.689 [0.594, 0.780]** | 3.34 | 0.151 | 0.249 | 0.295 | 0.040 |
+| map dith | 0.565 [0.459, 0.663] | 0.754 [0.667, 0.835] | 3.37 | 0.169 | — | 0.420 | 0.060 |
+| real | 0.429 (real vs real) | 0.418 (real vs real) | 3.60 | 0.156 | 0.264 | — | 0.051 |
+
+The pixel critic is inside the real-vs-real interval; SigLIP has come down
+from 0.854 to 0.689 and is the gap left. Held-out flow loss at t = 0.1 also
+*fell*, 0.0428 -> 0.0390 between the two evals, so the term did not trade
+denoising for texture. No gaming flag fired: edge share sits under the
+reals' (0.151 against 0.156), isolated pixels under theirs (0.040 against
+0.051), and by eye the pairs are denser, crisper and on-prompt. Foreground
+runs are still short (2.5 px against 3.4). One content defect is visible:
+a square lighthouse scene drawn sideways (`s9000` drew it upside down),
+which is the trainer's 90/270-degree turns of square images; `ROT=0` keeps
+the left-right flip only.
+
+**The `ADV` arm failed from step 1.** Its critic sat at ln 4 (accuracy
+0.500) for 4,000 steps while generator loss grew 0.5 -> 10-40, and held-out
+loss at t = 0.1 went 0.039 -> 0.103; it was stopped at 2,100 s and not
+benched. The same critic separates real from half-blurred real on CPU in
+150 steps (`scratchpad/advcheck/d.py`, accuracy 0.61 by 600, with or without
+spectral norm and instance noise), so the critic can learn; an x0 at t < 0.5
+is close to its real and the instance noise covers the rest. The design
+error was the adaptive weight: it scales the adversarial gradient to ADV x
+MSE's whatever the critic knows, so it is a floor as well as a cap, and an
+untrained critic's gradient went into the LoRA at half MSE's strength. The
+trainer now gives the critic 1,000 steps alone and then scales the term by
+its running accuracy over chance (zero at 0.5, full at 0.65).

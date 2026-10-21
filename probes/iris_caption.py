@@ -79,6 +79,17 @@ GAP0 = 0.2
 # with t on both inputs blurs both cues (Diffusion-GAN's argument), and the critic skips its
 # step while its running accuracy is over D_MAX, so it cannot run away from the generator.
 D_NOISE, D_MAX = (0.02, 0.2), 0.9
+# The adaptive weight sets the adversarial pull to ADV x MSE's gradient whatever the critic
+# knows, so it is a floor as well as a cap: the first adv arm's critic sat at ln 4 (accuracy
+# 0.500) for 4,000 steps while its noise went into the LoRA at half MSE's strength, and
+# held-out loss at t = 0.1 went 0.039 -> 0.103 (§ 14jx). So the critic trains alone for D_WARM
+# steps (VQGAN's disc_start), and after that the generator gets the term scaled by how far the
+# critic's running accuracy is over chance, full at D_FULL: a critic with no signal adds nothing.
+D_WARM, D_FULL = 1000, 0.65
+# Square images also turned 90/270 degrees: right angles keep pixel art pixel art, but a turned
+# scene has its sky at the side or below (the map arm drew a lighthouse prompt sideways,
+# s9000 upside down). 0 keeps the left-right flip only.
+ROT = int(os.environ.get("ROT", "1"))
 EVAL_T = (0.1, 0.3, 0.5, 0.8)
 
 
@@ -331,7 +342,8 @@ def train():
         for i, y in zip(idx, ys):
             t0 = time.time()
             rng = np.random.default_rng(10**7 + state["step"])
-            a = np.rot90(tr[i][1], int(rng.integers(4))) if tr[i][1].shape[0] == tr[i][1].shape[1] else tr[i][1]
+            turns = int(rng.integers(4)) if ROT and tr[i][1].shape[0] == tr[i][1].shape[1] else 0
+            a = np.rot90(tr[i][1], turns)
             if rng.random() < 0.5:  # flips and right angles only (a non-square turns 180 or not at all)
                 a = a[:, ::-1]
             a = np.ascontiguousarray(a)
@@ -352,7 +364,9 @@ def train():
                     terms["edge"] = (EDGE / GAP0, term, (term + 1e-8).sqrt())
                 if ADV:
                     term = F.softplus(-critic(nat, t)).mean()
-                    terms["adv"] = (ADV, term, term)
+                    gate = min(max((d_acc - 0.5) / (D_FULL - 0.5), 0.0), 1.0) if state.get("d_steps", 0) >= D_WARM else 0.0
+                    terms["adv"] = (ADV * gate, term, term)
+                    extra["gate"] = gate
                 g_mse = torch.autograd.grad(loss, v, retain_graph=True)[0].norm()
                 for name, (w, term, norm_by) in terms.items():
                     g = torch.autograd.grad(norm_by, v, retain_graph=True)[0].norm()
@@ -376,6 +390,7 @@ def train():
                     d_loss = F.softplus(-d_real).mean() + F.softplus(d_fake).mean()
                     d_loss.backward()
                     d_opt.step()
+                    state["d_steps"] = state.get("d_steps", 0) + 1
                     extra["d"] = float(d_loss)
                 extra["d_acc"] = d_acc
             state["step"] += 1

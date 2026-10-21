@@ -33,3 +33,11 @@ C2ST void an arm's win):
 * **the discriminator saturates** (d_acc pinned at 0.9, generator term
   flat) -> raise the instance noise, not the weight; **it never learns**
   (d_acc ~ 0.5) -> no signal, rerun with less noise before reading it.
+
+**Read 2026-10-21 14:00:** the map arm closed the pixel gap (0.513, inside
+the real-vs-real floor) and took SigLIP 0.854 -> 0.689 in 1 h; the ungated
+critic arm damaged the LoRA (§ 14jx). Branch taken: extend the map arm
+(`chain-m`, benches at 2 h and 3 h), then `ROT=0` and map + gated critic
+(`chain-n`). SigLIP is the gap left; if it stalls above the floor, the next
+lever is the pref axis it reads (reward fine-tuning on the taste head,
+first-approach.md's DiffusionNFT step), not more pixel-level loss.
