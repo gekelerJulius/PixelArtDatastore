@@ -205,3 +205,14 @@ checkpoint (`matched_x0_ema_s3600`), the averaged weights bench pixel C2ST
 now covers the real-vs-real floor's; pixel's overlaps the 1 h snapshot's
 0.513, so the two are not told apart at n = 64. Requested dither is still
 0.011. Training continues; the 2 h and 3 h EMA benches decide the trend.
+
+**Second EMA bench: the averaged weights trade detail for flow loss.** Both
+EMA stages ended in a CUDA OOM in the text encoder (the fp32 EMA joined it on
+the card), so `s3600` and `s7200` are 30 and 60 min past the warm start.
+At 60 min: pixel C2ST 0.590 [0.484, 0.688], SigLIP 0.625 [0.526, 0.720],
+edge p50 0.106 (from 0.127; real 0.156), large-canvas foreground edge 0.127
+against real 0.264, held-out loss at t = 0.1 0.0347 (from 0.0359). Held-out
+loss keeps falling while detail falls with it, so at EDGE = 0.5 MSE wins
+and more of this arm is not more of the result. The encoder now runs 4
+captions at a time, and the next arms start from the 30 min EMA weights
+with EDGE = 1.5, alone and with the gated critic (`scratchpad/chain_p.sh`).

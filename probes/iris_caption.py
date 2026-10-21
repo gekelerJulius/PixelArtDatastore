@@ -224,8 +224,9 @@ def train():
         enc.to("cuda")
         out = []
         with torch.no_grad():
-            for i in range(0, len(caps), 8):  # 32 long captions OOM beside the 8 GB encoder
-                e = enc.encode(caps[i:i + 8])
+            # 32 long captions OOM beside the 8 GB encoder, and 8 did once the LoRA's fp32 EMA joined it on the card
+            for i in range(0, len(caps), 4):
+                e = enc.encode(caps[i:i + 4])
                 out += [y[m.bool()].to(torch.bfloat16).cpu() for y, m in zip(e.embeddings, e.mask)]
         enc.to("cpu")
         torch.cuda.empty_cache()
