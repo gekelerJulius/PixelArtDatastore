@@ -54,12 +54,16 @@ loss whose optimum is the data distribution, graded where the gap is
 `chain-r` asks which: the x0 edge gap per t (`LADDER=1`), and plain ODE +
 end snap at CFG 3 and 1 against the projected arm. Then, by its answer:
 * **gap open at t <= 0.05** (the network cannot draw detail it is nearly
-  given) -> 164 (capacity), then reward/adversarial training on samples.
+  given) -> first `T_MU=-1` (0.16% of steps land at t < 0.05 today, 2.6%
+  after; MSE stays the only target), then 164 (capacity), then
+  reward/adversarial training on samples.
 * **ladder closes, snap arm denser than pal** -> the per-step projection
   commits a mean to flat regions: project later (T_FIT / T_FREEZE lower), or
   only at the end with the refiner.
 * **ladder closes, CFG 1 denser than CFG 3** -> guidance is the simplifier:
-  autoguidance (guide with a weaker LoRA, not the null caption).
+  autoguidance (guide with a weaker LoRA, not the null caption). chain-r
+  already benches it (`AG=` the half-trained parent `iris_x0_map/s3600`,
+  weight 2, `diag_ag2`).
 * **ladder closes, nothing in the sampler moves it** -> the field's error is
   small per step and compounds: discriminator guidance (a time-conditioned
   real-vs-sample critic on x_t, its log-ratio gradient added to the velocity;
