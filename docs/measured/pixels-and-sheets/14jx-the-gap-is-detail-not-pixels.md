@@ -84,6 +84,12 @@ detail and it is the network's. The next steps are, in order:
 | `s9000` pal, shift 8 | 0.703 [0.606, 0.789] | 0.859 [0.789, 0.921] | 2.86 | 0.077 | 0.117 |
 | real (matched) | — | — | 3.60 | 0.156 | 0.264 |
 
+**The bar is reachable.** 64 other gated reals, each the nearest canvas to
+one bench real, scored as if they were fakes (`probes/c2st_floor.py`): pixel
+C2ST 0.429 [0.330, 0.531], SigLIP 0.418 [0.322, 0.516]. Neither critic
+separates real from real, so the fakes' 0.66 / 0.85 is the drawing. At
+n = 64 a tie cannot be told from 0.6, so a claimed pass is re-run larger.
+
 Every `s9000` number sits inside `s1800`'s interval or slightly worse. The
 extra steps shortened foreground colour runs (2.3 px against 3.4 for both
 `s1800` and the reals) without adding edges over 0.06 Oklab: more
