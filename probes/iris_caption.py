@@ -102,6 +102,11 @@ ROT = int(os.environ.get("ROT", "1"))
 # a noisy trajectory. Evals, best.pt and the sampler read an EMA instead (~2,000 steps, ~17 min).
 EMA = float(os.environ.get("EMA", "0.9995"))
 EVAL_T = (0.1, 0.3, 0.5, 0.8)
+# LADDER=1 evaluates the warm weights once and exits, with the x0's edge gap at every t. MSE's x0
+# is the mean over drawings that fit x_t, so it should be sparser than its real at high t and
+# reach it as t -> 0; a gap still open at t = 0.05 is the network, one that closes is the sampler.
+LADDER = os.environ.get("LADDER") == "1"
+GAP_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5) if LADDER else (0.3,)
 
 
 def rows():
@@ -326,22 +331,27 @@ def train():
         swap()
         model.eval()
         loss = {t: [] for t in EVAL_T}
-        gap = []
+        gap, gaps = [], {t: [] for t in GAP_T}
         with torch.no_grad():
             for j, ((_, a, _), y) in enumerate(zip(ev, ev_y)):
                 x = up(a)
                 eps = torch.randn(x.shape, generator=torch.Generator("cuda").manual_seed(j), device="cuda")
-                for t in EVAL_T:
+                for t in sorted(set(EVAL_T) | set(GAP_T)):
                     xt = (1 - t) * x + t * eps
                     v = forward(xt, torch.full((1,), t, device="cuda"), y)
-                    loss[t].append(float(F.mse_loss(v.float(), eps - x)))
-                    if t == 0.3:
+                    if t in loss:
+                        loss[t].append(float(F.mse_loss(v.float(), eps - x)))
+                    if t in gaps:
                         nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
-                        gap.append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
+                        gaps[t].append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
+                        if t == 0.3:
+                            gap.append(gaps[t][-1])
         model.train()
         swap()
         m = {str(t): float(np.mean(v)) for t, v in loss.items()}
         m["edge_gap"] = float(np.mean(gap))  # x0 at t=0.3 minus its real's edge share; 0 is real density
+        if LADDER:
+            m["ladder"] = {str(t): round(float(np.mean(v)), 4) for t, v in gaps.items()}
         print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
         # under the x0 losses the flow loss is expected to rise a little and is no
         # longer the target; the detail gap is, since it is what MSE alone could not move
@@ -360,6 +370,8 @@ def train():
     del ck
     if state["step"] == 0:
         state["evals"].append((0, evaluate()[1]))
+    if LADDER:
+        return
     model.train()
     last_ck, t_log = state["train_s"], time.time()
     d_acc, bad = 0.5, 0

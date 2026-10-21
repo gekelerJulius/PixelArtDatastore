@@ -41,3 +41,28 @@ critic arm damaged the LoRA (§ 14jx). Branch taken: extend the map arm
 (`chain-n`). SigLIP is the gap left; if it stalls above the floor, the next
 lever is the pref axis it reads (reward fine-tuning on the taste head,
 first-approach.md's DiffusionNFT step), not more pixel-level loss.
+
+**Read 2026-10-21 22:00: the x0 terms ask for the wrong answer.** EDGE = 1.5
+narrowed the trainer's edge_gap and benched worse; the gated critic stayed at
+d_acc 0.508 (gate ~0.05) on x0 at t < 0.5. MSE's x0 at t = 0.3 is the mean
+over drawings that fit x_t, and *should* be sparser than its real: a
+flow-matching ODE turns those means into a sample, detail included, when the
+field is accurate. So a term that pulls the x0 to the real's density pulls
+against the correct target, and the two fight by construction. The fix is a
+loss whose optimum is the data distribution, graded where the gap is
+(finished samples), or finding why an accurate-in-principle ODE lands flat.
+`chain-r` asks which: the x0 edge gap per t (`LADDER=1`), and plain ODE +
+end snap at CFG 3 and 1 against the projected arm. Then, by its answer:
+* **gap open at t <= 0.05** (the network cannot draw detail it is nearly
+  given) -> 164 (capacity), then reward/adversarial training on samples.
+* **ladder closes, snap arm denser than pal** -> the per-step projection
+  commits a mean to flat regions: project later (T_FIT / T_FREEZE lower), or
+  only at the end with the refiner.
+* **ladder closes, CFG 1 denser than CFG 3** -> guidance is the simplifier:
+  autoguidance (guide with a weaker LoRA, not the null caption).
+* **ladder closes, nothing in the sampler moves it** -> the field's error is
+  small per step and compounds: discriminator guidance (a time-conditioned
+  real-vs-sample critic on x_t, its log-ratio gradient added to the velocity;
+  the generator is not trained, so nothing fights MSE), then DiffusionNFT on
+  samples with that critic as reward, then 166.
+`chain-q` (162's dense subset and size line) runs after it either way.
