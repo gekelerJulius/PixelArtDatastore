@@ -16,6 +16,7 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [The target: pixel art like the 4s and 5s](generation/the-target.md) (draft, 2026-10-19)
 * [Learning pixel art at the root: output space, loss, data](generation/learning-pixel-art.md) (draft, 2026-10-20)
 * [Dithering: the in-between colour, drawn with two](generation/dithering.md) (draft, 2026-10-20)
+* [Detail without a fight: where the Iris LoRA loses it, and losses that agree with MSE](generation/detail-without-a-fight.md) (draft, 2026-10-21)
 * [Requirements](generation/requirements.md)
 * [The split](generation/the-split.md)
 * [Why the split falls where it does](generation/why-split-falls-where.md)

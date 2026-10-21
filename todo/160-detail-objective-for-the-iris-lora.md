@@ -70,3 +70,15 @@ end snap at CFG 3 and 1 against the projected arm. Then, by its answer:
   the generator is not trained, so nothing fights MSE), then DiffusionNFT on
   samples with that critic as reward, then 166.
 `chain-q` (162's dense subset and size line) runs after it either way.
+
+**Read 2026-10-21 23:00: the ladder closes; the loss is in sampling.** The x0
+edge gap on held-out reals is -0.029 / -0.011 / -0.0048 / -0.0020 / -0.0018 /
+-0.0009 at t = 0.5 / 0.3 / 0.2 / 0.1 / 0.05 / 0.02. So the network draws
+detail when its input is a real's x_t, and the `T_MU` branch is not taken: at
+4x, one art pixel's SNR is 16x the nominal one, so its detail is decided at
+t 0.2-0.5, not near 0. e15adv benched pixel 0.645 [0.549, 0.744] / SigLIP
+0.637 [0.541, 0.731] / edge p50 0.109, which is e15 within the interval.
+The plan with its literature is
+[detail-without-a-fight](../docs/generation/detail-without-a-fight.md):
+chain-r's snap / CFG / AG pairs, then a sampler sweep (guidance interval,
+later projection, SDEdit from real), then TODO 167 (DDO).

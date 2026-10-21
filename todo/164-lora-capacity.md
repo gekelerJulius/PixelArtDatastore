@@ -11,3 +11,6 @@
 * **Code ready** - rank is a constant; unfreezing needs a param-group list
   and a memory check (1.64 img/s at 512² under full checkpointing, § 14jr).
 * **Time** - 2 h of card per arm + bench; the memory check is 10 min.
+
+**2026-10-21: demoted.** chain-r's ladder closes on real inputs (gap -0.0009
+at t = 0.02), so the network is not short of capacity where the loss can see it.

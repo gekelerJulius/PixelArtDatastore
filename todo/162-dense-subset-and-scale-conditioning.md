@@ -13,3 +13,8 @@
 * **Code ready** - (a) a filter on `data.pkl` in `probes/iris_caption.py`
   (`style` already returns edge share); (b) a caption template line.
 * **Time** - 1 h of card + 20 min bench each; ~15 min of code.
+
+**2026-10-21: the dense arm is dropped.** It trains on a tilted distribution,
+so its samples cannot match the full bench by construction. chain-r's ladder
+also says the mean is not the limit (the x0 reaches the real as t -> 0). The
+SIZE arm stays: it adds information without moving the optimum.

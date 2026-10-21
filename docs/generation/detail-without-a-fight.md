@@ -1,0 +1,190 @@
+# Detail without a fight: where the Iris LoRA loses it, and losses that agree with MSE
+
+(draft, 2026-10-21; TODO 160's plan after § 14jx's EDGE = 1.5 read and chain-r's ladder)
+
+## The problem, checked
+
+The Iris-3B LoRA benches at pixel C2ST 0.61-0.68 and SigLIP 0.57-0.64 on the
+matched bench (floors 0.429 / 0.418). Its samples have 65-70% of the reals'
+edge density: the gap sits on canvases >= 144 px (fg edge 0.13-0.19 against
+0.264, fg runs 4.1 px against 3.5) and in background share (0.32-0.36
+against 0.28), with small canvases' foreground close (0.243 against 0.240 on
+e15adv). An x0-space detail term (EDGE 0.5 -> 1.5) and an x0-space critic
+(e15adv, d_acc 0.508) did not move the samples.
+
+**Why the x0 terms fight MSE (verified).** Flow matching's minimiser is
+E[x0 | x_t]. That conditional mean is legitimately flatter than any one real
+at high t, and the ODE turns means into samples. A term that grades the
+one-step x0 against a real's edge density asks for a different minimiser, so
+MSE and the term pull apart by construction. The literature agrees in its
+own way: when papers change the loss itself, the optimum moves (Lin & Yang's
+self-perceptual loss, CAFM's learned criterion "induces a different
+generalized distribution").
+
+**chain-r's ladder (measured, `LADDER=1`, EMA30 weights).** The x0's edge
+share minus its real's, on held-out reals noised to t:
+
+| t | 0.5 | 0.3 | 0.2 | 0.1 | 0.05 | 0.02 |
+|---|---|---|---|---|---|---|
+| gap | -0.029 | -0.011 | -0.0048 | -0.0020 | -0.0018 | -0.0009 |
+
+The gap closes as t -> 0. **Given a real x_t, the network draws the detail.**
+Capacity (TODO 164) and low-t weighting (`T_MU`) are not the bottleneck. The
+loss happens between the network and the finished sample: in the sampler, or
+in the network's inputs during sampling, which are its own x_t and not a
+real's.
+
+A caveat on reading t. Iris works at 4x, so one art pixel is a 4x4 block of
+i.i.d. noise. The block mean's noise is t/4, which makes the art-pixel SNR 16x
+the nominal one. 1-art-pixel detail is therefore decided around t = 0.2-0.5,
+not near 0. That is the window where the projected sampler fits its palette
+(T_FIT 0.5) and freezes it (T_FREEZE 0.2), and where guidance acts. It also
+means `T_MU < 0` would move training steps to where the ladder says nothing
+is left to learn. Dropped.
+
+## Candidate causes in the sampler, with the published fix for each
+
+1. **Guidance simplifies the composition.** Guidance at high noise costs
+   diversity and pushes towards a template. Guidance at low noise adds
+   little. Limiting it to a middle interval set ImageNet-512's record FID
+   (1.81 -> 1.40) and helped SDXL ([Kynkäänniemi et al. 2024]). Fakes with
+   more background and bigger blobs are what template-seeking would look
+   like.
+   - *Fix, free:* `FlowDPMSolver` already takes `cfg_interval`. EDM2's
+     interval sigma in (0.28, 5.42] is t in (0.22, 0.84).
+   - *Others:* APG removes CFG's parallel component, which drives
+     oversaturation ([Sadat et al. 2024]). CFG-Zero* zeroes the first steps
+     and fits the scale; it helps most on underfit flows ([Fan et al. 2025]).
+   - Autoguidance guides with a weaker copy of the model and keeps variation
+     where CFG removes it ([Karras et al. 2024]).
+   - *Caveats:* the guide must differ from the main model only in "being
+     worse", not in data, and good rules for choosing it are open. AutoLoRA
+     applies the idea to LoRAs ([AutoLoRA]). Our guide `iris_x0_map/s3600`
+     is the main model's parent on the same data, which fits.
+2. **The per-step projection commits a mean to flat regions.** Hard
+   projections at intermediate steps knock x_t off the noisy-data manifold,
+   and the error compounds ([Chung et al. 2022, MCG]). Projecting only the
+   clean estimate is the milder form, and that is ours. It still snaps a
+   *mean* to 16 colours inside the window where detail is decided.
+   - *Fix:* project later (T_FIT <= 0.2), or only at the end with the
+     refiner (`pix_render`, TODO 163).
+   - chain-r's snap-vs-pal pair measures it.
+3. **Exposure bias.** The network never saw its own x_t in training, and the
+   ladder used reals', so a sampling-only drift is invisible to it. The
+   mismatch compounds over the chain ([Ning et al. 2023], [Li et al. 2023,
+   time-shift], [MixFlow 2025]).
+   - *Fixes:* epsilon scaling or time-shift at sampling (free), input
+     perturbation in training. DDO and DiffusionNFT (below) also train on
+     the model's own samples, which addresses this at the root.
+   - § 14jx's eta result (stochastic sampling *lowered* detail) fits a
+     drifted field better than an accurate one. With an accurate field,
+     fresh noise should cost nothing.
+4. **Which half of the trajectory loses it?** The cheap test is SDEdit from
+   real: noise each bench real to t0 = 0.3 / 0.5 / 0.7 and sample down.
+   - Detail recovered from 0.3 but not from 0.7 means composition is decided
+     flat at high t (cause 1).
+   - Detail lost even from 0.3 means the low-t field or the projection
+     (cause 2 or 3).
+
+## Losses that agree with MSE
+
+There are two families. Neither has a minimiser different from the data.
+
+**(a) Reweighting MSE.** Any positive weighting of the squared error, by
+time (`T_MU`, EDM, min-SNR) or by frequency in an orthonormal basis (DeCo's
+DCT weights from JPEG tables, [Ma et al. 2025]), keeps E[x0 | x_t] as the
+minimiser. It only moves finite capacity between noise levels or bands, so
+it cannot fight MSE. The ladder says capacity on real inputs is not short,
+so this family is demoted. It stays the right tool if a later ladder opens
+at some t.
+
+**(b) Objectives whose optimum is p_data, graded on the model's own
+samples:**
+
+- **DDO** ([Zheng et al. 2025]) defines the discriminator implicitly by the
+  likelihood ratio between the trainable model and a frozen reference copy.
+  Both start from the same weights. With per-sample
+  Δ = −w(t)(‖v_θ(x_t) − v‖² − ‖v_ref(x_t) − v‖²), the loss is
+  −E[log σ(βΔ) on reals] − α·E[log(1 − σ(βΔ)) on the reference's samples].
+  - It is MSE turned into a classifier: be better than the reference on
+    reals, worse on the samples. Whatever separates samples from reals, such
+    as flat interiors, is what the gradient removes.
+  - The generator *is* the discriminator, so there is no second network, no
+    ODE backprop and no change at inference.
+  - It works on a LoRA, with the reference being the frozen adapter (the AG
+    swap already does this).
+  - Reported: EDM ImageNet-64 FID 1.58 -> 0.97, each round under 1% of
+    pretraining, CFG-free.
+  - *Caveats:* α and β need a grid search (α 0.5-50, β 0.01-0.1). β < 1 can
+    overshoot p_data. Large α can slightly weaken CFG-combined results. The
+    gradient does not converge in one round, so it runs in self-play rounds
+    of fresh samples. Reference samples are guidance-free in the paper.
+- **DiffusionNFT** ([Zheng et al. 2025b]) is online RL on the forward
+  process. Positive and negative samples, split by a reward, define the
+  improvement direction inside a flow-matching loss. It is solver-agnostic,
+  CFG-free and up to 25x FlowGRPO's efficiency. It needs a reward. Our
+  critic's log-ratio is one, but a learned reward is hackable, so DDO is the
+  cleaner instance of the same idea for "match the data".
+- **Discriminator guidance** ([Kim et al. 2023]) trains a small
+  time-conditioned real-vs-sample head after the fact. Its log-ratio
+  gradient corrects the score to the data score at the optimum, and it
+  needs no generator training. It shares DDO's sample set, but each
+  sampling step needs a backward pass through the head's encoder.
+- **CAFM** ([CAFM 2026]) post-trains a flow model with a discriminator
+  on the velocity (a JVP). It is simulation-free and post-trained JiT and a
+  6B text-to-image model. The discriminator is a copy of the generator with
+  16 updates per generator step, which is out of reach on a 12 GB card at
+  3B. Not planned.
+- **DMD2 / ADD** (TODO 166) stay last: heavier, and they change the sampler.
+
+## Pixel-space caveats from the 2025-26 papers
+
+- JiT ([Li & He 2025]) shows noise- and v-prediction failing on
+  high-dimensional pixel patches, where x-prediction does not. Iris predicts
+  v on 16 px patches of a 4x image, whose content lies on a far smaller
+  manifold. This is a reason v-prediction could spend capacity on noise,
+  but the ladder says it is not the binding limit here.
+- TODO 157's from-scratch design already uses x-prediction, and DeCo's
+  split of a DiT plus a pixel decoder is the same shape as TODO 163's
+  hybrid.
+- SD-πXL ([SD-πXL 2024]) is the one paper on palette-constrained
+  generation. It optimises an H×W×n palette-logit grid with Gumbel-softmax
+  under score distillation. It is per-image optimisation, not a sampler, so
+  it is a reference for 163's discrete output rather than a replacement.
+
+## The order
+
+1. **chain-r (running):** snap vs pal, CFG 3 vs 1, AG weight 2.
+2. **Sampler sweep, about 1 h, no training:** guidance interval (0.22,
+   0.84) and (0, 0.7) at CFG 3, later projection (T_FIT 0.2), and SDEdit
+   from real at t0 = 0.3 / 0.5 / 0.7. Pick the best sampler by edge density
+   and both C2STs.
+3. **DDO kill-gate:**
+   - 512 guidance-free samples from EMA30 (about 50 min);
+   - one hour of DDO at α = 4, β = 0.05 (the paper's EDM pair), with the
+     reference frozen;
+   - benched with step 2's sampler.
+   - Yardstick: pixel and SigLIP C2ST below EMA30's 0.610 / 0.572, with edge
+     density up. Then α/β and self-play rounds.
+4. **TODO 162's SIZE arm** (one hour, ready). Its DENSE arm is dropped: it
+   trains on a tilted distribution, so its samples cannot match the full
+   bench by construction.
+5. **Discriminator guidance** on DDO's samples, if DDO stalls. Then 163,
+   then 166.
+
+[Kynkäänniemi et al. 2024]: https://arxiv.org/abs/2404.07724
+[Sadat et al. 2024]: https://arxiv.org/abs/2410.02416
+[Fan et al. 2025]: https://arxiv.org/abs/2503.18886
+[Karras et al. 2024]: https://arxiv.org/abs/2406.02507
+[AutoLoRA]: https://arxiv.org/abs/2410.03941
+[Chung et al. 2022, MCG]: https://arxiv.org/abs/2206.00941
+[Ning et al. 2023]: https://arxiv.org/abs/2301.11706
+[Li et al. 2023, time-shift]: https://arxiv.org/abs/2305.15583
+[MixFlow 2025]: https://arxiv.org/abs/2512.19311
+[Ma et al. 2025]: https://arxiv.org/abs/2511.19365
+[Zheng et al. 2025]: https://arxiv.org/abs/2503.01103
+[Zheng et al. 2025b]: https://arxiv.org/abs/2509.16117
+[Kim et al. 2023]: https://arxiv.org/abs/2211.17091
+[CAFM 2026]: https://arxiv.org/abs/2604.11521
+[Li & He 2025]: https://arxiv.org/abs/2511.13720
+[SD-πXL 2024]: https://arxiv.org/abs/2410.06236
