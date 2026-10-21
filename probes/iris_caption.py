@@ -24,6 +24,7 @@ iris_palsample.py with LORA pointing here.
 
     ./gpu-job.sh iris-caption env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/iris_caption.py
 """
+import json
 import os
 import pickle
 import time
@@ -111,6 +112,17 @@ GAP_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5) if LADDER else (0.3,)
 # where a 1-px edge is decided; a negative T_MU moves the steps there with MSE still the only target,
 # so it is the network-side fix that cannot fight the loss if LADDER finds the gap open at low t.
 T_MU = float(os.environ.get("T_MU", "0"))
+# TODO 167, Direct Discriminative Optimization (Zheng et al. 2025, arXiv 2503.01103). The ladder closes
+# on real inputs, so a loss that grades only reals' x_t has nothing left to fix; DDO grades the model's
+# own samples. The discriminator is the likelihood ratio of this LoRA against its frozen WARM copy, read
+# off their flow errors on one shared x_t: delta = (err_ref - err) / DDO_TAU, loss -log s(delta) on a
+# real and -DDO_ALPHA log(1 - s(delta)) on a guidance-free sample of the WARM model. MSE is its only
+# ingredient and its optimum is p_data, so nothing in it pulls against the conditional mean.
+# DDO is a dir holding prompts.json ([caption, h, w]) and samples.npz (iris_palsample's snap arm).
+# DDO_TAU replaces the paper's beta: our errors are means, not ELBO sums, and with Adam the gradient's
+# scale is moot, so TAU only sets the trust region - delta = 1 when the error moves by TAU.
+DDO = os.environ.get("DDO")
+DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
 
 
 def rows():
@@ -272,6 +284,13 @@ def train():
         ck = torch.load(WARM)
         model.load_state_dict({k: v.float() for k, v in ck["lora"].items()}, strict=False)
         ck = None
+    if DDO:
+        with open(f"{DDO}/prompts.json") as fh:
+            fcaps = [c for c, _, _ in json.load(fh)]
+        fz = np.load(f"{DDO}/samples.npz", allow_pickle=True)
+        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz["snap"])]
+        ref = {k: v.float().cuda() for k, v in torch.load(WARM)["lora"].items()}
+        print(f"DDO: {len(fakes)} samples, alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     ev_y = encode([c for _, _, c in ev])
     from probes.iris_palsample import oklab
     sn = torch.nn.utils.parametrizations.spectral_norm
@@ -386,9 +405,11 @@ def train():
         idx = order[at:at + CHUNK]
         model.cpu()
         torch.cuda.empty_cache()
-        ys = encode([tr[i][2] for i in idx])
+        fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO else []
+        ys = encode([tr[i][2] for i in idx] + [fakes[j][0] for j in fidx])
+        fys = ys[len(idx):]
         model.cuda()
-        for i, y in zip(idx, ys):
+        for n_in, (i, y) in enumerate(zip(idx, ys)):
             t0 = time.time()
             rng = np.random.default_rng(10**7 + state["step"])
             turns = int(rng.integers(4)) if ROT and tr[i][1].shape[0] == tr[i][1].shape[1] else 0
@@ -404,6 +425,22 @@ def train():
             v = forward(xt, t, ny if rng.random() < DROP else y)
             loss = F.mse_loss(v.float(), eps - x)
             extra = {}
+            if DDO:
+                fx = up(fakes[fidx[n_in]][1])
+                feps = torch.randn(fx.shape, generator=g, device="cuda")
+                fxt = (1 - t) * fx + t * feps
+                fv = forward(fxt, t, fys[n_in])
+                err, ferr = loss, F.mse_loss(fv.float(), feps - fx)
+                with torch.no_grad():
+                    for p, n in zip(lora, names):  # the frozen copy's errors on the same x_t and noise
+                        p.data, ref[n] = ref[n], p.data
+                    r_err = F.mse_loss(forward(xt, t, y).float(), eps - x)
+                    r_ferr = F.mse_loss(forward(fxt, t, fys[n_in]).float(), feps - fx)
+                    for p, n in zip(lora, names):
+                        p.data, ref[n] = ref[n], p.data
+                d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
+                loss = F.softplus(-d_r) + DDO_ALPHA * F.softplus(d_f)
+                extra.update(d_real=float(d_r), d_fake=float(d_f))
             if (EDGE or ADV) and float(t) < T_LOW:
                 nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
                 real = F.avg_pool2d(x, K)
