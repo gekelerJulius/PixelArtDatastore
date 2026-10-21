@@ -1,0 +1,404 @@
+"""Gate 6: the quality lever. Gate 5 (iris_palsample.py) makes the grid and the
+palette the sampler's job, so the LoRA under it only has to draw well. The
+`mse` LoRA it ran on saw 8.5k centre crops with the empty prompt. This one
+trains on the target:
+
+* gated live, lossless rows that `pref_pred` scores >= 4, with a Qwen3-VL
+  caption (26,218 on 2026-10-20). Each is trained *whole* at native 64-192 px
+  (cropped by < 4 px to a multiple of 4, so one 16 px Iris patch is 4 x 4 art
+  pixels), so the caption describes what the model sees; a centre crop of a
+  big scene would be a caption of something else;
+* the caption as the condition, dropped to the empty prompt on DROP of steps
+  so CFG has an unconditional branch;
+* warm from `mse`'s LoRA, so the pixel prior gate 5 measured is the start.
+
+Text features are 61 KB a token (§ 14jr) and the 4B encoder does not fit the
+card beside the 3B trainer, so the two take turns: CHUNK captions are encoded
+and held in RAM trimmed to their tokens, then the encoder goes to the CPU and
+the DiT trains through the chunk at batch 1 (variable size; § 14jr found
+batching buys nothing on a saturated card).
+
+best.pt is the held-out flow loss at fixed t and noise (a sampler-free
+number), on a 30-minute train-time clock with last.pt. Sampling is
+iris_palsample.py with LORA pointing here.
+
+    ./gpu-job.sh iris-caption env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/iris_caption.py
+"""
+import os
+import pickle
+import time
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+
+from pad import db, pg, util
+from probes.iris_lora import OUT as LORA_OUT
+from probes.iris_lora import RANK, TARGETS
+from probes.iris_roundtrip import config, load
+from probes.klein_vae_roundtrip import composite
+
+OUT = os.environ.get("IRIS_CAPTION_OUT", "scratchpad/iris_caption")
+DATA = "scratchpad/iris_caption/data.pkl"  # one decode, shared by every run's OUT
+# the LoRA a fresh OUT starts from; the tagged run warms from the untagged one's last.pt
+WARM = os.environ.get("WARM", f"{LORA_OUT}/mse/last.pt")
+# Measured style tags appended to the caption, so a prompt can ask for them. 16.8%
+# of this set is dithered (dither.of > 0.02) and the 30-min LoRA drew 0-3% dithered
+# and 0.29-0.42 soft steps against the set's 0.025 once k-means'd to 16 colours
+# (§ 14jx): nothing in a Qwen caption says "dithered" or "crisp", so the model
+# averaged towards smooth shading and no prompt could ask for anything else.
+TAGS = os.environ.get("TAGS", "1") == "1"
+DITHER = 0.02
+SOFT = 0.06  # Oklab step under which a change between neighbours reads as a ramp, not an edge
+K, MIN, MAX, PREF = 4, 64, 192, 4.0
+# art pixels per image: 192 x 192 is 2,304 Iris tokens and OOM'd at batch 1 on a fragmented
+# card (§ 14jr fit 2,048 at 512² x 2); this cap is 1,792 and drops 5.0% of the set
+AREA = 28672
+N_EVAL, CHUNK, DROP, LR = 64, 2048, 0.1, 1e-4
+TRAIN_S, EVAL_S = float(os.environ.get("TRAIN_S", str(6 * 3600))), 1800
+# The x0 losses. Seven times the steps under MSE alone moved neither critic (s1800 -> s9000:
+# pixel C2ST 0.648 -> 0.663, SigLIP 0.827 -> 0.854) and drew *fewer* edges (p50 0.093 ->
+# 0.076 against the reals' 0.156): MSE's optimum at a noisy t is the mean of the plausible
+# drawings, the mean of many textures is flat, and the sampler's projection snaps flat to
+# one colour (§ 14jx). Both terms read the native-grid x0 the step already predicted, so
+# they cost no second pass through the DiT. Each is scaled to EDGE/ADV times MSE's
+# gradient norm at the output (VQGAN's adaptive weight), so no raw weight is tuned against
+# a loss that moves 0.02. Only below T_LOW, where a sharp x0 is attainable: at t = 0.8
+# the right x0 *is* blurred, and a critic there would teach hallucination.
+EDGE, ADV, T_LOW = float(os.environ.get("EDGE", "0")), float(os.environ.get("ADV", "0")), 0.5
+D_LR, EDGE_TAU = 2e-4, 0.01  # TAU: a sigmoid this narrow around SOFT counts what the hard share counts
+# DETAIL=share matches one number per image, which uncorrelated 1-px noise can satisfy and which
+# cannot say *where* (fakes leave 0.40 of the canvas background against the reals' 0.28);
+# DETAIL=map matches 8-px windows at the native scale and at 2x, where noise averages away
+DETAIL = os.environ.get("DETAIL", "share")
+# The adaptive weight normalises the gradient away, so a term already at its target would
+# keep pushing at full strength; the edge term is normalised by its *distance's* gradient
+# instead and squared, so its pull is EDGE x MSE's at a gap of GAP0/2 and fades to zero at 0.
+GAP0 = 0.2
+# The critic would otherwise win on cues that are not detail: reals sit on exact palette
+# colours and the x0 at t = 0.45 is honestly blurrier than at 0.05. Instance noise growing
+# with t on both inputs blurs both cues (Diffusion-GAN's argument), and the critic skips its
+# step while its running accuracy is over D_MAX, so it cannot run away from the generator.
+D_NOISE, D_MAX = (0.02, 0.2), 0.9
+EVAL_T = (0.1, 0.3, 0.5, 0.8)
+
+
+def rows():
+    conn = db.connect()
+    got = conn.execute(f"""
+        SELECT i.id, i.clean_path, c.text FROM images i
+        JOIN image_facts f ON f.image_id = i.id AND f.attr = 'pref_pred' AND f.conf >= {PREF}
+        JOIN captions c ON c.image_id = i.id AND c.model = 'qwen3-vl'
+        WHERE i.state = 'live' AND {pg.gate_sql()} AND i.was_lossy = false AND i.clean_path IS NOT NULL
+          AND least(i.native_w, i.native_h) >= {MIN} AND greatest(i.native_w, i.native_h) <= {MAX}
+        ORDER BY {pg.draw('i.id')}""").fetchall()
+    conn.close()
+    return [tuple(r) for r in got]
+
+
+def prepare(job):
+    try:
+        rgb, _ = composite(job[1])
+    except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
+        return None
+    h, w = (s // K * K for s in rgb.shape[:2])
+    if min(h, w) < MIN or max(h, w) > MAX:  # native_w/h can predate a re-clean
+        return None
+    y, x = (rgb.shape[0] - h) // 2, (rgb.shape[1] - w) // 2
+    return job[0], rgb[y:y + h, x:x + w], job[2]
+
+
+def data():
+    path = DATA
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return pickle.load(fh)
+    os.makedirs(os.path.dirname(DATA), exist_ok=True)
+    rs = rows()
+    t0 = time.time()
+    with ProcessPoolExecutor(12) as ex:
+        got = [r for r in ex.map(prepare, rs, chunksize=32) if r is not None]
+    print(f"{len(got)} images of {len(rs)} rows in {time.time() - t0:.0f}s", flush=True)
+    with open(path, "wb") as fh:
+        pickle.dump(got, fh)
+    return got
+
+
+def style(a):
+    """-> (dither share, colour count, soft share, edge share) of a native RGB array;
+    soft is the share of neighbour changes smaller than SOFT in Oklab, edge the share
+    of all neighbour pairs that change by more."""
+    import torch
+
+    from pad import dither
+    from probes.iris_palsample import oklab
+    lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
+    d = np.concatenate([np.linalg.norm(np.diff(lab, axis=0), axis=-1).ravel(),
+                        np.linalg.norm(np.diff(lab, axis=1), axis=-1).ravel()])
+    edge = float((d >= SOFT).mean()) if len(d) else 0.0
+    d = d[d > 1e-6]
+    return (dither.of(a.astype(np.int16)), len(np.unique(a.reshape(-1, 3), axis=0)),
+            float((d < SOFT).mean()) if len(d) else 0.0, edge)
+
+
+def tag(st, cuts, ecuts=None):
+    """A style line from `style`'s numbers. Softness and detail are by the set's
+    terciles, so each word names a third of it and the middle says nothing."""
+    dith, n, soft = st[:3]
+    parts = ["dithered shading"] if dith > DITHER else []
+    # the s1800 LoRA drew edge share p50 0.09 against its prompts' own images' 0.156
+    # and SigLIP's whole fake/real gap was the pref axis that tracks it (0.838 -> 0.474
+    # with pref projected out, § 14jx): a word for it lets a prompt ask for density
+    if ecuts is not None and len(st) > 3:
+        if st[3] >= ecuts[1]:
+            parts.append("dense intricate detail")
+        elif st[3] <= ecuts[0]:
+            parts.append("simple sparse detail")
+    if soft <= cuts[0]:
+        parts.append("crisp hard-edged shading")
+    elif soft >= cuts[1]:
+        parts.append("soft smooth shading")
+    b = next((b for b in (4, 8, 16, 32, 64) if n <= b), None)
+    parts.append(f"a palette of at most {b} colours" if b else "a rich palette")
+    s = ", ".join(parts)
+    return s[0].upper() + s[1:] + "."
+
+
+def tagged(ds):
+    """The captions with their style line, cached by image id beside DATA."""
+    path = f"{os.path.dirname(DATA)}/style.pkl"
+    got = {}
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            got = pickle.load(fh)
+    todo = [r for r in ds if len(got.get(r[0], ())) < 4]  # 3-tuples predate the edge share
+    for j, r in enumerate(todo):
+        got[r[0]] = style(r[1])
+        if j % 5000 == 0:
+            print(f"style {j}/{len(todo)}", flush=True)
+    if todo:
+        with open(path, "wb") as fh:
+            pickle.dump(got, fh)
+    cuts = np.percentile([got[r[0]][2] for r in ds], [100 / 3, 200 / 3])
+    ecuts = np.percentile([got[r[0]][3] for r in ds], [100 / 3, 200 / 3])
+    print(f"style: {np.mean([got[r[0]][0] > DITHER for r in ds]):.3f} dithered, soft terciles {cuts.round(3)}, "
+          f"edge terciles {ecuts.round(3)}", flush=True)
+    return [(r[0], r[1], f"{r[2]}\n\n{tag(got[r[0]], cuts, ecuts)}") for r in ds]
+
+
+def train():
+    import iris3b.text  # noqa: F401  (registers the encoder)
+    import torch
+    import torch.nn.functional as F
+    from iris3b.registry import TEXT_ENCODERS
+    from peft import LoraConfig, inject_adapter_in_model
+
+    ds = [r for r in data() if r[1].shape[0] * r[1].shape[1] <= AREA]
+    if TAGS:
+        ds = tagged(ds)
+    os.makedirs(OUT, exist_ok=True)
+    ev, tr = ds[:N_EVAL], ds[N_EVAL:]
+    cfg = config()
+    enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
+    null = enc.to("cuda").null("")
+    ny = null.embeddings[0][null.mask[0].bool()].to(torch.bfloat16).cpu()
+    enc.to("cpu")  # the DiT loads onto the card next
+
+    def encode(caps):
+        """-> one (L, 12, 2560) bf16 CPU tensor per caption, its real tokens only."""
+        enc.to("cuda")
+        out = []
+        with torch.no_grad():
+            for i in range(0, len(caps), 8):  # 32 long captions OOM beside the 8 GB encoder
+                e = enc.encode(caps[i:i + 8])
+                out += [y[m.bool()].to(torch.bfloat16).cpu() for y, m in zip(e.embeddings, e.mask)]
+        enc.to("cpu")
+        torch.cuda.empty_cache()
+        return out
+
+    model = load(cfg).requires_grad_(False).cpu()
+    model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model)
+    lora = [p for n, p in model.named_parameters() if "lora_" in n]
+    for p in lora:
+        p.data = p.data.float()
+    model.activation_checkpointing = "full"  # the only policy that fits (§ 14jr)
+    opt = None
+    state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "pos": 0}
+    if os.path.exists(f"{OUT}/last.pt"):
+        ck = torch.load(f"{OUT}/last.pt")
+        model.load_state_dict(ck["lora"], strict=False)
+        state = ck["state"]
+        print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+    else:
+        ck = torch.load(WARM)
+        model.load_state_dict({k: v.float() for k, v in ck["lora"].items()}, strict=False)
+        ck = None
+    ev_y = encode([c for _, _, c in ev])
+    from probes.iris_palsample import oklab
+    sn = torch.nn.utils.parametrizations.spectral_norm
+    # a PatchGAN on art pixels: ~22 px receptive field sees texture and its edges, not the
+    # composition MSE already learns; spectral norm because batch 1 leaves nothing to normalise
+    disc = torch.nn.Sequential(
+        sn(torch.nn.Conv2d(3, 64, 3, padding=1)), torch.nn.LeakyReLU(0.2),
+        sn(torch.nn.Conv2d(64, 128, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
+        sn(torch.nn.Conv2d(128, 256, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
+        sn(torch.nn.Conv2d(256, 1, 3, padding=1))).cuda()
+    d_opt = torch.optim.Adam(disc.parameters(), lr=D_LR, betas=(0.5, 0.999))
+
+    def edges(nat, hard=False, win=8):
+        """Per-window share of 4-neighbour pairs more than SOFT apart in Oklab; soft is
+        differentiable. Its mean is the edge share."""
+        lab = oklab(nat[0].permute(1, 2, 0), eps=1e-5)
+        dy, dx = (lab[1:] - lab[:-1]).norm(dim=-1), (lab[:, 1:] - lab[:, :-1]).norm(dim=-1)
+        f = (lambda d: (d > SOFT).float()) if hard else (lambda d: torch.sigmoid((d - SOFT) / EDGE_TAU))
+        e = (f(dy)[:, :-1] + f(dx)[:-1]) / 2
+        return F.avg_pool2d(e[None, None], win, ceil_mode=True)[0, 0]
+
+    def detail_gap(nat, real):
+        if DETAIL == "share":
+            return (edges(nat).mean() - edges(real, True).mean()) ** 2
+        return sum(F.mse_loss(edges(F.avg_pool2d(nat, s)), edges(F.avg_pool2d(real, s), True)) for s in (1, 2)) / 2
+
+    def critic(z, t):
+        return disc(z + (D_NOISE[0] + D_NOISE[1] * t) * torch.randn_like(z))
+
+    def up(a):
+        x = torch.from_numpy(a).cuda().permute(2, 0, 1).float() / 127.5 - 1
+        return x.repeat_interleave(K, 1).repeat_interleave(K, 2)[None]
+
+    # PixelEmbedder caches a full-resolution sincos table per (H, W) and never
+    # drops one: at variable native sizes that is a new 10-36 MB table on most
+    # steps, and it OOM'd the card at step ~1,150 with 0.9 GB fragmented. One
+    # table rebuilt per step costs nothing against a 0.5 s step.
+    pos = [m._pos_cache for m in model.modules() if hasattr(m, "_pos_cache")]
+
+    def forward(x, t, y):
+        for c in pos:
+            c.clear()
+        with torch.autocast("cuda", torch.bfloat16):
+            return model(x, t * 1000, y[None].cuda(), y_mask=torch.ones(1, len(y), dtype=torch.long, device="cuda")).x
+
+    def save(name):
+        torch.save({"lora": {n: p.detach() for n, p in model.named_parameters() if "lora_" in n},
+                    "opt": opt.state_dict(), "state": state,
+                    "disc": disc.state_dict(), "d_opt": d_opt.state_dict()}, f"{OUT}/{name}")
+
+    def evaluate():
+        model.eval()
+        loss = {t: [] for t in EVAL_T}
+        gap = []
+        with torch.no_grad():
+            for j, ((_, a, _), y) in enumerate(zip(ev, ev_y)):
+                x = up(a)
+                eps = torch.randn(x.shape, generator=torch.Generator("cuda").manual_seed(j), device="cuda")
+                for t in EVAL_T:
+                    xt = (1 - t) * x + t * eps
+                    v = forward(xt, torch.full((1,), t, device="cuda"), y)
+                    loss[t].append(float(F.mse_loss(v.float(), eps - x)))
+                    if t == 0.3:
+                        nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
+                        gap.append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
+        model.train()
+        m = {str(t): float(np.mean(v)) for t, v in loss.items()}
+        m["edge_gap"] = float(np.mean(gap))  # x0 at t=0.3 minus its real's edge share; 0 is real density
+        print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
+        # under the x0 losses the flow loss is expected to rise a little and is no
+        # longer the target; the detail gap is, since it is what MSE alone could not move
+        score = abs(m["edge_gap"]) if EDGE or ADV else float(np.mean([m[str(t)] for t in EVAL_T]))
+        return score, m
+
+    model.cuda()
+    opt = torch.optim.AdamW(lora, lr=LR)
+    if ck is not None:
+        opt.load_state_dict(ck["opt"])
+        if "disc" in ck:
+            disc.load_state_dict(ck["disc"])
+            d_opt.load_state_dict(ck["d_opt"])
+    del ck
+    if state["step"] == 0:
+        state["evals"].append((0, evaluate()[1]))
+    model.train()
+    last_ck, t_log = state["train_s"], time.time()
+    d_acc, bad = 0.5, 0
+    while state["train_s"] < TRAIN_S:
+        # one shuffle per pass, seeded by the pass, so a resume rebuilds the order
+        epoch, at = divmod(state["pos"], len(tr))
+        order = np.random.default_rng(epoch).permutation(len(tr))
+        idx = order[at:at + CHUNK]
+        model.cpu()
+        torch.cuda.empty_cache()
+        ys = encode([tr[i][2] for i in idx])
+        model.cuda()
+        for i, y in zip(idx, ys):
+            t0 = time.time()
+            rng = np.random.default_rng(10**7 + state["step"])
+            a = np.rot90(tr[i][1], int(rng.integers(4))) if tr[i][1].shape[0] == tr[i][1].shape[1] else tr[i][1]
+            if rng.random() < 0.5:  # flips and right angles only (a non-square turns 180 or not at all)
+                a = a[:, ::-1]
+            a = np.ascontiguousarray(a)
+            x = up(a)
+            g = torch.Generator("cuda").manual_seed(state["step"])
+            t = torch.sigmoid(torch.randn(1, generator=g, device="cuda"))
+            eps = torch.randn(x.shape, generator=g, device="cuda")
+            xt = (1 - t) * x + t * eps
+            v = forward(xt, t, ny if rng.random() < DROP else y)
+            loss = F.mse_loss(v.float(), eps - x)
+            extra = {}
+            if (EDGE or ADV) and float(t) < T_LOW:
+                nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
+                real = F.avg_pool2d(x, K)
+                terms = {}
+                if EDGE:
+                    term = detail_gap(nat, real)
+                    terms["edge"] = (EDGE / GAP0, term, (term + 1e-8).sqrt())
+                if ADV:
+                    term = F.softplus(-critic(nat, t)).mean()
+                    terms["adv"] = (ADV, term, term)
+                g_mse = torch.autograd.grad(loss, v, retain_graph=True)[0].norm()
+                for name, (w, term, norm_by) in terms.items():
+                    g = torch.autograd.grad(norm_by, v, retain_graph=True)[0].norm()
+                    lam = (w * g_mse / (g + 1e-8)).clamp(max=1e4).detach()
+                    loss = loss + lam * term
+                    extra[name] = float(term)
+            if not torch.isfinite(loss):  # one bad step is skipped; a run of them is a broken run
+                bad += 1
+                assert bad < 20, f"20 non-finite losses by step {state['step']}"
+                state["step"] += 1
+                state["pos"] += 1
+                continue
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            if extra.get("adv") is not None:  # the critic learns on the same x0, detached
+                d_real, d_fake = critic(real, t), critic(nat.detach(), t)
+                d_acc = 0.99 * d_acc + 0.01 * float(((d_real > 0).float().mean() + (d_fake < 0).float().mean()) / 2)
+                if d_acc < D_MAX:
+                    d_opt.zero_grad(set_to_none=True)
+                    d_loss = F.softplus(-d_real).mean() + F.softplus(d_fake).mean()
+                    d_loss.backward()
+                    d_opt.step()
+                    extra["d"] = float(d_loss)
+                extra["d_acc"] = d_acc
+            state["step"] += 1
+            state["pos"] += 1
+            state["train_s"] += time.time() - t0
+            if time.time() - t_log > 60:
+                print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f}"
+                      + "".join(f" {k} {v:.4f}" for k, v in extra.items())
+                      + f" {a.shape[1]}x{a.shape[0]} smi {util.smi()}", flush=True)
+                t_log = time.time()
+            if state["train_s"] - last_ck >= EVAL_S:
+                score, m = evaluate()
+                state["evals"].append((state["step"], m))
+                if score < state["best"]:
+                    state["best"] = score
+                    save("best.pt")
+                save("last.pt")
+                last_ck = state["train_s"]
+            if state["train_s"] >= TRAIN_S:
+                break
+    save("last.pt")
+    evaluate()
+
+
+if __name__ == "__main__":
+    train()

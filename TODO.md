@@ -132,6 +132,8 @@ booked pass):
 
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
+* [160. The Iris LoRA draws half the reals' detail: change the objective, not the step count](todo/160-detail-objective-for-the-iris-lora.md) — § 14jx: clean on-grid art at pixel C2ST 0.66 / SigLIP 0.85, edge 0.076 against 0.156; 7x training and the sampler knobs move nothing; detail-map and adversarial x0 losses built and running, ~3 h of card
+* [159. Dithered GIFs sit on the wrong grid: the rule is in `clean`, the live rows are not re-cleaned](todo/159-dithered-gifs-sit-on-the-wrong-grid.md) — `clean.dither_grid` ships (§ 14ju: 0.090 of reddit/itch 200+ colour GIFs on their grid, 0/400 pixeljoint); one `pad clean --redo` puts ~1,670 of 18,515 live rows on their native grid; minutes of CPU
 * [153. Build step 1: the four `gen_set_*` tables](todo/153-build-step-1-the-training-sets.md) — nothing exists in `pad/`; the query (`anneal_sketch`), the component split (`split_leak`) and the text (`nouns.captions`) do. 5.86M gated rows, 70% pixilart, so per-author weights; ~1-1.5 days, CPU
 * [50. The train set is a cut on `reject_p` nobody has certified](todo/50-the-train-tier-has-no.md) — 5,856,918 gated rows, 689,823 at `reject_p` <= 0.05 (2026-10-19); the suspects listing was tried and dropped with the stage (136). Left: a deck under a candidate cut (bar <= 2%, ub <= 3%) and one frozen id file; an hour + ~300 cards, and 153's anneal table needs it now
 * [86. Cut `sprite-anneal` with the taste head, and measure what it costs in diversity](todo/86-cut-the-sprite-anneal-set.md) — ~3h plus 200 cards; a column in 153's anneal table

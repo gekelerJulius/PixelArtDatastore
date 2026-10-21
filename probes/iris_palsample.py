@@ -1,0 +1,495 @@
+"""Gate 5: the grid and the palette built into the sampler, not snapped on
+after it. Gate 4 (§ 14jv) found the trunk would not read a palette from tokens,
+but the `mse` LoRA already draws pixel art from a prompt. FlowDPM-Solver++ is a
+data-prediction solver: every step is a function of the model's x0 estimate. So
+the constraint goes there. Each step's x0 is replaced by its projection:
+
+* onto the grid: the k x k block mean, upsampled NEAREST. Every x_t the model
+  then sees is heading to a native-grid image, from t = 1;
+* onto a palette, from T_FIT: N colours fitted by k-means to that step's
+  native x0, refitted by one Lloyd step per solver step until T_FREEZE, then
+  fixed. Each pixel goes to its nearest colour. The model keeps painting, so
+  the drawing adapts to the palette, which a snap afterwards cannot do.
+
+The last update is x <- x0, so the output is the projection itself: on the
+grid and on N colours by construction, with no clean-up step.
+
+Arms, on the same noise and prompts:
+* `snap`: the plain sampler, block median, then the same k-means to N. The
+  control, and the owner's win rule's "MSE + LoRA snapped";
+* `grid`: grid projection only, then the k-means snap;
+* `pal`: grid and palette projection (the arm);
+* `given`: the palette is a real <= N-colour crop's, fixed from T_FIT, which
+  is the swap test gate 4 failed: on-palette is 1 by construction, so the
+  question is whether it still draws.
+
+Each output is read by SigLIP2 -> medium's P(pixel art) and the pref ridge,
+and by the isolated-pixel share (a pixel no 8-neighbour shares: snap noise,
+where a checkerboard dither is not isolated). The arm must beat `snap` on
+pref, paired over prompts x seeds, or tie it within 0.05 and halve the
+isolated share.
+
+    ./gpu-job.sh iris-palsample env -u PYTHONPATH PYTHONPATH=$PWD sh -c \
+        '.venv/bin/python probes/iris_palsample.py && .venv/bin/python probes/iris_palsample.py --score'
+"""
+import json
+import os
+import sys
+
+import numpy as np
+
+from pad import util
+from probes.iris_head import NATIVE, K, crops
+from probes.iris_lora import CFG, RANK, SAMPLE_STEPS, SHIFT, TARGETS
+from probes.iris_lora import OUT as LORA_OUT
+from probes.iris_roundtrip import config, load
+
+OUT = os.environ.get("IRIS_PALSAMPLE_OUT", "scratchpad/iris_palsample")
+N_COLORS = int(os.environ.get("N_COLORS", "16"))
+CFG = float(os.environ.get("CFG", CFG))  # gate 6 sweeps it: a caption LoRA can want a different guidance
+# swept too: fakes on >= 144 px canvases draw half their reals' foreground edges and small ones nearly
+# match, which a fixed shift across a 3x range of pixel counts could cause (§ 14jx)
+SAMPLE_STEPS, SHIFT = int(os.environ.get("STEPS", SAMPLE_STEPS)), float(os.environ.get("SHIFT", SHIFT))
+T_FIT, T_FREEZE = float(os.environ.get("T_FIT", "0.5")), float(os.environ.get("T_FREEZE", "0.2"))
+# DDIM-eta for a flow: each step re-noises x0 to the next t with sqrt(1-eta^2) of the
+# implied noise and eta of fresh. The deterministic solver drew 0.007 dither under a
+# "dithered" tag whose reals have 0.090, and 57% of the reals' edge density: an ODE
+# under CFG lands on the mean drawing, and fresh noise is what lets texture survive.
+ETA = float(os.environ.get("ETA", "0"))
+SEEDS = int(os.environ.get("SEEDS", "3"))
+BATCH = 4
+PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
+           "pixel art icon of a red potion bottle", "pixel art portrait of a girl with long black hair",
+           "pixel art cozy bedroom interior at night", "pixel art landscape with mountains and a lake at sunset",
+           "pixel art city street in the rain with neon signs", "pixel art cat sitting on a windowsill",
+           "pixel art dragon breathing fire", "pixel art spaceship flying over a planet",
+           "pixel art treasure chest full of gold coins", "pixel art small house in a snowy village"]
+# the same twelve in the shape of the Qwen3-VL captions gate 6's LoRA trained on
+# (subject, then view and dominant colours); its prompts are those, not tag soup
+QWEN = ["A knight in armour standing with a sword.\n\nSide view, pixel art, with dominant gray, silver, and blue.",
+        "A forest floor tile with grass and small stones.\n\nTop-down view, pixel art, with dominant greens and browns.",
+        "A red potion in a glass bottle.\n\nFront-facing, pixel art, with dominant red, white, and brown.",
+        "A girl with long black hair.\n\nFront-facing, pixel art, with dominant black, beige, and pink.",
+        "A cozy bedroom at night with a bed and a lamp.\n\n3/4 view, pixel art, dominated by purple, blue, and yellow.",
+        "Mountains above a lake at sunset.\n\nSide view, pixel art, with dominant orange, purple, and blue.",
+        "A city street in the rain with neon signs.\n\n3/4 view, pixel art, dominated by blue, pink, and black.",
+        "A cat sitting on a windowsill.\n\nSide view, pixel art, with dominant orange, brown, and blue.",
+        "A dragon breathing fire.\n\nSide view, pixel art, with dominant green, red, and orange.",
+        "A spaceship flying over a planet.\n\nSide view, pixel art, dominated by black, blue, and white.",
+        "A treasure chest full of gold coins.\n\nFront-facing, pixel art, with dominant brown, gold, and yellow.",
+        "A small house in a snowy village.\n\n3/4 view, pixel art, with dominant white, blue, and brown."]
+if os.environ.get("QWEN") == "1":
+    PROMPTS = QWEN
+SIZES = None
+if os.environ.get("PROMPTS_JSON"):  # ad hoc prompts for a look, not a bench
+    with open(os.environ["PROMPTS_JSON"]) as fh:
+        PROMPTS = json.load(fh)
+    # [caption, h, w] entries draw each prompt at its real image's native size, so a
+    # critic comparing them with the real images cannot win on the canvas alone
+    if PROMPTS and isinstance(PROMPTS[0], list):
+        PROMPTS, SIZES = [c for c, _, _ in PROMPTS], [(h, w) for _, h, w in PROMPTS]
+        BATCH = 1
+ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
+# a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
+BASE = "scratchpad/iris_palsample"
+LAB = os.environ.get("LAB", "1") == "1"  # cluster and assign in Oklab, where a distance is a seen difference
+
+
+def oklab(rgb, eps=0.0):
+    """[-1, 1] sRGB (..., 3) -> Oklab (Ottosson 2020). A loss passes eps > 0: the cube
+    root's gradient is infinite at 0, and one black pixel made the step NaN."""
+    import torch
+    c = ((rgb + 1) / 2).clamp(0, 1)
+    lin = torch.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    m1 = lin.new_tensor([[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566],
+                         [0.0883024619, 0.2817188376, 0.6299787005]])
+    m2 = lin.new_tensor([[0.2104542553, 0.7936177850, -0.0040720468], [1.9779984951, -2.4285922050, 0.4505937099],
+                         [0.0259040371, 0.7827717662, -0.8086757660]])
+    return (lin @ m1.T).clamp(min=eps).pow(1 / 3) @ m2.T
+
+
+def from_oklab(lab):
+    import torch
+    m2i = lab.new_tensor([[1.0, 0.3963377774, 0.2158037573], [1.0, -0.1055613458, -0.0638541728],
+                          [1.0, -0.0894841775, -1.2914855480]])
+    m1i = lab.new_tensor([[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965],
+                          [-0.0041960863, -0.7034186147, 1.7076147010]])
+    lin = ((lab @ m2i.T) ** 3 @ m1i.T).clamp(0, 1)
+    c = torch.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin.clamp(min=1e-12) ** (1 / 2.4) - 0.055)
+    return c * 2 - 1
+
+
+def kmeans(x, n, iters=20, seed=0):
+    """x (b, m, 3) -> (b, n, 3) centres. Seeded with k-means++ so a 20-pixel
+    accent colour can win a centre against the background's spread."""
+    import torch
+    g = torch.Generator(x.device).manual_seed(seed)
+    b, m, _ = x.shape
+    c = x[torch.arange(b), torch.randint(m, (b,), generator=g, device=x.device)][:, None]
+    for _ in range(n - 1):
+        d = torch.cdist(x, c).min(-1).values ** 2
+        pick = torch.multinomial(d + 1e-12, 1, generator=g)[:, 0]
+        c = torch.cat([c, x[torch.arange(b), pick][:, None]], 1)
+    for _ in range(iters):
+        c = lloyd(x, c)
+    return c
+
+
+def lloyd(x, c):
+    import torch
+    a = torch.cdist(x, c).argmin(-1)
+    one = torch.nn.functional.one_hot(a, c.shape[1]).to(x.dtype)
+    cnt = one.sum(1)
+    new = one.transpose(1, 2) @ x / cnt.clamp(min=1)[..., None]
+    return torch.where(cnt[..., None] > 0, new, c)  # an empty centre stays where it was
+
+
+# a soft drawing's edges are mixtures of the colours either side; k-means over them
+# spends centres on in-between shades. Fitting interiors, then adding the edge colours
+# interiors explain worst, recovered blurred real palettes better on all three, paired
+# over 143 held-out images at sigma 0.9: true->fit distance -0.0041 [-0.0061, -0.0019]
+# of 0.0426, invented colours -0.0054 [-0.0071, -0.0038] of 0.0355, lightness spread
+# kept 0.939 against 0.862 (probes/palfit.py)
+PALFIT = os.environ.get("PALFIT", "all")
+
+
+def interior(lab):
+    """lab (b, h, w, 3) -> (b, h*w/2, 3), each image's lower-gradient half."""
+    import torch
+    g = torch.zeros(lab.shape[:3], device=lab.device)
+    g[:, 1:-1] += (lab[:, 2:] - lab[:, :-2]).norm(dim=-1) ** 2
+    g[:, :, 1:-1] += (lab[:, :, 2:] - lab[:, :, :-2]).norm(dim=-1) ** 2
+    b = len(lab)
+    keep = g.reshape(b, -1).topk(g[0].numel() // 2, largest=False).indices
+    return torch.gather(lab.reshape(b, -1, 3), 1, keep[..., None].expand(-1, -1, 3))
+
+
+def fit(lab, n):
+    """lab (b, h, w, 3) -> (b, n, 3) palette, by PALFIT."""
+    import torch
+    flat = lab.reshape(len(lab), -1, 3)
+    if PALFIT == "all":
+        return kmeans(flat, n)
+    inner = interior(lab)
+    c = kmeans(inner, n - 4)
+    for _ in range(4):
+        far = torch.cdist(flat, c).min(-1).values.argmax(-1)
+        c = torch.cat([c, flat[torch.arange(len(flat)), far][:, None]], 1)
+    return lloyd(inner, c)
+
+
+def nearest(x, c):
+    import torch
+    return torch.gather(c, 1, torch.cdist(x, c).argmin(-1)[..., None].expand(-1, -1, 3))
+
+
+def match(own, given):
+    """(b, n, 3) own and given Oklab palettes -> (b, n, 3): each own colour
+    replaced by the given colour that a one-to-one assignment pairs it with.
+    `given`'s nearest-colour assignment sent every mid-tone to the palette's
+    nearest grey and cost -0.495 pref (§ 14jw); matched on lightness *rank*
+    (each palette's L stretched to [0, 1]), the drawing's shading order
+    survives any palette. Repeats in `given` allow a many-to-one map."""
+    import torch
+    from scipy.optimize import linear_sum_assignment
+
+    def stretch(p):
+        lo, hi = p[..., :1].min(1, keepdim=True).values, p[..., :1].max(1, keepdim=True).values
+        return torch.cat([(p[..., :1] - lo) / (hi - lo).clamp(min=1e-6), p[..., 1:]], -1)
+    a, g = stretch(own), stretch(given)
+    cost = ((a[:, :, None, :1] - g[:, None, :, :1]) ** 2).sum(-1) + 0.5 * ((a[:, :, None, 1:] - g[:, None, :, 1:]) ** 2).sum(-1)
+    out = torch.empty_like(own)
+    for j, c in enumerate(cost.cpu().numpy()):
+        r, k = linear_sum_assignment(c)
+        out[j, r] = given[j, k]
+    return out
+
+
+# Ordered dither as a projection: a pixel whose tone lies between two palette
+# colours of one ramp takes one of the two by a threshold matrix at absolute
+# coordinates, so the phase is shared by the whole image and nothing speckles.
+# Nearest-colour turned the model's smooth tones into ramps of near-identical
+# colours instead - 0.29-0.42 soft steps against real art's 0.025 (§ 14jx).
+PATTERNS = {"bayer2": [[0, 2], [3, 1]],
+            "bayer4": [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]],
+            "lines": [[0], [1]]}
+# real gated art: of 602k mixed two-colour ramp windows the checker is 7.6%, the
+# quarter grid 6.8%, stripes 5.4% and their seams most of the rest - bayer2's levels;
+# bayer4's in-between levels barely occur (scratchpad/dither_vocab/mine.py)
+PATTERN = os.environ.get("PATTERN", "bayer2")
+NEAR = float(os.environ.get("DITHER_NEAR", "0.35"))  # Oklab: a pair further apart is two colours, not a ramp
+EDGE = float(os.environ.get("DITHER_EDGE", "0.06"))  # 3x3 L std above which a pixel is an edge, never dithered
+
+
+def ordered(lab, pal, pattern=PATTERN):
+    """lab (b, h, w, 3) Oklab, pal (b, n, 3) -> (b, h, w, 3) on the palette, mixed
+    pixels ordered-dithered between their bracketing pair."""
+    import torch
+    import torch.nn.functional as F
+    b, h, w, _ = lab.shape
+    x = lab.reshape(b, -1, 3)
+    ia = torch.cdist(x, pal).argmin(-1)
+    a = torch.gather(pal, 1, ia[..., None].expand(-1, -1, 3))
+    v = pal[:, None] - a[:, :, None]  # (b, m, n, 3): from each pixel's nearest to every colour
+    vv = (v * v).sum(-1)
+    al = (((x - a)[:, :, None] * v).sum(-1) / vv.clamp(min=1e-8)).clamp(0, 1)
+    d = (x[:, :, None] - (a[:, :, None] + al[..., None] * v)).norm(dim=-1)
+    d = torch.where((vv > 1e-8) & (vv <= NEAR ** 2), d, torch.full_like(d, float("inf")))
+    db, ib = d.min(-1)
+    alpha = torch.gather(al, 2, ib[..., None])[..., 0]
+    bb = torch.gather(pal, 1, ib[..., None].expand(-1, -1, 3))
+    m = torch.tensor(PATTERNS[pattern], dtype=lab.dtype, device=lab.device)
+    thr = ((m + 0.5) / m.numel()).repeat(-(-h // m.shape[0]), -(-w // m.shape[1]))[:h, :w].reshape(1, -1)
+    L = lab[..., 0][:, None]
+    std = (F.avg_pool2d(L * L, 3, 1, 1, count_include_pad=False) - F.avg_pool2d(L, 3, 1, 1, count_include_pad=False) ** 2)
+    flat = std.clamp(min=0).sqrt().reshape(b, -1) < EDGE
+    # a mix explains the pixel better than its nearest colour, and it is not on an edge
+    mix = flat & (db < 0.5 * (x - a).norm(dim=-1))
+    take = mix & (alpha > thr)
+    return torch.where(take[..., None], bb, a).reshape(b, h, w, 3)
+
+
+PROJECTED = ("pal", "given", "match", "dith", "render", "rloop")
+RENDER = os.environ.get("RENDER", "scratchpad/pix_render/best.pt")
+_refiner = []
+
+
+def refine(lab, pal):
+    """lab (b,h,w,3) Oklab -> (b,h*w,3) palette colours, decoded by probes/pix_render."""
+    import torch
+
+    from probes import pix_render
+    if not _refiner:
+        _refiner.append(pix_render.load(RENDER).to(lab.device))
+    b = len(lab)
+    with torch.autocast("cuda", enabled=False):
+        idx = pix_render.render(_refiner[0], lab.float().permute(0, 3, 1, 2).contiguous(), pal.float())
+    return torch.gather(pal, 1, idx.reshape(b, -1, 1).expand(-1, -1, 3))
+
+
+def make_solver(fn, arm, given=None):
+    import torch
+    import torch.nn.functional as F
+    from iris3b.flow.solver import FlowDPMSolver
+
+    class Projected(FlowDPMSolver):
+        pal = None
+
+        def _pred_x0(self, x, t, cond, uncond):
+            x0 = super()._pred_x0(x, t, cond, uncond).float()
+            if arm == "snap":
+                return x0
+            nat = F.avg_pool2d(x0, K)
+            if arm in PROJECTED and t <= T_FIT:
+                b, _, nh, nw = nat.shape
+                flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
+                if LAB:
+                    flat = oklab(flat)
+                self.raw = flat
+                if self.pal is None:
+                    self.pal = fit(flat.reshape(b, nh, nw, 3), N_COLORS) if arm != "given" else \
+                        oklab(given) if LAB else given
+                elif arm != "given" and t > T_FREEZE:
+                    self.pal = lloyd(flat if PALFIT == "all" else interior(flat.reshape(b, nh, nw, 3)), self.pal)
+                if arm == "match":  # assign to the drawing's own clusters, paint them in the given colours
+                    idx = torch.cdist(flat, self.pal).argmin(-1)
+                    to = match(self.pal, oklab(given) if LAB else given)
+                    got = torch.gather(to, 1, idx[..., None].expand(-1, -1, 3))
+                elif arm == "dith":
+                    got = ordered(flat.reshape(b, nh, nw, 3), self.pal).reshape(b, -1, 3)
+                elif arm == "rloop" and t <= T_FREEZE:  # the refiner decodes once the palette is fixed
+                    got = refine(flat.reshape(b, nh, nw, 3), self.pal)
+                else:
+                    got = nearest(flat, self.pal)
+                nat = (from_oklab(got) if LAB else got).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
+            return F.interpolate(nat, scale_factor=K, mode="nearest").to(x.dtype)
+        def sample(self, z, cond, uncond=None, steps=50, order=2, shift=1.0):
+            if ETA <= 0:
+                return super().sample(z, cond, uncond, steps=steps, order=order, shift=shift)
+            from itertools import pairwise
+            grid, x = self.time_grid(steps, shift), z
+            g = torch.Generator(z.device).manual_seed(int(z.flatten()[0].abs().item() * 1e6))  # per-job, reproducible
+            for s, t in pairwise(grid):
+                x0 = self._pred_x0(x, s, cond, uncond)
+                eps = (x - (1 - s) * x0) / s
+                fresh = torch.randn(x.shape, generator=g, device=x.device, dtype=x.dtype)
+                x = (1 - t) * x0 + t * ((1 - ETA ** 2) ** 0.5 * eps + ETA * fresh)
+            return x
+    return Projected(fn, cfg_scale=CFG, prediction="v")
+
+
+def stack(imgs):
+    """One array when every image shares a size, else an object array (load with allow_pickle)."""
+    if len({a.shape for a in imgs}) == 1:
+        return np.stack(imgs)
+    out = np.empty(len(imgs), object)
+    out[:] = imgs
+    return out
+
+
+def isolated(a):
+    """Share of pixels whose colour none of its 8 neighbours has."""
+    k = a.astype(np.int32) @ np.array([65536, 256, 1], np.int32)
+    p = np.pad(k, 1, mode="edge")
+    same = np.zeros(k.shape, bool)
+    h, w = k.shape
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy or dx:
+                same |= p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] == k
+    return float(1 - same.mean())
+
+
+def generate():
+    import iris3b.text  # noqa: F401  (registers the encoder)
+    import torch
+    import torch.nn.functional as F
+    from iris3b.registry import TEXT_ENCODERS
+    from peft import LoraConfig, inject_adapter_in_model
+
+    cfg = config()
+    enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cuda")
+    # 8 at a time: the matched bench's 64 long captions in one call OOM'd the encoder
+    # and held on the CPU in bf16 - 64 x L x 12 x 2560 in fp32 is GBs beside the encoder,
+    # so only a batch's rows go to the card
+    es = [(e.embeddings.to("cpu", torch.bfloat16), e.mask.cpu())
+          for e in (enc.encode(PROMPTS[i:i + 8]) for i in range(0, len(PROMPTS), 8))]
+    L = max(m.shape[1] for _, m in es)
+    y = torch.cat([F.pad(e, (0, 0) * (e.dim() - 2) + (0, L - m.shape[1])) for e, m in es])
+    ym = torch.cat([F.pad(m, (0, L - m.shape[1])) for _, m in es])
+    nl = enc.null("")
+    ny, nm = nl.embeddings.cuda().to(torch.bfloat16), nl.mask.cuda()
+    del enc, es, nl
+    torch.cuda.empty_cache()
+    model = load(cfg).requires_grad_(False)
+    model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model)
+    ck = torch.load(os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"))  # gate 6 points this at its own
+    model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
+    model = model.to(torch.bfloat16).eval()
+    del ck
+
+    ev = crops()
+    donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
+    jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
+    out = {arm: [] for arm in ARMS}
+    for i in range(0, len(jobs), BATCH):
+        js = jobs[i:i + BATCH]
+        b = len(js)
+        nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
+        z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
+                                     device="cuda") for p, s in js])
+        cond = y[[p for p, _ in js]].cuda()
+        mask = ym[[p for p, _ in js]].cuda()
+
+        def fn(x, tm, yy, mask=mask, b=b):
+            m = torch.cat([nm.expand(b, -1), mask])
+            return model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
+        done = {}  # arm -> (solver, x): render and rgrid decode a trajectory pal or grid already drew
+        for arm in ARMS:
+            given = None
+            if arm in ("given", "match"):
+                g = np.zeros((b, N_COLORS, 3), np.float32)
+                for j, (p, s) in enumerate(js):
+                    cols = np.unique(donors[(7 * p + s) % len(donors)].reshape(-1, 3), axis=0)
+                    g[j] = cols[np.arange(N_COLORS) % len(cols)]  # repeats are harmless centres
+                given = torch.from_numpy(g / 127.5 - 1).cuda()
+            draw = {"render": "pal", "rgrid": "grid"}.get(arm, arm)
+            if draw not in done:
+                sol = make_solver(fn, draw, given)
+                with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+                    done[draw] = sol, sol.sample(z, cond, ny.expand(b, *ny.shape[1:]), steps=SAMPLE_STEPS,
+                                                 shift=SHIFT).float()
+            sol, x = done[draw]
+            if arm == "rgrid":  # the free trajectory's soft blocks, its own palette, decoded by the refiner
+                lab = oklab(F.avg_pool2d(x, K).permute(0, 2, 3, 1).reshape(b, -1, 3))
+                nat = from_oklab(refine(lab.reshape(b, nh, nw, 3), kmeans(lab, N_COLORS))).reshape(b, nh, nw, 3)
+                nat = nat.permute(0, 3, 1, 2)
+            elif arm == "render":  # the pal trajectory, its last raw x0 decoded by the refiner
+                nat = from_oklab(refine(sol.raw.reshape(b, nh, nw, 3), sol.pal)).reshape(b, nh, nw, 3)
+                nat = nat.permute(0, 3, 1, 2)
+            elif arm in PROJECTED:
+                nat = F.avg_pool2d(x, K)  # x is already the projection; this reads one value per block
+            else:
+                nat = x.view(b, 3, nh, K, nw, K).median(5).values.median(3).values
+                flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
+                nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
+            img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+            out[arm].extend(img)
+        print(f"{min(i + BATCH, len(jobs))}/{len(jobs)} prompts x seeds", flush=True)
+    os.makedirs(OUT, exist_ok=True)
+    np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs))
+    return out, jobs
+
+
+def score(out, jobs):
+    from PIL import Image
+
+    from pad import db, embed, medium, pref
+    paths = {}
+    for arm, imgs in out.items():
+        for j, im in enumerate(imgs):
+            paths[arm, j] = f"{OUT}/{arm}_{j:03d}.png"
+            Image.fromarray(im).save(paths[arm, j])
+    m = medium.load(medium.models()[-1])
+    conn = db.connect()
+    X, y, _, _ = pref.data(conn)
+    conn.close()
+    mdl = pref.model().fit(X, y, ridgecv__sample_weight=pref.weights(y))
+    text = {"text": np.asarray(m["text"], np.float32)}
+    res = {"n_colors": N_COLORS, "t_fit": T_FIT, "t_freeze": T_FREEZE, "jobs": [list(map(int, j)) for j in jobs]}
+    vecs = {}
+    for arm, imgs in out.items():
+        V = vecs[arm] = embed.images([paths[arm, j] for j in range(len(imgs))])
+        res[arm] = {"P": medium.predict(m, V)[0].tolist(),
+                    "pref": np.clip(mdl.predict(medium._x(text, V)), 1, 5).tolist(),
+                    "isolated": [isolated(im) for im in imgs],
+                    "colours": [len(np.unique(im.reshape(-1, 3), axis=0)) for im in imgs]}
+    np.savez(f"{OUT}/vecs.npz", **vecs)  # for probes/c2st.py --siglip
+    if "snap" not in res:
+        with open(f"{BASE}/eval.json") as fh:
+            base = json.load(fh)
+        # paired by (prompt, seed): a sweep with fewer seeds is a prefix of gate 5's jobs,
+        # and ad hoc prompts have no snap to pair with
+        at = {} if os.environ.get("PROMPTS_JSON") else {tuple(j): i for i, j in enumerate(base["jobs"])}
+        res["snap"] = {k: [base["snap"][k][at[tuple(j)]] if tuple(j) in at else float("nan") for j in res["jobs"]]
+                       for k in ("pref", "isolated")}
+    for arm in ARMS:
+        r = res[arm]
+        line = f"{arm:6s} P {np.mean(r['P']):.3f}  pref {np.mean(r['pref']):.3f}  isolated {np.mean(r['isolated']):.4f}" \
+               f"  colours p50 {np.median(r['colours']):.0f}"
+        if arm != "snap":
+            for key in ("pref", "isolated"):
+                d = np.array(r[key]) - np.array(res["snap"][key])
+                lo, hi = util.boot(np.mean, d)
+                line += f"  {key} vs snap {d.mean():+.4f} [{lo:+.4f}, {hi:+.4f}]"
+        print(line, flush=True)
+    with open(f"{OUT}/eval.json", "w") as fh:
+        json.dump(res, fh)
+    sheet(out, jobs)
+
+
+def sheet(out, jobs, cols=6):
+    """Rows: one block per arm for the first seed; columns PROMPTS. 2x NEAREST."""
+    from PIL import Image, ImageDraw
+    sel = [j for j, (_, s) in enumerate(jobs) if s == 0]
+    cell, pad = NATIVE * 2, 14
+    rows_per = -(-len(sel) // cols)
+    im = Image.new("RGB", (cell * cols, (cell + pad) * rows_per * len(ARMS)), "black")
+    d = ImageDraw.Draw(im)
+    for a, arm in enumerate(ARMS):
+        for n, j in enumerate(sel):
+            x, yy = (n % cols) * cell, (a * rows_per + n // cols) * (cell + pad)
+            a_ = out[arm][j]
+            f = max(1, cell // max(a_.shape[:2]))
+            im.paste(Image.fromarray(a_).resize((a_.shape[1] * f, a_.shape[0] * f), Image.NEAREST), (x, yy + pad))
+            d.text((x + 2, yy + 1), f"{arm}: {PROMPTS[jobs[j][0]][10:40]}", fill="white")
+    im.save(f"{OUT}/sheet.png")
+    print(f"wrote {OUT}/sheet.png", flush=True)
+
+
+if __name__ == "__main__":
+    if "--score" in sys.argv:
+        z = np.load(f"{OUT}/samples.npz", allow_pickle=True)
+        score({a: list(z[a]) for a in ARMS}, [tuple(j) for j in z["jobs"]])
+    else:  # Iris stays on the card until exit, so SigLIP scores in its own process
+        generate()

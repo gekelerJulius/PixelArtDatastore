@@ -123,6 +123,65 @@ def _detect(a, tol=FLAT_TOL):
     return 1, None
 
 
+# A GIF re-encoded by a video-style tool is a lossless file holding lossy
+# pixels: a full 200-256 colour palette and near-colour dither on every frame.
+# The exact grid reads it as k = 1, and the medium gate retired 6VCR's two
+# 4x-drawn Reddit GIFs at p 0.44 on that reading. clean's own tolerant test is
+# blind to it (90% of blocks within tol 8; theirs were 86% / 78%), so these get
+# their own: the largest k whose block medians reproduce DITHER_NEAR of the
+# pixels within DITHER_TOL, with DITHER_EDGE of the strong colour changes on
+# the block boundaries. Without that edge test a flat canvas carried a vector
+# drawing, a sprite at 1 px, or twice the true k through the 97% on background
+# alone. On 400 + 400 live animated GIFs, restore finds a grid on 0.090
+# [0.064, 0.122] of reddit/itch at >= 200 colours (frame 0 alone: 0.122, every
+# one pixel art by eye) and on 0 of pixeljoint
+# (docs/measured/pixels-and-sheets.md § 14ju, probes/gif_dither.py).
+# ponytail: one grid phase for the whole keyframe montage, so a frame whose
+# width is not a multiple of k shifts the grid per column and 11 of frame 0's
+# 49 fall back to k = 1; a per-cell phase in `montage` is the upgrade.
+DITHER_COLOURS = 200   # the encoder's signature; a 12-colour GIF is a pixel tool's
+DITHER_TOL = 16        # dither moves a pixel by about this; WEBP_MERGE then merges it
+DITHER_NEAR = 0.97
+DITHER_EDGE = 0.9
+DITHER_STRONG = 48     # a change over this is the drawing's, not the dither's
+
+
+def _phase(a, k, axis):
+    """(the block boundary's offset along `axis`, the share of strong changes on
+    it). In an upscale every strong change lands on a boundary, so the offset is
+    the phase mod k holding most of them, and a share under 1 is detail finer
+    than the grid: a vector curve, 1 px of sprite, a non-integer upscale."""
+    d = np.abs(np.diff(a.astype(np.int16), axis=axis)).max(-1) > DITHER_STRONG
+    n = d.sum(1 - axis)                  # strong changes between line i and i + 1
+    at = (np.arange(len(n)) + 1) % k      # ... are a boundary at line i + 1
+    c = np.bincount(at, weights=n, minlength=k)
+    return int(c.argmax()), float(c.max() / max(c.sum(), 1))
+
+
+def _near(a, k, dy, dx):
+    """(share of pixels within DITHER_TOL of their k x k block's median, share
+    equal to it), blocks starting at (dy, dx); partial border blocks left out."""
+    a = a[dy:, dx:]
+    h, w = a.shape[0] // k, a.shape[1] // k
+    if h < 8 or w < 8:
+        return 0.0, 0.0
+    b = a[:h * k, :w * k].reshape(h, k, w, k, 4).transpose(0, 2, 1, 3, 4).reshape(h * w, k * k, 4).astype(np.int16)
+    d = np.abs(b - np.median(b, 1, keepdims=True)).max(-1)
+    return float((d <= DITHER_TOL).mean()), float((d == 0).mean())
+
+
+def dither_grid(a, edge=DITHER_EDGE):
+    """(k, dy, dx, exact agreement) of a dithered upscale, or (1, 0, 0, None)."""
+    for k in range(16, 1, -1):
+        (dy, ey), (dx, ex) = _phase(a, k, 0), _phase(a, k, 1)
+        if min(ey, ex) < edge:
+            continue   # and fall through: twice the true k fails here, the true k does not
+        n, e = _near(a, k, dy, dx)
+        if n >= DITHER_NEAR:
+            return k, dy, dx, e
+    return 1, 0, 0, None
+
+
 def _lossy(im):
     """Whether the file's codec threw pixels away.
 
@@ -299,6 +358,7 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
     grid = None
     with Image.open(path) as im:
         lossy = _lossy(im)
+        gif = im.format == "GIF"
         if merge_dist is None:
             merge_dist = merge_distance(im)   # reads the table, before any resize
         was = im.size
@@ -337,6 +397,13 @@ def restore(path, tol=FLAT_TOL, merge_dist=None):
         # can a stride add a colour, so the check above does not apply.
         k, dy, dx = features.grid(a)
         small = np.ascontiguousarray(_align(a, k, dy, dx)[::k, ::k]) if k > 1 else a
+        if k == 1 and gif and len(np.unique(features._as_uint32(a.reshape(-1, 4)))) >= DITHER_COLOURS:
+            k, dy, dx, _ = dither_grid(a)
+            if k > 1:   # a lossy file in a lossless container: medians, then the palette rebuild
+                lossy = True
+                g = _align(a, k, dy, dx)
+                g = g.reshape(g.shape[0] // k, k, g.shape[1] // k, k, 4)
+                small = np.median(g, (1, 3)).round().astype(np.uint8)
 
     if lossy:
         cols = _colours(small)

@@ -140,6 +140,37 @@ None of gates 0–2 waits on a training set or on the bench.
   control arm already asks that, but a day of card is too much for the
   question, so the reread is a short paired LoRA run (CE against MSE, same
   crops and steps) before gate 4 is booked.
+* **Gate 3b failed its kill-gate (§ 14jt).** A head centred on Iris's own
+  x0, with a timestep and the pixel stage, reached 0.277 raw exact at
+  t = 0.1 in 15 minutes on the frozen body, against the 0.443 modal-colour
+  bar, and lost partition while it trained. MSE + LoRA reads 0.842 on the
+  fixed partition metric. `ce` (CE through LoRA) was not run, and neither
+  was gate 4's palette arm, which was chained behind this head.
+* **Gate 4 failed its kill-gate (§ 14jv).** Run alone, the palette arm
+  (LoRA + the centred head + 65 palette tokens on the text stream, 900 s)
+  moves the output onto a swapped-in palette by +0.00005 [+0.000005, +0.0001]
+  against the 0.3 the gate needed. The tokens trained and they perturb 30% of
+  crops, but with no direction. Its exact-colour gain at t = 0.1 (0.774
+  joint, 0.390 raw) comes from scoring the head over the given palette, a
+  readout any arm can use. The win rule's `mse` snapped to the given palette
+  was not run.
+* **Gate 5 passed (§ 14jw): the grid and the palette are the sampler's
+  job.** On every solver step, Iris's x0 is projected onto the k = 4 grid
+  and onto a 16-colour Oklab palette (fitted at t = 0.5, frozen at 0.2).
+  Every output then lands exactly on both, with no training. The cost is
+  -0.015 [-0.056, +0.019] pref against snapping afterwards, and P is 0.994.
+  This moves "native grid and palette by design" from the network to the
+  sampler. Quality is all that is left: pref ~3.5 against real art's 4.0.
+  Gate 6 (`probes/iris_caption.py`) is the LoRA trained on that target:
+  26,218 gated, lossless, pref ≥ 4 images, each whole at native 64-192 px,
+  with their Qwen3-VL captions. It is sampled through gate 5.
+* **Gate 6 draws clean pixel art and stops short on detail (§ 14jx).**
+  Outputs are on the grid and palette, crisp and on-prompt, at pixel C2ST
+  0.66 and SigLIP C2ST 0.85; SigLIP's separation is the taste axis, and its
+  measured form is detail (edge share 0.076 against 0.156). Seven times the
+  training and every sampler knob tried left it there, so the objective
+  changes: a detail-map loss and a patch discriminator on the predicted x0
+  (TODO 160).
 
 After gate 4: the broad run, then the anneal (≥ 4, then the human 4s and 5s,
 with replay at low LR). Then reward fine-tuning, DiffusionNFT on the LoRA

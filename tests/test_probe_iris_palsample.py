@@ -1,0 +1,76 @@
+import numpy as np
+import torch
+
+from probes.iris_palsample import from_oklab, isolated, kmeans, match, nearest, oklab
+
+
+def test_oklab_round_trip():
+    x = torch.rand(500, 3) * 2 - 1
+    assert (from_oklab(oklab(x)) - x).abs().max() < 1e-3
+
+
+def test_kmeans_keeps_a_small_accent_and_projects_onto_it():
+    # 1000 background pixels in a noise cloud and 20 of an accent far from it
+    g = torch.Generator().manual_seed(0)
+    bg = torch.tensor([-0.5, -0.5, -0.5]) + 0.05 * torch.randn(1000, 3, generator=g)
+    x = torch.cat([bg, torch.tensor([[0.9, -0.9, 0.1]]).repeat(20, 1)])[None]
+    c = kmeans(x, 4)
+    assert (c[0] - torch.tensor([0.9, -0.9, 0.1])).norm(dim=-1).min() < 1e-4
+    got = nearest(x, c)
+    assert len(torch.unique(got[0], dim=0)) <= 4
+
+
+def test_isolated_counts_noise_not_checkerboards():
+    a = np.zeros((8, 8, 3), np.uint8)
+    a[(np.indices((8, 8)).sum(0) % 2) == 1] = 255  # a checkerboard dither
+    assert isolated(a) == 0
+    b = np.zeros((8, 8, 3), np.uint8)
+    b[3, 3] = 255
+    assert isolated(b) == 1 / 64
+
+
+def test_match_keeps_the_shading_order():
+    """Three greys of a drawing onto a dark-to-light red ramp: dark stays dark."""
+    own = oklab(torch.tensor([[[-0.8] * 3, [0.0] * 3, [0.8] * 3]]))
+    reds = torch.tensor([[[0.9, 0.2, 0.2], [-0.6, -1.0, -1.0], [0.1, -0.8, -0.8]]])
+    got = from_oklab(match(own, oklab(reds)))
+    assert torch.allclose(got, reds[:, [1, 2, 0]], atol=1e-3)
+
+
+def test_ordered_dithers_a_ramp_and_keeps_edges():
+    import torch
+
+    from probes.iris_palsample import ordered
+    pal = torch.tensor([[[0.2, 0, 0], [0.5, 0, 0], [0.9, 0.1, 0.1]]])
+    # a slow ramp between the first two colours on the left, a hard step on the right
+    L = torch.linspace(0.2, 0.5, 8)[None].expand(8, 8)
+    lab = torch.zeros(1, 8, 16, 3)
+    lab[0, :, :8, 0] = L
+    lab[0, :, 8:12, 0] = 0.2
+    lab[0, :, 12:, :] = torch.tensor([0.9, 0.1, 0.1])
+    out = ordered(lab, pal, "bayer4")
+    assert torch.cdist(out.reshape(1, -1, 3), pal).min(-1).values.max() < 1e-6
+    mid = out[0, :, 3:5, 0]
+    assert ((mid - 0.2).abs() < 1e-6).any() and ((mid - 0.5).abs() < 1e-6).any()
+    assert torch.allclose(out[0, :, 13:], torch.tensor([0.9, 0.1, 0.1]).expand(8, 3, 3))
+
+
+def test_interior_fit_skips_edge_mixtures(monkeypatch):
+    import probes.iris_palsample as ip
+    monkeypatch.setattr(ip, "PALFIT", "resid")
+    lab = torch.zeros(1, 16, 16, 3)
+    lab[0, :, 8:, 0] = 1.0
+    lab[0, :, 7, 0], lab[0, :, 8, 0] = 0.3, 0.7  # a blurred edge between two flat halves
+    pal = ip.fit(lab, 6)[0, :, 0]
+    assert (pal - 0.0).abs().min() < 1e-4 and (pal - 1.0).abs().min() < 1e-4
+
+
+def test_eta_sampler_lands_on_x0(monkeypatch):
+    from iris3b.flow.solver import FlowDPMSolver
+
+    import probes.iris_palsample as ip
+    c = torch.full((1, 3, 8, 8), 0.25)
+    monkeypatch.setattr(FlowDPMSolver, "_pred_x0", lambda self, x, t, cond, uncond: c)
+    monkeypatch.setattr(ip, "ETA", 1.0)
+    out = ip.make_solver(None, "snap").sample(torch.randn(1, 3, 8, 8), None, steps=6, shift=4.0)
+    assert torch.allclose(out, c)
