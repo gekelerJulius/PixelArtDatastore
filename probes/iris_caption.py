@@ -47,6 +47,12 @@ WARM = os.environ.get("WARM", f"{LORA_OUT}/mse/last.pt")
 # (§ 14jx): nothing in a Qwen caption says "dithered" or "crisp", so the model
 # averaged towards smooth shading and no prompt could ask for anything else.
 TAGS = os.environ.get("TAGS", "1") == "1"
+# TODO 162. The gap is big canvases: >= 144 px fakes draw foreground edge 0.133 against their
+# reals' 0.264, small ones 0.200 against 0.240, and a 3x detail weight did not move it (§ 14jx).
+# SIZE: the native size as a caption line, so scale is an input and not a guess from the 4x
+# pixel count. DENSE: train only on the top two-thirds by edge share, so the mean MSE learns
+# is a denser one; the held-out eval keeps every image.
+SIZE, DENSE = os.environ.get("SIZE") == "1", os.environ.get("DENSE") == "1"
 DITHER = 0.02
 SOFT = 0.06  # Oklab step under which a change between neighbours reads as a ramp, not an edge
 K, MIN, MAX, PREF = 4, 64, 192, 4.0
@@ -198,7 +204,14 @@ def tagged(ds):
     ecuts = np.percentile([got[r[0]][3] for r in ds], [100 / 3, 200 / 3])
     print(f"style: {np.mean([got[r[0]][0] > DITHER for r in ds]):.3f} dithered, soft terciles {cuts.round(3)}, "
           f"edge terciles {ecuts.round(3)}", flush=True)
-    return [(r[0], r[1], f"{r[2]}\n\n{tag(got[r[0]], cuts, ecuts)}") for r in ds]
+    if DENSE:
+        ds = ds[:N_EVAL] + [r for r in ds[N_EVAL:] if got[r[0]][3] > ecuts[0]]
+        print(f"DENSE: {len(ds) - N_EVAL} training images over edge share {ecuts[0]:.3f}", flush=True)
+    return [(r[0], r[1], f"{r[2]}\n\n{tag(got[r[0]], cuts, ecuts)}{size_line(*r[1].shape[:2])}") for r in ds]
+
+
+def size_line(h, w):
+    return f" Drawn at {w}x{h} pixels." if SIZE else ""
 
 
 def train():
