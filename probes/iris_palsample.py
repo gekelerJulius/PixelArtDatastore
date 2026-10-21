@@ -61,6 +61,13 @@ ETA = float(os.environ.get("ETA", "0"))
 # which is a simplification, and CFG 3 is the suspect for the flat interiors (TODO 160). AG is the weak
 # LoRA's checkpoint; CFG keeps its role as the guidance weight.
 AG = os.environ.get("AG")
+# Guidance only for t in CFG_T (Kynkäänniemi et al. 2024): at high noise it trades variety for a
+# template, which is what fakes with more background and bigger blobs than their reals look like.
+CFG_T = tuple(float(v) for v in os.environ.get("CFG_T", "0,1").split(","))
+# SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
+# Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
+# puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
+SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
 SEEDS = int(os.environ.get("SEEDS", "3"))
 BATCH = 4
 PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
@@ -308,11 +315,16 @@ def make_solver(fn, arm, given=None):
                     got = nearest(flat, self.pal)
                 nat = (from_oklab(got) if LAB else got).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
             return F.interpolate(nat, scale_factor=K, mode="nearest").to(x.dtype)
+        real = None  # SDEDIT's start, at 4x in [-1, 1]
+
         def sample(self, z, cond, uncond=None, steps=50, order=2, shift=1.0):
-            if ETA <= 0:
+            if ETA <= 0 and SDEDIT is None:
                 return super().sample(z, cond, uncond, steps=steps, order=order, shift=shift)
             from itertools import pairwise
             grid, x = self.time_grid(steps, shift), z
+            if SDEDIT is not None:
+                grid = [SDEDIT] + [g for g in grid if g < SDEDIT]
+                x = (1 - SDEDIT) * self.real.to(z.dtype) + SDEDIT * z
             g = torch.Generator(z.device).manual_seed(int(z.flatten()[0].abs().item() * 1e6))  # per-job, reproducible
             for s, t in pairwise(grid):
                 x0 = self._pred_x0(x, s, cond, uncond)
@@ -320,7 +332,7 @@ def make_solver(fn, arm, given=None):
                 fresh = torch.randn(x.shape, generator=g, device=x.device, dtype=x.dtype)
                 x = (1 - t) * x0 + t * ((1 - ETA ** 2) ** 0.5 * eps + ETA * fresh)
             return x
-    return Projected(fn, cfg_scale=CFG, prediction="v")
+    return Projected(fn, cfg_scale=CFG, prediction="v", cfg_interval=CFG_T)
 
 
 def stack(imgs):
@@ -377,6 +389,10 @@ def generate():
     del ck
 
     ev = crops()
+    if SDEDIT is not None:  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
+        from probes import iris_caption as ic
+        reals = [a for _, a, _ in [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA][:ic.N_EVAL]]
+        assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT needs the matched bench"
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
     out = {arm: [] for arm in ARMS}
@@ -410,6 +426,9 @@ def generate():
             draw = {"render": "pal", "rgrid": "grid"}.get(arm, arm)
             if draw not in done:
                 sol = make_solver(fn, draw, given)
+                if SDEDIT is not None:
+                    sol.real = torch.stack([torch.from_numpy(reals[p].repeat(K, 0).repeat(K, 1)).permute(2, 0, 1)
+                                            for p, _ in js]).cuda().float() / 127.5 - 1
                 with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
                     done[draw] = sol, sol.sample(z, cond, cond if AG else ny.expand(b, *ny.shape[1:]), steps=SAMPLE_STEPS,
                                                  shift=SHIFT).float()
