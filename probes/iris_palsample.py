@@ -406,6 +406,10 @@ def generate():
         mask = ym[[p for p, _ in js]].cuda()
 
         def fn(x, tm, yy, mask=mask, b=b):
+            if x.shape[0] == b:  # guidance off (CFG 1, or t outside CFG_T): the solver sends one half
+                if AG:
+                    model.load_state_dict(main, strict=False)
+                return model(x.to(torch.bfloat16), tm, yy, y_mask=mask).x.float()
             if AG:  # the solver's "uncond" half is the caption again, run through the weak adapter
                 halves = []
                 for sd, sl in ((weak, slice(0, b)), (main, slice(b, None))):
