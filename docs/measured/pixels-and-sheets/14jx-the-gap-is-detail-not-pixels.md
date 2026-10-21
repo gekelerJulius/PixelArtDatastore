@@ -228,3 +228,23 @@ term grades one-step x0 at t < 0.5. A 50-step CFG trajectory through the
 palette projection is not that x0, and it lands on the same smooth drawing
 whatever the weight, so a bigger weight on the same term is not the lever.
 The gated-critic arm runs next from the same start.
+
+**The gated critic does not move the samples either.** `EDGE = 1.5` plus
+the x0 patch critic for an hour from the same start (`matched_x0_e15adv`)
+ends with the critic at chance (d_acc 0.508) and benches pal pixel C2ST
+0.645 [0.549, 0.744], SigLIP 0.637 [0.541, 0.731], edge p50 0.109, held-out
+loss at t = 0.1 0.0347: e15 within the interval. Two x0-space terms, two
+nulls, so the next question was whether the network or the sampler loses
+the detail.
+
+**The ladder: the network draws the detail on a real's x_t.** `LADDER=1`
+noises held-out reals to t and reads the one-step x0's edge share minus the
+real's, on the 30 min EMA weights: -0.029 / -0.011 / -0.0048 / -0.0020 /
+-0.0018 / -0.0009 at t = 0.5 / 0.3 / 0.2 / 0.1 / 0.05 / 0.02. The gap closes
+towards t = 0, so capacity and low-t weighting are not the limit; the loss
+lies between the network and the finished sample, in the sampler or in the
+network's own (not a real's) x_t. At 4x one art pixel is a 4x4 block of
+noise, so its SNR is 16x the nominal and its detail is decided at
+t 0.2-0.5 - where the palette projection and guidance act. The literature
+and the order of work are
+[detail-without-a-fight](../../generation/detail-without-a-fight.md).
