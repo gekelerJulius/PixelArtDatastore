@@ -107,6 +107,10 @@ EVAL_T = (0.1, 0.3, 0.5, 0.8)
 # reach it as t -> 0; a gap still open at t = 0.05 is the network, one that closes is the sampler.
 LADDER = os.environ.get("LADDER") == "1"
 GAP_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5) if LADDER else (0.3,)
+# Training t is sigmoid(randn + T_MU). At 0 the share of steps with t < 0.05 is 0.16%, and that is
+# where a 1-px edge is decided; a negative T_MU moves the steps there with MSE still the only target,
+# so it is the network-side fix that cannot fight the loss if LADDER finds the gap open at low t.
+T_MU = float(os.environ.get("T_MU", "0"))
 
 
 def rows():
@@ -394,7 +398,7 @@ def train():
             a = np.ascontiguousarray(a)
             x = up(a)
             g = torch.Generator("cuda").manual_seed(state["step"])
-            t = torch.sigmoid(torch.randn(1, generator=g, device="cuda"))
+            t = torch.sigmoid(torch.randn(1, generator=g, device="cuda") + T_MU)
             eps = torch.randn(x.shape, generator=g, device="cuda")
             xt = (1 - t) * x + t * eps
             v = forward(xt, t, ny if rng.random() < DROP else y)

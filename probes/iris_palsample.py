@@ -56,6 +56,11 @@ T_FIT, T_FREEZE = float(os.environ.get("T_FIT", "0.5")), float(os.environ.get("T
 # "dithered" tag whose reals have 0.090, and 57% of the reals' edge density: an ODE
 # under CFG lands on the mean drawing, and fresh noise is what lets texture survive.
 ETA = float(os.environ.get("ETA", "0"))
+# Autoguidance (Karras et al. 2024): the guidance direction is the main LoRA against a weaker one on the
+# same caption, not against the null caption. CFG's direction also carries "be more typical of the caption",
+# which is a simplification, and CFG 3 is the suspect for the flat interiors (TODO 160). AG is the weak
+# LoRA's checkpoint; CFG keeps its role as the guidance weight.
+AG = os.environ.get("AG")
 SEEDS = int(os.environ.get("SEEDS", "3"))
 BATCH = 4
 PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
@@ -366,6 +371,9 @@ def generate():
     ck = torch.load(os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"))  # gate 6 points this at its own
     model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
     model = model.to(torch.bfloat16).eval()
+    if AG:  # both adapters on the card, swapped per half-batch: a copy of the LoRA weights is noise next to a 3B forward
+        main = {k: v.to("cuda", torch.bfloat16) for k, v in ck["lora"].items()}
+        weak = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(AG)["lora"].items()}
     del ck
 
     ev = crops()
@@ -382,6 +390,12 @@ def generate():
         mask = ym[[p for p, _ in js]].cuda()
 
         def fn(x, tm, yy, mask=mask, b=b):
+            if AG:  # the solver's "uncond" half is the caption again, run through the weak adapter
+                halves = []
+                for sd, sl in ((weak, slice(0, b)), (main, slice(b, None))):
+                    model.load_state_dict(sd, strict=False)
+                    halves.append(model(x[sl].to(torch.bfloat16), tm[sl], yy[sl], y_mask=mask).x.float())
+                return torch.cat(halves)
             m = torch.cat([nm.expand(b, -1), mask])
             return model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
         done = {}  # arm -> (solver, x): render and rgrid decode a trajectory pal or grid already drew
@@ -397,7 +411,7 @@ def generate():
             if draw not in done:
                 sol = make_solver(fn, draw, given)
                 with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-                    done[draw] = sol, sol.sample(z, cond, ny.expand(b, *ny.shape[1:]), steps=SAMPLE_STEPS,
+                    done[draw] = sol, sol.sample(z, cond, cond if AG else ny.expand(b, *ny.shape[1:]), steps=SAMPLE_STEPS,
                                                  shift=SHIFT).float()
             sol, x = done[draw]
             if arm == "rgrid":  # the free trajectory's soft blocks, its own palette, decoded by the refiner
