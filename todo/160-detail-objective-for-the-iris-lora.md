@@ -82,3 +82,14 @@ The plan with its literature is
 [detail-without-a-fight](../docs/generation/detail-without-a-fight.md):
 chain-r's snap / CFG / AG pairs, then a sampler sweep (guidance interval,
 later projection, SDEdit from real), then TODO 167 (DDO).
+
+**Read 2026-10-22: projection costs detail, SigLIP prefers it; AG is dead.** On
+EMA30 at CFG 3, the unprojected trajectory (snap) has edge p50 0.140 against
+pal's 0.127 (real 0.156), with pixel C2ST unchanged (0.609 / 0.610) and
+SigLIP worse (0.628 against 0.572). The palette projection costs about a third
+of the edge gap, so cause 2 is real but is not the whole gap. Autoguidance at
+weight 2 against `iris_x0_map/s3600`, with no text CFG, is worse on every
+number: pixel 0.822, SigLIP 0.893, edge p50 0.085, Lrange 0.43 against
+real's ~0.60. The samples are washed out, so it is not a substitute for CFG.
+CFG 1 and the two guidance intervals died on a sampler bug (fixed, 92a96e9)
+and rerun ahead of DDO.
