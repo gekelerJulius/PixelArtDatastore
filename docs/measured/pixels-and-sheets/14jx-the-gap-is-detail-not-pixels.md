@@ -197,3 +197,11 @@ EMA of the LoRA (0.9995, ~2,000 steps); evals, `best.pt` and the sampler
 read it. The map arm restarts from its 1 h checkpoint with the EMA and
 `ROT=0`, benched each hour, and it is the EMA trend, not one snapshot, that
 decides whether more training pays.
+
+**First EMA bench: SigLIP 0.572 [0.472, 0.675].** 30 min past the 1 h
+checkpoint (`matched_x0_ema_s3600`), the averaged weights bench pixel C2ST
+0.610 [0.509, 0.706], SigLIP 0.572, pref 3.39 (real 3.60), edge p50 0.127
+(real 0.156), held-out loss at t = 0.1 0.0359 (from 0.0390). SigLIP's CI
+now covers the real-vs-real floor's; pixel's overlaps the 1 h snapshot's
+0.513, so the two are not told apart at n = 64. Requested dither is still
+0.011. Training continues; the 2 h and 3 h EMA benches decide the trend.
