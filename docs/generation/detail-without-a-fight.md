@@ -193,6 +193,32 @@ samples:**
   From t0 = 0.5 the network draws the reals' large-canvas detail. The
   deficit is laid down over t 1.0 -> 0.5, where structure is placed (about
   40% above 0.7, 35% in 0.7-0.5, 20% in 0.5-0.3), so every fix aims there.
+- **CFG 1 against CFG 3: guidance is not what simplifies.** CFG 1 is pixel
+  0.840 and SigLIP 0.968 (snap), against 0.609 and 0.628. Its samples are
+  washed out (Lrange 0.39 against the reals' 0.60) and speckled (fg run
+  2.37 px against 3.38), and large-canvas fg edge is no better (0.137).
+  Prompt R@1 falls from 0.95 to 0.64. That is the "messier" branch below,
+  so the interval runs are expected to be null. DDO's reference fakes are
+  CFG 1 samples, so its discriminator first sees contrast and coherence,
+  and DDO's own published regime is guidance-free. Bench its weights at
+  CFG 1 as well as CFG 3.
+- **Prompt following** (`probes/prompt_follow.py`, the subject paragraph
+  through `pixel_nouns`' text tower, 64-way retrieval):
+
+  | | R@1 | cos to own prompt, fake-real | style rho vs real: edge | soft | dither |
+  |---|---|---|---|---|---|
+  | reals | 0.938 | | | | |
+  | CFG 3 pal | 0.953 | +0.018 [+0.012, +0.024] | +0.56 [+0.36, +0.72] | +0.11 [-0.15, +0.35] | +0.35 [+0.07, +0.58] |
+  | late pal | 0.953 | +0.018 [+0.012, +0.024] | +0.60 [+0.41, +0.74] | +0.10 [-0.16, +0.35] | +0.22 [-0.04, +0.47] |
+  | CFG 1 pal | 0.641 | -0.037 [-0.051, -0.023] | +0.47 [+0.25, +0.64] | +0.27 [+0.00, +0.51] | +0.19 [-0.06, +0.43] |
+
+  The subject is followed better than the reals show it. The fakes sit
+  closer to their caption than the image it was written from does, which
+  is a guided sample drawing what is named and dropping what is not. The
+  probe is not blind: CFG 1 moves it by 0.31 R@1. The style words are the
+  half that is not followed. Detail follows (rho 0.6). Soft against crisp
+  shading does not; its CI spans 0 on every guided arm. Dither is weak.
+  Shading is the next prompt-following gap after dither.
 
 ## If X, then Y
 
@@ -233,8 +259,7 @@ samples:**
   high t, MSE kept) for 1 h; it is the positive reweighting that cannot
   fight MSE. Then discriminator guidance on DDO's sample set, then 163.
 - **Not on the card, built while it is busy:**
-  - a prompt-following number: SigLIP text-to-image score of each sample
-    against its caption, beside the matched real's;
+  - ~~a prompt-following number~~: built, above;
   - dither-conditioned data: oversample dithered reals with the tag, since
     the model ignores it at 0.011.
 
