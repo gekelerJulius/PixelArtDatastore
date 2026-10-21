@@ -74,3 +74,14 @@ def test_eta_sampler_lands_on_x0(monkeypatch):
     monkeypatch.setattr(ip, "ETA", 1.0)
     out = ip.make_solver(None, "snap").sample(torch.randn(1, 3, 8, 8), None, steps=6, shift=4.0)
     assert torch.allclose(out, c)
+
+
+def test_budget_and_fit_tol():
+    import probes.iris_palsample as ip
+    assert ip.budget("Front-facing.\n\nCrisp hard-edged shading, a palette of at most 8 colours.") == 8
+    assert ip.budget("Soft smooth shading, a rich palette.") == 64
+    assert ip.budget("a red dinosaur") == ip.N_COLORS
+    lab = torch.zeros(1, 8, 8, 3)
+    for j in range(5):  # five flat colours: the residual is 0 from the first k that covers them
+        lab[0, :, j:, 0] = j / 4
+    assert ip.fit_tol(lab, 1e-4).shape[1] == 6

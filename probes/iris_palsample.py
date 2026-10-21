@@ -46,6 +46,14 @@ from probes.iris_roundtrip import config, load
 
 OUT = os.environ.get("IRIS_PALSAMPLE_OUT", "scratchpad/iris_palsample")
 N_COLORS = int(os.environ.get("N_COLORS", "16"))
+# One count for every prompt gave every fake 15-16 colours, where the bench's reals
+# use 14 under "crisp" shading, 25 untagged and 44.5 under "soft" (2026-10-22): a
+# ramp cannot be drawn in 16, and a flat drawing spends its spare centres on edge
+# blends. "real" is the oracle (the matched real's own count, the ceiling of any
+# rule); "prompt" reads the budget the style line already states ("at most 32
+# colours", "a rich palette" = 64), which the sampler ignored; "tol:<eps>" grows k
+# until the mean Oklab residual is under eps.
+NCOL = os.environ.get("NCOL", "")
 CFG = float(os.environ.get("CFG", CFG))  # gate 6 sweeps it: a caption LoRA can want a different guidance
 # swept too: fakes on >= 144 px canvases draw half their reals' foreground edges and small ones nearly
 # match, which a fixed shift across a 3x range of pixel counts could cause (§ 14jx)
@@ -190,6 +198,28 @@ def fit(lab, n):
     return lloyd(inner, c)
 
 
+def budget(prompt):
+    """The colour count a style line asks for (iris_caption.tag), else N_COLORS."""
+    import re
+    m = re.search(r"at most (\d+) colours", prompt)
+    return int(m[1]) if m else 64 if "rich palette" in prompt else N_COLORS
+
+
+TOL_KS = (6, 8, 12, 16, 24, 32, 48, 64)
+RESID = []  # NCOL=real: [real k, residual at each TOL_KS] per trajectory
+
+
+def fit_tol(lab, eps, ks=TOL_KS):
+    """The smallest k in ks whose palette leaves a mean Oklab residual under eps."""
+    import torch
+    flat = lab.reshape(len(lab), -1, 3)
+    for k in ks:
+        c = fit(lab, k)
+        if torch.cdist(flat, c).min(-1).values.mean() <= eps:
+            break
+    return c
+
+
 def nearest(x, c):
     import torch
     return torch.gather(c, 1, torch.cdist(x, c).argmin(-1)[..., None].expand(-1, -1, 3))
@@ -279,7 +309,7 @@ def refine(lab, pal):
     return torch.gather(pal, 1, idx.reshape(b, -1, 1).expand(-1, -1, 3))
 
 
-def make_solver(fn, arm, given=None):
+def make_solver(fn, arm, given=None, n=N_COLORS):
     import torch
     import torch.nn.functional as F
     from iris3b.flow.solver import FlowDPMSolver
@@ -299,8 +329,15 @@ def make_solver(fn, arm, given=None):
                     flat = oklab(flat)
                 self.raw = flat
                 if self.pal is None:
-                    self.pal = fit(flat.reshape(b, nh, nw, 3), N_COLORS) if arm != "given" else \
-                        oklab(given) if LAB else given
+                    if NCOL.startswith("tol:") and arm != "given":
+                        assert b == 1, "a per-image k needs BATCH 1"
+                        self.pal = fit_tol(flat.reshape(b, nh, nw, 3), float(NCOL[4:]))
+                    else:
+                        self.pal = fit(flat.reshape(b, nh, nw, 3), n) if arm != "given" else \
+                            oklab(given) if LAB else given
+                    if NCOL == "real":  # the oracle run calibrates tol's eps: each k's residual beside the real's k
+                        RESID.append([n] + [float(torch.cdist(flat, fit(flat.reshape(b, nh, nw, 3), k)).min(-1).values.mean())
+                                            for k in TOL_KS])
                 elif arm != "given" and t > T_FREEZE:
                     self.pal = lloyd(flat if PALFIT == "all" else interior(flat.reshape(b, nh, nw, 3)), self.pal)
                 if arm == "match":  # assign to the drawing's own clusters, paint them in the given colours
@@ -389,10 +426,11 @@ def generate():
     del ck
 
     ev = crops()
-    if SDEDIT is not None:  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
+    if SDEDIT is not None or NCOL == "real":  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
         from probes import iris_caption as ic
         reals = [a for _, a, _ in [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA][:ic.N_EVAL]]
-        assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT needs the matched bench"
+        assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"
+        ncols = [min(64, len(np.unique(a.reshape(-1, 3), axis=0))) for a in reals]
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
     out = {arm: [] for arm in ARMS}
@@ -429,7 +467,9 @@ def generate():
                 given = torch.from_numpy(g / 127.5 - 1).cuda()
             draw = {"render": "pal", "rgrid": "grid"}.get(arm, arm)
             if draw not in done:
-                sol = make_solver(fn, draw, given)
+                n = ncols[js[0][0]] if NCOL == "real" else budget(PROMPTS[js[0][0]]) if NCOL == "prompt" else N_COLORS
+                assert NCOL not in ("real", "prompt") or b == 1, "a per-image k needs BATCH 1"
+                sol = make_solver(fn, draw, given, n=n)
                 if SDEDIT is not None:
                     sol.real = torch.stack([torch.from_numpy(reals[p].repeat(K, 0).repeat(K, 1)).permute(2, 0, 1)
                                             for p, _ in js]).cuda().float() / 127.5 - 1
@@ -454,7 +494,8 @@ def generate():
             out[arm].extend(img)
         print(f"{min(i + BATCH, len(jobs))}/{len(jobs)} prompts x seeds", flush=True)
     os.makedirs(OUT, exist_ok=True)
-    np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs))
+    np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs),
+                        **({"resid": np.array(RESID)} if RESID else {}))
     return out, jobs
 
 
