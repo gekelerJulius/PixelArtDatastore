@@ -515,7 +515,8 @@ def sheet(out, jobs, cols=6):
             a_ = out[arm][j]
             f = max(1, cell // max(a_.shape[:2]))
             im.paste(Image.fromarray(a_).resize((a_.shape[1] * f, a_.shape[0] * f), Image.NEAREST), (x, yy + pad))
-            d.text((x + 2, yy + 1), f"{arm}: {PROMPTS[jobs[j][0]][10:40]}", fill="white")
+            # one line: a tagged prompt's newline otherwise prints its tags onto the tile, which reads as drawn text
+            d.text((x + 2, yy + 1), f"{arm}: {PROMPTS[jobs[j][0]].replace(chr(10), ' ')[10:40]}", fill="white")
     im.save(f"{OUT}/sheet.png")
     print(f"wrote {OUT}/sheet.png", flush=True)
 
