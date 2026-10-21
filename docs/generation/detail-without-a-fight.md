@@ -188,10 +188,11 @@ samples:**
   | 1.0 | -0.038 | 0.190 |
   | 0.7 | -0.024 | |
   | 0.5 | -0.011 | 0.266 |
+  | 0.3 | -0.003 | 0.271 |
 
-  From t0 = 0.5 the network draws the reals' detail. The deficit is laid
-  down between t 0.7 and 0.5, where structure is placed, so every fix aims
-  there.
+  From t0 = 0.5 the network draws the reals' large-canvas detail. The
+  deficit is laid down over t 1.0 -> 0.5, where structure is placed (about
+  40% above 0.7, 35% in 0.7-0.5, 20% in 0.5-0.3), so every fix aims there.
 
 ## If X, then Y
 
