@@ -98,6 +98,8 @@ exam: held out, never trained against.
   MSE difference is a full logit. *Check (minutes):* the same batch's Delta in bf16 and in fp32
   on round 2's weights. If the noise is a sizeable fraction of tau, the reference forward and
   the loss go to fp32.
+  *Measured:* |d_bf16 - d_fp32| p50 0.05, max 0.17, on 32 rows whose fp32 |d| is 0.41. Every
+  sign agrees, so bf16 stays (`probes/ddo_check.py`).
 * *Schedule and selection.* The paper runs 12-28 self-play rounds on diffusion, raises the
   noise-level spread and lowers the LR in later rounds, and keeps the best checkpoint by FID each
   round. Ours: keep the round with the best bench, and lower the LR once a round's gain falls
@@ -236,7 +238,7 @@ the prompt's budget, so that Potts and chroma can be applied offline.
      APG ([Sadat et al. 2024](https://arxiv.org/abs/2410.02416)).
    - *The pixel critic still separates with chroma matched.* Re-run `critic_why.py` on the new
      fakes. The next statistics in line are luminance high frequency and soft share.
-3. **DDO hygiene** (done: no memorisation; the fake term saturated, see above): d on held-out fakes, then bf16
+3. **DDO hygiene** (done: no memorisation, bf16 noise 0.05 against the 0.3 bar; the fake term saturated, see above): d on held-out fakes, then bf16
    against fp32 Delta.
    - *Held-out fakes near 0.* The rounds learn the sample set, so draw 1024-2048 fakes.
    - *bf16 noise of 0.3 tau or more.* Run the reference and the loss in fp32.

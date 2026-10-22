@@ -47,3 +47,8 @@ ddo_check found no memorisation: held-out fakes carry d -4.11 against trained fa
 Reals sit at -0.15, just below round 1. Live d_fake was -12, so at tau 1e-3 the fake term
 had saturated and round 2 was MSE on reals. chain-w re-runs it at DDO_TAU 5e-3, with the
 same fakes and the same WARM (docs/generation/past-ddo.md).
+
+bf16 is not the problem. On the 32 smallest rows (8 per set, t 0.5) the fp32 pass on the idle
+cores moves d by 0.05 at the median and 0.17 at most, against |d| 0.41 on the same rows and the
+fakes' 4.7. Every sign agrees. That is a sixth of the 0.3 bar, and at tau 5e-3 it shrinks five
+times further. Rounds stay in bf16 (`probes/ddo_check.py`).
