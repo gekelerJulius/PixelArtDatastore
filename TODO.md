@@ -132,12 +132,12 @@ booked pass):
 
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
+* [170. ADT: adversarial tuning on rollouts, frozen DINOv2 critic](todo/170-discriminator-guidance.md) — running (chain-aa); DDO saturates at any tau, DINO separates W's fakes at 0.964
 * [171. Potts re-assignment: the soft share is the palette's, not the model's](todo/171-potts-reassignment.md) — k-means spends the budget on gradients (soft 0.25-0.53 against 0.096); an ICM pass on the image's own palette brings soft/iso/edge/run to the reals' offline; chain-v samples CFG 1-2 raw to apply it to, minutes of CPU per arm
 * [168. CFG 3 oversaturates, and saturation is most of what the pixel critic reads](todo/168-cfg-oversaturation.md) — chroma x0.8 takes DDO r1 to pixel 0.467 / SigLIP 0.500, both inside the floor at n = 64, R@1 0.953; certify at n = 256 with the factor fixed, and try `RESCALE` as the in-model fix; chain-v, ~2 h of card ([read](docs/generation/past-ddo.md))
 * [161. The matched bench cannot certify a pass](todo/161-bench-that-can-certify-a-pass.md) — bench256 is built (floor pixel 0.430 / SigLIP 0.475, ±0.05); adds the named-stats critic (0.77 where the CNN reads 0.47), PRDC recall and TOST; scores 168's run, CPU
-* [167. DDO: train the LoRA on its own samples, with MSE as the discriminator](todo/167-ddo-on-the-iris-lora.md) — round 1 passed on structure (large-canvas edge 0.182 -> 0.245 of 0.264), round 2 benching; before round 3, held-out-fake d and bf16 vs fp32 Delta (~15 min each), then rounds while the named-stats critic falls
+* [167. DDO: train the LoRA on its own samples, with MSE as the discriminator](todo/167-ddo-on-the-iris-lora.md) — closed as a lever: round 2 bought nothing at tau 1e-3 or 5e-3 (the fake term saturates because the fakes are separable); W stays round 1
 * [169. Dither on request: the ordered projection when the prompt asks](todo/169-dither-on-request.md) — dither rho +0.24 [-0.01, +0.44]; `dith` arm per prompt tag; ~25 min of card after 168
-* [170. If DDO stalls on texture: discriminator guidance, then ADT](todo/170-discriminator-guidance.md) — luminance HF 0.094 against 0.143, soft share 0.25 against 0.10 with chroma matched; only if two rounds leave them flat
 * [165. A stronger whole-image critic as the final exam](todo/165-whole-image-final-exam.md) — after 161 certifies a tie: non-linear whole-canvas critics + owner A/B; the named-stats critic is its first member; ~2 h CPU
 * [163. Hybrid: Iris composes, the MaskGIT refiner draws the detail](todo/163-discrete-refiner-on-detail-targets.md) — demoted behind DDO: fallback for texture if 170 fails, ~2 h of card
 * [166. Adversarial distillation to a few-step sampler](todo/166-adversarial-few-step-distillation.md) — 170 (b) is its multi-step form and goes first; last resort before 157
