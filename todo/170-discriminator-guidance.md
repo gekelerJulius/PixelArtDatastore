@@ -12,6 +12,14 @@
   Yardstick: SigLIP and pixel C2ST on drawn128 down from 0.827 / 0.603 with recall held at
   0.725 or above. DINO is the critic being trained against, so it is never one of the scoring
   critics. (a), discriminator guidance at sampling (Kim 2023), stays behind it.
+  (c), if ADT's jointly trained critic games or stalls: DRL (arXiv 2606.19162). It fits a
+  linear head on frozen DINOv2 once, on data against base samples, so its logit estimates
+  log q/p_base. It then uses that logit as the reward for KL-regularised adjoint matching
+  (lambda 10, R1 on reals, no CFG in training). Guidance-free FID on SiT goes 9.38 -> 2.62, and
+  DINOv2 beats SigLIP and Inception as the feature space. Its kill-gate needs no training:
+  resample N seeds per drawn128 prompt by exp(logit), with the head fitted on reals outside
+  the bench, and see whether SigLIP and pixel C2ST move. If they do not, the reward is not
+  aimed at the gap.
 * **Code ready** - yes: `ADT=1` in `probes/iris_caption.py`, run by `scratchpad/chain_adt.sh`
   (chain-aa, 2026-10-22).
 * **Time** - 2 h of card plus 25 min of sampling; the drawn128 score is ~15 min of CPU.
