@@ -256,6 +256,28 @@ samples:**
   keeps, and not from the count. The NCOL runs are a palette-following fix
   for the goal's "correct palette", not a critic fix.
 
+  They fix it. The runs used EMA30, late projection and the pal arm, with
+  sw_late's fixed 16 as the paired control on the same seeds:
+
+  | colours | pixel C2ST | SigLIP | style rho vs real: colours | soft | dither | R@1 |
+  |---|---|---|---|---|---|---|
+  | fixed 16 | 0.618 | 0.587 | (constant) | +0.10 [-0.16, +0.35] | +0.22 | 0.953 |
+  | real's own count (oracle) | 0.615 [0.516, 0.707] | 0.606 [0.505, 0.706] | +0.95 [+0.90, +0.98] | +0.54 [+0.32, +0.69] | +0.06 | 0.969 |
+  | the prompt's budget | 0.602 [0.503, 0.699] | 0.605 [0.505, 0.704] | +0.88 [+0.80, +0.93] | +0.57 [+0.36, +0.74] | +0.07 | 0.969 |
+
+  Reading the budget off the prompt does as well as the oracle, and soft
+  against crisp shading goes from unfollowed to followed. Both critics
+  are unmoved, as quantreal predicted. `fit_tol` is not needed and is not
+  run. Edge density and fg runs fall (fg edge 0.168, runs 2.21 px), but
+  that is the metric reading fine ramps: an Oklab step between two ramp
+  neighbours sits under the edge threshold, and a ramp shortens every
+  exact-colour run. The dither rho drops to 0.07. At up to 64 colours the
+  network's in-between tones survive k-means, so the projection has no
+  reason to alternate two colours where one in-between exists. Adopted:
+  every bench passes `NCOL=prompt` from here on (the code default stays
+  fixed, so earlier rows replay), and DDO's weights
+  get a bench with it.
+
   Dither on request does arrive, at a third of the asked-for amount: 13
   of the 64 prompts carry "Dithered shading", and EMA30 dithers 0.028 on
   them against 0.007 on the rest (reals 0.090 against 0.004). The
