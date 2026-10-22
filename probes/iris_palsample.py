@@ -98,6 +98,12 @@ POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.ge
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
 SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
 SEEDS = int(os.environ.get("SEEDS", "3"))
+# CADS="tau1,tau2,s" (Sadat et al. 2024, arXiv 2310.17347): the caption's embedding noised above tau1 and
+# pure noise at tau2, rescaled to its own token statistics. Guidance stays on throughout: every interval
+# that dropped it above t 0.84 washed the samples out (detail-without-a-fight.md), while CADS keeps a
+# guided direction and only loosens what it points at. DDO r1 x0.8's PRDC recall is 0.770, under the
+# real-vs-real band [0.793, 0.889].
+CADS = tuple(float(v) for v in os.environ["CADS"].split(",")) if os.environ.get("CADS") else None
 BATCH = 4
 PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
            "pixel art icon of a red potion bottle", "pixel art portrait of a girl with long black hair",
@@ -261,6 +267,25 @@ def potts(lab, soft, any_, iters=8):
             new = (data + pen[:, nb].permute(1, 2, 3, 0).sum(2)).argmin(-1)
             lbl = torch.where((yy + xx) % 2 == par, new, lbl)
     return pal[lbl]
+
+
+def cads(e, msk, t, gen, tau1, tau2, s):
+    """e (b, L, D) caption tokens, msk (b, L): e at t <= tau1, noise at t >= tau2, each row
+    rescaled to the mean and std of its own valid tokens (the paper's psi = 1)."""
+    import torch
+    g = min(max((tau2 - t) / (tau2 - tau1), 0.0), 1.0)
+    if g == 1:
+        return e
+    x = e.float()
+    y = g ** 0.5 * x + s * (1 - g) ** 0.5 * torch.randn(x.shape, generator=gen, device=x.device)
+    w = msk[..., None].float()
+    n = w.sum((1, 2), keepdim=True) * x.shape[-1]
+
+    def stats(a):
+        mu = (a * w).sum((1, 2), keepdim=True) / n
+        return mu, (((a - mu) ** 2 * w).sum((1, 2), keepdim=True) / n).sqrt()
+    (mx, sx), (my, sy) = stats(x), stats(y)
+    return ((y - my) / sy * sx + mx).to(e.dtype)
 
 
 def nearest(x, c):
@@ -490,6 +515,9 @@ def generate():
         mask = ym[[p for p, _ in js]].cuda()
 
         def fn(x, tm, yy, mask=mask, b=b, js=js):
+            if CADS:  # the caption rows only; the null row is the guidance's anchor
+                gen = torch.Generator("cuda").manual_seed(1000 * js[0][1] + js[0][0] + 100000 * int(tm[0]))
+                yy = torch.cat([yy[:-b], cads(yy[-b:], mask, float(tm[0]) / 1000, gen, *CADS)])
             if x.shape[0] == b:  # guidance off (CFG 1, or t outside CFG_T): the solver sends one half
                 if AG:
                     model.load_state_dict(main, strict=False)

@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from probes.iris_palsample import from_oklab, isolated, kmeans, match, nearest, oklab, potts
+from probes.iris_palsample import cads, from_oklab, isolated, kmeans, match, nearest, oklab, potts
 
 
 def test_oklab_round_trip():
@@ -99,3 +99,17 @@ def test_potts_merges_close_shades_and_keeps_a_checker():
     out = potts(torch.cat([lab, chk], 1), 0.006, 0.003)
     assert (out[:, :8] == a).all()
     assert torch.equal(out[1:-1, 9:-1], chk[1:-1, 1:-1])
+
+
+def test_cads_leaves_low_t_alone_and_keeps_token_statistics():
+    g = torch.Generator().manual_seed(0)
+    e = 3 + 2 * torch.randn(2, 10, 8, generator=g)
+    msk = torch.ones(2, 10)
+    msk[1, 6:] = 0
+    e[1, 6:] = 0  # padding, which the statistics must not read
+    assert torch.equal(cads(e, msk, 0.5, g, 0.6, 0.9, 0.25), e)
+    for t in (0.75, 0.95):
+        out = cads(e, msk, t, g, 0.6, 0.9, 0.25)
+        assert not torch.allclose(out, e)
+        v = out[1, :6]
+        assert abs(v.mean() - e[1, :6].mean()) < 1e-4 and abs(v.std(unbiased=False) - e[1, :6].std(unbiased=False)) < 1e-4
