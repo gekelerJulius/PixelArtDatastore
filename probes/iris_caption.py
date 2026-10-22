@@ -320,9 +320,11 @@ def train():
         state = ck["state"]
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
     else:
-        ck = torch.load(WARM)
-        model.load_state_dict({k: v.float() for k, v in ck["lora"].items()}, strict=False)
-        ck = None
+        # copied into the leading slice, so a wider LORA_RANK starts as WARM exactly: the new columns of
+        # lora_B keep peft's zeros and the new rows of lora_A its random init, which gives them a gradient
+        sd = dict(model.named_parameters())
+        for k, v in torch.load(WARM)["lora"].items():
+            sd[k].data[tuple(slice(0, n) for n in v.shape)] = v.float()
     if DDO or BBC:
         with open(f"{DDO or BBC}/prompts.json") as fh:
             fcaps = [c for c, _, _ in json.load(fh)]

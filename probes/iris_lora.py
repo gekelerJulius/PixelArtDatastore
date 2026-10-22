@@ -78,7 +78,9 @@ STEPS = int(os.environ.get("STEPS", "3000"))
 EVAL_N = int(os.environ.get("EVAL_N", str(N_EVAL)))  # a smoke run scores fewer
 # batch 2: § 14jr's card is saturated at b1 (1.64 -> 1.60 img/s at b2), and two
 # crops a step halve the gradient noise for the same images per second
-BATCH, EVAL_S, RANK = 2, 1800, 64
+BATCH, EVAL_S = 2, 1800
+# not RANK: torch.distributed reads that name as the process rank
+RANK = int(os.environ.get("LORA_RANK", "64"))
 LR_LORA, LR_HEAD = 1e-4, 1e-3  # the head's rate is gate 3's
 HEAD_S = 900  # the kill-gate's budget
 # three empty-prompt seeds (the condition every arm trained on), then three text

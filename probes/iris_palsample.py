@@ -41,7 +41,7 @@ import numpy as np
 
 from pad import util
 from probes.iris_head import NATIVE, K, crops
-from probes.iris_lora import CFG, RANK, SAMPLE_STEPS, SHIFT, TARGETS
+from probes.iris_lora import CFG, SAMPLE_STEPS, SHIFT, TARGETS
 from probes.iris_lora import OUT as LORA_OUT
 from probes.iris_roundtrip import config, load
 from probes.pixcolor import from_oklab, kmeans, lloyd, nearest, oklab, potts  # noqa: F401  (re-exported)
@@ -475,8 +475,9 @@ def generate():
     del enc, es, nl
     torch.cuda.empty_cache()
     model = load(cfg).requires_grad_(False)
-    model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model)
     ck = torch.load(os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"))  # gate 6 points this at its own
+    r = next(v.shape[0] for k, v in ck["lora"].items() if "lora_A" in k)  # a LORA_RANK run is read at its own rank
+    model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model)
     model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
     model = model.to(torch.bfloat16).eval()
     if AG:  # both adapters on the card, swapped per half-batch: a copy of the LoRA weights is noise next to a 3B forward

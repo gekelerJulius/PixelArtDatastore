@@ -50,7 +50,8 @@ def with_lora(model, sd, name="default"):
     """Inject a rank-RANK adapter called NAME and load SD into it. strict=False is the only way to load
     an adapter alone, so a key that matches nothing is checked here instead of silently dropped."""
     from peft import LoraConfig, inject_adapter_in_model
-    model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model,
+    r = next((v.shape[0] for k, v in (sd or {}).items() if "lora_A" in k), RANK)
+    model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model,
                                     adapter_name=name)
     if sd is not None:
         bad = model.load_state_dict(sd, strict=False).unexpected_keys
