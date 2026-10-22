@@ -33,6 +33,11 @@
   named-stats 0.797 (from 0.868); SigLIP is 0.548 and R@1 0.969. Every
   per-stat AUC is 0.47-0.54 except hf 0.353, dither 0.385 and pal_gap
   0.439.
+- **CFG 1 + Potts fails on content: SigLIP 0.873 [0.811, 0.927].** The texture
+  statistics match, but guidance-free samples miss what the caption names (round 1 CFG 1
+  without Potts: SigLIP 0.865, R@1 0.81). High-t guidance sets content and lightness range
+  (detail-without-a-fight.md's guidance intervals), so Potts goes on a guided sample, not
+  in place of guidance.
 - **What Potts cannot touch.** Luminance HF stays the remaining texture gap
   (CFG3 0.09, CFG1 0.11-0.12, reals 0.143). SDEdit from a real at t0 ≤ 0.7
   gives 0.13-0.14, so the gap is decided at high t, not by the projection.
@@ -42,6 +47,6 @@
   distinct colours costs only `any`, but between close shades it also costs
   `soft`, so Potts erases it. 169's tagged prompts are the check.
 
-Next: chain-v's raw CFG 1 / 1.5 / 2 at NCOL=prompt get Potts at
+Next: chain-v's raw CFG 1.5 / 2 (CFG 1 cut) at NCOL=prompt get Potts at
 (0.006, any {0.25, 0.5}) and chroma where CFG > 1. The winner on both critics
 plus named-stats goes to bench256 (161).

@@ -208,7 +208,8 @@ brings soft, speckle, edge and run length to the reals' range. On round 1 at CFG
 chroma, 0.066, needs no x0.8) it gives soft 0.077, iso 0.038, edge 0.188 and run 4.48,
 against 0.096 / 0.031 / 0.156 / 5.11. What Potts cannot reach is luminance high frequency:
 CFG 3 draws 0.09, CFG 1 draws 0.11 and reals 0.143. SDEdit from a real at t0 <= 0.7
-recovers 0.13-0.14, which puts that gap at high t. chain-v samples CFG 1 / 1.5 / 2 raw at
+recovers 0.13-0.14, which puts that gap at high t. Potts does not rescue CFG 1, though:
+its SigLIP is 0.873, since unguided samples miss the caption's content. chain-v samples CFG 1.5 / 2 raw at
 the prompt's budget, so that Potts and chroma can be applied offline.
 
 ## Queued steps, each with its outcomes and the next step for each
