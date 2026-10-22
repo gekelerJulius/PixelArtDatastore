@@ -35,6 +35,7 @@ isolated share.
 import json
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -151,7 +152,8 @@ if os.environ.get("PROMPTS_JSON"):  # ad hoc prompts for a look, not a bench
     # critic comparing them with the real images cannot win on the canvas alone
     if PROMPTS and isinstance(PROMPTS[0], list):
         PROMPTS, SIZES = [c for c, _, _ in PROMPTS], [(h, w) for _, h, w in PROMPTS]
-        BATCH = 1
+        # one prompt's seeds only: they share its canvas and budget (tol: fits k per image, so it stays at 1)
+        BATCH = 1 if NCOL.startswith("tol:") else int(os.environ.get("SEED_BATCH", "4"))
 ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
 # a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
 BASE = "scratchpad/iris_palsample"
@@ -538,17 +540,20 @@ def generate():
         ncols = [min(64, len(np.unique(a.reshape(-1, 3), axis=0))) for a in reals]
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
-    out = {arm: [] for arm in ARMS}
-    old = {}
-    if REUSE:
-        z = np.load(f"{REUSE}/samples.npz", allow_pickle=True)
-        old = {tuple(map(int, j)): {arm: z[arm][k] for arm in ARMS} for k, j in enumerate(z["jobs"])}
-    for i in range(0, len(jobs), BATCH):
-        js = jobs[i:i + BATCH]
-        if all(j in old for j in js):
-            for arm in ARMS:
-                out[arm].extend(old[j][arm] for j in js)
-            continue
+    got = {}
+    os.makedirs(OUT, exist_ok=True)
+    part = f"{OUT}/partial.npz"  # chain-ae's 4-seed run kept nothing on disk for its first hour
+    for src in [f"{REUSE}/samples.npz"] * bool(REUSE) + [part] * os.path.exists(part):
+        z = np.load(src, allow_pickle=True)
+        got.update({tuple(map(int, j)): {arm: z[arm][k] for arm in ARMS} for k, j in enumerate(z["jobs"])})
+    todo = [j for j in jobs if j not in got]
+    if SIZES:  # canvases differ by prompt, so a batch is one prompt's seeds
+        groups = [g[i:i + BATCH] for g in ([j for j in todo if j[0] == p] for p in range(len(PROMPTS)))
+                  for i in range(0, len(g), BATCH)]
+    else:
+        groups = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
+    t_save = time.time()
+    for js in groups:
         b = len(js)
         nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
         z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
@@ -603,7 +608,7 @@ def generate():
             draw = {"render": "pal", "rgrid": "grid"}.get(arm, arm)
             if draw not in done:
                 n = ncols[js[0][0]] if NCOL == "real" else budget(PROMPTS[js[0][0]]) if NCOL == "prompt" else N_COLORS
-                assert NCOL not in ("real", "prompt") or b == 1, "a per-image k needs BATCH 1"
+                assert NCOL not in ("real", "prompt") or len({p for p, _ in js}) == 1, "a per-image k needs one prompt per batch"
                 sol = make_solver(fn, draw, given, n=n)
                 if SDEDIT is not None:
                     sol.real = torch.stack([torch.from_numpy(reals[p].repeat(K, 0).repeat(K, 1)).permute(2, 0, 1)
@@ -631,11 +636,18 @@ def generate():
                 lab = oklab(nat.permute(0, 2, 3, 1))
                 nat = from_oklab(torch.cat([lab[..., :1], lab[..., 1:] * CHROMA], -1)).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
-            out[arm].extend(img)
-        print(f"{min(i + BATCH, len(jobs))}/{len(jobs)} prompts x seeds", flush=True)
-    os.makedirs(OUT, exist_ok=True)
+            for j, im in zip(js, img):
+                got.setdefault(j, {})[arm] = im
+        print(f"{len(got)}/{len(jobs)} prompts x seeds", flush=True)
+        if time.time() - t_save > 600:
+            done_ = [j for j in jobs if j in got]
+            np.savez(part, **{a: stack([got[j][a] for j in done_]) for a in ARMS}, jobs=np.array(done_))
+            t_save = time.time()
+    out = {arm: [got[j][arm] for j in jobs] for arm in ARMS}
     np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs),
                         **({"resid": np.array(RESID)} if RESID else {}))
+    if os.path.exists(part):
+        os.remove(part)
     return out, jobs
 
 
