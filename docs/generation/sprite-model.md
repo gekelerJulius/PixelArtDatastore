@@ -105,6 +105,22 @@ FD-DINOv2 *and* FD on SigLIP2, because a DINOv2 target is partly scored by
 itself on the first. It should be in from the first training run, not added
 later.
 
+**Why not diffuse in DINO's own space (RAE).** Representation Autoencoders
+([arXiv 2510.11690](https://arxiv.org/abs/2510.11690)) go one step further than
+REPA. They make a frozen DINOv2 or SigLIP encoder the latent space and train only
+a decoder from it. "What things are" is then the space itself, and convergence
+beats a VAE's. That is the wrong trade for this model. The follow-ups name the
+cost as exact reconstruction, with off-manifold samples decoding to artifacts
+([2512.17909](https://arxiv.org/abs/2512.17909)), and recon fine-tuning of the
+encoder to recover it ([2609.28473](https://www.alphaxiv.org/abs/2609.28473)). A
+sprite is pixel-exact at its native grid, and DINO only sees it at 224 behind 14
+or 16 px patches, so one token covers a 16x16 sprite's whole width. The decoder
+would have to invent the grid and the palette that pixel space keeps by
+construction. REPA's pixel-space variants (PixelREPA, PixelDiT2) keep both
+halves: the encoder's knowledge as a loss, the pixels as the output. RAE is a
+kill-gate arm only if its decoder reconstructs held-out sprites pixel-exact
+after `clean`.
+
 ### Curriculum: a quality anneal, no phase 1
 
 Broad first, narrow at the end, and pixel art from the first step. An
