@@ -40,3 +40,23 @@ InstructPix2Pix two-scale guidance). That is one more forward per guided step, 1
 cost. The arm is queued as chain-v's third step at STYLE_CFG 6 against CFG 3. Yardstick:
 the tagged/untagged gap in dither share widens towards the reals', with the critics no
 worse than `pal` on the same 64.
+
+### 2026-10-22: STYLE_CFG 6 at CFG 3, round 1
+
+The critics' best arm yet (TODO 171: pixel 0.453, SigLIP 0.448 under Potts x0.8). The style
+words follow harder: edge rho +0.77, soft +0.61. Dither does not follow harder. Share on the 13
+prompts tagged dithered, median (`scratchpad/dith_split.py`):
+
+| arm | tagged | untagged |
+|---|---|---|
+| reals | 0.050 | 0.0026 |
+| CFG 2 raw x0.8 | 0.048 | 0.013 |
+| CFG 2 + Potts | 0.017 | 0.005 |
+| style6 raw x0.8 | 0.019 | 0.009 |
+| style6 + Potts | 0.009 | 0.001 |
+
+The model draws requested dither at CFG 2 (0.048 against 0.050), and style guidance at CFG 3
+draws less of it, not more. Potts then halves what is left on every arm. That last part is
+the sampler's to fix (`potts(dither=True)`, TODO 171). The tagged/untagged ratio is 2.1x
+under style6 raw against 19x in the reals. So the next lever is a higher STYLE_CFG
+with a lower CFG, which is where the CFG 2 row's dither came from.

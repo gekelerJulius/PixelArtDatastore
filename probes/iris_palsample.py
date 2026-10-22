@@ -256,8 +256,13 @@ def fit_tol(lab, eps, ks=TOL_KS):
     return c
 
 
-def potts(lab, soft, any_, iters=8):
-    """lab (h, w, 3) Oklab on a palette -> (h, w, 3), re-assigned on that palette."""
+def potts(lab, soft, any_, iters=8, dither=False):
+    """lab (h, w, 3) Oklab on a palette -> (h, w, 3), re-assigned on that palette.
+
+    A checker pixel disagrees with all four neighbours, so the smoothness term erases dither
+    by construction: on round 1's style6 bench it halved the share on prompts that ask for
+    it (median 0.019 -> 0.009, reals 0.050). dither=True holds every pixel of a 2x2 checker
+    the drawing already has (critic_why's dither motif) and relabels the rest."""
     import torch
     import torch.nn.functional as F
 
@@ -269,12 +274,17 @@ def potts(lab, soft, any_, iters=8):
     pd = torch.cdist(pal, pal)
     pen = soft * ((pd < SOFT) & (pd > 0)).float() + any_ * (pd > 0).float()
     yy, xx = torch.meshgrid(torch.arange(h, device=lab.device), torch.arange(w, device=lab.device), indexing="ij")
+    free = torch.ones(h, w, dtype=torch.bool, device=lab.device)
+    if dither and h > 1 and w > 1:
+        tl, tr, bl, br = lbl[:-1, :-1], lbl[:-1, 1:], lbl[1:, :-1], lbl[1:, 1:]
+        c = ((tl == br) & (tr == bl) & (tl != tr)).float()[None, None]
+        free = F.pad(c, (1, 1, 1, 1)).squeeze().unfold(0, 2, 1).unfold(1, 2, 1).amax((-1, -2)) == 0
     for _ in range(iters):
         for par in (0, 1):  # red-black, so no two neighbours move in the same sweep
             p = F.pad(lbl[None, None].float(), (1, 1, 1, 1), mode="replicate")[0, 0].long()
             nb = torch.stack([p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]], -1)
             new = (data + pen[:, nb].permute(1, 2, 3, 0).sum(2)).argmin(-1)
-            lbl = torch.where((yy + xx) % 2 == par, new, lbl)
+            lbl = torch.where(((yy + xx) % 2 == par) & free, new, lbl)
     return pal[lbl]
 
 

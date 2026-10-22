@@ -99,5 +99,29 @@ at chroma 1.0 / 0.9 / 0.8. The floors at n = 64 are pixel 0.429 and SigLIP 0.418
   to 0.902, so the fit does not dim highlights; the drawing does
   (`scratchpad/lrange_ends.py`, `scratchpad/fit_tail.py`).
 
-chain-w adds CFG 2.5 between the lead and CFG 3, moves its CADS arm to CFG 2, and benches
-the tau 5e-3 DDO re-run at CFG 2 and 3.
+### Style guidance under Potts (STYLE_CFG 6, CFG 3)
+
+Guiding the style paragraph on its own (`STYLE_CFG`, TODO 169) at 6 against CFG 3, same 64:
+
+| arm | pixel x1.0 | x0.9 | x0.8 | SigLIP x1.0 | x0.9 | x0.8 | named x0.8 | R@1 |
+|---|---|---|---|---|---|---|---|---|
+| style6 raw | 0.715 | 0.546 | 0.451 | 0.541 | 0.526 | 0.526 | 0.832 | |
+| **style6 + Potts** | 0.622 | 0.505 | **0.453 [0.345, 0.555]** | 0.488 | 0.457 | **0.448 [0.346, 0.555]** | **0.724 [0.631, 0.809]** | 0.953 |
+
+- **The first arm under 0.46 on both critics at once**, beside floors of 0.429 / 0.418, and
+  the lowest named-stats yet (CFG 2 + Potts: 0.783). It is the lead for bench256 (chain-x,
+  `REUSE` takes these 64; at n = 64 an interval of +-0.10 cannot pass a +-0.05 TOST).
+- **The chroma factor is back.** Pixel goes 0.622 -> 0.505 -> 0.453 from x1.0 to x0.8:
+  chroma at x0.8 is still 0.093 against 0.0735 (1.27x), so style guidance saturates
+  colour the way CFG does, and a x0.7 may be worth one more offline row.
+- **Lrange is closed** (0.744 against 0.724, AUC 0.52; CFG 2 + Potts was 0.67), so
+  the bright-end gap above was guidance too low, not something the model cannot draw.
+  Left: hf 0.109 against 0.143 (0.42), pal_gap 0.019 against 0.031 (0.49) and chroma.
+- **Style words follow harder**: edge rho +0.77 (CFG 2: +0.50), soft +0.61, colours +0.90,
+  dither +0.30 [+0.05, +0.52].
+- **But Potts erases the dither the prompt asked for.** On the 13 prompts tagged dithered,
+  the median share goes 0.019 raw -> 0.009 under Potts (reals 0.050; untagged 0.009 -> 0.001
+  against 0.0026), because a checker pixel disagrees with all four neighbours.
+  Skipping Potts on those 13 costs nothing the critics can see at this n (pixel 0.480,
+  SigLIP 0.447, named 0.722; `scratchpad/dith_mix.py`). `potts(dither=True)` holds
+  the drawing's own checkers instead (`scratchpad/score_dh.sh`).

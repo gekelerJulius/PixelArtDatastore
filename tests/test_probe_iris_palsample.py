@@ -101,6 +101,19 @@ def test_potts_merges_close_shades_and_keeps_a_checker():
     assert torch.equal(out[1:-1, 9:-1], chk[1:-1, 1:-1])
 
 
+def test_potts_dither_holds_a_close_checker_and_still_flattens_flicker():
+    """A checker between two near shades is erased by the smoothness term; dither=True keeps it,
+    and an isolated flicker pixel (no checker around it) still flattens."""
+    a, b = oklab(torch.tensor([0.2, 0.2, 0.2])), oklab(torch.tensor([0.22, 0.2, 0.2]))
+    chk = torch.where(((torch.arange(8)[:, None] + torch.arange(8)) % 2 == 1)[..., None], b, a)
+    flat = a.expand(8, 8, 3).clone()
+    flat[4, 4] = b
+    lab = torch.cat([chk, flat], 1)
+    assert not torch.equal(potts(lab, 0.006, 0.003)[:, :8], chk)
+    out = potts(lab, 0.006, 0.003, dither=True)
+    assert torch.equal(out[:, :8], chk) and (out[:, 9:] == a).all()
+
+
 def test_cads_leaves_low_t_alone_and_keeps_token_statistics():
     g = torch.Generator().manual_seed(0)
     e = 3 + 2 * torch.randn(2, 10, 8, generator=g)
