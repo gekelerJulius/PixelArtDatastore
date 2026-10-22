@@ -45,6 +45,13 @@ from probes.iris_lora import CFG, RANK, SAMPLE_STEPS, SHIFT, TARGETS
 from probes.iris_lora import OUT as LORA_OUT
 from probes.iris_roundtrip import config, load
 
+# The deployed sampler (docs/generation/past-ddo.md), so a run line names only what it changes; an explicit
+# variable still wins. Potts and chroma run here, not as score_d128's two offline passes and re-embed.
+DEPLOY = {"LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1", "ARMS": "pal", "PALFIT": "resid", "T_FIT": "0.2",
+          "T_FREEZE": "0.1", "NCOL": "prompt", "CFG": "3", "STYLE_CFG": "6", "POTTS": "0.006,0.0015", "CHROMA": "0.8"}
+if os.environ.get("PRESET") == "deploy":
+    for k, v in DEPLOY.items():
+        os.environ.setdefault(k, v)
 OUT = os.environ.get("IRIS_PALSAMPLE_OUT", "scratchpad/iris_palsample")
 N_COLORS = int(os.environ.get("N_COLORS", "16"))
 # One count for every prompt gave every fake 15-16 colours, where the bench's reals
@@ -501,6 +508,26 @@ def isolated(a):
     return float(1 - same.mean())
 
 
+def finish(im):
+    """POTTS then CHROMA on a finished uint8 image, through the offline probes' own functions and with
+    their rounding between the two, so a run with both set is byte-identical to score_d128's _pc arms."""
+    if POTTS:
+        from probes.potts_offline import run
+        im = run(im, *POTTS)
+    if CHROMA != 1:
+        from probes.chroma_scale import scale
+        im = scale(im, CHROMA)
+    return im
+
+
+def settings():
+    """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
+    keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
+            "CHROMA", "STYLE_CFG", "POTTS", "SDEDIT", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
+    return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
+            "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
+
+
 def generate():
     import iris3b.text  # noqa: F401  (registers the encoder)
     import torch
@@ -644,12 +671,8 @@ def generate():
                 nat = x.view(b, 3, nh, K, nw, K).median(5).values.median(3).values
                 flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
-            if POTTS:
-                nat = torch.stack([from_oklab(potts(oklab(n.permute(1, 2, 0)), *POTTS)).permute(2, 0, 1) for n in nat])
-            if CHROMA != 1:
-                lab = oklab(nat.permute(0, 2, 3, 1))
-                nat = from_oklab(torch.cat([lab[..., :1], lab[..., 1:] * CHROMA], -1)).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+            img = [finish(im) for im in img]
             for j, im in zip(js, img):
                 got.setdefault(j, {})[arm] = im
         print(f"{len(got)}/{len(jobs)} prompts x seeds", flush=True)
@@ -659,9 +682,14 @@ def generate():
             t_save = time.time()
     out = {arm: [got[j][arm] for j in jobs] for arm in ARMS}
     np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs),
-                        **({"resid": np.array(RESID)} if RESID else {}))
+                        cfg=json.dumps(settings()), **({"resid": np.array(RESID)} if RESID else {}))
     if os.path.exists(part):
         os.remove(part)
+    if os.environ.get("SCORE") == "1":  # probes/bench.py in its own CPU scope: the next GPU run does not wait on it
+        import subprocess
+        subprocess.run(["./gpu-job.sh", f"score-{os.path.basename(OUT.rstrip('/'))}-{time.strftime('%m%d%H%M%S')}",
+                        "taskset", "-c", "8-19", "env", "-u", "PYTHONPATH", f"PYTHONPATH={os.getcwd()}", "PAD_DEVICE=cpu",
+                        "OMP_NUM_THREADS=12", sys.executable, "probes/bench.py", OUT], check=True)
     return out, jobs
 
 

@@ -316,7 +316,7 @@ def train():
         with open(f"{DDO or BBC}/prompts.json") as fh:
             fcaps = [c for c, _, _ in json.load(fh)]
         fz = np.load(f"{DDO or BBC}/samples.npz", allow_pickle=True)
-        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz[[k for k in fz.files if k != "jobs"][0]])]  # snap or pal
+        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz[[k for k in fz.files if k not in ("jobs", "cfg", "resid")][0]])]  # snap or pal
         fakes = [f for f in fakes if f[1].shape[0] * f[1].shape[1] <= AREA]
         print(f"{len(fakes)} fakes", flush=True)
     if DDO:
