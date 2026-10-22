@@ -20,7 +20,7 @@
   side-by-side against klein's arm. The REPA target bench (none, REG only,
   DINOv2-S, DINOv3-S, DINOv2-B, NaFlex-64) and the timestep-shift sweep run
   at a fixed step count before the long run.
-* **Code ready** - no. Kill-gate: s/step and memory at the first resolution
+* **Code ready** - the kill-gate is (`probes/sprite_gate.py`, `scratchpad/chain_gate.sh`; PixelU only, PixelDiT's pixel level is not built, booked behind the 6 h LoRA run on 2026-10-23). Kill-gate: s/step and memory at the first resolution
   stage for **both shapes** at two sizes, 200 steps each under bf16 autocast,
   card read beside it, plus the loss at equal wall-clock. The long run is
   booked only if the projected run beats klein's arm on the 200-prompt bench
