@@ -60,3 +60,18 @@ draws less of it, not more. Potts then halves what is left on every arm. That la
 the sampler's to fix (`potts(dither=True)`, TODO 171). The tagged/untagged ratio is 2.1x
 under style6 raw against 19x in the reals. So the next lever is a higher STYLE_CFG
 with a lower CFG, which is where the CFG 2 row's dither came from.
+
+**Potts that holds the drawing's checkers** (`potts(dither=True)`, `DITHER=` in
+`probes/potts_offline.py`), style6 x0.8:
+
+| arm | tagged | untagged | pixel | SigLIP | named |
+|---|---|---|---|---|---|
+| Potts | 0.009 | 0.0011 | 0.453 | 0.448 | 0.724 |
+| Potts, checkers held on tagged prompts | **0.028** | **0.0011** | 0.453 | 0.448 | 0.717 |
+| Potts, checkers held everywhere | 0.028 | 0.0097 | 0.453 | 0.458 | 0.706 |
+
+Holding checkers on the tagged prompts triples their dither and leaves every critic where it was,
+and the untagged share stays at the reals' level (0.0011 against 0.0026; the tagged/untagged ratio is 25x against
+the reals' 19x). Held everywhere, the unprompted sky checker comes back (dither AUC 0.65). The
+tagged-only hold is the post-process from here on. What is left is the drawing's: 0.028 against
+0.050, which CFG 2 reached raw (chain-y's CFG 2 + STYLE_CFG 8).
