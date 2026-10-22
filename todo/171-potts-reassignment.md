@@ -92,5 +92,12 @@ at chroma 1.0 / 0.9 / 0.8. The floors at n = 64 are pixel 0.429 and SigLIP 0.418
   also cuts colours to ~21 (reals 25) and raises dither 0.0055 -> 0.0145 (reals 0.0038).
   Not adopted (`scratchpad/merge_test.py`).
 
+- **Lrange's gap is the bright end, and it is the model's, not the palette's.** At CFG 2 +
+  Potts, L at the 2nd percentile matches (0.254 against 0.251) but the 98th is 0.852 against
+  0.906, and 58% of fakes reach L 0.9 against 78% of reals (CFG 1.5: 0.813, 34%). Re-fitting
+  the reals' own palettes (PALFIT=resid, their own count, noise 0.03) moves their 98th only
+  to 0.902, so the fit does not dim highlights; the drawing does
+  (`scratchpad/lrange_ends.py`, `scratchpad/fit_tail.py`).
+
 chain-w adds CFG 2.5 between the lead and CFG 3, moves its CADS arm to CFG 2, and benches
 the tau 5e-3 DDO re-run at CFG 2 and 3.
