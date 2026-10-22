@@ -35,3 +35,10 @@ nearest in canvas size): pixel 0.430 [0.381, 0.479], SigLIP 0.475 [0.427, 0.528]
 - *TOST* against the n = 256 floor with a ±0.05 margin.
 
 The memorisation gap decides whether the 192 drawn prompts count at all.
+
+**PRDC row (2026-10-22, `probes/prdc_check.py`).** This scores against 2,048 training reals that the
+bench does not hold, with a floor band over 20 draws of 64 other reals. DDO r1 at x0.8: precision
+0.797 (floor 0.809 [0.764, 0.877]), **recall 0.770 (floor 0.842 [0.793, 0.889])**, coverage
+0.137 (0.137 [0.112, 0.164]). Recall sits under the band's 5th percentile: the fakes spread a
+little less than 64 reals do, though each fake looks like one of ours. At n = 64 that is one
+reading. Bench256 is where it becomes a number, and a later DDO round has to hold it.
