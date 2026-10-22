@@ -139,6 +139,17 @@ ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.env
 # ADT warms its critic alone first: 1,000 steps there, 500 here at ~3 s a step
 ADT_DWARM = int(os.environ.get("ADT_DWARM", "500"))
 ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
+# TODO 170(d), FAIL's critic for pathwise updates (arXiv 2602.12155; CAFM, 2604.11521, lands on the
+# same one): the flow model itself. Iris's base weights plus a LoRA of its own ("d"), RMSNorm +
+# spectral-norm linear heads on BBC_TAPS' image tokens, the caption entering through the trunk.
+# ADT's frozen DINO heads sat at 0.58-0.61 token accuracy for 2 h. BBC is a dir laid out like DDO's:
+# the deployed sampler's own samples, so the critic learns what drawn128 scores. Each is renoised to t
+# and moved one BBC_DT step by the trained v (FAIL-PD's x0'), so the critic sees a sharp image plus
+# that step's error, never a blurry x0 estimate. Least squares, betas (0, 0.95) and a 1e-3 centering
+# penalty are CAFM's; its D LR of 5e-5 diverged where 1e-5 held.
+BBC = os.environ.get("BBC")
+BBC_TAPS, BBC_DT, BBC_DLR = (8, 16, 24), float(os.environ.get("BBC_DT", "0.1")), float(os.environ.get("BBC_DLR", "2e-5"))
+BBC_DWARM = int(os.environ.get("BBC_DWARM", "200"))
 DINO_LAYERS = (3, 6, 9, 12)  # hidden_states[0] is the embedding, so these are ADT's blocks 2, 5, 8, 11
 
 
@@ -301,13 +312,16 @@ def train():
         ck = torch.load(WARM)
         model.load_state_dict({k: v.float() for k, v in ck["lora"].items()}, strict=False)
         ck = None
-    if DDO:
-        with open(f"{DDO}/prompts.json") as fh:
+    if DDO or BBC:
+        with open(f"{DDO or BBC}/prompts.json") as fh:
             fcaps = [c for c, _, _ in json.load(fh)]
-        fz = np.load(f"{DDO}/samples.npz", allow_pickle=True)
-        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz["snap"])]
+        fz = np.load(f"{DDO or BBC}/samples.npz", allow_pickle=True)
+        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz[[k for k in fz.files if k != "jobs"][0]])]  # snap or pal
+        fakes = [f for f in fakes if f[1].shape[0] * f[1].shape[1] <= AREA]
+        print(f"{len(fakes)} fakes", flush=True)
+    if DDO:
         ref = {k: v.float().cuda() for k, v in torch.load(WARM)["lora"].items()}
-        print(f"DDO: {len(fakes)} samples, alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
+        print(f"DDO: alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     ev_y = encode([c for _, _, c in ev])
     from probes.iris_palsample import from_oklab, kmeans, nearest, oklab
     sn = torch.nn.utils.parametrizations.spectral_norm
@@ -328,7 +342,43 @@ def train():
             sn(torch.nn.Conv1d(384, 128, 1)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 1, 1))) for _ in DINO_LAYERS).cuda()
-    d_opt = torch.optim.Adam(disc.parameters(), lr=D_LR, betas=(0.5, 0.999))
+    dlora = []
+    if BBC:
+        model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model, adapter_name="d")
+        lyr = [m for m in model.modules() if hasattr(m, "lora_A")]
+        for m in lyr:  # both always active, each switched by its scaling; injecting "d" froze "default"
+            m._active_adapter = ["default", "d"]
+        dlora = [p for n, p in model.named_parameters() if "lora_" in n and ".d." in n]
+        for p in lora + dlora:
+            p.requires_grad_(True)
+        for p in dlora:
+            p.data = p.data.float()
+        hid = model.y_pos_embedding.shape[-1]
+        disc = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.RMSNorm(hid), sn(torch.nn.Linear(hid, 1)))
+                                   for _ in BBC_TAPS).cuda()
+    d_opt = (torch.optim.Adam(list(disc.parameters()) + dlora, lr=BBC_DLR, betas=(0, 0.95)) if BBC
+             else torch.optim.Adam(disc.parameters(), lr=D_LR, betas=(0.5, 0.999)))
+
+    def use(g, d):
+        """Which adapters the next forward runs. Full checkpointing recomputes a forward during its
+        backward under whatever is set then, so no backward may span a switch."""
+        for m in lyr:
+            m.scaling["default"], m.scaling["d"] = g, d
+
+    if BBC:
+        use(1.0, 0.0)
+
+    def bbc(x, y, g):
+        """(1, 3, H, W) model-space [-1, 1] -> per-token logits of the critic's pass at a random t."""
+        td = 0.05 + 0.45 * torch.rand(1, generator=g, device="cuda")
+        xt = (1 - td) * x + td * torch.randn(x.shape, generator=g, device="cuda")
+        for c in pos:
+            c.clear()
+        use(0.0, 1.0)
+        with torch.autocast("cuda", torch.bfloat16):
+            f = model(xt, td * 1000, y[None].cuda(), y_mask=torch.ones(1, len(y), dtype=torch.long, device="cuda"),
+                      capture=BBC_TAPS).features
+        return torch.cat([h(f[i].float()).flatten(1) for h, i in zip(disc, BBC_TAPS)], 1)
 
     def judge(nat):
         """(1, 3, h, w) native [-1, 1] -> per-token logits. Integer NEAREST up past 224, then
@@ -410,7 +460,8 @@ def train():
         torch.save({"lora": dict(zip(names, (e.clone() for e in ema))),
                     "lora_raw": {n: p.detach() for n, p in zip(names, lora)},
                     "opt": opt.state_dict(), "state": state,
-                    "disc": disc.state_dict(), "d_opt": d_opt.state_dict()}, f"{OUT}/{name}")
+                    "disc": disc.state_dict(), "d_opt": d_opt.state_dict(),
+                    "dlora": [p.detach() for p in dlora]}, f"{OUT}/{name}")
 
     def evaluate():
         swap()
@@ -452,6 +503,8 @@ def train():
         if "disc" in ck:
             disc.load_state_dict(ck["disc"])
             d_opt.load_state_dict(ck["d_opt"])
+            for p, q in zip(dlora, ck.get("dlora", [])):
+                p.data.copy_(q)
     del ck
     if state["step"] == 0:
         state["evals"].append((0, evaluate()[1]))
@@ -467,7 +520,7 @@ def train():
         idx = order[at:at + CHUNK]
         model.cpu()
         torch.cuda.empty_cache()
-        fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO else []
+        fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO or BBC else []
         ys = encode([tr[i][2] for i in idx] + [fakes[j][0] for j in fidx])
         fys = ys[len(idx):]
         model.cuda()
@@ -513,6 +566,27 @@ def train():
                     if gen:
                         adv = -judge(fake).mean()
                         extra["g_adv"] = float(adv)
+                if BBC:
+                    gen = state.get("d_steps", 0) >= BBC_DWARM
+                    fa = fakes[fidx[n_in]][1]
+                    fx = up(fa)
+                    ft = BBC_DT + (0.9 - BBC_DT) * torch.rand(1, generator=g, device="cuda")
+                    feps = torch.randn(fx.shape, generator=g, device="cuda")
+                    with torch.set_grad_enabled(gen):
+                        fv = forward((1 - ft) * fx + ft * feps, ft, fys[n_in]).float()
+                        fs = ft - BBC_DT
+                        x0 = ((1 - ft) * fx + ft * feps - BBC_DT * fv - fs * feps) / (1 - fs)  # = fx if fv were exact
+                        ncol = int(np.clip(len(np.unique(fa.reshape(-1, 3), axis=0)), 4, 32))
+                        nat = snap(F.avg_pool2d(x0.clamp(-1, 1), K), ncol)  # the model's 4x4 cells, the fake's palette
+                        fake = nat.repeat_interleave(K, 2).repeat_interleave(K, 3)
+                    if gen:  # dD/dx under the critic's adapters, then a surrogate whose gradient is it, under G's
+                        leaf = fake.detach().requires_grad_(True)
+                        adv_v = ((bbc(leaf, fys[n_in], g) - 1) ** 2).mean()
+                        gx = torch.autograd.grad(adv_v, leaf)[0]
+                        use(1.0, 0.0)
+                        adv = (fake * gx).sum()
+                        extra["g_adv"] = float(adv_v)
+                    fake = fake.detach()
                 if (EDGE or ADV) and float(t) < T_LOW:
                     nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
                     real = F.avg_pool2d(x, K)
@@ -549,6 +623,16 @@ def train():
                         p.grad.mul_(lam).add_(m)
                     extra["lam"] = float(lam)
                 opt.step()
+                if BBC:
+                    d_opt.zero_grad(set_to_none=True)  # the surrogate's backward never reached it; be sure
+                    lr_, lf = bbc(x, y, g), bbc(fake, fys[n_in], g)
+                    d_loss = ((lr_ - 1) ** 2).mean() + ((lf + 1) ** 2).mean() + 1e-3 * (lr_.mean() ** 2 + lf.mean() ** 2)
+                    d_loss.backward()
+                    use(1.0, 0.0)
+                    d_opt.step()
+                    d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
+                    state["d_steps"] = state.get("d_steps", 0) + 1
+                    extra.update(d=float(d_loss.detach()), d_acc=d_acc, lr=float(lr_.mean()), lf=float(lf.mean()))
                 if ADT:
                     lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
                     d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
@@ -560,7 +644,9 @@ def train():
                     extra.update(d=float(d_loss.detach()), d_acc=d_acc, ts=ts)
             except torch.OutOfMemoryError:  # ADT's 3 kept rollout steps run at 11.77 of the card's 11.86 GB; one fragmented
                 opt.zero_grad(set_to_none=True)  # peak killed chain-ad at 5,268s and cost the 1,664s since its checkpoint
-                if ADT:
+                if BBC:
+                    use(1.0, 0.0)
+                if ADT or BBC:
                     d_opt.zero_grad(set_to_none=True)
                 v = loss = fake = adv = None
                 torch.cuda.empty_cache()
