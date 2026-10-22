@@ -17,3 +17,10 @@
   draw, the paired text-cosine, the TOST line.
 * **Time** - ~1 h of code; sampling 256 is ~80 min of card per arm, so it
   runs only on a candidate that already ties at n = 64.
+
+**Built 2026-10-22: `probes/bench256.py`.** No unseen image exists under the LoRA's filter: all 26,218 gated
+rows are in `data.pkl`, and only the first 64 were held out. So the other 192 are training images, drawn with
+seed 0, each with the prompt as training saw it. The risk is memorisation, so it is measured, not assumed:
+`prompt_follow.py` with `BENCH=scratchpad/matched256` prints each fake's cos to its own real on trained-on
+rows against held-out rows, with an unpaired CI. `bar.sh`, `c2st.py` (`C2ST_DATA`), `detail.py` and `size.py`
+take the same dir. It runs on the first candidate that ties at n = 64, which DDO's round 1 already does.

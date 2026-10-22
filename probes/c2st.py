@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 
-DATA = "scratchpad/iris_caption/data.pkl"
+DATA = os.environ.get("C2ST_DATA", "scratchpad/iris_caption/data.pkl")  # bench256 brings its own reals
 # a json list of image ids for the real side: the held-out images whose captions
 # prompted the fakes, so content and canvas size match and only the drawing differs
 REAL = os.environ.get("C2ST_REAL")

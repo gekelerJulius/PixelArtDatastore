@@ -27,7 +27,9 @@ import sys
 
 import numpy as np
 
-REAL_IDS = "scratchpad/matched/real_ids.json"
+BENCH = os.environ.get("BENCH")  # probes/bench256.py's dir: its real_ids.json and style.pkl
+REAL_IDS = f"{BENCH}/real_ids.json" if BENCH else "scratchpad/matched/real_ids.json"
+HELD = 64  # bench256's first 64 are the LoRA's held-out rows, the rest it trained on
 STYLE = {"dither": 0, "colours": 1, "soft": 2, "edge": 3}  # iris_caption.style's tuple
 
 
@@ -38,7 +40,7 @@ def ranks(V, T):
 
 
 def main():
-    from scipy.stats import spearmanr
+    from scipy.stats import bootstrap, spearmanr
 
     from pad import db, dupes, embed, util
     from probes import iris_caption as ic
@@ -51,7 +53,7 @@ def main():
     R = V.float().numpy()[[at[i] for i in want]]
     z = np.load(vecs)
     S = np.load(vecs.replace("vecs.npz", "samples.npz"), allow_pickle=True)
-    with open(f"{os.path.dirname(ic.DATA)}/style.pkl", "rb") as fh:
+    with open(f"{BENCH or os.path.dirname(ic.DATA)}/style.pkl", "rb") as fh:
         got = pickle.load(fh)
     rs = np.array([got[i] for i in want])
     rr = ranks(R, T)
@@ -71,6 +73,13 @@ def main():
         print(f"{arm:8s}  style rho vs real  {rho}")
         print(f"{arm:8s}  R@1 {np.mean(fr == 1):.3f}  R@5 {np.mean(fr <= 5):.3f}  mean rank {fr.mean():5.1f}  "
               f"cos {cf.mean():.4f}  fake-real {np.mean(cf - cr):+.4f} [{lo:+.4f}, {hi:+.4f}]", flush=True)
+        if len(F) > HELD:  # memorisation: does a training caption pull its own image back closer than a held-out one?
+            own = (F * R).sum(1)
+            ci = bootstrap((own[HELD:], own[:HELD]), lambda a, b, axis: a.mean(axis) - b.mean(axis),  # unpaired: 192 vs 64
+                           random_state=0).confidence_interval
+            lo, hi = ci.low, ci.high
+            print(f"{arm:8s}  cos to own real: trained-on {own[HELD:].mean():.4f}  held out {own[:HELD].mean():.4f}  "
+                  f"gap {own[HELD:].mean() - own[:HELD].mean():+.4f} [{lo:+.4f}, {hi:+.4f}]", flush=True)
 
 
 if __name__ == "__main__":
