@@ -314,6 +314,18 @@ samples:**
   running (chain-u), and TODO 162's size arm is dropped: it was aimed at
   this same large-canvas gap and trained from the pre-DDO weights.
 
+  Guidance-free, the DDO weights moved towards the reals on every axis
+  against EMA30's CFG 1. Pixel went 0.843 -> 0.756 [0.663, 0.835], SigLIP
+  0.957 -> 0.865 [0.800, 0.921], and R@1 0.64 -> 0.81, with late
+  projection on pal. CFG 3 is still far ahead, though. CFG 1 samples are
+  washed out (Lrange 0.44 against 0.60) and now *over*-detailed: fg edge
+  0.355 against 0.251, fg runs 1.75 px against 3.38, which is speckle. So
+  DDO, whose optimum is the data at CFG 1, has pushed CFG 1 past the
+  reals' detail while CFG 3 lands near it. Round 2's fakes are these
+  speckled CFG 1 samples, so it may pull detail back down. If ddo2_cfg3
+  loses edge density, the next round's fakes should be CFG 3 samples, the
+  regime that is deployed.
+
 ## If X, then Y
 
 - **CFG 1 against CFG 3.**
