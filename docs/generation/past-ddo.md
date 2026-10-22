@@ -52,14 +52,14 @@ guidance is the textbook CFG artifact: [Sadat et al. 2024 (APG)](https://arxiv.o
 and [Lin et al. 2024](https://arxiv.org/abs/2305.08891) both name it. DDO raised it further, which
 is the "more contrast and saturation" seen by eye in round 1.
 
-**The kill-gate ran on the samples already in hand.** It scales each fake's Oklab chroma, keeps L
+**The kill-gate ran on the samples already in hand** (`probes/chroma_scale.py`). It scales each fake's Oklab chroma, keeps L
 and hue, and re-runs both critics from scratch:
 
 | DDO r1 pal | pixel C2ST | SigLIP C2ST | named stats |
 |---|---|---|---|
 | chroma x1.0 | 0.674 [0.579, 0.765] | 0.533 [0.428, 0.637] | 0.821 |
 | chroma x0.9 | 0.521 [0.418, 0.620] | 0.504 [0.400, 0.607] | |
-| chroma x0.8 | 0.467 [0.368, 0.569] | 0.500 [0.396, 0.601] | 0.774 [0.691, 0.853] |
+| chroma x0.8 | 0.467 [0.368, 0.569] | 0.500 [0.396, 0.601] | 0.779 [0.698, 0.856] |
 | chroma x0.67 | 0.552 [0.453, 0.654] | | |
 | snap x0.8 | 0.484 [0.381, 0.583] | | |
 
@@ -68,7 +68,7 @@ matches the measured 1.49x excess, and x0.67 overshoots. The sampler now has `CH
 output scale) and `RESCALE` (Lin et al.'s guided-v rescale, the fix aimed at the cause). Both
 default to off.
 
-**What the named-stats critic still sees at x0.8 (0.774):**
+**What the named-stats critic still sees at x0.8 (0.779):**
 
 * *Colour count.* DDO r1 used k = 16 against the reals' median 25 (AUC 0.311). `NCOL=prompt`
   closes this, and it was not on for that bench.
