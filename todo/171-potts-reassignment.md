@@ -70,9 +70,11 @@ at chroma 1.0 / 0.9 / 0.8. The floors at n = 64 are pixel 0.429 and SigLIP 0.418
 | CFG 2 raw | 0.572 | 0.552 | 0.546 | 0.583 | 0.591 | 0.598 | |
 | **CFG 2 + Potts** | **0.531 [0.425, 0.631]** | 0.486 | 0.521 | **0.528 [0.426, 0.632]** | 0.535 | 0.547 | 0.969 |
 
-- **CFG 2 + Potts ties round 1's CFG 3 x0.8 (0.467 / 0.500) with no chroma factor.** Its
-  chroma is the reals' (0.075 against 0.074), so nothing is fitted to the bench, and
-  SigLIP is best at x1.0. It is the lead for bench256, where `REUSE` takes these 64.
+- **CFG 2 + Potts ties round 1's CFG 3 x0.8 (0.467 / 0.500) with no chroma factor.** Both
+  critics are flat across the factor (pixel 0.531 / 0.486 / 0.521, SigLIP best at x1.0), so
+  none is fitted to the bench. Its chroma is still 1.28x the reals' (0.094 against 0.074;
+  x0.8 gives 0.075), but at CFG 2 neither critic reads it. It is the lead for bench256,
+  where `REUSE` takes these 64.
 - **Potts lowers both critics by 0.04-0.06 at every weight.** At CFG 1.5 it takes soft
   0.51 to 0.099 (reals 0.096), dither 0.018 to 0.006, iso 0.144 to 0.059 and run 2.5 to
   4.1 px. Named-stats goes from 0.882 to 0.817.
@@ -81,6 +83,14 @@ at chroma 1.0 / 0.9 / 0.8. The floors at n = 64 are pixel 0.429 and SigLIP 0.418
 - **What is left at CFG 1.5 + Potts:** Lrange 0.59 against 0.72 (AUC 0.25), hf 0.107
   against 0.143 (0.41), pal_gap 0.014 against 0.031 (0.38), edge 0.23 against 0.16 (0.65),
   iso 0.059 against 0.031 (0.64).
+
+- **CFG 2 + Potts at x0.8, named-stats 0.783 [0.699, 0.861]** (the lowest yet). The open
+  statistics are hf 0.099 against 0.143 (AUC 0.38), Lrange 0.67 against 0.72 (0.38),
+  pal_gap 0.015 against 0.031 (0.40) and edge 0.22 against 0.16 (0.61).
+- **Merging close palette colours trades pal_gap for dither.** Folding each colour into its
+  nearest more-used one below 0.015 Oklab takes pal_gap to the reals' 0.0306 exactly. It
+  also cuts colours to ~21 (reals 25) and raises dither 0.0055 -> 0.0145 (reals 0.0038).
+  Not adopted (`scratchpad/merge_test.py`).
 
 chain-w adds CFG 2.5 between the lead and CFG 3, moves its CADS arm to CFG 2, and benches
 the tau 5e-3 DDO re-run at CFG 2 and 3.
