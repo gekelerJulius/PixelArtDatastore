@@ -114,6 +114,9 @@ LIE = tuple(float(v) for v in os.environ["LIE"].split(",")) if os.environ.get("L
 # guided direction and only loosens what it points at. DDO r1 x0.8's PRDC recall is 0.770, under the
 # real-vs-real band [0.793, 0.889].
 CADS = tuple(float(v) for v in os.environ["CADS"].split(",")) if os.environ.get("CADS") else None
+# The encoder pads every caption to 300 tokens and the trunk's attention takes no mask, so the padding is
+# attended to. The base trained that way; the LoRA trained on real tokens only (iris_caption.encode).
+TRIM = os.environ.get("TRIM") == "1"
 # FDG="lo,hi,sigma" (Sadat et al. 2025, arXiv 2506.19713): the guidance delta split by a Gaussian of
 # sigma native pixels, its low band scaled by lo and its high band by hi. Their ablation puts
 # saturation and lost recall on the low band's weight and precision on the high band's. Ours has
@@ -532,6 +535,17 @@ def generate():
         weak = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(AG)["lora"].items()}
     del ck
 
+    def fwd(x, tm, yy, ym):
+        if not TRIM:
+            return model(x.to(torch.bfloat16), tm, yy, y_mask=ym).x.float()
+        n = ym.sum(1)
+        out = torch.empty(x.shape, device=x.device)
+        for k in n.unique().tolist():  # one forward per caption length: null, caption, caption less style
+            r = n == k
+            assert ym[r, :k].all(), "real tokens are a prefix"
+            out[r] = model(x[r].to(torch.bfloat16), tm[r], yy[r, :k], y_mask=ym[r, :k]).x.float()
+        return out
+
     ev = crops()
     if SDEDIT is not None or NCOL == "real":  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
         from probes import iris_caption as ic
@@ -570,22 +584,22 @@ def generate():
             if x.shape[0] == b:  # guidance off (CFG 1, or t outside CFG_T): the solver sends one half
                 if AG:
                     model.load_state_dict(main, strict=False)
-                return model(x.to(torch.bfloat16), tm, yy, y_mask=mask).x.float()
+                return fwd(x, tm, yy, mask)
             if AG:  # the solver's "uncond" half is the caption again, run through the weak adapter
                 halves = []
                 for sd, sl in ((weak, slice(0, b)), (main, slice(b, None))):
                     model.load_state_dict(sd, strict=False)
-                    halves.append(model(x[sl].to(torch.bfloat16), tm[sl], yy[sl], y_mask=mask).x.float())
+                    halves.append(fwd(x[sl], tm[sl], yy[sl], mask))
                 return torch.cat(halves)
             m = torch.cat([nm.expand(b, -1), mask])
             if STYLE_CFG is not None:  # a third row, the caption less its style; the solver still mixes two
                 ps = [p for p, _ in js]
-                v = model(torch.cat([x, x[b:]]).to(torch.bfloat16), torch.cat([tm, tm[b:]]),
-                          torch.cat([yy, ys[ps].cuda()]), y_mask=torch.cat([m, yms[ps].cuda()])).x.float()
+                v = fwd(torch.cat([x, x[b:]]), torch.cat([tm, tm[b:]]),
+                        torch.cat([yy, ys[ps].cuda()]), torch.cat([m, yms[ps].cuda()]))
                 u, c, n = v.chunk(3)
                 g = u + CFG * (n - u) + STYLE_CFG * (c - n)
             else:
-                v = model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
+                v = fwd(x, tm, yy, m)
                 if not RESCALE and not FDG:
                     return v
                 u, c = v.chunk(2)
