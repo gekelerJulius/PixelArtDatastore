@@ -296,13 +296,13 @@ def potts(lab, soft, any_, iters=8, dither=False):
 
 
 def cads(e, msk, t, gen, tau1, tau2, s):
-    """e (b, L, D) caption tokens, msk (b, L): e at t <= tau1, noise at t >= tau2, each row
+    """e (b, L, ...) caption tokens, msk (b, L): e at t <= tau1, noise at t >= tau2, each row
     rescaled to the mean and std of its own valid tokens (the paper's psi = 1)."""
     import torch
     g = min(max((tau2 - t) / (tau2 - tau1), 0.0), 1.0)
     if g == 1:
         return e
-    x = e.float()
+    x = e.float().flatten(2)  # Iris's captions are (b, L, 12, 2560), one row per encoder layer
     y = g ** 0.5 * x + s * (1 - g) ** 0.5 * torch.randn(x.shape, generator=gen, device=x.device)
     w = msk[..., None].float()
     n = w.sum((1, 2), keepdim=True) * x.shape[-1]
@@ -311,7 +311,7 @@ def cads(e, msk, t, gen, tau1, tau2, s):
         mu = (a * w).sum((1, 2), keepdim=True) / n
         return mu, (((a - mu) ** 2 * w).sum((1, 2), keepdim=True) / n).sqrt()
     (mx, sx), (my, sy) = stats(x), stats(y)
-    return ((y - my) / sy * sx + mx).to(e.dtype)
+    return ((y - my) / sy * sx + mx).reshape(e.shape).to(e.dtype)
 
 
 def fdg(d, lo, hi, sigma):

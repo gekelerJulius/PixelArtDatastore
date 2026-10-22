@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import torch
 
 from probes.iris_palsample import cads, fdg, from_oklab, isolated, kmeans, match, nearest, oklab, potts
@@ -122,9 +123,10 @@ def test_fdg_is_plain_guidance_at_equal_weights_and_splits_the_bands():
     assert torch.allclose(fdg(flat, 0.5, 4.0, 2.0)[..., 8:-8, 8:-8], 0.5 * flat[..., 8:-8, 8:-8], atol=1e-4)
 
 
-def test_cads_leaves_low_t_alone_and_keeps_token_statistics():
+@pytest.mark.parametrize("tail", [(8,), (3, 4)])  # (3, 4): Iris's per-layer caption rows
+def test_cads_leaves_low_t_alone_and_keeps_token_statistics(tail):
     g = torch.Generator().manual_seed(0)
-    e = 3 + 2 * torch.randn(2, 10, 8, generator=g)
+    e = 3 + 2 * torch.randn(2, 10, *tail, generator=g)
     msk = torch.ones(2, 10)
     msk[1, 6:] = 0
     e[1, 6:] = 0  # padding, which the statistics must not read
