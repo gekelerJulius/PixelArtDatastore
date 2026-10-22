@@ -29,6 +29,7 @@ import os
 import pickle
 import time
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
@@ -281,6 +282,10 @@ def train():
         ds = tagged(ds)
     os.makedirs(OUT, exist_ok=True)
     ev, tr = ds[:N_EVAL], ds[N_EVAL:]
+    if os.environ.get("HOLD"):  # drawn128's reals are training rows; a long run must not pass it by memorising them
+        hold = set(json.loads(Path(os.environ["HOLD"]).read_text()))
+        tr = [r for r in tr if r[0] not in hold]
+        print(f"HOLD: {len(tr)} training images", flush=True)
     cfg = config()
     enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
     null = enc.to("cuda").null("")
@@ -694,6 +699,9 @@ def train():
                     state["best"] = score
                     save("best.pt")
                 save("last.pt")
+                h = int(state["train_s"] // 3600)
+                if h > int(last_ck // 3600):  # the EMA alone, hourly, so one long run benches at every length
+                    torch.save({"lora": dict(zip(names, (e.clone() for e in ema))), "state": state}, f"{OUT}/s{h}h.pt")
                 last_ck = state["train_s"]
             if state["train_s"] >= TRAIN_S:
                 break

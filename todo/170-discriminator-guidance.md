@@ -4,7 +4,7 @@
   0.799 and recall 0.725 against a floor of 0.833. DDO self-play is closed: the fake term
   saturates at tau 1e-3 and at 5e-3 alike (docs/generation/past-ddo.md). (b) ran 2 h and moved
   nothing: SigLIP 0.827, pixel 0.593, recall 0.693. Its online critic never got past 0.61 token
-  accuracy (past-ddo.md, "ADT, 2 h from W"). (d)'s kill-gate failed: linear probes on Iris's own tokens read 0.931 at best against DINO's 0.964, with rho +0.13 to SigLIP within fakes against DINO's +0.29 (past-ddo.md, "(d)'s gate"). (c)'s resample gate is next.
+  accuracy (past-ddo.md, "ADT, 2 h from W"). (d)'s kill-gate failed: linear probes on Iris's own tokens read 0.931 at best against DINO's 0.964, with rho +0.13 to SigLIP within fakes against DINO's +0.29 (past-ddo.md, "(d)'s gate"). (c)'s resample gate failed too: the best frozen head's best-of-4 pick moves SigLIP 0.820 -> 0.794, a quarter of what SigLIP's own pick buys (0.754), and six DINO/CLIP sizes agree (past-ddo.md, "(c)'s gate"). All four arms are closed; the gap sits in every seed and has to come from training.
 * **Improvement** - (b), done and flat: ADT-style tuning (arXiv 2504.11423). The 20-step Euler rollout
   starts from a noised real at t_s >= 0.3 and keeps the gradient through 3 random steps. The
   output is palette-snapped with a straight-through estimator and judged by spectral-norm heads

@@ -132,7 +132,7 @@ booked pass):
 
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
-* [170. ADT: adversarial tuning on rollouts, frozen DINOv2 critic](todo/170-discriminator-guidance.md) — running (chain-aa); DDO saturates at any tau, DINO separates W's fakes at 0.964
+* [170. ADT: adversarial tuning on rollouts, frozen DINOv2 critic](todo/170-discriminator-guidance.md) — closed: ADT flat, Iris tokens and every frozen DINO/CLIP head miss SigLIP's within-fake ranking (best-of-4 0.794 against the bound 0.754)
 * [171. Potts re-assignment: the soft share is the palette's, not the model's](todo/171-potts-reassignment.md) — k-means spends the budget on gradients (soft 0.25-0.53 against 0.096); an ICM pass on the image's own palette brings soft/iso/edge/run to the reals' offline; chain-v samples CFG 1-2 raw to apply it to, minutes of CPU per arm
 * [168. CFG 3 oversaturates, and saturation is most of what the pixel critic reads](todo/168-cfg-oversaturation.md) — chroma x0.8 takes DDO r1 to pixel 0.467 / SigLIP 0.500, both inside the floor at n = 64, R@1 0.953; certify at n = 256 with the factor fixed, and try `RESCALE` as the in-model fix; chain-v, ~2 h of card ([read](docs/generation/past-ddo.md))
 * [161. The matched bench cannot certify a pass](todo/161-bench-that-can-certify-a-pass.md) — bench256 is built (floor pixel 0.430 / SigLIP 0.475, ±0.05); adds the named-stats critic (0.77 where the CNN reads 0.47), PRDC recall and TOST; scores 168's run, CPU
