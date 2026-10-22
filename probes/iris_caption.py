@@ -139,6 +139,12 @@ ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.env
 # ADT warms its critic alone first: 1,000 steps there, 500 here at ~3 s a step
 ADT_DWARM = int(os.environ.get("ADT_DWARM", "500"))
 ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
+# TODO 170(c), DRL (arXiv 2606.19162): with ADT=1, DRL=<head.pt> swaps the online heads for a linear head fitted
+# once, offline, on the same DINO features of the deployed sampler's fakes against reals (probes/dino_head.py),
+# so its logit estimates log q/p_W. The online heads sat at 0.58-0.61 token accuracy for 2 h at batch 1; the
+# offline probe on those features reads 0.964. No critic steps, so no warm-up; the rollout and the adaptive
+# weight stay ADT's, and MSE stays the anchor DRL's KL term is.
+DRL = os.environ.get("DRL")
 # TODO 170(d), FAIL's critic for pathwise updates (arXiv 2602.12155; CAFM, 2604.11521, lands on the
 # same one): the flow model itself. Iris's base weights plus a LoRA of its own ("d"), RMSNorm +
 # spectral-norm linear heads on BBC_TAPS' image tokens, the caption entering through the trunk.
@@ -342,6 +348,8 @@ def train():
             sn(torch.nn.Conv1d(384, 128, 1)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 1, 1))) for _ in DINO_LAYERS).cuda()
+        if DRL:
+            head = {k: v.cuda() for k, v in torch.load(DRL).items()}
     dlora = []
     if BBC:
         model = inject_adapter_in_model(LoraConfig(r=RANK, lora_alpha=RANK, target_modules=TARGETS), model, adapter_name="d")
@@ -388,6 +396,8 @@ def train():
                            mode="bilinear", antialias=True)
         with torch.autocast("cuda", torch.bfloat16):
             hs = dino(pixel_values=((im + 1) / 2 - mean) / std, output_hidden_states=True).hidden_states
+            if DRL:  # log-odds real, on dino_c2st.feats' pooling
+                return -(torch.cat([hs[i][:, 1:].float().mean(1) for i in DINO_LAYERS], 1) @ head["w"] + head["b"])[:, None]
             return torch.cat([h(hs[i][:, 1:].transpose(1, 2)).flatten(1) for h, i in zip(disc, DINO_LAYERS)], 1).float()
 
     def snap(nat, n):
@@ -559,7 +569,7 @@ def train():
                     extra.update(d_real=float(d_r), d_fake=float(d_f))
                 adv = None
                 if ADT:
-                    gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= ADT_DWARM
+                    gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
                     fake, ts = rollout(x, y, g, gen)
                     ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
                     fake = snap(fake, ncol)
@@ -633,7 +643,7 @@ def train():
                     d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
                     state["d_steps"] = state.get("d_steps", 0) + 1
                     extra.update(d=float(d_loss.detach()), d_acc=d_acc, lr=float(lr_.mean()), lf=float(lf.mean()))
-                if ADT:
+                if ADT and not DRL:
                     lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
                     d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
                     d_opt.zero_grad(set_to_none=True)
