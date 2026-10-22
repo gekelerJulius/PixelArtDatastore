@@ -1,0 +1,168 @@
+# The current recipe: data, model, loss, sampler, and what is still wrong (2026-10-23)
+
+A plain map of the generator as it stands, for reading before any of the detailed
+documents. The reasoning and the measurements behind each step are in
+[detail-without-a-fight.md](detail-without-a-fight.md) and [past-ddo.md](past-ddo.md).
+
+## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
+
+### Data in
+
+| What | How much, what form |
+|---|---|
+| Images | 26,218 live, lossless rows that the owner's taste model scores >= 4, 64-192 px, on their **native grid** (`clean` restores it: one pixel is one art pixel) |
+| Captions | one Qwen3-VL caption each; its last paragraph is a **style line** ("dithered shading, ... at most 16 colours") |
+| Into the model | each image enlarged **x4 with NEAREST**, so one 16 px Iris patch is 4 x 4 art pixels; trained whole, never cropped, so the caption describes what the model sees; left-right flips only |
+| Held out | the trainer's 64 eval rows; the long run also holds out drawn128's reals (`HOLD`) |
+
+### Model
+
+* **Base:** Iris-3B, a text-to-image diffusion transformer that works directly on pixels (no VAE). Frozen.
+* **Trained:** a rank-64 LoRA on top, the caption-embedding refiner included.
+* **Task:** flow matching. Given the image mixed with noise at level t and the caption, predict the
+  direction back to the clean image. High t (mostly noise) decides composition and content; low t
+  decides edges, texture and dithering.
+
+### Loss, in three one-hour stages (`probes/iris_caption.py`)
+
+1. **Caption stage:** flow-matching MSE, t from a logit-normal around 0.5, the caption dropped to
+   empty on 10% of steps so guidance has an unconditional branch.
+2. **x0 + detail:** the same MSE, plus an edge-density term. It compares the edges of the clean image
+   the model predicts against the real one's in 8 px windows on the native grid (`DETAIL=map`,
+   `EDGE=0.5`), only below t 0.5, where a sharp prediction is attainable. It exists because MSE
+   alone predicts the *average* plausible drawing, an average of textures is flat, and seven times
+   the steps under MSE alone drew fewer edges. An EMA of the weights is kept.
+3. **DDO** (Direct Discriminative Optimization): a frozen copy of stage 2 draws 512 samples, and the
+   "discriminator" is how much better the new model reconstructs an image than the copy does. The
+   loss pushes it up on reals and down on the copy's own samples. It is still built from MSE terms
+   alone, so it cannot fight the data likelihood. One round helped; further rounds saturated.
+
+W has had about 3 h of training and has seen under one epoch of its data.
+
+### Sampler (`probes/iris_palsample.py`, `PRESET=deploy`), 25 steps
+
+1. **Guidance:** CFG 3 on the caption, and the style line guided on its own at 6, so the requested
+   dithering and colour budget are followed harder than plain CFG would follow them.
+2. **Palette:** at t = 0.2 the predicted clean image is clustered in Oklab into the number of colours
+   the prompt asks for; below t = 0.1 the palette is frozen and every step snaps to it.
+3. **Clean-up:** Potts re-assignment (each pixel's palette colour, with a cost when neighbours differ:
+   it removes near-duplicate shades and speckle), then chroma x0.8, because CFG 3 oversaturates.
+
+The grid and the palette are therefore **exact by construction**; the model only has to draw well.
+
+### How it is scored (drawn128: 128 real captions against their own images)
+
+* **SigLIP C2ST:** a linear probe on SigLIP embeddings tells fakes from reals. AUC 0.5 is indistinguishable.
+* **Pixel critic:** the same with a small CNN on the raw pixels.
+* **Named stats:** a probe on colour count, soft-gradient share, speckle, edge density, run length, high frequency.
+* **Recall / precision:** diversity and fidelity (PRDC); the reals' own recall is 0.833.
+* **R@1:** does each image retrieve its own caption out of the 128 (prompt following).
+
+| | SigLIP | pixel | named | recall | R@1 |
+|---|---|---|---|---|---|
+| W, 25 steps | 0.813 | 0.579 | 0.777 | 0.701 | 0.938 |
+| target | ~0.5 | ~0.5 | ~0.5 | 0.833 | >= the reals' 0.891 |
+
+Prompt following is at the reals' level. Grid and palette are exact. Pixel statistics are close.
+**SigLIP is the gap.**
+
+## What is still wrong, where it sits, and the likely fix
+
+### A. SigLIP still tells the fakes apart (0.81): the main problem
+
+* **What it looks like:** its surest fakes are flat, vector-illustration figures; people and portraits are worst.
+* **Where:** at **high t**, in composition and content, not in the final pixels.
+  * Sampled from a real noised to t 0.5, the detail comes back: the low-t half can draw it, the high-t half does not plan for it.
+  * It is in **every seed**: picking the best of 4 seeds by SigLIP itself only reaches 0.754
+    (past-ddo.md, "(c)'s gate"), so no sampler trick or selection closes it. The model has to change.
+  * Base Iris's prior is a clean illustration look, and the LoRA has not pulled far enough from it.
+* **Ruled out:** further DDO rounds, adversarial tuning on a DINO critic (ADT), a critic on Iris's own
+  tokens, frozen DINO/CLIP rewards, guidance intervals, autoguidance, epsilon scaling.
+* **Next, in queue order:**
+  1. LoRA scale x1.3 / x1.6 at sampling: extrapolate further from the base prior, no training.
+  2. `T_MU 0.5`: training steps moved toward the noisy levels where the gap is decided; one LoRA is
+     known to be short of capacity there (Glance, arXiv 2512.02899).
+  3. Train longer: under one epoch so far, and no run with EMA has gone long. Six hours with hourly
+     snapshots says whether it keeps paying.
+  4. If those climb and stall: more data (pref >= 3.5 is 72k rows, 2.8x), and more capacity at high t
+     (rank 256, a separate high-t LoRA, or unfrozen final blocks; TODO 164).
+
+### B. The pixel and named-stats critics still see a difference (0.58 / 0.78)
+
+What is left is mostly luminance high frequency (0.125 against the reals' 0.151) and dithering
+(0.0016 against 0.0052). Saturation and soft gradients were fixed by chroma x0.8 and Potts. The
+detail half shares A's cause, so A's fixes should move it; a post-process cannot add detail that was
+never drawn. See below for what Potts itself costs.
+
+### C. Too little variety (recall 0.70 against 0.83)
+
+CFG 3 plus style guidance at 6 pulls each sample toward the typical drawing for its caption. Lower
+guidance (CFG 2 / style 4) and CADS are measured in chain-af. The deeper fix is a stronger model that
+needs less guidance.
+
+### D. Dithering is followed weakly
+
+A third of "dithered" prompts get it. 20% of the training captions carry the tag, so this is mainly
+undertraining, and longer training is the lever; the style guidance is already the sampler's.
+
+### Already solved, and kept
+
+The exact grid (native-grid training, x4 NEAREST), the exact palette at the requested count (fit and
+snap), crisp edges (Potts), and prompt following at the reals' level. What remains is the model's
+detail and content prior, which is training, not sampling.
+
+## Does Potts flatten the drawing? (measured 2026-10-23)
+
+No, but it erases dithering. The same 128 deploy samples (W, 25 steps, chroma x0.8 on both rows),
+scored with and without it (`scratchpad/score_nopotts.sh`):
+
+| | SigLIP | pixel | named | dither | soft | edge | isolated | hf | recall |
+|---|---|---|---|---|---|---|---|---|---|
+| no Potts | 0.844 | 0.567 | 0.875 | 0.0131 | 0.41 | 0.164 | 0.107 | 0.118 | 0.707 |
+| Potts (deploy) | **0.813** | 0.579 | **0.777** | 0.0016 | ~0.10 | 0.224 | 0.064 | 0.125 | 0.701 |
+| reals | | | | 0.0052 | 0.10 | 0.194 | 0.038 | 0.151 | 0.833 |
+
+Edge density and high frequency both rise under Potts: merging near-duplicate shades turns soft
+steps into real edges. SigLIP and the named stats improve clearly, and the pixel critic and recall
+do not move. What Potts does flatten is the checker: a 2 x 2 checker pixel disagrees with all four
+neighbours, so it pays the "differ at all" cost on every pixel. The raw sample has 2.5x the reals'
+dither pattern, much of it noise, and Potts leaves 0.3x. TODO 169 had measured the fix, a Potts that
+holds the drawing's checkers on prompts that ask for dither (requested dither tripled with every
+critic unmoved), and the deploy preset never took it. On the same deploy samples it again moves no
+critic (pixel 0.580, SigLIP 0.816, named 0.773, recall 0.701) and lifts dither's rank agreement with
+the matched real from +0.47 to +0.55, but the share only goes 0.0016 -> 0.0018: at CFG 3 the model
+draws few checkers for it to hold. So the post-process is not the dither problem; the drawing is.
+TODO 169's CFG 2 drew the reals' requested dither raw. The hold is `DITHER_HOLD=1` in the sampler,
+opt-in until the queued benches that pair against today's deploy are read, and the default after.
+
+## Why not train from scratch, or a bigger LoRA?
+
+**From scratch removes the wrong prior by construction, and pays for it in content.** A model that
+has only seen pixel art cannot have a vector-illustration prior, and our canvases are small: a
+128 px sprite at its native grid is a few hundred to a thousand tokens. A sixteenth of what Iris
+processes at x4. The design exists (TODO 157, [sprite-model.md](sprite-model.md)): a 200-400M
+pixel-space transformer at native resolution, x-prediction, REPA/REG against a frozen encoder for
+semantics, trained broad on the 5.86M gated pool and annealed on the 4s and 5s. What Iris gives us
+that a scratch model must learn from our captions alone is *what things are*. Prompt following is
+at the reals' level now (R@1 0.938), and a scratch model starts at zero there. Published cheap
+text-to-image recipes are days on 8 H100s, which is weeks of a 4070. TODO 157's kill-gate is the
+"lightweight variant first" check: two shapes, s/step and memory, and the loss at equal wall-clock,
+in about 2 h of card. It is worth booking as soon as the card frees, because it prices the
+alternative instead of arguing about it.
+
+**The middle path is to wash the prior out with volume.** W has seen under one epoch of 26,218
+images, 0.5% of the gated pool, so the prior has barely been asked to move. In order:
+
+1. The 6 h long run: does SigLIP keep falling with training? If it does, the prior is being
+   overridden and nothing structural is needed yet.
+2. More data: continue on pref >= 3.5 (72k) or a broad sprite-sized slice, then anneal back on the
+   4s. This is the continued-pretraining version of TODO 157's curriculum, on a base that already
+   knows the concepts.
+3. More capacity: rank 256 warm-started from W (the extra directions start at zero output, so step 0
+   is W exactly), then unfreezing the final blocks (TODO 164). It was demoted because the model's
+   denoising of *real* inputs matches the reals' detail at low t. The gap now sits at high t, where
+   that test said nothing, so it is back on the list behind T_MU.
+
+**What decides between them:** if SigLIP plateaus around 0.8 while the eval loss is still falling,
+the LoRA is learning without moving the look, which points at capacity (3), then at scratch. If
+both plateau together, the data is exhausted, which points at (2).

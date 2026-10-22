@@ -48,7 +48,9 @@ from probes.pixcolor import from_oklab, kmeans, lloyd, nearest, oklab, potts  # 
 
 # The deployed sampler (docs/generation/past-ddo.md), so a run line names only what it changes; an explicit
 # variable still wins. Potts and chroma run here, not as score_d128's two offline passes and re-embed.
-DEPLOY = {"LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1", "ARMS": "pal", "PALFIT": "resid", "T_FIT": "0.2",
+# 25 steps is 50's equal at half the time on drawn128 (SigLIP 0.813 / pixel 0.579 against 0.827 / 0.603), and
+# TRIM is not deployed: its pixel critic read 0.693 on the same seeds (chain-af).
+DEPLOY = {"STEPS": "25", "LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1", "ARMS": "pal", "PALFIT": "resid", "T_FIT": "0.2",
           "T_FREEZE": "0.1", "NCOL": "prompt", "CFG": "3", "STYLE_CFG": "6", "POTTS": "0.006,0.0015", "CHROMA": "0.8"}
 if os.environ.get("PRESET") == "deploy":
     for k, v in DEPLOY.items():
@@ -102,6 +104,11 @@ STYLE_CFG = float(os.environ["STYLE_CFG"]) if os.environ.get("STYLE_CFG") else N
 # speckle and run length to the reals' (probes/potts_offline.py, TODO 171). Without `any`, pixels
 # escape a soft pair by jumping to a far colour, which is speckle.
 POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.get("POTTS") else None
+# DITHER_HOLD=1: Potts keeps the drawing's 2x2 checkers on prompts that ask for dither. Its smoothness term
+# erases a checker, which disagrees with all four neighbours: deploy on drawn128 draws 0.0016 dither against
+# the reals' 0.0052, and 0.0131 without Potts. Held on tagged prompts only, requested dither tripled with
+# every critic unmoved (TODO 169); held everywhere, unprompted sky checkers come back.
+DITHER_HOLD = os.environ.get("DITHER_HOLD") == "1"
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
@@ -423,12 +430,12 @@ def isolated(a):
     return float(1 - same.mean())
 
 
-def finish(im):
+def finish(im, dither=False):
     """POTTS then CHROMA on a finished uint8 image, through the offline probes' own functions and with
     their rounding between the two, so a run with both set is byte-identical to score_d128's _pc arms."""
     if POTTS:
         from probes.potts_offline import run
-        im = run(im, *POTTS)
+        im = run(im, *POTTS, dither)
     if CHROMA != 1:
         from probes.chroma_scale import scale
         im = scale(im, CHROMA)
@@ -438,7 +445,7 @@ def finish(im):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "SDEDIT", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -592,7 +599,7 @@ def generate():
                 flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
-            img = [finish(im) for im in img]
+            img = [finish(im, DITHER_HOLD and "dither" in PROMPTS[p].lower()) for im, (p, _) in zip(img, js)]
             for j, im in zip(js, img):
                 got.setdefault(j, {})[arm] = im
         print(f"{len(got)}/{len(jobs)} prompts x seeds  smi {util.smi()}", flush=True)
