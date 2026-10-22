@@ -27,3 +27,11 @@ take the same dir. It runs on the first candidate that ties at n = 64, which DDO
 Real-vs-real at n = 256 (`BENCH=scratchpad/matched256 probes/c2st_floor.py`, 256 other training reals each
 nearest in canvas size): pixel 0.430 [0.381, 0.479], SigLIP 0.475 [0.427, 0.528]. The intervals are
 +-0.05, as planned. The pass bar is a fake arm whose CI overlaps these.
+
+**2026-10-22: three rows added to the bar** (docs/generation/past-ddo.md).
+- *Named-stats critic* (`probes/critic_why.py`). It separates at 0.77-0.87 where the CNN reads
+  0.47-0.67, so it is reported beside the two named critics and never rounded into them.
+- *PRDC recall* on SigLIP vectors against a real-vs-real control, to catch self-play collapse.
+- *TOST* against the n = 256 floor with a ±0.05 margin.
+
+The memorisation gap decides whether the 192 drawn prompts count at all.

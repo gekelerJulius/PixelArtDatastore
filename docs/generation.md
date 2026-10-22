@@ -17,6 +17,7 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [Learning pixel art at the root: output space, loss, data](generation/learning-pixel-art.md) (draft, 2026-10-20)
 * [Dithering: the in-between colour, drawn with two](generation/dithering.md) (draft, 2026-10-20)
 * [Detail without a fight: where the Iris LoRA loses it, and losses that agree with MSE](generation/detail-without-a-fight.md) (draft, 2026-10-21)
+* [Past DDO: what the critics read, what the literature adds, and the next steps per outcome](generation/past-ddo.md) (2026-10-22)
 * [Requirements](generation/requirements.md)
 * [The split](generation/the-split.md)
 * [Why the split falls where it does](generation/why-split-falls-where.md)

@@ -72,6 +72,13 @@ AG = os.environ.get("AG")
 # Guidance only for t in CFG_T (Kynkäänniemi et al. 2024): at high noise it trades variety for a
 # template, which is what fakes with more background and bigger blobs than their reals look like.
 CFG_T = tuple(float(v) for v in os.environ.get("CFG_T", "0,1").split(","))
+# CFG 3 draws 1.4-1.5x its matched real's Oklab chroma in 81-88% of pairs, and that is most of
+# what the pixel critic reads: DDO round 1's fakes at chroma x0.8 bench 0.467 against 0.674
+# (probes/critic_why.py, docs/generation/detail-without-a-fight.md). RESCALE is Lin et al. 2024's
+# fix for guidance overshoot: the guided v's std pulled back to the conditional's, mixed by phi.
+# CHROMA scales the finished image's chroma in Oklab, after the palette, so the count stays.
+RESCALE = float(os.environ.get("RESCALE", "0"))
+CHROMA = float(os.environ.get("CHROMA", "1"))
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
@@ -455,7 +462,14 @@ def generate():
                     halves.append(model(x[sl].to(torch.bfloat16), tm[sl], yy[sl], y_mask=mask).x.float())
                 return torch.cat(halves)
             m = torch.cat([nm.expand(b, -1), mask])
-            return model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
+            v = model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
+            if RESCALE:  # rows are [null, caption]; both get the rescaled guided v, which the solver's mix returns
+                u, c = v.chunk(2)
+                g = u + CFG * (c - u)
+                dims = tuple(range(1, g.ndim))
+                g = RESCALE * g * c.std(dims, keepdim=True) / g.std(dims, keepdim=True) + (1 - RESCALE) * g
+                v = torch.cat([g, g])
+            return v
         done = {}  # arm -> (solver, x): render and rgrid decode a trajectory pal or grid already drew
         for arm in ARMS:
             given = None
@@ -490,6 +504,9 @@ def generate():
                 nat = x.view(b, 3, nh, K, nw, K).median(5).values.median(3).values
                 flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
+            if CHROMA != 1:
+                lab = oklab(nat.permute(0, 2, 3, 1))
+                nat = from_oklab(torch.cat([lab[..., :1], lab[..., 1:] * CHROMA], -1)).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
             out[arm].extend(img)
         print(f"{min(i + BATCH, len(jobs))}/{len(jobs)} prompts x seeds", flush=True)

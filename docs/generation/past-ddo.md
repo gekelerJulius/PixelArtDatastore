@@ -1,0 +1,207 @@
+# Past DDO: what the critics read, what the literature adds, and the next steps per outcome
+
+This document was written 2026-10-22, while DDO self-play round 2 was benching. It continues
+[detail without a fight](detail-without-a-fight.md), and every number in it is on the n = 64
+matched bench unless it says otherwise.
+
+## Where the goal stands
+
+| requirement | state | evidence |
+|---|---|---|
+| grid | met | late projection: every sample is on its native grid by construction |
+| palette | count off with a fixed k, met with `NCOL=prompt` | DDO r1 at k = 16: log colours -0.87 against its real (below) |
+| dithering | present, weakly prompt-led | soft rho 0.57 under `NCOL=prompt`; dither rho 0.24 [-0.01, +0.44] |
+| SigLIP critic | **within the floor** with chroma x0.8-0.9 | 0.500 [0.396, 0.601] against floor 0.418 [0.322, 0.516] |
+| pixel critic | **within the floor** with chroma x0.8-0.9 | 0.467 [0.368, 0.569] against floor 0.429 [0.330, 0.531] |
+| prompts | subject followed | R@1 0.953 against the reals' 0.938 |
+| crisp | met | no soft edge survives projection |
+
+The chroma factor was picked on these 64 prompts out of three tries (x1.0, x0.8, x0.67, then
+x0.9). That is selection on the bench, so it is not a pass until bench256's 192 unseen prompts
+repeat it at n = 256 against that bench's floor (pixel 0.430, SigLIP 0.475, +-0.05).
+
+## What the pixel critic was reading: saturation
+
+`probes/critic_why.py` follows Lopez-Paz & Oquab's advice to read a C2ST's surest calls
+([ICLR 2017](https://arxiv.org/abs/1610.06545)). It does three things. It fits a logistic C2ST on
+ten named per-image statistics, so the gap can be pinned to a number. It reads each statistic's
+AUC and its rank correlation with the CNN's score. And it draws sheets of the surest fakes and
+reals.
+
+The ten statistics are:
+
+* dither share, log colour count, soft share and edge share (`iris_caption.style`);
+* isolated pixels and mean horizontal run;
+* Oklab L range and mean chroma;
+* palette spacing: the median distance from each colour to its nearest other;
+* the share of luminance FFT energy above half Nyquist.
+
+**The named statistics are a stronger critic than the CNN.** They separate at 0.871
+[0.803, 0.927] on EMA30 `NCOL=prompt`, where the CNN reads 0.602. On DDO r1 at k = 16 they reach
+0.821 [0.745, 0.888], where the CNN reads 0.674. Of the ten, mean chroma is the one the CNN leans
+on most: Spearman with its per-image score is +0.37 and +0.52.
+
+The surest fakes on both runs are fully saturated magenta-and-violet sunsets. The surest reals
+have muted, hue-shifted palettes.
+
+Paired against its own real, each fake is more saturated in 81% of prompts (EMA30, +0.027
+[+0.017, +0.037] Oklab chroma) and in 88% (DDO r1, +0.040 [+0.029, +0.051]). That is 1.37x and
+1.49x the real's median of 0.074. The snap arm, which skips projection, is just as saturated
+(0.110), so the excess comes from the model and not from the palette fit. Oversaturation at high
+guidance is the textbook CFG artifact: [Sadat et al. 2024 (APG)](https://arxiv.org/abs/2410.02416)
+and [Lin et al. 2024](https://arxiv.org/abs/2305.08891) both name it. DDO raised it further, which
+is the "more contrast and saturation" seen by eye in round 1.
+
+**The kill-gate ran on the samples already in hand.** It scales each fake's Oklab chroma, keeps L
+and hue, and re-runs both critics from scratch:
+
+| DDO r1 pal | pixel C2ST | SigLIP C2ST | named stats |
+|---|---|---|---|
+| chroma x1.0 | 0.674 [0.579, 0.765] | 0.533 [0.428, 0.637] | 0.821 |
+| chroma x0.9 | 0.521 [0.418, 0.620] | 0.504 [0.400, 0.607] | |
+| chroma x0.8 | 0.467 [0.368, 0.569] | 0.500 [0.396, 0.601] | 0.774 [0.691, 0.853] |
+| chroma x0.67 | 0.552 [0.453, 0.654] | | |
+| snap x0.8 | 0.484 [0.381, 0.583] | | |
+
+Prompt following is unchanged at x0.8: R@1 0.953, cos fake-real +0.019. The minimum near x0.8
+matches the measured 1.49x excess, and x0.67 overshoots. The sampler now has `CHROMA` (an
+output scale) and `RESCALE` (Lin et al.'s guided-v rescale, the fix aimed at the cause). Both
+default to off.
+
+**What the named-stats critic still sees at x0.8 (0.774):**
+
+* *Colour count.* DDO r1 used k = 16 against the reals' median 25 (AUC 0.311). `NCOL=prompt`
+  closes this, and it was not on for that bench.
+* *Luminance high-frequency energy.* The fakes have 0.094 against 0.143 (AUC 0.370; paired
+  -0.042 [-0.069, -0.011]). This is the diffusion high-frequency deficit that
+  [Ricker et al. 2022](https://arxiv.org/abs/2210.14571) and
+  [Corvi et al. 2023](https://arxiv.org/abs/2211.00680) measure in photos: an MSE objective
+  under-weights high frequencies.
+* *Soft share.* The fakes have 0.25 against 0.10. These are small colour steps, the ramps of
+  near-identical colours. Under EMA30 `NCOL=prompt` it was 0.53, so DDO already halved it.
+
+This is a third critic, stronger than the two the goal names. It belongs with TODO 165's final
+exam: held out, never trained against.
+
+## What the literature changes
+
+**DDO itself** ([Zheng et al. 2025](https://arxiv.org/abs/2503.01103), appendix):
+
+* *Sample size.* The paper draws 50k reference samples per round; we draw 512. Round 2's d_fake
+  sat at -11 to -16 for most of the hour, while d_real stayed near -0.3 to -3. A
+  likelihood-ratio discriminator that pushes 512 fixed fakes that far may be memorising them
+  rather than learning "fake". *Check (minutes):* compute d on fakes held out of training. If
+  they score near 0 while the trained fakes sit at -10, the fix is more fakes per round, which
+  costs card time linearly.
+* *Precision.* The paper disables mixed precision for diffusion DDO ("numerical precision is
+  critical for the DDO loss"). Ours runs bf16 at tau = 1e-3, so a forward error of 1e-3 in the
+  MSE difference is a full logit. *Check (minutes):* the same batch's Delta in bf16 and in fp32
+  on round 2's weights. If the noise is a sizeable fraction of tau, the reference forward and
+  the loss go to fp32.
+* *Schedule and selection.* The paper runs 12-28 self-play rounds on diffusion, raises the
+  noise-level spread and lowers the LR in later rounds, and keeps the best checkpoint by FID each
+  round. Ours: keep the round with the best bench, and lower the LR once a round's gain falls
+  inside the CI.
+* *Knobs.* Varying alpha at fixed beta behaves like varying beta, so one grid axis is enough.
+  On VAR, larger alpha improved guidance-free FID and could hurt CFG. That is our round 1, where
+  CFG 1 went past the reals' detail while CFG 3 landed on it.
+
+**Self-consuming loops** ([Alemohammad et al. 2023](https://arxiv.org/abs/2307.01850);
+[Shumailov et al., Nature 2024](https://www.nature.com/articles/s41586-024-07566-y)): training on
+your own samples collapses diversity unless fresh real data enters every generation. DDO's
+real-side term is that fresh data. Its fakes are still our own samples, though, and the bench has
+no diversity number. *Add:* precision / recall / density / coverage
+([Kynkäänniemi et al. 2019](https://arxiv.org/abs/1904.06991);
+[Naeem et al. 2020](https://arxiv.org/abs/2002.09797); `prdc` on PyPI) on SigLIP vectors at
+n = 256, with a real-vs-real control, read every round. A recall drop is the collapse signal, and
+it shows before the critics move.
+
+**Memorisation** ([Somepalli et al. 2023](https://arxiv.org/abs/2305.20086);
+[Carlini et al. 2023](https://arxiv.org/abs/2301.13188)): text-conditioned models replicate far
+more than unconditional ones, and duplicated captions drive it. bench256 draws 192 of its prompts
+from training captions, so a memorising model would pass by copying. `prompt_follow.py` already
+prints the trained-on against held-out own-real cosine gap. A gap whose CI excludes 0 means the
+192 cannot certify, and the n = 64 held-out rows carry the verdict.
+
+**Discriminator guidance** ([Kim et al., ICML 2023](https://arxiv.org/abs/2211.17091)): a
+discriminator trained on noisy real and generated samples, after the score model is frozen,
+corrects the score toward the data. It reached FID 1.83 and recall 0.64 on ImageNet 256 against
+validation's 1.68 and 0.66. It is the inference-time version of what DDO trains in, and it
+needs no generator gradient. The guiding discriminator must not be the scoring critic, or the
+bench measures its own training signal: different architecture, different features, held-out
+critics untouched.
+
+**Adversarial post-training.** [APT](https://arxiv.org/abs/2501.08316) and
+[ADT](https://arxiv.org/abs/2504.11423) tune a pretrained DiT against real data. ADT keeps the
+diffusion loss "to prevent discriminator hacking" and uses a frozen-backbone discriminator
+(DINOv2 with light heads, the [ADD](https://arxiv.org/abs/2311.17042) design). This is TODO 166
+without the distillation: multi-step, diffusion loss kept. It is the next rung if DDO stalls.
+
+**RL with a realism reward** ([DiffusionNFT](https://arxiv.org/abs/2509.16117), forward-process
+and CFG-free, reported 25x Flow-GRPO's efficiency): proxy rewards are over-optimised. Gold
+reward rises, then falls ([Gao et al. 2023](https://arxiv.org/abs/2210.10760)), and in diffusion
+RL quality and diversity fall while the proxy climbs
+([GARDO](https://arxiv.org/abs/2512.24138)). If a discriminator is ever a reward, it must be
+re-fitted each round and scored by critics it never saw. It sits below DDO and discriminator
+guidance.
+
+**High-frequency loss weighting.** A positively weighted squared error in any orthonormal basis,
+Fourier included, has the same minimiser as plain MSE: the conditional mean. So frequency-weighted
+flow losses ([FourierFlow](https://arxiv.org/abs/2506.00862); the 2026 spectral-loss preprints)
+reallocate capacity without fighting MSE, as `T_MU` does across t. They are a candidate for the
+high-frequency luminance deficit. That deficit is a texture statistic, though, and DDO already
+moved it (0.079 to 0.094), so rounds are the cheaper test first.
+
+**Dithering.** Pixel-art practice favours the checkerboard and small ordered patterns over error
+diffusion. Every editor ships a checker brush, and Bayer matrices are the larger-gradient form
+([Pixel Parmesan](https://pixelparmesan.com/dithering-for-pixel-artists);
+[pixnote](https://pixnote.net/en/learn/dithering)). Artists also warn against dither as texture
+noise. Round 1 drew ordered checker in skies unprompted. Generative halftoning exists
+([CDH, NeurIPS 2022](https://proceedings.neurips.cc/paper_files/paper/2022/file/2492288f6878e6f99124b362604e58f5-Paper-Conference.pdf)),
+but it is for binary print and does not carry over. The cheap lever is the projection's existing
+`dith` arm (ordered between the two nearest palette colours), turned on only when the prompt
+asks.
+
+**Pixel-art generation papers** ([PixDiff-PIG 2025](https://www.researchgate.net/publication/398825200_PixDiff-PIG_Palette-Informed_Diffusion_for_Pixel_Art_Generation);
+[SD-πXL](https://arxiv.org/abs/2410.06236)) use k-means palettes in Oklab, as we do. None
+reports a realism C2ST or handles dithering, so there is no published bar to beat.
+
+## Queued steps, each with its outcomes and the next step for each
+
+1. **DDO round 2** (chain-u, benching: `ddo2_cfg3` then `ddo2_cfg1`). Every arm is scored raw
+   *and* at chroma x0.8, since raw saturation now dominates the pixel critic.
+   - *Both critics at or below round 1 at x0.8, with large-canvas edge held.* W = round 2 goes
+     to chain-v.
+   - *Round 2 is worse at x0.8, or loses edge.* W = round 1 goes to chain-v, and round 3, if
+     run, takes CFG 3 fakes.
+   - *Raw chroma climbed again.* DDO is learning guidance overshoot. Round 3 runs only together
+     with `RESCALE`.
+2. **chain-v**: bench256 of W at `NCOL=prompt`, CFG 3, about 1 h 40 m; then `RESCALE=0.7` on
+   the 64 bench, about 25 min.
+   - *Both critics' n = 256 CIs at x0.8 sit inside the floor ± 0.05 (a TOST against the floor
+     with that margin), memorisation gap CI covers 0, and R@1 holds.* This is the claimed pass.
+     Run 161's full bar (dither on request, PRDC) and 165's exam, write it up, and set the
+     sampler default to `CHROMA` or `RESCALE`, whichever ties.
+   - *x0.8 passes on the held-out 64 but not on the drawn 192.* The factor was fitted to the
+     bench. Re-pick it on the drawn half only and certify on the held-out half, or switch to
+     `RESCALE`, which has no per-bench factor.
+   - *`RESCALE=0.7` reaches x0.8's chroma and critics.* It becomes the default, being the cause
+     fixed rather than the symptom. If it desaturates but loses detail, keep `CHROMA` and try
+     APG ([Sadat et al. 2024](https://arxiv.org/abs/2410.02416)).
+   - *The pixel critic still separates with chroma matched.* Re-run `critic_why.py` on the new
+     fakes. The next statistics in line are luminance high frequency and soft share.
+3. **DDO hygiene, about 15 min of card, before any round 3:** d on held-out fakes, then bf16
+   against fp32 Delta.
+   - *Held-out fakes near 0.* The rounds learn the sample set, so draw 1024-2048 fakes.
+   - *bf16 noise of 0.3 tau or more.* Run the reference and the loss in fp32.
+   - *Neither.* Keep the setup, and lower the LR from round 3.
+4. **Named-stats critic as a standing bar row** (CPU, done in `critic_why.py`). A pass on both
+   named critics with this one above 0.6 is reported as such and not rounded up. Its two open
+   statistics are what further DDO rounds are judged on.
+5. **Dither on request** (`dith` arm when the prompt carries the tag; about 25 min of card).
+   - *Dither rho rises and the pixel critic holds.* It joins the default.
+   - *The critic rises.* Ordered dither reads mechanical, so restrict it to wide flat ramps, or
+     drop it and let DDO rounds carry dither.
+6. **If DDO stalls on high-frequency luminance:** discriminator guidance (Kim 2023) with a
+   time-conditioned pixel CNN trained on the fakes, then ADT-style adversarial tuning with the
+   flow loss kept. TODO 163 (the refiner) stays the fallback for texture.

@@ -326,6 +326,12 @@ samples:**
   loses edge density, the next round's fakes should be CFG 3 samples, the
   regime that is deployed.
 
+  **What the pixel critic reads is saturation** ([past DDO](past-ddo.md)).
+  CFG 3 fakes carry 1.4-1.5x their real's Oklab chroma, and scaling DDO r1's
+  chroma by 0.8 takes pixel C2ST 0.674 -> 0.467 and SigLIP 0.533 -> 0.500,
+  both inside the floor at n = 64. The plan and its outcome tree continue
+  there.
+
 ## If X, then Y
 
 - **CFG 1 against CFG 3.**

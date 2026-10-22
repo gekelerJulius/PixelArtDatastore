@@ -30,3 +30,11 @@ from over-detailed 0.277 to 0.253 (real 0.240). Pixel 0.674 [0.579, 0.765] and S
 [0.428, 0.637] are both inside the n = 64 CIs of EMA30's 0.610 / 0.572. Prompt R@1 holds at
 0.953. Self-play round 2 (`scratchpad/chain_ddo2.sh`, chain-u) is running; the numbers are in
 docs/generation/detail-without-a-fight.md.
+
+**2026-10-22, from the paper's appendix (docs/generation/past-ddo.md).** Two checks of about 15 min
+each come before any round 3. First, the paper draws 50k fakes per round and we draw 512. Round 2's
+d_fake sat at -11 to -16, so compute d on fakes held out of training: near 0 means the rounds learn
+the sample set, and the fix is 1024-2048 fakes. Second, the paper disables mixed precision for
+DDO, and we run bf16 at tau 1e-3. Compare the same batch's Delta in bf16 and fp32. If the noise is
+0.3 tau or more, the reference forward and the loss move to fp32. Every round from now on is scored
+raw and at chroma x0.8 (TODO 168), with PRDC recall as the collapse watch.

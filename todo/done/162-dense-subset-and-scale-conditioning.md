@@ -18,3 +18,7 @@
 so its samples cannot match the full bench by construction. chain-r's ladder
 also says the mean is not the limit (the x0 reaches the real as t -> 0). The
 SIZE arm stays: it adds information without moving the optimum.
+
+**Closed 2026-10-22.** The SIZE arm targeted the large-canvas detail gap, and DDO round 1 closed
+three quarters of it from the same weights (fg edge 0.182 -> 0.245 against 0.264). The arm would
+retrain from pre-DDO weights.

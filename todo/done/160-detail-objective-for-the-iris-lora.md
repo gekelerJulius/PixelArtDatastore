@@ -102,3 +102,6 @@ and rerun ahead of DDO.
 - *Prompt following* (`probes/prompt_follow.py`). Subjects are followed as well as by the reals (R@1 0.95). Detail words follow at rho 0.6. Shading words do not, with the CI spanning 0. Dither arrives at a third of the asked amount.
 
 What is left is the objective. Next is TODO 167, DDO, in chain-t.
+
+**Done 2026-10-22.** No x0 loss carried the detail. DDO did (TODO 167), and with chroma matched
+(TODO 168) both critics sit inside their floors at n = 64. Certification moves to 161 and 168.
