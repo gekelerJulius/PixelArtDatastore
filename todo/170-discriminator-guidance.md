@@ -2,8 +2,10 @@
 
 * **Status quo** - on drawn128, W (DDO round 1) reads SigLIP 0.827, pixel 0.603, named-stats
   0.799 and recall 0.725 against a floor of 0.833. DDO self-play is closed: the fake term
-  saturates at tau 1e-3 and at 5e-3 alike (docs/generation/past-ddo.md).
-* **Improvement** - (b) first: ADT-style tuning (arXiv 2504.11423). The 20-step Euler rollout
+  saturates at tau 1e-3 and at 5e-3 alike (docs/generation/past-ddo.md). (b) ran 2 h and moved
+  nothing: SigLIP 0.827, pixel 0.593, recall 0.693. Its online critic never got past 0.61 token
+  accuracy (past-ddo.md, "ADT, 2 h from W"). (c)'s resample gate is next, then (d).
+* **Improvement** - (b), done and flat: ADT-style tuning (arXiv 2504.11423). The 20-step Euler rollout
   starts from a noised real at t_s >= 0.3 and keeps the gradient through 3 random steps. The
   output is palette-snapped with a straight-through estimator and judged by spectral-norm heads
   on frozen DINOv2-S layers 3/6/9/12 under a hinge loss. The adversarial gradient is rescaled to
@@ -20,6 +22,11 @@
   resample N seeds per drawn128 prompt by exp(logit), with the head fitted on reals outside
   the bench, and see whether SigLIP and pixel C2ST move. If they do not, the reward is not
   aimed at the gap.
+  (d), if (c)'s gate moves SigLIP but a fixed head is too weak to train against, or if it does
+  not: the critic FAIL (arXiv 2602.12155) found strongest for pathwise updates, heads (LayerNorm +
+  spectral-norm linear) on the flow model's own intermediate tokens, text-conditioned, its own
+  LoRA on the frozen Iris base, fed FAIL-PD's one-step x0 from a renoised rollout rather than
+  ADT's 3 kept steps (which sat at 11.77 of 11.86 GB).
 * **Code ready** - yes: `ADT=1` in `probes/iris_caption.py`, run by `scratchpad/chain_adt.sh`
   (chain-aa, 2026-10-22).
 * **Time** - 2 h of card plus 25 min of sampling; the drawn128 score is ~15 min of CPU.
