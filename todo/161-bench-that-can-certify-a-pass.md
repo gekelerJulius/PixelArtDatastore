@@ -42,3 +42,7 @@ bench does not hold, with a floor band over 20 draws of 64 other reals. DDO r1 a
 0.137 (0.137 [0.112, 0.164]). Recall sits under the band's 5th percentile: the fakes spread a
 little less than 64 reals do, though each fake looks like one of ours. At n = 64 that is one
 reading. Bench256 is where it becomes a number, and a later DDO round has to hold it.
+
+**2026-10-22: bench256 failed the claimed pass** (docs/generation/past-ddo.md § bench256). SigLIP 0.850
+and pixel 0.614 at n = 256, against 0.448 / 0.453 on the held 64 every arm was chosen on. The 64 bench is
+retired as a decision tool. Screen arms on 128 drawn prompts, and score the held 64 once per candidate.
