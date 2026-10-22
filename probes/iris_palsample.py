@@ -102,6 +102,11 @@ SEEDS = int(os.environ.get("SEEDS", "3"))
 # prefix (probes/bench256.py) and each job's noise is seeded by (prompt, seed) alone, so a 64 arm run with
 # identical settings is a quarter of the certification run already drawn; nothing checks the settings match.
 REUSE = os.environ.get("REUSE")
+# LIE="lo,hi,d": for lo < t < hi the network is told t (1 - d), so it reads less of x_t as noise and
+# commits more of it to the drawing (the "lying sigma" detail trick; Epsilon Scaling's exposure-bias
+# fix, Ning et al. 2024, is the same correction made on the output). Luminance hf is 0.099 at CFG 2 +
+# Potts against the reals' 0.143, decided above t 0.5: SDEdit from a real at t0 <= 0.7 recovers it.
+LIE = tuple(float(v) for v in os.environ["LIE"].split(",")) if os.environ.get("LIE") else None
 # CADS="tau1,tau2,s" (Sadat et al. 2024, arXiv 2310.17347): the caption's embedding noised above tau1 and
 # pure noise at tau2, rescaled to its own token statistics. Guidance stays on throughout: every interval
 # that dropped it above t 0.84 washed the samples out (detail-without-a-fight.md), while CADS keeps a
@@ -530,6 +535,8 @@ def generate():
             if CADS:  # the caption rows only; the null row is the guidance's anchor
                 gen = torch.Generator("cuda").manual_seed(1000 * js[0][1] + js[0][0] + 100000 * int(tm[0]))
                 yy = torch.cat([yy[:-b], cads(yy[-b:], mask, float(tm[0]) / 1000, gen, *CADS)])
+            if LIE and LIE[0] < float(tm[0]) / 1000 < LIE[1]:
+                tm = tm * (1 - LIE[2])
             if x.shape[0] == b:  # guidance off (CFG 1, or t outside CFG_T): the solver sends one half
                 if AG:
                     model.load_state_dict(main, strict=False)
