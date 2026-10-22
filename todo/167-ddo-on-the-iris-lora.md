@@ -22,3 +22,11 @@
 * **Time** - kill-gate ~2 h of card: 512 samples (~50 min), 1 h at
   α = 4, β = 0.05, one bench. Then an α/β grid and self-play rounds
   (fresh samples each round, each well under the LoRA's training time).
+
+**Read 2026-10-22: round 1 passes on structure.** One hour at alpha 4, tau 1e-3,
+stable (held-out flow loss at or below step 0's for t 0.1-0.5). Large-canvas fg edge went from 0.182
+to 0.245 (real 0.264), background share from 0.37 to 0.30 (real 0.28), and small canvases went
+from over-detailed 0.277 to 0.253 (real 0.240). Pixel 0.674 [0.579, 0.765] and SigLIP 0.533
+[0.428, 0.637] are both inside the n = 64 CIs of EMA30's 0.610 / 0.572. Prompt R@1 holds at
+0.953. Self-play round 2 (`scratchpad/chain_ddo2.sh`, chain-u) is running; the numbers are in
+docs/generation/detail-without-a-fight.md.

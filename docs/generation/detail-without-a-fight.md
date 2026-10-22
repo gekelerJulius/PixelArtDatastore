@@ -263,6 +263,34 @@ samples:**
   first `map` weights it was truly ignored (0.012 against 0.014), so the
   tag is being learned with training. The `dith` projection adds little
   on top (0.030-0.033) and costs SigLIP (0.754-0.829).
+- **DDO round 1 draws the detail (TODO 167).** It ran one hour at alpha 4,
+  tau 1e-3, against 512 CFG 1 samples of EMA30, from that same EMA30. It
+  did not diverge. Held-out flow loss at 3,600 s was 0.0356 / 0.0106 /
+  0.0123 / 0.0335 at t 0.1 / 0.3 / 0.5 / 0.8, against step 0's 0.0359 /
+  0.0106 / 0.0123 / 0.0332. d_real dipped to about -0.9 in the first 500
+  steps and came back to about 0 (it reached +0.25), while d_fake went to
+  -8 to -11. The bench used CFG 3 without late projection, the same
+  sampler as EMA30's row:
+
+  | | pixel C2ST | SigLIP | fg edge, large canvas (real 0.264) | fg edge, small (real 0.240) | bg share (real 0.28) |
+  |---|---|---|---|---|---|
+  | EMA30 pal | 0.610 | 0.572 | 0.182 | 0.277 | 0.37 |
+  | DDO r1 pal | 0.674 [0.579, 0.765] | 0.533 [0.428, 0.637] | 0.245 | 0.253 | 0.30 |
+  | DDO r1 snap | 0.684 | 0.566 | | | |
+
+  Both critics stay inside their CIs. Every structural statistic moved
+  towards the reals at once. Large-canvas detail closed three quarters of
+  its gap (0.182 -> 0.245). Small canvases lost the over-detail that EMA30
+  had (0.277 -> 0.253). The empty-background excess is gone (0.37 -> 0.30).
+  Paired fake-real edge at p50 is -0.019, against SDEdit-from-noise's
+  -0.038. By eye the samples have more contrast and saturation and harder
+  shading, and skies carry ordered checker dither where EMA30 painted flat
+  fills. Prompt following held: R@1 0.953, cos fake-real +0.020, and edge
+  rho 0.60. Large-canvas fg runs are shorter (2.92 px against 3.48), which
+  is the one stat to watch for speckle in later rounds. This is the "pass"
+  branch on structure, with the critics undecided. Self-play round 2 is
+  running (chain-u), and TODO 162's size arm is dropped: it was aimed at
+  this same large-canvas gap and trained from the pre-DDO weights.
 
 ## If X, then Y
 
