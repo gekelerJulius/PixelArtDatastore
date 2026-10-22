@@ -1,6 +1,9 @@
 """64 training reals (not the bench's), raw and re-quantized the way the sampler projects:
 16 colours (PALFIT=resid, Oklab k-means, nearest) and their own style line's budget. Against
-the bench's reals, raw is the real-vs-real floor and q16 is what the fixed count alone costs."""
+the bench's reals, raw is the real-vs-real floor and q16 is what the fixed count alone costs.
+
+  MINCOL=32 OUT=scratchpad/quantreal32 python probes/quantreal.py   # the many-colour half, where 16 is a cut
+"""
 import os
 import random
 
