@@ -115,7 +115,8 @@ Guiding the style paragraph on its own (`STYLE_CFG`, TODO 169) at 6 against CFG 
   chroma at x0.8 is still 0.093 against 0.0735 (1.27x), so style guidance saturates
   colour the way CFG does, and a x0.7 may be worth one more offline row.
 - **Lrange is closed** (0.744 against 0.724, AUC 0.52; CFG 2 + Potts was 0.67), so
-  the bright-end gap above was guidance too low, not something the model cannot draw.
+  the bright-end gap above was guidance too low, not something the model cannot draw. It is
+  CFG 3's, not the style weight's: plain CFG 3 draws 0.752.
   Left: hf 0.109 against 0.143 (0.42), pal_gap 0.019 against 0.031 (0.49) and chroma.
 - **Its spread is the reals'**: PRDC (SigLIP, k 5, 2048 training reals) precision 0.828,
   recall 0.806, density 0.850, coverage 0.124, each inside the real-vs-real 5-95% band
@@ -129,6 +130,12 @@ Guiding the style paragraph on its own (`STYLE_CFG`, TODO 169) at 6 against CFG 
   Skipping Potts on those 13 costs nothing the critics can see at this n (pixel 0.480,
   SigLIP 0.447, named 0.722; `scratchpad/dith_mix.py`). `potts(dither=True)` holds
   the drawing's own checkers instead (`scratchpad/score_dh.sh`).
+- **Against plain CFG 3 + Potts x0.8 on the same 64 the critics tie**: pixel 0.425
+  [0.327, 0.522], SigLIP 0.468, named 0.706, R@1 0.969. What STYLE_CFG 6 buys is the style words
+  (edge rho +0.77 against +0.64), PRDC recall back inside the band (0.806 against 0.772, under its
+  0.793 5th percentile) and hf 0.109 against 0.099, for 1.5x the forwards. That is
+  a prompt-following gain, not a critic gain, so bench256 certifies style6 and plain CFG 3 is
+  the cheaper fallback, with the same chroma factor.
 - **Queue (chain-y, after bench256):** FDG (band-split guidance, arXiv 2506.19713; its
   ablation puts saturation on the low band's weight and fidelity on the high band's) at
   0.6/1.3 and 0.5/1.5 on sigma 1-2 native px, for the x0.8 chroma and the hf gap at once;
