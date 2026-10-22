@@ -79,6 +79,12 @@ CFG_T = tuple(float(v) for v in os.environ.get("CFG_T", "0,1").split(","))
 # CHROMA scales the finished image's chroma in Oklab, after the palette, so the count stays.
 RESCALE = float(os.environ.get("RESCALE", "0"))
 CHROMA = float(os.environ.get("CHROMA", "1"))
+# The style paragraph (the caption's last: "Dithered shading, ... at most 8 colours") gets its own
+# guidance weight, as composable diffusion does per concept (Liu et al. 2022, arXiv 2206.01714) and
+# InstructPix2Pix per condition (Brooks et al. 2023): null -> caption without it at CFG, then -> the
+# whole caption at STYLE_CFG, so STYLE_CFG = CFG is plain CFG. Dither followed its prompt at rho
+# +0.24, and the `dith` projection on tagged prompts drew less of it than `pal` (TODO 169).
+STYLE_CFG = float(os.environ["STYLE_CFG"]) if os.environ.get("STYLE_CFG") else None
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
@@ -413,11 +419,14 @@ def generate():
     # 8 at a time: the matched bench's 64 long captions in one call OOM'd the encoder
     # and held on the CPU in bf16 - 64 x L x 12 x 2560 in fp32 is GBs beside the encoder,
     # so only a batch's rows go to the card
+    texts = PROMPTS + ([p.rsplit("\n\n", 1)[0] for p in PROMPTS] if STYLE_CFG is not None else [])
     es = [(e.embeddings.to("cpu", torch.bfloat16), e.mask.cpu())
-          for e in (enc.encode(PROMPTS[i:i + 8]) for i in range(0, len(PROMPTS), 8))]
+          for e in (enc.encode(texts[i:i + 8]) for i in range(0, len(texts), 8))]
     L = max(m.shape[1] for _, m in es)
     y = torch.cat([F.pad(e, (0, 0) * (e.dim() - 2) + (0, L - m.shape[1])) for e, m in es])
     ym = torch.cat([F.pad(m, (0, L - m.shape[1])) for _, m in es])
+    if STYLE_CFG is not None:  # second half: the same captions less their style paragraph
+        (y, ys), (ym, yms) = y.chunk(2), ym.chunk(2)
     nl = enc.null("")
     ny, nm = nl.embeddings.cuda().to(torch.bfloat16), nl.mask.cuda()
     del enc, es, nl
@@ -450,7 +459,7 @@ def generate():
         cond = y[[p for p, _ in js]].cuda()
         mask = ym[[p for p, _ in js]].cuda()
 
-        def fn(x, tm, yy, mask=mask, b=b):
+        def fn(x, tm, yy, mask=mask, b=b, js=js):
             if x.shape[0] == b:  # guidance off (CFG 1, or t outside CFG_T): the solver sends one half
                 if AG:
                     model.load_state_dict(main, strict=False)
@@ -462,14 +471,22 @@ def generate():
                     halves.append(model(x[sl].to(torch.bfloat16), tm[sl], yy[sl], y_mask=mask).x.float())
                 return torch.cat(halves)
             m = torch.cat([nm.expand(b, -1), mask])
-            v = model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
-            if RESCALE:  # rows are [null, caption]; both get the rescaled guided v, which the solver's mix returns
+            if STYLE_CFG is not None:  # a third row, the caption less its style; the solver still mixes two
+                ps = [p for p, _ in js]
+                v = model(torch.cat([x, x[b:]]).to(torch.bfloat16), torch.cat([tm, tm[b:]]),
+                          torch.cat([yy, ys[ps].cuda()]), y_mask=torch.cat([m, yms[ps].cuda()])).x.float()
+                u, c, n = v.chunk(3)
+                g = u + CFG * (n - u) + STYLE_CFG * (c - n)
+            else:
+                v = model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
+                if not RESCALE:
+                    return v
                 u, c = v.chunk(2)
                 g = u + CFG * (c - u)
+            if RESCALE:  # the guided v's std pulled back to the caption's
                 dims = tuple(range(1, g.ndim))
                 g = RESCALE * g * c.std(dims, keepdim=True) / g.std(dims, keepdim=True) + (1 - RESCALE) * g
-                v = torch.cat([g, g])
-            return v
+            return torch.cat([g, g])  # both rows, so the solver's u + cfg (c - u) returns g
         done = {}  # arm -> (solver, x): render and rgrid decode a trajectory pal or grid already drew
         for arm in ARMS:
             given = None
