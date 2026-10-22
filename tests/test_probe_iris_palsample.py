@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from probes.iris_palsample import cads, from_oklab, isolated, kmeans, match, nearest, oklab, potts
+from probes.iris_palsample import cads, fdg, from_oklab, isolated, kmeans, match, nearest, oklab, potts
 
 
 def test_oklab_round_trip():
@@ -112,6 +112,14 @@ def test_potts_dither_holds_a_close_checker_and_still_flattens_flicker():
     assert not torch.equal(potts(lab, 0.006, 0.003)[:, :8], chk)
     out = potts(lab, 0.006, 0.003, dither=True)
     assert torch.equal(out[:, :8], chk) and (out[:, 9:] == a).all()
+
+
+def test_fdg_is_plain_guidance_at_equal_weights_and_splits_the_bands():
+    g = torch.Generator().manual_seed(0)
+    d = torch.randn(1, 3, 32, 32, generator=g)
+    assert torch.allclose(fdg(d, 1.0, 1.0, 2.0), d, atol=1e-5)
+    flat = torch.ones(1, 3, 32, 32)  # all low band: hi does not touch it
+    assert torch.allclose(fdg(flat, 0.5, 4.0, 2.0)[..., 8:-8, 8:-8], 0.5 * flat[..., 8:-8, 8:-8], atol=1e-4)
 
 
 def test_cads_leaves_low_t_alone_and_keeps_token_statistics():

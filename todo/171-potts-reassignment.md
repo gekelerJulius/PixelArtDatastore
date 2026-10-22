@@ -117,6 +117,10 @@ Guiding the style paragraph on its own (`STYLE_CFG`, TODO 169) at 6 against CFG 
 - **Lrange is closed** (0.744 against 0.724, AUC 0.52; CFG 2 + Potts was 0.67), so
   the bright-end gap above was guidance too low, not something the model cannot draw.
   Left: hf 0.109 against 0.143 (0.42), pal_gap 0.019 against 0.031 (0.49) and chroma.
+- **Its spread is the reals'**: PRDC (SigLIP, k 5, 2048 training reals) precision 0.828,
+  recall 0.806, density 0.850, coverage 0.124, each inside the real-vs-real 5-95% band
+  over 20 draws (recall [0.793, 0.889], coverage [0.112, 0.164]). Raw x0.8 is the same
+  but density 0.722 (`probes/prdc_check.py`).
 - **Style words follow harder**: edge rho +0.77 (CFG 2: +0.50), soft +0.61, colours +0.90,
   dither +0.30 [+0.05, +0.52].
 - **But Potts erases the dither the prompt asked for.** On the 13 prompts tagged dithered,
@@ -125,3 +129,7 @@ Guiding the style paragraph on its own (`STYLE_CFG`, TODO 169) at 6 against CFG 
   Skipping Potts on those 13 costs nothing the critics can see at this n (pixel 0.480,
   SigLIP 0.447, named 0.722; `scratchpad/dith_mix.py`). `potts(dither=True)` holds
   the drawing's own checkers instead (`scratchpad/score_dh.sh`).
+- **Queue (chain-y, after bench256):** FDG (band-split guidance, arXiv 2506.19713; its
+  ablation puts saturation on the low band's weight and fidelity on the high band's) at
+  0.6/1.3 and 0.5/1.5 on sigma 1-2 native px, for the x0.8 chroma and the hf gap at once;
+  CFG 2 + STYLE_CFG 8 for dither; then CADS, LIE and the DDO tau 5e-3 re-run at style6.

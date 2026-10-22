@@ -113,6 +113,13 @@ LIE = tuple(float(v) for v in os.environ["LIE"].split(",")) if os.environ.get("L
 # guided direction and only loosens what it points at. DDO r1 x0.8's PRDC recall is 0.770, under the
 # real-vs-real band [0.793, 0.889].
 CADS = tuple(float(v) for v in os.environ["CADS"].split(",")) if os.environ.get("CADS") else None
+# FDG="lo,hi,sigma" (Sadat et al. 2025, arXiv 2506.19713): the guidance delta split by a Gaussian of
+# sigma native pixels, its low band scaled by lo and its high band by hi. Their ablation puts
+# saturation and lost recall on the low band's weight and precision on the high band's. Ours has
+# both halves: CFG 3 + STYLE_CFG 6 + Potts needs chroma x0.8 (1.27x the reals' without it) while
+# luminance hf is 0.109 against 0.143 (its PRDC is inside the real-vs-real band). Guiding v
+# bandwise is guiding x0 bandwise, since x0 = x_t - t v and every branch shares x_t.
+FDG = tuple(float(v) for v in os.environ["FDG"].split(",")) if os.environ.get("FDG") else None
 BATCH = 4
 PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
            "pixel art icon of a red potion bottle", "pixel art portrait of a girl with long black hair",
@@ -305,6 +312,14 @@ def cads(e, msk, t, gen, tau1, tau2, s):
         return mu, (((a - mu) ** 2 * w).sum((1, 2), keepdim=True) / n).sqrt()
     (mx, sx), (my, sy) = stats(x), stats(y)
     return ((y - my) / sy * sx + mx).to(e.dtype)
+
+
+def fdg(d, lo, hi, sigma):
+    """Guidance delta d (b, 3, H, W) on the K-upsampled grid -> lo x its low band + hi x the rest."""
+    from torchvision.transforms.functional import gaussian_blur
+    s = sigma * K
+    low = gaussian_blur(d, 2 * round(3 * s) + 1, s)
+    return lo * low + hi * (d - low)
 
 
 def nearest(x, c):
@@ -566,10 +581,12 @@ def generate():
                 g = u + CFG * (n - u) + STYLE_CFG * (c - n)
             else:
                 v = model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
-                if not RESCALE:
+                if not RESCALE and not FDG:
                     return v
                 u, c = v.chunk(2)
                 g = u + CFG * (c - u)
+            if FDG:
+                g = u + fdg(g - u, *FDG)
             if RESCALE:  # the guided v's std pulled back to the caption's
                 dims = tuple(range(1, g.ndim))
                 g = RESCALE * g * c.std(dims, keepdim=True) / g.std(dims, keepdim=True) + (1 - RESCALE) * g
