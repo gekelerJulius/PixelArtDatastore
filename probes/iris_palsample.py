@@ -98,6 +98,10 @@ POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.ge
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
 SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
 SEEDS = int(os.environ.get("SEEDS", "3"))
+# REUSE=<an earlier OUT>: its (prompt, seed) jobs are copied, not re-drawn. The 64 bench is bench256's
+# prefix (probes/bench256.py) and each job's noise is seeded by (prompt, seed) alone, so a 64 arm run with
+# identical settings is a quarter of the certification run already drawn; nothing checks the settings match.
+REUSE = os.environ.get("REUSE")
 # CADS="tau1,tau2,s" (Sadat et al. 2024, arXiv 2310.17347): the caption's embedding noised above tau1 and
 # pure noise at tau2, rescaled to its own token statistics. Guidance stays on throughout: every interval
 # that dropped it above t 0.84 washed the samples out (detail-without-a-fight.md), while CADS keeps a
@@ -505,8 +509,16 @@ def generate():
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
     out = {arm: [] for arm in ARMS}
+    old = {}
+    if REUSE:
+        z = np.load(f"{REUSE}/samples.npz", allow_pickle=True)
+        old = {tuple(map(int, j)): {arm: z[arm][k] for arm in ARMS} for k, j in enumerate(z["jobs"])}
     for i in range(0, len(jobs), BATCH):
         js = jobs[i:i + BATCH]
+        if all(j in old for j in js):
+            for arm in ARMS:
+                out[arm].extend(old[j][arm] for j in js)
+            continue
         b = len(js)
         nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
         z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
