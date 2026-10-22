@@ -24,3 +24,6 @@ seed 0, each with the prompt as training saw it. The risk is memorisation, so it
 `prompt_follow.py` with `BENCH=scratchpad/matched256` prints each fake's cos to its own real on trained-on
 rows against held-out rows, with an unpaired CI. `bar.sh`, `c2st.py` (`C2ST_DATA`), `detail.py` and `size.py`
 take the same dir. It runs on the first candidate that ties at n = 64, which DDO's round 1 already does.
+Real-vs-real at n = 256 (`BENCH=scratchpad/matched256 probes/c2st_floor.py`, 256 other training reals each
+nearest in canvas size): pixel 0.430 [0.381, 0.479], SigLIP 0.475 [0.427, 0.528]. The intervals are
++-0.05, as planned. The pass bar is a fake arm whose CI overlaps these.
