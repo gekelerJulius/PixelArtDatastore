@@ -75,3 +75,8 @@ and the untagged share stays at the reals' level (0.0011 against 0.0026; the tag
 the reals' 19x). Held everywhere, the unprompted sky checker comes back (dither AUC 0.65). The
 tagged-only hold is the post-process from here on. What is left is the drawing's: 0.028 against
 0.050, which CFG 2 reached raw (chain-y's CFG 2 + STYLE_CFG 8).
+
+At CFG 2 the same tagged-only hold draws exactly the reals' requested dither: 0.054 against 0.050,
+with untagged at 0.0048 against 0.0026. But that arm's critics are behind style6's (pixel 0.581 [0.479, 0.676],
+SigLIP 0.551, named 0.746; plain Potts was 0.521 / 0.547). So dither needs CFG 2's drawing and
+the critics need style6's guidance. CFG 2 + STYLE_CFG 8 is the arm that could have both.
