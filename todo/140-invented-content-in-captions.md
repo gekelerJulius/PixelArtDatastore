@@ -75,6 +75,11 @@
   step 4 or the rate as it is - the owner's call. 727 dealt chips are
   unanswered, and finishing them tightens the stored held-out bound (59
   cards).
+  **2026-10-22, § 14jy: Opus is not the slow teacher step 4 needs.** On 363
+  owner chips of stored qwen3-vl nouns it is +0.028 [-0.017, +0.074]
+  accuracy over the judge at a matched absent rate (38 against 33 of 65
+  absent caught), at ~100k tokens per 100 images. Stopped at 400 rows
+  (`nouns:checked`, `claude:opus-5.5`).
 * **Code ready** — partial: `probes/caption_invented.py` (the judge's
   reading, cached per (image, noun)); the chip card and its tally
   (`probes/content_chips.py`, `/label?q=content`); the four judges' answers
