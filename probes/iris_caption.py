@@ -34,7 +34,7 @@ import numpy as np
 
 from pad import db, pg, util
 from probes.iris_lora import OUT as LORA_OUT
-from probes.iris_lora import RANK, TARGETS
+from probes.iris_lora import RANK, SHIFT, TARGETS
 from probes.iris_roundtrip import config, load
 from probes.klein_vae_roundtrip import composite
 
@@ -123,6 +123,23 @@ T_MU = float(os.environ.get("T_MU", "0"))
 # scale is moot, so TAU only sets the trust region - delta = 1 when the error moves by TAU.
 DDO = os.environ.get("DDO")
 DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
+# TODO 170(b), ADT (arXiv 2504.11423). bench256's SigLIP gap is content, not pixels - photographic
+# portraits read worst and no named stat carries it (docs/generation/past-ddo.md) - and the x0 critic
+# above graded a one-step x0 a 50-step trajectory never lands on (d_acc 0.508). So the generator here
+# is the sampler's own path from a noised real at a t_s >= T_S_LO, with ADT_K of its steps keeping
+# their gradient (rollout's docstring), and the critic is light heads on a frozen DINOv2-S: a
+# semantic reader that is not SigLIP, so the bench's SigLIP C2ST stays an independent test. The fake is palette-snapped straight-through before
+# the critic sees it, or exact palette colours alone would tell the classes apart. MSE stays on as
+# the anchor (ADT's diffusion loss), and the adversarial gradient is scaled to ADT_W x MSE's on the
+# LoRA, so no raw weight is tuned against a hinge whose scale moves. The generator takes it every
+# ADT_G-th step; the critic learns every step.
+ADT = os.environ.get("ADT") == "1"
+ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
+                               int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
+# ADT warms its critic alone first: 1,000 steps there, 500 here at ~3 s a step
+ADT_DWARM = int(os.environ.get("ADT_DWARM", "500"))
+ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
+DINO_LAYERS = (3, 6, 9, 12)  # hidden_states[0] is the embedding, so these are ADT's blocks 2, 5, 8, 11
 
 
 def rows():
@@ -292,7 +309,7 @@ def train():
         ref = {k: v.float().cuda() for k, v in torch.load(WARM)["lora"].items()}
         print(f"DDO: {len(fakes)} samples, alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     ev_y = encode([c for _, _, c in ev])
-    from probes.iris_palsample import oklab
+    from probes.iris_palsample import from_oklab, kmeans, nearest, oklab
     sn = torch.nn.utils.parametrizations.spectral_norm
     # a PatchGAN on art pixels: ~22 px receptive field sees texture and its edges, not the
     # composition MSE already learns; spectral norm because batch 1 leaves nothing to normalise
@@ -301,7 +318,51 @@ def train():
         sn(torch.nn.Conv2d(64, 128, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
         sn(torch.nn.Conv2d(128, 256, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
         sn(torch.nn.Conv2d(256, 1, 3, padding=1))).cuda()
+    if ADT:
+        from transformers import Dinov2Model
+        dino = Dinov2Model.from_pretrained("facebook/dinov2-small").cuda().eval().requires_grad_(False)
+        mean = torch.tensor([0.485, 0.456, 0.406], device="cuda")[:, None, None]
+        std = torch.tensor([0.229, 0.224, 0.225], device="cuda")[:, None, None]
+        # StyleGAN-T's heads, one per tapped block; the backbone is a closure, so it is not saved
+        disc = torch.nn.ModuleList(torch.nn.Sequential(
+            sn(torch.nn.Conv1d(384, 128, 1)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 1, 1))) for _ in DINO_LAYERS).cuda()
     d_opt = torch.optim.Adam(disc.parameters(), lr=D_LR, betas=(0.5, 0.999))
+
+    def judge(nat):
+        """(1, 3, h, w) native [-1, 1] -> per-token logits. Integer NEAREST up past 224, then
+        DINO's own bilinear finish: the encoder reads best what it trained on (§ 14eo)."""
+        k = -(-224 // max(nat.shape[-2:]))
+        im = F.interpolate(F.interpolate(nat, scale_factor=k, mode="nearest"), size=(224, 224),
+                           mode="bilinear", antialias=True)
+        with torch.autocast("cuda", torch.bfloat16):
+            hs = dino(pixel_values=((im + 1) / 2 - mean) / std, output_hidden_states=True).hidden_states
+            return torch.cat([h(hs[i][:, 1:].transpose(1, 2)).flatten(1) for h, i in zip(disc, DINO_LAYERS)], 1).float()
+
+    def snap(nat, n):
+        """Straight-through k-means palette: the critic sees exact colours, the gradient the soft ones."""
+        lab = oklab(nat.detach().permute(0, 2, 3, 1))
+        hard = from_oklab(nearest(lab.reshape(1, -1, 3), kmeans(lab.reshape(1, -1, 3), n))).reshape(lab.shape)
+        return nat + (hard.permute(0, 3, 1, 2) - nat).detach()
+
+    def rollout(x, y, g, grad):
+        """ADT's path: the sampler's own shifted grid from a start t_s on it, Euler, with ADT_K
+        random steps keeping their gradient (x' = x + (t - s) v(sg(x))): the network's input is
+        stopped, so each kept step's pull on the output is (t - s) and nothing compounds (DRTune's
+        grows). A 3-step rollout would hand the critic blur the 50-step sampler never draws."""
+        from iris3b.flow.solver import FlowDPMSolver
+        grid = FlowDPMSolver.time_grid(ADT_STEPS, SHIFT)
+        lo = int(np.searchsorted(-np.array(grid), -T_S_LO))  # the first grid point at or below T_S_LO
+        i0 = int(torch.randint(lo + 1, (1,), generator=g, device="cuda"))
+        grid = grid[i0:]
+        ts = grid[0]
+        z = (1 - ts) * x + ts * torch.randn(x.shape, generator=g, device="cuda")
+        keep = set(torch.randperm(len(grid) - 1, generator=g, device="cuda")[:ADT_K].tolist()) if grad else set()
+        for j, (s, t) in enumerate(zip(grid[:-1], grid[1:])):
+            with torch.set_grad_enabled(j in keep):
+                z = z + (t - s) * forward(z.detach(), torch.full((1,), s, device="cuda"), y).float()
+        return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
     def edges(nat, hard=False, win=8):
         """Per-window share of 4-neighbour pairs more than SOFT apart in Oklab; soft is
@@ -441,6 +502,15 @@ def train():
                 d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
                 loss = F.softplus(-d_r) + DDO_ALPHA * F.softplus(d_f)
                 extra.update(d_real=float(d_r), d_fake=float(d_f))
+            adv = None
+            if ADT:
+                gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= ADT_DWARM
+                fake, ts = rollout(x, y, g, gen)
+                ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
+                fake = snap(fake, ncol)
+                if gen:
+                    adv = -judge(fake).mean()
+                    extra["g_adv"] = float(adv)
             if (EDGE or ADV) and float(t) < T_LOW:
                 nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
                 real = F.avg_pool2d(x, K)
@@ -467,7 +537,25 @@ def train():
                 continue
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            if adv is not None:  # VQGAN's adaptive weight, read on the LoRA: ADT_W x MSE's gradient norm
+                gm = [p.grad.clone() for p in lora]
+                opt.zero_grad(set_to_none=True)
+                adv.backward()
+                na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
+                lam = ADT_W * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
+                for p, m in zip(lora, gm):
+                    p.grad.mul_(lam).add_(m)
+                extra["lam"] = float(lam)
             opt.step()
+            if ADT:
+                lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
+                d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
+                d_opt.zero_grad(set_to_none=True)
+                d_loss.backward()
+                d_opt.step()
+                d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
+                state["d_steps"] = state.get("d_steps", 0) + 1
+                extra.update(d=float(d_loss), d_acc=d_acc, ts=ts)
             with torch.no_grad():
                 torch._foreach_lerp_(ema, [p.detach() for p in lora], 1 - EMA)
             if extra.get("adv") is not None:  # the critic learns on the same x0, detached
