@@ -484,79 +484,92 @@ def train():
             t = torch.sigmoid(torch.randn(1, generator=g, device="cuda") + T_MU)
             eps = torch.randn(x.shape, generator=g, device="cuda")
             xt = (1 - t) * x + t * eps
-            v = forward(xt, t, ny if rng.random() < DROP else y)
-            loss = F.mse_loss(v.float(), eps - x)
-            extra = {}
-            if DDO:
-                fx = up(fakes[fidx[n_in]][1])
-                feps = torch.randn(fx.shape, generator=g, device="cuda")
-                fxt = (1 - t) * fx + t * feps
-                fv = forward(fxt, t, fys[n_in])
-                err, ferr = loss, F.mse_loss(fv.float(), feps - fx)
-                with torch.no_grad():
-                    for p, n in zip(lora, names):  # the frozen copy's errors on the same x_t and noise
-                        p.data, ref[n] = ref[n], p.data
-                    r_err = F.mse_loss(forward(xt, t, y).float(), eps - x)
-                    r_ferr = F.mse_loss(forward(fxt, t, fys[n_in]).float(), feps - fx)
-                    for p, n in zip(lora, names):
-                        p.data, ref[n] = ref[n], p.data
-                d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
-                loss = F.softplus(-d_r) + DDO_ALPHA * F.softplus(d_f)
-                extra.update(d_real=float(d_r), d_fake=float(d_f))
-            adv = None
-            if ADT:
-                gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= ADT_DWARM
-                fake, ts = rollout(x, y, g, gen)
-                ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
-                fake = snap(fake, ncol)
-                if gen:
-                    adv = -judge(fake).mean()
-                    extra["g_adv"] = float(adv)
-            if (EDGE or ADV) and float(t) < T_LOW:
-                nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
-                real = F.avg_pool2d(x, K)
-                terms = {}
-                if EDGE:
-                    term = detail_gap(nat, real)
-                    terms["edge"] = (EDGE / GAP0, term, (term + 1e-8).sqrt())
-                if ADV:
-                    term = F.softplus(-critic(nat, t)).mean()
-                    gate = min(max((d_acc - 0.5) / (D_FULL - 0.5), 0.0), 1.0) if state.get("d_steps", 0) >= D_WARM else 0.0
-                    terms["adv"] = (ADV * gate, term, term)
-                    extra["gate"] = gate
-                g_mse = torch.autograd.grad(loss, v, retain_graph=True)[0].norm()
-                for name, (w, term, norm_by) in terms.items():
-                    g = torch.autograd.grad(norm_by, v, retain_graph=True)[0].norm()
-                    lam = (w * g_mse / (g + 1e-8)).clamp(max=1e4).detach()
-                    loss = loss + lam * term
-                    extra[name] = float(term)
-            if not torch.isfinite(loss):  # one bad step is skipped; a run of them is a broken run
+            try:
+                v = forward(xt, t, ny if rng.random() < DROP else y)
+                loss = F.mse_loss(v.float(), eps - x)
+                extra = {}
+                if DDO:
+                    fx = up(fakes[fidx[n_in]][1])
+                    feps = torch.randn(fx.shape, generator=g, device="cuda")
+                    fxt = (1 - t) * fx + t * feps
+                    fv = forward(fxt, t, fys[n_in])
+                    err, ferr = loss, F.mse_loss(fv.float(), feps - fx)
+                    with torch.no_grad():
+                        for p, n in zip(lora, names):  # the frozen copy's errors on the same x_t and noise
+                            p.data, ref[n] = ref[n], p.data
+                        r_err = F.mse_loss(forward(xt, t, y).float(), eps - x)
+                        r_ferr = F.mse_loss(forward(fxt, t, fys[n_in]).float(), feps - fx)
+                        for p, n in zip(lora, names):
+                            p.data, ref[n] = ref[n], p.data
+                    d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
+                    loss = F.softplus(-d_r) + DDO_ALPHA * F.softplus(d_f)
+                    extra.update(d_real=float(d_r), d_fake=float(d_f))
+                adv = None
+                if ADT:
+                    gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= ADT_DWARM
+                    fake, ts = rollout(x, y, g, gen)
+                    ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
+                    fake = snap(fake, ncol)
+                    if gen:
+                        adv = -judge(fake).mean()
+                        extra["g_adv"] = float(adv)
+                if (EDGE or ADV) and float(t) < T_LOW:
+                    nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
+                    real = F.avg_pool2d(x, K)
+                    terms = {}
+                    if EDGE:
+                        term = detail_gap(nat, real)
+                        terms["edge"] = (EDGE / GAP0, term, (term + 1e-8).sqrt())
+                    if ADV:
+                        term = F.softplus(-critic(nat, t)).mean()
+                        gate = min(max((d_acc - 0.5) / (D_FULL - 0.5), 0.0), 1.0) if state.get("d_steps", 0) >= D_WARM else 0.0
+                        terms["adv"] = (ADV * gate, term, term)
+                        extra["gate"] = gate
+                    g_mse = torch.autograd.grad(loss, v, retain_graph=True)[0].norm()
+                    for name, (w, term, norm_by) in terms.items():
+                        g = torch.autograd.grad(norm_by, v, retain_graph=True)[0].norm()
+                        lam = (w * g_mse / (g + 1e-8)).clamp(max=1e4).detach()
+                        loss = loss + lam * term
+                        extra[name] = float(term)
+                if not torch.isfinite(loss):  # one bad step is skipped; a run of them is a broken run
+                    bad += 1
+                    assert bad < 20, f"20 non-finite losses by step {state['step']}"
+                    state["step"] += 1
+                    state["pos"] += 1
+                    continue
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                if adv is not None:  # VQGAN's adaptive weight, read on the LoRA: ADT_W x MSE's gradient norm
+                    gm = [p.grad.clone() for p in lora]
+                    opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
+                    adv.backward()
+                    na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
+                    lam = ADT_W * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
+                    for p, m in zip(lora, gm):
+                        p.grad.mul_(lam).add_(m)
+                    extra["lam"] = float(lam)
+                opt.step()
+                if ADT:
+                    lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
+                    d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
+                    d_opt.zero_grad(set_to_none=True)
+                    d_loss.backward()
+                    d_opt.step()
+                    d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
+                    state["d_steps"] = state.get("d_steps", 0) + 1
+                    extra.update(d=float(d_loss.detach()), d_acc=d_acc, ts=ts)
+            except torch.OutOfMemoryError:  # ADT's 3 kept rollout steps run at 11.77 of the card's 11.86 GB; one fragmented
+                opt.zero_grad(set_to_none=True)  # peak killed chain-ad at 5,268s and cost the 1,664s since its checkpoint
+                if ADT:
+                    d_opt.zero_grad(set_to_none=True)
+                v = loss = fake = adv = None
+                torch.cuda.empty_cache()
                 bad += 1
-                assert bad < 20, f"20 non-finite losses by step {state['step']}"
+                assert bad < 20, f"20 skipped steps by step {state['step']}"
+                print(f"step {state['step']} OOM at {a.shape[1]}x{a.shape[0]}, skipped", flush=True)
                 state["step"] += 1
                 state["pos"] += 1
                 continue
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            if adv is not None:  # VQGAN's adaptive weight, read on the LoRA: ADT_W x MSE's gradient norm
-                gm = [p.grad.clone() for p in lora]
-                opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
-                adv.backward()
-                na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
-                lam = ADT_W * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
-                for p, m in zip(lora, gm):
-                    p.grad.mul_(lam).add_(m)
-                extra["lam"] = float(lam)
-            opt.step()
-            if ADT:
-                lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
-                d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
-                d_opt.zero_grad(set_to_none=True)
-                d_loss.backward()
-                d_opt.step()
-                d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
-                state["d_steps"] = state.get("d_steps", 0) + 1
-                extra.update(d=float(d_loss.detach()), d_acc=d_acc, ts=ts)
             with torch.no_grad():
                 torch._foreach_lerp_(ema, [p.detach() for p in lora], 1 - EMA)
             if extra.get("adv") is not None:  # the critic learns on the same x0, detached
