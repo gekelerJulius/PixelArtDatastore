@@ -245,6 +245,17 @@ samples:**
   projection ignored it. `NCOL=real` (oracle) and `NCOL=prompt` are queued
   at the head of chain-q.
 
+  Neither critic sees the colour count, though (`probes/quantreal.py`).
+  Training reals with more than 32 colours (median 78.5) were cut to 16
+  the way the sampler projects. Against the bench's reals they score pixel
+  0.558 [0.455, 0.660] against raw 0.547, and SigLIP 0.458 against raw
+  0.525. The moves are +0.011 and -0.067, inside CIs of about ±0.1, and
+  the fakes sit 0.17 above the floor on pixel. Quantising also *lowers*
+  soft share (0.39 -> 0.17), while the fakes are high. So the fakes' soft
+  steps come from the network's own in-between colours, which k-means
+  keeps, and not from the count. The NCOL runs are a palette-following fix
+  for the goal's "correct palette", not a critic fix.
+
   Dither on request does arrive, at a third of the asked-for amount: 13
   of the 64 prompts carry "Dithered shading", and EMA30 dithers 0.028 on
   them against 0.007 on the rest (reals 0.090 against 0.004). The
