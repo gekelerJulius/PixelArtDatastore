@@ -202,6 +202,21 @@ samples:**
   CFG 1 samples, so its discriminator first sees contrast and coherence,
   and DDO's own published regime is guidance-free. Bench its weights at
   CFG 1 as well as CFG 3.
+- **Guidance intervals: guidance is needed everywhere above t 0.84.**
+
+  | | pixel C2ST | SigLIP | Lrange | large-canvas fg edge |
+  |---|---|---|---|---|
+  | CFG 3 throughout (pal) | 0.610 | 0.572 | ~0.60 | 0.13-0.15 |
+  | CFG 3 on (0.22, 0.84) | 0.825 [0.747, 0.893] | 0.806 [0.728, 0.878] | 0.39 | 0.154 |
+  | CFG 3 on (0, 0.7) | 0.850 [0.776, 0.910] | 0.875 [0.814, 0.930] | 0.38 | 0.125 |
+  | CFG 1 | 0.843 | 0.957 | 0.38 | 0.137 |
+
+  Every arm that drops guidance at the top of the schedule loses
+  contrast, which is the same washed-out look as CFG 1. None of them
+  draws more large-canvas detail. That is the opposite of [Kynkäänniemi et
+  al. 2024]'s finding on ImageNet: here, high-t guidance is what sets the
+  palette's lightness range. The guidance family is closed (APG and
+  CFG-Zero* are not run).
 - **Prompt following** (`probes/prompt_follow.py`, the subject paragraph
   through `pixel_nouns`' text tower, 64-way retrieval):
 
