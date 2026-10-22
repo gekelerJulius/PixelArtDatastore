@@ -594,7 +594,12 @@ def generate():
     else:
         groups = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
     t_save = time.time()
+    # Iris keeps one position table per canvas size and never drops one: drawn128's 62 sizes at iris_caption's
+    # 10-36 MB a table are 0.6-2.2 GB of the card by the end. A batch is one size, so it rebuilds one per batch.
+    pos = [m._pos_cache for m in model.modules() if hasattr(m, "_pos_cache")]
     for js in groups:
+        for c in pos:
+            c.clear()
         b = len(js)
         nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
         z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
@@ -675,7 +680,7 @@ def generate():
             img = [finish(im) for im in img]
             for j, im in zip(js, img):
                 got.setdefault(j, {})[arm] = im
-        print(f"{len(got)}/{len(jobs)} prompts x seeds", flush=True)
+        print(f"{len(got)}/{len(jobs)} prompts x seeds  smi {util.smi()}", flush=True)
         if time.time() - t_save > 600:
             done_ = [j for j in jobs if j in got]
             np.savez(part, **{a: stack([got[j][a] for j in done_]) for a in ARMS}, jobs=np.array(done_))
