@@ -57,3 +57,30 @@ R@1 is 0.812, PRDC recall 0.486 (floor 0.842) and coverage 0.163. The texture is
 reals'; what is missing is contrast and content, which come from guidance at high t. So
 chain-w tries guidance on the top of the schedule only (CFG_T 0.4 / 0.6 to 1.01). Every
 interval tested before dropped the top.
+
+### Guidance weight under Potts (round 1, NCOL=prompt, Potts 0.006 any 0.25; 2026-10-22)
+
+`scratchpad/score_cv.sh` over chain-v's raw samples, each scored raw (`_c`) and with Potts (`_pc`)
+at chroma 1.0 / 0.9 / 0.8. The floors at n = 64 are pixel 0.429 and SigLIP 0.418.
+
+| arm | pixel x1.0 | x0.9 | x0.8 | SigLIP x1.0 | x0.9 | x0.8 | R@1 |
+|---|---|---|---|---|---|---|---|
+| CFG 1.5 raw | 0.665 | 0.662 | 0.690 | 0.656 | 0.657 | 0.660 | |
+| CFG 1.5 + Potts | 0.618 | 0.603 | 0.614 | 0.614 | 0.618 | 0.634 | 0.906 |
+| CFG 2 raw | 0.572 | 0.552 | 0.546 | 0.583 | 0.591 | 0.598 | |
+| **CFG 2 + Potts** | **0.531 [0.425, 0.631]** | 0.486 | 0.521 | **0.528 [0.426, 0.632]** | 0.535 | 0.547 | 0.969 |
+
+- **CFG 2 + Potts ties round 1's CFG 3 x0.8 (0.467 / 0.500) with no chroma factor.** Its
+  chroma is the reals' (0.075 against 0.074), so nothing is fitted to the bench, and
+  SigLIP is best at x1.0. It is the lead for bench256, where `REUSE` takes these 64.
+- **Potts lowers both critics by 0.04-0.06 at every weight.** At CFG 1.5 it takes soft
+  0.51 to 0.099 (reals 0.096), dither 0.018 to 0.006, iso 0.144 to 0.059 and run 2.5 to
+  4.1 px. Named-stats goes from 0.882 to 0.817.
+- **The style words are followed once the palette is the prompt's.** Soft rho +0.57 to
+  +0.59 (it was +0.10 at k 16), colours +0.89 to +0.90, edge +0.50, dither +0.26 to +0.34.
+- **What is left at CFG 1.5 + Potts:** Lrange 0.59 against 0.72 (AUC 0.25), hf 0.107
+  against 0.143 (0.41), pal_gap 0.014 against 0.031 (0.38), edge 0.23 against 0.16 (0.65),
+  iso 0.059 against 0.031 (0.64).
+
+chain-w adds CFG 2.5 between the lead and CFG 3, moves its CADS arm to CFG 2, and benches
+the tau 5e-3 DDO re-run at CFG 2 and 3.
