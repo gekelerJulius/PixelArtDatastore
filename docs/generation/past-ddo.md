@@ -166,9 +166,54 @@ asks.
 [SD-πXL](https://arxiv.org/abs/2410.06236)) use k-means palettes in Oklab, as we do. None
 reports a realism C2ST or handles dithering, so there is no published bar to beat.
 
+## Round 2, and why it bought nothing
+
+Round 2 (chain-u: WARM and reference = round 1, 512 round-1 CFG 1 fakes, 1 h) is no better
+than round 1. CFG 3 `pal` on the 64 bench:
+
+| | raw | x0.9 | x0.8 | round 1 x0.8 |
+|---|---|---|---|---|
+| pixel | 0.715 | 0.608 | 0.524 [0.419, 0.623] | 0.467 |
+| SigLIP | 0.572 | 0.540 | 0.527 | 0.500 |
+
+The large-canvas foreground edge fell back to 0.167 (round 1: 0.245, real 0.264). R@1 is
+0.969. Named-stats is 0.828. **W stays round 1.**
+
+`probes/ddo_check.py` (step 3) says why, and memorisation is not the reason:
+
+| set | d (EMA, all t) | share d > 0 |
+|---|---|---|
+| real_train | -0.18 [-0.27, -0.11] | 0.26 |
+| real_held | -0.15 [-0.21, -0.08] | 0.22 |
+| fake_train | -4.73 [-5.28, -4.23] | 0.00 |
+| fake_held | -4.11 [-4.63, -3.63] | 0.02 |
+
+- **The fakes were not memorised.** Fakes no round trained on carry 87% of the trained ones'
+  d, so 512 fakes taught "what a round-1 sample is" and not those 512 images.
+- **Reals got slightly *less* likely than under round 1.** The training log explains it. Live
+  d_fake averaged -12 to -13 (round 1: -5 to -7), so at DDO_TAU 1e-3 the fake term's
+  gradient per unit of error was 4 s(-12)/tau ~ 0.02. The real term's (d_real ~ -1 live) was
+  s(1)/tau ~ 730. After its first few hundred steps, round 2 was MSE on reals tethered to
+  round 1, and chain-r already showed that MSE on reals has nothing left to fix.
+- **The fix is tau, not more fakes.** About 5e-3 keeps d_fake O(1), so the push lasts the
+  whole hour. chain-w re-runs round 2 with that one change.
+
+## The soft share is the palette's (TODO 171)
+
+The named-stats critic's lead statistic, soft share, is mostly made *after* the model.
+k-means lays the colour budget along the drawing's smooth gradients. At k 16 soft is 0.25,
+and at the prompt's ~24 colours it is 0.53, against the reals' 0.096 at 25. A Potts prior on
+the image's own palette (ICM, Besag 1986; `POTTS` in the sampler, `probes/potts_offline.py`)
+brings soft, speckle, edge and run length to the reals' range. On round 1 at CFG 1 (whose
+chroma, 0.066, needs no x0.8) it gives soft 0.077, iso 0.038, edge 0.188 and run 4.48,
+against 0.096 / 0.031 / 0.156 / 5.11. What Potts cannot reach is luminance high frequency:
+CFG 3 draws 0.09, CFG 1 draws 0.11 and reals 0.143. SDEdit from a real at t0 <= 0.7
+recovers 0.13-0.14, which puts that gap at high t. chain-v samples CFG 1 / 1.5 / 2 raw at
+the prompt's budget, so that Potts and chroma can be applied offline.
+
 ## Queued steps, each with its outcomes and the next step for each
 
-1. **DDO round 2** (chain-u, benching: `ddo2_cfg3` then `ddo2_cfg1`). Every arm is scored raw
+1. **DDO round 2** (done: W = round 1, see above; chain-w re-runs it at tau 5e-3). Every arm is scored raw
    *and* at chroma x0.8, since raw saturation now dominates the pixel critic.
    - *Both critics at or below round 1 at x0.8, with large-canvas edge held.* W = round 2 goes
      to chain-v.
@@ -190,7 +235,7 @@ reports a realism C2ST or handles dithering, so there is no published bar to bea
      APG ([Sadat et al. 2024](https://arxiv.org/abs/2410.02416)).
    - *The pixel critic still separates with chroma matched.* Re-run `critic_why.py` on the new
      fakes. The next statistics in line are luminance high frequency and soft share.
-3. **DDO hygiene, about 15 min of card, before any round 3:** d on held-out fakes, then bf16
+3. **DDO hygiene** (done: no memorisation; the fake term saturated, see above): d on held-out fakes, then bf16
    against fp32 Delta.
    - *Held-out fakes near 0.* The rounds learn the sample set, so draw 1024-2048 fakes.
    - *bf16 noise of 0.3 tau or more.* Run the reference and the loss in fp32.

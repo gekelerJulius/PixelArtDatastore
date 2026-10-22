@@ -90,7 +90,7 @@ STYLE_CFG = float(os.environ["STYLE_CFG"]) if os.environ.get("STYLE_CFG") else N
 # when they differ at all. k-means on a smooth drawing spends colours along its gradients, so
 # close shades sit side by side: soft share 0.25 at k 16 and 0.53 at the prompt's budget,
 # against the reals' 0.10 at 25 colours. Offline on DDO r1, "0.006,0.003" brought the soft share,
-# speckle and run length to the reals' (scratchpad/potts_offline.py, TODO 171). Without `any`, pixels
+# speckle and run length to the reals' (probes/potts_offline.py, TODO 171). Without `any`, pixels
 # escape a soft pair by jumping to a far colour, which is speckle.
 POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.get("POTTS") else None
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).

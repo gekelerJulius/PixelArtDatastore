@@ -38,3 +38,12 @@ the sample set, and the fix is 1024-2048 fakes. Second, the paper disables mixed
 DDO, and we run bf16 at tau 1e-3. Compare the same batch's Delta in bf16 and fp32. If the noise is
 0.3 tau or more, the reference forward and the loss move to fp32. Every round from now on is scored
 raw and at chroma x0.8 (TODO 168), with PRDC recall as the collapse watch.
+
+### Round 2 and the hygiene check (2026-10-22)
+
+Round 2 is no better than round 1: at CFG 3 x0.8 the pixel critic reads 0.524 and SigLIP
+0.527, against round 1's 0.467 / 0.500. Large-canvas edge fell to 0.167. W stays round 1.
+ddo_check found no memorisation: held-out fakes carry d -4.11 against trained fakes' -4.73.
+Reals sit at -0.15, just below round 1. Live d_fake was -12, so at tau 1e-3 the fake term
+had saturated and round 2 was MSE on reals. chain-w re-runs it at DDO_TAU 5e-3, with the
+same fakes and the same WARM (docs/generation/past-ddo.md).
