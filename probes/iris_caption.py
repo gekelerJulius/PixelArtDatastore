@@ -37,6 +37,7 @@ from probes.iris_lora import OUT as LORA_OUT
 from probes.iris_lora import RANK, SHIFT, TARGETS
 from probes.iris_roundtrip import config, load
 from probes.klein_vae_roundtrip import composite
+from probes.pixcolor import SOFT
 
 OUT = os.environ.get("IRIS_CAPTION_OUT", "scratchpad/iris_caption")
 DATA = "scratchpad/iris_caption/data.pkl"  # one decode, shared by every run's OUT
@@ -55,7 +56,6 @@ TAGS = os.environ.get("TAGS", "1") == "1"
 # is a denser one; the held-out eval keeps every image.
 SIZE, DENSE = os.environ.get("SIZE") == "1", os.environ.get("DENSE") == "1"
 DITHER = 0.02
-SOFT = 0.06  # Oklab step under which a change between neighbours reads as a ramp, not an edge
 K, MIN, MAX, PREF = 4, 64, 192, 4.0
 # art pixels per image: 192 x 192 is 2,304 Iris tokens and OOM'd at batch 1 on a fragmented
 # card (§ 14jr fit 2,048 at 512² x 2); this cap is 1,792 and drops 5.0% of the set
@@ -201,7 +201,7 @@ def style(a):
     import torch
 
     from pad import dither
-    from probes.iris_palsample import oklab
+    from probes.pixcolor import oklab
     lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
     d = np.concatenate([np.linalg.norm(np.diff(lab, axis=0), axis=-1).ravel(),
                         np.linalg.norm(np.diff(lab, axis=1), axis=-1).ravel()])
@@ -316,14 +316,14 @@ def train():
         with open(f"{DDO or BBC}/prompts.json") as fh:
             fcaps = [c for c, _, _ in json.load(fh)]
         fz = np.load(f"{DDO or BBC}/samples.npz", allow_pickle=True)
-        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz[[k for k in fz.files if k not in ("jobs", "cfg", "resid")][0]])]  # snap or pal
+        fakes = [(fcaps[p], a) for (p, _), a in zip(fz["jobs"], fz[next(k for k in fz.files if k not in ("jobs", "cfg", "resid"))])]  # snap or pal
         fakes = [f for f in fakes if f[1].shape[0] * f[1].shape[1] <= AREA]
         print(f"{len(fakes)} fakes", flush=True)
     if DDO:
         ref = {k: v.float().cuda() for k, v in torch.load(WARM)["lora"].items()}
         print(f"DDO: alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     ev_y = encode([c for _, _, c in ev])
-    from probes.iris_palsample import from_oklab, kmeans, nearest, oklab
+    from probes.pixcolor import from_oklab, kmeans, nearest, oklab
     sn = torch.nn.utils.parametrizations.spectral_norm
     # a PatchGAN on art pixels: ~22 px receptive field sees texture and its edges, not the
     # composition MSE already learns; spectral norm because batch 1 leaves nothing to normalise

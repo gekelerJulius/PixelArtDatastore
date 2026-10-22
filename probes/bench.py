@@ -16,6 +16,7 @@ import json
 import os
 import pickle
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -32,13 +33,13 @@ def cache():
     from pad import db, dupes, embed
     from probes import iris_caption as ic
     from probes import prdc_check
-    want = json.load(open(f"{BENCH}/real_ids.json"))
+    want = json.loads(Path(f"{BENCH}/real_ids.json").read_text())
     conn = db.connect()
     w = f"image_id IN ({','.join(map(str, want))})"
     _, sv = dupes.vectors(conn, device="cpu", where=w)  # c2st --siglip's reals: live, database order
     ids, V = dupes.vectors(conn, device="cpu", where=w, live=False)
     at = {int(i): k for k, i in enumerate(ids)}
-    caps = [p[0].split("\n\n")[0] for p in json.load(open(f"{BENCH}/prompts.json"))]
+    caps = [p[0].split("\n\n")[0] for p in json.loads(Path(f"{BENCH}/prompts.json").read_text())]
     with open(ic.DATA, "rb") as fh:
         pool = sorted({i for i, _, _ in pickle.load(fh)} - set(want))
     rng = np.random.default_rng(0)  # prdc_check's draw, so its floor is the one it printed
@@ -92,7 +93,7 @@ def score(d, arm=None):
     z = np.load(f"{d}/samples.npz", allow_pickle=True)
     arm = arm or next(k for k in z.files if k not in ("jobs", "cfg", "resid"))
     fake = list(z[arm])
-    want = json.load(open(f"{BENCH}/real_ids.json"))
+    want = json.loads(Path(f"{BENCH}/real_ids.json").read_text())
     with open(f"{BENCH}/data.pkl", "rb") as fh:
         rows = pickle.load(fh)
     c = cache()
@@ -101,7 +102,7 @@ def score(d, arm=None):
         out["cfg"] = json.loads(str(z["cfg"]))
 
     def ci(lab, s):
-        return [round(float(roc_auc_score(lab, s)), 4), *map(lambda v: round(float(v), 4), util.boot(roc_auc_score, lab, s))]
+        return [round(float(roc_auc_score(lab, s)), 4), *(round(float(v), 4) for v in util.boot(roc_auc_score, lab, s))]
 
     # pixel: c2st.py's reals are data.pkl's rows in file order
     keep = set(want)

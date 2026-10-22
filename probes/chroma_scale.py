@@ -17,7 +17,7 @@ import numpy as np
 def scale(a, f):
     import torch
 
-    from probes.iris_palsample import from_oklab, oklab
+    from probes.pixcolor import from_oklab, oklab
     lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1))
     lab[..., 1:] *= f
     return ((from_oklab(lab).clamp(-1, 1).numpy() + 1) * 127.5).round().astype(np.uint8)

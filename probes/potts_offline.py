@@ -1,4 +1,4 @@
-"""Potts re-assignment (iris_palsample.potts) of finished fakes on their own palette, offline,
+"""Potts re-assignment (pixcolor.potts) of finished fakes on their own palette, offline,
 so a lambda sweep costs seconds on the CPU instead of a sampling pass. Writes OUT/samples.npz
 with arm <arm>_p<lam> (dot dropped: 0.006 -> p0006); ANY is lam_any / lam. DITHER=all holds
 the drawing's checkers everywhere, DITHER=<prompts.json> only on prompts that say "dither".
@@ -13,7 +13,7 @@ import sys
 import numpy as np
 import torch
 
-from probes.iris_palsample import from_oklab, oklab, potts
+from probes.pixcolor import from_oklab, oklab, potts
 
 
 def run(a, lam, lam_any, dither=False):

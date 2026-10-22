@@ -32,7 +32,7 @@ def stats(a):
     import torch
 
     from probes.iris_caption import style
-    from probes.iris_palsample import oklab
+    from probes.pixcolor import oklab
     a = a[..., :3]
     dith, n, soft, edge = style(a)
     lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
