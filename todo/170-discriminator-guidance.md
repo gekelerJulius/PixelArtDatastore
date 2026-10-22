@@ -26,7 +26,12 @@
   not: the critic FAIL (arXiv 2602.12155) found strongest for pathwise updates, heads (LayerNorm +
   spectral-norm linear) on the flow model's own intermediate tokens, text-conditioned, its own
   LoRA on the frozen Iris base, fed FAIL-PD's one-step x0 from a renoised rollout rather than
-  ADT's 3 kept steps (which sat at 11.77 of 11.86 GB).
+  ADT's 3 kept steps (which sat at 11.77 of 11.86 GB). CAFM (arXiv 2604.11521) lands on the same
+  critic independently: D is a copy of G with RMSNorm (LayerNorm spiked its gradients), and the
+  guidance-free FID on SiT goes 8.26 -> 3.63. Its own update, a JVP through a second 3B model with
+  16 D steps per G step (4.8x FM's cost per epoch), does not fit the card. Its hyperparameters do
+  carry over: least-squares loss, Adam betas (0, 0.95), a centering penalty of 1e-3, and D LR 5e-5
+  diverged where 1e-5 held.
 * **Code ready** - yes: `ADT=1` in `probes/iris_caption.py`, run by `scratchpad/chain_adt.sh`
   (chain-aa, 2026-10-22).
 * **Time** - 2 h of card plus 25 min of sampling; the drawn128 score is ~15 min of CPU.
