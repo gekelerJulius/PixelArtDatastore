@@ -361,7 +361,8 @@ def train():
         keep = set(torch.randperm(len(grid) - 1, generator=g, device="cuda")[:ADT_K].tolist()) if grad else set()
         for j, (s, t) in enumerate(zip(grid[:-1], grid[1:])):
             with torch.set_grad_enabled(j in keep):
-                z = z + (t - s) * forward(z.detach(), torch.full((1,), s, device="cuda"), y).float()
+                v = forward(z.detach(), torch.full((1,), s, device="cuda"), y).float()
+            z = z + (t - s) * v  # outside: a sum taken under no_grad cut every earlier kept step (60% of steps got 0)
         return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
     def edges(nat, hard=False, win=8):
@@ -539,7 +540,7 @@ def train():
             loss.backward()
             if adv is not None:  # VQGAN's adaptive weight, read on the LoRA: ADT_W x MSE's gradient norm
                 gm = [p.grad.clone() for p in lora]
-                opt.zero_grad(set_to_none=True)
+                opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
                 adv.backward()
                 na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
                 lam = ADT_W * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
@@ -555,7 +556,7 @@ def train():
                 d_opt.step()
                 d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
                 state["d_steps"] = state.get("d_steps", 0) + 1
-                extra.update(d=float(d_loss), d_acc=d_acc, ts=ts)
+                extra.update(d=float(d_loss.detach()), d_acc=d_acc, ts=ts)
             with torch.no_grad():
                 torch._foreach_lerp_(ema, [p.detach() for p in lora], 1 - EMA)
             if extra.get("adv") is not None:  # the critic learns on the same x0, detached
