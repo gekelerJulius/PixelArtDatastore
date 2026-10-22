@@ -50,3 +50,10 @@
 Next: chain-v's raw CFG 1.5 / 2 (CFG 1 cut) at NCOL=prompt get Potts at
 (0.006, any {0.25, 0.5}) and chroma where CFG > 1. The winner on both critics
 plus named-stats goes to bench256 (161).
+
+CFG 1 + Potts in full: CNN 0.763 and named-stats 0.860. Every texture statistic sits at
+AUC 0.42-0.54, and Lrange (0.51 against 0.72) is 0.149, the CNN's lead at rho -0.48.
+R@1 is 0.812, PRDC recall 0.486 (floor 0.842) and coverage 0.163. The texture is the
+reals'; what is missing is contrast and content, which come from guidance at high t. So
+chain-w tries guidance on the top of the schedule only (CFG_T 0.4 / 0.6 to 1.01). Every
+interval tested before dropped the top.
