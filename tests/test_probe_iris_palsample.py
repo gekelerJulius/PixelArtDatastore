@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from probes.iris_palsample import from_oklab, isolated, kmeans, match, nearest, oklab
+from probes.iris_palsample import from_oklab, isolated, kmeans, match, nearest, oklab, potts
 
 
 def test_oklab_round_trip():
@@ -85,3 +85,17 @@ def test_budget_and_fit_tol():
     for j in range(5):  # five flat colours: the residual is 0 from the first k that covers them
         lab[0, :, j:, 0] = j / 4
     assert ip.fit_tol(lab, 1e-4).shape[1] == 6
+
+
+def test_potts_merges_close_shades_and_keeps_a_checker():
+    """A block whose shade flickers to a near-identical one on a tenth of its pixels flattens (a
+    50/50 start only halves its edges: ICM stops at straight walls between domains); a checker
+    dither between two distinct colours, beside it, survives."""
+    g = torch.Generator().manual_seed(0)
+    a, b = oklab(torch.tensor([0.2, 0.2, 0.2])), oklab(torch.tensor([0.22, 0.2, 0.2]))
+    lab = torch.where(torch.rand(8, 8, 1, generator=g) < 0.9, a, b)
+    dark, light = oklab(torch.tensor([-0.8] * 3)), oklab(torch.tensor([0.8] * 3))
+    chk = torch.where(((torch.arange(8)[:, None] + torch.arange(8)) % 2 == 1)[..., None], light, dark)
+    out = potts(torch.cat([lab, chk], 1), 0.006, 0.003)
+    assert (out[:, :8] == a).all()
+    assert torch.equal(out[1:-1, 9:-1], chk[1:-1, 1:-1])

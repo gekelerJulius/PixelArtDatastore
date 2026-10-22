@@ -85,6 +85,14 @@ CHROMA = float(os.environ.get("CHROMA", "1"))
 # whole caption at STYLE_CFG, so STYLE_CFG = CFG is plain CFG. Dither followed its prompt at rho
 # +0.24, and the `dith` projection on tagged prompts drew less of it than `pal` (TODO 169).
 STYLE_CFG = float(os.environ["STYLE_CFG"]) if os.environ.get("STYLE_CFG") else None
+# POTTS="soft,any": the finished image re-assigned on its own palette under a Potts prior (ICM,
+# Besag 1986), a neighbour pair costing `soft` when its colours differ by under SOFT and `any`
+# when they differ at all. k-means on a smooth drawing spends colours along its gradients, so
+# close shades sit side by side: soft share 0.25 at k 16 and 0.53 at the prompt's budget,
+# against the reals' 0.10 at 25 colours. Offline on DDO r1, "0.006,0.003" brought the soft share,
+# speckle and run length to the reals' (scratchpad/potts_offline.py, TODO 171). Without `any`, pixels
+# escape a soft pair by jumping to a far colour, which is speckle.
+POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.get("POTTS") else None
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
@@ -231,6 +239,28 @@ def fit_tol(lab, eps, ks=TOL_KS):
         if torch.cdist(flat, c).min(-1).values.mean() <= eps:
             break
     return c
+
+
+def potts(lab, soft, any_, iters=8):
+    """lab (h, w, 3) Oklab on a palette -> (h, w, 3), re-assigned on that palette."""
+    import torch
+    import torch.nn.functional as F
+
+    from probes.iris_caption import SOFT
+    h, w, _ = lab.shape
+    pal, lbl = torch.unique(lab.reshape(-1, 3), dim=0, return_inverse=True)
+    lbl = lbl.reshape(h, w)
+    data = ((lab[:, :, None] - pal) ** 2).sum(-1)
+    pd = torch.cdist(pal, pal)
+    pen = soft * ((pd < SOFT) & (pd > 0)).float() + any_ * (pd > 0).float()
+    yy, xx = torch.meshgrid(torch.arange(h, device=lab.device), torch.arange(w, device=lab.device), indexing="ij")
+    for _ in range(iters):
+        for par in (0, 1):  # red-black, so no two neighbours move in the same sweep
+            p = F.pad(lbl[None, None].float(), (1, 1, 1, 1), mode="replicate")[0, 0].long()
+            nb = torch.stack([p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]], -1)
+            new = (data + pen[:, nb].permute(1, 2, 3, 0).sum(2)).argmin(-1)
+            lbl = torch.where((yy + xx) % 2 == par, new, lbl)
+    return pal[lbl]
 
 
 def nearest(x, c):
@@ -521,6 +551,8 @@ def generate():
                 nat = x.view(b, 3, nh, K, nw, K).median(5).values.median(3).values
                 flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
+            if POTTS:
+                nat = torch.stack([from_oklab(potts(oklab(n.permute(1, 2, 0)), *POTTS)).permute(2, 0, 1) for n in nat])
             if CHROMA != 1:
                 lab = oklab(nat.permute(0, 2, 3, 1))
                 nat = from_oklab(torch.cat([lab[..., :1], lab[..., 1:] * CHROMA], -1)).permute(0, 3, 1, 2)
