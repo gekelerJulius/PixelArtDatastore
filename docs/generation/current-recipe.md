@@ -381,6 +381,13 @@ win by construction, and the high-t cutoff follows from that, not from a guess. 
 applies to REPA's encoder: DINOv2 has never seen pixel art, and SigLIP2 is the eval's discriminator,
 so aligning to it would grade the student on its own target.
 
+Coded (2026-10-23): `probes/iris_teacher.py` measures L_T, V and w per student t on scene128 through
+the exact bridge (`bias.json`); `probes/iris_kd_cache.py` stores Iris-LoRA's pooled x0 for each training
+image at a seeded t in [0.5, 0.98], biggest first, so it pays the teacher once instead of per step;
+and `probes/student.py` with `KD=<cache>` makes `KD_P` (0.3) of its batches from those draws: the same t
+and noise, and the target (1 - w) real + w Iris, where w comes from its own latest held-out eval and
+is 0 at any t where it already beats the teacher.
+
 **What decides between them:** if SigLIP plateaus around 0.8 while the eval loss is still falling,
 the LoRA is learning without moving the look, which points at capacity (3), then at scratch. If
 both plateau together, the data is exhausted, which points at (2).

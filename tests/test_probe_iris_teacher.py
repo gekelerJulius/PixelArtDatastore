@@ -27,3 +27,11 @@ def test_posterior_var_limits():
 def test_weight_goes_to_zero_where_student_beats_teacher():
     bias = {"0.3": {"L_T": 0.02, "w": 0.4}, "0.9": {"L_T": 0.2, "w": 0.95}}
     assert it.weight(bias, {0.3: 0.01, 0.9: 0.3}) == {0.3: 0.0, 0.9: 0.95}
+
+
+def test_tweedie_recovers_the_gaussian_posterior_variance():
+    s2, t = 0.3, 0.6
+    gain = (1 - t) * s2 / ((1 - t) ** 2 * s2 + t * t)  # E[x0 | x_t] for x0 ~ N(0, s2), x_t = (1-t) x0 + t eps
+    z = torch.randn(1, 3, 32, 32)
+    r = torch.randint(0, 2, z.shape).float() * 2 - 1
+    assert it.tweedie(lambda x: gain * x, z, t, r, r, 0.05) == pytest.approx(s2 * t * t / ((1 - t) ** 2 * s2 + t * t))

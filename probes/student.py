@@ -22,6 +22,10 @@ Why each part, from the papers (student-architecture.md has the citations):
 The held-out scenes (scene128, which no LoRA trained on) are scored in x0 per t on iris_teacher.noise's draws,
 so L_S(t) sits beside the teacher's L_T(t) and the distillation weight w(t) prints from both.
 
+KD=<iris_kd_cache dir> makes a KD_P share of batches out of cached teacher draws: the same t and noise the teacher
+saw, and the x0 target mixed (1 - w) real + w Iris, with w(t) from the latest eval (0 where the student already
+beats the teacher) or bias.json before the first one.
+
     ./gpu-job.sh student env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/student.py
 """
 import itertools
@@ -31,7 +35,7 @@ import os
 import pickle
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import numpy as np
 
@@ -43,7 +47,8 @@ TREAD = float(os.environ.get("TREAD", "0.5"))
 OPT = os.environ.get("OPT", "muon")
 T_MU, T_TERM = float(os.environ.get("T_MU", "0")), float(os.environ.get("T_TERM", "0.1"))
 LR = float(os.environ.get("LR", "2e-4"))
-DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes
+DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
+# corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
 TRAIN_S, EVAL_S, CKPT_S = float(os.environ.get("TRAIN_S", "1500")), float(os.environ.get("EVAL_S", "300")), 1800
 COMPILE = os.environ.get("COMPILE", "1") == "1"
@@ -52,9 +57,11 @@ OUT = os.environ.get("STUDENT_OUT", f"scratchpad/student/{DATA}_d{DIM}x{DEPTH}p{
 N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T: sprite_gate's, so the losses compare
 EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
 TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
+KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
 TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21), 128, 1024
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
+CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
 
 
 def rows():
@@ -69,7 +76,71 @@ def rows():
     rs = iris_caption.tagged(rs)
     with open(f"{HOLD}/real_ids.json") as fh:
         hold = set(json.load(fh))
+    if DATA == "corpus":
+        hold |= {r[0] for r in rs[:N_EVAL]}
+        cr = corpus()
+        cuts, ecuts = (np.percentile([r[3][k] for r in cr], [100 / 3, 200 / 3]) for k in (2, 3))
+        return rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{iris_caption.size_line(*a.shape[:2])}")
+                              for i, a, c, st in cr if i not in hold]
     return rs[:N_EVAL] + [r for r in rs[N_EVAL:] if r[0] not in hold]
+
+
+def _decode(job):
+    from probes import iris_caption
+    try:
+        a, _ = iris_caption.composite(job[1])
+    except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
+        return None
+    if min(a.shape[:2]) < 16 or max(a.shape[:2]) > 512:  # native_w/h can predate a re-clean
+        return None
+    return job[0], a, job[2], iris_caption.style(a)
+
+
+def corpus():
+    """-> [(id, native rgb, qwen3-vl caption, iris_caption.style)] over every live, gated, lossless captioned image
+    of 16-512 px (1.12M on 2026-10-23, 20x the 51k scenes). Decoded once into flat uint8 parts of PART rows that
+    the batches read through a memmap: ~100 GB, which no pickle holds in RAM, and no decode in the training loop.
+    A part is done when its pkl exists, so the build resumes."""
+    import torch
+
+    from pad import db, pg, util
+    os.makedirs(CORPUS, exist_ok=True)
+    if not os.path.exists(f"{CORPUS}/rows.pkl"):
+        conn = db.connect()
+        got = conn.execute(f"""
+            SELECT i.id, i.clean_path, c.text FROM images i
+            JOIN captions c ON c.image_id = i.id AND c.model = 'qwen3-vl'
+            WHERE i.state = 'live' AND {pg.gate_sql()} AND i.was_lossy = false AND i.clean_path IS NOT NULL
+              AND least(i.native_w, i.native_h) >= 16 AND greatest(i.native_w, i.native_h) <= 512
+            ORDER BY {pg.draw('i.id')}""").fetchall()
+        conn.close()
+        with open(f"{CORPUS}/rows.pkl", "wb") as fh:
+            pickle.dump([tuple(r) for r in got], fh)
+    with open(f"{CORPUS}/rows.pkl", "rb") as fh:
+        jobs = pickle.load(fh)
+    out, t0 = [], time.time()
+    for k in range(0, len(jobs), PART):
+        name = f"{CORPUS}/part{k // PART:03d}"
+        if not os.path.exists(f"{name}.pkl"):
+            meta, off = [], 0
+            # style is torch per image: one thread a worker, or 12 workers fight over every core (iris_caption.tagged)
+            with open(f"{name}.bin", "wb") as fh, ProcessPoolExecutor(util.cores(), initializer=torch.set_num_threads,
+                                                                      initargs=(1,)) as ex:
+                for r in ex.map(_decode, jobs[k:k + PART], chunksize=64):
+                    if r is not None:
+                        fh.write(np.ascontiguousarray(r[1]).tobytes())
+                        meta.append((r[0], off, *r[1].shape[:2], r[2], r[3]))
+                        off += r[1].size
+            with open(f"{name}.pkl.tmp", "wb") as fh:
+                pickle.dump(meta, fh)
+            os.replace(f"{name}.pkl.tmp", f"{name}.pkl")
+            print(f"corpus part {k // PART}: {len(meta)} of {len(jobs[k:k + PART])} rows, {k + PART} done, "
+                  f"{time.time() - t0:.0f}s", flush=True)
+        with open(f"{name}.pkl", "rb") as fh:
+            meta = pickle.load(fh)
+        flat = np.memmap(f"{name}.bin", np.uint8, "r")
+        out += [(i, flat[o:o + h * w * 3].reshape(h, w, 3), c, st) for i, o, h, w, c, st in meta]
+    return out
 
 
 def text_cache(caps, path):
@@ -282,11 +353,50 @@ def main():
             ym[j, :lens[j]] = True
         return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym))
 
+    kd = None
+    if KD:
+        from probes import iris_kd_cache, iris_teacher
+        meta, flat = iris_kd_cache.load(KD)
+        at = {rs[k][0]: k for k in range(N_EVAL, len(rs))}
+        kd = {}
+        for (rid, d), (t, *_rest, h, w) in meta.items():
+            if rid in at:
+                kd.setdefault((side(h), side(w)), []).append((at[rid], d, t))
+        kd_keys = list(kd)
+        kd_pr = np.array([len(kd[k]) for k in kd_keys], float)
+        kd_pr /= kd_pr.sum()
+        with open(TEACHER) as fh:
+            bias = json.load(fh)
+        kd_w = {t: bias[str(t)]["w"] for t in iris_teacher.TS}
+        print(f"KD: {sum(map(len, kd.values()))} cached draws, w {kd_w}", flush=True)
+
     def draw(step):
         rng = np.random.default_rng(10 ** 7 + step)
+        if kd and rng.random() < KD_P:
+            hw = kd_keys[rng.choice(len(kd_keys), p=kd_pr)]
+            n = max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2))
+            pick = [kd[hw][i] for i in rng.choice(len(kd[hw]), n)]
+            tg = np.zeros((n, hw[0], hw[1], 3), np.float32)
+            for j, (k, d, _) in enumerate(pick):
+                a = iris_kd_cache.target(meta, flat, rs[k][0], d)
+                tg[j, :a.shape[0], :a.shape[1]] = a
+            return make([p[0] for p in pick], hw), (torch.from_numpy(tg.transpose(0, 3, 1, 2)).pin_memory(), pick)
         hw = keys[rng.choice(len(keys), p=pr)]
         n = max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2))
-        return make(rng.choice(buckets[hw], n), hw)
+        return make(rng.choice(buckets[hw], n), hw), None
+
+    def kd_batch(x0, tk):
+        """-> (t, eps, x0 target) for a KD batch: the teacher's draw re-made from its seed, the target mixed per t."""
+        tg, pick = tk
+        tg = tg.to(dev, non_blocking=True)
+        t = torch.tensor([p[2] for p in pick], device=dev)
+        ws = torch.tensor([float(np.interp(p[2], iris_teacher.TS, [kd_w[s] for s in iris_teacher.TS])) for p in pick],
+                          device=dev)[:, None, None, None]
+        eps = torch.randn_like(x0)
+        for j, (k, d, _) in enumerate(pick):
+            h, w = rs[k][1].shape[:2]
+            eps[j, :, :h, :w] = iris_teacher.noise(iris_kd_cache.seed(rs[k][0]), d, h, w, k=TEACHER_K, device=dev)[1][0]
+        return t, eps, (1 - ws) * x0 + ws * tg
 
     def gpu(b):
         x, m, y, ym = (v.to(dev, non_blocking=True) for v in b)
@@ -313,11 +423,14 @@ def main():
         with torch.autocast(dev, torch.bfloat16):
             return fwd(z, m, t, y, ym, route).float()
 
-    def loss_of(x0, m, y, ym, t, eps, route=0.0):
+    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None):
         z = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * eps
         xh = predict(z, m, t, y, ym, route)
         tt = t.clamp(min=T_MIN)[:, None, None, None]
-        err = ((z - xh) / tt - (eps - x0)) ** 2 * m  # sprite_gate's v-loss from the x-prediction
+        err = (z - xh) / tt - (eps - x0)  # sprite_gate's v-loss from the x-prediction: (x0 - xh) / t
+        if tgt is not None:  # KD: the same loss toward the mixed x0, (tgt - xh) / t
+            err = err + (x0 - tgt) / tt
+        err = err ** 2 * m
         return err.sum((1, 2, 3)) / (3 * m.sum((1, 2, 3)))
 
     def evaluate():
@@ -352,7 +465,7 @@ def main():
         return rep
 
     scenes = None
-    if not BENCH_SIDE and DATA == "all":
+    if not BENCH_SIDE and DATA != "sprites":
         with open(f"{HOLD}/data.pkl", "rb") as fh:
             sr = pickle.load(fh)
         sv, soff = text_cache([c for _, _, c in sr], f"{os.path.dirname(OUT)}/text_scene128")
@@ -373,19 +486,25 @@ def main():
         nxt = ex.submit(draw, state["step"])
         while state["train_s"] < TRAIN_S:
             t0 = time.time()
-            x0, m, y, ym = gpu(nxt.result())
+            b, tk = nxt.result()
+            x0, m, y, ym = gpu(b)
             nxt = ex.submit(draw, state["step"] + 1)
             B = len(x0)
-            flip = torch.rand(B, device=dev) < 0.5
-            x0, m = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m))
+            t = torch.sigmoid(torch.randn(B, device=dev) + T_MU)
+            t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
+            eps, tgt = torch.randn_like(x0), None
+            if tk is not None:
+                t, eps, tgt = kd_batch(x0, tk)
+            flip = torch.rand(B, device=dev) < 0.5  # the noise and the teacher's target flip with their image
+            x0, m, eps = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m, eps))
+            if tgt is not None:
+                tgt = torch.where(flip[:, None, None, None], tgt.flip(-1), tgt)
             drop = torch.rand(B, device=dev) < DROP
             if TEXT == "pooled":
                 y = y * ~drop[:, None]
             else:
                 ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
-            t = torch.sigmoid(torch.randn(B, device=dev) + T_MU)
-            t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
-            loss = loss_of(x0, m, y, ym, t, torch.randn_like(x0), TREAD).mean()
+            loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500)
@@ -416,6 +535,8 @@ def main():
                 ev = evaluate()
                 state["evals"].append((state["step"], round(state["train_s"]), ev))
                 print(f"eval step {state['step']} {state['train_s']:.0f}s {ev}", flush=True)
+                if kd and "w" in ev:
+                    kd_w = ev["w"]
                 if ev["loss"] < state["best"]:
                     state["best"] = ev["loss"]
                     save("best")
