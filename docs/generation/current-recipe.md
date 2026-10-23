@@ -61,7 +61,8 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
 1. `scratchpad/chain_scene3.sh`, inference only, on the 4 h checkpoint. SHIFT 6 tests the high-t
    reading. The raw snap arm, without the palette fit, tests whether k-means on t 0.2's blurry x0
    pulls the extremes in.
-2. `chain_scene4.sh`, two one-hour arms from W, each against the 1 h K 2 row:
+2. `chain_scene4.sh`, two one-hour arms from W, each against the 1 h K 2 row, `T_MU` first since
+   `band_t` (below):
    * MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
      that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
    * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7. SD3 trains with
