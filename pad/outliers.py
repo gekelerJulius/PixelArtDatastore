@@ -132,6 +132,12 @@ def measure(path, im=None) -> dict:
     hue_conc = float(np.hypot((w * rg).sum(), (w * yb).sum()) / max(w.sum(), 1e-6))
 
     # edges over the whole grid including alpha, so a hard cutout counts as edge
+    # This and `noise` below also read the RGB under alpha=0, junk on 5.5% of
+    # live files, and are left that way: zeroing it changes either input on
+    # 56 of 1,500 live transparent rows, moves the frozen reject v5 booster by
+    # at most 0.045 and carries none across its source's cut (0 [0, 0.0025];
+    # probes/reject_alpha.py, docs/measured/bookkeeping.md § 14ka). Masking
+    # here would move a frozen model's inputs for nothing.
     s = a.astype(np.int16)
     d = []
     for ax in (0, 1):
