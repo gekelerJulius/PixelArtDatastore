@@ -1,0 +1,467 @@
+"""The from-scratch student, shape C of student-architecture.md (owner's pick, 2026-10-23): a coarse transformer
+at PATCH 8 that holds the parameters and the global context, and a small per-pixel decoder that decides each
+pixel. sprite_gate.py is shape A on the same loss and data, and its chain is the baseline at equal wall-clock.
+
+Why each part, from the papers (student-architecture.md has the citations):
+* native grid, so the grid is exact by construction; variable sizes by bucket (pad to a multiple of BUCKET,
+  masked out of the loss), with a mask channel in, so the model knows where the picture ends, and axial 2D
+  RoPE on the image tokens from the top-left corner, so a size it never saw is still a grid of positions
+  (NiT). ponytail: buckets, not NiT's packing; packing is a flex_attention document mask if pad share bites.
+* the caption as per-token Qwen3-Embedding states in context with the image tokens and no RoPE on them
+  (HDM, DiT-Air), behind one learned null token that is the unconditional branch; TEXT=pooled is the gate's
+  one vector through adaLN, for kill-gate 4. adaLN is shared across blocks plus a per-block table (DiT-Air:
+  ~= MMDiT at a third of the parameters).
+* the decoder is DeCo's per-pixel adaLN MLP with a depthwise 3x3 conv in each block, so the pixels on two
+  sides of a token edge talk (the seam risk of a patch-8 transformer); DDT measured the bottleneck is the
+  semantic half at high noise, so the parameters sit in the transformer.
+* TREAD routes a random TREAD share of image tokens around blocks 2 .. DEPTH-4 in training only (DiT-B: FID
+  43.5 -> 21.3, 1.6x it/s); Muon on the blocks' matrices (PixelART: +0.91 dB over AdamW on flat-colour
+  content); T_TERM of t near pure noise, where the discrete choices (which colour, which object) are made.
+* x-prediction with the loss on v (JiT), as sprite_gate.
+
+The held-out scenes (scene128, which no LoRA trained on) are scored in x0 per t on iris_teacher.noise's draws,
+so L_S(t) sits beside the teacher's L_T(t) and the distillation weight w(t) prints from both.
+
+    ./gpu-job.sh student env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/student.py
+"""
+import itertools
+import json
+import math
+import os
+import pickle
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+DIM, DEPTH, PATCH = (int(os.environ.get(k, d)) for k, d in (("DIM", "768"), ("DEPTH", "12"), ("PATCH", "8")))
+DEC, DEC_DEPTH = int(os.environ.get("DEC", "32")), int(os.environ.get("DEC_DEPTH", "3"))  # DeCo's d=32, 3 blocks
+TOKENS = int(os.environ.get("BATCH_TOKENS", "8192"))  # coarse image tokens per batch: 32 sprites of 128^2 at p8
+TEXT = os.environ.get("TEXT", "tokens")
+TREAD = float(os.environ.get("TREAD", "0.5"))
+OPT = os.environ.get("OPT", "muon")
+T_MU, T_TERM = float(os.environ.get("T_MU", "0")), float(os.environ.get("T_TERM", "0.1"))
+LR = float(os.environ.get("LR", "2e-4"))
+DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes
+MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
+TRAIN_S, EVAL_S, CKPT_S = float(os.environ.get("TRAIN_S", "1500")), float(os.environ.get("EVAL_S", "300")), 1800
+COMPILE = os.environ.get("COMPILE", "1") == "1"
+BENCH_SIDE = int(os.environ.get("BENCH_SIDE", "0"))  # kill-gate 1: synthetic batches at one side, price only
+OUT = os.environ.get("STUDENT_OUT", f"scratchpad/student/{DATA}_d{DIM}x{DEPTH}p{PATCH}_{TEXT}")
+N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T: sprite_gate's, so the losses compare
+EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
+TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
+TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21), 128, 1024
+SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
+                         "scratchpad/scene128")
+
+
+def rows():
+    """-> [(id, native rgb, caption)], sprite_gate's 256 eval rows first, the held-out scenes out of training."""
+    from probes import iris_caption
+    with open(SPRITES, "rb") as fh:
+        rs = [r for r in pickle.load(fh) if max(r[1].shape[:2]) <= 128]
+    if DATA == "all":
+        seen = {r[0] for r in rs}
+        with open(SCENES, "rb") as fh:
+            rs += [r for r in pickle.load(fh) if r[0] not in seen and max(r[1].shape[:2]) <= MAX_SIDE]
+    rs = iris_caption.tagged(rs)
+    with open(f"{HOLD}/real_ids.json") as fh:
+        hold = set(json.load(fh))
+    return rs[:N_EVAL] + [r for r in rs[N_EVAL:] if r[0] not in hold]
+
+
+def text_cache(caps, path):
+    """-> (fp16 (n_tok, TXT_DIM) memmap, offsets (n + 1,)). The two layers DiT-Air found best (the middle and
+    ~3/4 depth), each layer-normed and averaged rather than concatenated: half the cache (~5 GB a 26k set)."""
+    if not os.path.exists(f"{path}.off.npy"):
+        import torch
+        import torch.nn.functional as F
+        from transformers import AutoModel, AutoTokenizer
+
+        from pad import util
+        dev = util.device()
+        tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
+        m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
+        off, t0 = [0], time.time()
+        with open(f"{path}.bin", "wb") as fh, torch.no_grad():
+            for i in range(0, len(caps), 32):
+                b = tok(caps[i:i + 32], padding=True, truncation=True, max_length=N_TXT, return_tensors="pt").to(dev)
+                hs = m(**b, output_hidden_states=True).hidden_states
+                h = sum(F.layer_norm(hs[k].float(), (TXT_DIM,)) for k in TEXT_LAYERS) / len(TEXT_LAYERS)
+                for e, mk in zip(h, b["attention_mask"].bool()):
+                    fh.write(e[mk].half().cpu().numpy().tobytes())
+                    off.append(off[-1] + int(mk.sum()))
+                if i % 3200 == 0:
+                    print(f"text {i}/{len(caps)} {time.time() - t0:.0f}s", flush=True)
+        np.save(f"{path}.off.npy", np.array(off))
+        del m
+    off = np.load(f"{path}.off.npy")
+    return np.memmap(f"{path}.bin", np.float16, "r", shape=(int(off[-1]), TXT_DIM)), off
+
+
+def side(n):
+    return -(-n // BUCKET) * BUCKET
+
+
+def build():
+    import torch
+    import torch.nn.functional as F
+    from torch import nn
+    H = DIM // 64
+
+    def mod(x, shift, scale):
+        return x * (1 + scale[:, None]) + shift[:, None]
+
+    def rope(x, cs, sn):
+        """x (B, H, N, 64), cs/sn (B, 1, N, 32): rotate pairs; the first 16 frequencies are y, the rest x."""
+        x1, x2 = x.unflatten(-1, (32, 2)).unbind(-1)
+        return torch.stack([x1 * cs - x2 * sn, x1 * sn + x2 * cs], -1).flatten(-2)
+
+    class Block(nn.Module):
+        def __init__(s):
+            super().__init__()
+            s.n1, s.n2 = nn.LayerNorm(DIM, elementwise_affine=False), nn.LayerNorm(DIM, elementwise_affine=False)
+            s.qkv, s.proj = nn.Linear(DIM, 3 * DIM), nn.Linear(DIM, DIM)
+            s.qn, s.kn = nn.RMSNorm(64), nn.RMSNorm(64)
+            s.mlp = nn.Sequential(nn.Linear(DIM, 4 * DIM), nn.GELU(approximate="tanh"), nn.Linear(4 * DIM, DIM))
+            s.table = nn.Parameter(torch.zeros(6, DIM))  # adaLN-single's per-block part; zero, so blocks start as identity
+
+        def forward(s, x, c6, pe, nt, am):
+            a, b, g1, d, e, g2 = (c6 + s.table).unbind(1)
+            q, k, v = s.qkv(mod(s.n1(x), a, b)).unflatten(-1, (3, H, 64)).permute(2, 0, 3, 1, 4)
+            q, k = s.qn(q), s.kn(k)
+            q = torch.cat([q[:, :, :nt], rope(q[:, :, nt:], *pe)], 2)
+            k = torch.cat([k[:, :, :nt], rope(k[:, :, nt:], *pe)], 2)
+            h = F.scaled_dot_product_attention(q, k, v, attn_mask=am).transpose(1, 2).flatten(2)
+            x = x + g1[:, None] * s.proj(h)
+            return x + g2[:, None] * s.mlp(mod(s.n2(x), d, e))
+
+    class DecBlock(nn.Module):
+        def __init__(s):
+            super().__init__()
+            s.dw = nn.Conv2d(DEC, DEC, 3, padding=1, groups=DEC)
+            s.n = nn.LayerNorm(DEC, elementwise_affine=False)
+            s.ada = nn.Linear(DEC, 3 * DEC)
+            s.mlp = nn.Sequential(nn.Linear(DEC, 4 * DEC), nn.GELU(approximate="tanh"), nn.Linear(4 * DEC, DEC))
+            nn.init.zeros_(s.ada.weight), nn.init.zeros_(s.ada.bias)
+
+        def forward(s, h, cp):  # h, cp: (B, H, W, DEC)
+            h = h + s.dw(h.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
+            sh, sc, g = s.ada(cp).chunk(3, -1)
+            return h + g * s.mlp(s.n(h) * (1 + sc) + sh)
+
+    class Net(nn.Module):
+        def __init__(s):
+            super().__init__()
+            s.inp = nn.Linear(4 * PATCH * PATCH, DIM)  # RGB + the mask channel
+            s.temb = nn.Sequential(nn.Linear(256, DIM), nn.SiLU(), nn.Linear(DIM, DIM))
+            s.ada = nn.Linear(DIM, 6 * DIM)
+            if TEXT == "pooled":
+                s.cemb = nn.Sequential(nn.Linear(TXT_DIM, DIM), nn.SiLU(), nn.Linear(DIM, DIM))
+            else:
+                s.txt = nn.Sequential(nn.Linear(TXT_DIM, DIM), nn.SiLU(), nn.Linear(DIM, DIM))
+                s.null = nn.Parameter(torch.randn(1, 1, DIM) * 0.02)
+            s.blocks = nn.ModuleList(Block() for _ in range(DEPTH))
+            s.fn, s.fada = nn.LayerNorm(DIM, elementwise_affine=False), nn.Linear(DIM, 2 * DIM)
+            s.cond = nn.Linear(DIM, DEC * PATCH * PATCH)  # one token -> a distinct condition per pixel it covers
+            s.dinp = nn.Conv2d(4, DEC, 3, padding=1)
+            s.dec = nn.ModuleList(DecBlock() for _ in range(DEC_DEPTH))
+            s.dn, s.dada = nn.LayerNorm(DEC, elementwise_affine=False), nn.Linear(DEC, 2 * DEC)
+            s.out = nn.Linear(DEC, 3)
+            f = torch.exp(-math.log(1e4) * torch.arange(16) / 16)
+            s.register_buffer("freq", f, persistent=False)
+            for m in (s.ada, s.fada, s.dada, s.out):
+                nn.init.zeros_(m.weight), nn.init.zeros_(m.bias)
+
+        def pe(s, gh, gw, dev):
+            yx = torch.stack(torch.meshgrid(torch.arange(gh, device=dev), torch.arange(gw, device=dev), indexing="ij"), -1)
+            ang = torch.cat([yx[..., :1] * s.freq, yx[..., 1:] * s.freq], -1).reshape(1, gh * gw, 32)
+            return ang.cos()[:, None], ang.sin()[:, None]
+
+        def forward(s, z, m, t, y, ym, route=0.0):
+            """z (B, 3, H, W) noisy, m (B, 1, H, W) the picture's extent, t (B,), y (B, L, TXT_DIM) text tokens and
+            ym (B, L) their mask (pooled: y (B, TXT_DIM)). -> x0 (B, 3, H, W)."""
+            B, _, Hh, Ww = z.shape
+            gh, gw = Hh // PATCH, Ww // PATCH
+            f = torch.exp(-math.log(1e4) * torch.arange(128, device=t.device) / 128) * t[:, None] * 1000
+            c = s.temb(torch.cat([f.sin(), f.cos()], 1))
+            if TEXT == "pooled":
+                c = c + s.cemb(y)
+            c6 = s.ada(F.silu(c)).unflatten(1, (6, DIM))
+            zm = torch.cat([z, m], 1)
+            x = s.inp(F.pixel_unshuffle(zm, PATCH).flatten(2).transpose(1, 2))
+            cs, sn = (p.expand(B, -1, -1, -1) for p in s.pe(gh, gw, z.device))
+            if TEXT == "pooled":
+                nt, am = 0, None
+            else:
+                x = torch.cat([s.null.expand(B, -1, -1), s.txt(y), x], 1)
+                nt = 1 + y.shape[1]
+                keep = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=z.device), ym,
+                                  torch.ones(B, gh * gw, dtype=torch.bool, device=z.device)], 1)
+                am = keep[:, None, None]
+            r0, r1 = 2, DEPTH - 4
+            for i, b in enumerate(s.blocks):
+                if route and i == r0:  # TREAD: a random subset of image tokens through r0 .. r1-1, the rest wait
+                    full, n = x, gh * gw
+                    idx = torch.rand(B, n, device=z.device).argsort(1)[:, :max(1, round(n * (1 - route)))]
+                    gi = idx[..., None].expand(-1, -1, DIM)
+                    x = torch.cat([full[:, :nt], full[:, nt:].gather(1, gi)], 1)
+                    pe = tuple(p.gather(2, idx[:, None, :, None].expand(-1, 1, -1, 32)) for p in (cs, sn))
+                    am_i = None if am is None else torch.cat([am[..., :nt], am[..., nt:].gather(3, idx[:, None, None])], 3)
+                if route and i == r1:
+                    x = torch.cat([x[:, :nt], full[:, nt:].scatter(1, gi, x[:, nt:])], 1)
+                routed = route and r0 <= i < r1
+                x = b(x, c6, pe if routed else (cs, sn), nt, am_i if routed else am)
+            sh, sc = s.fada(c).chunk(2, -1)
+            tok = mod(s.fn(x[:, nt:]), sh, sc)
+            cp = F.pixel_shuffle(s.cond(tok).transpose(1, 2).reshape(B, -1, gh, gw), PATCH).permute(0, 2, 3, 1)
+            cp = F.silu(cp)
+            h = s.dinp(zm).permute(0, 2, 3, 1)
+            for b in s.dec:
+                h = b(h, cp)
+            sh, sc = s.dada(cp).chunk(2, -1)
+            return s.out(s.dn(h) * (1 + sc) + sh).permute(0, 3, 1, 2)
+
+    return Net()
+
+
+def smi():
+    q = "--query-gpu=utilization.gpu,power.draw,memory.used"
+    return subprocess.run(["nvidia-smi", q, "--format=csv,noheader,nounits"], check=False, capture_output=True, text=True).stdout.strip()
+
+
+def optimizer(net):
+    import torch
+    mat = [p for n, p in net.named_parameters() if p.ndim == 2 and ("blocks." in n or "dec." in n) and "table" not in n]
+    ids = {id(p) for p in mat}
+    rest = [p for p in net.parameters() if id(p) not in ids]
+    adam = torch.optim.AdamW(rest if OPT == "muon" else list(net.parameters()), lr=LR, betas=(0.9, 0.95), weight_decay=0)
+    if OPT != "muon":
+        return [adam]
+    # match_rms_adamw scales the orthogonalised update to AdamW's RMS, so one LR serves both groups
+    return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=0, adjust_lr_fn="match_rms_adamw")]
+
+
+def main():
+    import torch
+    import torch.nn.functional as F
+    torch.set_float32_matmul_precision("high")
+    from pad import util
+    os.makedirs(OUT, exist_ok=True)
+    dev = util.device(fallback=False)  # PAD_DEVICE=cpu is the smoke run
+    if BENCH_SIDE:
+        rs = [(i, np.random.default_rng(i).integers(0, 256, (BENCH_SIDE, BENCH_SIDE, 3), dtype=np.uint8), "a")
+              for i in range(N_EVAL + 64)]
+        tv, toff = np.zeros((len(rs) * 8, TXT_DIM), np.float16), np.arange(0, len(rs) * 8 + 1, 8)
+    else:
+        rs = rows()
+        tv, toff = text_cache([r[2] for r in rs], f"{os.path.dirname(OUT)}/text_{DATA}_{MAX_SIDE}")
+    print(f"{len(rs)} rows, {len(rs) - N_EVAL} train", flush=True)
+    buckets = {}
+    for k in range(N_EVAL, len(rs)):
+        buckets.setdefault((side(rs[k][1].shape[0]), side(rs[k][1].shape[1])), []).append(k)
+    keys = list(buckets)
+    pr = np.array([len(buckets[k]) for k in keys], float)
+    pr /= pr.sum()
+
+    def make(idx, hw):
+        """-> pinned CPU tensors: x0 uint8 (B, 3, H, W), mask (B, 1, H, W), text (B, L, TXT_DIM) + mask (B, L)."""
+        hh, ww = hw
+        x = np.full((len(idx), hh, ww, 3), 128, np.uint8)
+        m = np.zeros((len(idx), 1, hh, ww), np.float32)
+        lens = [int(toff[k + 1] - toff[k]) for k in idx]
+        y = np.zeros((len(idx), max(lens), TXT_DIM), np.float16)
+        ym = np.zeros((len(idx), max(lens)), bool)
+        for j, k in enumerate(idx):
+            a = rs[k][1]
+            x[j, :a.shape[0], :a.shape[1]] = a  # top-left: RoPE's origin is the picture's corner
+            m[j, 0, :a.shape[0], :a.shape[1]] = 1
+            y[j, :lens[j]] = tv[toff[k]:toff[k + 1]]
+            ym[j, :lens[j]] = True
+        return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym))
+
+    def draw(step):
+        rng = np.random.default_rng(10 ** 7 + step)
+        hw = keys[rng.choice(len(keys), p=pr)]
+        n = max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2))
+        return make(rng.choice(buckets[hw], n), hw)
+
+    def gpu(b):
+        x, m, y, ym = (v.to(dev, non_blocking=True) for v in b)
+        x = x.float() / 127.5 - 1
+        if TEXT == "pooled":  # the masked mean of the same tokens: kill-gate 4 differs in the path, not the text
+            y = (y.float() * ym[..., None]).sum(1) / ym.sum(1, keepdim=True)
+        return x, m, y.float() if TEXT == "pooled" else y.to(torch.bfloat16), ym
+
+    net = build().to(dev)
+    n_par = sum(p.numel() for p in net.parameters())
+    print(f"{n_par / 1e6:.0f}M params ({sum(p.numel() for n, p in net.named_parameters() if n.startswith(('d', 'cond', 'out'))) / 1e6:.1f}M decoder)", flush=True)
+    fwd = torch.compile(net) if COMPILE else net
+    opts = optimizer(net)
+    state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "smi": []}
+    if os.path.exists(f"{OUT}/last.pt"):
+        ck = torch.load(f"{OUT}/last.pt")
+        net.load_state_dict(ck["net"])
+        for o, s in zip(opts, ck["opt"]):
+            o.load_state_dict(s)
+        state = ck["state"]
+        print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+
+    def predict(z, m, t, y, ym, route=0.0):
+        with torch.autocast(dev, torch.bfloat16):
+            return fwd(z, m, t, y, ym, route).float()
+
+    def loss_of(x0, m, y, ym, t, eps, route=0.0):
+        z = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * eps
+        xh = predict(z, m, t, y, ym, route)
+        tt = t.clamp(min=T_MIN)[:, None, None, None]
+        err = ((z - xh) / tt - (eps - x0)) ** 2 * m  # sprite_gate's v-loss from the x-prediction
+        return err.sum((1, 2, 3)) / (3 * m.sum((1, 2, 3)))
+
+    def evaluate():
+        """sprite_gate's number on its eval rows, one image per forward (its sizes vary). With the held-out scenes
+        and the teacher's bias.json present, also x0 error per teacher t on iris_teacher's draws, and w(t)."""
+        out, g = [], torch.Generator(device=dev).manual_seed(0)
+        with torch.no_grad():
+            for k in range(N_EVAL):
+                x0, m, y, ym = gpu(make([k], (side(rs[k][1].shape[0]), side(rs[k][1].shape[1]))))
+                for t in EVAL_T:
+                    eps = torch.randn(x0.shape, generator=g, device=dev)
+                    out.append(loss_of(x0, m, y, ym, torch.full((1,), t, device=dev), eps).item())
+        rep = {"loss": float(np.mean(out))}
+        if scenes is not None:
+            from probes import iris_teacher
+            ls = {t: [] for t in iris_teacher.TS}
+            with torch.no_grad():
+                for j, (a, yj) in enumerate(scenes):
+                    x0 = torch.from_numpy(a).to(dev).permute(2, 0, 1)[None].float() / 127.5 - 1
+                    hh, ww = side(a.shape[0]), side(a.shape[1])
+                    x0p = F.pad(x0, (0, ww - a.shape[1], 0, hh - a.shape[0]))
+                    m = F.pad(torch.ones_like(x0[:, :1]), (0, ww - a.shape[1], 0, hh - a.shape[0]))
+                    for i, t in enumerate(iris_teacher.TS):
+                        _, en = iris_teacher.noise(j, i, *a.shape[:2], k=TEACHER_K, device=dev)
+                        z = (1 - t) * x0p + t * F.pad(en, (0, ww - a.shape[1], 0, hh - a.shape[0]))
+                        xh = predict(z, m, torch.full((1,), t, device=dev), *yj)[..., :a.shape[0], :a.shape[1]]
+                        ls[t].append(float(F.mse_loss(xh.clamp(-1, 1), x0)))
+            rep["L_S"] = {str(t): round(float(np.mean(v)), 5) for t, v in ls.items()}
+            if os.path.exists(TEACHER):
+                with open(TEACHER) as fh:
+                    rep["w"] = iris_teacher.weight(json.load(fh), {t: float(np.mean(v)) for t, v in ls.items()})
+        return rep
+
+    scenes = None
+    if not BENCH_SIDE and DATA == "all":
+        with open(f"{HOLD}/data.pkl", "rb") as fh:
+            sr = pickle.load(fh)
+        sv, soff = text_cache([c for _, _, c in sr], f"{os.path.dirname(OUT)}/text_scene128")
+        scenes = []
+        for j, (_, a, _) in enumerate(sr):
+            y = torch.from_numpy(np.array(sv[soff[j]:soff[j + 1]]))[None].to(dev)
+            ym = torch.ones(y.shape[:2], dtype=torch.bool, device=dev)
+            scenes.append((a, (y.float().mean(1), ym) if TEXT == "pooled" else (y.to(torch.bfloat16), ym)))
+
+    def save(name):
+        torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "state": state}, f"{OUT}/{name}.pt.tmp")
+        os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
+
+    last_eval, last_ck, t_step, n_img = state["train_s"], state["train_s"], [], []
+    if dev == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    with ThreadPoolExecutor(1) as ex:  # the next batch is built on the CPU while this one trains
+        nxt = ex.submit(draw, state["step"])
+        while state["train_s"] < TRAIN_S:
+            t0 = time.time()
+            x0, m, y, ym = gpu(nxt.result())
+            nxt = ex.submit(draw, state["step"] + 1)
+            B = len(x0)
+            flip = torch.rand(B, device=dev) < 0.5
+            x0, m = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m))
+            drop = torch.rand(B, device=dev) < DROP
+            if TEXT == "pooled":
+                y = y * ~drop[:, None]
+            else:
+                ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
+            t = torch.sigmoid(torch.randn(B, device=dev) + T_MU)
+            t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
+            loss = loss_of(x0, m, y, ym, t, torch.randn_like(x0), TREAD).mean()
+            for o in opts:
+                for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
+                    gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500)
+                o.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            for o in opts:
+                o.step()
+            if dev == "cuda":
+                torch.cuda.synchronize()
+            dt = time.time() - t0
+            state["step"] += 1
+            state["train_s"] += dt
+            if state["step"] > 30:  # compile and autotune sit in the first steps, one per new bucket shape
+                t_step.append(dt)
+                n_img.append(B * x0.shape[-1] * x0.shape[-2])
+            if state["step"] % 100 == 0:
+                state["smi"].append(smi())
+                print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
+                      f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} Mpx/s  "
+                      f"smi {state['smi'][-1]}", flush=True)
+            if BENCH_SIDE:
+                if state["step"] >= 130:
+                    break
+                continue
+            if state["train_s"] - last_eval >= EVAL_S or state["train_s"] >= TRAIN_S:
+                last_eval = state["train_s"]
+                ev = evaluate()
+                state["evals"].append((state["step"], round(state["train_s"]), ev))
+                print(f"eval step {state['step']} {state['train_s']:.0f}s {ev}", flush=True)
+                if ev["loss"] < state["best"]:
+                    state["best"] = ev["loss"]
+                    save("best")
+            if state["train_s"] - last_ck >= CKPT_S:
+                last_ck = state["train_s"]
+                save("last")
+    rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT,
+           "data": DATA, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
+           "s_per_step": round(float(np.median(t_step)), 4), "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3),
+           "peak_mem_GB": round(torch.cuda.max_memory_allocated() / 2 ** 30, 2) if dev == "cuda" else None, "smi": state["smi"][-3:],
+           "steps": state["step"], "train_s": round(state["train_s"]), "evals": state["evals"]}
+    if not BENCH_SIDE:
+        save("last")
+        sample(net, rs[:16], gpu, make, dev)
+    with open(f"{OUT}/{'bench' if BENCH_SIDE else 'student'}.json", "w") as fh:
+        json.dump(rep, fh, indent=1)
+    print(json.dumps({k: v for k, v in rep.items() if k != "evals"}), flush=True)
+
+
+def sample(net, rs, gpu, make, dev, steps=50, cfg=3.0):
+    """The first 16 eval captions at their own sizes, Euler on v from the x-prediction, CFG on x: a look."""
+    import torch
+    from PIL import Image
+    g = torch.Generator(device=dev).manual_seed(0)
+    tiles = []
+    for k, (_, a, _) in enumerate(rs):
+        hw = (side(a.shape[0]), side(a.shape[1]))
+        _, m, y, ym = gpu(make([k], hw))
+        z = torch.randn((1, 3, *hw), generator=g, device=dev)
+        y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
+        ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
+        ts = torch.linspace(1, 0, steps + 1, device=dev)
+        with torch.no_grad(), torch.autocast(dev, torch.bfloat16):
+            for t0, t1 in itertools.pairwise(ts):
+                xc, xu = net(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
+                x = xu + cfg * (xc - xu)
+                z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
+        im = ((z[0, :, :a.shape[0], :a.shape[1]].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
+        tiles.append(im)
+    s = max(max(t.shape[:2]) for t in tiles)
+    grid = np.full((4 * s, 4 * s, 3), 32, np.uint8)
+    for k, t in enumerate(tiles):
+        r, c = divmod(k, 4)
+        grid[r * s:r * s + t.shape[0], c * s:c * s + t.shape[1]] = t
+    Image.fromarray(grid).resize((4 * s * max(1, 512 // s), 4 * s * max(1, 512 // s)), Image.NEAREST).save(f"{OUT}/samples.png")
+
+
+if __name__ == "__main__":
+    main()

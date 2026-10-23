@@ -145,3 +145,9 @@ TREAD, Muon and Iris KD at high t. They differ in where the pixel decisions are 
 6. Phase 2: DMD2 with a GAN on our reals, for few-step sampling and the last of the domain gap.
 
 Palette logits and the coarse-to-fine target stay behind these until grid and composition are solved.
+
+## The owner's choice (2026-10-23)
+
+C first: a coarse transformer plus a per-pixel decoder. The order: the four kill-gates, then C with the shared upgrades, then Iris KD at
+high t, then the corpus pretrain, then REPA and DMD2. The queued chain_gate keeps running as A's from-scratch
+baseline, the one C has to beat at equal wall-clock.
