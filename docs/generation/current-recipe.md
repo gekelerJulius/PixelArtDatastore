@@ -32,12 +32,43 @@ hour, against the reals' 167 / 181 / 184. So big canvases lose the most. That po
 more than at the low-t speckle. Two reasons fit. The first is SD3's resolution argument: a bigger canvas leaves its global tone
 visible at a higher t. The second is that the trainer's t is logit-normal(0, 1) with no shift (`T_MU 0`), so P(t > 0.95) is 0.16%,
 and almost no steps train the noise levels where a big scene's tone is still open. The sampler then
-starts from noise at SHIFT 4 in a regime the LoRA barely trained. Queued
-(`scratchpad/chain_scene3.sh`): CFG 3/3 and 2/2, SHIFT 2 and 6, and the raw snap arm without the
-palette fit (k-means on t 0.2's blurry x0 can pull the extremes in). `chain_scene4.sh` is an hour
-without the edge term, whose one-step x0 target at t 0.3-0.5 may be teaching texture the blurrier
-scene x0 cannot honestly hold. If SHIFT 6 lifts the big scenes, the training fix is
-`T_MU ~ ln 2-ln 4` and a size-dependent sampling shift (Flux's rule).
+starts from noise at SHIFT 4 in a regime the LoRA barely trained.
+
+**Scene queue, in order** (a K 2 sampling arm is ~38 min; 2026-10-23):
+
+1. `scratchpad/chain_scene3.sh`, inference only, on the 4 h checkpoint. SHIFT 6 tests the high-t
+   reading. The raw snap arm, without the palette fit, tests whether k-means on t 0.2's blurry x0
+   pulls the extremes in.
+2. `chain_scene4.sh`, two one-hour arms from W, each against the 1 h K 2 row:
+   * MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
+     that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
+   * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7.
+3. `chain_scene6.sh`: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
+   both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
+
+**Scene fixes for later, by cost.** Each waits on the queue above.
+
+* **Size-dependent sampling shift.** Shift grows with the token count, as in Flux, if SHIFT 6
+  lifts the big scenes and costs the small ones. It is a sampler env with the default off.
+* **DDO at K 2.** It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
+  512 scene fakes, and the loss targets exactly what the model draws that the reals lack. It
+  needs a checkpoint worth sharpening first.
+* **[Synthetic Self-Guidance](https://arxiv.org/abs/2607.29122)** (arXiv 2607.29122). A small head on
+  an intermediate block decodes a coarse x0, with the backbone frozen. Sampling guides along final
+  minus intermediate, which is a high-frequency direction. The head trains on the model's own
+  samples at under 1% of training compute, and it cut JiT's guidance-free FID by over half. It fits
+  a frozen Iris plus a LoRA, and it is a sampler-side alternative to the edge term.
+* **[CSFlow](https://www.alphaxiv.org/abs/2606.08833)** (arXiv 2606.08833). The timestep density is
+  set by which frequency bands each t resolves, on pixel-space models. It is the principled form of
+  `T_MU`, worth it if `T_MU` moves the critics.
+* **A per-patch detail head** ([DiP](https://arxiv.org/abs/2511.18822), a convolutional detailer on
+  the DiT's features and the noisy patch; [PixelDiT](https://arxiv.org/abs/2511.20645), a pixel-level
+  DiT under the patch DiT). It is for when local texture is still the gap once tone is right. It
+  needs new trained modules, so it costs the most here.
+* **Not for the LoRA: x-prediction** ([JiT](https://arxiv.org/abs/2511.13720)). v-prediction fails
+  when a patch's dimension approaches the network's width (768 against 768 in JiT-B/16). Iris's
+  width is 2,560 against a 768-dim patch at every K (3.3x), so it is not our failure. It stays in TODO 157's scratch
+  design.
 
 ## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
 
