@@ -130,8 +130,10 @@ TREAD, Muon and Iris KD at high t. They differ in where the pixel decisions are 
 
 1. **Step price per shape.** s/step and memory for A+, B and C at 128² and 400² in bf16 with compile, 200 steps each, card utilisation beside the rate.
    Decides whether A+ can do scenes at all.
+   **Measured for C (§ 14kc, throughput.md):** 1.90 Mpx/s at 512², 2.83 at 128², with the card saturated and 5-6 GiB in use.
 2. **Encoder LDS on pixel art.** DINOv2-S, DINOv3-S, SigLIP2-ours, SAM2-S and Iris-LoRA's hidden layers on a few hundred scenes.
    It chooses REPA's target, or rules REPA out, before any training run.
+   **Measured (§ 14kd, embedder.md):** DINOv3-B 0.128 on scenes and SAM2.1-S 0.127 on sprites, against the pixel floor's 0.008. SigLIP2 is 0.047. REPA stays in, and its scene target is DINOv3-B.
 3. **Iris's bias per t.** The measurement current-recipe.md already specifies, on held-out scenes. It sets w(t), and where it is 0 there is no teacher term to build.
 4. **Text: pooled vs per-token.** The same arm, 25 minutes each, on the loss and on caption-retrieval of the samples. Validation loss alone does not measure this (DiT-Air).
 
