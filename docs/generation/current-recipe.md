@@ -396,6 +396,28 @@ and `probes/student.py` with `KD=<cache>` makes `KD_P` (0.3) of its batches from
 and noise, and the target (1 - w) real + w Iris, where w comes from its own latest held-out eval and
 is 0 at any t where it already beats the teacher.
 
+**Measured (`scratchpad/iris_teacher/bias.json`, 2026-10-23): w is 1 from t 0.3 up and 0.75 at t 0.1, but
+the variance behind it is an upper bound, not a value.** The first V treated the posterior as Gaussian. It
+came out above L_T at every t (0.059 against 0.019 at t 0.5), which is impossible because L_T = B + V, so it
+gave w = 1 everywhere and said nothing. Tweedie's V uses the trace of the denoiser's Jacobian, from a
+Rademacher probe and a central difference. It is lower, but still above L_T from t 0.3 up:
+
+| t | L_T | V (δ 0.05 t) | V (δ 0.2 t) |
+|---|---|---|---|
+| 0.1 | 0.0015 | 0.0011 | 0.0012 |
+| 0.5 | 0.0188 | 0.0236 | 0.0321 |
+| 0.7 | 0.0416 | 0.0583 | 0.1039 |
+| 0.95 | 0.140 | 0.294 | 0.344 |
+
+The value grows with δ, and doubles with it at t 0.7. So the finite difference has not converged, and a
+smaller δ reads lower. bf16 puts a floor under δ. Tweedie also holds only for the exact posterior mean,
+which a LoRA is not. What the measurement can say is that V ≲ L_T at high t, so most of Iris's error there
+cannot be removed by any denoiser, and w ≈ 1 is the right side. That is the "high t only" the plan
+assumed. The cache's t range of [0.5, 0.98] keeps the term where this holds, and the student's own eval
+zeroes w wherever it beats the teacher. The first KD arm did not run: the cache crashed on an
+import-time assert in iris_caption at `IRIS_K=2`, now moved into `train()`. `student/all_kd` therefore trained
+with no cached draws and is the no-KD baseline, and `chain_kd2.sh` is the arm against it.
+
 **What decides between them:** if SigLIP plateaus around 0.8 while the eval loss is still falling,
 the LoRA is learning without moving the look, which points at capacity (3), then at scratch. If
 both plateau together, the data is exhausted, which points at (2).
