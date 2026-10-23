@@ -12,6 +12,20 @@ by changing the display scale: `IRIS_K=2` holds 338 px a side under the same cap
 `probes/scene_bench.py`'s scene128: 128 scenes, held out of training by `HOLD`. The first gate is
 `scratchpad/chain_scene.sh`: one hour from W at K 2 and at K 1, plus W untrained at K 2.
 
+| scene128, deploy sampler | pixel | SigLIP | named | R@1 | recall |
+|---|---|---|---|---|---|
+| W, untrained, K 2 | 0.908 | 0.927 | 0.863 | 0.914 | 0.60 |
+| 1 h at K 2 (8,004 steps) | 0.706 | 0.950 | 0.900 | 0.875 | 0.56 |
+| 1 h at K 1 (10,456 steps) | 0.734 | 0.979 | 0.935 | 0.836 | 0.50 |
+
+K 2 beats K 1 on every column, so K 2 is the scale. One caveat: K 1 ran the card at a median 73%,
+because at 225 tokens a scene a batch-1 step is launch-bound, so per hour it was undersold. Its
+loss per step was still worse. The hour at K 2 put the grid in, with pixel 0.908 -> 0.706. It cost
+SigLIP, named, R@1 and recall, and the named stats say how. Against the reals, isolated pixels
+doubled (0.027 -> 0.060, reals 0.031) and edges rose (0.187 -> 0.208, reals 0.130). Lightness range
+fell (0.745 -> 0.664, reals 0.790): a crisp grid, but speckled and flat. The scene problem is the
+opposite of the sprites' too-few-edges.
+
 ## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
 
 ### Data in
