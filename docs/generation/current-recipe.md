@@ -93,6 +93,14 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
    MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
    that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
    Patch seams are only ~11% of the excess edges (below), so the rest is drawn inside patches.
+   **Result (`s128_k2_mse`, 2026-10-23): the edge term drew a quarter of the excess edges and none of the isolated pixels, and dropping it moves the
+   critics nowhere.** Against the 1 h row (edge term on, `T_MU 0`): edges 0.187 against 0.208
+   (reals 0.130), isolated pixels 0.059 against 0.060 (reals 0.030), runs 3.86 against 3.70 px (reals 5.32).
+   So about a quarter of the excess edge density came from the term, and the rest is the model's. The critics
+   are inside each other's intervals: pixel 0.725 [0.664, 0.789] against 0.706, SigLIP 0.935 against 0.950,
+   recall 0.568 against 0.557. Lrange is 0.667 against 0.664 (reals 0.790). Dithering fell further, to 0.0008
+   against the reals' 0.0039, so the edge term was also carrying some of the dither. MSE alone is not the
+   speckle's fix and not a critic win. Scene 5 tests it together with `T_MU 1`, the one change that did move recall.
 3. `chain_scene5.sh`, **the simple recipe**: one hour from W under plain MSE at `T_MU 1`, no edge term.
    Scoring only the velocity's native-grid part (`GRIDLOSS=1`) is booked if a LADDER pass on W finds
    >=10% of its held-out loss off the grid. The input x = up(a) has no sub-block part, so the
