@@ -33,3 +33,4 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [Scope, and the cloud question](generation/scope-cloud-question.md)
 * [Build order](generation/build-order.md)
 * [Open questions](generation/open-questions.md)
+* [The student's architecture](generation/student-architecture.md) (2026-10-23)

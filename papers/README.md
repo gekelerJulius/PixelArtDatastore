@@ -122,6 +122,21 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2610.09450](https://arxiv.org/abs/2610.09450) | Iris-3B: Going Beyond the Latent with Pixel-Space Diffusion Training, Conversion and Fine-Tuning | the-target.md |
 | [2610.22973](https://arxiv.org/abs/2610.22973) | DiffusionRVGE: Reinforcement Learning via Regression-Based Value Gradient Estimation | the-target.md |
 | [2610.23854](https://arxiv.org/abs/2610.23854) | Rethinking the design space of Vanilla Pixel Diffusion Transformers | learning-pixel-art.md |
+| [2401.11605](https://arxiv.org/abs/2401.11605) | Scalable High-Resolution Pixel-Space Image Synthesis with Hourglass Diffusion Transformers | student-architecture.md |
+| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis | student-architecture.md |
+| [2407.15811](https://arxiv.org/abs/2407.15811) | Stretching Each Dollar: Diffusion Training from Scratch on a Micro-Budget | student-architecture.md |
+| [2412.09619](https://arxiv.org/abs/2412.09619) | SnapGen: Taming High-Resolution Text-to-Image Models for Mobile Devices with Efficient Architectures and Training | student-architecture.md |
+| [2501.04765](https://arxiv.org/abs/2501.04765) | TREAD: Token Routing for Efficient Architecture-agnostic Diffusion Training | student-architecture.md |
+| [2502.21318](https://arxiv.org/abs/2502.21318) | How far can we go with ImageNet for Text-to-Image generation? | student-architecture.md |
+| [2503.10618](https://arxiv.org/abs/2503.10618) | DiT-Air: Revisiting the Efficiency of Diffusion Model Architecture Design in Text to Image Generation | student-architecture.md |
+| [2504.05741](https://arxiv.org/abs/2504.05741) | DDT: Decoupled Diffusion Transformer | student-architecture.md |
+| [2504.07963](https://arxiv.org/abs/2504.07963) | PixelFlow: Pixel-Space Generative Models with Flow | student-architecture.md |
+| [2505.16959](https://arxiv.org/abs/2505.16959) | Bigger Isn't Always Memorizing: Early Stopping Overparameterized Diffusion Models | student-architecture.md |
+| [2509.06068](https://arxiv.org/abs/2509.06068) | Home-made Diffusion Model from Scratch to Hatch | student-architecture.md |
+| [2512.16615](https://arxiv.org/abs/2512.16615) | Trainable Log-linear Sparse Attention for Efficient Diffusion Transformers | student-architecture.md |
+| [2601.07773](https://arxiv.org/abs/2601.07773) | Self-transcendence: Is External Feature Guidance Indispensable for Accelerating Diffusion Transformer Training? | student-architecture.md |
+| [2605.06077](https://arxiv.org/abs/2605.06077) | Understanding diffusion models requires rethinking (again) generalization | student-architecture.md |
+| [2606.32020](https://arxiv.org/abs/2606.32020) | Cross-Space Distillation: Teaching One-Step Students with Modern Diffusion Teachers | student-architecture.md |
 
 ## Embedder (TODO entry 78)
 
