@@ -44,7 +44,7 @@ def load(path=OUT):
     """-> ({(id, draw): (t, flat offset, h, w)}, [uint8 memmaps]) over every finished chunk."""
     meta, flat = {}, []
     for f in sorted(os.listdir(path)) if os.path.isdir(path) else []:
-        if f.endswith(".json"):
+        if f.startswith("c") and f.endswith(".json"):  # chunk stamps only
             with open(f"{path}/{f}") as fh:
                 for rid, d, t, off, h, w in json.load(fh):
                     meta[(rid, d)] = (t, len(flat), off, h, w)

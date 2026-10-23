@@ -403,7 +403,7 @@ def main():
         x = x.float() / 127.5 - 1
         if TEXT == "pooled":  # the masked mean of the same tokens: kill-gate 4 differs in the path, not the text
             y = (y.float() * ym[..., None]).sum(1) / ym.sum(1, keepdim=True)
-        return x, m, y.float() if TEXT == "pooled" else y.to(torch.bfloat16), ym
+        return x, m, y.float() if TEXT == "pooled" or dev != "cuda" else y.to(torch.bfloat16), ym
 
     net = build().to(dev)
     n_par = sum(p.numel() for p in net.parameters())
@@ -420,7 +420,7 @@ def main():
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
 
     def predict(z, m, t, y, ym, route=0.0):
-        with torch.autocast(dev, torch.bfloat16):
+        with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
             return fwd(z, m, t, y, ym, route).float()
 
     def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None):
@@ -473,7 +473,7 @@ def main():
         for j, (_, a, _) in enumerate(sr):
             y = torch.from_numpy(np.array(sv[soff[j]:soff[j + 1]]))[None].to(dev)
             ym = torch.ones(y.shape[:2], dtype=torch.bool, device=dev)
-            scenes.append((a, (y.float().mean(1), ym) if TEXT == "pooled" else (y.to(torch.bfloat16), ym)))
+            scenes.append((a, (y.float().mean(1), ym) if TEXT == "pooled" else (y.to(torch.bfloat16 if dev == "cuda" else torch.float), ym)))
 
     def save(name):
         torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "state": state}, f"{OUT}/{name}.pt.tmp")
@@ -545,7 +545,8 @@ def main():
                 save("last")
     rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT,
            "data": DATA, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
-           "s_per_step": round(float(np.median(t_step)), 4), "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3),
+           "s_per_step": round(float(np.median(t_step)), 4) if t_step else None,  # a run under 30 steps times nothing
+           "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3) if t_step else None,
            "peak_mem_GB": round(torch.cuda.max_memory_allocated() / 2 ** 30, 2) if dev == "cuda" else None, "smi": state["smi"][-3:],
            "steps": state["step"], "train_s": round(state["train_s"]), "evals": state["evals"]}
     if not BENCH_SIDE:
@@ -569,7 +570,7 @@ def sample(net, rs, gpu, make, dev, steps=50, cfg=3.0):
         y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
         ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
         ts = torch.linspace(1, 0, steps + 1, device=dev)
-        with torch.no_grad(), torch.autocast(dev, torch.bfloat16):
+        with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
             for t0, t1 in itertools.pairwise(ts):
                 xc, xu = net(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
                 x = xu + cfg * (xc - xu)
