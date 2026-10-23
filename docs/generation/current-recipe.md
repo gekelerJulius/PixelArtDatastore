@@ -75,16 +75,38 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
    from 6.87 to 4.48 px (reals 8.52). Pixel critic 0.744 [0.681, 0.802] against 0.706, SigLIP 0.940
    against 0.950, recall 0.58 against 0.56. Seams read 1.20, the same as at 1 h. More of this recipe is
    not the way on, so the 4 h run stops here.
+   **Result (`s128_k2_tmu1`, 2026-10-23): the best trained scene model, and big-scene contrast still flat.**
+   Against the 1 h row: recall 0.612 against 0.557, colours per image 3.80 against 3.98 (reals 3.54),
+   high-frequency energy 0.090 against 0.073 (reals 0.105). Big-scene edges went 0.254 to 0.225 (reals 0.142)
+   and isolated pixels 0.107 to 0.090. The critics did not move, inside their intervals: SigLIP 0.923
+   [0.891, 0.950] against 0.950, pixel 0.690 [0.621, 0.751] against 0.706. Lrange by size is
+   0.764/0.611/0.589, so the big bin did not move (0.581 at 1 h, 0.590 at 4 h). Seams read 1.27.
+   **The training AREA cap is not why** (`AREA = TOKENS * 256 / K²`, 114,688 native px at K 2, which drops
+   43% of training scenes with a long side >=300). The 15 of 46 big bench scenes over the cap are flatter
+   than the 31 under it: 0.531 against 0.606 at 1 h, 0.550 against 0.608 at `T_MU 1`. The reals read 0.801
+   against 0.813. But the untrained W already shows a 0.053 gap (0.641 against 0.694), so training adds
+   only ~0.02. Nor is plain MSE's band weighting much of the fix. `probes/loss_bands.py` puts the ideal
+   residual's share below 4 cycles at 0.149 / 0.300 of a big scene's loss at t 0.9 / 0.95. Simple
+   Diffusion's multiscale loss ([2301.11093](https://arxiv.org/abs/2301.11093) § 3.2) raises that only
+   to 0.201 / 0.378, and the shift reaches those t's by putting more steps there.
 2. `chain_scene4.sh`, one hour from W:
    MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
    that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
    Patch seams are only ~11% of the excess edges (below), so the rest is drawn inside patches.
-3. The sampler-only arms on the 4 h checkpoint, as `chain_scene4.sh`'s tail: SHIFT 6, CFG 3/3, SHIFT 2,
-   then snap. Snap dropped to last because the 4 h small scenes reach the reals' Lrange through the same
-   palette fit, so the fit does not cap contrast in general.
-   SHIFT 6 was ahead of `T_MU` and is not a gate for it. A model trained at `T_MU 0` is weakest at
-   exactly the high t that SHIFT 6 adds, so a miss there would not rule out `T_MU`. Lower guidance and a
-   smaller shift both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
+3. `chain_scene5.sh`, **the simple recipe**: one hour from W under plain MSE at `T_MU 1`, no edge term.
+   Scoring only the velocity's native-grid part (`GRIDLOSS=1`) is booked if a LADDER pass on W finds
+   >=10% of its held-out loss off the grid. The input x = up(a) has no sub-block part, so the
+   sub-block part of x_t is t·eps's and its velocity is exact without a network. The grid sampler arms
+   already use it that way: they project x0 every step, which decays that part as t. So plain MSE
+   trains outputs no sampler reads, 3/4 of the dimensions at K 2. The input keeps Iris's i.i.d. noise,
+   so nothing moves off its pretraining. Weighting is the other half of a simple loss. SiD2
+   ([2410.19324](https://arxiv.org/abs/2410.19324) Tab. 1) found the sigmoid weighting's best bias falls
+   ~1-2 per doubling of resolution (b 1 at 128, -3/-4 at 512, -5 at 1024). It also found multiscale
+   downsampling behaves like a lower bias and prefers the plain weighting. A bias step of -2 is a
+   logit-t step of +1, so `T_MU` per image should rise with the canvas faster than Iris's ln s does.
+4. `chain_scene7.sh`, the sampler-only arms moved from `chain_scene4.sh`'s tail onto the `T_MU 1` LoRA: SHIFT 6,
+   CFG 3/3, SHIFT 2, then snap. SHIFT 6 is past Iris's s 4 and SHIFT 2 is its s at a 256 canvas. Lower
+   guidance and a smaller shift both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
 
 **Scene fixes for later, by cost.** Each waits on the queue above.
 
@@ -138,6 +160,13 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
   (our fakes carry *less* hf than reals, 0.073 against 0.105, but more edges). What carries over is
   the setup: a local adversarial loss on x0 is the pixel discriminator's own question, asked during
   training. It is for after `T_MU` and guidance, if pixel stays the gap with SigLIP closed.
+* **Read and not for us, as a new loss** (2026-10-23). [Drifting Models](https://arxiv.org/abs/2602.04770)
+  trains a one-step generator from scratch with a kernel field over batches of 4,096 in a frozen
+  encoder's features, and needs many positives per class. We fine-tune at batch 1.
+  [Distributional diffusion](https://arxiv.org/abs/2502.02483) replaces MSE with an energy score over m
+  samples per x_t. Its gain is at few steps, and it ties MSE at 100. Simple Diffusion's multiscale loss
+  moves a big scene's below-4-cycle share of the ideal residual only from 0.149 / 0.300 to 0.201 / 0.378
+  at t 0.9 / 0.95 (`probes/loss_bands.py`), and it lost to plain sigmoid weighting in SiD2.
 * **Read and not for us:** NoiseShift ([2510.02307](https://arxiv.org/abs/2510.02307)) recalibrates
   sampling below the training resolution, and our canvases sit inside Iris's. Lin et al.
   ([2305.08891](https://arxiv.org/abs/2305.08891)) fix a terminal-SNR leak, and our grid starts at t

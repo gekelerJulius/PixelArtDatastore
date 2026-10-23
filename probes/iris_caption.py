@@ -121,6 +121,12 @@ GAP_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5) if LADDER else (0.3,)
 # where a 1-px edge is decided; a negative T_MU moves the steps there with MSE still the only target,
 # so it is the network-side fix that cannot fight the loss if LADDER finds the gap open at low t.
 T_MU = float(os.environ.get("T_MU", "0"))
+# GRIDLOSS=1 scores only the velocity's native-grid part, avg_pool(v) against avg_pool(eps - x). The input
+# x = up(a) has no sub-block part, so x_t's is t * eps's, and its exact velocity is x_t's own sub-block
+# part over t: nothing to learn. The grid sampler arms already use it so (their x0 is projected every
+# step, which decays x_t's sub-block part as t), so MSE on it trains outputs no sampler reads, 3/4 of
+# the dimensions at K 2. The input keeps Iris's i.i.d. display noise; LADDER prints the off-grid share.
+GRIDLOSS = os.environ.get("GRIDLOSS") == "1"
 # TODO 167, Direct Discriminative Optimization (Zheng et al. 2025, arXiv 2503.01103). The ladder closes
 # on real inputs, so a loss that grades only reals' x_t has nothing left to fix; DDO grades the model's
 # own samples. The discriminator is the likelihood ratio of this LoRA against its frozen WARM copy, read
@@ -461,6 +467,11 @@ def train():
     def critic(z, t):
         return disc(z + (D_NOISE[0] + D_NOISE[1] * t) * torch.randn_like(z))
 
+    def flow_loss(v, target):
+        if GRIDLOSS:  # the mean over native cells of the pooled residual is the on-grid part of the plain mean
+            return F.mse_loss(F.avg_pool2d(v, K), F.avg_pool2d(target, K))
+        return F.mse_loss(v, target)
+
     def up(a):
         x = torch.from_numpy(a).cuda().permute(2, 0, 1).float() / 127.5 - 1
         return x.repeat_interleave(K, 1).repeat_interleave(K, 2)[None]
@@ -497,6 +508,7 @@ def train():
         model.eval()
         loss = {t: [] for t in EVAL_T}
         gap, gaps = [], {t: [] for t in GAP_T}
+        ongrid = {t: [] for t in EVAL_T}
         with torch.no_grad():
             for j, ((_, a, _), y) in enumerate(zip(ev, ev_y)):
                 x = up(a)
@@ -505,7 +517,10 @@ def train():
                     xt = (1 - t) * x + t * eps
                     v = forward(xt, torch.full((1,), t, device="cuda"), y)
                     if t in loss:
-                        loss[t].append(float(F.mse_loss(v.float(), eps - x)))
+                        loss[t].append(float(flow_loss(v.float(), eps - x)))
+                        if LADDER:
+                            on = float(F.mse_loss(F.avg_pool2d(v.float(), K), F.avg_pool2d(eps - x, K)))
+                            ongrid[t].append(on / float(F.mse_loss(v.float(), eps - x)))
                     if t in gaps:
                         nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
                         gaps[t].append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
@@ -517,6 +532,7 @@ def train():
         m["edge_gap"] = float(np.mean(gap))  # x0 at t=0.3 minus its real's edge share; 0 is real density
         if LADDER:
             m["ladder"] = {str(t): round(float(np.mean(v)), 4) for t, v in gaps.items()}
+            m["ongrid_share"] = {str(t): round(float(np.mean(v)), 4) for t, v in ongrid.items()}
         print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
         # under the x0 losses the flow loss is expected to rise a little and is no
         # longer the target; the detail gap is, since it is what MSE alone could not move
@@ -568,7 +584,7 @@ def train():
             xt = (1 - t) * x + t * eps
             try:
                 v = forward(xt, t, ny if rng.random() < DROP else y)
-                loss = F.mse_loss(v.float(), eps - x)
+                loss = flow_loss(v.float(), eps - x)
                 extra = {}
                 if DDO:
                     fx = up(fakes[fidx[n_in]][1])
