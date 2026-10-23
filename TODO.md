@@ -92,8 +92,9 @@ replace their numbers.
   3.02M of the live rows and spriters 1.42M.
 * **What was retired is read far less than what was kept.** v4's retirements
   are now read (990 cards, § 14fl): v4 could not rank its own mistakes, and
-  v5 replaced it on 2026-09-29. The medium gate's loss share still rests on a
-  denominator dealt before `borderline` existed (entry 76).
+  v5 replaced it on 2026-09-29. The medium gate runs daily since 2026-10-22
+  at 0.46% loss against 5%; its denominator still predates `borderline`, which
+  is a tenfold margin away from mattering (todo/done/76).
 * **The captioners are told things now** - the layout of a montage (§ 14ew)
   and the kind head's medium (§ 14ex) - so the kind head's weak kinds are
   written into captions. Entry 13's kind strata do not fix that: their
@@ -154,7 +155,7 @@ booked pass):
 **The rest, without the card:**
 
 * [100. Blind re-asks in every deck, and a soft label weighted towards the newest answer](todo/100-blind-re-asks-in-every-deck.md) — uniform medium flip 3.7% [0.008, 0.103], cleanlab-ranked 68/74 and not thinning; soft labels tie, so hard stays (§ 14fn). The four answers are one axis now (`medium.pixelness`, § 14fp). The first 222 `--split` re-asks: half borderline, and a blind model is one step lower but within a step 59/60 (§ 14fq). Taste 3-5s are not worth training on (AUC -0.0010 [-0.0061, +0.0042]). Borderline is a negative now (owner), so the refit on the score is dropped; the taste model ranks true pixel art at AUC 0.864. As a 0 borderline costs the head AUC -0.012, so it trains on neither side; the refit beats v4 by +0.147 AUC and lands at the next medium round. Left: 495 split cards (a larger true-vs-rest test set); ranked re-asks until they converge
-* [76. Make the medium gate a standing rule, not the one fire it has been](todo/76-arm-the-medium-gate-to.md) — cohort two fails at 0.5 and clears at 0.45, and its pixilart reads 29% where cohort one read 6% (§ 14fo). re-asks withdrawn (owner: edge-of-pixel-art is fine to lose); the card gained **true pixel art**, and only it counts as loss from 2026-09-29. Left: 200 `:random` cards, then the gate on a true-only loss
+* [173. Re-clean the live JPEGs whose grid the lattice test changes](todo/173-the-tolerant-grid-on-jpeg.md) — the detector shipped (§ 14jz); 54,930 of the first 120,000 live JPEGs change k; left: finish the scan (resumes, ~35 min CPU) and `pad clean --redo --ids` (hours of CPU), then the card re-embeds them
 * [109. Who made this image: author claims, merges, and an author space](todo/109-who-made-this-image.md) — `image_author` resolves a person or game on 97.4% of live rows, 76,940 reposts flagged (§ 14fz); author head +0.024 / +0.057 mAP@10 (§ 14ga); title names fail the bar at 0.79 (§ 14gb), signatures at 4% (§ 14gc) and no cut makes a same-hand cluster (§ 14gd), so none of the three passes is booked; one handle on two sites in one copy or recolour family merges without a card, 424 edges (§ 14ge); left: the owner's 500 "same hand?" cards and the call on the title flag
 * [103. A style vector: from reference images or an author's name, apart from content](todo/103-a-style-subspace-and-a-triplet-deck.md) — triplet deck dealt: 360 cards at `/style`, held-out train/middle-tier authors, arms same-author-other-content / SigLIP2 / stacked / random (`probes/style_triplets.py`). Left: the owner's 360 cards, then `--tally` and the author-fit subspace (~a day of CPU); decides 98's store
 * [118. Objects, the top level: the subject mask's islands](todo/118-objects-the-top-level-from.md) — graded: alpha 98/100 passes, student 78/100 does not and SAM 3 cannot lift it cheaply (§ 14he); two seam-channel runs failed (precision 0.20); alpha is stored (3.0M); Mask2Former learns composites (382/500), and neither a real-image fine-tune nor any decode or referee gets past ~82; panels kept as subject are ~9 of the 22 wrongs
@@ -175,6 +176,8 @@ booked pass):
 * [157. Build step 5: the sprite model, from scratch - if it can beat klein](todo/157-sprite-model-from-scratch.md) — x-prediction pixel-space transformer, PixelDiT and PixelU shapes both in the kill-gate, REG from `emb_image`, REPA and timestep-shift benches first, no phase 1; built only if it beats 156's sprite arm, whose VAE loses close-shade palettes (§ 14jn); waits on 153, 92 and 156, its anneal on 50 and 86
 
 * [152. Rebuild the text run's pair cache before the next text fine-tune](todo/152-rebuild-the-text-pair-cache.md) — `trainpairs.npz` is half retired rows and `pad finetune` refuses it (§ 14jl); `--build` is ~80 min of card on 4.22M live texts, after chunking the text cache and pricing the titles. Only when a text run is booked
+
+* [172. Re-caption the rows whose qwen3-vl input changed, if the A/B says so](todo/172-recaption-on-the-new-input.md) — arrivals are captioned on black and bicubic to 768 since 2026-10-22; ~160k over-cap and ~248k transparent scene rows are not. `probes/caption_input.py` (5 min of card, not queued: owner holds the card) decides per subset on its CI; ~13 h + ~21 h of card
 
 * [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — not booked on its own eta gate (2026-10-17): the 4B clears the 351k backlog in ~26 h, before the student would exist, and has 2x the heaviest day of scene arrivals; re-open if the pending set holds above ~450k for a week
 
@@ -325,3 +328,4 @@ booked pass):
 | 158 | klein's VAE round trip: which integer scales survive | § 14jn — VAE 8x/32 ch; 0 of 5,153 round trips exact (2-4 level drift), so scored on structure: from 6x `clean` finds the scale on 0.94-0.99 and the drawing survives where shades are 16+ levels apart (0.977 [0.942, 0.994] at 8x) and not under 4 (0.116); train at 8x, scenes over ~170 px have no grid-safe scale in 1024 |
 | 160 | The Iris LoRA draws half the reals' detail | docs/generation/detail-without-a-fight.md, past-ddo.md — no x0 loss and no sampler knob carried it; DDO round 1 closed three quarters of the large-canvas gap (TODO 167), and with chroma x0.8 (168) both critics sit inside their n = 64 floors; certification is 161 and 168 |
 | 162 | Dense subset and size in the caption | closed: the dense arm trains on a tilted set; the size arm's large-canvas gap was closed by DDO from the same weights |
+| 76 | Make the medium gate a standing rule | 2026-10-22 — 2 of 209 fresh gate cards true pixel art, 0.46% lost at 95% ub against 5%; 417,310 retired at 0.5; `pad-gate` runs it daily with 20 fresh cards it waits on, and a restored row stays restored |
