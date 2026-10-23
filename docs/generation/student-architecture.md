@@ -153,3 +153,21 @@ Palette logits and the coarse-to-fine target stay behind these until grid and co
 C first: a coarse transformer plus a per-pixel decoder. The order: the four kill-gates, then C with the shared upgrades, then Iris KD at
 high t, then the corpus pretrain, then REPA and DMD2. The queued chain_gate keeps running as A's from-scratch
 baseline, the one C has to beat at equal wall-clock.
+
+**C's first real-data run (`student/all_kd`, 2026-10-23).** This ran 3600 s on `DATA=all`, sprites plus the 128-512
+px scenes, with per-token text and no KD. That makes it the baseline: the cache it was meant to read had crashed.
+It took 13,690 steps at 1.82 Mpx/s with the card at 96-100%. The held-out loss was flat over the last 250 s, at
+1.6x Iris-LoRA's at t 0.1, 1.3x at t 0.5 and 1.2x at t 0.95. Scored on `scene128`:
+
+| | pixel | SigLIP | named | recall | R@1 |
+|---|---|---|---|---|---|
+| C raw | 0.806 | 1.000 | 1.000 | 0.004 | 0.039 |
+| C + deploy's palette finish after the fact (`scratchpad/student_pal.py`) | 0.811 | 1.000 | 0.932 | 0.012 | 0.023 |
+| Iris tmu1, deploy | 0.690 | 0.923 | 0.893 | 0.612 | 0.883 |
+
+The palette is not the gap. Raw, C writes a continuous colour per pixel: 97.5% of pixels are isolated, against
+the reals' 3%, and the median image has 28k colours against 34. The finish repairs the named statistics and
+the dither correlation (-0.15 -> +0.53). It leaves the pixel CNN where it was, and SigLIP still separates every
+image. The samples have the layout and colour of scenes (sky, cloud, grass, interiors) but no objects, and
+almost no retrieval from their prompts. So what is missing is content and text binding. One hour on 12k images
+does not buy them, and this is the yardstick for the KD arm (`chain_kd2`) and the corpus pretrain.
