@@ -17,6 +17,7 @@ scored by `probes/bench.py` as if they were a sample), so each column has a numb
 | Iris + scene LoRA `tmu1`, deploy sampler | 0.690 | **0.923** | 0.893 | 0.612 | 0.773 | 0.883 | 0.286 |
 | same, SHIFT 6 | 0.684 | 0.924 | 0.899 | 0.585 | 0.766 | 0.914 | 0.233 |
 | same, CFG 3 / style 3 | 0.742 | 0.926 | 0.907 | 0.577 | 0.773 | 0.914 | 0.306 |
+| tmu1 + 1 h of the rollout step-size loss (`STEP`, § 14kf) | **0.637** | **0.900** | **0.847** | **0.632** | **0.812** | **0.906** | 0.148 |
 | student C, 1 h, no KD (`all_kd`) | 0.806 | 1.000 | 1.000 | 0.004 | - | 0.039 | - |
 | student C, 1 h, Iris KD (`all_kd2`) | 0.774 | 1.000 | 1.000 | 0.000 | 0.117 | 0.031 | -0.027 |
 
@@ -148,15 +149,18 @@ grid and no content. That was the expected baseline. Two things follow for the p
 ## The way on, best value per hour first
 
 1. ~~Scene-strength post-process~~: closed, see the arms above.
-2. **DDO at K 2 on tmu1** (`chain_scene8.sh`, queued after kd2). This is the one training round that moved
+2. **DDO at K 2 on tmu1** (`chain_scene8.sh`; host-OOM-killed at 50 GB RSS 2,226 s in, resumed from its
+   1,800 s checkpoint by `chain_scene8b.sh`). This is the one training round that moved
    sprite SigLIP, and it grades the model's own samples, which is where the grain is. 512 training scene
    captions (`scratchpad/ddo_scene`, 65 sizes, scene128 held out) are sampled guidance-free from tmu1. Then
    one DDO hour with tmu1's `T_MU 1`, then the deploy bench. Yardstick: SigLIP under 0.89 (tmu1's interval
    is [0.891, 0.950]), with the > 0.4 step share moving toward the reals' 0.032.
-3. **A step-size loss on the model's own rollout.** `iris_caption.py` already has ADT's rollout, the
-   sampler's grid with a few steps keeping their gradient. Match per-window shares of small and large Oklab
-   steps on the rolled-out x0 against the real's, instead of the edge share on teacher-forced x0. This is
-   for if DDO moves the step table but not far enough. Yardstick as for item 2.
+3. **A step-size loss on the model's own rollout - done, and it is the first scene term that moved
+   SigLIP** (§ 14kf). `STEP=0.5` matches global shares of Oklab neighbour steps on ADT's rollout against the
+   real's (global, because a rollout from near t = 1 does not keep the real's layout). One hour: SigLIP 0.900,
+   pixel 0.637, recall 0.632, R@1 0.906, the > 0.4 step share 0.009 -> 0.024. The 2 h continuation
+   (`chain_scene10.sh`) runs first: if it keeps improving, it keeps training. Watch dither (0.286 -> 0.148);
+   the term counts a checker as small grain.
 4. **Quality conditioning on more data.** Train on pref >= 3.5 (72k rows, 2.8x) with the pref score in the
    style line, then sample at 5. The pref axis is a real part of the scene gap (AUC 0.726 alone), and this
    triples the data a sub-epoch LoRA is short of.
