@@ -132,10 +132,17 @@ def _gate_store(pix_per_band):
 def test_the_gate_retires_on_recall_and_borderline_is_not_a_cost():
     # clean bands: the loss is a rounding error against LOSS, so it fires
     db = _gate_store({})
+    medium.deal_gate(db, n=5, cut=0.05)             # the daily pass's fresh cards
     bands, lost_hi, share, done = medium.retire_gate(db, apply=True, cut=0.05)
     assert [b[0] for b in bands] == [0.0, 0.01, 0.02, 0.03]
-    assert share < medium.LOSS and done == 40      # only the unanswered images
-    assert not medium._gated(db, cut=0.05)
+    assert share < medium.LOSS and done == 35      # unanswered and not waiting on a card
+    assert len(medium._gated(db, cut=0.05)) == 5
+    assert medium.deal_gate(db, n=5, cut=0.05) == 0     # a day with no arrivals
+
+    # the daily pass must not undo `pad restore`: a row brought back stays live
+    db.execute("UPDATE images SET state='live', reason=NULL, retired_at=NULL")
+    db.commit()
+    assert medium.retire_gate(db, apply=True, cut=0.05)[3] == 0
 
     # borderline is retirable, so it must not count against the budget
     db = _gate_store({})

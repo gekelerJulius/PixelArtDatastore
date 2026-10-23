@@ -848,6 +848,8 @@ def deal(db, attr, cards, rng, keep=True):
     import json
 
     from .db import utcnow
+    if not cards:       # psycopg's rowcount for an empty executemany is -1
+        return 0
     now, order = utcnow(), rng.permutation(len(cards))
     n = db.executemany(FACT_KEEP if keep else FACT,
                        [(int(i), attr, src, json.dumps(v), float(o), now)

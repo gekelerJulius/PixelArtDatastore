@@ -118,6 +118,11 @@ QUEUE = (
     # entry 119's kill-gate, under the object tree's two decks as it is in
     # TODO.md: the parts model (days of card) waits on these 300 answers
     (155, "parts", None, None, "entry 119: is this what the cut-out part shows? three namers on trial"),
+    # run-all.sh's pad-gate deals 20 arrivals a day here before it retires the
+    # rest of the 0.05-0.5 band, and those 20 stay live until answered, so the
+    # bound keeps reading what the scrapers bring now. Under the object decks:
+    # 2 of 209 fresh cards were true pixel art (2026-10-22), so a day's wait costs
+    # little. It sat at 210 while 417k retirements waited on 200 of them.
     (150, "gate", None, None, "entry 76's cohort: the gate's own yardstick"),
     (140, "again", None, None, "entry 100: dealt re-asks, the flip rate's sample"),
     # two dealt cohorts that are each a whole entry's yardstick and nothing

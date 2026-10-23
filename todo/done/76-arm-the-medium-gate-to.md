@@ -68,3 +68,35 @@ stays an upper one (`medium.lost_art`). `gate_loss` is unchanged today:
 `:random` cards, under the new vocabulary. The gate can then be read with a
 TRUE-only loss on fresh gate cards. Re-answering cohort two with the new
 button would settle 0.5 sooner.
+
+**2026-10-22** - the band refilled behind the fire: 399,984 live rows with no
+human medium sit at 0.05-0.5, **311,218 of them arrivals since 2026-09-22**
+(8.8% of that cohort against 3.8% of the older one). `gate_loss` on the 3,342
+answered gate cards reads 19,539 lost of 3,991,192, **0.49% against `LOSS`
+5%**, but those cards were dealt before most of the arrivals existed
+(docs/measured/bookkeeping.md § 14ka). Dealt: 200 fresh `:gate` cards (154
+arrivals) at `QUEUE` priority 210, the top of the default `/label`. **Next**:
+once they are answered, `gate_loss` on them, a dry `pad medium --retire-gate`
+shown to the owner, `--apply` on their word; then `gate` back to 150.
+
+**2026-10-22, done** - the 200 fresh cards were 209 answered: 112 borderline
+(owner: digital-brush drawings, line art drawn at high resolution and filled,
+the pixels visible but not placed), 79 not pixel art, 16 pixel art, **2 true
+pixel art, 0.010 [0.001, 0.034]**. `gate_loss` over all 3,551 answered gate
+cards, scaled per band: 18,389 lost at the 95% upper bound of 3,997,604, **0.46%
+against `LOSS` 5%**; every band under 0.1 had 0 of 1,135. Applied on the
+owner's word: **417,310 retired** at 0.5 (`medium:v3:gate p<0.5, 0.5% of pixel
+art at 95% ub`), 525 kept by a person's yes. Of the JPEGs whose grid
+`clean._detect` is about to fix (pixels-and-sheets § 14jz), 1 of 3,830 that
+gain a grid sat under 0.5, so the fire did not wait on the redo.
+
+The standing rule: `run-all.sh`'s **`pad-gate`**, daily, deals 20 `:gate`
+cards from what it is about to retire, then `pad medium --retire-gate
+--apply`, which recomputes the bound and refuses over `LOSS`. A carded row
+stays live until answered (the deck serves live rows only), and a row
+`retire_gate` has retired carries a `medium:gate_retired` fact, so `pad
+restore` stays the undo instead of lasting a day. `gate` is back at 150.
+
+Not done, and not what the verdict rests on: 537 `v4:random` cards are
+unanswered, so `_pixpop` still reads 115 older ones. It would take the corpus
+holding a tenth of the pixel art it is estimated to before 0.46% reached 5%.

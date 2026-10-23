@@ -45,6 +45,7 @@ from . import dupes, notpix, pg, suspects
 from .db import utcnow
 
 PIX, KIND, CARD = "medium:pixel", "medium:kind", "medium:card"
+RETIRED = "medium:gate_retired"     # retire_gate's own mark; see there
 MODELS = dbmod.STORE / "medium_models"
 LOCK = dbmod.STORE / "medium_round.lock"
 PIXEL = "pixel art"
@@ -710,6 +711,18 @@ def retire_gate(db, apply=False, cut=RETIRE):
         return bands, lost_hi, share, 0
     from . import ingest
     keep = {i for i, (y, _) in labels(db).items() if y == 1}
+    # `restore` clears the reason, so without this a row someone brought back
+    # is retired again by the next daily pass (run-all.sh's pad-gate) and
+    # `pad restore` stops being the undo. Once retired here is once.
+    keep |= {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?",
+                                    (RETIRED,))}
+    # ...and a dealt `:gate` card waits for its answer: the daily pass deals
+    # the arrivals it is about to retire, so the bound keeps being measured on
+    # what the scrapers bring now rather than on cards from 2026-09, and the
+    # deck does not serve a retired image (9,073 such cards sat unanswerable).
+    keep |= {i for i, v in db.execute("SELECT image_id, value FROM image_facts WHERE attr = ?",
+                                      (CARD,)) if json.loads(v)["stratum"].endswith(":gate")}
+    why = f"medium:{models()[-1]}:gate p<{cut}, {share:.1%} of pixel art at 95% ub"
     done = 0
     # Every held-back image, not only the ones the deal saw: the bound here is
     # a rate per band against that band's live population, so an image the
@@ -720,10 +733,13 @@ def retire_gate(db, apply=False, cut=RETIRE):
         row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
                          (i,)).fetchone()
         if row and i not in keep:
-            ingest.retire(db, row, f"medium:{models()[-1]}:gate p<{cut},"
-                                   f" {share:.1%} of pixel art at 95% ub")
+            # batched: a per-row commit is an fsync, hours over 400k rows
+            ingest.retire(db, row, why, commit=False)
+            db.execute(pg.FACT, (i, RETIRED, "medium", why, None, utcnow()))
             done += 1
             if done % 500 == 0:
                 db.commit()
+            if done % 20000 == 0:
+                print(f"  retired {done:,}", flush=True)
     db.commit()
     return bands, lost_hi, share, done

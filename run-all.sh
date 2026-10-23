@@ -155,3 +155,11 @@ start pad-dashviews 2G bash -c "while $PY -m pad dashviews; do sleep 3600; done"
 # row's paths at once, 4.03M of them on the largest gate pass so far, and
 # that belongs under its own wall rather than in the lane parent.
 start pad-purge 8G bash -c "while $PY -m pad purge --tier gate review --apply; do sleep 86400; done"
+# medium's gate was a one-off command, so arrivals scored under RETIRE sat live
+# - 311k of the 400k it held back on 2026-10-22 had come in since its first
+# pass. Daily, with 20 fresh `:gate` cards dealt from what it is about to
+# retire first: those rows wait for their answer, and the bound it recomputes
+# (and refuses on, over LOSS) keeps reading arrivals. Not a stage: "a day has
+# passed" is not a pending set.
+start pad-gate 4G bash -c "while $PY -m pad medium --gate-deck 20 --gate-cut 0.5 \
+  && $PY -m pad medium --retire-gate --apply; do sleep 86400; done"
