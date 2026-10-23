@@ -4,6 +4,14 @@ A plain map of the generator as it stands, for reading before any of the detaile
 documents. The reasoning and the measurements behind each step are in
 [detail-without-a-fight.md](detail-without-a-fight.md) and [past-ddo.md](past-ddo.md).
 
+**The target is scenes, and W is not one yet.** The owner's 5s have a native long side p50 of
+400 px (4% <= 192), and W trained only on 64-192 px sprites at K 4 (4 display px per art px, a
+1,792-token cap of 169 px a side). So W counts as the recipe, not the model. It is carried to scenes
+by changing the display scale: `IRIS_K=2` holds 338 px a side under the same cap and `IRIS_K=1`
+677. The 128-512 px set is `MIN_SIDE=128 MAX_SIDE=512`, 51k images. The yardstick is
+`probes/scene_bench.py`'s scene128: 128 scenes, held out of training by `HOLD`. The first gate is
+`scratchpad/chain_scene.sh`: one hour from W at K 2 and at K 1, plus W untrained at K 2.
+
 ## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
 
 ### Data in
