@@ -334,6 +334,43 @@ images, 0.5% of the gated pool, so the prior has barely been asked to move. In o
    denoising of *real* inputs matches the reals' detail at low t. The gap now sits at high t, where
    that test said nothing, so it is back on the list behind T_MU.
 
+**Why the LoRA trains at batch 1, and why that is not the limit** (2026-10-23). Iris-3B's weights are
+~6 GB in bf16, and a 1,792-token scene takes ~10 of the 12 GB at batch 1 (2,304 OOM'd, § 14jr). Every
+image also has its own native shape, so a batch needs buckets. A bigger batch would not buy much: on a
+big scene the card already reads 97-100% at batch 1, so images per hour would barely move. The gradient
+noise a batch averages is free through accumulation. Only small images leave the card idle. The limit
+is the rate, ~2.1 steps/s or ~7,500 images an hour, so a 1 h arm sees 15% of the 51,048 scenes and the
+4 h run under one epoch.
+
+**A small model is the compute lever, and capacity is not its risk.** Cost per image scales with
+parameters x tokens. A 300M student has 1/10 Iris's parameters, and at the native grid it sees 1/K² of
+the pixels (1/4 at K 2), so it gets ~40x the images per hour at batches of 32+. JiT-B (131M) models
+ImageNet, which is broader than pixel art. The risks are content (Iris's prompt following, R@1 0.938,
+starts at zero), composition from ~51k scenes, and total compute. The native grid also gives the
+student `GRIDLOSS` by construction. TODO 157's kill-gate (`chain_gate.sh`, ~2.5 h, queued behind
+`chain_scene5.sh`) prices it: s/step, memory and loss at equal wall-clock for PixelU at two sizes x
+two patches, plus a DINOv2-S REPA arm.
+
+**Distilling Iris into the student keeps most of the lever if it is distilled at high t only.**
+
+| what transfers | how | cost | keeps the rate |
+|---|---|---|---|
+| language | Iris's frozen text encoder, captions embedded once | ~0 | yes |
+| what things are | REPA/REG to a frozen encoder's features of the clean image (`emb_image` is stored corpus-wide) | ~0 | yes |
+| layout and concepts | at high t, the target is mixed toward Iris-LoRA's x0 for the same x_t | one Iris forward per distilled step (~1/3 of a LoRA step) | mostly, at ~30% of steps distilled |
+| synthetic data | train on Iris samples | ~10 img/min, 100k = ~160 h | no |
+| a pruned Iris | keep some of its blocks | >1B params on the same tokens | no |
+
+At high t a real image is one noisy draw of the posterior mean the loss asks for, and Iris's x0 is a
+lower-variance estimate of the same mean. That is where Iris's composition and concepts live. Below it
+the student learns the pixels, palette and dithering from reals only, which is where Iris carries the
+photo prior and the speckle. The student's native x_t is avg_pool of Iris's display x_t, whose noise is
+t/K, so a teacher step maps to the student's t' of equal SNR, and the target is avg_pool of Iris's x0.
+One caveat: Iris's own big scenes are flat too (W untrained reads Lrange 0.69 against the reals' 0.81
+big), so the teacher term is mixed with the real target rather than replacing it. It is the arm after
+the gate, against the gate's from-scratch student at equal wall-clock, and is built only if the gate
+says a student learns at all.
+
 **What decides between them:** if SigLIP plateaus around 0.8 while the eval loss is still falling,
 the LoRA is learning without moving the look, which points at capacity (3), then at scratch. If
 both plateau together, the data is exhausted, which points at (2).

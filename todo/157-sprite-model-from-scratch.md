@@ -20,7 +20,7 @@
   side-by-side against klein's arm. The REPA target bench (none, REG only,
   DINOv2-S, DINOv3-S, DINOv2-B, NaFlex-64) and the timestep-shift sweep run
   at a fixed step count before the long run.
-* **Code ready** - the kill-gate is (`probes/sprite_gate.py`, `scratchpad/chain_gate.sh`; PixelU only, PixelDiT's pixel level is not built, booked behind the 6 h LoRA run on 2026-10-23). Kill-gate: s/step and memory at the first resolution
+* **Code ready** - the kill-gate is (`probes/sprite_gate.py`, `scratchpad/chain_gate.sh`; PixelU only, PixelDiT's pixel level is not built, queued as `chain_gate.sh` behind `chain_scene5.sh` on 2026-10-23, ahead of the sampler-only scene arms). Kill-gate: s/step and memory at the first resolution
   stage for **both shapes** at two sizes, 200 steps each under bf16 autocast,
   card read beside it, plus the loss at equal wall-clock. The long run is
   booked only if the projected run beats klein's arm on the 200-prompt bench
@@ -32,3 +32,10 @@
 kill-gate (dithering.md D6, free) and read the 200 samples' dither rate and
 speckle share by condition. Masked-diffusion arms sweep the step count,
 because parallel decoding speckles where the 5s dither (§ 14jo).
+
+**2026-10-23** - the owner asked for the student as the compute lever for scenes, not only sprites: ~40x
+Iris-LoRA's images per hour (1/10 the parameters, 1/K² the pixels at the native grid). If the gate says a
+student learns, the next arm distils Iris-LoRA's x0 into it at high t only, mixed with the real target,
+and learns the pixels from reals below that. Then a scene-canvas gate (native, patch 8, about Iris's
+K 2 token count at 1/10 the parameters). Reasoning and costs: current-recipe.md, "Why the LoRA trains at
+batch 1" and the distillation table after it.
