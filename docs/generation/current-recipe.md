@@ -371,6 +371,16 @@ big), so the teacher term is mixed with the real target rather than replacing it
 the gate, against the gate's from-scratch student at equal wall-clock, and is built only if the gate
 says a student learns at all.
 
+**The teacher's weight per t is measured, not chosen** (the owner, 2026-10-23: Iris's low-level
+composition is not pixel art's either). The teacher is Iris-LoRA, already adapted, and a real x0 is the
+posterior mean plus irreducible noise of known size (CSFlow's r, `probes/loss_bands.py`). So per t bin
+on held-out scenes, Iris-LoRA's x0 error minus that noise is its bias at that t. The distillation weight
+is the share of the student's error that the teacher's bias does not explain, and it falls to 0 at any
+t where the student's own held-out loss drops below the teacher's. Where the domain gap is, the reals
+win by construction, and the high-t cutoff follows from that, not from a guess. The same caution
+applies to REPA's encoder: DINOv2 has never seen pixel art, and SigLIP2 is the eval's discriminator,
+so aligning to it would grade the student on its own target.
+
 **What decides between them:** if SigLIP plateaus around 0.8 while the eval loss is still falling,
 the LoRA is learning without moving the look, which points at capacity (3), then at scratch. If
 both plateau together, the data is exhausted, which points at (2).
