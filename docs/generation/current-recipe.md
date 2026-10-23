@@ -26,6 +26,19 @@ doubled (0.027 -> 0.060, reals 0.031) and edges rose (0.187 -> 0.208, reals 0.13
 fell (0.745 -> 0.664, reals 0.790): a crisp grid, but speckled and flat. The scene problem is the
 opposite of the sprites' too-few-edges.
 
+**The flatness grows with size.** The 98th-2nd percentile lightness range by long side (<200 /
+200-300 / >=300 px, 44 / 38 / 46 scenes) is 186 / 157 / 148 for W untrained and 163 / 123 / 115 after the
+hour, against the reals' 167 / 181 / 184. So big canvases lose the most. That points at high t, where global tone is decided,
+more than at the low-t speckle. Two reasons fit. The first is SD3's resolution argument: a bigger canvas leaves its global tone
+visible at a higher t. The second is that the trainer's t is logit-normal(0, 1) with no shift (`T_MU 0`), so P(t > 0.95) is 0.16%,
+and almost no steps train the noise levels where a big scene's tone is still open. The sampler then
+starts from noise at SHIFT 4 in a regime the LoRA barely trained. Queued
+(`scratchpad/chain_scene3.sh`): CFG 3/3 and 2/2, SHIFT 2 and 6, and the raw snap arm without the
+palette fit (k-means on t 0.2's blurry x0 can pull the extremes in). `chain_scene4.sh` is an hour
+without the edge term, whose one-step x0 target at t 0.3-0.5 may be teaching texture the blurrier
+scene x0 cannot honestly hold. If SHIFT 6 lifts the big scenes, the training fix is
+`T_MU ~ ln 2-ln 4` and a size-dependent sampling shift (Flux's rule).
+
 ## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
 
 ### Data in
