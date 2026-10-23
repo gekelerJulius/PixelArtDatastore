@@ -79,7 +79,9 @@ Prompt following is at the reals' level. Grid and palette are exact. Pixel stati
 * **Ruled out:** further DDO rounds, adversarial tuning on a DINO critic (ADT), a critic on Iris's own
   tokens, frozen DINO/CLIP rewards, guidance intervals, autoguidance, epsilon scaling.
 * **Next, in queue order:**
-  1. LoRA scale x1.3 / x1.6 at sampling: extrapolate further from the base prior, no training.
+  1. ~~LoRA scale x1.3 / x1.6 at sampling~~: closed 2026-10-23. Extrapolating the delta overshoots into
+     speckle, not detail: x1.3 read SigLIP 0.897 / pixel 0.842 / named 0.865 (edge share 0.40 and isolated
+     pixels 0.16 against the reals' 0.19 / 0.04), x1.6 0.991 / 0.973 / 0.959 (`scratchpad/chain_scale.sh`).
   2. `T_MU 0.5`: training steps moved toward the noisy levels where the gap is decided; one LoRA is
      known to be short of capacity there (Glance, arXiv 2512.02899).
   3. Train longer: under one epoch so far, and no run with EMA has gone long. Six hours with hourly

@@ -257,10 +257,13 @@ def tagged(ds):
         with open(path, "rb") as fh:
             got = pickle.load(fh)
     todo = [r for r in ds if len(got.get(r[0], ())) < 4]  # 3-tuples predate the edge share
-    for j, r in enumerate(todo):
-        got[r[0]] = style(r[1])
-        if j % 5000 == 0:
-            print(f"style {j}/{len(todo)}", flush=True)
+    import torch
+    # serial, the 128-512 px scene set ran under 450 images a minute: 90 min of an idle card for 42k
+    with ProcessPoolExecutor(util.cores(), initializer=torch.set_num_threads, initargs=(1,)) as ex:
+        for j, (r, st) in enumerate(zip(todo, ex.map(style, (r[1] for r in todo), chunksize=64))):
+            got[r[0]] = st
+            if j % 5000 == 0:
+                print(f"style {j}/{len(todo)}", flush=True)
     if todo:
         with open(path, "wb") as fh:
             pickle.dump(got, fh)
@@ -333,6 +336,7 @@ def train():
         sd = dict(model.named_parameters())
         for k, v in torch.load(WARM)["lora"].items():
             sd[k].data[tuple(slice(0, n) for n in v.shape)] = v.float()
+        ck = None
     if DDO or BBC:
         with open(f"{DDO or BBC}/prompts.json") as fh:
             fcaps = [c for c, _, _ in json.load(fh)]
