@@ -8,7 +8,7 @@ from _store import add, scratch, vec_table
 import os
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from pad import clean
 
@@ -193,6 +193,30 @@ def test_shifted_upscale_restores_exactly(tmp):
     img, info = clean.restore(f"{tmp}/shift.png")
     assert info["scale"] == 8 and img.size == (30, 20), info
     assert (np.asarray(img.convert("RGBA")) == art).all()
+
+
+def test_shifted_lossy_upscale_is_found(tmp):
+    """The same crop through JPEG: the tolerant grid starts at (0, 0) and
+    missed it, so the screenshot kept full size and its noise."""
+    rng = np.random.default_rng(3)
+    pal = rng.integers(0, 256, (6, 3), dtype=np.uint8)
+    art = np.full((24, 32, 3), (40, 90, 160), np.uint8)
+    art[6:18, 8:24] = pal[rng.integers(0, 6, (12, 16))]
+    up = np.kron(art, np.ones((6, 6, 1), np.uint8))[1:, 3:]
+    Image.fromarray(up).save(f"{tmp}/shift.jpg", quality=95, subsampling=0)
+    img, info = clean.restore(f"{tmp}/shift.jpg")
+    assert info["scale"] == 6 and img.size == (32, 24), info
+
+
+def test_smooth_photo_has_no_grid(tmp):
+    """A blurred field passes the flatness test at every k - a block's mean
+    deviation is small when nothing in it is sharp - and was restored at 64,
+    512 px to 8. It has no edges on any lattice, so it keeps its size."""
+    rng = np.random.default_rng(0)
+    noise = Image.fromarray((rng.random((512, 512, 3)) * 255).astype(np.uint8))
+    noise.filter(ImageFilter.GaussianBlur(8)).save(f"{tmp}/photo.jpg", quality=90)
+    _, info = clean.restore(f"{tmp}/photo.jpg")
+    assert info["scale"] == 1, info
 
 
 def test_webp_codec_decides_lossy(tmp):

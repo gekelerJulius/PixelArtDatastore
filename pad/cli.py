@@ -332,18 +332,26 @@ def add_clean(p):
     p.add_argument("--redo", action="store_true",
                    help="re-clean rows already cleaned (after a detector change);"
                         " pair it with --where, e.g. 'native_w < width'")
+    p.add_argument("--ids", metavar="FILE",
+                   help="only the ids in the first column of FILE: a probe that"
+                        " found which rows a detector change moves hands them over"
+                        " here, where 60k of them in --where pass argv's 128 KB")
 
 
 def cmd_clean(db, args):
     """Restore native resolution and palette."""
     from . import clean
 
-    if args.redo and args.where.strip() == "true" and not args.limit:
+    if args.redo and args.where.strip() == "true" and not args.limit and not args.ids:
         # --redo drops the stored vectors of every row it touches, so the
         # corpus-wide form of it is days of CPU and a re-embed of 1M images.
-        raise SystemExit("--redo needs a --where (or a --limit) to scope it")
+        raise SystemExit("--redo needs a --where, --ids or --limit to scope it")
+    where = args.where
+    if args.ids:
+        ids = sorted({int(line.split()[0]) for line in open(args.ids) if line.strip()})
+        where = f"({where}) AND id IN ({','.join(map(str, ids or [0]))})"
     changed = failed = seen = 0
-    for _, info, err in clean.run(db, args.limit, args.where, redo=args.redo):
+    for _, info, err in clean.run(db, args.limit, where, redo=args.redo):
         failed += err is not None
         changed += err is None and info["rewrote"]
         seen += 1

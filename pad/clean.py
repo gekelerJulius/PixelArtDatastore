@@ -12,7 +12,6 @@ palette metadata required. Everything here works from the image alone.
 """
 import json
 import os
-from math import gcd
 
 import numpy as np
 from PIL import Image, ImageSequence
@@ -89,8 +88,6 @@ def _detect(a, tol=FLAT_TOL):
     The medians are the downscaled image: `downscale` computed exactly this
     array again, a second whole-image median, on the k just found.
     """
-    h, w = a.shape[:2]
-    g = gcd(w, h)
     # tol, not equality: on a JPEG the flat background is not one colour any
     # more, and an exact test would call every block content and restore the
     # canvas-wide quantile this replaces.
@@ -99,28 +96,53 @@ def _detect(a, tol=FLAT_TOL):
     bg = np.array([top >> 24, (top >> 16) & 255, (top >> 8) & 255, top & 255], np.int16)
     content = np.abs(a.astype(np.int16) - bg).max(-1) > tol
     rng = np.random.default_rng(0)
-    for k in range(min(g, MAX_SCALE), 1, -1):
-        if g % k:
-            continue
-        grid = a.reshape(h // k, k, w // k, k, a.shape[2])
-        c = content.reshape(h // k, k, w // k, k).any((1, 3))
-        # an all-background image has no evidence for any grid, so it keeps its
-        # own resolution rather than being handed the largest k that divides it
-        by, bx = np.nonzero(c)
-        if not len(by):
-            continue
-        if len(by) > SAMPLE_BLOCKS:
-            pick = rng.choice(len(by), SAMPLE_BLOCKS, replace=False)
-            bad, _ = _block_dev(grid[by[pick], :, bx[pick]], tol)
-            q = 1 - FLAT_Q
-            if bad.mean() > q + SAMPLE_Z * (q * (1 - q) / SAMPLE_BLOCKS) ** 0.5:
-                continue
-        # the exact test, over every content block - and the full median, which
-        # is the downscale if it passes
-        bad, med = _block_dev(grid.transpose(0, 2, 1, 3, 4).reshape(-1, k, k, a.shape[2]), tol)
-        if bad.reshape(c.shape)[c].mean() <= 1 - FLAT_Q:
-            return k, med.reshape(h // k, w // k, a.shape[2])
+    # Flatness alone is not evidence of a grid: _block_dev reads a block's
+    # *mean* deviation, so a 32 px block of a smooth photo is "one colour", and
+    # 9 of 30 live JPEGs restored at k > 1 were a photo, a painting or a wrong
+    # k - a cat photo at k 32, 1152 px to 36, read by the medium gate at
+    # pix_conf 0.93. Every one of the 9 had under 0.9 of its strong changes on
+    # the block lattice, every real grid of the 17 over it (pixels-and-sheets
+    # § 14jz). The edge test is dither_grid's, and it also finds the phase: a
+    # cropped screenshot's grid does not start at (0, 0), 15 of 400 live k=1
+    # JPEGs (0.038 [0.021, 0.061]). A drawing upscaled by a non-integer
+    # factor (4 of the 30) fails it, its edges at chance on every lattice, and
+    # keeps its own size and noise - a lost denoise, where a false grid loses
+    # the image. On luma, which JPEG
+    # keeps at full resolution: 4:2:0 chroma smears a colour edge across the
+    # boundary, and on RGB an 8x upscale at q95 read k=1. On luma 80 of 80
+    # such upscales share 1.00, the 17 real grids >= 0.96, the 9 false <= 0.59.
+    ny, nx = _strong((a[..., :3] @ np.array([0.299, 0.587, 0.114]))[..., None])
+    for k in range(MAX_SCALE, 1, -1):
+        (dy, ey), (dx, ex) = _phase(ny, k), _phase(nx, k)
+        if min(ey, ex) >= DITHER_EDGE:
+            aligned = _align(a, k, dy, dx), _align(content, k, dy, dx)
+            if (med := _flat(*aligned, k, tol, rng)) is not None:
+                return k, med
     return 1, None
+
+
+def _flat(a, content, k, tol, rng):
+    """The k x k block medians of `a` if its content blocks are flat, else None."""
+    h, w = a.shape[:2]
+    grid = a.reshape(h // k, k, w // k, k, a.shape[2])
+    c = content.reshape(h // k, k, w // k, k).any((1, 3))
+    # an all-background image has no evidence for any grid, so it keeps its
+    # own resolution rather than being handed the largest k that divides it
+    by, bx = np.nonzero(c)
+    if not len(by):
+        return None
+    if len(by) > SAMPLE_BLOCKS:
+        pick = rng.choice(len(by), SAMPLE_BLOCKS, replace=False)
+        bad, _ = _block_dev(grid[by[pick], :, bx[pick]], tol)
+        q = 1 - FLAT_Q
+        if bad.mean() > q + SAMPLE_Z * (q * (1 - q) / SAMPLE_BLOCKS) ** 0.5:
+            return None
+    # the exact test, over every content block - and the full median, which
+    # is the downscale if it passes
+    bad, med = _block_dev(grid.transpose(0, 2, 1, 3, 4).reshape(-1, k, k, a.shape[2]), tol)
+    if bad.reshape(c.shape)[c].mean() <= 1 - FLAT_Q:
+        return med.reshape(h // k, w // k, a.shape[2])
+    return None
 
 
 # A GIF re-encoded by a video-style tool is a lossless file holding lossy
@@ -146,14 +168,20 @@ DITHER_EDGE = 0.9
 DITHER_STRONG = 48     # a change over this is the drawing's, not the dither's
 
 
-def _phase(a, k, axis):
-    """(the block boundary's offset along `axis`, the share of strong changes on
-    it). In an upscale every strong change lands on a boundary, so the offset is
-    the phase mod k holding most of them, and a share under 1 is detail finer
-    than the grid: a vector curve, 1 px of sprite, a non-integer upscale."""
-    d = np.abs(np.diff(a.astype(np.int16), axis=axis)).max(-1) > DITHER_STRONG
-    n = d.sum(1 - axis)                  # strong changes between line i and i + 1
-    at = (np.arange(len(n)) + 1) % k      # ... are a boundary at line i + 1
+def _strong(a):
+    """Strong changes between line i and i + 1, down and across. Once per
+    image: inside _phase it was 1.37s of a k=1 JPEG's 16-k scan."""
+    return tuple((np.abs(np.diff(a.astype(np.int16), axis=ax)).max(-1) > DITHER_STRONG).sum(1 - ax)
+                 for ax in (0, 1))
+
+
+def _phase(n, k):
+    """(the block boundary's offset along one axis of `_strong`, the share of
+    strong changes on it). In an upscale every strong change lands on a
+    boundary, so the offset is the phase mod k holding most of them, and a
+    share under 1 is detail finer than the grid: a vector curve, 1 px of
+    sprite, a non-integer upscale."""
+    at = (np.arange(len(n)) + 1) % k      # a change after line i is a boundary at i + 1
     c = np.bincount(at, weights=n, minlength=k)
     return int(c.argmax()), float(c.max() / max(c.sum(), 1))
 
@@ -172,8 +200,9 @@ def _near(a, k, dy, dx):
 
 def dither_grid(a, edge=DITHER_EDGE):
     """(k, dy, dx, exact agreement) of a dithered upscale, or (1, 0, 0, None)."""
+    ny, nx = _strong(a)
     for k in range(16, 1, -1):
-        (dy, ey), (dx, ex) = _phase(a, k, 0), _phase(a, k, 1)
+        (dy, ey), (dx, ex) = _phase(ny, k), _phase(nx, k)
         if min(ey, ex) < edge:
             continue   # and fall through: twice the true k fails here, the true k does not
         n, e = _near(a, k, dy, dx)

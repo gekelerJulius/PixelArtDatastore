@@ -29,3 +29,9 @@
 draw `was_lossy = false` rows at their stored native size, so a dithered GIF
 enters training as a 4x-upscaled image with noise in it, which is exactly
 the off-palette in-between colour the CE loss is meant to stop teaching.
+
+**2026-10-22** - not a plain `pad clean --redo` over the 18,515: `run` counts
+any row with a montage (`"grid" in info`) as rewritten, so it would drop the
+vector, stats and gate scores of every animated one whether its pixels moved
+or not. Scan first and redo only the ids whose grid changes, as
+`probes/jpeg_phase.py` did for JPEGs (§ 14jz).
