@@ -43,7 +43,10 @@ from probes.iris_roundtrip import config, load
 from probes.klein_vae_roundtrip import composite
 
 OUT = os.environ.get("IRIS_HEAD_OUT", "scratchpad/iris_head")
-K, NATIVE, A = 4, 128, 4             # display scale, crop side, art pixels per patch side
+# display scale, crop side, art pixels per patch side (Iris patches are 16 display px). IRIS_K
+# is for scenes: at 4 a 1,792-token cap holds 169 px a side, at 2 338 and at 1 677 (5s p50 400)
+K = int(os.environ.get("IRIS_K", "4"))
+NATIVE, A = 128, 16 // K
 N_EVAL, TRAIN_S, EVAL_S = 256, float(os.environ.get("TRAIN_S", "5400")), 1800
 EVAL_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5)
 BATCH, LR = 8, 1e-3

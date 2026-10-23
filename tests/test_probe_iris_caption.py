@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 
 from probes import iris_caption as ic
@@ -26,3 +28,15 @@ def test_dino_head_fold_matches_the_pipeline():
     lr = LogisticRegression(C=0.1).fit(sc.transform(X), lab)
     w, b = fold(sc, lr)
     assert np.allclose(X @ w + b, lr.decision_function(sc.transform(X)))
+
+
+def test_scene_settings_keep_the_token_cap_and_whole_patches():
+    """IRIS_K moves the art-pixel cap with the token cap, and a scene decode crops to whole patches at any K."""
+    import subprocess
+    import sys
+    code = "from probes import iris_caption as ic; print(ic.K, ic.A, ic.AREA, ic.CROP, ic.DATA)"
+    run = lambda **e: subprocess.run([sys.executable, "-c", code], env={**os.environ, **e}, capture_output=True,
+                                     text=True, check=True).stdout.split()
+    assert run() == ["4", "4", "28672", "4", "scratchpad/iris_caption/data.pkl"]  # W's set, unchanged
+    for k, a, area in (("2", "8", "114688"), ("1", "16", "458752")):
+        assert run(IRIS_K=k, MAX_SIDE="512", MIN_SIDE="128") == [k, a, area, "16", "scratchpad/iris_caption/data_128_512_4.pkl"]

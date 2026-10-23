@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from pad import db, pg, util
+from probes.iris_head import A, K
 from probes.iris_lora import OUT as LORA_OUT
 from probes.iris_lora import RANK, SHIFT, TARGETS
 from probes.iris_roundtrip import config, load
@@ -41,7 +42,6 @@ from probes.klein_vae_roundtrip import composite
 from probes.pixcolor import SOFT
 
 OUT = os.environ.get("IRIS_CAPTION_OUT", "scratchpad/iris_caption")
-DATA = "scratchpad/iris_caption/data.pkl"  # one decode, shared by every run's OUT
 # the LoRA a fresh OUT starts from; the tagged run warms from the untagged one's last.pt
 WARM = os.environ.get("WARM", f"{LORA_OUT}/mse/last.pt")
 # Measured style tags appended to the caption, so a prompt can ask for them. 16.8%
@@ -57,10 +57,18 @@ TAGS = os.environ.get("TAGS", "1") == "1"
 # is a denser one; the held-out eval keeps every image.
 SIZE, DENSE = os.environ.get("SIZE") == "1", os.environ.get("DENSE") == "1"
 DITHER = 0.02
-K, MIN, MAX, PREF = 4, 64, 192, 4.0
-# art pixels per image: 192 x 192 is 2,304 Iris tokens and OOM'd at batch 1 on a fragmented
-# card (§ 14jr fit 2,048 at 512² x 2); this cap is 1,792 and drops 5.0% of the set
-AREA = 28672
+# native sides; scenes raise MAX (human 5s: long side p50 400, 4% <= 192) and IRIS_K with it
+MIN, MAX = int(os.environ.get("MIN_SIDE", "64")), int(os.environ.get("MAX_SIDE", "192"))
+PREF = float(os.environ.get("PREF", "4.0"))
+# One decode, shared by every run's OUT that reads the same rows. Any other set crops to whole
+# 16 px, so one decode serves every K (16 // A patches); the sprite set keeps W's crop to 4.
+SPRITES = (MIN, MAX, PREF) == (64, 192, 4.0)
+DATA = "scratchpad/iris_caption/data.pkl" if SPRITES else f"scratchpad/iris_caption/data_{MIN}_{MAX}_{PREF:g}.pkl"
+CROP = 4 if SPRITES else 16
+assert CROP % A == 0, "the cached crop must be whole Iris patches at this K"
+# Iris tokens per image: 2,304 OOM'd at batch 1 on a fragmented card (§ 14jr fit 2,048 at
+# 512² x 2); 1,792 is 28,672 art pixels at K 4 and drops 5.0% of the 64-192 set
+AREA = int(os.environ.get("TOKENS", "1792")) * 256 // (K * K)
 N_EVAL, CHUNK, DROP, LR = 64, 2048, 0.1, 1e-4
 TRAIN_S, EVAL_S = float(os.environ.get("TRAIN_S", str(6 * 3600))), 1800
 # The x0 losses. Seven times the steps under MSE alone moved neither critic (s1800 -> s9000:
@@ -178,7 +186,7 @@ def prepare(job):
         rgb, _ = composite(job[1])
     except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
         return None
-    h, w = (s // K * K for s in rgb.shape[:2])
+    h, w = (s // CROP * CROP for s in rgb.shape[:2])
     if min(h, w) < MIN or max(h, w) > MAX:  # native_w/h can predate a re-clean
         return None
     y, x = (rgb.shape[0] - h) // 2, (rgb.shape[1] - w) // 2

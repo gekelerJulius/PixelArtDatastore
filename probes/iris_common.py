@@ -1,11 +1,10 @@
 """The Iris plumbing the generation probes each wrote for themselves: the encoder, captions as their real
 tokens, the DiT with a LoRA, an art-pixel image at display scale, and the one forward they all make.
 iris_lora, iris_head, iris_caption, iris_palsample, iris_c2st and ddo_check had a copy of most of it."""
+from probes.iris_head import K  # display pixels per art pixel, a side; W trained at 4
 from probes.iris_lora import RANK, TARGETS
 from probes.iris_roundtrip import config  # noqa: F401  (callers take config and load from here)
 from probes.iris_roundtrip import load as _load
-
-K = 4  # display pixels per art pixel, a side; every LoRA here trained at it
 
 
 class Last(dict):
