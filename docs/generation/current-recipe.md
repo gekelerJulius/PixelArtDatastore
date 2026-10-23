@@ -68,13 +68,20 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
    below anything Iris saw. A K 2 scene canvas of 256-1024 px is s 2-4 there, `T_MU` 0.69-1.39, and
    1.0 sits inside it. DDO also fine-tunes at its pretraining t (P_mean, P_std, [2503.01103](https://arxiv.org/abs/2503.01103) App. D)
    and only widens P_std late.
-   Then the raw snap arm on the 4 h checkpoint, without the palette fit (38 min). It tests whether k-means
-   on t 0.2's blurry x0 pulls the extremes in, and that reading applies to every arm after it.
+   **The 4 h checkpoint backs it** (`s128_k2_4h`, three more hours of the 1 h row's recipe). By native long
+   side <200 / 200-300 / >=300, Lrange went 0.743/0.585/0.581 at 1 h to 0.799/0.651/0.590, against the
+   reals' 0.759/0.790/0.809. The small scenes are fixed and the big ones did not move, which is the
+   high-t reading. The speckle grew: isolated pixels 0.106 to 0.154 mid-size, and big-scene runs shortened
+   from 6.87 to 4.48 px (reals 8.52). Pixel critic 0.744 [0.681, 0.802] against 0.706, SigLIP 0.940
+   against 0.950, recall 0.58 against 0.56. Seams read 1.20, the same as at 1 h. More of this recipe is
+   not the way on, so the 4 h run stops here.
 2. `chain_scene4.sh`, one hour from W:
    MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
-     that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
+   that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
    Patch seams are only ~11% of the excess edges (below), so the rest is drawn inside patches.
-3. The sampler-only arms on the 4 h checkpoint, as `chain_scene4.sh`'s tail: SHIFT 6, CFG 3/3, SHIFT 2.
+3. The sampler-only arms on the 4 h checkpoint, as `chain_scene4.sh`'s tail: SHIFT 6, CFG 3/3, SHIFT 2,
+   then snap. Snap dropped to last because the 4 h small scenes reach the reals' Lrange through the same
+   palette fit, so the fit does not cap contrast in general.
    SHIFT 6 was ahead of `T_MU` and is not a gate for it. A model trained at `T_MU 0` is weakest at
    exactly the high t that SHIFT 6 adds, so a miss there would not rule out `T_MU`. Lower guidance and a
    smaller shift both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
