@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from . import dupes, ingest, pg, util
+from . import dupes, features, ingest, pg, util
 from .attrs import LLM, PARALLEL, ask
 from .db import commit_retry, connect, utcnow
 from .util import tmap
@@ -82,12 +82,14 @@ def layout(grid):
     return kind, LAYOUT[kind].format(**g)
 
 
-# prepare() drops alpha, so a clear background reaches the model as whatever
-# RGB sat under it, and 3.7% of captions on mostly-clear rows named a black or
-# white one; stated, 0 of 134, for the same subject accuracy (+0.003
-# [-0.022,+0.025]). The drawn size was tried the same way and bought nothing
-# (-0.003 [-0.030,+0.025]), so it is not said (docs/measured/captioners.md
-# § 14ew, probes/caption_facts.py).
+# prepare() used to drop alpha on every path, so a clear background reached
+# the model as whatever RGB sat under it, and 3.7% of captions on mostly-clear
+# rows named a black or white one; stated, 0 of 134, for the same subject
+# accuracy (+0.003 [-0.022,+0.025]). The drawn size was tried the same way and
+# bought nothing (-0.003 [-0.030,+0.025]), so it is not said
+# (docs/measured/captioners.md § 14ew, probes/caption_facts.py). `run`
+# composites the llama-swap path onto black now (prepare's `bg`), which is
+# what makes "it may show as black" true rather than likely.
 CLEAR = 0.3
 TRANSPARENT = ("Its background is transparent (it may show as black), so do "
                "not describe a background colour.")
@@ -132,9 +134,16 @@ DEVICE = util.device(fallback=False)
 _loaded = {}
 
 
-def prepare(path):
+def prepare(path, bg=False):
     """Nearest-neighbour upscale, so a 24x24 sprite stays crisp squares.
     `path` may be an image already in memory (`objects.compose`'s).
+
+    `bg` composites onto black (`features.on_black`) rather than dropping
+    alpha. Off by default because `embed` reads this and its stored vectors
+    were written from `convert("RGB")` (§ 14eo); a caption is not a stored
+    vector, so the llama-swap path takes it - 17.8% of captioned scene rows
+    have transparency, and `convert("RGB")` shows the model the junk under
+    alpha=0 that 5.5% of files carry, and every glow at full strength.
 
     None for a file that will not decode: like the embed stage, one bad file
     must lose only itself, not the chunk and every stage below this one.
@@ -153,11 +162,28 @@ def prepare(path):
         # in-between colours), and thumbnail() rather than resize() because it
         # drafts an oversize JPEG down during the decode itself.
         im.thumbnail((MAX_PX, MAX_PX), Image.NEAREST)
-        im = im.convert("RGB")
+        im = features.on_black(im) if bg else im.convert("RGB")
     except Exception:
         return None
     k = max(1, -(-MIN_PX // max(im.size)))  # ceil
     return im.resize((im.width * k, im.height * k), Image.NEAREST) if k > 1 else im
+
+
+def cap(im):
+    """`im` at most LLM_MAX_PX on its long side, for the VLMs.
+
+    BICUBIC, not prepare()'s NEAREST: this is the model's last approach to its
+    own input, and qwen3-vl's own resize is bicubic (llama.cpp-head's clip.cpp,
+    PROJECTOR_TYPE_QWEN3VL). NEAREST at 768/1000 drops every fourth row and
+    column and leaves the rest uneven, and 11.5% of captioned scene rows are
+    over 768 after `clean` (1,000-row sample, 2026-10-22) - the rule § 14eo
+    set for SigLIP, applied to the other encoder.
+    """
+    if max(im.size) <= LLM_MAX_PX:
+        return im
+    im = im.copy()
+    im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.BICUBIC)
+    return im
 
 
 def _load(name, loader):
@@ -211,9 +237,7 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, wo
         # it (0.389), so this is the knee, not the floor. Capped here rather
         # than in prepare() because MAX_PX feeds every backend, and florence2's
         # 694k captions were written at the old size.
-        if max(im.size) > LLM_MAX_PX:
-            im = im.copy()
-            im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
+        im = cap(im)
         buf = io.BytesIO()
         im.save(buf, format="PNG")
         url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -480,9 +504,7 @@ def minicpm(images, prompt=PROMPT, repo="openbmb/MiniCPM-V-4.7-1B", mode="16x"):
     for im in images:
         p = im.info.get("prompt", prompt)
         # the same 768 ceiling llamaswap applies, so both models see one image
-        if max(im.size) > LLM_MAX_PX:
-            im = im.copy()
-            im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
+        im = cap(im)
         msgs = [{"role": "user", "content": [{"type": "image", "image": im},
                                              {"type": "text", "text": p}]}]
         b = proc.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True,
@@ -634,9 +656,9 @@ def run(db, backend, limit=None, where="true", order="i.id",
                         # over a set they have all already seen, and Florence-2
                         # loading into a card a running caption job already
                         # fills is an OOM, not a no-op.
-    fn = BACKENDS[backend]
+    fn, prep = BACKENDS[backend], prepare
     if fn is llamaswap:
-        fn = functools.partial(llamaswap, soft=True)
+        fn, prep = functools.partial(llamaswap, soft=True), functools.partial(prepare, bg=True)
     # prepare() is a decode plus a nearest-neighbour upscale per image, and it
     # ran on the thread that was about to sit in model.generate(). Read ahead.
     # The rows ride alongside in a queue rather than a zip(), because the
@@ -648,7 +670,7 @@ def run(db, backend, limit=None, where="true", order="i.id",
         # that is about to run the forward, and with 8 ready it waited there
         # for the other 24 - 55.1 img/s and the card at 89% against 59.6 and
         # 98% (probes/wd_split.py, § 14hq). At MAX_PX that is 0.8 GB at worst.
-        for r, im in zip(rows, tmap(prepare, (r["path"] for r in rows), workers=4, ahead=16)):
+        for r, im in zip(rows, tmap(prep, (r["path"] for r in rows), workers=4, ahead=16)):
             if im is None:
                 # the store may be locked by another stage for minutes; a row
                 # that fails to be retired just stays pending for the next run

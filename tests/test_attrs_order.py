@@ -80,6 +80,35 @@ def test_transparent_background_is_stated():
     assert "transparent" not in attrs.build_prompt(FakeDB([], {}), ROW)
 
 
+def test_the_vlm_sees_black_under_alpha_and_embed_keeps_its_input():
+    """`bg` composites the junk under alpha=0 away; the default is still
+    convert("RGB"), which every stored `emb_image` vector was written from."""
+    import numpy as np
+    from PIL import Image
+    from pad import caption
+    a = np.zeros((8, 8, 4), np.uint8)
+    a[..., :3] = (200, 30, 90)          # junk RGB under a fully clear canvas
+    a[2:6, 2:6] = (10, 220, 10, 255)
+    im = Image.fromarray(a, "RGBA")
+    assert np.asarray(caption.prepare(im, bg=True))[0, 0].tolist() == [0, 0, 0]
+    assert np.asarray(caption.prepare(im))[0, 0].tolist() == [200, 30, 90]
+
+
+def test_the_vlm_cap_averages_and_leaves_small_images_alone():
+    """Over LLM_MAX_PX the shrink is the model's own bicubic, not a NEAREST
+    that drops rows; at or under it the image is not touched."""
+    import numpy as np
+    from PIL import Image
+    from pad import caption
+    stripes = np.zeros((1000, 1000, 3), np.uint8)
+    stripes[:, ::2] = 255               # 1px columns: NEAREST keeps only some
+    out = caption.cap(Image.fromarray(stripes))
+    assert max(out.size) == caption.LLM_MAX_PX
+    assert len(np.unique(np.asarray(out))) > 2      # averaged, not picked
+    small = Image.new("RGB", (300, 200))
+    assert caption.cap(small) is small
+
+
 def test_captioner_is_told_the_heads_medium():
     """A row the kind head calls a 3D render is not told it is pixel art (§ 14ex)."""
     from pad import caption
