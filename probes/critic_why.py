@@ -43,9 +43,9 @@ def stats(a):
     runs = (q.shape[1] * q.shape[0]) / max(1, (np.diff(q, axis=1) != 0).sum() + q.shape[0])
     uniq = np.unique(lab.reshape(-1, 3), axis=0)
     if len(uniq) > 1:  # palette spacing: median distance from each colour to its nearest other
-        dm = np.linalg.norm(uniq[:, None] - uniq[None], axis=-1)
-        np.fill_diagonal(dm, np.inf)
-        gap = float(np.median(dm.min(1)))
+        # a tree, not the pairwise matrix: an unquantised student sample has 142,747 colours (228 GiB of matrix)
+        from scipy.spatial import cKDTree
+        gap = float(np.median(cKDTree(uniq).query(uniq, k=2)[0][:, 1]))
     else:
         gap = 0.0
     L = lab[..., 0]
