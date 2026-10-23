@@ -162,7 +162,7 @@ It took 13,690 steps at 1.82 Mpx/s with the card at 96-100%. The held-out loss w
 | | pixel | SigLIP | named | recall | R@1 |
 |---|---|---|---|---|---|
 | C raw | 0.806 | 1.000 | 1.000 | 0.004 | 0.039 |
-| C + deploy's palette finish after the fact (`scratchpad/student_pal.py`) | 0.811 | 1.000 | 0.932 | 0.012 | 0.023 |
+| C + deploy's palette finish after the fact (`probes/student_pal.py`) | 0.811 | 1.000 | 0.932 | 0.012 | 0.023 |
 | Iris tmu1, deploy | 0.690 | 0.923 | 0.893 | 0.612 | 0.883 |
 
 The palette is not the gap. Raw, C writes a continuous colour per pixel: 97.5% of pixels are isolated, against

@@ -1,0 +1,37 @@
+"""Iris deploy's palette finish applied after the fact to a student's samples.npz. It runs k-means in Oklab at the
+prompt's colour budget, then nearest, then Potts 0.006/0.0015, then chroma x0.8, and writes OUT/samples.npz arm
+'pal'. Deploy fits the palette inside the sampler at t 0.2, so this is the cheap lower bound of that.
+    student_pal.py SRC OUT
+"""
+import json
+import os
+import sys
+
+import numpy as np
+import torch
+
+from probes.chroma_scale import scale
+from probes.iris_palsample import budget
+from probes.pixcolor import from_oklab, kmeans, nearest, oklab
+from probes.potts_offline import run
+
+
+def main(src, out, prompts="scratchpad/scene128/prompts.json"):
+    z = np.load(f"{src}/samples.npz", allow_pickle=True)
+    prompts = [p[0] for p in json.load(open(prompts))]
+    res = []
+    for i, (a, p) in enumerate(zip(z["student"], prompts)):
+        lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).reshape(1, -1, 3)
+        q = from_oklab(nearest(lab, kmeans(lab, budget(p)))).reshape(a.shape)
+        q = ((q.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
+        res.append(scale(run(q, 0.006, 0.0015, "dither" in p.lower()), 0.8))
+        if i % 16 == 0:
+            print(i, flush=True)
+    os.makedirs(out, exist_ok=True)
+    o = np.empty(len(res), object)
+    o[:] = res
+    np.savez(f"{out}/samples.npz", pal=o, cfg=str(z["cfg"]))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:3])
