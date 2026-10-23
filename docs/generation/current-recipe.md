@@ -43,7 +43,7 @@ starts from noise at SHIFT 4 in a regime the LoRA barely trained.
    * MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
      that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
    * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7.
-3. `chain_scene6.sh`: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
+3. `chain_scene6.sh`, run as the tail of `chain_scene4.sh` so the order holds: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
    both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
 
 **Scene fixes for later, by cost.** Each waits on the queue above.
