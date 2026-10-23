@@ -558,20 +558,23 @@ def main():
     if not BENCH_SIDE:
         save("last")
         sample(net, rs[:16], gpu, make, dev)
+    if scenes is not None:  # the 128 held-out scenes at their own sizes, for BENCH=scratchpad/scene128 probes/bench.py OUT
+        ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
+        np.savez(f"{OUT}/samples.npz", student=np.array(ims + [None], dtype=object)[:-1],
+                 cfg=json.dumps({"steps": 50, "cfg": 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
     with open(f"{OUT}/{'bench' if BENCH_SIDE else 'student'}.json", "w") as fh:
         json.dump(rep, fh, indent=1)
     print(json.dumps({k: v for k, v in rep.items() if k != "evals"}), flush=True)
 
 
-def sample(net, rs, gpu, make, dev, steps=50, cfg=3.0):
-    """The first 16 eval captions at their own sizes, Euler on v from the x-prediction, CFG on x: a look."""
+def generate(net, jobs, dev, steps=50, cfg=3.0):
+    """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x."""
     import torch
-    from PIL import Image
     g = torch.Generator(device=dev).manual_seed(0)
-    tiles = []
-    for k, (_, a, _) in enumerate(rs):
-        hw = (side(a.shape[0]), side(a.shape[1]))
-        _, m, y, ym = gpu(make([k], hw))
+    ims = []
+    for hw, (h, w), y, ym in jobs:
+        m = torch.zeros((1, 1, *hw), device=dev)
+        m[..., :h, :w] = 1
         z = torch.randn((1, 3, *hw), generator=g, device=dev)
         y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
         ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
@@ -581,8 +584,19 @@ def sample(net, rs, gpu, make, dev, steps=50, cfg=3.0):
                 xc, xu = net(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
                 x = xu + cfg * (xc - xu)
                 z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
-        im = ((z[0, :, :a.shape[0], :a.shape[1]].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
-        tiles.append(im)
+        ims.append(((z[0, :, :h, :w].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy())
+    return ims
+
+
+def sample(net, rs, gpu, make, dev):
+    """The first 16 eval captions at their own sizes: a look."""
+    from PIL import Image
+    jobs = []
+    for k, (_, a, _) in enumerate(rs):
+        hw = (side(a.shape[0]), side(a.shape[1]))
+        _, _, y, ym = gpu(make([k], hw))
+        jobs.append((hw, a.shape[:2], y, ym))
+    tiles = generate(net, jobs, dev)
     s = max(max(t.shape[:2]) for t in tiles)
     grid = np.full((4 * s, 4 * s, 3), 32, np.uint8)
     for k, t in enumerate(tiles):

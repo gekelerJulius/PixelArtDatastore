@@ -66,7 +66,6 @@ PREF = float(os.environ.get("PREF", "4.0"))
 SPRITES = (MIN, MAX, PREF) == (64, 192, 4.0)
 DATA = "scratchpad/iris_caption/data.pkl" if SPRITES else f"scratchpad/iris_caption/data_{MIN}_{MAX}_{PREF:g}.pkl"
 CROP = 4 if SPRITES else 16
-assert CROP % A == 0, "the cached crop must be whole Iris patches at this K"
 # Iris tokens per image: 2,304 OOM'd at batch 1 on a fragmented card (§ 14jr fit 2,048 at
 # 512² x 2); 1,792 is 28,672 art pixels at K 4 and drops 5.0% of the 64-192 set
 AREA = int(os.environ.get("TOKENS", "1792")) * 256 // (K * K)
@@ -294,6 +293,8 @@ def size_line(h, w):
 
 
 def train():
+    # here, not at import: student and iris_kd_cache import the helpers at IRIS_K=2, where the sprite crop of 4 is not
+    assert CROP % A == 0, "the cached crop must be whole Iris patches at this K"
     import iris3b.text  # noqa: F401  (registers the encoder)
     import torch
     import torch.nn.functional as F
