@@ -11,7 +11,9 @@ An abstract page or a search summary is not a reading. "Cited in" names the file
 lands on both the claim and the source.
 
 **Read from the PDF so far** (claims checked against the full text, 2026-10-23): 2301.11093 (Simple Diffusion), 2403.03206 (SD3),
-2511.13720 (JiT), 2511.18822 (DiP), 2511.20645 (PixelDiT), 2606.08833 (CSFlow), 2607.29122 (SSG).
+2511.13720 (JiT), 2511.18822 (DiP), 2511.20645 (PixelDiT), 2606.08833 (CSFlow), 2607.29122 (SSG),
+2610.09450 (Iris-3B), 2608.16887 (pixel-space T2I study), 2610.23854 (MFlow), 2503.01103 (DDO, App. D),
+2510.02307 (NoiseShift), 2305.08891 (Lin et al.), 2512.19311 (MixFlow, abstract and method only).
 Everything else in the index was cited before this rule, from abstracts or search summaries.
 
 ## Generation

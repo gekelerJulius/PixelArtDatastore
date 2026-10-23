@@ -69,6 +69,11 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
      its shift as well as sampling with it (a = 3.0 "both during training and sampling" at 1024²),
      and JiT moved its training µ 0.8 logits toward noise, which alone took pixel-space x-prediction
      FID from 14.44 to 8.62 (JiT-B/16 at 256, Tab. 3). A sampler-only shift is the half SD3 did not stop at.
+     The strongest support is Iris's own recipe ([2610.09450](https://arxiv.org/abs/2610.09450) eq. 3):
+     it pretrained on the shifted logit-normal with s = 2, 3, 4 at 256, 512, 1024. `T_MU 0` is s = 1,
+     below anything Iris saw. A K 2 scene canvas of 256-1024 px is s 2-4 there, `T_MU` 0.69-1.39, and
+     1.0 sits inside it. DDO also fine-tunes at its pretraining t (P_mean, P_std, [2503.01103](https://arxiv.org/abs/2503.01103) App. D)
+     and only widens P_std late.
 3. `chain_scene6.sh`, run as the tail of `chain_scene4.sh` so the order holds: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
    both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
 
@@ -79,7 +84,16 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
   pixels ([2403.03206](https://arxiv.org/abs/2403.03206) eq. 23). JiT does the same in pixel space by
   scaling the noise 2x at 512 and 4x at 1024. [Simple Diffusion](https://arxiv.org/abs/2301.11093) is
   that argument's pixel-space origin. It is a sampler env with the default off, and if `T_MU` helps,
-  the trainer's per-image `T_MU` follows the same rule.
+  the trainer's per-image `T_MU` follows the same rule. The rule to copy is Iris's own, s = 2, 3, 4 at a
+  256, 512, 1024 canvas (log2(side / 64)), so `T_MU = ln s` per image and the sampler's SHIFT = s.
+* **Patch seams, measured and small.** Iris reports a 16 px patch grid in its own outputs (curvature by
+  a border 1.6-2.2x elsewhere, 2610.09450 Tab. 5). On our fakes, `probes/patch_seam.py` counts colour
+  changes across a patch border against inside one. Reals read 1.02. The 1 h K 2 fakes read 1.23 (0.391
+  against 0.316 off the border), so seams are about 11% of their excess change rate over the reals'
+  0.24. The other 89% sits inside patches. The untrained W at K 2 instead changes colour mostly on even
+  columns (0.37 against 0.14): it still draws its K 4 grid, and an hour of K 2 training removed that.
+  Iris credits a head that mixes neighbouring patches (PixelShuffle, from PixelUMM) with suppressing
+  the grid. It is a fix for later, sized by that 11%.
 * **DDO at K 2.** It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
   512 scene fakes, and the loss targets exactly what the model draws that the reals lack. It
   needs a checkpoint worth sharpening first.
@@ -109,6 +123,17 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
   when a patch's dimension approaches the network's width (768 against 768 in JiT-B/16, where v-prediction scored FID 96.5 against x-prediction's 8.6; at 48-dim patches all targets worked). Iris's
   width is 2,560 against a 768-dim patch at every K (3.3x), so it is not our failure. It stays in TODO 157's scratch
   design.
+* **A conv refiner with a patch discriminator** (MFlow's ConvRefiner, [2610.23854](https://arxiv.org/abs/2610.23854)):
+  a small conv net over the near-clean x0, trained against a PatchGAN with the backbone frozen. The
+  high-frequency deficit it was built for is JiT's linear head, and Iris's PiT head does not show it
+  (our fakes carry *less* hf than reals, 0.073 against 0.105, but more edges). What carries over is
+  the setup: a local adversarial loss on x0 is the pixel discriminator's own question, asked during
+  training. It is for after `T_MU` and guidance, if pixel stays the gap with SigLIP closed.
+* **Read and not for us:** NoiseShift ([2510.02307](https://arxiv.org/abs/2510.02307)) recalibrates
+  sampling below the training resolution, and our canvases sit inside Iris's. Lin et al.
+  ([2305.08891](https://arxiv.org/abs/2305.08891)) fix a terminal-SNR leak, and our grid starts at t
+  0.99975, where 0.001 of the DC signal is left. MixFlow ([2512.19311](https://arxiv.org/abs/2512.19311))
+  targets exposure bias, a family DDO rounds and epsilon scaling already ruled out on sprites.
 
 ## The current best model ("W", `scratchpad/iris_x0_ddo/last.pt`)
 
