@@ -25,6 +25,7 @@ iris_palsample.py with LORA pointing here.
     ./gpu-job.sh iris-caption env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/iris_caption.py
 """
 import json
+import math
 import os
 import pickle
 import time
@@ -127,6 +128,11 @@ T_MU = float(os.environ.get("T_MU", "0"))
 # step, which decays x_t's sub-block part as t), so MSE on it trains outputs no sampler reads, 3/4 of
 # the dimensions at K 2. The input keeps Iris's i.i.d. display noise; LADDER prints the off-grid share.
 GRIDLOSS = os.environ.get("GRIDLOSS") == "1"
+# T_MU_SLOPE moves each image's T_MU by that much per doubling of its display side (sqrt of h * w) over 256
+# px. SiD2 (arXiv 2410.19324 Tab. 1) found the best sigmoid-weighting bias falls ~1-2 per doubling (1 at 128,
+# -3/-4 at 512, -5 at 1024); a bias step of -2 is a logit-t step of +1. Iris's own s = 2, 3, 4 at 256, 512,
+# 1024 is a slope of only ~0.35, so a big scene's layout is decided where the trainer barely samples.
+T_MU_SLOPE = float(os.environ.get("T_MU_SLOPE", "0"))
 # TODO 167, Direct Discriminative Optimization (Zheng et al. 2025, arXiv 2503.01103). The ladder closes
 # on real inputs, so a loss that grades only reals' x_t has nothing left to fix; DDO grades the model's
 # own samples. The discriminator is the likelihood ratio of this LoRA against its frozen WARM copy, read
@@ -579,7 +585,8 @@ def train():
             a = np.ascontiguousarray(a)
             x = up(a)
             g = torch.Generator("cuda").manual_seed(state["step"])
-            t = torch.sigmoid(torch.randn(1, generator=g, device="cuda") + T_MU)
+            mu = T_MU + T_MU_SLOPE * math.log2(math.sqrt(x.shape[2] * x.shape[3]) / 256)
+            t = torch.sigmoid(torch.randn(1, generator=g, device="cuda") + mu)
             eps = torch.randn(x.shape, generator=g, device="cuda")
             xt = (1 - t) * x + t * eps
             try:
