@@ -58,24 +58,26 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
 
 **Scene queue, in order** (a K 2 sampling arm is ~38 min; 2026-10-23):
 
-1. `scratchpad/chain_scene3.sh`, inference only, on the 4 h checkpoint. SHIFT 6 tests the high-t
-   reading. The raw snap arm, without the palette fit, tests whether k-means on t 0.2's blurry x0
-   pulls the extremes in.
-2. `chain_scene4.sh`, two one-hour arms from W, each against the 1 h K 2 row, `T_MU` first since
-   `band_t` (below):
-   * MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
+1. `scratchpad/chain_scene3.sh`, reordered after the PDF reading: one hour from W against the 1 h K 2 row,
+   `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7. SD3 trains with
+   its shift as well as sampling with it (a = 3.0 "both during training and sampling" at 1024²),
+   and JiT moved its training µ 0.8 logits toward noise, which alone took pixel-space x-prediction
+   FID from 14.44 to 8.62 (JiT-B/16 at 256, Tab. 3). A sampler-only shift is the half SD3 did not stop at.
+   The strongest support is Iris's own recipe ([2610.09450](https://arxiv.org/abs/2610.09450) eq. 3):
+   it pretrained on the shifted logit-normal with s = 2, 3, 4 at 256, 512, 1024. `T_MU 0` is s = 1,
+   below anything Iris saw. A K 2 scene canvas of 256-1024 px is s 2-4 there, `T_MU` 0.69-1.39, and
+   1.0 sits inside it. DDO also fine-tunes at its pretraining t (P_mean, P_std, [2503.01103](https://arxiv.org/abs/2503.01103) App. D)
+   and only widens P_std late.
+   Then the raw snap arm on the 4 h checkpoint, without the palette fit (38 min). It tests whether k-means
+   on t 0.2's blurry x0 pulls the extremes in, and that reading applies to every arm after it.
+2. `chain_scene4.sh`, one hour from W:
+   MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
      that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
-   * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7. SD3 trains with
-     its shift as well as sampling with it (a = 3.0 "both during training and sampling" at 1024²),
-     and JiT moved its training µ 0.8 logits toward noise, which alone took pixel-space x-prediction
-     FID from 14.44 to 8.62 (JiT-B/16 at 256, Tab. 3). A sampler-only shift is the half SD3 did not stop at.
-     The strongest support is Iris's own recipe ([2610.09450](https://arxiv.org/abs/2610.09450) eq. 3):
-     it pretrained on the shifted logit-normal with s = 2, 3, 4 at 256, 512, 1024. `T_MU 0` is s = 1,
-     below anything Iris saw. A K 2 scene canvas of 256-1024 px is s 2-4 there, `T_MU` 0.69-1.39, and
-     1.0 sits inside it. DDO also fine-tunes at its pretraining t (P_mean, P_std, [2503.01103](https://arxiv.org/abs/2503.01103) App. D)
-     and only widens P_std late.
-3. `chain_scene6.sh`, run as the tail of `chain_scene4.sh` so the order holds: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
-   both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
+   Patch seams are only ~11% of the excess edges (below), so the rest is drawn inside patches.
+3. The sampler-only arms on the 4 h checkpoint, as `chain_scene4.sh`'s tail: SHIFT 6, CFG 3/3, SHIFT 2.
+   SHIFT 6 was ahead of `T_MU` and is not a gate for it. A model trained at `T_MU 0` is weakest at
+   exactly the high t that SHIFT 6 adds, so a miss there would not rule out `T_MU`. Lower guidance and a
+   smaller shift both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
 
 **Scene fixes for later, by cost.** Each waits on the queue above.
 
