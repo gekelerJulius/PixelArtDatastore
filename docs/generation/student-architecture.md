@@ -171,3 +171,20 @@ the dither correlation (-0.15 -> +0.53). It leaves the pixel CNN where it was, a
 image. The samples have the layout and colour of scenes (sky, cloud, grass, interiors) but no objects, and
 almost no retrieval from their prompts. So what is missing is content and text binding. One hour on 12k images
 does not buy them, and this is the yardstick for the KD arm (`chain_kd2`) and the corpus pretrain.
+
+**The KD arm (`student/all_kd2`, 2026-10-23) changed nothing.** Same run, plus `KD=scratchpad/iris_kd`: Iris's
+x0 on 24,064 cached draws, weighted `min(1, V/L_T)`, which is 1.0 at every t but 0.1 (0.753). The cache stopped
+there - `probes/iris_kd_cache.py` ran out of memory in Iris's Qwen3-VL text embed at chunk 47 of 62,124 images and
+nothing retried it - so KD covered two fifths of the training images. 13,785 steps; the held-out loss at the end
+was 0.0028 / 0.0262 / 0.1745 at t 0.1 / 0.5 / 0.95, the baseline's curve within its own step-to-step wobble.
+
+| | pixel | SigLIP | named | recall | R@1 | dither |
+|---|---|---|---|---|---|---|
+| C, no KD (`all_kd`) | 0.806 | 1.000 | 1.000 | 0.004 | 0.039 | -0.148 |
+| C, KD (`all_kd2`) | 0.774 | 1.000 | 1.000 | 0.000 | 0.031 | -0.027 |
+
+The pixel CNN's 0.03 is inside the run-to-run noise at n=256. An hour of Iris's targets on 12k images does not buy
+content or prompt binding any more than an hour of the data did, which is the reading `where-we-stand.md` gave
+before the run: the student is short of images, not of targets. The corpus pretrain is next for C; KD returns at
+DMD2 time, where the teacher scores the student's own samples instead of the reals, and the cache's OOM gets fixed
+then.

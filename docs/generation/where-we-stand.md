@@ -18,6 +18,7 @@ scored by `probes/bench.py` as if they were a sample), so each column has a numb
 | same, SHIFT 6 | 0.684 | 0.924 | 0.899 | 0.585 | 0.766 | 0.914 | 0.233 |
 | same, CFG 3 / style 3 | 0.742 | 0.926 | 0.907 | 0.577 | 0.773 | 0.914 | 0.306 |
 | student C, 1 h, no KD (`all_kd`) | 0.806 | 1.000 | 1.000 | 0.004 | - | 0.039 | - |
+| student C, 1 h, Iris KD (`all_kd2`) | 0.774 | 1.000 | 1.000 | 0.000 | 0.117 | 0.031 | -0.027 |
 
 On sprites (drawn128) W reads pixel 0.579, SigLIP 0.813, named 0.777, recall 0.701 and R@1 0.938.
 
@@ -161,6 +162,6 @@ grid and no content. That was the expected baseline. Two things follow for the p
    triples the data a sub-epoch LoRA is short of.
 5. **Capacity at high t** (rank 256, a separate high-t LoRA, or the final blocks unfrozen; TODO 164). This is
    for contrast, if items 2 and 3 leave the big scenes flat.
-6. **Student.** kd2 is running (Iris high-t KD). Then the corpus pretrain, which is necessary whatever kd2
-   says, with REPA to DINOv3-B (§ 14kd). Then DMD2 with a pixel and a SigLIP discriminator on our reals. The
+6. **Student.** kd2 (Iris KD on 24k cached draws) left every column where the no-KD hour had it
+   (student-architecture.md), so the corpus pretrain is next, with REPA to DINOv3-B (§ 14kd). Then DMD2 with a pixel and a SigLIP discriminator on our reals. The
    student's bar stays Iris tmu1's row above.
