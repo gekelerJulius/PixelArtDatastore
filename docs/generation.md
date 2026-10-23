@@ -12,6 +12,7 @@ Nothing here is built yet. Everything it depends on — `clean`, `groups`,
 earlier draft leaned on, is retired). Each build step is a TODO entry:
 [build order](generation/build-order.md) names them.
 
+* [Where the generator stands: what was tried, what is missing, why, and the way on](generation/where-we-stand.md) (2026-10-23)
 * [The current recipe: data, model, loss, sampler, and what is still wrong](generation/current-recipe.md) (2026-10-23)
 * [The first approach: one recipe from the three drafts](generation/first-approach.md) (draft, 2026-10-20)
 * [The target: pixel art like the 4s and 5s](generation/the-target.md) (draft, 2026-10-19)

@@ -133,7 +133,7 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
   columns (0.37 against 0.14): it still draws its K 4 grid, and an hour of K 2 training removed that.
   Iris credits a head that mixes neighbouring patches (PixelShuffle, from PixelUMM) with suppressing
   the grid. It is a fix for later, sized by that 11%.
-* **DDO at K 2.** It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
+* **DDO at K 2.** Queued as `chain_scene8.sh` from tmu1, for the reason in [where-we-stand.md](where-we-stand.md): the gap is grain along the model's own trajectory. It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
   512 scene fakes, and the loss targets exactly what the model draws that the reals lack. It
   needs a checkpoint worth sharpening first.
 * **[Synthetic Self-Guidance](https://arxiv.org/abs/2607.29122)** (arXiv 2607.29122). A small head on
