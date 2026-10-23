@@ -41,7 +41,7 @@ import numpy as np
 
 DIM, DEPTH, PATCH = (int(os.environ.get(k, d)) for k, d in (("DIM", "768"), ("DEPTH", "12"), ("PATCH", "8")))
 DEC, DEC_DEPTH = int(os.environ.get("DEC", "32")), int(os.environ.get("DEC_DEPTH", "3"))  # DeCo's d=32, 3 blocks
-TOKENS = int(os.environ.get("BATCH_TOKENS", "8192"))  # coarse image tokens per batch: 32 sprites of 128^2 at p8
+TOKENS = int(os.environ.get("BATCH_TOKENS", "8192"))  # sequence tokens per batch (image + text): ~26 sprites of 128^2 at p8
 TEXT = os.environ.get("TEXT", "tokens")
 TREAD = float(os.environ.get("TREAD", "0.5"))
 OPT = os.environ.get("OPT", "muon")
@@ -330,6 +330,12 @@ def main():
         rs = rows()
         tv, toff = text_cache([r[2] for r in rs], f"{os.path.dirname(OUT)}/text_{DATA}_{MAX_SIDE}")
     print(f"{len(rs)} rows, {len(rs) - N_EVAL} train", flush=True)
+    # A sequence is 1 + text + image tokens. Counting only the image ones made a 16 px bucket 2,048 sprites x ~47
+    # text tokens and OOM'd the tokens arm at step 22. Both arms count text, so kill-gate 4 differs only in the path.
+    n_txt = 1 + int(np.percentile(np.diff(toff), 90))
+
+    def per(hw):
+        return max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2 + n_txt))
     buckets = {}
     for k in range(N_EVAL, len(rs)):
         buckets.setdefault((side(rs[k][1].shape[0]), side(rs[k][1].shape[1])), []).append(k)
@@ -374,7 +380,7 @@ def main():
         rng = np.random.default_rng(10 ** 7 + step)
         if kd and rng.random() < KD_P:
             hw = kd_keys[rng.choice(len(kd_keys), p=kd_pr)]
-            n = max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2))
+            n = per(hw)
             pick = [kd[hw][i] for i in rng.choice(len(kd[hw]), n)]
             tg = np.zeros((n, hw[0], hw[1], 3), np.float32)
             for j, (k, d, _) in enumerate(pick):
@@ -382,7 +388,7 @@ def main():
                 tg[j, :a.shape[0], :a.shape[1]] = a
             return make([p[0] for p in pick], hw), (torch.from_numpy(tg.transpose(0, 3, 1, 2)).pin_memory(), pick)
         hw = keys[rng.choice(len(keys), p=pr)]
-        n = max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2))
+        n = per(hw)
         return make(rng.choice(buckets[hw], n), hw), None
 
     def kd_batch(x0, tk):
