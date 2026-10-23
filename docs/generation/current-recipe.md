@@ -34,6 +34,28 @@ visible at a higher t. The second is that the trainer's t is logit-normal(0, 1) 
 and almost no steps train the noise levels where a big scene's tone is still open. The sampler then
 starts from noise at SHIFT 4 in a regime the LoRA barely trained.
 
+**The trainer's t misses where layout is decided** (`probes/band_t.py`, CPU, 200 images per group,
+CSFlow's closed form r = (1-t)²S / ((1-t)²S + t²) on the model's input). The bands are octaves in
+cycles per image. A band is half decided at logit t* = ln(S)/2, and it is being decided over
+logit t* ± 1.1 (r 0.1-0.9). Median logit t* per band:
+
+| group | DC | 1-2 | 2-4 | 4-8 | 8-16 | 16-32 | 32-64 |
+|---|---|---|---|---|---|---|---|
+| sprites K 4 | 5.04 | 3.51 | 2.59 | 1.73 | 0.92 | 0.13 | -0.63 |
+| scenes K 2, long side <200 | 4.78 | 3.17 | 2.19 | 1.34 | 0.50 | -0.30 | -1.07 |
+| scenes K 2, 200-300 | 5.02 | 3.31 | 2.43 | 1.51 | 0.67 | -0.14 | -0.97 |
+| scenes K 2, >=300 | 5.38 | 3.51 | 2.74 | 1.89 | 1.04 | 0.20 | -0.67 |
+
+Big scenes decide each band 0.3-0.6 logits later than small ones, which is the size effect.
+Sprites at K 4 sit where big scenes do, so this offset alone does not separate the two models. The
+trainer's N(T_MU, 1) is what misses. At `T_MU 0` it puts 0.8% of its steps in a big scene's 1-2 cycle
+window and 5.1% in its 2-4 window. At `T_MU 1` those shares are 7.9% and 25.9%. The cost falls on the
+fine end: the 32-64 band drops from 63% of the steps to 28%, and the art-pixel bands sit past 64
+cycles, beyond this table. The LoRA's weights are shared across t, so what it learns at low t spills
+into the high-t layout that nothing supervises. That fits W losing range in training (186 to 163 small,
+148 to 115 big). The prediction is that `T_MU 1` lifts Lrange and may cost edge sharpness. If it costs
+the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1).
+
 **Scene queue, in order** (a K 2 sampling arm is ~38 min; 2026-10-23):
 
 1. `scratchpad/chain_scene3.sh`, inference only, on the 4 h checkpoint. SHIFT 6 tests the high-t
