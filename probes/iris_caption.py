@@ -176,6 +176,13 @@ DRL = os.environ.get("DRL")
 BBC = os.environ.get("BBC")
 BBC_TAPS, BBC_DT, BBC_DLR = (8, 16, 24), float(os.environ.get("BBC_DT", "0.1")), float(os.environ.get("BBC_DLR", "2e-5"))
 BBC_DWARM = int(os.environ.get("BBC_DWARM", "200"))
+# where-we-stand.md item 3 (§ 14ke): the scene critic reads grain - tmu1's fakes have 4x the reals' 0.06-0.1 Oklab
+# steps between neighbours and 1/3.5 their > 0.4 ones, no post-process moved it, and the edge term reads the
+# teacher-forced x0, which a sampler's trajectory never lands on. STEP=w matches the share of neighbour steps over
+# each STEP_BINS edge (soft, as EDGE_TAU) on ADT's rollout from a noised real, at the native scale and 2x, against
+# the same real's, scaled to w x MSE's gradient on the LoRA as ADT's term is. Global, not per window: from a start
+# near t = 1 the rollout's layout is not the real's.
+STEP, STEP_BINS = float(os.environ.get("STEP", "0")), (0.06, 0.1, 0.15, 0.25, 0.4)
 DINO_LAYERS = (3, 6, 9, 12)  # hidden_states[0] is the embedding, so these are ADT's blocks 2, 5, 8, 11
 
 
@@ -466,6 +473,13 @@ def train():
         e = (f(dy)[:, :-1] + f(dx)[:-1]) / 2
         return F.avg_pool2d(e[None, None], win, ceil_mode=True)[0, 0]
 
+    def exceed(nat, hard=False):
+        """Share of 4-neighbour Oklab steps over each STEP_BINS edge; soft is differentiable."""
+        lab = oklab(nat[0].permute(1, 2, 0), eps=1e-5)
+        d = torch.cat([(lab[1:] - lab[:-1]).norm(dim=-1).flatten(), (lab[:, 1:] - lab[:, :-1]).norm(dim=-1).flatten()])
+        b = torch.tensor(STEP_BINS, device=d.device)
+        return ((d[:, None] > b).float() if hard else torch.sigmoid((d[:, None] - b) / EDGE_TAU)).mean(0)
+
     def detail_gap(nat, real):
         if DETAIL == "share":
             return (edges(nat).mean() - edges(real, True).mean()) ** 2
@@ -619,6 +633,11 @@ def train():
                     if gen:
                         adv = -judge(fake).mean()
                         extra["g_adv"] = float(adv)
+                if STEP:
+                    fake, ts = rollout(x, y, g, True)
+                    real = F.avg_pool2d(x, K)
+                    adv = sum(F.mse_loss(exceed(F.avg_pool2d(fake, s)), exceed(F.avg_pool2d(real, s), True)) for s in (1, 2))
+                    extra.update(step=float(adv), ts=ts)
                 if BBC:
                     gen = state.get("d_steps", 0) >= BBC_DWARM
                     fa = fakes[fidx[n_in]][1]
@@ -671,7 +690,7 @@ def train():
                     opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
                     adv.backward()
                     na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
-                    lam = ADT_W * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
+                    lam = (STEP or ADT_W) * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
                     for p, m in zip(lora, gm):
                         p.grad.mul_(lam).add_(m)
                     extra["lam"] = float(lam)
