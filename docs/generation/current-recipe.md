@@ -42,31 +42,48 @@ starts from noise at SHIFT 4 in a regime the LoRA barely trained.
 2. `chain_scene4.sh`, two one-hour arms from W, each against the 1 h K 2 row:
    * MSE alone (`EDGE=0`). The edge term's one-step x0 target at t 0.3-0.5 may be teaching texture
      that a blurrier scene x0 cannot honestly hold, which would make it the speckle's source.
-   * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7.
+   * `T_MU=1.0`. A logit shift of ln a is exactly SD3's shift a, so this is a = 2.7. SD3 trains with
+     its shift as well as sampling with it (a = 3.0 "both during training and sampling" at 1024²),
+     and JiT moved its training µ 0.8 logits toward noise, which alone took pixel-space x-prediction
+     FID from 14.44 to 8.62 (JiT-B/16 at 256, Tab. 3). A sampler-only shift is the half SD3 did not stop at.
 3. `chain_scene6.sh`, run as the tail of `chain_scene4.sh` so the order holds: CFG 3/3, then SHIFT 2. Demoted, because lower guidance and a smaller shift
    both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
 
 **Scene fixes for later, by cost.** Each waits on the queue above.
 
-* **Size-dependent sampling shift.** Shift grows with the token count, as in Flux, if SHIFT 6
-  lifts the big scenes and costs the small ones. It is a sampler env with the default off.
+* **Size-dependent shift.** Shift grows with the side, if SHIFT 6 lifts the big scenes and costs the
+  small ones. SD3 derives a = sqrt(m/n) from a constant image's tone becoming readable through more
+  pixels ([2403.03206](https://arxiv.org/abs/2403.03206) eq. 23). JiT does the same in pixel space by
+  scaling the noise 2x at 512 and 4x at 1024. [Simple Diffusion](https://arxiv.org/abs/2301.11093) is
+  that argument's pixel-space origin. It is a sampler env with the default off, and if `T_MU` helps,
+  the trainer's per-image `T_MU` follows the same rule.
 * **DDO at K 2.** It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
   512 scene fakes, and the loss targets exactly what the model draws that the reals lack. It
   needs a checkpoint worth sharpening first.
 * **[Synthetic Self-Guidance](https://arxiv.org/abs/2607.29122)** (arXiv 2607.29122). A small head on
   an intermediate block decodes a coarse x0, with the backbone frozen. Sampling guides along final
   minus intermediate, which is a high-frequency direction. The head trains on the model's own
-  samples at under 1% of training compute, and it cut JiT's guidance-free FID by over half. It fits
-  a frozen Iris plus a LoRA, and it is a sampler-side alternative to the edge term.
-* **[CSFlow](https://www.alphaxiv.org/abs/2606.08833)** (arXiv 2606.08833). The timestep density is
-  set by which frequency bands each t resolves, on pixel-space models. It is the principled form of
-  `T_MU`, worth it if `T_MU` moves the critics.
-* **A per-patch detail head** ([DiP](https://arxiv.org/abs/2511.18822), a convolutional detailer on
-  the DiT's features and the noisy patch; [PixelDiT](https://arxiv.org/abs/2511.20645), a pixel-level
+  samples at under 1% of the backbone's training compute. It cut JiT's FID by over half without CFG,
+  but only by 5-12% on top of CFG (JiT-H/16 1.86 to 1.67, Tab. 1). We sample with CFG, so expect the
+  smaller gain. What the PDF adds: the head is 1-2 transformer blocks plus a linear layer. A linear
+  layer alone is worse than no guidance and leaves patch seams (Tab. 6). Early-to-middle layers work
+  best (JiT-B layers 4-6 of 12, Fig. 5a), which would be about block 8-12 of Iris's 24. 10K samples
+  train it as well as 1M (Tab. 5). With CFG it guides the conditional and unconditional x0 separately,
+  over t in [0.1, 1]. It fits a frozen Iris plus a LoRA, and it is a sampler-side alternative to the
+  edge term.
+* **[CSFlow](https://arxiv.org/abs/2606.08833)** (arXiv 2606.08833). It weights timesteps, in training or
+  only in the sampler's step grid, by the human contrast sensitivity of the frequency bands each
+  interval newly makes recoverable. It is measured on pixel-space models and the gain is small: FID
+  -4.7%, and JiT-H 1.88 to 1.79 from the sampler alone. Its weights would need care for us, since the
+  eye's sensitivity is in cycles per degree and our K x NEAREST enlargement moves that. The cheaper
+  part is its recoverability measure r_signal(f, t) (§4.1). On scene128's reals at each canvas size it
+  says at which t each band is decided, on the CPU, before another `T_MU` hour is spent.
+* **A per-patch detail head** ([DiP](https://arxiv.org/abs/2511.18822), a small convolutional U-Net on
+  the DiT's features and the noisy patch, 0.3% of the parameters but co-trained from scratch; [PixelDiT](https://arxiv.org/abs/2511.20645), a pixel-level
   DiT under the patch DiT). It is for when local texture is still the gap once tone is right. It
   needs new trained modules, so it costs the most here.
 * **Not for the LoRA: x-prediction** ([JiT](https://arxiv.org/abs/2511.13720)). v-prediction fails
-  when a patch's dimension approaches the network's width (768 against 768 in JiT-B/16). Iris's
+  when a patch's dimension approaches the network's width (768 against 768 in JiT-B/16, where v-prediction scored FID 96.5 against x-prediction's 8.6; at 48-dim patches all targets worked). Iris's
   width is 2,560 against a 768-dim patch at every K (3.3x), so it is not our failure. It stays in TODO 157's scratch
   design.
 

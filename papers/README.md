@@ -10,6 +10,10 @@ below is the committed half.
 An abstract page or a search summary is not a reading. "Cited in" names the file, so a grep for an id
 lands on both the claim and the source.
 
+**Read from the PDF so far** (claims checked against the full text, 2026-10-23): 2301.11093 (Simple Diffusion), 2403.03206 (SD3),
+2511.13720 (JiT), 2511.18822 (DiP), 2511.20645 (PixelDiT), 2606.08833 (CSFlow), 2607.29122 (SSG).
+Everything else in the index was cited before this rule, from abstracts or search summaries.
+
 ## Generation
 
 | arXiv | Title | Cited in |
@@ -29,6 +33,7 @@ lands on both the claim and the source.
 | [2211.15089](https://arxiv.org/abs/2211.15089) | Continuous diffusion for categorical data | learning-pixel-art.md |
 | [2211.17091](https://arxiv.org/abs/2211.17091) | Refining Generative Process with Discriminator Guidance in Score-based Diffusion Models | detail-without-a-fight.md, past-ddo.md |
 | [2212.03434](https://arxiv.org/abs/2212.03434) | Name Your Colour For the Task: Artificially Discover Colour Naming via Colour Quantisation Transformer | learning-pixel-art.md |
+| [2301.11093](https://arxiv.org/abs/2301.11093) | simple diffusion: End-to-end diffusion for high resolution images | current-recipe.md |
 | [2301.11706](https://arxiv.org/abs/2301.11706) | Input Perturbation Reduces Exposure Bias in Diffusion Models | detail-without-a-fight.md |
 | [2301.13188](https://arxiv.org/abs/2301.13188) | Extracting Training Data from Diffusion Models | past-ddo.md |
 | [2302.10174](https://arxiv.org/abs/2302.10174) | Towards Universal Fake Image Detectors that Generalize Across Generative Models | past-ddo.md |
