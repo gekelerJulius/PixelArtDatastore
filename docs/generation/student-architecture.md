@@ -188,3 +188,17 @@ content or prompt binding any more than an hour of the data did, which is the re
 before the run: the student is short of images, not of targets. The corpus pretrain is next for C; KD returns at
 DMD2 time, where the teacher scores the student's own samples instead of the reals, and the cache's OOM gets fixed
 then.
+
+**Kill-gate 2's training half (`chain_gate2.sh`, `probes/sprite_gate.py`, 2026-10-23).** This was A at S/p4 (768 x 12,
+patch 4, 141M parameters, batch 16) for 1500 s on sprites, with and without REPA to `facebook/dinov2-small` at weight
+0.5. The held-out flow loss is a single eval set, so the step-to-step wobble is the only noise floor on hand:
+
+| held-out loss | 300 s | 600 s | 900 s | 1200 s | 1500 s |
+|---|---|---|---|---|---|
+| A | 0.4345 | 0.3064 | 0.2476 | 0.2343 | 0.2150 |
+| A + REPA dinov2-small | 0.5155 | 0.2690 | 0.2516 | 0.2118 | 0.2064 |
+
+REPA ran 5% fewer steps (0.306 s a step against 0.29). It finished 4% lower and was ahead at three of the five
+evals. That is the right sign at a size the wobble could make up, from a small encoder that § 14kd did not pick:
+DINOv3-B is the scene target. So REPA stays in the plan at step 5 and the corpus pretrain carries it. No
+sample-level bench was run on these sprite-only checkpoints.
