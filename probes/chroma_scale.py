@@ -39,7 +39,8 @@ def main():
             Image.fromarray(a).save(p)
         V[name] = embed.images(paths)
         print(name, "embedded", flush=True)
-    np.savez(f"{out}/samples.npz", **S)
+    keep = {k: z[k] for k in ("jobs", "cfg") if k in z.files}  # bench.py --diff pairs arms by their jobs
+    np.savez(f"{out}/samples.npz", **S, **keep)
     np.savez(f"{out}/vecs.npz", **V)
 
 

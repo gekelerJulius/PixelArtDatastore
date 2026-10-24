@@ -643,15 +643,19 @@ def generate():
                 flat = nat.permute(0, 2, 3, 1).reshape(b, -1, 3)
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+            raw = img
             img = [finish(im, DITHER_HOLD and "dither" in PROMPTS[p].lower()) for im, (p, _) in zip(img, js)]
-            for j, im in zip(js, img):
+            for j, im, r in zip(js, img, raw):
                 got.setdefault(j, {})[arm] = im
+                if POTTS or CHROMA != 1:  # the unfinished image: a finish arm is then CPU on these, not a re-draw
+                    got[j][f"raw_{arm}"] = r
         print(f"{len(got)}/{len(jobs)} prompts x seeds  smi {util.smi()}", flush=True)
         if time.time() - t_save > 600:
             done_ = [j for j in jobs if j in got]
             np.savez(part, **{a: stack([got[j][a] for j in done_]) for a in ARMS}, jobs=np.array(done_))
             t_save = time.time()
     out = {arm: [got[j][arm] for j in jobs] for arm in ARMS}
+    out |= {f"raw_{a}": [got[j][f"raw_{a}"] for j in jobs] for a in ARMS if all(f"raw_{a}" in got[j] for j in jobs)}
     np.savez_compressed(f"{OUT}/samples.npz", **{a: stack(v) for a, v in out.items()}, jobs=np.array(jobs),
                         cfg=json.dumps(settings()), **({"resid": np.array(RESID)} if RESID else {}))
     if os.path.exists(part):

@@ -11,6 +11,11 @@ old printouts; the rho column of the named stats now reads c2st.py's CNN, not cr
     taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=$PWD PAD_DEVICE=cpu OMP_NUM_THREADS=12 \\
         .venv/bin/python probes/bench.py DIR [ARM]          # scores DIR/samples.npz
     .venv/bin/python probes/bench.py --table DIR...         # one row per scored DIR, the first is the baseline
+    .venv/bin/python probes/bench.py --diff BASE DIR...     # paired bootstrap of each DIR's AUCs minus BASE's
+
+Compare arms on `pixel_ens` and `--diff`, not on `pixel` and overlapping intervals (§ 14kk): the CNN's own seed
+moved one arm's pixel 0.515 -> 0.582 on identical samples, and an interval over images leaves that out. Arms drawn
+on one bench share each job's prompt and noise, so resampling jobs jointly cancels what the two have in common.
 """
 import json
 import os
@@ -21,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 BENCH = os.environ.get("BENCH", "scratchpad/drawn128")
+CRITIC_SEEDS = int(os.environ.get("CRITIC_SEEDS", "5"))  # pixel_ens: ~25 s of CPU a seed
 
 
 def cache():
@@ -91,7 +97,7 @@ def score(d, arm=None):
     from probes.iris_caption import style
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "8")))
     z = np.load(f"{d}/samples.npz", allow_pickle=True)
-    arm = arm or next(k for k in z.files if k not in ("jobs", "cfg", "resid"))
+    arm = arm or next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
     fake = list(z[arm])
     want = json.loads(Path(f"{BENCH}/real_ids.json").read_text())
     with open(f"{BENCH}/data.pkl", "rb") as fh:
@@ -109,12 +115,17 @@ def score(d, arm=None):
     _, cnn, lab = c2st.auc(fake, [r[1] for r in rows if r[0] in keep])
     out["pixel"] = ci(lab, cnn)
     print(f"pixel {out['pixel']}", flush=True)
+    reals = [r[1] for r in rows if r[0] in keep]
+    ens = np.mean([cnn] + [c2st.auc(fake, reals, seed=k)[1] for k in range(1, CRITIC_SEEDS)], 0)
+    out["pixel_ens"] = ci(lab, ens)
 
     F = fake_vecs(d, arm, fake)
     X, lab_s = np.concatenate([F, c["sv"]]), np.r_[np.ones(len(F)), np.zeros(len(c["sv"]))]
     s = cross_val_predict(LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced"), X, lab_s,
                           cv=StratifiedKFold(c2st.FOLDS, shuffle=True, random_state=0), method="decision_function")
     out["siglip"] = ci(lab_s, s)
+    np.savez(f"{d}/scores.npz", pixel=ens, pixel_lab=lab, siglip=s, siglip_lab=lab_s,
+             jobs=z["jobs"] if "jobs" in z.files else np.c_[np.arange(len(fake)), np.zeros(len(fake), int)])
 
     # prompt following and style, as prompt_follow.py
     T, R = c["T"], c["R"]
@@ -164,6 +175,36 @@ def row(s):
     return f"{os.path.basename(s['dir'].rstrip('/')):28s} " + " ".join(f"{x:9.3f}" for x in v)
 
 
+def paired_delta(sa, la, sb, lb, n=2000, seed=0):
+    """AUC(b) - AUC(a) and its 95% bootstrap interval. Each side is (scores, labels) with fakes (label 1) in one
+    job order shared by both, reals in one order shared by both: fakes and reals are resampled apart (each class
+    keeps its count) and the same draw indexes both arms."""
+    from sklearn.metrics import roc_auc_score
+
+    def auc(s, lab, f, r):
+        return roc_auc_score(np.r_[np.ones(len(f)), np.zeros(len(r))], np.r_[s[lab == 1][f], s[lab == 0][r]])
+    nf, nr = int((la == 1).sum()), int((la == 0).sum())
+    assert (nf, nr) == ((lb == 1).sum(), (lb == 0).sum()), "the two arms are not scored on one bench"
+    rng = np.random.default_rng(seed)
+    allf, allr = np.arange(nf), np.arange(nr)
+    got = []
+    for _ in range(n):
+        f, r = rng.integers(0, nf, nf), rng.integers(0, nr, nr)
+        got.append(auc(sb, lb, f, r) - auc(sa, la, f, r))
+    return auc(sb, lb, allf, allr) - auc(sa, la, allf, allr), *np.quantile(got, [0.025, 0.975])
+
+
+def diff(base, dirs):
+    a = np.load(f"{base}/scores.npz")
+    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} {'d pixel_ens':>26s} {'d siglip':>26s}")
+    for d in dirs:
+        b = np.load(f"{d}/scores.npz")
+        # pairs by prompt; a reseed of one arm (same prompts, other noise) is the null every gap is read against
+        assert (a["jobs"][:, 0] == b["jobs"][:, 0]).all(), f"{d}: different prompts, so nothing pairs"
+        cells = [paired_delta(a[k], a[f"{k}_lab"], b[k], b[f"{k}_lab"]) for k in ("pixel", "siglip")]
+        print(f"{os.path.basename(d.rstrip('/')):28s} " + " ".join(f"{v:+.3f} [{lo:+.3f}, {hi:+.3f}]".rjust(26) for v, lo, hi in cells))
+
+
 def table(dirs):
     print(f"{'':28s} " + " ".join(f"{c:>9s}" for c in COLS))
     for d in dirs:
@@ -174,5 +215,7 @@ def table(dirs):
 if __name__ == "__main__":
     if sys.argv[1] == "--table":
         table(sys.argv[2:])
+    elif sys.argv[1] == "--diff":
+        diff(sys.argv[2], sys.argv[3:])
     else:
         score(*sys.argv[1:3])
