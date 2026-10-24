@@ -17,6 +17,8 @@ sweep's numbers are § 14kk.
 | CFG 4.5 / style 9 | 0.515 [0.449, 0.583] | 0.869 [0.824, 0.911] | 0.884 | 0.691 | 0.836 | 0.930 | 0.282 |
 | CFG 6 / style 12 | 0.681 [0.615, 0.745] | 0.868 [0.824, 0.913] | 0.921 | 0.728 | 0.836 | 0.922 | 0.247 |
 | 4.5 / 9, APG eta 0, CHROMA 1 | 0.597 [0.525, 0.665] | 0.863 [0.820, 0.907] | 0.878 | 0.695 | 0.820 | 0.922 | 0.291 |
+| 4.5 / 9, APG eta 0 (CHROMA 0.8) | 0.699 [0.635, 0.762] | 0.860 [0.814, 0.903] | 0.857 | 0.696 | 0.836 | 0.930 | - |
+| 4.5 / 9, FDG 0.7 / 1.3 / 1 (CHROMA 0.8) | 0.598 [0.529, 0.669] | 0.847 [0.799, 0.893] | 0.840 | 0.686 | 0.852 | 0.930 | - |
 
 Chroma against the reals' 0.068: 0.055 at 1.5/3, 0.063 at 2/4, 0.079 at 4.5/9 *after* `CHROMA 0.8` (about 0.099
 before it), 0.085 at 6/12, and 0.092 under APG eta 0 with no chroma scale. **APG removed about 7% of the excess
@@ -24,6 +26,12 @@ and none of the problem**: chroma is still 1.35x the reals', the pixel critic is
 intervals overlap) and the edge share rises 0.185 -> 0.206. So on this model the over-colouring is mostly not the
 parallel component of the guidance delta in x0 space. The `apg0c` arm (APG with `CHROMA 0.8`) asks whether APG
 costs anything once the chroma is matched; FDG asks whether the excess sits in the low band instead.
+
+**Both answered no.** APG at the deploy chroma is the worst arm at the peak (pixel 0.699, its interval clear of
+4.5/9's), so APG is closed. FDG trims chroma only 0.079 -> 0.075 and edges get worse (0.210), with pixel worse
+and SigLIP better, both inside the intervals: a trade, not a fix. One thing the pair leaves open: APG scored 0.597
+with the patch off and 0.699 with it on, so the x0.8 scale itself may cost pixel at this ratio. Plain 4.5/9 at
+`CHROMA 1` is the missing control (`chain_guide2.sh`, queued ahead of the corpus run).
 
 The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
 
