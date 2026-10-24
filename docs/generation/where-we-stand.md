@@ -153,11 +153,12 @@ grid and no content. That was the expected baseline. Two things follow for the p
 1. ~~Scene-strength post-process~~: closed, see the arms above.
 2. **DDO at K 2 on tmu1 - done, and it is the first scene arm under the 0.89 yardstick** (§ 14kh). One hour
    from tmu1: SigLIP 0.882 [0.839, 0.922], pixel 0.609, recall 0.674, precision 0.844, R@1 0.922, with dither
-   kept. Its d_fake ran to -25 on 512 fixed fakes (memorising), so **round 2** (`chain_ddo2.sh`) moves the
-   reference and the fakes to r1 and draws 1,024. It keeps going round by round while the bench improves, and
-   the LR drops once a round's gain falls inside the CI (past-ddo.md). An unpaired SDEdit sweep
-   (`chain_sded.sh`, t0 0.3-0.9 from a training real) follows: it says which half of the trajectory the
-   remaining gap is laid down in.
+   kept. **Round 2** (reference and 1,024 fakes moved to r1) came out worse on every column inside the
+   intervals (SigLIP 0.902, pixel 0.637, dither 0.121): the fake term saturates, as it did on sprites, so
+   self-play is closed and r1 is the scene LoRA. Two sampler-side sweeps on r1 follow: deploy guidance
+   (`chain_cfg.sh`, CFG/STYLE_CFG 1.5/3, 2/4, 4.5/9 against 3/6, since DDO trains the guidance-free model) and
+   an unpaired SDEdit sweep (`chain_sded.sh`, t0 0.3-0.9 from a training real), which says which half of the
+   trajectory the   remaining gap is laid down in.
 3. **A step-size loss on the model's own rollout - done, and it is the first scene term that moved
    SigLIP** (§ 14kf). `STEP=0.5` matches global shares of Oklab neighbour steps on ADT's rollout against the
    real's (global, because a rollout from near t = 1 does not keep the real's layout). One hour: SigLIP 0.900,

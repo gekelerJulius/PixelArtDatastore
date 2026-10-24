@@ -39,3 +39,17 @@ critic reads, not all of it. DDO grades the model's own guidance-free samples ag
 d_fake ran -4 to -25 through the hour on 512 fixed fakes, against d_real's -2 to +2. That is past-ddo.md's
 memorising sign. Round 2 (`chain_ddo2.sh`) therefore moves both the reference and the fakes to this model, as the
 paper's self-play rounds do, and draws 1,024 fakes.
+
+**Round 2 bought nothing, as on sprites, and closes DDO self-play for scenes.** `chain_ddo2.sh` (resumed as
+`chain-ddo2b` after the OOM): WARM and reference = r1, 1,024 r1 fakes (SEEDS 2, `snap`, CFG 1), 3600 s.
+
+| scene128, deploy | pixel | SigLIP | named | R@1 | dither |
+|---|---|---|---|---|---|
+| r1 | 0.609 [0.537, 0.675] | 0.882 [0.839, 0.922] | 0.849 | 0.922 | 0.257 |
+| r2 | 0.637 [0.568, 0.704] | 0.902 [0.863, 0.937] | 0.880 | 0.906 | 0.121 |
+
+Every column moved the wrong way, each inside its interval, and dither halved. d_fake was fresh-reference at the
+start of the round and still ran to a median -7.6 (p10 -16.0) against r1's -6.0 (p10 -19.5), with d_real at
+-1.6. That is past-ddo.md's sprite round 2 again: the fake term saturates because the fakes are separable, so
+after a few hundred steps the round is MSE on reals tethered to r1. **The scene LoRA stays r1.**
+
