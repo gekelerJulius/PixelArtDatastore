@@ -584,6 +584,9 @@ def train():
         epoch, at = divmod(state["pos"], len(tr))
         order = np.random.default_rng(epoch).permutation(len(tr))
         idx = order[at:at + CHUNK]
+        # a chunk's text states are (L, 12, 2560) bf16 per caption, 4,096 captions under DDO: held across the next
+        # encode, two chunks plus the model parked on the host passed the job's 48 GB at step 2,048 (scene DDO r1, r2)
+        ys = fys = y = None
         model.cpu()
         torch.cuda.empty_cache()
         fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO or BBC else []

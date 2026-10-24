@@ -504,16 +504,23 @@ def generate():
     if SDEDIT is not None or NCOL == "real":  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
         from probes import iris_caption as ic
         ds = [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA]
-        reals = [a for _, a, _ in ds[:ic.N_EVAL]]
-        assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"
-        if SDEDIT_FROM == "other":
+        if SDEDIT_FROM == "other":  # any bench: a training real per canvas, the next unused one of its size
             pool = {}
             for _, a, _ in ds[ic.N_EVAL:]:
                 pool.setdefault(a.shape[:2], []).append(a)
-            seen = {}
-            for i, a in enumerate(reals):
-                j = seen[a.shape[:2]] = seen.get(a.shape[:2], -1) + 1
-                reals[i] = pool[a.shape[:2]][j]
+            seen, reals = {}, []
+            for sz in map(tuple, SIZES):
+                j = seen[sz] = seen.get(sz, -1) + 1
+                if j < len(pool.get(sz, ())):
+                    reals.append(pool[sz][j])
+                else:  # no unused real of that canvas: centre-crop the smallest that covers it (native pixels)
+                    a = min((a for v in pool.values() for a in v if a.shape[0] >= sz[0] and a.shape[1] >= sz[1]),
+                            key=lambda a: a.shape[0] * a.shape[1])
+                    y0, x0 = (a.shape[0] - sz[0]) // 2, (a.shape[1] - sz[1]) // 2
+                    reals.append(a[y0:y0 + sz[0], x0:x0 + sz[1]])
+        else:
+            reals = [a for _, a, _ in ds[:ic.N_EVAL]]
+            assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"
         ncols = [min(64, len(np.unique(a.reshape(-1, 3), axis=0))) for a in reals]
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
