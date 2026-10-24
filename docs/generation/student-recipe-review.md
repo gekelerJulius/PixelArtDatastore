@@ -1,0 +1,92 @@
+# The student's training recipe, reviewed before the 48-hour corpus run (2026-10-24)
+
+The corpus pretrain (`probes/student.py`, shape C, 94M, DATA=corpus, 1.12M images, TRAIN_S 172800) was about to
+spend two days of the card. Before that, every part of the recipe was checked against three things: what the
+medium needs (CLAUDE.md's "Pixel art is not a photo"), what we have measured, and the papers, each read from its
+PDF (papers/README.md). Six things changed. The rest held, and the reason it held is written down here, so the next
+review does not re-argue it.
+
+## What the corpus is, measured
+
+* **Size mix** (1,117,925 rows, longest side): 16-64 px is 5.7% of images, 64-128 is 44.6%, 128-256 is 22.0%
+  and 256-512 is 27.6%. By pixels the 256-512 band is **75.5%**. The bucket draw is proportional to image count,
+  so every image gets about equal compute, and about half the steps fall on images of 128 px and up. Scenes, which
+  are the owner's priority (owner's 5s are p50 400 px), get the most tokens per step without any reweighting.
+  Kept.
+* **Where each band is decided.** For each size band, the native-grid band table gives the median logit-t at
+  which each radial frequency band's SNR crosses 1, so each column is the point where the noise has erased that band:
+
+  | side band | med side | DC | 1-2 | 2-4 | 4-8 | 8-16 | 16-32 | 32-64 | 64-128 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 16-32 | 24 | 2.09 | 0.93 | 0.02 | -0.71 | -1.17 | -1.36 | | |
+  | 32-64 | 40 | 2.66 | 1.38 | 0.49 | -0.38 | -1.05 | -1.44 | -1.63 | |
+  | 64-128 | 100 | 3.61 | 2.25 | 1.36 | 0.41 | -0.46 | -1.21 | -1.69 | -2.00 |
+  | 128-256 | 157 | 4.09 | 2.41 | 1.61 | 0.77 | -0.11 | -0.88 | -1.58 | -1.97 |
+  | 256-512 | 300 | 4.80 | 2.97 | 2.17 | 1.33 | 0.46 | -0.38 | -1.21 | -1.85 |
+
+  The layout bands (DC to 4-8 cycles) climb about 0.7-0.9 in logit per e-fold of side. The pixel bands (32+ cycles)
+  barely move, because a pixel is a pixel at any canvas size. The middle of the table rises about 0.3 per e-fold.
+* **Captions naming left or right: 2.5%.** Horizontal flip is the medium's free augmentation (CLAUDE.md, "Augment
+  inside the medium"), but on these rows it teaches the wrong side.
+* **Caption truncation at N_TXT 128: under 0.24%** of corpus captions exceed it. A non-issue, so it was not changed.
+* **Held-out leak: 15 of scene128's 128 scenes** had a `dupe_edges` row (a suspected copy, recolour or frame) to a
+  corpus training row. The id filter in `rows()` cannot see these.
+
+## What changed
+
+1. **The noise level shifts with picture size.** The new `T_SIZE` is 0.5, against the reference side `T_REF` of 100.
+   The fixed lognormal t was one schedule for a 24 px sprite and a 400 px scene, but the table shows a scene's layout
+   is decided about 1.2 logit later than a sprite's. Every resolution-aware recipe shifts for this: SD3's
+   resolution shift, Simple Diffusion's SNR shift, and LTX-Video (2501.00103), which shifts on the token count per
+   sample, as our packed native sizes need. Our own scene LoRA agreed: T_MU 1 at side ~220 was better than 0, and
+   0.5 x log(220/100) = +0.39 is in the same direction at a smaller step. 0.5 sits between the layout bands' slope
+   (~0.8) and the pixel bands' slope (~0), because the loss has to keep both. Training draws
+   `mu = T_MU + T_SIZE * log(side / T_REF)` per sample from the real (unpadded) area. `generate` uses the same shift
+   through `schedule(steps, h, w)`, so training and sampling see one curve (`test_schedule_shifts_by_picture_size`).
+2. **The model is an EMA.** There was none. EDM2 (2312.02696) uses power-function EMA, `beta = (1 - 1/t)^(gamma+1)`,
+   and finds the best width at sigma_rel 0.075-0.145 for its models. Two copies are kept, gamma 16.97 and 6.94
+   (sigma_rel 0.05 and 0.10). Evals, best.pt's choice, the samples and `generate` all read the 0.10 copy. The 0.05
+   copy is in the checkpoint, so the other width can be scored after the run with no retraining. With EMA there is
+   also no reason for an LR decay, which would have tied the schedule to a TRAIN_S fixed in advance.
+3. **best.pt is chosen on scene loss** (`L_S`, the held-out scenes' x0 loss per t) when the eval has it, and on
+   sprite loss only otherwise. Scenes are the priority, and a sprite-picked checkpoint could have been the one that
+   gave up scene quality.
+4. **Muon gets weight decay 0.1** (`WD`) on the matrices it owns. Moonlight (2502.16982) found that Muon without
+   decay lets weight and update RMS grow until bf16 loses precision on long runs, and that 0.1 with matched update
+   RMS (our `match_rms_adamw`) fixes it. 48 h is a long run by our standards. AdamW's own groups are unchanged.
+5. **REPA can switch itself off.** It used to stay on for all 48 h. HASTE (2505.16792) shows the help peaks early.
+   At low t the alignment gradient goes orthogonal and then opposes the diffusion gradient, because a recognition
+   encoder discards exactly the detail the student is now learning, and HASTE ends REPA at that point. PixelREPA
+   (2603.14366) found the same decay in pixel-space JiT at 256 px late in training. For pixel art, where the detail
+   *is* the medium, that is the worst place for an aligner to be. Each eval now measures
+   `rho = cos(grad L_diff, grad L_REPA)` over the blocks REPA trains (16 fixed batches, RNG forked so training's
+   stream is untouched), logs it, and turns REPA off for good once rho < `REPA_RHO`. The default is 0, which ends it
+   when the two losses stop agreeing. `repa_off` is saved with the step it happened at.
+6. **No flip on captions that say left or right** (`LR_WORDS`). This is the 2.5% above, and flipping stays on for
+   everything else.
+7. **Training never draws a held-out scene's near-duplicate.** `near_hold` drops the dupe-edge neighbours of
+   scene128 and of the eval rows from the buckets (180 rows), not from `rows()`, because the text cache is keyed by
+   row position. `text_cache` now asserts that its offsets match the caption count, so a changed row list fails
+   loudly instead of pairing every image with another image's caption.
+
+## What was checked and kept
+
+* **x-prediction with a v-loss and 1/t² weight, T_MIN 0.05.** This is JiT's argument: pixel space at patch 8 is
+  high-dimensional, so predicting the clean image keeps the output on the data manifold. It is also what made our
+  grid sharp at all (student-architecture.md).
+* **REPA to DINOv3-B at block DEPTH//3, weight 0.5, the canvas in at 2x NEAREST.** These are REPA's (2410.06940)
+  depth and weight. NEAREST enlargement is the medium's rule, and it lines the encoder's grid up with the tokens.
+  Only the switch-off was missing.
+* **TREAD 0.5, Muon, LR 2e-4 with 500 warm-up steps, CFG dropout 0.1, buckets of 32 px with a mask channel and
+  axial RoPE.** None of these conflicts with a finding, and each was measured or argued in student-architecture.md.
+* **Augmentation is flip only.** No colour jitter and no bilinear crop (CLAUDE.md). Right-angle rotation would make
+  scenes stand on their side, which our data never shows, so it was left out.
+* **The caption suffix (style tag and size line).** Iris's captions carry the same words, so the student learns
+  the conditioning the KD stage will hand it.
+
+## What to watch in the run
+
+* `rho` at each 30-minute eval, and the step at which `REPA off` prints. If it never prints in 48 h, REPA was
+  helping the whole way. If it prints within the first hours, check that the following evals' `L_S` did not jump.
+* `L_S` (EMA weights) should fall monotonically between evals. It is now the number that names best.pt.
+* The rows print: `180 train rows dropped as near a held-out one`, or whatever count the current `dupe_edges` gives.

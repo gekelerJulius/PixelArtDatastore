@@ -28,11 +28,13 @@ beats the teacher) or bias.json before the first one.
 
     ./gpu-job.sh student env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/student.py
 """
+import contextlib
 import itertools
 import json
 import math
 import os
 import pickle
+import re
 import subprocess
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -46,6 +48,12 @@ TEXT = os.environ.get("TEXT", "tokens")
 TREAD = float(os.environ.get("TREAD", "0.5"))
 OPT = os.environ.get("OPT", "muon")
 T_MU, T_TERM = float(os.environ.get("T_MU", "0")), float(os.environ.get("T_TERM", "0.1"))
+# Each image's logit-t mean rises T_SIZE per e-fold of its side (sqrt(h w)) past T_REF, in training and in generate's
+# schedule alike (SD3's shift, LTX-Video's per-sample by token count). On the native corpus a band's logit t* climbs
+# 0.7-0.9 per e-fold for the layout bands and ~0 for the 32-128 cycle ones, since a bigger picture adds octaves
+# at the top rather than moving the per-pixel ones; the centre of the span rises ~0.3 (student-recipe-review.md).
+# 0.5 sits between, and at a 220 px scene it is the +0.39 that the scene LoRA's T_MU 1 at K 2 is on the native grid.
+T_SIZE, T_REF = float(os.environ.get("T_SIZE", "0.5")), 100.0
 LR = float(os.environ.get("LR", "2e-4"))
 DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
@@ -65,6 +73,15 @@ KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iri
 # fixed 128 canvas could afford and packed native sizes cannot. Off unless REPA names the encoder.
 REPA, REPA_W = os.environ.get("REPA", ""), float(os.environ.get("REPA_W", "0.5"))
 REPA_AT = int(os.environ.get("REPA_AT", str(DEPTH // 3)))
+# HASTE (2505.16792): REPA's gradient turns from aligned to orthogonal to opposed to the denoising one as the model
+# matures, and switching it off there beats keeping it; PixelREPA (2603.14366) saw plain REPA degrade pixel-space JiT
+# late in training. So each eval reads cos(grad L_diff, grad L_REPA) on the blocks REPA reaches, and REPA stops for
+# good the first eval it falls below REPA_RHO.
+REPA_RHO = float(os.environ.get("REPA_RHO", "0"))
+WD = float(os.environ.get("WD", "0.1"))  # Muon's matrices only: Moonlight (2502.16982) with match_rms, as here
+# EDM2's (2312.02696) two power-function averages, sigma_rel 0.05 and 0.10; evals, best.pt's choice and the samples
+# read the 0.10 one, the centre of the optima EDM2 measured (0.075-0.145 on its non-XS configs)
+EMA_GAMMA = (16.97, 6.94)
 TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21), 128, 1024
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
@@ -90,6 +107,20 @@ def rows():
         return rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{iris_caption.size_line(*a.shape[:2])}")
                               for i, a, c, st in cr if i not in hold]
     return rs[:N_EVAL] + [r for r in rs[N_EVAL:] if r[0] not in hold]
+
+
+def near_hold(ids):
+    """-> ids with a dupe_edges row to a held-out scene or an eval row. An id test is not enough: 15 of scene128's
+    128 had a suspected copy, recolour or frame among the corpus's training rows (2026-10-24), so the bench scored
+    pictures the student had trained on. Dropped from the buckets, not from rows(), whose order the text cache keys."""
+    from pad import db
+    with open(f"{HOLD}/real_ids.json") as fh:
+        hold = set(json.load(fh)) | set(ids)
+    q = ",".join(map(str, hold))
+    conn = db.connect()
+    got = conn.execute(f"SELECT a_id, b_id FROM dupe_edges WHERE a_id IN ({q}) OR b_id IN ({q})").fetchall()
+    conn.close()
+    return {i for e in got for i in e} - hold
 
 
 def _decode(job):
@@ -176,7 +207,11 @@ def text_cache(caps, path):
         np.save(f"{path}.off.npy", np.array(off))
         del m
     off = np.load(f"{path}.off.npy")
+    assert len(off) == len(caps) + 1, f"{path} was built over {len(off) - 1} captions, not {len(caps)}"
     return np.memmap(f"{path}.bin", np.float16, "r", shape=(int(off[-1]), TXT_DIM)), off
+
+
+LR_WORDS = re.compile(r"\b(left|right)\b", re.I)  # 2.5% of corpus captions: a mirrored picture would contradict them
 
 
 def side(n):
@@ -335,7 +370,7 @@ def optimizer(net):
     if OPT != "muon":
         return [adam]
     # match_rms_adamw scales the orthogonalised update to AdamW's RMS, so one LR serves both groups
-    return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=0, adjust_lr_fn="match_rms_adamw")]
+    return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=WD, adjust_lr_fn="match_rms_adamw")]
 
 
 def main():
@@ -359,15 +394,17 @@ def main():
 
     def per(hw):
         return max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2 + n_txt))
-    buckets = {}
-    for k in range(N_EVAL, len(rs)):
+    buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]])
+    for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near):
         buckets.setdefault((side(rs[k][1].shape[0]), side(rs[k][1].shape[1])), []).append(k)
+    print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one", flush=True)
     keys = list(buckets)
     pr = np.array([len(buckets[k]) for k in keys], float)
     pr /= pr.sum()
 
     def make(idx, hw):
-        """-> pinned CPU tensors: x0 uint8 (B, 3, H, W), mask (B, 1, H, W), text (B, L, TXT_DIM) + mask (B, L)."""
+        """-> pinned CPU tensors: x0 uint8 (B, 3, H, W), mask (B, 1, H, W), text (B, L, TXT_DIM) + mask (B, L),
+        and whether each may be flipped (B,)."""
         hh, ww = hw
         x = np.full((len(idx), hh, ww, 3), 128, np.uint8)
         m = np.zeros((len(idx), 1, hh, ww), np.float32)
@@ -380,7 +417,8 @@ def main():
             m[j, 0, :a.shape[0], :a.shape[1]] = 1
             y[j, :lens[j]] = tv[toff[k]:toff[k + 1]]
             ym[j, :lens[j]] = True
-        return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym))
+        ok = np.array([not LR_WORDS.search(rs[k][2]) for k in idx])  # may flip
+        return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym, ok))
 
     kd = None
     if KD:
@@ -428,7 +466,7 @@ def main():
         return t, eps, (1 - ws) * x0 + ws * tg
 
     def gpu(b):
-        x, m, y, ym = (v.to(dev, non_blocking=True) for v in b)
+        x, m, y, ym = (v.to(dev, non_blocking=True) for v in b[:4])
         x = x.float() / 127.5 - 1
         if TEXT == "pooled":  # the masked mean of the same tokens: kill-gate 4 differs in the path, not the text
             y = (y.float() * ym[..., None]).sum(1) / ym.sum(1, keepdim=True)
@@ -455,14 +493,44 @@ def main():
     print(f"{n_par / 1e6:.0f}M params ({sum(p.numel() for n, p in net.named_parameters() if n.startswith(('d', 'cond', 'out'))) / 1e6:.1f}M decoder)", flush=True)
     fwd = torch.compile(net) if COMPILE else net
     opts = optimizer(net)
+    params = list(net.parameters())
+    emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
     state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "smi": []}
     if os.path.exists(f"{OUT}/last.pt"):
         ck = torch.load(f"{OUT}/last.pt")
         net.load_state_dict(ck["net"])
         for o, s in zip(opts, ck["opt"]):
             o.load_state_dict(s)
+        if "ema" in ck:  # a checkpoint from before the averages starts them at its weights
+            emas = [[e.to(dev) for e in es] for es in ck["ema"]]
         state = ck["state"]
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+
+    def ema_update():
+        with torch.no_grad():
+            for es, g in zip(emas, EMA_GAMMA):  # EDM2 eq. 2: beta = (1 - 1/t)^(gamma + 1)
+                torch._foreach_lerp_(es, [p.detach() for p in params], 1 - (1 - 1 / state["step"]) ** (g + 1))
+
+    @contextlib.contextmanager
+    def averaged():
+        """The sigma_rel 0.10 average in the net's place, the trained weights back after."""
+        with torch.no_grad():
+            keep = [p.detach().clone() for p in params]
+            for p, e in zip(params, emas[1]):
+                p.copy_(e)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                for p, k in zip(params, keep):
+                    p.copy_(k)
+
+    def sample_t(m):
+        """Logit-normal t around each picture's own mean (T_SIZE), plus T_TERM of t near pure noise."""
+        B = len(m)
+        mu = T_MU + T_SIZE * 0.5 * torch.log(m.sum((1, 2, 3)) / T_REF ** 2)
+        t = torch.sigmoid(torch.randn(B, device=dev) + mu)
+        return torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
 
     def predict(z, m, t, y, ym, route=0.0, want=False):
         with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
@@ -524,8 +592,25 @@ def main():
             ym = torch.ones(y.shape[:2], dtype=torch.bool, device=dev)
             scenes.append((a, (y.float().mean(1), ym) if TEXT == "pooled" else (y.to(torch.bfloat16 if dev == "cuda" else torch.float), ym)))
 
+    def repa_angle(n=16):
+        """HASTE's rho: cos(grad L_diff, grad L_REPA) on the blocks REPA reaches, each summed over n training
+        batches that are the same every eval (draw's seeds below 10**7 are never a training step's)."""
+        ps = [p for b in net.blocks[:REPA_AT] for p in b.parameters()]
+        gd, gr = [torch.zeros_like(p) for p in ps], [torch.zeros_like(p) for p in ps]
+        with torch.random.fork_rng():  # a fixed seed here, not a training stream that restarts every eval
+            for i in range(n):
+                x0, m, y, ym = gpu(draw(-1 - i)[0])
+                torch.manual_seed(i)
+                ld, feats = loss_of(x0, m, y, ym, sample_t(m), torch.randn_like(x0), TREAD, want=True)
+                lr = 1 - repa_cos(*feats, target(x0), m)
+                torch._foreach_add_(gd, torch.autograd.grad(ld.mean(), ps, retain_graph=True))
+                torch._foreach_add_(gr, torch.autograd.grad(lr, ps))
+        dot = sum((a * b).sum() for a, b in zip(gd, gr))
+        return float(dot / (sum(a.square().sum() for a in gd).sqrt() * sum(b.square().sum() for b in gr).sqrt()))
+
     def save(name):
-        torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "state": state}, f"{OUT}/{name}.pt.tmp")
+        torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "ema": emas, "state": state},
+                   f"{OUT}/{name}.pt.tmp")
         os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
 
     last_eval, last_ck, t_step, n_img = state["train_s"], state["train_s"], [], []
@@ -539,12 +624,11 @@ def main():
             x0, m, y, ym = gpu(b)
             nxt = ex.submit(draw, state["step"] + 1)
             B = len(x0)
-            t = torch.sigmoid(torch.randn(B, device=dev) + T_MU)
-            t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
-            eps, tgt = torch.randn_like(x0), None
+            t, eps, tgt = sample_t(m), torch.randn_like(x0), None
             if tk is not None:
                 t, eps, tgt = kd_batch(x0, tk)
-            flip = torch.rand(B, device=dev) < 0.5  # the noise and the teacher's target flip with their image
+            # the noise and the teacher's target flip with their image; a caption naming a side keeps it
+            flip = (torch.rand(B, device=dev) < 0.5) & b[4].to(dev)
             x0, m, eps = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m, eps))
             if tgt is not None:
                 tgt = torch.where(flip[:, None, None, None], tgt.flip(-1), tgt)
@@ -553,7 +637,7 @@ def main():
                 y = y * ~drop[:, None]
             else:
                 ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
-            if enc is not None:
+            if enc is not None and "repa_off" not in state:
                 loss, feats = loss_of(x0, m, y, ym, t, eps, TREAD, tgt, want=True)
                 cos = repa_cos(*feats, target(x0), m)
                 loss = loss.mean() + REPA_W * (1 - cos)
@@ -572,13 +656,14 @@ def main():
             dt = time.time() - t0
             state["step"] += 1
             state["train_s"] += dt
+            ema_update()
             if state["step"] > 30:  # compile and autotune sit in the first steps, one per new bucket shape
                 t_step.append(dt)
                 n_img.append(B * x0.shape[-1] * x0.shape[-2])
             if state["step"] % 100 == 0:
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
-                      + (f"repa cos {cos.item():.3f} " if enc is not None else "") +
+                      + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
             if BENCH_SIDE:
@@ -587,18 +672,27 @@ def main():
                 continue
             if state["train_s"] - last_eval >= EVAL_S or state["train_s"] >= TRAIN_S:
                 last_eval = state["train_s"]
-                ev = evaluate()
+                with averaged():
+                    ev = evaluate()
+                if enc is not None and "repa_off" not in state:
+                    ev["rho"] = round(repa_angle(), 4)
+                    if ev["rho"] < REPA_RHO:
+                        state["repa_off"] = state["step"]
+                        print(f"REPA off at step {state['step']}: rho {ev['rho']}", flush=True)
                 state["evals"].append((state["step"], round(state["train_s"]), ev))
                 print(f"eval step {state['step']} {state['train_s']:.0f}s {ev}", flush=True)
                 if kd and "w" in ev:
                     kd_w = ev["w"]
-                if ev["loss"] < state["best"]:
-                    state["best"] = ev["loss"]
+                # scenes are the priority (owner, 2026-10-23), so their held-out x0 error picks best.pt when it exists
+                key = float(np.mean(list(ev["L_S"].values()))) if "L_S" in ev else ev["loss"]
+                if key < state["best"]:
+                    state["best"] = key
                     save("best")
             if state["train_s"] - last_ck >= CKPT_S:
                 last_ck = state["train_s"]
                 save("last")
-    rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT,
+    rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT, "wd": WD, "t_mu": T_MU, "t_size": T_SIZE,
+           "ema_gamma": EMA_GAMMA, "repa_off": state.get("repa_off"),
            "data": DATA, "repa": REPA or None, "repa_w": REPA_W if REPA else None, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
            "s_per_step": round(float(np.median(t_step)), 4) if t_step else None,  # a run under 30 steps times nothing
            "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3) if t_step else None,
@@ -606,14 +700,26 @@ def main():
            "steps": state["step"], "train_s": round(state["train_s"]), "evals": state["evals"]}
     if not BENCH_SIDE:
         save("last")
-        sample(net, rs[:16], gpu, make, dev)
-    if scenes is not None:  # the 128 held-out scenes at their own sizes, for BENCH=scratchpad/scene128 probes/bench.py OUT
-        ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
+    with averaged():
+        if not BENCH_SIDE:
+            sample(net, rs[:16], gpu, make, dev)
+        if scenes is not None:  # the 128 held-out scenes at their own sizes, for BENCH=scratchpad/scene128 probes/bench.py OUT
+            ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
+    if scenes is not None:
         np.savez(f"{OUT}/samples.npz", student=np.array(ims + [None], dtype=object)[:-1],
                  cfg=json.dumps({"steps": 50, "cfg": 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
     with open(f"{OUT}/{'bench' if BENCH_SIDE else 'student'}.json", "w") as fh:
         json.dump(rep, fh, indent=1)
     print(json.dumps({k: v for k, v in rep.items() if k != "evals"}), flush=True)
+
+
+def schedule(steps, h, w, dev):
+    """t from 1 to 0 under the picture's own shift: SD3's t' = a t / (1 + (a - 1) t) with ln a the training mean
+    sample_t gives a picture of this size, so the sampler spends its steps where training did."""
+    import torch
+    a = math.exp(T_MU + T_SIZE * math.log(math.sqrt(h * w) / T_REF))
+    s = torch.linspace(1, 0, steps + 1, device=dev)
+    return a * s / (1 + (a - 1) * s)
 
 
 def generate(net, jobs, dev, steps=50, cfg=3.0):
@@ -627,7 +733,7 @@ def generate(net, jobs, dev, steps=50, cfg=3.0):
         z = torch.randn((1, 3, *hw), generator=g, device=dev)
         y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
         ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
-        ts = torch.linspace(1, 0, steps + 1, device=dev)
+        ts = schedule(steps, h, w, dev)
         with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
             for t0, t1 in itertools.pairwise(ts):
                 xc, xu = net(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)

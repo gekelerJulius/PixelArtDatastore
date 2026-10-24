@@ -1,3 +1,5 @@
+import math
+
 import pytest
 import torch
 
@@ -64,3 +66,14 @@ def test_repa_features_line_up_with_the_encoder_grid(tiny, route):
     pad[:, n // 2:] = -h[:, n // 2:]
     got = pad.gather(1, idx[..., None].expand(-1, -1, 16)) if route else pad
     assert s.repa_cos(got, idx, h, m) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_schedule_shifts_by_picture_size(monkeypatch):
+    monkeypatch.setattr(s, "T_MU", 0.0)
+    monkeypatch.setattr(s, "T_SIZE", 0.5)
+    at_ref = s.schedule(10, 100, 100, "cpu")
+    assert torch.allclose(at_ref, torch.linspace(1, 0, 11))  # T_REF's side is the unshifted schedule
+    big = s.schedule(10, 400, 400, "cpu")
+    assert big[0] == 1 and big[-1] == 0
+    logit = lambda t: torch.log(t / (1 - t))  # noqa: E731
+    assert torch.allclose(logit(big[1:-1]) - logit(at_ref[1:-1]), torch.full((9,), 0.5 * math.log(4)), atol=1e-4)

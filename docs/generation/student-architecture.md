@@ -209,3 +209,7 @@ against one pooled vector. The held-out loss came out equal: 0.1889 per-token an
 well, because loss does not measure binding, and these runs drew no samples (`bench_side 0`). At an hour, both
 C runs retrieve nothing (R@1 0.03-0.04), so retrieval cannot separate them yet either. Per-token text stays, as
 every paper read here uses it, and the corpus pretrain is the run that will show binding.
+
+**The recipe was reviewed before the corpus run (2026-10-24).** Size-shifted t, a power EMA, scene-loss best.pt, Muon
+weight decay, a self-ending REPA, no flip on left/right captions, and no held-out near-duplicates in training:
+[student-recipe-review.md](student-recipe-review.md).

@@ -36,3 +36,4 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [Build order](generation/build-order.md)
 * [Open questions](generation/open-questions.md)
 * [The student's architecture](generation/student-architecture.md) (2026-10-23)
+* [The student's training recipe, reviewed](generation/student-recipe-review.md) (2026-10-24)
