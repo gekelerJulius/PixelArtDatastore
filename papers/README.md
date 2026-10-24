@@ -144,6 +144,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2505.16792](https://arxiv.org/abs/2505.16792) | REPA Works Until It Doesn't: Early-Stopped, Holistic Alignment Supercharges Diffusion Training (HASTE) | student-recipe-review.md |
 | [2502.16982](https://arxiv.org/abs/2502.16982) | Muon is Scalable for LLM Training (Moonlight) | student-recipe-review.md |
 | [2501.00103](https://arxiv.org/abs/2501.00103) | LTX-Video: Realtime Video Latent Diffusion | student-recipe-review.md |
+| [2307.01952](https://arxiv.org/abs/2307.01952) | SDXL: Improving Latent Diffusion Models for High-Resolution Image Synthesis | student-recipe-review.md |
 | [2502.21318](https://arxiv.org/abs/2502.21318) | How far can we go with ImageNet for Text-to-Image generation? | student-architecture.md |
 | [2503.10618](https://arxiv.org/abs/2503.10618) | DiT-Air: Revisiting the Efficiency of Diffusion Model Architecture Design in Text to Image Generation | student-architecture.md |
 | [2504.05741](https://arxiv.org/abs/2504.05741) | DDT: Decoupled Diffusion Transformer | student-architecture.md |

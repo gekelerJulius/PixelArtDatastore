@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -77,3 +78,17 @@ def test_schedule_shifts_by_picture_size(monkeypatch):
     assert big[0] == 1 and big[-1] == 0
     logit = lambda t: torch.log(t / (1 - t))  # noqa: E731
     assert torch.allclose(logit(big[1:-1]) - logit(at_ref[1:-1]), torch.full((9,), 0.5 * math.log(4)), atol=1e-4)
+
+
+def test_big_picture_is_one_stated_crop(tmp_path):
+    from PIL import Image
+    a = np.random.default_rng(0).integers(0, 255, (40, 700, 3), dtype=np.uint8)
+    Image.fromarray(a).save(tmp_path / "wide.png")
+    i, crop_px, cap, _st, crop = s._decode((7, str(tmp_path / "wide.png"), "a wide town"))
+    h, w, top, left = crop
+    assert crop_px.shape == (40, s.MAX_SIDE, 3) and (h, w, top) == (40, 700, 0) and 0 <= left <= 700 - s.MAX_SIDE
+    assert (crop_px == a[:, left:left + s.MAX_SIDE]).all()  # cut on the native grid, never resampled
+    assert s._decode((7, str(tmp_path / "wide.png"), ""))[4] == crop  # the offset is the id's, so a rebuild agrees
+    assert s.size_text(crop_px, crop) == f" A {s.MAX_SIDE}x40 crop at x {left}, y 0 of a picture drawn at 700x40 pixels."
+    Image.fromarray(a[:, :s.MAX_SIDE]).save(tmp_path / "small.png")
+    assert s._decode((7, str(tmp_path / "small.png"), ""))[4] is None

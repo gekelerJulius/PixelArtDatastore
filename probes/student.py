@@ -86,6 +86,20 @@ TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21),
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
 CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
+BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px as 512 crops (corpus(big=True))
+
+
+def size_text(a, crop):
+    """The size line, and for a crop where it sits in the whole: SDXL's (2307.01952) size and crop conditioning,
+    said in the caption because the student's only conditioning is text. A sample asked for without a crop line is
+    a whole picture, as SDXL asks for crop (0, 0) at inference."""
+    from probes import iris_caption
+    if crop is None:
+        return iris_caption.size_line(*a.shape[:2])
+    # written whatever iris_caption.SIZE says: the corpus run has it off, and a crop the caption does not admit to
+    # is SDXL's cut-off-head failure taught on purpose
+    h, w, top, left = crop
+    return f" A {a.shape[1]}x{a.shape[0]} crop at x {left}, y {top} of a picture drawn at {w}x{h} pixels."
 
 
 def rows():
@@ -104,8 +118,10 @@ def rows():
         hold |= {r[0] for r in rs[:N_EVAL]}
         cr = corpus()
         cuts, ecuts = (np.percentile([r[3][k] for r in cr], [100 / 3, 200 / 3]) for k in (2, 3))
-        return rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{iris_caption.size_line(*a.shape[:2])}")
-                              for i, a, c, st in cr if i not in hold]
+        if BIG:  # after the <= 512 rows, so a text cache built without them is a prefix that text_cache extends
+            cr += corpus(big=True)
+        return rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{size_text(a, crop)}")
+                              for i, a, c, st, crop in cr if i not in hold]
     return rs[:N_EVAL] + [r for r in rs[N_EVAL:] if r[0] not in hold]
 
 
@@ -124,41 +140,53 @@ def near_hold(ids):
 
 
 def _decode(job):
+    """-> (id, native rgb, caption, style, crop). A picture past MAX_SIDE is one MAX_SIDE crop at a uniform offset
+    seeded by its id, and crop is (H, W, top, left) of the whole, which the caption states; None otherwise."""
     from probes import iris_caption
     try:
         a, _ = iris_caption.composite(job[1])
     except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
         return None
-    if min(a.shape[:2]) < 16 or max(a.shape[:2]) > 512:  # native_w/h can predate a re-clean
+    h, w = a.shape[:2]
+    if min(h, w) < 16:  # native_w/h can predate a re-clean
         return None
-    return job[0], a, job[2], iris_caption.style(a)
+    crop = None
+    if max(h, w) > MAX_SIDE:
+        rng = np.random.default_rng(job[0])
+        top, left = int(rng.integers(0, max(1, h - MAX_SIDE + 1))), int(rng.integers(0, max(1, w - MAX_SIDE + 1)))
+        a, crop = a[top:top + MAX_SIDE, left:left + MAX_SIDE], (h, w, top, left)
+    return job[0], a, job[2], iris_caption.style(a), crop
 
 
-def corpus():
-    """-> [(id, native rgb, qwen3-vl caption, iris_caption.style)] over every live, gated, lossless captioned image
-    of 16-512 px (1.12M on 2026-10-23, 20x the 51k scenes). Decoded once into flat uint8 parts of PART rows that
-    the batches read through a memmap: ~100 GB, which no pickle holds in RAM, and no decode in the training loop.
-    A part is done when its pkl exists, so the build resumes."""
+def corpus(big=False):
+    """-> [(id, native rgb, qwen3-vl caption, iris_caption.style, crop)] over every live, gated, lossless captioned
+    image of 16-512 px (1.12M on 2026-10-23, 20x the 51k scenes), or with `big` the 247k past 512 px as one 512
+    crop each (_decode). Those are 34% of the owner's 5s and 21% of the 4s (2026-10-24): a 512 cap left out a third
+    of what the generator is for. Stored whole they are 658 Gpx, about 2 TB, so one fixed crop each is decoded once
+    (~190 GB) rather than random crops online. Decoded into flat uint8 parts of PART rows that the batches read
+    through a memmap: ~100 GB, which no pickle holds in RAM, and no decode in the training loop. A part is done when
+    its pkl exists, so the build resumes."""
     import torch
 
     from pad import db, pg, util
-    os.makedirs(CORPUS, exist_ok=True)
-    if not os.path.exists(f"{CORPUS}/rows.pkl"):
+    root = f"{CORPUS}_big" if big else CORPUS
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(f"{root}/rows.pkl"):
         conn = db.connect()
         got = conn.execute(f"""
             SELECT i.id, i.clean_path, c.text FROM images i
             JOIN captions c ON c.image_id = i.id AND c.model = 'qwen3-vl'
             WHERE i.state = 'live' AND {pg.gate_sql()} AND i.was_lossy = false AND i.clean_path IS NOT NULL
-              AND least(i.native_w, i.native_h) >= 16 AND greatest(i.native_w, i.native_h) <= 512
+              AND least(i.native_w, i.native_h) >= 16 AND greatest(i.native_w, i.native_h) {'>' if big else '<='} 512
             ORDER BY {pg.draw('i.id')}""").fetchall()
         conn.close()
-        with open(f"{CORPUS}/rows.pkl", "wb") as fh:
+        with open(f"{root}/rows.pkl", "wb") as fh:
             pickle.dump([tuple(r) for r in got], fh)
-    with open(f"{CORPUS}/rows.pkl", "rb") as fh:
+    with open(f"{root}/rows.pkl", "rb") as fh:
         jobs = pickle.load(fh)
     out, t0 = [], time.time()
     for k in range(0, len(jobs), PART):
-        name = f"{CORPUS}/part{k // PART:03d}"
+        name = f"{root}/part{k // PART:03d}"
         if not os.path.exists(f"{name}.pkl"):
             meta, off = [], 0
             # style is torch per image: one thread a worker, or 12 workers fight over every core (iris_caption.tagged)
@@ -167,24 +195,29 @@ def corpus():
                 for r in ex.map(_decode, jobs[k:k + PART], chunksize=64):
                     if r is not None:
                         fh.write(np.ascontiguousarray(r[1]).tobytes())
-                        meta.append((r[0], off, *r[1].shape[:2], r[2], r[3]))
+                        meta.append((r[0], off, *r[1].shape[:2], r[2], r[3], r[4]))
                         off += r[1].size
             with open(f"{name}.pkl.tmp", "wb") as fh:
                 pickle.dump(meta, fh)
             os.replace(f"{name}.pkl.tmp", f"{name}.pkl")
-            print(f"corpus part {k // PART}: {len(meta)} of {len(jobs[k:k + PART])} rows, {k + PART} done, "
-                  f"{time.time() - t0:.0f}s", flush=True)
+            print(f"corpus{'_big' if big else ''} part {k // PART}: {len(meta)} of {len(jobs[k:k + PART])} rows, "
+                  f"{k + PART} done, {time.time() - t0:.0f}s", flush=True)
         with open(f"{name}.pkl", "rb") as fh:
             meta = pickle.load(fh)
         flat = np.memmap(f"{name}.bin", np.uint8, "r")
-        out += [(i, flat[o:o + h * w * 3].reshape(h, w, 3), c, st) for i, o, h, w, c, st in meta]
+        # parts built before crops existed carry no crop field, and none of their rows was cropped
+        out += [(m[0], flat[m[1]:m[1] + m[2] * m[3] * 3].reshape(m[2], m[3], 3), m[4], m[5], (m[6:] or (None,))[0])
+                for m in meta]
     return out
 
 
 def text_cache(caps, path):
     """-> (fp16 (n_tok, TXT_DIM) memmap, offsets (n + 1,)). The two layers DiT-Air found best (the middle and
-    ~3/4 depth), each layer-normed and averaged rather than concatenated: half the cache (~5 GB a 26k set)."""
-    if not os.path.exists(f"{path}.off.npy"):
+    ~3/4 depth), each layer-normed and averaged rather than concatenated: half the cache (~5 GB a 26k set).
+    A cache over fewer captions is taken as their prefix and extended: rows() puts the big crops after the <= 512
+    rows for this, so adding them cost 247k captions and not 1.36M. Nothing checks the prefix's words."""
+    old = np.load(f"{path}.off.npy") if os.path.exists(f"{path}.off.npy") else np.zeros(1, np.int64)
+    if len(old) - 1 < len(caps):
         import torch
         import torch.nn.functional as F
         from transformers import AutoModel, AutoTokenizer
@@ -193,16 +226,17 @@ def text_cache(caps, path):
         dev = util.device()
         tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
         m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
-        off, t0 = [0], time.time()
-        with open(f"{path}.bin", "wb") as fh, torch.no_grad():
-            for i in range(0, len(caps), 32):
+        off, t0, done = list(old), time.time(), len(old) - 1
+        with open(f"{path}.bin", "ab" if done else "wb") as fh, torch.no_grad():
+            fh.truncate(int(old[-1]) * TXT_DIM * 2)  # an extension that died midway left tokens no offset names
+            for i in range(done, len(caps), 32):
                 b = tok(caps[i:i + 32], padding=True, truncation=True, max_length=N_TXT, return_tensors="pt").to(dev)
                 hs = m(**b, output_hidden_states=True).hidden_states
                 h = sum(F.layer_norm(hs[k].float(), (TXT_DIM,)) for k in TEXT_LAYERS) / len(TEXT_LAYERS)
                 for e, mk in zip(h, b["attention_mask"].bool()):
                     fh.write(e[mk].half().cpu().numpy().tobytes())
                     off.append(off[-1] + int(mk.sum()))
-                if i % 3200 == 0:
+                if (i - done) % 3200 == 0:
                     print(f"text {i}/{len(caps)} {time.time() - t0:.0f}s", flush=True)
         np.save(f"{path}.off.npy", np.array(off))
         del m
@@ -417,7 +451,8 @@ def main():
             m[j, 0, :a.shape[0], :a.shape[1]] = 1
             y[j, :lens[j]] = tv[toff[k]:toff[k + 1]]
             ym[j, :lens[j]] = True
-        ok = np.array([not LR_WORDS.search(rs[k][2]) for k in idx])  # may flip
+        # may flip; a crop's caption names its x offset, which a mirror would make wrong
+        ok = np.array([not LR_WORDS.search(rs[k][2]) and " crop at x " not in rs[k][2] for k in idx])
         return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym, ok))
 
     kd = None

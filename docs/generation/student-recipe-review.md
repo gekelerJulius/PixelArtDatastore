@@ -8,7 +8,7 @@ review does not re-argue it.
 
 ## What the corpus is, measured
 
-* **Size mix** (1,117,925 rows, longest side): 16-64 px is 5.7% of images, 64-128 is 44.6%, 128-256 is 22.0%
+* **Size mix** (the 1,117,925 rows up to 512 px, longest side): 16-64 px is 5.7% of images, 64-128 is 44.6%, 128-256 is 22.0%
   and 256-512 is 27.6%. By pixels the 256-512 band is **75.5%**. The bucket draw is proportional to image count,
   so every image gets about equal compute, and about half the steps fall on images of 128 px and up. Scenes, which
   are the owner's priority (owner's 5s are p50 400 px), get the most tokens per step without any reweighting.
@@ -81,8 +81,33 @@ review does not re-argue it.
   axial RoPE.** None of these conflicts with a finding, and each was measured or argued in student-architecture.md.
 * **Augmentation is flip only.** No colour jitter and no bilinear crop (CLAUDE.md). Right-angle rotation would make
   scenes stand on their side, which our data never shows, so it was left out.
-* **The caption suffix (style tag and size line).** Iris's captions carry the same words, so the student learns
+* **The caption suffix is the style tag only.** `iris_caption.SIZE` is off in the corpus run, so no size line is
+  written, which the first draft of this review got wrong. Iris's captions carry the same tag, so the student learns
   the conditioning the KD stage will hand it.
+
+## Pictures past 512 px (added the same day)
+
+The 16-512 px query left out **247,104** lossless, gated, captioned images: 132k up to 1024 px, 201k up to 2048.
+They are what the generator is for. Of the owner's rated 5s, 251 of 1,387 are 512-1024 px and 213 are larger (34%),
+and of the 4s, 230 and 157 of 1,811 (21%).
+
+They now train as **one 512 crop each** (`corpus(big=True)`, `BIG=1`), at a uniform offset seeded by the image's id,
+cut on the native grid and never resampled. That is a grid-aligned crop, which is inside the medium (CLAUDE.md). Stored
+whole they would be 658 Gpx, about 2 TB on a disk with 961 GB free. One fixed crop each is about 190 GB, so online
+random crops were not an option. Shrinking them is not an option either: NEAREST downscaling deletes pixels.
+
+A crop's caption still describes the whole picture, and random crops in training are how SD 1.5 learned to cut off
+heads. SDXL (2307.01952, Sec. 2.2) fixes it by conditioning on the original size and the crop's top-left corner,
+then asking for crop (0, 0) at inference. Our only conditioning is text, so the same two facts go in the caption:
+` A 512x512 crop at x 340, y 96 of a picture drawn at 1400x900 pixels.` A prompt with no such line asks for a whole
+picture, which is the inference-time crop (0, 0). Crops are never flipped, because the line names the x offset.
+The crop rows come after the <= 512 rows, so the text cache built without them is a prefix that `text_cache`
+extends. That is about 11 minutes at the 380 captions/s the first build ran at.
+
+What crops cannot do is teach the layout of a whole 1000 px scene, since the model never sees one. Generating at
+that size is a second stage, a fine-tune with buckets past 512. At patch 8 a 1024² canvas is 16k tokens, twice
+BATCH_TOKENS. The crops give that stage a start that has already seen the big scenes' textures, palettes and
+dithering.
 
 ## What to watch in the run
 
