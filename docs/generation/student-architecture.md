@@ -202,3 +202,10 @@ REPA ran 5% fewer steps (0.306 s a step against 0.29). It finished 4% lower and 
 evals. That is the right sign at a size the wobble could make up, from a small encoder that § 14kd did not pick:
 DINOv3-B is the scene target. So REPA stays in the plan at step 5 and the corpus pretrain carries it. No
 sample-level bench was run on these sprite-only checkpoints.
+
+**Kill-gate 4, text (`chain_text2.sh`, 2026-10-24).** C on sprites for 1500 s each, with per-token Qwen states
+against one pooled vector. The held-out loss came out equal: 0.1889 per-token and 0.1875 pooled. Pooled ran
+8,385 steps against 6,107 (0.145 against 0.189 s a step, 4.9 against 8.0 GB). Gate 4 asked for caption retrieval as
+well, because loss does not measure binding, and these runs drew no samples (`bench_side 0`). At an hour, both
+C runs retrieve nothing (R@1 0.03-0.04), so retrieval cannot separate them yet either. Per-token text stays, as
+every paper read here uses it, and the corpus pretrain is the run that will show binding.
