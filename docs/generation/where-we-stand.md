@@ -18,6 +18,7 @@ scored by `probes/bench.py` as if they were a sample), so each column has a numb
 | same, SHIFT 6 | 0.684 | 0.924 | 0.899 | 0.585 | 0.766 | 0.914 | 0.233 |
 | same, CFG 3 / style 3 | 0.742 | 0.926 | 0.907 | 0.577 | 0.773 | 0.914 | 0.306 |
 | tmu1 + 1 h of the rollout step-size loss (`STEP`, § 14kf) | **0.637** | **0.900** | **0.847** | **0.632** | **0.812** | **0.906** | 0.148 |
+| tmu1 + 2 h of `STEP` (plateau) | 0.673 | 0.904 | 0.866 | 0.612 | 0.820 | 0.875 | 0.377 |
 | student C, 1 h, no KD (`all_kd`) | 0.806 | 1.000 | 1.000 | 0.004 | - | 0.039 | - |
 | student C, 1 h, Iris KD (`all_kd2`) | 0.774 | 1.000 | 1.000 | 0.000 | 0.117 | 0.031 | -0.027 |
 
@@ -159,11 +160,13 @@ grid and no content. That was the expected baseline. Two things follow for the p
    SigLIP** (§ 14kf). `STEP=0.5` matches global shares of Oklab neighbour steps on ADT's rollout against the
    real's (global, because a rollout from near t = 1 does not keep the real's layout). One hour: SigLIP 0.900,
    pixel 0.637, recall 0.632, R@1 0.906, the > 0.4 step share 0.009 -> 0.024. The 2 h continuation
-   (`chain_scene10.sh`) runs first: if it keeps improving, it keeps training. Watch dither (0.286 -> 0.148);
-   the term counts a checker as small grain.
-4. **Quality conditioning on more data.** Train on pref >= 3.5 (72k rows, 2.8x) with the pref score in the
-   style line, then sample at 5. The pref axis is a real part of the scene gap (AUC 0.726 alone), and this
-   triples the data a sub-epoch LoRA is short of.
+   plateaued (SigLIP 0.904, pixel 0.673, inside the first hour's intervals), so `s1h.pt` is the model to
+   build on.
+4. ~~More data with a quality token~~: the arithmetic rules it out. The 128-512 px set at pref >= 4 is 51,058
+   scenes; >= 3.5 is 101,791 (21 GB of pixels, past the job's 48 GB with the rest). An hour at batch 1 sees
+   1,700 (`STEP`) to 7,000 (MSE) images, so no scene run has finished one epoch of what it has, and doubling it
+   changes nothing a run sees. And the token adds nothing without the lower rows, since every row is >= 4. After
+   `STEP` the pref axis alone separates at 0.602 (printed 0.398), against tmu1's 0.726.
 5. **Capacity at high t** (rank 256, a separate high-t LoRA, or the final blocks unfrozen; TODO 164). This is
    for contrast, if items 2 and 3 leave the big scenes flat.
 6. **Student.** kd2 (Iris KD on 24k cached draws) left every column where the no-KD hour had it
