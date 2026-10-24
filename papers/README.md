@@ -135,7 +135,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2610.22973](https://arxiv.org/abs/2610.22973) | DiffusionRVGE: Reinforcement Learning via Regression-Based Value Gradient Estimation | the-target.md |
 | [2610.23854](https://arxiv.org/abs/2610.23854) | Rethinking the design space of Vanilla Pixel Diffusion Transformers | learning-pixel-art.md |
 | [2401.11605](https://arxiv.org/abs/2401.11605) | Scalable High-Resolution Pixel-Space Image Synthesis with Hourglass Diffusion Transformers | student-architecture.md |
-| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis | student-architecture.md |
+| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis | student-architecture.md, why-guidance-works.md |
 | [2407.15811](https://arxiv.org/abs/2407.15811) | Stretching Each Dollar: Diffusion Training from Scratch on a Micro-Budget | student-architecture.md |
 | [2412.09619](https://arxiv.org/abs/2412.09619) | SnapGen: Taming High-Resolution Text-to-Image Models for Mobile Devices with Efficient Architectures and Training | student-architecture.md |
 | [2501.04765](https://arxiv.org/abs/2501.04765) | TREAD: Token Routing for Efficient Architecture-agnostic Diffusion Training | student-architecture.md |

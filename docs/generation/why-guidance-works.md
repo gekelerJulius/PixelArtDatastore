@@ -31,7 +31,7 @@ costs anything once the chroma is matched; FDG asks whether the excess sits in t
 4.5/9's), so APG is closed. FDG trims chroma only 0.079 -> 0.075 and edges get worse (0.210), with pixel worse
 and SigLIP better, both inside the intervals: a trade, not a fix. One thing the pair leaves open: APG scored 0.597
 with the patch off and 0.699 with it on, so the x0.8 scale itself may cost pixel at this ratio. Plain 4.5/9 at
-`CHROMA 1` is the missing control (`chain_guide2.sh`, queued ahead of the corpus run).
+`CHROMA 1` is the missing control, run on the CPU from 4.5/9's stored samples (see Methods).
 
 The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
 
@@ -140,11 +140,87 @@ The levers, ranked by expected value per hour:
 * **The bench row for "deploy" moves with the ratio.** current-recipe.md's sampler line changes once cfg2 and
   the guide chain land, not before: a queued job reads `PRESET=deploy`.
 
+## What each step bin says the guidance does
+
+Oklab neighbour-step shares on 4.5/9's samples against the reals (`scratchpad/critic_noise/steps.py`):
+
+| arm | 0.06-0.1 | 0.1-0.15 | 0.15-0.25 | 0.25-0.4 | > 0.4 | L range | chroma | isolated | edge |
+|---|---|---|---|---|---|---|---|---|---|
+| 1.5 / 3 | 0.163 | 0.051 | 0.034 | 0.015 | 0.006 | 0.592 | 0.055 | 0.062 | 0.239 |
+| 2 / 4 | 0.140 | 0.045 | 0.029 | 0.015 | 0.008 | 0.653 | 0.063 | 0.058 | 0.213 |
+| 4.5 / 9 | 0.098 | 0.036 | 0.034 | 0.022 | 0.023 | 0.855 | 0.079 | 0.044 | 0.185 |
+| 6 / 12 | 0.094 | 0.034 | 0.031 | 0.023 | 0.032 | 0.906 | 0.085 | 0.051 | 0.190 |
+| APG eta 0 | 0.116 | 0.036 | 0.035 | 0.022 | 0.022 | 0.807 | 0.092 | 0.049 | 0.206 |
+| FDG | 0.111 | 0.041 | 0.034 | 0.029 | 0.029 | 0.838 | 0.075 | 0.058 | 0.210 |
+| reals | 0.034 | 0.035 | 0.035 | 0.027 | 0.032 | 0.790 | 0.068 | - | - |
+
+Three hypotheses, each tied to a column:
+
+* **Guidance commits edges.** Small steps fall and big steps rise monotonically toward the reals' shares: guidance
+  removes the conditional-mean ramp grain, the "between two drawings" average the truncation argument predicts.
+  The small-step share saturates at about 0.094, still 2.8x the reals'. **Guidance alone cannot remove the
+  remaining grain**; the local flatten (§ 14ki) takes the same bin 0.114 -> 0.013. The two are complements,
+  not alternatives.
+* **Past 4.5/9 it overshoots value.** L range is 0.855 at 4.5/9 and 0.906 at 6/12, against the reals' 0.790,
+  and isolated pixels rise again. That is Chidambaram's leaving-the-support regime, and it is where the pixel
+  critic turns.
+* **APG fails because its parallel component is the value structure too.** It cuts L range 0.855 -> 0.807 and
+  keeps chroma at 0.092. On big scenes the parallel gain is contrast that the reals have, and the chroma excess
+  sits mostly in the orthogonal part. FDG's 1.3 on the high band adds edges and isolated pixels.
+
+## Methods: what the last days' comparisons were worth, and what changed
+
+**The critic's seed was as large as the effects.** On identical 4.5/9 samples the pixel critic read 0.515,
+0.582, 0.515, 0.525 and 0.555 across seeds 0-4: mean 0.538, SD about 0.03. Every arm trained one critic on one
+seed and was compared by two unpaired intervals that both carried that noise. So these conclusions from the
+last days were within one critic seed and are not results until re-read: STEP's second hour, DDO round 2, the
+simple recipe, FDG against 4.5/9, and the 0.515 -> 0.597 APG gap. The large gaps stand: 6/12 against 4.5/9
+(0.17), 1.5/3 against 4.5/9 (0.32), and apg0c's 0.18.
+
+Four changes, all in `probes/bench.py` and `probes/iris_palsample.py` (92061ab):
+
+1. **`pixel_ens`**: the pixel AUC of a 5-seed critic ensemble (`CRITIC_SEEDS`), reported next to the old
+   single critic.
+2. **`bench.py --diff BASE DIR...`**: a paired bootstrap on the stored per-sample scores (`scores.npz`). Fakes
+   and reals are resampled with the same indices for both arms, so what they share cancels. It pairs by
+   prompt, and the arms share prompts and noise.
+3. **A reseed of the best arm is the null.** 4.5/9 at seed 1 (`chain_guide2.sh`) measures how far a fresh noise
+   draw alone moves every column. An arm whose `--diff` gap is inside that gap is not different.
+4. **Finish arms run on the CPU.** `samples.npz` stores `raw_<arm>`, the image before Potts and CHROMA, so a
+   post-process arm (CHROMA, Potts, flatten) is a CPU job on stored samples and no longer a 45-minute
+   re-draw. The CHROMA 1 control was moved off the card this way (`chroma_scale.py` x1.25 on 4.5/9). It is
+   approximate, since Potts ran before the patch.
+
+Two smaller lessons. A waiter that watches a log line hangs forever once its writer is stopped, so the chains
+now wait on output files. The palsample job uses about eight cores on 0-19 while the card is full, which slows
+CPU scoring on 8-19; scoring now runs serially in one script.
+
+## What it changes for the student
+
+* **The KD target is the guided Iris**, at the best ratio (KD_CFG 4.5, KD_STYLE_CFG 9), rebuilt with the DDO r1
+  LoRA before the KD stage. DMD2 (2405.14867) does the same: its real score is the teacher *with* CFG (1.75 on
+  SD1.5, 8 on SDXL) at a fixed scale, and it names variable guidance as future work. A fixed scale is what we
+  have.
+* **The student's adversarial stage is DMD2's GAN on reals** (weight 1e-3 to 3e-3, stage 2 at a lower LR). The
+  critic is trained online on the student's own output, so it does not have DDO's problem (§ 14kj).
+* **The flatten belongs in the finish, not in the target.** Guidance leaves the small-step grain at 2.8x the
+  reals', so the KD target carries it. Either the student learns it and the finish removes it, or the KD
+  cache stores flattened targets. The second bakes a post-process into the weights. It is the cheaper
+  deploy, and it is only worth trying once the flatten's `--diff` against 4.5/9 is clear.
+* **Guidance baking** (model-guidance, GFT) moves to the student: it was to cut Iris's three forwards, and the
+  student distils a guided target, which makes it guidance-free already.
+
 ## Queue after this reading
 
 1. chain-cfg2: stopped after 6/12 (past the peak).
-2. chain-guide (running) at 4.5/9, then the knob-apart arms 4.5/6 and 3/9: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
-   2.5 h.
-3. The corpus student pretrain (`chain_corpus.sh`, 48 h), unchanged.
-4. The sded2 diagnostic, demoted below the corpus run because it asks about a sampler that the guide chain is
-   about to move.
+2. chain-guide (running): 4.5/9, APG eta 0 at both CHROMA values, FDG and CFG_T are done; the knob-apart arms
+   4.5/6 and 3/9 finish it.
+3. On the CPU, beside it: CHROMA 1 and 0.9 on 4.5/9's samples, the flatten at 4.5/9, and `pixel_ens` plus
+   `scores.npz` for every guidance arm (`scratchpad/cpu_guide.sh`). Then `--diff` against 4.5/9.
+4. `chain_guide2.sh`: the 4.5/9 reseed (about 45 min of card). It replaced the CHROMA 1 GPU arm, which the CPU
+   now answers. It is the null for every gap above.
+5. The corpus student pretrain (`chain_corpus.sh`, 48 h), unchanged. It trains on reals with REPA, so nothing
+   above moves it.
+6. Before the KD stage: rebuild the KD cache at KD_CFG 4.5 / KD_STYLE_CFG 9 with the DDO r1 LoRA, and set
+   deploy to the winner of step 3.
+7. The sded2 diagnostic, below the corpus run.
