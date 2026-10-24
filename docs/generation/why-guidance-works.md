@@ -93,7 +93,8 @@ The levers, ranked by expected value per hour:
    Chidambaram's sweet spot predicts. Pixel goes 0.515 -> 0.681 (the intervals do not overlap) and named
    0.884 -> 0.921, while SigLIP holds at 0.868. Recall still rises to 0.728, so past the peak the cost is texture
    and not mode collapse. The pixel critic sees it first. 4.5/9 is the best ratio and the guide chain runs there.
-   Two arms take the knobs apart at 6 (6/6 and 3/12) to see which term pays. Cost: about 45 min of card an arm.
+   The two arms that take the knobs apart move from 6 to the peak (4.5/6 and 3/9), to see which term pays, and
+   8/16 was stopped. Cost: about 45 min of card an arm.
 2. **APG eta 0 at the best ratio, with `CHROMA 1`** (`APG=0`, added 2026-10-24, default off). This fixes the cause
    of the over-colouring in place of the x0.8 patch. If APG holds the pixel score with chroma at the reals' level,
    it may also let a higher ratio pay. One arm. If eta 0 alone helps, rescaling and reverse momentum are worth
@@ -124,8 +125,8 @@ The levers, ranked by expected value per hour:
 
 ## Queue after this reading
 
-1. chain-cfg2: 6/12 (past the peak) -> 8/16 -> 6/6 -> 3/12 (running).
-2. chain-guide at 4.5/9: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
+1. chain-cfg2: stopped after 6/12 (past the peak).
+2. chain-guide (running) at 4.5/9, then the knob-apart arms 4.5/6 and 3/9: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
    2.5 h.
 3. The corpus student pretrain (`chain_corpus.sh`, 48 h), unchanged.
 4. The sded2 diagnostic, demoted below the corpus run because it asks about a sampler that the guide chain is
