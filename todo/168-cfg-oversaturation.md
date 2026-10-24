@@ -12,9 +12,13 @@
   at `NCOL=prompt`, scored raw and at chroma x0.8 (the factor fixed from the
   64; the 192 drawn prompts are the out-of-selection check); (b)
   `RESCALE=0.7` (Lin et al. 2024's guided-v rescale) on the 64 bench.
-  Yardstick: TODO 161's bar at n = 256; for (b), chroma within 10% of the
-  reals' and both critics no worse than x0.8.
-* **Code ready** - yes: `CHROMA` and `RESCALE` in `probes/iris_palsample.py`
-  (both default off), `scratchpad/chain_v.sh` (W, NAME from the environment).
+  (c, 2026-10-24) APG eta 0 (Sadat et al., 2410.02416) at cfg2's best ratio
+  with `CHROMA=1`: it drops the guidance delta's part parallel to the x0, which
+  is the gain that oversaturates (docs/generation/why-guidance-works.md).
+  Yardstick: TODO 161's bar at n = 256; for (b) and (c), chroma within 10% of
+  the reals' and both critics no worse than x0.8.
+* **Code ready** - yes: `CHROMA`, `RESCALE` and `APG` in `probes/iris_palsample.py`
+  (all default off), `scratchpad/chain_v.sh` (W, NAME from the environment);
+  (c) is queued as `scratchpad/chain_guide.sh`.
 * **Time** - ~2 h 5 m of card (bench256 ~1 h 40 m, rescale arm ~25 min), then
   CPU scoring. Runs as chain-v when DDO round 2's benches are read.
