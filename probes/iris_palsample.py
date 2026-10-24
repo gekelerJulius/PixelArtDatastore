@@ -143,6 +143,11 @@ TRIM = os.environ.get("TRIM") == "1"
 # luminance hf is 0.109 against 0.143 (its PRDC is inside the real-vs-real band). Guiding v
 # bandwise is guiding x0 bandwise, since x0 = x_t - t v and every branch shares x_t.
 FDG = tuple(float(v) for v in os.environ["FDG"].split(",")) if os.environ.get("FDG") else None
+# APG=eta (Sadat et al. 2025, arXiv 2410.02416): the guidance delta g - c split against the caption's x0
+# prediction, its parallel part kept at eta. Their Fig. 2 puts saturation on that part (a gain on the
+# image) and the quality gain on the orthogonal one; ours draws 1.4-1.5x the reals' chroma at CFG 3,
+# patched after the fact by CHROMA 0.8. Their rescale and reverse momentum are not ported.
+APG = float(os.environ["APG"]) if os.environ.get("APG") else None
 BATCH = 4
 PROMPTS = ["pixel art sprite of a knight in armour", "pixel art forest tile",
            "pixel art icon of a red potion bottle", "pixel art portrait of a girl with long black hair",
@@ -263,6 +268,18 @@ def fdg(d, lo, hi, sigma):
     s = sigma * K
     low = gaussian_blur(d, 2 * round(3 * s) + 1, s)
     return lo * low + hi * (d - low)
+
+
+def apg(c, g, xt, t, eta):
+    """Velocities c (caption) and g (guided), x_t, t (b,) -> g with the part of g - c parallel to the
+    caption's x0 = x_t - t c scaled by eta. x0 = x_t - t v for every branch, so the delta in x0 is -t
+    times the delta in v and the projection can be taken on v."""
+    import torch
+    d = (g - c).float()
+    x0 = (xt - t.view(-1, 1, 1, 1) * c).float().flatten(1)
+    x0 = torch.nn.functional.normalize(x0, dim=1).view_as(d)
+    par = (d * x0).sum((1, 2, 3), keepdim=True) * x0
+    return (c + d - (1 - eta) * par).to(g.dtype)
 
 
 def match(own, given):
@@ -449,7 +466,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -579,12 +596,14 @@ def generate():
                 g = u + CFG * (n - u) + STYLE_CFG * (c - n)
             else:
                 v = fwd(x, tm, yy, m)
-                if not RESCALE and not FDG:
+                if not RESCALE and not FDG and APG is None:
                     return v
                 u, c = v.chunk(2)
                 g = u + CFG * (c - u)
             if FDG:
                 g = u + fdg(g - u, *FDG)
+            if APG is not None:
+                g = apg(c, g, x[b:], tm[b:] / 1000, APG)
             if RESCALE:  # the guided v's std pulled back to the caption's
                 dims = tuple(range(1, g.ndim))
                 g = RESCALE * g * c.std(dims, keepdim=True) / g.std(dims, keepdim=True) + (1 - RESCALE) * g

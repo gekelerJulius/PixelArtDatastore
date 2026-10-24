@@ -14,7 +14,11 @@ lands on both the claim and the source.
 2511.13720 (JiT), 2511.18822 (DiP), 2511.20645 (PixelDiT), 2606.08833 (CSFlow), 2607.29122 (SSG),
 2610.09450 (Iris-3B), 2608.16887 (pixel-space T2I study), 2610.23854 (MFlow), 2503.01103 (DDO, App. D),
 2510.02307 (NoiseShift), 2305.08891 (Lin et al.), 2512.19311 (MixFlow, abstract and method only),
-2410.19324 (SiD2, § 2.1 and Tab. 1), 2602.04770 (Drifting), 2502.02483 (distributional diffusion).
+2410.19324 (SiD2, § 2.1 and Tab. 1), 2602.04770 (Drifting), 2502.02483 (distributional diffusion),
+and for why-guidance-works.md (2026-10-24): 2406.02507 (Autoguidance), 2410.02416 (APG, incl. Alg. 1),
+2503.18886 (CFG-Zero*), 2506.19713 (FDG), 2404.07724 (guidance interval), 2408.09000 (CFG as predictor-corrector),
+2409.13074 (what guidance does, theory), 2502.12154 (model-guidance), 2501.15420 (GFT), 2410.03941 (AutoLoRA),
+2411.10257 (M-SWG), 2407.02687 (ICG/TSG, method only).
 Everything else in the index was cited before this rule, from abstracts or search summaries.
 
 ## Generation
@@ -52,14 +56,14 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2402.10491](https://arxiv.org/abs/2402.10491) | Make a Cheap Scaling: A Self-Cascade Diffusion Model for Higher-Resolution Adaptation | session research 2026-10-23 |
 | [2403.03206](https://arxiv.org/abs/2403.03206) | Scaling Rectified Flow Transformers for High-Resolution Image Synthesis | current-recipe.md |
 | [2403.12015](https://arxiv.org/abs/2403.12015) | Fast High-Resolution Image Synthesis with Latent Adversarial Diffusion Distillation | learning-pixel-art.md |
-| [2404.07724](https://arxiv.org/abs/2404.07724) | Applying Guidance in a Limited Interval Improves Sample and Distribution Quality in Diffusion Models | detail-without-a-fight.md |
+| [2404.07724](https://arxiv.org/abs/2404.07724) | Applying Guidance in a Limited Interval Improves Sample and Distribution Quality in Diffusion Models | detail-without-a-fight.md, why-guidance-works.md |
 | [2405.05967](https://arxiv.org/abs/2405.05967) | Distilling Diffusion Models into Conditional GANs | learning-pixel-art.md |
-| [2406.02507](https://arxiv.org/abs/2406.02507) | Guiding a Diffusion Model with a Bad Version of Itself | detail-without-a-fight.md |
+| [2406.02507](https://arxiv.org/abs/2406.02507) | Guiding a Diffusion Model with a Bad Version of Itself | detail-without-a-fight.md, why-guidance-works.md |
 | [2406.04329](https://arxiv.org/abs/2406.04329) | Simplified and Generalized Masked Diffusion for Discrete Data | learning-pixel-art.md |
 | [2406.11838](https://arxiv.org/abs/2406.11838) | Autoregressive Image Generation without Vector Quantization | learning-pixel-art.md |
 | [2407.15595](https://arxiv.org/abs/2407.15595) | Discrete Flow Matching | learning-pixel-art.md |
-| [2410.02416](https://arxiv.org/abs/2410.02416) | Eliminating Oversaturation and Artifacts of High Guidance Scales in Diffusion Models | detail-without-a-fight.md, past-ddo.md |
-| [2410.03941](https://arxiv.org/abs/2410.03941) | AutoLoRA: AutoGuidance Meets Low-Rank Adaptation for Diffusion Models | detail-without-a-fight.md |
+| [2410.02416](https://arxiv.org/abs/2410.02416) | Eliminating Oversaturation and Artifacts of High Guidance Scales in Diffusion Models | detail-without-a-fight.md, past-ddo.md, why-guidance-works.md |
+| [2410.03941](https://arxiv.org/abs/2410.03941) | AutoLoRA: AutoGuidance Meets Low-Rank Adaptation for Diffusion Models | detail-without-a-fight.md, why-guidance-works.md |
 | [2410.06236](https://arxiv.org/abs/2410.06236) | SD-$π$XL: Generating Low-Resolution Quantized Imagery via Score Distillation | detail-without-a-fight.md, learning-pixel-art.md, past-ddo.md, the-target.md |
 | [2410.07761](https://arxiv.org/abs/2410.07761) | $\textit{Jump Your Steps}$: Optimizing Sampling Schedule of Discrete Diffusion Models | dithering.md |
 | [2410.08261](https://arxiv.org/abs/2410.08261) | Meissonic: Revitalizing Masked Generative Transformers for Efficient High-Resolution Text-to-Image Synthesis | learning-pixel-art.md |
@@ -68,7 +72,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2501.05441](https://arxiv.org/abs/2501.05441) | The GAN is dead; long live the GAN! A Modern GAN Baseline | learning-pixel-art.md |
 | [2501.08316](https://arxiv.org/abs/2501.08316) | Diffusion Adversarial Post-Training for One-Step Video Generation | past-ddo.md |
 | [2503.01103](https://arxiv.org/abs/2503.01103) | Direct Discriminative Optimization: Your Likelihood-Based Visual Generative Model is Secretly a GAN Discriminator | detail-without-a-fight.md, iris_caption.py, past-ddo.md |
-| [2503.18886](https://arxiv.org/abs/2503.18886) | CFG-Zero*: Improved Classifier-Free Guidance for Flow Matching Models | detail-without-a-fight.md |
+| [2503.18886](https://arxiv.org/abs/2503.18886) | CFG-Zero*: Improved Classifier-Free Guidance for Flow Matching Models | detail-without-a-fight.md, why-guidance-works.md |
 | [2504.11423](https://arxiv.org/abs/2504.11423) | ADT: Tuning Diffusion Models with Adversarial Supervision | iris_caption.py, past-ddo.md |
 | [2505.01917](https://arxiv.org/abs/2505.01917) | Discrete Spatial Diffusion: Intensity-Preserving Diffusion Modeling | learning-pixel-art.md |
 | [2505.05470](https://arxiv.org/abs/2505.05470) | Flow-GRPO: Training Flow Matching Models via Online RL | the-target.md |
@@ -77,7 +81,15 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2506.03131](https://arxiv.org/abs/2506.03131) | Native-Resolution Image Synthesis | learning-pixel-art.md |
 | [2506.09416](https://arxiv.org/abs/2506.09416) | Noise Conditional Variational Score Distillation | learning-pixel-art.md |
 | [2506.15742](https://arxiv.org/abs/2506.15742) | FLUX.1 Kontext: Flow Matching for In-Context Image Generation and Editing in Latent Space | current-recipe.md |
-| [2506.19713](https://arxiv.org/abs/2506.19713) | Guidance in the Frequency Domain Enables High-Fidelity Sampling at Low CFG Scales | iris_palsample.py |
+| [2506.19713](https://arxiv.org/abs/2506.19713) | Guidance in the Frequency Domain Enables High-Fidelity Sampling at Low CFG Scales | iris_palsample.py, why-guidance-works.md |
+| [2408.09000](https://arxiv.org/abs/2408.09000) | Classifier-Free Guidance is a Predictor-Corrector | why-guidance-works.md |
+| [2409.13074](https://arxiv.org/abs/2409.13074) | What does guidance do? A fine-grained analysis in a simple setting | why-guidance-works.md |
+| [2502.12154](https://arxiv.org/abs/2502.12154) | Diffusion Models without Classifier-free Guidance (model-guidance) | why-guidance-works.md |
+| [2501.15420](https://arxiv.org/abs/2501.15420) | Visual Generation Without Guidance (GFT) | why-guidance-works.md |
+| [2210.03142](https://arxiv.org/abs/2210.03142) | On Distillation of Guided Diffusion Models | why-guidance-works.md |
+| [2404.13040](https://arxiv.org/abs/2404.13040) | Analysis of Classifier-Free Guidance Weight Schedulers | why-guidance-works.md |
+| [2407.02687](https://arxiv.org/abs/2407.02687) | No Training, No Problem: Rethinking Classifier-Free Guidance for Diffusion Models | why-guidance-works.md |
+| [2411.10257](https://arxiv.org/abs/2411.10257) | The Unreasonable Effectiveness of Guidance for Diffusion Models (M-SWG) | why-guidance-works.md |
 | [2508.08754](https://arxiv.org/abs/2508.08754) | Exploring Palette based Color Guidance in Diffusion Models | the-target.md |
 | [2509.06942](https://arxiv.org/abs/2509.06942) | Directly Aligning the Full Diffusion Trajectory with Fine-Grained Human Preference | the-target.md |
 | [2509.16117](https://arxiv.org/abs/2509.16117) | DiffusionNFT: Online Diffusion Reinforcement with Forward Process | detail-without-a-fight.md, past-ddo.md, the-target.md |

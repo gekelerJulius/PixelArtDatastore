@@ -1,0 +1,129 @@
+# Why guidance works here, what the literature says, and what it changes (2026-10-24)
+
+The deploy sampler spends three forwards per step on guidance: null u, the caption less its style paragraph n,
+and the full caption c, mixed as `g = u + CFG (n - u) + STYLE_CFG (c - n)`. Raising both knobs along their 1:2
+ratio is the largest single gain the scene model has had since its training loss. This page explains why, using
+our own measurements and twelve papers read from the PDF (`papers/README.md`). It then re-ranks the queue. The
+sweep's numbers are § 14kk.
+
+## What we measured
+
+| DDO r1, scene128 | pixel | SigLIP | named | recall | precision | R@1 | dither |
+|---|---|---|---|---|---|---|---|
+| ceiling (reals as a sample) | 0.430 | 0.475 | - | 0.816 | 0.844 | 0.906 | 1.000 |
+| CFG 1.5 / style 3 | 0.831 | 0.948 | 0.942 | 0.470 | 0.836 | 0.805 | 0.213 |
+| CFG 2 / style 4 | 0.741 | 0.916 | 0.901 | 0.589 | 0.828 | 0.859 | 0.383 |
+| CFG 3 / style 6 (deploy) | 0.609 | 0.882 | 0.849 | 0.674 | 0.844 | 0.922 | 0.257 |
+| CFG 4.5 / style 9 | 0.515 [0.449, 0.583] | 0.869 [0.824, 0.911] | 0.884 | 0.691 | 0.836 | 0.930 | 0.282 |
+
+The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
+
+* **Unguided samples are not pixel art.** At CFG 1 they are washed out (L range 0.39 against the reals' 0.60) and
+  speckled (fg run 2.37 against 3.38), and they miss the prompt (R@1 0.64).
+* **Guidance cannot be dropped at high noise.** Every interval that switched it off for t > 0.7 or t > 0.84 lost
+  contrast.
+* **Guidance cleans edges.** The fakes' edge share falls 0.239 -> 0.213 -> 0.185 as guidance rises, with the
+  reals at 0.130.
+* **It also over-colours.** CFG 3 draws 1.4-1.5x the reals' chroma, which `CHROMA 0.8` scales back after the
+  fact. Luminance high frequency stays short: 0.109 against 0.143.
+
+## Why: guidance removes outliers, and pixel art has more of them than photos
+
+**CFG is not sampling the "sharpened" distribution.** p(x|c)^w p(x)^(1-w) is the usual reading, and it is wrong
+for any w other than 1. Bradley & Nakkiran (2408.09000) show that in the SDE limit CFG is a DDIM predictor plus a
+Langevin corrector on a sharpened distribution. Chidambaram et al. (2409.13074) show, on mixtures, that guidance
+pushes samples toward the edge of the condition's support that lies farthest from the other conditions. They
+also show that any score error combined with a large w eventually leaves the support. There is a sweet spot: the
+largest w whose trajectory still moves monotonically.
+
+**The useful part is the weak model's mistakes.** Karras et al. (Autoguidance, 2406.02507) separate the two
+things CFG does. One is prompt alignment, from the conditional/unconditional difference. The other is quality,
+which comes from the unconditional model being a *worse fit*: its density is more spread out, so the ratio
+p1/p0 points inward toward the data manifold. The guided step is then an adaptive truncation that drops
+samples the conditional model only half believes. Their fix guides with a deliberately weaker version of the
+*same* model, either trained less (T/16) or one size smaller. That gives FID 1.34 against CFG's 2.23 on EDM2-S.
+For text-to-image they still combine it with CFG, because the weak model gives quality and not alignment.
+
+**On pixel art the truncation matters more than on photos.** Pixel art is not convex. The average of two valid
+drawings is mush: low contrast, with stray off-grid speckle where two edge placements disagree. An
+under-confident flow model at 25 steps lands between modes, and the only thing pulling it back is the
+guidance's inward direction. That explains three of our numbers that would be odd on ImageNet:
+
+* the optimum sits far above ImageNet's 1.4-2;
+* recall *rises* with guidance (0.47 -> 0.69), because the unguided samples are off the support and so are not
+  "diverse" in any useful sense;
+* edge speckle falls as guidance rises.
+
+It also says which guidance does the work. Iris's null branch is the base model's own unconditional, the most
+spread-out density in the system. That is a large, strong correction.
+
+**The style term is medium guidance.** n is the same caption with the style paragraph removed, so (c - n) points
+from "this subject" to "this subject drawn as pixel art in this style". It pushes toward the most stylised
+extreme of the medium. That is why it buys crisp edges and fewer colours, and also why it overshoots on chroma.
+
+**The over-colouring has a known cause.** Sadat et al. (APG, 2410.02416) split the guidance delta in x0 space
+into a part parallel to the conditional x0 and a part orthogonal to it. The parallel part acts as a gain on the
+image itself: saturation and contrast. The orthogonal part carries the quality. Dropping the parallel part
+(eta 0) keeps the FID gain at high scales without oversaturation. Their ablation puts most of the FID gain in
+the other two pieces, rescaling (7.93 without it) and reverse momentum (6.85 without it, 6.49 with all three).
+Our 1.4x chroma is that parallel gain, and `CHROMA 0.8` is a global patch on its symptom. FDG (2506.19713)
+says the same thing in frequency terms. The low band of the guidance carries structure and alignment, and it
+also causes oversaturation and lost diversity. The high band carries fidelity. They recommend a lower weight on
+the low band than on the high band.
+
+**What the literature says that we have already contradicted.**
+
+* **Guidance intervals.** Kynkäänniemi et al. (2404.07724) find guidance harmful at high noise. On our model,
+  dropping it there loses contrast every time (above). Their finding is about ImageNet classes, where the
+  unconditional is still a decent fit at high t. Ours has to choose the palette and the value structure in
+  those first steps, and the unguided choice is grey. Autoguidance's paper also found an interval reduced its
+  gain.
+* **CFG-Zero\*** (2503.18886) zeroes the first step and rescales by s* = <v_c, v_u>/|v_u|^2. It helps flow
+  models that are under-fitted early in training. Zeroing the first step is the high-t drop again, so it is not
+  run.
+* **Schedulers** (2404.13040) favour w rising as t falls on SD-type models, which is the interval's direction.
+  Same objection.
+
+## How to do better
+
+The levers, ranked by expected value per hour:
+
+1. **Find the top of the CFG ratio** (chain-cfg2, running). The curve is still monotone at 4.5/9. Chidambaram's
+   sweet spot predicts a turn when the score error dominates, and a turn on SigLIP would come before one on pixel.
+   Two arms take the knobs apart at 6 (6/6 and 3/12) to see which term pays. Cost: about 45 min of card an arm.
+2. **APG eta 0 at the best ratio, with `CHROMA 1`** (`APG=0`, added 2026-10-24, default off). This fixes the cause
+   of the over-colouring in place of the x0.8 patch. If APG holds the pixel score with chroma at the reals' level,
+   it may also let a higher ratio pay. One arm. If eta 0 alone helps, rescaling and reverse momentum are worth
+   porting next, measured as RMS since our canvases change size. The rescale threshold depends on image size.
+3. **FDG on scenes** (`FDG=lo,hi,sigma`, coded and run on sprites but never scored). One arm at 0.7, 1.3, 1.
+   Running both 2 and 3 tells us whether the gain is "less low band" or "less parallel gain"; they overlap.
+4. **No guidance below t 0.2** (`CFG_T=0.2,1`). The interval paper's *low*-noise half is untested here. If it
+   is neutral, it saves the last fifth of the guided forwards. One arm.
+5. **Bake guidance into the weights.** Model-guidance (2502.12154) trains the LoRA on u' = u + w sg(u_ema(c) -
+   u_ema(null)) with condition dropout, and reaches FID 1.34 with one forward and no CFG. GFT (2501.15420)
+   turns a CFG model guidance-free in about 2% of its epochs. Either one cuts sampling to a third, which is
+   the point of a deploy model. Guidance distillation (2210.03142) is the classic version. Not before the best
+   guidance is known, because the bake would copy whatever guidance it is given.
+6. **Autoguidance on top of CFG.** It needs a weak model that makes the *same* errors, more of them. AutoLoRA
+   (2410.03941) uses the base model under its LoRA. Our cheapest equivalent is an early checkpoint of the scene
+   LoRA. Our one AG run (sprites, weight 2, *no* CFG) washed out, which the paper predicts: AG alone has no
+   alignment term. A fourth forward per step means AG is worth a run only as AG + CFG at a lower CFG.
+
+**What it changes elsewhere.**
+
+* **The student's KD target is the guided Iris at the deploy setting.** An unguided teacher hands over the
+  spread-out density that guidance exists to correct. The student itself keeps condition dropout (`DROP 0.1`)
+  so that it can be guided too.
+* **Any future DDO needs guided, unsnapped, online fakes** (§ 14kj). Its fakes were CFG 1, which this page says
+  is a different and worse distribution than anything deploy draws.
+* **The bench row for "deploy" moves with the ratio.** current-recipe.md's sampler line changes once cfg2 and
+  the guide chain land, not before: a queued job reads `PRESET=deploy`.
+
+## Queue after this reading
+
+1. chain-cfg2: 6/12 -> 8/16 -> 6/6 -> 3/12 (running).
+2. chain-guide at the best ratio from cfg2: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
+   2.5 h.
+3. The corpus student pretrain (`chain_corpus.sh`, 48 h), unchanged.
+4. The sded2 diagnostic, demoted below the corpus run because it asks about a sampler that the guide chain is
+   about to move.

@@ -215,8 +215,9 @@ samples:**
   contrast, which is the same washed-out look as CFG 1. None of them
   draws more large-canvas detail. That is the opposite of [Kynkäänniemi et
   al. 2024]'s finding on ImageNet: here, high-t guidance is what sets the
-  palette's lightness range. The guidance family is closed (APG and
-  CFG-Zero* are not run).
+  palette's lightness range. The guidance family was closed here and is
+  reopened by [why-guidance-works.md](why-guidance-works.md) (2026-10-24): the
+  CFG ratio still paid at 4.5/9, and APG is the cause-level fix for its chroma.
 - **Prompt following** (`probes/prompt_follow.py`, the subject paragraph
   through `pixel_nouns`' text tower, 64-way retrieval):
 

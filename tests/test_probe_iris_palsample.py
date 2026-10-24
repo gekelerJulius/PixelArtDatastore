@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from probes.iris_palsample import cads, fdg, from_oklab, isolated, kmeans, match, nearest, oklab, potts
+from probes.iris_palsample import apg, cads, fdg, from_oklab, isolated, kmeans, match, nearest, oklab, potts
 
 
 def test_oklab_round_trip():
@@ -136,3 +136,15 @@ def test_cads_leaves_low_t_alone_and_keeps_token_statistics(tail):
         assert not torch.allclose(out, e)
         v = out[1, :6]
         assert abs(v.mean() - e[1, :6].mean()) < 1e-4 and abs(v.std(unbiased=False) - e[1, :6].std(unbiased=False)) < 1e-4
+
+
+def test_apg_drops_the_part_of_the_delta_along_the_captions_x0():
+    torch.manual_seed(0)
+    c, g, xt = torch.randn(3, 2, 3, 8, 8).unbind(0)
+    t = torch.tensor([0.3, 0.8])
+    assert torch.allclose(apg(c, g, xt, t, 1.0), g, atol=1e-5)
+    x0 = (xt - t.view(-1, 1, 1, 1) * c).flatten(1)
+    d0 = (apg(c, g, xt, t, 0.0) - c).flatten(1)
+    assert torch.allclose((d0 * x0).sum(1), torch.zeros(2), atol=1e-4)
+    gain = c + 0.5 * (xt - t.view(-1, 1, 1, 1) * c)  # a delta that is all gain on x0
+    assert torch.allclose(apg(c, gain, xt, t, 0.0), c, atol=1e-5)
