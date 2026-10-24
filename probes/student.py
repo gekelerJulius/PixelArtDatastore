@@ -545,9 +545,11 @@ def main():
             for gr in o.param_groups:
                 gr["weight_decay"] = WD if isinstance(o, torch.optim.Muon) else 0
         state = ck["state"]
-        if "ema" in ck:  # a checkpoint from before the averages starts them at its weights
+        if "ema" in ck:  # a checkpoint from before the averages starts them at its weights (below)
             emas = [[e.to(dev) for e in es] for es in ck["ema"]]
-        else:  # and its best was raw weights on sprite loss, which no L_S of the averages is comparable to
+        else:  # the averages above were cloned before the load, i.e. from the random init (eval loss 8.9 at the
+            # first resume, 2026-10-24); its best was raw weights on sprite loss, which no L_S of them compares to
+            emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
             state["best"] = float("inf")
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
 
@@ -645,11 +647,13 @@ def main():
         with torch.random.fork_rng():  # a fixed seed here, not a training stream that restarts every eval
             for i in range(n):
                 x0, m, y, ym = gpu(draw(-1 - i)[0])
-                torch.manual_seed(i)
-                ld, feats = loss_of(x0, m, y, ym, sample_t(m), torch.randn_like(x0), TREAD, want=True)
-                lr = 1 - repa_cos(*feats, target(x0), m)
-                torch._foreach_add_(gd, torch.autograd.grad(ld.mean(), ps, retain_graph=True))
-                torch._foreach_add_(gr, torch.autograd.grad(lr, ps))
+                # one forward per loss: retain_graph across the two grads held a 512 px batch's graph past its
+                # backward and OOM'd where a training step fits (2026-10-24); the reseed makes both passes one draw
+                for acc, repa in ((gd, False), (gr, True)):
+                    torch.manual_seed(i)
+                    ld, feats = loss_of(x0, m, y, ym, sample_t(m), torch.randn_like(x0), TREAD, want=True)
+                    torch._foreach_add_(acc, torch.autograd.grad(1 - repa_cos(*feats, target(x0), m) if repa else ld.mean(), ps))
+                    del ld, feats
         dot = sum((a * b).sum() for a, b in zip(gd, gr))
         return float(dot / (sum(a.square().sum() for a in gd).sqrt() * sum(b.square().sum() for b in gr).sqrt()))
 
@@ -715,8 +719,19 @@ def main():
                 if state["step"] >= 130:
                     break
                 continue
+            if state["train_s"] - last_ck >= CKPT_S:  # before the eval: an eval that crashed cost the interval
+                last_ck = state["train_s"]
+                save("last")
             if state["train_s"] - last_eval >= EVAL_S or state["train_s"] >= TRAIN_S:
                 last_eval = state["train_s"]
+                # the step's graph inputs and every .grad (~0.4 GB) outlive it, and repa_angle's backward on a
+                # 512 px batch OOM'd on top of them at the first eval (2026-10-24); zero_grad remakes the grads
+                del loss, b, x0, m, y, ym, eps, t, tgt
+                feats = cos = None
+                for p in params:
+                    p.grad = None
+                if dev == "cuda":
+                    torch.cuda.empty_cache()
                 with averaged():
                     ev = evaluate()
                 if enc is not None and "repa_off" not in state:
@@ -733,9 +748,6 @@ def main():
                 if key < state["best"]:
                     state["best"] = key
                     save("best")
-            if state["train_s"] - last_ck >= CKPT_S:
-                last_ck = state["train_s"]
-                save("last")
     rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT, "wd": WD, "t_mu": T_MU, "t_size": T_SIZE,
            "ema_gamma": EMA_GAMMA, "repa_off": state.get("repa_off"),
            "data": DATA, "repa": REPA or None, "repa_w": REPA_W if REPA else None, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
