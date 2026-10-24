@@ -15,6 +15,7 @@ sweep's numbers are § 14kk.
 | CFG 2 / style 4 | 0.741 | 0.916 | 0.901 | 0.589 | 0.828 | 0.859 | 0.383 |
 | CFG 3 / style 6 (deploy) | 0.609 | 0.882 | 0.849 | 0.674 | 0.844 | 0.922 | 0.257 |
 | CFG 4.5 / style 9 | 0.515 [0.449, 0.583] | 0.869 [0.824, 0.911] | 0.884 | 0.691 | 0.836 | 0.930 | 0.282 |
+| CFG 6 / style 12 | 0.681 [0.615, 0.745] | 0.868 [0.824, 0.913] | 0.921 | 0.728 | 0.836 | 0.922 | 0.247 |
 
 The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
 
@@ -88,8 +89,10 @@ the low band than on the high band.
 
 The levers, ranked by expected value per hour:
 
-1. **Find the top of the CFG ratio** (chain-cfg2, running). The curve is still monotone at 4.5/9. Chidambaram's
-   sweet spot predicts a turn when the score error dominates, and a turn on SigLIP would come before one on pixel.
+1. **Find the top of the CFG ratio** (chain-cfg2, running). The curve turns between 4.5/9 and 6/12, as
+   Chidambaram's sweet spot predicts. Pixel goes 0.515 -> 0.681 (the intervals do not overlap) and named
+   0.884 -> 0.921, while SigLIP holds at 0.868. Recall still rises to 0.728, so past the peak the cost is texture
+   and not mode collapse. The pixel critic sees it first. 4.5/9 is the best ratio and the guide chain runs there.
    Two arms take the knobs apart at 6 (6/6 and 3/12) to see which term pays. Cost: about 45 min of card an arm.
 2. **APG eta 0 at the best ratio, with `CHROMA 1`** (`APG=0`, added 2026-10-24, default off). This fixes the cause
    of the over-colouring in place of the x0.8 patch. If APG holds the pixel score with chroma at the reals' level,
@@ -121,8 +124,8 @@ The levers, ranked by expected value per hour:
 
 ## Queue after this reading
 
-1. chain-cfg2: 6/12 -> 8/16 -> 6/6 -> 3/12 (running).
-2. chain-guide at the best ratio from cfg2: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
+1. chain-cfg2: 6/12 (past the peak) -> 8/16 -> 6/6 -> 3/12 (running).
+2. chain-guide at 4.5/9: APG eta 0 with CHROMA 1, FDG 0.7/1.3/1, CFG_T 0.2,1. Three arms, about
    2.5 h.
 3. The corpus student pretrain (`chain_corpus.sh`, 48 h), unchanged.
 4. The sded2 diagnostic, demoted below the corpus run because it asks about a sampler that the guide chain is
