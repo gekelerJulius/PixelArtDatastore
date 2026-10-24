@@ -541,9 +541,14 @@ def main():
         net.load_state_dict(ck["net"])
         for o, s in zip(opts, ck["opt"]):
             o.load_state_dict(s)
+        for o in opts:  # load_state_dict restores the saved groups' hyperparameters, and the pre-review run had wd 0
+            for gr in o.param_groups:
+                gr["weight_decay"] = WD if isinstance(o, torch.optim.Muon) else 0
+        state = ck["state"]
         if "ema" in ck:  # a checkpoint from before the averages starts them at its weights
             emas = [[e.to(dev) for e in es] for es in ck["ema"]]
-        state = ck["state"]
+        else:  # and its best was raw weights on sprite loss, which no L_S of the averages is comparable to
+            state["best"] = float("inf")
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
 
     def ema_update():
