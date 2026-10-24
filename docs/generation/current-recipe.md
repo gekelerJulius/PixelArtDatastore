@@ -112,6 +112,12 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
    ~1-2 per doubling of resolution (b 1 at 128, -3/-4 at 512, -5 at 1024). It also found multiscale
    downsampling behaves like a lower bias and prefers the plain weighting. A bias step of -2 is a
    logit-t step of +1, so `T_MU` per image should rise with the canvas faster than Iris's ln s does.
+   **Result (`s128_k2_simple`, 2026-10-24): the edge term is worth keeping under `T_MU 1`.** LADDER put 6.5% of W's
+   held-out loss off the grid (on-grid 0.80 at t 0.1, >=0.955 from 0.3), so `GRIDLOSS` stayed off. Against tmu1
+   (the same hour with the edge term): pixel 0.806 [0.750, 0.859] against 0.690, SigLIP 0.936 against 0.923, named
+   0.911 against 0.893, recall 0.540 against 0.612, precision 0.742 against 0.773. Dithering fell to 0.0008 against
+   the reals' 0.0039, as in scene 4. Under `T_MU 0` dropping the term cost nothing. Under `T_MU 1` it costs pixel
+   outside its interval: the term carries dither and some of the drawing, and plain MSE is not the scene recipe.
 4. `chain_scene7.sh`, the sampler-only arms moved from `chain_scene4.sh`'s tail onto the `T_MU 1` LoRA: SHIFT 6,
    CFG 3/3, SHIFT 2, then snap. SHIFT 6 is past Iris's s 4 and SHIFT 2 is its s at a 256 canvas. Lower
    guidance and a smaller shift both tend to flatten. CFG 2/2 is dropped unless 3/3 helps.
