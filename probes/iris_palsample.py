@@ -113,6 +113,10 @@ DITHER_HOLD = os.environ.get("DITHER_HOLD") == "1"
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
 SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
+# SDEDIT_FROM=other starts each job from a training real of its bench real's size instead. Paired, C2ST is
+# void (each fake is graded against the real it came from, SigLIP 0.11); unpaired, SigLIP by t0 says which
+# half of the trajectory the scene critic's gap is laid down in.
+SDEDIT_FROM = os.environ.get("SDEDIT_FROM", "paired")
 SEEDS = int(os.environ.get("SEEDS", "3"))
 # REUSE=<an earlier OUT>: its (prompt, seed) jobs are copied, not re-drawn. The 64 bench is bench256's
 # prefix (probes/bench256.py) and each job's noise is seeded by (prompt, seed) alone, so a 64 arm run with
@@ -445,7 +449,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "LIE", "CADS", "TRIM", "FDG", "PALFIT", "LAB", "PATTERN")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -499,8 +503,17 @@ def generate():
     ev = crops()
     if SDEDIT is not None or NCOL == "real":  # the bench's reals in prompt order, as scratchpad/matched/make.py drew them
         from probes import iris_caption as ic
-        reals = [a for _, a, _ in [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA][:ic.N_EVAL]]
+        ds = [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA]
+        reals = [a for _, a, _ in ds[:ic.N_EVAL]]
         assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"
+        if SDEDIT_FROM == "other":
+            pool = {}
+            for _, a, _ in ds[ic.N_EVAL:]:
+                pool.setdefault(a.shape[:2], []).append(a)
+            seen = {}
+            for i, a in enumerate(reals):
+                j = seen[a.shape[:2]] = seen.get(a.shape[:2], -1) + 1
+                reals[i] = pool[a.shape[:2]][j]
         ncols = [min(64, len(np.unique(a.reshape(-1, 3), axis=0))) for a in reals]
     donors = [c for c in ev if len(np.unique(c.reshape(-1, 3), axis=0)) <= N_COLORS]
     jobs = [(p, s) for s in range(SEEDS) for p in range(len(PROMPTS))]
