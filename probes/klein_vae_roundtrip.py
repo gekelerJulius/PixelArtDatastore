@@ -67,8 +67,9 @@ def sample(conn):
 
 def composite(path):
     """(native RGB the VAE sees, background colour). Semi-transparent pixels
-    blend onto the key, as they would in the scene set."""
-    a = np.asarray(features.fit(Image.open(path)).convert("RGBA")).astype(np.float32)
+    blend onto the key, as they would in the scene set. `path` may be an opened image (student's crops)."""
+    a = np.asarray(features.fit(path if isinstance(path, Image.Image) else Image.open(path)).convert("RGBA")
+                   ).astype(np.float32)
     pal = np.unique(a[a[..., 3] > 0][:, :3].astype(np.int16), axis=0)
     d = np.abs(BGS[:, None, :] - pal[None]).max(-1).min(-1) if len(pal) else np.ones(len(BGS))
     bg = BGS[int(d.argmax())].astype(np.float32)

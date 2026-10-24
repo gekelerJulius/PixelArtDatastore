@@ -142,19 +142,24 @@ def near_hold(ids):
 def _decode(job):
     """-> (id, native rgb, caption, style, crop). A picture past MAX_SIDE is one MAX_SIDE crop at a uniform offset
     seeded by its id, and crop is (H, W, top, left) of the whole, which the caption states; None otherwise."""
+    from PIL import Image
+
+    from pad import features
     from probes import iris_caption
     try:
-        a, _ = iris_caption.composite(job[1])
+        im = features.fit(Image.open(job[1]))
+        w, h = im.size
+        crop = None
+        if max(h, w) > MAX_SIDE:
+            # cut before compositing: its palette scan over a whole 1,558 px picture was 1.97 s of a 2.2 s decode
+            rng = np.random.default_rng(job[0])
+            top, left = int(rng.integers(0, max(1, h - MAX_SIDE + 1))), int(rng.integers(0, max(1, w - MAX_SIDE + 1)))
+            im, crop = im.crop((left, top, min(w, left + MAX_SIDE), min(h, top + MAX_SIDE))), (h, w, top, left)
+        a, _ = iris_caption.composite(im)
     except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
         return None
-    h, w = a.shape[:2]
     if min(h, w) < 16:  # native_w/h can predate a re-clean
         return None
-    crop = None
-    if max(h, w) > MAX_SIDE:
-        rng = np.random.default_rng(job[0])
-        top, left = int(rng.integers(0, max(1, h - MAX_SIDE + 1))), int(rng.integers(0, max(1, w - MAX_SIDE + 1)))
-        a, crop = a[top:top + MAX_SIDE, left:left + MAX_SIDE], (h, w, top, left)
     return job[0], a, job[2], iris_caption.style(a), crop
 
 
