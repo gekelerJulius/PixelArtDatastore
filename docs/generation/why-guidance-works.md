@@ -29,9 +29,12 @@ costs anything once the chroma is matched; FDG asks whether the excess sits in t
 
 **Both answered no.** APG at the deploy chroma is the worst arm at the peak (pixel 0.699, its interval clear of
 4.5/9's), so APG is closed. FDG trims chroma only 0.079 -> 0.075 and edges get worse (0.210), with pixel worse
-and SigLIP better, both inside the intervals: a trade, not a fix. One thing the pair leaves open: APG scored 0.597
-with the patch off and 0.699 with it on, so the x0.8 scale itself may cost pixel at this ratio. Plain 4.5/9 at
-`CHROMA 1` is the missing control, run on the CPU from 4.5/9's stored samples (see Methods).
+and SigLIP better, both inside the intervals: a trade, not a fix. APG scored 0.597 with the patch off and 0.699 with it on, which
+suggested the x0.8 scale itself costs pixel. **It does not.** On plain 4.5/9's own samples, undoing it costs
++0.154 pixel_ens paired, and 0.7 costs +0.121: 0.8 is a sharp optimum, and APG, having already removed some
+chroma, undershoots under it (§ 14kk). The paired re-read also put the remaining knobs (4.5/6, CFG_T, the
+flatten, CHROMA 0.9) at +0.05, the size of a fresh noise draw, so **the sampler is tuned out at 4.5/9,
+CHROMA 0.8**. SigLIP stayed within 0.02 of 0.87 on every arm: the gap left is the model's.
 
 The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
 

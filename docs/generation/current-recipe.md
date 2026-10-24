@@ -225,7 +225,10 @@ W has had about 3 h of training and has seen under one epoch of its data.
 ### Sampler (`probes/iris_palsample.py`, `PRESET=deploy`), 25 steps
 
 1. **Guidance:** CFG 3 on the caption, and the style line guided on its own at 6, so the requested
-   dithering and colour budget are followed harder than plain CFG would follow them.
+   dithering and colour budget are followed harder than plain CFG would follow them. **Scenes run
+   `CFG=4.5 STYLE_CFG=9`** on top of the preset: pixel_ens 0.558 against 3/6's 0.609-single-critic,
+   and every move off it (6/12, 3/9, 4.5/6, APG, FDG, CFG_T, flatten, CHROMA 0.7/0.9/1) is worse paired
+   (§ 14kk). The preset's own 3/6 stays for sprites, where 4.5/9 is unmeasured.
 2. **Palette:** at t = 0.2 the predicted clean image is clustered in Oklab into the number of colours
    the prompt asks for; below t = 0.1 the palette is frozen and every step snaps to it.
 3. **Clean-up:** Potts re-assignment (each pixel's palette colour, with a cost when neighbours differ:
