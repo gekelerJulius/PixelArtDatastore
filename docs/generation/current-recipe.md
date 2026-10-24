@@ -133,10 +133,8 @@ the grid, a mixture keeps both: N(0, 1) for most steps, plus a share at N(2.5, 1
   columns (0.37 against 0.14): it still draws its K 4 grid, and an hour of K 2 training removed that.
   Iris credits a head that mixes neighbouring patches (PixelShuffle, from PixelUMM) with suppressing
   the grid. It is a fix for later, sized by that 11%.
-* **The rollout step-size loss (`STEP=0.5`, § 14kf).** One hour from tmu1 took scene128 to SigLIP 0.900, pixel 0.637, recall 0.632, R@1 0.906, the first training term to move the scene critic. Continued to 2 h in `chain_scene10.sh`; it becomes the scene LoRA if it holds.
-* **DDO at K 2.** Queued as `chain_scene8.sh` from tmu1, for the reason in [where-we-stand.md](where-we-stand.md): the gap is grain along the model's own trajectory. It is the round that helped on sprites (stage 3). The frozen 4 h checkpoint draws
-  512 scene fakes, and the loss targets exactly what the model draws that the reals lack. It
-  needs a checkpoint worth sharpening first.
+* **The rollout step-size loss (`STEP=0.5`, § 14kf).** One hour from tmu1 took scene128 to SigLIP 0.900, pixel 0.637, recall 0.632, R@1 0.906, the first training term to move the scene critic. The second hour plateaued (SigLIP 0.904), and DDO beat it.
+* **DDO at K 2 - the scene LoRA now** (§ 14kh, `scratchpad/iris_scene_k2_ddo/last.pt`). One hour from tmu1 against 512 guidance-free tmu1 fakes took scene128 to SigLIP 0.882, pixel 0.609, recall 0.674, precision 0.844, R@1 0.922, with dither kept. Round 2 (`chain_ddo2.sh`) moves the reference and the fakes to r1 and draws 1,024; rounds continue while the bench improves.
 * **[Synthetic Self-Guidance](https://arxiv.org/abs/2607.29122)** (arXiv 2607.29122). A small head on
   an intermediate block decodes a coarse x0, with the backbone frozen. Sampling guides along final
   minus intermediate, which is a high-frequency direction. The head trains on the model's own
