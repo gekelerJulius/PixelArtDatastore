@@ -505,9 +505,13 @@ def generate():
         from probes import iris_caption as ic
         ds = [r for r in ic.data() if r[1].shape[0] * r[1].shape[1] <= ic.AREA]
         if SDEDIT_FROM == "other":  # any bench: a training real per canvas, the next unused one of its size
+            # from all of the set, not the trainer's AREA cut: 15 of scene128's canvases (to 496x496) are past it
+            held = set(json.load(open(os.environ["HOLD"]))) if os.environ.get("HOLD") else set()
+            held |= {r[0] for r in ds[:ic.N_EVAL]}
             pool = {}
-            for _, a, _ in ds[ic.N_EVAL:]:
-                pool.setdefault(a.shape[:2], []).append(a)
+            for i, a, _ in ic.data():
+                if i not in held:
+                    pool.setdefault(a.shape[:2], []).append(a)
             seen, reals = {}, []
             for sz in map(tuple, SIZES):
                 j = seen[sz] = seen.get(sz, -1) + 1
