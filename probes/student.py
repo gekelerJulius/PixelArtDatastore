@@ -59,10 +59,16 @@ DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128)
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
 TRAIN_S, EVAL_S, CKPT_S = float(os.environ.get("TRAIN_S", "1500")), float(os.environ.get("EVAL_S", "300")), 1800
-COMPILE = os.environ.get("COMPILE", "1") == "1"
+COMPILE = os.environ.get("COMPILE", "blocks")  # blocks: per block, symbolic shapes; 1: the whole net, dynamo's default
 BENCH_SIDE = int(os.environ.get("BENCH_SIDE", "0"))  # kill-gate 1: synthetic batches at one side, price only
+SYNC = os.environ.get("SYNC", "0") == "1"
+BENCH_N = int(os.environ.get("BENCH_N", "0"))  # price only on the real buckets: BENCH_N steps from last.pt, nothing saved
 OUT = os.environ.get("STUDENT_OUT", f"scratchpad/student/{DATA}_d{DIM}x{DEPTH}p{PATCH}_{TEXT}")
 N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T: sprite_gate's, so the losses compare
+# Training's buckets only; evals and samples keep BUCKET's canvases so L_S stays comparable across the change. Draws
+# are uniform per image at fixed tokens per batch, so the useful share of compute is the mean of real / canvas px:
+# 0.819 at 32 and 0.965 at 8 on the corpus (2026-10-25). PATCH and REPA's 2x grid of 16 both divide 8.
+TRAIN_BUCKET = int(os.environ.get("TRAIN_BUCKET", "8"))
 EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
 TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
 KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
@@ -253,8 +259,8 @@ def text_cache(caps, path):
 LR_WORDS = re.compile(r"\b(left|right)\b", re.I)  # 2.5% of corpus captions: a mirrored picture would contradict them
 
 
-def side(n):
-    return -(-n // BUCKET) * BUCKET
+def side(n, b=BUCKET):
+    return -(-n // b) * b
 
 
 def build(enc_dim=0):
@@ -300,7 +306,9 @@ def build(enc_dim=0):
             nn.init.zeros_(s.ada.weight), nn.init.zeros_(s.ada.bias)
 
         def forward(s, h, cp):  # h, cp: (B, H, W, DEC)
-            h = h + s.dw(h.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
+            return s.mix(h + s.dw(h.permute(0, 3, 1, 2)).permute(0, 2, 3, 1), cp)
+
+        def mix(s, h, cp):  # apart from the conv, which pins dynamo to one picture size per graph
             sh, sc, g = s.ada(cp).chunk(3, -1)
             return h + g * s.mlp(s.n(h) * (1 + sc) + sh)
 
@@ -435,7 +443,7 @@ def main():
         return max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2 + n_txt))
     buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]])
     for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near):
-        buckets.setdefault((side(rs[k][1].shape[0]), side(rs[k][1].shape[1])), []).append(k)
+        buckets.setdefault((side(rs[k][1].shape[0], TRAIN_BUCKET), side(rs[k][1].shape[1], TRAIN_BUCKET)), []).append(k)
     print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one", flush=True)
     keys = list(buckets)
     pr = np.array([len(buckets[k]) for k in keys], float)
@@ -518,6 +526,8 @@ def main():
         assert 16 % PATCH == 0, "REPA lays a patch-16 encoder's grid on ours"
         enc = AutoModel.from_pretrained(REPA, dtype=torch.bfloat16 if dev == "cuda" else torch.float32)
         enc = enc.to(dev).eval().requires_grad_(False)
+        if COMPILE == "blocks":
+            enc.compile(dynamic=True)
         pp = AutoImageProcessor.from_pretrained(REPA)
         e_mean, e_std = (torch.tensor(v, device=dev)[:, None, None] for v in (pp.image_mean, pp.image_std))
         skip = 1 + getattr(enc.config, "num_register_tokens", 0)  # v3's registers sit after CLS
@@ -531,7 +541,16 @@ def main():
     net = build(enc.config.hidden_size if enc else 0).to(dev)
     n_par = sum(p.numel() for p in net.parameters())
     print(f"{n_par / 1e6:.0f}M params ({sum(p.numel() for n, p in net.named_parameters() if n.startswith(('d', 'cond', 'out'))) / 1e6:.1f}M decoder)", flush=True)
-    fwd = torch.compile(net) if COMPILE else net
+    # COMPILE=1 specialises on shape, and the 16-512 px buckets (x text length x batch) hit dynamo's recompile_limit
+    # of 8 in the first 40 s of the corpus run (2026-10-24), so every later bucket ran eager. The whole forward
+    # with dynamic shapes dies in Inductor (cannot determine truth value of Relational), so blocks: each block and
+    # the decoder's elementwise half compile alone with symbolic sizes; the glue between them stays eager
+    fwd = net if COMPILE == "0" else torch.compile(net) if COMPILE == "1" else net
+    if COMPILE == "blocks":
+        for b in net.blocks:
+            b.compile(dynamic=True)
+        for b in net.dec:
+            b.mix = torch.compile(b.mix, dynamic=True)
     opts = optimizer(net)
     params = list(net.parameters())
     emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
@@ -662,13 +681,13 @@ def main():
                    f"{OUT}/{name}.pt.tmp")
         os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
 
-    last_eval, last_ck, t_step, n_img = state["train_s"], state["train_s"], [], []
+    last_eval, last_ck, t_step, n_img, step0 = state["train_s"], state["train_s"], [], [], state["step"]
     if dev == "cuda":
         torch.cuda.reset_peak_memory_stats()
     with ThreadPoolExecutor(1) as ex:  # the next batch is built on the CPU while this one trains
         nxt = ex.submit(draw, state["step"])
+        t0 = time.time()
         while state["train_s"] < TRAIN_S:
-            t0 = time.time()
             b, tk = nxt.result()
             x0, m, y, ym = gpu(b)
             nxt = ex.submit(draw, state["step"] + 1)
@@ -677,7 +696,7 @@ def main():
             if tk is not None:
                 t, eps, tgt = kd_batch(x0, tk)
             # the noise and the teacher's target flip with their image; a caption naming a side keeps it
-            flip = (torch.rand(B, device=dev) < 0.5) & b[4].to(dev)
+            flip = (torch.rand(B, device=dev) < 0.5) & b[4].to(dev, non_blocking=True)  # blocking would sync
             x0, m, eps = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m, eps))
             if tgt is not None:
                 tgt = torch.where(flip[:, None, None, None], tgt.flip(-1), tgt)
@@ -700,28 +719,32 @@ def main():
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             for o in opts:
                 o.step()
-            if dev == "cuda":
+            # no synchronize per step: it idled the card while Python built the next one (SYNC=1 is the old clock).
+            # A step's time is from the last one's end, which sums to the wall clock between evals
+            if dev == "cuda" and SYNC:
                 torch.cuda.synchronize()
             dt = time.time() - t0
+            t0 += dt
             state["step"] += 1
             state["train_s"] += dt
             ema_update()
-            if state["step"] > 30:  # compile and autotune sit in the first steps, one per new bucket shape
+            if state["step"] > step0 + 30:  # compile and autotune sit in the first steps, one per new bucket shape
                 t_step.append(dt)
-                n_img.append(B * x0.shape[-1] * x0.shape[-2])
-            if state["step"] % 100 == 0:
+                n_img.append(float(b[1].sum()))  # the pictures' own pixels, not the padded canvas
+            if state["step"] % 100 == 0 and t_step:
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "") +
-                      f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} Mpx/s  "
+                      f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
-            if BENCH_SIDE:
-                if state["step"] >= 130:
+            if BENCH_SIDE or BENCH_N:
+                if state["step"] >= step0 + (BENCH_N or 130):
                     break
                 continue
             if state["train_s"] - last_ck >= CKPT_S:  # before the eval: an eval that crashed cost the interval
                 last_ck = state["train_s"]
                 save("last")
+                t0 = time.time()
             if state["train_s"] - last_eval >= EVAL_S or state["train_s"] >= TRAIN_S:
                 last_eval = state["train_s"]
                 # the step's graph inputs and every .grad (~0.4 GB) outlive it, and repa_angle's backward on a
@@ -748,6 +771,7 @@ def main():
                 if key < state["best"]:
                     state["best"] = key
                     save("best")
+                t0 = time.time()  # the eval and the saves are not train time
     rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT, "wd": WD, "t_mu": T_MU, "t_size": T_SIZE,
            "ema_gamma": EMA_GAMMA, "repa_off": state.get("repa_off"),
            "data": DATA, "repa": REPA or None, "repa_w": REPA_W if REPA else None, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
@@ -755,6 +779,9 @@ def main():
            "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3) if t_step else None,
            "peak_mem_GB": round(torch.cuda.max_memory_allocated() / 2 ** 30, 2) if dev == "cuda" else None, "smi": state["smi"][-3:],
            "steps": state["step"], "train_s": round(state["train_s"]), "evals": state["evals"]}
+    if BENCH_N:
+        print(json.dumps({k: rep[k] for k in ("s_per_step", "Mpx_per_s", "peak_mem_GB", "smi")}), flush=True)
+        return
     if not BENCH_SIDE:
         save("last")
     with averaged():
