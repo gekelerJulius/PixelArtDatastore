@@ -16,6 +16,14 @@ sweep's numbers are § 14kk.
 | CFG 3 / style 6 (deploy) | 0.609 | 0.882 | 0.849 | 0.674 | 0.844 | 0.922 | 0.257 |
 | CFG 4.5 / style 9 | 0.515 [0.449, 0.583] | 0.869 [0.824, 0.911] | 0.884 | 0.691 | 0.836 | 0.930 | 0.282 |
 | CFG 6 / style 12 | 0.681 [0.615, 0.745] | 0.868 [0.824, 0.913] | 0.921 | 0.728 | 0.836 | 0.922 | 0.247 |
+| 4.5 / 9, APG eta 0, CHROMA 1 | 0.597 [0.525, 0.665] | 0.863 [0.820, 0.907] | 0.878 | 0.695 | 0.820 | 0.922 | 0.291 |
+
+Chroma against the reals' 0.068: 0.055 at 1.5/3, 0.063 at 2/4, 0.079 at 4.5/9 *after* `CHROMA 0.8` (about 0.099
+before it), 0.085 at 6/12, and 0.092 under APG eta 0 with no chroma scale. **APG removed about 7% of the excess
+and none of the problem**: chroma is still 1.35x the reals', the pixel critic is worse (0.597 against 0.515, the
+intervals overlap) and the edge share rises 0.185 -> 0.206. So on this model the over-colouring is mostly not the
+parallel component of the guidance delta in x0 space. The `apg0c` arm (APG with `CHROMA 0.8`) asks whether APG
+costs anything once the chroma is matched; FDG asks whether the excess sits in the low band instead.
 
 The earlier runs (detail-without-a-fight.md, past-ddo.md) found four more things:
 
@@ -115,7 +123,8 @@ The levers, ranked by expected value per hour:
 
 **What it changes elsewhere.**
 
-* **The student's KD target is the guided Iris at the deploy setting.** An unguided teacher hands over the
+* **The student's KD target is the guided Iris at the deploy setting** (`KD_CFG` / `KD_STYLE_CFG` in
+  `probes/iris_kd_cache.py`, default 1 / 1 so the old cache still reads; three forwards per draw). An unguided teacher hands over the
   spread-out density that guidance exists to correct. The student itself keeps condition dropout (`DROP 0.1`)
   so that it can be guided too.
 * **Any future DDO needs guided, unsnapped, online fakes** (§ 14kj). Its fakes were CFG 1, which this page says

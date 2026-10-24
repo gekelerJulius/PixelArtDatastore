@@ -29,6 +29,12 @@ from probes.iris_head import K  # noqa: E402
 
 OUT = os.environ.get("KD_CACHE", "scratchpad/iris_kd")
 T_LO, T_HI = float(os.environ.get("KD_T_LO", "0.5")), 0.98
+# The teacher's guidance, as iris_palsample mixes it: g = u + CFG (n - u) + STYLE_CFG (c - n). An unguided
+# teacher hands the student the spread-out density guidance exists to correct (why-guidance-works.md:
+# CFG 1 samples are washed out and off the prompt), so a deploy-grade cache sets both, at three forwards
+# per draw. Default 1 / 1 is the one-forward, unguided cache this probe wrote first.
+CFG = float(os.environ.get("KD_CFG", "1"))
+STYLE_CFG = float(os.environ.get("KD_STYLE_CFG", CFG))
 DRAWS, CHUNK = int(os.environ.get("KD_DRAWS", "1")), 512
 
 
@@ -38,6 +44,10 @@ def seed(rid):
 
 def t_of(rid, d):
     return float(np.random.default_rng([seed(rid), d]).uniform(T_LO, T_HI))
+
+
+def guide(u, c, n, cfg=CFG, style=STYLE_CFG):
+    return u + cfg * (n - u) + style * (c - n)
 
 
 def load(path=OUT):
@@ -72,7 +82,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     rs = student.rows()[student.N_EVAL:]
     rs.sort(key=lambda r: -r[1].shape[0] * r[1].shape[1])
-    print(f"{len(rs)} training images, {DRAWS} draw(s), t in [{T_LO}, {T_HI}]", flush=True)
+    guided = (CFG, STYLE_CFG) != (1, 1)
+    print(f"{len(rs)} training images, {DRAWS} draw(s), t in [{T_LO}, {T_HI}], cfg {CFG} / {STYLE_CFG}", flush=True)
     cfg = config()
     enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
     model = load_iris(cfg).requires_grad_(False)
@@ -82,6 +93,9 @@ def main():
     model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
     model = model.to(torch.bfloat16).eval()
     pos = [m._pos_cache for m in model.modules() if hasattr(m, "_pos_cache")]  # see iris_caption.forward
+    if guided:
+        nl = enc.null("")
+        null = nl.embeddings[0][nl.mask[0].bool()].to(torch.bfloat16).cuda()
     t0, done = time.time(), 0
     for c in range(0, len(rs), CHUNK):
         name = f"{OUT}/c{c // CHUNK:05d}"
@@ -90,17 +104,20 @@ def main():
         part = rs[c:c + CHUNK]
         model.to("cpu")  # the 8 GB encoder and the 6 GB DiT do not share the card: swap per chunk
         enc.to("cuda")
+        caps = [cap for _, _, cap in part]
+        caps += [cap.rsplit("\n\n", 1)[0] for cap in caps] if guided else []  # less the style paragraph
         ys = []
         with torch.no_grad():
-            for i in range(0, len(part), 4):  # iris_caption: more than 4 long captions OOM beside the encoder
-                e = enc.encode([cap for _, _, cap in part[i:i + 4]])
+            for i in range(0, len(caps), 4):  # iris_caption: more than 4 long captions OOM beside the encoder
+                e = enc.encode(caps[i:i + 4])
                 ys += [y[m.bool()].to(torch.bfloat16).cpu() for y, m in zip(e.embeddings, e.mask)]
+        ys, yn = (ys[:len(part)], ys[len(part):]) if guided else (ys, ys)
         enc.to("cpu")
         torch.cuda.empty_cache()
         model.to("cuda")
         meta, bufs, off, last = [], [], 0, None
         with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-            for (rid, a, _), y in zip(part, ys):
+            for (rid, a, _), y, ny in zip(part, ys, yn):
                 x0 = torch.from_numpy(a).cuda().permute(2, 0, 1)[None].float() / 127.5 - 1
                 xd = x0.repeat_interleave(K, 2).repeat_interleave(K, 3)
                 if a.shape[:2] != last:  # one table per size: a rebuild is 0.29-0.37 s of CPU (512-1024 px, loaded box) per forward
@@ -112,8 +129,10 @@ def main():
                     td = iris_teacher.t_display(t, K)
                     ed, _ = iris_teacher.noise(seed(rid), d, *a.shape[:2], k=K)
                     zd = (1 - td) * xd + td * ed
-                    v = model(zd, torch.full((1,), td * 1000, device="cuda"), y[None].cuda(),
-                              y_mask=torch.ones(1, len(y), dtype=torch.long, device="cuda")).x.float()
+                    def fwd(e):  # one row per condition: the three lengths differ, and padding is wasted forward
+                        return model(zd, torch.full((1,), td * 1000, device="cuda"), e[None].cuda(),
+                                     y_mask=torch.ones(1, len(e), dtype=torch.long, device="cuda")).x.float()
+                    v = guide(fwd(null), fwd(y), fwd(ny)) if guided else fwd(y)
                     xt = F.avg_pool2d((zd - td * v).clamp(-1, 1), K)[0].permute(1, 2, 0)
                     q = ((xt + 1) * 127.5).round().clamp(0, 255).byte().cpu().numpy()
                     meta.append((int(rid), d, round(t, 5), off, *a.shape[:2]))

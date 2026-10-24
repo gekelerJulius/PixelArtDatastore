@@ -17,3 +17,9 @@ def test_chunks_round_trip_and_draws_are_seeded(tmp_path):
     assert set(meta) == {(11, 0), (12, 0)}
     assert np.allclose(kc.target(meta, flat, 12, 0), b / 127.5 - 1)
     assert kc.t_of(11, 0) == kc.t_of(11, 0) and kc.T_LO <= kc.t_of(11, 1) < kc.T_HI
+
+
+def test_guide_is_the_samplers_three_row_mix():
+    u, c, n = np.float32(1), np.float32(4), np.float32(2)
+    assert kc.guide(u, c, n, 1, 1) == c  # unguided is the caption's own prediction
+    assert kc.guide(u, c, n, 4.5, 9) == u + 4.5 * (n - u) + 9 * (c - n)
