@@ -33,8 +33,14 @@ The single-critic sweep along the 1:2 ratio (pixel 0.831 / 0.741 / 0.609 / 0.515
   interval clear of zero except CHROMA 0.9. SigLIP does not separate any of them except FDG, which is worse on
   both.
 * **The CFG term pays more than the style term.** Cutting CFG 4.5 -> 3 at style 9 costs +0.118; cutting style
-  9 -> 6 at CFG 4.5 costs +0.045, an interval touching zero. 6/12 overshoots by +0.159. 6/9 asks whether the
-  overshoot was the style term (queued ahead of the corpus run).
+  9 -> 6 at CFG 4.5 costs +0.045, an interval touching zero. 6/12 overshoots by +0.159. 6/9 says the overshoot is
+  the CFG term: pixel_ens 0.684, +0.125 [+0.073, +0.183] against 4.5/9, SigLIP -0.017 [-0.037, +0.001]. So CFG
+  peaks near 4.5 at style 9 from both sides, and 4.5/9 stands as the scene setting and the KD target.
+
+**Not the encoder.** The SigLIP column is stock SigLIP2, frozen. On the same 128 4.5/9 samples and 128 reals,
+the same cross-validated logistic C2ST over DINOv3-S/B and DINOv2-S features gives 0.87-0.92 (SigLIP 0.857),
+with a reals-against-reals split at 0.50-0.52 for every encoder. So the remaining content gap is in the images,
+not a property of SigLIP; mean-patch features read it at least as well as CLS (session scratch probe, 2026-10-24).
 * **The chroma patch is not a cost.** apg0 against apg0c (0.597 against 0.699, single critic) had suggested
   that x0.8 hurts. Undoing it on 4.5/9's own samples costs +0.154, so on plain guidance the patch is worth
   more than any other knob at the peak. It is a sharp optimum: x0.875 (about CHROMA 0.7) costs +0.121 and x0.75
