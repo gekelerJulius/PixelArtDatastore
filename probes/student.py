@@ -58,6 +58,13 @@ N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T:
 EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
 TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
 KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
+# REPA (kill-gate 2 kept it: 4% lower held-out loss at 1500 s on sprites): block REPA_AT's image tokens, through a
+# projector, pulled toward a frozen encoder's patch tokens of the clean canvas (§ 14kd's pick: DINOv3-B,
+# facebook/dinov3-vitb16-pretrain-lvd1689m). The canvas goes in at 16 // PATCH x NEAREST, so the encoder's
+# patch 16 is our token one for one at the picture's own aspect - no resize to a square, which sprite_gate's
+# fixed 128 canvas could afford and packed native sizes cannot. Off unless REPA names the encoder.
+REPA, REPA_W = os.environ.get("REPA", ""), float(os.environ.get("REPA_W", "0.5"))
+REPA_AT = int(os.environ.get("REPA_AT", str(DEPTH // 3)))
 TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21), 128, 1024
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
@@ -176,7 +183,7 @@ def side(n):
     return -(-n // BUCKET) * BUCKET
 
 
-def build():
+def build(enc_dim=0):
     import torch
     import torch.nn.functional as F
     from torch import nn
@@ -241,6 +248,7 @@ def build():
             s.dec = nn.ModuleList(DecBlock() for _ in range(DEC_DEPTH))
             s.dn, s.dada = nn.LayerNorm(DEC, elementwise_affine=False), nn.Linear(DEC, 2 * DEC)
             s.out = nn.Linear(DEC, 3)
+            s.rp = nn.Sequential(nn.Linear(DIM, 2048), nn.SiLU(), nn.Linear(2048, enc_dim)) if enc_dim else None
             f = torch.exp(-math.log(1e4) * torch.arange(16) / 16)
             s.register_buffer("freq", f, persistent=False)
             for m in (s.ada, s.fada, s.dada, s.out):
@@ -251,9 +259,10 @@ def build():
             ang = torch.cat([yx[..., :1] * s.freq, yx[..., 1:] * s.freq], -1).reshape(1, gh * gw, 32)
             return ang.cos()[:, None], ang.sin()[:, None]
 
-        def forward(s, z, m, t, y, ym, route=0.0):
+        def forward(s, z, m, t, y, ym, route=0.0, want=False):
             """z (B, 3, H, W) noisy, m (B, 1, H, W) the picture's extent, t (B,), y (B, L, TXT_DIM) text tokens and
-            ym (B, L) their mask (pooled: y (B, TXT_DIM)). -> x0 (B, 3, H, W)."""
+            ym (B, L) their mask (pooled: y (B, TXT_DIM)). -> x0 (B, 3, H, W); want: and (REPA features, the
+            token indices TREAD routed through block REPA_AT or None)."""
             B, _, Hh, Ww = z.shape
             gh, gw = Hh // PATCH, Ww // PATCH
             f = torch.exp(-math.log(1e4) * torch.arange(128, device=t.device) / 128) * t[:, None] * 1000
@@ -285,6 +294,8 @@ def build():
                     x = torch.cat([x[:, :nt], full[:, nt:].scatter(1, gi, x[:, nt:])], 1)
                 routed = route and r0 <= i < r1
                 x = b(x, c6, pe if routed else (cs, sn), nt, am_i if routed else am)
+                if want and i == REPA_AT - 1:
+                    feats = s.rp(x[:, nt:]), idx if routed else None
             sh, sc = s.fada(c).chunk(2, -1)
             tok = mod(s.fn(x[:, nt:]), sh, sc)
             cp = F.pixel_shuffle(s.cond(tok).transpose(1, 2).reshape(B, -1, gh, gw), PATCH).permute(0, 2, 3, 1)
@@ -293,9 +304,21 @@ def build():
             for b in s.dec:
                 h = b(h, cp)
             sh, sc = s.dada(cp).chunk(2, -1)
-            return s.out(s.dn(h) * (1 + sc) + sh).permute(0, 3, 1, 2)
+            out = s.out(s.dn(h) * (1 + sc) + sh).permute(0, 3, 1, 2)
+            return (out, feats) if want else out
 
     return Net()
+
+
+def repa_cos(feat, idx, h, m):
+    """Mean cosine of the projected tokens feat (B, n, D) to the encoder's patch tokens h (B, N, D) over the tokens
+    inside the picture (m (B, 1, H, W)); idx (B, n) is TREAD's routed subset of the N, or None for all of them."""
+    import torch.nn.functional as F
+    keep = F.avg_pool2d(m, PATCH).flatten(1) > 0.5  # the padding has nothing to align to
+    if idx is not None:
+        h, keep = h.gather(1, idx[..., None].expand(-1, -1, h.shape[-1])), keep.gather(1, idx)
+    cos = F.cosine_similarity(feat.float(), h.float(), -1)
+    return (cos * keep).sum() / keep.sum().clamp(min=1)
 
 
 def smi():
@@ -411,7 +434,23 @@ def main():
             y = (y.float() * ym[..., None]).sum(1) / ym.sum(1, keepdim=True)
         return x, m, y.float() if TEXT == "pooled" or dev != "cuda" else y.to(torch.bfloat16), ym
 
-    net = build().to(dev)
+    enc = None
+    if REPA:
+        from transformers import AutoImageProcessor, AutoModel
+        assert 16 % PATCH == 0, "REPA lays a patch-16 encoder's grid on ours"
+        enc = AutoModel.from_pretrained(REPA, dtype=torch.bfloat16 if dev == "cuda" else torch.float32)
+        enc = enc.to(dev).eval().requires_grad_(False)
+        pp = AutoImageProcessor.from_pretrained(REPA)
+        e_mean, e_std = (torch.tensor(v, device=dev)[:, None, None] for v in (pp.image_mean, pp.image_std))
+        skip = 1 + getattr(enc.config, "num_register_tokens", 0)  # v3's registers sit after CLS
+
+    def target(x0):
+        """The encoder's patch tokens of the clean (flipped) canvas, which is why they are not cached."""
+        u = F.interpolate((x0 + 1) / 2, scale_factor=16 // PATCH, mode="nearest")
+        with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
+            return enc(pixel_values=(u - e_mean) / e_std).last_hidden_state[:, skip:]
+
+    net = build(enc.config.hidden_size if enc else 0).to(dev)
     n_par = sum(p.numel() for p in net.parameters())
     print(f"{n_par / 1e6:.0f}M params ({sum(p.numel() for n, p in net.named_parameters() if n.startswith(('d', 'cond', 'out'))) / 1e6:.1f}M decoder)", flush=True)
     fwd = torch.compile(net) if COMPILE else net
@@ -425,19 +464,23 @@ def main():
         state = ck["state"]
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
 
-    def predict(z, m, t, y, ym, route=0.0):
+    def predict(z, m, t, y, ym, route=0.0, want=False):
         with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
-            return fwd(z, m, t, y, ym, route).float()
+            out = fwd(z, m, t, y, ym, route, want)
+        return (out[0].float(), out[1]) if want else out.float()
 
-    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None):
+    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None, want=False):
         z = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * eps
-        xh = predict(z, m, t, y, ym, route)
+        xh = predict(z, m, t, y, ym, route, want)
+        if want:
+            xh, feats = xh
         tt = t.clamp(min=T_MIN)[:, None, None, None]
         err = (z - xh) / tt - (eps - x0)  # sprite_gate's v-loss from the x-prediction: (x0 - xh) / t
         if tgt is not None:  # KD: the same loss toward the mixed x0, (tgt - xh) / t
             err = err + (x0 - tgt) / tt
         err = err ** 2 * m
-        return err.sum((1, 2, 3)) / (3 * m.sum((1, 2, 3)))
+        err = err.sum((1, 2, 3)) / (3 * m.sum((1, 2, 3)))
+        return (err, feats) if want else err
 
     def evaluate():
         """sprite_gate's number on its eval rows, one image per forward (its sizes vary). With the held-out scenes
@@ -510,7 +553,12 @@ def main():
                 y = y * ~drop[:, None]
             else:
                 ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
-            loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
+            if enc is not None:
+                loss, feats = loss_of(x0, m, y, ym, t, eps, TREAD, tgt, want=True)
+                cos = repa_cos(*feats, target(x0), m)
+                loss = loss.mean() + REPA_W * (1 - cos)
+            else:
+                loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500)
@@ -530,6 +578,7 @@ def main():
             if state["step"] % 100 == 0:
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
+                      + (f"repa cos {cos.item():.3f} " if enc is not None else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
             if BENCH_SIDE:
@@ -550,7 +599,7 @@ def main():
                 last_ck = state["train_s"]
                 save("last")
     rep = {"dim": DIM, "depth": DEPTH, "patch": PATCH, "dec": DEC, "text": TEXT, "tread": TREAD, "opt": OPT,
-           "data": DATA, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
+           "data": DATA, "repa": REPA or None, "repa_w": REPA_W if REPA else None, "bench_side": BENCH_SIDE, "params_M": round(n_par / 1e6, 1),
            "s_per_step": round(float(np.median(t_step)), 4) if t_step else None,  # a run under 30 steps times nothing
            "Mpx_per_s": round(sum(n_img) / sum(t_step) / 1e6, 3) if t_step else None,
            "peak_mem_GB": round(torch.cuda.max_memory_allocated() / 2 ** 30, 2) if dev == "cuda" else None, "smi": state["smi"][-3:],

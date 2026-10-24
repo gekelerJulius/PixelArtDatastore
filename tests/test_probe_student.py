@@ -40,3 +40,27 @@ def test_text_mask_hides_dropped_tokens(tiny):
     a, b = torch.randn(1, 3, s.TXT_DIM), torch.randn(1, 3, s.TXT_DIM)
     b[:, :2] = a[:, :2]
     assert torch.allclose(net(z, m, t, a, ym), net(z, m, t, b, ym), atol=1e-5)
+
+
+@pytest.mark.parametrize("route", [0.0, 0.5])
+def test_repa_features_line_up_with_the_encoder_grid(tiny, route):
+    tiny.setattr(s, "TEXT", "tokens")
+    tiny.setattr(s, "REPA_AT", 3)  # inside TREAD's routed span (2 .. DEPTH-4) when route is on
+    torch.manual_seed(0)
+    net = s.build(enc_dim=16)
+    z, t = torch.randn(2, 3, 64, 96), torch.rand(2)
+    m = torch.zeros(2, 1, 64, 96)
+    m[..., :32, :] = 1  # the bottom half is padding
+    y, ym = torch.randn(2, 5, s.TXT_DIM), torch.ones(2, 5, dtype=torch.bool)
+    out, (feat, idx) = net(z, m, t, y, ym, route=route, want=True)
+    n = 8 * 12
+    assert out.shape == (2, 3, 64, 96)
+    assert feat.shape == (2, n // 2 if route else n, 16) and (idx is None) == (not route)
+    h = torch.randn(2, n, 16)
+    full = h.gather(1, idx[..., None].expand(-1, -1, 16)) if route else h
+    assert s.repa_cos(full, idx, h, m) == pytest.approx(1.0, abs=1e-5)  # its own target, gathered the same way
+    pad = torch.zeros(2, n, 16)
+    pad[:, : n // 2] = h[:, : n // 2]  # matches only inside the picture: the padding's tokens must not count
+    pad[:, n // 2:] = -h[:, n // 2:]
+    got = pad.gather(1, idx[..., None].expand(-1, -1, 16)) if route else pad
+    assert s.repa_cos(got, idx, h, m) == pytest.approx(1.0, abs=1e-5)
