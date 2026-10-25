@@ -2,21 +2,16 @@
 
 * **Status quo** - Iris-3B + the scene LoRA (`iris_scene_k2_tmu1`) is the
   best generator: pixel AUC 0.69, SigLIP 0.92, recall 0.61 on `scene128`.
-  It costs 70-105x the student per native pixel (§ 14kc). Shape C (94M, patch-8 + DeCo pixel
-  decoder, per-token Qwen3-Embedding text, TREAD, Muon;
+  It costs 70-105x the student per native pixel (§ 14kc). Shape C (97M, patch-8 + DeCo pixel
+  decoder, per-token Qwen3-Embedding text, TREAD, Muon, REPA on DINOv3-B;
   [student-architecture](../docs/generation/student-architecture.md)) is
-  coded in `probes/student.py`. Its first real-data run, `student/all_kd`, is
-  the no-KD baseline.
+  pretraining on the 1.36M-row corpus. Its best release so far is a 5,400 s WSD cooldown off the 15 h trunk with
+  the pref mix: pixel_ens 0.683 on `scene128` and 0.640 on `pref128`, SigLIP still 0.998-1.000
+  ([student-recipe-review](../docs/generation/student-recipe-review.md), the 15 h regression section).
 * **Improvement** - a small model that beats Iris tmu1 on `BENCH=scratchpad/scene128
-  probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The arms,
-  each a run of `student.py` scored the same way:
-  - text tokens against pooled, which is kill-gate 4 (`chain_checks2`);
-  - A against C at equal wall-clock, plus REPA (`chain_gate2`; the
-    target is DINOv3-B, § 14kd);
-  - Iris high-t KD against `all_kd` (`chain_kd2`; w from `iris_teacher`,
-    current-recipe.md);
-  - the corpus pretrain (`DATA=corpus`), then DMD2 + GAN.
-* **Code ready** - yes for every arm above except DMD2. The corpus decode is
-  building on CPU (`student/corpus`, ~23 parts at ~30 min each).
-* **Time** - ~1 h of card per arm, five arms queued; the corpus pretrain is
-  days of card.
+  probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The recipe is fixed: a constant-LR trunk,
+  and every 6 h of train time a pref-mix cooldown branch as the release (`scratchpad/chain_cycle.sh`,
+  `scratchpad/release.env`). Each release is benched paired against the last (`rel<h>_r` against `cool_r`), and
+  a stalled trend is the cue for the next lever: DMD2 + GAN, or Iris KD at high t.
+* **Code ready** - yes for the trunk and releases. DMD2 is not written.
+* **Time** - 7.5 h of card per release cycle, five cycles queued to 45 h of train time (2026-10-25).

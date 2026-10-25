@@ -239,3 +239,11 @@ compared with the last. The trunk's own evals and EMA keep running but say littl
 half-life EMA (EMA_HL) was written and removed unused: sigma 0.05 bought -0.012 [-0.037, +0.015], and nothing
 supports a knob for it.
 
+**What a release is.** The branch's raw weights, not its average. The cooldown's sigma 0.10 EMA scored 0.759
+against the raw weights' 0.665, because the average still holds the pre-decay weights. At 8 h the order was the
+reverse (sigma 0.10 0.726, 0.05 0.734, raw 0.777). **With the pref mix** (half of each draw from rows the refit
+taste head puts at >= 3.5, `chain_coolpref.sh`): +0.007 [-0.033, +0.047] on scene128 against the plain cooldown,
+equivalent within a third of the regression, and -0.039 [-0.082, +0.003] on pref128's high-pref reals. On pref128 that
+is -0.069 [-0.129, -0.010] against the 15 h trunk, where the plain cooldown was -0.030 [-0.080, +0.020]. The mix
+costs nothing measurable and leans toward what the owner rates, so the releases use it (`scratchpad/release.env`).
+
