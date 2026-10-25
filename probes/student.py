@@ -69,6 +69,7 @@ N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T:
 # are uniform per image at fixed tokens per batch, so the useful share of compute is the mean of real / canvas px:
 # 0.819 at 32 and 0.965 at 8 on the corpus (2026-10-25). PATCH and REPA's 2x grid of 16 both divide 8.
 TRAIN_BUCKET = int(os.environ.get("TRAIN_BUCKET", "8"))
+LEN_BINS = int(os.environ.get("LEN_BINS", "8"))  # caption-length bins per training bucket; 1 is the old draw
 EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
 TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
 KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
@@ -456,11 +457,18 @@ def main():
     # text tokens and OOM'd the tokens arm at step 22. Both arms count text, so kill-gate 4 differs only in the path.
     n_txt = 1 + int(np.percentile(np.diff(toff), 90))
 
-    def per(hw):
-        return max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2 + n_txt))
+    def per(hw, lt=n_txt):
+        return max(1, TOKENS // (hw[0] * hw[1] // PATCH ** 2 + lt))
+    # A batch pads its text to its longest caption, which was 8.3% of the corpus run's tokens (p10 36, p90 86
+    # tokens). Bucketing by caption-length octile as well cuts that to 1.0% and sizes each batch by its bin's
+    # longest: +6.1% real pixels per token on a simulated 20k draws, at the price of length-homogeneous batches.
+    lens = np.diff(toff)
+    edges = np.quantile(lens[N_EVAL:len(rs)], np.linspace(0, 1, LEN_BINS + 1)[1:-1])
     buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]])
     for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near):
-        buckets.setdefault((side(rs[k][1].shape[0], TRAIN_BUCKET), side(rs[k][1].shape[1], TRAIN_BUCKET)), []).append(k)
+        buckets.setdefault((side(rs[k][1].shape[0], TRAIN_BUCKET), side(rs[k][1].shape[1], TRAIN_BUCKET),
+                            int(np.searchsorted(edges, lens[k], "right"))), []).append(k)
+    lmax = {key: 1 + int(lens[v].max()) for key, v in buckets.items()}
     print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one", flush=True)
     keys = list(buckets)
     pr = np.array([len(buckets[k]) for k in keys], float)
@@ -513,9 +521,8 @@ def main():
                 a = iris_kd_cache.target(meta, flat, rs[k][0], d)
                 tg[j, :a.shape[0], :a.shape[1]] = a
             return make([p[0] for p in pick], hw), (torch.from_numpy(tg.transpose(0, 3, 1, 2)).pin_memory(), pick)
-        hw = keys[rng.choice(len(keys), p=pr)]
-        n = per(hw)
-        return make(rng.choice(buckets[hw], n), hw), None
+        key = keys[rng.choice(len(keys), p=pr)]
+        return make(rng.choice(buckets[key], per(key[:2], lmax[key])), key[:2]), None
 
     def kd_batch(x0, tk):
         """-> (t, eps, x0 target) for a KD batch: the teacher's draw re-made from its seed, the target mixed per t."""
