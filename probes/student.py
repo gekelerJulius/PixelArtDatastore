@@ -101,10 +101,11 @@ TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21),
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
 CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
-# Emu's quality-tuning (2309.15807) and MiniCPM's decay-stage mix (2404.06395, § 5): with PREF (pref_bench.py's
-# scores) a PREF_P share of draws comes from rows the head puts at >= PREF_CUT, meant for a COOL_S branch.
+# Emu's quality-tuning (2309.15807) and MiniCPM's decay-stage mix (2404.06395, § 5): with PREF_SCORES (pref_bench.py's
+# scores; not PREF, which iris_caption reads as its own float) a PREF_P share of draws comes from rows the head puts
+# at >= PREF_CUT, meant for a COOL_S branch.
 # PREF_HOLD's bench rows (pref128) and their copies leave the buckets, as scene128's do.
-PREF, PREF_CUT, PREF_P = os.environ.get("PREF"), float(os.environ.get("PREF_CUT", "3.5")), float(os.environ.get("PREF_P", "0.5"))
+PREF, PREF_CUT, PREF_P = os.environ.get("PREF_SCORES"), float(os.environ.get("PREF_CUT", "3.5")), float(os.environ.get("PREF_P", "0.5"))
 PREF_HOLD = os.environ.get("PREF_HOLD")
 BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px as 512 crops (corpus(big=True))
 
