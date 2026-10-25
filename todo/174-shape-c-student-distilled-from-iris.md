@@ -16,4 +16,4 @@
   trend is the cue to go back to a constant trunk with branches, and
   a stalled trend is the cue for the next lever: DMD2 + GAN, or Iris KD at high t.
 * **Code ready** - yes for the trunk and releases. DMD2 is not written.
-* **Time** - about 4 h of card per release cycle, ten cycles queued after the 1 h gate (2026-10-25).
+* **Time** - about 4 h of card per release cycle, ten cycles running; the gate passed the 1,800 s release (g15_r 0.654, ties `cool_r`) and showed the 2e-4 trunk stalled, so the peak is 1e-4 from cycle 2 (2026-10-25).
