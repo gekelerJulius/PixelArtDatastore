@@ -62,6 +62,10 @@ COOL_S = float(os.environ.get("COOL_S", "0"))
 # 1: 1 - sqrt(progress) instead of linear, Hagele et al. 2024's (2405.18392) better shape for a short cooldown. Asked
 # for by the eval-cooldown gate: can 1,800 s of decay stand in for 5,400 s as the trunk's metric (2026-10-25)
 COOL_SQRT = os.environ.get("COOL_SQRT") == "1"
+# WSD-S (Wen et al. 2024, 2410.05192): resume the trunk from a cooled release instead of throwing the decay away.
+# The warmup reads the step count, so a resume would jump from ~0 straight to LR; this ramps it back over REWARM_S
+# of train time from the resume (2026-10-25)
+REWARM_S = float(os.environ.get("REWARM_S", "0"))
 DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
@@ -407,6 +411,11 @@ def text_cache(caps, path):
 
 
 LR_WORDS = re.compile(r"\b(left|right)\b", re.I)  # 2.5% of corpus captions: a mirrored picture would contradict them
+
+
+def rewarm(train_s, start):
+    """WSD-S's ramp back to LR over REWARM_S after a resume at start; 1 when off."""
+    return min(1.0, (train_s - start) / REWARM_S + 1e-3) if REWARM_S else 1.0
 
 
 def cool(train_s):
@@ -766,6 +775,7 @@ def main():
             emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
             state["best"] = float("inf")
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+    rewarm0 = state["train_s"]
 
     def ema_update():
         with torch.no_grad():
@@ -909,7 +919,7 @@ def main():
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
-                                        cool(state["train_s"]))
+                                        cool(state["train_s"]), rewarm(state["train_s"], rewarm0))
                 o.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)

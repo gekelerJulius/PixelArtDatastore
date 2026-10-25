@@ -172,3 +172,10 @@ def test_cool_shapes(monkeypatch):
     assert student.cool(600) == 1.0 and abs(student.cool(700) - 0.5) < 1e-9 and student.cool(1000) == 0.0
     monkeypatch.setattr(student, "COOL_S", 0.0)
     assert student.cool(1000) == 1.0
+
+
+def test_rewarm(monkeypatch):
+    from probes import student
+    assert student.rewarm(10, 0) == 1.0
+    monkeypatch.setattr(student, "REWARM_S", 100.0)
+    assert student.rewarm(500, 500) < 0.01 and abs(student.rewarm(550, 500) - 0.501) < 1e-9 and student.rewarm(900, 500) == 1.0
