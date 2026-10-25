@@ -24,6 +24,21 @@ is the knight, and not the owner's 4s, which are almost all opaque. `docs/genera
 the fix before the student existed: composite onto a flat colour that is not in the palette, *and name it in the
 caption*. The student's build kept the first half and dropped the second.
 
+**Pinholes, the second half.** Over 6,000 rows of one part, 13.4% are opaque pictures with a few pixels
+never painted: 1-60 px in blobs of 1-44, none touching the border (transparent share <= 1%, border-connected part
+of it 0.00). The same composite keyed those to the farthest saturated colour too, so one row in eight carried
+bright specks *inside* the drawing, which is the opposite of clean. Above 5% transparent, the clear pixels
+are all border-connected: those are the real cut-outs.
+
+**The fix** (`student.composite`, commit 0a4d61f). Clear pixels connected to the border, when they cover
+>= 1% of the picture, are a backdrop. They take the key, and the caption gains "Transparent background, shown as
+flat <colour>.", unless it already names the black or white background the captioner saw. Every other clear pixel
+is a pinhole and takes the colour of its nearest painted pixel (`distance_transform_edt`), so it adds no colour.
+The palette line does not count the key. On 4,000 rows, 28.6% have alpha and 8.6% get a named key (magenta 50%,
+green 22%, cyan 13%), at 1,088 rows/s, so `repair` patches the 1.37M built rows in place in about 21 min. The
+text cache now hashes each row's words and re-encodes only the rows that changed, so the rewrite reaches the model.
+A prompt can ask for a transparent sprite and get one that keys out exactly.
+
 ## What an augmentation may take as its source
 
 The rule is the one [augmentation](augmentation.md) sets: the result must still be pixel art, and the caption and
