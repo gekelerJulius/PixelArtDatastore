@@ -5,9 +5,9 @@
   It costs 70-105x the student per native pixel (§ 14kc). Shape C (97M, patch-8 + DeCo pixel
   decoder, per-token Qwen3-Embedding text, TREAD, Muon, REPA on DINOv3-B;
   [student-architecture](../docs/generation/student-architecture.md)) is
-  pretraining on the 1.36M-row corpus. Its best release so far is a 5,400 s WSD cooldown off the 15 h trunk with
-  the pref mix: pixel_ens 0.683 on `scene128` and 0.640 on `pref128`, SigLIP still 0.998-1.000
-  ([student-recipe-review](../docs/generation/student-recipe-review.md), the 15 h regression section).
+  pretraining on the 1.36M-row corpus. Its best release so far is g15_r, a 1,800 s sqrt cooldown off the 15 h trunk with
+  the pref mix: pixel_ens 0.654 on `scene128`, SigLIP 0.997-1.000
+  ([student-recipe-review](../docs/generation/student-recipe-review.md), the 1 h gate section).
 * **Improvement** - a small model that beats Iris tmu1 on `BENCH=scratchpad/scene128
   probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The recipe is WSD-S: 3 h at the peak LR, then
   a 1,800 s sqrt pref-mix cooldown as the release, and the next cycle resumes from the release
