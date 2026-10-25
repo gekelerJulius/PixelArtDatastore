@@ -100,6 +100,11 @@ TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21),
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
 CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
+# Emu's quality-tuning (2309.15807) and MiniCPM's decay-stage mix (2404.06395, § 5): with PREF (pref_bench.py's
+# scores) a PREF_P share of draws comes from rows the head puts at >= PREF_CUT, meant for a COOL_S branch.
+# PREF_HOLD's bench rows (pref128) and their copies leave the buckets, as scene128's do.
+PREF, PREF_CUT, PREF_P = os.environ.get("PREF"), float(os.environ.get("PREF_CUT", "3.5")), float(os.environ.get("PREF_P", "0.5"))
+PREF_HOLD = os.environ.get("PREF_HOLD")
 BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px as 512 crops (corpus(big=True))
 
 
@@ -471,13 +476,22 @@ def main():
     # longest: +6.1% real pixels per token on a simulated 20k draws, at the price of length-homogeneous batches.
     lens = np.diff(toff)
     edges = np.quantile(lens[N_EVAL:len(rs)], np.linspace(0, 1, LEN_BINS + 1)[1:-1])
-    buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]])
+    extra = set(json.load(open(f"{PREF_HOLD}/real_ids.json"))) if PREF_HOLD else set()
+    buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]] + sorted(extra)) | extra
     for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near):
         buckets.setdefault((side(rs[k][1].shape[0], TRAIN_BUCKET), side(rs[k][1].shape[1], TRAIN_BUCKET),
                             int(np.searchsorted(edges, lens[k], "right"))), []).append(k)
     lmax = {key: 1 + int(lens[v].max()) for key, v in buckets.items()}
     print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one", flush=True)
     keys = list(buckets)
+    hib = {}
+    if PREF:
+        z = np.load(PREF)
+        hi = set(z["ids"][z["scores"] >= PREF_CUT].tolist())
+        hib = {key: g for key, v in buckets.items() if (g := [k for k in v if rs[k][0] in hi])}
+        print(f"PREF: {sum(map(len, hib.values()))} rows at >= {PREF_CUT}, {PREF_P} of draws", flush=True)
+    hkeys = list(hib)
+    hpr = np.array([len(hib[k]) for k in hkeys], float) / max(1, sum(map(len, hib.values())))
     pr = np.array([len(buckets[k]) for k in keys], float)
     pr /= pr.sum()
 
@@ -528,6 +542,9 @@ def main():
                 a = iris_kd_cache.target(meta, flat, rs[k][0], d)
                 tg[j, :a.shape[0], :a.shape[1]] = a
             return make([p[0] for p in pick], hw), (torch.from_numpy(tg.transpose(0, 3, 1, 2)).pin_memory(), pick)
+        if hib and rng.random() < PREF_P:
+            key = hkeys[rng.choice(len(hkeys), p=hpr)]
+            return make(rng.choice(hib[key], per(key[:2], lmax[key])), key[:2]), None
         key = keys[rng.choice(len(keys), p=pr)]
         return make(rng.choice(buckets[key], per(key[:2], lmax[key])), key[:2]), None
 
