@@ -55,6 +55,9 @@ T_MU, T_TERM = float(os.environ.get("T_MU", "0")), float(os.environ.get("T_TERM"
 # 0.5 sits between, and at a 220 px scene it is the +0.39 that the scene LoRA's T_MU 1 at K 2 is on the native grid.
 T_SIZE, T_REF = float(os.environ.get("T_SIZE", "0.5")), 100.0
 LR = float(os.environ.get("LR", "2e-4"))
+# WSD's decay: LR falls linearly to 0 over the last COOL_S of TRAIN_S. The constant-LR loss sits on the noise floor
+# its step size sets, which a cooldown removes; 0 keeps LR constant so a branch can be cooled while the trunk is not
+COOL_S = float(os.environ.get("COOL_S", "0"))
 DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
@@ -742,7 +745,8 @@ def main():
                 loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
-                    gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500)
+                    gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
+                                        (TRAIN_S - state["train_s"]) / COOL_S if COOL_S else 1.0)
                 o.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
