@@ -160,3 +160,15 @@ def test_generate_hands_the_steps_at_or_below_tau_to_lo():
                lo=fake("lo"), tau=0.5)
     assert all((n == "hi") == (t > 0.5) for n, t in seen) and {n for n, _ in seen} == {"hi", "lo"}
 
+
+
+def test_cool_shapes(monkeypatch):
+    from probes import student
+    monkeypatch.setattr(student, "TRAIN_S", 1000.0)
+    monkeypatch.setattr(student, "COOL_S", 400.0)
+    assert student.cool(500) == 1.0 and student.cool(1000) == 0.0
+    assert abs(student.cool(800) - 0.5) < 1e-9
+    monkeypatch.setattr(student, "COOL_SQRT", True)
+    assert student.cool(600) == 1.0 and abs(student.cool(700) - 0.5) < 1e-9 and student.cool(1000) == 0.0
+    monkeypatch.setattr(student, "COOL_S", 0.0)
+    assert student.cool(1000) == 1.0

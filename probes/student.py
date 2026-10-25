@@ -59,6 +59,9 @@ LR = float(os.environ.get("LR", "2e-4"))
 # WSD's decay: LR falls linearly to 0 over the last COOL_S of TRAIN_S. The constant-LR loss sits on the noise floor
 # its step size sets, which a cooldown removes; 0 keeps LR constant so a branch can be cooled while the trunk is not
 COOL_S = float(os.environ.get("COOL_S", "0"))
+# 1: 1 - sqrt(progress) instead of linear, Hagele et al. 2024's (2405.18392) better shape for a short cooldown. Asked
+# for by the eval-cooldown gate: can 1,800 s of decay stand in for 5,400 s as the trunk's metric (2026-10-25)
+COOL_SQRT = os.environ.get("COOL_SQRT") == "1"
 DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
@@ -404,6 +407,14 @@ def text_cache(caps, path):
 
 
 LR_WORDS = re.compile(r"\b(left|right)\b", re.I)  # 2.5% of corpus captions: a mirrored picture would contradict them
+
+
+def cool(train_s):
+    """The WSD decay's LR factor at train_s: 1 before the last COOL_S of TRAIN_S, then down to 0."""
+    if not COOL_S:
+        return 1.0
+    left = min(1.0, max(0.0, (TRAIN_S - train_s) / COOL_S))
+    return 1 - (1 - left) ** 0.5 if COOL_SQRT else left
 
 
 def side(n, b=BUCKET):
@@ -898,7 +909,7 @@ def main():
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
-                                        (TRAIN_S - state["train_s"]) / COOL_S if COOL_S else 1.0)
+                                        cool(state["train_s"]))
                 o.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)

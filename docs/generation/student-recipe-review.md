@@ -235,7 +235,7 @@ release. Every 6 h of train time a 5,400 s WSD branch forks off it, and the bran
 quoted (`scratchpad/chain_cycle.sh`). Costs: a branch is 1.5 h of card per 6 h of trunk (25%), and it is a dead end,
 because training on from a decayed checkpoint means rewarming the LR and losing the gain. What it buys: a release
 that is at least as good as anything the trunk has passed, plus a trend that can be read, because each release is
-compared with the last. The trunk's own evals and EMA keep running but say little about the samples. A fixed
+compared with the last. The trunk's EMA says little about the samples, but its eval loss shows when it stalls (next section). A fixed
 half-life EMA (EMA_HL) was written and removed unused: sigma 0.05 bought -0.012 [-0.037, +0.015], and nothing
 supports a knob for it.
 
@@ -247,3 +247,39 @@ equivalent within a third of the regression, and -0.039 [-0.082, +0.003] on pref
 is -0.069 [-0.129, -0.010] against the 15 h trunk, where the plain cooldown was -0.030 [-0.080, +0.020]. The mix
 costs nothing measurable and leans toward what the owner rates, so the releases use it (`scratchpad/release.env`).
 
+
+## A metric during training, and a cheaper release (2026-10-25)
+
+The recipe above spends 25% of the card on branches and leaves the trunk with no number. Two things change that.
+
+**The trunk's held-out loss is a metric, and it said the trunk had stopped.** `evaluate()`'s L_S uses fixed images and
+fixed noise, so it moves only when the weights do, and it costs nothing. The mean eval loss went 0.1517 at 21,600 s,
+0.1444 at 36,000 s, and then 0.1439-0.1447 at every eval to 54,004 s. That is five hours flat, with t = 0.95 getting
+worse (0.1467 to 0.1478-0.1490). The 5,400 s decay took it to 0.1408 (0.1407 with the pref mix). That drop is half of
+what the trunk gained between 6 h and 10 h. So the eval loss was not uninformative. It was the first sign of the
+regression, five hours before the samples showed it. The noise floor at LR 2e-4 had caught up with the progress, and
+from about 10 h the constant-LR trunk was either standing still or moving by less than its own jitter. This is the
+river-valley picture (Wen et al. 2024, 2410.05192). A high LR still advances along the valley floor while it bounces
+across the valley. Only a decay shows whether it advanced. A flat trunk loss does not say which.
+
+**The options, ranked.**
+
+1. *Shorter, sqrt-shaped eval cooldowns* (Hägele et al. 2024, 2405.18392). Their decays recover most of the gain in
+   10-20% of the run, and 1 - sqrt beats linear. If 1,800 s does what 5,400 s did, the overhead is 8% instead of
+   25%, or a reading every 3 h for the same 25%. The long decay is kept for releases that ship. `COOL_SQRT=1` in
+   `probes/student.py`.
+2. *Answer whether the trunk still moves.* Run the same short decay off 8 h and 15 h. If they tie, the 2e-4 trunk
+   has stalled. Then the fix is a lower plateau LR (a step down to 1e-4, or a bigger batch through accumulation,
+   which has the same effect on the noise floor) and not more hours at 2e-4. A lower LR also brings the trunk's
+   loss and samples back to meaning something between decays. The cost is slower absorption of corpus changes.
+3. *WSD-S* (same paper): keep training from the decayed checkpoint instead of the pre-decay one. The decay then
+   counts toward the trunk and nothing is a dead end. The paper's 0.1-1.2B runs match tuned cosine with it. The
+   risk is the rewarm. Our warmup reads the step count, so a resume jumps straight back to 2e-4. Test it on one
+   release before adopting it.
+4. *Averaging instead of decay* (SWA, EMA, PMA 2505.12082). Ruled out here by measurement. Sigma 0.05 and 0.10
+   recovered at most a third of the regression, and the cooldown's own EMA was worse than its raw weights (0.759
+   against 0.665).
+
+**The gate** (`scratchpad/chain_gate.sh`) runs 1,800 s 1-sqrt decays off `repa_54k` (15 h) and `last_36k` (8 h) on the
+repaired corpus, then resumes the cycle. g15 is benched against `cool_r`, which ran before the corpus repair, so the
+corpus is a known confound. g8 is benched against g15. The two arms cost 1 h of card.
