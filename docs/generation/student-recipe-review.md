@@ -166,3 +166,23 @@ draws (the last row is the relaunched run's own log), with `nvidia-smi` at 100% 
   real pixels per token on 20k simulated draws (`LEN_BINS`).
 * **Evals and saves are about 1.5% of wall time**, and the next batch is built on a CPU thread while the current
   one trains. Neither is worth changing.
+
+## The 8-hour bench, and REPA's switch-off reversed (2026-10-25)
+
+REPA's rho rule fired at -0.008 (step 115,442, 28,802 s). `best.pt` at that step and `last.pt` 7,200 s later were
+both drawn on scene128 at CFG 3 and scored by `probes/bench.py`:
+
+| checkpoint | pixel_ens | siglip | R@1 | R@5 | recall | precision |
+|---|---|---|---|---|---|---|
+| 2.5 h, raw weights, pre-review | 0.829 | 1.0 | 0.227 | 0.48 | 0.058 | 0.242 |
+| 8 h, REPA just off | 0.726 [0.665, 0.785] | 0.999 | 0.461 | 0.80 | 0.112 | 0.547 |
+| 10 h, REPA off for 2 h | 0.734 [0.668, 0.794] | 0.999 | 0.406 | 0.73 | 0.098 | 0.641 |
+
+With REPA, the 5.5 h before the switch-off took pixel_ens from 0.829 to 0.726 and doubled R@1. In the 2 h without it,
+pixel_ens did not move (+0.008 [-0.022, +0.042] paired) and R@1 fell 0.055. L_S was flat for 4 h: low t
+improved 8% and stopped, while high t (layout) got 1% worse. HASTE's gradient angle was the wrong stop signal
+for this model, at least at 10 h. The run resumed from `last.pt` with `REPA_RHO=-inf`, which keeps REPA on.
+
+The samples follow their prompts and compose (a warrior, a framed window, a tower in a canyon). They are still
+smeared fills and not pixel clusters, with no dithering and colours off any palette. SigLIP separates them from the
+reals at 0.999.
