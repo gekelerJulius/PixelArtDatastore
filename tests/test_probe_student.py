@@ -161,6 +161,20 @@ def test_generate_hands_the_steps_at_or_below_tau_to_lo():
     assert all((n == "hi") == (t > 0.5) for n, t in seen) and {n for n, _ in seen} == {"hi", "lo"}
 
 
+def test_generate_autoguidance_extrapolates_from_the_guide():
+    """x = guide + cfg * (net - guide), each conditional: net 0.1 and guide 0.0 at cfg 3 give 0.3 on every step."""
+    def const(c, cond_only=True):
+        def net(z, m, t, y, ym):
+            assert not cond_only or (z.shape[0] == 1 and ym.all())  # conditional only, no doubled batch
+            return torch.full_like(z, c)
+        return net
+    y = torch.zeros(1, 3, s.TXT_DIM)
+    a = s.generate(const(0.1), [((16, 16), (16, 16), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=2,
+                   cfg=3.0, guide=const(0.0))
+    b = s.generate(const(0.3, False), [((16, 16), (16, 16), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=2, cfg=1.0)
+    assert (a[0] == b[0]).all()
+
+
 
 def test_cool_shapes(monkeypatch):
     from probes import student
