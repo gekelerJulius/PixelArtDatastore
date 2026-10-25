@@ -269,6 +269,19 @@ def build(enc_dim=0):
     from torch import nn
     H = DIM // 64
 
+    from torch.nn.attention.varlen import varlen_attn
+
+    def packed(ym, n):
+        """make() left-pads the text and the null token follows it, so a row of n tokens is [pads | text, null,
+        image]: two contiguous runs, which flash's varlen takes as two sequences (the pads see only each other and
+        nothing reads them). A boolean key mask kept SDPA off flash: 13.2 against 7.5 ms fwd+bwd at 2 x 4160
+        tokens, and the arm without it was 0.216 against 0.225 s/step on the corpus draws (2026-10-25).
+        -> (cu_seq (2B + 1,) int32, n)."""
+        B, L = ym.shape
+        st = torch.arange(B, device=ym.device) * n
+        cu = torch.stack([st, st + L - ym.sum(1)], 1).flatten()
+        return torch.cat([cu, cu.new_full((1,), B * n)]).int(), n
+
     def mod(x, shift, scale):
         return x * (1 + scale[:, None]) + shift[:, None]
 
@@ -292,7 +305,11 @@ def build(enc_dim=0):
             q, k = s.qn(q), s.kn(k)
             q = torch.cat([q[:, :, :nt], rope(q[:, :, nt:], *pe)], 2)
             k = torch.cat([k[:, :, :nt], rope(k[:, :, nt:], *pe)], 2)
-            h = F.scaled_dot_product_attention(q, k, v, attn_mask=am).transpose(1, 2).flatten(2)
+            if isinstance(am, tuple):  # (cu_seq, row length) from packed()
+                qf, kf, vf = (u.transpose(1, 2).reshape(-1, H, 64).to(v.dtype) for u in (q, k, v))
+                h = varlen_attn(qf, kf, vf, am[0], am[0], am[1], am[1]).reshape(x.shape)
+            else:
+                h = F.scaled_dot_product_attention(q, k, v, attn_mask=am).transpose(1, 2).flatten(2)
             x = x + g1[:, None] * s.proj(h)
             return x + g2[:, None] * s.mlp(mod(s.n2(x), d, e))
 
@@ -358,11 +375,10 @@ def build(enc_dim=0):
             if TEXT == "pooled":
                 nt, am = 0, None
             else:
-                x = torch.cat([s.null.expand(B, -1, -1), s.txt(y), x], 1)
+                x = torch.cat([s.txt(y), s.null.expand(B, -1, -1), x], 1)
                 nt = 1 + y.shape[1]
-                keep = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=z.device), ym,
-                                  torch.ones(B, gh * gw, dtype=torch.bool, device=z.device)], 1)
-                am = keep[:, None, None]
+                keep = torch.cat([ym, torch.ones(B, 1 + gh * gw, dtype=torch.bool, device=z.device)], 1)
+                am = packed(ym, nt + gh * gw) if z.is_cuda else keep[:, None, None]  # varlen is CUDA only
             r0, r1 = 2, DEPTH - 4
             for i, b in enumerate(s.blocks):
                 if route and i == r0:  # TREAD: a random subset of image tokens through r0 .. r1-1, the rest wait
@@ -371,7 +387,8 @@ def build(enc_dim=0):
                     gi = idx[..., None].expand(-1, -1, DIM)
                     x = torch.cat([full[:, :nt], full[:, nt:].gather(1, gi)], 1)
                     pe = tuple(p.gather(2, idx[:, None, :, None].expand(-1, 1, -1, 32)) for p in (cs, sn))
-                    am_i = None if am is None else torch.cat([am[..., :nt], am[..., nt:].gather(3, idx[:, None, None])], 3)
+                    am_i = None if am is None else packed(ym, x.shape[1]) if z.is_cuda else torch.cat(
+                        [am[..., :nt], am[..., nt:].gather(3, idx[:, None, None])], 3)
                 if route and i == r1:
                     x = torch.cat([x[:, :nt], full[:, nt:].scatter(1, gi, x[:, nt:])], 1)
                 routed = route and r0 <= i < r1
@@ -462,8 +479,8 @@ def main():
             a = rs[k][1]
             x[j, :a.shape[0], :a.shape[1]] = a  # top-left: RoPE's origin is the picture's corner
             m[j, 0, :a.shape[0], :a.shape[1]] = 1
-            y[j, :lens[j]] = tv[toff[k]:toff[k + 1]]
-            ym[j, :lens[j]] = True
+            y[j, y.shape[1] - lens[j]:] = tv[toff[k]:toff[k + 1]]  # left-padded: packed() needs the pads first
+            ym[j, y.shape[1] - lens[j]:] = True
         # may flip; a crop's caption names its x offset, which a mirror would make wrong
         ok = np.array([not LR_WORDS.search(rs[k][2]) and " crop at x " not in rs[k][2] for k in idx])
         return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym, ok))
