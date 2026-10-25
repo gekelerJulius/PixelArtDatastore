@@ -15,6 +15,8 @@ from probes.iris_palsample import budget
 from probes.pixcolor import from_oklab, kmeans, nearest, oklab
 from probes.potts_offline import run
 
+CHROMA = float(os.environ.get("CHROMA", "0.8"))  # deploy's factor, fitted to Iris's CFG 3 oversaturation (TODO 168)
+
 
 def main(src, out, prompts="scratchpad/scene128/prompts.json"):
     z = np.load(f"{src}/samples.npz", allow_pickle=True)
@@ -24,7 +26,7 @@ def main(src, out, prompts="scratchpad/scene128/prompts.json"):
         lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).reshape(1, -1, 3)
         q = from_oklab(nearest(lab, kmeans(lab, budget(p)))).reshape(a.shape)
         q = ((q.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
-        res.append(scale(run(q, 0.006, 0.0015, "dither" in p.lower()), 0.8))
+        res.append(scale(run(q, 0.006, 0.0015, "dither" in p.lower()), CHROMA))
         if i % 16 == 0:
             print(i, flush=True)
     os.makedirs(out, exist_ok=True)

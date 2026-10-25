@@ -340,8 +340,8 @@ on `scene128`.
 
 | release | pixel_ens | against |
 |---|---|---|
-| g15_r (1,800 s off 15 h) | 0.654, best yet | `cool_r` (5,400 s off 15 h) -0.014 [-0.057, +0.032]; `repa_54k` -0.116 [-0.171, -0.057] |
-| g8_r (1,800 s off 8 h) | | g15_r +0.009 [-0.032, +0.049]; `best_9h` -0.035 [-0.089, +0.020] |
+| g15_r (1,800 s off 15 h) | 0.682, best yet | `cool_r` (5,400 s off 15 h) -0.014 [-0.057, +0.032]; `repa_54k` -0.116 [-0.171, -0.057] |
+| g8_r (1,800 s off 8 h) | 0.691 | g15_r +0.009 [-0.032, +0.049]; `best_9h` -0.035 [-0.089, +0.020] |
 
 The short sqrt decay costs 0.0025 of held-out loss (0.1433 against 0.1408) but nothing on the bench: its interval
 excludes a loss worse than +0.032, a third of what the decay itself buys. It stays as the release, at a third of the
@@ -357,8 +357,8 @@ Cycle 1 resumed from g15_r, ran 3 h at the 2e-4 peak, and released through the s
 
 | release | bench | pixel_ens | against |
 |---|---|---|---|
-| w1_r | `scene128` | 0.693 | g15_r +0.029 [-0.007, +0.063]; `cool_r` +0.015 [-0.029, +0.060] |
-| p_w1_r | `pref128` | 0.638 | `p_cool_r` -0.050 [-0.094, -0.006] |
+| w1_r | `scene128` | 0.711 | g15_r +0.029 [-0.007, +0.063]; `cool_r` +0.015 [-0.029, +0.060] |
+| p_w1_r | `pref128` | 0.657 | `p_cool_r` -0.050 [-0.094, -0.006] |
 
 On scenes the cycle bought nothing: the interval allows a gain of at most 0.007 and leans towards a loss. On the
 owner's 4-5 held-out set it beats `cool_r` by 0.050, which excludes zero. Two cooldowns through the pref mix (g15_r
@@ -369,3 +369,28 @@ stalled, and cycle 2 at 1e-4 is the test of the step-down.
 Cycle 2's trunk died at its first new bucket shape in Inductor's mix-order reduction (`CantSplit` on a symbolic
 range), before it saved anything. `COMPILE=blocks` now turns that pass off, and the chain restarted at cycle 2 from
 the w1_r weights (`I0=2 S=68400 prev=w1_r`).
+
+## The deploy palette finish is now worth 0.15 of pixel_ens, and SigLIP is the whole gap (2026-10-25)
+
+A correction first. `bench.py`'s table row prints the single-seed `pixel` AUC, not `pixel_ens`, and I had copied it
+under the `pixel_ens` heading. The two tables above now carry the ensemble (g15_r 0.682 where I wrote 0.654). Every
+paired delta was already read on the ensemble (`--diff` pairs `scores.npz`'s `pixel`, which is the ensemble's
+scores), so no verdict moves.
+
+When the student was an hour old, `probes/student_pal.py` (k-means in Oklab at the prompt's colour budget, nearest,
+Potts 0.006/0.0015, chroma x0.8) bought nothing: 0.806 -> 0.811 (student-architecture.md). On g15_r, with the same
+128 samples and on CPU:
+
+| arm | pixel_ens | SigLIP | named | dither |
+|---|---|---|---|---|
+| g15_r raw | 0.682 [0.613, 0.748] | 0.997 | 1.000 | -0.322 |
+| + palette, Potts, chroma x0.8 (g15_pal) | 0.529 [0.462, 0.604] | 0.996 | 0.797 | +0.445 |
+| + palette, Potts, chroma x1 (g15_pal1) | 0.644 [0.574, 0.712] | 0.997 | 0.856 | +0.448 |
+
+The finish is -0.153 [-0.256, -0.053] paired against raw, and chroma x0.8 is -0.115 [-0.220, -0.015] of it (paired
+against x1). So the student oversaturates the way Iris at CFG 3 does (TODO 168), and the palette alone is worth
+about 0.04. Finished, the pixel critic is within reach of its real-vs-real floor (0.43 [0.33, 0.53] at n = 64,
+§ 14jx). SigLIP does not move: 0.996 means it still separates almost every image. Each release from here is scored
+raw and finished. What SigLIP reads is in the samples themselves. They have the layout, palette and colour of
+scenes, but their objects do not hold together: a dog in a raincoat is a yellow column, and a warrior is a scatter
+of armour-coloured shards. Composition and object coherence are what is left, and no finish touches them.

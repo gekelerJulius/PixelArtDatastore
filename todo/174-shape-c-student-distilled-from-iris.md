@@ -6,7 +6,7 @@
   decoder, per-token Qwen3-Embedding text, TREAD, Muon, REPA on DINOv3-B;
   [student-architecture](../docs/generation/student-architecture.md)) is
   pretraining on the 1.36M-row corpus. Its best release so far is g15_r, a 1,800 s sqrt cooldown off the 15 h trunk with
-  the pref mix: pixel_ens 0.654 on `scene128`, SigLIP 0.997-1.000
+  the pref mix: pixel_ens 0.682 raw and 0.529 through deploy's palette finish (`probes/student_pal.py`) on `scene128`, SigLIP 0.996-1.000, so SigLIP (object coherence) is the whole gap
   ([student-recipe-review](../docs/generation/student-recipe-review.md), the 1 h gate section).
 * **Improvement** - a small model that beats Iris tmu1 on `BENCH=scratchpad/scene128
   probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The recipe is WSD-S: 3 h at the peak LR, then
@@ -16,4 +16,4 @@
   trend is the cue to go back to a constant trunk with branches, and
   a stalled trend is the cue for the next lever: DMD2 + GAN, or Iris KD at high t.
 * **Code ready** - yes for the trunk and releases. DMD2 is not written.
-* **Time** - about 4 h of card per release cycle, ten cycles running; the gate passed the 1,800 s release (g15_r 0.654, ties `cool_r`) and showed the 2e-4 trunk stalled, so the peak is 1e-4 from cycle 2 (2026-10-25). Cycle 1 at 2e-4 (w1_r) tied on scenes (+0.029 [-0.007, +0.063]) and gained on pref128 (-0.050).
+* **Time** - about 4 h of card per release cycle, ten cycles running; the gate passed the 1,800 s release (g15_r 0.682, ties `cool_r`) and showed the 2e-4 trunk stalled, so the peak is 1e-4 from cycle 2 (2026-10-25). Cycle 1 at 2e-4 (w1_r) tied on scenes (+0.029 [-0.007, +0.063]) and gained on pref128 (-0.050).
