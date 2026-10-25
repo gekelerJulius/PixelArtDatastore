@@ -865,11 +865,11 @@ def generate(net, jobs, dev, steps=50, cfg=3.0):
 
 
 def look(net, scenes, dev, path):
-    """Generated over real, one column per held-out scene, each tile NEAREST-enlarged by an integer towards 256 px."""
+    """Generated over real, one column per held-out scene, each tile NEAREST-enlarged by an integer towards 512 px, the biggest held-out side."""
     from PIL import Image
     gen = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
     pairs = [[t.repeat(k, 0).repeat(k, 1) for t in (g, a[..., :3])]
-             for g, (a, _) in zip(gen, scenes) for k in [max(1, 256 // max(a.shape[:2]))]]
+             for g, (a, _) in zip(gen, scenes) for k in [max(1, 512 // max(a.shape[:2]))]]
     s = max(max(t.shape[:2]) for p in pairs for t in p)
     cols = [np.concatenate([np.pad(t, ((0, s - t.shape[0]), (0, s - t.shape[1]), (0, 0)), constant_values=32)
                             for t in p], 0) for p in pairs]

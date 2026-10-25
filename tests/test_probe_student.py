@@ -100,6 +100,6 @@ def test_look_puts_each_generation_over_its_real_at_one_integer_scale(monkeypatc
     monkeypatch.setattr(s, "generate", lambda net, jobs, dev: [np.zeros(j[1] + (3,), np.uint8) for j in jobs])
     s.look(None, [(a, (None, None)) for a in reals], "cpu", str(tmp_path / "evals/000300.png"))
     g = np.asarray(Image.open(tmp_path / "evals/000300.png"))
-    assert g.shape == (2 * 496, 2 * 496, 3)  # cells sized by the biggest tile, which 256 px does not enlarge
-    assert (g[:256, :128] == 0).all() and (g[496:496 + 256, :128] == 200).all()  # 128 px enlarged 2x, real below
-    assert (g[256:496, :128] == 32).all()  # padding, never a resample
+    assert g.shape == (2 * 512, 2 * 512, 3)  # 128 px enlarged 4x sets the cell; 496 px stays 1x
+    assert (g[:512, :256] == 0).all() and (g[512:, :256] == 200).all()  # generated, its real below
+    assert (g[496:512, 512:] == 32).all()  # padding, never a resample
