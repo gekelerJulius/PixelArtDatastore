@@ -177,6 +177,7 @@ both drawn on scene128 at CFG 3 and scored by `probes/bench.py`:
 | 2.5 h, raw weights, pre-review | 0.829 | 1.0 | 0.227 | 0.48 | 0.058 | 0.242 |
 | 8 h, REPA just off | 0.726 [0.665, 0.785] | 0.999 | 0.461 | 0.80 | 0.112 | 0.547 |
 | 10 h, REPA off for 2 h | 0.734 [0.668, 0.794] | 0.999 | 0.406 | 0.73 | 0.098 | 0.641 |
+| 15 h (54,004 s), REPA back on for 5 h | 0.798 [0.743, 0.850] | 0.998 | 0.453 | 0.73 | 0.110 | 0.633 |
 
 With REPA, the 5.5 h before the switch-off took pixel_ens from 0.829 to 0.726 and doubled R@1. In the 2 h without it,
 pixel_ens did not move (+0.008 [-0.022, +0.042] paired) and R@1 fell 0.055. L_S was flat for 4 h: low t
@@ -186,3 +187,9 @@ for this model, at least at 10 h. The run resumed from `last.pt` with `REPA_RHO=
 The samples follow their prompts and compose (a warrior, a framed window, a tower in a canyon). They are still
 smeared fills and not pixel clusters, with no dithering and colours off any palette. SigLIP separates them from the
 reals at 0.999.
+
+At 15 h, pixel_ens is *worse* than at 8 h: +0.073 [+0.048, +0.098] paired, while R@1 recovered to 0.453. All of
+the critic's eight surest fakes are flat fills in a pure saturated colour: a figure on magenta, and whole skies
+and walls in key yellow, red and violet. That is the unnamed key the corpus taught on 6% of rows, plus the key
+specks on another 13% (student-data-review.md). The model has learned to reach for the key colours as fills, and
+it took them further as it trained. The composite fix and `repair` land on the trunk after the pref A/B.
