@@ -994,8 +994,9 @@ def schedule(steps, h, w, dev):
     return a * s / (1 + (a - 1) * s)
 
 
-def generate(net, jobs, dev, steps=50, cfg=3.0):
-    """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x."""
+def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0):
+    """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x.
+    With lo, the steps from t <= tau run on lo instead (student_swap.py's split of two checkpoints by noise level)."""
     import torch
     g = torch.Generator(device=dev).manual_seed(0)
     ims = []
@@ -1008,7 +1009,7 @@ def generate(net, jobs, dev, steps=50, cfg=3.0):
         ts = schedule(steps, h, w, dev)
         with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
             for t0, t1 in itertools.pairwise(ts):
-                xc, xu = net(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
+                xc, xu = (lo if lo is not None and t0 <= tau else net)(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
                 x = xu + cfg * (xc - xu)
                 z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
         ims.append(((z[0, :, :h, :w].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy())

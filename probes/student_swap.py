@@ -1,0 +1,70 @@
+"""Where the trunk's 8 h -> 15 h pixel_ens regression (+0.073 paired, student-recipe-review.md) lives.
+
+Each arm draws scene128 exactly as student_bench.py does (same prompts, same noise), from one checkpoint's raw
+weights or either EDM2 average, or from two checkpoints split by noise level: HI's net for the steps above TAU and
+LO's below. A regression made in the layout steps follows HI; one made in the detail steps follows LO. The raw and
+sigma 0.05 arms say how far one checkpoint's draws move with the averaging alone, which is the noise any
+checkpoint-to-checkpoint difference has to clear.
+
+    env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/student_swap.py NAME=CKPT[:W][+CKPT[:W]@TAU] ...
+
+CFG=1 draws without guidance, which leaves the unconditional branch out. W is raw, 0 (sigma_rel 0.05) or 1 (0.10, the default and student_bench's). Each arm lands in
+scratchpad/student_bench/NAME/samples.npz for bench.py.
+"""
+import json
+import os
+import sys
+
+import numpy as np
+
+ROOT, CFG = "scratchpad/student_bench", float(os.environ.get("CFG", "3"))
+BENCH = os.environ.get("BENCH", "scratchpad/scene128")  # pref128 reads the pref anneal on high-pref reals
+
+
+def load(spec, dev):
+    import torch
+    from probes import student as s
+    path, _, w = spec.partition(":")
+    ck = torch.load(path, map_location=dev)
+    rp = ck["net"].get("rp.2.weight")
+    net = s.build(rp.shape[0] if rp is not None else 0).to(dev).eval()
+    net.load_state_dict(ck["net"])
+    w = w or "1"
+    if w != "raw":
+        with torch.no_grad():
+            for p, e in zip(net.parameters(), ck["ema"][int(w)]):
+                p.copy_(e)
+    return net, {"ckpt": path, "w": w, "step": ck["state"]["step"], "train_s": round(ck["state"]["train_s"])}
+
+
+def main():
+    import torch
+    torch.set_float32_matmul_precision("high")
+    from pad import util
+    from probes import student as s
+    dev = util.device(fallback=False)
+    with open(f"{BENCH}/prompts.json") as fh:
+        prompts = json.load(fh)
+    tv, toff = s.text_cache([p[0] for p in prompts], f"{ROOT}/swap_text" + ("" if BENCH.endswith("scene128") else "_" + os.path.basename(BENCH)))
+    jobs = []
+    for k, (_, h, w) in enumerate(prompts):
+        y = torch.from_numpy(np.asarray(tv[toff[k]:toff[k + 1]], np.float32))[None].to(dev).to(torch.bfloat16)
+        jobs.append(((s.side(h), s.side(w)), (h, w), y, torch.ones(y.shape[:2], dtype=torch.bool, device=dev)))
+    for arg in sys.argv[1:]:
+        name, spec = arg.split("=", 1)
+        hi, _, rest = spec.partition("+")
+        lo, _, tau = rest.partition("@")
+        net, cfg = load(hi, dev)
+        lnet, lcfg = load(lo, dev) if lo else (None, None)
+        ims = s.generate(net, jobs, dev, cfg=CFG, lo=lnet, tau=float(tau or 0))
+        cfg = {**cfg, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "steps": 50, "t_size": s.T_SIZE}
+        os.makedirs(f"{ROOT}/{name}", exist_ok=True)
+        np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),
+                 jobs=np.c_[np.arange(len(ims)), np.zeros(len(ims), int)])
+        print(name, json.dumps(cfg), flush=True)
+        del net, lnet
+        torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    main()

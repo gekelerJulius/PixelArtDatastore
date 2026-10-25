@@ -145,3 +145,18 @@ def test_text_cache_reencodes_a_row_whose_words_changed(monkeypatch, tmp_path):
     got, off = s.text_cache(caps, str(tmp_path / "t"))
     want, woff = s.text_cache(caps, str(tmp_path / "fresh"))
     assert (off == woff).all() and (np.asarray(got) == np.asarray(want)).all() and list(off) == [0, 2, 4, 5, 7]
+
+
+def test_generate_hands_the_steps_at_or_below_tau_to_lo():
+    seen = []
+
+    def fake(name):
+        def net(z, m, t, y, ym):
+            seen.append((name, float(t[0])))
+            return torch.zeros_like(z)
+        return net
+    y = torch.zeros(1, 3, s.TXT_DIM)
+    s.generate(fake("hi"), [((32, 32), (32, 32), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=10,
+               lo=fake("lo"), tau=0.5)
+    assert all((n == "hi") == (t > 0.5) for n, t in seen) and {n for n, _ in seen} == {"hi", "lo"}
+
