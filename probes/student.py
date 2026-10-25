@@ -29,6 +29,7 @@ beats the teacher) or bias.json before the first one.
     ./gpu-job.sh student env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/student.py
 """
 import contextlib
+import hashlib
 import itertools
 import json
 import math
@@ -158,6 +159,47 @@ def near_hold(ids):
     return {i for e in got for i in e} - hold
 
 
+KEYS = ("magenta", "green", "cyan", "yellow", "red", "blue", "violet", "orange")  # klein_vae_roundtrip.BGS's order
+SAID_BG = re.compile(r"\b(black|white) background\b", re.I)
+
+
+def composite(im, cap):
+    """-> (native rgb, caption, key named?). klein_vae_roundtrip.composite keyed every clear pixel to an unnamed
+    saturated colour, so 5.8% of rows taught a figure on magenta nobody asked for, and the 13% of opaque pictures
+    with a few unpainted pixels (1-60 px, none on the border) carried key-coloured specks inside the drawing
+    (docs/generation/student-data-review.md). Clear pixels connected to the border, if they are >= 1% of the
+    picture, are a backdrop: the key, said in the caption, unless the caption already names the black or white the
+    captioner saw. Every other clear pixel is a pinhole and takes its nearest painted pixel, so it adds no colour."""
+    from scipy import ndimage
+
+    from probes.klein_vae_roundtrip import BGS
+    a = np.asarray(im.convert("RGBA")).astype(np.float32)
+    al = a[..., 3:] / 255
+    clear = al[..., 0] < 1
+    if not clear.any():
+        return a[..., :3].astype(np.uint8), cap, False
+    if clear.all():
+        return np.zeros(a.shape[:2] + (3,), np.uint8), cap, False
+    lab, _ = ndimage.label(clear)
+    back = np.isin(lab, np.setdiff1d(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]], 0))
+    if back.mean() < 0.01:
+        back[:] = False
+    idx = ndimage.distance_transform_edt(clear, return_distances=False, return_indices=True)
+    under = a[idx[0], idx[1], :3]
+    keyed = False
+    if back.any():
+        said = SAID_BG.search(cap)
+        if said:
+            bg = np.full(3, 0 if said[1].lower() == "black" else 255, np.float32)
+        else:
+            pal = np.unique(a[~clear][:, :3].astype(np.int16), axis=0)
+            k = int(np.abs(BGS[:, None, :] - pal[None]).max(-1).min(-1).argmax())
+            bg, keyed = BGS[k].astype(np.float32), True
+            cap = f"{cap.rstrip()} Transparent background, shown as flat {KEYS[k]}."
+        under[back] = bg
+    return np.rint(a[..., :3] * al + under * (1 - al)).astype(np.uint8), cap, keyed
+
+
 def _decode(job):
     """-> (id, native rgb, caption, style, crop). A picture past MAX_SIDE is one MAX_SIDE crop at a uniform offset
     seeded by its id, and crop is (H, W, top, left) of the whole, which the caption states; None otherwise."""
@@ -174,12 +216,15 @@ def _decode(job):
             rng = np.random.default_rng(job[0])
             top, left = int(rng.integers(0, max(1, h - MAX_SIDE + 1))), int(rng.integers(0, max(1, w - MAX_SIDE + 1)))
             im, crop = im.crop((left, top, min(w, left + MAX_SIDE), min(h, top + MAX_SIDE))), (h, w, top, left)
-        a, _ = iris_caption.composite(im)
+        a, cap, keyed = composite(im, job[2])
     except Exception:  # noqa: BLE001  (an unreadable file is a dropped row; the count says how many)
         return None
     if min(h, w) < 16:  # native_w/h can predate a re-clean
         return None
-    return job[0], a, job[2], iris_caption.style(a), crop
+    st = iris_caption.style(a)
+    if keyed:  # the key stands for "clear", which the palette line does not count
+        st = (st[0], st[1] - 1, *st[2:])
+    return job[0], a, cap, st, crop
 
 
 def corpus(big=False):
@@ -235,13 +280,70 @@ def corpus(big=False):
     return out
 
 
+def _redecode(job):
+    from PIL import Image
+    with Image.open(job[1]) as im:
+        if not (im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info):
+            return None
+    return _decode(job)
+
+
+def repair(root=CORPUS):
+    """Re-composite a built part's rows whose file has alpha through `composite`, in place: the shape is the old
+    decode's, so the bytes go back where they were and rows() keeps its order. Caption and style in the part's pkl
+    follow, from rows.pkl's caption so a re-run cannot append twice. The text cache is keyed by order and not by
+    words, so it is stale until rebuilt. A part is done when its .alpha file exists."""
+    import torch
+
+    from pad import util
+    with open(f"{root}/rows.pkl", "rb") as fh:
+        jobs = {r[0]: r for r in pickle.load(fh)}
+    t0 = time.time()
+    for k in itertools.count():
+        name = f"{root}/part{k:03d}"
+        if not os.path.exists(f"{name}.pkl"):
+            break
+        if os.path.exists(f"{name}.alpha"):
+            continue
+        with open(f"{name}.pkl", "rb") as fh:
+            meta = pickle.load(fh)
+        flat, n, keyed = np.memmap(f"{name}.bin", np.uint8, "r+"), 0, 0
+        with ProcessPoolExecutor(util.cores(), initializer=torch.set_num_threads, initargs=(1,)) as ex:
+            for i, r in enumerate(ex.map(_redecode, [jobs[m[0]] for m in meta], chunksize=64)):
+                m = meta[i]
+                if r is None or r[1].shape[:2] != (m[2], m[3]):
+                    continue
+                flat[m[1]:m[1] + r[1].size] = r[1].ravel()
+                meta[i] = (*m[:4], r[2], r[3], *m[6:])
+                n, keyed = n + 1, keyed + (r[2] != m[4])
+        flat.flush()
+        with open(f"{name}.pkl.tmp", "wb") as fh:
+            pickle.dump(meta, fh)
+        os.replace(f"{name}.pkl.tmp", f"{name}.pkl")
+        open(f"{name}.alpha", "w").close()
+        print(f"repair {name}: {n} of {len(meta)} rows had alpha, {keyed} keyed captions, {time.time() - t0:.0f}s",
+              flush=True)
+
+
+def _hashes(caps):
+    return np.array([int.from_bytes(hashlib.blake2b(c.encode(), digest_size=8).digest(), "little", signed=True)
+                     for c in caps], np.int64)
+
+
 def text_cache(caps, path):
     """-> (fp16 (n_tok, TXT_DIM) memmap, offsets (n + 1,)). The two layers DiT-Air found best (the middle and
     ~3/4 depth), each layer-normed and averaged rather than concatenated: half the cache (~5 GB a 26k set).
     A cache over fewer captions is taken as their prefix and extended: rows() puts the big crops after the <= 512
-    rows for this, so adding them cost 247k captions and not 1.36M. Nothing checks the prefix's words."""
+    rows for this, so adding them cost 247k captions and not 1.36M. Each row's words are hashed beside it, and a
+    row whose words changed is re-encoded and merged in: the order-only key served every caption `repair` rewrote
+    the old row's tokens without a word of complaint. A cache that predates the hashes takes the words it is
+    first given as its own."""
+    h = _hashes(caps)
     old = np.load(f"{path}.off.npy") if os.path.exists(f"{path}.off.npy") else np.zeros(1, np.int64)
-    if len(old) - 1 < len(caps):
+    n_old = min(len(old) - 1, len(caps))
+    oldh = np.load(f"{path}.hash.npy") if os.path.exists(f"{path}.hash.npy") else h[:n_old]
+    stale = np.flatnonzero(oldh[:n_old] != h[:n_old])
+    if len(old) - 1 < len(caps) or len(stale):
         import torch
         import torch.nn.functional as F
         from transformers import AutoModel, AutoTokenizer
@@ -250,22 +352,53 @@ def text_cache(caps, path):
         dev = util.device()
         tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
         m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
-        off, t0, done = list(old), time.time(), len(old) - 1
-        with open(f"{path}.bin", "ab" if done else "wb") as fh, torch.no_grad():
-            fh.truncate(int(old[-1]) * TXT_DIM * 2)  # an extension that died midway left tokens no offset names
-            for i in range(done, len(caps), 32):
-                b = tok(caps[i:i + 32], padding=True, truncation=True, max_length=N_TXT, return_tensors="pt").to(dev)
+
+        @torch.no_grad()
+        def enc(cs, fh, off):
+            t0 = time.time()
+            for i in range(0, len(cs), 32):
+                b = tok(cs[i:i + 32], padding=True, truncation=True, max_length=N_TXT, return_tensors="pt").to(dev)
                 hs = m(**b, output_hidden_states=True).hidden_states
-                h = sum(F.layer_norm(hs[k].float(), (TXT_DIM,)) for k in TEXT_LAYERS) / len(TEXT_LAYERS)
-                for e, mk in zip(h, b["attention_mask"].bool()):
-                    fh.write(e[mk].half().cpu().numpy().tobytes())
+                e = sum(F.layer_norm(hs[k].float(), (TXT_DIM,)) for k in TEXT_LAYERS) / len(TEXT_LAYERS)
+                for x, mk in zip(e, b["attention_mask"].bool()):
+                    fh.write(x[mk].half().cpu().numpy().tobytes())
                     off.append(off[-1] + int(mk.sum()))
-                if (i - done) % 3200 == 0:
-                    print(f"text {i}/{len(caps)} {time.time() - t0:.0f}s", flush=True)
+                if i % 3200 == 0:
+                    print(f"text {i}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
+
+        if len(stale):
+            print(f"text: {len(stale)} of {n_old} cached rows changed words", flush=True)
+            soff = [0]
+            with open(f"{path}.stale.bin", "wb") as fh:
+                enc([caps[i] for i in stale], fh, soff)
+            src = np.memmap(f"{path}.bin", np.float16, "r", shape=(int(old[-1]), TXT_DIM))
+            new = np.memmap(f"{path}.stale.bin", np.float16, "r", shape=(soff[-1], TXT_DIM))
+            off, prev = [0], 0
+            with open(f"{path}.tmp.bin", "wb") as fh:
+                for j, i in enumerate([*stale, n_old]):  # runs of unchanged rows copied whole, then the new row
+                    for k in range(old[prev], old[i], 1 << 18):  # 512 MB a write: a run can be most of 154 GB
+                        fh.write(src[k:min(old[i], k + (1 << 18))].tobytes())
+                    off += list(off[-1] + old[prev + 1:i + 1] - old[prev])
+                    if i < n_old:
+                        fh.write(new[soff[j]:soff[j + 1]].tobytes())
+                        off.append(off[-1] + soff[j + 1] - soff[j])
+                    prev = i + 1
+            del src, new
+            os.replace(f"{path}.tmp.bin", f"{path}.bin")
+            os.remove(f"{path}.stale.bin")
+            old = np.array(off, np.int64)
+            np.save(f"{path}.off.npy", old)
+            np.save(f"{path}.hash.npy", h[:n_old])
+        off = list(old)
+        with open(f"{path}.bin", "ab" if len(old) > 1 else "wb") as fh:
+            fh.truncate(int(old[-1]) * TXT_DIM * 2)  # an extension that died midway left tokens no offset names
+            enc(caps[len(old) - 1:], fh, off)
         np.save(f"{path}.off.npy", np.array(off))
         del m
     off = np.load(f"{path}.off.npy")
     assert len(off) == len(caps) + 1, f"{path} was built over {len(off) - 1} captions, not {len(caps)}"
+    if not os.path.exists(f"{path}.hash.npy") or len(stale) or len(old) - 1 < len(caps):
+        np.save(f"{path}.hash.npy", h)
     return np.memmap(f"{path}.bin", np.float16, "r", shape=(int(off[-1]), TXT_DIM)), off
 
 

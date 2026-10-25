@@ -103,3 +103,45 @@ def test_look_puts_each_generation_over_its_real_at_one_integer_scale(monkeypatc
     assert g.shape == (2 * 512, 2 * 512, 3)  # 128 px enlarged 4x sets the cell; 496 px stays 1x
     assert (g[:512, :256] == 0).all() and (g[512:, :256] == 200).all()  # generated, its real below
     assert (g[496:512, 512:] == 32).all()  # padding, never a resample
+
+
+def test_backdrop_is_a_named_key_and_a_pinhole_takes_its_neighbour(tmp_path):
+    from PIL import Image
+    a = np.zeros((20, 20, 4), np.uint8)
+    a[5:15, 5:15] = (255, 0, 0, 255)
+    a[10, 10] = (0, 255, 0, 0)  # an unpainted pixel inside the figure, junk under its alpha
+    rgb, cap, keyed = s.composite(Image.fromarray(a), "a red block")
+    assert keyed and cap == "a red block Transparent background, shown as flat magenta."
+    assert (rgb[0, 0] == (255, 0, 255)).all() and (rgb[10, 10] == (255, 0, 0)).all()
+    rgb, cap, keyed = s.composite(Image.fromarray(a), "a red block on a black background")
+    assert not keyed and cap.endswith("black background") and (rgb[0, 0] == 0).all()
+    full = a.copy()
+    full[..., 3] = 255
+    full[10, 10, 3] = 0
+    rgb, cap, keyed = s.composite(Image.fromarray(full), "a scene")  # a pinhole in an opaque picture names nothing
+    assert not keyed and cap == "a scene" and (rgb[10, 10] == (255, 0, 0)).all()
+    Image.fromarray(a).save(tmp_path / "cut.png")
+    assert s._decode((7, str(tmp_path / "cut.png"), "a red block"))[3][1] == 1  # the key is not a palette colour
+
+
+def test_text_cache_reencodes_a_row_whose_words_changed(monkeypatch, tmp_path):
+    import transformers
+
+    class Tok:
+        def __call__(self, cs, **kw):
+            n = max(len(c.split()) for c in cs)
+            ids = torch.tensor([[0] * (n - len(c.split())) + [sum(map(ord, w)) for w in c.split()] for c in cs])
+            return transformers.BatchEncoding({"input_ids": ids, "attention_mask": ids > 0})
+
+    class Enc(torch.nn.Module):
+        def forward(self, input_ids, attention_mask, output_hidden_states):
+            h = torch.sin(input_ids[..., None].float() * torch.arange(1, s.TXT_DIM + 1))
+            return transformers.modeling_outputs.BaseModelOutput(hidden_states=[h] * 30)
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: Tok())
+    monkeypatch.setattr(transformers.AutoModel, "from_pretrained", lambda *a, **k: Enc())
+    s.text_cache(["a b", "c d e", "f"], str(tmp_path / "t"))
+    caps = ["a b", "c x", "f", "g h"]
+    got, off = s.text_cache(caps, str(tmp_path / "t"))
+    want, woff = s.text_cache(caps, str(tmp_path / "fresh"))
+    assert (off == woff).all() and (np.asarray(got) == np.asarray(want)).all() and list(off) == [0, 2, 4, 5, 7]
