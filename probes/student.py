@@ -749,6 +749,10 @@ def main():
     # the decoder's elementwise half compile alone with symbolic sizes; the glue between them stays eager
     fwd = net if COMPILE == "0" else torch.compile(net) if COMPILE == "1" else net
     if COMPILE == "blocks":
+        # Inductor 2.14's mix-order reduction raised CantSplit on a symbolic (s16 + s84) range at the first new
+        # bucket of a resumed run (2026-10-25, the WSD-S cycle 2 trunk), which bucket comes first is the draw
+        import torch._inductor.config as ic
+        ic.triton.mix_order_reduction = False
         for b in net.blocks:
             b.compile(dynamic=True)
         for b in net.dec:
