@@ -92,3 +92,14 @@ def test_big_picture_is_one_stated_crop(tmp_path):
     assert s.size_text(crop_px, crop) == f" A {s.MAX_SIDE}x40 crop at x {left}, y 0 of a picture drawn at 700x40 pixels."
     Image.fromarray(a[:, :s.MAX_SIDE]).save(tmp_path / "small.png")
     assert s._decode((7, str(tmp_path / "small.png"), ""))[4] is None
+
+
+def test_look_puts_each_generation_over_its_real_at_one_integer_scale(monkeypatch, tmp_path):
+    from PIL import Image
+    reals = [np.full((128, 64, 3), 200, np.uint8), np.full((496, 496, 3), 100, np.uint8)]
+    monkeypatch.setattr(s, "generate", lambda net, jobs, dev: [np.zeros(j[1] + (3,), np.uint8) for j in jobs])
+    s.look(None, [(a, (None, None)) for a in reals], "cpu", str(tmp_path / "evals/000300.png"))
+    g = np.asarray(Image.open(tmp_path / "evals/000300.png"))
+    assert g.shape == (2 * 496, 2 * 496, 3)  # cells sized by the biggest tile, which 256 px does not enlarge
+    assert (g[:256, :128] == 0).all() and (g[496:496 + 256, :128] == 200).all()  # 128 px enlarged 2x, real below
+    assert (g[256:496, :128] == 32).all()  # padding, never a resample

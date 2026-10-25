@@ -61,6 +61,7 @@ COOL_S = float(os.environ.get("COOL_S", "0"))
 DATA = os.environ.get("DATA", "sprites")  # sprites: sprite_gate's rows (<= 128); all: + the 128-512 scenes;
 # corpus: the whole gated corpus at 16-512 px (`corpus`), sprite_gate's eval rows still first
 MAX_SIDE = int(os.environ.get("MAX_SIDE", "128" if DATA == "sprites" else "512"))
+LOOK_N = int(os.environ.get("LOOK_N", "8"))  # held-out scenes each eval draws into OUT/evals/<train_s>.png
 TRAIN_S, EVAL_S, CKPT_S = float(os.environ.get("TRAIN_S", "1500")), float(os.environ.get("EVAL_S", "300")), 1800
 COMPILE = os.environ.get("COMPILE", "blocks")  # blocks: per block, symbolic shapes; 1: the whole net, dynamo's default
 BENCH_SIDE = int(os.environ.get("BENCH_SIDE", "0"))  # kill-gate 1: synthetic batches at one side, price only
@@ -795,6 +796,9 @@ def main():
                     if ev["rho"] < REPA_RHO:
                         state["repa_off"] = state["step"]
                         print(f"REPA off at step {state['step']}: rho {ev['rho']}", flush=True)
+                if scenes is not None:  # a look at the same 8 held-out prompts and noise every eval, reals below
+                    with averaged():
+                        look(net, scenes[:LOOK_N], dev, f"{OUT}/evals/{state['train_s']:06.0f}.png")
                 state["evals"].append((state["step"], round(state["train_s"]), ev))
                 print(f"eval step {state['step']} {state['train_s']:.0f}s {ev}", flush=True)
                 if kd and "w" in ev:
@@ -858,6 +862,19 @@ def generate(net, jobs, dev, steps=50, cfg=3.0):
                 z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
         ims.append(((z[0, :, :h, :w].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy())
     return ims
+
+
+def look(net, scenes, dev, path):
+    """Generated over real, one column per held-out scene, each tile NEAREST-enlarged by an integer towards 256 px."""
+    from PIL import Image
+    gen = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
+    pairs = [[t.repeat(k, 0).repeat(k, 1) for t in (g, a[..., :3])]
+             for g, (a, _) in zip(gen, scenes) for k in [max(1, 256 // max(a.shape[:2]))]]
+    s = max(max(t.shape[:2]) for p in pairs for t in p)
+    cols = [np.concatenate([np.pad(t, ((0, s - t.shape[0]), (0, s - t.shape[1]), (0, 0)), constant_values=32)
+                            for t in p], 0) for p in pairs]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    Image.fromarray(np.concatenate(cols, 1)).save(path)
 
 
 def sample(net, rs, gpu, make, dev):
