@@ -83,7 +83,10 @@ REPA_AT = int(os.environ.get("REPA_AT", str(DEPTH // 3)))
 # HASTE (2505.16792): REPA's gradient turns from aligned to orthogonal to opposed to the denoising one as the model
 # matures, and switching it off there beats keeping it; PixelREPA (2603.14366) saw plain REPA degrade pixel-space JiT
 # late in training. So each eval reads cos(grad L_diff, grad L_REPA) on the blocks REPA reaches, and REPA stops for
-# good the first eval it falls below REPA_RHO.
+# good the first eval it falls below REPA_RHO. On the corpus run that fired at rho -0.008 (step 115,442, 28,802 s)
+# and was wrong for us: 7,200 s on, pixel_ens was 0.734 against 0.726, R@1 0.406 against 0.461 and L_S flat for
+# 4 h, after REPA's 5.5 h had taken pixel_ens from 0.829 to 0.726. REPA_RHO=-inf never stops it, and a resume under
+# it turns a stopped REPA back on.
 REPA_RHO = float(os.environ.get("REPA_RHO", "0"))
 WD = float(os.environ.get("WD", "0.1"))  # Muon's matrices only: Moonlight (2502.16982) with match_rms, as here
 # EDM2's (2312.02696) two power-function averages, sigma_rel 0.05 and 0.10; evals, best.pt's choice and the samples
@@ -588,6 +591,8 @@ def main():
             for gr in o.param_groups:
                 gr["weight_decay"] = WD if isinstance(o, torch.optim.Muon) else 0
         state = ck["state"]
+        if REPA_RHO == float("-inf"):
+            state.pop("repa_off", None)
         if "ema" in ck:  # a checkpoint from before the averages starts them at its weights (below)
             emas = [[e.to(dev) for e in es] for es in ck["ema"]]
         else:  # the averages above were cloned before the load, i.e. from the random init (eval loss 8.9 at the
