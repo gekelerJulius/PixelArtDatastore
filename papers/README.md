@@ -172,3 +172,6 @@ Read while planning the domain embedder, before this index existed.
 | [2606.02572](https://arxiv.org/abs/2606.02572) | VISReg: Variance-Invariance-Sketching Regularization for JEPA training | 78-a-domain-embedder-visreg-plus.md, visreg.py |
 | [2606.19398](https://arxiv.org/abs/2606.19398) | S-JEPA : Soft Clustering Anchors for Self-Supervised Speech Representation Learning | 78-a-domain-embedder-visreg-plus.md |
 | [2607.04044](https://arxiv.org/abs/2607.04044) | SiamJEPA: On the Role of Siamese Student Encoders in JEPA | 78-a-domain-embedder-visreg-plus.md |
+| [2305.16264](https://arxiv.org/abs/2305.16264) | Scaling Data-Constrained Language Models | student-data-review.md |
+| [2309.15807](https://arxiv.org/abs/2309.15807) | Emu: Enhancing Image Generation Models Using Photogenic Needles in a Haystack | student-data-review.md |
+| [2404.06395](https://arxiv.org/abs/2404.06395) | MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies | student-data-review.md |
