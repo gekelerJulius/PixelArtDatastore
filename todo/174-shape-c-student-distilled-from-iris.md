@@ -9,9 +9,11 @@
   the pref mix: pixel_ens 0.683 on `scene128` and 0.640 on `pref128`, SigLIP still 0.998-1.000
   ([student-recipe-review](../docs/generation/student-recipe-review.md), the 15 h regression section).
 * **Improvement** - a small model that beats Iris tmu1 on `BENCH=scratchpad/scene128
-  probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The recipe is fixed: a constant-LR trunk,
-  and every 6 h of train time a pref-mix cooldown branch as the release (`scratchpad/chain_cycle.sh`,
-  `scratchpad/release.env`). Each release is benched paired against the last (`rel<h>_r` against `cool_r`), and
+  probes/bench.py`: pixel and SigLIP AUC lower, recall not lower. The recipe is WSD-S: 3 h at the peak LR, then
+  a 1,800 s sqrt pref-mix cooldown as the release, and the next cycle resumes from the release
+  (`scratchpad/chain_wsds.sh`, `scratchpad/release.env`, `REWARM_S`). Each release is benched paired against the
+  last and against `cool_r`. If the gate shows the trunk stalled at 2e-4, the peak steps down per cycle. A falling
+  trend is the cue to go back to a constant trunk with branches, and
   a stalled trend is the cue for the next lever: DMD2 + GAN, or Iris KD at high t.
 * **Code ready** - yes for the trunk and releases. DMD2 is not written.
-* **Time** - 7.5 h of card per release cycle, five cycles queued to 45 h of train time (2026-10-25).
+* **Time** - about 4 h of card per release cycle, ten cycles queued after the 1 h gate (2026-10-25).

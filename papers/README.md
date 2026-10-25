@@ -175,3 +175,7 @@ Read while planning the domain embedder, before this index existed.
 | [2305.16264](https://arxiv.org/abs/2305.16264) | Scaling Data-Constrained Language Models | student-data-review.md |
 | [2309.15807](https://arxiv.org/abs/2309.15807) | Emu: Enhancing Image Generation Models Using Photogenic Needles in a Haystack | student-data-review.md |
 | [2404.06395](https://arxiv.org/abs/2404.06395) | MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies | student-data-review.md |
+| [1608.03983](https://arxiv.org/abs/1608.03983) | SGDR: Stochastic Gradient Descent with Warm Restarts | student-recipe-review.md |
+| [1810.13243](https://arxiv.org/abs/1810.13243) | A Closer Look at Deep Learning Heuristics: Learning rate restarts, Warmup and Distillation | student-recipe-review.md |
+| [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
+| [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
