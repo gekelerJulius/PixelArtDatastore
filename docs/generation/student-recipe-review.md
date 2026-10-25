@@ -191,5 +191,7 @@ reals at 0.999.
 At 15 h, pixel_ens is *worse* than at 8 h: +0.073 [+0.048, +0.098] paired, while R@1 recovered to 0.453. All of
 the critic's eight surest fakes are flat fills in a pure saturated colour: a figure on magenta, and whole skies
 and walls in key yellow, red and violet. That is the unnamed key the corpus taught on 6% of rows, plus the key
-specks on another 13% (student-data-review.md). The model has learned to reach for the key colours as fills, and
-it took them further as it trained. The composite fix and `repair` land on the trunk after the pref A/B.
+specks on another 13% (student-data-review.md). Measured, it is a part and not the whole: pixels within 40 of a key
+colour are 4.2% of scene128's reals, 6.6% of the 8 h draws, 6.4% at 10 h and 7.2% at 15 h. Images more than 20% key are
+7.0%, then 10.9%, 10.9% and 12.5%. The fix (`student.composite`, `repair`) lands on the trunk after the pref A/B.
+The rest of the +0.073 is still unexplained.
