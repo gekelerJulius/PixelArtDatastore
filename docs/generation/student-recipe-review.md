@@ -664,5 +664,5 @@ pixel_ens +0.033 [-0.010, +0.075], SigLIP tied, precision 0.586 against 0.750. P
 The clamp fix alone (w2_r2, the same weights) is -0.003 [-0.005, -0.000] KID, so the bench did not move under the
 sampler change, and the "worse" row applies: drop REG and keep w3 plain. The chain was stopped at 12:00 for the owner
 before w3 began and during w2_dep's palette finish. Resume with
-`./gpu-job.sh chain-w3 env I0=3 S=81000 prev=w2_r sh scratchpad/chain_wsds.sh`, which redoes w2_dep, because it has no
+`./gpu-job.sh chain-w3 env PYTHONPATH=. I0=3 S=81000 prev=w2_r sh scratchpad/chain_wsds.sh`, which redoes w2_dep, because it has no
 score.json, and then trains w3 from the w2 release in `student/wsds`.
