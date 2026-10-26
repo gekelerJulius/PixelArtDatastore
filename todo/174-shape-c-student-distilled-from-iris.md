@@ -30,3 +30,9 @@ on the flat part of the curve. Best-of-N is limited to N of a few (docs/generati
 **w3 landed and the chain stalled (2026-10-26).** w3_r vs w2_r2 KID +0.013 [-0.000, +0.031], with the pixel critic
 -0.033 [-0.074, +0.010]. Cycling stops, and w3 (`student/w3/last.pt`) is the base for the next levers. The draw
 sweep (CFG 4.5/6, 100 steps, palette finish, with seconds per image) is running as `sweep-w3`.
+
+**Draw sweep and the Iris gate (2026-10-26, time-budget.md).** The draw takes 1.18 s per image. CFG 4.5/6, 100
+steps and the two-stage draw are all flat on KID and worse on the pixel critic. The deploy path is 50 steps, CFG 3,
+plus the palette finish. The gate passed: Iris DDO's draws, renoised to t 0.6 and finished by w3, score KID 0.049
+against w3's 0.172 and Iris's 0.033, and R@1 0.91 against 0.48. Running now: `gate-kd`, a guided DDO-Iris KD
+cache (3,072 images, t >= 0.6), then 1 h high-t experts off w3, with KD and without it as the control.
