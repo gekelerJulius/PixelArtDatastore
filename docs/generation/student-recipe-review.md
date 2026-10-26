@@ -625,3 +625,20 @@ exceeds 1 is a lower learning rate than the one configured.
 **CFG 4.5 against 3 on w2 (50 steps, raw):** KID ties at -0.005 [-0.015, +0.006]. R@1 rises 0.51 -> 0.57 and
 recall rises 0.172 -> 0.188, but pixel_ens worsens by +0.073 [+0.046, +0.100]. Higher guidance follows the prompt
 better and draws worse pixels before the finish. One column alone would have called it either way.
+
+**Through the palette finish (the deploy path), against w2_pal at CFG 3:**
+
+| arm | pixel_ens | KID | named | R@1 |
+|---|---|---|---|---|
+| CFG 4.5 | +0.022 [-0.045, +0.091] | -0.010 [-0.021, +0.001] | +0.028 [-0.006, +0.067] | +0.070 [-0.008, +0.148] |
+| CFG 6 | +0.061 [-0.015, +0.142] | **-0.022 [-0.035, -0.010]** | **+0.047 [+0.007, +0.092]** | +0.086 [+0.000, +0.172] |
+
+The finish absorbs most of the raw pixel cost. CFG 6 buys a real KID gain and is borderline on prompt following,
+but its named statistics get measurably worse. CFG 4.5 leans the same way on meaning and prompts with no
+significant cost on any column, so 4.5 is the deploy guidance. The chain keeps benching at CFG 3, so the release
+trend stays comparable.
+
+**REG's first steps:** its token loss starts at 140 (a fresh head) and settles at 2-11 by step 500. At REG_W 0.03
+it contributes 0.07-0.3 against a flow loss of about 0.2, with the pre-clip gradient norm at 1-4. Both terms are
+v-losses at the paper's λ, so this is the arm as specified. The plain w3 cycle's gradient norm is the reference
+for whether the clip is now biting harder.
