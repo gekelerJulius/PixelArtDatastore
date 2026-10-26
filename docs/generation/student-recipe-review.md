@@ -477,3 +477,14 @@ Its gradient then points at whatever moves DINOv3's features, not at a better pi
 hidden states. Intermediate ViT layers carry a few channels of huge magnitude, which a small head can separate on
 trivially, and that is also where a 960x gradient comes from. Projected GAN and StyleGAN-T normalise both sides: the
 features in, and the heads with spectral norm. adv3 adds both and changes nothing else.
+
+**adv3 and the control: it is the signal, not the plumbing.** adv3 added LayerNorm and spectral norm to the heads.
+That cut the logged ratio from about 960 to between 7 and 108. But the discriminator still sat at hinge loss 0 for
+most of the run, and the bench did not move: 0.924 [0.886, 0.955], +0.154 [+0.111, +0.199] against w2_16. adv0 is the
+same run with `ADV_W=0`: every line of the ADV code runs and the critic trains, but no adversarial gradient reaches
+the student. It came out at 0.803 [0.747, 0.857], +0.033 [+0.008, +0.058] against w2_16, so 30 min at 3e-5 off the
+trunk's last weights costs a little on its own. The adversarial gradient costs about 0.12 more than that. A frozen
+feature critic that separates every sample from the first hundred steps cannot pull this student toward the reals.
+Its gradient is a feature-space exploit. ADT starts from a model whose samples are already close to the data, and
+ours separate at SigLIP 0.996. The teacher has to judge the student's own samples by score, not by a classifier, which
+is DMD2. ADV stays in the code, off by default.
