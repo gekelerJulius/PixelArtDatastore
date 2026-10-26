@@ -18,7 +18,8 @@ from probes.potts_offline import run
 CHROMA = float(os.environ.get("CHROMA", "0.8"))  # deploy's factor, fitted to Iris's CFG 3 oversaturation (TODO 168)
 # deploy's Potts weight was fitted to Iris. On w2_r it leaves 7.9% of pixels matching none of their four neighbours
 # against 4.7% in scene128's reals (quartiles 0.026/0.037/0.071 vs 0.007/0.017/0.032); 0.024 matches the real mean
-POTTS = float(os.environ.get("POTTS", "0.006"))
+# and ties the pixel critic, -0.013 [-0.051, +0.025] against 0.006 (student-recipe-review.md), so it is the default
+POTTS = float(os.environ.get("POTTS", "0.024"))
 
 
 def main(src, out, prompts="scratchpad/scene128/prompts.json"):
