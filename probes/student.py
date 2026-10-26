@@ -115,6 +115,16 @@ CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
 PREF, PREF_CUT, PREF_P = os.environ.get("PREF_SCORES"), float(os.environ.get("PREF_CUT", "3.5")), float(os.environ.get("PREF_P", "0.5"))
 PREF_HOLD = os.environ.get("PREF_HOLD")
 BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px as 512 crops (corpus(big=True))
+# ADV=1 is adversarial post-training after ADT (2504.11423), for the stall three WSD-S releases tied on
+# (student-recipe-review.md, 2026-10-26): SigLIP still separates 0.996 of the samples, and their objects do not hold
+# together. Per step, a sub-batch of ADV_TOKENS sequence tokens is sampled along the deploy path (ADV_STEPS Euler
+# steps at CFG ADV_CFG), from a start uniform on it noised off the batch's own reals (ADT's image-to-image start,
+# which keeps early fakes in reach). The critic is DINOv3 frozen (REPA's encoder, so REPA must be on) with a small
+# head on each of ADV_LAYERS' patch tokens, hinge loss. The flow loss stays, against discriminator hacking (ADT).
+# DINOv3 is not either bench critic (SigLIP2's probe, the pixel CNN), so the bench does not grade its own signal.
+ADV, ADV_W = os.environ.get("ADV") == "1", float(os.environ.get("ADV_W", "0.1"))
+ADV_STEPS, ADV_CFG = int(os.environ.get("ADV_STEPS", "16")), float(os.environ.get("ADV_CFG", "3"))
+ADV_TOKENS, ADV_LAYERS = int(os.environ.get("ADV_TOKENS", "2048")), (3, 6, 9, 12)
 
 
 def size_text(a, crop):
@@ -587,6 +597,21 @@ def repa_cos(feat, idx, h, m):
     return (cos * keep).sum() / keep.sum().clamp(min=1)
 
 
+def unroll(f, z, ts, k):
+    """Euler from z along ts with f(z, t) -> the guided x-prediction, without grad, then step k's x again with grad,
+    entering the output at its Euler coefficient. Every carry is detached (ADT's eq. 11), so the gradient reaching
+    step k is the output's own, neither exploding nor vanishing with the path's length, and the graph is one forward."""
+    import torch
+    with torch.no_grad():
+        for i, (t0, t1) in enumerate(itertools.pairwise(ts)):
+            if i == k:
+                zk = z
+            z = z + (t1 - t0) * (z - f(z, t0)) / t0.clamp(min=0.05)
+    t0 = ts[k].clamp(min=0.05)
+    x = f(zk, ts[k])
+    return z + (ts[k] - ts[k + 1]) / t0 * (x - x.detach())
+
+
 def smi():
     q = "--query-gpu=utilization.gpu,power.draw,memory.used"
     return subprocess.run(["nvidia-smi", q, "--format=csv,noheader,nounits"], check=False, capture_output=True, text=True).stdout.strip()
@@ -759,6 +784,44 @@ def main():
             b.mix = torch.compile(b.mix, dynamic=True)
     opts = optimizer(net)
     params = list(net.parameters())
+    if ADV:
+        assert enc is not None and TEXT == "tokens", "ADV's critic is REPA's encoder, its path the tokens text"
+        d = enc.config.hidden_size
+        heads = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.LeakyReLU(0.2),
+                                                        torch.nn.Linear(256, 1)) for _ in ADV_LAYERS).to(dev)
+        d_opt = torch.optim.AdamW(heads.parameters(), lr=1e-4, betas=(0.0, 0.99), weight_decay=0)
+
+    def critic(x, m):
+        """-> one logit per picture: each head's mean over the patch tokens inside it, summed. In at an integer
+        NEAREST factor to >= 256 px (a 16 px sprite would be one token), padded to the encoder's patch 16, and
+        rolled by a random whole-pixel shift and mirrored - the augmentations that keep pixel art pixel art."""
+        k = max(1, 256 // max(x.shape[-2:]))
+        u = F.interpolate(torch.cat([x * m, m], 1), scale_factor=k, mode="nearest")
+        u = F.pad(u, (0, -u.shape[-1] % 16, 0, -u.shape[-2] % 16))
+        sh = [int(v) for v in torch.randint(-(u.shape[-1] // 8), u.shape[-1] // 8 + 1, (2,))]
+        u = u.roll(sh, (-2, -1))
+        if torch.rand(()) < 0.5:
+            u = u.flip(-1)
+        u, um = u[:, :3], u[:, 3:]
+        keep = (F.avg_pool2d(um, 16).flatten(1) > 0.5).float()
+        with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
+            hs = enc(pixel_values=((u + 1) / 2 - e_mean) / e_std, output_hidden_states=True).hidden_states
+            out = sum(((h(hs[li][:, skip:]).squeeze(-1).float() * keep).sum(1) / keep.sum(1).clamp(min=1))
+                      for h, li in zip(heads, ADV_LAYERS))
+        return out
+
+    def adv_fake(x0, m, y, ym, step):
+        """The sub-batch's samples along the deploy path from a start drawn uniformly on it (ADT's image-to-image)."""
+        rng = np.random.default_rng(2 * 10 ** 7 + step)
+        s = int(rng.integers(0, ADV_STEPS))
+        ts = schedule(ADV_STEPS, x0.shape[-2], x0.shape[-1], dev)
+        z = (1 - ts[s]) * x0 + ts[s] * torch.randn_like(x0)
+        m2, y2, ym2 = torch.cat([m, m]), torch.cat([y, y]), torch.cat([ym, torch.zeros_like(ym)])
+
+        def f(z, t):
+            xc, xu = predict(torch.cat([z, z]), m2, t.expand(len(m2)), y2, ym2).chunk(2)
+            return xu + ADV_CFG * (xc - xu)
+        return unroll(f, z, ts[s:], int(rng.integers(0, ADV_STEPS - s))) * m
     emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
     state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "smi": []}
     if os.path.exists(f"{OUT}/last.pt"):
@@ -770,6 +833,9 @@ def main():
             for gr in o.param_groups:
                 gr["weight_decay"] = WD if isinstance(o, torch.optim.Muon) else 0
         state = ck["state"]
+        if ADV and "heads" in ck:  # a run's first resume is off a release, which has no critic yet
+            heads.load_state_dict(ck["heads"])
+            d_opt.load_state_dict(ck["d_opt"])
         if REPA_RHO == float("-inf"):
             state.pop("repa_off", None)
         if "ema" in ck:  # a checkpoint from before the averages starts them at its weights (below)
@@ -886,8 +952,8 @@ def main():
         return float(dot / (sum(a.square().sum() for a in gd).sqrt() * sum(b.square().sum() for b in gr).sqrt()))
 
     def save(name):
-        torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "ema": emas, "state": state},
-                   f"{OUT}/{name}.pt.tmp")
+        torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "ema": emas, "state": state}
+                   | ({"heads": heads.state_dict(), "d_opt": d_opt.state_dict()} if ADV else {}), f"{OUT}/{name}.pt.tmp")
         os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
 
     last_eval, last_ck, t_step, n_img, step0 = state["train_s"], state["train_s"], [], [], state["step"]
@@ -909,7 +975,7 @@ def main():
             x0, m, eps = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m, eps))
             if tgt is not None:
                 tgt = torch.where(flip[:, None, None, None], tgt.flip(-1), tgt)
-            drop = torch.rand(B, device=dev) < DROP
+            drop, ymf = torch.rand(B, device=dev) < DROP, ym
             if TEXT == "pooled":
                 y = y * ~drop[:, None]
             else:
@@ -920,6 +986,12 @@ def main():
                 loss = loss.mean() + REPA_W * (1 - cos)
             else:
                 loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
+            if ADV:  # the captions undropped: the path is the deploy one, CFG and all
+                nb = min(B, max(1, ADV_TOKENS // (x0.shape[-2] * x0.shape[-1] // PATCH ** 2 + y.shape[1])))
+                xa, ma = x0[:nb], m[:nb]
+                fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
+                lg = -critic(fake, ma).mean()
+                loss = loss + ADV_W * lg
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
@@ -929,6 +1001,12 @@ def main():
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             for o in opts:
                 o.step()
+            if ADV:  # the generator's backward filled the heads' grads too, so they are cleared first
+                dr, df = critic(xa, ma), critic(fake.detach(), ma)
+                ld = F.relu(1 - dr).mean() + F.relu(1 + df).mean()
+                d_opt.zero_grad(set_to_none=True)
+                ld.backward()
+                d_opt.step()
             # no synchronize per step: it idled the card while Python built the next one (SYNC=1 is the old clock).
             # A step's time is from the last one's end, which sums to the wall clock between evals
             if dev == "cuda" and SYNC:
@@ -944,7 +1022,8 @@ def main():
             if state["step"] % 100 == 0 and t_step:
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
-                      + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "") +
+                      + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "")
+                      + (f"adv g {lg.item():.3f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
             if BENCH_SIDE or BENCH_N:
@@ -960,6 +1039,7 @@ def main():
                 # the step's graph inputs and every .grad (~0.4 GB) outlive it, and repa_angle's backward on a
                 # 512 px batch OOM'd on top of them at the first eval (2026-10-24); zero_grad remakes the grads
                 del loss, b, x0, m, y, ym, eps, t, tgt
+                fake = xa = ma = None
                 feats = cos = None
                 for p in params:
                     p.grad = None
@@ -1001,10 +1081,11 @@ def main():
         if not BENCH_SIDE:
             sample(net, rs[:16], gpu, make, dev)
         if scenes is not None:  # the 128 held-out scenes at their own sizes, for BENCH=scratchpad/scene128 probes/bench.py OUT
-            ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev)
+            ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev,
+                           steps=ADV_STEPS if ADV else 50, cfg=ADV_CFG if ADV else 3.0)  # ADV's samples are its path's
     if scenes is not None:
         np.savez(f"{OUT}/samples.npz", student=np.array(ims + [None], dtype=object)[:-1],
-                 cfg=json.dumps({"steps": 50, "cfg": 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
+                 cfg=json.dumps({"steps": ADV_STEPS if ADV else 50, "cfg": ADV_CFG if ADV else 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
     with open(f"{OUT}/{'bench' if BENCH_SIDE else 'student'}.json", "w") as fh:
         json.dump(rep, fh, indent=1)
     print(json.dumps({k: v for k, v in rep.items() if k != "evals"}), flush=True)

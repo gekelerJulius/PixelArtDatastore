@@ -18,6 +18,7 @@ import sys
 import numpy as np
 
 ROOT, CFG = "scratchpad/student_bench", float(os.environ.get("CFG", "3"))
+STEPS = int(os.environ.get("STEPS", "50"))  # an ADV run's path is ADV_STEPS long
 GUIDE = os.environ.get("GUIDE", "")  # CKPT[:W]: autoguidance's weak net, which CFG's weight then scales
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")  # pref128 reads the pref anneal on high-pref reals
 
@@ -58,8 +59,8 @@ def main():
         net, cfg = load(hi, dev)
         lnet, lcfg = load(lo, dev) if lo else (None, None)
         gnet, gcfg = load(GUIDE, dev) if GUIDE else (None, None)
-        ims = s.generate(net, jobs, dev, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet)
-        cfg = {**cfg, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": 50, "t_size": s.T_SIZE}
+        ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet)
+        cfg = {**cfg, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE}
         os.makedirs(f"{ROOT}/{name}", exist_ok=True)
         np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),
                  jobs=np.c_[np.arange(len(ims)), np.zeros(len(ims), int)])

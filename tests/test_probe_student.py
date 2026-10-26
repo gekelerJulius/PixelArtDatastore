@@ -193,3 +193,22 @@ def test_rewarm(monkeypatch):
     assert student.rewarm(10, 0) == 1.0
     monkeypatch.setattr(student, "REWARM_S", 100.0)
     assert student.rewarm(500, 500) < 0.01 and abs(student.rewarm(550, 500) - 0.501) < 1e-9 and student.rewarm(900, 500) == 1.0
+
+
+def test_unroll_is_euler_with_the_gradient_at_step_k_only():
+    import torch
+    from probes import student
+    w = torch.tensor(0.5, requires_grad=True)
+    ts = torch.tensor([1.0, 0.6, 0.3, 0.0])
+
+    def f(z, t):
+        return w * z
+    z0 = torch.ones(1)
+    out = student.unroll(f, z0, ts, 1)
+    z = z0.clone()
+    for t0, t1 in zip(ts[:-1], ts[1:]):
+        z = z + (t1 - t0) * (z - 0.5 * z) / t0
+    assert torch.allclose(out, z)
+    out.sum().backward()
+    zk = z0 + (ts[1] - ts[0]) * (z0 - 0.5 * z0) / ts[0]  # the input step 1 saw
+    assert torch.allclose(w.grad, (ts[1] - ts[2]) / ts[1] * zk)
