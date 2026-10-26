@@ -567,3 +567,61 @@ together. The accelerators with a measured multiplier at this model size are:
 
 REG is the cheapest of these, so it runs first, as a paired arm against the plain w3 cycle. Both arms start from
 w2 and get the same train time, judged on KID.
+
+## The train loop audited, and the bench read whole (2026-10-26)
+
+**dmd3 was stopped 30 min short of its end.** It was the third arm of a direction that two arms had already
+closed (dmd1 0.25, dmd2 0.26 KID against w2_r's 0.16), so its bench could only confirm the verdict. The card went
+to the CFG sweep instead.
+
+An audit of `probes/student.py` for anything that confounds learning found two bugs (ff7374c).
+
+* **The flip moved the picture.** `make()` puts each picture top-left on a canvas rounded up to 8 px. The flip
+  mirrored the whole canvas, so a flipped picture sat at x = W - w: off RoPE's origin, where the sampler always
+  puts it, and by a sub-patch phase whenever w is not a multiple of 8. That is 7 in 8 flipped scenes, or about
+  40% of all training draws. The model was learning a second, shifted grid phase that it never samples. `mirror()`
+  now flips within the picture. Every release up to w2 trained with the bug, so the first arm without it is reg3 /
+  w3.
+* **The sampler's last step stopped short of x.** Euler divided by `t0.clamp(min=0.05)`, so a step from t0 < 0.05
+  to 0 landed at (t0/0.05) of the way to x and kept the rest of that step's noise. Under the size shift, t_last
+  falls below 0.05 for every picture under about 666 px at 50 steps, which is every 50-step arm benched so far.
+  It also hits pictures under about 63 px at 16 steps. On scene128 at 16 steps, t_last is >= 0.07, so the deploy
+  path never hit it. On a CPU check of 8 scenes at 16 steps, the clamp changes nothing. The w2 raw x-prediction is
+  itself 51% micro-steps (neighbours 1-4 levels apart, against the reals' 3%) and has 10.9k colours (reals 800).
+  That noise is what a continuous regressor does to a discrete medium, and the palette finish exists for it.
+  `chain_wsds.sh` re-swaps w2 as `w2_r2` under the fixed sampler before w3 is paired with it.
+
+The rest of the loop checked out:
+
+* The v-loss is from the x-prediction, weighted by 1/t^2 and capped at t 0.05.
+* The size-shifted t matches `schedule()`.
+* REPA's target is the flipped canvas, and the CFG drop is the null token alone.
+* TREAD's prefix carries REG's token, the EMA follows EDM2, and the warmup/cooldown/rewarm factors resume from
+  state.
+
+**The bench was never one number. The decisions were.** `probes/bench.py` already scored eight columns. Each one
+can fail in a way the others catch:
+
+| column | reads | blind to |
+|---|---|---|
+| `pixel_ens` | a 5-seed CNN on the pixels: the simple, local real/fake tells | meaning |
+| `siglip` AUC | a linear probe on SigLIP vectors | saturated (0.996-1.000 for every student) |
+| `kid` | SigLIP-space distribution distance (semgap) | pixel tells: ±2 levels of speckle moves SigLIP little |
+| `named` | a logistic regression on critic_why's 10 named statistics (isolated pixels, colours, softness, dither, ...) | anything not named |
+| recall / precision | PRDC in SigLIP space | pixels |
+| `R@1` | the prompt's own sample retrieved among 128 by text-image cosine: prompt following | quality |
+
+`--diff` now pairs `named` and R@1 beside pixel_ens, siglip and KID. The named stats are where the raw student fails
+hardest. w2_r has isolated pixels at 0.95 against the reals' 0.03 and log colours at 9.6 against 3.5, so named sits
+at 1.000. The deploy finish brings named to 0.786 and pixel to 0.578 (w2_pal). That is why the release bench now
+also scores the deploy path (`w<i>_dep`: 16 steps plus `student_pal.py`) beside the raw 50 steps. KID tracks
+meaning, and the deploy arm's pixel and named AUCs track whether the result looks drawn. Once KID stalls, the AUCs
+on the deploy arm are the question.
+
+During training, each eval now prints critic_why's isolated, log_colours, soft and dither for the 8 look samples
+beside their reals (`px`, [generated, real]). It also logs the pre-clip gradient norm, because a norm that always
+exceeds 1 is a lower learning rate than the one configured.
+
+**CFG 4.5 against 3 on w2 (50 steps, raw):** KID ties at -0.005 [-0.015, +0.006]. R@1 rises 0.51 -> 0.57 and
+recall rises 0.172 -> 0.188, but pixel_ens worsens by +0.073 [+0.046, +0.100]. Higher guidance follows the prompt
+better and draws worse pixels before the finish. One column alone would have called it either way.
