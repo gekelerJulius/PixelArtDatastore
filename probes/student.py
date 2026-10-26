@@ -986,18 +986,20 @@ def main():
                 loss = loss.mean() + REPA_W * (1 - cos)
             else:
                 loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
-            if ADV:  # the captions undropped: the path is the deploy one, CFG and all
-                nb = min(B, max(1, ADV_TOKENS // (x0.shape[-2] * x0.shape[-1] // PATCH ** 2 + y.shape[1])))
-                xa, ma = x0[:nb], m[:nb]
-                fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
-                lg = -critic(fake, ma).mean()
-                loss = loss + ADV_W * lg
             for o in opts:
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
                                         cool(state["train_s"]), rewarm(state["train_s"], rewarm0))
                 o.zero_grad(set_to_none=True)
             loss.backward()
+            # the adversarial half backwards on its own, after the flow loss's graph is freed: unrolled beside it,
+            # the first ADV run OOMed at 10.9 GB in the no-grad sampler (2026-10-26). The grads sum the same
+            if ADV:  # the captions undropped: the path is the deploy one, CFG and all
+                nb = min(B, max(1, ADV_TOKENS // (x0.shape[-2] * x0.shape[-1] // PATCH ** 2 + y.shape[1])))
+                xa, ma = x0[:nb], m[:nb]
+                fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
+                lg = -critic(fake, ma).mean()
+                (ADV_W * lg).backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             for o in opts:
                 o.step()
