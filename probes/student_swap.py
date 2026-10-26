@@ -14,6 +14,7 @@ scratchpad/student_bench/NAME/samples.npz for bench.py.
 import json
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -60,11 +61,13 @@ def main():
         net, cfg = load(hi, dev)
         lnet, lcfg = load(lo, dev) if lo else (None, None)
         gnet, gcfg = load(GUIDE, dev) if GUIDE else (None, None)
+        t0 = time.time()
         ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet)
         cfg = {**cfg, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE}
         os.makedirs(f"{ROOT}/{name}", exist_ok=True)
         np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),
                  jobs=np.c_[np.arange(len(ims)), np.zeros(len(ims), int)])
+        cfg["s_per_image"] = round((time.time() - t0) / len(ims), 2)  # the owner's draw budget: ~1 min ideal, 10 min cap
         print(name, json.dumps(cfg), flush=True)
         del net, lnet, gnet
         torch.cuda.empty_cache()

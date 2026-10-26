@@ -26,3 +26,7 @@
 **Time budget sharpened (owner, 2026-10-26).** 10 min/image is the hard cap. The ideal is **about 1 minute or less**,
 and quality per hour of training is the main axis. Each draw lever must earn its cost: deploy at the cheapest setting
 on the flat part of the curve. Best-of-N is limited to N of a few (docs/generation/time-budget.md).
+
+**w3 landed and the chain stalled (2026-10-26).** w3_r vs w2_r2 KID +0.013 [-0.000, +0.031], with the pixel critic
+-0.033 [-0.074, +0.010]. Cycling stops, and w3 (`student/w3/last.pt`) is the base for the next levers. The draw
+sweep (CFG 4.5/6, 100 steps, palette finish, with seconds per image) is running as `sweep-w3`.

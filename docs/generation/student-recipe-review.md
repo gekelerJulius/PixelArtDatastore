@@ -666,3 +666,15 @@ sampler change, and the "worse" row applies: drop REG and keep w3 plain. The cha
 before w3 began and during w2_dep's palette finish. Resume with
 `./gpu-job.sh chain-w3 env PYTHONPATH=. I0=3 S=81000 prev=w2_r sh scratchpad/chain_wsds.sh`, which redoes w2_dep, because it has no
 score.json, and then trains w3 from the w2 release in `student/wsds`.
+
+**w3 read (2026-10-26): the chain has stalled on KID, and cycling stops.** w3 released at 93,600 s (step 416,954).
+* w3_r vs w2_r2 (both under the fixed sampler, 50 steps, CFG 3): KID **+0.013 [-0.000, +0.031]** (0.172), the
+  pixel critic -0.033 [-0.074, +0.010], SigLIP tied at 0.996.
+* The deploy path (16 steps plus the palette finish), w3_dep vs w2_dep: KID +0.023 [+0.004, +0.044].
+* On pref128, p_w3_r vs p_cool_r: KID -0.025 [-0.039, -0.011]. w3 is still ahead of the 15 h gate.
+* The per-t eval loss moved 0.13609 → 0.13532 over the 10,800 s cycle. L@0.9 is 0.1023, against w2's 0.1027.
+
+By the table above, a tie with w2 means stop cycling and move to the next lever. The predicted gain was -0.010 to
+-0.020, and the measurement puts it at +0.013, with the CI excluding anything better than 0.000. The chain was
+stopped as w4 began, before its first checkpoint, so `student/wsds/last.pt` is the w3 release. The next levers are
+the free draw levers on w3 (time-budget.md § A), then the order there.
