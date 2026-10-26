@@ -5,6 +5,11 @@ machine**. The student stays the main line until every option for it is exhauste
 and fits bigger batches, so it is where we find out what works. Pure distillation from Iris cannot pass Iris, and
 Iris is not at the goal either.
 
+**Sharpened the same day:** 10 minutes is the hard cap, not the target. **The ideal is about 1 minute or less per
+image**, and fast training that reaches good quality matters most. Every extra cost on the draw has to earn a
+measured gain, and the deploy setting is the cheapest one on the flat part of each curve. That leaves about 10x of
+headroom over today's 5-6 s draw to spend, not 100x.
+
 This section is a research pass over what that requirement opens up. Every paper below was read from
 `papers/pdf/` (index: `papers/README.md`, cited in: time-budget.md).
 
@@ -111,7 +116,8 @@ beyond the sampler.
 
 ### C. Search, last, and with a judge the bench does not use
 
-Best-of-N fits the budget up to N of about 50-100, but large N chases the judge's bias:
+Under the 1-minute target, best-of-N is limited to an N of a few (10x a 5-6 s draw), and large N chases the
+judge's bias anyway:
 * Ma et al. name this "verifier hacking": FID rises again past some search depth while the verifier's own score
   keeps improving. Their fix is local search near a pivot noise.
 * FK steering ([2501.06848](https://arxiv.org/abs/2501.06848)) beats best-of-n at an equal particle count.
@@ -159,7 +165,7 @@ So the order stands, sharpened:
    * Time one image.
    * Run the § A sweep on w3_r: steps, CFG, Restart, and the two-stage size draw on scene128, all paired against
      w3 at 50 steps with the palette finish.
-   * Keep whatever wins as the deploy path.
+   * Keep the cheapest setting on the flat part of each curve as the deploy path, within about 1 minute per image.
 2. **The gate before Iris KD is built** (CLAUDE.md: a kill-gate is measured on a sample first).
    * Iris draws to τ, and the student finishes. The student's native x_t is avg_pool of Iris's display x_t at
      equal SNR (current-recipe.md).
