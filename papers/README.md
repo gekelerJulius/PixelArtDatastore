@@ -135,7 +135,8 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2610.22973](https://arxiv.org/abs/2610.22973) | DiffusionRVGE: Reinforcement Learning via Regression-Based Value Gradient Estimation | the-target.md |
 | [2610.23854](https://arxiv.org/abs/2610.23854) | Rethinking the design space of Vanilla Pixel Diffusion Transformers | learning-pixel-art.md |
 | [2401.11605](https://arxiv.org/abs/2401.11605) | Scalable High-Resolution Pixel-Space Image Synthesis with Hourglass Diffusion Transformers | student-architecture.md |
-| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis | student-architecture.md, why-guidance-works.md |
+| [2311.18828](https://arxiv.org/abs/2311.18828) | One-step Diffusion with Distribution Matching Distillation (DMD) | probes/student.py |
+| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis | student-architecture.md, why-guidance-works.md, probes/student.py |
 | [2407.15811](https://arxiv.org/abs/2407.15811) | Stretching Each Dollar: Diffusion Training from Scratch on a Micro-Budget | student-architecture.md |
 | [2412.09619](https://arxiv.org/abs/2412.09619) | SnapGen: Taming High-Resolution Text-to-Image Models for Mobile Devices with Efficient Architectures and Training | student-architecture.md |
 | [2501.04765](https://arxiv.org/abs/2501.04765) | TREAD: Token Routing for Efficient Architecture-agnostic Diffusion Training | student-architecture.md |
@@ -179,5 +180,3 @@ Read while planning the domain embedder, before this index existed.
 | [1810.13243](https://arxiv.org/abs/1810.13243) | A Closer Look at Deep Learning Heuristics: Learning rate restarts, Warmup and Distillation | student-recipe-review.md |
 | [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
 | [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
-| [2311.18828](https://arxiv.org/abs/2311.18828) | One-step Diffusion with Distribution Matching Distillation (DMD) | probes/student.py |
-| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis (DMD2) | probes/student.py |
