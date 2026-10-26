@@ -657,3 +657,12 @@ w2_r2 vs w2_r (same weights). Decisions, on KID plus named and R@1 together:
 | NaN, Traceback, or samples collapsed | the w2 release is untouched. Fix and resume w3 from it |
 
 Once KID stalls, the pixel_ens AUC on the deploy path is read again for confounds that embeddings miss.
+
+**reg3 read (2026-10-26): REG is dropped.** reg3_r vs w2_r: KID **+0.032 [+0.015, +0.049]** (0.192 against 0.160),
+pixel_ens +0.033 [-0.010, +0.075], SigLIP tied, precision 0.586 against 0.750. Per-t eval losses at release tie w2's
+(L@0.5 0.0202 vs 0.0200, L@0.9 0.1021 vs 0.1027), so the cost is in what the samples cover, not in the denoising loss.
+The clamp fix alone (w2_r2, the same weights) is -0.003 [-0.005, -0.000] KID, so the bench did not move under the
+sampler change, and the "worse" row applies: drop REG and keep w3 plain. The chain was stopped at 12:00 for the owner
+before w3 began and during w2_dep's palette finish. Resume with
+`./gpu-job.sh chain-w3 env I0=3 S=81000 prev=w2_r sh scratchpad/chain_wsds.sh`, which redoes w2_dep, because it has no
+score.json, and then trains w3 from the w2 release in `student/wsds`.
