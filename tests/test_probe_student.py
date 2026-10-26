@@ -241,3 +241,19 @@ def test_reg_token_predicts_its_cls_resumes_a_plain_checkpoint_and_samples(tiny)
     assert {id(p) for p in opts[-1].param_groups[0]["params"]} == {id(p) for k, p in net.named_parameters() if k.startswith("reg_")}
     ims = s.generate(net, [((32, 32), (32, 24), y[:1], ym[:1])], "cpu", steps=3)
     assert ims[0].shape == (32, 24, 3)
+
+
+def test_mirror_keeps_the_picture_at_the_origin():
+    v = torch.arange(2 * 8, dtype=torch.float).reshape(2, 1, 1, 8)
+    out = s.mirror(v, torch.tensor([5, 5]), torch.tensor([True, False]))
+    assert out[0, 0, 0].tolist() == [4, 3, 2, 1, 0, 7, 6, 5]  # picture mirrored in place, padding stays right
+    assert torch.equal(out[1], v[1])
+
+
+def test_generate_ends_on_the_last_x_prediction():
+    # 50 steps on 32 px end at t ~0.01; the old t0.clamp(min=0.05) left ~4/5 of that step's noise in the picture
+    def net(z, m, t, y, ym):
+        return torch.full_like(z, 0.3)
+    y = torch.zeros(1, 3, s.TXT_DIM)
+    out = s.generate(net, [((32, 32), (32, 32), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=50)[0]
+    assert (out == round(1.3 * 127.5)).all()

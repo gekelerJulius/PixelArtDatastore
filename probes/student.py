@@ -465,6 +465,16 @@ def side(n, b=BUCKET):
     return -(-n // b) * b
 
 
+def mirror(v, w, flip):
+    """v (B, C, H, W) mirrored within each flipped row's picture width w (B,), its padding kept on the right. A mirror
+    of the whole canvas put the picture at x = W - w: off RoPE's origin, where sampling always puts it, and by a
+    sub-patch phase whenever w is not a multiple of 8 (TRAIN_BUCKET 8, so 7 in 8 flipped scenes; found 2026-10-26)."""
+    import torch
+    ar = torch.arange(v.shape[-1], device=v.device)
+    ix = torch.where(flip[:, None], (w[:, None] - 1 - ar) % v.shape[-1], ar)  # the padding maps onto itself
+    return v.gather(3, ix[:, None, None].expand_as(v))
+
+
 def build(enc_dim=0):
     import torch
     import torch.utils.checkpoint
@@ -647,8 +657,8 @@ def unroll(f, z, ts, k):
         for i, (t0, t1) in enumerate(itertools.pairwise(ts)):
             if i == k:
                 zk = z
-            z = z + (t1 - t0) * (z - f(z, t0)) / t0.clamp(min=0.05)
-    t0 = ts[k].clamp(min=0.05)
+            z = z + (t1 - t0) * (z - f(z, t0)) / t0
+    t0 = ts[k]
     x = f(zk, ts[k])
     return z + (ts[k] - ts[k + 1]) / t0 * (x - x.detach())
 
@@ -1149,9 +1159,10 @@ def main():
                 t, eps, tgt = kd_batch(x0, tk)
             # the noise and the teacher's target flip with their image; a caption naming a side keeps it
             flip = (torch.rand(B, device=dev) < 0.5) & b[4].to(dev, non_blocking=True)  # blocking would sync
-            x0, m, eps = (torch.where(flip[:, None, None, None], v.flip(-1), v) for v in (x0, m, eps))
+            pw = m[:, 0, 0].sum(-1).long()  # the picture's width: it sits top-left, so its top row is inside it
+            x0, m, eps = (mirror(v, pw, flip) for v in (x0, m, eps))
             if tgt is not None:
-                tgt = torch.where(flip[:, None, None, None], tgt.flip(-1), tgt)
+                tgt = mirror(tgt, pw, flip)
             drop, ymf = torch.rand(B, device=dev) < DROP, ym
             if TEXT == "pooled":
                 y = y * ~drop[:, None]
@@ -1199,7 +1210,7 @@ def main():
                 adv_r = na / nf.clamp(min=1e-12)  # logged: the raw ratio a plain weight would have faced
                 for q, f, a in zip(tp, gf, ga):
                     q.grad = a * ((ADV_W if ADV else DMD_W) / adv_r.clamp(min=1e-12)) + (f if f is not None else 0)
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            gn = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)  # logged: a norm always past 1 is a lower LR
             for o in opts:
                 o.step()
             if DMD:  # TTUR: the fake score tracks the generator's samples at DMD_FAKE_N updates per generator one
@@ -1239,7 +1250,7 @@ def main():
                       + (f"reg {lc.item():.4f} " if REG and enc is not None and "repa_off" not in state else "")
                       + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
-                      f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
+                      f"gn {gn.item():.2f} {np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
             if BENCH_SIDE or BENCH_N:
                 if state["step"] >= step0 + (BENCH_N or 130):
@@ -1269,7 +1280,13 @@ def main():
                         print(f"REPA off at step {state['step']}: rho {ev['rho']}", flush=True)
                 if scenes is not None:  # a look at the same 8 held-out prompts and noise every eval, reals below
                     with averaged():
-                        look(net, scenes[:LOOK_N], dev, f"{OUT}/evals/{state['train_s']:06.0f}.png")
+                        gen = look(net, scenes[:LOOK_N], dev, f"{OUT}/evals/{state['train_s']:06.0f}.png")
+                    # the loss and L_S say nothing about speckle or palette: w2's raw samples were 95% isolated pixels
+                    # against the reals' 3% (critic_why's stats, 2026-10-26) while L_S kept falling
+                    from probes import critic_why
+                    st = [np.mean([critic_why.stats(a) for a in ims], 0) for ims in (gen, [a for a, _ in scenes[:LOOK_N]])]
+                    ev["px"] = {k: [round(float(v[i]), 4) for v in st] for i, k in enumerate(critic_why.STATS)
+                                if k in ("isolated", "log_colours", "soft", "dither")}  # [generated, real]
                 state["evals"].append((state["step"], round(state["train_s"]), ev))
                 print(f"eval step {state['step']} {state['train_s']:.0f}s {ev}", flush=True)
                 if kd and "w" in ev:
@@ -1342,10 +1359,10 @@ def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None):
                     xc, xu = n(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2,
                                **({} if zc is None else {"zc": torch.cat([zc, zc])})).float().chunk(2)
                 x = xu + cfg * (xc - xu)
-                z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
+                z = z + (t1 - t0) * (z - x) / t0
                 if zc is not None:  # the token's own Euler step, guided as the image is
                     cc, cu = n.reg_pred.float().chunk(2)
-                    zc = zc + (t1 - t0) * (zc - (cu + cfg * (cc - cu))) / t0.clamp(min=0.05)
+                    zc = zc + (t1 - t0) * (zc - (cu + cfg * (cc - cu))) / t0
         ims.append(((z[0, :, :h, :w].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy())
     return ims
 
@@ -1361,6 +1378,7 @@ def look(net, scenes, dev, path):
                             for t in p], 0) for p in pairs]
     os.makedirs(os.path.dirname(path), exist_ok=True)
     Image.fromarray(np.concatenate(cols, 1)).save(path)
+    return gen
 
 
 def sample(net, rs, gpu, make, dev):
