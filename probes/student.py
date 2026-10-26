@@ -790,8 +790,13 @@ def main():
     if ADV:
         assert enc is not None and TEXT == "tokens", "ADV's critic is REPA's encoder, its path the tokens text"
         d = enc.config.hidden_size
-        heads = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.Linear(d, 256), torch.nn.LeakyReLU(0.2),
-                                                        torch.nn.Linear(256, 1)) for _ in ADV_LAYERS).to(dev)
+        # LayerNorm in and spectral norm on each Linear, as Projected GAN / StyleGAN-T's heads have. Bare heads on raw
+        # hidden states separated every fake within 100 steps and handed G a gradient ~960x the flow loss's (adv1,
+        # adv2): intermediate ViT layers carry a few huge channels, and the heads read those instead of the picture
+        sn = torch.nn.utils.parametrizations.spectral_norm
+        heads = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.LayerNorm(d, elementwise_affine=False),
+                                                        sn(torch.nn.Linear(d, 256)), torch.nn.LeakyReLU(0.2),
+                                                        sn(torch.nn.Linear(256, 1))) for _ in ADV_LAYERS).to(dev)
         d_opt = torch.optim.AdamW(heads.parameters(), lr=1e-4, betas=(0.0, 0.99), weight_decay=0)
 
     def critic(x, m):
