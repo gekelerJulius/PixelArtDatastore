@@ -451,3 +451,29 @@ pixel critic (`POTTS=` in `probes/student_pal.py`, chroma x0.8 kept):
 The finish is -0.101 [-0.193, -0.011] against raw. Paired against 0.006, 0.024 is -0.013 [-0.051, +0.025] and 0.048
 is -0.022 [-0.064, +0.018]. Both ties are bounded at about half of what the finish itself is worth. The critic is
 nearly blind to this speckle, so the choice falls to the statistic and the eye: 0.024 is the default.
+
+## ADT-style adversarial post-training: two collapses, both from the critic's heads (2026-10-26)
+
+`ADV=1` (`probes/student.py`, `scratchpad/chain_adv.sh`) samples a sub-batch along the 16-step deploy path at CFG 3.
+Each sample starts image-to-image from a point drawn uniformly on that path, and the gradient reaches one step through
+detached carries (ADT, 2504.11423). Frozen DINOv3-B is the critic, with a head on each of layers 3, 6, 9 and 12, a
+hinge loss, and the flow loss kept. Both runs started from w2 and were benched at 16 steps against w2 at 16 steps:
+
+| run | what changed | train | pixel_ens | SigLIP |
+|---|---|---|---|---|
+| w2_16 | - | - | 0.770 [0.708, 0.826] | 0.998 |
+| adv1 | loss weight 0.1 | 1 h | 0.999 [0.998, 1.000] | 1.000 |
+| adv2 | grad-norm ratio 0.1 | 30 min | 0.920 [0.883, 0.951] | 1.000 |
+
+adv1's samples collapsed to orange and blue vertical stripes. The logged ratio explained it: the adversarial gradient
+was about 960x the flow loss's, so a weight of 0.1 still left it 96x larger, and clipping the sum to norm 1 handed it
+every step. adv2 held it at a tenth of the flow gradient (VQGAN's adaptive weight). Its samples lost their detail
+instead: smooth blobs under a regular dot lattice on DINOv3's 16 px patch grid, which is the classic adversarial
+pattern for a ViT. The held-out loss did not move in either run (0.1365 -> 0.1382 and 0.1365). The damage is on the
+CFG 3 path, which the flow loss never sees, so it gives no warning.
+
+In both runs the discriminator separated every real from every fake within 100 steps and stayed there (hinge loss 0).
+Its gradient then points at whatever moves DINOv3's features, not at a better picture. The heads were bare MLPs on raw
+hidden states. Intermediate ViT layers carry a few channels of huge magnitude, which a small head can separate on
+trivially, and that is also where a 960x gradient comes from. Projected GAN and StyleGAN-T normalise both sides: the
+features in, and the heads with spectral norm. adv3 adds both and changes nothing else.
