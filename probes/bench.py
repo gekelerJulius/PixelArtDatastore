@@ -124,6 +124,8 @@ def score(d, arm=None):
     s = cross_val_predict(LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced"), X, lab_s,
                           cv=StratifiedKFold(c2st.FOLDS, shuffle=True, random_state=0), method="decision_function")
     out["siglip"] = ci(lab_s, s)
+    from probes import semgap  # the siglip probe saturates at 0.996-1.000 for every student arm; KID does not
+    out["kid"] = round(float(semgap.kid(semgap.unit(F), semgap.unit(c["prdc_ref"]))), 4)
     np.savez(f"{d}/scores.npz", pixel=ens, pixel_lab=lab, siglip=s, siglip_lab=lab_s,
              jobs=z["jobs"] if "jobs" in z.files else np.c_[np.arange(len(fake)), np.zeros(len(fake), int)])
 
@@ -166,11 +168,11 @@ def score(d, arm=None):
     return out
 
 
-COLS = ("pixel", "siglip", "named", "recall", "precision", "R@1", "dither")
+COLS = ("pixel", "siglip", "kid", "named", "recall", "precision", "R@1", "dither")
 
 
 def row(s):
-    v = [s["pixel"][0], s["siglip"][0], s["named"][0], s["prdc"]["recall"], s["prdc"]["precision"], s["R@1"],
+    v = [s["pixel"][0], s["siglip"][0], s.get("kid", float("nan")), s["named"][0], s["prdc"]["recall"], s["prdc"]["precision"], s["R@1"],
          s["style_rho"]["dither"]]
     return f"{os.path.basename(s['dir'].rstrip('/')):28s} " + " ".join(f"{x:9.3f}" for x in v)
 
@@ -195,13 +197,20 @@ def paired_delta(sa, la, sb, lb, n=2000, seed=0):
 
 
 def diff(base, dirs):
+    from probes import semgap
     a = np.load(f"{base}/scores.npz")
-    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} {'d pixel_ens':>26s} {'d siglip':>26s}")
+    ref = semgap.unit(cache()["prdc_ref"])
+
+    def vecs(d):
+        with open(f"{d}/score.json") as fh:
+            return semgap.unit(np.load(f"{d}/vecs.npz")[json.load(fh)["arm"]])
+    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} {'d pixel_ens':>26s} {'d siglip':>26s} {'d kid':>26s}")
     for d in dirs:
         b = np.load(f"{d}/scores.npz")
         # pairs by prompt; a reseed of one arm (same prompts, other noise) is the null every gap is read against
         assert (a["jobs"][:, 0] == b["jobs"][:, 0]).all(), f"{d}: different prompts, so nothing pairs"
         cells = [paired_delta(a[k], a[f"{k}_lab"], b[k], b[f"{k}_lab"]) for k in ("pixel", "siglip")]
+        cells.append(semgap.paired(vecs(base), vecs(d), ref))
         print(f"{os.path.basename(d.rstrip('/')):28s} " + " ".join(f"{v:+.3f} [{lo:+.3f}, {hi:+.3f}]".rjust(26) for v, lo, hi in cells))
 
 

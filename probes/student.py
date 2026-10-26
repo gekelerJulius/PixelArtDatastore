@@ -143,6 +143,7 @@ DMD_CFG, DMD_FAKE_N = float(os.environ.get("DMD_CFG", "3")), int(os.environ.get(
 DMD_WARM, DMD_FAKE_LR = int(os.environ.get("DMD_WARM", "200")), float(os.environ.get("DMD_FAKE_LR", "1e-4"))
 # Recompute each block's and decoder block's activations in the backward. DMD's default: with Iris, both nets and
 # their moments resident (8.7 GB), one 512 px picture's flow step (4,096 tokens, ~0.54 MB each) OOMed at 2,048 tokens
+DMD_DUMP = int(os.environ.get("DMD_DUMP", "0"))
 ACT_CKPT = os.environ.get("ACT_CKPT", "1" if DMD else "0") == "1"
 
 
@@ -983,6 +984,14 @@ def main():
                 xf = predict((1 - t) * xg.detach() + t * e, md, torch.full((1,), t, device=dev), yd, ymd, fn=fnet)
                 g = (xf[:, :, :h, :w] - real) / (xp - real).abs().mean().clamp(min=1e-3)  # DMD's per-sample norm
                 g = F.pad(g, (0, xg.shape[-1] - w, 0, xg.shape[-2] - h))
+            if DMD_DUMP:  # the sample, Iris's x0 and the fake's x0 side by side, to see what the push points at
+                from PIL import Image
+                os.makedirs(f"{OUT}/dump", exist_ok=True)
+                row = torch.cat([xp, real, xf[:, :, :h, :w], (zd[:, :, ::K, ::K])], -1)[0].float()
+                Image.fromarray(((row.clamp(-1, 1) + 1) * 127.5).byte().permute(1, 2, 0).cpu().numpy()).save(
+                    f"{OUT}/dump/{step}_t{t:.2f}.png")
+                if len(os.listdir(f"{OUT}/dump")) >= DMD_DUMP:
+                    raise SystemExit
             lg = 0.5 * (((xg - (xg - g).detach()) ** 2) * md).sum() / (3 * md.sum())
             return lg, xg.detach(), md, yd, ymd
     ck = None

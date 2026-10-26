@@ -129,7 +129,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2608.16887](https://arxiv.org/abs/2608.16887) | An Empirical Study of Training Pixel-Space Text-to-Image Diffusion Models | learning-pixel-art.md, the-target.md |
 | [2608.21885](https://arxiv.org/abs/2608.21885) | Pixel-Space Diffusion via Observation Operators | learning-pixel-art.md |
 | [2609.22789](https://arxiv.org/abs/2609.22789) | PixelART: Image-to-Layer Decomposition without Latents or Text-to-Image Pretraining | learning-pixel-art.md |
-| [2609.24919](https://arxiv.org/abs/2609.24919) | PixelDiT2: Representation-Grounded Pixel Diffusion Transformers | learning-pixel-art.md, sprite-model.md |
+| [2609.24919](https://arxiv.org/abs/2609.24919) | PixelDiT2: Representation-Grounded Pixel Diffusion Transformers | learning-pixel-art.md, sprite-model.md, student-recipe-review.md |
 | [2609.28473](https://arxiv.org/abs/2609.28473) | On the Diffusibility of High-Dimensional Latents | sprite-model.md |
 | [2610.09450](https://arxiv.org/abs/2610.09450) | Iris-3B: Going Beyond the Latent with Pixel-Space Diffusion Training, Conversion and Fine-Tuning | the-target.md |
 | [2610.22973](https://arxiv.org/abs/2610.22973) | DiffusionRVGE: Reinforcement Learning via Regression-Based Value Gradient Estimation | the-target.md |
@@ -143,6 +143,10 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2312.02696](https://arxiv.org/abs/2312.02696) | Analyzing and Improving the Training Dynamics of Diffusion Models (EDM2) | student-recipe-review.md |
 | [2410.06940](https://arxiv.org/abs/2410.06940) | Representation Alignment for Generation: Training Diffusion Transformers Is Easier Than You Think (REPA) | student-recipe-review.md |
 | [2505.16792](https://arxiv.org/abs/2505.16792) | REPA Works Until It Doesn't: Early-Stopped, Holistic Alignment Supercharges Diffusion Training (HASTE) | student-recipe-review.md |
+| [2507.01467](https://arxiv.org/abs/2507.01467) | Representation Entanglement for Generation (REG) | student-recipe-review.md |
+| [2504.16064](https://arxiv.org/abs/2504.16064) | Boosting Generative Image Modeling via Joint Image-Feature Synthesis (ReDi) | student-recipe-review.md |
+| [2312.03701](https://arxiv.org/abs/2312.03701) | Return of Unconditional Generation: A Self-supervised Representation Generation Method (RCG) | student-recipe-review.md |
+| [2305.15798](https://arxiv.org/abs/2305.15798) | BK-SDM: A Lightweight, Fast, and Cheap Version of Stable Diffusion | student-recipe-review.md |
 | [2502.16982](https://arxiv.org/abs/2502.16982) | Muon is Scalable for LLM Training (Moonlight) | student-recipe-review.md |
 | [2501.00103](https://arxiv.org/abs/2501.00103) | LTX-Video: Realtime Video Latent Diffusion | student-recipe-review.md |
 | [2307.01952](https://arxiv.org/abs/2307.01952) | SDXL: Improving Latent Diffusion Models for High-Resolution Image Synthesis | student-recipe-review.md |
