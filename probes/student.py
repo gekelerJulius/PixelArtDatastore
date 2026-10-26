@@ -1332,7 +1332,7 @@ def schedule(steps, h, w, dev):
     return a * s / (1 + (a - 1) * s)
 
 
-def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None):
+def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, start=None, t_start=1.0):
     """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x.
     With lo, the steps from t <= tau run on lo instead (student_swap.py's split of two checkpoints by noise level).
     With guide, autoguidance (Karras et al. 2406.02507): the weak net's conditional prediction takes the unconditional
@@ -1349,6 +1349,10 @@ def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None):
         y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
         ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
         ts = schedule(steps, h, w, dev)
+        if start is not None:
+            ts = torch.cat([ts.new_tensor([t_start]), ts[ts < t_start]])
+            x0 = torch.from_numpy(start[len(ims)]).to(dev).permute(2, 0, 1).float() / 127.5 - 1
+            z[0, :, :h, :w] = (1 - t_start) * x0 + t_start * z[0, :, :h, :w]
         with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
             for t0, t1 in itertools.pairwise(ts):
                 if guide is not None:

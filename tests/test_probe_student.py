@@ -257,3 +257,18 @@ def test_generate_ends_on_the_last_x_prediction():
     y = torch.zeros(1, 3, s.TXT_DIM)
     out = s.generate(net, [((32, 32), (32, 32), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=50)[0]
     assert (out == round(1.3 * 127.5)).all()
+
+
+def test_generate_from_a_start_runs_only_below_t_start_and_sees_the_picture():
+    """The two-stage draw's second half: the first step is at t_start, on z = (1-t) x0 + t noise."""
+    seen = []
+    x0 = np.full((32, 32, 3), 200, np.uint8)
+
+    def net(z, m, t, y, ym):
+        seen.append(float(t[0]))
+        return torch.full_like(z, 200 / 127.5 - 1)  # predicts the start picture
+    y = torch.zeros(1, 3, s.TXT_DIM)
+    out = s.generate(net, [((32, 32), (32, 32), y, torch.ones(1, 3, dtype=torch.bool))], "cpu", steps=20,
+                     start=[x0], t_start=0.6)[0]
+    assert seen[0] == pytest.approx(0.6) and all(t < 0.6 for t in seen[1:]) and len(seen) < 20
+    assert (out == 200).all()
