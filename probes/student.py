@@ -128,6 +128,22 @@ BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px
 ADV, ADV_W = os.environ.get("ADV") == "1", float(os.environ.get("ADV_W", "0.1"))
 ADV_STEPS, ADV_CFG = int(os.environ.get("ADV_STEPS", "16")), float(os.environ.get("ADV_CFG", "3"))
 ADV_TOKENS, ADV_LAYERS = int(os.environ.get("ADV_TOKENS", "2048")), (3, 6, 9, 12)
+# DMD=1: DMD2 (Yin et al. 2405.14867) with Iris-LoRA as the real score, since the frozen-DINOv3 critic was ruled out
+# and Iris already knows what a scene is, which is the student's whole gap (SigLIP 1.000, pixel 0.77). Per step one
+# picture from a pool of DMD_N training captions (max side <= DMD_SIDE: Iris's guided forward is 0.30 s at 256
+# native and 0.73 s at 384, dmd_gate) is sampled along the deploy path from pure noise (DMD2's backward simulation,
+# through ADV's unroll), noised to a uniform t, and pushed by (fake x0 - Iris x0) / mean |x - Iris x0|. Iris sees it
+# through iris_teacher's K = 2 bridge at CFG DMD_CFG. The fake score is a copy of the student trained by the flow loss
+# on its samples, DMD_FAKE_N updates per generator one (DMD2's TTUR, § 4.2), and for DMD_WARM steps alone first: it
+# starts at the student's conditional prediction, not at its CFG-3 samples. DMD_W is ADV_W's adaptive weight, and
+# the flow loss on the reals stays, as the regression term DMD2 dropped (we have no GAN to stand in for it).
+DMD, DMD_W = os.environ.get("DMD") == "1", float(os.environ.get("DMD_W", "0.5"))
+DMD_N, DMD_SIDE = int(os.environ.get("DMD_N", "1024")), int(os.environ.get("DMD_SIDE", "256"))
+DMD_CFG, DMD_FAKE_N = float(os.environ.get("DMD_CFG", "3")), int(os.environ.get("DMD_FAKE_N", "5"))
+DMD_WARM, DMD_FAKE_LR = int(os.environ.get("DMD_WARM", "200")), float(os.environ.get("DMD_FAKE_LR", "1e-4"))
+# Recompute each block's and decoder block's activations in the backward. DMD's default: with Iris, both nets and
+# their moments resident (8.7 GB), one 512 px picture's flow step (4,096 tokens, ~0.54 MB each) OOMed at 2,048 tokens
+ACT_CKPT = os.environ.get("ACT_CKPT", "1" if DMD else "0") == "1"
 
 
 def size_text(a, crop):
@@ -445,6 +461,7 @@ def side(n, b=BUCKET):
 
 def build(enc_dim=0):
     import torch
+    import torch.utils.checkpoint
     import torch.nn.functional as F
     from torch import nn
     H = DIM // 64
@@ -560,6 +577,11 @@ def build(enc_dim=0):
                 keep = torch.cat([ym, torch.ones(B, 1 + gh * gw, dtype=torch.bool, device=z.device)], 1)
                 am = packed(ym, nt + gh * gw) if z.is_cuda else keep[:, None, None]  # varlen is CUDA only
             r0, r1 = 2, DEPTH - 4
+
+            def ck(f, *a):
+                if ACT_CKPT and torch.is_grad_enabled():
+                    return torch.utils.checkpoint.checkpoint(f, *a, use_reentrant=False)
+                return f(*a)
             for i, b in enumerate(s.blocks):
                 if route and i == r0:  # TREAD: a random subset of image tokens through r0 .. r1-1, the rest wait
                     full, n = x, gh * gw
@@ -572,7 +594,7 @@ def build(enc_dim=0):
                 if route and i == r1:
                     x = torch.cat([x[:, :nt], full[:, nt:].scatter(1, gi, x[:, nt:])], 1)
                 routed = route and r0 <= i < r1
-                x = b(x, c6, pe if routed else (cs, sn), nt, am_i if routed else am)
+                x = ck(b, x, c6, pe if routed else (cs, sn), nt, am_i if routed else am)
                 if want and i == REPA_AT - 1:
                     feats = s.rp(x[:, nt:]), idx if routed else None
             sh, sc = s.fada(c).chunk(2, -1)
@@ -581,7 +603,7 @@ def build(enc_dim=0):
             cp = F.silu(cp)
             h = s.dinp(zm).permute(0, 2, 3, 1)
             for b in s.dec:
-                h = b(h, cp)
+                h = ck(b, h, cp)
             sh, sc = s.dada(cp).chunk(2, -1)
             out = s.out(s.dn(h) * (1 + sc) + sh).permute(0, 3, 1, 2)
             return (out, feats) if want else out
@@ -630,6 +652,54 @@ def optimizer(net):
         return [adam]
     # match_rms_adamw scales the orthogonalised update to AdamW's RMS, so one LR serves both groups
     return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=WD, adjust_lr_fn="match_rms_adamw")]
+
+
+def dmd_teacher(rs, buckets, dev):
+    """-> (Iris-LoRA on the card, its null text, the pool's row indices, {row: Iris text}, the position caches).
+    The pool's Iris text is encoded once into a file beside OUT: the 8 GB encoder and the 6 GB DiT do not share the
+    card (iris_kd_cache), and a caption's layerwise states are ~6 MB, so the pool lives on the CPU."""
+    import iris3b.text  # noqa: F401  (registers the encoder)
+    import torch
+    from iris3b.registry import TEXT_ENCODERS
+    from peft import LoraConfig, inject_adapter_in_model
+
+    from probes.iris_lora import TARGETS
+    from probes.iris_roundtrip import config
+    from probes.iris_roundtrip import load as load_iris
+    from probes.iris_teacher import LORA
+    cand = sorted(k for v in buckets.values() for k in v if 64 <= min(rs[k][1].shape[:2])
+                  and max(rs[k][1].shape[:2]) <= DMD_SIDE)
+    path = f"{os.path.dirname(OUT)}/dmd_pool_{DMD_N}_{DMD_SIDE}.pt"
+    cfg = config()
+    if not os.path.exists(path):
+        pick = sorted(np.random.default_rng(3).choice(cand, min(DMD_N, len(cand)), replace=False).tolist())
+        enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device=dev)
+        ys = []
+        with torch.no_grad():
+            for i in range(0, len(pick), 4):  # iris_caption: more than 4 long captions OOM beside the encoder
+                e = enc.encode([rs[k][2] for k in pick[i:i + 4]])
+                ys += [y[m.bool()].to(torch.bfloat16).cpu() for y, m in zip(e.embeddings, e.mask)]
+                if i % 256 == 0:
+                    print(f"DMD pool: {i + 4}/{len(pick)} captions encoded", flush=True)
+            nl = enc.null("")
+        torch.save({"ids": [rs[k][0] for k in pick], "y": ys,
+                    "null": nl.embeddings[0][nl.mask[0].bool()].to(torch.bfloat16).cpu()}, f"{path}.tmp")
+        os.replace(f"{path}.tmp", path)
+        del enc, nl
+        torch.cuda.empty_cache()
+    pool = torch.load(path)
+    at = {rs[k][0]: k for k in cand}
+    rows_ = [at[i] for i in pool["ids"] if i in at]
+    ys = {at[i]: y for i, y in zip(pool["ids"], pool["y"]) if i in at}
+    print(f"DMD pool: {len(rows_)} of {len(pool['ids'])} captions are training rows here", flush=True)
+    model = load_iris(cfg).requires_grad_(False)
+    ck = torch.load(LORA)
+    r = next(v.shape[0] for k, v in ck["lora"].items() if "lora_A" in k)
+    model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model)
+    model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
+    model = model.to(torch.bfloat16).eval().to(dev)
+    pos = [m._pos_cache for m in model.modules() if hasattr(m, "_pos_cache")]  # see iris_caption.forward
+    return model, pool["null"].to(dev), rows_, ys, pos
 
 
 def main():
@@ -750,6 +820,8 @@ def main():
             y = (y.float() * ym[..., None]).sum(1) / ym.sum(1, keepdim=True)
         return x, m, y.float() if TEXT == "pooled" or dev != "cuda" else y.to(torch.bfloat16), ym
 
+    if DMD:
+        iris, iris_null, dmd_rows, iris_y, iris_pos = dmd_teacher(rs, buckets, dev)
     enc = None
     if REPA:
         from transformers import AutoImageProcessor, AutoModel
@@ -830,10 +902,14 @@ def main():
             xc, xu = predict(torch.cat([z, z]), m2, t.expand(len(m2)), y2, ym2).chunk(2)
             return xu + ADV_CFG * (xc - xu)
         return unroll(f, z, ts[s:], int(rng.integers(0, ADV_STEPS - s))) * m
-    emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
+    # DMD's averages live on the CPU: beside Iris (6.2 GB) and the fake score's net and moments, their 0.78 GB is
+    # what OOMed the first flow step (2026-10-26)
+    ema_dev = "cpu" if DMD else dev
+    emas = [[p.detach().to(ema_dev, copy=True) for p in params] for _ in EMA_GAMMA]
     state = {"step": 0, "train_s": 0.0, "best": float("inf"), "evals": [], "smi": []}
     if os.path.exists(f"{OUT}/last.pt"):
-        ck = torch.load(f"{OUT}/last.pt")
+        # onto the CPU: on the card it stayed referenced for the whole run, net + moments + averages (~2 GB) idle
+        ck = torch.load(f"{OUT}/last.pt", map_location="cpu")
         net.load_state_dict(ck["net"])
         for o, s in zip(opts, ck["opt"]):
             o.load_state_dict(s)
@@ -847,18 +923,77 @@ def main():
         if REPA_RHO == float("-inf"):
             state.pop("repa_off", None)
         if "ema" in ck:  # a checkpoint from before the averages starts them at its weights (below)
-            emas = [[e.to(dev) for e in es] for es in ck["ema"]]
+            emas = [[e.to(ema_dev) for e in es] for es in ck["ema"]]
         else:  # the averages above were cloned before the load, i.e. from the random init (eval loss 8.9 at the
             # first resume, 2026-10-24); its best was raw weights on sprite loss, which no L_S of them compares to
-            emas = [[p.detach().clone() for p in params] for _ in EMA_GAMMA]
+            emas = [[p.detach().to(ema_dev, copy=True) for p in params] for _ in EMA_GAMMA]
             state["best"] = float("inf")
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
     rewarm0 = state["train_s"]
+    if DMD:
+        from probes import iris_teacher
+        fnet = build(enc.config.hidden_size if enc else 0).to(dev)
+        fck = ck if os.path.exists(f"{OUT}/last.pt") else {}
+        fnet.load_state_dict(fck["fake"] if "fake" in fck else net.state_dict())
+        if COMPILE == "blocks":
+            for b in fnet.blocks:
+                b.compile(dynamic=True)
+            for b in fnet.dec:
+                b.mix = torch.compile(b.mix, dynamic=True)
+        f_opts = optimizer(fnet)
+        for o in f_opts:
+            if "f_opt" in fck:
+                o.load_state_dict(fck["f_opt"][f_opts.index(o)])
+            for gr in o.param_groups:
+                gr["lr"] = DMD_FAKE_LR
+        state.setdefault("dmd", 0)
+        del fck
+        last_hw = [None]
+
+        def dmd_step(step):
+            """-> (the generator's DMD loss, its sample detached, mask, text, text mask) for one pool picture."""
+            rng = np.random.default_rng(3 * 10 ** 7 + step)
+            k = dmd_rows[int(rng.integers(len(dmd_rows)))]
+            h, w = rs[k][1].shape[:2]
+            xr, md, yd, ymd = gpu(make([k], (side(h), side(w))))
+            ts = schedule(ADV_STEPS, h, w, dev)
+            m2, y2, ym2 = torch.cat([md, md]), torch.cat([yd, yd]), torch.cat([ymd, torch.zeros_like(ymd)])
+
+            def f(z, t):
+                xc, xu = predict(torch.cat([z, z]), m2, t.expand(2), y2, ym2).chunk(2)
+                return xu + ADV_CFG * (xc - xu)
+            xg = unroll(f, torch.randn_like(xr), ts, int(rng.integers(0, ADV_STEPS))) * md
+            h, w = h // 8 * 8, w // 8 * 8  # Iris patches its 2x display by 16; the DMD push skips the last < 8 px
+            t = float(rng.uniform(0.02, 0.98))
+            td, K = iris_teacher.t_display(t, TEACHER_K), TEACHER_K
+            ed = torch.randn((1, 3, K * h, K * w), device=dev)
+            if (h, w) != last_hw[0]:  # one position table per size, as iris_kd_cache
+                last_hw[0] = (h, w)
+                for c in iris_pos:
+                    c.clear()
+            with torch.no_grad():
+                xp = xg.detach()[:, :, :h, :w]
+                zd = (1 - td) * xp.repeat_interleave(K, 2).repeat_interleave(K, 3) + td * ed
+                with torch.autocast(dev, torch.bfloat16):
+                    vc, vu = (iris(zd, torch.full((1,), td * 1000, device=dev), e[None].to(dev),
+                                   y_mask=torch.ones(1, len(e), dtype=torch.long, device=dev)).x.float()
+                              for e in (iris_y[k], iris_null))
+                real = F.avg_pool2d(zd - td * (vu + DMD_CFG * (vc - vu)), K)
+                e = F.pad(F.avg_pool2d(ed, K) * K, (0, xg.shape[-1] - w, 0, xg.shape[-2] - h))
+                xf = predict((1 - t) * xg.detach() + t * e, md, torch.full((1,), t, device=dev), yd, ymd, fn=fnet)
+                g = (xf[:, :, :h, :w] - real) / (xp - real).abs().mean().clamp(min=1e-3)  # DMD's per-sample norm
+                g = F.pad(g, (0, xg.shape[-1] - w, 0, xg.shape[-2] - h))
+            lg = 0.5 * (((xg - (xg - g).detach()) ** 2) * md).sum() / (3 * md.sum())
+            return lg, xg.detach(), md, yd, ymd
+    ck = None
+    if DMD:
+        print(f"DMD: {torch.cuda.memory_allocated() / 1e9:.2f} GB resident before the first step", flush=True)
 
     def ema_update():
         with torch.no_grad():
+            ps = [p.detach().to(ema_dev) for p in params]
             for es, g in zip(emas, EMA_GAMMA):  # EDM2 eq. 2: beta = (1 - 1/t)^(gamma + 1)
-                torch._foreach_lerp_(es, [p.detach() for p in params], 1 - (1 - 1 / state["step"]) ** (g + 1))
+                torch._foreach_lerp_(es, ps, 1 - (1 - 1 / state["step"]) ** (g + 1))
 
     @contextlib.contextmanager
     def averaged():
@@ -881,14 +1016,14 @@ def main():
         t = torch.sigmoid(torch.randn(B, device=dev) + mu)
         return torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
 
-    def predict(z, m, t, y, ym, route=0.0, want=False):
+    def predict(z, m, t, y, ym, route=0.0, want=False, fn=None):
         with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
-            out = fwd(z, m, t, y, ym, route, want)
+            out = (fn or fwd)(z, m, t, y, ym, route, want)
         return (out[0].float(), out[1]) if want else out.float()
 
-    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None, want=False):
+    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None, want=False, fn=None):
         z = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * eps
-        xh = predict(z, m, t, y, ym, route, want)
+        xh = predict(z, m, t, y, ym, route, want, fn)
         if want:
             xh, feats = xh
         tt = t.clamp(min=T_MIN)[:, None, None, None]
@@ -961,7 +1096,8 @@ def main():
 
     def save(name):
         torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "ema": emas, "state": state}
-                   | ({"heads": heads.state_dict(), "d_opt": d_opt.state_dict()} if ADV else {}), f"{OUT}/{name}.pt.tmp")
+                   | ({"heads": heads.state_dict(), "d_opt": d_opt.state_dict()} if ADV else {})
+                   | ({"fake": fnet.state_dict(), "f_opt": [o.state_dict() for o in f_opts]} if DMD else {}), f"{OUT}/{name}.pt.tmp")
         os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
 
     last_eval, last_ck, t_step, n_img, step0 = state["train_s"], state["train_s"], [], [], state["step"]
@@ -1000,6 +1136,11 @@ def main():
                                         cool(state["train_s"]), rewarm(state["train_s"], rewarm0))
                 o.zero_grad(set_to_none=True)
             loss.backward()
+            if DMD:
+                warm = state["dmd"] < DMD_WARM
+                with torch.set_grad_enabled(not warm):
+                    lg, xgd, md, yd, ymd = dmd_step(state["step"])
+                state["dmd"] += 1
             # the adversarial half backwards on its own, after the flow loss's graph is freed: unrolled beside it,
             # the first ADV run OOMed at 10.9 GB in the no-grad sampler (2026-10-26). The grads sum the same
             if ADV:  # the captions undropped: the path is the deploy one, CFG and all
@@ -1007,6 +1148,7 @@ def main():
                 xa, ma = x0[:nb], m[:nb]
                 fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
                 lg = -critic(fake, ma).mean()
+            if ADV or DMD and not warm:
                 tp = [q for q in params if q.requires_grad]
                 gf = [q.grad for q in tp]
                 for q in tp:
@@ -1017,10 +1159,22 @@ def main():
                 na = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in ga]))
                 adv_r = na / nf.clamp(min=1e-12)  # logged: the raw ratio a plain weight would have faced
                 for q, f, a in zip(tp, gf, ga):
-                    q.grad = a * (ADV_W / adv_r.clamp(min=1e-12)) + (f if f is not None else 0)
+                    q.grad = a * ((ADV_W if ADV else DMD_W) / adv_r.clamp(min=1e-12)) + (f if f is not None else 0)
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             for o in opts:
                 o.step()
+            if DMD:  # TTUR: the fake score tracks the generator's samples at DMD_FAKE_N updates per generator one
+                for _ in range(DMD_FAKE_N):
+                    tf = 0.02 + 0.96 * torch.rand(1, device=dev)  # the t the DMD gradient reads it at
+                    lf = loss_of(xgd, md, yd, ymd, tf, torch.randn_like(xgd), fn=fnet).mean()
+                    for o in f_opts:
+                        o.zero_grad(set_to_none=True)
+                    lf.backward()
+                    torch.nn.utils.clip_grad_norm_(fnet.parameters(), 1.0)
+                    for o in f_opts:
+                        o.step()
+                for o in f_opts:  # its 0.39 GB of grads would otherwise sit through the next flow step
+                    o.zero_grad(set_to_none=True)
             if ADV:  # the generator's backward filled the heads' grads too, so they are cleared first
                 dr, df = critic(xa, ma), critic(fake.detach(), ma)
                 ld = F.relu(1 - dr).mean() + F.relu(1 + df).mean()
@@ -1043,6 +1197,7 @@ def main():
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "")
+                      + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
@@ -1059,7 +1214,7 @@ def main():
                 # the step's graph inputs and every .grad (~0.4 GB) outlive it, and repa_angle's backward on a
                 # 512 px batch OOM'd on top of them at the first eval (2026-10-24); zero_grad remakes the grads
                 del loss, b, x0, m, y, ym, eps, t, tgt
-                fake = xa = ma = None
+                fake = xa = ma = xgd = md = yd = ymd = lg = None
                 feats = cos = None
                 for p in params:
                     p.grad = None
@@ -1102,10 +1257,10 @@ def main():
             sample(net, rs[:16], gpu, make, dev)
         if scenes is not None:  # the 128 held-out scenes at their own sizes, for BENCH=scratchpad/scene128 probes/bench.py OUT
             ims = generate(net, [((side(a.shape[0]), side(a.shape[1])), a.shape[:2], *yj) for a, yj in scenes], dev,
-                           steps=ADV_STEPS if ADV else 50, cfg=ADV_CFG if ADV else 3.0)  # ADV's samples are its path's
+                           steps=ADV_STEPS if ADV or DMD else 50, cfg=ADV_CFG if ADV or DMD else 3.0)  # ADV's samples are its path's
     if scenes is not None:
         np.savez(f"{OUT}/samples.npz", student=np.array(ims + [None], dtype=object)[:-1],
-                 cfg=json.dumps({"steps": ADV_STEPS if ADV else 50, "cfg": ADV_CFG if ADV else 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
+                 cfg=json.dumps({"steps": ADV_STEPS if ADV or DMD else 50, "cfg": ADV_CFG if ADV or DMD else 3.0, "text": TEXT, "train_s": round(state["train_s"])}))
     with open(f"{OUT}/{'bench' if BENCH_SIDE else 'student'}.json", "w") as fh:
         json.dump(rep, fh, indent=1)
     print(json.dumps({k: v for k, v in rep.items() if k != "evals"}), flush=True)

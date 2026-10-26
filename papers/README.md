@@ -179,3 +179,5 @@ Read while planning the domain embedder, before this index existed.
 | [1810.13243](https://arxiv.org/abs/1810.13243) | A Closer Look at Deep Learning Heuristics: Learning rate restarts, Warmup and Distillation | student-recipe-review.md |
 | [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
 | [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
+| [2311.18828](https://arxiv.org/abs/2311.18828) | One-step Diffusion with Distribution Matching Distillation (DMD) | probes/student.py |
+| [2405.14867](https://arxiv.org/abs/2405.14867) | Improved Distribution Matching Distillation for Fast Image Synthesis (DMD2) | probes/student.py |
