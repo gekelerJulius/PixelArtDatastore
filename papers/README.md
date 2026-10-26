@@ -160,6 +160,17 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2601.07773](https://arxiv.org/abs/2601.07773) | Self-transcendence: Is External Feature Guidance Indispensable for Accelerating Diffusion Transformer Training? | student-architecture.md |
 | [2605.06077](https://arxiv.org/abs/2605.06077) | Understanding diffusion models requires rethinking (again) generalization | student-architecture.md |
 | [2606.32020](https://arxiv.org/abs/2606.32020) | Cross-Space Distillation: Teaching One-Step Students with Modern Diffusion Teachers | student-architecture.md |
+| [2501.09732](https://arxiv.org/abs/2501.09732) | Inference-Time Scaling for Diffusion Models beyond Scaling Denoising Steps | time-budget.md |
+| [2501.06848](https://arxiv.org/abs/2501.06848) | A General Framework for Inference-time Scaling and Steering of Diffusion Models (FK steering) | time-budget.md |
+| [2506.20701](https://arxiv.org/abs/2506.20701) | Diffusion Tree Sampling: Scalable inference-time alignment of diffusion models | time-budget.md |
+| [2405.17880](https://arxiv.org/abs/2405.17880) | Diffusion Rejection Sampling | time-budget.md |
+| [2306.14878](https://arxiv.org/abs/2306.14878) | Restart Sampling for Improving Generative Processes | time-budget.md |
+| [2410.14919](https://arxiv.org/abs/2410.14919) | Adversarial Score identity Distillation: Rapidly Surpassing the Teacher in One Step (SiDA) | time-budget.md |
+| [2211.01324](https://arxiv.org/abs/2211.01324) | eDiff-I: Text-to-Image Diffusion Models with an Ensemble of Expert Denoisers | time-budget.md |
+| [2410.08184](https://arxiv.org/abs/2410.08184) | Scaling Laws for Diffusion Transformers | time-budget.md |
+| [2402.10210](https://arxiv.org/abs/2402.10210) | Self-Play Fine-Tuning of Diffusion Models for Text-to-Image Generation (SPIN-Diffusion) | time-budget.md |
+
+| [2311.16973](https://arxiv.org/abs/2311.16973) | DemoFusion: Democratising High-Resolution Image Generation With No $$$ | time-budget.md |
 
 ## Embedder (TODO entry 78)
 

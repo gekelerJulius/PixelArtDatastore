@@ -1,0 +1,174 @@
+# What a 10-minute budget per image changes, and what it does not (2026-10-26)
+
+The owner's requirement (2026-10-26): generation time does not matter up to **10 minutes per image on this
+machine**. The student stays the main line until every option for it is exhausted, because it trains far faster
+and fits bigger batches, so it is where we find out what works. Pure distillation from Iris cannot pass Iris, and
+Iris is not at the goal either.
+
+This section is a research pass over what that requirement opens up. Every paper below was read from
+`papers/pdf/` (index: `papers/README.md`, cited in: time-budget.md).
+
+## The headroom
+
+The student's deploy draw today is 50 steps with CFG, about 100 forwards. The training rate at 512² is 7.3
+scenes/s with TREAD (§ 14kc). A forward is roughly a third of a train step, and TREAD is worth 1.32x, so the
+estimate is about 16 forwards/s at 512², or **5-6 s per 512² image**. That is an estimate from the training rate, not
+a measurement, and the first card window after w3 times it. The 10-minute budget is about **100x** that.
+Iris, at 70-105x the student per native pixel, would also fit, so the student was never needed for inference
+speed. It is the line we develop because it is fast to *train*.
+
+## What the budget does not change
+
+**1. The gap is in the model, not in the draw.** SigLIP's AUC is 0.996-1.000 for every student arm, and the gap is
+object coherence. It grows with native size: the 496 px and 368x240 samples are paint with no objects in them
+(student-recipe-review.md). On Iris, best-of-4 picked by SigLIP *itself* only reached 0.754 against 0.820 (past-ddo.md):
+most of the gap is in every seed. No amount of selection makes a sample indistinguishable when the critic separates
+every seed. Inference compute is a finisher. It is not the fix.
+
+**2. A bigger student is not the lever at our training budget.** Liang et al.'s DiT scaling laws
+([2410.08184](https://arxiv.org/abs/2410.08184), eq. 7-8) fit the compute-optimal model size as
+N_opt = 0.0009 · C^0.568 and data as D_opt = 186.9 · C^0.432.
+
+Our compute:
+* The trunk runs at 1.67 real Mpx/s, which is 26k patch-8 tokens/s.
+* At 6·N·T that is about 1.5e13 FLOP/s.
+* Over 82k s of train time, that is **C ≈ 1.2e18**.
+
+What the fit says:
+* At that budget, the compute-optimal model is about **17M** parameters.
+* For 97M to be optimal takes about 2.6e19, or **20 days** of card.
+* For 200M, about 9e19, or **72 days**.
+
+By the same fit, the student has seen about 22 tokens per parameter, against roughly 700 at the optimum. It is
+short of data and steps, not of parameters, which agrees with "keep training while it improves". The 10-minute
+budget lifts the cap on inference size, but training compute binds first.
+
+These numbers are an order of magnitude, not a prediction:
+* The fit is ImageNet loss, and our yardstick is SigLIP KID.
+* 6·N·T ignores attention and the DeCo decoder, and TREAD's dropped tokens.
+* The DiT paper's own finding (bigger models reach a given FID with less compute) leans the other way.
+
+## What it changes
+
+### A. Free levers on the draw, with no training (bench on w3 the day it lands)
+
+* **More steps.** 16 → 50 was worth 0.038 [0.024, 0.051] KID on w2. Ma et al.
+  ([2501.09732](https://arxiv.org/abs/2501.09732)) find step gains "flatten after a few dozen". Where ours flattens
+  is a 50/100/200 sweep.
+* **Higher CFG.** On the corpus trunk it was "higher is better up to the highest tried", and the student has never
+  been benched above CFG 3 (student-recipe-review.md). Iris DDO goes 1.5 0.06 → 2 0.04 → 3+ 0.03. Sweep 3/4.5/6,
+  with APG (why-guidance-works.md) if 6 oversaturates.
+* **Stochastic and Restart sampling.** Xu et al. ([2306.14878](https://arxiv.org/abs/2306.14878)): ODE samplers
+  have the smaller discretisation error but plateau, while an SDE's noise contracts accumulated error. Restart
+  alternates large noise injections with a strict backward ODE, and beats both at equal time, including on
+  SD 1.5. Our draw is a deterministic ODE, and exposure bias is a known problem here (detail-without-a-fight.md).
+  This is a few lines in the sampler.
+* **Lay out at a size the student can hold, then finish at the target size.** This aims at the measured
+  size-dependence of the gap. Draw the scene at half the native side, enlarge it by an integer with NEAREST,
+  noise it to t ≈ 0.5-0.7, and denoise at the full native size. This is DemoFusion's progressive upscaling
+  ([2311.16973](https://arxiv.org/abs/2311.16973), "upsample-diffuse-denoise", with the low-resolution image noised
+  back as the start), without its patch fusion: our model takes the whole image. Our own reading supports it: a
+  real image noised to t 0.5 comes back with its detail, so the low-t half can draw detail and the high-t half
+  is what does not plan for it (current-recipe.md § A). It costs at most 2x.
+
+Each is a paired bench on scene128 at about 30 min of card. Together they are a 2-3 h window and need no code
+beyond the sampler.
+
+### B. Things held back for deploy cost are back on the table
+
+* **Discriminator guidance and rejection sampling at draw time.** These are Kim et al.
+  ([2211.17091](https://arxiv.org/abs/2211.17091)) and DiffRS ([2405.17880](https://arxiv.org/abs/2405.17880)). A
+  time-dependent discriminator on *noisy* x_t, real against the model's own samples, corrects each step (DG) or
+  accepts and rejects it (DiffRS).
+  * On ImageNet 256 with DiT-XL/2: FID 2.30 → 1.83 (DG) → 1.76 (DG+DiffRS) at about 5.9 min per 100 samples
+    (DiffRS Tab. 3).
+  * These are modest gains on a model already near the data, and our student is not.
+  * Two things still make it the right next component:
+    * It reads noisy x_t. At high t, noise hides the pixel-level tells, so it cannot separate everything the way
+      our clean-image DINOv3 critic did in adv1-3 and dmd1-2.
+    * High t is exactly where the coherence gap is.
+  * The same discriminator is the one SiDA-style training needs (§ D), so building it serves both.
+  * The discriminator must not be one of the bench's critics (past-ddo.md).
+* **PixelDiT2 grounding** ([2609.24919](https://arxiv.org/abs/2609.24919)): frozen DINOv3-S features of x_t,
+  injected through spatial AdaLN at every step.
+  * The recipe review rated it the largest of three accelerators, then held it back for the encoder pass it adds to
+    every deploy step. That objection is gone.
+  * The paper's gain on top of REPA is modest and late: Tab. 4 has 1.73 → 1.59 FID at epoch 480, and none at 200.
+  * REG, its sibling, was worse on KID here (+0.032).
+  * It is a retrain, so it belongs with the next from-scratch run, not the current chain.
+* **Experts by noise band** (eDiff-I, [2211.01324](https://arxiv.org/abs/2211.01324)).
+  * How it works: train one shared model, then fine-tune copies for separate noise intervals. Each step runs one
+    expert, so the cost per step is unchanged.
+  * The result: a 2-expert ensemble at 600k iterations beat the baseline at 800k, at equal samples seen (Fig. 7).
+  * Why it fits both of the owner's constraints: each expert trains at student speed, and only inference memory
+    grows.
+  * It also matches where things sit:
+    * The **high-t expert** is where the coherence gap is, and where Iris KD belongs (current-recipe.md: Iris's
+      composition lives at high t; below it, Iris carries the photo prior and the speckle).
+    * The **low-t expert** stays on reals for grid, palette and dithering.
+  * The draw path already exists: `probes/student_swap.py`'s `HI+LO@TAU` samples two checkpoints split at a noise
+    level.
+
+### C. Search, last, and with a judge the bench does not use
+
+Best-of-N fits the budget up to N of about 50-100, but large N chases the judge's bias:
+* Ma et al. name this "verifier hacking": FID rises again past some search depth while the verifier's own score
+  keeps improving. Their fix is local search near a pivot noise.
+* FK steering ([2501.06848](https://arxiv.org/abs/2501.06848)) beats best-of-n at an equal particle count.
+* Diffusion Tree Sampling ([2506.20701](https://arxiv.org/abs/2506.20701)) matches best-of-N at about half the
+  compute.
+
+On Iris, DINOv2-S best-of-4 moved the pixel critic 0.599 → 0.558 (past-ddo.md). The plan:
+* Keep N small, or search locally.
+* Judge with a model disjoint from the bench's critics.
+* Read recall beside KID, because selection buys precision with diversity.
+
+### D. Past the teacher
+
+Distillation alone is capped by the teacher's score. SiDA ([2410.14919](https://arxiv.org/abs/2410.14919)) names
+this as SiD's ceiling, then passes its teacher by adding real images:
+* A one-step EDM2-XXL student reaches FID **1.366**, against the teacher's 1.81 at 63 steps with CFG.
+* The loss is an adversarial term on *noisy* x_t, from a discriminator that is the fake-score network's own
+  encoder.
+* The adversarial term is weighted at 0.01 against the distillation term's 100.
+* It starts from an already-distilled, close generator.
+* "Using only the adversarial loss ... leads to rapid divergence, even when the single-step generator is
+  initialized from SiD."
+
+That reads directly onto our failures:
+* adv1-3 and dmd1-2 used a frozen clean-image critic, at weights large enough to dominate, on a student far from
+  the reals.
+* The critic separated everything within 100 steps.
+
+SPIN-Diffusion ([2402.10210](https://arxiv.org/abs/2402.10210)) is the same idea in DDO's family: real images
+against the model's own last round, without preference pairs.
+
+The student is also not capped by Iris where the reals are better, because it trains on reals at every t. The
+teacher term is mixed in, never a replacement, and its weight per t falls to 0 wherever the student's held-out
+loss beats the teacher's (current-recipe.md).
+
+So the order stands, sharpened:
+1. KD at high t, to get close.
+2. A noisy-x_t discriminator, first as draw-time guidance (a gate with no generator gradient), then as a
+   small-weight adversarial term with the flow and KD losses kept.
+3. The corpus.
+
+## The order on the student
+
+1. **When w3 lands** (2-3 h of card, no training):
+   * Time one image.
+   * Run the § A sweep on w3_r: steps, CFG, Restart, and the two-stage size draw on scene128, all paired against
+     w3 at 50 steps with the palette finish.
+   * Keep whatever wins as the deploy path.
+2. **The gate before Iris KD is built** (CLAUDE.md: a kill-gate is measured on a sample first).
+   * Iris draws to τ, and the student finishes. The student's native x_t is avg_pool of Iris's display x_t at
+     equal SNR (current-recipe.md).
+   * If the hybrid at τ ≈ 0.6 does not move KID toward Iris's, KD at high t will not either, and the gap is in the
+     low-t half.
+3. **Iris KD at high t, as a high-t expert** fine-tuned from w3, with the low-t half kept as w3. Benched through
+   `HI+LO@TAU`.
+4. **The noisy-x_t discriminator**: DG/DiffRS at draw time, then the SiDA-style term.
+5. **The corpus.** PixelDiT2 grounding rides along with the next from-scratch run.
+6. **Search** with a disjoint judge, as the finisher.
+
+**Not on the list:** a bigger student (§ 2 above), and further DDO rounds on Iris (past-ddo.md).
