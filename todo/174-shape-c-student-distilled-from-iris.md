@@ -36,3 +36,8 @@ steps and the two-stage draw are all flat on KID and worse on the pixel critic. 
 plus the palette finish. The gate passed: Iris DDO's draws, renoised to t 0.6 and finished by w3, score KID 0.049
 against w3's 0.172 and Iris's 0.033, and R@1 0.91 against 0.48. Running now: `gate-kd`, a guided DDO-Iris KD
 cache (3,072 images, t >= 0.6), then 1 h high-t experts off w3, with KD and without it as the control.
+
+**Iris KD expert gate (2026-10-26, time-budget.md).** hi_kd beats its reals-only control by KID -0.014 [-0.030,
+-0.002], about 11% of the hybrid's headroom. But the 1 h high-t fine-tune itself costs about as much (control vs
+w3: pixel +0.079, KID +0.011), so hi_kd lands at w3. The cache is not scaled (17-29 h for that slope). Next: DDO on
+the student, with frozen w3 as the reference and a pool of its own CFG 1 samples (`DDO=dir`).

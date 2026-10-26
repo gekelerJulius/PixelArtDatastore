@@ -153,6 +153,17 @@ DMD_WARM, DMD_FAKE_LR = int(os.environ.get("DMD_WARM", "200")), float(os.environ
 # their moments resident (8.7 GB), one 512 px picture's flow step (4,096 tokens, ~0.54 MB each) OOMed at 2,048 tokens
 DMD_DUMP = int(os.environ.get("DMD_DUMP", "0"))
 ACT_CKPT = os.environ.get("ACT_CKPT", "1" if DMD else "0") == "1"
+# DDO=dir: Direct Discriminative Optimization (Zheng et al. 2503.01103), the method that took Iris from KID 0.07 to
+# 0.03 (past-ddo.md), on the student. Iris KD's expert gate bought only -0.014 KID over its control (time-budget.md),
+# and DMD and ADV's frozen critics drifted (student-recipe-review.md); DDO needs neither a teacher nor a critic: the
+# discriminator is the likelihood ratio of this net against a frozen DDO_REF copy, read off their flow errors on one
+# shared x_t, loss -log s(d) on reals and -DDO_ALPHA log(1 - s(d)) on DDO_REF's own samples, d = (err_ref - err) /
+# DDO_TAU (iris_caption's, which also says why TAU replaces beta). The samples are a pool of DDO_N training captions
+# with max side >= DDO_MIN, drawn once at CFG DDO_CFG (1 is the paper's: the optimum is p_data only against the
+# reference's own distribution) into DDO/pool.npz. Both nets run without TREAD routing, so the ratio is not routing noise.
+DDO, DDO_REF = os.environ.get("DDO", ""), os.environ.get("DDO_REF", "")
+DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
+DDO_N, DDO_MIN, DDO_CFG = int(os.environ.get("DDO_N", "2048")), int(os.environ.get("DDO_MIN", "128")), float(os.environ.get("DDO_CFG", "1"))
 
 
 def size_text(a, crop):
@@ -780,9 +791,9 @@ def main():
     pr = np.array([len(buckets[k]) for k in keys], float)
     pr /= pr.sum()
 
-    def make(idx, hw):
+    def make(idx, hw, ims=None):
         """-> pinned CPU tensors: x0 uint8 (B, 3, H, W), mask (B, 1, H, W), text (B, L, TXT_DIM) + mask (B, L),
-        and whether each may be flipped (B,)."""
+        and whether each may be flipped (B,). ims in place of the rows' pictures (DDO's samples of their captions)."""
         hh, ww = hw
         x = np.full((len(idx), hh, ww, 3), 128, np.uint8)
         m = np.zeros((len(idx), 1, hh, ww), np.float32)
@@ -790,7 +801,7 @@ def main():
         y = np.zeros((len(idx), max(lens), TXT_DIM), np.float16)
         ym = np.zeros((len(idx), max(lens)), bool)
         for j, k in enumerate(idx):
-            a = rs[k][1]
+            a = rs[k][1] if ims is None else ims[j]
             x[j, :a.shape[0], :a.shape[1]] = a  # top-left: RoPE's origin is the picture's corner
             m[j, 0, :a.shape[0], :a.shape[1]] = 1
             y[j, y.shape[1] - lens[j]:] = tv[toff[k]:toff[k + 1]]  # left-padded: packed() needs the pads first
@@ -817,6 +828,14 @@ def main():
         print(f"KD: {sum(map(len, kd.values()))} cached draws, w {kd_w}", flush=True)
 
     def draw(step):
+        if DDO:  # a real batch and a pool batch of the same token budget
+            rng = np.random.default_rng(5 * 10 ** 7 + step)
+            hw = f_keys[rng.choice(len(f_keys), p=f_pr)]
+            pick = [fpool[hw][i] for i in rng.choice(len(fpool[hw]), per(hw))]
+            return draw_real(step)[0], make([p[0] for p in pick], hw, [p[1] for p in pick])
+        return draw_real(step)
+
+    def draw_real(step):
         rng = np.random.default_rng(10 ** 7 + step)
         if kd and rng.random() < KD_P:
             hw = kd_keys[rng.choice(len(kd_keys), p=kd_pr)]
@@ -1032,6 +1051,37 @@ def main():
             lg = 0.5 * (((xg - (xg - g).detach()) ** 2) * md).sum() / (3 * md.sum())
             return lg, xg.detach(), md, yd, ymd
     ck = None
+    if DDO:
+        assert not (KD or DMD or ADV), "DDO's loss replaces the flow loss these add to"
+        rnet = build(enc.config.hidden_size if enc else 0).to(dev).requires_grad_(False)
+        rnet.load_state_dict(torch.load(DDO_REF, map_location="cpu")["net"])
+        if COMPILE == "blocks":
+            for b in rnet.blocks:
+                b.compile(dynamic=True)
+            for b in rnet.dec:
+                b.mix = torch.compile(b.mix, dynamic=True)
+        os.makedirs(DDO, exist_ok=True)
+        if not os.path.exists(f"{DDO}/pool.npz"):
+            cand = [k for v in buckets.values() for k in v if max(rs[k][1].shape[:2]) >= DDO_MIN]
+            pick = np.random.default_rng(4).choice(cand, min(DDO_N, len(cand)), replace=False).tolist()
+            pims, t1 = [], time.time()
+            for i in range(0, len(pick), 64):
+                jobs = []
+                for k in pick[i:i + 64]:
+                    h, w = rs[k][1].shape[:2]
+                    jobs.append(((side(h), side(w)), (h, w), *gpu(make([k], (side(h), side(w))))[2:]))
+                pims += generate(rnet, jobs, dev, cfg=DDO_CFG, seed=i)
+                print(f"DDO pool: {len(pims)}/{len(pick)} samples, {(time.time() - t1) / len(pims):.2f} s each", flush=True)
+            np.savez(f"{DDO}/pool.npz", ids=np.array([rs[k][0] for k in pick]), ims=np.array(pims + [None], object)[:-1])
+        zp, at = np.load(f"{DDO}/pool.npz", allow_pickle=True), {rs[k][0]: k for k in range(N_EVAL, len(rs))}
+        fpool = {}
+        for rid, a in zip(zp["ids"], zp["ims"]):
+            if rid in at:
+                fpool.setdefault((side(a.shape[0], TRAIN_BUCKET), side(a.shape[1], TRAIN_BUCKET)), []).append((at[rid], a))
+        f_keys = list(fpool)
+        f_pr = np.array([len(fpool[k]) for k in f_keys], float)
+        f_pr /= f_pr.sum()
+        print(f"DDO: {sum(map(len, fpool.values()))} pool samples, alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     if DMD:
         print(f"DMD: {torch.cuda.memory_allocated() / 1e9:.2f} GB resident before the first step", flush=True)
 
@@ -1155,6 +1205,8 @@ def main():
         t0 = time.time()
         while state["train_s"] < TRAIN_S:
             b, tk = nxt.result()
+            if DDO:
+                fb, tk = tk, None
             x0, m, y, ym = gpu(b)
             nxt = ex.submit(draw, state["step"] + 1)
             B = len(x0)
@@ -1172,7 +1224,15 @@ def main():
                 y = y * ~drop[:, None]
             else:
                 ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
-            if enc is not None and "repa_off" not in state:
+            if DDO:  # iris_caption's step on a batch: the pool's captions undropped, as there
+                xf, mf, yf, ymf2 = gpu(fb)
+                tf, ef = sample_t(mf), torch.randn_like(xf)
+                err, ferr = loss_of(x0, m, y, ym, t, eps), loss_of(xf, mf, yf, ymf2, tf, ef)
+                with torch.no_grad():
+                    r_err, r_ferr = loss_of(x0, m, y, ym, t, eps, fn=rnet), loss_of(xf, mf, yf, ymf2, tf, ef, fn=rnet)
+                d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
+                loss = F.softplus(-d_r).mean() + DDO_ALPHA * F.softplus(d_f).mean()
+            elif enc is not None and "repa_off" not in state:
                 h, cls = target(x0)
                 ec = torch.randn_like(cls)
                 zc = (1 - t[:, None]) * cls + t[:, None] * ec if REG else None
@@ -1250,8 +1310,9 @@ def main():
             if state["step"] % 100 == 0 and t_step:
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
-                      + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "")
+                      + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state and not DDO else "")
                       + (f"reg {lc.item():.4f} " if REG and enc is not None and "repa_off" not in state else "")
+                      + (f"d_real {d_r.mean().item():.2f} d_fake {d_f.mean().item():.2f} " if DDO else "")
                       + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"gn {gn.item():.2f} {np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
@@ -1269,7 +1330,7 @@ def main():
                 # the step's graph inputs and every .grad (~0.4 GB) outlive it, and repa_angle's backward on a
                 # 512 px batch OOM'd on top of them at the first eval (2026-10-24); zero_grad remakes the grads
                 del loss, b, x0, m, y, ym, eps, t, tgt
-                fake = xa = ma = xgd = md = yd = ymd = lg = None
+                fake = xa = ma = xgd = md = yd = ymd = lg = fb = xf = mf = yf = ymf2 = d_r = d_f = None
                 feats = cos = h = cls = zc = ec = lc = None
                 for p in params:
                     p.grad = None
@@ -1336,13 +1397,13 @@ def schedule(steps, h, w, dev):
     return a * s / (1 + (a - 1) * s)
 
 
-def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, start=None, t_start=1.0):
+def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, start=None, t_start=1.0, seed=0):
     """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x.
     With lo, the steps from t <= tau run on lo instead (student_swap.py's split of two checkpoints by noise level).
     With guide, autoguidance (Karras et al. 2406.02507): the weak net's conditional prediction takes the unconditional
     branch's place, since CFG's push is also a push towards saturation (TODO 168) and the weak net's is not."""
     import torch
-    g, gc = torch.Generator(device=dev).manual_seed(0), torch.Generator(device=dev).manual_seed(1)
+    g, gc = torch.Generator(device=dev).manual_seed(seed), torch.Generator(device=dev).manual_seed(seed + 1)
     ims = []
     for hw, (h, w), y, ym in jobs:
         m = torch.zeros((1, 1, *hw), device=dev)
@@ -1362,6 +1423,9 @@ def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, st
                 if guide is not None:
                     assert not REG, "autoguidance's weak net has no REG token"
                     xc, xu = (n(z, m, t0.expand(1), y, ym).float() for n in (net, guide))
+                elif cfg == 1 and zc is None:  # CFG 1 is the conditional branch alone: half the forwards
+                    n = lo if lo is not None and t0 <= tau else net
+                    xc = xu = n(z, m, t0.expand(1), y, ym).float()
                 else:
                     n = lo if lo is not None and t0 <= tau else net
                     xc, xu = n(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2,
