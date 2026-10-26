@@ -126,8 +126,6 @@ def score(d, arm=None):
     out["siglip"] = ci(lab_s, s)
     from probes import semgap  # the siglip probe saturates at 0.996-1.000 for every student arm; KID does not
     out["kid"] = round(float(semgap.kid(semgap.unit(F), semgap.unit(c["prdc_ref"]))), 4)
-    np.savez(f"{d}/scores.npz", pixel=ens, pixel_lab=lab, siglip=s, siglip_lab=lab_s,
-             jobs=z["jobs"] if "jobs" in z.files else np.c_[np.arange(len(fake)), np.zeros(len(fake), int)])
 
     # prompt following and style, as prompt_follow.py
     T, R = c["T"], c["R"]
@@ -149,6 +147,9 @@ def score(d, arm=None):
     sn = cross_val_predict(make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=2000)), Xs, lab_n,
                            cv=StratifiedKFold(5, shuffle=True, random_state=0), method="decision_function")
     out["named"] = ci(lab_n, sn)
+    # named and R@1 per job too, so --diff pairs the pixel statistics and prompt following beside the critics
+    np.savez(f"{d}/scores.npz", pixel=ens, pixel_lab=lab, siglip=s, siglip_lab=lab_s, named=sn, named_lab=lab_n, r1=fr == 1,
+             jobs=z["jobs"] if "jobs" in z.files else np.c_[np.arange(len(fake)), np.zeros(len(fake), int)])
     order = {i: k for k, i in enumerate(r[0] for r in rows if r[0] in keep)}
     cnn_n = np.r_[cnn[:len(fake)], cnn[len(fake):][[order[i] for i in want]]]
     nf = len(fake)
@@ -204,13 +205,21 @@ def diff(base, dirs):
     def vecs(d):
         with open(f"{d}/score.json") as fh:
             return semgap.unit(np.load(f"{d}/vecs.npz")[json.load(fh)["arm"]])
-    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} {'d pixel_ens':>26s} {'d siglip':>26s} {'d kid':>26s}")
+    from pad import util
+    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} " + " ".join(f"{'d ' + k:>26s}" for k in ("pixel_ens", "siglip", "kid", "named", "R@1")))
     for d in dirs:
         b = np.load(f"{d}/scores.npz")
         # pairs by prompt; a reseed of one arm (same prompts, other noise) is the null every gap is read against
         assert (a["jobs"][:, 0] == b["jobs"][:, 0]).all(), f"{d}: different prompts, so nothing pairs"
         cells = [paired_delta(a[k], a[f"{k}_lab"], b[k], b[f"{k}_lab"]) for k in ("pixel", "siglip")]
         cells.append(semgap.paired(vecs(base), vecs(d), ref))
+        nan = (float("nan"),) * 3  # an arm scored before 2026-10-26 saved neither
+        cells.append(paired_delta(a["named"], a["named_lab"], b["named"], b["named_lab"]) if "named" in a and "named" in b else nan)
+        if "r1" in a and "r1" in b:
+            dr = b["r1"].astype(float) - a["r1"].astype(float)
+            cells.append((dr.mean(), *util.boot(lambda v: v.mean(), dr)))
+        else:
+            cells.append(nan)
         print(f"{os.path.basename(d.rstrip('/')):28s} " + " ".join(f"{v:+.3f} [{lo:+.3f}, {hi:+.3f}]".rjust(26) for v, lo, hi in cells))
 
 
