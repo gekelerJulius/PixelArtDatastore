@@ -411,3 +411,24 @@ Paired, w2_r is -0.005 [-0.039, +0.030] against w1_r and +0.010 [-0.028, +0.048]
 down to 0.996. Three releases, 15 h of trunk between them, each tie at +-0.04. The flow loss still buys a lower
 number and no longer buys a better sample on either critic. That is the stall cue this recipe named for the next
 lever. Cycle 3 keeps the card busy while autoguidance is tested and the adversarial stage is written.
+
+## Autoguidance on g15_r: no arm helps SigLIP, which is what it was for (2026-10-26)
+
+Autoguidance (Karras et al. 2024) puts a weaker copy of the model in CFG's unconditional slot, so the guidance pushes
+away from that copy's errors rather than from the unconditional image. The claim is better composition at the same
+fidelity, which is SigLIP's gap. `GUIDE=CKPT[:W]` in `probes/student_swap.py`, the guide's EMA, 50 steps, scene128:
+
+| arm | guide | CFG | pixel_ens | SigLIP |
+|---|---|---|---|---|
+| g15_r (plain CFG 3) | - | 3 | 0.682 [0.613, 0.748] | 0.997 |
+| ag9_2 | best_9h (115k steps) | 2 | 0.604 [0.535, 0.676] | 1.000 |
+| ag9_3 | best_9h | 3 | 0.755 [0.698, 0.815] | 1.000 |
+| ag36_2 | last_36k (153k steps) | 2 | 0.627 [0.558, 0.698] | 1.000 |
+
+Paired against g15_r, pixel is -0.078 [-0.174, +0.010] for ag9_2, +0.073 [+0.005, +0.144] for ag9_3 and -0.055
+[-0.144, +0.033] for ag36_2. SigLIP moved +0.002 to +0.003, each interval just clear of zero, so every arm is
+slightly worse on the critic it was meant to fix. At CFG 2 the pixel side may gain about as much as deploy's
+palette finish gains, but the bound includes zero. The palette-finished arms did not run: the chain piped
+`student_pal` into `tail -0`, which killed it with a broken pipe. Autoguidance is not the lever for object
+coherence here. Our weak nets are earlier checkpoints of the same run, and those share the strong net's object
+errors, so pushing away from them does not push toward coherent objects. The next lever is adversarial post-training.
