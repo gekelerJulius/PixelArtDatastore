@@ -122,6 +122,9 @@ BIG = int(os.environ.get("BIG", "1"))  # DATA=corpus: + the pictures past 512 px
 # which keeps early fakes in reach). The critic is DINOv3 frozen (REPA's encoder, so REPA must be on) with a small
 # head on each of ADV_LAYERS' patch tokens, hinge loss. The flow loss stays, against discriminator hacking (ADT).
 # DINOv3 is not either bench critic (SigLIP2's probe, the pixel CNN), so the bench does not grade its own signal.
+# ADV_W is the adversarial gradient's norm as a fraction of the flow loss's (VQGAN's adaptive weight, over all params).
+# As a plain loss weight, 0.1 collapsed the 16-step samples to stripes in 1 h (adv1: pixel_ens 0.999) while held-out
+# loss moved 0.1365 -> 0.1382: DINOv3's gradient dwarfs the flow loss's, and clipping the sum to 1 hands it the step
 ADV, ADV_W = os.environ.get("ADV") == "1", float(os.environ.get("ADV_W", "0.1"))
 ADV_STEPS, ADV_CFG = int(os.environ.get("ADV_STEPS", "16")), float(os.environ.get("ADV_CFG", "3"))
 ADV_TOKENS, ADV_LAYERS = int(os.environ.get("ADV_TOKENS", "2048")), (3, 6, 9, 12)
@@ -999,7 +1002,17 @@ def main():
                 xa, ma = x0[:nb], m[:nb]
                 fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
                 lg = -critic(fake, ma).mean()
-                (ADV_W * lg).backward()
+                tp = [q for q in params if q.requires_grad]
+                gf = [q.grad for q in tp]
+                for q in tp:
+                    q.grad = None
+                lg.backward()
+                ga = [q.grad if q.grad is not None else torch.zeros_like(q) for q in tp]
+                nf = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in gf if g is not None]))
+                na = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in ga]))
+                adv_r = na / nf.clamp(min=1e-12)  # logged: the raw ratio a plain weight would have faced
+                for q, f, a in zip(tp, gf, ga):
+                    q.grad = a * (ADV_W / adv_r.clamp(min=1e-12)) + (f if f is not None else 0)
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             for o in opts:
                 o.step()
@@ -1025,7 +1038,7 @@ def main():
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "")
-                      + (f"adv g {lg.item():.3f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
+                      + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)
             if BENCH_SIDE or BENCH_N:
