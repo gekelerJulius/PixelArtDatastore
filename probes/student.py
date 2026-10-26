@@ -92,6 +92,11 @@ KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iri
 # fixed 128 canvas could afford and packed native sizes cannot. Off unless REPA names the encoder.
 REPA, REPA_W = os.environ.get("REPA", ""), float(os.environ.get("REPA_W", "0.5"))
 REPA_AT = int(os.environ.get("REPA_AT", str(DEPTH // 3)))
+# REG (2507.01467): REPA's encoder's CLS, scaled to unit RMS, noised on the image's t and denoised as one more prefix
+# token, so the sampler carries a global semantic state from pure noise down. SiT-B/2 at 400K: 15.2 FID against
+# REPA's 24.4, for <0.5% FLOPs; the CLS comes free with REPA's target. REG_W is the paper's beta. A resume off a
+# checkpoint without it starts the token's layers fresh (strict=False, their own AdamW, EMAs from their init).
+REG, REG_W = int(os.environ.get("REG", "0")), float(os.environ.get("REG_W", "0.03"))
 # HASTE (2505.16792): REPA's gradient turns from aligned to orthogonal to opposed to the denoising one as the model
 # matures, and switching it off there beats keeping it; PixelREPA (2603.14366) saw plain REPA degrade pixel-space JiT
 # late in training. So each eval reads cos(grad L_diff, grad L_REPA) on the blocks REPA reaches, and REPA stops for
@@ -546,6 +551,9 @@ def build(enc_dim=0):
             s.dn, s.dada = nn.LayerNorm(DEC, elementwise_affine=False), nn.Linear(DEC, 2 * DEC)
             s.out = nn.Linear(DEC, 3)
             s.rp = nn.Sequential(nn.Linear(DIM, 2048), nn.SiLU(), nn.Linear(2048, enc_dim)) if enc_dim else None
+            if REG:  # registered last, so a pre-REG checkpoint's parameter list (and EMAs) is this one's prefix
+                assert enc_dim and TEXT == "tokens", "REG's token is REPA's CLS, in the tokens text's prefix"
+                s.reg_in, s.reg_out = nn.Linear(enc_dim, DIM), nn.Linear(DIM, enc_dim)
             f = torch.exp(-math.log(1e4) * torch.arange(16) / 16)
             s.register_buffer("freq", f, persistent=False)
             for m in (s.ada, s.fada, s.dada, s.out):
@@ -556,10 +564,11 @@ def build(enc_dim=0):
             ang = torch.cat([yx[..., :1] * s.freq, yx[..., 1:] * s.freq], -1).reshape(1, gh * gw, 32)
             return ang.cos()[:, None], ang.sin()[:, None]
 
-        def forward(s, z, m, t, y, ym, route=0.0, want=False):
+        def forward(s, z, m, t, y, ym, route=0.0, want=False, zc=None):
             """z (B, 3, H, W) noisy, m (B, 1, H, W) the picture's extent, t (B,), y (B, L, TXT_DIM) text tokens and
             ym (B, L) their mask (pooled: y (B, TXT_DIM)). -> x0 (B, 3, H, W); want: and (REPA features, the
-            token indices TREAD routed through block REPA_AT or None)."""
+            token indices TREAD routed through block REPA_AT or None). zc (B, enc_dim): REG's noisy CLS (None: pure
+            noise); its x-prediction is left in s.reg_pred."""
             B, _, Hh, Ww = z.shape
             gh, gw = Hh // PATCH, Ww // PATCH
             f = torch.exp(-math.log(1e4) * torch.arange(128, device=t.device) / 128) * t[:, None] * 1000
@@ -573,9 +582,13 @@ def build(enc_dim=0):
             if TEXT == "pooled":
                 nt, am = 0, None
             else:
-                x = torch.cat([s.txt(y), s.null.expand(B, -1, -1), x], 1)
-                nt = 1 + y.shape[1]
-                keep = torch.cat([ym, torch.ones(B, 1 + gh * gw, dtype=torch.bool, device=z.device)], 1)
+                pre = [s.txt(y), s.null.expand(B, -1, -1)]
+                if REG:  # after the null token, in packed()'s second run, and outside TREAD's routing
+                    zc = torch.randn(B, s.reg_in.in_features, device=z.device) if zc is None else zc
+                    pre.append(s.reg_in(zc.to(x.dtype))[:, None])
+                x = torch.cat([*pre, x], 1)
+                nt = len(pre) - 1 + y.shape[1]
+                keep = torch.cat([ym, torch.ones(B, nt - y.shape[1] + gh * gw, dtype=torch.bool, device=z.device)], 1)
                 am = packed(ym, nt + gh * gw) if z.is_cuda else keep[:, None, None]  # varlen is CUDA only
             r0, r1 = 2, DEPTH - 4
 
@@ -599,6 +612,8 @@ def build(enc_dim=0):
                 if want and i == REPA_AT - 1:
                     feats = s.rp(x[:, nt:]), idx if routed else None
             sh, sc = s.fada(c).chunk(2, -1)
+            if REG:  # ponytail: a side channel rather than a third return shape for every caller
+                s.reg_pred = s.reg_out(mod(s.fn(x[:, nt - 1:nt]), sh, sc))[:, 0]
             tok = mod(s.fn(x[:, nt:]), sh, sc)
             cp = F.pixel_shuffle(s.cond(tok).transpose(1, 2).reshape(B, -1, gh, gw), PATCH).permute(0, 2, 3, 1)
             cp = F.silu(cp)
@@ -648,11 +663,15 @@ def optimizer(net):
     mat = [p for n, p in net.named_parameters() if p.ndim == 2 and ("blocks." in n or "dec." in n) and "table" not in n]
     ids = {id(p) for p in mat}
     rest = [p for p in net.parameters() if id(p) not in ids]
-    adam = torch.optim.AdamW(rest if OPT == "muon" else list(net.parameters()), lr=LR, betas=(0.9, 0.95), weight_decay=0)
+    reg = [p for n, p in net.named_parameters() if n.startswith("reg_")]  # its own, last: a pre-REG resume loads the rest
+    rest = [p for p in rest if all(p is not q for q in reg)]
+    adam = torch.optim.AdamW(rest if OPT == "muon" else [p for p in net.parameters() if all(p is not q for q in reg)],
+                             lr=LR, betas=(0.9, 0.95), weight_decay=0)
+    extra = [torch.optim.AdamW(reg, lr=LR, betas=(0.9, 0.95), weight_decay=0)] if reg else []
     if OPT != "muon":
-        return [adam]
+        return [adam, *extra]
     # match_rms_adamw scales the orthogonalised update to AdamW's RMS, so one LR serves both groups
-    return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=WD, adjust_lr_fn="match_rms_adamw")]
+    return [adam, torch.optim.Muon(mat, lr=LR, weight_decay=WD, adjust_lr_fn="match_rms_adamw"), *extra]
 
 
 def dmd_teacher(rs, buckets, dev):
@@ -836,10 +855,13 @@ def main():
         skip = 1 + getattr(enc.config, "num_register_tokens", 0)  # v3's registers sit after CLS
 
     def target(x0):
-        """The encoder's patch tokens of the clean (flipped) canvas, which is why they are not cached."""
+        """-> the encoder's patch tokens of the clean (flipped) canvas, which is why they are not cached, and its CLS
+        at unit RMS (REG's clean token)."""
         u = F.interpolate((x0 + 1) / 2, scale_factor=16 // PATCH, mode="nearest")
         with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
-            return enc(pixel_values=(u - e_mean) / e_std).last_hidden_state[:, skip:]
+            h = enc(pixel_values=(u - e_mean) / e_std).last_hidden_state
+        c = h[:, 0].float()
+        return h[:, skip:], c / c.pow(2).mean(-1, keepdim=True).sqrt()
 
     net = build(enc.config.hidden_size if enc else 0).to(dev)
     n_par = sum(p.numel() for p in net.parameters())
@@ -911,7 +933,8 @@ def main():
     if os.path.exists(f"{OUT}/last.pt"):
         # onto the CPU: on the card it stayed referenced for the whole run, net + moments + averages (~2 GB) idle
         ck = torch.load(f"{OUT}/last.pt", map_location="cpu")
-        net.load_state_dict(ck["net"])
+        missing, _ = net.load_state_dict(ck["net"], strict=not REG)
+        assert all(k.startswith("reg_") for k in missing), missing
         for o, s in zip(opts, ck["opt"]):
             o.load_state_dict(s)
         for o in opts:  # load_state_dict restores the saved groups' hyperparameters, and the pre-review run had wd 0
@@ -924,7 +947,8 @@ def main():
         if REPA_RHO == float("-inf"):
             state.pop("repa_off", None)
         if "ema" in ck:  # a checkpoint from before the averages starts them at its weights (below)
-            emas = [[e.to(ema_dev) for e in es] for es in ck["ema"]]
+            emas = [[e.to(ema_dev) for e in es] + [p.detach().to(ema_dev, copy=True) for p in params[len(es):]]
+                    for es in ck["ema"]]
         else:  # the averages above were cloned before the load, i.e. from the random init (eval loss 8.9 at the
             # first resume, 2026-10-24); its best was raw weights on sprite loss, which no L_S of them compares to
             emas = [[p.detach().to(ema_dev, copy=True) for p in params] for _ in EMA_GAMMA]
@@ -1025,14 +1049,14 @@ def main():
         t = torch.sigmoid(torch.randn(B, device=dev) + mu)
         return torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
 
-    def predict(z, m, t, y, ym, route=0.0, want=False, fn=None):
+    def predict(z, m, t, y, ym, route=0.0, want=False, fn=None, zc=None):
         with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
-            out = (fn or fwd)(z, m, t, y, ym, route, want)
+            out = (fn or fwd)(z, m, t, y, ym, route, want, zc)
         return (out[0].float(), out[1]) if want else out.float()
 
-    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None, want=False, fn=None):
+    def loss_of(x0, m, y, ym, t, eps, route=0.0, tgt=None, want=False, fn=None, zc=None):
         z = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * eps
-        xh = predict(z, m, t, y, ym, route, want, fn)
+        xh = predict(z, m, t, y, ym, route, want, fn, zc)
         if want:
             xh, feats = xh
         tt = t.clamp(min=T_MIN)[:, None, None, None]
@@ -1098,7 +1122,7 @@ def main():
                 for acc, repa in ((gd, False), (gr, True)):
                     torch.manual_seed(i)
                     ld, feats = loss_of(x0, m, y, ym, sample_t(m), torch.randn_like(x0), TREAD, want=True)
-                    torch._foreach_add_(acc, torch.autograd.grad(1 - repa_cos(*feats, target(x0), m) if repa else ld.mean(), ps))
+                    torch._foreach_add_(acc, torch.autograd.grad(1 - repa_cos(*feats, target(x0)[0], m) if repa else ld.mean(), ps))
                     del ld, feats
         dot = sum((a * b).sum() for a, b in zip(gd, gr))
         return float(dot / (sum(a.square().sum() for a in gd).sqrt() * sum(b.square().sum() for b in gr).sqrt()))
@@ -1134,9 +1158,15 @@ def main():
             else:
                 ym = ym & ~drop[:, None]  # the null token alone is the unconditional branch
             if enc is not None and "repa_off" not in state:
-                loss, feats = loss_of(x0, m, y, ym, t, eps, TREAD, tgt, want=True)
-                cos = repa_cos(*feats, target(x0), m)
+                h, cls = target(x0)
+                ec = torch.randn_like(cls)
+                zc = (1 - t[:, None]) * cls + t[:, None] * ec if REG else None
+                loss, feats = loss_of(x0, m, y, ym, t, eps, TREAD, tgt, want=True, zc=zc)
+                cos = repa_cos(*feats, h, m)
                 loss = loss.mean() + REPA_W * (1 - cos)
+                if REG:  # the image's v-loss from the x-prediction, on the token
+                    lc = (((zc - net.reg_pred.float()) / t.clamp(min=T_MIN)[:, None] - (ec - cls)) ** 2).mean()
+                    loss = loss + REG_W * lc
             else:
                 loss = loss_of(x0, m, y, ym, t, eps, TREAD, tgt).mean()
             for o in opts:
@@ -1206,6 +1236,7 @@ def main():
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state else "")
+                      + (f"reg {lc.item():.4f} " if REG and enc is not None and "repa_off" not in state else "")
                       + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"{np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
@@ -1224,7 +1255,7 @@ def main():
                 # 512 px batch OOM'd on top of them at the first eval (2026-10-24); zero_grad remakes the grads
                 del loss, b, x0, m, y, ym, eps, t, tgt
                 fake = xa = ma = xgd = md = yd = ymd = lg = None
-                feats = cos = None
+                feats = cos = h = cls = zc = ec = lc = None
                 for p in params:
                     p.grad = None
                 if dev == "cuda":
@@ -1290,23 +1321,31 @@ def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None):
     With guide, autoguidance (Karras et al. 2406.02507): the weak net's conditional prediction takes the unconditional
     branch's place, since CFG's push is also a push towards saturation (TODO 168) and the weak net's is not."""
     import torch
-    g = torch.Generator(device=dev).manual_seed(0)
+    g, gc = torch.Generator(device=dev).manual_seed(0), torch.Generator(device=dev).manual_seed(1)
     ims = []
     for hw, (h, w), y, ym in jobs:
         m = torch.zeros((1, 1, *hw), device=dev)
         m[..., :h, :w] = 1
         z = torch.randn((1, 3, *hw), generator=g, device=dev)
+        # REG's token has its own generator, so a REG arm's image noise is a plain arm's and the bench pairs them
+        zc = torch.randn((1, net.reg_in.in_features), generator=gc, device=dev) if REG else None
         y2 = torch.cat([y, torch.zeros_like(y)]) if TEXT == "pooled" else torch.cat([y, y])
         ym2 = torch.cat([ym, ym]) if TEXT == "pooled" else torch.cat([ym, torch.zeros_like(ym)])
         ts = schedule(steps, h, w, dev)
         with torch.no_grad(), torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
             for t0, t1 in itertools.pairwise(ts):
                 if guide is not None:
+                    assert not REG, "autoguidance's weak net has no REG token"
                     xc, xu = (n(z, m, t0.expand(1), y, ym).float() for n in (net, guide))
                 else:
-                    xc, xu = (lo if lo is not None and t0 <= tau else net)(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
+                    n = lo if lo is not None and t0 <= tau else net
+                    xc, xu = n(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2,
+                               **({} if zc is None else {"zc": torch.cat([zc, zc])})).float().chunk(2)
                 x = xu + cfg * (xc - xu)
                 z = z + (t1 - t0) * (z - x) / t0.clamp(min=0.05)
+                if zc is not None:  # the token's own Euler step, guided as the image is
+                    cc, cu = n.reg_pred.float().chunk(2)
+                    zc = zc + (t1 - t0) * (zc - (cu + cfg * (cc - cu))) / t0.clamp(min=0.05)
         ims.append(((z[0, :, :h, :w].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy())
     return ims
 

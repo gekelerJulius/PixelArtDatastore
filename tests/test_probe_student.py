@@ -212,3 +212,32 @@ def test_unroll_is_euler_with_the_gradient_at_step_k_only():
     out.sum().backward()
     zk = z0 + (ts[1] - ts[0]) * (z0 - 0.5 * z0) / ts[0]  # the input step 1 saw
     assert torch.allclose(w.grad, (ts[1] - ts[2]) / ts[1] * zk)
+
+
+def test_reg_token_predicts_its_cls_resumes_a_plain_checkpoint_and_samples(tiny):
+    tiny.setattr(s, "TEXT", "tokens")
+    torch.manual_seed(0)
+    plain = s.build(enc_dim=16)
+    tiny.setattr(s, "REG", 1)
+    net = s.build(enc_dim=16)
+    missing, unexpected = net.load_state_dict(plain.state_dict(), strict=False)
+    assert unexpected == [] and missing and all(k.startswith("reg_") for k in missing)
+    n_plain = len(list(plain.parameters()))
+    assert all(a is b for a, b in zip(list(net.parameters())[:n_plain],
+                                      [p for k, p in net.named_parameters() if not k.startswith("reg_")]))
+    for p in net.parameters():
+        p.data += 0.02 * torch.randn_like(p)
+    z, m, t = torch.randn(2, 3, 32, 48), torch.ones(2, 1, 32, 48), torch.rand(2)
+    y, ym = torch.randn(2, 4, s.TXT_DIM), torch.tensor([[1, 1, 0, 0], [1, 1, 1, 1]], dtype=torch.bool)
+    zc = torch.randn(2, 16)
+    a = net(z, m, t, y, ym, zc=zc)
+    assert net.reg_pred.shape == (2, 16)
+    assert not torch.allclose(a, net(z, m, t, y, ym, zc=zc + 1))  # the image reads the token
+    y2 = y.clone()
+    y2[0, 2:] = 9.0  # behind the mask: the token sits after the null, not among the pads
+    assert torch.allclose(a[:1], net(z, m, t, y2, ym, zc=zc)[:1], atol=1e-5)
+    opts = s.optimizer(net)
+    assert sum(len(g["params"]) for o in opts for g in o.param_groups) == len(list(net.parameters()))
+    assert {id(p) for p in opts[-1].param_groups[0]["params"]} == {id(p) for k, p in net.named_parameters() if k.startswith("reg_")}
+    ims = s.generate(net, [((32, 32), (32, 24), y[:1], ym[:1])], "cpu", steps=3)
+    assert ims[0].shape == (32, 24, 3)

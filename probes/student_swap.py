@@ -29,6 +29,7 @@ def load(spec, dev):
     path, _, w = spec.partition(":")
     ck = torch.load(path, map_location=dev)
     rp = ck["net"].get("rp.2.weight")
+    s.REG = int("reg_in.weight" in ck["net"])  # build() and generate() read it
     net = s.build(rp.shape[0] if rp is not None else 0).to(dev).eval()
     net.load_state_dict(ck["net"])
     w = w or "1"
