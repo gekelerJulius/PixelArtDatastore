@@ -642,3 +642,18 @@ trend stays comparable.
 it contributes 0.07-0.3 against a flow loss of about 0.2, with the pre-clip gradient norm at 1-4. Both terms are
 v-losses at the paper's λ, so this is the arm as specified. The plain w3 cycle's gradient norm is the reference
 for whether the clip is now biting harder.
+
+**Reads fixed before the reg3 bench (2026-10-26).** Paired cycle gains so far are -0.030 (w1 vs g15) and about -0.022
+(w2 vs w1) KID, with a paired CI half-width of about 0.016, so a fourth cycle is expected at -0.010 to -0.020: at
+the detection floor. reg3_r vs w2_r mixes the cycle, REG and the two loop fixes, so it can only say "the arm is not
+broken". Credit goes to REG only through reg3_r vs w3_r at equal train time, and to the clamp fix only through
+w2_r2 vs w2_r (same weights). Decisions, on KID plus named and R@1 together:
+
+| reg3_r vs w2_r | then |
+|---|---|
+| KID < -0.015, named and R@1 not worse | expected. Wait for w3_r; REG stays if reg3_r beats w3_r by -0.010 or more |
+| tie, CI inside +-0.015 | bounded tie (a tenth of the 0.16 gap to the reals). If w3_r also ties w2_r, the chain has stalled on KID too: stop cycling, move to the next lever |
+| KID or named worse (CI clear of 0) | read w2_r2 first. If the clamp fix alone moves it, the bench compares two samplers, so re-bench w2 with the fix as the reference. Otherwise drop REG and keep w3 plain |
+| NaN, Traceback, or samples collapsed | the w2 release is untouched. Fix and resume w3 from it |
+
+Once KID stalls, the pixel_ens AUC on the deploy path is read again for confounds that embeddings miss.
