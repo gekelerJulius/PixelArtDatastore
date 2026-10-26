@@ -15,5 +15,6 @@
   last and against `cool_r`. If the gate shows the trunk stalled at 2e-4, the peak steps down per cycle. A falling
   trend is the cue to go back to a constant trunk with branches, and
   a stalled trend is the cue for the next lever: DMD2 + GAN, or Iris KD at high t.
-* **Code ready** - yes for the trunk and releases. DMD2 is not written.
-* **Time** - about 4 h of card per release cycle, ten cycles running; the gate passed the 1,800 s release (g15_r 0.682, ties `cool_r`) and showed the 2e-4 trunk stalled, so the peak is 1e-4 from cycle 2 (2026-10-25). Cycle 1 at 2e-4 (w1_r) tied on scenes (+0.029 [-0.007, +0.063]) and gained on pref128 (-0.050).
+* **Code ready** - yes for the trunk and releases, and for ADT-style adversarial post-training (`ADV=1`,
+  `scratchpad/chain_adv.sh`: deploy-path samples, frozen DINOv3 critic, flow loss kept). DMD2 is not written.
+* **Time** - about 4 h of card per release cycle, ten cycles running; the gate passed the 1,800 s release (g15_r 0.682, ties `cool_r`) and showed the 2e-4 trunk stalled, so the peak is 1e-4 from cycle 2 (2026-10-25). Cycle 1 at 2e-4 (w1_r) tied on scenes (+0.029 [-0.007, +0.063]) and gained on pref128 (-0.050). Cycle 2 at 1e-4 (w2_r) tied again (-0.005 [-0.039, +0.030] vs w1_r), so the trunk has stalled on the bench (2026-10-26): the chain is paused, and the lever now is autoguidance, then 1 h of ADV off w2.
