@@ -36,6 +36,7 @@ T_LO, T_HI = float(os.environ.get("KD_T_LO", "0.5")), 0.98
 CFG = float(os.environ.get("KD_CFG", "1"))
 STYLE_CFG = float(os.environ.get("KD_STYLE_CFG", CFG))
 DRAWS, CHUNK = int(os.environ.get("KD_DRAWS", "1")), 512
+KD_N = int(os.environ.get("KD_N", "0"))  # stop after this many images (a kill-gate's sample); 0 is all
 
 
 def seed(rid):
@@ -97,7 +98,7 @@ def main():
         nl = enc.null("")
         null = nl.embeddings[0][nl.mask[0].bool()].to(torch.bfloat16).cuda()
     t0, done = time.time(), 0
-    for c in range(0, len(rs), CHUNK):
+    for c in range(0, min(len(rs), KD_N or len(rs)), CHUNK):
         name = f"{OUT}/c{c // CHUNK:05d}"
         if os.path.exists(f"{name}.json"):
             continue

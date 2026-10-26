@@ -84,6 +84,9 @@ TRAIN_BUCKET = int(os.environ.get("TRAIN_BUCKET", "8"))
 LEN_BINS = int(os.environ.get("LEN_BINS", "8"))  # caption-length bins per training bucket; 1 is the old draw
 EVAL_T = (0.1, 0.3, 0.5, 0.7, 0.9)
 TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bias.json"), 2
+# T_FLOOR > 0 trains a high-t expert: every t is squeezed into [T_FLOOR, 1] (eDiff-I's split, time-budget.md § B),
+# drawn by student_swap.py's HI+LO@TAU with TAU = T_FLOOR
+T_FLOOR = float(os.environ.get("T_FLOOR", "0"))
 KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
 # REPA (kill-gate 2 kept it: 4% lower held-out loss at 1500 s on sprites): block REPA_AT's image tokens, through a
 # projector, pulled toward a frozen encoder's patch tokens of the clean canvas (§ 14kd's pick: DINOv3-B,
@@ -1057,7 +1060,8 @@ def main():
         B = len(m)
         mu = T_MU + T_SIZE * 0.5 * torch.log(m.sum((1, 2, 3)) / T_REF ** 2)
         t = torch.sigmoid(torch.randn(B, device=dev) + mu)
-        return torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
+        t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
+        return T_FLOOR + (1 - T_FLOOR) * t
 
     def predict(z, m, t, y, ym, route=0.0, want=False, fn=None, zc=None):
         with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):  # oneDNN has no bf16 backward on this CPU
