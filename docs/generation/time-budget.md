@@ -431,3 +431,35 @@ While that term was saturated it was harmless (ddo1, ddo_hi). Once the controlle
 real term, and the net matched every rise in tau. GAN balancing assumes a critic whose strength is a separate
 network's skill. DDO's strength is a scale the generator can grow without limit. **DDO is closed on the student**,
 fixed-pool and online alike. The balanced-critic idea goes to a separate discriminator on noisy x_t (below).
+
+### Discriminator guidance (2026-10-27): it buys texture the palette finish already buys, and costs layout
+
+`probes/dg_gate.py` was the kill-gate for a separate x_t discriminator. On scene128, a logistic probe of w3's
+mean-pooled block-12 features separates the reals from w3's deploy draws at a cross-fitted AUC of 0.81 at t 0.6 and
+0.74 at t 0.95. DDO's likelihood ratio managed 0.63 at t 0.9. `probes/dg.py` fitted DG's heads (Kim et al.,
+2211.17091), one linear head per t on the frozen w3 block 12. The fit used 2,048 corpus captions and w3's own deploy
+draws of them, with scene128 never fitted on. Cross-fitted AUC ran from 0.94 at t 0.3 to 0.81 at t 0.95.
+`student.generate(dg=)` adds W t²/(1-t) ∇ logit to the CFG x0, which is W ∇ log D/(1-D) on the score.
+`student_swap.py` exposes it as `DG=W[:HEAD]`. It draws at 1.6-2.2 s per image against 1.18 s.
+
+Paired against w3_r (`--diff`):
+
+| arm | pixel_ens | KID | named | R@1 | cos |
+|---|---|---|---|---|---|
+| W 0.1, W 1 | ties | ties | ties | ties | ties |
+| W 10, all t | -0.171 [-0.232, -0.113] | +0.035 [+0.020, +0.050] | | -0.102 | -0.008 |
+| W 10, t < 0.6 only | +0.016 [-0.001, +0.033] | -0.007 [-0.012, -0.002] | +0.000 | +0.008 [-0.031, +0.047] | -0.000 |
+| W 30, t < 0.6 only | +0.003 [-0.012, +0.018] | -0.008 [-0.017, +0.002] | +0.001 | -0.023 [-0.078, +0.024] | +0.000 |
+| W 10, t ≥ 0.6 only | -0.156 [-0.212, -0.103] | +0.039 [+0.023, +0.052] | +0.005 | -0.102 [-0.195, -0.008] | -0.007 [-0.012, -0.002] |
+| W 10, t ≥ 0.6, + palette finish, vs w3_pal | +0.008 [-0.065, +0.080] | +0.028 [+0.010, +0.043] | -0.060 [-0.109, -0.012] | -0.117 [-0.219, -0.016] | -0.006 [-0.011, -0.001] |
+
+* **The whole effect is in the high band, and it comes from one head.** It improves the pixel critic and worsens
+  KID, recall (0.17 → 0.09) and prompt following together. The low band ties at W 10 and 30, and its KID lean of
+  -0.007 is a twentieth of the gap.
+* **The pixel gain is the palette finish's gain, so it does not add on top of it.** Through the finish, DG ties w3_pal
+  on the pixel critic and keeps every cost. What the head reads at high t is pixel texture that survives the noise,
+  not layout. Its gradient pushes the draw toward reals' texture at the expense of content. The AUC was real, but it
+  was the wrong signal.
+* **DG is closed**, and so is DiffRS, which rejects on the same head. A SiDA-style training term with this
+  discriminator would follow the same gradient. A layout discriminator would need features that ignore texture, for
+  example on a NEAREST-downsampled x0. That is a new gate and has not been booked.

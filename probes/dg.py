@@ -72,7 +72,7 @@ def feats(net, a, job, t, g):
 
     from probes import student as s
     (H, W), (h, w), y, ym = job
-    dev = y.device
+    dev = y.device.type
     x0 = torch.zeros((K, 3, H, W), device=dev)
     x0[:, :, :h, :w] = torch.from_numpy(a[..., :3]).to(dev).permute(2, 0, 1).float() / 127.5 - 1
     m = torch.zeros((K, 1, H, W), device=dev)

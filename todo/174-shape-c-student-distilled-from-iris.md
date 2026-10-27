@@ -64,3 +64,8 @@ The full 4B re-cache is not booked. The layout gap is in the high-t trajectory, 
 (t ≥ 0.6) inside round 0, with d near -3 on the reals too: the net raised its own error to match. The critic is the
 generator, so "too strong" is a scale it grows for free. DDO is closed. Next: a separate discriminator on noisy x_t
 (`probes/dg_gate.py`, the kill-gate for DG/DiffRS).
+
+**Discriminator guidance: closed (2026-10-27, time-budget.md).** The heads (`probes/dg.py`, w3 block 12, AUC 0.81-0.94)
+steer only in the t ≥ 0.6 band: pixel_ens -0.156 against w3_r, but KID +0.039, recall 0.17 → 0.09 and R@1 -0.10.
+Through the palette finish the pixel gain is gone (+0.008 [-0.065, +0.080] vs w3_pal), and the costs remain. The head
+reads texture, not layout. DiffRS and the SiDA term on the same head are closed with it.
