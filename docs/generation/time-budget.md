@@ -539,3 +539,33 @@ corpus) and took w3's noise scale on it, K 128:
 * That reopens § 2's "bigger is not the lever". The scaling fit is about loss at a data-limited optimum, and at high
   t w3 is neither falling with more data nor with more samples. `probes/grow.py` doubles w3's depth as the same
   function (each block followed by a zero-output copy), so 1 h of hi_re's recipe on it tests capacity alone.
+
+### The capacity gate: the loss moves and the samples do not (2026-10-27)
+
+deep_hi is w3 grown to 24 blocks (182M parameters, `probes/grow.py`), trained exactly as hi_re was: 1 h above t
+0.6, LR 1e-4, 900 s sqrt cooldown. It runs at 0.36 s/step against w3's 0.30 (`scratchpad/deep_hi.sh`). It is drawn
+above t 0.6 with w3 below.
+
+| held-out L_S at t | 0.7 | 0.8 | 0.9 | 0.95 |
+|---|---|---|---|---|
+| w3 | 0.04459 | 0.06491 | 0.10233 | 0.14369 |
+| hi_re (1 h, 12 blocks) | 0.04450 | 0.06463 | 0.10204 | 0.14349 |
+| deep_hi at 30 min | 0.04421 | 0.06395 | 0.10089 | 0.14135 |
+| deep_hi at 1 h | 0.04413 | 0.06389 | 0.10078 | 0.14117 |
+| Iris L_T | 0.0416 | - | - | 0.140 |
+
+On scene128, as paired diffs:
+
+| | pixel | KID | R@1 |
+|---|---|---|---|
+| deep_hi − w3_r | +0.024 [-0.019, +0.068] | +0.014 [-0.002, +0.027] | +0.000 [-0.094, +0.094] |
+| deep_hi − hi_re | **-0.055 [-0.096, -0.016]** | +0.003 [-0.010, +0.013] | **-0.102 [-0.188, -0.016]** |
+
+* **The depth is used.** The 12-block expert moved 0.2% in its hour, and the 24-block one moved 0.8-1.6%, most of it in
+  the first 30 min. That closes 11-63% of the distance to Iris's held-out error, depending on t.
+* **The samples ignore it.** KID ties hi_re within ±0.012, a tenth of the 0.123 that Iris's layout closes, and R@1
+  drops 0.10. The extra capacity bought the posterior mean, the part of high-t MSE that is a blurrier average, and
+  not the objects. Held-out x0 MSE at high t does not rank layouts: Iris and w3 are 3-7% apart on it and 0.12 apart on
+  KID.
+* So "the student is too small" is not shown at this horizon. One hour cannot rule out a grown trunk trained for days,
+  but nothing here predicts it would pay. The yardstick that would is a layout metric on the draws, not on L_S.
