@@ -39,3 +39,4 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [The student's training recipe, reviewed](generation/student-recipe-review.md) (2026-10-24)
 * [The student's data, reviewed: backgrounds, augmentation, a pref anneal](generation/student-data-review.md) (2026-10-25)
 * [What a 10-minute budget per image changes, and what it does not](generation/time-budget.md) (2026-10-26)
+* [Is iterating enough? The structural limits, the moonshots, and their gates](generation/paradigm.md) (2026-10-27)
