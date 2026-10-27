@@ -75,6 +75,12 @@ COMPILE = os.environ.get("COMPILE", "blocks")  # blocks: per block, symbolic sha
 BENCH_SIDE = int(os.environ.get("BENCH_SIDE", "0"))  # kill-gate 1: synthetic batches at one side, price only
 SYNC = os.environ.get("SYNC", "0") == "1"
 BENCH_N = int(os.environ.get("BENCH_N", "0"))  # price only on the real buckets: BENCH_N steps from last.pt, nothing saved
+# BATCH_TOKENS 8192 is about two 512 px scenes, and the trunk stalled at its noise floor (student-recipe-review.md).
+# ACCUM micro-batches make one optimizer step. GNS=K takes K micro-batches at frozen weights and prints McCandlish
+# et al.'s simple noise scale (1812.06162), the batch past which more samples stop buying progress, then exits.
+ACCUM = int(os.environ.get("ACCUM", "1"))
+GNS = int(os.environ.get("GNS", "0"))
+GNS_T = float(os.environ.get("GNS_T", "0"))
 OUT = os.environ.get("STUDENT_OUT", f"scratchpad/student/{DATA}_d{DIM}x{DEPTH}p{PATCH}_{TEXT}")
 N_EVAL, DROP, T_MIN, BUCKET = 256, 0.1, 0.05, 32  # N_EVAL, DROP, T_MIN, EVAL_T: sprite_gate's, so the losses compare
 # Training's buckets only; evals and samples keep BUCKET's canvases so L_S stays comparable across the change. Draws
@@ -907,6 +913,8 @@ def main():
         with open(TEACHER) as fh:
             bias = json.load(fh)
         kd_w = {t: bias[str(t)]["w"] for t in iris_teacher.TS}
+        if os.environ.get("KD_W"):  # a fixed mix: GNS compares KD_W=1 (the teacher's x0) against 0 on the same draws
+            kd_w = {t: float(os.environ["KD_W"]) for t in iris_teacher.TS}
         print(f"KD: {sum(map(len, kd.values()))} cached draws, w {kd_w}", flush=True)
 
     def draw(step):
@@ -1221,6 +1229,8 @@ def main():
         mu = T_MU + T_SIZE * 0.5 * torch.log(m.sum((1, 2, 3)) / T_REF ** 2)
         t = torch.sigmoid(torch.randn(B, device=dev) + mu)
         t = torch.where(torch.rand(B, device=dev) < T_TERM, 1 - 0.05 * torch.rand(B, device=dev), t)
+        if GNS_T:  # GNS at one t: which band's targets carry the gradient noise
+            return torch.full((B,), GNS_T, device=dev)
         return T_FLOOR + (1 - T_FLOOR) * t
 
     def predict(z, m, t, y, ym, route=0.0, want=False, fn=None, zc=None):
@@ -1309,6 +1319,8 @@ def main():
         torch.cuda.reset_peak_memory_stats()
     with ThreadPoolExecutor(1) as ex:  # the next batch is built on the CPU while this one trains
         nxt = ex.submit(draw, state["step"])
+        assert ACCUM == 1 or not (DDO or ADV or DMD), "ACCUM is for the flow loss alone"
+        gns_sq, gns_sum = [], None
         t0 = time.time()
         while state["train_s"] < TRAIN_S:
             b, tk = nxt.result()
@@ -1359,8 +1371,30 @@ def main():
                 for gr in o.param_groups:  # 500 steps of linear warmup, from the step count so a resume keeps it
                     gr["lr"] = LR * min(1.0, (state["step"] + 1) / 500,
                                         cool(state["train_s"]), rewarm(state["train_s"], rewarm0))
-                o.zero_grad(set_to_none=True)
-            loss.backward()
+                if state["step"] % ACCUM == 0:
+                    o.zero_grad(set_to_none=True)
+            (loss / ACCUM).backward()
+            if GNS:
+                g = torch.cat([q.grad.flatten().float() for q in params if q.grad is not None])
+                gns_sum = g if not gns_sq else gns_sum + g
+                gns_sq.append(float(g.pow(2).sum()))
+                for q in params:
+                    q.grad = None
+                state["step"] += 1  # the next batch is drawn from the step's seed
+                if len(gns_sq) == GNS:
+                    k, small = GNS, np.mean(gns_sq)
+                    big = float((gns_sum / k).pow(2).sum())
+                    g2, tr = (k * big - small) / (k - 1), (small - big) * k / (k - 1)  # unbiased: |G|^2, tr(S)/b
+                    print(json.dumps({"gns_batches": tr / g2, "gns_tokens": tr / g2 * TOKENS, "g2": g2, "tr": tr,
+                                      "k": k, "loss_last": loss.item()}), flush=True)
+                    return
+                continue
+            if (state["step"] + 1) % ACCUM:  # mid-accumulation: no step, no EMA; the clock still runs
+                dt = time.time() - t0
+                t0 += dt
+                state["step"] += 1
+                state["train_s"] += dt
+                continue
             if DMD:
                 warm = state["dmd"] < DMD_WARM
                 with torch.set_grad_enabled(not warm):

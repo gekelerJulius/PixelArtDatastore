@@ -463,3 +463,38 @@ Paired against w3_r (`--diff`):
 * **DG is closed**, and so is DiffRS, which rejects on the same head. A SiDA-style training term with this
   discriminator would follow the same gradient. A layout discriminator would need features that ignore texture, for
   example on a NEAREST-downsampled x0. That is a new gate and has not been booked.
+
+## The gradient noise scale (2026-10-27): the layout is learned at 1% signal per step
+
+The contact sheet of reals, w3_pal and Iris DDO says where the gap is. w3 gets each scene's composition and colours,
+and its objects melt: the dog in a raincoat is a yellow smear and the mushroom person is a red blob. Iris draws the
+same prompts with clean objects. `GNS=K` in `probes/student.py` takes K micro-batches at frozen weights and prints
+McCandlish et al.'s simple noise scale (1812.06162), B = tr(Σ) / |G|², in batches of 8,192 tokens. `GNS_T` pins t.
+`KD_W` fixes the KD mix. All runs are at w3 on the corpus with REPA on, as the trunk trains (`scratchpad/gns_t.sh`,
+`scratchpad/gns_kd.sh`).
+
+| draw | B (batches) | \|G\|² | tr(Σ) |
+|---|---|---|---|
+| training's own t mix (K 256) | 40 | 0.020 | 0.80 |
+| t 0.1 | 2.9 | 5.29 | 15.1 |
+| t 0.3 | 3.6 | 0.128 | 0.46 |
+| t 0.5 | 11 | 0.0146 | 0.16 |
+| t 0.7 | 26 | 0.0052 | 0.14 |
+| t 0.85 | 94 | 0.0027 | 0.26 |
+| t 0.95 | 100 | 0.0105 | 1.06 |
+| KD cache draws (t 0.6-0.98), real target (KD_W 0) | 59 | 0.012 | 0.73 |
+| the same draws, guided Iris's x0 as the target (KD_W 1) | 1.9 | 5.33 | 9.9 |
+| the same draws, half and half (KD_W 0.5) | 2.5 | 1.24 | 3.1 |
+
+* **The batch is two big scenes, and at high t it would need a hundred.** Low t, where the texture is learned, is
+  close to efficient at 8k tokens. Above t 0.7, each step's mean gradient is 1-4% of its noise. That is the
+  layout, and it is what the samples lack.
+* **Accumulation is not the fix on one card.** Below the noise scale, steps fall in proportion to the batch while
+  each step costs the batch in time. The card is already at 100%, so ACCUM (now in `student.py`) buys samples, not
+  wall clock. It is kept for a run where the optimizer's step count matters, and the trunk is not using it.
+* **The noise at high t is the target's.** One real image stands in for every picture consistent with x_t.
+  Against the same t, noise and captions, Iris's x0 gives a mean gradient 435x stronger and a noise scale of 1.9
+  batches instead of 59. Part of that |G| is guidance, because the cache is CFG 4.5 / STYLE_CFG 9, so the student
+  is being pulled to a guided x0 and not to a posterior mean. The hi_kd gate drew that expert at CFG 3 on top (the
+  next section asks whether that hid its gain). A guided target costs 2.1 s of Iris per 512 px image (0.48 img/s,
+  biggest first), against about 0.15 s per image for a real-image step.
