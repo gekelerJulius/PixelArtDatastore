@@ -37,6 +37,7 @@ def load(spec, dev):
     ck = torch.load(path, map_location=dev)
     rp = ck["net"].get("rp.2.weight")
     s.REG = int("reg_in.weight" in ck["net"])  # build() and generate() read it
+    s.DEPTH = 1 + max(int(k.split(".")[1]) for k in ck["net"] if k.startswith("blocks."))  # a grown net (grow.py)
     net = s.build(rp.shape[0] if rp is not None else 0).to(dev).eval()
     net.load_state_dict(ck["net"])
     w = w or "1"

@@ -69,3 +69,9 @@ generator, so "too strong" is a scale it grows for free. DDO is closed. Next: a 
 steer only in the t ≥ 0.6 band: pixel_ens -0.156 against w3_r, but KID +0.039, recall 0.17 → 0.09 and R@1 -0.10.
 Through the palette finish the pixel gain is gone (+0.008 [-0.065, +0.080] vs w3_pal), and the costs remain. The head
 reads texture, not layout. DiffRS and the SiDA term on the same head are closed with it.
+
+**Gradient noise scale (2026-10-27, time-budget.md).** At w3, B = tr(Σ)/|G|² is 3 batches at t 0.1 and about 100 at
+t ≥ 0.85, in batches of 8k tokens. The layout is learned at 1-4% signal per step. Guided Iris targets cut the high-t B
+from 59 to 1.9, but redrawing hi_kd and hi_re at CFG 1 and 1.5 still ties them (KID ±0.02). The extra |G| was the
+guidance gap, which the draw's CFG already supplies. ACCUM is in, and it buys nothing on one saturated card. Running
+now: GNS with an unguided (posterior-mean) Iris cache, `scratchpad/kd_unguided.sh`.
