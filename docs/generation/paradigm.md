@@ -94,8 +94,17 @@ stage back with a note. Sub-second drafts make this fit the one-minute budget.
 tokenizer with a per-pixel fallback shortens the sequence and makes a dither phase one decision (dithering.md
 D2's patch tokens, measured). Optional: it speeds A, it is not required by it.
 
-**The bet:** C (A as the renderer, trained along B's colour order) → D, with E outside. The SANA LoRA keeps
-training meanwhile: it is the composer in every branch.
+**The bet:** C (A as the renderer, trained along B's colour order) → D, with E outside.
+
+**The SANA LoRA is paused at 4 h (s8615), not trained on.** What C needs from SANA is composition, and the LoRA has
+not bought any: untuned SANA + w3 from 0.6 was KID 0.082 / R@1 0.914, and ft8615 + w3 from 0.6 is 0.114 / 0.883.
+What the LoRA bought is the look (pixel 0.852 → 0.553 through the palette finish), which is the renderer's job in C,
+and that number is already under the finish's own floor on reals (0.571), so the critic is reading the finish more
+than the generator. SigLIP did not move in 4 h (0.988 → 0.984). Held-out loss fell 0.0017 between 2 h and 4 h. It
+also holds 9 GB of the card that gate 2's renderer would otherwise get, and a composer that keeps moving drifts away
+from the checkpoint the renderer's pairs were made with. It resumes from `last.pt` if gate 2 dies and the
+SANA + finish arm is again the best path; if C passes, the composer question is untuned SANA (better KID and R@1)
+or a larger one, not more LoRA.
 
 ## Measurements (2026-10-27)
 
