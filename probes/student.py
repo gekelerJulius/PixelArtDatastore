@@ -542,6 +542,12 @@ def text_cache(caps, path):
 LR_WORDS = re.compile(r"\b(left|right)\b", re.I)  # 2.5% of corpus captions: a mirrored picture would contradict them
 
 
+def noise_scale(sq, big, k):
+    """-> unbiased (|G|^2, tr(Σ)) per micro-batch, from k micro-batch gradients' squared norms and their mean's."""
+    small = float(np.mean(sq))
+    return (k * big - small) / (k - 1), (small - big) * k / (k - 1)
+
+
 def rewarm(train_s, start):
     """WSD-S's ramp back to LR over REWARM_S after a resume at start; 1 when off."""
     return min(1.0, (train_s - start) / REWARM_S + 1e-3) if REWARM_S else 1.0
@@ -1382,9 +1388,8 @@ def main():
                     q.grad = None
                 state["step"] += 1  # the next batch is drawn from the step's seed
                 if len(gns_sq) == GNS:
-                    k, small = GNS, np.mean(gns_sq)
-                    big = float((gns_sum / k).pow(2).sum())
-                    g2, tr = (k * big - small) / (k - 1), (small - big) * k / (k - 1)  # unbiased: |G|^2, tr(S)/b
+                    k = GNS
+                    g2, tr = noise_scale(gns_sq, float((gns_sum / k).pow(2).sum()), k)
                     print(json.dumps({"gns_batches": tr / g2, "gns_tokens": tr / g2 * TOKENS, "g2": g2, "tr": tr,
                                       "k": k, "loss_last": loss.item()}), flush=True)
                     return

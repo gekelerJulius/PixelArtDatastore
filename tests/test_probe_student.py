@@ -288,3 +288,11 @@ def test_generate_dg_is_a_no_op_at_weight_zero_and_steers_above_it(tiny, tmp_pat
     plain = s.generate(net, job, "cpu", steps=6)[0]
     assert (s.generate(net, job, "cpu", steps=6, dg=(head, 0.0))[0] == plain).all()
     assert (s.generate(net, job, "cpu", steps=6, dg=(head, 5.0))[0] != plain).any()
+
+
+def test_noise_scale_recovers_signal_and_noise():
+    rng = np.random.default_rng(0)
+    G, sd, k, d = np.full(400, 0.05), 0.3, 64, 400
+    gs = G + sd * rng.standard_normal((k, d))
+    g2, tr = s.noise_scale([float(g @ g) for g in gs], float(gs.mean(0) @ gs.mean(0)), k)
+    assert abs(g2 - G @ G) < 0.25 * G @ G and abs(tr - sd ** 2 * d) < 0.1 * sd ** 2 * d
