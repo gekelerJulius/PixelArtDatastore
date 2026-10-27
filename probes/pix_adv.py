@@ -398,9 +398,10 @@ def train():
             # anchor: the CE the renderer was trained on
             ce = pr.masked_loss(m, *pr.batch(ce_pairs, rng, n=16, dev=dev), rng)
             (W["ce"] * ce).backward()
-            torch.nn.utils.clip_grad_norm_(list(m.parameters()) + list(head.parameters()), 1.0)
-            opt.step()
-            parts.update(ce=ce.item(), pal=float(np.mean(lps)))
+            gn = torch.nn.utils.clip_grad_norm_(list(m.parameters()) + list(head.parameters()), 1.0)
+            if torch.isfinite(gn):  # one NaN step (the first run's CE) would otherwise poison every weight
+                opt.step()
+            parts.update(ce=ce.item(), pal=float(np.mean(lps)), skip=float(not torch.isfinite(gn)))
         parts.update(crit.d_step(f_det, cr, cf))
         step += 1; spent = time.time() - t0; run.append(parts)
         if step % 25 == 0:

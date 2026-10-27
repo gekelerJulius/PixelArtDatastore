@@ -156,7 +156,9 @@ def masked_loss(m, soft, pal, idx, clean, rng):
     # a crop with fewer colours than k gets k-means' duplicate slots (31% of scene crops at k 16, 76% at 64), which
     # score identically, so per-slot CE paid ln 2 on them for nothing: the target is the colour, any copy of it
     b, k, h, w = logit.shape
-    same = torch.cdist(pal, pal) < 1e-6
+    # k-means' duplicates are exact copies; cdist's matmul path put 1.7e-4 on its own diagonal at k 64, so a 1e-6
+    # threshold left pixels in no group and CE went NaN in pix_adv's first anchor step
+    same = (pal[:, :, None] == pal[:, None]).all(-1)
     grp = same.gather(1, idx.reshape(b, -1, 1).expand(-1, -1, k)).reshape(b, h, w, k).permute(0, 3, 1, 2)
     ce = -torch.logsumexp(torch.log_softmax(logit, 1).masked_fill(~grp, -torch.inf), 1)
     return (ce * (1 - mask[:, 0])).sum() / (1 - mask[:, 0]).sum().clamp(min=1)

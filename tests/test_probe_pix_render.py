@@ -46,3 +46,18 @@ def test_masked_loss_scores_the_colour_not_the_slot():
         loss = pr.masked_loss(lambda *a: torch.zeros(1, 4, s, s), torch.zeros(1, 3, s, s), pal, idx,
                               torch.zeros(1, 3, s, s), np.random.default_rng(0))
         assert abs(loss.item() - want) < 1e-5
+
+
+def test_masked_loss_is_finite_on_a_64_colour_kmeans_palette():
+    import numpy as np
+    import torch
+
+    from probes import pix_render as pr
+    from probes.pixcolor import kmeans
+    s = pr.CROP
+    x = torch.rand(1, s * s, 3) * 0.3
+    pal = kmeans(x, 64)
+    idx = torch.cdist(x, pal).argmin(-1).reshape(1, s, s)
+    loss = pr.masked_loss(lambda *a: torch.zeros(1, 64, s, s), torch.zeros(1, 3, s, s), pal, idx,
+                          torch.zeros(1, 3, s, s), np.random.default_rng(0))
+    assert torch.isfinite(loss)
