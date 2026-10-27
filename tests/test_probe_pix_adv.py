@@ -122,7 +122,7 @@ def test_train_runs_saves_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "Sig", _Sig)
     monkeypatch.setattr(pa, "evaluate", lambda *a: evals.append(a[-1]) or {"siglip": 0.9, "pixel": 0.6, "kid": 0.1})
     for k, v in dict(PAIRS=str(pairs), OUT=str(tmp_path), INIT=str(tmp_path / "init.pt"), HOURS=3 / 3600, DWARM=1,
-                     BATCH=2, ROUNDS=3, SUB=2, N_EVAL=4).items():
+                     BATCH=2, ROUNDS=3, SUB=2, N_EVAL=4, PIX_STEPS=2, PIX_BATCH=16, CROPS=4).items():
         monkeypatch.setattr(pa, k, v)
     monkeypatch.setenv("PAD_DEVICE", "cpu")
     monkeypatch.setenv("NCOLS", "4")
@@ -137,3 +137,18 @@ def test_train_runs_saves_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "HOURS", s["spent"] / 3600 + 2 / 3600)
     pa.train()
     assert torch.load(tmp_path / "last.pt")["step"] > s["step"] and evals.count("init") == 1
+
+
+def test_pixel_critic_learns_speckle_from_its_replay(monkeypatch):
+    """The first run's critic sat at 2 ln 2 while the renderer painted speckle; this one must learn it quickly."""
+    monkeypatch.setattr(pa, "PIX_BATCH", 32)
+    monkeypatch.setattr(pa, "PIX_STEPS", 2)
+    torch.manual_seed(0)
+    crit = pa.Critics(_Sig("cpu"), torch.randn(64, len(pa.LAYERS) + 1, 16), "cpu")
+    flat = torch.rand(512, 3, 1, 1).expand(-1, -1, 32, 32) * 2 - 1
+    crit.real_crops = flat.half()
+    acc = []
+    for _ in range(30):
+        fake = (torch.rand(8, 3, 1, 1) * 2 - 1 + 0.3 * torch.randn(8, 3, 32, 32)).clamp(-1, 1)
+        acc.append(crit.d_step(torch.randn(8, len(pa.LAYERS) + 1, 16), fake)["acc_pix"])
+    assert np.mean(acc[-5:]) > 0.9

@@ -58,6 +58,11 @@ LR_G, LR_D = float(os.environ.get("LR_G", "5e-5")), float(os.environ.get("LR_D",
 WD_HEAD, R1 = float(os.environ.get("WD_HEAD", "1e-2")), float(os.environ.get("R1", "0.1"))
 DWARM = int(os.environ.get("DWARM", "200"))  # critic-only steps first, so the generator's first gradients mean something
 REPLAY = 512
+# the first run's pixel critic took one 2e-4 step on 32 fresh crops per 7 s generator step, sat at loss 2 ln 2 for 361
+# steps and let SigLIP's gradient paint speckle (eval pixel 0.399 -> 0.655): c2st's own critic sees 8 crops an image
+# for 6 epochs at 1e-3. So: crops from a replay of past fakes and a bank of real crops, several steps per G step
+CROPS = int(os.environ.get("ADV_CROPS", "16"))  # per image, generator side and replay
+PIX_STEPS, PIX_BATCH, PIX_REPLAY = int(os.environ.get("PIX_STEPS", "4")), 128, 8192
 N_EVAL = int(os.environ.get("ADV_N_EVAL", "128"))
 
 
@@ -202,8 +207,8 @@ class Critics:
         self.heads = nn.ModuleList([nn.Linear(bank.shape[2], 1) for _ in range(bank.shape[1])]).to(dev)
         self.pix = c2st.net().to(dev)
         self.opt = torch.optim.AdamW(list(self.heads.parameters()), LR_D, weight_decay=0)
-        self.opt_pix = torch.optim.AdamW(self.pix.parameters(), 2e-4, betas=(0.0, 0.99), weight_decay=0)
-        self.replay = []
+        self.opt_pix = torch.optim.AdamW(self.pix.parameters(), 1e-3, betas=(0.5, 0.99), weight_decay=0)
+        self.replay, self.fake_crops, self.real_crops = [], None, None  # real_crops: (N, 3, 32, 32), set by train
 
     def logit(self, f):
         z = (f - self.mu) / self.sd
@@ -219,7 +224,7 @@ class Critics:
         pix = F.softplus(-self.pix(crops)[:, 0]).mean() if len(crops) else f.new_zeros(())
         return W["sig"] * sig + W["mmd"] * mm + W["pix"] * pix, {"sig": sig.item(), "mmd": mm.item(), "pix": pix.item()}, f.detach()
 
-    def d_step(self, f_fake, real_crops, fake_crops):
+    def d_step(self, f_fake, fake_crops):
         import torch
         import torch.nn.functional as F
         self.replay = (self.replay + list(f_fake))[-REPLAY:]
@@ -229,13 +234,18 @@ class Critics:
         loss = loss + WD_HEAD * sum((h.weight ** 2).sum() for h in self.heads)  # = R1 for a linear head
         self.opt.zero_grad(); loss.backward(); self.opt.step()
         out = {"d_sig": loss.item()}
-        if len(real_crops) and len(fake_crops):
-            xr = real_crops.detach().requires_grad_(True)
-            lr_, lf = self.pix(xr)[:, 0], self.pix(fake_crops.detach())[:, 0]
-            lp = F.softplus(-lr_).mean() + F.softplus(lf).mean()
-            gr, = torch.autograd.grad(lr_.sum(), xr, create_graph=True)
-            lp = lp + R1 / 2 * gr.pow(2).flatten(1).sum(1).mean()
-            self.opt_pix.zero_grad(); lp.backward(); self.opt_pix.step()
+        if len(fake_crops):
+            fc = fake_crops.detach().half()
+            self.fake_crops = fc if self.fake_crops is None else torch.cat([self.fake_crops, fc])[-PIX_REPLAY:]
+            for _ in range(PIX_STEPS):
+                f_ = self.fake_crops[torch.randint(len(self.fake_crops), (PIX_BATCH,), device=fc.device)].float()
+                r_ = self.real_crops[torch.randint(len(self.real_crops), (PIX_BATCH,), device=fc.device)].float()
+                xr = r_.requires_grad_(True)
+                lr_, lf = self.pix(xr)[:, 0], self.pix(f_)[:, 0]
+                lp = F.softplus(-lr_).mean() + F.softplus(lf).mean()
+                gr, = torch.autograd.grad(lr_.sum(), xr, create_graph=True)
+                lp = lp + R1 / 2 * gr.pow(2).flatten(1).sum(1).mean()
+                self.opt_pix.zero_grad(); lp.backward(); self.opt_pix.step()
             out["d_pix"] = lp.item()
             out["acc_pix"] = ((lr_ > 0).float().mean().item() + (lf < 0).float().mean().item()) / 2
         with torch.no_grad():
@@ -270,6 +280,19 @@ def data():
     with open(PAIRS, "rb") as fh:
         d = [r for r in pickle.load(fh) if max(r[1].shape[:2]) <= MAX_SIDE]
     return [r for i, r in enumerate(d) if i % 20], [r for i, r in enumerate(d) if not i % 20][:N_EVAL]
+
+
+def real_crop_bank(rows, dev, path, per=8):
+    """per crops of every training real by crop_at's rule, (N, 3, 32, 32) fp16 on dev: the pixel critic's real side."""
+    import torch
+    if not os.path.exists(path):
+        rng = np.random.default_rng(1)
+        out = []
+        for r in rows:
+            out += crop_at(torch.from_numpy(r[1][..., :3].astype(np.float32) / 127.5 - 1), rng, per)
+        torch.save(torch.stack(out).permute(0, 3, 1, 2).half(), path)
+        print(f"real crops: {len(out)}", flush=True)
+    return torch.load(path, map_location=dev)
 
 
 def bank_feats(sig, rows, dev, path):
@@ -349,6 +372,7 @@ def train():
     m = pr.load(INIT).to(dev).train()
     head = pal_head().to(dev)
     crit = Critics(sig, bank, dev)
+    crit.real_crops = real_crop_bank(tr, dev, f"{OUT}/real_crops.pt")
     opt = torch.optim.AdamW(list(m.parameters()) + list(head.parameters()), LR_G, weight_decay=1e-4)
     step, spent, best = 0, 0.0, float("inf")
     if os.path.exists(f"{OUT}/last.pt"):
@@ -367,7 +391,7 @@ def train():
         rows = [tr[i] for i in rng.integers(len(tr), size=BATCH)]
         gen = step >= DWARM
         opt.zero_grad()
-        imgs, pals, recs, softs, crops_f, crops_r = [], [], [], [], [], []
+        imgs, pals, recs, softs, crops_f = [], [], [], [], []
         for r in rows:
             soft = torch.from_numpy(r[2].astype(np.float32)).to(dev)
             rec = []
@@ -375,10 +399,8 @@ def train():
             leaf = torch.gather(pal.detach(), 1, idx.reshape(1, -1, 1).expand(-1, -1, 3)).reshape(1, *idx.shape[1:], 3)
             leaf.requires_grad_(True)
             imgs.append(leaf); pals.append((pal, idx)); recs.append(rec); softs.append(soft)
-            crops_f += crop_at(lab_rgb(leaf[0]), rng)
-            crops_r += crop_at(torch.from_numpy(r[1].astype(np.float32) / 127.5 - 1).to(dev), rng)
+            crops_f += crop_at(lab_rgb(leaf[0]), rng, CROPS)
         cf = torch.stack(crops_f).permute(0, 3, 1, 2) if crops_f else torch.zeros(0, 3, 32, 32, device=dev)
-        cr = torch.stack(crops_r).permute(0, 3, 1, 2) if crops_r else torch.zeros(0, 3, 32, 32, device=dev)
         with torch.set_grad_enabled(gen):  # the warm-up only trains the critics
             loss, parts, f_det = crit.g_loss([lab_rgb(x[0]) for x in imgs], cf)
         if gen:
@@ -402,7 +424,7 @@ def train():
             if torch.isfinite(gn):  # one NaN step (the first run's CE) would otherwise poison every weight
                 opt.step()
             parts.update(ce=ce.item(), pal=float(np.mean(lps)), skip=float(not torch.isfinite(gn)))
-        parts.update(crit.d_step(f_det, cr, cf))
+        parts.update(crit.d_step(f_det, cf))
         step += 1; spent = time.time() - t0; run.append(parts)
         if step % 25 == 0:
             avg = {k: np.mean([p[k] for p in run[-25:] if k in p]) for k in run[-1]}
