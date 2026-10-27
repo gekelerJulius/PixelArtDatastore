@@ -442,18 +442,24 @@ def text_cache(caps, path):
             proj = proj.to(dev)
 
             @torch.no_grad()
-            def enc(cs, fh, off, chunk=4096, bs=64):
+            def enc(cs, fh, off, ck=None, chunk=4096, tok=4096):
                 """Each chunk length-sorted and every batch cut to its longest caption: the encoder pads to
                 max_length (144 + template) and the decoder is causal with the padding on the right, so the cut
-                changes no real token's state. Uncut it ran 31 rows/s on the gate's 150k (2026-10-27)."""
+                changes no real token's state. Uncut it ran 31 rows/s on the gate's 150k (2026-10-27), cut 66.
+                Batches are filled to tok padded tokens, not a row count: 64 rows of the sorted chunk's longest
+                captions OOM'd 37 returned hidden layers at 11.6 GB, 38 minutes in. ck(off) after each chunk
+                makes the pass resumable."""
                 t0, full = time.time(), m.max_length
                 for c in range(0, len(cs), chunk):
                     cc = cs[c:c + chunk]
                     n = [min(len(t), m.caption_budget) for t in m.tokenizer(cc, add_special_tokens=False)["input_ids"]]
-                    o, out = np.argsort(n, kind="stable"), [None] * len(cc)
-                    for i in range(0, len(cc), bs):
-                        b = o[i:i + bs]
-                        m.max_length = max(n[j] for j in b) + m._suffix_len
+                    o, out, i = np.argsort(n, kind="stable"), [None] * len(cc), 0
+                    while i < len(o):
+                        k = i + 1  # sorted ascending, so the batch's last row sets its length
+                        while k < len(o) and (k + 1 - i) * (n[o[k]] + m._suffix_len) <= tok:
+                            k += 1
+                        b, i = o[i:k], k
+                        m.max_length = n[b[-1]] + m._suffix_len
                         e = m.encode([cc[j] for j in b])
                         x = F.layer_norm(e.embeddings[:, :, 0].float(), (cfg.dim,)) @ proj
                         for j, xr, mk in zip(b, x, e.mask.bool()):
@@ -462,6 +468,8 @@ def text_cache(caps, path):
                     for a in out:
                         fh.write(a.tobytes())
                         off.append(off[-1] + len(a))
+                    if ck:
+                        ck(off)
                     print(f"text {c + len(cc)}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
         else:
             tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
@@ -507,7 +515,11 @@ def text_cache(caps, path):
         off = list(old)
         with open(f"{path}.bin", "ab" if len(old) > 1 else "wb") as fh:
             fh.truncate(int(old[-1]) * TXT_DIM * 2)  # an extension that died midway left tokens no offset names
-            enc(caps[len(old) - 1:], fh, off)
+            def ck(off):  # what a resume needs: the bytes on disk, their offsets and the rows' words
+                fh.flush()
+                np.save(f"{path}.off.npy", np.array(off))
+                np.save(f"{path}.hash.npy", h[:len(off) - 1])
+            enc(caps[len(old) - 1:], fh, off, ck) if TEXT_ENC == "iris" else enc(caps[len(old) - 1:], fh, off)
         np.save(f"{path}.off.npy", np.array(off))
         del m
     off = np.load(f"{path}.off.npy")
