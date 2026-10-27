@@ -26,7 +26,8 @@ def main(src, out, prompts="scratchpad/scene128/prompts.json"):
     z = np.load(f"{src}/samples.npz", allow_pickle=True)
     prompts = [p[0] for p in json.load(open(prompts))]
     res = []
-    for i, (a, p) in enumerate(zip(z["student"], prompts)):
+    arm = "student" if "student" in z.files else z.files[0]  # layout_gate's raw draws are "ims"
+    for i, (a, p) in enumerate(zip(z[arm], prompts)):
         lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).reshape(1, -1, 3)
         q = from_oklab(nearest(lab, kmeans(lab, budget(p)))).reshape(a.shape)
         q = ((q.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
@@ -36,7 +37,7 @@ def main(src, out, prompts="scratchpad/scene128/prompts.json"):
     os.makedirs(out, exist_ok=True)
     o = np.empty(len(res), object)
     o[:] = res
-    np.savez(f"{out}/samples.npz", pal=o, cfg=str(z["cfg"]))
+    np.savez(f"{out}/samples.npz", pal=o, cfg=str(z["cfg"]) if "cfg" in z.files else "{}")
 
 
 if __name__ == "__main__":

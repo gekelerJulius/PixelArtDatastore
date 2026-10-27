@@ -192,7 +192,8 @@ def main(out):
     while True:
         t0 = time.time()
         key = keys[rng.choice(len(keys), p=pw / pw.sum())]
-        n = max(1, TOKENS // (key[0] // GRID * key[1] // GRID))
+        # capped: a 32x64 canvas is 2 latent tokens, and 1,024 captions through Gemma ran the card out of memory
+        n = min(16, max(1, TOKENS // (key[0] // GRID * key[1] // GRID)))
         idx = list(rng.choice(bk[key], size=min(n, len(bk[key])), replace=False))
         x, caps = batch(rs, idx, dev)
         if rng.random() < 0.5:  # mirror, unless the caption says left or right
@@ -208,7 +209,7 @@ def main(out):
         opt.step()
         st["step"] += 1
         st["train_s"] += time.time() - t0
-        run.append(float(loss))
+        run.append(loss.item())
         if time.time() - t_log > 120:
             print(f"step {st['step']} {st['train_s'] / 3600:.2f} h loss {np.mean(run):.4f} "
                   f"{st['step'] / max(st['train_s'], 1):.2f} it/s {util.vram_mb()} MB free", flush=True)

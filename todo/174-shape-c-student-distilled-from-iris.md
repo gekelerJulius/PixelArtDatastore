@@ -85,4 +85,5 @@ hi_re on KID (+0.003 ±0.012) and lost R@1 (-0.10). High-t MSE does not rank lay
 finishes from t 0.6 (`probes/layout_gate.py`). Against w3_r that is R@1 0.484 → 0.914 and KID 0.172 → 0.082, with R@1
 tying Iris's hybrid. The pixel critic finds SANA's stock look (0.854 against 0.631), so `probes/sana_ft.py` LoRA-tunes
 SANA on the corpus, on an integer NEAREST canvas that the draw shares. It runs at 0.55 it/s (~4.4 img/s, card at 100%).
-Yardstick: sana_ft + w3 finish must reach pixel ≤ 0.70 at KID ≤ 0.08 and R@1 ≥ 0.85.
+Yardstick: sana_ft + w3 finish must reach pixel ≤ 0.70 at KID ≤ 0.08 and R@1 ≥ 0.85. At 2 h of LoRA, w3 from t 0.6 plus the palette finish is pixel 0.620, KID 0.105, R@1 0.891 -
+two of three, with all three still falling; training continues and is re-benched every ~2 h.
