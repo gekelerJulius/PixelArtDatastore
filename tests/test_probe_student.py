@@ -272,3 +272,19 @@ def test_generate_from_a_start_runs_only_below_t_start_and_sees_the_picture():
                      start=[x0], t_start=0.6)[0]
     assert seen[0] == pytest.approx(0.6) and all(t < 0.6 for t in seen[1:]) and len(seen) < 20
     assert (out == 200).all()
+
+
+def test_generate_dg_is_a_no_op_at_weight_zero_and_steers_above_it(tiny, tmp_path):
+    from probes import dg
+    tiny.setattr(s, "TEXT", "tokens")
+    torch.manual_seed(0)
+    net = s.build().eval()
+    for p in net.parameters():
+        p.data += 0.02 * torch.randn_like(p)
+    np.savez(tmp_path / "h.npz", ts=np.array([0.3, 0.9]), w=np.random.default_rng(0).standard_normal((2, s.DIM)).astype(np.float32),
+             b=np.zeros(2, np.float32))
+    head = dg.Head(str(tmp_path / "h.npz"), "cpu")
+    job = [((32, 32), (24, 32), torch.randn(1, 3, s.TXT_DIM), torch.ones(1, 3, dtype=torch.bool))]
+    plain = s.generate(net, job, "cpu", steps=6)[0]
+    assert (s.generate(net, job, "cpu", steps=6, dg=(head, 0.0))[0] == plain).all()
+    assert (s.generate(net, job, "cpu", steps=6, dg=(head, 5.0))[0] != plain).any()

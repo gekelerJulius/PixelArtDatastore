@@ -1522,11 +1522,12 @@ def schedule(steps, h, w, dev):
     return a * s / (1 + (a - 1) * s)
 
 
-def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, start=None, t_start=1.0, seed=0):
+def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, start=None, t_start=1.0, seed=0, dg=None):
     """jobs [((H, W) canvas, (h, w) picture, y, ym)] -> [uint8 (h, w, 3)]: Euler on v from the x-prediction, CFG on x.
     With lo, the steps from t <= tau run on lo instead (student_swap.py's split of two checkpoints by noise level).
     With guide, autoguidance (Karras et al. 2406.02507): the weak net's conditional prediction takes the unconditional
-    branch's place, since CFG's push is also a push towards saturation (TODO 168) and the weak net's is not."""
+    branch's place, since CFG's push is also a push towards saturation (TODO 168) and the weak net's is not.
+    With dg = (dg.Head, weight), discriminator guidance inside the head's t range (probes/dg.py)."""
     import torch
     g, gc = torch.Generator(device=dev).manual_seed(seed), torch.Generator(device=dev).manual_seed(seed + 1)
     ims = []
@@ -1551,11 +1552,25 @@ def generate(net, jobs, dev, steps=50, cfg=3.0, lo=None, tau=0.0, guide=None, st
                 elif cfg == 1 and zc is None:  # CFG 1 is the conditional branch alone: half the forwards
                     n = lo if lo is not None and t0 <= tau else net
                     xc = xu = n(z, m, t0.expand(1), y, ym).float()
+                elif dg is not None and dg[0].ts[0] <= t0 <= dg[0].ts[-1]:
+                    from probes.dg import pooled
+                    assert zc is None, "a REG arm's token is not guided"
+                    n = lo if lo is not None and t0 <= tau else net
+                    got = {}
+                    hk = n.blocks[-1].register_forward_hook(lambda mod, i, o: got.__setitem__(0, o))
+                    with torch.enable_grad():  # the conditional branch's own forward feeds the head: one backward extra
+                        zg = z.detach().requires_grad_()
+                        xc, xu = n(torch.cat([zg, zg]), torch.cat([m, m]), t0.expand(2), y2, ym2).float().chunk(2)
+                        gr, = torch.autograd.grad(dg[0](pooled(got[0][:1], m), float(t0)).sum(), zg)
+                    hk.remove()
+                    xc, xu = xc.detach(), xu.detach()
                 else:
                     n = lo if lo is not None and t0 <= tau else net
                     xc, xu = n(torch.cat([z, z]), torch.cat([m, m]), t0.expand(2), y2, ym2,
                                **({} if zc is None else {"zc": torch.cat([zc, zc])})).float().chunk(2)
                 x = xu + cfg * (xc - xu)
+                if dg is not None and dg[0].ts[0] <= t0 <= dg[0].ts[-1]:  # the score's push, in x0: E[x0|z] = (z + t^2 s) / (1 - t)
+                    x = x + dg[1] * t0 ** 2 / (1 - t0) * gr.float()
                 z = z + (t1 - t0) * (z - x) / t0
                 if zc is not None:  # the token's own Euler step, guided as the image is
                     cc, cu = n.reg_pred.float().chunk(2)
