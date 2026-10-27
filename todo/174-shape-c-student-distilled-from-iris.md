@@ -75,3 +75,8 @@ t ≥ 0.85, in batches of 8k tokens. The layout is learned at 1-4% signal per st
 from 59 to 1.9, but redrawing hi_kd and hi_re at CFG 1 and 1.5 still ties them (KID ±0.02). The extra |G| was the
 guidance gap, which the draw's CFG already supplies. ACCUM is in, and it buys nothing on one saturated card. Running
 now: GNS with an unguided (posterior-mean) Iris cache, `scratchpad/kd_unguided.sh`.
+
+**Unguided KD and the capacity gate (2026-10-27, time-budget.md).** A CFG 1 Iris target cuts the high-t noise scale
+only 2.3x, its pull is mostly Iris's own bias, and a corpus cache would take 290 h, so it is not booked. w3 grown to
+24 blocks (`probes/grow.py`) cut high-t held-out L_S 0.8-1.6% in 1 h, where the 12-block hi_re cut 0.2%. It still tied
+hi_re on KID (+0.003 ±0.012) and lost R@1 (-0.10). High-t MSE does not rank layouts. The pipeline is back up.
