@@ -70,11 +70,12 @@ def test_replay_subsample_is_unbiased_over_rounds():
 
 def test_mmd_reads_a_shift_and_not_a_resample():
     rng = np.random.default_rng(0)
-    a = pa.unit(torch.from_numpy(rng.normal(size=(256, 32))).float())
-    b = pa.unit(torch.from_numpy(rng.normal(size=(256, 32))).float())
-    c = pa.unit(torch.from_numpy(rng.normal(size=(256, 32)) + 0.5).float())
+    a = pa.unit(torch.from_numpy(rng.normal(size=(256, 1152))).float())
+    b = pa.unit(torch.from_numpy(rng.normal(size=(256, 1152))).float())
+    c = pa.unit(torch.from_numpy(rng.normal(size=(256, 1152)) + 0.5).float())
     same, shifted = pa.mmd(a, b).item(), pa.mmd(c, b).item()
     assert abs(same) < 0.1 * shifted
+    assert shifted > 0.01  # on the scale of the sig loss, not 1e-4: the term has to carry a gradient
 
 
 def test_palette_head_starts_as_the_identity_and_chamfer_is_zero_on_equal_palettes():

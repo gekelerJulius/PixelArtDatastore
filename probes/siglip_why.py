@@ -13,6 +13,7 @@ nothing inverts. Beside the AUC:
 
     python -m probes.siglip_why cpu                  # the CPU transforms of the reals
     LORA=... python -m probes.siglip_why sana        # SANA VAE and one-step x0 transforms (GPU)
+    python -m probes.siglip_why vae [TOPS]           # DC-AE alone at larger canvases (CPU-safe)
     python -m probes.siglip_why score [ARM_DIR...]   # every arm under OUT, plus GEN and any dirs given
 """
 import json
@@ -146,6 +147,43 @@ def sana():
         save(f"{name}_snap", [snap(s, a) for s, a in zip(soft, ims)])
 
 
+def vae(tops="1024,2048"):
+    """DC-AE alone (encode, decode, no transformer) at larger NEAREST canvases. At sana_ft's TOP 512, 54 of
+    scene128's 128 reals get k 1, so one f32 latent holds 32x32 native pixels; this asks whether the snapped VAE's
+    0.827 is that budget or the VAE itself. CPU-safe: no text encoder or transformer is loaded."""
+    import torch
+    import torch.nn.functional as F
+    from diffusers import AutoencoderDC
+
+    from probes import sana_ft
+    from probes.iris_palsample import oklab
+    from pad import util
+    dev = util.device()
+    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "12")))
+    v = AutoencoderDC.from_pretrained(sana_ft.REPO, subfolder="vae").to(dev).float().eval()
+    ims, _ = reals()
+    for top in map(int, tops.split(",")):
+        name = f"vae_top{top}"
+        if os.path.exists(f"{OUT}/{name}_snap/samples.npz"):
+            continue
+        sana_ft.TOP = top
+        soft = []
+        for i, a in enumerate(ims):
+            h, w = a.shape[:2]
+            k = sana_ft.canvas(h, w)[0]
+            H, W = sana_ft.ceil_grid(h * k), sana_ft.ceil_grid(w * k)
+            x = torch.from_numpy(sana_ft.enlarge(a, k, H, W)).permute(2, 0, 1)[None].to(dev)
+            with torch.no_grad():
+                im = v.decode(v.encode(x).latent).sample.clamp(-1, 1)  # scaling_factor cancels on a round trip
+            top_, left = (H - h * k) // 2, (W - w * k) // 2
+            im = F.avg_pool2d(im[..., top_:top_ + h * k, left:left + w * k], k)[0].permute(1, 2, 0)
+            soft.append(oklab(im.float()).cpu())
+            if i % 16 == 15:
+                print(f"{name} {i + 1}/{len(ims)}", flush=True)
+        save(name, [rgb(s) for s in soft])
+        save(f"{name}_snap", [snap(s, a) for s, a in zip(soft, ims)])
+
+
 def vectors(d):
     from probes import bench
     z = np.load(f"{d}/samples.npz", allow_pickle=True)
@@ -195,4 +233,4 @@ def score(extra=()):
 
 
 if __name__ == "__main__":
-    {"cpu": cpu, "sana": sana, "score": lambda *a: score(a)}[sys.argv[1]](*sys.argv[2:])
+    {"cpu": cpu, "sana": sana, "vae": vae, "score": lambda *a: score(a)}[sys.argv[1]](*sys.argv[2:])

@@ -109,10 +109,11 @@ def unit(v):
 
 
 def mmd(f, r):
-    """Unbiased MMD^2 with KID's kernel (x.y / d + 1)^3 between fakes f (b, d) and reals r (m, d), both unit."""
+    """Unbiased MMD^2 with KID's cubic kernel between fakes f (b, d) and reals r (m, d), both unit. KID divides x.y
+    by d because Inception features have norm ~sqrt(d); on unit vectors that made the kernel 1 + 3 cos / 1152, the
+    MMD ~1e-4 and its gradient nil (first run, 2026-10-27), so here it is (x.y + 1)^3."""
     import torch
-    d = f.shape[1]
-    k = lambda a, b: (a @ b.T / d + 1) ** 3  # noqa: E731
+    k = lambda a, b: (a @ b.T + 1) ** 3  # noqa: E731
     b, m = len(f), len(r)
     kff, krr = k(f, f), k(r, r)
     off = lambda x, n: (x.sum() - torch.diagonal(x).sum()) / (n * (n - 1))  # noqa: E731
