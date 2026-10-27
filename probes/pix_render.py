@@ -153,7 +153,12 @@ def masked_loss(m, soft, pal, idx, clean, rng):
     hide = torch.from_numpy(np.cos(np.pi / 2 * rng.uniform(0, 1, n))).float()  # MaskGIT's cosine schedule
     mask = (torch.rand(n, 1, CROP, CROP, device=soft.device) >= hide[:, None, None, None].to(soft.device)).float()  # 1 = revealed
     logit = m(soft, pal, clean, mask)
-    ce = torch.nn.functional.cross_entropy(logit, idx, reduction="none")
+    # a crop with fewer colours than k gets k-means' duplicate slots (31% of scene crops at k 16, 76% at 64), which
+    # score identically, so per-slot CE paid ln 2 on them for nothing: the target is the colour, any copy of it
+    b, k, h, w = logit.shape
+    same = torch.cdist(pal, pal) < 1e-6
+    grp = same.gather(1, idx.reshape(b, -1, 1).expand(-1, -1, k)).reshape(b, h, w, k).permute(0, 3, 1, 2)
+    ce = -torch.logsumexp(torch.log_softmax(logit, 1).masked_fill(~grp, -torch.inf), 1)
     return (ce * (1 - mask[:, 0])).sum() / (1 - mask[:, 0]).sum().clamp(min=1)
 
 

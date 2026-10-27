@@ -87,3 +87,9 @@ tying Iris's hybrid. The pixel critic finds SANA's stock look (0.854 against 0.6
 SANA on the corpus, on an integer NEAREST canvas that the draw shares. It runs at 0.55 it/s (~4.4 img/s, card at 100%).
 Yardstick: sana_ft + w3 finish must reach pixel ≤ 0.70 at KID ≤ 0.08 and R@1 ≥ 0.85. At 2 h of LoRA, w3 from t 0.6 plus the palette finish is pixel 0.620, KID 0.105, R@1 0.891,
 and at 4 h 0.553 / 0.102 / 0.875 - two of three, KID the one left; training continues and is re-benched every ~2 h.
+
+**SANA's look stage, gate 2 and D (2026-10-27, [paradigm](../docs/generation/paradigm.md)).** The LoRA paused at
+4 h. A CE-trained palette renderer on its x0 failed gate 2 (pixel 0.719 against the bar's 0.553, KID tied). SigLIP
+reads lost fine detail, and SANA's VAE round trip already carries it (palette-exact, 0.827; § 14kl), so no finish
+can pass that critic. `probes/pix_adv.py` now trains the renderer and a palette head against both critics on
+scene pairs. Its kill rule is in paradigm.md's gates.

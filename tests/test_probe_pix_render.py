@@ -28,3 +28,21 @@ def test_pairs_crop_soft_and_pixels_together():
     s = oklab(torch.from_numpy(a).float() / 127.5 - 1).half().numpy()  # a "soft" that is the image itself
     soft, _, _, clean = pr.batch([(a, s)], rng, n=3)
     assert (soft - clean).abs().max() < 0.01  # same window, same rotation and flip
+
+
+def test_masked_loss_scores_the_colour_not_the_slot():
+    """Duplicate palette slots are one colour: uniform logits over 4 slots with slots 0 and 1 equal cost ln 2 on
+    pixels of that colour and ln 4 elsewhere."""
+    import math
+
+    import numpy as np
+    import torch
+
+    from probes import pix_render as pr
+    pal = torch.tensor([[[0.5, 0, 0], [0.5, 0, 0], [0.2, 0.1, 0], [0.8, 0, 0.1]]])
+    s = pr.CROP
+    for t, want in ((0, math.log(2)), (2, math.log(4))):
+        idx = torch.full((1, s, s), t)
+        loss = pr.masked_loss(lambda *a: torch.zeros(1, 4, s, s), torch.zeros(1, 3, s, s), pal, idx,
+                              torch.zeros(1, 3, s, s), np.random.default_rng(0))
+        assert abs(loss.item() - want) < 1e-5

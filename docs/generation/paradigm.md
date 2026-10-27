@@ -149,12 +149,35 @@ the soft-image one. Chroma 1.0 is not the fix on the SANA arm: `ft42750.6` finis
 the pixel critic, most of what is left is the finish, and the generator's share is about 0.05. On SigLIP (0.988
 against 0.247) the generator is still nearly all of it.
 
+**Gate 2, the native renderer on SANA's composition** (`probes/sana_pairs.py`, renderer `pix_render_sana2`,
+WIDTH 128, NCOLS 8-64, 2 h; held-out CE 1.158). Drawn on scene128 from the s8615 LoRA's draws, renoised to t:
+
+| arm | pixel | SigLIP | KID | R@1 |
+|---|---|---|---|---|
+| ft86150.6_pal (w3 finish + palette, the bar) | 0.553 | 0.984 | 0.102 | 0.875 |
+| renderer, t 0.3 | 0.719 [0.656, 0.781] | 0.984 | 0.102 | 0.820 |
+| renderer, t 0.5 | 0.694 | 0.988 | 0.113 | 0.818 |
+| recon ceiling: reals -> x0 t 0.3 -> renderer, real palette | 0.526 | 0.929 | 0.064 | |
+| recon ceiling, palette from the x0 | 0.657 | 0.938 | 0.070 | |
+
+**Gate 2 fails its kill rule**: worse on pixel than the bar, tied on KID. Three causes, each measured:
+the pairs ran under student's sprite default (64-128 px) while the bench is scenes (p50 192), now
+`MIN_LONG=128`; the palette is the pixel critic's lever (0.526 from the real's, 0.657 from the x0's k-means,
+which sits at mid-tones); and CE taught the renderer to restate its condition. On what SigLIP reads, the recon
+scores the same as snapping its condition to the real palette (0.951 vs 0.937), and the condition is already
+soft at SANA's VAE (§ 14kl: a palette-exact VAE round trip reads 0.827, a palette-exact 1 px blur 0.946).
+**C stays, as the substrate for D.** A palette-index renderer cannot blur, and it is the only stage of the path
+that can be trained against both critics through its draw (pix_adv: a straight-through replay of the MaskGIT
+rounds, a palette head, linear heads on frozen SigLIP2 layers plus MMD, and the pixel critic).
+
 ## Gates booked
 
 1. **Bar fairness** (CPU, done above).
 2. **Native renderer on SANA's composition** (GPU, ~3 h, after the SANA LoRA's 4 h bench): pairs of SANA-LoRA
    x0 at mid t of a real and that real; a palette-pointer MaskGIT renderer with a receptive field over the whole
    crop, 32-64 rounds; drawn on scene128 from SANA's draws and benched against `ft42750.6_pal`. Kill: no better
-   than the w3 finish + palette on pixel and KID at matched draws.
+   than the w3 finish + palette on pixel and KID at matched draws. **Killed as a CE-only renderer** (above).
 3. **Contrast-aware colour merge** (CPU, done above): colour-only weights fail; the draft floor is k = 4.
-4. Then D on the renderer, then E.
+4. **D on the renderer** (`probes/pix_adv.py`, GPU, 2 h, booked on scene pairs). Its eval is the recon shape (held-out
+   reals' x0 at t 0.2-0.6, group-CV probe, no path offset), so the bar is its own init eval. Kill: after 1 h,
+   SigLIP not 0.05 under init (about two standard errors at n 128) while pixel holds. Then E.
