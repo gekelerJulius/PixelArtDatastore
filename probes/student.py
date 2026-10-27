@@ -182,6 +182,10 @@ DDO_N, DDO_MIN, DDO_CFG = int(os.environ.get("DDO_N", "2048")), int(os.environ.g
 # (DDO_N fakes at DDO_STEPS, a fresh caption pick per round), the paper's multi-round DDO at minutes instead of a
 # day. DDO_P > 0 is ADA's controller on the critic's confidence: tau moves by exp(DDO_K * (p - DDO_P)) per step,
 # p = mean s(-d_fake), so a critic that gets too sure is softened before its fake term goes flat.
+# It does not work, and cannot (ddo-on, ddo-onhi): tau rose 1e-3 -> 7.6e3 in 1,600 steps with d still -3 to -5, on
+# reals as on fakes, so err - err_ref grew with tau to ~1e3 per pixel. The critic is the generator, and a larger
+# error on fakes is free and unbounded: softening it only lets the fake term win and the net degrades to match.
+# Balancing a critic needs a critic that is not the generator (probes/dg_gate.py).
 DDO_ROUND_S, DDO_STEPS = float(os.environ.get("DDO_ROUND_S", "0")), int(os.environ.get("DDO_STEPS", "50"))
 DDO_P, DDO_K = float(os.environ.get("DDO_P", "0")), float(os.environ.get("DDO_K", "0.01"))
 

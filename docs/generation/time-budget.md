@@ -411,3 +411,23 @@ own prompt's text vector. It is continuous, so it bounds a tie that R@1's ±0.09
 * Prompt following is also flat along w3's own training: w1_r → w3_r is +0.002 [-0.002, +0.007] cos. More of the
   same training does not close the layout gap. What does close it is a better high-t trajectory (Iris's, or a high-t
   expert), not a better caption read.
+
+### Online DDO with a tau controller (2026-10-27): the controller runs away, and must
+
+The owner asked whether DDO's too-easy critic could be balanced the way a GAN's is, by holding the critic back until
+the generator catches up. `DDO_ROUND_S` refreshes the reference and the pool from the current net every 600 s.
+`DDO_P` is ADA's controller: tau moves by exp(K (p - 0.7)) per step, where p = mean σ(-d_fake). There were two
+runs off w3, ddo-on over all t and ddo-onhi at t ≥ 0.6. Both were stopped inside round 0:
+
+| run | steps | tau | d_real | d_fake | grad norm |
+|---|---|---|---|---|---|
+| ddo-on (all t) | 0 → 1,600 | 1e-3 → 7.6e3 | -0.8 → -1.8 | -2.7 → -4.9 | 390 → 26 |
+| ddo-onhi (t ≥ 0.6) | 0 → 1,400 | 1e-3 → 2.9e2 | +1.8 → -3.0 | -2.9 → -3.1 | 300 → 82 |
+
+d is a per-image MSE difference over tau. So d near -3 at tau 290 means the net's error is about 870 above the
+reference's, **on the reals as well as the fakes**. That is not a stronger critic. The net has learned to be wrong.
+DDO's critic is the generator, and its fake term rewards a larger error on the fakes, which is free and unbounded.
+While that term was saturated it was harmless (ddo1, ddo_hi). Once the controller woke it up, it won 4:1 over the
+real term, and the net matched every rise in tau. GAN balancing assumes a critic whose strength is a separate
+network's skill. DDO's strength is a scale the generator can grow without limit. **DDO is closed on the student**,
+fixed-pool and online alike. The balanced-critic idea goes to a separate discriminator on noisy x_t (below).

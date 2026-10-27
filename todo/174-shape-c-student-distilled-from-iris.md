@@ -59,3 +59,8 @@ net every few minutes) with an ADA-style tau controller (`DDO_P`), after `gate-e
 cos (the new `bench --diff` column) and KID -0.011 [-0.028, +0.008]. Iris's layout buys +0.057 cos on the same scale.
 The full 4B re-cache is not booked. The layout gap is in the high-t trajectory, not in the caption read. Running now:
 `ddo-on`, online DDO rounds with the tau controller.
+
+**Online DDO + tau controller: runs away (2026-10-27, time-budget.md).** tau went 1e-3 → 7.6e3 (all t) and → 2.9e2
+(t ≥ 0.6) inside round 0, with d near -3 on the reals too: the net raised its own error to match. The critic is the
+generator, so "too strong" is a scale it grows for free. DDO is closed. Next: a separate discriminator on noisy x_t
+(`probes/dg_gate.py`, the kill-gate for DG/DiffRS).
