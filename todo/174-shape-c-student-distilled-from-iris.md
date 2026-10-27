@@ -80,3 +80,9 @@ now: GNS with an unguided (posterior-mean) Iris cache, `scratchpad/kd_unguided.s
 only 2.3x, its pull is mostly Iris's own bias, and a corpus cache would take 290 h, so it is not booked. w3 grown to
 24 blocks (`probes/grow.py`) cut high-t held-out L_S 0.8-1.6% in 1 h, where the 12-block hi_re cut 0.2%. It still tied
 hi_re on KID (+0.003 ±0.012) and lost R@1 (-0.10). High-t MSE does not rank layouts. The pipeline is back up.
+
+**A pretrained layout stage (2026-10-27, time-budget.md).** SANA-0.6B, untuned, lays out scene128 in 0.70 s, and w3
+finishes from t 0.6 (`probes/layout_gate.py`). Against w3_r that is R@1 0.484 → 0.914 and KID 0.172 → 0.082, with R@1
+tying Iris's hybrid. The pixel critic finds SANA's stock look (0.854 against 0.631), so `probes/sana_ft.py` LoRA-tunes
+SANA on the corpus, on an integer NEAREST canvas that the draw shares. It runs at 0.55 it/s (~4.4 img/s, card at 100%).
+Yardstick: sana_ft + w3 finish must reach pixel ≤ 0.70 at KID ≤ 0.08 and R@1 ≥ 0.85.

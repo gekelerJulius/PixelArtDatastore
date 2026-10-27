@@ -569,3 +569,28 @@ On scene128, as paired diffs:
   KID.
 * So "the student is too small" is not shown at this horizon. One hour cannot rule out a grown trunk trained for days,
   but nothing here predicts it would pay. The yardstick that would is a layout metric on the draws, not on L_S.
+
+## A pretrained layout stage: SANA-0.6B untuned, finished by w3 (2026-10-27)
+
+Neither Iris targets nor double depth put objects into the student, which has only seen 1.36M pixel-art images.
+`probes/layout_gate.py` asks whether a small model pretrained on general images can lay out instead. SANA-0.6B at
+512 px (DC-AE f32, Gemma-2-2B text) draws each scene128 prompt untuned, at 20 steps and CFG 4.5, in **0.70 s**. w3
+renoises the draw to T_START and finishes it, through student_swap.py's START path (`scratchpad/layout_gate.sh`).
+
+| | pixel | siglip | KID | recall | R@1 |
+|---|---|---|---|---|---|
+| w3_r (student alone) | 0.631 | 0.996 | 0.172 | 0.173 | 0.484 |
+| hyb0.6 (Iris to t 0.6, w3 finishes) | 0.661 | 0.961 | 0.049 | 0.605 | 0.906 |
+| sana0.6 (SANA to t 0.6, w3 finishes) | 0.854 | 0.985 | 0.082 | 0.530 | 0.914 |
+| sana0.8 | 0.756 | 0.989 | 0.102 | 0.327 | 0.875 |
+
+As paired diffs against w3_r, sana0.6 is KID **-0.091 [-0.109, -0.075]** and R@1 **+0.430 [+0.336, +0.523]**. Against
+hyb0.6, R@1 ties (+0.008 [-0.039, +0.055]) and KID is +0.033 [+0.024, +0.042].
+
+* **The layout is there, untuned, at a fifteenth of Iris's parameters.** SANA's prompt following on scene128
+  matches Iris's, and it takes 0.70 s.
+* **What the pixel critic finds is SANA's look.** At t 0.6 the composition and its tones survive the finish, and
+  SANA's stock "pixel art" is a muddy dark texture with more detail than the corpus draws. That puts pixel AUC at
+  0.854 against 0.631. Finishing from t 0.8 keeps less of it (0.756), but also keeps less layout (R@1 0.875, KID
+  0.102). This is a style gap, which fine-tuning closes and a finish cannot. `probes/sana_ft.py` is a LoRA of SANA on
+  the corpus, on an integer NEAREST canvas that the draw shares (`sana_ft.canvas`).
