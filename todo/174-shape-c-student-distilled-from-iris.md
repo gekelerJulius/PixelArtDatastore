@@ -54,3 +54,8 @@ against the reals-only high-t expert. d_fake sat at -5 to -11, so the fake term 
 another name. Fixed-pool DDO is closed on the student. The pool is the cause: fixed fakes can be memorised, and they
 never get harder. Next on this line: online rounds (`DDO_ROUND_S`, the reference and pool refreshed from the current
 net every few minutes) with an ADA-style tau controller (`DDO_P`), after `gate-enc`.
+
+**Encoder gate: the 4B ties (2026-10-27, time-budget.md).** In the net, enc_iris vs enc_q06 is +0.000 [-0.006, +0.005]
+cos (the new `bench --diff` column) and KID -0.011 [-0.028, +0.008]. Iris's layout buys +0.057 cos on the same scale.
+The full 4B re-cache is not booked. The layout gap is in the high-t trajectory, not in the caption read. Running now:
+`ddo-on`, online DDO rounds with the tau controller.

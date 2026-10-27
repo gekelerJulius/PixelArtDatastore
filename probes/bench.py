@@ -200,13 +200,14 @@ def paired_delta(sa, la, sb, lb, n=2000, seed=0):
 def diff(base, dirs):
     from probes import semgap
     a = np.load(f"{base}/scores.npz")
-    ref = semgap.unit(cache()["prdc_ref"])
+    c = cache()
+    ref, T = semgap.unit(c["prdc_ref"]), semgap.unit(c["T"])
 
     def vecs(d):
         with open(f"{d}/score.json") as fh:
             return semgap.unit(np.load(f"{d}/vecs.npz")[json.load(fh)["arm"]])
     from pad import util
-    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} " + " ".join(f"{'d ' + k:>26s}" for k in ("pixel_ens", "siglip", "kid", "named", "R@1")))
+    print(f"{'vs ' + os.path.basename(base.rstrip('/')):28s} " + " ".join(f"{'d ' + k:>26s}" for k in ("pixel_ens", "siglip", "kid", "named", "R@1", "cos")))
     for d in dirs:
         b = np.load(f"{d}/scores.npz")
         # pairs by prompt; a reseed of one arm (same prompts, other noise) is the null every gap is read against
@@ -220,6 +221,10 @@ def diff(base, dirs):
             cells.append((dr.mean(), *util.boot(lambda v: v.mean(), dr)))
         else:
             cells.append(nan)
+        # R@1's interval is +-0.09 on 128 prompts, too coarse to bound a tie; the image's cosine to its own prompt's
+        # text vector is continuous, and was +-0.005 where R@1 could not tell the 4B encoder from the 0.6B (2026-10-27)
+        dc = ((vecs(d) - vecs(base)) * T).sum(1)
+        cells.append((dc.mean(), *util.boot(lambda v: v.mean(), dc)))
         print(f"{os.path.basename(d.rstrip('/')):28s} " + " ".join(f"{v:+.3f} [{lo:+.3f}, {hi:+.3f}]".rjust(26) for v, lo, hi in cells))
 
 

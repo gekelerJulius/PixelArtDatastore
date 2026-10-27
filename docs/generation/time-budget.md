@@ -392,3 +392,22 @@ shape and the full cache stays 145 GB). Two 1.5 h arms from w3 on those rows, wi
 re-initialised in both, so neither keeps a head start. One reads the 4B, the control the 0.6B. The yardstick is R@1
 and KID, paired against the control. If it passes, the full re-cache is ~3 h of card. The deploy cost is the 4B's
 one forward per prompt (~8 GB, loaded then dropped before the draw), well inside the minute.
+
+### The encoder gate (2026-10-27): the 4B ties the 0.6B in the net, so the re-cache is not booked
+
+Both arms trained 1.5 h from w3 on the same 150k rows, with the text input re-initialised. Scored on `scene128`
+with `bench.py --diff`, paired against the 0.6B control. The `cos` column is new: the image's SigLIP2 cosine to its
+own prompt's text vector. It is continuous, so it bounds a tie that R@1's ±0.09 cannot.
+
+| vs enc_q06 | pixel_ens | KID | R@1 | cos |
+|---|---|---|---|---|
+| enc_iris (4B L32, rp 1,024) | -0.009 [-0.049, +0.034] | -0.011 [-0.028, +0.008] | +0.000 [-0.086, +0.094] | +0.000 [-0.006, +0.005] |
+| w3_r (no reset, all rows) | -0.027 [-0.062, +0.009] | -0.022 [-0.038, -0.004] | +0.047 [-0.047, +0.148] | +0.003 [-0.002, +0.008] |
+
+* **Inside the net, the 4B is equivalent to the 0.6B within ±0.006 cos.** That is a tenth of the +0.057
+  [+0.049, +0.065] cos that Iris's layout to t 0.6 buys over w3_r on the same scale (hyb0.6). The probe's +0.18 R@1 of
+  extra caption information does not reach the picture. Either the DiT does not read it, or 1.5 h is too short to learn
+  to. KID leans the 4B's way at a third of a bench's noise, which is not enough to book 3 h of card and 390 GB.
+* Prompt following is also flat along w3's own training: w1_r → w3_r is +0.002 [-0.002, +0.007] cos. More of the
+  same training does not close the layout gap. What does close it is a better high-t trajectory (Iris's, or a high-t
+  expert), not a better caption read.
