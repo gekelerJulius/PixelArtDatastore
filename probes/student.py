@@ -442,16 +442,27 @@ def text_cache(caps, path):
             proj = proj.to(dev)
 
             @torch.no_grad()
-            def enc(cs, fh, off):
-                t0 = time.time()
-                for i in range(0, len(cs), 32):
-                    e = m.encode(cs[i:i + 32])
-                    x = F.layer_norm(e.embeddings[:, :, 0].float(), (cfg.dim,)) @ proj
-                    for xr, mk in zip(x, e.mask.bool()):
-                        fh.write(xr[mk].half().cpu().numpy().tobytes())
-                        off.append(off[-1] + int(mk.sum()))
-                    if i % 3200 == 0:
-                        print(f"text {i}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
+            def enc(cs, fh, off, chunk=4096, bs=64):
+                """Each chunk length-sorted and every batch cut to its longest caption: the encoder pads to
+                max_length (144 + template) and the decoder is causal with the padding on the right, so the cut
+                changes no real token's state. Uncut it ran 31 rows/s on the gate's 150k (2026-10-27)."""
+                t0, full = time.time(), m.max_length
+                for c in range(0, len(cs), chunk):
+                    cc = cs[c:c + chunk]
+                    n = [min(len(t), m.caption_budget) for t in m.tokenizer(cc, add_special_tokens=False)["input_ids"]]
+                    o, out = np.argsort(n, kind="stable"), [None] * len(cc)
+                    for i in range(0, len(cc), bs):
+                        b = o[i:i + bs]
+                        m.max_length = max(n[j] for j in b) + m._suffix_len
+                        e = m.encode([cc[j] for j in b])
+                        x = F.layer_norm(e.embeddings[:, :, 0].float(), (cfg.dim,)) @ proj
+                        for j, xr, mk in zip(b, x, e.mask.bool()):
+                            out[j] = xr[mk].half().cpu().numpy()
+                    m.max_length = full
+                    for a in out:
+                        fh.write(a.tobytes())
+                        off.append(off[-1] + len(a))
+                    print(f"text {c + len(cc)}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
         else:
             tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
             m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
