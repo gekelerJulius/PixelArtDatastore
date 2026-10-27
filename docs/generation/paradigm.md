@@ -134,7 +134,11 @@ never run was the reals through our own palette finish (`student_pal.py` on scen
 0.155, and it removes 30% of the dithering (k-means at the budget plus Potts flattens dither pairs into one
 colour). Chroma ×0.8 costs 0.124 of the pixel lift alone. So part of `ft42750.6_pal`'s 0.620 is the
 post-process, not the generator, and a renderer that picks indices itself (A/C) removes this cost as well as
-the soft-image one. Until then, chroma 1.0 is the better default on any arm whose own saturation is right.
+the soft-image one. Chroma 1.0 is not the fix on the SANA arm: `ft42750.6` finished at chroma 1.0 is pixel
+0.771 against 0.620 at 0.8 (SigLIP 0.989, KID 0.116), so its draws are oversaturated and the ×0.8 corrects them.
+**Read against the floor, the SANA arm is pixel 0.620 where the same finish on the dataset itself is 0.571** - on
+the pixel critic, most of what is left is the finish, and the generator's share is about 0.05. On SigLIP (0.988
+against 0.247) the generator is still nearly all of it.
 
 ## Gates booked
 
