@@ -833,6 +833,11 @@ def main():
         # and its stale-row merge would cut the full 145 GB file down to the subset
         tv, toff = text_cache([r[2] for r in rs], f"{os.path.dirname(OUT)}/text_{DATA}_{MAX_SIDE}"
                               + (f"_n{ROWS_N}" if ROWS_N else ""))
+    sr = None
+    if not BENCH_SIDE and DATA != "sprites":  # encoded before any net is on the card: TEXT_ENC=iris's 4B OOM'd
+        with open(f"{HOLD}/data.pkl", "rb") as fh:  # beside the student, its optimizer and DINOv3 (2026-10-27)
+            sr = pickle.load(fh)
+        sv, soff = text_cache([c for _, _, c in sr], f"{os.path.dirname(OUT)}/text_scene128")
     print(f"{len(rs)} rows, {len(rs) - N_EVAL} train", flush=True)
     # A sequence is 1 + text + image tokens. Counting only the image ones made a 16 px bucket 2,048 sprites x ~47
     # text tokens and OOM'd the tokens arm at step 22. Both arms count text, so kill-gate 4 differs only in the path.
@@ -1264,10 +1269,7 @@ def main():
         return rep
 
     scenes = None
-    if not BENCH_SIDE and DATA != "sprites":
-        with open(f"{HOLD}/data.pkl", "rb") as fh:
-            sr = pickle.load(fh)
-        sv, soff = text_cache([c for _, _, c in sr], f"{os.path.dirname(OUT)}/text_scene128")
+    if sr is not None:
         scenes = []
         for j, (_, a, _) in enumerate(sr):
             y = torch.from_numpy(np.array(sv[soff[j]:soff[j + 1]]))[None].to(dev)
