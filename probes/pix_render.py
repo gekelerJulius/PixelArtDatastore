@@ -47,15 +47,15 @@ PAIRS = os.environ.get("PIX_PAIRS")
 N_PAIRS = int(os.environ.get("N_PAIRS", "3000"))
 
 
-def net():
+def net(width=WIDTH):
     import torch
     from torch import nn
 
     class Block(nn.Module):
         def __init__(self, dil):
             super().__init__()
-            self.a = nn.Conv2d(WIDTH, WIDTH, 3, padding=dil, dilation=dil)
-            self.b = nn.Conv2d(WIDTH, WIDTH, 3, padding=1)
+            self.a = nn.Conv2d(width, width, 3, padding=dil, dilation=dil)
+            self.b = nn.Conv2d(width, width, 3, padding=1)
 
         def forward(self, x):
             return x + self.b(nn.functional.gelu(self.a(nn.functional.gelu(x))))
@@ -64,10 +64,10 @@ def net():
         # in: soft Oklab 3, its two nearest palette colours 6, revealed Oklab 3, revealed mask 1
         def __init__(self):
             super().__init__()
-            self.stem = nn.Conv2d(13 + FEAT, WIDTH, 3, padding=1)
+            self.stem = nn.Conv2d(13 + FEAT, width, 3, padding=1)
             # dilations reach ~40 px: a dither's phase has to agree across a whole ramp
             self.body = nn.Sequential(*[Block(d) for d in (1, 2, 4, 8, 1, 2, 4, 8, 1)])
-            self.head = nn.Conv2d(WIDTH, FEAT, 1)
+            self.head = nn.Conv2d(width, FEAT, 1)
             self.phi = nn.Sequential(nn.Linear(3, FEAT), nn.GELU(), nn.Linear(FEAT, FEAT))
             self.w = nn.Parameter(torch.tensor(20.0))
 
@@ -157,8 +157,9 @@ def masked_loss(m, soft, pal, idx, clean, rng):
     return (ce * (1 - mask[:, 0])).sum() / (1 - mask[:, 0]).sum().clamp(min=1)
 
 
-def render(m, soft, pal, rounds=None, temp=None, seed=0):
-    """soft (b,3,h,w) Oklab, pal (b,n,3) -> indices (b,h,w)."""
+def render(m, soft, pal, rounds=None, temp=None, seed=0, record=None):
+    """soft (b,3,h,w) Oklab, pal (b,n,3) -> indices (b,h,w). A list in `record` gets each round's inputs and what it
+    committed, (rev, mask, new), so pix_adv can replay the rounds with gradients on exactly the draw's sampler."""
     import torch
     rounds, temp = rounds or ROUNDS, temp or TEMP
     dev = soft.device
@@ -179,6 +180,8 @@ def render(m, soft, pal, rounds=None, temp=None, seed=0):
         keep = round(h * w * (1 - math.cos(math.pi / 2 * (r + 1) / rounds)))
         thr = conf.reshape(b, -1).topk(max(keep - int(mask[0].sum()), 1), -1).values[:, -1:, None]
         new = (conf >= thr.reshape(b, 1, 1)) & (mask[:, 0] == 0)
+        if record is not None:
+            record.append((rev, mask, new))
         idx = torch.where(new, pick, idx)
         mask = mask + new[:, None].float()
         rev = torch.gather(pal, 1, idx.reshape(b, -1, 1).expand(-1, -1, 3)).reshape(b, h, w, 3).permute(0, 3, 1, 2)
@@ -188,7 +191,7 @@ def render(m, soft, pal, rounds=None, temp=None, seed=0):
 def split():
     if PAIRS:
         with open(PAIRS, "rb") as fh:
-            d = [(a, s) for _, a, s in pickle.load(fh)]
+            d = [(r[1], r[2]) for r in pickle.load(fh)]  # (id, real, x0) or, for scene pairs, (id, real, x0, caption)
         return [a for i, a in enumerate(d) if i % 20], [a for i, a in enumerate(d) if not i % 20]
     with open(DATA, "rb") as fh:
         d = [a for _, a, _ in pickle.load(fh)]
@@ -218,7 +221,10 @@ def train():
     t0, last_eval, run = time.time() - spent, spent, []
     while spent < HOURS * 3600:
         loss = masked_loss(m, *batch(tr, rng, dev=dev), rng)
-        opt.zero_grad(); loss.backward(); opt.step()
+        # constant 1e-3 unclipped on the SANA pairs: held-out CE 1.38 at 30 min, 2.01 at 1 h (paradigm.md gate 2)
+        for gr in opt.param_groups:
+            gr["lr"] = 1e-3 * 0.5 * (1 + math.cos(math.pi * min(spent / (HOURS * 3600), 1)))
+        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
         step += 1; spent = time.time() - t0; run.append(loss.item())
         if step % 50 == 0:
             print(f"step {step} {spent:.0f}s loss {np.mean(run[-50:]):.4f}", flush=True)
@@ -236,8 +242,9 @@ def train():
 
 def load(path=None):
     import torch
-    m = net()
-    m.load_state_dict(torch.load(path or f"{OUT}/best.pt", map_location="cpu")["m"])
+    sd = torch.load(path or f"{OUT}/best.pt", map_location="cpu")["m"]
+    m = net(sd["stem.weight"].shape[0])  # the checkpoint's width, not this process's WIDTH env
+    m.load_state_dict(sd)
     return m.eval()
 
 
