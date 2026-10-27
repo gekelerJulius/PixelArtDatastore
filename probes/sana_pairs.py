@@ -85,6 +85,7 @@ def draw(src, out, t="0.4"):
     import torch
 
     from probes import pix_render as pr
+    from probes.chroma_scale import scale
     from probes.iris_palsample import budget, kmeans, oklab
     prompts = json.load(open("scratchpad/scene128/prompts.json"))
     ims = np.load(f"{src}/samples.npz", allow_pickle=True)["ims"]
@@ -97,7 +98,8 @@ def draw(src, out, t="0.4"):
         lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1).to(dev)).reshape(1, -1, 3)
         pal = kmeans(lab, budget(cap), iters=8)  # the draw's own contrast, not the softer x0's
         idx = pr.render(m, soft.permute(2, 0, 1)[None], pal, seed=k)
-        res.append(pr.paint(pal.cpu(), idx.cpu())[0])
+        # student_pal's x0.8: SANA's draws are oversaturated (paradigm.md gate 1), and the palette is taken from them
+        res.append(scale(pr.paint(pal.cpu(), idx.cpu())[0], float(os.environ.get("CHROMA", "0.8"))))
         if k % 16 == 15:
             print(f"render {k + 1}/{len(ims)} {(time.time() - t0) / (k + 1):.2f} s each", flush=True)
     os.makedirs(out, exist_ok=True)

@@ -31,7 +31,10 @@ import numpy as np
 
 DATA = "scratchpad/iris_caption/data.pkl"
 OUT = os.environ.get("PIX_RENDER_OUT", "scratchpad/pix_render")
-CROP, NCOL, WIDTH, FEAT = 64, 16, 64, 32
+CROP, NCOL, FEAT = 64, 16, 32
+WIDTH = int(os.environ.get("WIDTH", "64"))
+# gate 2 draws with the prompt's colour budget (8-64), so training on a fixed 16 would meet a palette size it never saw
+NCOLS = [int(k) for k in os.environ.get("NCOLS", str(NCOL)).split(",")]
 BATCH = int(os.environ.get("BATCH", "16"))
 HOURS = float(os.environ.get("HOURS", "2"))
 EVAL_S = 1800
@@ -101,14 +104,14 @@ def blur(lab, sigma):
     return torch.stack(out)
 
 
-def quantise(lab):
-    """lab (b,h,w,3) -> palette (b,NCOL,3), indices (b,h,w): the sampler's own palette fit."""
+def quantise(lab, k=NCOL):
+    """lab (b,h,w,3) -> palette (b,k,3), indices (b,h,w): the sampler's own palette fit."""
     import torch
 
     from probes.iris_palsample import kmeans
     b, h, w, _ = lab.shape
     x = lab.reshape(b, -1, 3)
-    pal = kmeans(x, NCOL, iters=8)
+    pal = kmeans(x, k, iters=8)
     return pal, torch.cdist(x, pal).argmin(-1).reshape(b, h, w)
 
 
@@ -135,7 +138,7 @@ def batch(d, rng, n=BATCH, dev="cpu"):
             if z is not None:
                 c = np.rot90(z[y:y + CROP, x:x + CROP], k)
                 out.append(np.ascontiguousarray(c[:, ::-1] if f else c))
-    pal, idx = quantise(to_lab(imgs, dev))
+    pal, idx = quantise(to_lab(imgs, dev), int(rng.choice(NCOLS)))
     clean = torch.gather(pal, 1, idx.reshape(n, -1, 1).expand(-1, -1, 3)).reshape(n, CROP, CROP, 3).permute(0, 3, 1, 2)
     if softs:
         soft = torch.from_numpy(np.stack(softs)).float().to(dev).permute(0, 3, 1, 2)
