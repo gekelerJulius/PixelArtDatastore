@@ -340,6 +340,28 @@ with w3 below, so the texture is w3's and the signal can only go to the layout. 
 (the reals-only high-t expert, which itself cost pixel +0.079 at its rewarmed 1e-4; this arm is 3e-5 without the
 rewarm).
 
+### ddo_hi benched (2026-10-27): ties the reals-only expert; fixed-pool DDO is closed on the student
+
+`scratchpad/ddo_hi.sh`, 3,600 s at 3e-5 with every t in [0.6, 1], drawn `HI+LO@0.6` over w3, 50 steps, CFG 3:
+
+| ddo_hi − | pixel_ens | SigLIP AUC | KID | recall | R@1 |
+|---|---|---|---|---|---|
+| w3_r | **+0.113 [+0.072, +0.155]** | -0.001 [-0.007, +0.002] | +0.012 [-0.002, +0.023] | -0.001 [-0.003, +0.001] | +0.047 [-0.047, +0.141] |
+| hi_re | +0.034 [-0.009, +0.077] | -0.002 [-0.007, +0.002] | +0.001 [-0.016, +0.015] | +0.001 [-0.002, +0.005] | -0.055 [-0.141, +0.031] |
+
+Against hi_re, the reals-only high-t expert, the DDO term buys nothing: KID is +0.001 within ±0.016, an eighth of the
+0.123 that Iris's layout closes (0.172 → 0.049), and the pixel cost against w3 is the swap's own, which hi_re already paid (+0.079).
+The log says why, and it is the same shape as ddo1 and Iris's round 2: d_fake sat between -5 and -11 against
+d_real near 0. At d_fake -9 the fake term's gradient is e^-9 ≈ 1e-4 of its unsaturated value, so the run was
+reals-only flow loss tethered to w3. That is hi_re by another name, and it scored like it.
+
+The cause is the pool rather than the critic. 2,048 fixed fakes from w3 can be told apart by learning those pictures,
+and they never get harder as the net improves, so nothing makes the critic's win carry over to the net's own draws.
+**Next for this line:** online rounds (`DDO_ROUND_S`: every few minutes the reference becomes the current net and
+the pool is redrawn from it, the paper's multi-round DDO compressed from a day to minutes) with ADA's controller on
+the critic's confidence (`DDO_P`: tau rises when mean s(-d_fake) passes the target, so the fake term never goes
+flat). It runs after the encoder gate. If it is also flat, the noisy-x_t discriminator is next.
+
 ## The student's text encoder carries half of Iris's caption information (2026-10-27)
 
 The Iris-layout hybrid put the student's prompt-following gap at high t, where only the text says what goes where

@@ -175,6 +175,15 @@ ACT_CKPT = os.environ.get("ACT_CKPT", "1" if DMD else "0") == "1"
 DDO, DDO_REF = os.environ.get("DDO", ""), os.environ.get("DDO_REF", "")
 DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
 DDO_N, DDO_MIN, DDO_CFG = int(os.environ.get("DDO_N", "2048")), int(os.environ.get("DDO_MIN", "128")), float(os.environ.get("DDO_CFG", "1"))
+# Online rounds (2026-10-27): ddo1 and ddo_hi saturated the same way Iris's round 2 did - d_fake -5 to -11 against
+# d_real ~0, so the fake term's gradient is ~e^-9 and the run is MSE on reals tethered to the reference. A fixed pool
+# can be told apart by memorising it, and it never gets harder as the net improves. DDO_ROUND_S > 0 makes rounds
+# short: every DDO_ROUND_S of train time the reference becomes the current raw net and the pool is redrawn from it
+# (DDO_N fakes at DDO_STEPS, a fresh caption pick per round), the paper's multi-round DDO at minutes instead of a
+# day. DDO_P > 0 is ADA's controller on the critic's confidence: tau moves by exp(DDO_K * (p - DDO_P)) per step,
+# p = mean s(-d_fake), so a critic that gets too sure is softened before its fake term goes flat.
+DDO_ROUND_S, DDO_STEPS = float(os.environ.get("DDO_ROUND_S", "0")), int(os.environ.get("DDO_STEPS", "50"))
+DDO_P, DDO_K = float(os.environ.get("DDO_P", "0")), float(os.environ.get("DDO_K", "0.01"))
 
 
 def size_text(a, crop):
@@ -1117,27 +1126,40 @@ def main():
             for b in rnet.dec:
                 b.mix = torch.compile(b.mix, dynamic=True)
         os.makedirs(DDO, exist_ok=True)
-        if not os.path.exists(f"{DDO}/pool.npz"):
-            cand = [k for v in buckets.values() for k in v if max(rs[k][1].shape[:2]) >= DDO_MIN]
-            pick = np.random.default_rng(4).choice(cand, min(DDO_N, len(cand)), replace=False).tolist()
-            pims, t1 = [], time.time()
-            for i in range(0, len(pick), 64):
-                jobs = []
-                for k in pick[i:i + 64]:
-                    h, w = rs[k][1].shape[:2]
-                    jobs.append(((side(h), side(w)), (h, w), *gpu(make([k], (side(h), side(w))))[2:]))
-                pims += generate(rnet, jobs, dev, cfg=DDO_CFG, seed=i)
-                print(f"DDO pool: {len(pims)}/{len(pick)} samples, {(time.time() - t1) / len(pims):.2f} s each", flush=True)
-            np.savez(f"{DDO}/pool.npz", ids=np.array([rs[k][0] for k in pick]), ims=np.array(pims + [None], object)[:-1])
-        zp, at = np.load(f"{DDO}/pool.npz", allow_pickle=True), {rs[k][0]: k for k in range(N_EVAL, len(rs))}
-        fpool = {}
-        for rid, a in zip(zp["ids"], zp["ims"]):
-            if rid in at:
-                fpool.setdefault((side(a.shape[0], TRAIN_BUCKET), side(a.shape[1], TRAIN_BUCKET)), []).append((at[rid], a))
-        f_keys = list(fpool)
-        f_pr = np.array([len(fpool[k]) for k in f_keys], float)
-        f_pr /= f_pr.sum()
-        print(f"DDO: {sum(map(len, fpool.values()))} pool samples, alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
+        at = {rs[k][0]: k for k in range(N_EVAL, len(rs))}
+        fpool, f_keys, f_pr = {}, [], []  # mutated in place by ddo_pool, so draw() sees each round's pool
+
+        def ddo_pool(rnd):
+            """Draw (or load) round rnd's pool from rnet and make it the one draw() serves."""
+            path = f"{DDO}/pool.npz" if rnd == 0 else f"{DDO}/pool_r{rnd}.npz"
+            if not os.path.exists(path):
+                cand = [k for v in buckets.values() for k in v if max(rs[k][1].shape[:2]) >= DDO_MIN]
+                pick = np.random.default_rng(4 + rnd).choice(cand, min(DDO_N, len(cand)), replace=False).tolist()
+                pims, t1 = [], time.time()
+                for i in range(0, len(pick), 64):
+                    jobs = []
+                    for k in pick[i:i + 64]:
+                        h, w = rs[k][1].shape[:2]
+                        jobs.append(((side(h), side(w)), (h, w), *gpu(make([k], (side(h), side(w))))[2:]))
+                    pims += generate(rnet, jobs, dev, steps=DDO_STEPS, cfg=DDO_CFG, seed=i + 10 ** 6 * rnd)
+                    print(f"DDO pool r{rnd}: {len(pims)}/{len(pick)} samples, {(time.time() - t1) / len(pims):.2f} s each", flush=True)
+                np.savez(path, ids=np.array([rs[k][0] for k in pick]), ims=np.array(pims + [None], object)[:-1])
+            zp, new = np.load(path, allow_pickle=True), {}
+            for rid, a in zip(zp["ids"], zp["ims"]):
+                if rid in at:
+                    new.setdefault((side(a.shape[0], TRAIN_BUCKET), side(a.shape[1], TRAIN_BUCKET)), []).append((at[rid], a))
+            fpool.clear(), fpool.update(new)
+            f_keys[:] = list(fpool)
+            f_pr[:] = (np.array([len(fpool[k]) for k in f_keys], float) / sum(map(len, fpool.values()))).tolist()
+
+        state.setdefault("ddo_round", 0)
+        state.setdefault("ddo_tau", DDO_TAU)
+        if state["ddo_round"]:  # a resumed run's reference is the net its round started from
+            rnet.load_state_dict(torch.load(f"{DDO}/ref.pt", map_location="cpu"))
+        ddo_pool(state["ddo_round"])
+        ddo_t0 = state["train_s"]
+        print(f"DDO: {sum(map(len, fpool.values()))} pool samples, alpha {DDO_ALPHA}, tau {state['ddo_tau']:.2e}, "
+              f"round {state['ddo_round']} every {DDO_ROUND_S:.0f}s, target p {DDO_P}", flush=True)
     if DMD:
         print(f"DMD: {torch.cuda.memory_allocated() / 1e9:.2f} GB resident before the first step", flush=True)
 
@@ -1286,8 +1308,12 @@ def main():
                 err, ferr = loss_of(x0, m, y, ym, t, eps), loss_of(xf, mf, yf, ymf2, tf, ef)
                 with torch.no_grad():
                     r_err, r_ferr = loss_of(x0, m, y, ym, t, eps, fn=rnet), loss_of(xf, mf, yf, ymf2, tf, ef, fn=rnet)
-                d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
+                tau = state["ddo_tau"]
+                d_r, d_f = (r_err - err) / tau, (r_ferr - ferr) / tau
                 loss = F.softplus(-d_r).mean() + DDO_ALPHA * F.softplus(d_f).mean()
+                if DDO_P:
+                    p_f = torch.sigmoid(-d_f.detach()).mean().item()  # one sync a step, 0.3 s steps
+                    state["ddo_tau"] = tau * math.exp(DDO_K * (p_f - DDO_P))
             elif enc is not None and "repa_off" not in state:
                 h, cls = target(x0)
                 ec = torch.randn_like(cls)
@@ -1368,7 +1394,7 @@ def main():
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state and not DDO else "")
                       + (f"reg {lc.item():.4f} " if REG and enc is not None and "repa_off" not in state else "")
-                      + (f"d_real {d_r.mean().item():.2f} d_fake {d_f.mean().item():.2f} " if DDO else "")
+                      + (f"d_real {d_r.mean().item():.2f} d_fake {d_f.mean().item():.2f} tau {state['ddo_tau']:.1e} r{state['ddo_round']} " if DDO else "")
                       + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"gn {gn.item():.2f} {np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
@@ -1377,6 +1403,20 @@ def main():
                 if state["step"] >= step0 + (BENCH_N or 130):
                     break
                 continue
+            if DDO and DDO_ROUND_S and state["train_s"] - ddo_t0 >= DDO_ROUND_S and state["train_s"] < TRAIN_S:
+                b, tk = nxt.result()  # the prefetch reads the pool: let it finish before the swap
+                nxt = ex.submit(lambda r=(b, tk): r)
+                loss = x0 = m = y = ym = eps = t = xf = mf = yf = ymf2 = None  # not del: an eval may follow
+                for p in params:
+                    p.grad = None
+                state["ddo_round"] += 1
+                rnet.load_state_dict(net.state_dict())
+                torch.save(net.state_dict(), f"{DDO}/ref.pt")  # one file: a resume needs only the current round's
+                t1 = time.time()
+                ddo_pool(state["ddo_round"])
+                state.setdefault("ddo_pool_s", 0.0)
+                state["ddo_pool_s"] += time.time() - t1  # off the train clock like an eval, but logged for the bill
+                ddo_t0, t0 = state["train_s"], time.time()
             if state["train_s"] - last_ck >= CKPT_S:  # before the eval: an eval that crashed cost the interval
                 last_ck = state["train_s"]
                 save("last")

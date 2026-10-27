@@ -41,3 +41,16 @@ cache (3,072 images, t >= 0.6), then 1 h high-t experts off w3, with KD and with
 -0.002], about 11% of the hybrid's headroom. But the 1 h high-t fine-tune itself costs about as much (control vs
 w3: pixel +0.079, KID +0.011), so hi_kd lands at w3. The cache is not scaled (17-29 h for that slope). Next: DDO on
 the student, with frozen w3 as the reference and a pool of its own CFG 1 samples (`DDO=dir`).
+
+**DDO and the text encoder (2026-10-27, time-budget.md).** ddo1 (full-t DDO off w3) tied on KID and R@1 and cost the
+pixel critic +0.108 [+0.069, +0.149]; its likelihood ratio separates w3's draws best at low t (AUC 0.97 at t 0.1,
+0.63 at 0.9). Running: `ddo_hi` (the same round at t >= 0.6, drawn over w3). The text probe found the student's
+0.6B features carry half the 4B's caption -> image information (R@1 0.146 vs 0.328 at equal width), so the encoder
+is a bottleneck for prompt following: `gate-enc` (150k rows re-cached through the 4B, two 1.5 h arms from w3 with the
+text layer reset, 0.6B control) is queued behind ddo_hi.
+
+**ddo_hi ties hi_re (2026-10-27, time-budget.md).** KID +0.001 [-0.016, +0.015] and R@1 -0.055 [-0.141, +0.031]
+against the reals-only high-t expert. d_fake sat at -5 to -11, so the fake term was flat and the run was hi_re by
+another name. Fixed-pool DDO is closed on the student. The pool is the cause: fixed fakes can be memorised, and they
+never get harder. Next on this line: online rounds (`DDO_ROUND_S`, the reference and pool refreshed from the current
+net every few minutes) with an ADA-style tau controller (`DDO_P`), after `gate-enc`.
