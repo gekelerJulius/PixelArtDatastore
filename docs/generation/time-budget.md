@@ -281,3 +281,92 @@ Paired differences:
 0.03. It needs no teacher and no outside critic: the net's likelihood ratio against frozen w3 is the discriminator.
 It grades the student's own samples, the thing regression never sees. If it moves the high-t layout, it is the step
 past the teacher that § D asks for. The noisy-x_t discriminator (DG) uses the same sample pool and is the fallback.
+
+## DDO round 1 trained, bench deferred; where the separation lives (2026-10-26)
+
+ddo1 (`scratchpad/ddo1.sh`) drew a pool of 2,048 w3 samples at CFG 1 (0.95 s each, 32 min), then trained 1 h from
+w3 with DDO against frozen w3 (alpha 4, tau 1e-3, LR 3e-5, 600 s sqrt cooldown). The owner took the card back after
+training, so its bench is `scratchpad/resume_ddo1.sh`, and nothing below is a quality result yet.
+
+* **Held-out loss is untouched**: L@0.9 0.10242 → 0.10237, L@0.5 0.01975 → 0.01973. DDO did not cost likelihood.
+* **The log has Iris round 2's saturation shape already in round 1.** Averaged per 1,200 steps, d_fake fell from
+  -2.5 to -7.7 while d_real sat near -0.3. At those values the fake term's gradient weight per unit of error is
+  4 σ(-7)/τ ≈ 3.6 and the real term's σ(0.3)/τ ≈ 570: about 150 to 1. After the first few hundred steps the round
+  was mostly MSE on reals tethered to w3, which is what past-ddo.md found had nothing left to fix. The prediction
+  is that ddo1 benches near w3.
+* **The reading under test**: the student's samples are separable where pixel-level tells survive the noise (low t),
+  the model wins the fake term there cheaply, and the high-t layout, which is the gap (89% of KID, the hybrid gate
+  above), gets none of the signal. `probes/ddo_tbins.py` scores d and its real-vs-fake AUC per t on scene128 (reals
+  against w3's deploy draws). If the AUC is high below t 0.6 and near chance above, the next arm is DDO with
+  `T_FLOOR=0.6`, drawn `HI+LO@0.6` over w3. That needs no code: `sample_t` is shared. If d does separate at high
+  t and the bench is still flat, DDO is not the lever on the student and the noisy-x_t discriminator is next.
+
+**Iris's own draw is inside the budget.** No Iris draw was timed until now. chain_cfg's log does it: 128 scene128
+draws (25 steps, CFG and STYLE_CFG, so three forwards a step, sizes 128-512) took about 34 min, **about 16 s per
+image** including the load. Iris DDO at CFG 4.5 is the best generator measured on every axis (KID 0.033, pixel_ens
+0.515, R@1 0.93) and is already within the ~1 min ideal. The Iris-layout hybrid would be ~10 s, but its pixel
+critic is worse than either parent's (0.661). So draw time does not argue for the student. Training speed does,
+which is the owner's reason for keeping it as the main line.
+
+### ddo1 benched (2026-10-27): no KID, worse texture; the separation is at low t
+
+`scratchpad/resume_ddo1.sh`, raw, 50 steps, CFG 3, paired against w3_r on scene128:
+
+| ddo1 − w3_r | pixel_ens | SigLIP AUC | KID | recall | R@1 |
+|---|---|---|---|---|---|
+| | **+0.108 [+0.069, +0.149]** | -0.000 [-0.003, +0.002] | +0.001 [-0.012, +0.012] | -0.002 [-0.004, +0.000] | +0.000 [-0.086, +0.086] |
+
+The prediction held on KID and prompt following, which tie, and was too kind on texture: the pixel critic is clearly
+worse. `probes/ddo_tbins.py` (ddo1 against frozen w3, d per picture averaged over 4 noise draws, 128 reals against
+w3's CFG-3 deploy draws):
+
+| t | 0.1 | 0.3 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 0.95 |
+|---|---|---|---|---|---|---|---|---|
+| d_real | +2.12 | +0.50 | +0.17 | +0.05 | -0.08 | -0.32 | -0.33 | -0.13 |
+| d_fake | -3.93 | -1.86 | -1.53 | -1.34 | -1.23 | -1.07 | -1.14 | -1.89 |
+| AUC(d) | 0.966 | 0.945 | 0.922 | 0.851 | 0.819 | 0.692 | 0.627 | 0.648 |
+| AUC(w3 err) | 0.529 | 0.519 | 0.538 | 0.547 | 0.554 | 0.564 | 0.572 | 0.581 |
+
+* w3's own error barely tells its draws from reals at any t (0.52-0.58), so everything in AUC(d) is what the round
+  learned. It learned the low-t tells best (0.97 at t 0.1) and the high-t ones least (0.63 at 0.9).
+* Above t 0.7 d_real is **negative**: ddo1 is worse than w3 on reals there, and only more so on the fakes. At high t
+  it learned to push the fakes away by getting worse in general, not by being more right about the reals.
+* At low t d_real is +2.1: it got better on reals where the pixel tells live, and the draws' texture got worse.
+  The likelihood-ratio critic at low t rewards matching the reals' per-pixel statistics under little noise, which is
+  not what the pixel critic grades on a whole drawn picture.
+
+**Next:** the same round squeezed to t in [0.6, 1] (`T_FLOOR=0.6`, `scratchpad/ddo_hi.sh`), drawn `HI+LO@0.6`
+with w3 below, so the texture is w3's and the signal can only go to the layout. The comparison is w3_r and hi_re
+(the reals-only high-t expert, which itself cost pixel +0.079 at its rewarmed 1e-4; this arm is 3e-5 without the
+rewarm).
+
+## The student's text encoder carries half of Iris's caption information (2026-10-27)
+
+The Iris-layout hybrid put the student's prompt-following gap at high t, where only the text says what goes where
+(R@1 0.48 → 0.91). `probes/text_probe.py` asks the encoders directly, on CPU: 3,000 live, gated, qwen3-vl-captioned
+rows, each encoder's caption states mean-pooled, a ridge (alpha by CV) to the image's stored SigLIP2 vector, and
+retrieval of the right image among the 1,000 held out. Paired bootstrap against the student's own features:
+
+| features | width | R@1 | R@5 | dR@1 vs student [95% CI] |
+|---|---|---|---|---|
+| student: 0.6B L14+L21, layer-normed mean | 1,024 | 0.146 | 0.354 | |
+| 0.6B best single layer (L10) | 1,024 | 0.217 | 0.435 | +0.071 [+0.053, +0.090] |
+| 0.6B L28 | 1,024 | 0.196 | 0.422 | +0.050 [+0.031, +0.068] |
+| Iris 4B L2 | 2,560 | 0.212 | 0.435 | +0.066 [+0.049, +0.086] |
+| Iris 4B L32 (best) | 2,560 | 0.346 | 0.586 | +0.200 [+0.175, +0.226] |
+| Iris 4B mean of its 12 layers | 2,560 | 0.332 | 0.580 | +0.186 [+0.161, +0.211] |
+| Iris 4B L32, random projection to 1,024 | 1,024 | 0.328 | 0.570 | +0.182 [+0.157, +0.206] |
+
+* **At equal width the 4B is +0.11 R@1 over the 0.6B's best layer and +0.18 over what the student reads.** The
+  projection control takes the ridge's extra room away and costs only 0.018.
+* The student's recipe is below most single layers of its own encoder. Averaging two layer-normed layers loses
+  something a pooled linear read needs. This read is pooled and linear, and the DiT reads per-token states through
+  attention, so the probe bounds information, not what the net makes of it. That is what the gate below is for.
+* Every 0.6B layer is below the 4B's L11-L35. Choosing better 0.6B layers would close about a third of the gap.
+
+**The gate** (`scratchpad/gate_enc.sh`, `TEXT_ENC=iris` / `ROWS_N` / `TXT_RESET` in `probes/student.py`): the first
+150k corpus rows re-cached through the 4B (L32, layer-normed, fixed random projection to 1,024, so the net keeps its
+shape and the full cache stays 145 GB). Two 1.5 h arms from w3 on those rows, with the text input layer
+re-initialised in both, so neither keeps a head start. One reads the 4B, the control the 0.6B. The yardstick is R@1
+and KID, paired against the control. If it passes, the full re-cache is ~3 h of card. The deploy cost is the 4B's
+one forward per prompt (~8 GB, loaded then dropped before the draw), well inside the minute.

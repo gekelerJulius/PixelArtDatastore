@@ -113,6 +113,17 @@ WD = float(os.environ.get("WD", "0.1"))  # Muon's matrices only: Moonlight (2502
 # read the 0.10 one, the centre of the optima EDM2 measured (0.075-0.145 on its non-XS configs)
 EMA_GAMMA = (16.97, 6.94)
 TEXT_MODEL, TEXT_LAYERS, N_TXT, TXT_DIM = "Qwen/Qwen3-Embedding-0.6B", (14, 21), 128, 1024
+# TEXT_ENC=iris reads captions through Iris's Qwen3-VL-4B instead (its template, layer 32 alone, layer-normed), cast
+# to TXT_DIM by a fixed random projection so the net keeps its shape and the cache its 145 GB. probes/text_probe.py:
+# caption -> SigLIP2-image retrieval R@1 0.146 for the student's two layers, 0.217 for the 0.6B's best single one,
+# 0.346 for the 4B's L32 and 0.328 for it projected to 1,024 (2026-10-27)
+TEXT_ENC = os.environ.get("TEXT_ENC", "")
+# ROWS_N > 0 keeps the first ROWS_N rows: corpus rows come in pg.draw order, so it is a fair sample, and a text cache
+# over it is the prefix of the full one (the encoder gate: a re-cache of 150k captions, not 1.36M)
+ROWS_N = int(os.environ.get("ROWS_N", "0"))
+# TXT_RESET=1 re-initialises the text input layer (net.txt, its moments and averages) once after the resume: the
+# encoder gate's two arms both re-learn it, so the one that keeps its encoder has no head start
+TXT_RESET = os.environ.get("TXT_RESET", "") == "1"
 SPRITES, SCENES, HOLD = ("scratchpad/iris_caption/data.pkl", "scratchpad/iris_caption/data_128_512_4.pkl",
                          "scratchpad/scene128")
 CORPUS, PART = os.environ.get("CORPUS", "scratchpad/student/corpus"), 50_000
@@ -197,8 +208,9 @@ def rows():
         cuts, ecuts = (np.percentile([r[3][k] for r in cr], [100 / 3, 200 / 3]) for k in (2, 3))
         if BIG:  # after the <= 512 rows, so a text cache built without them is a prefix that text_cache extends
             cr += corpus(big=True)
-        return rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{size_text(a, crop)}")
-                              for i, a, c, st, crop in cr if i not in hold]
+        out = rs[:N_EVAL] + [(i, a, f"{c}\n\n{iris_caption.tag(st, cuts, ecuts)}{size_text(a, crop)}")
+                             for i, a, c, st, crop in cr if i not in hold]
+        return out[:ROWS_N] if ROWS_N else out
     return rs[:N_EVAL] + [r for r in rs[N_EVAL:] if r[0] not in hold]
 
 
@@ -390,12 +402,13 @@ def _hashes(caps):
 def text_cache(caps, path):
     """-> (fp16 (n_tok, TXT_DIM) memmap, offsets (n + 1,)). The two layers DiT-Air found best (the middle and
     ~3/4 depth), each layer-normed and averaged rather than concatenated: half the cache (~5 GB a 26k set).
-    A cache over fewer captions is taken as their prefix and extended: rows() puts the big crops after the <= 512
+    A cache over fewer captions is extended (a longer one is refused, not served as a prefix): rows() puts the big crops after the <= 512
     rows for this, so adding them cost 247k captions and not 1.36M. Each row's words are hashed beside it, and a
     row whose words changed is re-encoded and merged in: the order-only key served every caption `repair` rewrote
     the old row's tokens without a word of complaint. A cache that predates the hashes takes the words it is
     first given as its own."""
     h = _hashes(caps)
+    path += f"_{TEXT_ENC}" if TEXT_ENC else ""
     old = np.load(f"{path}.off.npy") if os.path.exists(f"{path}.off.npy") else np.zeros(1, np.int64)
     n_old = min(len(old) - 1, len(caps))
     oldh = np.load(f"{path}.hash.npy") if os.path.exists(f"{path}.hash.npy") else h[:n_old]
@@ -407,11 +420,35 @@ def text_cache(caps, path):
 
         from pad import util
         dev = util.device()
-        tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
-        m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
+        if TEXT_ENC == "iris":
+            import iris3b.text  # noqa: F401  (registers the encoder)
+            from iris3b.registry import TEXT_ENCODERS
+
+            from probes import iris_caption
+            cfg = iris_caption.config().text_encoder
+            # the encoder pads every row to max_length: N_TXT caption tokens plus the template's ~10 is the 0.6B's cut
+            cfg.hidden_layers, cfg.max_length, cfg.dtype = [32], N_TXT + 16, "bfloat16" if dev == "cuda" else "float32"
+            m = TEXT_ENCODERS.build(cfg.name, cfg, device=dev)
+            proj = torch.randn((cfg.dim, TXT_DIM), generator=torch.Generator().manual_seed(0)) / cfg.dim ** 0.5
+            proj = proj.to(dev)
+
+            @torch.no_grad()
+            def enc(cs, fh, off):
+                t0 = time.time()
+                for i in range(0, len(cs), 32):
+                    e = m.encode(cs[i:i + 32])
+                    x = F.layer_norm(e.embeddings[:, :, 0].float(), (cfg.dim,)) @ proj
+                    for xr, mk in zip(x, e.mask.bool()):
+                        fh.write(xr[mk].half().cpu().numpy().tobytes())
+                        off.append(off[-1] + int(mk.sum()))
+                    if i % 3200 == 0:
+                        print(f"text {i}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
+        else:
+            tok = AutoTokenizer.from_pretrained(TEXT_MODEL)
+            m = AutoModel.from_pretrained(TEXT_MODEL, dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
 
         @torch.no_grad()
-        def enc(cs, fh, off):
+        def enc0(cs, fh, off):
             t0 = time.time()
             for i in range(0, len(cs), 32):
                 b = tok(cs[i:i + 32], padding=True, truncation=True, max_length=N_TXT, return_tensors="pt").to(dev)
@@ -423,6 +460,7 @@ def text_cache(caps, path):
                 if i % 3200 == 0:
                     print(f"text {i}/{len(cs)} {time.time() - t0:.0f}s", flush=True)
 
+        enc = enc if TEXT_ENC == "iris" else enc0
         if len(stale):
             print(f"text: {len(stale)} of {n_old} cached rows changed words", flush=True)
             soff = [0]
@@ -759,7 +797,10 @@ def main():
         tv, toff = np.zeros((len(rs) * 8, TXT_DIM), np.float16), np.arange(0, len(rs) * 8 + 1, 8)
     else:
         rs = rows()
-        tv, toff = text_cache([r[2] for r in rs], f"{os.path.dirname(OUT)}/text_{DATA}_{MAX_SIDE}")
+        # a ROWS_N run keeps its own cache: text_cache extends a shorter cache but does not serve a longer one's prefix,
+        # and its stale-row merge would cut the full 145 GB file down to the subset
+        tv, toff = text_cache([r[2] for r in rs], f"{os.path.dirname(OUT)}/text_{DATA}_{MAX_SIDE}"
+                              + (f"_n{ROWS_N}" if ROWS_N else ""))
     print(f"{len(rs)} rows, {len(rs) - N_EVAL} train", flush=True)
     # A sequence is 1 + text + image tokens. Counting only the image ones made a 16 px bucket 2,048 sprites x ~47
     # text tokens and OOM'd the tokens arm at step 22. Both arms count text, so kill-gate 4 differs only in the path.
@@ -986,6 +1027,21 @@ def main():
             emas = [[p.detach().to(ema_dev, copy=True) for p in params] for _ in EMA_GAMMA]
             state["best"] = float("inf")
         print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+    if TXT_RESET and not state.get("txt_reset"):  # once: the flag rides in the checkpoint, so a resume keeps it
+        with torch.no_grad():
+            for mod in net.txt.modules():
+                if isinstance(mod, torch.nn.Linear):
+                    mod.reset_parameters()
+            tp = {id(p) for p in net.txt.parameters()}
+            for o in opts:
+                for p in net.txt.parameters():
+                    o.state.pop(p, None)
+            for es in emas:
+                for e, p in zip(es, params):
+                    if id(p) in tp:
+                        e.copy_(p.detach())
+        state["txt_reset"] = True
+        print("TXT_RESET: text input layer re-initialised", flush=True)
     rewarm0 = state["train_s"]
     if DMD:
         from probes import iris_teacher
