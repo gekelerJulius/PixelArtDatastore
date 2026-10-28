@@ -49,17 +49,22 @@ against the targets without drawing:
 | picks vs targets | ident | pool8 | pool4 |
 |---|---|---|---|
 | nearest from the whole corpus (HNSW) | 0.857 | 0.818 | |
-| nearest from the training pool | 0.554 [0.484, 0.623] | 0.682 [0.614, 0.746] | 0.657 [0.588, 0.721] |
-| sampled from the pool's top 20 | PENDING | PENDING | PENDING |
+| nearest from the training pool | 0.659 [0.589, 0.723] | 0.549 [0.476, 0.614] | 0.602 [0.530, 0.672] |
+| sampled from the pool's top 20 | 0.689 [0.623, 0.749] | 0.560 [0.491, 0.630] | 0.583 [0.513, 0.650] |
+
+Each pick is centre-cropped to its target's aspect and NEAREST-resized to its canvas (`handoff_level.fit`, the
+same path the image plan uses). A first pass scored picks at their native size and read pool8 0.682 / ident
+0.554: a 512 px pick's 8x8 blocks are four times finer than a 128 px target's, so that ladder measured size,
+not layout.
 
 The corpus row is a population artefact: the bench's reals were drawn from the LoRA's curated pool, and the
 corpus at large is not that population. Everything below retrieves from the pool.
 
-The pool row is the evidence for the theory. Real images, chosen only for matching the prompt best, are
-nearly indistinguishable at full resolution (0.554) and still distinguishable at 8x8 (0.682). **The image
-that matches a terse prompt best is a different composition from the one the prompt was written for.** That
-is a property of the prompt and of mode-seeking, not of our generator. Both CFG and argmax retrieval are
-mode-seeking.
+The pool rows rule out the mode-seeking reading for retrieval. Reals chosen only for matching the prompt best
+are at chance at 8x8 (0.549, top-20 0.560) against the reals the prompts were written for: **a retrieved
+pool real has a target-like composition**. What is left at ident (0.66) is the crop and resize, not layout.
+So a retrieved plan carries the right composition, and whether it reaches the draw depends on the channel:
+the florence2 text of that pick (below: it did not move pool8), or the pick's pixels (the image plan).
 
 **2. Guidance strength.** If mode-seeking under a terse prompt is the cause, pool8 should rise with CFG.
 
@@ -120,8 +125,8 @@ The oracle is a **lower bound** on what dense plans can do, for two reasons:
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
-on, and if it samples rather than taking the mode. Retrieval's pool8 of 0.682 shows argmax planning carries
-the composition bias into the plan. The parts:
+on, and if it samples rather than taking the mode. Retrieved picks sit at pool8 0.549 against the targets, so
+even argmax planning keeps the composition; the open question is whether a text plan can transmit it. The parts:
 
 * **Distribution.** Florence2 and qwen3-vl both captioned 1,060,954 corpus images, and 45,450 of the 51,048
   pool rows have a florence2 caption. So (terse -> dense) pairs exist at scale. A small text LLM fine-tuned on
@@ -156,7 +161,7 @@ rendering only. Two earlier findings bound it:
 
 | alternative | what it buys | status |
 |---|---|---|
-| **retrieval plan, sampled** (top-k from the pool) | a planner with no training; distribution-matched by construction | top-20 picks being scored |
+| **retrieval plan, sampled** (top-k from the pool) | a planner with no training; distribution-matched by construction | picks at pool8 0.560, no better than argmax (0.549): sampling is not needed for layout |
 | **planner LLM, fine-tuned** on (qwen3-vl, florence2) pairs | samples p(dense \| terse) in corpus words | next, if a plan moves pool8 |
 | **plan as an image**: SDEdit from a retrieved pool real's pool8 | layout fixed exactly, no text to misread | `SDEDIT_FROM` exists in iris_palsample; one draw |
 | **re-caption the pool with layout words** (Qwen3-VL, "where is what") | denser plans than florence2 | only if florence2 plans move pool8 and still leave a gap |
@@ -201,7 +206,8 @@ Known limits, not bugs:
 
 * *pool8 and SigLIP both drop beyond their intervals, R@1 holds:* plans work even with the LoRA outside its
   caption distribution. Retrain the LoRA on mixed captions, then build the planner.
-* *No movement:* either the LoRA ignores the appended text, or argmax plans carry the bias (0.682). The oracle
+* *No movement:* either the LoRA ignores the appended text, or argmax plans carry the bias. The corrected
+  ladder (picks at pool8 0.549) rules the second out: the plan's composition is right, the text channel is not. The oracle
   tells them apart: if the oracle moved pool8 and retrieval did not, the plan's content is the problem, so test
   the top-k plan; if neither moved, the LoRA is not reading plans, so retrain on mixed captions before anything
   else.
