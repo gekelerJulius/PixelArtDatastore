@@ -122,6 +122,10 @@ SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
 SDEDIT_FROM = os.environ.get("SDEDIT_FROM", "paired")
 # SDEDIT_FROM=<picks.json> starts from a retrieved real's SDEDIT_POOL-block layout (docs/generation/plan-compose-paint.md)
 SDEDIT_POOL = int(os.environ.get("SDEDIT_POOL", "8"))
+# the blocks' hard edges survive t 0.7 as 8 px flat squares (imgplan0.7: pool8 0.790 -> 0.699 but ident 0.971);
+# SDEDIT_BLUR=1 hands over the same layout as a Gaussian low-pass (sigma SDEDIT_POOL/2), which has no edge to keep.
+# A plan, not a measurement, so a smoothing filter is the point here
+SDEDIT_BLUR = os.environ.get("SDEDIT_BLUR") == "1"
 SEEDS = int(os.environ.get("SEEDS", "3"))
 # REUSE=<an earlier OUT>: its (prompt, seed) jobs are copied, not re-drawn. The 64 bench is bench256's
 # prefix (probes/bench256.py) and each job's noise is seeded by (prompt, seed) alone, so a 64 arm run with
@@ -473,7 +477,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -552,6 +556,9 @@ def generate():
             from probes.handoff_level import fit, pool as coarse
             want = set(picks := json.load(open(SDEDIT_FROM)))
             by = {i: a for i, a, _ in ic.data() if i in want}
+            if SDEDIT_BLUR:
+                from PIL import Image, ImageFilter
+                coarse = lambda a, k: np.asarray(Image.fromarray(a).filter(ImageFilter.GaussianBlur(k / 2)))  # noqa: E731
             reals = [coarse(fit(by[i], h, w), SDEDIT_POOL) for i, (h, w) in zip(picks, map(tuple, SIZES))]
         else:
             reals = [a for _, a, _ in ds[:ic.N_EVAL]]

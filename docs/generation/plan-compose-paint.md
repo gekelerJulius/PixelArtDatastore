@@ -122,6 +122,26 @@ The oracle is a **lower bound** on what dense plans can do, for two reasons:
   is the prompt being gone. A deployed planner keeps the prompt and appends the plan, which is what the
   retrieval arm does.
 
+**4. The image plan.** The same retrieved pick, handed over as pixels: cut to the target's aspect, NEAREST to
+its canvas, pooled to 8x8 Oklab blocks (`SDEDIT_FROM=scratchpad/scene128_retr/picks.json`), and denoised from
+SDEdit strength t with the terse prompt and the deploy recipe.
+
+| arm | pixel | SigLIP | KID | ident | pool4 | pool8 |
+|---|---|---|---|---|---|---|
+| deploy (terse) | 0.558 | 0.869 | 0.033 | 0.915 | 0.853 | 0.790 |
+| image plan, t 0.7 | 0.920 | 0.969 | 0.138 | 0.971 [0.953, 0.986] | 0.818 | **0.699 [0.631, 0.763]** |
+| t 0.7, paired diff | +0.384 [+0.307, +0.466] | +0.100 [+0.059, +0.146] | +0.105 [+0.079, +0.129] | | | |
+| image plan, t 0.85 | | | | 0.907 [0.872, 0.941] | 0.761 | **0.689 [0.625, 0.753]** |
+| t 0.85, paired diff | +0.305 [+0.221, +0.392] | +0.010 [-0.040, +0.060] | +0.012 [+0.001, +0.021] | | | |
+
+**Pixels carry the composition that text did not.** Both strengths take pool8 from 0.790 to ~0.69, the first
+arm of any kind to move it, and at t 0.85 SigLIP holds. At t 0.7 the flat 8 px blocks survive into the draw (a
+castle's sky drawn as squares; the sheet is `imgplan07.png` in the session scratchpad), which is the whole
+ident and pixel cost. Where the model rewrote the blocks (a throne room, a night road, a cave) the draws are
+scene pixel art with the plan's layout. The blocks' hard edges are an SDEdit artefact of the plan's format, not
+of the idea, so the next arm hands over a Gaussian low-pass of the pick instead (`SDEDIT_BLUR=1`, sigma 4).
+pool8 stays ~0.1 above the picks' own 0.549: SDEdit at t >= 0.7 keeps only part of the layout.
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
@@ -163,7 +183,7 @@ rendering only. Two earlier findings bound it:
 |---|---|---|
 | **retrieval plan, sampled** (top-k from the pool) | a planner with no training; distribution-matched by construction | picks at pool8 0.560, no better than argmax (0.549): sampling is not needed for layout |
 | **planner LLM, fine-tuned** on (qwen3-vl, florence2) pairs | samples p(dense \| terse) in corpus words | next, if a plan moves pool8 |
-| **plan as an image**: SDEdit from a retrieved pool real's pool8 | layout fixed exactly, no text to misread | `SDEDIT_FROM` exists in iris_palsample; one draw |
+| **plan as an image**: SDEdit from a retrieved pool real's pool8 | layout fixed exactly, no text to misread | pool8 0.790 -> 0.69 at t 0.7 and 0.85 (§ 4); blocks survive at 0.7, blurred plan next |
 | **re-caption the pool with layout words** (Qwen3-VL, "where is what") | denser plans than florence2 | only if florence2 plans move pool8 and still leave a gap |
 | **SigLIP(plan, image) best-of-N** | a selector that reads the plan, not a loss | after the composer reads plans |
 | CADS, APG, interval CFG, FDG | guidance diversity | already run, small effects (why-guidance-works.md) |
