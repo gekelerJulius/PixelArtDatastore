@@ -173,6 +173,32 @@ after one hour. Content and format pull apart in one LoRA: the next arms keep th
 take the content from elsewhere (image plan with a blurred pick; or the PLAN draw as the SDEdit start for the
 deploy LoRA, which re-renders format at low t).
 
+**6. Two passes, the SDEdit control, and guidance.** Two-pass: the PLAN retrieval draws (seed 0) as the SDEdit
+start for the deploy LoRA with the terse prompt (`SDEDIT_FROM=<arm>/samples.npz`). Control: SDEdit at t 0.5 from
+a training real of the same size (`SDEDIT_FROM=other`), which asks what the SDEdit path costs when its start is
+already pixel art (its R@1 of 0.016 is the unrelated start's content surviving t 0.5). Guidance: the PLAN LoRA on retrieval plans at lower CFG / STYLE_CFG than deploy's 4.5 / 9.
+
+| arm | pixel | SigLIP | KID | R@1 | dither | ident | pool8 |
+|---|---|---|---|---|---|---|---|
+| PLAN, retrieval, 4.5 / 9 (§ 5) | 0.741 | 0.696 | 0.012 | 0.938 | 0.230 | 0.792 | 0.732 |
+| two-pass, t 0.5 | 0.855 | 0.717 | 0.013 | 0.938 | 0.143 | 0.805 | 0.737 |
+| paired diff | +0.325 [+0.259, +0.394] | -0.152 [-0.203, -0.103] | -0.020 [-0.026, -0.015] | | | | |
+| two-pass, t 0.3 | 0.816 | 0.702 | 0.013 | 0.930 | 0.050 | 0.801 | 0.733 |
+| paired diff | +0.304 [+0.240, +0.372] | -0.167 [-0.219, -0.117] | -0.020 [-0.026, -0.015] | | | | |
+| control: SDEdit t 0.5 from a real | 0.629 | 0.803 | 0.018 | 0.016 | 0.199 | | |
+| paired diff | +0.097 [+0.005, +0.183] | -0.066 [-0.135, -0.003] | -0.015 [-0.024, -0.005] | | | | |
+| PLAN, retrieval, 3 / 6 | 0.612 | **0.651** | **0.010** | 0.867 | 0.154 | | |
+| paired diff | +0.122 [+0.062, +0.182] | -0.217 [-0.271, -0.164] | -0.023 [-0.029, -0.018] | | | | |
+
+**A second pass does not repaint format; lower guidance does.** Two-pass keeps the PLAN picture (SigLIP and the
+ladder unchanged) and is worse on pixel than its own start: at t 0.5 the deploy LoRA speckles flat areas and
+smooths dither rather than re-rendering. The control explains part of it: SDEdit from a pixel-art real costs
++0.10 pixel, so the path itself loosens format, and every SDEdit arm in §§ 4-6 pays that before its plan does.
+Lower guidance instead fixes most of the PLAN LoRA's pixel cost (0.741 -> 0.612) and improves SigLIP further
+(0.651, KID 0.010) at an R@1 cost (0.938 -> 0.867, the prompt read less firmly): the over-dithering at 4.5 / 9 was guidance overshoot on long prompts, not the caption
+shift alone. The PLAN LoRA without SDEdit is the candidate; the remaining +0.12 pixel is what the next
+guidance points and more PLAN training are measured on.
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
