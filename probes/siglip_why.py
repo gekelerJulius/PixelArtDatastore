@@ -12,7 +12,7 @@ nothing inverts. Beside the AUC:
   xfer      a probe trained on arm-vs-real, scored on REF-vs-real in held-out groups: does REF carry the arm's tell?
 
     python -m probes.siglip_why cpu                  # the CPU transforms of the reals
-    LORA=... python -m probes.siglip_why sana        # SANA VAE and one-step x0 transforms (GPU)
+    LORA=... [SANA_TOP=1024] python -m probes.siglip_why sana   # SANA VAE and one-step x0 transforms (GPU)
     python -m probes.siglip_why vae [TOPS]           # DC-AE alone at larger canvases (CPU-safe)
     python -m probes.siglip_why score [ARM_DIR...]   # every arm under OUT, plus GEN and any dirs given
 """
@@ -135,10 +135,13 @@ def sana():
     import torch
 
     from probes import sana_pairs
+    from probes import sana_ft
     ims, caps = reals()
     pipe, dev = sana_pairs.setup()
+    # the snapped VAE alone is 0.827 at TOP 512 and 0.655 at 1024: does the one-step x0 keep that at 1024?
+    top = sana_ft.TOP
     for t in (0.0, 0.1, 0.3, 0.6):
-        name = "vae" if t == 0 else f"x0_{t}"
+        name = ("vae" if t == 0 else f"x0_{t}") + (f"_top{top}" if top != 512 else "")
         if os.path.exists(f"{OUT}/{name}/samples.npz"):
             continue
         g = torch.Generator(dev).manual_seed(0)
@@ -160,10 +163,15 @@ def vae(tops="1024,2048"):
     from pad import util
     dev = util.device()
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "12")))
-    v = AutoencoderDC.from_pretrained(sana_ft.REPO, subfolder="vae").to(dev).float().eval()
+    # bf16 because 2048's fp32 decode asked for 2 GB more than the card had; snapped, the dtype is invisible
+    dt = torch.bfloat16 if os.environ.get("VAE_BF16") else torch.float32
+    v = AutoencoderDC.from_pretrained(sana_ft.REPO, subfolder="vae").to(dev, dt).eval()
+    dec = os.environ.get("DCAE_DEC", "")  # probes/dcae_dec.py's checkpoint: the fine-tuned decoder's arm
+    if dec:
+        v.decoder.load_state_dict(torch.load(dec, map_location="cpu")["dec"])
     ims, _ = reals()
     for top in map(int, tops.split(",")):
-        name = f"vae_top{top}"
+        name = f"vae_top{top}" + ("_" + os.path.basename(os.path.dirname(dec)) if dec else "")
         if os.path.exists(f"{OUT}/{name}_snap/samples.npz"):
             continue
         sana_ft.TOP = top
@@ -172,7 +180,7 @@ def vae(tops="1024,2048"):
             h, w = a.shape[:2]
             k = sana_ft.canvas(h, w)[0]
             H, W = sana_ft.ceil_grid(h * k), sana_ft.ceil_grid(w * k)
-            x = torch.from_numpy(sana_ft.enlarge(a, k, H, W)).permute(2, 0, 1)[None].to(dev)
+            x = torch.from_numpy(sana_ft.enlarge(a, k, H, W)).permute(2, 0, 1)[None].to(dev, dt)
             with torch.no_grad():
                 im = v.decode(v.encode(x).latent).sample.clamp(-1, 1)  # scaling_factor cancels on a round trip
             top_, left = (H - h * k) // 2, (W - w * k) // 2

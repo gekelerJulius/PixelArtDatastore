@@ -36,12 +36,26 @@ def main(out):
     else:
         pipe.transformer.disable_adapters()
     prompts = json.load(open("scratchpad/scene128/prompts.json"))
+    import inspect
+
+    from diffusers import SanaPipeline
+    chi = inspect.signature(SanaPipeline.__call__).parameters["complex_human_instruction"].default
+    with torch.no_grad():
+        embs = [pipe.encode_prompt(cap, do_classifier_free_guidance=True, device=dev, max_sequence_length=300,
+                                   complex_human_instruction=chi) for cap, _, _ in prompts]
+    # Gemma's 5 GB beside a 1024 canvas's fp32 decode ran the card out of memory, and nothing reads it past here
+    pipe.text_encoder.to("cpu")
+    torch.cuda.empty_cache()
+    if sana_ft.TOP > 512:
+        pipe.vae.enable_tiling()  # the fp32 decode of a 1024 latent did not fit even alone; tiled it is 0.79 s
     ims, t0 = [], time.time()
     for k, (cap, h, w) in enumerate(prompts):
         f, _, _ = sana_ft.canvas(h, w)
         H, W = sana_ft.ceil_grid(h * f), sana_ft.ceil_grid(w * f)
         g = torch.Generator(dev).manual_seed(k)
-        im = pipe(cap, height=H, width=W, num_inference_steps=STEPS, guidance_scale=CFG, generator=g,
+        e, m, ne, nm = embs[k]
+        im = pipe(prompt_embeds=e, prompt_attention_mask=m, negative_prompt_embeds=ne, negative_prompt_attention_mask=nm, negative_prompt=None,
+                  height=H, width=W, num_inference_steps=STEPS, guidance_scale=CFG, generator=g,
                   use_resolution_binning=False).images[0]
         t, l = (H - h * f) // 2, (W - w * f) // 2
         ims.append(np.asarray(im.convert("RGB").crop((l, t, l + w * f, t + h * f)).resize((w, h), Image.BOX)))

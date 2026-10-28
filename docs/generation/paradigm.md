@@ -180,4 +180,10 @@ rounds, a palette head, linear heads on frozen SigLIP2 layers plus MMD, and the 
 3. **Contrast-aware colour merge** (CPU, done above): colour-only weights fail; the draft floor is k = 4.
 4. **D on the renderer** (`probes/pix_adv.py`, GPU, 2 h, booked on scene pairs). Its eval is the recon shape (held-out
    reals' x0 at t 0.2-0.6, group-CV probe, no path offset), so the bar is its own init eval. Kill: after 1 h,
-   SigLIP not 0.05 under init (about two standard errors at n 128) while pixel holds. Then E.
+   SigLIP not 0.05 under init (about two standard errors at n 128) while pixel holds. Then E. **Killed** (§ 14km): two
+   runs paid SigLIP in speckle (1 h: SigLIP 0.944 -> 0.927, pixel 0.399 -> 0.522), and the critics' best of 8 draws
+   moves SigLIP 0.008, so no objective on this renderer can reach the tell. A 1024 canvas keeps what SANA's VAE
+   lost at 512 (snapped round trip 0.827 -> 0.655), so the detail goes into the condition instead.
+5. **SANA at a 1024 canvas** (GPU). First the one-step x0 of scene128 at TOP 1024 with s8615, snapped
+   (`SANA_TOP=1024 siglip_why sana`), against 0.870 / 0.937 at t 0.1 / 0.3 under TOP 512. If it drops, the LoRA
+   is fine-tuned at 1024 and gate 2's recon is redrawn on it.

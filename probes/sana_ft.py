@@ -20,8 +20,10 @@ import time
 import numpy as np
 
 os.environ.setdefault("DATA", "corpus")
-REPO = "Efficient-Large-Model/Sana_600M_512px_diffusers"
-TOP, GRID = 512, 32
+REPO = os.environ.get("SANA_REPO", "Efficient-Large-Model/Sana_600M_512px_diffusers")
+# 1024 because at 512 one latent holds 32x32 native pixels on half of scene128 and the snapped VAE round trip alone
+# reads SigLIP 0.827; at 1024 it is 0.655, inside the palette band (§ 14km)
+TOP, GRID = int(os.environ.get("SANA_TOP", "512")), 32
 RANK = int(os.environ.get("SANA_RANK", "64"))
 LR = float(os.environ.get("SANA_LR", "1e-4"))
 TOKENS = int(os.environ.get("SANA_TOKENS", "2048"))  # latent tokens per batch: 8 pictures at 512^2

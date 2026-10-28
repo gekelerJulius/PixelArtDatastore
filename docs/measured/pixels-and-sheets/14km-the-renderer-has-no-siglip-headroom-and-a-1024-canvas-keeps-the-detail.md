@@ -1,0 +1,61 @@
+# § 14km. The renderer has no SigLIP headroom to train toward, and a 1024 canvas keeps the detail SANA's VAE lost (2026-10-28)
+
+Probes: `probes/pix_adv.py` (`train`, `bestof`), `probes/siglip_why.py` (`vae`, `sana`, `score`). Output:
+`logs/pad-job-pix-adv2.log`, `logs/pad-job-pix-bestof.log`, `scratchpad/siglip_why_vae_score.txt`.
+
+**D on C, second run (paradigm.md gate 4).** This run's pixel critic trained from a replay of fake crops beside a
+bank of real crops, 4 steps of 128 per generator step. The first run's critic had sat at 2 ln 2. The fresh held-out
+judge (n = 128, lower is better on both):
+
+| eval | siglip | pixel | kid |
+|---|---|---|---|
+| init | 0.944 | 0.399 | |
+| 30 min | 0.924 | 0.501 | 0.063 |
+| 1 h | 0.927 | 0.522 | 0.067 |
+
+Its pixel critic did learn: acc_pix rose from 0.64 to 0.74. SigLIP's gradient was paid in speckle anyway: checker
+dither on flat regions, stray pixels in water, small objects melting into blobs. That is the first run's failure,
+only slower. The gate asked for SigLIP <= 0.894 with the pixel score held, and it is killed.
+
+**Why it was gamed, and why a better trainer would not fix it.** A policy gradient against the same critics would
+compute no input gradient through SigLIP, so it could not follow SigLIP's noise directions. It would also get credit
+only for draws it actually made. But a policy gradient can at best learn to produce what best-of-K selection
+already gets. `bestof` measures that ceiling. It takes K = 8 draws per held-out pair from the init renderer and
+lets the run's own critics pick one:
+
+| pick | siglip | pixel | kid |
+|---|---|---|---|
+| first draw | 0.944 | 0.434 | 0.074 |
+| random draw (null) | 0.942 | 0.424 | 0.074 |
+| best by the SigLIP head | 0.934 | 0.402 | 0.063 |
+| best by the pixel critic | 0.941 | 0.415 | 0.073 |
+| best by both (z-sum) | 0.937 | 0.383 | 0.064 |
+
+The two null draws differ by 0.002 on SigLIP and 0.010 on the pixel score. The critics' best pick gains 0.008 on
+SigLIP. The gap to the reals is 0.44. So within one condition the renderer's draws do not differ in what SigLIP
+reads. The critic scores show the same thing directly: the spread within a pair is 0.19 against 1.40 between
+pairs, and the SigLIP and pixel rankings are unrelated within a pair (Spearman -0.016). There is a pixel gain of
+0.04, which a draw can take for free with best-of-K at sampling time. **No objective on this renderer reaches
+SigLIP's tell.** It is a 40 px convolutional net with no text, and the tell is missing structure (§ 14kl). Pushed
+toward it, the net can only add texture, and texture is exactly what the pixel critic catches.
+
+**The VAE's loss is the canvas budget, not the VAE.** DC-AE alone, with no transformer, snapped to the real's exact
+palette. The `_snap` columns read against re-embedded reals (vs_ident):
+
+| canvas cap (TOP) | raw | snapped | xfer |
+|---|---|---|---|
+| 512 (sana_ft's) | 0.951 | 0.827 | 0.880 |
+| 1024 | 0.803 | **0.655** | 0.664 |
+| 2048 (bf16, `VAE_BF16=1`) | 0.731 | **0.530** | 0.509 |
+
+At 1024 the snapped VAE sits inside the 0.51-0.69 band of the palette, chroma and speckle transforms, and its
+probe no longer catches the generator (0.664 against 0.880). At TOP 512, 54 of scene128's 128 reals get k = 1, so
+one f32 latent holds 32x32 native pixels. At 1024 that is 16x16 for most of them, and at 2048 8x8, where the snapped
+round trip is at chance (0.530, xfer 0.509). SigLIP keeps reading detail all the way down, so 1024 is not a ceiling.
+It is the canvas a draw can afford. Measured on the card for 20 steps with CFG at the full canvas (`sana_cost.py`):
+about 1.4 s at 512, 2.5 s at 1024 (with a tiled fp32 decode) and 11 s at 2048. Training costs scale with the
+latent count, which is 4x and 16x. A decoder fine-tuned at the cell edge (`probes/dcae_dec.py`) is the way to get
+2048's round trip at 1024's cost: the latents stay the same, so the LoRA and the transformer's cost are unchanged.
+
+**What this changes.** The detail can come from the condition instead of the adversary. Scenes go through SANA at a
+1024 canvas, and the renderer restates them; restating is the job CE already trains it for.
