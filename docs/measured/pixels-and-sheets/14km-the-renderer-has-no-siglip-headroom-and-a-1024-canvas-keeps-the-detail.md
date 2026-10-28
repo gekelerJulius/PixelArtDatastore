@@ -180,8 +180,10 @@ better than the reals do (cos gap +0.011 [+0.006, +0.016]). The density tag is o
 Precision 0.844 sits at the reals' 0.852 and recall 0.674 below their 0.835: draws stay on the
 manifold but cover less of it.
 
-The SHIFT 8 arm of the shift gate was OOM-killed on the host at 13:03, under a concurrent CPU probe
-holding 121k vectors; SHIFT 6 ties shift 4 on SigLIP (0.894 against 0.897, diff -0.003 [-0.041,
+The SHIFT 8 arm of the shift gate was OOM-killed twice (13:03, 13:20) inside its first prompt, both
+times by its own 48 GB scope (`CONSTRAINT_MEMCG`, 50 GB anon), not by the CPU probe running beside it.
+The suspect is `pixcolor.potts` handed an image that is not on a palette, whose (h, w, colours) table
+is ~50 GB at 512²; potts now refuses one and logs it, and the rerun says whether that was it. SHIFT 6 ties shift 4 on SigLIP (0.894 against 0.897, diff -0.003 [-0.041,
 +0.036]) and moves pixel to 0.442 (-0.062 [-0.145, +0.011]).
 
 **K 4's control** (`scratchpad/wk2.sh`): W drawn at K 2 on scene74 is pixel 0.667, SigLIP 0.807, KID
