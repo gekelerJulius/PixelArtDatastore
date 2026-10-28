@@ -66,6 +66,9 @@ def potts(lab, soft, any_, iters=8, dither=False):
     h, w, _ = lab.shape
     pal, lbl = torch.unique(lab.reshape(-1, 3), dim=0, return_inverse=True)
     lbl = lbl.reshape(h, w)
+    if len(pal) > 1024:  # not on a palette: the (h, w, n) table below is 50 GB at 512² (SHIFT 8 OOM, 2026-10-28)
+        print(f"potts: {len(pal)} colours on {h}x{w}, not a palette image; left as drawn", flush=True)
+        return lab
     data = ((lab[:, :, None] - pal) ** 2).sum(-1)
     pd = torch.cdist(pal, pal)
     pen = soft * ((pd < SOFT) & (pd > 0)).float() + any_ * (pd > 0).float()

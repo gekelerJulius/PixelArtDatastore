@@ -109,7 +109,9 @@ POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.ge
 # erases a checker, which disagrees with all four neighbours: deploy on drawn128 draws 0.0016 dither against
 # the reals' 0.0052, and 0.0131 without Potts. Held on tagged prompts only, requested dither tripled with
 # every critic unmoved (TODO 169); held everywhere, unprompted sky checkers come back.
-DITHER_HOLD = os.environ.get("DITHER_HOLD") == "1"
+# DITHER_HOLD=all holds them on every prompt: no scene128 prompt carries the tag (the cut is 0.02), yet its
+# reals' dither is 0.0039 against deploy's 0.0009, so the tagged-only hold cannot reach the scene gap.
+DITHER_HOLD = os.environ.get("DITHER_HOLD", "")
 # SDEdit from the matched bench's own real, noised to t0, sampled down (first-order, deterministic).
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
@@ -647,7 +649,7 @@ def generate():
                 nat = nearest(flat, kmeans(flat, N_COLORS)).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
             img = ((nat.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
             raw = img
-            img = [finish(im, DITHER_HOLD and "dither" in PROMPTS[p].lower()) for im, (p, _) in zip(img, js)]
+            img = [finish(im, DITHER_HOLD == "all" or DITHER_HOLD == "1" and "dither" in PROMPTS[p].lower()) for im, (p, _) in zip(img, js)]
             for j, im, r in zip(js, img, raw):
                 got.setdefault(j, {})[arm] = im
                 if POTTS or CHROMA != 1:  # the unfinished image: a finish arm is then CPU on these, not a re-draw
