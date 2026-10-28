@@ -99,6 +99,12 @@ def score(d, arm=None):
     z = np.load(f"{d}/samples.npz", allow_pickle=True)
     arm = arm or next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
     fake = list(z[arm])
+    # every draw is made at its prompt's real size, so sizes name the bench that drew it: palgate's scene128
+    # arms were scored against drawn128's reals (one image shared) because BENCH was left at its default
+    sizes = [tuple(p[1:3]) for p in json.loads(Path(f"{BENCH}/prompts.json").read_text())]
+    jobs = z["jobs"][:, 0] if "jobs" in z.files else range(len(fake))
+    off = sum(tuple(im.shape[:2]) != sizes[j] for im, j in zip(fake, jobs))
+    assert off == 0, f"{off}/{len(fake)} draws are not at {BENCH}'s sizes: set BENCH to the bench that drew {d}"
     want = json.loads(Path(f"{BENCH}/real_ids.json").read_text())
     with open(f"{BENCH}/data.pkl", "rb") as fh:
         rows = pickle.load(fh)

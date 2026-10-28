@@ -199,9 +199,10 @@ def vectors(d):
     return list(z[arm]), bench.fake_vecs(d, arm, list(z[arm]))
 
 
-def gauc(F, R, ref=None):
+def gauc(F, R, ref=None, scores=False):
     """Group-CV AUC of F against R (row i of each is image i), and with ref the transfer AUC: the fold's probe
-    trained on F-vs-R scores ref-vs-R on held-out groups."""
+    trained on F-vs-R scores ref-vs-R on held-out groups. scores=True also returns the out-of-fold scores, for an
+    interval or a paired difference between two arms on the same reals."""
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import roc_auc_score
     from sklearn.model_selection import GroupKFold
@@ -213,7 +214,8 @@ def gauc(F, R, ref=None):
         s[te] = m.decision_function(X[te])
         if ref is not None:
             sx[te] = m.decision_function(np.concatenate([ref, R])[te])
-    return roc_auc_score(y, s), (roc_auc_score(y, sx) if ref is not None else float("nan"))
+    out = roc_auc_score(y, s), (roc_auc_score(y, sx) if ref is not None else float("nan"))
+    return (*out, s) if scores else out
 
 
 def score(extra=()):
