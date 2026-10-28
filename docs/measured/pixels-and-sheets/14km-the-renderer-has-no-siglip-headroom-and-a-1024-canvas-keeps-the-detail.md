@@ -102,3 +102,30 @@ is: contour bands where a soft gradient was snapped to the palette, staircase ed
 specks. That is the soft decode meeting a hard snap. `probes/dcae_dec.py` is the next lever. It is a decoder
 trained to emit the flat k x k cells, with the latent space unchanged. The 512 and 1024 repos ship a byte-identical
 DC-AE, so one decoder serves both.
+
+**The decoder is not the gap, and an L1 decoder fine-tune makes SigLIP worse.** `dcae_dec` ran 30 minutes at TOP
+1024 (batch 2, since DC-AE has no gradient checkpointing and 8 crops of 256 px ran out of memory). It took held-out
+L1 from 0.0321 to 0.0287, but the snapped round trip went from 0.655 to **0.687**, and raw from 0.803 to 0.854,
+with more pixels changed (0.926 against 0.828). L1 pays for detail it cannot recover from the latent by spreading
+small errors over flat cells. The decisive number is the pixel critic on the real images' own round trip. Run
+through the bench (its SigLIP and KID columns are twin-leaky here, since these are the bench reals), snapped
+`vae_top1024_snap` scores pixel **0.547** and `vae_top2048_snap` 0.385, against the bar's 0.553 and the b1024
+draws' 0.833. At 1024 the VAE already decodes pixel art the critic accepts, so the 0.28 is the generator's latents,
+not the decoder. Stopped. A decoder trained adversarially could invent detail, but that is the gaming path gate 4
+closed.
+
+**No draw or finish knob closes it** (s1259, scene128, paired against s1259 at CFG 4.5 / 20 steps `_pal`;
+`scratchpad/cfgsweep.sh`, `student_pal.py`'s env):
+
+| change | pixel | siglip | kid |
+|---|---|---|---|
+| CFG 2.5 | +0.000 [-0.031, +0.033] | +0.020 [+0.005, +0.037] | +0.027 [+0.017, +0.038] |
+| CFG 7 | +0.037 [+0.006, +0.069] | -0.008 [-0.020, +0.002] | -0.002 [-0.008, +0.002] |
+| 40 steps | +0.019 [-0.001, +0.041] | -0.005 [-0.014, +0.004] | -0.001 [-0.007, +0.003] |
+| finish chroma 1.0 (from 0.8) | -0.029 [-0.078, +0.019] | +0.011 | |
+| finish palette = the paired real's (`PAL_FROM=real`, oracle) | -0.015 [-0.053, +0.023] | +0.011 [-0.000, +0.025] | +0.016 [+0.008, +0.025] |
+
+The oracle row matters most. Gate 2 found the palette to be the pixel critic's lever on the recon (0.526 from the
+real's palette against 0.657 from the x0's), but on drawn layouts the true palette moves nothing. What the critic
+catches on these draws is how the pixels are arranged, not which colours they use, so no palette predictor can
+close this gap.

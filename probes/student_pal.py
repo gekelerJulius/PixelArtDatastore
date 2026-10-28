@@ -5,6 +5,7 @@ prompt's colour budget, then nearest, then Potts 0.006/0.0015, then chroma x0.8,
 """
 import json
 import os
+import pickle
 import sys
 
 import numpy as np
@@ -20,6 +21,8 @@ CHROMA = float(os.environ.get("CHROMA", "0.8"))  # deploy's factor, fitted to Ir
 # against 4.7% in scene128's reals (quartiles 0.026/0.037/0.071 vs 0.007/0.017/0.032); 0.024 matches the real mean
 # and ties the pixel critic, -0.013 [-0.051, +0.025] against 0.006 (student-recipe-review.md), so it is the default
 POTTS = float(os.environ.get("POTTS", "0.024"))
+# PAL_FROM=real: k-means of the bench real at the same index, unscaled - the oracle a palette predictor is bounded by
+REAL = os.environ.get("PAL_FROM") == "real"
 
 
 def main(src, out, prompts="scratchpad/scene128/prompts.json"):
@@ -27,11 +30,13 @@ def main(src, out, prompts="scratchpad/scene128/prompts.json"):
     prompts = [p[0] for p in json.load(open(prompts))]
     res = []
     arm = "student" if "student" in z.files else z.files[0]  # layout_gate's raw draws are "ims"
+    reals = [r[1][..., :3] for r in pickle.load(open("scratchpad/scene128/data.pkl", "rb"))] if REAL else None
     for i, (a, p) in enumerate(zip(z[arm], prompts)):
         lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).reshape(1, -1, 3)
-        q = from_oklab(nearest(lab, kmeans(lab, budget(p)))).reshape(a.shape)
+        src = oklab(torch.from_numpy(reals[i].astype(np.float32) / 127.5 - 1)).reshape(1, -1, 3) if REAL else lab
+        q = from_oklab(nearest(lab, kmeans(src, budget(p)))).reshape(a.shape)
         q = ((q.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
-        res.append(scale(run(q, POTTS, POTTS / 4, "dither" in p.lower()), CHROMA))
+        res.append(scale(run(q, POTTS, POTTS / 4, "dither" in p.lower()), 1.0 if REAL else CHROMA))
         if i % 16 == 0:
             print(i, flush=True)
     os.makedirs(out, exist_ok=True)
