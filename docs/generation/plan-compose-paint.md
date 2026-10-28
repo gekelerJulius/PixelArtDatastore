@@ -142,6 +142,29 @@ scene pixel art with the plan's layout. The blocks' hard edges are an SDEdit art
 of the idea, so the next arm hands over a Gaussian low-pass of the pick instead (`SDEDIT_BLUR=1`, sigma 4).
 pool8 stays ~0.1 above the picks' own 0.549: SDEdit at t >= 0.7 keeps only part of the layout.
 
+**5. The composer retrained on plan captions.** The deploy LoRA warm-started for 1 h with `PLAN=0.5` (half the
+training rows' first paragraph swapped for the image's own florence2 description, 39,084 of 43,695 carry one;
+`scratchpad/iris_scene_k2_plan`). Held-out flow loss at t 0.5 moved 0.0403 -> 0.0395.
+
+| arm | pixel | SigLIP | KID | R@1 | ident | pool8 |
+|---|---|---|---|---|---|---|
+| deploy (terse) | 0.558 | 0.869 | 0.033 | 0.930 | 0.915 | 0.790 |
+| PLAN, terse | 0.607 | 0.849 | 0.029 | 0.938 | 0.903 [0.864, 0.938] | 0.753 [0.692, 0.810] |
+| paired diff | +0.096 [+0.039, +0.155] | -0.020 [-0.048, +0.005] | -0.005 [-0.009, -0.000] | | | |
+| PLAN, retrieval plan | 0.741 | **0.696** | **0.012** | 0.938 | 0.792 [0.735, 0.844] | 0.732 [0.666, 0.792] |
+| paired diff | +0.202 [+0.138, +0.276] | -0.173 [-0.224, -0.124] | -0.021 [-0.027, -0.016] | | | |
+| PLAN, oracle | 0.739 | 0.739 | 0.018 | 0.727 | 0.846 [0.796, 0.892] | 0.712 [0.645, 0.773] |
+| paired diff | +0.192 [+0.124, +0.269] | -0.130 [-0.182, -0.082] | -0.015 [-0.020, -0.008] | | | |
+
+**Training on plans is the biggest SigLIP gain yet, and it costs pixel format.** The retrieval arm passes the
+kill gate on SigLIP (0.696, 0.173 under deploy, KID 0.012) with R@1 intact (the oracle's 0.727 is the replaced
+sentence, as before). pool8 moves 0.06-0.08, inside its interval: text now carries some layout, less than the
+image plan. But the pixel critic rises everywhere, +0.10 even on terse prompts, which no plan truncates (the
+295-token overflow hits 2% of PLAN rows, all long), so it is the caption shift itself loosening the format
+after one hour. Content and format pull apart in one LoRA: the next arms keep the deploy painter's format and
+take the content from elsewhere (image plan with a blurred pick; or the PLAN draw as the SDEdit start for the
+deploy LoRA, which re-renders format at low t).
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
