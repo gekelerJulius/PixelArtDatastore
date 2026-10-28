@@ -192,3 +192,12 @@ is ~50 GB at 512²; potts now refuses one and logs it, and the rerun says whethe
 28,672 art pixels (169² square), so it cannot draw the > 256 px scenes where the SigLIP gap is. The K 4
 scene chain (`scratchpad/k4chain.sh`, ~2.5 h of card) is not booked: the scene K 2 model already
 sits at pixel 0.532 on these 74, and the lever it would buy is the one already near chance.
+
+**Crispness across the set** (`probes/crisp.py`, deploy arm `s128_ddo_cfg4.5`, scene128 reals' 95th
+percentile as the cut, so reals score 5%): on the 123 prompts that do not ask for softness, 2 draws
+are more speckled than that, 0.016 [0.002, 0.058] (median isolated 0.043 against 0.031), and 12 are
+softer, 0.098 [0.051, 0.164] (median soft 0.162 against 0.164). The softest eight are flat
+silhouettes and emblems on smooth ramps, crisp to the eye; `soft` is high there because the few
+neighbour steps they have are gentle. The most speckled eight are the defect worth naming: noisy
+grain over sky gradients and backgrounds (a bird on a speckled orange-to-blue sky, a van on grey
+noise), where reals would dither or band. Speckle is a background texture problem, not edge blur.
