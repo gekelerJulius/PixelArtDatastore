@@ -12,3 +12,14 @@ def test_paired_delta_cancels_what_two_arms_share():
     b = a + 0.3 * lab  # the same draws, every fake a little easier to spot
     v, lo, hi = paired_delta(a, lab, b, lab)
     assert 0 < lo < v < hi
+
+
+def test_fake_vecs_reembeds_when_the_pixels_change(tmp_path, monkeypatch):
+    from pad import embed
+    from probes.bench import fake_vecs
+    calls = []
+    monkeypatch.setattr(embed, "images", lambda paths: calls.append(paths) or np.ones((len(paths), 4)) * len(calls))
+    a = [np.zeros((4, 4, 3), np.uint8)]
+    assert fake_vecs(tmp_path, "x", a)[0, 0] == 1
+    assert fake_vecs(tmp_path, "x", a)[0, 0] == 1 and len(calls) == 1  # same pixels: cached
+    assert fake_vecs(tmp_path, "x", [a[0] + 1])[0, 0] == 2  # same name, new pixels: not the old vectors

@@ -142,6 +142,10 @@ T_MU_SLOPE = float(os.environ.get("T_MU_SLOPE", "0"))
 # DDO_TAU replaces the paper's beta: our errors are means, not ELBO sums, and with Adam the gradient's
 # scale is moot, so TAU only sets the trust region - delta = 1 when the error moves by TAU.
 DDO = os.environ.get("DDO")
+# PLAN=p: on that share of visits the caption carries the image's florence2 description as a second paragraph, in
+# plan_prompts' format (prompt, plan, style), so the composer learns to read a planner's output and keeps the terse
+# prompt alone as the other share (docs/generation/plan-compose-paint.md). Rows without one stay terse.
+PLAN = float(os.environ.get("PLAN", "0"))
 DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
 # TODO 170(b), ADT (arXiv 2504.11423). bench256's SigLIP gap is content, not pixels - photographic
 # portraits read worst and no named stat carries it (docs/generation/past-ddo.md) - and the x0 critic
@@ -317,6 +321,14 @@ def train():
         hold = set(json.loads(Path(os.environ["HOLD"]).read_text()))
         tr = [r for r in tr if r[0] not in hold]
         print(f"HOLD: {len(tr)} training images", flush=True)
+    plans = {}
+    if PLAN:
+        conn = db.connect()
+        plans = {i: " ".join(t.split()) for i, t in conn.execute(
+            "SELECT image_id, text FROM captions WHERE model = 'florence2' AND image_id = ANY(?)",
+            ([r[0] for r in tr],)).fetchall()}
+        conn.close()
+        print(f"PLAN {PLAN}: {len(plans)}/{len(tr)} training rows carry a florence2 plan", flush=True)
     cfg = config()
     enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
     null = enc.to("cuda").null("")
@@ -590,7 +602,12 @@ def train():
         model.cpu()
         torch.cuda.empty_cache()
         fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO or BBC else []
-        ys = encode([tr[i][2] for i in idx] + [fakes[j][0] for j in fidx])
+        caps = [tr[i][2] for i in idx]
+        if PLAN:
+            prng = np.random.default_rng(state["pos"])
+            caps = [c.replace("\n\n", f"\n\n{plans[tr[i][0]]}\n\n", 1) if tr[i][0] in plans and prng.random() < PLAN
+                    else c for c, i in zip(caps, idx)]
+        ys = encode(caps + [fakes[j][0] for j in fidx])
         fys = ys[len(idx):]
         model.cuda()
         for n_in, (i, y) in enumerate(zip(idx, ys)):

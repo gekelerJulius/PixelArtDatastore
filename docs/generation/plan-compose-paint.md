@@ -1,0 +1,223 @@
+# Plan, compose, paint: the review before it is built (2026-10-28)
+
+The owner proposed an LLM that turns a terse prompt into a dense description (content, layout, tone), with a
+generator trained to follow it and a detail stage trained on our data. The design that came out of that:
+
+1. **Plan.** A text model expands the user's prompt into a dense description in the corpus's own caption
+   distribution.
+2. **Compose.** Iris, with a LoRA that has seen dense captions, draws the scene. It owns the layout and tone.
+3. **Paint.** A native palette-index painter, trained on reals, redraws every pixel from the composer's draft.
+   It owns the palette, the grid, dithering and fine detail.
+
+This page checks that design against the data before the expensive parts are built. It covers whether the
+theory holds, what the alternatives are, what the implementation checks found, and what each experiment's
+likely outcomes mean for the next step.
+
+## Why the split
+
+`probes/handoff_level.py` abstracts the deploy draws (`s128_ddo_cfg4.5`) and their prompts' reals the same way,
+then asks SigLIP to tell them apart. Each draw shares a fold with its own prompt's real, so an identical pair
+reads 0.5.
+
+| level | ident | pool2 | pool4 | pool8 | km8 | km4 |
+|---|---|---|---|---|---|---|
+| AUC | 0.915 | 0.903 | 0.853 | 0.790 | 0.891 | 0.866 |
+
+**No hand-off level is safe.** Even at 8x8 Oklab blocks, where palette, dithering and detail are gone, the
+draws are told apart 79% of the time. What remains at pool8 is composition: the draws are simple centred
+subjects, and the reals are busy scenes. So a painter trained on abstract(real) -> real would see test inputs
+unlike its training inputs at every level, and could not repair composition however good it was.
+
+That splits the job:
+
+* **Composition** is decided before the first pixel, by what the composer is asked for and how it samples.
+  The planner works here.
+* **Rendering** is the painter's job. It is trained on drafts the composer actually makes, not on abstracted
+  reals (below).
+
+## Is composition a prompt problem?
+
+The claim is that a ~29-word prompt does not ask for a busy scene, so the composer draws the prompt's most
+typical image. Three measurements test it.
+
+**1. Text retrieval shows the same bias with no generator at all.** For each scene128 prompt,
+`probes/plan_prompts.py retrieve` takes the nearest training-pool image by text search (pixel_nouns text tower,
+exact search over the 45,450 pool rows that have a florence2 caption). It excludes the real itself, its
+dupe_edges neighbours and anything at image cos >= 0.9 to it. Those picks are reals, so the ladder scores them
+against the targets without drawing:
+
+| picks vs targets | ident | pool8 | pool4 |
+|---|---|---|---|
+| nearest from the whole corpus (HNSW) | 0.857 | 0.818 | |
+| nearest from the training pool | 0.554 [0.484, 0.623] | 0.682 [0.614, 0.746] | 0.657 [0.588, 0.721] |
+| sampled from the pool's top 20 | PENDING | PENDING | PENDING |
+
+The corpus row is a population artefact: the bench's reals were drawn from the LoRA's curated pool, and the
+corpus at large is not that population. Everything below retrieves from the pool.
+
+The pool row is the evidence for the theory. Real images, chosen only for matching the prompt best, are
+nearly indistinguishable at full resolution (0.554) and still distinguishable at 8x8 (0.682). **The image
+that matches a terse prompt best is a different composition from the one the prompt was written for.** That
+is a property of the prompt and of mode-seeking, not of our generator. Both CFG and argmax retrieval are
+mode-seeking.
+
+**2. Guidance strength.** If mode-seeking under a terse prompt is the cause, pool8 should rise with CFG.
+
+| arm | CFG / style | ident | pool8 |
+|---|---|---|---|
+| s128_ddo_cfg1.5 | 1.5 | 0.958 [0.935, 0.977] | 0.827 [0.776, 0.875] |
+| s128_ddo_cfg2 | 2 | 0.944 [0.917, 0.967] | 0.844 [0.795, 0.887] |
+| s128_ddo_cfg3_s9 | 3 / 9 | 0.920 [0.886, 0.951] | 0.780 [0.721, 0.835] |
+| s128_ddo_cfg4.5 (deploy) | 4.5 / 9 | 0.915 | 0.790 |
+| s128_ddo_cfg6_s9 | 6 / 9 | 0.903 [0.862, 0.937] | 0.787 [0.727, 0.840] |
+
+**Guidance is not the cause.** pool8 falls from 0.844 at CFG 2 to 0.780 at 3 and stays at 0.78-0.79 through
+6. Weak guidance loses structure, a different tell, and strong guidance does not simplify further. The coarse
+tell is set by what the composer is asked for and how it reads it, not by the guidance scale.
+
+**3. The oracle plan.** `plan_prompts.py oracle` replaces each prompt's first paragraph with the target real's
+own florence2 description (merged where there is none) and keeps the style paragraphs. That is a perfect
+planner's ceiling. Drawn with the deploy recipe:
+
+| arm | pixel | SigLIP | KID | R@1 |
+|---|---|---|---|---|
+| deploy (terse) | 0.558 | 0.869 | 0.033 | 0.930 |
+| oracle dense | 0.691 | 0.829 | 0.031 | 0.719 |
+| oracle, paired diff | +0.173 [+0.107, +0.246] | -0.040 [-0.082, -0.001] | -0.002 [-0.008, +0.006] | |
+| retrieval plan, prompt kept (argmax pool) | 0.689 | **0.802** | **0.024** | 0.875 |
+| retrieval, paired diff | +0.161 [+0.095, +0.231] | **-0.067 [-0.113, -0.026]** | **-0.010 [-0.016, -0.002]** | |
+
+And the abstraction ladder of each arm:
+
+| arm | ident | pool4 | pool8 |
+|---|---|---|---|
+| deploy (terse) | 0.915 | 0.853 | 0.790 |
+| oracle dense | 0.894 [0.852, 0.931] | 0.842 [0.790, 0.886] | 0.788 [0.729, 0.843] |
+| retrieval plan, prompt kept | 0.851 [0.802, 0.893] | 0.825 [0.773, 0.872] | 0.815 [0.758, 0.863] |
+
+**A text plan improves rendering and leaves layout alone.** The retrieval plan is the best scene SigLIP Iris
+has drawn (0.802, KID 0.024), and its full-resolution tell falls 0.064. But pool8 does not move under either
+plan, not even under the target's own description. The contact sheet (`scratchpad/retr_sheet.png`, real /
+deploy / retrieval) shows where the gain comes from: the planned draws carry skies, ground and backgrounds
+where deploy draws a subject on a flat field. It also shows the cost. The plan describes *another* image, so
+it sometimes changes the subject (a crystal tree drawn as a campfire, an orange cat as a grey one), which is
+the R@1 drop from 0.930 to 0.875. A planner conditioned on the prompt keeps the subject.
+
+The plans do carry layout: 98.9% of the pool's florence2 descriptions name a position (left, top, foreground,
+behind...), 3.2 per caption, against 15.1% and 0.19 for qwen3-vl's (20,000 pool rows). So the layout is in the
+text, and the deploy LoRA, which has only seen qwen3-vl's captions, does not act on it. That makes the composer
+retrained on plan captions (below) the experiment that decides whether text can carry composition.
+
+The oracle is a **lower bound** on what dense plans can do, for two reasons:
+
+* The LoRA was trained on qwen3-vl terse captions (median 44 tokens). Dense prompts (median 139) are outside
+  its distribution, which the pixel critic shows (+0.13). Iris's text encoder reads them in full: the longest
+  is 265 tokens, under the 295 budget.
+* The oracle *replaces* the user's sentence. R@1 is scored against that sentence, so part of the drop to 0.719
+  is the prompt being gone. A deployed planner keeps the prompt and appends the plan, which is what the
+  retrieval arm does.
+
+## Is the design sound?
+
+**Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
+on, and if it samples rather than taking the mode. Retrieval's pool8 of 0.682 shows argmax planning carries
+the composition bias into the plan. The parts:
+
+* **Distribution.** Florence2 and qwen3-vl both captioned 1,060,954 corpus images, and 45,450 of the 51,048
+  pool rows have a florence2 caption. So (terse -> dense) pairs exist at scale. A small text LLM fine-tuned on
+  them learns p(dense | terse) in the corpus's own words. Prompt engineering alone would write in the LLM's
+  words, which is another distribution shift for the composer.
+* **Diversity.** Fine-tuned planners mode-collapse too. Sample at temperature 1, and gate on plan diversity:
+  a text-embedding two-sample test of planned descriptions against held-out real florence2 captions for the
+  same terse prompts, with the real-vs-real floor beside it.
+* **Faithfulness.** The plan must not contradict the prompt. Keep the prompt as the first paragraph, and score
+  R@1 against it, which bench already does.
+
+**Composer.** The LoRA must learn to read dense captions without losing terse ones. Retrain on the pool with
+captions mixed: terse alone, dense alone, and terse + dense in the planner's format. Then one checkpoint serves
+both, and terse-only stays a fallback. The pool's captions are already stored, so this costs a LoRA run (about
+2 h), not a captioning pass.
+
+**Painter.** Training it on abstract(real) -> real leaves a gap at every level (ladder above). Train it
+instead on composer(noise(real, t)) -> real: renoise a pool real to t, let the composer finish it, and pair
+that draft with the real. The draft keeps the real's layout and carries the composer's rendering, which is
+exactly what the painter sees at test time. The gap is closed by construction, and the painter's job is
+rendering only. Two earlier findings bound it:
+
+* A CE-only renderer restates its condition (gate 2, paradigm.md), and no reward on a small renderer reached
+  SigLIP's tell (§ 14km). That tell is lost fine detail, which starts at SANA's VAE (§ 14kl). Iris composes at
+  full resolution through a different VAE, so the painter's input is not the input that killed gate 2. That
+  has to be re-measured on Iris drafts before the painter is built: the recon ceiling, reals -> Iris x0 at
+  t -> snapped to the real palette, through siglip_why.
+* The palette is the pixel critic's lever (gate 2's 0.526 against 0.657). The painter predicts the palette
+  from the draft, and its eval reports the real-palette ceiling beside it.
+
+## Alternatives
+
+| alternative | what it buys | status |
+|---|---|---|
+| **retrieval plan, sampled** (top-k from the pool) | a planner with no training; distribution-matched by construction | top-20 picks being scored |
+| **planner LLM, fine-tuned** on (qwen3-vl, florence2) pairs | samples p(dense \| terse) in corpus words | next, if a plan moves pool8 |
+| **plan as an image**: SDEdit from a retrieved pool real's pool8 | layout fixed exactly, no text to misread | `SDEDIT_FROM` exists in iris_palsample; one draw |
+| **re-caption the pool with layout words** (Qwen3-VL, "where is what") | denser plans than florence2 | only if florence2 plans move pool8 and still leave a gap |
+| **SigLIP(plan, image) best-of-N** | a selector that reads the plan, not a loss | after the composer reads plans |
+| CADS, APG, interval CFG, FDG | guidance diversity | already run, small effects (why-guidance-works.md) |
+| more CFG tuning | | swept above |
+
+The image plan is the sharpest test of the composition claim. If drawing from a retrieved real's 8x8 layout
+takes pool8 to chance and SigLIP down, then layout is the whole coarse tell, and a text plan is only one way to
+supply it.
+
+## Implementation checks
+
+Found and fixed while preparing this:
+
+* **Wrong bench.** `palgate`'s scene arms were scored against drawn128's reals, because BENCH was left at its
+  default. `bench.score` now refuses an arm whose draws are not at the bench's sizes. Re-scored on scene128, all
+  three palette arms are worse than deploy on pixel: r128 +0.046 [+0.001, +0.094], r256 +0.060 [+0.021, +0.098],
+  dhold +0.026 [+0.000, +0.054] (dhold also +0.009 SigLIP).
+* **Stale vector cache.** `bench.fake_vecs` cached vectors by arm name. The pool picks went to the same
+  directory as the corpus picks, so they would have been scored with the old images' vectors. The cache is now
+  keyed by the pixels as well (`tests/test_probe_bench.py`).
+* **Florence2 writes blank lines.** Prompts are split on "\n\n" (style paragraph last, for STYLE_CFG), so an
+  unnormalised description would have moved part of itself into the style row. `plan_prompts.desc` joins on
+  whitespace.
+* **Text-encoder OOM.** plan_prompts loaded the text tower onto a card a draw was using; it runs with
+  PAD_DEVICE=cpu.
+* **Leakage.** Retrieval excludes the target, its dupe_edges neighbours and image cos >= 0.9. Copies, recolours
+  and frames sit at p50 0.990 (duplicates.md § 13).
+* **Token budget.** Longest plan prompt 265 tokens, under 295; none truncated, so no style paragraph is lost.
+
+Known limits, not bugs:
+
+* 15 of the 128 bench reals have dupe_edges neighbours in the training pool. That is a small leak in the
+  composer's favour, and it is the same for every arm.
+* n = 128 pairs. A ladder AUC has a 95% interval of about ±0.05, so an arm must move pool8 by more than that to
+  count. The paired diffs from `scores.npz` are tighter.
+
+## What each result means
+
+**Retrieval plan arm** (prompt + argmax pool plan, deploy recipe):
+
+* *pool8 and SigLIP both drop beyond their intervals, R@1 holds:* plans work even with the LoRA outside its
+  caption distribution. Retrain the LoRA on mixed captions, then build the planner.
+* *No movement:* either the LoRA ignores the appended text, or argmax plans carry the bias (0.682). The oracle
+  tells them apart: if the oracle moved pool8 and retrieval did not, the plan's content is the problem, so test
+  the top-k plan; if neither moved, the LoRA is not reading plans, so retrain on mixed captions before anything
+  else.
+* *Worse on pixel or R@1:* out-of-distribution text is costing more than it buys. Retrain on mixed captions
+  first.
+
+**Oracle ladder:**
+
+* *pool8 well under 0.790:* dense text fixes composition even out of distribution. The idea stands, and the
+  composer retrain is the next card job.
+* *pool8 unchanged while SigLIP dropped to 0.829:* the gain is in rendering, not layout (the description names
+  colours and textures). Composition then needs the image plan.
+
+**Composer retrained on mixed captions** (kill gate): the oracle arm must reach SigLIP 0.05 under deploy's
+0.869, with R@1 within 0.03 of 0.930 on prompt + oracle plan. If not, dense text is not the lever, and the
+image plan is next.
+
+**Painter** (only after the composer passes): first the Iris recon ceiling on CPU. If snapped Iris x0 already
+reads near the floor, the painter's job is the palette and grid only, and it is a small model.

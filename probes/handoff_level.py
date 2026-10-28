@@ -8,8 +8,9 @@ draw and its prompt's real share a fold (GroupKFold), so an identical pair reads
     pool k  Oklab mean of each k x k block, NEAREST back up: the layout and tone with fine detail removed
     km k    each image's own k-means palette at full size: planes and shapes with shading and dither removed
 
-    taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 PYTHONPATH=. .venv/bin/python probes/handoff_level.py [ARM_DIR [LEVEL,...]]
+    taskset -c 8-19 env PAD_DEVICE=cpu OMP_NUM_THREADS=12 PYTHONPATH=. .venv/bin/python probes/handoff_level.py [ARM_DIR|IDS.json [LEVEL,...]]
 """
+import json
 import os
 import sys
 
@@ -33,15 +34,37 @@ def km(a, k):
     return rgb(nearest(x, kmeans(x, k)).reshape(a.shape))
 
 
+def fit(a, h, w):
+    """Centre-crop to h:w, then NEAREST to h x w."""
+    from PIL import Image
+    ch, cw = min(a.shape[0], a.shape[1] * h // w), min(a.shape[1], a.shape[0] * w // h)
+    y0, x0 = (a.shape[0] - ch) // 2, (a.shape[1] - cw) // 2
+    return np.asarray(Image.fromarray(a[y0:y0 + ch, x0:x0 + cw]).resize((w, h), Image.NEAREST))
+
+
 LEVELS = {"ident": lambda a: a, "pool2": lambda a: pool(a, 2), "pool4": lambda a: pool(a, 4),
           "pool8": lambda a: pool(a, 8), "km8": lambda a: km(a, 8), "km4": lambda a: km(a, 4)}
 
 
 def main(arm_dir="scratchpad/iris_palsample/s128_ddo_cfg4.5", levels=",".join(LEVELS)):
     from probes import bench
-    z = np.load(f"{arm_dir}/samples.npz", allow_pickle=True)
-    arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
-    fake, jobs = list(z[arm]), z["jobs"][:, 0]
+    if arm_dir.endswith(".json"):  # corpus ids, one per prompt (plan_prompts' picks): a real in place of each draw
+        from PIL import Image
+
+        from pad import db
+        ids = json.loads(open(arm_dir).read())
+        path = dict(db.connect().execute(f"SELECT id, coalesce(clean_path, path) FROM images WHERE id IN "
+                                         f"({','.join(map(str, ids))})").fetchall())
+        # each pick at its target's canvas (aspect crop, NEAREST), as iris_palsample's image plan uses it: at its own
+        # size a 512 px pick's pool8 is four times finer than a 128 px target's, and the ladder read the size
+        sizes = [p[1:3] for p in json.loads(open(f"{bench.BENCH}/prompts.json").read())]
+        fake, jobs = [fit(np.asarray(Image.open(path[i]).convert("RGBA"))[..., :3], *hw) for i, hw in zip(ids, sizes)], \
+            np.arange(len(ids))
+        arm_dir = os.path.dirname(arm_dir)
+    else:
+        z = np.load(f"{arm_dir}/samples.npz", allow_pickle=True)
+        arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
+        fake, jobs = list(z[arm]), z["jobs"][:, 0]
     real = [r[..., :3] for r in reals()[0]]
     real = [real[j] for j in jobs]  # the real drawn from the same prompt, so the pair shares a fold
     d = f"{OUT}/{os.path.basename(arm_dir)}"

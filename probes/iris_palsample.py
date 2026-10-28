@@ -120,6 +120,8 @@ SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
 # void (each fake is graded against the real it came from, SigLIP 0.11); unpaired, SigLIP by t0 says which
 # half of the trajectory the scene critic's gap is laid down in.
 SDEDIT_FROM = os.environ.get("SDEDIT_FROM", "paired")
+# SDEDIT_FROM=<picks.json> starts from a retrieved real's SDEDIT_POOL-block layout (docs/generation/plan-compose-paint.md)
+SDEDIT_POOL = int(os.environ.get("SDEDIT_POOL", "8"))
 SEEDS = int(os.environ.get("SEEDS", "3"))
 # REUSE=<an earlier OUT>: its (prompt, seed) jobs are copied, not re-drawn. The 64 bench is bench256's
 # prefix (probes/bench256.py) and each job's noise is seeded by (prompt, seed) alone, so a 64 arm run with
@@ -471,7 +473,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -544,6 +546,13 @@ def generate():
                             key=lambda a: a.shape[0] * a.shape[1])
                     y0, x0 = (a.shape[0] - sz[0]) // 2, (a.shape[1] - sz[1]) // 2
                     reals.append(a[y0:y0 + sz[0], x0:x0 + sz[1]])
+        elif SDEDIT_FROM.endswith(".json"):
+            # an image plan: plan_prompts' retrieved pool real per prompt, cut to the aspect, NEAREST to the canvas,
+            # then 8x8 Oklab blocks - the layout and tone handoff_level found the coarse tell in, none of its detail
+            from probes.handoff_level import fit, pool as coarse
+            want = set(picks := json.load(open(SDEDIT_FROM)))
+            by = {i: a for i, a, _ in ic.data() if i in want}
+            reals = [coarse(fit(by[i], h, w), SDEDIT_POOL) for i, (h, w) in zip(picks, map(tuple, SIZES))]
         else:
             reals = [a for _, a, _ in ds[:ic.N_EVAL]]
             assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"

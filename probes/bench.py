@@ -68,8 +68,14 @@ def cache():
 
 
 def fake_vecs(d, arm, imgs):
-    if os.path.exists(f"{d}/vecs.npz") and arm in np.load(f"{d}/vecs.npz").files:
-        return np.load(f"{d}/vecs.npz")[arm].astype(np.float32)
+    # keyed by the pixels as well as the name: plan_prompts' corpus picks were replaced by pool picks under the
+    # same directory, and a name-only cache would have scored the new reals with the old reals' vectors
+    import hashlib
+    key = hashlib.sha1(b"".join(np.ascontiguousarray(a[..., :3]).tobytes() for a in imgs)).hexdigest()
+    if os.path.exists(f"{d}/vecs.npz"):
+        z = np.load(f"{d}/vecs.npz")
+        if arm in z.files and (f"{arm}__key" not in z.files or str(z[f"{arm}__key"]) == key):
+            return z[arm].astype(np.float32)
     from PIL import Image
 
     from pad import embed
@@ -78,7 +84,7 @@ def fake_vecs(d, arm, imgs):
         Image.fromarray(a[..., :3]).save(p)
     V = embed.images(paths).astype(np.float32)
     old = dict(np.load(f"{d}/vecs.npz")) if os.path.exists(f"{d}/vecs.npz") else {}
-    np.savez(f"{d}/vecs.npz", **old, **{arm: V})
+    np.savez(f"{d}/vecs.npz", **{**old, arm: V, f"{arm}__key": key})
     return V
 
 
