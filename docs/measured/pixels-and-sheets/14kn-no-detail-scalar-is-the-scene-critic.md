@@ -35,3 +35,9 @@ pref is part of the tell (k2: fakes rho -0.40, AUC 0.596; k1 0.763) and DDO remo
 So a detail scalar is a diagnostic for a regressing arm (more busy, lower taste) but cannot rank
 arms near the frontier, where the gap needs 8-16 PCs (§ 14ke) - and the critic it would replace is a
 logistic on vectors that cost one embed, so the draw, not the critic, is the cost to cut.
+
+The quality-tuning idea (train on all, finish on the top) is already in the data: `iris_caption.rows`
+keeps only `pref_pred >= 4.0`, and scene128's reals come from that pool, so the fakes' taste deficit
+is the generator falling short of a set that is already the top, not a mixed training set. A
+further-tilted finish would move off the bench's own distribution, which is why entry 162's dense arm
+was dropped.
