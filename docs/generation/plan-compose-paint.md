@@ -133,6 +133,8 @@ SDEdit strength t with the terse prompt and the deploy recipe.
 | t 0.7, paired diff | +0.384 [+0.307, +0.466] | +0.100 [+0.059, +0.146] | +0.105 [+0.079, +0.129] | | | |
 | image plan, t 0.85 | | | | 0.907 [0.872, 0.941] | 0.761 | **0.689 [0.625, 0.753]** |
 | t 0.85, paired diff | +0.305 [+0.221, +0.392] | +0.010 [-0.040, +0.060] | +0.012 [+0.001, +0.021] | | | |
+| blurred plan, t 0.7 | 0.944 | 0.968 | 0.168 | 0.975 [0.959, 0.988] | 0.892 | 0.794 [0.736, 0.850] |
+| blurred, paired diff | +0.409 [+0.336, +0.487] | +0.099 [+0.057, +0.142] | +0.135 [+0.105, +0.164] | | | |
 
 **Pixels carry the composition that text did not.** Both strengths take pool8 from 0.790 to ~0.69, the first
 arm of any kind to move it, and at t 0.85 SigLIP holds. At t 0.7 the flat 8 px blocks survive into the draw (a
@@ -141,6 +143,12 @@ ident and pixel cost. Where the model rewrote the blocks (a throne room, a night
 scene pixel art with the plan's layout. The blocks' hard edges are an SDEdit artefact of the plan's format, not
 of the idea, so the next arm hands over a Gaussian low-pass of the pick instead (`SDEDIT_BLUR=1`, sigma 4).
 pool8 stays ~0.1 above the picks' own 0.549: SDEdit at t >= 0.7 keeps only part of the layout.
+
+**The low-pass plan is worse on every column** and loses the layout gain (pool8 0.794). A smooth start at t 0.7
+is not re-rendered as pixel art: the draws keep the gradient, and a soft field reads as off-distribution even
+pooled. The blocks were at least flat colour areas, which the medium has. So the image plan's format must
+already be pixel art, which points at a start drawn by a pixel-art model (the two-pass arm below), not at a
+filtered photo of a layout.
 
 **5. The composer retrained on plan captions.** The deploy LoRA warm-started for 1 h with `PLAN=0.5` (half the
 training rows' first paragraph swapped for the image's own florence2 description, 39,084 of 43,695 carry one;
