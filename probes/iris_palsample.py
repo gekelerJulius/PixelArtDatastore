@@ -65,6 +65,7 @@ N_COLORS = int(os.environ.get("N_COLORS", "16"))
 # colours", "a rich palette" = 64), which the sampler ignored; "tol:<eps>" grows k
 # until the mean Oklab residual is under eps.
 NCOL = os.environ.get("NCOL", "")
+NCOL_SCALE, RICH = float(os.environ.get("NCOL_SCALE", "1")), int(os.environ.get("RICH", "64"))
 CFG = float(os.environ.get("CFG", CFG))  # gate 6 sweeps it: a caption LoRA can want a different guidance
 # swept too: fakes on >= 144 px canvases draw half their reals' foreground edges and small ones nearly
 # match, which a fixed shift across a 3x range of pixel counts could cause (§ 14jx)
@@ -225,7 +226,9 @@ def budget(prompt):
     """The colour count a style line asks for (iris_caption.tag), else N_COLORS."""
     import re
     m = re.search(r"at most (\d+) colours", prompt)
-    return int(m[1]) if m else 64 if "rich palette" in prompt else N_COLORS
+    # "at most" is a cap and every draw spent all of it (scene128, s128_k2_ddo: reals' medians 7/12/26 under
+    # caps 8/16/32, draws 8/16/32), while "rich palette" reals use a median 131 colours against our 64
+    return max(2, round(int(m[1]) * NCOL_SCALE)) if m else RICH if "rich palette" in prompt else N_COLORS
 
 
 TOL_KS = (6, 8, 12, 16, 24, 32, 48, 64)

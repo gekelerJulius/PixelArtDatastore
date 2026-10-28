@@ -183,3 +183,10 @@ manifold but cover less of it.
 The SHIFT 8 arm of the shift gate was OOM-killed on the host at 13:03, under a concurrent CPU probe
 holding 121k vectors; SHIFT 6 ties shift 4 on SigLIP (0.894 against 0.897, diff -0.003 [-0.041,
 +0.036]) and moves pixel to 0.442 (-0.062 [-0.145, +0.011]).
+
+**K 4's control** (`scratchpad/wk2.sh`): W drawn at K 2 on scene74 is pixel 0.667, SigLIP 0.807, KID
+0.051; the same W at K 4 is pixel -0.156 [-0.253, -0.058], SigLIP -0.000 [-0.058, +0.055], KID -0.005
+[-0.013, +0.003]. K 4 buys the pixel critic and nothing on SigLIP, and its 1,792-token budget holds
+28,672 art pixels (169² square), so it cannot draw the > 256 px scenes where the SigLIP gap is. The K 4
+scene chain (`scratchpad/k4chain.sh`, ~2.5 h of card) is not booked: the scene K 2 model already
+sits at pixel 0.532 on these 74, and the lever it would buy is the one already near chance.
