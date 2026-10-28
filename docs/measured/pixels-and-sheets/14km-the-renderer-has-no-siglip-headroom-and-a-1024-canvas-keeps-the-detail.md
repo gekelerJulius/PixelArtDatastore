@@ -169,3 +169,17 @@ tone and composition, the flatness `current-recipe.md` saw grow with size. At K 
 Off its training scale the scene LoRA loses, like SANA's 512 LoRA at 1024. W at K 4 comes close to the scene
 model with no scene training at all. Whether K 4 is worth a scene run depends on W at K 2 on the same 74
 (`scratchpad/wk2.sh`).
+
+**Prompt following on the deploy model** (`s128_k2_ddo`, bench.py's stored score plus the caption
+tags): retrieval R@1 0.922 / R@5 0.992 among the 128 captions, and the draws match their own caption
+better than the reals do (cos gap +0.011 [+0.006, +0.016]). The density tag is obeyed and overshot:
+"dense intricate detail" prompts (n 13) draw edge share 0.360 against 0.176 for the rest, the reals
+0.273 against 0.121. Colour count tracks the real's at rho 0.87, edge share 0.72, but dither only
+0.26 and softness 0.26; the draws use more colours (median 46.5 against 34.5) and less dither
+(0.0009 against 0.0039, AUC 0.31). Crisp is not the problem; too many colours and too little dither are.
+Precision 0.844 sits at the reals' 0.852 and recall 0.674 below their 0.835: draws stay on the
+manifold but cover less of it.
+
+The SHIFT 8 arm of the shift gate was OOM-killed on the host at 13:03, under a concurrent CPU probe
+holding 121k vectors; SHIFT 6 ties shift 4 on SigLIP (0.894 against 0.897, diff -0.003 [-0.041,
++0.036]) and moves pixel to 0.442 (-0.062 [-0.145, +0.011]).
