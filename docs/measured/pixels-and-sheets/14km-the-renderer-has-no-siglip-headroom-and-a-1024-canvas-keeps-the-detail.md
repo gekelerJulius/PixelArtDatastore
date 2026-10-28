@@ -146,3 +146,26 @@ t 0.5 gives pixel -0.139 [-0.181, -0.100] for SigLIP +0.017 [+0.002, +0.034]. No
 (pixel 0.515, SigLIP 0.869, KID 0.033) is still ahead of every SANA arm on every critic, so the next gate goes back
 to Iris and asks whether a finer display scale (K 4) does for its SigLIP what the 1024 canvas did for SANA's
 (`scratchpad/k4gate.sh`, scene128's 74 scenes of at most 256 px).
+
+**Back to Iris: the SigLIP gap is the big scenes, and a finer display scale is no free win.** The current best
+model, Iris DDO at K 2 (`s128_ddo_cfg4.5`), benched on scene128 split by native long side (`scratchpad/scene74`,
+`scratchpad/scene54`, the bench's own rows; each subset's critics are fitted on that subset alone):
+
+| subset | pixel | siglip | kid |
+|---|---|---|---|
+| 74 scenes <= 256 px | 0.532 | **0.748** | 0.035 |
+| 54 scenes > 256 px | **0.505** | 0.897 | 0.048 |
+| SANA b1024 s1259 `_pal`, the same 54 | 0.512 | 0.943 | 0.070 |
+
+The pixel critic cannot tell the big scenes from reals. SigLIP reads them shrunk to its input, which leaves global
+tone and composition, the flatness `current-recipe.md` saw grow with size. At K 4 (each art pixel a 4x4 block, so
+4x the tokens; `scratchpad/k4gate.sh`, about 30 s an image) on the 74, paired against K 2:
+
+| arm | pixel | siglip | kid |
+|---|---|---|---|
+| scene DDO LoRA (trained at K 2) drawn at K 4 | +0.163 [+0.038, +0.289] | +0.108 [+0.052, +0.172] | +0.016 [+0.007, +0.028] |
+| sprite DDO LoRA W (trained at K 4, no scenes) at K 4 | -0.016 [-0.107, +0.072] | +0.059 [-0.001, +0.121] | +0.010 [+0.002, +0.021] |
+
+Off its training scale the scene LoRA loses, like SANA's 512 LoRA at 1024. W at K 4 comes close to the scene
+model with no scene training at all. Whether K 4 is worth a scene run depends on W at K 2 on the same 74
+(`scratchpad/wk2.sh`).
