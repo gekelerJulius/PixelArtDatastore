@@ -129,3 +129,20 @@ The oracle row matters most. Gate 2 found the palette to be the pixel critic's l
 real's palette against 0.657 from the x0's), but on drawn layouts the true palette moves nothing. What the critic
 catches on these draws is how the pixels are arranged, not which colours they use, so no palette predictor can
 close this gap.
+
+**A lower finish t is a point on the same trade-off curve** (`scratchpad/tsweep.sh`: w3 finishes s1259's draws
+from t, then `_pal`):
+
+| finish t | pixel | siglip | kid |
+|---|---|---|---|
+| none | 0.833 | 0.953 | 0.061 |
+| 0.3 | 0.807 | 0.964 | 0.065 |
+| 0.4 | 0.717 | 0.968 | 0.067 |
+| 0.5 | 0.745 | 0.970 | 0.071 |
+| 0.6 | 0.613 | 0.976 | 0.077 |
+
+Every step toward the student's look buys pixel score and pays for it in SigLIP and KID. Paired against no finish,
+t 0.5 gives pixel -0.139 [-0.181, -0.100] for SigLIP +0.017 [+0.002, +0.034]. No t wins on both. Iris + DDO
+(pixel 0.515, SigLIP 0.869, KID 0.033) is still ahead of every SANA arm on every critic, so the next gate goes back
+to Iris and asks whether a finer display scale (K 4) does for its SigLIP what the 1024 canvas did for SANA's
+(`scratchpad/k4gate.sh`, scene128's 74 scenes of at most 256 px).
