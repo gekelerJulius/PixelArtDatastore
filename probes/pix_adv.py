@@ -339,6 +339,18 @@ def evaluate(m, head, sig, held, real_f, dev, tag):
         with torch.no_grad():
             pal, idx = draw_one(m, head, soft, r[3], seed=k)
             fakes.append(pr.paint(pal.float().cpu(), idx.cpu())[0])
+    out = judge(sig, fakes, held, real_f)
+    critic_why.sheet(fakes[:8], f"{OUT}/eval_{tag}.png")
+    return out
+
+
+def judge(sig, fakes, held, real_f):
+    import torch
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import GroupKFold
+
+    from probes import c2st, semgap
     with torch.no_grad():
         F_ = torch.cat([sig.feats([torch.from_numpy(a.astype(np.float32) / 127.5 - 1) for a in fakes[i:i + 32]])[:, -1]
                         for i in range(0, len(fakes), 32)])
@@ -348,10 +360,8 @@ def evaluate(m, head, sig, held, real_f, dev, tag):
     s = np.zeros(2 * n)
     for tr, te in GroupKFold(5).split(X, y, g):
         s[te] = LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced").fit(X[tr], y[tr]).decision_function(X[te])
-    out = {"siglip": float(roc_auc_score(y, s)), "kid": float(semgap.kid(F_, R_)),
-           "pixel": float(c2st.auc(fakes, [r[1] for r in held])[0])}
-    critic_why.sheet(fakes[:8], f"{OUT}/eval_{tag}.png")
-    return out
+    return {"siglip": float(roc_auc_score(y, s)), "kid": float(semgap.kid(F_, R_)),
+            "pixel": float(c2st.auc(fakes, [r[1] for r in held])[0])}
 
 
 def train():
@@ -445,6 +455,57 @@ def train():
             print(f"eval step {step} {spent:.0f}s {e} best siglip+pixel {best:.4f}", flush=True)
 
 
+def bestof():
+    """Kill-gate for a renderer trained on rewards rather than on the critics' input gradients: K draws per held-out
+    pair from INIT, scored by a finished run's critics (OUT/last.pt, with its bank.pt and held.pt). A policy
+    gradient can at best amortise best-of-K, so if the critics' pick does not beat a random draw on the fresh judge,
+    no reward from these critics can move the renderer toward the reals. "random" is a second null draw: the gap
+    between it and "first" is the judge's noise at n = N_EVAL."""
+    import torch
+
+    from pad import util
+    from probes import critic_why
+    from probes import pix_render as pr
+    k = int(os.environ.get("BO_K", "8"))
+    dev = torch.device(util.device(fallback=False))
+    _, held = data()
+    sig = Sig(dev)
+    held_f = bank_feats(sig, held, dev, f"{OUT}/held.pt")
+    s = torch.load(f"{OUT}/last.pt", map_location=dev)
+    crit = Critics(sig, torch.load(f"{OUT}/bank.pt", map_location=dev), dev)
+    crit.heads.load_state_dict(s["heads"]); crit.pix.load_state_dict(s["pix"])
+    m = pr.load(INIT).to(dev)
+    rng = np.random.default_rng(0)
+    n = len(held)
+    draws, rs, rp = [], np.zeros((n, k)), np.zeros((n, k))
+    for i, r in enumerate(held):
+        soft = torch.from_numpy(r[2].astype(np.float32)).to(dev)
+        ims = []
+        with torch.no_grad():
+            for j in range(k):
+                pal, idx = draw_one(m, None, soft, r[3], seed=i * k + j)  # None = the zero-initialised head's palette
+                ims.append(pr.paint(pal.float().cpu(), idx.cpu())[0])
+            x = [torch.from_numpy(a.astype(np.float32) / 127.5 - 1).to(dev) for a in ims]
+            rs[i] = crit.logit(sig.feats(x)).cpu().numpy()
+            for j, xj in enumerate(x):
+                c = crop_at(xj, rng, CROPS)
+                rp[i, j] = crit.pix(torch.stack(c).permute(0, 3, 1, 2))[:, 0].mean().item() if c else 0.0
+        draws.append(ims)
+        if i % 16 == 15:
+            print(f"bestof {i + 1}/{n}", flush=True)
+    z = lambda a: (a - a.mean(1, keepdims=True)) / (a.std(1, keepdims=True) + 1e-6)  # noqa: E731
+    from scipy.stats import spearmanr
+    rho = np.nanmean([spearmanr(a, b)[0] for a, b in zip(rs, rp)])
+    print(f"spread within/between: sig {rs.std(1).mean():.3f}/{rs.mean(1).std():.3f} "
+          f"pix {rp.std(1).mean():.3f}/{rp.mean(1).std():.3f}; within-pair spearman sig~pix {rho:.3f}", flush=True)
+    picks = {"first": np.zeros(n, int), "random": rng.integers(k, size=n), "sig": rs.argmax(1), "pix": rp.argmax(1),
+             "both": (z(rs) + z(rp)).argmax(1)}
+    for name, p in picks.items():
+        fakes = [draws[i][p[i]] for i in range(n)]
+        print(f"bestof {name} {judge(sig, fakes, held, held_f)}", flush=True)
+        critic_why.sheet(fakes[:8], f"{OUT}/bestof_{name}.png")
+
+
 def check():
     """The differentiable path's pooled vector against embed.images on 32 of scene128's reals: same model, same
     preprocessing, so cos should sit at the stored path's own 0.996 (§ 14ke)."""
@@ -471,4 +532,4 @@ def check():
 
 
 if __name__ == "__main__":
-    {"train": train, "check": check}[sys.argv[1]]()
+    {"train": train, "check": check, "bestof": bestof}[sys.argv[1]]()

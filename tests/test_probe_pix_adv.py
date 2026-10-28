@@ -137,6 +137,11 @@ def test_train_runs_saves_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "HOURS", s["spent"] / 3600 + 2 / 3600)
     pa.train()
     assert torch.load(tmp_path / "last.pt")["step"] > s["step"] and evals.count("init") == 1
+    judged = []
+    monkeypatch.setattr(pa, "judge", lambda sig, fakes, *a: judged.append(len(fakes)) or {})
+    monkeypatch.setenv("BO_K", "3")
+    pa.bestof()
+    assert judged == [len(pa.data()[1])] * 5  # first, random and the three critic picks, one draw per held pair
 
 
 def test_pixel_critic_learns_speckle_from_its_replay(monkeypatch):
