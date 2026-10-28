@@ -187,3 +187,7 @@ rounds, a palette head, linear heads on frozen SigLIP2 layers plus MMD, and the 
 5. **SANA at a 1024 canvas** (GPU). First the one-step x0 of scene128 at TOP 1024 with s8615, snapped
    (`SANA_TOP=1024 siglip_why sana`), against 0.870 / 0.937 at t 0.1 / 0.3 under TOP 512. If it drops, the LoRA
    is fine-tuned at 1024 and gate 2's recon is redrawn on it.
+   **Drawn (§ 14km, scene128):** the 512 LoRA at a 1024 canvas is worse than at 512 (raw pixel 0.950 vs 0.872,
+   R@1 0.805 vs 0.883), because it is off its training size. The untuned `Sana_600M_1024px` with the palette finish
+   scores SigLIP **0.949** (KID 0.074, R@1 0.914), the first arm under the 0.983 bar on SigLIP, but pixel 0.883.
+   So the LoRA is retrained on the 1024 base at TOP 1024 (`scratchpad/sana_ft/b1024`).

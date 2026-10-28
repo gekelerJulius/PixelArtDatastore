@@ -69,6 +69,8 @@ def load(dev, train=True):
     from peft import LoraConfig
     pipe = SanaPipeline.from_pretrained(REPO, torch_dtype=torch.bfloat16).to(dev)
     pipe.vae.to(torch.float32)  # DC-AE decodes to NaN in bf16 on some inputs
+    if TOP > 512:
+        pipe.vae.enable_tiling()  # the fp32 decode of a 1024 latent did not fit even alone; tiled it is 0.79 s
     pipe.set_progress_bar_config(disable=True)
     pipe.transformer.add_adapter(LoraConfig(r=RANK, lora_alpha=RANK, init_lora_weights="gaussian",
                                             target_modules=TARGETS))

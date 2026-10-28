@@ -59,3 +59,20 @@ latent count, which is 4x and 16x. A decoder fine-tuned at the cell edge (`probe
 
 **What this changes.** The detail can come from the condition instead of the adversary. Scenes go through SANA at a
 1024 canvas, and the renderer restates them; restating is the job CE already trains it for.
+
+**Drawn at 1024** (scene128 with 20 steps and CFG 4.5, `scratchpad/sanaft_gate.sh` under `SANA_TOP=1024`; `_pal` is
+`student_pal`'s palette finish; lower is better on pixel, SigLIP and KID):
+
+| arm | pixel | siglip | kid | R@1 |
+|---|---|---|---|---|
+| s8615 LoRA (512 base), canvas 512, raw | 0.872 | 0.999 | 0.248 | 0.883 |
+| same, `_pal` | 0.821 | 0.983 | 0.115 | 0.898 |
+| s8615 LoRA, canvas 1024, raw | 0.950 | 0.999 | 0.237 | 0.805 |
+| same, `_pal` | 0.909 | 0.990 | 0.154 | 0.781 |
+| untuned 1024 base, canvas 1024, raw | 0.881 | 1.000 | 0.223 | 0.906 |
+| same, `_pal` | 0.883 | **0.949** | 0.074 | 0.914 |
+| same, w3 finish from t 0.6, `_pal` | 0.836 | 0.960 | 0.062 | 0.906 |
+
+A LoRA run off its training size loses composition. The base built for 1024 keeps it, and after the palette finish
+it is the first arm SigLIP separates at under 0.95. The pixel critic still finds it, because the base has SANA's
+own look, which is what the 512 LoRA was trained out of. So the LoRA is retrained on the 1024 base at TOP 1024.

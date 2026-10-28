@@ -46,8 +46,6 @@ def main(out):
     # Gemma's 5 GB beside a 1024 canvas's fp32 decode ran the card out of memory, and nothing reads it past here
     pipe.text_encoder.to("cpu")
     torch.cuda.empty_cache()
-    if sana_ft.TOP > 512:
-        pipe.vae.enable_tiling()  # the fp32 decode of a 1024 latent did not fit even alone; tiled it is 0.79 s
     ims, t0 = [], time.time()
     for k, (cap, h, w) in enumerate(prompts):
         f, _, _ = sana_ft.canvas(h, w)
