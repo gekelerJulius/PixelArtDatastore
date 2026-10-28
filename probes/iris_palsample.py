@@ -560,6 +560,14 @@ def generate():
                 from PIL import Image, ImageFilter
                 coarse = lambda a, k: np.asarray(Image.fromarray(a).filter(ImageFilter.GaussianBlur(k / 2)))  # noqa: E731
             reals = [coarse(fit(by[i], h, w), SDEDIT_POOL) for i, (h, w) in zip(picks, map(tuple, SIZES))]
+        elif SDEDIT_FROM.endswith(".npz"):
+            # another arm's seed-0 draws as the start: the PLAN LoRA has the scene content (SigLIP 0.696) and a loose
+            # format (pixel +0.20), so the deploy LoRA re-renders it from a low t and keeps the layout
+            z = np.load(SDEDIT_FROM, allow_pickle=True)
+            arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
+            by = {int(p): a for (p, s), a in zip(z["jobs"][:, :2], z[arm]) if s == 0}
+            reals = [by[p] for p in range(len(PROMPTS))]
+            assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT_FROM npz drawn at other sizes"
         else:
             reals = [a for _, a, _ in ds[:ic.N_EVAL]]
             assert [a.shape[:2] for a in reals] == [tuple(sz) for sz in SIZES], "SDEDIT and NCOL=real need the matched bench"
