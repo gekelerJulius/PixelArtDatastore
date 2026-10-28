@@ -76,3 +76,29 @@ latent count, which is 4x and 16x. A decoder fine-tuned at the cell edge (`probe
 A LoRA run off its training size loses composition. The base built for 1024 keeps it, and after the palette finish
 it is the first arm SigLIP separates at under 0.95. The pixel critic still finds it, because the base has SANA's
 own look, which is what the 512 LoRA was trained out of. So the LoRA is retrained on the 1024 base at TOP 1024.
+
+**The LoRA retrained on the 1024 base** (`scratchpad/sana_ft/b1024`, TOP 1024, 4096 latent tokens per step, 0.35
+it/s). Its held-out flow loss flattened by about 40 minutes (mean 0.583 untuned, 0.567 at step 633, 0.565 at 1259,
+0.566 at 1883). Drawn from step 1259, and measured against the bar `ft86150.6_pal` in the same bench run:
+
+| arm | pixel | siglip | kid | R@1 |
+|---|---|---|---|---|
+| bar `ft86150.6_pal` | 0.553 | 0.984 | 0.102 | 0.875 |
+| b1024 s1259 raw | 0.911 | 0.995 | 0.143 | 0.914 |
+| b1024 s1259 `_pal` | 0.833 | **0.953** | **0.061** | 0.914 |
+| b1024 s1259, w3 finish from t 0.6, `_pal` | 0.613 | 0.976 | 0.077 | 0.875 |
+
+These are paired differences from the bar with 95% intervals. For `_pal`: SigLIP -0.031 [-0.055, -0.010], KID -0.042
+[-0.053, -0.028], R@1 +0.039 [-0.008, +0.086], and pixel +0.245 [+0.177, +0.315]. Against the untuned base's `_pal`,
+the LoRA moved pixel from 0.883 to 0.833 and KID from 0.074 to 0.061, and SigLIP held. A 512-trained w3 finish buys
+the pixel score back by giving SigLIP away. It ties the bar on SigLIP and pixel within the intervals and wins on KID
+(-0.025 [-0.038, -0.013]).
+
+**The LoRA has plateaued.** Step 3778 (3 h), paired against step 1259 in the same bench, has pixel +0.009 [-0.023,
++0.043], SigLIP +0.004 [-0.009, +0.019] and KID +0.009 [+0.000, +0.017] on `_pal`. At this bench's resolution, more
+training changes nothing, and the held-out flow loss agrees (0.565 to 0.567 from step 1259 on). The pixel gap
+(+0.245 against the bar) is therefore not something more LoRA steps close. The critic's surest fakes show where it
+is: contour bands where a soft gradient was snapped to the palette, staircase edges coarser than the grid, and stray
+specks. That is the soft decode meeting a hard snap. `probes/dcae_dec.py` is the next lever. It is a decoder
+trained to emit the flat k x k cells, with the latent space unchanged. The 512 and 1024 repos ship a byte-identical
+DC-AE, so one decoder serves both.

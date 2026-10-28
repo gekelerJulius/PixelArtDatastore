@@ -69,6 +69,8 @@ def load(dev, train=True):
     from peft import LoraConfig
     pipe = SanaPipeline.from_pretrained(REPO, torch_dtype=torch.bfloat16).to(dev)
     pipe.vae.to(torch.float32)  # DC-AE decodes to NaN in bf16 on some inputs
+    if os.environ.get("DCAE_DEC"):  # probes/dcae_dec.py's decoder; the encoder and so the latent space are untouched
+        pipe.vae.decoder.load_state_dict(torch.load(os.environ["DCAE_DEC"], map_location="cpu")["dec"])
     if TOP > 512:
         pipe.vae.enable_tiling()  # the fp32 decode of a 1024 latent did not fit even alone; tiled it is 0.79 s
     pipe.set_progress_bar_config(disable=True)
