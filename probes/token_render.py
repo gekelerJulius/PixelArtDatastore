@@ -75,7 +75,7 @@ def tokens(idx):
     first = np.argmax(B[:, :, None] == B[:, None, :], 2)
     new = first == np.arange(4)
     lab = np.take_along_axis(np.cumsum(new, 1) - 1, first, 1)
-    slots = np.full_like(B, -1)
+    slots = np.full(B.shape, -1, np.int16)  # idx is uint8 in the encoded cache, where -1 does not fit
     np.put_along_axis(slots, lab, B, 1)  # slot k <- the colour labelled k
     return LUT[(lab * [64, 16, 4, 1]).sum(1)].reshape(h // 2, w // 2), slots.reshape(h // 2, w // 2, 4)
 
@@ -163,7 +163,7 @@ def losses(net, batch, rng, dev):
     s = slots.permute(0, 2, 3, 1)[m]  # (n, 4)
     q = lq.float().permute(0, 3, 4, 1, 2)[m]  # (n, 4, P)
     use = s >= 0
-    l_ptr = F.cross_entropy(q[use], s[use])
+    l_ptr = F.cross_entropy(q[use], s[use].long())
     return l_pat, l_ptr
 
 
@@ -205,6 +205,7 @@ def train():
     rng = np.random.default_rng(0)
     val = [sample_item(data[i], np.random.default_rng(i)) for i in rng.choice(len(data), 64, replace=False)]
     net = Net().to(dev)
+    net.unet.enable_gradient_checkpointing()  # batch 32 at 64x64 blocks peaked past the 12 GB card; 4.0 GiB with it
     print(f"t7 net {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M params", flush=True)
     opt = torch.optim.AdamW(net.parameters(), lr=3e-4, weight_decay=0.01)
     step, spent, best, last_ck = 0, 0.0, 9e9, 0.0
