@@ -270,7 +270,7 @@ long prompt. Noise: a paired pixel diff is about +-0.07 wide, SigLIP +-0.05.
 noisy steps (the ladder's pool8), while the format is fine and is made in the clean ones, so one trajectory switches
 weights and prompt at t = 0.5 (and 0.3): PLAN on the retrieval plan above it, deploy on the terse prompt below.
 Unlike § 6's two-pass, it never decodes and re-noises, which the SDEdit control alone put at +0.10 pixel. It
-is a weight swap inside the sampler loop (both are rank 64) plus a second conditioning. Kill gate: pixel within
+is a weight swap inside the sampler loop (both are rank 64; a rank-128 mix takes deploy padded by `lora_mix.py deploy deploy 1`) plus a second conditioning: `SPLIT=t:LORA:PROMPTS[:CFG:STYLE]` in `iris_palsample.py`, queued by `scratchpad/tsplit.sh EARLY NAME t...` with deploy at its own 4.5 / 9 below t. Kill gate: pixel within
 deploy's CI and SigLIP <= 0.75 at either switch point. If it fails, the format is not made late, and
 the next question is whether it can be trained in at all on plan captions (PLAN training with deploy's own outputs on
 the terse half as a distillation anchor, instead of flow loss on reals that erodes the DDO format).

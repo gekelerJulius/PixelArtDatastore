@@ -97,6 +97,11 @@ CHROMA = float(os.environ.get("CHROMA", "1"))
 # whole caption at STYLE_CFG, so STYLE_CFG = CFG is plain CFG. Dither followed its prompt at rho
 # +0.24, and the `dith` projection on tagged prompts drew less of it than `pal` (TODO 169).
 STYLE_CFG = float(os.environ["STYLE_CFG"]) if os.environ.get("STYLE_CFG") else None
+# SPLIT="t:LORA:PROMPTS.json[:CFG:STYLE]": below noise level t, the second adapter, prompt set and guidance take
+# over the same trajectory. Layout is set in the noisy steps and the pixel format in the clean ones, and the PLAN
+# LoRA that composes best loses the format deploy keeps (docs/generation/plan-compose-paint.md § 9); § 6's
+# two-pass did the same through a decode and a re-noise and paid +0.30 pixel for it. Needs STYLE_CFG.
+SPLIT = os.environ.get("SPLIT")
 # POTTS="soft,any": the finished image re-assigned on its own palette under a Potts prior (ICM,
 # Besag 1986), a neighbour pair costing `soft` when its colours differ by under SOFT and `any`
 # when they differ at all. k-means on a smooth drawing spends colours along its gradients, so
@@ -477,7 +482,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -494,7 +499,16 @@ def generate():
     # 8 at a time: the matched bench's 64 long captions in one call OOM'd the encoder
     # and held on the CPU in bf16 - 64 x L x 12 x 2560 in fp32 is GBs beside the encoder,
     # so only a batch's rows go to the card
-    texts = PROMPTS + ([p.rsplit("\n\n", 1)[0] for p in PROMPTS] if STYLE_CFG is not None else [])
+    allp = PROMPTS
+    if SPLIT:  # the late set encoded in the same call, so it pads to the same length; prompt p's row is p + off
+        assert STYLE_CFG is not None, "SPLIT mixes three rows"
+        st, sl, sp, *sg = SPLIT.split(":")
+        st, sg = float(st), [float(v) for v in sg] or [CFG, STYLE_CFG]
+        late = [c if isinstance(c, str) else c[0] for c in json.load(open(sp))]
+        assert len(late) == len(PROMPTS)
+        allp = PROMPTS + late
+    off = len(PROMPTS)
+    texts = allp + ([p.rsplit("\n\n", 1)[0] for p in allp] if STYLE_CFG is not None else [])
     es = [(e.embeddings.to("cpu", torch.bfloat16), e.mask.cpu())
           for e in (enc.encode(texts[i:i + 8]) for i in range(0, len(texts), 8))]
     L = max(m.shape[1] for _, m in es)
@@ -515,6 +529,9 @@ def generate():
     if AG:  # both adapters on the card, swapped per half-batch: a copy of the LoRA weights is noise next to a 3B forward
         main = {k: v.to("cuda", torch.bfloat16) for k, v in ck["lora"].items()}
         weak = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(AG)["lora"].items()}
+    if SPLIT:
+        early = {k: v.to("cuda", torch.bfloat16) for k, v in ck["lora"].items()}
+        late_sd = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(sl)["lora"].items()}
     del ck
 
     def fwd(x, tm, yy, ym):
@@ -616,13 +633,19 @@ def generate():
                     model.load_state_dict(sd, strict=False)
                     halves.append(fwd(x[sl], tm[sl], yy[sl], mask))
                 return torch.cat(halves)
+            ps, cfg, style = [p for p, _ in js], CFG, STYLE_CFG
+            if SPLIT:
+                lt = float(tm[0]) / 1000 < st
+                model.load_state_dict(late_sd if lt else early, strict=False)
+                if lt:
+                    ps, (cfg, style) = [p + off for p in ps], sg
+                    yy, mask = torch.cat([yy[:b], y[ps].cuda()]), ym[ps].cuda()
             m = torch.cat([nm.expand(b, -1), mask])
             if STYLE_CFG is not None:  # a third row, the caption less its style; the solver still mixes two
-                ps = [p for p, _ in js]
                 v = fwd(torch.cat([x, x[b:]]), torch.cat([tm, tm[b:]]),
                         torch.cat([yy, ys[ps].cuda()]), torch.cat([m, yms[ps].cuda()]))
                 u, c, n = v.chunk(3)
-                g = u + CFG * (n - u) + STYLE_CFG * (c - n)
+                g = u + cfg * (n - u) + style * (c - n)
             else:
                 v = fwd(x, tm, yy, m)
                 if not RESCALE and not FDG and APG is None:
