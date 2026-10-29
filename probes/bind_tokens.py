@@ -21,6 +21,7 @@ from collections import Counter
 import numpy as np
 
 N_EVAL = int(os.environ.get("N_EVAL", "500"))
+MAX_PAL = 4096
 
 
 def H(c):
@@ -39,6 +40,8 @@ def code(a):
     pal, inv = np.unique(flat[:, 0] << 16 | flat[:, 1] << 8 | flat[:, 2], return_inverse=True)
     rgb = np.stack([pal >> 16, pal >> 8 & 255, pal & 255], 1).astype(np.float32)
     lab = oklab(torch.from_numpy(rgb / 127.5 - 1)).numpy()
+    if len(pal) > MAX_PAL:  # an n x n distance table: one 123k-colour fit scene asked for 170 GiB
+        raise ValueError(f"{len(pal)} colours")
     byL = np.argsort(np.argsort(lab[:, 0], kind="stable"), kind="stable")
     d = ((lab[:, None] - lab[None]) ** 2).sum(-1)
     R = np.argsort(np.argsort(d, 1, kind="stable"), 1, kind="stable")  # R[r, c]: rank of c among r's neighbours
@@ -62,8 +65,12 @@ def code(a):
     new = first == np.arange(4)
     lab4 = np.take_along_axis(np.cumsum(new, 1) - 1, first, 1)
     pat = (lab4 * np.array([64, 16, 4, 1])).sum(1)
+    # T6's alphabet: the pattern plus each new slot's role, a far jump as one FAR symbol whose pointer is costed
+    # apart, so a token means the same in every palette
+    role = np.select([Rb == -1000, (Rb < 0) | (Rb >= 6)], [7, 6], Rb) * new
+    key = pat * 4096 + (role * np.array([512, 64, 8, 1])).sum(1)
     return (Counter(byL[g].ravel().tolist()), Counter(rel.ravel().tolist()), Counter(pat.tolist()),
-            Counter(Rb[new].tolist()))
+            Counter(Rb[new].tolist()), key.reshape(h // 2, w // 2))
 
 
 def main():
@@ -78,7 +85,7 @@ def main():
     for k, a in enumerate(ims):
         if min(a.shape[:2]) < 2:
             continue
-        for t, c in zip(tot, code(a)):
+        for t, c in zip(tot, code(a)[:4]):
             t.update(c)
         px += a.shape[0] // 2 * 2 * (a.shape[1] // 2 * 2)
         if k % 100 == 0:

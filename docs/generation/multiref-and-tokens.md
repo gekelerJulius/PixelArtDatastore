@@ -178,6 +178,34 @@ and a far jump 0.144. Flat blocks are 0.627 of all blocks and checkerboards 0.02
   well under 1.58. If they do not, the generator's alphabet is the per-pixel relative code and a hierarchy is
   only a speed-up.
 
+### Gate T6: does a hierarchy of merged tokens pay? (`probes/bpe_tokens.py`, CPU, 6 min)
+
+T5's 2x2 tokens become one character each: the pattern, plus each new slot's role (same as left, copied from above,
+one of the 5 nearest shades, or FAR). A FAR's palette pointer is costed separately at its own entropy, so a token
+means the same thing in every palette. BPE (HF `tokenizers`) learns merges along each row of blocks on T0's 1,500 fit
+scenes, and is scored on its 500 eval scenes. Scenes over 4,096 colours are skipped because their distance table
+does not fit: 66 fit and 18 eval scenes, mostly gradients. That makes these numbers not exactly comparable with
+T5's 1.58, which included those 18.
+
+| vocabulary | tokens / px | bits / token | bits / px (incl. FAR pointers) |
+|---|---|---|---|
+| the 5,959 distinct 2x2 tokens, no merges | 0.250 | 3.72 | 1.222 |
+| 16,384 | 0.064 | 11.77 | 1.042 |
+| 65,536 | **0.055** | 13.26 | **1.026** |
+
+FAR pointers are 0.040 per px at 7.36 bits each, 0.293 bits/px, and no merge removes them.
+
+**Reading it.**
+
+* **Merges pay in sequence length, not much in bits.** 64k merged tokens are one per 18 px, 4.5x fewer than 2x2
+  tokens. With the pointers that is 0.095 symbols/px, against T0's exact vocabulary at 0.27 and pixels at 1. A
+  128x128 scene is about 900 tokens plus 650 pointers. Bits fall only 16%, because the merges mostly restate
+  "copy" runs that were already cheap.
+* **The format works as a generator's alphabet.** It is palette-free, every patch is reusable, and it is exact:
+  decoding with the image's palette rebuilds every pixel. The open decision is now the pointer, 0.04/px. That is
+  where the content lives and where a model has to understand a palette.
+* The merges are along rows only, so a 2-D merge (vertical pairs too) can only lower these numbers.
+
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
