@@ -76,6 +76,6 @@ novelty.
 
 One Iris pass over a real scene takes its SigLIP from the bare real's 0.538 to 0.777 at t 0.5, while the draw stays a
 near-copy of the source. So the tell is how Iris renders, and conditioning that hands Iris the answer as a noised
-start cannot hide it. t 0.85 is a redo (a save crash) and can only land between t 0.7 and deploy. This is what moves
+start cannot hide it. t 0.85 was not redrawn after a save crash: it can only land between t 0.7 and deploy, and the card went to R1. This is what moves
 the next card hours to pixel references kept clean in context at every step (R1,
 [multiref-and-tokens.md](multiref-and-tokens.md)) and to M2's capacity question.
