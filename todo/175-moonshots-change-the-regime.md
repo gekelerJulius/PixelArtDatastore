@@ -9,9 +9,9 @@
 * **Improvement** - an arm with both critics inside the floor's ±0.05 **and** share ≥ 0.9 within
   about 0.1 of the reals' 0.383. Four bets with gates ([moonshots](../docs/generation/moonshots.md)):
   M1 corpus-as-renderer (killed), M2 scale (rank-128 capacity gate, then a rented full fine-tune
-  on the owner's OK), M3 retrieve-then-edit (SDEdit from the retrieved real at t 0.5 / 0.7 / 0.85),
+  on the owner's OK), M3 retrieve-then-edit (killed: t 0.5 SigLIP 0.777 at 0.875 near-copy share),
   M4 projected GAN on SigLIP/DINO features.
 * **Code ready** - yes for M1-M3's gates (`probes/patch_real.py`, `scratchpad/m3.sh`,
   `scratchpad/rankgate.sh`, `iris_caption.py` `LORA_RANK` / `MAX_SKIP`); M4 no.
-* **Time** - M3 ~1.5 h and M2's gate ~2 h of card, running 2026-10-29; M2's cloud half is a few
+* **Time** - M2's gate ~2 h of card, running 2026-10-29; M2's cloud half is a few
   hundred dollars of rented H100.

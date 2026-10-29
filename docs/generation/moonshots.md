@@ -64,5 +64,18 @@ Nearest-pool cos is `probes/novelty.py` (SigLIP2 vectors, the 45k training pool 
 consequences. **The goal as written is met by a lookup table**, so novelty is part of the bar from here on: an arm
 passes only at the reals' level (share ≥ 0.9 within about 0.1 of 0.383). And the generators are already as novel
 as new reals, so the whole gap is quality at fixed novelty. **M3 becomes the frontier between the two corners**:
-SDEdit from the retrieved real at full resolution, t 0.5 / 0.7 / 0.85 (`scratchpad/m3.sh`, queued behind the rank
-gate), read on SigLIP against novelty.
+SDEdit from the retrieved real at full resolution, t 0.5 / 0.7 / 0.85 (`scratchpad/m3.sh`), read on SigLIP against
+novelty.
+
+**M3 is dead on both axes.** It is less real than PLAN and less novel than new reals at every noise level read:
+
+| arm (deploy LoRA, SDEdit from PLAN's pick) | pixel | SigLIP | KID | R@1 | nearest-pool cos p50 | share ≥ 0.9 |
+|---|---|---|---|---|---|---|
+| t 0.5 | 0.749 | 0.777 | 0.021 | 0.930 | 0.943 | 0.875 |
+| t 0.7 | 0.761 | 0.849 | 0.033 | 0.883 | 0.919 | 0.695 |
+
+One Iris pass over a real scene takes its SigLIP from the bare real's 0.538 to 0.777 at t 0.5, while the draw stays a
+near-copy of the source. So the tell is how Iris renders, and conditioning that hands Iris the answer as a noised
+start cannot hide it. t 0.85 is a redo (a save crash) and can only land between t 0.7 and deploy. This is what moves
+the next card hours to pixel references kept clean in context at every step (R1,
+[multiref-and-tokens.md](multiref-and-tokens.md)) and to M2's capacity question.
