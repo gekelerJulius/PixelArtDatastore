@@ -231,6 +231,26 @@ deploy's format came from DDO (tmu1 pixel 0.690 -> 0.609, § 14kh), which plain 
 the PLAN LoRA gets its own DDO round against guidance-free draws on PLAN-mixed prompts (`scratchpad/planddo.sh`,
 fakes' prompts from `scratchpad/ddo_prompts_plan.py`: ddo_scene's 512 with 235 carrying a plan).
 
+**8. DDO on the PLAN LoRA.** One hour from PLAN 3 h against 512 of its own CFG-1 draws, deploy's recipe with
+PLAN 0.5 the one change (d_real -0.6 to -2.6, d_fake -1.8 to -8.7 late; held-out flow loss at t 0.5 unchanged at 0.0388):
+
+| arm | pixel | SigLIP | KID | R@1 | dither | ident | pool8 |
+|---|---|---|---|---|---|---|---|
+| PLAN+DDO, 3 / 6 | 0.775 | 0.703 | 0.012 | 0.891 | 0.312 | 0.789 | 0.769 |
+| PLAN+DDO, 3 / 4 | 0.717 | 0.702 | 0.012 | 0.896 | 0.327 | | |
+| 3 / 6 vs deploy | +0.232 [+0.159, +0.308] | -0.166 [-0.220, -0.110] | -0.021 | | | | |
+| 3 / 6 vs PLAN 1 h | +0.110 [+0.042, +0.181] | +0.051 [+0.003, +0.100] | +0.002 | | | | |
+| 3 / 4 vs PLAN 1 h, 3 / 4 | +0.098 [+0.033, +0.167] | +0.031 [-0.013, +0.073] | +0.001 | | | | |
+
+**DDO made the format worse, and should have been expected to.** Pixel rose +0.10-0.11 against PLAN 1 h, dither
+share doubled (0.15 -> 0.31) and pool8 went back to 0.769. The PLAN LoRA was warmed from deploy, which is DDO round 1,
+so this was round 2 on that lineage, and round 2 is closed: the fake term saturates at any tau once the fakes are
+separable from the reals (past-ddo.md). The miss was reading "DDO gave deploy its format" without that history.
+Since the format erodes as the weights leave deploy (PLAN 1 h 0.612, 3 h 0.681, +DDO 0.775) while the content gain
+arrives in the first hour, the next test needs no training: deploy and PLAN 1 h mixed exactly in weight space
+(`probes/lora_mix.py`, ranks stacked so the update is a*deploy + (1-a)*PLAN), a = 0.3 / 0.5 / 0.7 at 3 / 6
+(`scratchpad/loramix.sh`).
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
