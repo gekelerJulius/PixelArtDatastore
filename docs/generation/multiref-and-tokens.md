@@ -238,6 +238,25 @@ against its fill or a highlight, and a 4x4 mean averages them out. So the pointe
 understanding of the palette's roles, not from the draft. That is a learned head, and only a trained renderer can
 measure it. This mean is the crudest reader, so it is a ceiling on the difficulty, not an estimate of it.
 
+### Gate T7: a token renderer (`probes/token_render.py`, queued behind the rank gate, `scratchpad/t7.sh`)
+
+The owner's format as a model. Each 2x2 block is one of the 15 fixed patterns plus one pointer per slot. A slot's
+colour logits are its query dotted with the palette tokens (Oklab plus use share), so the model never sees an
+index, and a colour's role must come from the colour itself. A diffusers UNet over the block grid (64.5M,
+cross-attending to the palette) decodes by MaskGIT in 12 steps, conditioned on the 1/4-scale layout. It trains
+1 h on 128 px crops of the LoRA's cached scenes with at most 256 colours (18% have more), with the bench and its
+dupe_edges left out, using rotations and a flip. The output is exact palette, exact grid and real 2x2 patterns, by
+construction.
+
+Two arms, each scored on the bench:
+
+* **reals:** each bench real redrawn from its own layout and palette. This asks whether the renderer can draw like
+  an artist. The pass line is T's 0.8 SigLIP, and anywhere near the floor (0.475) means rendering is solved given
+  a layout.
+* **deploy:** each deploy draft (`s128_ddo_cfg4.5`, 0.558 / 0.869) reduced to its layout and palette and redrawn.
+  This is the real test, Iris composing and the tokens rendering. It passes if it reads under 0.869 SigLIP at held
+  R@1, which would make this the output stage that M3 says Iris lacks.
+
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
