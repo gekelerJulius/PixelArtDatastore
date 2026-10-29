@@ -88,3 +88,17 @@ was 11.8 GB of the card's 11.6 usable, with 0.6 GB held by the desktop. A run th
 skewed to the biggest scenes, would not answer the capacity question even if it finished. The fair rerun is both
 ranks at MAX_SIDE 384, 1 h each, about 2 h of card. It is queued behind T7 and does not need the owner; the rented
 half still does.
+
+**The 384 rerun (`scratchpad/rankgate384.sh`, 2026-10-29) answered half.** Rank 64 trained its hour (8,344 steps), and its
+held-out flow loss did not move from the warm start (t 0.1: 0.1278 -> 0.1313, t 0.5: 0.0410 -> 0.0408). On the
+retrieved-prompt bench at CFG 3 / STYLE 6 it is worse than the same prompts drawn by the 512 control:
+
+| arm | pixel | SigLIP | named | recall | precision | R@1 | dither |
+|---|---|---|---|---|---|---|---|
+| R1's REFS=0 control (`s128_refs0_retr_c3s6`) | 0.585 | 0.663 | 0.843 | 0.748 | 0.828 | 0.914 | 0.311 |
+| rank 64, MAX_SIDE 384, 1 h | 0.641 | 0.734 | 0.871 | 0.695 | 0.883 | 0.867 | 0.279 |
+
+Rank 128 OOMed at 384 as well (100 skipped steps by step 1,846), so there is still no capacity comparison. A flat
+loss at rank 64 fits either reading: the adapter is saturated, or more steps on this data teach nothing. The rerun
+uses 8-bit Adam (`OPT8=1`, which takes 1.3 GB of the 3.4 GB rank 128 adds) and is queued behind T8
+(`scratchpad/rank128_8bit.sh`); it reads against the rank 64 line above.

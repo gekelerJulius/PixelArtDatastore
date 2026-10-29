@@ -595,7 +595,13 @@ def train():
         return score, m
 
     model.cuda()
-    opt = torch.optim.AdamW(lora, lr=LR)
+    if os.environ.get("OPT8") == "1":
+        # rank 128 OOMed at MAX_SIDE 512 and again at 384 (100 skipped steps by step 1846): its 212M fp32 adapter
+        # with fp32 Adam and EMA is 3.4 GB more than rank 64's; 8-bit moments take 1.3 GB of that back
+        import bitsandbytes as bnb
+        opt = bnb.optim.AdamW8bit(lora, lr=LR)
+    else:
+        opt = torch.optim.AdamW(lora, lr=LR)
     resumed_ema = ck is not None and "lora_raw" in ck
     ema = [(ck["lora"][n] if resumed_ema else p.detach()).float().clone().to(p.device) for n, p in zip(names, lora)]
     if ck is not None:
