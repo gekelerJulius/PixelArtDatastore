@@ -68,6 +68,7 @@ DATA = "scratchpad/iris_caption/data.pkl" if SPRITES else f"scratchpad/iris_capt
 CROP = 4 if SPRITES else 16
 # Iris tokens per image: 2,304 OOM'd at batch 1 on a fragmented card (§ 14jr fit 2,048 at
 # 512² x 2); 1,792 is 28,672 art pixels at K 4 and drops 5.0% of the 64-192 set
+MAX_SKIP = int(os.environ.get("MAX_SKIP", "20"))
 AREA = int(os.environ.get("TOKENS", "1792")) * 256 // (K * K)
 N_EVAL, CHUNK, DROP, LR = 64, 2048, 0.1, 1e-4
 TRAIN_S, EVAL_S = float(os.environ.get("TRAIN_S", str(6 * 3600))), 1800
@@ -743,7 +744,9 @@ def train():
                 v = loss = fake = adv = None
                 torch.cuda.empty_cache()
                 bad += 1
-                assert bad < 20, f"20 skipped steps by step {state['step']}"
+                # MAX_SKIP: a wider adapter (LORA_RANK 128) OOMs on ~2.5% of steps, the biggest scenes, and a run
+                # that compares ranks would rather lose those than change its data
+                assert bad < MAX_SKIP, f"{MAX_SKIP} skipped steps by step {state['step']}"
                 print(f"step {state['step']} OOM at {a.shape[1]}x{a.shape[0]}, skipped", flush=True)
                 state["step"] += 1
                 state["pos"] += 1

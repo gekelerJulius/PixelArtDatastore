@@ -308,6 +308,7 @@ above t, then deploy on terse prompts at 4.5 / 9 below it:
 |---|---|---|---|---|---|---|---|---|---|---|
 | t = 0.5 | 0.621 | 0.667 | 0.872 | 0.276 | 0.794 | 0.700 | +0.137 [+0.068, +0.205] | -0.202 [-0.251, -0.151] | +0.015 [-0.019, +0.052] | +0.015 [-0.003, +0.036] |
 | t = 0.3 | 0.654 | 0.663 | 0.888 | 0.171 | 0.790 | 0.698 | +0.129 [+0.065, +0.196] | -0.206 [-0.257, -0.155] | +0.007 [-0.024, +0.039] | +0.011 [-0.005, +0.027] |
+| t = 0.9 | 0.656 | 0.787 | 0.914 | 0.220 | | | | | | |
 
 Against PLAN 1 h alone, both switch points are equivalent on pixel within +-0.052, which is two-fifths of the
 +0.13 gap to deploy, and on SigLIP within +0.036. So the clean half of the run, even with half the noise range
@@ -315,9 +316,11 @@ on deploy's weights, prompt and guidance, does not move what the pixel critic re
 (0.28 at t = 0.5 against PLAN's 0.15), so the late steps act, just not on the critic's verdict. This refutes
 the premise above that the format is made in the clean steps. Whatever separates a PLAN draw from a real for
 the pixel critic is already fixed above t = 0.5, where the composition is. Switches at t = 0.9, 0.8 and 0.7
-locate it (`tsplit.sh ... plan1h 0.9 0.8 0.7`, running; t = 1 is terse deploy at 0.558). If pixel and SigLIP
-trade smoothly along t, format and content are made at the same noise levels, no sampler split separates them,
-and the next step is the training one: PLAN with deploy's terse outputs as a distillation anchor.
+locate it (t = 1 is terse deploy at 0.558). **t = 0.9 was the only one drawn and it settles the question
+the wrong way:** with only the first tenth of the noise range on PLAN, pixel is 0.656, worse than both ends
+(PLAN 0.612, deploy 0.558), and SigLIP is 0.787, so the split loses PLAN's SigLIP without returning deploy's
+pixel. There is no switch point that keeps both, and the 0.8 / 0.7 arms were dropped when the owner asked for
+bigger bets ([moonshots.md](moonshots.md)). Sampler splits are closed.
 
 ## Is the design sound?
 
