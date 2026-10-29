@@ -211,6 +211,21 @@ down 12 points of SigLIP from T2. The median rebuilt real now differs from its s
 (p10 9%, p90 71%), and by eye the dither on a pigeon's feathers survives where T2 blotched it. Still above
 0.8, so coverage is the lever: the next arm is a 4x bank (6,000 scenes, ~23M patches, `BANK_N=6000`).
 
+**Bank size result: coverage buys SigLIP slowly and costs pixel.** `BANK_N=6000` (23.2M patches, otherwise T3):
+reals rebuilt read pixel **0.703** / SigLIP **0.819** (KID 0.034, R@1 0.875, dither 0.784). Four times the bank
+bought 3.5 points of SigLIP, and the pixel critic went the wrong way by 3.6, so closing to 0.8 by bank size alone
+would take tens of thousands of scenes per halving and is not the road. It confirms T0's reading: the 8x8 tail
+is mostly unique, so a bigger 8x8 bank finds near-misses, not matches. Smaller tokens where 8x8 fails is gate T4.
+
+**Gate T4: hierarchical tokens (owner, 2026-10-29) - `FINE=f`, `scratchpad/t4.sh`.** The 8x8 quilt as T3, then
+the worst-matching share f of 4x4 cells re-quilted from a 4x4 bank of the same scenes (stride 3, 1-px overlap),
+with the kept 8x8 pixels as the overlap the new pieces must agree with. f is the split cost: at f=1 a rebuilt
+real is close to a copy and stops saying the output is made of real strokes, so each arm is also run on
+*deploy's* draws, which is the test that matters for T as an output stage (deploy reads 0.869 / 0.558 as drawn,
+and T1's snapped rebuild of it 0.993). Arms: f=0.3 reals and deploy, f=0 deploy (T3's baseline), f=1 reals.
+The step after it is ramp-relative tokens: a patch as offsets along a palette ramp rather than mean-free Oklab,
+so a token transfers between palettes with the hue shift an artist would use.
+
 The yardstick for each is T1's own: reals rebuilt under their own palette, SigLIP and pixel critics, against
 T1's 0.979 / 0.772 and the floor 0.475 / 0.43. A step from 0.979 to below 0.8 means seams were most of the tell
 and T goes back into the queue as an output stage for R1. A step of a few points means the tell is the missing
@@ -220,7 +235,8 @@ and T goes back into the queue as an output stage for R1. A step of a few points
 
 1. **R1, many references in context**, after the rank gate frees the card. It goes first because R0 shows the set
    carries more of the target than any single pick, and the build reuses everything.
-2. **T2, seams (CPU, running beside R1)**: T1 left reals rebuilt at 0.979 with the crudest join; quilting first,
-   then structure matching, then a learned healer (§ Seams).
+2. **T, seams and token size (CPU, running beside R1)**: quilting (T2) fixed the seams, structure matching (T3)
+   took reals rebuilt to 0.854 and a 4x bank to 0.819; T4 (8x8 with 4x4 fallback) and ramp-relative tokens
+   are next, then a learned healer (§ Seams).
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
 4. **T as a generator** stays parked behind T0. The structure-plus-binding format waits for the next native model.

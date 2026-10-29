@@ -38,6 +38,11 @@ QUILT = os.environ.get("QUILT") == "1"
 # is colour-blind (multiref-and-tokens.md, gate T3)
 STRUCT = os.environ.get("STRUCT") == "1"
 Q_STRIDE, Q_K = int(os.environ.get("Q_STRIDE", "6")), int(os.environ.get("Q_K", "32"))
+# FINE=f (with QUILT): the share of 4x4 cells, worst 8x8 match first, re-quilted from a bank of 4x4 patches against
+# the kept 8x8 pixels as overlap. T0: even 65k 8x8 entries miss 80% of busy blocks while 2x2-4x4 patterns recur,
+# so outlines and eyes need the smaller tokens; f is the split cost, since at f=1 a rebuild of a real is a
+# near-copy and no longer says the output is made of real artists' strokes (multiref-and-tokens.md, gate T4)
+FINE = float(os.environ.get("FINE", "0"))
 
 
 def lab(a):
@@ -47,25 +52,30 @@ def lab(a):
     return oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
 
 
-def starts(n, S=S):
+def starts(n, S=S, P=P):
     s = list(range(0, n - P + 1, S))
     return s if s[-1] == n - P else s + [n - P]
 
 
-def windows(a):
-    ys, xs = starts(a.shape[0]), starts(a.shape[1])
+def windows(a, P=P):
+    S = P // 2
+    ys, xs = starts(a.shape[0], S, P), starts(a.shape[1], S, P)
     return np.stack([a[y:y + P, x:x + P].reshape(-1) for y in ys for x in xs]), [(y, x) for y in ys for x in xs]
 
 
 def bank(exclude):
-    import faiss
-
+    """[(index, patches)] for 8x8 and, with FINE, 4x4 windows of the same BANK_N scenes."""
     from probes import student as s
     with open(s.SCENES, "rb") as fh:
         rs = [r for r in pickle.load(fh) if r[0] not in exclude]
     pick = np.random.default_rng(0).choice(len(rs), BANK_N, replace=False)
-    rgb = np.concatenate([windows(rs[i][1][..., :3])[0] for i in pick]).astype(np.uint8)  # (n, 192)
+    ims = [rs[i][1][..., :3] for i in pick]
     del rs
+    return [_index(np.concatenate([windows(a, p)[0] for a in ims]).astype(np.uint8), p) for p in (P, 4)[:1 + (FINE > 0)]]
+
+
+def _index(rgb, p):
+    import faiss
 
     def feat(r):
         X = lab(r.reshape(-1, 3)).reshape(len(r), -1)
@@ -76,7 +86,7 @@ def bank(exclude):
     for c in range(0, len(rgb), 1_000_000):
         idx.add(feat(rgb[c:c + 1_000_000]))
     faiss.extract_index_ivf(idx).nprobe = 16
-    print(f"bank: {len(rgb):,} patches from {BANK_N} scenes", flush=True)
+    print(f"bank: {len(rgb):,} {p}x{p} patches from {BANK_N} scenes", flush=True)
     return idx, rgb
 
 
@@ -100,18 +110,20 @@ def seam(e):
     return np.array(path[::-1])
 
 
-def quilt(a, idx, rgb):
-    ys, xs = starts(a.shape[0], Q_STRIDE), starts(a.shape[1], Q_STRIDE)
-    at = [(y, x) for y in ys for x in xs]
+def quilt(a, idx, rgb, P=P, stride=Q_STRIDE, init=None):
+    """init=(out, ol, done): pixels already placed; only blocks touching the rest are quilted, against them."""
+    ys, xs = starts(a.shape[0], stride, P), starts(a.shape[1], stride, P)
+    out, ol, done = (np.zeros_like(a), np.zeros(a.shape, np.float32), np.zeros(a.shape[:2], bool)) if init is None \
+        else (init[0].copy(), init[1].copy(), init[2].copy())
+    at = [(y, x) for y in ys for x in xs if not done[y:y + P, x:x + P].all()]
+    if not at:
+        return out, ol
     T = lab(np.stack([a[y:y + P, x:x + P] for y, x in at]).reshape(-1, 3)).reshape(len(at), P, P, 3)
     _, nn = idx.search(centred(T.reshape(len(at), -1)) if STRUCT else T.reshape(len(at), -1), Q_K)
     C = rgb[np.maximum(nn, 0)].reshape(len(at), Q_K, P, P, 3)
     CL = lab(C.reshape(-1, 3)).reshape(C.shape)
     if STRUCT:
         CL = CL - CL.mean((2, 3), keepdims=True) + T.mean((1, 2), keepdims=True)[:, None]
-    out = np.zeros_like(a)
-    ol = np.zeros(a.shape, np.float32)
-    done = np.zeros(a.shape[:2], bool)
     for i, (y, x) in enumerate(at):
         sl = (slice(y, y + P), slice(x, x + P))
         m = done[sl]
@@ -135,15 +147,24 @@ def quilt(a, idx, rgb):
     return out, ol
 
 
-def rebuild(a, idx, rgb):
+def rebuild(a, banks):
     pal = np.unique(a.reshape(-1, 3), axis=0)
     if QUILT:
-        a, ol = quilt(a, idx, rgb)
+        o, ol = quilt(a, *banks[0])
+        if FINE:
+            h, w = a.shape[0] // 4 * 4, a.shape[1] // 4 * 4
+            cell = ((ol - lab(a.reshape(-1, 3)).reshape(a.shape)) ** 2).sum(-1)[:h, :w]
+            cell = cell.reshape(h // 4, 4, w // 4, 4).mean((1, 3))
+            keep = np.ones(a.shape[:2], bool)
+            keep[:h, :w] = ~(cell >= np.quantile(cell, 1 - FINE)).repeat(4, 0).repeat(4, 1)
+            o, ol = quilt(a, *banks[1], P=4, stride=3, init=(o, ol, keep))
+        a = o
         if SNAP:
             la, lp = ol.reshape(-1, 3), lab(pal)
             a = pal[np.concatenate([((c[:, None] - lp[None]) ** 2).sum(-1).argmin(1)
                                     for c in np.array_split(la, max(1, len(la) // 4096))])].reshape(a.shape)
         return a
+    idx, rgb = banks[0]
     for _ in range(ROUNDS):
         w, at = windows(a)
         _, nn = idx.search(lab(w.reshape(-1, 3)).reshape(len(w), -1), 1)
@@ -175,8 +196,8 @@ def main():
     arm = arm or next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
     bench = os.environ.get("BENCH", "scratchpad/scene128")
     # the bench's reals are never in the bank, or the ceiling arm (reals rebuilt) would copy itself
-    idx, rgb = bank(set(json.loads(open(f"{bench}/real_ids.json").read())))
-    fake = [rebuild(im[..., :3], idx, rgb) for im in z[arm]]
+    banks = bank(set(json.loads(open(f"{bench}/real_ids.json").read())))
+    fake = [rebuild(im[..., :3], banks) for im in z[arm]]
     os.makedirs(out, exist_ok=True)
     keep = {k: z[k] for k in ("jobs",) if k in z.files}
     np.savez(f"{out}/samples.npz", patch=np.array(fake, dtype=object), **keep)
