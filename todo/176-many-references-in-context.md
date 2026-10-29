@@ -1,6 +1,9 @@
 ## 176. Many references in context: draw a new scene from up to 8 retrieved reals
 
-* **Status quo** - PLAN 1 h (one retrieved pick, handed over as its florence2 text) is pixel 0.612 /
+* **Status quo** - **R1 failed (2026-10-29)**: the R1 LoRA reads SigLIP 0.730 with 8 references
+  and 0.663 without them (PLAN 0.651), multiref-and-tokens.md § R1 result. The likely cause is kNN-image
+  references in training against text-retrieved ones at sampling, so the next arm trains on `retrieve()` sets.
+  Before R1: PLAN 1 h (one retrieved pick, handed over as its florence2 text) is pixel 0.612 /
   SigLIP 0.651 on `scene128`, the best SigLIP on file. Gate R0 (`probes/multiref.py`) says the set
   of up to 8 text-retrieved neighbours carries more of the target than any one pick (8-mean image
   cos 0.875 against PLAN's pick 0.802, and above the oracle best single member in 95% of prompts).

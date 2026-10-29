@@ -103,6 +103,30 @@ on each step the target is one real image, and its references are other real ima
 expected value on the list, because it reuses the deployed LoRA, the bench, the retrieval code and the stored
 vectors, and it also delivers the reference-image feature the owner wants.
 
+### Gate R1 result: references in context make it worse (`scratchpad/r1.sh`, 1 h from the deploy LoRA)
+
+The same LoRA, trained 1 h with REFS=8, drawn on the retrieval prompts at 3 / 6, with and without its references
+(text retrieval kept 7.77 of 8 per prompt):
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither | novelty >= 0.9 |
+|---|---|---|---|---|---|---|---|
+| PLAN 1 h (`s128_plan_retr_c3s6`) | | 0.651 | | | | | |
+| R1 LoRA, 0 references | 0.585 | 0.663 | 0.010 | 0.843 | 0.828 | 0.311 | 0.414 |
+| R1 LoRA, 8 references | 0.620 | **0.730** | 0.014 | 0.891 | 0.781 | 0.284 | 0.367 |
+| floor (reals) | 0.43 | 0.475 | | | | | 0.383 |
+
+Paired against PLAN, 8 references are +0.078 [+0.031, +0.125] SigLIP worse. Without them the same LoRA ties PLAN,
+at +0.012 [-0.028, +0.052]. The references cost 0.067 SigLIP and 0.035 pixel, and R@1 falls 0.047, so they also
+pull the drawing off its prompt. Novelty passes, so the model is not copying.
+
+**Why, most likely: train and test sets differ.** In training a target's references are its nearest *images*
+(cos up to the 0.9 ban), which are much closer to it than the text retrieval used at sampling. So the model learned
+to lean on the set, and at sampling it leans on references that agree less with the prompt. The hour of training
+did not hurt on its own, since 0 references tie PLAN. The repair is cheap: train on `retrieve()`'s text-retrieved
+sets instead of `knn()`'s. It is queued behind the rank gate. If it only reaches a tie, R stays as a feature
+(user references) and is dropped as a route to the floor, which is M3's verdict again: conditioning does not fix
+the renderer.
+
 ## T. A vocabulary of artists' patches
 
 ### The palette problem has a lossless answer
@@ -205,6 +229,14 @@ FAR pointers are 0.040 per px at 7.36 bits each, 0.293 bits/px, and no merge rem
   decoding with the image's palette rebuilds every pixel. The open decision is now the pointer, 0.04/px. That is
   where the content lives and where a model has to understand a palette.
 * The merges are along rows only, so a 2-D merge (vertical pairs too) can only lower these numbers.
+
+**And the pointer, given a layout (same run).** A token renderer driven by an Iris draft has to name the 0.04/px
+FAR colours. Ranked by distance to a 1/4-scale layout (each 4x4 cell's Oklab mean), the right colour is the nearest
+0.059 of the time, in the top 5 0.192, and in the top 10 0.344, at an entropy of 5.23 bits against 7.36 without the
+layout. The layout pays for two bits and leaves five. FAR pixels are the one-pixel decisions, such as an outline
+against its fill or a highlight, and a 4x4 mean averages them out. So the pointer has to come from the model's
+understanding of the palette's roles, not from the draft. That is a learned head, and only a trained renderer can
+measure it. This mean is the crudest reader, so it is a ceiling on the difficulty, not an estimate of it.
 
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 

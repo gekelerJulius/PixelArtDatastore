@@ -69,8 +69,17 @@ def code(a):
     # apart, so a token means the same in every palette
     role = np.select([Rb == -1000, (Rb < 0) | (Rb >= 6)], [7, 6], Rb) * new
     key = pat * 4096 + (role * np.array([512, 64, 8, 1])).sum(1)
+    # how a renderer could point: rank of a FAR colour among the palette by distance to a 1/4-scale layout (the
+    # Oklab mean of its 4x4 cell), the stand-in for an Iris draft
+    far = ((role == 6) & new).reshape(h // 2, w // 2, 2, 2).transpose(0, 2, 1, 3).reshape(h, w)
+    h4, w4 = h // 4 * 4, w // 4 * 4
+    far[h4:], far[:, w4:] = False, False
+    cell = lab[g[:h4, :w4]].reshape(h4 // 4, 4, w4 // 4, 4, 3).mean((1, 3)).repeat(4, 0).repeat(4, 1)
+    ys, xs = np.nonzero(far)
+    dl = ((cell[ys, xs, None] - lab[None]) ** 2).sum(-1)
+    lay = (dl < dl[np.arange(len(ys)), g[ys, xs]][:, None]).sum(1)
     return (Counter(byL[g].ravel().tolist()), Counter(rel.ravel().tolist()), Counter(pat.tolist()),
-            Counter(Rb[new].tolist()), key.reshape(h // 2, w // 2))
+            Counter(Rb[new].tolist()), key.reshape(h // 2, w // 2), Counter(np.minimum(lay, 99).tolist()))
 
 
 def main():
