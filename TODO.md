@@ -133,6 +133,7 @@ booked pass):
 
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
+* [177. A vocabulary of artists' patches: solve the seams](todo/177-patch-vocabulary-seams.md) — owner (2026-10-29): T1 left rebuilt reals at SigLIP 0.979 with the crudest join (medoid vote); T2 tries image quilting (overlap-aware pick + min-error cut) on CPU beside R1
 * [176. Many references in context: draw a new scene from up to 8 retrieved reals](todo/176-many-references-in-context.md) — owner's idea (2026-10-29); R0 passed on CPU: the 8-set carries +0.073 cos more of the target than PLAN's one pick and averaging it is typical, not off-manifold; pixel references, because M3 says Iris's rendering is the tell
 * [175. Moonshots: change what the generator learns from, not how it samples](todo/175-moonshots-change-the-regime.md) — owner (2026-10-29): stop tuning; M1 killed, retrieval alone beats every generator so novelty joins the bar; M3 retrieve-then-edit and M2's rank gate running, M2 cloud needs the owner's OK
 * [174. The small student: shape C, distilled from Iris, then the corpus](todo/174-shape-c-student-distilled-from-iris.md) — owner's choice (2026-10-23): checks -> upgrades -> Iris KD -> corpus; five ~1 h arms queued, scored on `scene128` against Iris tmu1 (0.69 / 0.92)

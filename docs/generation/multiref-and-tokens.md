@@ -159,22 +159,54 @@ M1's rebuild with every pixel snapped to the source image's own colours after ea
 | deploy rebuilt, snapped | 0.721 | 0.993 | 0.090 | 0.869 | 0.898 | 0.287 |
 | floor (the reals as they are) | 0.43 | 0.475 | | | | |
 
-**T1 kills the patch renderer.** Giving every rebuilt real its own exact palette moved SigLIP by 0.012, from
+**T1 kills the patch renderer as M1 joined it.** Giving every rebuilt real its own exact palette moved SigLIP by 0.012, from
 0.991 to 0.979, and pixel by 0.031. Both critics still separate it almost perfectly, half a scale above the
 floor. The palette was a small part of M1's tell. Seams between patches drawn by different artists and broken
 one-pixel strokes are the rest, and no vocabulary of real patches avoids them, because T0 shows that 80% of busy
 blocks have no match to copy. T and M1 close together, as the gate said they would. Real patches are not a
 usable output stage for R1 either: a renderer that turns a perfect real image into 0.98 cannot finish a draw.
 
-**Odds:** under 10% as a generator paradigm on this card. The structure-plus-binding representation is still the
+**Odds (before T2):** under 10% as a generator paradigm on this card. The structure-plus-binding representation is still the
 right output format for any native model, because it gives exact palette, grid and lossless decoding. A hashed
 n-gram memory (Engram-style) over 2x2-4x4 structure patterns is a cheap add-on to the student's input, not a
 paradigm.
+
+### Seams are the open problem, and T1 tested only the crudest join (owner, 2026-10-29: do not rule T out yet)
+
+T1's join had no term for agreeing with a neighbour: every pixel took the medoid of the four windows covering it,
+so a stroke could switch artist mid-pixel-run. Texture synthesis has spent twenty years on exactly this seam, and
+four answers are cheap to try in order, each on the same ceiling test (reals rebuilt must read near the floor, or
+no generator built on the renderer can):
+
+1. **Image quilting, gate T2 (`probes/patch_real.py QUILT=1 SNAP=1`, `scratchpad/quilt.sh`, CPU).** Efros &
+   Freeman 2001. Blocks of 8 at stride 6, each picked from its 32 nearest real patches for matching the target
+   *plus* matching what is already placed in the 2-px overlap. The join is the minimum-error path through the
+   overlap, so every pixel comes whole from one patch and strokes cross a seam where two artists agree. The only
+   change from T1 is the join. `tests/test_probe_patch_real.py` checks an image whose windows are all in the bank
+   rebuilds exactly.
+2. **Match structure, bind colour.** T1's bank matches in Oklab, so a patch must be drawn in the target's colours
+   to be near it, and T0 says 80% of busy blocks have no such match. Matching T0's palette-free structure and
+   recolouring each pick through the target's own binding makes the bank colour-blind, which makes it far larger
+   for the same 1,500 scenes, and the overlap term then compares palette indices exactly.
+3. **A learned seam healer.** Training pairs are free: every real rebuilt from other scenes' patches, against the
+   real. A small conv net predicts each pixel near a seam as an index into the image's own palette (exact palette
+   by construction) and leaves the rest alone. This is VQ's lesson (the decoder, not the codebook, makes seams
+   disappear) with the decoder confined to the seam band, so it cannot become a texture generator of its own.
+   M3 is the warning: Iris as the healer brought Iris's rendering back, so the healer is trained on reals only.
+4. **Exact-overlap constraints (WFC's overlapping model).** Only patches whose overlap agrees pixel-for-pixel with
+   the placed neighbours. Seamless by construction, but it needs backtracking and a bank dense enough to always
+   have an agreeing patch, which (2) is the way to.
+
+The yardstick for each is T1's own: reals rebuilt under their own palette, SigLIP and pixel critics, against
+T1's 0.979 / 0.772 and the floor 0.475 / 0.43. A step from 0.979 to below 0.8 means seams were most of the tell
+and T goes back into the queue as an output stage for R1. A step of a few points means the tell is the missing
+80% of busy blocks, and (2) is the next gate, not (3).
 
 ## The queue
 
 1. **R1, many references in context**, after the rank gate frees the card. It goes first because R0 shows the set
    carries more of the target than any single pick, and the build reuses everything.
-2. **T1 is done and dead**: a real image rebuilt from real patches under its own palette still reads 0.979.
+2. **T2, seams (CPU, running beside R1)**: T1 left reals rebuilt at 0.979 with the crudest join; quilting first,
+   then structure matching, then a learned healer (§ Seams).
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
 4. **T as a generator** stays parked behind T0. The structure-plus-binding format waits for the next native model.

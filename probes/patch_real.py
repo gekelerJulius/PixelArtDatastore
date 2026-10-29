@@ -26,6 +26,13 @@ ROUNDS = int(os.environ.get("ROUNDS", "3"))
 # gate's rebuilt reals read SigLIP 0.991 with 669-1,992 colours where the source had 7-10, so this asks whether a
 # shared palette is the whole tell (multiref-and-tokens.md, gate T1)
 SNAP = os.environ.get("SNAP") == "1"
+# QUILT=1: image quilting (Efros & Freeman 2001) in place of the medoid vote. T1 left SigLIP at 0.979 with the
+# palette fixed and named seams as the rest of the tell, but its join was the crudest one: no term for agreeing
+# with a neighbour, and every overlap pixel a vote. Here each block is picked from its K nearest real patches for
+# matching the target plus matching what is already placed, and joins along the minimum-error path through the
+# overlap, so every pixel comes whole from one artist's patch (multiref-and-tokens.md, gate T2)
+QUILT = os.environ.get("QUILT") == "1"
+Q_STRIDE, Q_K = int(os.environ.get("Q_STRIDE", "6")), int(os.environ.get("Q_K", "32"))
 
 
 def lab(a):
@@ -35,7 +42,7 @@ def lab(a):
     return oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
 
 
-def starts(n):
+def starts(n, S=S):
     s = list(range(0, n - P + 1, S))
     return s if s[-1] == n - P else s + [n - P]
 
@@ -62,8 +69,62 @@ def bank(exclude):
     return idx, rgb
 
 
+def seam(e):
+    """(n, m) error -> the column per row of the cheapest top-to-bottom path, steps of at most one column."""
+    c = e.astype(np.float64).copy()
+    for r in range(1, len(c)):
+        pad = np.pad(c[r - 1], 1, constant_values=np.inf)
+        c[r] += np.minimum(np.minimum(pad[:-2], pad[1:-1]), pad[2:])
+    path = [int(c[-1].argmin())]
+    for r in range(len(c) - 2, -1, -1):
+        j = path[-1]
+        lo = max(j - 1, 0)
+        path.append(lo + int(c[r, lo:j + 2].argmin()))
+    return np.array(path[::-1])
+
+
+def quilt(a, idx, rgb):
+    ys, xs = starts(a.shape[0], Q_STRIDE), starts(a.shape[1], Q_STRIDE)
+    at = [(y, x) for y in ys for x in xs]
+    T = lab(np.stack([a[y:y + P, x:x + P] for y, x in at]).reshape(-1, 3)).reshape(len(at), P, P, 3)
+    _, nn = idx.search(T.reshape(len(at), -1), Q_K)
+    C = rgb[np.maximum(nn, 0)].reshape(len(at), Q_K, P, P, 3)
+    CL = lab(C.reshape(-1, 3)).reshape(C.shape)
+    out = np.zeros_like(a)
+    ol = np.zeros(a.shape, np.float32)
+    done = np.zeros(a.shape[:2], bool)
+    for i, (y, x) in enumerate(at):
+        sl = (slice(y, y + P), slice(x, x + P))
+        m = done[sl]
+        cost = ((CL[i] - T[i]) ** 2).sum(-1).mean((1, 2))
+        if m.any():
+            cost = cost + (((CL[i] - ol[sl]) ** 2).sum(-1) * m).sum((1, 2)) / m.sum()
+        k = int(cost.argmin())
+        e = ((CL[i, k] - ol[sl]) ** 2).sum(-1)
+        new = ~m
+        w = int(m[-1].cumprod().sum())  # left overlap: the bottom row is covered by the left neighbour alone
+        if 0 < w < P:
+            new |= np.arange(P)[None] >= seam(e[:, :w])[:, None]
+        h = int(m[:, -1].cumprod().sum())  # top overlap, read down the right column
+        if 0 < h < P:
+            new &= ~m | (np.arange(P)[:, None] >= seam(e[:h].T)[None])
+        if w == P or h == P:  # a clamped last block wholly inside placed ones: take its uncovered pixels only
+            new = ~m
+        out[sl][new] = C[i, k][new]
+        ol[sl][new] = CL[i, k][new]
+        done[sl] = True
+    return out
+
+
 def rebuild(a, idx, rgb):
     pal = np.unique(a.reshape(-1, 3), axis=0)
+    if QUILT:
+        a = quilt(a, idx, rgb)
+        if SNAP:
+            la, lp = lab(a.reshape(-1, 3)), lab(pal)
+            a = pal[np.concatenate([((c[:, None] - lp[None]) ** 2).sum(-1).argmin(1)
+                                    for c in np.array_split(la, max(1, len(la) // 4096))])].reshape(a.shape)
+        return a
     for _ in range(ROUNDS):
         w, at = windows(a)
         _, nn = idx.search(lab(w.reshape(-1, 3)).reshape(len(w), -1), 1)
