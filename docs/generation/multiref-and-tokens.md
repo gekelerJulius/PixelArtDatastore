@@ -197,6 +197,14 @@ no generator built on the renderer can):
    the placed neighbours. Seamless by construction, but it needs backtracking and a bank dense enough to always
    have an agreeing patch, which (2) is the way to.
 
+**T2 result: quilting fixes the seams and not the tell.** Reals rebuilt read pixel **0.754** / SigLIP **0.976**
+(KID 0.114, R@1 0.789, dither 0.528) against T1's 0.772 / 0.979, from a 5.85M-patch bank. By eye the joins are
+gone and strokes cross block borders cleanly. What is left is content the bank cannot supply: dithered feathers
+and patterned surfaces turn to blotches, and outlines gain stray pixels. The median rebuilt real differs from
+its source in 35% of pixels (p10 14%, p90 84%). That is the second reading below, so structure matching (T3,
+`STRUCT=1`: Oklab patterns with each patch's mean removed, moved to the target's mean and snapped to its palette)
+is the next arm.
+
 The yardstick for each is T1's own: reals rebuilt under their own palette, SigLIP and pixel critics, against
 T1's 0.979 / 0.772 and the floor 0.475 / 0.43. A step from 0.979 to below 0.8 means seams were most of the tell
 and T goes back into the queue as an output stage for R1. A step of a few points means the tell is the missing

@@ -32,6 +32,11 @@ SNAP = os.environ.get("SNAP") == "1"
 # matching the target plus matching what is already placed, and joins along the minimum-error path through the
 # overlap, so every pixel comes whole from one artist's patch (multiref-and-tokens.md, gate T2)
 QUILT = os.environ.get("QUILT") == "1"
+# STRUCT=1 (with QUILT and SNAP): match each patch's Oklab pattern with its own mean removed, and move the pick to
+# the target's mean before the snap. T2's quilting left SigLIP at 0.976: seams were gone and dither and outlines
+# still blotched, because a patch had to be drawn in the target's colours to be near it. Mean-free, the same bank
+# is colour-blind (multiref-and-tokens.md, gate T3)
+STRUCT = os.environ.get("STRUCT") == "1"
 Q_STRIDE, Q_K = int(os.environ.get("Q_STRIDE", "6")), int(os.environ.get("Q_K", "32"))
 
 
@@ -61,12 +66,20 @@ def bank(exclude):
     pick = np.random.default_rng(0).choice(len(rs), BANK_N, replace=False)
     rgb = np.concatenate([windows(rs[i][1][..., :3])[0] for i in pick]).astype(np.uint8)  # (n, 192)
     X = lab(rgb.reshape(-1, 3)).reshape(len(rgb), -1)
+    if STRUCT:
+        X = centred(X)
     idx = faiss.index_factory(X.shape[1], "PCA48,IVF4096,Flat")
     idx.train(X[np.random.default_rng(1).choice(len(X), min(len(X), 300_000), replace=False)])
     idx.add(X)
     faiss.extract_index_ivf(idx).nprobe = 16
     print(f"bank: {len(rgb):,} patches from {BANK_N} scenes", flush=True)
     return idx, rgb
+
+
+def centred(X):
+    """(n, 3P^2) Oklab patches -> each minus its own mean colour."""
+    X = X.reshape(len(X), -1, 3)
+    return (X - X.mean(1, keepdims=True)).reshape(len(X), -1)
 
 
 def seam(e):
@@ -87,9 +100,11 @@ def quilt(a, idx, rgb):
     ys, xs = starts(a.shape[0], Q_STRIDE), starts(a.shape[1], Q_STRIDE)
     at = [(y, x) for y in ys for x in xs]
     T = lab(np.stack([a[y:y + P, x:x + P] for y, x in at]).reshape(-1, 3)).reshape(len(at), P, P, 3)
-    _, nn = idx.search(T.reshape(len(at), -1), Q_K)
+    _, nn = idx.search(centred(T.reshape(len(at), -1)) if STRUCT else T.reshape(len(at), -1), Q_K)
     C = rgb[np.maximum(nn, 0)].reshape(len(at), Q_K, P, P, 3)
     CL = lab(C.reshape(-1, 3)).reshape(C.shape)
+    if STRUCT:
+        CL = CL - CL.mean((2, 3), keepdims=True) + T.mean((1, 2), keepdims=True)[:, None]
     out = np.zeros_like(a)
     ol = np.zeros(a.shape, np.float32)
     done = np.zeros(a.shape[:2], bool)
@@ -113,15 +128,15 @@ def quilt(a, idx, rgb):
         out[sl][new] = C[i, k][new]
         ol[sl][new] = CL[i, k][new]
         done[sl] = True
-    return out
+    return out, ol
 
 
 def rebuild(a, idx, rgb):
     pal = np.unique(a.reshape(-1, 3), axis=0)
     if QUILT:
-        a = quilt(a, idx, rgb)
+        a, ol = quilt(a, idx, rgb)
         if SNAP:
-            la, lp = lab(a.reshape(-1, 3)), lab(pal)
+            la, lp = ol.reshape(-1, 3), lab(pal)
             a = pal[np.concatenate([((c[:, None] - lp[None]) ** 2).sum(-1).argmin(1)
                                     for c in np.array_split(la, max(1, len(la) // 4096))])].reshape(a.shape)
         return a
