@@ -8,7 +8,7 @@
   palette below SigLIP 0.8 (from 0.979) puts T back as R1's output stage. A move of a few points
   means the 80% of busy blocks with no close match is the tell, and the next arm is structure matching.
 * **Code ready** - `probes/patch_real.py QUILT=1 SNAP=1` (T2: seams gone, 0.976), `STRUCT=1` (T3: 0.854),
-  `BANK_N=6000` (0.819 / pixel 0.703: bank size is slow), `FINE=f` (T4: 8x8 with the worst 4x4 cells
-  re-quilted, running via `scratchpad/t4.sh` with deploy rebuilt beside reals). Next: ramp-relative tokens,
-  then a learned seam healer (palette-index output, trained on reals only), WFC exact overlaps (§ Seams).
+  `BANK_N=6000` (0.819 / pixel 0.703: bank size is slow), `FINE=f` (T4: deploy rebuilt at f=0.3 reads
+  0.531 / 0.906, worse SigLIP than the draws' 0.869; reals at f=0.3 are near-copies, 11.6% px changed, so
+  retrieval is closed as an output stage). Next: the learned renderer, `probes/token_render.py` (T7, training).
 * **Time** - T2 is a CPU hour. Each later arm is half a day of code and a CPU hour.

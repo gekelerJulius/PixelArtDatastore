@@ -336,6 +336,26 @@ and T1's snapped rebuild of it 0.993). Arms: f=0.3 reals and deploy, f=0 deploy 
 The step after it is ramp-relative tokens: a patch as offsets along a palette ramp rather than mean-free Oklab,
 so a token transfers between palettes with the hue shift an artist would use.
 
+**T4 result: the 4x4 level helps the quilt and does not rescue T as an output stage** (`scratchpad/patch_fine30`,
+`scratchpad/patch_struct`, same 1,500-scene banks, bench reals excluded by id):
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither |
+|---|---|---|---|---|---|---|
+| deploy, as drawn | 0.558 | 0.869 | | | 0.930 | |
+| deploy rebuilt, 8x8 only (f=0, T3's recipe) | 0.690 | 0.970 | 0.057 | 0.866 | 0.573 | 0.191 |
+| deploy rebuilt, f=0.3 | **0.531** | 0.906 | 0.039 | 0.846 | 0.668 | 0.197 |
+| bench reals rebuilt, f=0.3 | 0.459 | 0.271 | 0.005 | 0.554 | 0.795 | 0.901 |
+
+The 4x4 pass takes 6.4 points of SigLIP and 16 of pixel off the 8x8 quilt of deploy's draws, but the result still
+reads 3.7 points more fake to SigLIP than the draws themselves, at a lower R@1 (0.668 against 0.930): retrieval
+trades prompt adherence for a pixel critic gain of 2.7 points. The reals arm is not a result. SigLIP 0.271 is below
+the 0.475 floor, which no rebuild can earn honestly; the median rebuilt real differs from its source in **11.6%** of
+pixels (p10 2.8%, p90 60%, against T3's 23%), so at f=0.3 the 4x4 bank, matched to the target's own pixels, already
+returns a near-copy, and near-twins split across the critic's folds score below chance. f=1 was stopped unrun for
+the same reason. **Reading:** a retrieval renderer can only be judged on draws it did not see the answer to, and on
+those it loses SigLIP at every level tried (T1 0.993, T3 0.970, T4 0.906). The token line continues as a learned
+renderer (T7), which has to invent blocks rather than look them up.
+
 The yardstick for each is T1's own: reals rebuilt under their own palette, SigLIP and pixel critics, against
 T1's 0.979 / 0.772 and the floor 0.475 / 0.43. A step from 0.979 to below 0.8 means seams were most of the tell
 and T goes back into the queue as an output stage for R1. A step of a few points means the tell is the missing
@@ -346,8 +366,8 @@ and T goes back into the queue as an output stage for R1. A step of a few points
 1. **R1, many references in context**, after the rank gate frees the card. It goes first because R0 shows the set
    carries more of the target than any single pick, and the build reuses everything.
 2. **T, seams and token size (CPU, running beside R1)**: quilting (T2) fixed the seams, structure matching (T3)
-   took reals rebuilt to 0.854 and a 4x bank to 0.819; T4 (8x8 with 4x4 fallback) and ramp-relative tokens
-   are next, then a learned healer (§ Seams).
+   took reals rebuilt to 0.854 and a 4x bank to 0.819; T4 (8x8 with 4x4 fallback) rebuilds deploy at 0.531 / 0.906,
+   worse on SigLIP than the draws (0.869), so retrieval is closed as an output stage and T continues as T7.
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
 4. **T as a generator (owner, 2026-10-29: "an LLM over image patches").** A from-scratch model over patch tokens
    is VQGAN+GPT / MaskGIT, and T0 says what the tokens buy it: sequences about 3.7x shorter, and a palette, grid
