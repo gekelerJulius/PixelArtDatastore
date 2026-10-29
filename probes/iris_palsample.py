@@ -195,6 +195,10 @@ if os.environ.get("PROMPTS_JSON"):  # ad hoc prompts for a look, not a bench
         PROMPTS, SIZES = [c for c, _, _ in PROMPTS], [(h, w) for _, h, w in PROMPTS]
         # one prompt's seeds only: they share its canvas and budget (tol: fits k per image, so it stays at 1)
         BATCH = 1 if NCOL.startswith("tol:") else int(os.environ.get("SEED_BATCH", "4"))
+# REFS=k (TODO 176, R1): each prompt draws with up to k pool images its head scores >= iris_refs.THRESH shown in
+# context. The pool is the LoRA's training set less the bench's reals (BENCH/real_ids.json, in prompt order), their
+# dupe_edges and anything at cos >= 0.9 to them; needs a REFS-trained LoRA and SIZES' one prompt per batch.
+REFS = int(os.environ.get("REFS", "0"))
 ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
 # a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
 BASE = "scratchpad/iris_palsample"
@@ -482,7 +486,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "REF_TOKENS", "REF_THRESH")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON")}
 
@@ -534,15 +538,35 @@ def generate():
         late_sd = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(sl)["lora"].items()}
     del ck
 
+    cur, refs = [], {}  # the references the next forward reads; prompt -> its set
+    if REFS:
+        from probes import iris_caption as ic
+        from probes import iris_refs
+        from probes.iris_common import up as up1
+        from probes.plan_prompts import POOL
+        assert SIZES, "a set is one prompt's, so a batch must be too"
+        arr = {i: a for i, a, _ in ic.data()}
+        sets = iris_refs.retrieve([q.split("\n\n")[0] for q in PROMPTS],
+                             json.load(open(f"{os.environ['BENCH']}/real_ids.json")), json.load(open(POOL)), REFS)
+        for p, ids in enumerate(sets):
+            ids = [i for i in ids if i in arr]
+            refs[p] = [up1(iris_refs.fit(arr[i], len(ids), K), 1)[0] for i in ids]
+        del arr
+
+    def call(x, tm, yy, ym):
+        if REFS:
+            return iris_refs.forward(model, x, tm, yy, ym, cur).float()
+        return model(x, tm, yy, y_mask=ym).x.float()
+
     def fwd(x, tm, yy, ym):
         if not TRIM:
-            return model(x.to(torch.bfloat16), tm, yy, y_mask=ym).x.float()
+            return call(x.to(torch.bfloat16), tm, yy, ym)
         n = ym.sum(1)
         out = torch.empty(x.shape, device=x.device)
         for k in n.unique().tolist():  # one forward per caption length: null, caption, caption less style
             r = n == k
             assert ym[r, :k].all(), "real tokens are a prefix"
-            out[r] = model(x[r].to(torch.bfloat16), tm[r], yy[r, :k], y_mask=ym[r, :k]).x.float()
+            out[r] = call(x[r].to(torch.bfloat16), tm[r], yy[r, :k], ym[r, :k])
         return out
 
     ev = crops()
@@ -611,6 +635,7 @@ def generate():
         for c in pos:
             c.clear()
         b = len(js)
+        cur[:] = refs.get(js[0][0], [])
         nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
         z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
                                      device="cuda") for p, s in js])

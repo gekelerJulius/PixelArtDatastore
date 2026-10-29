@@ -12,7 +12,7 @@
   SigLIP 0.05 under 0.651 at held pixel **and** novelty share ≥ 0.9 within 0.1 of the reals' 0.383
   ([multiref-and-tokens](../docs/generation/multiref-and-tokens.md)). Also gives the owner's
   "give it a few reference images" feature.
-* **Code ready** - partial: retrieval (`plan_prompts.py`, `multiref.py`), stored vectors, the LoRA
-  trainer and bench exist; the reference-token forward, the kNN-set dataset and the drawing path
-  are to write (~a day).
-* **Time** - ~1 day of code, then 1 h train + 1 h draw/bench of card.
+* **Code ready** - yes, minus per-phrase sets: `probes/iris_refs.py` (the frame-indexed forward,
+  pixel-exact fit to `REF_TOKENS`, kNN sets, the bench's retrieval), `REFS=k` in `iris_caption.py`
+  and `iris_palsample.py`. The gate is queued behind the rank gate as `scratchpad/r1.sh`.
+* **Time** - 1 h train + ~1 h draw/bench of card, queued.

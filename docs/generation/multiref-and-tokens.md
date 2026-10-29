@@ -66,7 +66,7 @@ to take, and it is trained only against real targets. A blend is never a trainin
 picking and composing parts, never for averaging them. That turns the owner's worry into the training objective:
 on each step the target is one real image, and its references are other real images that each share part of it.
 
-### How R1 is built (design; card, about a day of code plus a 1-2 h gate)
+### How R1 is built (`probes/iris_refs.py`, `REFS=k` in the trainer and sampler; gate `scratchpad/r1.sh` queued)
 
 * **Data, self-supervised.** For each training image X, its references are its pool neighbours by image cos,
   with copies excluded: dupe_edges and cos >= 0.9, plan_prompts' LEAK line. If the near-copies stayed, the model
@@ -84,8 +84,11 @@ on each step the target is one real image, and its references are other real ima
   same patch embedder, concatenated to the image stream at RoPE frames 1..k, with the timestep shared. Only the
   first `n_patches` tokens reach the final layer and the pixel blocks. The LoRA trains as now.
 * **Token budget.** A 512 px scene at IRIS_K 2 is already 4,096 tokens, and rank 128 OOMs on 2.5% of steps. So
-  references are cut to a fixed budget (for example 1,024 tokens shared across the set, each reference NEAREST
-  down by an integer factor). Cutting is grid-safe because references are only read, never predicted.
+  the set shares `REF_TOKENS` (1,024): each reference at the trainer's K if it fits its share, else at native
+  scale, else a native-scale crop. It is never resampled, because taking every d-th pixel turns a checkerboard
+  dither flat, and dither is what a pixel reference is for. Training sets come to 678 tokens p50 and 906 p90.
+* **First gate leaves out per-phrase sets.** The kNN sets come first. If those do not beat PLAN, phrase-built
+  sets will not either.
 * **Inference.** Text retrieval over the pool, the same search R0 ran, keeping references above 0.143, at most 8.
   A user's own references use the same input. The bench needs one more ban on top of plan_prompts': the bench's
   own reals never enter the reference pool.

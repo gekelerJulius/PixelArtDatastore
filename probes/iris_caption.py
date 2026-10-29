@@ -147,6 +147,10 @@ DDO = os.environ.get("DDO")
 # plan_prompts' format (prompt, plan, style), so the composer learns to read a planner's output and keeps the terse
 # prompt alone as the other share (docs/generation/plan-compose-paint.md). Rows without one stay terse.
 PLAN = float(os.environ.get("PLAN", "0"))
+# REFS=k (TODO 176, R1): each step draws 0..k of the image's nearest training neighbours (copies excluded) and shows
+# them as clean in-context patch tokens (probes/iris_refs.py), so the composer learns to take parts from a set
+# toward one real target. Eval rows carry their top k, so the held-out flow loss reads what the references buy.
+REFS = int(os.environ.get("REFS", "0"))
 DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.get("DDO_TAU", "1e-3"))
 # TODO 170(b), ADT (arXiv 2504.11423). bench256's SigLIP gap is content, not pixels - photographic
 # portraits read worst and no named stat carries it (docs/generation/past-ddo.md) - and the x0 critic
@@ -322,6 +326,18 @@ def train():
         hold = set(json.loads(Path(os.environ["HOLD"]).read_text()))
         tr = [r for r in tr if r[0] not in hold]
         print(f"HOLD: {len(tr)} training images", flush=True)
+    cur = []  # the references the next forward reads
+    if REFS:
+        from probes import iris_refs
+        from probes.iris_common import up as up1
+        assert not (DDO or ADT or BBC or STEP), "references are drawn for the real row; the fake paths would read them"
+        nbr = iris_refs.knn([r[0] for r in tr + ev], [r[0] for r in tr])
+        arr = {r[0]: r[1] for r in tr}
+
+        def show(i, k, rng=None):
+            """Row id i's references: k of its top 16 at random with rng, its top k without."""
+            pick = list(rng.permutation(nbr.get(i, []))[:k]) if rng is not None else nbr.get(i, [])[:k]
+            cur[:] = [up1(iris_refs.fit(arr[j], len(pick), K, rng), 1)[0] for j in pick]
     plans = {}
     if PLAN:
         conn = db.connect()
@@ -519,8 +535,11 @@ def train():
     def forward(x, t, y):
         for c in pos:
             c.clear()
+        ym = torch.ones(1, len(y), dtype=torch.long, device="cuda")
         with torch.autocast("cuda", torch.bfloat16):
-            return model(x, t * 1000, y[None].cuda(), y_mask=torch.ones(1, len(y), dtype=torch.long, device="cuda")).x
+            if REFS:
+                return iris_refs.forward(model, x, t * 1000, y[None].cuda(), ym, cur)
+            return model(x, t * 1000, y[None].cuda(), y_mask=ym).x
 
     def swap():
         for p, e in zip(lora, ema):
@@ -544,7 +563,9 @@ def train():
         gap, gaps = [], {t: [] for t in GAP_T}
         ongrid = {t: [] for t in EVAL_T}
         with torch.no_grad():
-            for j, ((_, a, _), y) in enumerate(zip(ev, ev_y)):
+            for j, ((i, a, _), y) in enumerate(zip(ev, ev_y)):
+                if REFS:
+                    show(i, REFS)
                 x = up(a)
                 eps = torch.randn(x.shape, generator=torch.Generator("cuda").manual_seed(j), device="cuda")
                 for t in sorted(set(EVAL_T) | set(GAP_T)):
@@ -620,6 +641,8 @@ def train():
                 a = a[:, ::-1]
             a = np.ascontiguousarray(a)
             x = up(a)
+            if REFS:  # k = 0 keeps the text-only path, which serves prompts with nothing above the threshold
+                show(tr[i][0], int(rng.integers(REFS + 1)), rng)
             g = torch.Generator("cuda").manual_seed(state["step"])
             mu = T_MU + T_MU_SLOPE * math.log2(math.sqrt(x.shape[2] * x.shape[3]) / 256)
             t = torch.sigmoid(torch.randn(1, generator=g, device="cuda") + mu)
