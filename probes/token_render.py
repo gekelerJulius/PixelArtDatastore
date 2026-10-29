@@ -185,13 +185,18 @@ def losses(net, batch, rng, dev):
 
 def pair_scenes():
     """T8's training pairs: (palette, shares, indices, draft uint8) for each prepped real whose draft exists."""
-    reals = np.load(f"{PAIRS}/reals.npz", allow_pickle=True)["real"]
-    z = np.load(f"{PAIRS}/samples.npz", allow_pickle=True)
-    keep = []
-    for (p, _), d in zip(z["jobs"][:, :2], z["given"]):
-        rgb, share, idx = encode(reals[p])
-        keep.append((rgb, share, idx.astype(np.uint8), d[..., :3]))
-    print(f"t8 pairs: {len(keep)} of {len(reals)}", flush=True)
+    import glob
+    keep, n = [], 0
+    for c in sorted(glob.glob(f"{PAIRS}/c*/")):
+        reals = np.load(f"{c}reals.npz", allow_pickle=True)["real"]
+        n += len(reals)
+        if not os.path.exists(f"{c}samples.npz"):
+            continue
+        z = np.load(f"{c}samples.npz", allow_pickle=True)
+        for (p, _), d in zip(z["jobs"][:, :2], z["given"]):
+            rgb, share, idx = encode(reals[p])
+            keep.append((rgb, share, idx.astype(np.uint8), d[..., :3]))
+    print(f"t8 pairs: {len(keep)} of {n}", flush=True)
     return keep
 
 
@@ -212,12 +217,16 @@ def prep():
             ds.append(r)
             if len(ds) == N_PAIRS:
                 break
-    os.makedirs(PAIRS, exist_ok=True)
-    json.dump([[c, a.shape[0], a.shape[1]] for _, a, c in ds], open(f"{PAIRS}/prompts.json", "w"))
-    real = np.empty(len(ds), object)
-    real[:] = [a[..., :3] for _, a, _ in ds]
-    np.savez(f"{PAIRS}/reals.npz", real=real, jobs=np.array([[p, 0] for p in range(len(ds))]),
-             ids=np.array([i for i, _, _ in ds]))
+    # chunks of 200: iris_palsample holds every prompt's encoding in RAM, and 1,500 long captions (twice, for
+    # STYLE_CFG) went past the 48 GB scope
+    for k in range(0, len(ds), 200):
+        part, d = ds[k:k + 200], f"{PAIRS}/c{k // 200:02d}"
+        os.makedirs(d, exist_ok=True)
+        json.dump([[c, a.shape[0], a.shape[1]] for _, a, c in part], open(f"{d}/prompts.json", "w"))
+        real = np.empty(len(part), object)
+        real[:] = [a[..., :3] for _, a, _ in part]
+        np.savez(f"{d}/reals.npz", real=real, jobs=np.array([[p, 0] for p in range(len(part))]),
+                 ids=np.array([i for i, _, _ in part]))
     print(f"t8 prep: {len(ds)} scenes", flush=True)
 
 
