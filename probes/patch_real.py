@@ -65,12 +65,16 @@ def bank(exclude):
         rs = [r for r in pickle.load(fh) if r[0] not in exclude]
     pick = np.random.default_rng(0).choice(len(rs), BANK_N, replace=False)
     rgb = np.concatenate([windows(rs[i][1][..., :3])[0] for i in pick]).astype(np.uint8)  # (n, 192)
-    X = lab(rgb.reshape(-1, 3)).reshape(len(rgb), -1)
-    if STRUCT:
-        X = centred(X)
-    idx = faiss.index_factory(X.shape[1], "PCA48,IVF4096,Flat")
-    idx.train(X[np.random.default_rng(1).choice(len(X), min(len(X), 300_000), replace=False)])
-    idx.add(X)
+    del rs
+
+    def feat(r):
+        X = lab(r.reshape(-1, 3)).reshape(len(r), -1)
+        return centred(X) if STRUCT else X
+    # in chunks: T3 showed bank coverage is the lever, and 6,000 scenes' float patches are 18 GB at once
+    idx = faiss.index_factory(rgb.shape[1], "PCA48,IVF4096,Flat")
+    idx.train(feat(rgb[np.random.default_rng(1).choice(len(rgb), min(len(rgb), 300_000), replace=False)]))
+    for c in range(0, len(rgb), 1_000_000):
+        idx.add(feat(rgb[c:c + 1_000_000]))
     faiss.extract_index_ivf(idx).nprobe = 16
     print(f"bank: {len(rgb):,} patches from {BANK_N} scenes", flush=True)
     return idx, rgb

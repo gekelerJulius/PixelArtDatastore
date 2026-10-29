@@ -205,6 +205,12 @@ its source in 35% of pixels (p10 14%, p90 84%). That is the second reading below
 `STRUCT=1`: Oklab patterns with each patch's mean removed, moved to the target's mean and snapped to its palette)
 is the next arm.
 
+**T3 result: structure matching is the first arm that moves.** Same bank, same quilting, patches matched on
+mean-free Oklab: reals rebuilt read pixel **0.667** / SigLIP **0.854** (KID 0.041, R@1 0.844, dither 0.758),
+down 12 points of SigLIP from T2. The median rebuilt real now differs from its source in 23% of pixels
+(p10 9%, p90 71%), and by eye the dither on a pigeon's feathers survives where T2 blotched it. Still above
+0.8, so coverage is the lever: the next arm is a 4x bank (6,000 scenes, ~23M patches, `BANK_N=6000`).
+
 The yardstick for each is T1's own: reals rebuilt under their own palette, SigLIP and pixel critics, against
 T1's 0.979 / 0.772 and the floor 0.475 / 0.43. A step from 0.979 to below 0.8 means seams were most of the tell
 and T goes back into the queue as an output stage for R1. A step of a few points means the tell is the missing
