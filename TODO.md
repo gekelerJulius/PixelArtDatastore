@@ -133,6 +133,7 @@ booked pass):
 
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
+* [175. Moonshots: change what the generator learns from, not how it samples](todo/175-moonshots-change-the-regime.md) — owner (2026-10-29): stop tuning; M1 killed, retrieval alone beats every generator so novelty joins the bar; M3 retrieve-then-edit and M2's rank gate running, M2 cloud needs the owner's OK
 * [174. The small student: shape C, distilled from Iris, then the corpus](todo/174-shape-c-student-distilled-from-iris.md) — owner's choice (2026-10-23): checks -> upgrades -> Iris KD -> corpus; five ~1 h arms queued, scored on `scene128` against Iris tmu1 (0.69 / 0.92)
 * [170. ADT: adversarial tuning on rollouts, frozen DINOv2 critic](todo/170-discriminator-guidance.md) — closed: ADT flat, Iris tokens and every frozen DINO/CLIP head miss SigLIP's within-fake ranking (best-of-4 0.794 against the bound 0.754)
 * [171. Potts re-assignment: the soft share is the palette's, not the model's](todo/171-potts-reassignment.md) — k-means spends the budget on gradients (soft 0.25-0.53 against 0.096); an ICM pass on the image's own palette brings soft/iso/edge/run to the reals' offline; chain-v samples CFG 1-2 raw to apply it to, minutes of CPU per arm
