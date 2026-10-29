@@ -147,6 +147,37 @@ Per-pixel palette indices are 1 symbol per pixel.
   palette exact, but the structure itself would then be quantised, which is where pixel art's one-pixel decisions
   live (M1 lost one-pixel lines to its medoid vote).
 
+### Gate T5: can a token's colours be named by role? (`probes/bind_tokens.py`, CPU, 3 min)
+
+The owner's format: a token is a fixed, colour-free pattern (a 2x2 checkerboard is "A B / B A"; 15 patterns cover
+every 2x2 block) and the model chooses a colour for each slot. T0 showed the colour choices are two thirds of the
+symbols. Here a colour is coded by role rather than palette index: same as the pixel to its left, a copy of one of
+the three pixels above, or its k-th nearest palette colour in Oklab. Measured over T0's 500 eval scenes (32.5M px),
+as pooled zero-order entropies:
+
+| code | bits / px |
+|---|---|
+| absolute palette index (sorted by L) | 7.32 |
+| per pixel, relative to the left (rank only) | 2.34 |
+| per pixel, relative plus "copied from above" | **1.58** |
+| 2x2 pattern + relative bindings | 1.70 |
+
+The colour choices break down as: same as left 0.563, copied from above 0.225, one of the 5 nearest shades 0.068,
+and a far jump 0.144. Flat blocks are 0.627 of all blocks and checkerboards 0.026.
+
+**Reading it.**
+
+* **Role-relative colours carry across palettes.** They cost a fifth of the absolute index, and 79% of the choices
+  are copies of a pixel already drawn. The model has to *choose* a colour in about 0.05 of pixels
+  (0.378 choices/px x 0.144), and those are the content decisions: a new object, an outline against its fill. The
+  model makes them by pointing into the palette, which sits in its context as Oklab tokens.
+* **Fixed 2x2 patterns do not compress by themselves.** They come in 0.11 bits/px above the per-pixel relative
+  code, because a pattern restates what the copy symbols already say. Their value is as the unit a hierarchy
+  merges. A big checkerboard is a 2x2 one repeated with every colour "copied", so a merged token's colours cost
+  almost nothing. The next measurement is whether merges (BPE over tokens with relative colours) bring the bits
+  well under 1.58. If they do not, the generator's alphabet is the per-pixel relative code and a hierarchy is
+  only a speed-up.
+
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
