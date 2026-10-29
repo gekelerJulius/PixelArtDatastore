@@ -42,3 +42,4 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [Is iterating enough? The structural limits, the moonshots, and their gates](generation/paradigm.md) (2026-10-27)
 * [Plan, compose, paint: the review before it is built](generation/plan-compose-paint.md) (2026-10-28)
 * [Stop tuning, change the regime: the moonshot portfolio and its gates](generation/moonshots.md) (2026-10-29)
+* [Many references, and a vocabulary of artists' patches: the owner's two ideas, gated](generation/multiref-and-tokens.md) (2026-10-29)

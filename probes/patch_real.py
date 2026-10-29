@@ -22,6 +22,10 @@ import numpy as np
 P, S = 8, 4
 BANK_N = int(os.environ.get("BANK_N", "1500"))  # scenes in the bank; ~3k patches each at stride 4
 ROUNDS = int(os.environ.get("ROUNDS", "3"))
+# SNAP=1: every round ends with each pixel snapped to the source image's own colours (Oklab nearest). The first
+# gate's rebuilt reals read SigLIP 0.991 with 669-1,992 colours where the source had 7-10, so this asks whether a
+# shared palette is the whole tell (multiref-and-tokens.md, gate T1)
+SNAP = os.environ.get("SNAP") == "1"
 
 
 def lab(a):
@@ -59,6 +63,7 @@ def bank(exclude):
 
 
 def rebuild(a, idx, rgb):
+    pal = np.unique(a.reshape(-1, 3), axis=0)
     for _ in range(ROUNDS):
         w, at = windows(a)
         _, nn = idx.search(lab(w.reshape(-1, 3)).reshape(len(w), -1), 1)
@@ -76,6 +81,10 @@ def rebuild(a, idx, rgb):
         m = np.arange(4)[None, None] < k[..., None]
         d = np.where(m[:, :, None, :], d, 0).sum(-1) + np.where(m, 0, 1e9)
         a = np.take_along_axis(cand, d.argmin(-1)[..., None, None], 2)[:, :, 0]
+        if SNAP:
+            la, lp = lab(a.reshape(-1, 3)), lab(pal)
+            a = pal[np.concatenate([((c[:, None] - lp[None]) ** 2).sum(-1).argmin(1)
+                                    for c in np.array_split(la, max(1, len(la) // 4096))])].reshape(a.shape)
     return a
 
 
