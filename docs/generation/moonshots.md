@@ -49,3 +49,20 @@ survive the medoid vote. **What it does say:** local realism without a shared pa
 as fake to both critics at once, so coherence across the image, not the realism of each neighbourhood, is what a
 renderer has to get right. Keeping the palette fixed is the MaskGIT renderer already on file (§ 14jx, SigLIP 0.838),
 so this closes the renderer-side family for now and points the next card hours at M2 and M3.
+
+**The bench cannot tell generation from lookup** (`scratchpad/m3/picks`, plan_prompts' nearest training-pool real
+per prompt, centre-cropped and NEAREST to the canvas, scored as if drawn). No model at all beats every generator:
+
+| arm | pixel | SigLIP | KID | named | R@1 | nearest-pool cos p50 | share ≥ 0.9 |
+|---|---|---|---|---|---|---|---|
+| bench reals (the natural level) | 0.43 floor | 0.475 floor | | | 0.906 | 0.885 | 0.383 |
+| retrieved pool real, no model | **0.544** | **0.538** | **0.005** | 0.654 | **0.938** | 0.971 | 0.953 |
+| deploy (Iris + DDO, terse) | 0.558 | 0.869 | 0.033 | | 0.930 | 0.883 | 0.406 |
+| PLAN 1 h, retrieval plans, 3 / 6 | 0.612 | 0.651 | 0.010 | | 0.867 | 0.887 | 0.414 |
+
+Nearest-pool cos is `probes/novelty.py` (SigLIP2 vectors, the 45k training pool less the bench's reals). Two
+consequences. **The goal as written is met by a lookup table**, so novelty is part of the bar from here on: an arm
+passes only at the reals' level (share ≥ 0.9 within about 0.1 of 0.383). And the generators are already as novel
+as new reals, so the whole gap is quality at fixed novelty. **M3 becomes the frontier between the two corners**:
+SDEdit from the retrieved real at full resolution, t 0.5 / 0.7 / 0.85 (`scratchpad/m3.sh`, queued behind the rank
+gate), read on SigLIP against novelty.
