@@ -1,0 +1,51 @@
+# Stop tuning, change the regime: the moonshot portfolio (2026-10-29)
+
+The owner, after the time split: "this feels again a lot like small incremental work that does not move anything
+relevant". This page agrees with that reading, says why the loop got stuck, and books four bets whose gates are
+each a few hours at most. [paradigm.md](paradigm.md) is the previous step back; it is not repeated here.
+
+## Why the loop stalled
+
+* **Sampler-side work has a ceiling of about ±0.05, and we kept spending there.** Weight mixes, time splits,
+  guidance ladders, refiners, Potts and palette finishes all landed inside that band (plan-compose-paint.md § 9,
+  where-we-stand.md). The two moves that were bigger both changed what the model *learns from*: training on
+  retrieval plans (SigLIP 0.869 -> 0.651) and DDO, the one adversarial objective.
+* **The generator has barely met the corpus.** A 1 h Iris LoRA run is ~8k scene draws (plantrain2: 24k steps in
+  3 h at batch 1), from a 51k-scene pool, out of 5.9M gated rows: 0.14% of the corpus, through a low-rank adapter
+  on a prior that draws smooth illustrations (§ 14ke's "grain where reals draw clusters"). The scope doc's own
+  rule was to rent a full fine-tune once adapter capacity binds
+  ([scope-cloud-question.md](scope-cloud-question.md)), and that question was never asked.
+* **The student is compute-bound, not time-bound.** It ran ten ~4 h WSD cycles plus KD, DDO and GAN arms and
+  stalled at SigLIP 0.996-1.000 (todo 174). By DiT scaling laws its ~1.2e18 FLOPs is the limit
+  ([time-budget.md](time-budget.md)): more hours on one 4070 do not change its regime, more compute would.
+
+## The bets
+
+| | bet | why it could jump, not creep | gate (cost) | kill |
+|---|---|---|---|---|
+| M1 | **Corpus as the renderer**: rebuild every 8x8 neighbourhood of a draw from real artists' patches (texture optimisation over a bank of real scenes) | if SigLIP's tell is local texture, a draw made only of real patches has none of it; the model then only composes | `probes/patch_real.py` on deploy draws and on the bench's own reals (CPU, ~30 min) | rebuilt deploy SigLIP not below 0.75, or the rebuilt reals already read as fake |
+| M2 | **Scale the learning**: rented compute, either a full fine-tune of Iris (3B, does not fit the 4070's 12 GB) or the native student at 100-1000x its 1.2e18 FLOPs | the domain gap is a prior; an adapter run that sees 0.14% of the data cannot overwrite a prior | capacity: the PLAN recipe at LORA_RANK 256 against 64, 1 h each, warm from deploy (`scratchpad/rankgate.sh`, card) | rank 256 not better than 64 on SigLIP at held pixel |
+| M3 | **Retrieve, then edit**: start from the best-matching real scene and repaint only what the prompt changes | most pixels are an artist's, so the critics have little to read; retrieval plans were already the biggest gain on file | regional SDEdit of retrieved reals, masked by the prompt-to-patch similarity map (card, 1-2 h) | R@1 under 0.85 or near-copies (image cos ≥ 0.9 to the source) in most draws |
+| M4 | **The judge's features as the discriminator**: a projected GAN on frozen SigLIP2 + DINO layers, one-step generator distilled from PLAN (DMD2 + GAN) | it optimises the bench's own feature space with a critic that is refitted continuously, which is what DDO did for its gain | 2 h on scene pairs (card) | SigLIP not 0.05 under PLAN after 2 h at held pixel. **Weak prior:** ADT on DINO and frozen DINO / CLIP rewards moved nothing on sprites, and the student's adversarial head read texture only; DDO is the one critic that worked |
+
+**Order:** M1 first because it is free and decides between M1/M3 (the tell is local) and M2/M4 (it is not). M2's
+cloud half needs the owner's OK to spend.
+
+## Results
+
+**M1 is killed by its own ceiling arm** (`probes/patch_real.py`, bank 5.85M 8x8 patches from 1,500 scenes, bench
+reals excluded, 3 EM rounds, `scratchpad/patch_real/`):
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither |
+|---|---|---|---|---|---|---|
+| deploy, as drawn | 0.558 | 0.869 | | | 0.930 | 0.119 |
+| deploy rebuilt from real patches | 0.806 | 0.997 | 0.135 | 0.963 | 0.883 | 0.308 |
+| the bench's reals rebuilt from real patches | 0.803 | 0.991 | 0.161 | 0.968 | 0.766 | 0.453 |
+
+Rebuilt reals read as fake as rebuilt draws, so the rebuild is itself the tell and the gate cannot say whether the
+original tell is local. The contact sheet says why: patches from different scenes do not share a palette (a
+10-colour real comes back with 669 colours, a 7-colour one with 1,992) and one-pixel lines (power cables) do not
+survive the medoid vote. **What it does say:** local realism without a shared palette and continuous strokes reads
+as fake to both critics at once, so coherence across the image, not the realism of each neighbourhood, is what a
+renderer has to get right. Keeping the palette fixed is the MaskGIT renderer already on file (§ 14jx, SigLIP 0.838),
+so this closes the renderer-side family for now and points the next card hours at M2 and M3.

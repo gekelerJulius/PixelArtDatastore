@@ -41,3 +41,4 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [What a 10-minute budget per image changes, and what it does not](generation/time-budget.md) (2026-10-26)
 * [Is iterating enough? The structural limits, the moonshots, and their gates](generation/paradigm.md) (2026-10-27)
 * [Plan, compose, paint: the review before it is built](generation/plan-compose-paint.md) (2026-10-28)
+* [Stop tuning, change the regime: the moonshot portfolio and its gates](generation/moonshots.md) (2026-10-29)
