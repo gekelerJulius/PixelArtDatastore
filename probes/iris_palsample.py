@@ -203,6 +203,7 @@ ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
 # a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
 BASE = "scratchpad/iris_palsample"
 LAB = os.environ.get("LAB", "1") == "1"  # cluster and assign in Oklab, where a distance is a seen difference
+GIVEN = os.environ.get("GIVEN", "donor")  # "real": the given arm takes the SDEDIT real's palette
 
 
 # a soft drawing's edges are mixtures of the colours either side; k-means over them
@@ -486,7 +487,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON"),
             **{k: os.environ[k] for k in ("REF_TOKENS", "REF_THRESH") if k in os.environ}}  # iris_refs' own knobs
@@ -690,10 +691,14 @@ def generate():
         for arm in ARMS:
             given = None
             if arm in ("given", "match"):
-                g = np.zeros((b, N_COLORS, 3), np.float32)
+                # GIVEN=real (SDEDIT only): the paired real's whole palette, so a draft is drawn in its target's
+                # colours (T8's training pairs); a batch is one prompt, so every row shares its size
+                own = GIVEN == "real" and SDEDIT is not None
+                nc = len(np.unique(reals[js[0][0]].reshape(-1, 3), axis=0)) if own else N_COLORS
+                g = np.zeros((b, nc, 3), np.float32)
                 for j, (p, s) in enumerate(js):
-                    cols = np.unique(donors[(7 * p + s) % len(donors)].reshape(-1, 3), axis=0)
-                    g[j] = cols[np.arange(N_COLORS) % len(cols)]  # repeats are harmless centres
+                    cols = np.unique((reals[p] if own else donors[(7 * p + s) % len(donors)]).reshape(-1, 3), axis=0)
+                    g[j] = cols[np.arange(nc) % len(cols)]  # repeats are harmless centres
                 given = torch.from_numpy(g / 127.5 - 1).cuda()
             draw = {"render": "pal", "rgrid": "grid"}.get(arm, arm)
             if draw not in done:

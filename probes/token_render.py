@@ -13,6 +13,10 @@ work is local and a conv net takes any scene size.
 
     ./gpu-job.sh t7 env PYTHONPATH=. TRAIN_S=3600 .venv/bin/python probes/token_render.py
     ... RENDER=1 .venv/bin/python probes/token_render.py   # draws the reals and deploy arms from best.pt
+
+T8 (PAIRS=<dir>, the owner's fix for T7's frayed edges): the condition is an Iris draft's own pixels, per 2x2 block,
+and the target is the real it was drawn from. PREP=1 picks the training scenes; iris_palsample then redraws each
+from its real noised to SDEDIT, under its caption and with the real's palette (GIVEN=real), into the same dir.
 """
 import itertools
 import json
@@ -33,6 +37,9 @@ TEMP = float(os.environ.get("TEMP", "1.0"))
 OUT = os.environ.get("OUT", "scratchpad/token_render")
 DEPLOY = os.environ.get("DEPLOY", "scratchpad/iris_palsample/s128_ddo_cfg4.5")
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")
+PAIRS = os.environ.get("PAIRS")
+N_PAIRS = int(os.environ.get("N_PAIRS", "1500"))
+COND = 12 if PAIRS else 3  # a draft's block pixels, or T7's 4x4 cell mean
 
 # the 15 2x2 patterns: labels in first-occurrence order (restricted growth strings)
 PATS = np.array([p for p in itertools.product(range(4), repeat=4)
@@ -107,7 +114,7 @@ class Net:
                 self.pal = torch.nn.Sequential(torch.nn.Linear(4, 256), torch.nn.SiLU(), torch.nn.Linear(256, 256))
                 self.key = torch.nn.Linear(256, D)
                 self.unet = UNet2DConditionModel(
-                    in_channels=3 + 12 + 1, out_channels=len(PATS) + 4 * D, block_out_channels=(128, 256, 384),
+                    in_channels=COND + 12 + 1, out_channels=len(PATS) + 4 * D, block_out_channels=(128, 256, 384),
                     down_block_types=("DownBlock2D", "CrossAttnDownBlock2D", "CrossAttnDownBlock2D"),
                     up_block_types=("CrossAttnUpBlock2D", "CrossAttnUpBlock2D", "UpBlock2D"),
                     cross_attention_dim=256, layers_per_block=2, attention_head_dim=32)
@@ -135,18 +142,27 @@ def palette_tensor(rgb, share):
 
 def sample_item(enc, rng):
     """One training crop of an encoded scene: layout, block pixels' Oklab, pattern ids, slot pointers, palette."""
-    rgb, share, idx = enc
+    rgb, share, idx = enc[:3]
     y = rng.integers(0, (idx.shape[0] - CROP) // 4 + 1) * 4
     x = rng.integers(0, (idx.shape[1] - CROP) // 4 + 1) * 4
-    idx = idx[y:y + CROP, x:x + CROP]
-    k = int(rng.integers(4))  # augment inside the medium: right-angle rotations and a flip
-    idx = np.rot90(idx, k)
-    idx = np.ascontiguousarray(idx[:, ::-1] if rng.integers(2) else idx)
+    k, f = int(rng.integers(4)), bool(rng.integers(2))  # augment inside the medium: right-angle rotations and a flip
+
+    def aug(a):
+        a = np.rot90(a[y:y + CROP, x:x + CROP], k)
+        return np.ascontiguousarray(a[:, ::-1] if f else a)
+    idx = aug(idx)
     lab = oklab(rgb)[idx]
     pat, slots = tokens(idx)
-    known = lab.reshape(CROP // 2, 2, CROP // 2, 2, 3).transpose(0, 2, 1, 3, 4).reshape(CROP // 2, CROP // 2, 12)
+    known = blocks(lab)
     p, m = palette_tensor(rgb, share)
-    return layout(lab).transpose(2, 0, 1), known.transpose(2, 0, 1), pat, slots.transpose(2, 0, 1), p, m
+    cond = blocks(oklab(aug(enc[3]))) if PAIRS else layout(lab)
+    return cond.transpose(2, 0, 1), known.transpose(2, 0, 1), pat, slots.transpose(2, 0, 1), p, m
+
+
+def blocks(lab):
+    """(H, W, 3) -> (H/2, W/2, 12): each 2x2 block's pixels in raster order."""
+    h, w = lab.shape[0] // 2, lab.shape[1] // 2
+    return lab.reshape(h, 2, w, 2, 3).transpose(0, 2, 1, 3, 4).reshape(h, w, 12)
 
 
 def losses(net, batch, rng, dev):
@@ -165,6 +181,44 @@ def losses(net, batch, rng, dev):
     use = s >= 0
     l_ptr = F.cross_entropy(q[use], s[use].long())
     return l_pat, l_ptr
+
+
+def pair_scenes():
+    """T8's training pairs: (palette, shares, indices, draft uint8) for each prepped real whose draft exists."""
+    reals = np.load(f"{PAIRS}/reals.npz", allow_pickle=True)["real"]
+    z = np.load(f"{PAIRS}/samples.npz", allow_pickle=True)
+    keep = []
+    for (p, _), d in zip(z["jobs"][:, :2], z["given"]):
+        rgb, share, idx = encode(reals[p])
+        keep.append((rgb, share, idx.astype(np.uint8), d[..., :3]))
+    print(f"t8 pairs: {len(keep)} of {len(reals)}", flush=True)
+    return keep
+
+
+def prep():
+    """PREP=1: N_PAIRS training scenes (bench and its near-dupes out, <= P_MAX colours, sides 128-384 so a draw
+    stays seconds) with their style-lined captions -> PAIRS/prompts.json and PAIRS/reals.npz for iris_palsample."""
+    from probes import iris_caption as ic
+    from probes import student as s
+    hold = set(json.load(open(f"{BENCH}/real_ids.json")))
+    ban = hold | s.near_hold(hold)
+    allr = ic.tagged(ic.data())  # the whole set, so the style line's terciles are the ones the LoRA trained on
+    ban |= {r[0] for r in allr[:ic.N_EVAL]}
+    ds = []
+    for i in np.random.default_rng(0).permutation(len(allr)):
+        r = allr[i]
+        if (r[0] not in ban and CROP <= min(r[1].shape[:2]) and max(r[1].shape[:2]) <= 384
+                and len(np.unique(r[1][..., :3].reshape(-1, 3), axis=0)) <= P_MAX):
+            ds.append(r)
+            if len(ds) == N_PAIRS:
+                break
+    os.makedirs(PAIRS, exist_ok=True)
+    json.dump([[c, a.shape[0], a.shape[1]] for _, a, c in ds], open(f"{PAIRS}/prompts.json", "w"))
+    real = np.empty(len(ds), object)
+    real[:] = [a[..., :3] for _, a, _ in ds]
+    np.savez(f"{PAIRS}/reals.npz", real=real, jobs=np.array([[p, 0] for p in range(len(ds))]),
+             ids=np.array([i for i, _, _ in ds]))
+    print(f"t8 prep: {len(ds)} scenes", flush=True)
 
 
 def scenes():
@@ -201,7 +255,7 @@ def train():
     torch.set_float32_matmul_precision("high")
     dev = util.device()
     os.makedirs(OUT, exist_ok=True)
-    data = scenes()
+    data = pair_scenes() if PAIRS else scenes()
     rng = np.random.default_rng(0)
     val = [sample_item(data[i], np.random.default_rng(i)) for i in rng.choice(len(data), 64, replace=False)]
     net = Net().to(dev)
@@ -252,7 +306,7 @@ def render(net, a, dev, rng):
     ph, pw = -H % 8, -W % 8  # two UNet downsamples at block resolution
     lab = np.pad(oklab(rgb)[idx], ((0, ph), (0, pw), (0, 0)), mode="edge")
     h, w = lab.shape[0] // 2, lab.shape[1] // 2
-    lay = torch.as_tensor(layout(lab).transpose(2, 0, 1))[None].to(dev)
+    lay = torch.as_tensor((blocks(lab) if PAIRS else layout(lab)).transpose(2, 0, 1))[None].to(dev)
     p, m = (torch.as_tensor(x)[None].to(dev) for x in palette_tensor(rgb, share))
     plab = torch.as_tensor(oklab(rgb)).to(dev)
     pat = torch.zeros(h * w, dtype=torch.long, device=dev)
@@ -300,6 +354,8 @@ def draw():
     reals = [r[1][..., :3] for r in rows if r[0] in want]
     z = np.load(f"{DEPLOY}/samples.npz", allow_pickle=True)
     arms = {"reals": (reals, np.array([[i, 0] for i in range(len(reals))])), "deploy": (list(z["pal"]), z["jobs"])}
+    if PAIRS:  # conditioned on its own pixels a real is a copy test, not an arm
+        del arms["reals"]
     rng = np.random.default_rng(0)
     for name, (ims, jobs) in arms.items():
         t0 = time.time()
@@ -312,4 +368,4 @@ def draw():
 
 
 if __name__ == "__main__":
-    draw() if os.environ.get("RENDER") == "1" else train()
+    prep() if os.environ.get("PREP") == "1" else draw() if os.environ.get("RENDER") == "1" else train()

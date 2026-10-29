@@ -276,9 +276,16 @@ caption and palette, which gives a draft aligned to the real. **That design was 
 run moved SigLIP.** pix_render v2 (§ 14jx) used Iris x0 paired with the real it was noised from: pixel 0.689 ->
 0.634, SigLIP 0.844 -> 0.838. Paradigm gate 2 used SANA pairs: even its in-distribution ceiling (reals -> x0 at
 t 0.3 -> renderer with the real palette) read **0.929**, worse than deploy's 0.869 as drawn. A CE renderer
-conditioned on a draft restates it, and pix_adv's critic-picked best of 8 draws moved SigLIP 0.008 (§ 14km). So
-T8 is not booked. A conditional renderer of any body (patches T1-T4, tokens T7, indices pix_render) cannot add
-the detail the draft lacks. That leaves the detail with the generator, which is what the rank gate asks next.
+conditioned on a draft restates it, and pix_adv's critic-picked best of 8 draws moved SigLIP 0.008 (§ 14km).
+
+The prediction, then, is that a renderer of any body (patches T1-T4, tokens T7, indices pix_render) cannot add
+the detail the draft lacks. But both earlier pair runs drew per-pixel indices. Neither had the token body, and
+that was what made T8 new, as the owner pointed out. So T8 runs after the rank gate (`scratchpad/t8.sh`). The pairs
+are 1,500 training scenes (bench, near-dupes and the LoRA's eval set out; sides 128-384; <= 256 colours;
+`token_render.py PREP=1`). Deploy Iris redraws each from the real noised to t 0.7, under its style-lined caption
+and fixed to the real's palette (`iris_palsample.py ARMS=given GIVEN=real`). The renderer reads the draft's 2x2
+blocks in place of the 4x4 mean, trains 1 h, and draws the deploy arm. T8 passes if it beats deploy as drawn
+(0.869), and it says something new about tokens if it beats pix_render v2's 0.838.
 
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
