@@ -13,5 +13,5 @@
   M4 projected GAN on SigLIP/DINO features.
 * **Code ready** - yes for M1-M3's gates (`probes/patch_real.py`, `scratchpad/m3.sh`,
   `scratchpad/rankgate.sh`, `iris_caption.py` `LORA_RANK` / `MAX_SKIP`); M4 no.
-* **Time** - M2's gate ~2 h of card, running 2026-10-29; M2's cloud half is a few
+* **Time** - M2's gate ~2 h of card: rank 128 at MAX_SIDE 512 OOMed (28% skipped steps, then a crash, 2026-10-29), rerun both ranks at MAX_SIDE 384 after T7; M2's cloud half is a few
   hundred dollars of rented H100.

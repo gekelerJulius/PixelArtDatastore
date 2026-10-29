@@ -79,3 +79,12 @@ near-copy of the source. So the tell is how Iris renders, and conditioning that 
 start cannot hide it. t 0.85 was not redrawn after a save crash: it can only land between t 0.7 and deploy, and the card went to R1. This is what moves
 the next card hours to pixel references kept clean in context at every step (R1,
 [multiref-and-tokens.md](multiref-and-tokens.md)) and to M2's capacity question.
+
+**M2's local gate does not fit the card at this recipe** (`scratchpad/rankgate.sh`, LORA_RANK 128 warm from deploy,
+MIN_SIDE 128 / MAX_SIDE 512, 2026-10-29). Two attempts: the first sat near 50% OOM-skipped steps from step 0, and the
+restart skipped 571 of its first 2,047 steps (28%, against the 2.5% `MAX_SKIP`'s comment was written for), then died
+at 976 s on an OOM in the text encoder, outside the skip handler, before its first 30-minute checkpoint. The peak
+was 11.8 GB of the card's 11.6 usable, with 0.6 GB held by the desktop. A run that drops a quarter of its steps,
+skewed to the biggest scenes, would not answer the capacity question even if it finished. The fair rerun is both
+ranks at MAX_SIDE 384, 1 h each, about 2 h of card. It is queued behind T7 and does not need the owner; the rented
+half still does.
