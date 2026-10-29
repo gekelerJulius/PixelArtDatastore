@@ -251,6 +251,30 @@ arrives in the first hour, the next test needs no training: deploy and PLAN 1 h 
 (`probes/lora_mix.py`, ranks stacked so the update is a*deploy + (1-a)*PLAN), a = 0.3 / 0.5 / 0.7 at 3 / 6
 (`scratchpad/loramix.sh`).
 
+**9. The weight mix, read before the numbers arrive.** PLAN 1 h was warmed from deploy, so the mix is deploy plus
+(1-a) of the PLAN fine-tune's task vector, and the line runs from a = 0 (PLAN 1 h, measured: pixel 0.612, SigLIP
+0.651, R@1 0.867, pool8 0.697) to a = 1. The a = 1 end at 3 / 6 on retrieval plans had never been drawn (deploy's
+row is terse prompts at 4.5 / 9, and deploy on retrieval plans at 4.5 / 9 was pixel 0.689), so it is queued behind
+the sweep (`scratchpad/loramix_w1.sh`): without it, a mix's pixel cannot be split between the weights and the
+long prompt. Noise: a paired pixel diff is about +-0.07 wide, SigLIP +-0.05.
+
+| outcome | what it looks like | reading | next |
+|---|---|---|---|
+| **A. win** | some a has pixel within deploy's CI (diff vs deploy includes 0, point <= 0.60), SigLIP <= 0.75 (diff vs deploy < -0.10 with CI), R@1 >= 0.88 | the content and the format sit in separable directions; the PLAN delta's first fraction carries the content | new best. Refine a by +-0.1 around it, CFG 3 / 3.5 x STYLE 4 / 6, contact sheet for crispness and prompt following, then deploy it (the rank-128 file loads as is) |
+| **B. better than PLAN 1 h, short of A** | pixel below 0.612 with CI (diff vs PLAN < 0), SigLIP still well under deploy, gap to deploy's pixel open | partly separable | the mix is the new candidate; go to the time split (below) starting from it |
+| **C. a straight trade** | pixel and SigLIP move together along the line, every a between the endpoints on both | the content gain and the format loss are the same direction in weight space; no single weight set holds both | the time split: PLAN weights and the plan prompt for the noisy steps, deploy weights and the terse prompt for the clean ones |
+| **D. the prompt is the cost** | a = 1 at 3 / 6 is itself near 0.65-0.69 pixel | deploy's format does not survive the long prompt, so the mix's pixel is the prompt's | the time split again, and it is the direct answer: deploy keeps its terse prompt for the steps that make the format |
+| **E. worse than both ends** | a mix loses both critics against both endpoints | not a property of a task-vector line from a warm start; suspect the rank-128 load | check w = 0 against PLAN 1 h draw-for-draw on two prompts before reading anything |
+
+**The time split** is the fallback for B to D and needs no training. Layout is coarse and is fixed in the
+noisy steps (the ladder's pool8), while the format is fine and is made in the clean ones, so one trajectory switches
+weights and prompt at t = 0.5 (and 0.3): PLAN on the retrieval plan above it, deploy on the terse prompt below.
+Unlike § 6's two-pass, it never decodes and re-noises, which the SDEdit control alone put at +0.10 pixel. It
+is a weight swap inside the sampler loop (both are rank 64) plus a second conditioning. Kill gate: pixel within
+deploy's CI and SigLIP <= 0.75 at either switch point. If it fails, the format is not made late, and
+the next question is whether it can be trained in at all on plan captions (PLAN training with deploy's own outputs on
+the terse half as a distillation anchor, instead of flow loss on reals that erodes the DDO format).
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
