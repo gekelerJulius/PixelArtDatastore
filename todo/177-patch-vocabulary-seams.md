@@ -10,5 +10,7 @@
 * **Code ready** - `probes/patch_real.py QUILT=1 SNAP=1` (T2: seams gone, 0.976), `STRUCT=1` (T3: 0.854),
   `BANK_N=6000` (0.819 / pixel 0.703: bank size is slow), `FINE=f` (T4: deploy rebuilt at f=0.3 reads
   0.531 / 0.906, worse SigLIP than the draws' 0.869; reals at f=0.3 are near-copies, 11.6% px changed, so
-  retrieval is closed as an output stage). Next: the learned renderer, `probes/token_render.py` (T7, training).
+  retrieval is closed as an output stage). T7 `probes/token_render.py`: reals redrawn 0.972, deploy 0.987, both
+  fail; SDEdit-paired renderers were already pix_render v2 / paradigm gate 2 (no SigLIP gain), so output stages
+  are closed and the tokens stay only as an output format for a native model.
 * **Time** - T2 is a CPU hour. Each later arm is half a day of code and a CPU hour.

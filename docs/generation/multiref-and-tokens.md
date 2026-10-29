@@ -257,6 +257,29 @@ Two arms, each scored on the bench:
   This is the real test, Iris composing and the tokens rendering. It passes if it reads under 0.869 SigLIP at held
   R@1, which would make this the output stage that M3 says Iris lacks.
 
+**Result: T7 fails both arms** (`scratchpad/token_render/`, step 5,082, val loss 2.877 -> 2.807 between 30 and
+60 min):
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither |
+|---|---|---|---|---|---|---|
+| reals redrawn from their own layout | 0.675 | 0.972 | 0.130 | 0.849 | 0.773 | 0.398 |
+| deploy drafts redrawn | 0.661 | 0.987 | 0.083 | 0.956 | 0.867 | 0.036 |
+| deploy, as drawn | 0.558 | 0.869 | | | 0.930 | |
+| floor (the reals as they are) | 0.43 | 0.475 | | | | 0.383 |
+
+By eye the cause is the 1/4 layout. A 4x4 cell does not say where its edge falls, so outlines fray block by block
+and flat regions fill with speckle instead of a fill or an ordered dither. Deploy's soft layouts get almost none
+(0.036). The bottleneck was there only because the renderer trained on reals, where full-resolution input is the
+answer. The owner's question (2026-10-29) was why it never sees the draft's pixels, and why it trains on reals'
+layouts rather than on Iris's. The fix proposed was SDEdit pairs: Iris denoises a noised real on that real's
+caption and palette, which gives a draft aligned to the real. **That design was already run twice, and neither
+run moved SigLIP.** pix_render v2 (§ 14jx) used Iris x0 paired with the real it was noised from: pixel 0.689 ->
+0.634, SigLIP 0.844 -> 0.838. Paradigm gate 2 used SANA pairs: even its in-distribution ceiling (reals -> x0 at
+t 0.3 -> renderer with the real palette) read **0.929**, worse than deploy's 0.869 as drawn. A CE renderer
+conditioned on a draft restates it, and pix_adv's critic-picked best of 8 draws moved SigLIP 0.008 (§ 14km). So
+T8 is not booked. A conditional renderer of any body (patches T1-T4, tokens T7, indices pix_render) cannot add
+the detail the draft lacks. That leaves the detail with the generator, which is what the rank gate asks next.
+
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
@@ -367,7 +390,8 @@ and T goes back into the queue as an output stage for R1. A step of a few points
    carries more of the target than any single pick, and the build reuses everything.
 2. **T, seams and token size (CPU, running beside R1)**: quilting (T2) fixed the seams, structure matching (T3)
    took reals rebuilt to 0.854 and a 4x bank to 0.819; T4 (8x8 with 4x4 fallback) rebuilds deploy at 0.531 / 0.906,
-   worse on SigLIP than the draws (0.869), so retrieval is closed as an output stage and T continues as T7.
+   worse on SigLIP than the draws (0.869), so retrieval is closed as an output stage. T7 (learned token renderer) fails
+   too: reals redrawn 0.972, deploy redrawn 0.987. With pix_render v2 and gate 2 that closes conditional renderers.
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
 4. **T as a generator (owner, 2026-10-29: "an LLM over image patches").** A from-scratch model over patch tokens
    is VQGAN+GPT / MaskGIT, and T0 says what the tokens buy it: sequences about 3.7x shorter, and a palette, grid
