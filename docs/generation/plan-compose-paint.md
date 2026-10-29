@@ -187,8 +187,16 @@ already pixel art (its R@1 of 0.016 is the unrelated start's content surviving t
 | paired diff | +0.304 [+0.240, +0.372] | -0.167 [-0.219, -0.117] | -0.020 [-0.026, -0.015] | | | | |
 | control: SDEdit t 0.5 from a real | 0.629 | 0.803 | 0.018 | 0.016 | 0.199 | | |
 | paired diff | +0.097 [+0.005, +0.183] | -0.066 [-0.135, -0.003] | -0.015 [-0.024, -0.005] | | | | |
-| PLAN, retrieval, 3 / 6 | 0.612 | **0.651** | **0.010** | 0.867 | 0.154 | | |
+| PLAN, retrieval, 3 / 6 | 0.612 | **0.651** | **0.010** | 0.867 | 0.154 | 0.774 [0.712, 0.830] | **0.697 [0.630, 0.757]** |
 | paired diff | +0.122 [+0.062, +0.182] | -0.217 [-0.271, -0.164] | -0.023 [-0.029, -0.018] | | | | |
+| PLAN, retrieval, 4.5 / 4.5 | 0.717 | 0.688 | 0.012 | 0.930 | 0.280 | | |
+| paired diff | +0.217 [+0.152, +0.287] | -0.181 [-0.233, -0.133] | -0.021 [-0.027, -0.016] | | | | |
+| PLAN, retrieval, 3 / 4 | 0.645 | 0.671 | 0.010 | 0.891 | 0.115 | | |
+| paired diff | +0.114 [+0.049, +0.184] | -0.198 [-0.249, -0.148] | -0.023 [-0.029, -0.018] | | | | |
+| PLAN, retrieval, 2 / 4 | 0.710 | 0.786 | 0.018 | 0.875 | 0.206 | | |
+| paired diff | +0.195 [+0.109, +0.275] | -0.083 [-0.138, -0.026] | -0.015 [-0.022, -0.009] | | | | |
+| PLAN, retrieval, 2 / 6 | 0.730 | 0.765 | 0.017 | 0.883 | 0.249 | | |
+| paired diff | +0.184 [+0.100, +0.267] | -0.104 [-0.163, -0.048] | -0.016 [-0.024, -0.010] | | | | |
 
 **A second pass does not repaint format; lower guidance does.** Two-pass keeps the PLAN picture (SigLIP and the
 ladder unchanged) and is worse on pixel than its own start: at t 0.5 the deploy LoRA speckles flat areas and
@@ -198,6 +206,13 @@ Lower guidance instead fixes most of the PLAN LoRA's pixel cost (0.741 -> 0.612)
 (0.651, KID 0.010) at an R@1 cost (0.938 -> 0.867, the prompt read less firmly): the over-dithering at 4.5 / 9 was guidance overshoot on long prompts, not the caption
 shift alone. The PLAN LoRA without SDEdit is the candidate; the remaining +0.12 pixel is what the next
 guidance points and more PLAN training are measured on.
+
+**Text guidance 3 is the optimum, and style guidance sets the dither.** CFG is the knob: 4.5 overshoots on long
+prompts at any STYLE_CFG (4.5 / 4.5 is 0.717 pixel with dither 0.280), and 2 under-commits on both critics
+(0.71-0.73 pixel, SigLIP 0.77-0.79). At CFG 3, STYLE_CFG 4 gives deploy's dither share (0.115 against 0.119)
+and R@1 0.891; 6 gives the best SigLIP (0.651) and pool8 0.697, as low as the image plan reached with none of
+its SDEdit cost. Every CFG-3 arm keeps +0.11-0.12 pixel against deploy, so the remaining gap is not guidance;
+more PLAN training at CFG 3 is the next test (`scratchpad/plantrain2.sh`, 1 h -> 3 h).
 
 ## Is the design sound?
 
