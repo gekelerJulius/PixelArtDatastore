@@ -275,6 +275,32 @@ deploy's CI and SigLIP <= 0.75 at either switch point. If it fails, the format i
 the next question is whether it can be trained in at all on plan captions (PLAN training with deploy's own outputs on
 the terse half as a distillation anchor, instead of flow loss on reals that erodes the DDO format).
 
+**The result: D, the prompt is the cost.** All at 3 / 6 on retrieval plans; a is deploy's share:
+
+| a | pixel | SigLIP | KID | R@1 | dither | ident | pool8 |
+|---|---|---|---|---|---|---|---|
+| 0 (PLAN 1 h) | 0.612 | **0.651** | 0.010 | 0.867 | 0.154 | 0.774 | **0.697** |
+| 0.3 | 0.589 | 0.692 | 0.011 | 0.867 | 0.373 | 0.789 | 0.740 |
+| 0.5 | 0.585 | 0.719 | 0.014 | 0.914 | 0.339 | 0.808 | 0.745 |
+| 0.7 | 0.654 | 0.736 | 0.016 | 0.906 | 0.290 | 0.811 | 0.773 |
+| 1 (deploy) | 0.623 | 0.768 | 0.020 | 0.852 | 0.246 | 0.830 | 0.784 |
+
+| paired diff | pixel vs deploy (terse, 4.5 / 9) | SigLIP vs deploy | pixel vs PLAN 1 h | SigLIP vs PLAN 1 h |
+|---|---|---|---|---|
+| a = 0.3 | +0.082 [+0.014, +0.150] | -0.177 [-0.225, -0.131] | -0.040 [-0.082, +0.002] | +0.040 [+0.007, +0.075] |
+| a = 0.5 | +0.081 [+0.014, +0.150] | -0.150 [-0.197, -0.105] | -0.041 [-0.077, -0.004] | +0.068 [+0.027, +0.109] |
+| a = 0.7 | +0.101 [+0.027, +0.175] | -0.133 [-0.182, -0.088] | -0.022 [-0.071, +0.030] | +0.084 [+0.038, +0.134] |
+| a = 1 | +0.084 [+0.012, +0.157] | -0.101 [-0.152, -0.057] | -0.038 [-0.089, +0.015] | +0.116 [+0.067, +0.167] |
+
+**Deploy's own weights lose the same +0.08 pixel on a long prompt.** The pixel gap is flat along the whole line
+(+0.08 to +0.10 against terse deploy, every CI clear of 0), so it belongs to the prompt and guidance, not to
+which weights draw. SigLIP and pool8 then rise monotonically with deploy's share, so on this prompt PLAN 1 h
+dominates the line: same pixel within +-0.05, SigLIP -0.116 and pool8 -0.087 against deploy's weights. What
+PLAN training did was not to cost the format; the plan prompt costs it for any weights. The mixes' dither
+share (0.29-0.37) is above both ends (0.15, 0.25), an interpolation artefact with nothing to recommend it. So
+the time split is the direct test: the format half gets deploy's terse prompt back
+(`scratchpad/tsplit.sh scratchpad/iris_scene_k2_plan/s1h.pt plan1h 0.5 0.3`, running).
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
