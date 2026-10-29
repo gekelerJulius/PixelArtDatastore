@@ -147,12 +147,24 @@ Per-pixel palette indices are 1 symbol per pixel.
   palette exact, but the structure itself would then be quantised, which is where pixel art's one-pixel decisions
   live (M1 lost one-pixel lines to its medoid vote).
 
-### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, running)
+### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
-(`scratchpad/patchsnap.sh`). If the rebuilt reals now read near the floor, a renderer that copies real patches
-under one palette is alive again, as R's output stage or as a corpus renderer. If they stay near 0.99, patch
-seams and broken strokes are the tell, and T and M1 close together.
+(`scratchpad/patchsnap.sh`), against M1's unsnapped rebuild:
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither |
+|---|---|---|---|---|---|---|
+| reals rebuilt, M1 (no snap) | 0.803 | 0.991 | 0.161 | 0.968 | 0.766 | 0.453 |
+| reals rebuilt, snapped to own palette | 0.772 | 0.979 | 0.124 | 0.762 | 0.758 | 0.447 |
+| deploy rebuilt, snapped | 0.721 | 0.993 | 0.090 | 0.869 | 0.898 | 0.287 |
+| floor (the reals as they are) | 0.43 | 0.475 | | | | |
+
+**T1 kills the patch renderer.** Giving every rebuilt real its own exact palette moved SigLIP by 0.012, from
+0.991 to 0.979, and pixel by 0.031. Both critics still separate it almost perfectly, half a scale above the
+floor. The palette was a small part of M1's tell. Seams between patches drawn by different artists and broken
+one-pixel strokes are the rest, and no vocabulary of real patches avoids them, because T0 shows that 80% of busy
+blocks have no match to copy. T and M1 close together, as the gate said they would. Real patches are not a
+usable output stage for R1 either: a renderer that turns a perfect real image into 0.98 cannot finish a draw.
 
 **Odds:** under 10% as a generator paradigm on this card. The structure-plus-binding representation is still the
 right output format for any native model, because it gives exact palette, grid and lossless decoding. A hashed
@@ -163,6 +175,6 @@ paradigm.
 
 1. **R1, many references in context**, after the rank gate frees the card. It goes first because R0 shows the set
    carries more of the target than any single pick, and the build reuses everything.
-2. **T1** (CPU, running now) decides whether a patch renderer under one palette is worth pairing with R1.
+2. **T1 is done and dead**: a real image rebuilt from real patches under its own palette still reads 0.979.
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
 4. **T as a generator** stays parked behind T0. The structure-plus-binding format waits for the next native model.
