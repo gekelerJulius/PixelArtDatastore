@@ -239,4 +239,13 @@ and T goes back into the queue as an output stage for R1. A step of a few points
    took reals rebuilt to 0.854 and a 4x bank to 0.819; T4 (8x8 with 4x4 fallback) and ramp-relative tokens
    are next, then a learned healer (§ Seams).
 3. **M2's cloud full fine-tune**, if the rank gate says capacity binds. It needs the owner's OK to spend.
-4. **T as a generator** stays parked behind T0. The structure-plus-binding format waits for the next native model.
+4. **T as a generator (owner, 2026-10-29: "an LLM over image patches").** A from-scratch model over patch tokens
+   is VQGAN+GPT / MaskGIT, and T0 says what the tokens buy it: sequences about 3.7x shorter, and a palette, grid
+   and dither that are exact by construction because the output is discrete. They do not buy composition, which
+   is where the student's 100-1000x compute gap lies. So the token model should draw, not compose: **Iris lays
+   out, a discrete token model renders**. It is a MaskGIT over ramp-relative 4x4 tokens plus the palette,
+   conditioned on a coarse layout (a downscaled real image in training, Iris's draft at sampling). This is local
+   work, which a small model learns on one card, unlike T's retrieval, which cannot invent a block that is
+   missing from the bank. Its gate needs no Iris: draw reals back from their own layout at 1/4 scale, and score
+   the drawings against the 0.8 SigLIP line and the pixel line. It is built after T4 and ramp tokens, which
+   define the vocabulary it predicts.
