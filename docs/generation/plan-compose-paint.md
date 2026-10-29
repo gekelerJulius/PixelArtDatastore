@@ -214,6 +214,23 @@ and R@1 0.891; 6 gives the best SigLIP (0.651) and pool8 0.697, as low as the im
 its SDEdit cost. Every CFG-3 arm keeps +0.11-0.12 pixel against deploy, so the remaining gap is not guidance;
 more PLAN training at CFG 3 is the next test (`scratchpad/plantrain2.sh`, 1 h -> 3 h).
 
+**7. Two more hours of PLAN training.** Resumed 1 h -> 3 h (held-out flow loss at t 0.5 0.0395 -> 0.0388), drawn
+at CFG 3 / STYLE 6 on retrieval plans:
+
+| arm | pixel | SigLIP | KID | R@1 | dither | ident | pool8 |
+|---|---|---|---|---|---|---|---|
+| PLAN 1 h, 3 / 6 | 0.612 | 0.651 | 0.010 | 0.867 | 0.154 | 0.774 | 0.697 |
+| PLAN 3 h, 3 / 6 | 0.681 | 0.704 | 0.012 | 0.922 | 0.200 | 0.796 [0.743, 0.849] | 0.721 [0.656, 0.784] |
+| vs deploy | +0.133 [+0.048, +0.215] | -0.165 [-0.227, -0.106] | -0.021 [-0.028, -0.015] | | | | |
+| vs PLAN 1 h | +0.011 [-0.061, +0.081] | +0.053 [-0.003, +0.107] | +0.002 [-0.001, +0.007] | | | | |
+
+**More flow training reads the prompt better and nothing else.** Named-stat accuracy (+0.057 [+0.025, +0.091])
+and R@1 (0.867 -> 0.922) rise; pixel is flat within +-0.07 (about half the +0.12 gap to deploy, so a halving of the
+gap would have shown) and SigLIP drifts back by up to 0.11. The flow loss has no term that knows the format, and
+deploy's format came from DDO (tmu1 pixel 0.690 -> 0.609, § 14kh), which plain flow on new captions erodes. So
+the PLAN LoRA gets its own DDO round against guidance-free draws on PLAN-mixed prompts (`scratchpad/planddo.sh`,
+fakes' prompts from `scratchpad/ddo_prompts_plan.py`: ddo_scene's 512 with 235 carrying a plan).
+
 ## Is the design sound?
 
 **Planner.** It is sound if the plan comes from the same distribution as the captions the composer trained
