@@ -121,6 +121,13 @@ DITHER_HOLD = os.environ.get("DITHER_HOLD", "")
 # Detail recovered from 0.3 but not 0.7 puts the loss at high t (composition); lost from 0.3 too
 # puts it in the low-t field or the projection (docs/generation/detail-without-a-fight.md).
 SDEDIT = float(os.environ["SDEDIT"]) if os.environ.get("SDEDIT") else None
+# GUIDE=<step>: critic guidance in SigLIP2's own space. Best-of-4 by SigLIP's real/fake head moved the bench only
+# 0.820 -> 0.754 (past-ddo.md § (c)), so the gap sits in every seed and has to change along the trajectory. A
+# logistic head (GUIDE_HEAD, probes/siglip_head.py, fitted on non-bench reals and fakes) is pushed up on the native
+# block image of x0 for GUIDE_T's band, one normalised gradient step of GUIDE (RMS, in [-1, 1] units) per solver call
+GUIDE = float(os.environ.get("GUIDE", "0"))
+GUIDE_T = tuple(float(v) for v in os.environ.get("GUIDE_T", "0.3,0.9").split(","))
+GUIDE_HEAD = os.environ.get("GUIDE_HEAD", "scratchpad/sguide/head.npz")
 # SDEDIT_FROM=other starts each job from a training real of its bench real's size instead. Paired, C2ST is
 # void (each fake is graded against the real it came from, SigLIP 0.11); unpaired, SigLIP by t0 says which
 # half of the trajectory the scene critic's gap is laid down in.
@@ -387,6 +394,38 @@ def refine(lab, pal):
     return torch.gather(pal, 1, idx.reshape(b, -1, 1).expand(-1, -1, 3))
 
 
+_HEAD = []
+
+
+def siglip_guide(x0):
+    """x0 moved one normalised step up the SigLIP2 real/fake head, on its native K x K block image.
+
+    The input path is embed's: integer NEAREST to at least 384 (caption.prepare), then the processor's
+    bilinear resize to 384 x 384, which in [-1, 1] needs no further normalisation (SigLIP's mean and std are 0.5)."""
+    import torch
+    import torch.nn.functional as F
+
+    from pad import embed
+    if not _HEAD:
+        z = np.load(GUIDE_HEAD)
+        # the vision tower alone, frozen: the whole model beside Iris's 7.8 GB passed the 12 GB card on its first backward
+        vis = embed._load("siglip2")[0]
+        embed._loaded.clear()
+        vis = vis.vision_model.requires_grad_(False)
+        torch.cuda.empty_cache()
+        _HEAD.extend([vis, torch.from_numpy(z["w"]).cuda().float(), float(z["b"])])
+    model, w, _ = _HEAD
+    nat = F.avg_pool2d(x0, K).detach().requires_grad_(True)
+    k = max(1, -(-384 // max(nat.shape[2:])))
+    with torch.enable_grad():
+        im = F.interpolate(nat.repeat_interleave(k, 2).repeat_interleave(k, 3).clamp(-1, 1), (384, 384),
+                           mode="bilinear", antialias=True, align_corners=False)
+        f = F.normalize(model(pixel_values=im.half()).pooler_output.float(), dim=-1)
+        (g,) = torch.autograd.grad((f @ w).sum(), nat)
+    g = g / g.flatten(1).pow(2).mean(1).sqrt().clamp_min(1e-12).view(-1, 1, 1, 1)
+    return x0 + GUIDE * F.interpolate(g, scale_factor=K, mode="nearest")
+
+
 def make_solver(fn, arm, given=None, n=N_COLORS):
     import torch
     import torch.nn.functional as F
@@ -397,6 +436,8 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
 
         def _pred_x0(self, x, t, cond, uncond):
             x0 = super()._pred_x0(x, t, cond, uncond).float()
+            if GUIDE and GUIDE_T[0] <= float(t) <= GUIDE_T[1]:
+                x0 = siglip_guide(x0)
             if arm == "snap":
                 return x0
             nat = F.avg_pool2d(x0, K)
@@ -487,7 +528,7 @@ def finish(im, dither=False):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS")
+            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON"),
             **{k: os.environ[k] for k in ("REF_TOKENS", "REF_THRESH") if k in os.environ}}  # iris_refs' own knobs

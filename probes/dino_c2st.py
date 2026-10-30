@@ -21,7 +21,7 @@ import numpy as np
 
 S = sys.argv[1] if len(sys.argv) > 1 else "scratchpad/iris_palsample/b256_r1_style6_pc"
 ARM = sys.argv[2] if len(sys.argv) > 2 else "pal_p0006_d80"
-BENCH = "scratchpad/matched256"
+BENCH = os.environ.get("BENCH", "scratchpad/matched256")
 LAYERS = (3, 6, 9, 12)
 DINO = os.environ.get("DINO", "facebook/dinov2-small")  # facebook/dinov3-vits16-pretrain-lvd1689m for the v3 A/B
 

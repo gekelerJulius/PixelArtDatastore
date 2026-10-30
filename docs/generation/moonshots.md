@@ -174,3 +174,26 @@ seen in the corpus. So the plan is a prompt-following tool, not a realism one, a
 goal is short of. A per-crop loss in training would teach the same literalness harder; it is not booked until the
 whole-image gap moves. Kept for later: a plan prompt is how a user would ask for a layout, and the pick above is its
 yardstick.
+
+## SigLIP-critic guidance along the trajectory: closed (2026-10-30)
+
+Entry 179. Every training lever sits in one noise band, so the next question was whether the drawing can be pushed
+toward the reals at draw time by the critic that marks it. A logistic real/fake head on SigLIP2 vectors was fitted
+on data the bench never sees (`probes/siglip_head.py`: T8's bench-banned training scenes against 200 deploy draws of
+other prompts). At each solver call with t in 0.3-0.9, x0's native block image takes one normalised step up the
+head's gradient (`probes/iris_palsample.py GUIDE=<step>`; SigLIP's frozen vision tower alone, 2.3 GB beside Iris,
+0.07 s a step). DINOv2-S is the check against gaming the head (`probes/dino_c2st.py`).
+
+| arm (paired against `s128_ddo_retr_c3s6`) | pixel ensemble | SigLIP | named | DINO C2ST |
+|---|---|---|---|---|
+| deploy, no guidance | 0.623 | 0.768 | 0.860 | 0.965 [0.944, 0.981] |
+| step 0.03 | -0.026 [-0.067, +0.010] | **-0.017 [-0.032, -0.004]** | +0.013 [-0.006, +0.032] | 0.962 [0.939, 0.980] |
+| step 0.1 | -0.024 [-0.071, +0.019] | +0.025 [-0.005, +0.057] | **+0.037 [+0.012, +0.063]** | **0.993 [0.986, 0.998]** |
+
+At 0.03 the head moves SigLIP by a third of the 0.05 yardstick and DINO not at all. The head's own logit on the
+bench draws went from -0.34 to -0.24 only: most of each push is undone by the palette and grid snap after it. At 0.1
+the push survives the snap and makes the drawings *more* fake to every critic: DINO separates them almost perfectly,
+and prompt naming falls. The head's direction is a feature of how deploy draws, not of what makes a real
+scene, so following it harder draws an adversarial texture. Step 0.3 was stopped unread. This closes draw-time
+critic gradients on this head, the third family after capacity and data to sit inside the noise band; the 0.05
+bar is not reachable on the head's gradient.
