@@ -1,6 +1,6 @@
 ## 176. Many references in context: draw a new scene from up to 8 retrieved reals
 
-* **Status quo** - **R1 failed (2026-10-29)**: the R1 LoRA reads SigLIP 0.730 with 8 references
+* **Status quo** - **Done, ruled out as a route to the floor (2026-10-30)**: R2 trained on the sampler's own text-retrieved sets and reads SigLIP 0.747 (PLAN 0.651), pixel 0.563 and R@1 0.859, both the best on file. The mismatch explained the prompt-following loss and not the realism loss, so R stays only as a reference-image feature on R2's recipe (multiref-and-tokens.md § R2 result). Earlier: **R1 failed (2026-10-29)**: the R1 LoRA reads SigLIP 0.730 with 8 references
   and 0.663 without them (PLAN 0.651), multiref-and-tokens.md § R1 result. The likely cause is kNN-image
   references in training against text-retrieved ones at sampling, so the next arm trains on `retrieve()` sets.
   Before R1: PLAN 1 h (one retrieved pick, handed over as its florence2 text) is pixel 0.612 /

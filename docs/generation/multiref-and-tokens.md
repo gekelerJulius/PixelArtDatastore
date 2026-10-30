@@ -127,6 +127,27 @@ sets instead of `knn()`'s. It is queued behind the rank gate. If it only reaches
 (user references) and is dropped as a route to the floor, which is M3's verdict again: conditioning does not fix
 the renderer.
 
+### Gate R2 result: text-retrieved training sets do not repair it (`scratchpad/r2.sh`)
+
+R1's explanation was the train/test mismatch, so R2 retrained the same hour on `iris_refs.text_sets`. These are
+the sampler's own text retrieval, run for every training row, which kept 7.77 of 8 references per row, the same
+count as at sampling. It ran with 0 OOM steps.
+
+| arm | pixel | SigLIP | KID | named | R@1 | dither | novelty >= 0.9 |
+|---|---|---|---|---|---|---|---|
+| R1 LoRA, 8 references | 0.620 | 0.730 | 0.014 | 0.891 | 0.781 | 0.284 | 0.367 |
+| R2 LoRA, 8 references | **0.563** | 0.747 | 0.014 | 0.865 | **0.859** | 0.354 | 0.430 |
+
+Paired against PLAN, R2 is pixel -0.058 [-0.108, -0.005], better, and SigLIP +0.095 [+0.049, +0.142], worse.
+Against R1 its SigLIP is +0.017 [-0.021, +0.055], a tie. Matching the sets fixed what R1 lost on its prompts:
+R@1 is 0.859 against R1's 0.781 and R1-without-references' 0.828. It also bought the best pixel C2ST on file.
+SigLIP did not move, so the mismatch explained the prompt-following loss and not the realism loss. Reference
+pixels in context push the draw away from SigLIP's real distribution whichever way the set is chosen. Novelty
+0.430 is within 0.1 of the reals' 0.383.
+
+**Verdict:** R is dropped as a route to the floor. It stays as a feature (the owner's "draw from these
+references"), with R2's recipe, because R2 follows prompts better and reads cleaner per pixel than PLAN.
+
 ## T. A vocabulary of artists' patches
 
 ### The palette problem has a lossless answer
