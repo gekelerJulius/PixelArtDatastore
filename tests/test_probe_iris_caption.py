@@ -40,3 +40,16 @@ def test_scene_settings_keep_the_token_cap_and_whole_patches():
     assert run() == ["4", "4", "28672", "4", "scratchpad/iris_caption/data.pkl"]  # W's set, unchanged
     for k, a, area in (("2", "8", "114688"), ("1", "16", "458752")):
         assert run(IRIS_K=k, MAX_SIDE="512", MIN_SIDE="128") == [k, a, area, "16", "scratchpad/iris_caption/data_128_512_4.pkl"]
+
+
+def test_orphan_excess_pulls_only_the_excess_toward_a_neighbour():
+    import torch
+    flat = torch.zeros(1, 3, 8, 8)
+    assert ic.orphan_excess(flat, flat, flat) is None
+    raw = flat.clone()
+    raw[0, :, 3, 3] = 0.9
+    raw.requires_grad_(True)
+    term = ic.orphan_excess(raw, raw.detach(), flat)
+    term.backward()
+    assert term > 0 and raw.grad[0, :, 3, 3].min() > 0  # descent lowers the orphan toward its neighbours' 0
+    assert ic.orphan_excess(raw.detach(), raw.detach(), raw.detach()) is None  # the real's own orphan is free

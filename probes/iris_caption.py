@@ -173,7 +173,8 @@ DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.g
 # against single seeds 0.805-0.830), and pix_adv paid SigLIP in speckle when its pixel critic took one small step per
 # G step and sat at chance; ADT's DINO heads learned from one pair a step and sat at 0.58-0.61. So: DUO_DSTEPS critic
 # steps a G step on DUO_B fakes from the replay against as many reals, and each critic's pull scaled to its own share
-# of MSE's gradient, so neither drowns the other. DINO and the orphan-pixel rate stay unoptimised: the gaming check.
+# of MSE's gradient, so neither drowns the other. DINO stays unoptimised as the gaming check; the orphan rate was one
+# too until W_ORPH below.
 DUO = os.environ.get("DUO") == "1"
 W_SIG, W_PIX = float(os.environ.get("W_SIG", "0.3")), float(os.environ.get("W_PIX", "0.3"))
 DUO_B, DUO_DSTEPS, DUO_REPLAY, DUO_CROP = int(os.environ.get("DUO_B", "8")), int(os.environ.get("DUO_DSTEPS", "2")), 512, 64
@@ -198,7 +199,15 @@ NCOL_CAP = 64
 # shades. VQ-VAE's commitment term on the rollout: each native pixel's squared distance to its own k-means colour,
 # k = the real's count (4..NCOL_CAP), so a drawing the prompt's real did in 6 colours is pulled to 6. Close shades
 # merge nearly free and distinct ones cost their distance - the merge the owner asked for. Weighted like the critics.
-W_PAL = float(os.environ.get("W_PAL", "0.1"))
+# Off by default since DUO hour 4 (owner, 2026-10-30): the raw rollout already sat ~5/255 from its palette (res_pal
+# median 0.0012), orphans held 0.127 against the hour before's 0.136, and it costs a backward through the rollout.
+# An orphan on an exact palette colour costs it nothing, so it never aimed at the tell that is left.
+W_PAL = float(os.environ.get("W_PAL", "0"))
+# W_ORPH (owner, 2026-10-30): orphans are the tell left (fakes 0.12-0.14, reals 0.06 after 4 h) and the pixel critic
+# does not carry them: doubling a real crop's orphans moves its logit 0.04 (AUC 0.54), and its descent step on a
+# fake's orphan points toward the neighbours' colour on 0.500 [0.496, 0.503] of 79k (probes/pix_orphan_sense.py). So
+# the excess is asked for directly (orphan_excess), weighted like the critics. Bench speckle stats and DINO check it.
+W_ORPH = float(os.environ.get("W_ORPH", "0.3"))
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -343,6 +352,26 @@ def tagged(ds):
 
 def size_line(h, w):
     return f" Drawn at {w}x{h} pixels." if SIZE else ""
+
+
+def orphan_excess(raw, hard, real):
+    """(1, 3, h, w) rollout before and after the snap, and its real snapped alike -> scalar or None. Only the fake's
+    orphans over the real's count, so a dither the real has stays free: of the raw pixels, the q most unlike their
+    nearest 4-neighbour, q = the excess share. Its gradient pulls each to that neighbour - the fix, by construction.
+    ponytail: a whole-image count, so a fake can trade its real's dither for speckle elsewhere; windowed if it does."""
+    import torch
+    import torch.nn.functional as F
+
+    def nb_d(z):  # squared distance to each 4-neighbour, edges replicated (as orphans())
+        h, w = z.shape[-2:]
+        p = F.pad(z, (1, 1, 1, 1), mode="replicate")
+        return torch.stack([((p[..., a:a + h, b:b + w] - z) ** 2).sum(1)[0] for a, b in ((0, 1), (2, 1), (1, 0), (1, 2))])
+
+    q = float((nb_d(hard) > 1e-6).all(0).float().mean() - (nb_d(real) > 1e-6).all(0).float().mean())
+    if q <= 0:
+        return None
+    d = nb_d(raw).min(0).values.flatten()
+    return d.topk(max(1, int(q * d.numel()))).values.mean()
 
 
 def Up4(name):
@@ -884,6 +913,11 @@ def train():
                         term = ((raw - fake.detach()) ** 2).mean()  # fake's value is the hard palette image
                         advs["pal"] = (W_PAL, term)
                         extra["res_pal"] = float(term)
+                    if gen and DUO and W_ORPH:
+                        term = orphan_excess(raw, fake.detach(), real_nat(i)[None])
+                        if term is not None:
+                            advs["orph"] = (W_ORPH, term)
+                            extra["res_orph"] = float(term.detach())
                     raw = None
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
                         # each critic's gradient is taken on a detached leaf, so its graph is freed before the
