@@ -70,7 +70,10 @@ CROP = 4 if SPRITES else 16
 # 512² x 2); 1,792 is 28,672 art pixels at K 4 and drops 5.0% of the 64-192 set
 MAX_SKIP = int(os.environ.get("MAX_SKIP", "20"))
 AREA = int(os.environ.get("TOKENS", "1792")) * 256 // (K * K)
-N_EVAL, CHUNK, DROP, LR = 64, 2048, 0.1, 1e-4
+N_EVAL, DROP, LR = 64, 0.1, 1e-4
+# a chunk's text states are host RAM: at pref >= 3.5 (an 11.1 GB data pickle) with PLAN's longer captions the third
+# 2,048-caption encode passed the 48 GB scope at 1,981 s, so the data gate runs at 1,024
+CHUNK = int(os.environ.get("CHUNK", "2048"))
 TRAIN_S, EVAL_S = float(os.environ.get("TRAIN_S", str(6 * 3600))), 1800
 # The x0 losses. Seven times the steps under MSE alone moved neither critic (s1800 -> s9000:
 # pixel C2ST 0.648 -> 0.663, SigLIP 0.827 -> 0.854) and drew *fewer* edges (p50 0.093 ->

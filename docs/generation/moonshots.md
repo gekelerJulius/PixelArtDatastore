@@ -112,3 +112,27 @@ rank 64 on every column but named. Its held-out flow loss rises the whole hour (
 set (`data_128_512_4`, PREF >= 4) memorises it. A rented full fine-tune is more capacity on the same rows and
 would overfit faster, so M2 is not worth asking for on this data. The lever M2 named, "an adapter run that sees
 0.14% of the data", is the rows: the scene set is a pref-4 slice of a 7.9M corpus.
+
+**The data gate fails too (2026-10-30, `scratchpad/datagate.sh`).** Rank 64 at MAX_SIDE 384 on PREF >= 3.5, 82,789
+scenes (about 1.6x the pref-4 set's rows at this size), warm from deploy's ddo LoRA, everything else as the rank 64
+arm. The run was OOM-killed by the 48 GB scope at 1,981 s, just after its 30-minute checkpoint: a 2,048-caption
+chunk of text states on the host beside an 11.1 GB data pickle (`CHUNK` is now an env var). The checkpoint was
+drawn and benched as it stood:
+
+| arm | pixel | SigLIP | named | recall | precision | R@1 | dither |
+|---|---|---|---|---|---|---|---|
+| warm start, no training (`s128_ddo_retr_c3s6`) | 0.623 | 0.768 | 0.860 | 0.741 | 0.812 | 0.852 | 0.246 |
+| PREF >= 3.5, rank 64, 30 min | 0.577 | 0.775 | 0.850 | 0.725 | 0.844 | 0.922 | 0.218 |
+
+Paired against the rank 64 arm on the same prompts and seeds (`bench.py --diff`): pixel ensemble -0.003
+[-0.057, +0.053], SigLIP +0.042 [-0.000, +0.082] (worse), R@1 +0.055 [+0.000, +0.109]. The pixel bound is a tie
+inside +-0.055, about a third of the 0.15 that separates deploy from the 0.43 floor - not a small enough bound to
+call it equivalent, but there is no sign of a gain and SigLIP points the other way. Held-out flow loss rose
+again (t 0.1: 0.1187 -> 0.1209 by 30 min). Not resumed for its second half-hour: the curve and the half-way bench
+agree, and every arm in this family (rank 64, rank 128, more rows, the warm start itself) sits inside one noise
+band on this bench.
+
+**So neither capacity nor 1.6x more rows moves a flow-loss LoRA off deploy.** The adapter has learnt what the
+caption-to-image objective can teach it from scenes like these; what stands between deploy and the floor is not
+reached by more of the same loss. That points at the conditioning (what the prompt says) and the objective (what the
+loss rewards), not the budget, and it is the reason the owner's region plan is tested next.
