@@ -165,7 +165,24 @@ DDO_ALPHA, DDO_TAU = float(os.environ.get("DDO_ALPHA", "4")), float(os.environ.g
 # the anchor (ADT's diffusion loss), and the adversarial gradient is scaled to ADT_W x MSE's on the
 # LoRA, so no raw weight is tuned against a hinge whose scale moves. The generator takes it every
 # ADT_G-th step; the critic learns every step.
-ADT = os.environ.get("ADT") == "1"
+# DUO (owner, 2026-10-30): ADT's rollout judged by two live critics, kept separate, both retrained every step on a
+# replay of recent fakes so what the generator games is what they learn next. Heads on frozen SigLIP2 patch tokens
+# hold the semantic side; a native-pixel CNN sees the speckle SigLIP's 384 px resize blurs into "detail" and its
+# gradient asks for. A pixel critic alone is orthogonal to SigLIP's ranking (pixel_pick: rho -0.009, pick 0.800
+# against single seeds 0.805-0.830), and pix_adv paid SigLIP in speckle when its pixel critic took one small step per
+# G step and sat at chance; ADT's DINO heads learned from one pair a step and sat at 0.58-0.61. So: DUO_DSTEPS critic
+# steps a G step on DUO_B fakes from the replay against as many reals, and each critic's pull scaled to its own share
+# of MSE's gradient, so neither drowns the other. DINO and the orphan-pixel rate stay unoptimised: the gaming check.
+DUO = os.environ.get("DUO") == "1"
+W_SIG, W_PIX = float(os.environ.get("W_SIG", "0.3")), float(os.environ.get("W_PIX", "0.3"))
+DUO_B, DUO_DSTEPS, DUO_REPLAY, DUO_CROP = int(os.environ.get("DUO_B", "8")), int(os.environ.get("DUO_DSTEPS", "2")), 512, 64
+SIG_LAYERS, R1_PIX = (8, 16, 24), float(os.environ.get("R1_PIX", "0.1"))
+# The balance is a controller, not a tuned constant (owner, same day): each critic's accuracy on a fresh batch, read
+# before it learns from it, is held in DUO_ACC. Over the top it skips its steps and the generator catches up; under the
+# bottom it takes twice DUO_DSTEPS; and its pull on the generator fades to 0 as its accuracy falls to chance, so a
+# critic that knows nothing steers nothing (ADV's gate, per critic). StyleGAN2-ADA holds its D to a target the same way.
+DUO_ACC = tuple(float(v) for v in os.environ.get("DUO_ACC", "0.6,0.8").split(","))
+ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
 # ADT warms its critic alone first: 1,000 steps there, 500 here at ~3 s a step
@@ -411,7 +428,16 @@ def train():
         sn(torch.nn.Conv2d(64, 128, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
         sn(torch.nn.Conv2d(128, 256, 4, 2, 1)), torch.nn.LeakyReLU(0.2),
         sn(torch.nn.Conv2d(256, 1, 3, padding=1))).cuda()
-    if ADT:
+    if DUO:
+        from probes.pix_adv import Sig
+        from probes.pixel_pick import deep
+        sig = Sig("cuda")
+        disc = torch.nn.ModuleDict({"sig": torch.nn.ModuleList(torch.nn.Sequential(
+            sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep()}).cuda()
+        replay, duo_acc = [], {"sig": 0.5, "pix": 0.5}
+    elif ADT:
         from transformers import Dinov2Model
         dino = Dinov2Model.from_pretrained("facebook/dinov2-small").cuda().eval().requires_grad_(False)
         mean = torch.tensor([0.485, 0.456, 0.406], device="cuda")[:, None, None]
@@ -472,6 +498,82 @@ def train():
             if DRL:  # log-odds real, on dino_c2st.feats' pooling
                 return -(torch.cat([hs[i][:, 1:].float().mean(1) for i in DINO_LAYERS], 1) @ head["w"] + head["b"])[:, None]
             return torch.cat([h(hs[i][:, 1:].transpose(1, 2)).flatten(1) for h, i in zip(disc, DINO_LAYERS)], 1).float()
+
+    def sig_logit(nats, grad):
+        """[(3, h, w) native [-1, 1]] -> (b,) logits, positive = real: the heads' token-mean per tapped layer, summed.
+        grad=False keeps the backbone out of the graph (critic steps); the heads always train."""
+        px = torch.cat([sig.prep(n.permute(1, 2, 0)) for n in nats])
+        with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
+            hs = sig.m(pixel_values=px, output_hidden_states=True).hidden_states
+        with torch.autocast("cuda", torch.bfloat16):
+            return sum(h(hs[i].transpose(1, 2)).float().mean((1, 2)) for h, i in zip(disc["sig"], SIG_LAYERS))
+
+    def pix_crops(nats, rng, n):
+        """n random DUO_CROP native crops per image, each turned and flipped in-medium: (len(nats) * n, 3, c, c)."""
+        out = []
+        for nat in nats:
+            c = min(DUO_CROP, *nat.shape[1:])
+            for _ in range(n):
+                y0, x0 = rng.integers(nat.shape[1] - c + 1), rng.integers(nat.shape[2] - c + 1)
+                q = torch.rot90(nat[:, y0:y0 + c, x0:x0 + c], int(rng.integers(4)), (1, 2))
+                out.append(q.flip(2) if rng.random() < 0.5 else q)
+        return out
+
+    def pix_logit(crops):
+        with torch.autocast("cuda", torch.bfloat16):
+            return torch.cat([disc["pix"](q[None]) for q in crops]).float()[:, 0] if len({q.shape for q in crops}) > 1 \
+                else disc["pix"](torch.stack(crops)).float()[:, 0]
+
+    def orphans(nat):
+        """Share of pixels unlike all four neighbours on exact colours (vlm_draw.stats' orphan): speckle, measured."""
+        a = F.pad(nat, (1, 1, 1, 1), mode="replicate")
+        d = lambda b: (b - nat).abs().amax(1) > 1e-3  # noqa: E731
+        return float((d(a[..., :-2, 1:-1]) & d(a[..., 2:, 1:-1]) & d(a[..., 1:-1, :-2]) & d(a[..., 1:-1, 2:])).float().mean())
+
+    def duo_n(name):
+        a = duo_acc[name]
+        return 0 if a > DUO_ACC[1] else 2 * DUO_DSTEPS if a < DUO_ACC[0] else DUO_DSTEPS
+
+    def duo_gate(name):
+        return min(max((duo_acc[name] - 0.5) / (DUO_ACC[0] - 0.5), 0.0), 1.0)
+
+    def duo_d(fake, rng):
+        """Each critic's own number of steps (duo_n) on the newest fake plus replay against random training reals, R1
+        on the pixel reals. The first pass's logits are a fresh batch, so its accuracy is the controller's reading."""
+        replay.append(fake[0].detach().cpu())
+        del replay[:-DUO_REPLAY]
+        n = {k: duo_n(k) for k in duo_acc}
+        out = {f"n_{k}": v for k, v in n.items()}
+        for j in range(max(1, *n.values())):
+            fs = [fake[0].detach()] + [replay[i].cuda() for i in rng.choice(len(replay), min(len(replay), DUO_B) - 1, replace=False)]
+            rs = [torch.from_numpy(np.ascontiguousarray(tr[i][1][..., :3])).cuda().permute(2, 0, 1).float() / 127.5 - 1
+                  for i in rng.choice(len(tr), len(fs), replace=False)]
+            terms = []
+            if j < n["sig"] or j == 0:
+                ls_f, ls_r = sig_logit(fs, False), sig_logit(rs, False)
+                if j == 0:
+                    a = float(((ls_r > 0).float().mean() + (ls_f < 0).float().mean()) / 2)
+                    duo_acc["sig"] = 0.9 * duo_acc["sig"] + 0.1 * a
+                if j < n["sig"]:
+                    terms.append(F.softplus(-ls_r).mean() + F.softplus(ls_f).mean())
+            if j < n["pix"] or j == 0:
+                cf = pix_crops(fs, rng, 4)
+                cr = [q.detach().requires_grad_(j < n["pix"]) for q in pix_crops(rs, rng, 4)]
+                lp_f, lp_r = pix_logit(cf), pix_logit(cr)
+                if j == 0:
+                    a = float(((lp_r > 0).float().mean() + (lp_f < 0).float().mean()) / 2)
+                    duo_acc["pix"] = 0.9 * duo_acc["pix"] + 0.1 * a
+                if j < n["pix"]:
+                    r1 = torch.autograd.grad(lp_r.sum(), cr, create_graph=True)
+                    terms.append(F.softplus(-lp_r).mean() + F.softplus(lp_f).mean()
+                                 + R1_PIX / 2 * sum(g.pow(2).sum() for g in r1) / len(cr))
+            if terms:
+                d_opt.zero_grad(set_to_none=True)
+                sum(terms).backward()
+                d_opt.step()
+        out.update(acc_sig=duo_acc["sig"], acc_pix=duo_acc["pix"])
+        out["orph_f"], out["orph_r"] = orphans(fake.detach()), orphans(rs[0][None])
+        return out
 
     def snap(nat, n):
         """Straight-through k-means palette: the critic sees exact colours, the gradient the soft ones."""
@@ -679,13 +781,19 @@ def train():
                     d_r, d_f = (r_err - err) / DDO_TAU, (r_ferr - ferr) / DDO_TAU
                     loss = F.softplus(-d_r) + DDO_ALPHA * F.softplus(d_f)
                     extra.update(d_real=float(d_r), d_fake=float(d_f))
-                adv = None
+                adv, advs = None, {}
                 if ADT:
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
                     fake, ts = rollout(x, y, g, gen)
                     ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
                     fake = snap(fake, ncol)
-                    if gen:
+                    if gen and DUO:  # non-saturating, so a critic that is sure still ranks
+                        for k, w, f in (("sig", W_SIG, lambda: sig_logit([fake[0]], True)),
+                                        ("pix", W_PIX, lambda: pix_logit(pix_crops([fake[0]], rng, 4)))):
+                            if duo_gate(k) > 0:
+                                advs[k] = (w * duo_gate(k), F.softplus(-f()).mean())
+                                extra[f"g_{k}"] = float(advs[k][1])
+                    elif gen:
                         adv = -judge(fake).mean()
                         extra["g_adv"] = float(adv)
                 if STEP:
@@ -740,15 +848,19 @@ def train():
                     continue
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
-                if adv is not None:  # VQGAN's adaptive weight, read on the LoRA: ADT_W x MSE's gradient norm
+                if adv is not None:
+                    advs["adv"] = (STEP or ADT_W, adv)
+                if advs:  # VQGAN's adaptive weight, read on the LoRA: each term's w x MSE's gradient norm
                     gm = [p.grad.clone() for p in lora]
-                    opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
-                    adv.backward()
-                    na, nm = torch._foreach_norm([p.grad for p in lora]), torch._foreach_norm(gm)
-                    lam = (STEP or ADT_W) * torch.stack(nm).norm() / (torch.stack(na).norm() + 1e-12)
+                    nm = torch.stack(torch._foreach_norm(gm)).norm()
+                    for j, (name, (w, term)) in enumerate(advs.items()):
+                        opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
+                        term.backward(retain_graph=j < len(advs) - 1)  # DUO's two terms share the rollout's graph
+                        lam = w * nm / (torch.stack(torch._foreach_norm([p.grad for p in lora])).norm() + 1e-12)
+                        torch._foreach_add_(gm, [p.grad for p in lora], alpha=float(lam))
+                        extra["lam" if name == "adv" else f"lam_{name}"] = float(lam)
                     for p, m in zip(lora, gm):
-                        p.grad.mul_(lam).add_(m)
-                    extra["lam"] = float(lam)
+                        p.grad.copy_(m)
                 opt.step()
                 if BBC:
                     d_opt.zero_grad(set_to_none=True)  # the surrogate's backward never reached it; be sure
@@ -760,7 +872,11 @@ def train():
                     d_acc = 0.99 * d_acc + 0.01 * float(((lr_ > 0).float().mean() + (lf < 0).float().mean()) / 2)
                     state["d_steps"] = state.get("d_steps", 0) + 1
                     extra.update(d=float(d_loss.detach()), d_acc=d_acc, lr=float(lr_.mean()), lf=float(lf.mean()))
-                if ADT and not DRL:
+                if DUO:
+                    extra.update(duo_d(fake, rng))
+                    state["d_steps"] = state.get("d_steps", 0) + 1
+                    extra["ts"] = ts
+                elif ADT and not DRL:
                     lr_, lf = judge(F.avg_pool2d(x, K)), judge(fake.detach())
                     d_loss = F.relu(1 - lr_).mean() + F.relu(1 + lf).mean()
                     d_opt.zero_grad(set_to_none=True)
@@ -775,7 +891,7 @@ def train():
                     use(1.0, 0.0)
                 if ADT or BBC:
                     d_opt.zero_grad(set_to_none=True)
-                v = loss = fake = adv = None
+                v = loss = fake = adv = advs = None
                 torch.cuda.empty_cache()
                 bad += 1
                 # MAX_SKIP: a wider adapter (LORA_RANK 128) OOMs on ~2.5% of steps, the biggest scenes, and a run
