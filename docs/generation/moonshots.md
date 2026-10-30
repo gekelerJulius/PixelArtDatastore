@@ -136,3 +136,41 @@ band on this bench.
 caption-to-image objective can teach it from scenes like these; what stands between deploy and the floor is not
 reached by more of the same loss. That points at the conditioning (what the prompt says) and the objective (what the
 loss rewards), not the budget, and it is the reason the owner's region plan is tested next.
+
+## The owner's region plan: a gate before any training (2026-10-30)
+
+The owner's idea: an LLM writes the image down region by region (a palette with roles, what sits in each quadrant,
+viewpoint and light), and the generator is trained with whole-image SigLIP alignment plus a per-crop SigLIP loss
+against each region's text. Two questions come first and need no training (`probes/region_plan.py`): can SigLIP
+tell which quadrant text belongs to which crop at all, and does Iris already follow a layout written into the
+prompt? qwen3-vl wrote one sentence per quadrant for each of scene128's 128 reals (one minute); the plan goes into
+the retrieval prompt as a "Layout." paragraph before the style line (1 of 128 prompts passed the 295-token budget,
+by 31 tokens of style line). Scored as a four-way pick: each quadrant crop's SigLIP2 vector against the four texts
+of its own image, chance 0.25. 76 of 128 plans repeat a text across quadrants ("empty background" three times
+round a centred subject), so the pick is also read on the 52 with four distinct texts.
+
+| arm | four-way pick, 4 distinct texts (n 52) | all 128 | own-minus-other cos |
+|---|---|---|---|
+| the bench's reals (the plans were written from them) | 0.452 [0.383, 0.522] | 0.379 [0.337, 0.423] | +0.028 |
+| deploy LoRA, retrieval prompt (`s128_ddo_retr_c3s6`) | 0.260 [0.201, 0.325] | 0.270 [0.232, 0.310] | +0.006 |
+| rank 64, 384, 1 h | 0.293 [0.232, 0.360] | 0.281 [0.243, 0.322] | +0.006 |
+| deploy LoRA, retrieval prompt + layout (`s128_ddo_region_c3s6`) | **0.577 [0.507, 0.645]** | 0.424 [0.381, 0.468] | +0.038 |
+
+**SigLIP can read a quadrant, weakly** (0.452 on reals against 0.25), so a crop loss would have something to pull
+on. **And Iris already follows a written layout at draw time, with no training**: from chance to above the reals
+themselves, because a drawing that obeys the plan literally matches it better than the real it was
+written from. Today's draws put nothing where the real did (0.26-0.29, at chance), although the retrieval prompt's
+florence2 paragraph already names some positions.
+
+**The cost is realism.** The same draws on the bench, paired against the arm without the layout:
+
+| arm | pixel | SigLIP | named | recall | precision | R@1 | dither |
+|---|---|---|---|---|---|---|---|
+| retrieval prompt + layout | 0.562 | 0.825 | 0.916 | 0.678 | 0.820 | 0.898 | 0.267 |
+
+pixel ensemble -0.045 [-0.104, +0.014], SigLIP +0.057 [+0.003, +0.114] (worse), named +0.056 [+0.026, +0.088]
+(worse), R@1 +0.047 [-0.023, +0.117]. A literal quadrant plan draws a quadrant collage, which neither critic has
+seen in the corpus. So the plan is a prompt-following tool, not a realism one, and the realism gap is the thing the
+goal is short of. A per-crop loss in training would teach the same literalness harder; it is not booked until the
+whole-image gap moves. Kept for later: a plan prompt is how a user would ask for a layout, and the pick above is its
+yardstick.
