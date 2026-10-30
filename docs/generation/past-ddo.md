@@ -435,6 +435,7 @@ statistics because every critic batch is one class. Each critic's update count a
 | DUO 1 h | 0.590, +0.004 [-0.054, +0.058] | 0.726, **-0.042 [-0.067, -0.018]** | 0.016 | +0.002 [-0.001, +0.004] | 0.955 |
 | DUO 2 h | 0.636, +0.035 [-0.029, +0.096] | 0.713, **-0.055 [-0.096, -0.015]** | 0.014 | **+0.005 [+0.002, +0.008]** | 0.961 |
 | DUO 3 h (int8 base) | 0.571, +0.015 [-0.043, +0.076] | 0.667, **-0.100 [-0.140, -0.062]** | 0.012 | +0.004 [-0.000, +0.007] | 0.927 [0.894, 0.958] |
+| DUO 4 h (orphan term from 3.5 h) | 0.660, **+0.059 [+0.005, +0.113]** | 0.675, **-0.092 [-0.138, -0.046]** | 0.013 | +0.002 [-0.002, +0.007] | 0.925 [0.893, 0.953] |
 
 SigLIP and the prompt improve; the pixel critic does not move inside +-0.06, and the fakes' orphan share holds at
 0.12-0.15 against the reals' 0.06. Part of hour 2 was not trained: **139 of 1,127 steps OOMed and were skipped,
@@ -566,3 +567,10 @@ named stats 0.837. That is the capacity-gap pattern. Two readings are not separa
 or it trained on training rollouts (a partial denoise from t >= 0.3) and is judging full deploy draws it never saw,
 through 4 crops an image. The hour-5 and hour-6 rows tell which. If the gap holds on the newest fakes from rollouts
 too, the pixel critic's capacity is the knob.
+
+Hour 4 against hour 3: pixel +0.021 [-0.027, +0.070], SigLIP +0.024 [-0.019, +0.065], both ties; KID +0.003
+[+0.001, +0.006]. Prompt dither-following fell 0.342 -> 0.218 (Spearman, n = 128, hour 1 read 0.223, so within its
+noise). Pixel against deploy turned significant (+0.059), and its four hourly reads (0.590 / 0.636 / 0.571 / 0.660)
+are one band at n = 128, no trend. Hour 4 carried a mid-hour restart (replay emptied, W_PAL off) and the orphan term
+without the dither exemption, which landed with hour 5. The fakes' orphan share in training fell 0.14 -> 0.10 within
+the half hour. Hours 5-6 decide: SigLIP has to move again, pixel has to leave its band downward.
