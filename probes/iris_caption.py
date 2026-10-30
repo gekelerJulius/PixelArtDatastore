@@ -146,9 +146,10 @@ T_MU_SLOPE = float(os.environ.get("T_MU_SLOPE", "0"))
 # DDO_TAU replaces the paper's beta: our errors are means, not ELBO sums, and with Adam the gradient's
 # scale is moot, so TAU only sets the trust region - delta = 1 when the error moves by TAU.
 DDO = os.environ.get("DDO")
-# PLAN=p: on that share of visits the caption carries the image's florence2 description as a second paragraph, in
-# plan_prompts' format (prompt, plan, style), so the composer learns to read a planner's output and keeps the terse
-# prompt alone as the other share (docs/generation/plan-compose-paint.md). Rows without one stay terse.
+# PLAN=p: on that share of visits the caption carries a second paragraph, in plan_prompts' format (prompt, plan,
+# style), so the composer learns to read a planner's output and keeps the terse prompt alone as the other share
+# (docs/generation/plan-compose-paint.md). The paragraph is caption_conflict.plan: the image's florence2 where its
+# subject agrees with the title, else its noun tags - raw florence2 put another subject under 27% of titles.
 PLAN = float(os.environ.get("PLAN", "0"))
 # REFS=k (TODO 176, R1): each step draws 0..k of the image's nearest training neighbours (copies excluded) and shows
 # them as clean in-context patch tokens (probes/iris_refs.py), so the composer learns to take parts from a set
@@ -192,6 +193,12 @@ DUO_ACC = tuple(float(v) for v in os.environ.get("DUO_ACC", "0.6,0.8").split(","
 # generator can answer through the straight-through snap only with per-pixel variation - speckle. 64 is deploy's
 # RICH budget (iris_palsample), so the rollout's fakes carry no fewer colours than the bench's.
 NCOL_CAP = 64
+# W_PAL (owner, 2026-10-30): the snap above is straight-through, so nothing asks the model itself for few colours -
+# only the post-hoc k-means makes them, and Potts then draws 1 px contours where the raw drawing had near-duplicate
+# shades. VQ-VAE's commitment term on the rollout: each native pixel's squared distance to its own k-means colour,
+# k = the real's count (4..NCOL_CAP), so a drawing the prompt's real did in 6 colours is pulled to 6. Close shades
+# merge nearly free and distinct ones cost their distance - the merge the owner asked for. Weighted like the critics.
+W_PAL = float(os.environ.get("W_PAL", "0.1"))
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -401,12 +408,25 @@ def train():
             cur[:] = [up1(iris_refs.fit(arr[j], len(pick), K, rng), 1)[0] for j in pick]
     plans = {}
     if PLAN:
+        from pad import nouns as nh
+        from pad.suspects import vectors
+
+        from probes import caption_conflict as cc
         conn = db.connect()
-        plans = {i: " ".join(t.split()) for i, t in conn.execute(
-            "SELECT image_id, text FROM captions WHERE model = 'florence2' AND image_id = ANY(?)",
-            ([r[0] for r in tr],)).fetchall()}
+        ids = [r[0] for r in tr]
+        f2 = dict(conn.execute("SELECT image_id, text FROM captions WHERE model = 'florence2' AND image_id = ANY(?)",
+                               (ids,)).fetchall())
+        vec = vectors(conn, ids)
         conn.close()
-        print(f"PLAN {PLAN}: {len(plans)}/{len(tr)} training rows carry a florence2 plan", flush=True)
+        tags = dict(zip(vec, cc.ranked_tags(np.stack(list(vec.values()))))) if vec else {}
+        vocab = set(nh.head()["vocab"].tolist())
+        for r in tr:
+            p = cc.plan(r[2].split("\n\n")[0], f2.get(r[0]), tags.get(r[0]), vocab)
+            if p:
+                plans[r[0]] = p
+        kept = sum(plans[i] == " ".join(f2[i].split()) for i in plans if i in f2)
+        print(f"PLAN {PLAN}: {len(plans)}/{len(tr)} training rows carry a plan - {kept} florence2 that agrees with "
+              f"the title, {len(plans) - kept} noun tags ({len(f2)} had a florence2)", flush=True)
     cfg = config()
     enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
     null = enc.to("cuda").null("")
@@ -859,7 +879,12 @@ def train():
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
                     fake, ts = rollout(x, y, g, gen)
                     ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
-                    fake = snap(fake, ncol)
+                    raw, fake = fake, snap(fake, ncol)
+                    if gen and DUO and W_PAL:
+                        term = ((raw - fake.detach()) ** 2).mean()  # fake's value is the hard palette image
+                        advs["pal"] = (W_PAL, term)
+                        extra["res_pal"] = float(term)
+                    raw = None
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
                         # each critic's gradient is taken on a detached leaf, so its graph is freed before the
                         # rollout's backward: with SigLIP's and the CNN's graphs alive through it, the first G step

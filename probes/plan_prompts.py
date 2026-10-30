@@ -22,6 +22,9 @@ POOL = "scratchpad/iris_caption/ids_128_512_4.json"  # ic.DATA's ids at MIN_SIDE
 # pool8 0.682 against their targets at ident 0.554. A planner samples p(plan | prompt), so TOPK > 1 draws uniformly
 # from the k best instead
 TOPK = int(os.environ.get("TOPK", 1))
+# AGREE=n: walk the n best matches for the first florence2 whose subject agrees with the prompt's title, the rule
+# training's plans follow; plain retrieval put another subject under 41% of scene128's titles (caption_conflict.py)
+AGREE = int(os.environ.get("AGREE", 0))
 LEAK = 0.9  # copies, recolours and frames sit at p50 0.990 (duplicates.md § 13); a different drawing well under
 
 
@@ -58,6 +61,11 @@ def main(mode):
             f"image_id IN ({','.join(map(str, sorted(pool)))}) AND image_id IN "
             "(SELECT image_id FROM captions WHERE model = 'florence2')"))
         V = V.float()
+        if AGREE:
+            from pad import nouns as nh
+
+            from probes import caption_conflict as cc
+            vocab = set(nh.head()["vocab"].tolist())
         T = dict(zip(*dupes.vectors(conn, device="cpu", where=f"image_id IN ({','.join(map(str, want))})")))
         g = torch.Generator().manual_seed(0)
         ok = torch.tensor([j not in ban for j in ids.tolist()])
@@ -68,14 +76,22 @@ def main(mode):
             leak = V @ T[i].float() >= LEAK
             s = S[k].masked_fill(~ok | leak, -9)
             j = int(s.argmax()) if TOPK == 1 else int(s.topk(TOPK).indices[torch.randint(TOPK, (), generator=g)])
+            plan = None
+            if AGREE:  # training's rule (caption_conflict.plan): the best-ranked neighbour whose florence2 agrees
+                for jj in s.topk(AGREE).indices.tolist():
+                    if s[jj] > -9 and cc.agrees(heads[k], desc([int(ids[jj])])[int(ids[jj])], vocab):
+                        j, plan = jj, desc([int(ids[jj])])[int(ids[jj])]
+                        break
             pick = int(ids[j]) if s[j] > -9 else None
             got += pick is not None
             picks.append(pick)
-            body = [heads[k], desc([pick])[pick]] if pick else [heads[k]]
+            if AGREE and plan is None and pick:  # none agrees: the top pick's tags, as a training row without one
+                plan = cc.plan(heads[k], None, cc.ranked_tags(V[j:j + 1].numpy())[0], vocab)
+            body = [heads[k], plan or desc([pick])[pick]] if pick else [heads[k]]
             out.append(["\n\n".join([*body, *cap.split("\n\n")[1:]]), h, w])
             if k % 16 == 0:
                 print(f"{k}/{len(prompts)} {heads[k][:50]!r} -> {pick} cos {float(V[j] @ T[i].float()):.3f}", flush=True)
-    d = Path(f"{BENCH}_{'dense' if mode == 'oracle' else 'retr' + (f'_k{TOPK}' if TOPK > 1 else '')}")
+    d = Path(f"{BENCH}_{'dense' if mode == 'oracle' else 'retr' + (f'_k{TOPK}' if TOPK > 1 else '') + ('_agree' if AGREE else '')}")
     d.mkdir(exist_ok=True)
     (d / "prompts.json").write_text(json.dumps(out, indent=1))
     if picks:  # the retrieved images are reals, so they can be scored against the targets with no draw at all
