@@ -358,6 +358,9 @@ def orphan_excess(raw, hard, real):
     """(1, 3, h, w) rollout before and after the snap, and its real snapped alike -> scalar or None. Only the fake's
     orphans over the real's count, so a dither the real has stays free: of the raw pixels, the q most unlike their
     nearest 4-neighbour, q = the excess share. Its gradient pulls each to that neighbour - the fix, by construction.
+    A pixel matching 2+ of its diagonals is a checkerboard dither, not speckle, and is neither counted nor pulled:
+    ordered dither is the fakes' widest gap at hour 3 (per-image p50 0.005 vs the reals' 0.008, the named stat's
+    AUC 0.32) and lone orphans the speckle (0.031 vs 0.018), so pulling every orphan would cut the one to fix the other.
     ponytail: a whole-image count, so a fake can trade its real's dither for speckle elsewhere; windowed if it does."""
     import torch
     import torch.nn.functional as F
@@ -367,10 +370,16 @@ def orphan_excess(raw, hard, real):
         p = F.pad(z, (1, 1, 1, 1), mode="replicate")
         return torch.stack([((p[..., a:a + h, b:b + w] - z) ** 2).sum(1)[0] for a, b in ((0, 1), (2, 1), (1, 0), (1, 2))])
 
-    q = float((nb_d(hard) > 1e-6).all(0).float().mean() - (nb_d(real) > 1e-6).all(0).float().mean())
+    def dith(z):  # matches 2+ diagonals
+        h, w = z.shape[-2:]
+        p = F.pad(z, (1, 1, 1, 1), mode="replicate")
+        return sum(((p[..., a:a + h, b:b + w] - z) ** 2).sum(1)[0] <= 1e-6 for a in (0, 2) for b in (0, 2)) >= 2
+
+    lone = lambda z: (nb_d(z) > 1e-6).all(0) & ~dith(z)  # noqa: E731
+    q = float(lone(hard).float().mean() - lone(real).float().mean())
     if q <= 0:
         return None
-    d = nb_d(raw).min(0).values.flatten()
+    d = nb_d(raw).min(0).values.masked_fill(dith(hard), 0).flatten()
     return d.topk(max(1, int(q * d.numel()))).values.mean()
 
 
