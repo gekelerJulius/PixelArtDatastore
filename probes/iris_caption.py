@@ -182,6 +182,11 @@ SIG_LAYERS, R1_PIX = (8, 16, 24), float(os.environ.get("R1_PIX", "0.1"))
 # bottom it takes twice DUO_DSTEPS; and its pull on the generator fades to 0 as its accuracy falls to chance, so a
 # critic that knows nothing steers nothing (ADV's gate, per critic). StyleGAN2-ADA holds its D to a target the same way.
 DUO_ACC = tuple(float(v) for v in os.environ.get("DUO_ACC", "0.6,0.8").split(","))
+# Both critics' reals go through the snap the fakes do, at the same cap: of the scene rows 54% use more than 32
+# colours and 38% more than 64 (p90 560), so against unsnapped reals a critic wins on colour count, a thing the
+# generator can answer through the straight-through snap only with per-pixel variation - speckle. 64 is deploy's
+# RICH budget (iris_palsample), so the rollout's fakes carry no fewer colours than the bench's.
+NCOL_CAP = 64
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -436,7 +441,8 @@ def train():
             sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep()}).cuda()
-        replay, duo_acc = [], {"sig": 0.5, "pix": 0.5}
+        # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
+        replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
     elif ADT:
         from transformers import Dinov2Model
         dino = Dinov2Model.from_pretrained("facebook/dinov2-small").cuda().eval().requires_grad_(False)
@@ -537,32 +543,44 @@ def train():
     def duo_gate(name):
         return min(max((duo_acc[name] - 0.5) / (DUO_ACC[0] - 0.5), 0.0), 1.0)
 
+    def real_nat(i):
+        """Training row i as the critics see it: native, snapped as the rollout's fakes are (NCOL_CAP), cached."""
+        a = snapped.get(i, np.ascontiguousarray(tr[i][1][..., :3]))
+        x = torch.from_numpy(a).cuda().permute(2, 0, 1).float() / 127.5 - 1
+        if i not in snapped and len(np.unique(a.reshape(-1, 3), axis=0)) > NCOL_CAP:
+            # uint8, and only the 38% that change: a float copy of every row drawn over a run is ~30 GB of host RAM
+            x = ((snap(x[None], NCOL_CAP)[0] + 1) * 127.5).round().clamp(0, 255)
+            snapped[i] = x.byte().permute(1, 2, 0).cpu().numpy()
+            x = x / 127.5 - 1
+        return x
+
     def duo_d(fake, rng):
         """Each critic's own number of steps (duo_n) on the newest fake plus replay against random training reals, R1
-        on the pixel reals. The first pass's logits are a fresh batch, so its accuracy is the controller's reading."""
+        on the pixel reals. The controller reads the first pass on the newest fake and fresh reals only: the replay's
+        fakes were trained on before, and accuracy on them reads memory, not whether the critic catches today's G."""
         replay.append(fake[0].detach().cpu())
         del replay[:-DUO_REPLAY]
         n = {k: duo_n(k) for k in duo_acc}
         out = {f"n_{k}": v for k, v in n.items()}
         for j in range(max(1, *n.values())):
-            fs = [fake[0].detach()] + [replay[i].cuda() for i in rng.choice(len(replay), min(len(replay), DUO_B) - 1, replace=False)]
-            rs = [torch.from_numpy(np.ascontiguousarray(tr[i][1][..., :3])).cuda().permute(2, 0, 1).float() / 127.5 - 1
-                  for i in rng.choice(len(tr), len(fs), replace=False)]
+            old = rng.choice(len(replay) - 1, min(len(replay) - 1, DUO_B - 1), replace=False)  # not the newest twice
+            fs = [fake[0].detach()] + [replay[i].cuda() for i in old]
+            rs = [real_nat(i) for i in rng.choice(len(tr), len(fs), replace=False)]
             terms = []
             if j < n["sig"] or j == 0:
                 ls_f, ls_r = sig_logit(fs, False), sig_logit(rs, False)
-                if j == 0:
-                    a = float(((ls_r > 0).float().mean() + (ls_f < 0).float().mean()) / 2)
-                    duo_acc["sig"] = 0.9 * duo_acc["sig"] + 0.1 * a
+                if j == 0:  # 1 fresh fake a step, so a slower EMA than a batch reading would need
+                    a = float(((ls_r > 0).float().mean() + (ls_f[:1] < 0).float().mean()) / 2)
+                    duo_acc["sig"] = 0.95 * duo_acc["sig"] + 0.05 * a
                 if j < n["sig"]:
                     terms.append(F.softplus(-ls_r).mean() + F.softplus(ls_f).mean())
             if j < n["pix"] or j == 0:
-                cf = pix_crops(fs, rng, 4)
+                cf = pix_crops(fs, rng, 4)  # in order, so the newest fake's crops are the first 4
                 cr = [q.detach().requires_grad_(j < n["pix"]) for q in pix_crops(rs, rng, 4)]
                 lp_f, lp_r = pix_logit(cf), pix_logit(cr)
                 if j == 0:
-                    a = float(((lp_r > 0).float().mean() + (lp_f < 0).float().mean()) / 2)
-                    duo_acc["pix"] = 0.9 * duo_acc["pix"] + 0.1 * a
+                    a = float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
+                    duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * a
                 if j < n["pix"]:
                     r1 = torch.autograd.grad(lp_r.sum(), cr, create_graph=True)
                     terms.append(F.softplus(-lp_r).mean() + F.softplus(lp_f).mean()
@@ -572,7 +590,11 @@ def train():
                 sum(terms).backward()
                 d_opt.step()
         out.update(acc_sig=duo_acc["sig"], acc_pix=duo_acc["pix"])
-        out["orph_f"], out["orph_r"] = orphans(fake.detach()), orphans(rs[0][None])
+        # EMAs: one image's orphan share is noise (the reals' p10/50/90 are 0.004/0.034/0.19)
+        o = state.setdefault("duo_orph", {"f": None, "r": None})
+        for k, v in (("f", orphans(fake.detach())), ("r", float(np.mean([orphans(r[None]) for r in rs])))):
+            o[k] = v if o[k] is None else 0.98 * o[k] + 0.02 * v
+        out["orph_f"], out["orph_r"] = o["f"], o["r"]
         return out
 
     def snap(nat, n):
@@ -785,7 +807,7 @@ def train():
                 if ADT:
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
                     fake, ts = rollout(x, y, g, gen)
-                    ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, 32))
+                    ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
                     fake = snap(fake, ncol)
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
                         for k, w, f in (("sig", W_SIG, lambda: sig_logit([fake[0]], True)),
