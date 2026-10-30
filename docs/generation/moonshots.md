@@ -102,3 +102,13 @@ Rank 128 OOMed at 384 as well (100 skipped steps by step 1,846), so there is sti
 loss at rank 64 fits either reading: the adapter is saturated, or more steps on this data teach nothing. The rerun
 uses 8-bit Adam (`OPT8=1`, which takes 1.3 GB of the 3.4 GB rank 128 adds) and is queued behind T8
 (`scratchpad/rank128_8bit.sh`); it reads against the rank 64 line above.
+
+| rank 128, MAX_SIDE 384, 1 h, 8-bit Adam | 0.653 | 0.797 | 0.893 | 0.671 | 0.797 | 0.867 | 0.341 |
+
+**Capacity does not bind; the data does.** With 8-bit Adam rank 128 fits (10.9 GB, no skipped steps), and it is worse than
+rank 64 on every column but named. Its held-out flow loss rises the whole hour (t 0.1: 0.1278 -> 0.1361 at 30 min ->
+0.1408), twice rank 64's drift, and its draws sit nearer their training neighbours (nn cos >= 0.9: 0.422 against
+0.359). That is overfitting. The warm start is already at its best held-out point, so more adapter on the 51k-scene
+set (`data_128_512_4`, PREF >= 4) memorises it. A rented full fine-tune is more capacity on the same rows and
+would overfit faster, so M2 is not worth asking for on this data. The lever M2 named, "an adapter run that sees
+0.14% of the data", is the rows: the scene set is a pref-4 slice of a 7.9M corpus.
