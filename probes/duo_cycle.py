@@ -30,8 +30,8 @@ def load_critics():
 
     from probes.iris_caption import SIG_LAYERS, Up4
     sn = torch.nn.utils.parametrizations.spectral_norm
-    # s{h}h.pt carries the critics from hour 5 on; crit_*.pt are critics lifted out of an earlier last.pt
-    cks = sorted(glob.glob(f"{CKD}/s*h.pt") + glob.glob(f"{CKD}/crit_*.pt"), key=os.path.getmtime) + [f"{CKD}/last.pt"]
+    # crit_{h}h.pt: iris_caption writes one at each run's end (3.5 and 5.0 were lifted out of last.pt by hand)
+    cks = sorted(glob.glob(f"{CKD}/crit_*.pt"), key=lambda p: float(re.findall(r"crit_([\d.]+)h", p)[0])) + [f"{CKD}/last.pt"]
     out = {}
     for p in cks:
         sd = torch.load(p, map_location="cpu", weights_only=False)
@@ -73,7 +73,7 @@ def scores(imgs, critics, sig):
 
 def forgotten(M, names, hours):
     """Cells where a later critic flags an hour's fakes worse than that hour's own critic did, by more than FORGET."""
-    own = {h: names.index(n) for n in names for h in hours if n.startswith(f"s{h}h@")}
+    own = {h: names.index(n) for n in names for h in hours if n.startswith(f"crit_{h}.0h")}
     return [(names[r], h, M[own[h], c], M[r, c]) for c, h in enumerate(hours) if h in own
             for r in range(own[h] + 1, len(names)) if M[r, c] < M[own[h], c] - FORGET]
 

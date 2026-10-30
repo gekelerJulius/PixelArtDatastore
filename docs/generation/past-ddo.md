@@ -558,7 +558,7 @@ AUCs across hours are the third witness: a statistic that goes to 0.5 and comes 
 shows up, the levers in order: a long replay that survives the restarts (a reservoir over the whole run), then
 more critic capacity (a wider pixel net, a fourth SigLIP layer).
 
-`s{h}h.pt` saves the critics from hour 5 on; `crit_3.5h.pt` is hour 3.5's critic, lifted out of `last.pt`.
+`crit_{h}h.pt` holds the critics at each hourly run's end from hour 6 on; 3.5 h and 5.0 h were lifted out of `last.pt` (hour 4's was overwritten first).
 
 First reading (hour 3.5's critic, the only one saved yet): SigLIP critic AUC 0.887 / 0.866 / 0.856 on hours 1-3's
 fakes, falling as the fakes improve and well above the bench's fresh 0.667, so it is not behind. The pixel critic

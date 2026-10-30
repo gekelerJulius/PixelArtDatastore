@@ -1087,13 +1087,14 @@ def train():
                 save("last.pt")
                 h = int(state["train_s"] // 3600)
                 if h > int(last_ck // 3600):  # the EMA alone, hourly, so one long run benches at every length
-                    # the critics too (45 MB), so duo_cycle.py can ask whether a later critic forgot an earlier tell
-                    torch.save({"lora": dict(zip(names, (e.clone() for e in ema))), "state": state,
-                                **({"disc": disc.state_dict()} if DUO else {})}, f"{OUT}/s{h}h.pt")
+                    torch.save({"lora": dict(zip(names, (e.clone() for e in ema))), "state": state}, f"{OUT}/s{h}h.pt")
                 last_ck = state["train_s"]
             if state["train_s"] >= TRAIN_S:
                 break
     save("last.pt")
+    if DUO:  # the critics alone (45 MB) at each run's end - duo3.sh's hourly runs stop on the hour, before the s{h}h.pt
+        # above - so duo_cycle.py can ask whether a later critic forgot an earlier tell
+        torch.save({"disc": disc.state_dict(), "state": state}, f"{OUT}/crit_{state['train_s'] / 3600:.1f}h.pt")
     evaluate()
 
 
