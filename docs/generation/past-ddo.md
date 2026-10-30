@@ -535,3 +535,34 @@ at the fix), and that is what `pix_orphan_sense.py`'s kind of test answers.
 the data's average, and the data's average includes its weak drawings. The next run swaps the critics' reals for
 the corpus's best: the owner's 4s and 5s, and the taste model (`pref`) above a high cut. The critics then learn
 only the quality gap, and the generator learns to close it. todo/181 holds it, gated on the floor.
+
+## The one way parity can lie: critics too small to hold every tell (2026-10-30)
+
+The owner's caveat on "the critics learn every tell". A critic can only hold as many tells at once as its capacity
+allows. Too small, and it drops an old tell to learn a new one, the generator brings the old one back, and the run
+circles below dataset level while the live critics read near chance. DUO's replay does not stop this on its own: it
+is the last 512 fakes (about 40 min) and starts empty at each hourly restart.
+
+Two readings catch it, both from `probes/duo_cycle.py` (CPU, about 15 min, run after each hourly bench):
+
+* **Forgetting matrix.** Every saved critic scores every hour's bench fakes against scene128's reals. Later fakes
+  are better, so a healthy later critic flags an earlier hour's fakes at least as well as that hour's own critic.
+  A cell more than 0.05 under the diagonal is a forgotten tell.
+* **Capacity gap.** The newest critic's AUC on the newest fakes beside the bench's C2ST, which trains fresh
+  classifiers from scratch on the same samples. A live critic near chance while the fresh one still separates
+  them means the live critic is behind, not the generator done.
+
+The bench's fresh C2ST is the yardstick for parity, never the live critics' accuracy. The named stats' per-statistic
+AUCs across hours are the third witness: a statistic that goes to 0.5 and comes back is a cycle by eye. If cycling
+shows up, the levers in order: a long replay that survives the restarts (a reservoir over the whole run), then
+more critic capacity (a wider pixel net, a fourth SigLIP layer).
+
+`s{h}h.pt` saves the critics from hour 5 on; `crit_3.5h.pt` is hour 3.5's critic, lifted out of `last.pt`.
+
+First reading (hour 3.5's critic, the only one saved yet): SigLIP critic AUC 0.887 / 0.866 / 0.856 on hours 1-3's
+fakes, falling as the fakes improve and well above the bench's fresh 0.667, so it is not behind. The pixel critic
+reads 0.553 / 0.536 / **0.503**: at chance on hour 3's fakes, while the bench's fresh pixel C2ST says 0.571 and the
+named stats 0.837. That is the capacity-gap pattern. Two readings are not separated yet: the live critic is behind,
+or it trained on training rollouts (a partial denoise from t >= 0.3) and is judging full deploy draws it never saw,
+through 4 crops an image. The hour-5 and hour-6 rows tell which. If the gap holds on the newest fakes from rollouts
+too, the pixel critic's capacity is the knob.

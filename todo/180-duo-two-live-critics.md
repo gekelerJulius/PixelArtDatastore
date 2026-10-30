@@ -8,6 +8,8 @@
   and orphan share held out as the gaming check, prompt cos not below deploy. Yardstick per hour: the bench row
   against deploy and against the previous hour. Keep training while it improves; if pixel holds flat through
   hours 3-4 with no skips, the pixel term's weight (lam_pix ~0.01-0.06 of MSE's gradient) is the next knob.
+  Parity is read off the bench's fresh C2ST, never the live critics; `probes/duo_cycle.py` after each bench checks
+  for forgotten tells (a later critic > 0.05 under an earlier one on that hour's fakes).
 * **Code ready** - yes: `probes/iris_caption.py` `DUO=1 QUANT=int8`, driver `scratchpad/duo3.sh` (hourly draw +
   CPU bench, stops on `scratchpad/duo.stop`).
 * **Time** - card: an hour per step plus a 38 min bf16 draw; running since 2026-10-30.
