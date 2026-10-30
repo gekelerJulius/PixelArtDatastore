@@ -383,7 +383,7 @@ def resident(model=MODEL, host=LLM):
         return False
 
 
-def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, think=False):
+def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, think=False, temperature=0):
     """One chat completion. `prompt` is a string, a list of OpenAI content
     parts when an image rides along (`caption.llamaswap`), or a whole list of
     messages when the model is handed its own answer back
@@ -394,7 +394,7 @@ def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, th
         else [{"role": "user", "content": prompt}]
     body = json.dumps({
         "model": model, "messages": turns,
-        "temperature": 0, "max_tokens": max_tokens,
+        "temperature": temperature, "max_tokens": max_tokens,
         # Qwen3.6 reasons by default and spends the whole token budget doing it
         # before it writes a character of the answer - 39s and an empty result.
         "chat_template_kwargs": {"enable_thinking": think},

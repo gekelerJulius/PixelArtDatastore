@@ -197,3 +197,24 @@ and prompt naming falls. The head's direction is a feature of how deploy draws, 
 scene, so following it harder draws an adversarial texture. Step 0.3 was stopped unread. This closes draw-time
 critic gradients on this head, the third family after capacity and data to sit inside the noise band; the 0.05
 bar is not reachable on the head's gradient.
+
+## A VLM draws by hand against the critics: does not converge (2026-10-30)
+
+The owner's "stupid but interesting" test (`probes/vlm_draw.py`): qwen3-vl picks a palette and lays a 48x48 canvas
+out as painted shapes (structured output), then each turn sees the image, the grid as text and the critics' read
+(SigLIP real head P(real), the taste model's 1-5 score, colours used, orphan pixels, dither) and answers with palette
+changes, shapes, row rewrites and single-pixel edits, until P(real) >= 0.5 and taste >= 4. Palette and grid are
+exact by construction. One call a pixel would be 2,304 calls before any revision, so a turn carries a list of edits.
+
+* **qwen3-vl-4b at temperature 0 cannot write a raster blind**: asked for the rows, it wrote one colour sixteen times
+  and 2,304 zeros; asked for shapes, it repeated one rect until max_tokens. Shapes first, then edits, on the 8B at
+  temperature 0.7 is the version that draws at all.
+* **On the 8B, nine turns (prompt "a small cottage by a river under a sunset sky")**: taste 1.12 -> 1.00-1.36, P(real)
+  0.23-0.38, with no trend in either. The drawing is three flat outlined bars, with nothing a person would call a
+  cottage. The critique repeats itself turn after turn ("too many orphan pixels"), and the turn that cleared the
+  orphans (11 -> 0) did it by painting over the cottage. The run then died on an answer truncated mid-JSON (now
+  skipped as a lost turn). At about 2 min a turn, this is spatial placement the model does not have.
+* **The SigLIP head is meaningless this far from its training pair**: it gives these flat blocks P(real) 0.33-0.38,
+  what it gives deploy's draws (0.375). Taste is the critic that tracks quality here, and it never left 1.
+
+So a VLM can plan (entry 178's layout is the useful half of this idea) but cannot paint. Not booked further.
