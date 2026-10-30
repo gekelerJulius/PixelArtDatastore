@@ -141,6 +141,9 @@ def text_sets(ids, heads, pool, n=8, chunk=1024):
             b = ban.get(i, ())
             out[i] = [pids[c] for v, c in zip(vs, cs) if v >= THRESH and pids[c] not in b][:n]
         print(f"refs text_sets: {s + len(part)}/{len(keep)}", flush=True)
+    # query_text leaves the whole SigLIP2 resident on the card: R2's first run trained ~400 MB above R1, skipped 148
+    # steps on OOM and died at step 2,047 with nothing saved
+    embed.free_vram()
     print(f"refs text_sets: {np.mean([len(v) for v in out.values()]):.2f} of {n} kept per row at {THRESH}", flush=True)
     return out
 
