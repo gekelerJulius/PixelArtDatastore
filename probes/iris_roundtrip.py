@@ -86,7 +86,40 @@ def load(cfg):
         model = IrisDiT(cfg.model)
     model.load_state_dict(load_file(f"{IRIS}/model.safetensors"), strict=True, assign=True)
     # bf16 weights: fp32 is 12 GB, the whole card (CLAUDE.md: bf16 by default)
-    return model.eval().to("cuda", torch.bfloat16)
+    return quantize(model.eval().to("cuda", torch.bfloat16), os.environ.get("QUANT", "bf16"))
+
+
+def big(m, _name=""):
+    """The 299 trunk Linears hold 2.985 of Iris's 2.988B; embedders, pixel blocks and the head stay bf16 as QLoRA
+    keeps its small layers."""
+    import torch
+    return isinstance(m, torch.nn.Linear) and m.weight.numel() >= 2**20
+
+
+def quantize(model, kind):
+    """In place, before the LoRA is injected (peft picks its layer class from the base layer's type). int8 is
+    torchao's per-channel weight-only (3.0 GB); nf4 is bitsandbytes' QLoRA layer (1.6 GB), quantised when it moves
+    to the card."""
+    import torch
+    if kind == "int8":
+        from torchao.quantization import Int8WeightOnlyConfig, quantize_
+        quantize_(model, Int8WeightOnlyConfig(), filter_fn=big)
+    elif kind == "nf4":
+        import bitsandbytes as bnb
+        for name, m in list(model.named_modules()):
+            if big(m):
+                q = bnb.nn.Linear4bit(m.in_features, m.out_features, m.bias is not None, compute_dtype=torch.bfloat16,
+                                      quant_type="nf4", device=m.weight.device)
+                q.weight = bnb.nn.Params4bit(m.weight.data, requires_grad=False, quant_type="nf4")
+                if m.bias is not None:
+                    q.bias = m.bias
+                q = q.to(m.weight.device)  # Params4bit quantises on its first move
+                parent, _, leaf = name.rpartition(".")
+                setattr(model.get_submodule(parent), leaf, q)
+        model.is_loaded_in_4bit = True  # what peft's dispatcher reads to choose its bnb LoRA layer
+    elif kind != "bf16":
+        raise ValueError(kind)
+    return model
 
 
 def gpu_pass(rows):

@@ -177,6 +177,11 @@ DUO = os.environ.get("DUO") == "1"
 W_SIG, W_PIX = float(os.environ.get("W_SIG", "0.3")), float(os.environ.get("W_PIX", "0.3"))
 DUO_B, DUO_DSTEPS, DUO_REPLAY, DUO_CROP = int(os.environ.get("DUO_B", "8")), int(os.environ.get("DUO_DSTEPS", "2")), 512, 64
 SIG_LAYERS, R1_PIX = (8, 16, 24), float(os.environ.get("R1_PIX", "0.1"))
+# PIX_NET: a timm name puts that pretrained backbone in the pixel critic's place, fed the crop at 4x NEAREST so a
+# stride-4 stem (ConvNeXt's patchify is exactly 4x4) gives one feature per art pixel. pixel_critic_init.py, 300 steps on
+# deploy's fakes: scratch deep() held-out AUC 0.552, scratch ResNet-18 at 4x 0.754, ImageNet ResNet-18 at 4x 0.88-0.91
+PIX_NET, PIX_LR = os.environ.get("PIX_NET", "deep"), float(os.environ.get("PIX_LR", "1e-4"))
+PIX_CHUNK = int(os.environ.get("PIX_CHUNK", "16"))  # crops per backward in the critic step
 # The balance is a controller, not a tuned constant (owner, same day): each critic's accuracy on a fresh batch, read
 # before it learns from it, is held in DUO_ACC. Over the top it skips its steps and the generator catches up; under the
 # bottom it takes twice DUO_DSTEPS; and its pull on the generator fades to 0 as its accuracy falls to chance, so a
@@ -333,6 +338,35 @@ def size_line(h, w):
     return f" Drawn at {w}x{h} pixels." if SIZE else ""
 
 
+def Up4(name):
+    """A pretrained timm backbone with one logit, reading [-1, 1] native crops at 4x NEAREST in its own normalisation.
+    BatchNorm stays on its ImageNet statistics: DUO's batches are all fake or all real, and the generator's pull is 4
+    crops of one image, so batch statistics would normalise away the whole-batch excess (speckle everywhere) the
+    critic is for. No spectral norm: R1 holds the critic smooth."""
+    import timm
+    import torch
+    import torch.nn.functional as F
+
+    class M(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.m = timm.create_model(name, pretrained=True, num_classes=1)
+            c = self.m.pretrained_cfg
+            self.register_buffer("mean", torch.tensor(c["mean"])[:, None, None], persistent=False)
+            self.register_buffer("std", torch.tensor(c["std"])[:, None, None], persistent=False)
+
+        def train(self, mode=True):
+            super().train(mode)
+            for b in self.modules():
+                if isinstance(b, torch.nn.modules.batchnorm._BatchNorm):
+                    b.eval()
+            return self
+
+        def forward(self, x):
+            return self.m(((F.interpolate(x, scale_factor=4, mode="nearest") + 1) / 2 - self.mean) / self.std)
+    return M()
+
+
 def train():
     # here, not at import: student and iris_kd_cache import the helpers at IRIS_K=2, where the sprite crop of 4 is not
     assert CROP % A == 0, "the cached crop must be whole Iris patches at this K"
@@ -440,7 +474,7 @@ def train():
         disc = torch.nn.ModuleDict({"sig": torch.nn.ModuleList(torch.nn.Sequential(
             sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
-            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep()}).cuda()
+            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep() if PIX_NET == "deep" else Up4(PIX_NET)}).cuda()
         # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
         replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
     elif ADT:
@@ -470,7 +504,9 @@ def train():
         disc = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.RMSNorm(hid), sn(torch.nn.Linear(hid, 1)))
                                    for _ in BBC_TAPS).cuda()
     d_opt = (torch.optim.Adam(list(disc.parameters()) + dlora, lr=BBC_DLR, betas=(0, 0.95)) if BBC
-             else torch.optim.Adam(disc.parameters(), lr=D_LR, betas=(0.5, 0.999)))
+             else torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith("pix.m.")]},
+                                    {"params": [p for k, p in disc.named_parameters() if k.startswith("pix.m.")],
+                                     "lr": PIX_LR}], lr=D_LR, betas=(0.5, 0.999)))
 
     def use(g, d):
         """Which adapters the next forward runs. Full checkpointing recomputes a forward during its
@@ -567,6 +603,25 @@ def train():
             fs = [fake[0].detach()] + [replay[i].cuda() for i in old]
             rs = [real_nat(i) for i in rng.choice(len(tr), len(fs), replace=False)]
             terms = []
+            d_opt.zero_grad(set_to_none=True)
+            if j < n["pix"] or j == 0:
+                # in chunks, each backward on its own: ResNet-18 at 4x is 1.55 GB per 32 crops under R1's double
+                # backward, and the step's 64 at once OOMed nearly every step of a card DUO already ran at 11.8 GB
+                cf, cr = pix_crops(fs, rng, 4), pix_crops(rs, rng, 4)  # in order: the newest fake's crops come first
+                lf, lr_ = [], []
+                for s in range(0, len(cf), PIX_CHUNK):
+                    qf, qr = cf[s:s + PIX_CHUNK], [q.detach().requires_grad_(j < n["pix"]) for q in cr[s:s + PIX_CHUNK]]
+                    a_f, a_r = pix_logit(qf), pix_logit(qr)
+                    lf.append(a_f.detach())
+                    lr_.append(a_r.detach())
+                    if j < n["pix"]:
+                        r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)
+                        (len(qf) / len(cf) * (F.softplus(-a_r).mean() + F.softplus(a_f).mean()
+                                              + R1_PIX / 2 * sum(g.pow(2).sum() for g in r1) / len(qr))).backward()
+                if j == 0:
+                    lp_f, lp_r = torch.cat(lf), torch.cat(lr_)
+                    a = float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
+                    duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * a
             if j < n["sig"] or j == 0:
                 ls_f, ls_r = sig_logit(fs, False), sig_logit(rs, False)
                 if j == 0:  # 1 fresh fake a step, so a slower EMA than a batch reading would need
@@ -574,21 +629,11 @@ def train():
                     duo_acc["sig"] = 0.95 * duo_acc["sig"] + 0.05 * a
                 if j < n["sig"]:
                     terms.append(F.softplus(-ls_r).mean() + F.softplus(ls_f).mean())
-            if j < n["pix"] or j == 0:
-                cf = pix_crops(fs, rng, 4)  # in order, so the newest fake's crops are the first 4
-                cr = [q.detach().requires_grad_(j < n["pix"]) for q in pix_crops(rs, rng, 4)]
-                lp_f, lp_r = pix_logit(cf), pix_logit(cr)
-                if j == 0:
-                    a = float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
-                    duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * a
-                if j < n["pix"]:
-                    r1 = torch.autograd.grad(lp_r.sum(), cr, create_graph=True)
-                    terms.append(F.softplus(-lp_r).mean() + F.softplus(lp_f).mean()
-                                 + R1_PIX / 2 * sum(g.pow(2).sum() for g in r1) / len(cr))
             if terms:
-                d_opt.zero_grad(set_to_none=True)
                 sum(terms).backward()
+            if terms or j < n["pix"]:
                 d_opt.step()
+        torch.cuda.empty_cache()  # the critic step's cached blocks go back before the next rollout needs them
         out.update(acc_sig=duo_acc["sig"], acc_pix=duo_acc["pix"])
         # EMAs: one image's orphan share is noise (the reals' p10/50/90 are 0.004/0.034/0.19)
         o = state.setdefault("duo_orph", {"f": None, "r": None})
@@ -732,12 +777,18 @@ def train():
     else:
         opt = torch.optim.AdamW(lora, lr=LR)
     resumed_ema = ck is not None and "lora_raw" in ck
-    ema = [(ck["lora"][n] if resumed_ema else p.detach()).float().clone().to(p.device) for n, p in zip(names, lora)]
+    # on the host: 0.42 GB of card the rollout needs more (DUO skipped 8% of steps, all big scenes, at 11.8 GB), for a
+    # host update every 4th step (below)
+    ema = [(ck["lora"][n] if resumed_ema else p.detach()).float().clone().cpu() for n, p in zip(names, lora)]
     if ck is not None:
         opt.load_state_dict(ck["opt"])
-        if "disc" in ck:
+        if "disc" in ck and disc.state_dict().keys() == ck["disc"].keys():
             disc.load_state_dict(ck["disc"])
             d_opt.load_state_dict(ck["d_opt"])
+        elif "disc" in ck:  # PIX_NET changed under a resume: keep the SigLIP heads, the new pixel critic starts fresh
+            disc.load_state_dict({k: v for k, v in ck["disc"].items() if not k.startswith("pix.")}, strict=False)
+            if DUO:
+                state["duo_acc"]["pix"] = 0.5
             for p, q in zip(dlora, ck.get("dlora", [])):
                 p.data.copy_(q)
     del ck
@@ -810,11 +861,18 @@ def train():
                     ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
                     fake = snap(fake, ncol)
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
-                        for k, w, f in (("sig", W_SIG, lambda: sig_logit([fake[0]], True)),
-                                        ("pix", W_PIX, lambda: pix_logit(pix_crops([fake[0]], rng, 4)))):
+                        # each critic's gradient is taken on a detached leaf, so its graph is freed before the
+                        # rollout's backward: with SigLIP's and the CNN's graphs alive through it, the first G step
+                        # peaked at 11.71 GB and every one after it OOMed. (fake * gx).sum() has the term's gradient
+                        leaf = fake[0].detach().requires_grad_(True)
+                        for k, w, f in (("sig", W_SIG, lambda q: sig_logit([q], True)),
+                                        ("pix", W_PIX, lambda q: pix_logit(pix_crops([q], rng, 4)))):
                             if duo_gate(k) > 0:
-                                advs[k] = (w * duo_gate(k), F.softplus(-f()).mean())
-                                extra[f"g_{k}"] = float(advs[k][1])
+                                term = F.softplus(-f(leaf)).mean()
+                                gx = torch.autograd.grad(term, leaf)[0]
+                                advs[k] = (w * duo_gate(k), (fake[0] * gx).sum())
+                                extra[f"g_{k}"] = float(term)
+                        term = gx = leaf = None
                     elif gen:
                         adv = -judge(fake).mean()
                         extra["g_adv"] = float(adv)
@@ -913,7 +971,9 @@ def train():
                     use(1.0, 0.0)
                 if ADT or BBC:
                     d_opt.zero_grad(set_to_none=True)
-                v = loss = fake = adv = advs = None
+                # every name that can hold a graph or a LoRA-sized buffer: DUO's run left term and gm alive, and
+                # after its first OOM all 100+ steps OOMed, small scenes included
+                v = loss = fake = adv = advs = term = gm = nat = None
                 torch.cuda.empty_cache()
                 bad += 1
                 # MAX_SKIP: a wider adapter (LORA_RANK 128) OOMs on ~2.5% of steps, the biggest scenes, and a run
@@ -924,7 +984,8 @@ def train():
                 state["pos"] += 1
                 continue
             with torch.no_grad():
-                torch._foreach_lerp_(ema, [p.detach() for p in lora], 1 - EMA)
+                if state["step"] % 4 == 0:  # 0.22 s a host update; every 4th at EMA^4 is the same window at 1%
+                    torch._foreach_lerp_(ema, [p.detach().cpu() for p in lora], 1 - EMA ** 4)
             if extra.get("adv") is not None:  # the critic learns on the same x0, detached
                 d_real, d_fake = critic(real, t), critic(nat.detach(), t)
                 d_acc = 0.99 * d_acc + 0.01 * float(((d_real > 0).float().mean() + (d_fake < 0).float().mean()) / 2)
@@ -942,7 +1003,12 @@ def train():
             if time.time() - t_log > 60:
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f}"
                       + "".join(f" {k} {v:.4f}" for k, v in extra.items())
-                      + f" {a.shape[1]}x{a.shape[0]} smi {util.smi()}", flush=True)
+                      + f" {a.shape[1]}x{a.shape[0]} smi {util.smi()}"
+                      # resident between steps / peak since the last line: DUO's bf16 skips went from 1 step in 30 to
+                      # 1 in 4 over its second hour, small scenes included - a resident that grows, not a big scene
+                      + f" mem {torch.cuda.memory_allocated() / 2**30:.2f}/{torch.cuda.max_memory_allocated() / 2**30:.2f}",
+                      flush=True)
+                torch.cuda.reset_peak_memory_stats()
                 t_log = time.time()
             if state["train_s"] - last_ck >= EVAL_S:
                 score, m = evaluate()
