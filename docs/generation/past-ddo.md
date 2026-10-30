@@ -525,9 +525,11 @@ critics fall under 0.8, they have to find new tells, and these are the candidate
 * **Posterisation** (#14, 5 colours, 1-bit blocks): one image, not the trend. The fakes have *more* colours than
   the reals (p50 52 against 34). No term.
 
-One caveat in the owner's argument. A critic minimises average error, so a tell on 5% of images is worth little to
-it, and it learns the rare ones last. Common texture tells (speckle, dither, contours) will come first. Rare global
-ones (signatures, single-object glitches) may never become the critic's best move before the floor.
+Parity settles it: a critic at chance has no tell left that its architecture can read, so every such tell is learned
+before parity, rare ones later than common ones, and the generator then learns to fool it. What has to be checked is
+coverage, not patience: the pixel critic reads native texture in 64 px crops, SigLIP's three heads the whole image.
+A failure mode gets its own term only if it is outside both (as orphans were in practice: the gradient did not point
+at the fix), and that is what `pix_orphan_sense.py`'s kind of test answers.
 
 **Later, once both critics sit at the floor: a quality anneal.** At par, the critics only tell us that DUO matches
 the data's average, and the data's average includes its weak drawings. The next run swaps the critics' reals for
