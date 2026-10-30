@@ -287,6 +287,24 @@ and fixed to the real's palette (`iris_palsample.py ARMS=given GIVEN=real`). The
 blocks in place of the 4x4 mean, trains 1 h, and draws the deploy arm. T8 passes if it beats deploy as drawn
 (0.869), and it says something new about tokens if it beats pix_render v2's 0.838.
 
+**T8 fails** (2026-10-30). It trained 1 h (5,089 steps, val loss 3.07 -> 2.80 nats a block) on 1,500 pairs and drew
+deploy's 128 (`scratchpad/t8/run*/deploy`, 0.46 s each):
+
+| arm | pixel | SigLIP | KID | named | recall | precision | R@1 | dither |
+|---|---|---|---|---|---|---|---|---|
+| deploy as drawn (`s128_ddo_cfg4.5`) | 0.558 | 0.869 | | | | | 0.930 | |
+| T8, TEMP 1.0 | 0.600 | 0.991 | 0.085 | 0.923 | 0.465 | 0.711 | 0.883 | 0.117 |
+| T8, TEMP 0.3 | 0.737 | 0.975 | 0.059 | 0.877 | 0.542 | 0.789 | 0.914 | 0.140 |
+
+By eye, layout and palette survive, but every surface turns to speckle: faces dissolve, and a galaxy's banded clouds
+become noise. That is what the loss asks for. At t 0.7 the draft fixes where things are, not which texture the
+real chose, so 2.8 nats a block is the real's detail, unpredictable from its draft. A per-block categorical fits
+that as a spread over fills, and sampling it draws them independently. A colder temperature picks each block's
+mode, which is worse on pixel and no better on SigLIP. So the token body does not change the pair result: a
+renderer trained to the real on a draft that does not determine it draws the spread, not a real. **This closes
+T: every output-stage renderer (patches, tokens on a layout, tokens on a draft, indices) is measured worse than
+the draft as drawn.**
+
 ### Gate T1: is a shared palette the whole of M1's tell? (`probes/patch_real.py SNAP=1`, CPU, `scratchpad/patch_snap/`)
 
 M1's rebuild with every pixel snapped to the source image's own colours after each round
