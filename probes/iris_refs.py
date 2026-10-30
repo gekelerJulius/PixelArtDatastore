@@ -113,6 +113,38 @@ def knn(queries, pool, n=16):
     return out
 
 
+def text_sets(ids, heads, pool, n=8, chunk=1024):
+    """Training row id -> up to n pool ids its own caption head retrieves: `retrieve()`'s search run for every
+    training row (R2). R1 trained on `knn()`'s image neighbours, closer to the target than anything text retrieval
+    finds at sampling, and its references cost 0.067 SigLIP at the bench. Same bans as `retrieve()`: the row itself,
+    its dupe_edges and anything at cos >= LEAK to it. Batched, since one matvec per row is ~17 min over 50k rows."""
+    import torch
+
+    from pad import db, dupes, embed
+    conn = db.connect()
+    every = sorted(set(ids) | set(pool))
+    vid, V = dupes.vectors(conn, device="cpu", where=f"image_id IN ({','.join(map(str, every))})")
+    V = torch.nn.functional.normalize(V.float(), dim=1)
+    at = {i: j for j, i in enumerate(vid)}
+    pj = torch.tensor([at[i] for i in pool if i in at])
+    P, pids = V[pj], [vid[j] for j in pj.tolist()]
+    ban = _banned(conn, every)
+    conn.close()
+    keep = [(i, h) for i, h in zip(ids, heads) if i in at]
+    out = {}
+    for s in range(0, len(keep), chunk):
+        part = keep[s:s + chunk]
+        Q = torch.nn.functional.normalize(torch.from_numpy(embed.query_text([h for _, h in part], "pixel_nouns")).float(), dim=1)
+        S = (Q @ P.T).masked_fill(V[[at[i] for i, _ in part]] @ P.T >= LEAK, -9)  # the >= LEAK mask also takes the row itself
+        val, col = S.topk(n + 8, dim=1)
+        for (i, _), vs, cs in zip(part, val.tolist(), col.tolist()):
+            b = ban.get(i, ())
+            out[i] = [pids[c] for v, c in zip(vs, cs) if v >= THRESH and pids[c] not in b][:n]
+        print(f"refs text_sets: {s + len(part)}/{len(keep)}", flush=True)
+    print(f"refs text_sets: {np.mean([len(v) for v in out.values()]):.2f} of {n} kept per row at {THRESH}", flush=True)
+    return out
+
+
 def retrieve(heads, targets, pool, k=8):
     """R0's search for the bench: per prompt head, the pool ids whose SigLIP2 image vector the pixel_nouns text
     tower scores >= THRESH, best first, at most k. The bench's targets, their dupe_edges and anything at cos >= LEAK

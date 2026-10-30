@@ -334,7 +334,9 @@ def train():
         from probes import iris_refs
         from probes.iris_common import up as up1
         assert not (DDO or ADT or BBC or STEP), "references are drawn for the real row; the fake paths would read them"
-        nbr = iris_refs.knn([r[0] for r in tr + ev], [r[0] for r in tr])
+        # REFS_SRC=text (R2): the sampler's own text retrieval, from each row's caption head, in place of image kNN
+        nbr = iris_refs.text_sets([r[0] for r in tr + ev], [r[2].split("\n\n")[0] for r in tr + ev], [r[0] for r in tr]) \
+            if os.environ.get("REFS_SRC") == "text" else iris_refs.knn([r[0] for r in tr + ev], [r[0] for r in tr])
         arr = {r[0]: r[1] for r in tr}
 
         def show(i, k, rng=None):
