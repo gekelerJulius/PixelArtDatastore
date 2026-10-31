@@ -213,6 +213,11 @@ ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.env
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
 # ADT warms its critic alone first: 1,000 steps there, 500 here at ~3 s a step
 ADT_DWARM = int(os.environ.get("ADT_DWARM", "500"))
+# ADT_CFG (2026-10-31): the rollout guided as deploy draws are. Unguided, DUO's pixel critic was 0.84 on rollouts and
+# at chance on deploy's CFG 3 draws (0.43-0.55, duo_cycle on the training view) that a fresh C2ST separated at 0.67:
+# its tells were the rollout's. Plain CFG over the null caption; deploy's style CFG needs a style-less caption cache
+# that training does not hold. 0 = off. Twice the rollout's forwards.
+ADT_CFG = float(os.environ.get("ADT_CFG", "0"))
 ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
 # TODO 170(c), DRL (arXiv 2606.19162): with ADT=1, DRL=<head.pt> swaps the online heads for a linear head fitted
 # once, offline, on the same DINO features of the deployed sampler's fakes against reals (probes/dino_head.py),
@@ -721,7 +726,11 @@ def train():
         keep = set(torch.randperm(len(grid) - 1, generator=g, device="cuda")[:ADT_K].tolist()) if grad else set()
         for j, (s, t) in enumerate(zip(grid[:-1], grid[1:])):
             with torch.set_grad_enabled(j in keep):
-                v = forward(z.detach(), torch.full((1,), s, device="cuda"), y).float()
+                tt = torch.full((1,), s, device="cuda")
+                v = forward(z.detach(), tt, y).float()
+                if ADT_CFG:
+                    u = forward(z.detach(), tt, ny).float()
+                    v = u + ADT_CFG * (v - u)
             z = z + (t - s) * v  # outside: a sum taken under no_grad cut every earlier kept step (60% of steps got 0)
         return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
