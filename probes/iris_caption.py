@@ -224,6 +224,12 @@ ADT_DWARM = int(os.environ.get("ADT_DWARM", "500"))
 # its tells were the rollout's. Plain CFG over the null caption; deploy's style CFG needs a style-less caption cache
 # that training does not hold. 0 = off. Twice the rollout's forwards.
 ADT_CFG = float(os.environ.get("ADT_CFG", "0"))
+# ADT_STYLE: deploy's style term too, g = u + CFG (n - u) + STYLE (c - n), n the caption less its last paragraph (the
+# style line, as the sampler splits it). Unguided was not a way out: at hour 8 CFG 1 lost +0.233 pixel_ens, +0.274
+# SigLIP and -0.258 R@1 against CFG 3 / style 6, paired, and drew the noisier raw (near share 0.83 against 0.63).
+# Three forwards a rollout step; n is a second encode per chunk, so halve CHUNK to stay under the job's 48 GB.
+ADT_STYLE = float(os.environ.get("ADT_STYLE", "0"))
+assert not ADT_STYLE or ADT_CFG, "ADT_STYLE mixes on top of ADT_CFG's null row"
 ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
 # TODO 170(c), DRL (arXiv 2606.19162): with ADT=1, DRL=<head.pt> swaps the online heads for a linear head fitted
 # once, offline, on the same DINO features of the deployed sampler's fakes against reals (probes/dino_head.py),
@@ -741,7 +747,7 @@ def train():
         hard = from_oklab(nearest(lab.reshape(1, -1, 3), kmeans(lab.reshape(1, -1, 3), n))).reshape(lab.shape)
         return nat + (hard.permute(0, 3, 1, 2) - nat).detach()
 
-    def rollout(x, y, g, grad):
+    def rollout(x, y, g, grad, yn=None):
         """ADT's path: the sampler's own shifted grid from a start t_s on it, Euler, with ADT_K
         random steps keeping their gradient (x' = x + (t - s) v(sg(x))): the network's input is
         stopped, so each kept step's pull on the output is (t - s) and nothing compounds (DRTune's
@@ -760,7 +766,11 @@ def train():
                 v = forward(z.detach(), tt, y).float()
                 if ADT_CFG:
                     u = forward(z.detach(), tt, ny).float()
-                    v = u + ADT_CFG * (v - u)
+                    if ADT_STYLE:
+                        n = forward(z.detach(), tt, yn).float()
+                        v = u + ADT_CFG * (n - u) + ADT_STYLE * (v - n)
+                    else:
+                        v = u + ADT_CFG * (v - u)
             z = z + (t - s) * v  # outside: a sum taken under no_grad cut every earlier kept step (60% of steps got 0)
         return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
@@ -903,7 +913,7 @@ def train():
         idx = order[at:at + CHUNK]
         # a chunk's text states are (L, 12, 2560) bf16 per caption, 4,096 captions under DDO: held across the next
         # encode, two chunks plus the model parked on the host passed the job's 48 GB at step 2,048 (scene DDO r1, r2)
-        ys = fys = y = None
+        ys = fys = y = nys = None
         model.cpu()
         torch.cuda.empty_cache()
         fidx = [(state["pos"] + j) % len(fakes) for j in range(len(idx))] if DDO or BBC else []
@@ -914,6 +924,8 @@ def train():
                     else c for c, i in zip(caps, idx)]
         ys = encode(caps + [fakes[j][0] for j in fidx])
         fys = ys[len(idx):]
+        if ADT_STYLE:
+            nys = encode([c.rsplit("\n\n", 1)[0] for c in caps])
         model.cuda()
         for n_in, (i, y) in enumerate(zip(idx, ys)):
             t0 = time.time()
@@ -954,7 +966,7 @@ def train():
                 adv, advs = None, {}
                 if ADT:
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
-                    fake, ts = rollout(x, y, g, gen)
+                    fake, ts = rollout(x, y, g, gen, nys[n_in] if ADT_STYLE else None)
                     ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
                     raw, fake = fake, snap(fake, ncol)
                     if gen and DUO and W_PAL:
