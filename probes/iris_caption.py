@@ -1305,6 +1305,10 @@ def train():
             if state["train_s"] >= TRAIN_S:
                 break
     save("last.pt")
+    if state["train_s"] % 3600 < EVAL_S:  # duo3.sh's hourly runs stop on the hour, before the in-loop s{h}h.pt: hours
+        # 11 and 12 were overwritten in last.pt and a bench regression at hour 12 had no hour to roll back to
+        torch.save({"lora": dict(zip(names, (e.clone() for e in ema))), "state": state},
+                   f"{OUT}/s{round(state['train_s'] / 3600)}h.pt")
     if DUO:  # the critics alone (45 MB) at each run's end - duo3.sh's hourly runs stop on the hour, before the s{h}h.pt
         # above - so duo_cycle.py can ask whether a later critic forgot an earlier tell
         torch.save({"disc": disc.state_dict(), "state": state, **({"mat": mat.state_dict()} if W_MAT else {})}, f"{OUT}/crit_{state['train_s'] / 3600:.1f}h.pt")

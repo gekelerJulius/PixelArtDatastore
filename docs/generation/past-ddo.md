@@ -781,6 +781,29 @@ rule, written before the result, now has three cases:
 * the same, but with `cos_ps` or `cos_sm` clearly negative: SigLIP's tell is fought by the other terms and will not
   close by waiting, so W_SIG goes up on its own.
 
+**Hour 12's bench: worse than hour 11 on both judges.** Scene128, deploy preset, paired on the same prompts and seeds:
+
+| arm | pixel AUC | SigLIP AUC | R@1 | dither | paired against | d pixel | d SigLIP | d R@1 |
+|---|---|---|---|---|---|---|---|---|
+| hour 12 | 0.654 | 0.669 | 0.867 | 0.292 | hour 11 | +0.049 [+0.017, +0.081] | +0.038 [+0.013, +0.065] | -0.031 [-0.086, +0.016] |
+| hour 12, NCOL_SCALE 0.8 / RICH 128 | 0.620 | 0.660 | 0.875 | 0.187 | hour 12 | **-0.049 [-0.081, -0.019]** | -0.009 [-0.023, +0.004] | +0.008 [-0.016, +0.039] |
+| hour 12 on the agree prompts | 0.655 | 0.666 | 0.891 | 0.381 | hour 12 | -0.013 [-0.054, +0.026] | -0.003 [-0.045, +0.038] | +0.023 [-0.031, +0.078] |
+
+The palette scale wins on the pixel critic at no cost elsewhere, so `NCOL_SCALE 0.8` / `RICH 128` are in DEPLOY from
+hour 13's draw on, and in the rollout from hour 14's run (hour 13's process had already read the preset). The agree
+prompts move R@1 by +0.023 with an interval that includes zero and a +-0.05 half-width: on 128 prompts the bench cannot
+tell title/description conflict from the fallback-to-a-neighbour failure, so that question stays open, not answered.
+
+The hour-12 regression is the first hour on ADT_DEPLOY rollouts with both critics frozen above DUO_ACC's 0.8 the whole
+hour (n = 0): a full pull from critics that no longer learn is a fixed target the LoRA can overfit, and side by side the
+draws gain speckle and busier detail on flat areas (failure mode 4) without any new break. One hour is not a trend.
+Hour 12's weights are kept as `h12_last.pt`; hour 11's are gone, because the hourly runs stopped on the hour, before the
+in-loop `s{h}h.pt`, and only `last.pt` carried them (fixed: each run now writes its `s{h}h.pt` at its end). The rule
+for hour 13, written before it: its draw is paired against hour 12 at NCOL 0.8 (the same preset). If it is worse
+again on both critics, the ADT_DEPLOY hours are drifting rather than noisy, and hour 14 starts from `h12_last.pt` with
+the critics stepping every G step (DUO_ACC's upper bound lifted) instead of running the prompt terms on a drifting base.
+If it is level or better, hour 12 was noise and the schedule stands.
+
 ### A prompt term, and what prompt following already is (2026-10-31)
 
 Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's

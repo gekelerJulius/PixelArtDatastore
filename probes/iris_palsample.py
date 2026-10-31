@@ -55,7 +55,10 @@ DEPLOY = {"STEPS": "25", "LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1",
           # int8 base (iris_roundtrip.load): DUO trains on it (bf16 plus the critics passes the card), and its hourly
           # draws inherited it from the driver's environment from hour 3 on (hours 1-2, the CFG 1 checks and the DDO
           # baseline drew bf16), so the benched model was int8 already
-          "QUANT": "int8"}
+          "QUANT": "int8",
+          # reals use under 0.75 of their stated cap 26% of the time, our draws 3%: hour 12 at 0.8 / 128 against
+          # 1 / 64 was pixel -0.049 [-0.081, -0.019], SigLIP -0.009 [-0.023, +0.004], cos +0.001 (past-ddo.md)
+          "NCOL_SCALE": "0.8", "RICH": "128"}
 if os.environ.get("PRESET") == "deploy":
     for k, v in DEPLOY.items():
         os.environ.setdefault(k, v)
