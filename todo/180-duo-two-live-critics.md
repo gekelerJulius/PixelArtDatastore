@@ -8,6 +8,12 @@
   and stay frozen**: SigLIP's heads are bit-identical across 5-7 h and 10-11 h, and the generator does not catch
   them up. Next: a frozen-critic sample test (~200 G steps; does accuracy on fresh draws fall?) to tell a weak pull
   from a blocked path. Also queued: NCOL_SCALE 0.8 / RICH 128 against hour 12 (draws fill 60% of budgets exactly).
+  Owner, 2026-10-31: no controller change (a lower ceiling, down-weighted live critics or a forced refresh are
+  all patches); keep training and let the generator learn to beat the critics, with the frozen-critic test as the
+  check that it can. Watch sheets (failure 2) hour to hour before deciding to skip or split them. The bench's
+  neighbour-pairing gives 0.696 of its prompts a description with another subject (pigeon -> penguin), while
+  training's PLAN has dropped those since hour 5; hour 12 on `scene128_retr_agree` measures how much of failure 3
+  is the bench's prompts. The fresh qwen3-vl long descriptions (~4 h of card) remain the lever for what is left.
   Details are in past-ddo.md, hours 9-11.
 * **Improvement** - SigLIP and pixel C2ST both inside the floor (bench256: pixel 0.430, SigLIP 0.475, +-0.05), DINO
   and orphan share held out as the gaming check, prompt cos not below deploy. Yardstick per hour: the bench row
