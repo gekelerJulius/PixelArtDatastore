@@ -1,13 +1,14 @@
 # 180. DUO: the scene LoRA against two live critics, trained while its hourly benches improve
 
-* **Status quo** - hour 6 (2026-10-31): pixel C2ST 0.639 (+0.037 [-0.010, +0.081] against deploy, a tie), SigLIP
-  0.647 (-0.121 [-0.170, -0.075]), DINO 0.954 and rising (gaming watch). The live pixel critic is at chance on
-  deploy draws (0.434-0.546) while 0.84 on rollouts: next is a CFG 1 draw scored by duo_cycle to test whether the
-  unguided rollout is the gap (past-ddo.md, hours 5-6). Ghost contours are deploy's Potts finish, kept: every
-  seam-free finish cost SigLIP ~0.04. Earlier, DUO from DDO r1, 2 h: SigLIP C2ST 0.713 (-0.055 [-0.096, -0.015] against deploy), prompt cos
-  +0.005 [+0.002, +0.008], pixel C2ST 0.636 (+0.035 [-0.029, +0.096], a tie), fakes' orphan share 0.12-0.15 against
-  the reals' 0.06. Hour 2 skipped 139 of 1,127 steps to OOM, late in the hour half the adversarial ones.
-  From hour 3 the frozen base is int8 (0.070 of the LoRA's effect, grad cos 0.991, 0 skips in the smoke).
+* **Status quo** - hour 11 (2026-10-31, step 6,063): pixel C2ST 0.598 (+0.003 [-0.045, +0.050] against DDO r1),
+  SigLIP 0.632 (-0.136 [-0.184, -0.090]), R@1 0.898, DINO 0.951. Hour 12 on is ADT_DEPLOY: the rollout is deploy's
+  own draw, at ~25 s/step (~145 steps/h against 240), so hours are compared by step. No overfitting: draws are no
+  nearer the training set than held-out reals (+0.005 [-0.003, +0.013], duo_memo), and no critic separates training
+  from held-out reals (AUC <= ~0.63, duo_critfit). The open problem is that **both critics sit above DUO_ACC's 0.8
+  and stay frozen**: SigLIP's heads are bit-identical across 5-7 h and 10-11 h, and the generator does not catch
+  them up. Next: a frozen-critic sample test (~200 G steps; does accuracy on fresh draws fall?) to tell a weak pull
+  from a blocked path. Also queued: NCOL_SCALE 0.8 / RICH 128 against hour 12 (draws fill 60% of budgets exactly).
+  Details are in past-ddo.md, hours 9-11.
 * **Improvement** - SigLIP and pixel C2ST both inside the floor (bench256: pixel 0.430, SigLIP 0.475, +-0.05), DINO
   and orphan share held out as the gaming check, prompt cos not below deploy. Yardstick per hour: the bench row
   against deploy and against the previous hour. Keep training while it improves; if pixel holds flat through

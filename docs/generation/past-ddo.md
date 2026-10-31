@@ -648,3 +648,94 @@ also not the source of the noisy texture: hour 8's raw near-shade share is 0.83 
 the style-less row from the training caption split as the sampler splits it), with W_NEAR 0.3 on. Hour 9 kept all
 three rows on the graph and lost 12 of ~180 steps to OOM, every one a scene of 74k px or more, so from hour 10 the
 null and style-less rows carry no gradient. Steps are ~3x slower (16-19 s against 5.3 s).
+
+### Hours 9-11, and the rollout made deploy's own draw (2026-10-31)
+
+Scene128 bench, deploy preset (lower is better on the AUCs):
+
+| hour | steps | pixel AUC | SigLIP AUC | R@1 | dither | DINO C2ST |
+|---|---|---|---|---|---|---|
+| 9 | ~180 | 0.592 | 0.662 | 0.859 | 0.385 | 0.944 |
+| 10 | 241 | 0.606 | 0.627 | 0.906 | 0.159 | 0.948 |
+| 11 (T_S_LO 1) | 239 | 0.598 | 0.632 | 0.898 | 0.189 | 0.951 [0.926, 0.972] |
+
+Hour 11 against DDO r1: SigLIP -0.136 [-0.184, -0.090] and pixel +0.003 [-0.045, +0.050]. Starting every rollout at t = 1
+(T_S_LO 1) moved nothing on its own. The live pixel critic went from 0.82-0.89 to 0.95-0.97 under it, and its AUC
+on the bench's deploy draws is still near chance. So what it learned from the rollout was the rollout's tells.
+
+**The draws ran on int8 from hour 3.** `iris_roundtrip.load` reads QUANT from the environment, and duo3.sh exported
+`QUANT=int8` for the training base, so its draws inherited it. Hours 1-2, the CFG 1 checks and DDO r1's baseline drew
+bf16. Every "vs DDO" difference above therefore also carries int8 against bf16. DEPLOY now pins `"QUANT": "int8"`
+because that is what was being judged from hour 3 on.
+
+**ADT_DEPLOY (hour 12 on).** The rollout is `Projected.rollout`, the same method deploy's pal draws call. Its
+settings are the preset's: DPM++ 25 on the shift-4 grid, grid projection at every call, PALFIT resid at the
+prompt's budget from T_FIT 0.2 (so in effect at the last call), unguided at t = 1, then CFG 3 and style 6, then
+Potts and chroma x0.8. Gradient runs straight-through: the soft block mean takes the gradient of the hard
+palette and the finish. ADT_K = 2 random calls keep their graph, and the two guidance rows that carry no gradient
+are no_grad. `tests/test_probe_iris_palsample.py` pins rollout == FlowDPMSolver.sample (max diff 9.8e-7 on CPU, 0
+uint8 pixels). That leaves no code-path difference between what the critics see and what is judged. The price is
+**~25 s/step against 15**: the card is at 100% for 75 forwards a step. An hour is now ~145 steps against 240, so
+hours are compared by step count from here, not by hour number.
+
+**Overfitting, measured two ways.** At batch 1 the run has seen ~6,100 of 43,695 training rows, so 0.14 epoch.
+Memorisation should not be possible yet, but it is watched anyway:
+
+* *Generator copying* (`probes/duo_memo.py`). Each draw's nearest training row by SigLIP2 cosine, against the
+  bench's held-out reals' nearest training row for the same prompt. DDO r1 is +0.0025 [-0.006, +0.011], and hours
+  1-11 are +0.003 to +0.007, all with intervals that include 0. Hour 11 is +0.0052 [-0.0030, +0.0129], and the bound
+  is an eighth of the 0.10 from a typical neighbour (p50 0.89) to a recolour (0.99, docs/measured/duplicates.md § 13).
+  The closest draws (0.966 max, against 0.988 for a held-out real) share a subject with their neighbour and not a
+  drawing (compass rose, sunset ridge).
+* *Critic memorising its reals* (`probes/duo_critfit.py`). Each hourly critic scores 128 training reals against the
+  128 held-out reals. AUC 0.5 means it learned pixel art and not these images. Of 192 training rows drawn, 68 survived `prepare` and the
+AREA cut. Every critic from 3.5 h to 11 h is 0.48-0.57 on both heads, and every interval includes 0.5 (hour 11:
+SigLIP 0.538 [0.448, 0.625], pixel 0.508 [0.424, 0.597]). At this n the probe rules out only AUC above ~0.63, a
+quarter of the way from chance to a critic that knows its reals perfectly. That is enough for a run at 0.14 epoch;
+rerun it with more rows once the run passes 1 epoch. ADA's r_t is not readable here: the pixel critic's sign
+threshold drifts (it scores 0-100% of reals as real depending on the hour) because the controller holds accuracy on
+fakes and reals together.
+
+**Both critics are mostly frozen, and the generator does not catch them up.** That probe turned up something
+else. SigLIP's heads are bit-identical from 5 h to 6 h, 6 h to 7 h, and 10 h to 11 h, and moved 0.8% from 7 h to 8 h.
+The pixel critic moves 8-17% an hour. The cause is the controller: above DUO_ACC's 0.8 a critic skips its step,
+"and the generator catches up". After hour 2, SigLIP's accuracy on the newest fake sits at 0.83-0.96, so it trains
+on 0-10% of steps. The pixel critic is at 0.86-0.95 and trains on 5-15%. A critic frozen while it wins at 0.9 for
+4,000 generator steps, at full pull (duo_gate = 1), means the generator's gradient does not move what the critic
+reads. The controller skipping a winning critic is not the fault. The bench plateau (SigLIP 0.627-0.662, pixel
+0.59-0.61 over hours 9-11) is the same fact seen from outside. This is the next question, and a sample answers
+it: freeze both critics, take ~200 generator steps on a fixed prompt set, and measure whether their accuracy on
+fresh draws falls. That separates "the pull is too weak" (W_SIG / W_PIX, or ADT_K above 2 of 25 calls) from "the
+straight-through path does not carry it". Hour 12 on deploy rollouts is a partial answer already: the pixel
+critic's accuracy fell from 0.93 to 0.79 within the first ~40 steps and it resumed training, while SigLIP stayed
+at 0.88-0.90.
+
+**More data is not the lever yet.** The gated pool at the run's cut (pref >= 4, sides 128-512) is 51,058, and the run
+uses all of it but the AREA cap and the bench. Loosening widens it: pref >= 3.5 is 101,791 (115,230 to side 768),
+and pref >= 3.0 is 146,073. That is worth doing once training passes ~1 epoch, which is ~300 h of card at ~145
+steps/h. Before then a new row costs as much as a repeat would and is not seen any sooner. The sign to act on is
+the critics' train-vs-held-out AUC rising, or draw - real in duo_memo leaving zero.
+
+**Hour 11's draws by eye (128 prompts, real beside draw).** On grid, crispness and palette discipline at 3x zoom,
+the draws are hard to tell from the reals: no off-grid pixels, flat fills, clean outlines, and dither where the real
+has it. Most failures are content, not medium:
+
+1. *Text is glyph soup.* Every prompt with lettering in the real ("HAPPY ...", title cards, dialogue boxes,
+   signatures) comes out as letter-shaped noise, and some draws add it without being asked (a "Your new ..." corner
+   on a plain night sky). This is the commonest tell a person would catch. The base model has no text skill at
+   this scale, and the critics see it only on the few crops that land on it.
+2. *Multi-panel and sheet prompts drift in content.* Character sheets, "four backgrounds" and portrait-plus-icon
+   sets keep the layout but not the subject: three clown portraits came back as six black cats in hats.
+3. *Named IP and odd species fall back to a neighbour.* Buzz Lightyear became a collage, and the "pigeon" caption
+   followed its long description to a penguin. These are prompt-following failures, and R@1 0.90 counts them.
+4. *Large flat areas get a stipple.* A castle on a grey cliff filled the rock with an irregular 1 px speckle that
+   is neither the real's flat fill nor an ordered dither. A quiet night sky came out as near-empty horizontal bands.
+5. *The palette is always full.* 60% of draws use exactly their budget and 3% use under 0.75 of it. Reals
+   are a median 7 / 12 / 26 under caps of 8 / 16 / 32, so 26% sit under 0.75 of the cap. On "rich palette" prompts
+   reals use 131 colours against our 64. `budget()` has noted this since DDO, and `NCOL_SCALE` was never measured.
+   Colour count is visible to both critics, so per the parity rule it is a tell they will learn first. One draw
+   tests it: hour 12 at NCOL_SCALE 0.8 / RICH 128, paired against hour 12 at 1 / 64 (`scratchpad/duo7.sh`). If
+   it wins, the setting goes into DEPLOY and so into the rollout too, because ADT_DEPLOY calls the same budget().
+
+Items 1-3 are the base's ceiling under a 2B LoRA at this data size, and no critic term reaches them cheaply. Items
+4 and 5 are the medium: 4 is what W_NEAR and the orphan term aim at, and 5 is a budget setting.
