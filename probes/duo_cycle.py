@@ -21,7 +21,7 @@ import re
 import numpy as np
 
 CKD = os.environ.get("CKD", "scratchpad/iris_scene_k2_duo")
-FAKES = "scratchpad/iris_palsample/s128_duo_{h}h_retr_c3s6/samples.npz"
+FAKES = os.environ.get("FAKES", "scratchpad/iris_palsample/s128_duo_{h}h_retr_c3s6/samples.npz")
 FORGET = 0.05
 # The critics trained on reals snapped to 64 colours and on fakes before the draw's Potts finish; native reals (up to
 # 560 colours) and finished draws put the live pixel critic below chance (0.426 on hour 5) on both counts at once.
