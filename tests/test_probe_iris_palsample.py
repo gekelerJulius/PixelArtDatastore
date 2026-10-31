@@ -148,3 +148,22 @@ def test_apg_drops_the_part_of_the_delta_along_the_captions_x0():
     assert torch.allclose((d0 * x0).sum(1), torch.zeros(2), atol=1e-4)
     gain = c + 0.5 * (xt - t.view(-1, 1, 1, 1) * c)  # a delta that is all gain on x0
     assert torch.allclose(apg(c, gain, xt, t, 0.0), c, atol=1e-5)
+
+
+def test_rollout_is_the_deploy_draw_and_carries_gradient():
+    # DUO's ADT_DEPLOY fakes come from Projected.rollout; it must equal FlowDPMSolver.sample's draw, and still backprop
+    from iris3b.flow.solver import FlowDPMSolver
+
+    from probes.iris_palsample import K, make_solver
+    w = (torch.randn(3, 3, generator=torch.Generator().manual_seed(0)) * 0.3).requires_grad_(True)
+
+    def fn(x, tm, c):
+        return torch.einsum("ij,bjhw->bihw", w, x) * (tm.view(-1, 1, 1, 1) / 1000) + c.view(-1, 1, 1, 1) * 0.1
+    z = torch.randn(1, 3, 12 * K, 8 * K, generator=torch.Generator().manual_seed(1))
+    c, u = torch.ones(1), torch.zeros(1)
+    with torch.no_grad():
+        old = FlowDPMSolver.sample(make_solver(fn, "pal", n=8), z, c, u, steps=25, shift=4.0)
+    new = make_solver(fn, "pal", n=8).rollout(z, c, u, 25, 4.0)
+    assert (new - old).abs().max() < 1e-5
+    new.sum().backward()
+    assert w.grad.abs().sum() > 0

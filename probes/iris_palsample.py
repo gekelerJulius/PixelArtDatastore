@@ -51,7 +51,11 @@ from probes.pixcolor import from_oklab, kmeans, lloyd, nearest, oklab, potts  # 
 # 25 steps is 50's equal at half the time on drawn128 (SigLIP 0.813 / pixel 0.579 against 0.827 / 0.603), and
 # TRIM is not deployed: its pixel critic read 0.693 on the same seeds (chain-af).
 DEPLOY = {"STEPS": "25", "LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1", "ARMS": "pal", "PALFIT": "resid", "T_FIT": "0.2",
-          "T_FREEZE": "0.1", "NCOL": "prompt", "CFG": "3", "STYLE_CFG": "6", "POTTS": "0.006,0.0015", "CHROMA": "0.8"}
+          "T_FREEZE": "0.1", "NCOL": "prompt", "CFG": "3", "STYLE_CFG": "6", "POTTS": "0.006,0.0015", "CHROMA": "0.8",
+          # int8 base (iris_roundtrip.load): DUO trains on it (bf16 plus the critics passes the card), and its hourly
+          # draws inherited it from the driver's environment from hour 3 on (hours 1-2, the CFG 1 checks and the DDO
+          # baseline drew bf16), so the benched model was int8 already
+          "QUANT": "int8"}
 if os.environ.get("PRESET") == "deploy":
     for k, v in DEPLOY.items():
         os.environ.setdefault(k, v)
@@ -435,7 +439,11 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
         pal = None
 
         def _pred_x0(self, x, t, cond, uncond):
-            x0 = super()._pred_x0(x, t, cond, uncond).float()
+            return self.project(super()._pred_x0(x, t, cond, uncond).float(), t).to(x.dtype)
+
+        def project(self, x0, t):
+            """The model's x0 onto the grid, and from T_FIT onto the palette. Its own method so DUO's rollout
+            (iris_caption ADT_DEPLOY) draws through this code and not a copy of it."""
             if GUIDE and GUIDE_T[0] <= float(t) <= GUIDE_T[1]:
                 x0 = siglip_guide(x0)
             if arm == "snap":
@@ -470,10 +478,33 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                 else:
                     got = nearest(flat, self.pal)
                 nat = (from_oklab(got) if LAB else got).reshape(b, nh, nw, 3).permute(0, 3, 1, 2)
-            return F.interpolate(nat, scale_factor=K, mode="nearest").to(x.dtype)
+            return F.interpolate(nat, scale_factor=K, mode="nearest")
         real = None  # SDEDIT's start, at 4x in [-1, 1]
 
+        def rollout(self, z, cond, uncond, steps, shift):
+            """FlowDPMSolver.sample (order 2, lower-order final) without its no_grad, the projection straight-through:
+            the value is the projected x0, the gradient the model's own on the grid. DUO's rollout draws through this
+            (iris_caption ADT_DEPLOY) and gates the model's gradient in its fn, so its fakes are deploy's draws.
+            self.soft is the last call's pooled x0 before the palette, what the orphan and near terms read."""
+            grid, x, hist = self.time_grid(steps, shift), z, []
+            for i in range(1, steps + 1):
+                s, t = grid[i - 1], grid[i]
+                x0 = FlowDPMSolver._pred_x0(self, x, s, cond, uncond).float()
+                self.soft = F.avg_pool2d(x0, K)
+                with torch.no_grad():
+                    hard = F.avg_pool2d(self.project(x0.detach(), s), K)
+                x0 = F.interpolate(self.soft + (hard - self.soft).detach(), scale_factor=K, mode="nearest").to(x.dtype)
+                hist.append((s, x0))
+                if min(i, 2, steps + 1 - i) == 1:
+                    x = self._first_order(x, s, t, x0)
+                else:
+                    x = self._second_order(x, hist[-2], hist[-1], t)
+                hist = hist[-2:]
+            return x
+
         def sample(self, z, cond, uncond=None, steps=50, order=2, shift=1.0):
+            if arm == "pal" and order == 2 and ETA <= 0 and SDEDIT is None:
+                return self.rollout(z, cond, uncond, steps, shift)
             if ETA <= 0 and SDEDIT is None:
                 return super().sample(z, cond, uncond, steps=steps, order=order, shift=shift)
             from itertools import pairwise

@@ -231,6 +231,15 @@ ADT_CFG = float(os.environ.get("ADT_CFG", "0"))
 ADT_STYLE = float(os.environ.get("ADT_STYLE", "0"))
 assert not ADT_STYLE or ADT_CFG, "ADT_STYLE mixes on top of ADT_CFG's null row"
 ADT_STEPS = int(os.environ.get("ADT_STEPS", "20"))  # Euler over the sampler's shift-4 grid; 50 doubles the step
+# ADT_DEPLOY=1 (owner, 2026-10-31: no difference between train and deploy, then let the critics work): the rollout is
+# iris_palsample's deploy draw - its preset, its solver loop (DPM++ 25, grid every call, PALFIT palette at the
+# prompt's budget), unguided at t = 1 as its solver is, then Potts and chroma on the uint8 image - from pure noise,
+# with ADT_K model calls keeping their gradient and every projection straight-through. Replaces T_S_LO, ADT_STEPS,
+# ADT_CFG/ADT_STYLE's weights and the real-count snap. The hour-9 pixel critic scored deploy draws at AUC 0.37
+# while it held ~0.89 on its own rollouts (duo_cycle): each mismatch is a tell it can learn that deploy never shows.
+ADT_DEPLOY = os.environ.get("ADT_DEPLOY") == "1"
+if ADT_DEPLOY:
+    os.environ.setdefault("PRESET", "deploy")  # read when iris_palsample is imported, inside the rollout
 # TODO 170(c), DRL (arXiv 2606.19162): with ADT=1, DRL=<head.pt> swaps the online heads for a linear head fitted
 # once, offline, on the same DINO features of the deployed sampler's fakes against reals (probes/dino_head.py),
 # so its logit estimates log q/p_W. The online heads sat at 0.58-0.61 token accuracy for 2 h at batch 1; the
@@ -778,6 +787,34 @@ def train():
             z = z + (t - s) * v  # outside: a sum taken under no_grad cut every earlier kept step (60% of steps got 0)
         return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
+    def rollout_deploy(x, y, g, grad, yn, cap):
+        """ADT_DEPLOY's fake: (finished native image, its pre-palette x0 at the last call), each (1, 3, h, w)."""
+        from probes import iris_palsample as ps
+        keep = set(torch.randperm(ps.SAMPLE_STEPS, generator=g, device="cuda")[:ADT_K].tolist()) if grad else set()
+        call = [0]
+
+        def fn(z, tm, _):  # deploy's fn: one row at t = 1 (the solver's guidance is off there), else both rows the mix
+            z, t = z[:1].detach(), tm[:1] / 1000
+            with torch.set_grad_enabled(call[0] in keep):
+                c = forward(z, t, y).float()
+                if len(tm) > 1:
+                    with torch.no_grad():
+                        u, n = forward(z, t, ny).float(), forward(z, t, yn).float()
+                    c = u + ps.CFG * (n - u) + ps.STYLE_CFG * (c - n)
+            call[0] += 1
+            return c if len(tm) == 1 else torch.cat([c, c])
+
+        sol = ps.make_solver(fn, "pal", n=ps.budget(cap))
+        dummy = torch.zeros(1, 1, device="cuda")  # fn reads its own rows; the solver only stacks these
+        with torch.autocast("cuda", torch.bfloat16):  # deploy samples under autocast, palette fit included
+            nat = F.avg_pool2d(sol.rollout(torch.randn(x.shape, generator=g, device="cuda"), dummy, dummy,
+                                           ps.SAMPLE_STEPS, ps.SHIFT).float(), K)
+        with torch.no_grad():
+            u8 = ((nat[0].clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
+            hold = ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in cap.lower()
+            fin = torch.from_numpy(ps.finish(u8, hold)).cuda().permute(2, 0, 1)[None].float() / 127.5 - 1
+        return nat + (fin - nat).detach(), sol.soft.float()
+
     def edges(nat, hard=False, win=8):
         """Per-window share of 4-neighbour pairs more than SOFT apart in Oklab; soft is
         differentiable. Its mean is the edge share."""
@@ -928,7 +965,7 @@ def train():
                     else c for c, i in zip(caps, idx)]
         ys = encode(caps + [fakes[j][0] for j in fidx])
         fys = ys[len(idx):]
-        if ADT_STYLE:
+        if ADT_STYLE or ADT_DEPLOY:
             nys = encode([c.rsplit("\n\n", 1)[0] for c in caps])
         model.cuda()
         for n_in, (i, y) in enumerate(zip(idx, ys)):
@@ -970,9 +1007,12 @@ def train():
                 adv, advs = None, {}
                 if ADT:
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
-                    fake, ts = rollout(x, y, g, gen, nys[n_in] if ADT_STYLE else None)
-                    ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
-                    raw, fake = fake, snap(fake, ncol)
+                    if ADT_DEPLOY:
+                        (fake, raw), ts = rollout_deploy(x, y, g, gen, nys[n_in], caps[n_in]), 1.0
+                    else:
+                        fake, ts = rollout(x, y, g, gen, nys[n_in] if ADT_STYLE else None)
+                        ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
+                        raw, fake = fake, snap(fake, ncol)
                     if gen and DUO and W_PAL:
                         term = ((raw - fake.detach()) ** 2).mean()  # fake's value is the hard palette image
                         advs["pal"] = (W_PAL, term)
