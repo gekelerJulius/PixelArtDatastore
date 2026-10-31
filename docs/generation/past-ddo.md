@@ -829,6 +829,21 @@ hour 14's 122 text-free draws is -0.0052 [-0.0123, +0.0016], the same as on all 
 *less* text than the data, and none of its prompt alignment comes from lettering. The gaming read for hours 15-16 is
 the draws' text rate climbing past the reals' 16%, or CLIP on text-free draws falling behind CLIP on all of them.
 
+**Hour 15, W_TXT on: level, and no lettering.** Against hour 14: pixel +0.003 [-0.025, +0.030], SigLIP +0.015
+[-0.005, +0.035], named +0.030 [+0.005, +0.057], R@1 -0.008 [-0.039, +0.016]; absolute 0.670 / 0.675 / R@1 0.914.
+CLIP draw - real -0.0041 [-0.0112, +0.0027], CLIP R@1 0.555 (hour 14 0.461, unpaired). Text in 8/128 draws (reals
+20/128), CLIP on the 120 text-free -0.0027, so the hinge bought nothing through lettering. `txt_gap` averaged -0.004:
+the fakes were already level with their reals on most steps, which is why the hinge (zero once level) moved little.
+
+**Hour 16, W_MAT on: the first gain since hour 11.** Against hour 15: pixel -0.003 [-0.037, +0.033], **SigLIP -0.035
+[-0.061, -0.011]**, **named -0.042 [-0.071, -0.014]**, R@1 -0.008 [-0.047, +0.023]; absolute 0.639 / 0.640 / R@1 0.906,
+the lowest SigLIP AUC of the run beside hour 11's 0.632. CLIP draw - real -0.0022 [-0.0094, +0.0049], R@1 0.562; text
+in 9/128, CLIP on the 119 text-free -0.0007. The matching critic sat at 0.55 accuracy and trained on every step it was
+offered (its acc never reached DUO_ACC's 0.8), `mat_r` 0.86. Why a prompt critic moves the text-blind SigLIP judge is
+not settled: the likeliest reading is that a draw has to look like *its* subject's reals, which are narrower than the
+corpus SigLIP compares against. The dither-following rho fell 0.273 -> 0.099, about 1.5 standard errors at n = 128
+(rho's SE ~0.09), so it is watched, not acted on. Hours 18-21 follow 17 with every term on (driver12).
+
 ### A prompt term, and what prompt following already is (2026-10-31)
 
 Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's
