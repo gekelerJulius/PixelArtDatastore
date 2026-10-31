@@ -33,8 +33,9 @@ def stats(a):
     return thin.mean(), orph.mean(), (le | u).mean()
 
 
-def potts(lab, soft, any_, mono, iters=8):
-    """pixcolor.potts without the dither hold, with the far-pair charge as the variable."""
+def potts(lab, soft, any_, mono, iters=8, local=False):
+    """pixcolor.potts without the dither hold, with the far-pair charge as the variable. local: a pixel may only
+    keep its colour or take one of its 4 neighbours', so no third colour can appear on a boundary at any price."""
     import torch
     import torch.nn.functional as F
 
@@ -51,17 +52,21 @@ def potts(lab, soft, any_, mono, iters=8):
         for par in (0, 1):
             p = F.pad(lbl[None, None].float(), (1, 1, 1, 1), mode="replicate")[0, 0].long()
             nb = torch.stack([p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]], -1)
-            new = (data + pen[:, nb].permute(1, 2, 3, 0).sum(2)).argmin(-1)
+            cost = data + pen[:, nb].permute(1, 2, 3, 0).sum(2)
+            if local:
+                ok = torch.zeros_like(cost, dtype=torch.bool).scatter_(-1, torch.cat([lbl[..., None], nb], -1), True)
+                cost = cost.masked_fill(~ok, float("inf"))
+            new = cost.argmin(-1)
             lbl = torch.where((yy + xx) % 2 == par, new, lbl)
     return pal[lbl]
 
 
-def run(a, soft, any_, mono):
+def run(a, soft, any_, mono, local=False):
     import torch
 
     from probes.pixcolor import from_oklab, oklab
     lab = oklab(torch.from_numpy(np.asarray(a)[..., :3].astype(np.float32) / 127.5 - 1))
-    out = from_oklab(potts(lab, soft, any_, mono))
+    out = from_oklab(potts(lab, soft, any_, mono, local=local))
     return ((out.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
 
 
@@ -76,14 +81,22 @@ def main():
     row("raw (no finish)", z["raw_pal"])
     row("deploy finish (pal)", z["pal"])
     arms = {}
-    for name, soft, any_, mono in (("potts 0.006,0.0015", 0.006, 0.0015, False),
-                                   ("mono 0.0075", 0.006, 0.0015, True),
-                                   ("mono 0.004", 0.003, 0.001, True),
-                                   ("mono 0.002", 0.0015, 0.0005, True),
-                                   # deploy's near charge (0.0075), far raised just past the seam threshold:
-                                   # 4 far + SOFT^2 >= 2 near needs far >= 0.00285
-                                   ("potts 0.0045,0.003", 0.0045, 0.003, False)):
-        arms[name] = [run(a, soft, any_, mono) for a in z["raw_pal"]]
+    # ARMS=local: only the deploy control and the neighbour-only arm (2026-10-31, hour 7: seams read as garbage, not
+    # outlines, on flat greys and flame gradients)
+    # local at deploy strength leaves too little 1 px detail (orphan 0.011, thin 0.074 against the reals' 0.031,
+    # 0.102) and costs SigLIP +0.037 [+0.016, +0.058] on hour 7, so the weaker ones ask whether detail density was it
+    arms_ = (("potts 0.006,0.0015", 0.006, 0.0015, False, False), ("local 0.006,0.0015", 0.006, 0.0015, False, True))
+    if os.environ.get("ARMS") == "localweak":
+        arms_ = (("local 0.002,0.0005", 0.002, 0.0005, False, True), ("local 0.0008,0.0002", 0.0008, 0.0002, False, True))
+    elif os.environ.get("ARMS") != "local":
+        arms_ += (("mono 0.0075", 0.006, 0.0015, True, False),
+                  ("mono 0.004", 0.003, 0.001, True, False),
+                  ("mono 0.002", 0.0015, 0.0005, True, False),
+                  # deploy's near charge (0.0075), far raised just past the seam threshold:
+                  # 4 far + SOFT^2 >= 2 near needs far >= 0.00285
+                  ("potts 0.0045,0.003", 0.0045, 0.003, False, False))
+    for name, soft, any_, mono, local in arms_:
+        arms[name] = [run(a, soft, any_, mono, local) for a in z["raw_pal"]]
         row(name, arms[name])
     if OUT:  # chroma x0.8 as deploy's finish does after Potts, so the bench compares like with like
         from probes.chroma_scale import scale

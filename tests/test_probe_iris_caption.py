@@ -61,3 +61,22 @@ def test_orphan_excess_leaves_a_checkerboard_dither_alone():
     board = flat.clone()
     board[0] = ((torch.arange(8)[:, None] + torch.arange(8)) % 2).float()  # every inner pixel an orphan
     assert ic.orphan_excess(board, board, flat) is None
+
+
+def test_near_excess_merges_near_shades_and_spares_the_reals_share():
+    """A flat filled with two shades 0.02 apart in a checker: excess near pairs; one step on the term brings them
+    closer. A fake whose near pairs are no more than its real's is free."""
+    import torch
+
+    from probes.iris_caption import near_excess
+    real = torch.full((1, 3, 8, 8), 0.2)
+    raw = real.clone()
+    raw[..., ::2, ::2] += 0.03
+    raw[..., 1::2, 1::2] += 0.03
+    raw.requires_grad_(True)
+    term = near_excess(raw, raw.detach(), real)
+    assert term is not None
+    term.backward()
+    after = (raw - 0.05 * raw.grad).detach()
+    assert near_excess(after, after, real) < float(term)
+    assert near_excess(real, real, real) is None

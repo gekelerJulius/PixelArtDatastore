@@ -208,6 +208,12 @@ W_PAL = float(os.environ.get("W_PAL", "0"))
 # fake's orphan points toward the neighbours' colour on 0.500 [0.496, 0.503] of 79k (probes/pix_orphan_sense.py). So
 # the excess is asked for directly (orphan_excess), weighted like the critics. Bench speckle stats and DINO check it.
 W_ORPH = float(os.environ.get("W_ORPH", "0.3"))
+# W_NEAR (owner, 2026-10-31: "leave it to the model to learn it"): deploy draws fill flats with neighbours in all
+# but the same shade - near pairs (Oklab step under SOFT) are 0.69 of differing neighbour pairs before the finish
+# against the reals' 0.16, flat from hour 1 to hour 7, and every finish that removes them without seams cost SigLIP
+# (+0.037 [+0.016, +0.058], probes/potts_seam.py). The critics left it in seven hours, so the excess is asked for
+# directly, as orphans are (near_excess).
+W_NEAR = float(os.environ.get("W_NEAR", "0"))
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -386,6 +392,30 @@ def orphan_excess(raw, hard, real):
         return None
     d = nb_d(raw).min(0).values.masked_fill(dith(hard), 0).flatten()
     return d.topk(max(1, int(q * d.numel()))).values.mean()
+
+
+def near_excess(raw, hard, real):
+    """(1, 3, h, w) rollout before and after the snap, and its real snapped alike -> scalar or None. Neighbour pairs
+    whose snapped colours differ by under pixcolor.SOFT, past the real's share of such pairs (a real ramp stays free):
+    of those pairs, the excess share closest in the raw, pulled together - the merge Potts does after the draw, learnt.
+    Distance, not its square, so a pair already nearly merged is still pulled the whole way."""
+    import torch
+
+    from probes.pixcolor import SOFT, oklab
+
+    def pairs(z, eps=0.0):  # Oklab distance of each right and down neighbour pair
+        lab = oklab(z[0].permute(1, 2, 0), eps)
+        return torch.cat([((lab[1:] - lab[:-1]) ** 2).sum(-1).add(1e-12).sqrt().flatten(),
+                          ((lab[:, 1:] - lab[:, :-1]) ** 2).sum(-1).add(1e-12).sqrt().flatten()])
+
+    near = lambda d: (d > 1e-3) & (d < SOFT)  # noqa: E731
+    with torch.no_grad():
+        mask = near(pairs(hard))
+        q = float(mask.float().mean() - near(pairs(real)).float().mean())
+    if q <= 0:
+        return None
+    d = pairs(raw, 1e-4)[mask]
+    return (-(-d).topk(max(1, min(d.numel(), int(q * mask.numel())))).values).mean()
 
 
 def Up4(name):
@@ -936,6 +966,11 @@ def train():
                         if term is not None:
                             advs["orph"] = (W_ORPH, term)
                             extra["res_orph"] = float(term.detach())
+                    if gen and DUO and W_NEAR:
+                        term = near_excess(raw, fake.detach(), real_nat(i)[None])
+                        if term is not None:
+                            advs["near"] = (W_NEAR, term)
+                            extra["res_near"] = float(term.detach())
                     raw = None
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
                         # each critic's gradient is taken on a detached leaf, so its graph is freed before the
