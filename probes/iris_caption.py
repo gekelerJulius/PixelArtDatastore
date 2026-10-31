@@ -214,6 +214,13 @@ W_ORPH = float(os.environ.get("W_ORPH", "0.3"))
 # (+0.037 [+0.016, +0.058], probes/potts_seam.py). The critics left it in seven hours, so the excess is asked for
 # directly, as orphans are (near_excess).
 W_NEAR = float(os.environ.get("W_NEAR", "0"))
+# W_TXT (owner, 2026-10-31: reward prompt following): the critics never see the prompt, so MSE was the only term tying
+# the draw to it. Asked of SigLIP2 directly - base text tower on the title, the image tower the critic already runs -
+# as a hinge to the prompt's own real: cos(real, title) - cos(fake, title), and nothing once the fake is level. Without
+# that cap the term is CLIP guidance, frozen and unbounded, whose known game is writing the subject's name into the
+# image (SigLIP reads text, and glyph soup is already hour 11's commonest tell). The bench's R@1 reads the same image
+# tower through pixel_nouns' text tower, so prompt_clip.py's CLIP B/32 is the independent check.
+W_TXT = float(os.environ.get("W_TXT", "0"))
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -585,6 +592,24 @@ def train():
             sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep() if PIX_NET == "deep" else Up4(PIX_NET)}).cuda()
         # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
         replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
+        if W_TXT:  # on the CPU: one 64-token title per G step is ~0.1 s there, and 1.7 GB of fp16 is not free here
+            from functools import lru_cache
+
+            from transformers import AutoModel, AutoTokenizer
+
+            from probes.pix_adv import REPO
+            txt_m = AutoModel.from_pretrained(REPO).text_model.eval().requires_grad_(False)
+            txt_tok = AutoTokenizer.from_pretrained(REPO)
+
+            @lru_cache(4096)
+            def title_vec(title):  # no_grad, not inference_mode: c_f's backward saves this vector
+                with torch.no_grad():
+                    b = txt_tok([title], padding="max_length", max_length=64, truncation=True, return_tensors="pt")
+                    return F.normalize(txt_m(**b).pooler_output.float(), dim=-1)[0].cuda()
+
+            def sig_vec(nat, grad):  # SigLIP2's image embedding of a (3, h, w) native drawing, as emb_image stores it
+                with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
+                    return F.normalize(sig.m(pixel_values=sig.prep(nat.permute(1, 2, 0))).pooler_output.float(), dim=-1)[0]
     elif ADT:
         from transformers import Dinov2Model
         dino = Dinov2Model.from_pretrained("facebook/dinov2-small").cuda().eval().requires_grad_(False)
@@ -1027,6 +1052,17 @@ def train():
                         if term is not None:
                             advs["near"] = (W_NEAR, term)
                             extra["res_near"] = float(term.detach())
+                    if gen and DUO and W_TXT:
+                        tv = title_vec(caps[n_in].split("\n\n")[0])
+                        with torch.no_grad():
+                            c_r = float(sig_vec(real_nat(i), False) @ tv)
+                        leaf = fake[0].detach().requires_grad_(True)
+                        c_f = sig_vec(leaf, True) @ tv
+                        extra["txt_gap"] = c_r - float(c_f)
+                        if float(c_f) < c_r:  # the hinge: level with the real costs nothing
+                            gx = torch.autograd.grad(-c_f, leaf)[0]
+                            advs["txt"] = (W_TXT, (fake[0] * gx).sum())
+                        leaf = gx = c_f = None
                     raw = None
                     if gen and DUO:  # non-saturating, so a critic that is sure still ranks
                         # each critic's gradient is taken on a detached leaf, so its graph is freed before the

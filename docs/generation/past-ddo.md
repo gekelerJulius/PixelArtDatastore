@@ -780,3 +780,38 @@ rule, written before the result, now has three cases:
   owner describes, so keep training and re-read once the pixel critic sits near chance;
 * the same, but with `cos_ps` or `cos_sm` clearly negative: SigLIP's tell is fought by the other terms and will not
   close by waiting, so W_SIG goes up on its own.
+
+### A prompt term, and what prompt following already is (2026-10-31)
+
+Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's
+question) would be free to ignore prompts. The cheap prompt term reuses what DUO already runs: SigLIP2's image tower,
+plus its base text tower on the title (on the CPU, ~0.1 s a G step), scored as cosine.
+
+Before choosing its form, the gap was measured with two judges, each as draw - real for the same title:
+
+| | SigLIP2 (bench, pixel_nouns text) | CLIP B/32 (`probes/prompt_clip.py`, independent) |
+|---|---|---|
+| hour 11 | -0.0051 [-0.0118, +0.0013] | -0.0034 [-0.0105, +0.0036] |
+| hour 10 | -0.0041 [-0.0108, +0.0024] | -0.0053 [-0.0124, +0.0015] |
+| hours 3-8 | -0.0043 to -0.0061, every CI across 0 | |
+
+On average the draws already match their titles as well as the reals do, within ~0.012 of SigLIP cosine. That is a
+thirteenth of the spread between an image's own title (0.168) and another prompt's (0.013). So the term's work is
+the tail, the individual misses (Buzz Lightyear, the pigeon), not the mean.
+
+The form is therefore a **hinge to the prompt's own real**, the same shape as orph and near: the loss is
+cos(real, title) - cos(fake, title) while the fake trails, and nothing once it is level (`W_TXT`, 0.3 x MSE's gradient
+like the other terms). The alternative was plain CLIP guidance (maximise the cosine). That is frozen and unbounded,
+and its known game is writing the subject's name into the image. SigLIP reads text, and glyph soup is already hour 11's
+commonest tell, so the uncapped form would pay for exactly that failure. With the hinge, a draw gains nothing by
+being more on-prompt than its real.
+
+The bench's R@1 and cos read the same image tower, so they could score that game as prompt following. The hourly bench
+now adds CLIP B/32's draw - real (it shares neither tower). The check is that prompt-following gains show on CLIP as
+well as on SigLIP. A SigLIP gain with CLIP flat is the game. Checked on the CPU: the text vectors equal
+`embed.query_text`'s (cos 1.000), 12 reals score 0.168 against their own titles and 0.013 against the others (R@1 0.83),
+and the gradient reaches the drawing.
+
+On from hour 14 (`scratchpad/duo3.sh` TXT_FROM), so hour 13 stays a clean read of the critics' gradient directions.
+A matching-aware critic (real with its own caption, against fakes and against reals with another caption) is the
+retraining version. It waits on whether this cheap term's tail gain shows on CLIP.
