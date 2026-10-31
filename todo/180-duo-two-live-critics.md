@@ -9,7 +9,7 @@
   them up. Next: a frozen-critic sample test (~200 G steps; does accuracy on fresh draws fall?) to tell a weak pull
   from a blocked path. Also queued: NCOL_SCALE 0.8 / RICH 128 against hour 12 (draws fill 60% of budgets exactly).
   Hour 12 (first ADT_DEPLOY hour): acc_pix 0.829, the lowest segment but mostly in its first 40 steps when the fakes changed, acc_sig 0.871 in range. The frozen-critic test was dropped as the live run's own (no step over 0.8, full pull); the owner reads a flat SigLIP as possibly sequential (pixel tells first), so from hour 13 the log carries the critics' gradient directions (cos_ps, cos_sm, cos_pm) and the three-case rule in past-ddo.md decides between waiting and W_SIG.
-  Prompt term W_TXT from hour 14: a hinge to the real's SigLIP2 image-title cosine (draws already sit level on average: -0.005 SigLIP, -0.003 CLIP B/32, CIs across 0), checked by CLIP B/32 in the hourly bench.
+  Prompt term W_TXT from hour 14: a hinge to the real's SigLIP2 image-title cosine (draws already sit level on average: -0.005 SigLIP, -0.003 CLIP B/32, CIs across 0), checked by CLIP B/32 in the hourly bench. Prompt-aware critic W_MAT from hour 15 (projection D on SigLIP pooled x the generator's caption states, relative to a wrong caption; log mat_r / acc_mat).
   Owner, 2026-10-31: no controller change (a lower ceiling, down-weighted live critics or a forced refresh are
   all patches); keep training and let the generator learn to beat the critics, with the frozen-critic test as the
   check that it can. Watch sheets (failure 2) hour to hour before deciding to skip or split them. The bench's

@@ -221,6 +221,16 @@ W_NEAR = float(os.environ.get("W_NEAR", "0"))
 # image (SigLIP reads text, and glyph soup is already hour 11's commonest tell). The bench's R@1 reads the same image
 # tower through pixel_nouns' text tower, so prompt_clip.py's CLIP B/32 is the independent check.
 W_TXT = float(os.environ.get("W_TXT", "0"))
+# W_MAT (owner, same day): a third live critic that does see the prompt - a projection discriminator (Miyato & Koyama
+# 2018; StyleGAN-T's and GigaGAN's D condition the same way): the cosine of a head on SigLIP2's pooled image vector and
+# a head on the generator's own encoding of the caption (the vectors it is conditioned on: free, and no 64-token cap),
+# taken relative to a random other prompt of the chunk: d = s(x, t) - s(x, t'). The relative form cancels any part of
+# the score that ignores t, so it cannot relearn the SigLIP critic's text-blind tells and its pull is alignment only;
+# reals must beat a wrong caption to read real, which is GAN-INT-CLS's mismatched-real negative without a third class.
+# Unlike W_TXT it is retrained on the fakes, so a typed-in subject name stops paying once the critic learns reals
+# don't do it. Own optimiser and checkpoint key, so resuming the other critics is untouched. Gated by DUO_ACC like them:
+# draws that align as well as reals hold it at chance, and then it pulls nothing.
+W_MAT = float(os.environ.get("W_MAT", "0"))
 ADT = os.environ.get("ADT") == "1" or DUO
 ADT_W, ADT_K, ADT_G, T_S_LO = (float(os.environ.get("ADT_W", "0.5")), int(os.environ.get("ADT_K", "3")),
                                int(os.environ.get("ADT_G", "2")), float(os.environ.get("T_S_LO", "0.3")))
@@ -592,6 +602,20 @@ def train():
             sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep() if PIX_NET == "deep" else Up4(PIX_NET)}).cuda()
         # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
         replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
+        replay_t, mat, m_opt = [], None, None
+        if W_MAT:
+            duo_acc.setdefault("mat", 0.5)
+            mat = torch.nn.ModuleDict({k: torch.nn.Sequential(
+                torch.nn.LayerNorm(d), torch.nn.Linear(d, 512), torch.nn.GELU(), torch.nn.Linear(512, 256))
+                for k, d in (("img", 1152), ("txt", 2560))}).cuda()
+            mat.scale = torch.nn.Parameter(torch.tensor(10.0, device="cuda"))
+            m_opt = torch.optim.Adam(mat.parameters(), lr=D_LR, betas=(0.5, 0.999))
+
+            def mat_logit(pooled, t, tw):
+                """(b, 1152) pooled image, (b, 2560) own and wrong caption vectors -> (b,) logits, positive = real."""
+                i = F.normalize(mat["img"](pooled), dim=-1)
+                return mat.scale * ((i * F.normalize(mat["txt"](t), dim=-1)).sum(-1)
+                                    - (i * F.normalize(mat["txt"](tw), dim=-1)).sum(-1))
         if W_TXT:  # on the CPU: one 64-token title per G step is ~0.1 s there, and 1.7 GB of fp16 is not free here
             from functools import lru_cache
 
@@ -674,14 +698,16 @@ def train():
                 return -(torch.cat([hs[i][:, 1:].float().mean(1) for i in DINO_LAYERS], 1) @ head["w"] + head["b"])[:, None]
             return torch.cat([h(hs[i][:, 1:].transpose(1, 2)).flatten(1) for h, i in zip(disc, DINO_LAYERS)], 1).float()
 
-    def sig_logit(nats, grad):
+    def sig_logit(nats, grad, pooled=False):
         """[(3, h, w) native [-1, 1]] -> (b,) logits, positive = real: the heads' token-mean per tapped layer, summed.
-        grad=False keeps the backbone out of the graph (critic steps); the heads always train."""
+        grad=False keeps the backbone out of the graph (critic steps); the heads always train. pooled=True also returns
+        the same forward's (b, 1152) pooled vector, which W_MAT's critic reads."""
         px = torch.cat([sig.prep(n.permute(1, 2, 0)) for n in nats])
         with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
-            hs = sig.m(pixel_values=px, output_hidden_states=True).hidden_states
+            o = sig.m(pixel_values=px, output_hidden_states=True)
         with torch.autocast("cuda", torch.bfloat16):
-            return sum(h(hs[i].transpose(1, 2)).float().mean((1, 2)) for h, i in zip(disc["sig"], SIG_LAYERS))
+            ls = sum(h(o.hidden_states[i].transpose(1, 2)).float().mean((1, 2)) for h, i in zip(disc["sig"], SIG_LAYERS))
+        return (ls, o.pooler_output.float()) if pooled else ls
 
     def pix_crops(nats, rng, n):
         """n random DUO_CROP native crops per image, each turned and flipped in-medium: (len(nats) * n, 3, c, c)."""
@@ -723,18 +749,26 @@ def train():
             x = x / 127.5 - 1
         return x
 
-    def duo_d(fake, rng):
+    def duo_d(fake, rng, tv=None):
         """Each critic's own number of steps (duo_n) on the newest fake plus replay against random training reals, R1
         on the pixel reals. The controller reads the first pass on the newest fake and fresh reals only: the replay's
-        fakes were trained on before, and accuracy on them reads memory, not whether the critic catches today's G."""
+        fakes were trained on before, and accuracy on them reads memory, not whether the critic catches today's G.
+        tv: the newest fake's caption vector (W_MAT), kept beside it in the replay."""
         replay.append(fake[0].detach().cpu())
         del replay[:-DUO_REPLAY]
+        if W_MAT:
+            replay_t.append(tv)
+            del replay_t[:-DUO_REPLAY]
         n = {k: duo_n(k) for k in duo_acc}
         out = {f"n_{k}": v for k, v in n.items()}
         for j in range(max(1, *n.values())):
             old = rng.choice(len(replay) - 1, min(len(replay) - 1, DUO_B - 1), replace=False)  # not the newest twice
             fs = [fake[0].detach()] + [replay[i].cuda() for i in old]
-            rs = [real_nat(i) for i in rng.choice(len(tr), len(fs), replace=False)]
+            if W_MAT:  # reals from the chunk, whose captions are encoded: a random subset of tr all the same
+                ri = rng.choice(len(idx), len(fs), replace=False)
+                rs = [real_nat(idx[k]) for k in ri]
+            else:
+                rs = [real_nat(i) for i in rng.choice(len(tr), len(fs), replace=False)]
             terms = []
             d_opt.zero_grad(set_to_none=True)
             if j < n["pix"] or j == 0:
@@ -755,19 +789,31 @@ def train():
                     lp_f, lp_r = torch.cat(lf), torch.cat(lr_)
                     a = float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
                     duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * a
-            if j < n["sig"] or j == 0:
-                ls_f, ls_r = sig_logit(fs, False), sig_logit(rs, False)
+            if j < n["sig"] or j == 0 or (W_MAT and j < n["mat"]):
+                (ls_f, p_f), (ls_r, p_r) = sig_logit(fs, False, True), sig_logit(rs, False, True)
                 if j == 0:  # 1 fresh fake a step, so a slower EMA than a batch reading would need
                     a = float(((ls_r > 0).float().mean() + (ls_f[:1] < 0).float().mean()) / 2)
                     duo_acc["sig"] = 0.95 * duo_acc["sig"] + 0.05 * a
                 if j < n["sig"]:
                     terms.append(F.softplus(-ls_r).mean() + F.softplus(ls_f).mean())
+                if W_MAT:
+                    tf = torch.stack([tv] + [replay_t[i] for i in old])
+                    lm_f = mat_logit(p_f, tf, tpool[rng.integers(len(idx), size=len(fs))])
+                    lm_r = mat_logit(p_r, tpool[ri], tpool[rng.integers(len(idx), size=len(rs))])
+                    if j == 0:
+                        a = float(((lm_r > 0).float().mean() + (lm_f[:1] < 0).float().mean()) / 2)
+                        duo_acc["mat"] = 0.95 * duo_acc["mat"] + 0.05 * a
+                        out["mat_r"] = float((lm_r > 0).float().mean())  # reals beating a wrong caption: is it reading t
+                    if j < n["mat"]:
+                        m_opt.zero_grad(set_to_none=True)
+                        (F.softplus(-lm_r).mean() + F.softplus(lm_f).mean()).backward()
+                        m_opt.step()
             if terms:
                 sum(terms).backward()
             if terms or j < n["pix"]:
                 d_opt.step()
         torch.cuda.empty_cache()  # the critic step's cached blocks go back before the next rollout needs them
-        out.update(acc_sig=duo_acc["sig"], acc_pix=duo_acc["pix"])
+        out.update({f"acc_{k}": v for k, v in duo_acc.items()})
         # EMAs: one image's orphan share is noise (the reals' p10/50/90 are 0.004/0.034/0.19)
         o = state.setdefault("duo_orph", {"f": None, "r": None})
         for k, v in (("f", orphans(fake.detach())), ("r", float(np.mean([orphans(r[None]) for r in rs])))):
@@ -901,7 +947,8 @@ def train():
                     "lora_raw": {n: p.detach() for n, p in zip(names, lora)},
                     "opt": opt.state_dict(), "state": state,
                     "disc": disc.state_dict(), "d_opt": d_opt.state_dict(),
-                    "dlora": [p.detach() for p in dlora]}, f"{OUT}/{name}")
+                    "dlora": [p.detach() for p in dlora],
+                    **({"mat": mat.state_dict(), "m_opt": m_opt.state_dict()} if W_MAT else {})}, f"{OUT}/{name}")
 
     def evaluate():
         swap()
@@ -964,6 +1011,11 @@ def train():
                 state["duo_acc"]["pix"] = 0.5
             for p, q in zip(dlora, ck.get("dlora", [])):
                 p.data.copy_(q)
+        if W_MAT and "mat" in ck:
+            mat.load_state_dict(ck["mat"])
+            m_opt.load_state_dict(ck["m_opt"])
+        elif W_MAT:  # a fresh matching critic reopens at chance, whatever an earlier run's reading was
+            duo_acc["mat"] = 0.5
     del ck
     if state["step"] == 0:
         state["evals"].append((0, evaluate()[1]))
@@ -989,6 +1041,8 @@ def train():
             caps = [c.replace("\n\n", f"\n\n{plans[tr[i][0]]}\n\n", 1) if tr[i][0] in plans and prng.random() < PLAN
                     else c for c, i in zip(caps, idx)]
         ys = encode(caps + [fakes[j][0] for j in fidx])
+        # W_MAT's caption vectors: token- and layer-mean of the generator's own text states, 21 MB for a 2,048 chunk
+        tpool = torch.stack([v.float().mean((0, 1)) for v in ys[:len(idx)]]).cuda() if W_MAT else None
         fys = ys[len(idx):]
         if ADT_STYLE or ADT_DEPLOY:
             nys = encode([c.rsplit("\n\n", 1)[0] for c in caps])
@@ -1069,14 +1123,21 @@ def train():
                         # rollout's backward: with SigLIP's and the CNN's graphs alive through it, the first G step
                         # peaked at 11.71 GB and every one after it OOMed. (fake * gx).sum() has the term's gradient
                         leaf = fake[0].detach().requires_grad_(True)
-                        for k, w, f in (("sig", W_SIG, lambda q: sig_logit([q], True)),
-                                        ("pix", W_PIX, lambda q: pix_logit(pix_crops([q], rng, 4)))):
-                            if duo_gate(k) > 0:
-                                term = F.softplus(-f(leaf)).mean()
-                                gx = torch.autograd.grad(term, leaf)[0]
-                                advs[k] = (w * duo_gate(k), (fake[0] * gx).sum())
-                                extra[f"g_{k}"] = float(term)
-                        term = gx = leaf = None
+                        mat_on = W_MAT and duo_gate("mat") > 0
+                        for k, w, f in (("sig", W_SIG, lambda q: sig_logit([q], True, True)),
+                                        ("pix", W_PIX, lambda q: (pix_logit(pix_crops([q], rng, 4)), None))):
+                            if duo_gate(k) > 0 or (k == "sig" and mat_on):
+                                lg, pooled = f(leaf)
+                                ks = [(k, w, lg)] if duo_gate(k) > 0 else []
+                                if k == "sig" and mat_on:  # one SigLIP forward serves both, a backward each
+                                    tw = tpool[int(rng.integers(len(idx)))]
+                                    ks.append(("mat", W_MAT, mat_logit(pooled, tpool[n_in][None], tw[None])))
+                                for m, (kk, ww, l) in enumerate(ks):
+                                    term = F.softplus(-l).mean()
+                                    gx = torch.autograd.grad(term, leaf, retain_graph=m < len(ks) - 1)[0]
+                                    advs[kk] = (ww * duo_gate(kk), (fake[0] * gx).sum())
+                                    extra[f"g_{kk}"] = float(term)
+                        term = gx = leaf = lg = pooled = ks = None
                     elif gen:
                         adv = -judge(fake).mean()
                         extra["g_adv"] = float(adv)
@@ -1173,7 +1234,7 @@ def train():
                     state["d_steps"] = state.get("d_steps", 0) + 1
                     extra.update(d=float(d_loss.detach()), d_acc=d_acc, lr=float(lr_.mean()), lf=float(lf.mean()))
                 if DUO:
-                    extra.update(duo_d(fake, rng))
+                    extra.update(duo_d(fake, rng, tpool[n_in].clone() if W_MAT else None))
                     state["d_steps"] = state.get("d_steps", 0) + 1
                     extra["ts"] = ts
                 elif ADT and not DRL:
@@ -1246,7 +1307,7 @@ def train():
     save("last.pt")
     if DUO:  # the critics alone (45 MB) at each run's end - duo3.sh's hourly runs stop on the hour, before the s{h}h.pt
         # above - so duo_cycle.py can ask whether a later critic forgot an earlier tell
-        torch.save({"disc": disc.state_dict(), "state": state}, f"{OUT}/crit_{state['train_s'] / 3600:.1f}h.pt")
+        torch.save({"disc": disc.state_dict(), "state": state, **({"mat": mat.state_dict()} if W_MAT else {})}, f"{OUT}/crit_{state['train_s'] / 3600:.1f}h.pt")
     evaluate()
 
 

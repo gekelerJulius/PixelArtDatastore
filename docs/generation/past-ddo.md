@@ -813,5 +813,29 @@ well as on SigLIP. A SigLIP gain with CLIP flat is the game. Checked on the CPU:
 and the gradient reaches the drawing.
 
 On from hour 14 (`scratchpad/duo3.sh` TXT_FROM), so hour 13 stays a clean read of the critics' gradient directions.
-A matching-aware critic (real with its own caption, against fakes and against reals with another caption) is the
-retraining version. It waits on whether this cheap term's tail gain shows on CLIP.
+
+### A critic that reads the prompt, from hour 15 (2026-10-31)
+
+The owner asked for the retraining version now rather than after the hint term: a fixed scorer can be gamed, and a
+critic that is retrained on the fakes stops paying for whatever game it is shown. `W_MAT` is a projection discriminator
+(Miyato & Koyama 2018, the conditioning StyleGAN-T's and GigaGAN's discriminators use). It has two small heads: one on
+SigLIP2's pooled image vector, which comes out of the SigLIP critic's own forward pass, and one on the generator's own
+text states for the caption, averaged over tokens and layers. Those are the vectors the generator is conditioned on,
+already encoded every chunk, so the text costs nothing and has no 64-token limit. The logit is relative,
+d = s(x, t) - s(x, t'), with t' a random other caption from the chunk:
+
+- **No text-blind tells.** Any part of the score that ignores the caption cancels, so this critic cannot relearn the
+  SigLIP critic's tells, and its pull on the generator is alignment only.
+- **It must read the caption.** A real reads real only if it beats a wrong caption. That is GAN-INT-CLS's
+  mismatched-real negative without a third class. `mat_r` in the log is the share of reals that do.
+- **No pull while draws align.** The DUO_ACC controller gates it like the other two critics. Draws that align as well
+  as reals hold it at chance, and then it pulls nothing.
+
+It has its own optimiser and checkpoint key, so resuming the other critics is unchanged. A run that dies with it on
+reruns the same hour without it (`duo3.sh` MAT_FROM). It needs a second backward through SigLIP on each G step, which
+W_TXT already pays.
+
+It is read on the same yardsticks as W_TXT: CLIP B/32's draw - real, and R@1, on hours 15 and 16 against hour 14.
+The log shows whether it learns the caption at all (`mat_r` well above 0.5) and whether it catches fakes (`acc_mat`).
+If `mat_r` stays near 0.5, pooled vectors are too coarse. The next step is then cross-attention from the caption's
+tokens to SigLIP's patch tokens, which can see where things are ("on the left").
