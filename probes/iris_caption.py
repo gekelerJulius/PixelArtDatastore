@@ -765,9 +765,13 @@ def train():
                 tt = torch.full((1,), s, device="cuda")
                 v = forward(z.detach(), tt, y).float()
                 if ADT_CFG:
-                    u = forward(z.detach(), tt, ny).float()
+                    # the null and style-less rows carry no gradient: with all three on the graph, 12 of ~180 steps
+                    # in hour 9 ran out of memory, every one a scene of 74k px or more, where hours 5-8 lost none.
+                    # The kept pull is the caption row's; its size is moot, as each term is renormalised (lam)
+                    with torch.no_grad():
+                        u = forward(z.detach(), tt, ny).float()
+                        n = forward(z.detach(), tt, yn).float() if ADT_STYLE else None
                     if ADT_STYLE:
-                        n = forward(z.detach(), tt, yn).float()
                         v = u + ADT_CFG * (n - u) + ADT_STYLE * (v - n)
                     else:
                         v = u + ADT_CFG * (v - u)
