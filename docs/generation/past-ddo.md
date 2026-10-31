@@ -764,9 +764,19 @@ mean 0.844). SigLIP's 0.871 is inside its earlier range (0.870-0.910).
 That means the planned frozen-critic test was dropped. With accuracy over DUO_ACC's 0.8 the live run's critic does
 not step, and duo_gate is 1, so the pull is full: that *is* the test. Hours 9-11 already ran it for the old path for
 ~2,000 steps on SigLIP (stepped on 0% of them), and accuracy did not fall. On the old path the generator did not learn
-SigLIP's signal. Hours 13-14 answer the same question for ADT_DEPLOY at no extra cost. The decision rule, written
-before the result: if SigLIP's hour-mean stays at or above 0.86 with no training steps, and the bench's SigLIP C2ST
-does not beat hour 11's 0.632 outside its CI by the end of hour 14 (~290 deploy-path steps), the signal is not being
-learned. The next lever is then the pull (W_SIG 0.3 -> 1.0, where the adaptive weight makes 0.3 mean 0.3x MSE's
-gradient norm), or more gradient-carrying calls (ADT_K). If accuracy falls toward 0.8 and the critic starts training
-again, the run is doing what the owner expected and continues as is.
+SigLIP's signal. Hours 13+ answer the same question for ADT_DEPLOY at no extra cost.
+
+The owner's reading of a flat SigLIP is sequential: the generator may be closing the pixel critic's tells first, and
+the two critics overlap, so SigLIP can move later, once the pixel critic is beaten. That fits ADT_DEPLOY's hour, but
+not hours 9-11, where neither critic fell. The adaptive weight fixes each term's gradient *norm* at w x MSE's, so the
+LoRA does not choose a critic by strength. What decides which tell closes first is the *directions*: SigLIP's pull
+against the pixel critic's and against MSE's. From hour 13 the step log carries those directions on every fourth G
+step: `cos_ps` (SigLIP's LoRA gradient against the pixel critic's), `cos_sm` and `cos_pm` (each against MSE's). The
+rule, written before the result, now has three cases:
+
+* both critics flat over 0.8 and neither training: nothing is learned on this path either, so raise the pull
+  (W_SIG/W_PIX 0.3 -> 1.0, or ADT_K);
+* the pixel critic beaten (near 0.8 and training again) while SigLIP stays flat, with `cos_ps` > 0: the overlap the
+  owner describes, so keep training and re-read once the pixel critic sits near chance;
+* the same, but with `cos_ps` or `cos_sm` clearly negative: SigLIP's tell is fought by the other terms and will not
+  close by waiting, so W_SIG goes up on its own.

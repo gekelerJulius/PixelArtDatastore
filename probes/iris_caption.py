@@ -1101,12 +1101,28 @@ def train():
                 if advs:  # VQGAN's adaptive weight, read on the LoRA: each term's w x MSE's gradient norm
                     gm = [p.grad.clone() for p in lora]
                     nm = torch.stack(torch._foreach_norm(gm)).norm()
+                    # Owner, 2026-10-31: do the critics' pulls overlap, or compete with each other and with MSE? The
+                    # adaptive weight fixes each term's norm, so only the directions decide which tell the LoRA
+                    # can close first; cos_ps / cos_sm / cos_pm are those directions on the LoRA's gradient.
+                    # bf16 and every 4th step: the LoRA is 106M parameters, so one fp32 copy is 423 MB at the peak
+                    # (counted in G steps: they fall on one step residue mod 4, so state["step"] % 4 could read none)
+                    state["g_n"] = state.get("g_n", 0) + 1
+                    seen = {"m": [g.to(torch.bfloat16) for g in gm]} if state["g_n"] % 4 == 0 else None
                     for j, (name, (w, term)) in enumerate(advs.items()):
                         opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
                         term.backward(retain_graph=j < len(advs) - 1)  # DUO's two terms share the rollout's graph
-                        lam = w * nm / (torch.stack(torch._foreach_norm([p.grad for p in lora])).norm() + 1e-12)
+                        gn = torch.stack(torch._foreach_norm([p.grad for p in lora])).norm()
+                        lam = w * nm / (gn + 1e-12)
+                        if seen is not None and name in ("sig", "pix"):
+                            for o, og in seen.items():
+                                dot = sum(torch.vdot(p.grad.flatten().float(), q.flatten().float()) for p, q in zip(lora, og))
+                                on = torch.stack(torch._foreach_norm(og)).norm()
+                                extra[f"cos_{name[0]}{o}"] = float(dot / (gn * on + 1e-12))
+                            if name == "sig":
+                                seen["s"] = [p.grad.to(torch.bfloat16) for p in lora]
                         torch._foreach_add_(gm, [p.grad for p in lora], alpha=float(lam))
                         extra["lam" if name == "adv" else f"lam_{name}"] = float(lam)
+                    seen = None
                     for p, m in zip(lora, gm):
                         p.grad.copy_(m)
                 opt.step()
