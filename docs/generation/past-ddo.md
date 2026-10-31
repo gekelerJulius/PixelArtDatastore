@@ -804,6 +804,17 @@ again on both critics, the ADT_DEPLOY hours are drifting rather than noisy, and 
 the critics stepping every G step (DUO_ACC's upper bound lifted) instead of running the prompt terms on a drifting base.
 If it is level or better, hour 12 was noise and the schedule stands.
 
+**Hour 13: level with hour 12, and case 1 of the rule.** Paired against hour 12 at the same preset (NCOL 0.8):
+pixel +0.010 [-0.017, +0.038], SigLIP +0.014 [-0.011, +0.040], named stats -0.030 [-0.061, -0.000], R@1 +0.016
+[-0.031, +0.062]; absolute 0.635 / 0.674 / R@1 0.891, CLIP draw - real -0.0052 [-0.0126, +0.0018]. So hour 12 was
+not the start of a drift and the weights carry on. The critics: SigLIP ~0.92 and trained on 2% of steps, the pixel
+critic 0.75-0.91 and trained on 12%; on the 8 logged direction samples `cos_ps` +0.07, `cos_sm` +0.00, `cos_pm` -0.05
+(each sample spans -0.29 to +0.08). The pulls are near-orthogonal, neither fighting nor helping, and neither critic is
+caught. That is case 1: nothing closes by waiting, so the pull goes up. Hour 14 was stopped six minutes in and
+restarted from hour 13 at W_SIG = W_PIX = 1.0 (adaptive weight fixes each term's gradient norm at w x MSE's, so this is
+3.3x the pull), with the prompt terms each moved back an hour (W_TXT from 15, W_MAT from 16) so each change is read
+alone. Yardstick: hour 14 against hour 13, both critics' AUCs paired, and the live accuracies falling under 0.8.
+
 ### A prompt term, and what prompt following already is (2026-10-31)
 
 Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's
