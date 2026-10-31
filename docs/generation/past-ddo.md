@@ -630,3 +630,21 @@ The first is the likeliest, since guidance changes texture and chroma (deploy's 
 test is one GPU pass once hour 8 ends: draw the 128 prompts at CFG 1 / style CFG 1, then score them with
 `duo_cycle.py`. If the pixel critic's AUC rises toward its training accuracy, guidance is the gap, and the rollout
 needs it. The bench still improves hourly, so the rollout's tells and deploy's overlap in part.
+
+**Guidance stays, so the rollout gets it (2026-10-31).** The owner asked the other way round first: could deploy drop
+guidance instead, since DUO's rollouts, and so all its critic pressure, are unguided? CFG 1 / style 1 at chroma 1,
+paired against the same hour's deploy draw on scene128 (`scratchpad/guidance_check.sh`):
+
+| hour | pixel_ens | SigLIP | R@1 |
+|---|---|---|---|
+| 0 (DDO r1) | +0.210 [+0.142, +0.280] | +0.212 [+0.156, +0.273] | -0.188 [-0.266, -0.109] |
+| 3 | +0.199 [+0.115, +0.284] | +0.246 [+0.175, +0.315] | -0.195 [-0.273, -0.117] |
+| 8 | +0.233 [+0.162, +0.303] | +0.274 [+0.206, +0.342] | -0.258 [-0.336, -0.180] |
+
+Every interval clears zero by more than 0.1, and the gap widens with training: unguided SigLIP did improve
+(0.980 -> 0.914 -> 0.927) but guided improved more. Chroma x0.8 on CFG 1 costs a further +0.034 pixel. Guidance is
+also not the source of the noisy texture: hour 8's raw near-shade share is 0.83 unguided against 0.63 guided
+(reals 0.16), orphans 0.129 against 0.108. So from hour 9 the rollout runs deploy's mix (ADT_CFG 3, ADT_STYLE 6,
+the style-less row from the training caption split as the sampler splits it), with W_NEAR 0.3 on. Hour 9 kept all
+three rows on the graph and lost 12 of ~180 steps to OOM, every one a scene of 74k px or more, so from hour 10 the
+null and style-less rows carry no gradient. Steps are ~3x slower (16-19 s against 5.3 s).
