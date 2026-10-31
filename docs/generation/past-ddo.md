@@ -574,3 +574,59 @@ noise). Pixel against deploy turned significant (+0.059), and its four hourly re
 are one band at n = 128, no trend. Hour 4 carried a mid-hour restart (replay emptied, W_PAL off) and the orphan term
 without the dither exemption, which landed with hour 5. The fakes' orphan share in training fell 0.14 -> 0.10 within
 the half hour. Hours 5-6 decide: SigLIP has to move again, pixel has to leave its band downward.
+
+### Hours 5-6, ghost contours, and the pixel critic on deploy draws (2026-10-31)
+
+Hour 5: pixel 0.668, SigLIP 0.658. **Hour 6: pixel 0.639, SigLIP 0.647**, the best of the run. Against deploy, SigLIP
+is -0.121 [-0.170, -0.075] and pixel +0.037 [-0.010, +0.081], a tie for the first time since hour 3. Against
+plan-r1, both are ties. DINO, the held-out check, moves the other way: 0.925 -> 0.947 -> 0.954. That is the gaming
+signal to watch: if it keeps rising while SigLIP falls, the run is fitting SigLIP's view and not the data.
+
+**The ghost contours are deploy's Potts finish, not the model.** Each draw is saved raw (`raw_pal`) and finished
+(`pal`). Raw skies are smooth, and every 1 px wavy outline appears in the finish. The cause is the penalty:
+`pixcolor.potts` charges a pair closer than SOFT `soft + any` = 0.0075 and a farther pair only `any` = 0.0015. A
+boundary pixel between two close shades pays 2 x 0.0075 to keep either, and 4 x 0.0015 + SOFT^2 ~ 0.0096 to become
+a third colour >= SOFT away. The cheapest state of a ramp is therefore a seam (`tests/test_probe_potts_seam.py`
+reproduces it on a synthetic boundary).
+
+The finish still wins on the bench. Every seam-free variant loses SigLIP. On hour 5's 128 raw draws,
+re-finished offline (`probes/potts_seam.py`, chroma x0.8 after, as deploy):
+
+| finish | pixel | SigLIP | named | dither rho | thin share (reals 0.102) |
+|---|---|---|---|---|---|
+| none (raw) | 0.691 | 0.739 | 0.936 | | 0.272 |
+| deploy 0.006,0.0015 (offline control) | 0.668 | **0.657** | **0.845** | 0.277 | 0.109 |
+| mono 0.002 (every differing pair >= a near one) | **0.633** | 0.697 | 0.897 | **0.369** | 0.073 |
+| mono 0.0075 | 0.672 | 0.700 | 0.938 | 0.164 | 0.059 |
+| 0.0045,0.003 (near as deploy, far past the seam threshold) | 0.690 | 0.697 | 0.893 | 0.307 | 0.068 |
+
+The offline control reproduces the shipped `pal` row to the third decimal (0.668 / 0.658). Each SigLIP read has
+about +-0.045 of CI, but all three seam-free arms land 0.040 above deploy, the same direction. A likely reading
+is in the last column: the reals draw 1 px lines (outlines) at 0.102, the deploy finish 0.109, and the seam-free arms
+0.06-0.07. The seams stand in for line work that the model does not draw. So the finish stays, and the fix is the
+model's: once its raw output has the reals' line work, the ramps that turn into seams are gone too. No term is added
+for this. The critics judge the raw rollout, where the missing lines are visible to both of them.
+
+**The live pixel critic does not transfer to deploy draws.** `duo_cycle.py` now scores what the critics trained on:
+reals snapped to 64 colours as in `real_nat`, and the raw draws (ARM=raw_pal). Its first version fed native reals
+and finished draws and read 0.426 on hour 5, which reflects the probe's own mismatch.
+
+| critic | AUC on hours 1-5's deploy draws | bench's fresh C2ST |
+|---|---|---|
+| SigLIP, hour 6 | 0.943 / 0.920 / 0.911 / 0.923 / 0.901 | 0.658 (hour 5) |
+| pixel, hour 5 | 0.540 / 0.537 / 0.541 / 0.546 / 0.532 | 0.668 (hour 5) |
+| pixel, hour 6 | 0.513 / 0.507 / 0.495 / 0.468 / **0.434** | |
+
+The SigLIP critic carries over to deploy draws and forgets nothing. The pixel critic runs 0.84 accurate on training
+rollouts and sits at chance on deploy draws, below it on hour 5's. A fresh classifier separates those same draws
+at 0.668. Its tells are therefore the training rollout's, and deploy draws do not carry them. The two pipelines differ
+in three ways:
+
+* The rollout is unguided. Deploy runs CFG 3 and style CFG 6.
+* The rollout starts from a noised real at t <= 1 on the Euler grid. Deploy starts from noise on the 25-step DPM grid.
+* The rollout gets a plain k-means snap at the real's count. Deploy fits its palette inside the loop from t 0.2.
+
+The first is the likeliest, since guidance changes texture and chroma (deploy's chroma x0.8 exists because of it). The
+test is one GPU pass once hour 8 ends: draw the 128 prompts at CFG 1 / style CFG 1, then score them with
+`duo_cycle.py`. If the pixel critic's AUC rises toward its training accuracy, guidance is the gap, and the rollout
+needs it. The bench still improves hourly, so the rollout's tells and deploy's overlap in part.

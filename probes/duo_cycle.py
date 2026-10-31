@@ -23,6 +23,10 @@ import numpy as np
 CKD = os.environ.get("CKD", "scratchpad/iris_scene_k2_duo")
 FAKES = "scratchpad/iris_palsample/s128_duo_{h}h_retr_c3s6/samples.npz"
 FORGET = 0.05
+# The critics trained on reals snapped to 64 colours and on fakes before the draw's Potts finish; native reals (up to
+# 560 colours) and finished draws put the live pixel critic below chance (0.426 on hour 5) on both counts at once.
+ARM = os.environ.get("ARM", "raw_pal")
+NCOL_CAP = 64
 
 
 def load_critics():
@@ -49,6 +53,19 @@ def load_critics():
         out[name] = (heads.eval(), pix.eval())
         del sd
     return out
+
+
+def snap_real(a):
+    """As iris_caption.real_nat: k-means to NCOL_CAP in OKLab when the real uses more."""
+    import torch
+
+    from probes.pixcolor import from_oklab, kmeans, nearest, oklab
+    a = np.ascontiguousarray(a[..., :3])
+    if len(np.unique(a.reshape(-1, 3), axis=0)) <= NCOL_CAP:
+        return a
+    lab = oklab(torch.from_numpy(a).float()[None] / 127.5 - 1)
+    hard = from_oklab(nearest(lab.reshape(1, -1, 3), kmeans(lab.reshape(1, -1, 3), NCOL_CAP))).reshape(lab.shape)[0]
+    return ((hard + 1) * 127.5).round().clamp(0, 255).byte().numpy()
 
 
 def scores(imgs, critics, sig):
@@ -88,15 +105,14 @@ def main():
     names = list(critics)
     sig = Sig("cpu")
     sig.m.float()
-    real = [r[1] for r in pickle.load(open("scratchpad/scene128/data.pkl", "rb"))]
+    real = [snap_real(r[1]) for r in pickle.load(open("scratchpad/scene128/data.pkl", "rb"))]
     hours = sorted(int(re.findall(r"_(\d+)h_", p)[0]) for p in glob.glob(FAKES.format(h="*")))
     print(f"critics {names}; fakes from hours {hours}; {len(real)} reals", flush=True)
     sr = scores(real, critics, sig)
     M = {"sig": np.zeros((len(names), len(hours))), "pix": np.zeros((len(names), len(hours)))}
     for c, h in enumerate(hours):
         z = np.load(FAKES.format(h=h), allow_pickle=True)
-        key = next(k for k in z.files if k not in ("jobs", "cfg", "resid"))
-        sf = scores([np.asarray(a)[..., :3].astype(np.uint8) for a in z[key]], critics, sig)
+        sf = scores([np.asarray(a)[..., :3].astype(np.uint8) for a in z[ARM]], critics, sig)
         for r, k in enumerate(names):
             for j, crit in enumerate(("sig", "pix")):
                 M[crit][r, c] = roc_auc_score([1] * len(sr[k][j]) + [0] * len(sf[k][j]), np.r_[sr[k][j], sf[k][j]])
@@ -109,7 +125,7 @@ def main():
         f = forgotten(M[crit], names, hours)
         print("forgotten: " + ("; ".join(f"{n} on hour {h}: {a:.3f} -> {b:.3f}" for n, h, a, b in f) or "none"))
         rep[crit] = {"auc": M[crit].round(4).tolist(), "forgotten": [list(map(str, x)) for x in f]}
-    json.dump({"critics": names, "hours": hours, **rep}, open(f"{CKD}/cycle.json", "w"), indent=1)
+    json.dump({"critics": names, "hours": hours, **rep}, open(f"{CKD}/cycle_{ARM}.json", "w"), indent=1)
 
 
 if __name__ == "__main__":

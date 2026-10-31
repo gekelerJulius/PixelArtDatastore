@@ -1,6 +1,10 @@
 # 180. DUO: the scene LoRA against two live critics, trained while its hourly benches improve
 
-* **Status quo** - DUO from DDO r1, 2 h: SigLIP C2ST 0.713 (-0.055 [-0.096, -0.015] against deploy), prompt cos
+* **Status quo** - hour 6 (2026-10-31): pixel C2ST 0.639 (+0.037 [-0.010, +0.081] against deploy, a tie), SigLIP
+  0.647 (-0.121 [-0.170, -0.075]), DINO 0.954 and rising (gaming watch). The live pixel critic is at chance on
+  deploy draws (0.434-0.546) while 0.84 on rollouts: next is a CFG 1 draw scored by duo_cycle to test whether the
+  unguided rollout is the gap (past-ddo.md, hours 5-6). Ghost contours are deploy's Potts finish, kept: every
+  seam-free finish cost SigLIP ~0.04. Earlier, DUO from DDO r1, 2 h: SigLIP C2ST 0.713 (-0.055 [-0.096, -0.015] against deploy), prompt cos
   +0.005 [+0.002, +0.008], pixel C2ST 0.636 (+0.035 [-0.029, +0.096], a tie), fakes' orphan share 0.12-0.15 against
   the reals' 0.06. Hour 2 skipped 139 of 1,127 steps to OOM, late in the hour half the adversarial ones.
   From hour 3 the frozen base is int8 (0.070 of the LoRA's effect, grad cos 0.991, 0 skips in the smoke).
