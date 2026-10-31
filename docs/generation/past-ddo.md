@@ -815,6 +815,20 @@ restarted from hour 13 at W_SIG = W_PIX = 1.0 (adaptive weight fixes each term's
 3.3x the pull), with the prompt terms each moved back an hour (W_TXT from 15, W_MAT from 16) so each change is read
 alone. Yardstick: hour 14 against hour 13, both critics' AUCs paired, and the live accuracies falling under 0.8.
 
+**Hour 14 at 3.3x the pull: level again.** Paired against hour 13: pixel +0.008 [-0.021, +0.040], SigLIP -0.014
+[-0.040, +0.012], named +0.020 [-0.008, +0.047], R@1 +0.031 [-0.008, +0.078]; absolute 0.651 / 0.660 / R@1 0.922, CLIP
+draw - real -0.0051 [-0.0124, +0.0017]. The live critics moved the way case 1 wanted but not far: SigLIP's accuracy
+0.92 -> 0.88 and trained on 7% of steps (2%), the pixel critic 0.83 on 12%, neither under 0.8. So the bigger pull
+neither hurt (orphans flat at 0.10 against the reals' 0.063) nor closed either judge by more than ~0.04 AUC, the bound
+on both diffs. The schedule goes on unchanged: W_TXT from hour 15, W_MAT from 16.
+
+**Text in the draws, the baseline before the prompt terms** (`probes/draw_text.py`, RapidOCR boxes as in
+objects_text, on the 128 bench prompts, none of which quotes text). The reals carry legible text in 20/128 [0.098,
+0.231]; hour 13's draws in 9/128, hour 14's in 6/128, paired draw - real -0.109 [-0.180, -0.039]. CLIP draw - real on
+hour 14's 122 text-free draws is -0.0052 [-0.0123, +0.0016], the same as on all 128. So today the generator writes
+*less* text than the data, and none of its prompt alignment comes from lettering. The gaming read for hours 15-16 is
+the draws' text rate climbing past the reals' 16%, or CLIP on text-free draws falling behind CLIP on all of them.
+
 ### A prompt term, and what prompt following already is (2026-10-31)
 
 Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's
