@@ -739,3 +739,34 @@ has it. Most failures are content, not medium:
 
 Items 1-3 are the base's ceiling under a 2B LoRA at this data size, and no critic term reaches them cheaply. Items
 4 and 5 are the medium: 4 is what W_NEAR and the orphan term aim at, and 5 is a budget setting.
+
+### Hour 12: the frozen-critic test is the live run (2026-10-31)
+
+Hour 12 was the first hour on ADT_DEPLOY rollouts (steps 6,064-6,233). Hour-means of the critics' running accuracy,
+per restart segment, from `logs/pad-job-duo.log`:
+
+| segment from step | acc_sig | acc_pix | share of steps SigLIP trained | pixel trained |
+|---|---|---|---|---|
+| 4072 | 0.888 | 0.862 | 0.00 | 0.07 |
+| 4432 | 0.882 | 0.895 | 0.00 | 0.02 |
+| 4767 | 0.870 | 0.902 | 0.00 | 0.00 |
+| 5398 | 0.883 | 0.844 | 0.00 | 0.12 |
+| 5583 | 0.872 | 0.881 | 0.00 | 0.00 |
+| 5824 | 0.910 | 0.911 | 0.00 | 0.00 |
+| **6063 (ADT_DEPLOY)** | **0.871** | **0.829** | 0.08 | 0.13 |
+
+The pixel critic's 0.829 is the lowest of the seven, about two segment-SDs (~0.025) under the earlier mean. It is not
+yet read as the generator learning faster. The drop from 0.95 to 0.77 came in the first ~40 steps, too few for the
+LoRA to move much, and it is the moment the fakes changed: the critic was fitted on the old rollout's fakes and was
+first shown deploy's cleaner draws then. Segment 5398 has the same shape with no change of path (0.92 -> 0.79,
+mean 0.844). SigLIP's 0.871 is inside its earlier range (0.870-0.910).
+
+That means the planned frozen-critic test was dropped. With accuracy over DUO_ACC's 0.8 the live run's critic does
+not step, and duo_gate is 1, so the pull is full: that *is* the test. Hours 9-11 already ran it for the old path for
+~2,000 steps on SigLIP (stepped on 0% of them), and accuracy did not fall. On the old path the generator did not learn
+SigLIP's signal. Hours 13-14 answer the same question for ADT_DEPLOY at no extra cost. The decision rule, written
+before the result: if SigLIP's hour-mean stays at or above 0.86 with no training steps, and the bench's SigLIP C2ST
+does not beat hour 11's 0.632 outside its CI by the end of hour 14 (~290 deploy-path steps), the signal is not being
+learned. The next lever is then the pull (W_SIG 0.3 -> 1.0, where the adaptive weight makes 0.3 mean 0.3x MSE's
+gradient norm), or more gradient-carrying calls (ADT_K). If accuracy falls toward 0.8 and the critic starts training
+again, the run is doing what the owner expected and continues as is.

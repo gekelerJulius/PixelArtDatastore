@@ -8,6 +8,7 @@
   and stay frozen**: SigLIP's heads are bit-identical across 5-7 h and 10-11 h, and the generator does not catch
   them up. Next: a frozen-critic sample test (~200 G steps; does accuracy on fresh draws fall?) to tell a weak pull
   from a blocked path. Also queued: NCOL_SCALE 0.8 / RICH 128 against hour 12 (draws fill 60% of budgets exactly).
+  Hour 12 (first ADT_DEPLOY hour): acc_pix 0.829, the lowest segment but mostly in its first 40 steps when the fakes changed, acc_sig 0.871 in range. The frozen-critic test was dropped as the live run's own (no step over 0.8, full pull); rule by end of hour 14: SigLIP >= 0.86 with no C2ST gain means raise W_SIG or ADT_K.
   Owner, 2026-10-31: no controller change (a lower ceiling, down-weighted live critics or a forced refresh are
   all patches); keep training and let the generator learn to beat the critics, with the frozen-critic test as the
   check that it can. Watch sheets (failure 2) hour to hour before deciding to skip or split them. The bench's
