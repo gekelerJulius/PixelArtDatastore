@@ -870,6 +870,19 @@ The merge is the last step of `finish()`, so the hourly draw and `rollout_deploy
 a straight-through estimator) both see it. Both critics judge the finished image. Draws from hour 18 on are therefore
 compared against `s128_duo_17h_twin3`, not plain hour 17.
 
+**Hour 18: level unmerged, worse merged.** Hour 18 still trained without the merge. Unmerged against hour 17: pixel
++0.001 [-0.045, +0.044], SigLIP +0.001 [-0.025, +0.028], named -0.019 [-0.048, +0.010]. Both re-finished at TWIN 3
+(`s128_duo_18h_twin3` vs `s128_duo_17h_twin3`): **pixel +0.046 [+0.008, +0.085]**, SigLIP -0.000 [-0.025, +0.026]. So
+the merge's pixel effect is not stable across checkpoints: -0.012 on hour 17's draws, about +0.033 on hour 18's.
+Hours 19-21 are the first to train with the merge in the critics' view, and they read against merged draws. Text
+shows in 9/128 draws against 20/128 reals. Hour 19's first run crashed on a three-argument `ps.finish` call from an
+uncommitted dither-hold edit, which was live when it started. duo3.sh's fallback then set MAT_FROM=99, so **hours
+19-21 run without W_MAT**, a with/without read against hours 16-18.
+
+Throughput: about 180 steps an hour since hour 11 (~20 s a step), so ~90 generator updates an hour at ADT_G 2.
+Each step pays a full deploy draw (25 DPM++ steps x 3 guidance forwards, ~16 s of a deploy draw's time), but only
+every second step uses it for the generator.
+
 ### Contradicting short and long prompts: retrieval, not the captioner (2026-11-01)
 
 A bench prompt is a title plus a description, and the description is a retrieved neighbour's florence2 caption
