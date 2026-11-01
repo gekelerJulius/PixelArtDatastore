@@ -19,6 +19,10 @@ import time
 import numpy as np
 
 LORA = os.environ.get("LAYOUT_LORA", "")
+# LAYOUT_PROMPTS=student's DUMP_ROWS list ([k, id, caption, h, w]): samples.npz then carries the row ids beside ims,
+# DUO_START's input. Encoded and drawn in chunks: one Gemma embedding pair is ~2.7 MB, so 2k of them held at once is 5 GB
+PROMPTS = os.environ.get("LAYOUT_PROMPTS", "")
+CHUNK = 256
 STEPS, CFG = int(os.environ.get("LAYOUT_STEPS", "20")), float(os.environ.get("LAYOUT_CFG", "4.5"))
 
 
@@ -35,23 +39,26 @@ def main(out):
         sana_ft.set_lora(pipe, LORA)
     else:
         pipe.transformer.disable_adapters()
-    prompts = json.load(open("scratchpad/scene128/prompts.json"))
+    rows = json.load(open(PROMPTS)) if PROMPTS else None
+    prompts = [r[2:] for r in rows] if rows else json.load(open("scratchpad/scene128/prompts.json"))
     import inspect
 
     from diffusers import SanaPipeline
     chi = inspect.signature(SanaPipeline.__call__).parameters["complex_human_instruction"].default
-    with torch.no_grad():
-        embs = [pipe.encode_prompt(cap, do_classifier_free_guidance=True, device=dev, max_sequence_length=300,
-                                   complex_human_instruction=chi) for cap, _, _ in prompts]
-    # Gemma's 5 GB beside a 1024 canvas's fp32 decode ran the card out of memory, and nothing reads it past here
-    pipe.text_encoder.to("cpu")
-    torch.cuda.empty_cache()
     ims, t0 = [], time.time()
     for k, (cap, h, w) in enumerate(prompts):
+        if k % CHUNK == 0:
+            pipe.text_encoder.to(dev)
+            with torch.no_grad():
+                embs = [pipe.encode_prompt(c, do_classifier_free_guidance=True, device=dev, max_sequence_length=300,
+                                           complex_human_instruction=chi) for c, _, _ in prompts[k:k + CHUNK]]
+            # Gemma's 5 GB beside a 1024 canvas's fp32 decode ran the card out of memory
+            pipe.text_encoder.to("cpu")
+            torch.cuda.empty_cache()
         f, _, _ = sana_ft.canvas(h, w)
         H, W = sana_ft.ceil_grid(h * f), sana_ft.ceil_grid(w * f)
         g = torch.Generator(dev).manual_seed(k)
-        e, m, ne, nm = embs[k]
+        e, m, ne, nm = embs[k % CHUNK]
         im = pipe(prompt_embeds=e, prompt_attention_mask=m, negative_prompt_embeds=ne, negative_prompt_attention_mask=nm, negative_prompt=None,
                   height=H, width=W, num_inference_steps=STEPS, guidance_scale=CFG, generator=g,
                   use_resolution_binning=False).images[0]
@@ -60,7 +67,8 @@ def main(out):
         if k % 16 == 15:
             print(f"layout {k + 1}/{len(prompts)} {(time.time() - t0) / (k + 1):.2f} s each", flush=True)
     os.makedirs(out, exist_ok=True)
-    np.savez(f"{out}/samples.npz", ims=np.array(ims + [None], object)[:-1])
+    extra = {"ids": np.array([r[1] for r in rows])} if rows else {}
+    np.savez(f"{out}/samples.npz", ims=np.array(ims + [None], object)[:-1], **extra)
 
 
 if __name__ == "__main__":

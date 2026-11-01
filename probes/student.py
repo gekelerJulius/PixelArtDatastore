@@ -208,9 +208,14 @@ DUO_DWARM = int(os.environ.get("DUO_DWARM", "200"))  # critic steps before the g
 # critic steps per step even above DUO_ACC's ceiling: sduo1's critics passed it inside 20 steps on w3's raw draws, froze,
 # and the generator spent an hour collapsing every prompt to one picture that fooled the frozen pixel critic
 DUO_FLOOR = int(os.environ.get("DUO_FLOOR", "0"))
-# iris_caption's W_TXT: sduo3's unconditional critics bought KID -0.039 with R@1 0.123 -> 0.039, the caption dropped for
+# iris_caption's W_TXT: sduo3's unconditional critics bought KID -0.039 with R@1 0.406 -> 0.164, the caption dropped for
 # "looks real"; this hinge on SigLIP2's title cosine pays only while the fake trails its own real
 DUO_TXT = float(os.environ.get("DUO_TXT", "0"))
+# DUO_START=npz (layout_gate.py on a DUMP_ROWS list): the rollout starts from SANA ft8615's draw of the row's caption
+# renoised to DUO_T_START, as generate's START path deploys it. sduo4-6 plateaued at KID ~0.12 on the student's own
+# layout, which DUO only polishes; ft8615's layout finished by w3 is KID 0.102 and R@1 0.875 (student-duo.md)
+DUO_START, DUO_T_START = os.environ.get("DUO_START", ""), float(os.environ.get("DUO_T_START", "0.6"))
+DUMP_ROWS = int(os.environ.get("DUMP_ROWS", "0"))  # N random train rows -> OUT/rows.json [[k, id, caption, h, w]]
 DUO_PEEK = int(os.environ.get("DUO_PEEK", "50"))  # every N steps the first rollout lands in OUT/fakes, to date a collapse
 MIN_SIDE = int(os.environ.get("MIN_SIDE", "0"))  # train buckets whose sides are both at least this: DUO's scenes
 
@@ -901,6 +906,12 @@ def main():
     print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one"
           + (f" or under {MIN_SIDE} px" if MIN_SIDE else ""), flush=True)
     keys = list(buckets)
+    if DUMP_ROWS:
+        pool = [k for v in buckets.values() for k in v]
+        pick = np.random.default_rng(0).choice(pool, min(DUMP_ROWS, len(pool)), replace=False)
+        json.dump([[int(k), int(rs[k][0]), rs[k][2], *map(int, rs[k][1].shape[:2])] for k in pick], open(f"{OUT}/rows.json", "w"))
+        print(f"DUMP_ROWS: {len(pick)} of {len(pool)} train rows -> {OUT}/rows.json", flush=True)
+        return
     hib = {}
     if PREF:
         z = np.load(PREF)
@@ -1102,6 +1113,18 @@ def main():
                                    "lr": PIX_LR}], lr=D_LR, betas=(0.5, 0.999))
         # fp16 on the host: 512 fakes and 512 reals of up to 512^2 are 1.6 GB so; the critic draws from both
         replay, rreplay, finq = [], [], ThreadPoolExecutor(8)  # deploy's finish is 0.03-0.6 s of CPU an image
+        if DUO_START:  # grouped by a 32 px canvas so a sub-batch shares one; the mask covers the rest
+            zs = np.load(DUO_START, allow_pickle=True)
+            k_of = {int(r[0]): k for k, r in enumerate(rs)}
+            starts, sgroups = {}, {}
+            for i, a in zip(zs["ids"], zs["ims"]):
+                k = k_of.get(int(i))
+                if k is not None and a.shape[:2] == rs[k][1].shape[:2]:
+                    starts[k] = a
+                    sgroups.setdefault((side(a.shape[0], 32), side(a.shape[1], 32)), []).append(k)
+            skeys = list(sgroups)
+            spr = np.array([len(sgroups[q]) for q in skeys], float) / len(starts)
+            print(f"DUO_START: {len(starts)} of {len(zs['ids'])} layouts matched rows, {len(skeys)} canvases", flush=True)
         if DUO_TXT:  # the text tower on the CPU, as iris_caption keeps it: one title is ~0.1 s there
             from functools import lru_cache
 
@@ -1157,17 +1180,24 @@ def main():
         return [v[:, :int(mm[0, :, 0].sum()), :int(mm[0, 0].sum())] for v, mm in zip(x, m)]
 
     def duo_fake(x0, m, y, ym, idx, step):
-        """The sub-batch's captions drawn from pure noise in DUO_STEPS guided Euler steps, one kept with grad -> [(3, h, w)]
-        each snapped to its caption's colour budget and finished as deploy finishes, straight-through."""
+        """The sub-batch's captions drawn from pure noise (or DUO_START's layouts at DUO_T_START) in DUO_STEPS guided
+        Euler steps, one kept with grad -> [(3, h, w)] each snapped to its caption's colour budget and finished as
+        deploy finishes, straight-through."""
         g = torch.Generator(device=dev).manual_seed(3 * 10 ** 7 + step)
         ts = schedule(DUO_STEPS, x0.shape[-2], x0.shape[-1], dev)
         z = torch.randn(x0.shape, generator=g, device=dev)
+        if DUO_START:
+            ts = torch.cat([ts.new_tensor([DUO_T_START]), ts[ts < DUO_T_START]])
+            for j, k in enumerate(idx):
+                a = torch.from_numpy(starts[int(k)]).to(dev).permute(2, 0, 1).float() / 127.5 - 1
+                h, w = a.shape[1:]
+                z[j, :, :h, :w] = (1 - DUO_T_START) * a + DUO_T_START * z[j, :, :h, :w]
         m2, y2, ym2 = torch.cat([m, m]), torch.cat([y, y]), torch.cat([ym, torch.zeros_like(ym)])
 
         def f(z, t):
             xc, xu = predict(torch.cat([z, z]), m2, t.expand(len(m2)), y2, ym2).chunk(2)
             return xu + ADV_CFG * (xc - xu)
-        nats = pictures(unroll(f, z, ts, int(torch.randint(DUO_STEPS, (1,), generator=g, device=dev))).clamp(-1, 1), m)
+        nats = pictures(unroll(f, z, ts, int(torch.randint(len(ts) - 1, (1,), generator=g, device=dev))).clamp(-1, 1), m)
         caps = [rs[int(k)][2] for k in idx]
         u8 = [((snap(q, ps.budget(c)) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy() for q, c in zip(nats, caps)]
         hold = [ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in c.lower() for c in caps]
@@ -1589,8 +1619,15 @@ def main():
                     rreplay.append(r.half().cpu())
                 del rreplay[:-DUO_REPLAY]
                 gen = state["duo_d"] >= DUO_DWARM
+                xd, md_, yd_, ymd_, kd_ = x0[:nb], m[:nb], y[:nb], ymf[:nb], b[5][:nb]
+                if DUO_START:  # its own sub-batch of cached rows; the critics' reals stay the training batch's
+                    q = skeys[drng.choice(len(skeys), p=spr)]
+                    ks = drng.choice(sgroups[q], min(len(sgroups[q]), max(1, DUO_TOKENS // (q[0] * q[1] // PATCH ** 2 + y.shape[1])), 4),
+                                     replace=False).tolist()
+                    xd, md_, yd_, ymd_ = gpu(make(ks, q))
+                    kd_ = torch.tensor(ks)
                 with torch.set_grad_enabled(gen):
-                    fakes = duo_fake(x0[:nb], m[:nb], y[:nb], ymf[:nb], b[5][:nb], state["step"])
+                    fakes = duo_fake(xd, md_, yd_, ymd_, kd_, state["step"])
                 if DUO_PEEK and state["step"] % DUO_PEEK == 0:
                     from PIL import Image
                     os.makedirs(f"{OUT}/fakes", exist_ok=True)
@@ -1606,9 +1643,9 @@ def main():
                             advs[k] = (w * duo_gate(k), sum((f * q).sum() for f, q in zip(fakes, gx)))
                             dlog[f"g_{k}"] = float(term.detach())
                     if DUO_TXT:
-                        t_vec = torch.stack([title_vec(rs[int(k)][2].split("\n\n")[0]) for k in b[5][:nb]])
+                        t_vec = torch.stack([title_vec(rs[int(k)][2].split("\n\n")[0]) for k in kd_])
                         with torch.no_grad():
-                            c_r = (sig_emb(pictures(x0[:nb], m[:nb]), False) * t_vec).sum(-1)
+                            c_r = (sig_emb(pictures(xd, md_), False) * t_vec).sum(-1)
                         gap = (c_r - (sig_emb(leaf, True) * t_vec).sum(-1)).relu()  # level with the real costs nothing
                         dlog["txt_gap"] = float(gap.mean())
                         if float(gap.max()) > 0:

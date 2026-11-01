@@ -69,5 +69,25 @@ with `--diff` against w3 and against `s128_duo_18h_twin3`.
   - hour 1: pixel 0.586, siglip 0.989, kid 0.143, recall 0.209, R@1 0.406. Against Iris h18: pixel -0.085 [-0.164,
     -0.002] (ahead), siglip +0.382 [+0.312, +0.454], kid +0.134 [+0.115, +0.151], **R@1 -0.492 [-0.586, -0.406]**,
     prompt cos -0.047 [-0.055, -0.039]. Prompt following is as large a gap as SigLIP's, and the critics never ask for it.
+  - hour 2: pixel 0.625, siglip 0.979, kid **0.116**, R@1 0.375. Against w3_fin8 KID -0.150 [-0.182, -0.126], siglip
+    -0.019 [-0.034, -0.008], prompt cos -0.003 [-0.009, +0.002]. Against Iris: kid +0.107 [+0.092, +0.119], siglip +0.372
+    [+0.303, +0.445], R@1 -0.523 [-0.609, -0.438]. The chain was branched here into sduo6.
 * sduo5 (sduo3 + `DUO_TXT=0.3`) was stopped unrun once sduo4 landed: it tests the hinge on the LR that was wrong.
   `DUO_TXT` stays for when SigLIP's score stalls with the prompt drifting.
+* **sduo6** (sduo4 hour 2 + `DUO_TXT=0.3`, 1 h): pixel 0.711, siglip 0.978, kid 0.121, R@1 0.414. Against sduo4 hour 2:
+  pixel +0.052 [+0.007, +0.096] (worse), siglip -0.002 [-0.014, +0.010], kid +0.005 [-0.003, +0.015], R@1 +0.039
+  [-0.039, +0.117], cos -0.002 [-0.005, +0.002]. The hinge went to 0 within the hour: the fakes already match their
+  titles as well as the reals do, so it has nothing to pull. Both critics sat at 0.98-1.00 throughout. **Stopped: the
+  student DUO line is on a plateau** at KID ~0.12 / siglip ~0.98, three hours in.
+
+### Why it plateaus, and what that rules in
+
+The student's own layout is what the critics separate, and DUO's gradient only polishes the finished image. That is the
+same finding as TODO 174 from the other side: Iris's layout finished by w3 is KID 0.049, and KD targets, double depth
+and the 4B encoder all failed to put layout into the student (time-budget.md). Of the differences tabulated above, the
+step count, the G cadence and the critic set are not the limit; the 97M body's composition is, and nothing in a
+critic-on-the-finish objective reaches it. The pixel half did transfer: the DUO student beats Iris on the pixel critic.
+
+The layout stage that did work is SANA-0.6B with a 4 h corpus LoRA (ft8615: R@1 0.875, KID 0.102 finished by w3 +
+palette). So the next gate keeps the student as the finisher and gives it SANA's layout: first the DUO-tuned
+checkpoints finishing ft8615's scene128 draws as they stand (`scratchpad/hyb_duo.sh`), then DUO trained on that path.
