@@ -27,6 +27,7 @@ TWO = float(os.environ.get("TWO", "0"))
 # the student draws the detail). The draws must be native size, in prompts order.
 START, T_START = os.environ.get("START", ""), float(os.environ.get("T_START", "0.6"))
 DG = os.environ.get("DG", "")  # W[:HEAD]: discriminator guidance at weight W (probes/dg.py; HEAD defaults to dg's)
+FINISH = os.environ.get("FINISH") == "1"  # a DUO run's draws end as its rollouts do (student.duo_fake)
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")  # pref128 reads the pref anneal on high-pref reals
 
 
@@ -84,7 +85,14 @@ def main():
             ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, start=big, t_start=TWO)
         else:
             ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, dg=dg)
-        cfg = {**cfg, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE, "two": TWO, "start": START, "t_start": T_START if START else None, "dg": DG}
+        if FINISH:
+            os.environ.setdefault("PRESET", "deploy")
+            from probes import iris_palsample as ps
+            u8 = [((s.snap(torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1, ps.budget(p[0])) + 1) * 127.5)
+                  .round().byte().permute(1, 2, 0).cpu().numpy() for a, p in zip(ims, prompts)]
+            ims = [ps.finish(a, ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in p[0].lower())
+                   for a, p in zip(u8, prompts)]
+        cfg = {**cfg, "finish": FINISH, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE, "two": TWO, "start": START, "t_start": T_START if START else None, "dg": DG}
         os.makedirs(f"{ROOT}/{name}", exist_ok=True)
         np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),
                  jobs=np.c_[np.arange(len(ims)), np.zeros(len(ims), int)])

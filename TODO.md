@@ -134,7 +134,8 @@ booked pass):
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
 
-* [180. DUO: the scene LoRA against two live critics](todo/180-duo-two-live-critics.md) — running: 2 h SigLIP -0.055 and prompt cos +0.005 against deploy, pixel a tie; int8 base from hour 3 ends the OOM skips (139 in hour 2); train while the hourly benches improve
+* [183. Student DUO: reach Iris DUO hour 18 with the 97M student](todo/183-student-duo.md) — running: 8 steps from noise, G every step, Iris's two critics and controller; Iris stopped at hour 18 as the target
+* [180. DUO: the scene LoRA against two live critics](todo/180-duo-two-live-critics.md) — stopped at hour 18 (pixel_ens 0.695, siglip 0.607, kid 0.009 with twin 3), now the target for 183
 * [181. Quality anneal: DUO's critics shown only the best reals](todo/181-quality-anneal.md) - gated on 180 reaching the floor; then the critics learn only the quality gap
 * [182. OCR loss on the caption's quoted text](todo/182-ocr-text-loss.md) - low priority (owner): DUO draws lettering as glyph soup; a recogniser's CTC loss through the rollout; gated on 180
 * [177. A vocabulary of artists' patches: solve the seams](todo/177-patch-vocabulary-seams.md) — owner (2026-10-29): T5/T6 give a palette-free token alphabet (owner's fixed patterns + role-coded colours): 0.055 tokens + 0.04 palette pointers per px, exact; T4 closes retrieval as an output stage (deploy rebuilt 0.906 SigLIP > 0.869 drawn); T7 learned renderer fails (reals 0.972, deploy 0.987); output stages closed

@@ -1,0 +1,12 @@
+## 183. Student DUO: reach Iris DUO hour 18 with the 97M student
+
+* **Status quo** - Iris DUO hour 18 (LoRA on 3B, 25 DPM++ steps, ~90 G updates/h) benches pixel_ens 0.695, siglip
+  0.607, kid 0.009 on scene128 (`s128_duo_18h_twin3`). The student w3 at 50 steps is pixel 0.631, siglip 0.996,
+  kid 0.172. Every adversarial run on the student so far (adv1-3, dmd1-2, DDO) failed before the controller and the
+  pixel critic existed.
+* **Improvement** - Iris's DUO critics and controller on the full 97M student, drawing from noise in 8 steps with a
+  G update every step ([student-duo.md](../docs/generation/student-duo.md) tabulates every difference). Yardstick:
+  the 8-step + finish bench against `s128_duo_18h_twin3`, with siglip within +0.05 and pixel within +0.05. If it
+  fails, ablate the differences towards Iris's choice one at a time.
+* **Code ready** - yes: `DUO=1` in `probes/student.py`, `FINISH=1` in `probes/student_swap.py`.
+* **Time** - hours of card per arm; first verdict from the first two hourly benches.

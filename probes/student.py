@@ -194,6 +194,18 @@ DDO_N, DDO_MIN, DDO_CFG = int(os.environ.get("DDO_N", "2048")), int(os.environ.g
 # Balancing a critic needs a critic that is not the generator (probes/dg_gate.py).
 DDO_ROUND_S, DDO_STEPS = float(os.environ.get("DDO_ROUND_S", "0")), int(os.environ.get("DDO_STEPS", "50"))
 DDO_P, DDO_K = float(os.environ.get("DDO_P", "0")), float(os.environ.get("DDO_K", "0.01"))
+# DUO=1: Iris's working recipe (iris_caption DUO, past-ddo.md) on the student, to buy its throughput: Iris pays a
+# 25-step deploy draw per step, ~20 s, so 90 generator updates an hour. Here every step draws DUO_TOKENS of the batch's
+# captions from pure noise in DUO_STEPS guided Euler steps (one kept with grad, ADT's unroll), snaps them to their
+# caption's colour budget and runs deploy's finish (Potts, chroma, twins) straight-through, and pushes them up two
+# critics: SigLIP2 patch-token heads and the ResNet-18 crop critic with R1, each held near chance by DUO's accuracy
+# controller and weighted to DUO_W x the flow loss's gradient norm. ADV's frozen-DINOv3 heads separated everything in
+# 100 steps (adv1-3); DUO's controller and R1 are what kept Iris's critics honest for 18 hours.
+DUO = os.environ.get("DUO") == "1"
+DUO_STEPS, DUO_TOKENS = int(os.environ.get("DUO_STEPS", "8")), int(os.environ.get("DUO_TOKENS", "4096"))
+DUO_W = tuple(float(v) for v in os.environ.get("DUO_W", "1,1").split(","))  # sig, pix: Iris's W_SIG, W_PIX
+DUO_DWARM = int(os.environ.get("DUO_DWARM", "200"))  # critic steps before the generator feels them (ADT_DWARM)
+MIN_SIDE = int(os.environ.get("MIN_SIDE", "0"))  # train buckets whose sides are both at least this: DUO's scenes
 
 
 def size_text(a, crop):
@@ -763,6 +775,13 @@ def unroll(f, z, ts, k):
     return z + (ts[k] - ts[k + 1]) / t0 * (x - x.detach())
 
 
+def snap(nat, n):
+    """(3, h, w) [-1, 1] -> the same on n k-means colours in Oklab, iris_caption.snap's palette, no grad."""
+    from probes.pixcolor import from_oklab, kmeans, nearest, oklab
+    lab = oklab(nat.detach().permute(1, 2, 0).reshape(1, -1, 3))
+    return from_oklab(nearest(lab, kmeans(lab, n))).reshape(*nat.shape[1:], 3).permute(2, 0, 1)
+
+
 def smi():
     q = "--query-gpu=utilization.gpu,power.draw,memory.used"
     return subprocess.run(["nvidia-smi", q, "--format=csv,noheader,nounits"], check=False, capture_output=True, text=True).stdout.strip()
@@ -868,11 +887,12 @@ def main():
     edges = np.quantile(lens[N_EVAL:len(rs)], np.linspace(0, 1, LEN_BINS + 1)[1:-1])
     extra = set(json.load(open(f"{PREF_HOLD}/real_ids.json"))) if PREF_HOLD else set()
     buckets, near = {}, set() if BENCH_SIDE else near_hold([r[0] for r in rs[:N_EVAL]] + sorted(extra)) | extra
-    for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near):
+    for k in (k for k in range(N_EVAL, len(rs)) if rs[k][0] not in near and min(rs[k][1].shape[:2]) >= MIN_SIDE):
         buckets.setdefault((side(rs[k][1].shape[0], TRAIN_BUCKET), side(rs[k][1].shape[1], TRAIN_BUCKET),
                             int(np.searchsorted(edges, lens[k], "right"))), []).append(k)
     lmax = {key: 1 + int(lens[v].max()) for key, v in buckets.items()}
-    print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one", flush=True)
+    print(f"{len(rs) - N_EVAL - sum(map(len, buckets.values()))} train rows dropped as near a held-out one"
+          + (f" or under {MIN_SIDE} px" if MIN_SIDE else ""), flush=True)
     keys = list(buckets)
     hib = {}
     if PREF:
@@ -887,7 +907,7 @@ def main():
 
     def make(idx, hw, ims=None):
         """-> pinned CPU tensors: x0 uint8 (B, 3, H, W), mask (B, 1, H, W), text (B, L, TXT_DIM) + mask (B, L),
-        and whether each may be flipped (B,). ims in place of the rows' pictures (DDO's samples of their captions)."""
+        whether each may be flipped (B,) and the rows (B,). ims in place of the rows' pictures (DDO's samples of their captions)."""
         hh, ww = hw
         x = np.full((len(idx), hh, ww, 3), 128, np.uint8)
         m = np.zeros((len(idx), 1, hh, ww), np.float32)
@@ -902,7 +922,7 @@ def main():
             ym[j, y.shape[1] - lens[j]:] = True
         # may flip; a crop's caption names its x offset, which a mirror would make wrong
         ok = np.array([not LR_WORDS.search(rs[k][2]) and " crop at x " not in rs[k][2] for k in idx])
-        return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym, ok))
+        return tuple(torch.from_numpy(v).pin_memory() for v in (x.transpose(0, 3, 1, 2), m, y, ym, ok, np.asarray(idx)))
 
     kd = None
     if KD:
@@ -1053,6 +1073,119 @@ def main():
             xc, xu = predict(torch.cat([z, z]), m2, t.expand(len(m2)), y2, ym2).chunk(2)
             return xu + ADV_CFG * (xc - xu)
         return unroll(f, z, ts[s:], int(rng.integers(0, ADV_STEPS - s))) * m
+
+    if DUO:  # iris_caption's DUO critics and controller, its W_MAT, W_TXT and W_NEAR terms left out
+        assert not ADV and dev == "cuda", "DUO is its own critic, on the card"
+        os.environ.setdefault("PRESET", "deploy")
+        # each adversarial term backs through the shared graph with retain_graph so its own norm can be weighed,
+        # and a compiled backward that donates its buffers refuses that outright
+        torch._functorch.config.donated_buffer = False
+        from probes import iris_palsample as ps  # deploy's colour budget and finish, as Iris's rollout ends
+        from probes.iris_caption import (D_LR, DUO_ACC, DUO_B, DUO_CROP, DUO_DSTEPS, DUO_REPLAY, NCOL_CAP, PIX_CHUNK,
+                                         PIX_LR, R1_PIX, SIG_LAYERS, Up4)
+        from probes.pix_adv import Sig
+        sn = torch.nn.utils.parametrizations.spectral_norm
+        sig = Sig(dev)
+        disc = torch.nn.ModuleDict({"sig": torch.nn.ModuleList(torch.nn.Sequential(
+            sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
+            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": Up4("resnet18.tv_in1k")}).to(dev)
+        d_opt = torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith("pix.m.")]},
+                                  {"params": [p for k, p in disc.named_parameters() if k.startswith("pix.m.")],
+                                   "lr": PIX_LR}], lr=D_LR, betas=(0.5, 0.999))
+        # fp16 on the host: 512 fakes and 512 reals of up to 512^2 are 1.6 GB so; the critic draws from both
+        replay, rreplay, finq = [], [], ThreadPoolExecutor(8)  # deploy's finish is 0.03-0.6 s of CPU an image
+
+    def sig_logit(nats, grad):
+        """[(3, h, w)] -> (b,) logits, positive = real; grad=False keeps SigLIP out of the graph, the heads train."""
+        px = torch.cat([sig.prep(q.permute(1, 2, 0)) for q in nats])
+        with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
+            o = sig.m(pixel_values=px, output_hidden_states=True)
+        with torch.autocast("cuda", torch.bfloat16):
+            return sum(h(o.hidden_states[i].transpose(1, 2)).float().mean((1, 2)) for h, i in zip(disc["sig"], SIG_LAYERS))
+
+    def pix_crops(nats, rng, n):
+        """n random DUO_CROP crops per image, each turned and flipped in-medium."""
+        out = []
+        for q in nats:
+            c = min(DUO_CROP, *q.shape[1:])
+            for _ in range(n):
+                y0, x0_ = rng.integers(q.shape[1] - c + 1), rng.integers(q.shape[2] - c + 1)
+                r = torch.rot90(q[:, y0:y0 + c, x0_:x0_ + c], int(rng.integers(4)), (1, 2))
+                out.append(r.flip(2) if rng.random() < 0.5 else r)
+        return out
+
+    def pix_logit(crops):
+        with torch.autocast("cuda", torch.bfloat16):
+            return torch.cat([disc["pix"](q[None]) for q in crops]).float()[:, 0] if len({q.shape for q in crops}) > 1 \
+                else disc["pix"](torch.stack(crops)).float()[:, 0]
+
+    def duo_n(k):
+        a = state["duo_acc"][k]
+        return 0 if a > DUO_ACC[1] else 2 * DUO_DSTEPS if a < DUO_ACC[0] else DUO_DSTEPS
+
+    def duo_gate(k):
+        return min(max((state["duo_acc"][k] - 0.5) / (DUO_ACC[0] - 0.5), 0.0), 1.0)
+
+    def pictures(x, m):
+        return [v[:, :int(mm[0, :, 0].sum()), :int(mm[0, 0].sum())] for v, mm in zip(x, m)]
+
+    def duo_fake(x0, m, y, ym, idx, step):
+        """The sub-batch's captions drawn from pure noise in DUO_STEPS guided Euler steps, one kept with grad -> [(3, h, w)]
+        each snapped to its caption's colour budget and finished as deploy finishes, straight-through."""
+        g = torch.Generator(device=dev).manual_seed(3 * 10 ** 7 + step)
+        ts = schedule(DUO_STEPS, x0.shape[-2], x0.shape[-1], dev)
+        z = torch.randn(x0.shape, generator=g, device=dev)
+        m2, y2, ym2 = torch.cat([m, m]), torch.cat([y, y]), torch.cat([ym, torch.zeros_like(ym)])
+
+        def f(z, t):
+            xc, xu = predict(torch.cat([z, z]), m2, t.expand(len(m2)), y2, ym2).chunk(2)
+            return xu + ADV_CFG * (xc - xu)
+        nats = pictures(unroll(f, z, ts, int(torch.randint(DUO_STEPS, (1,), generator=g, device=dev))).clamp(-1, 1), m)
+        caps = [rs[int(k)][2] for k in idx]
+        u8 = [((snap(q, ps.budget(c)) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy() for q, c in zip(nats, caps)]
+        hold = [ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in c.lower() for c in caps]
+        fins = finq.map(ps.finish, u8, hold)
+        return [q + (torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1 - q).detach() for q, a in zip(nats, fins)]
+
+    def duo_d(fakes, rng):
+        """iris_caption.duo_d without W_MAT: each critic's duo_n steps on the newest fakes plus replay against replayed
+        reals, R1 on the pixel reals; the controller reads the first pass on the newest fakes only."""
+        acc, nf = state["duo_acc"], len(fakes)
+        replay.extend(f.detach().half().cpu() for f in fakes)
+        del replay[:-DUO_REPLAY]
+        n = {k: duo_n(k) for k in acc}
+        out = {f"n_{k}": v for k, v in n.items()}
+        for j in range(max(1, *n.values())):
+            old = rng.choice(len(replay) - nf, min(len(replay) - nf, max(0, DUO_B - nf)), replace=False)
+            fs = [f.detach() for f in fakes] + [replay[i].to(dev).float() for i in old]
+            rr = [rreplay[i].to(dev).float() for i in rng.choice(len(rreplay), len(fs), replace=len(rreplay) < len(fs))]
+            d_opt.zero_grad(set_to_none=True)
+            if j < n["pix"] or j == 0:
+                cf, cr = pix_crops(fs, rng, 4), pix_crops(rr, rng, 4)  # the newest fakes' crops come first
+                lf, lr_ = [], []
+                for s in range(0, len(cf), PIX_CHUNK):
+                    qf, qr = cf[s:s + PIX_CHUNK], [q.detach().requires_grad_(j < n["pix"]) for q in cr[s:s + PIX_CHUNK]]
+                    a_f, a_r = pix_logit(qf), pix_logit(qr)
+                    lf.append(a_f.detach())
+                    lr_.append(a_r.detach())
+                    if j < n["pix"]:
+                        r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)
+                        (len(qf) / len(cf) * (F.softplus(-a_r).mean() + F.softplus(a_f).mean()
+                                              + R1_PIX / 2 * sum(q.pow(2).sum() for q in r1) / len(qr))).backward()
+                if j == 0:
+                    lp_f, lp_r = torch.cat(lf), torch.cat(lr_)
+                    acc["pix"] = 0.95 * acc["pix"] + 0.05 * float(((lp_r > 0).float().mean() + (lp_f[:4 * nf] < 0).float().mean()) / 2)
+            if j < n["sig"] or j == 0:
+                ls_f, ls_r = sig_logit(fs, False), sig_logit(rr, False)
+                if j == 0:
+                    acc["sig"] = 0.95 * acc["sig"] + 0.05 * float(((ls_r > 0).float().mean() + (ls_f[:nf] < 0).float().mean()) / 2)
+                if j < n["sig"]:
+                    (F.softplus(-ls_r).mean() + F.softplus(ls_f).mean()).backward()
+            if j < n["sig"] or j < n["pix"]:
+                d_opt.step()
+        out.update({f"acc_{k}": v for k, v in acc.items()})
+        return out
     # DMD's averages live on the CPU: beside Iris (6.2 GB) and the fake score's net and moments, their 0.78 GB is
     # what OOMed the first flow step (2026-10-26)
     ema_dev = "cpu" if DMD else dev
@@ -1071,6 +1204,9 @@ def main():
         state = ck["state"]
         if ADV and "heads" in ck:  # a run's first resume is off a release, which has no critic yet
             heads.load_state_dict(ck["heads"])
+            d_opt.load_state_dict(ck["d_opt"])
+        if DUO and "disc" in ck:
+            disc.load_state_dict(ck["disc"])
             d_opt.load_state_dict(ck["d_opt"])
         if REPA_RHO == float("-inf"):
             state.pop("repa_off", None)
@@ -1098,6 +1234,9 @@ def main():
         state["txt_reset"] = True
         print("TXT_RESET: text input layer re-initialised", flush=True)
     rewarm0 = state["train_s"]
+    if DUO:  # in state, so a resume keeps the controller's reading instead of reopening at chance
+        state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5})
+        state.setdefault("duo_d", 0)
     if DMD:
         from probes import iris_teacher
         fnet = build(enc.config.hidden_size if enc else 0).to(dev)
@@ -1317,6 +1456,7 @@ def main():
     def save(name):
         torch.save({"net": net.state_dict(), "opt": [o.state_dict() for o in opts], "ema": emas, "state": state}
                    | ({"heads": heads.state_dict(), "d_opt": d_opt.state_dict()} if ADV else {})
+                   | ({"disc": disc.state_dict(), "d_opt": d_opt.state_dict()} if DUO else {})
                    | ({"fake": fnet.state_dict(), "f_opt": [o.state_dict() for o in f_opts]} if DMD else {}), f"{OUT}/{name}.pt.tmp")
         os.replace(f"{OUT}/{name}.pt.tmp", f"{OUT}/{name}.pt")
 
@@ -1325,8 +1465,8 @@ def main():
         torch.cuda.reset_peak_memory_stats()
     with ThreadPoolExecutor(1) as ex:  # the next batch is built on the CPU while this one trains
         nxt = ex.submit(draw, state["step"])
-        assert ACCUM == 1 or not (DDO or ADV or DMD), "ACCUM is for the flow loss alone"
-        gns_sq, gns_sum = [], None
+        assert ACCUM == 1 or not (DDO or ADV or DMD or DUO), "ACCUM is for the flow loss alone"
+        gns_sq, gns_sum, dlog = [], None, {}
         t0 = time.time()
         while state["train_s"] < TRAIN_S:
             b, tk = nxt.result()
@@ -1412,6 +1552,29 @@ def main():
                 xa, ma = x0[:nb], m[:nb]
                 fake = adv_fake(xa, ma, y[:nb], ymf[:nb], state["step"])
                 lg = -critic(fake, ma).mean()
+            advs = {}
+            if DUO:  # the captions undropped, as in ADV
+                dlog = {}
+                nb = min(B, 4, max(1, DUO_TOKENS // (x0.shape[-2] * x0.shape[-1] // PATCH ** 2 + y.shape[1])))
+                drng = np.random.default_rng(4 * 10 ** 7 + state["step"])
+                for r in pictures(x0, m):  # the critics' reals, snapped as Iris's are (iris_caption.real_nat)
+                    if torch.unique(r.flatten(1), dim=1).shape[1] > NCOL_CAP:
+                        r = snap(r, NCOL_CAP)
+                    rreplay.append(r.half().cpu())
+                del rreplay[:-DUO_REPLAY]
+                gen = state["duo_d"] >= DUO_DWARM
+                with torch.set_grad_enabled(gen):
+                    fakes = duo_fake(x0[:nb], m[:nb], y[:nb], ymf[:nb], b[5][:nb], state["step"])
+                if gen:  # each critic's gradient on a detached leaf, so its graph is gone before the unroll's backward
+                    leaf = [f.detach().requires_grad_(True) for f in fakes]
+                    for k, w in zip(("sig", "pix"), DUO_W):
+                        if duo_gate(k) > 0:  # non-saturating, so a critic that is sure still ranks
+                            lk = sig_logit(leaf, True) if k == "sig" else pix_logit(pix_crops(leaf, drng, 4))
+                            term = F.softplus(-lk).mean()
+                            gx = torch.autograd.grad(term, leaf)
+                            advs[k] = (w * duo_gate(k), sum((f * q).sum() for f, q in zip(fakes, gx)))
+                            dlog[f"g_{k}"] = float(term.detach())
+                    leaf = gx = lk = term = None
             if ADV or DMD and not warm:
                 tp = [q for q in params if q.requires_grad]
                 gf = [q.grad for q in tp]
@@ -1424,6 +1587,21 @@ def main():
                 adv_r = na / nf.clamp(min=1e-12)  # logged: the raw ratio a plain weight would have faced
                 for q, f, a in zip(tp, gf, ga):
                     q.grad = a * ((ADV_W if ADV else DMD_W) / adv_r.clamp(min=1e-12)) + (f if f is not None else 0)
+            if advs:  # iris_caption's per-term adaptive weight: each term's norm is w x the flow loss's
+                tp = [q for q in params if q.requires_grad]
+                tot = [q.grad if q.grad is not None else torch.zeros_like(q) for q in tp]
+                nf = torch.stack(torch._foreach_norm(tot)).norm()
+                for j, (k, (w, term)) in enumerate(advs.items()):
+                    for q in tp:
+                        q.grad = None
+                    term.backward(retain_graph=j < len(advs) - 1)  # the terms share the unroll's graph
+                    ga = [q.grad if q.grad is not None else torch.zeros_like(q) for q in tp]
+                    lam = float(w * nf / torch.stack(torch._foreach_norm(ga)).norm().clamp(min=1e-12))
+                    torch._foreach_add_(tot, ga, alpha=lam)
+                    dlog[f"lam_{k}"] = lam
+                for q, t_ in zip(tp, tot):
+                    q.grad = t_
+                advs = tot = ga = None
             gn = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)  # logged: a norm always past 1 is a lower LR
             for o in opts:
                 o.step()
@@ -1439,6 +1617,10 @@ def main():
                         o.step()
                 for o in f_opts:  # its 0.39 GB of grads would otherwise sit through the next flow step
                     o.zero_grad(set_to_none=True)
+            if DUO:
+                dlog.update(duo_d(fakes, drng))
+                state["duo_d"] += 1
+                fakes = None
             if ADV:  # the generator's backward filled the heads' grads too, so they are cleared first
                 dr, df = critic(xa, ma), critic(fake.detach(), ma)
                 ld = F.relu(1 - dr).mean() + F.relu(1 + df).mean()
@@ -1457,13 +1639,14 @@ def main():
             if state["step"] > step0 + 30:  # compile and autotune sit in the first steps, one per new bucket shape
                 t_step.append(dt)
                 n_img.append(float(b[1].sum()))  # the pictures' own pixels, not the padded canvas
-            if state["step"] % 100 == 0 and t_step:
+            if state["step"] % (10 if DUO else 100) == 0 and t_step:  # a DUO step is seconds, not 0.1s
                 state["smi"].append(smi())
                 print(f"step {state['step']} {state['train_s']:.0f}s loss {loss.item():.4f} "
                       + (f"repa cos {cos.item():.3f} " if enc is not None and "repa_off" not in state and not DDO else "")
                       + (f"reg {lc.item():.4f} " if REG and enc is not None and "repa_off" not in state else "")
                       + (f"d_real {d_r.mean().item():.2f} d_fake {d_f.mean().item():.2f} tau {state['ddo_tau']:.1e} r{state['ddo_round']} " if DDO else "")
                       + (f"dmd {lg.item():.4f} fake {lf.item():.4f} " + ("warm " if warm else f"r {adv_r.item():.2f} ") if DMD else "")
+                      + ("".join(f"{k} {v:.3g} " for k, v in dlog.items()) if DUO else "")
                       + (f"adv g {lg.item():.3f} r {adv_r.item():.1f} d {ld.item():.3f} real>0 {(dr > 0).float().mean().item():.2f} fake<0 {(df < 0).float().mean().item():.2f} " if ADV else "") +
                       f"gn {gn.item():.2f} {np.mean(t_step[-100:]):.3f}s/step {sum(n_img[-100:]) / sum(t_step[-100:]) / 1e6:.2f} real Mpx/s  "
                       f"smi {state['smi'][-1]}", flush=True)

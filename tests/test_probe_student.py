@@ -296,3 +296,12 @@ def test_noise_scale_recovers_signal_and_noise():
     gs = G + sd * rng.standard_normal((k, d))
     g2, tr = s.noise_scale([float(g @ g) for g in gs], float(gs.mean(0) @ gs.mean(0)), k)
     assert abs(g2 - G @ G) < 0.25 * G @ G and abs(tr - sd ** 2 * d) < 0.1 * sd ** 2 * d
+
+
+def test_snap_leaves_at_most_n_colours_of_the_picture():
+    torch.manual_seed(0)
+    x = torch.rand(3, 24, 40) * 2 - 1
+    out = s.snap(x, 6)
+    assert out.shape == x.shape and not out.requires_grad
+    assert torch.unique(out.flatten(1), dim=1).shape[1] <= 6
+    assert out.min() >= -1.01 and out.max() <= 1.01
