@@ -14,9 +14,13 @@ import sys
 import time
 
 
-def checkpointed(blocks):
+def checkpointed(blocks, compiled=False):
     """Wrap each block so its activations are recomputed in backward; state-dict keys gain a `.blk` level, so this
-    runs after the weights are loaded."""
+    runs after the weights are loaded. compiled: torch.compile(dynamic=True) twice over - the bare block for no_grad
+    calls, the checkpointed call for grad calls (needs pixeldit_draw.fast first: inductor has no complex ops).
+    Compiling the block *inside* the checkpoint dies with CheckpointError (the recompute picks a different graph
+    than the forward did); the two graphs measured 1.47x on the no_grad CFG pair at 1024^2 and 1.39x on a train
+    fwd+bwd (probes/pixeldit_speed.py, 2026-11-01). Neither graph is registered, so the state dict is unchanged."""
     import torch
     from torch.utils.checkpoint import checkpoint
 
@@ -24,9 +28,16 @@ def checkpointed(blocks):
         def __init__(self, blk):
             super().__init__()
             self.blk = blk
+            object.__setattr__(self, "ng", torch.compile(blk, dynamic=True) if compiled else blk)
+            object.__setattr__(self, "g", torch.compile(self.ck, dynamic=True) if compiled else self.ck)
+
+        def ck(self, *a):
+            return checkpoint(self.blk, *a, use_reentrant=False)
 
         def forward(self, *a):
-            return checkpoint(self.blk, *a, use_reentrant=False)
+            return self.g(*a) if torch.is_grad_enabled() else self.ng(*a)
+    if compiled:  # patch and pixel blocks share ck's code object, and train/rollout/batch shapes each take a guard
+        torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 64)
     for i, b in enumerate(blocks):
         blocks[i] = Ck(b)
 

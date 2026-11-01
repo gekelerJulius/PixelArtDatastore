@@ -28,6 +28,8 @@ CONFIG = f"{REPO}/t2i/configs/PixelDiT_1024px_pixel_diffusion_stage3.yaml"
 AREA_HI, AREA_LO = 1024 ** 2, 512 ** 2
 AREA = int(os.environ.get("PD_AREA", str(AREA_HI)))
 FT = os.environ.get("PD_FT")
+# 1.47x on the CFG pair at 1024^2, outputs equal to bf16 rounding (fast(), pixeldit_fullft_mem.checkpointed)
+COMPILE = os.environ.get("PD_COMPILE", "1") == "1"
 STEPS, CFG =  int(os.environ.get("PD_STEPS", "25")), float(os.environ.get("PD_CFG", "4.5"))  # the paper's GenEval/DPG setting
 NEG = os.environ.get("PD_NEG", "")
 SEED = int(os.environ.get("SEED", "0"))
@@ -69,6 +71,36 @@ def load(dev, text=True):
     return config, tok, te, model.eval().to(dev, torch.bfloat16)
 
 
+def fast(core):
+    """RoPE in real arithmetic, so torch.compile can fuse it: the repo's apply_rotary_emb goes through
+    view_as_complex, which inductor cannot lower. Same rotation; outputs match eager to bf16 rounding (cos 0.99982
+    against eager's 0.99990 with itself, probes/pixeldit_speed.py). Global: patches the PixelDiT modules in place."""
+    import torch
+    import pixdit_core.modules as M
+    import pixdit_core.pixeldit_t2i as T
+
+    def rope(xq, xk, freqs_cis):
+        c, s = freqs_cis[None, :, None, :, 0], freqs_cis[None, :, None, :, 1]
+
+        def r(x):
+            a, b = x.float().unflatten(-1, (-1, 2)).unbind(-1)
+            return torch.stack([a * c - b * s, a * s + b * c], -1).flatten(3).type_as(x)
+        return r(xq), r(xk)
+
+    def real(f):
+        def g(*a, **k):
+            p = f(*a, **k)
+            return torch.view_as_real(p).contiguous() if p.is_complex() else p
+        return g
+    M.apply_rotary_emb = T.apply_rotary_emb = rope
+    core.fetch_pos, core.fetch_pos_text = real(core.fetch_pos), real(core.fetch_pos_text)
+    for b in core.pixel_blocks:
+        b = getattr(b, "blk", b)
+        # PiT looks its RoPE up in a dict keyed by the canvas inside forward: compiled, the key is a guard and every
+        # new canvas a 4-6 s recompile, past the cache limit within 64 of training's ~400 canvases
+        b._fetch_pos = torch.compiler.disable(real(b._fetch_pos))
+
+
 def encode(config, tok, te, prompts, dev):
     """inference.visualize's text path: the CHI preamble, then the last model_max_length tokens plus BOS."""
     import torch
@@ -98,6 +130,12 @@ def main(name):
     embs, null = encode(config, tok, te, [p[0] for p in prompts], dev)
     del te
     torch.cuda.empty_cache()  # Gemma's 5 GB is done once every prompt is encoded
+    if COMPILE:
+        fast(model.core)
+        torch._dynamo.config.cache_size_limit = 64
+        for blocks in (model.core.patch_blocks, model.core.pixel_blocks):
+            for i, b in enumerate(blocks):
+                blocks[i] = torch.compile(b, dynamic=True)
     from diffusion import DPMS
     ims, t0 = [], time.time()
     for j, ((cap, h, w), (e, m)) in enumerate(zip(prompts, embs)):
@@ -123,7 +161,7 @@ def main(name):
     fin = [ps.finish(((s.snap(torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1, ps.budget(p[0])) + 1) * 127.5)
                      .round().byte().permute(1, 2, 0).cpu().numpy(), ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in p[0].lower())
            for a, p in zip(ims, prompts)]
-    cfg = {"model": "PixelDiT-1300M-1024px", "ft": FT, "area": AREA, "steps": STEPS, "cfg": CFG, "neg": NEG, "seed": SEED, "s_per_image": s_per}
+    cfg = {"model": "PixelDiT-1300M-1024px", "ft": FT, "area": AREA, "steps": STEPS, "cfg": CFG, "neg": NEG, "seed": SEED, "s_per_image": s_per, "compile": COMPILE}
     for n, arr in ((name, ims), (f"{name}_fin", fin)):
         os.makedirs(f"{ROOT}/{n}", exist_ok=True)
         np.savez(f"{ROOT}/{n}/samples.npz", student=np.array(arr + [None], dtype=object)[:-1], cfg=json.dumps(cfg),

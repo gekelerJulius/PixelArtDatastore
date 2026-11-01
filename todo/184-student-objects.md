@@ -32,7 +32,37 @@
   near excesses, flow MSE under them. Adaptive weights read the final layer (a per-term copy of all gradients is 2.6
   GB); host fp32 EMA. To fit 12 GB the adversarial backward runs before the MSE and a G step's MSE is row j alone:
   10.9 s/step, peak 9.75 GiB, ~165 G steps an hour; `scratchpad/pdduo.sh` benches every hour
-  against Iris h18 and zero-shot.
+  against Iris h18 and zero-shot. **h18's critics as the start, 1 h**: already right about PixelDiT's fakes (accuracy
+  0.84 -> 0.91, so not gamed - a gamed critic's accuracy falls and the controller retrains it), flat fills mottled
+  (not orphans: the drawn orphan share fell 0.104 -> 0.082): vs zero-shot siglip -0.043 [-0.080, -0.008], KID -0.020,
+  R@1 +0.016 [-0.023, +0.062], but pixel +0.055 [+0.023, +0.087]. Fresh critics, as Iris's were, gave the same deltas at 1 h (pixel +0.054
+  [+0.027, +0.083]). Both inherit it from the warm start: 1,371 plain-flow steps alone are pixel +0.043 [+0.018,
+  +0.069], siglip -0.043, KID -0.022 vs zero-shot, and the fresh run's DUO hour against that start is pixel +0.011
+  [-0.003, +0.026] (a tenth of the gap to Iris), siglip +0.002 [-0.023, +0.027], R@1 **+0.055 [+0.016, +0.094]**.
+  The critics cost nothing; the fresh run continues hourly (draws `pdduo2_{h}h`).
+* **Fresh run, hours 2-4 (EMA draws, scene128)** - pixel 0.938 / 0.920 / 0.858, siglip 0.905 / 0.888 / 0.867, KID
+  0.036 / 0.037 / 0.031, R@1 0.883 / 0.922 / 0.922. At 4 h it is pixel -0.033 [-0.090, +0.026], siglip -0.092,
+  KID -0.033 vs zero-shot. It still trails Iris h18 (0.695 / 0.607 / 0.009) by pixel +0.191 and siglip +0.260, but
+  the pixel gap fell by a third in an hour. Around 3 h the palette collapsed onto olive (27 distinct hues down to 8 on
+  the qual sheet) and recovered by 4 h with no intervention. Quiet critics are not a stall: Iris's critics were
+  near-silent while its bench was still rising. The bench uses fresh judges, so it does not depend on the training
+  critics. From 4.2 h it runs every 3 h (`EVERY=3`), which gives the card back to training.
+* **Throughput (2026-11-01, `probes/pixeldit_speed.py`, card alone)**
+  - **Adopted: compile.** The rollout is ~70% of a step. `torch.compile(dynamic=True)` with two graphs (the bare
+    block for no_grad calls, the checkpoint wrapper for grad calls), plus a real-arithmetic RoPE (inductor has no
+    complex ops).
+    - At 1024^2 the CFG pair goes 0.384 -> 0.261 s and a train fwd+bwd 0.871 -> 0.628 s.
+    - Measured on the loop, a step is ~9.5 s including warm-up (~8 s steady), against 11.5 s eager.
+    - The deploy draw goes 7.79 -> 5.69 s/image. Compiled vs eager on the bench: pixel +0.004 [-0.011, +0.018] and
+      siglip -0.006 [-0.020, +0.008]. Each bound is under a third of the 3 h -> 4 h gain.
+  - **Ruled out:**
+    - Bigger batches: batch 4 is 7% per pair at 1024^2 and 0 at 512^2, because the card is already saturated.
+      RAM does not help.
+    - FP8: in the grad path it dies on token counts that are not /16. On the no_grad path it ties bf16 at batch 2,
+      and gains 13% only at batch 4 (a recipe change), at 3x bf16's output error.
+    - cuDNN attention: ties flash.
+    - Fewer solver steps, measured on the deploy: 15 steps loses pixel +0.044 [+0.013, +0.076]; 20 steps loses
+      pixel +0.029 [+0.010, +0.051]. So both stay at 25 steps.
 * **Code ready** - partial: `START`/`DUMP_ROWS`/`LAYOUT_PROMPTS` give the synthetic draws; the judge and the
   synthetic-data loader are not written.
 * **Time** - ~1.5 h of card for both gates; the winner is hours (RL, synthetic) or days (conversion).

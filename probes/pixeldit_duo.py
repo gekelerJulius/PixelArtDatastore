@@ -8,9 +8,11 @@ settings: the deploy draw (here pixeldit_draw's: DPM-Solver++ 25 steps, CFG 4.5,
 gradient through ADT_K random solver calls whose inputs are stopped, judged by a SigLIP2-token critic and a ResNet-18
 crop critic (each controlled into DUO_ACC by its own accuracy, R1 on the pixel reals), a prompt-matching critic
 (W_MAT), the SigLIP title hinge (W_TXT), the orphan and near-colour excesses (W_ORPH, W_NEAR), and flow MSE on the
-real batch underneath. The critics start from h18's own (CRIT): they judge finished native images, so what they know
-about pixel art transfers whole; the matching critic's text branch reads Gemma's 2304-d states, not Qwen's 2560, and
-restarts.
+real batch underneath. The critics start fresh, as Iris's did; the matching critic's text branch reads Gemma's 2304-d
+states anyway, not Qwen's 2560. h18's own (CRIT=crit_18.0h.pt) ran 1 h: already right about PixelDiT's fakes, the
+controller trained them in 1% of log lines (Iris's pixel critic 23%), and vs zero-shot siglip -0.043 but pixel +0.055
+[+0.023, +0.087], flat fills mottled. Not a frozen judge being gamed: their accuracy rose 0.84 -> 0.91, and a gamed
+critic's falls, which restarts its training. One hour may just be short; the 1 h benches of both starts decide.
 
 Two changes forced by 1.3B trainable weights instead of a 106M LoRA:
 * Adaptive weights read the final layer, as VQGAN's own does (Esser et al. 2021), not the whole parameter set: a
@@ -31,13 +33,14 @@ import numpy as np
 from probes.pixeldit_ft import B, CLIP, DROP, EVAL_S, EVAL_SIG, LR, MIX, N_EV, N_TEXT, SHIFT, enlarge, text_cache, weights
 
 WARM = os.environ.get("WARM", "scratchpad/pixeldit_ft/full/last.pt")
-CRIT = os.environ.get("CRIT", "scratchpad/iris_scene_k2_duo/crit_18.0h.pt")
+CRIT = os.environ.get("CRIT", "")
 TRAIN_S = float(os.environ.get("TRAIN_S", "inf"))
 W_SIG, W_PIX, W_MAT, W_TXT, W_ORPH, W_NEAR = (float(os.environ.get(k, d)) for k, d in (
     ("W_SIG", "1.0"), ("W_PIX", "1.0"), ("W_MAT", "0.3"), ("W_TXT", "0.3"), ("W_ORPH", "0.3"), ("W_NEAR", "0.3")))
 ADT_K, ADT_G = int(os.environ.get("ADT_K", "2")), 2
-# h18's critics start trained, so a short critic-only spell lets them see PixelDiT's fakes before they steer
-DWARM = int(os.environ.get("DWARM", "30"))
+# a critic-only spell before the generator hears them: fresh critics have nothing to say (VQGAN's disc_start). Iris's
+# was 500 (ADT_DWARM); here a critic-only step is a ~7 s draw, and duo_gate already mutes a critic at chance, so 200 (~25 min)
+DWARM = int(os.environ.get("DWARM", "200"))
 # Iris's 0.9995 averaged ~2,000 steps, ~17 min of its run; at ~11 s a step the same window here is ~100 steps
 EMA = 0.99
 D_LR, PIX_LR, R1_PIX, NCOL_CAP = 2e-4, 1e-4, 0.1, 64
@@ -79,8 +82,9 @@ def main(out):
     idx = list(range(N_EV)) + sorted(np.random.default_rng(0).choice(train, size=min(N_TEXT, len(train)), replace=False).tolist())
     emb, mask, null, _ = text_cache(rs, idx, dev)  # pixeldit_ft's cache: same rows, same order
     config, _, _, model = pd.load(dev, text=False)
-    checkpointed(model.core.patch_blocks)
-    checkpointed(model.core.pixel_blocks)
+    checkpointed(model.core.patch_blocks, compiled=True)
+    checkpointed(model.core.pixel_blocks, compiled=True)
+    pd.fast(model.core)
     model.train()
     params = list(model.parameters())
     last = [p for n, p in model.named_parameters() if "final_layer" in n]
@@ -131,13 +135,15 @@ def main(out):
         ck = torch.load(WARM, map_location="cpu", weights_only=False)
         src = ema_src = ck["model"]
         opt.load_state_dict(ck["opt"])  # the flow run's moments: same weights, so they carry over
-        c = torch.load(CRIT, map_location="cpu", weights_only=False)
-        disc.load_state_dict(c["disc"])
-        mine = mat.state_dict()
-        mat.load_state_dict({k: v for k, v in c["mat"].items() if mine[k].shape == v.shape}, strict=False)
-        st["duo_acc"] = {"sig": c["state"]["duo_acc"]["sig"], "pix": c["state"]["duo_acc"]["pix"], "mat": 0.5}
+        st["duo_acc"] = {"sig": 0.5, "pix": 0.5, "mat": 0.5}
+        if CRIT:
+            c = torch.load(CRIT, map_location="cpu", weights_only=False)
+            disc.load_state_dict(c["disc"])
+            mine = mat.state_dict()
+            mat.load_state_dict({k: v for k, v in c["mat"].items() if mine[k].shape == v.shape}, strict=False)
+            st["duo_acc"].update(sig=c["state"]["duo_acc"]["sig"], pix=c["state"]["duo_acc"]["pix"])
         st["duo_orph"] = {"f": None, "r": None}
-        print(f"warm from {WARM} (flow step {ck['state']['step']}), critics from {CRIT}", flush=True)
+        print(f"warm from {WARM} (flow step {ck['state']['step']}), critics from {CRIT or 'scratch'}", flush=True)
     with torch.no_grad():
         for n, v in model.state_dict().items():
             v.copy_(src[n.replace(".blk.", ".")])
@@ -404,10 +410,14 @@ def main(out):
         # the MSE norm the adaptive weights read is a running one, so the adversarial backward can come first: the
         # MSE's 2.6 GB of gradients alive through the rollout and the critics' graphs OOMed every G step, even at 480^2
         gen = st["step"] % ADT_G == 0 and st["d_steps"] >= DWARM and "n_mse" in st
-        where = None
+        where, info, tl = None, {}, [t0]
+
+        def lap(k):  # per-phase seconds in the log: one sync per phase, against a ~12 s step
+            torch.cuda.synchronize()
+            info[f"t_{k}{'G' if gen else 'D'}"], tl[0] = time.time() - tl[0], time.time()
         try:
-            info = {}
             fake, raw = rollout(j, area, gen, rng)
+            lap("roll")
             if gen:
                 advs, extra = g_terms(fake, raw, j, rng)
                 info.update(extra)
@@ -420,6 +430,7 @@ def main(out):
                 if advs:
                     total.backward()
                 advs = total = None
+                lap("adv")
             raw = None
             if gen:  # the adversarial gradients hold 2.6 GB, and B=2's MSE beside them OOMed: row j alone, as Iris's was
                 torch.cuda.empty_cache()
@@ -440,10 +451,13 @@ def main(out):
             info["mse"] = float(loss)
             loss.backward()
             v = loss = None
+            lap("mse")
             torch.nn.utils.clip_grad_norm_(params, CLIP)
             opt.step()
             opt.zero_grad(set_to_none=True)
+            lap("opt")
             info.update(duo_d(fake, j, rng))
+            lap("crit")
             st["d_steps"] += 1
             fake = None
         except torch.OutOfMemoryError as e:  # where, then out of the handler: its traceback's frames hold the step's tensors
@@ -463,6 +477,7 @@ def main(out):
         if st["step"] % 4 == 0:
             with torch.no_grad():
                 torch._foreach_lerp_(ema, [p.detach().cpu().float() for p in params], 1 - EMA ** 4)
+            lap("ema")
         st["step"] += 1
         st["train_s"] += time.time() - t0
         for k, val in info.items():
