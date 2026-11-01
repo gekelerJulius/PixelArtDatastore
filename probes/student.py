@@ -1606,15 +1606,15 @@ def main():
                             advs[k] = (w * duo_gate(k), sum((f * q).sum() for f, q in zip(fakes, gx)))
                             dlog[f"g_{k}"] = float(term.detach())
                     if DUO_TXT:
-                        tv = torch.stack([title_vec(rs[int(k)][2].split("\n\n")[0]) for k in b[5][:nb]])
+                        t_vec = torch.stack([title_vec(rs[int(k)][2].split("\n\n")[0]) for k in b[5][:nb]])
                         with torch.no_grad():
-                            c_r = (sig_emb(pictures(x0[:nb], m[:nb]), False) * tv).sum(-1)
-                        gap = (c_r - (sig_emb(leaf, True) * tv).sum(-1)).relu()  # level with the real costs nothing
+                            c_r = (sig_emb(pictures(x0[:nb], m[:nb]), False) * t_vec).sum(-1)
+                        gap = (c_r - (sig_emb(leaf, True) * t_vec).sum(-1)).relu()  # level with the real costs nothing
                         dlog["txt_gap"] = float(gap.mean())
                         if float(gap.max()) > 0:
                             gx = torch.autograd.grad(gap.mean(), leaf)
                             advs["txt"] = (DUO_TXT, sum((f * q).sum() for f, q in zip(fakes, gx)))
-                        tv = c_r = gap = None
+                        t_vec = c_r = gap = None
                     leaf = gx = lk = term = None
             if ADV or DMD and not warm:
                 tp = [q for q in params if q.requires_grad]
