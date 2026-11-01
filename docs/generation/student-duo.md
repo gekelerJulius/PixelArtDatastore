@@ -119,7 +119,7 @@ DUO_DWARM=100`. Yardstick: siglip and KID toward Iris with R@1 ~0.9 held, benche
 pixel 0.590, siglip 0.920, kid 0.055, named 0.903, recall 0.480, R@1 0.828. Against hyb_w3: pixel -0.177 [-0.276,
 -0.075], siglip -0.069 [-0.100, -0.042], KID -0.063 [-0.079, -0.049], **R@1 -0.070 [-0.117, -0.023]**, prompt cos
 -0.007 [-0.010, -0.005]. Against Iris h18: siglip +0.313 [+0.245, +0.387], KID +0.046 [+0.036, +0.056], R@1 -0.070
-[-0.141, +0.000]. Of hyb_sduo4h2's 12 R@1 losses against 1 gain, all are on the same layouts.
+[-0.141, +0.000]. Against hyb_sduo4h2 it loses R@1 on 12 prompts and gains 1, all on the same SANA layouts.
 
 Side by side (`probes/qual_sheet.py`, 12 prompts: 6 R@1 losses, 6 fixed picks) the numbers are bought with **texture
 in the flat areas**. A plain sky becomes cloud noise, a dark backdrop becomes moss, a blank banner grows creatures,
