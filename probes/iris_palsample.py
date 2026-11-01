@@ -58,7 +58,7 @@ DEPLOY = {"STEPS": "25", "LORA": "scratchpad/iris_x0_ddo/last.pt", "SEEDS": "1",
           "QUANT": "int8",
           # reals use under 0.75 of their stated cap 26% of the time, our draws 3%: hour 12 at 0.8 / 128 against
           # 1 / 64 was pixel -0.049 [-0.081, -0.019], SigLIP -0.009 [-0.023, +0.004], cos +0.001 (past-ddo.md)
-          "NCOL_SCALE": "0.8", "RICH": "128"}
+          "NCOL_SCALE": "0.8", "RICH": "128", "TWIN": "3"}
 if os.environ.get("PRESET") == "deploy":
     for k, v in DEPLOY.items():
         os.environ.setdefault(k, v)
@@ -117,6 +117,14 @@ SPLIT = os.environ.get("SPLIT")
 # speckle and run length to the reals' (probes/potts_offline.py, TODO 171). Without `any`, pixels
 # escape a soft pair by jumping to a far colour, which is speckle.
 POTTS = tuple(float(v) for v in os.environ["POTTS"].split(",")) if os.environ.get("POTTS") else None
+# TWIN=dE: the finished image's colours closer than dE (CIELAB) merged into their commonest member, last in finish() so
+# the critics judge it too (rollout_deploy scores ps.finish). k-means leaves near-identical twins that draw thin contour
+# lines across flat areas. Complete linkage, so a gradient is not chained into one colour. Re-finishing DUO hour 17
+# (past-ddo.md): dE 3 pixel -0.012 [-0.052, +0.027], SigLIP -0.009 [-0.017, -0.002], named -0.076 [-0.118, -0.039],
+# median colours 48.5 -> 26 (reals 34.5); dE 2 was -0.003 / -0.004 / -0.047. Bench dither rho fell 0.25 -> 0.09, but
+# not because dither went: asked-for dither rose, and the unasked rose past the reals' (0.0031 -> 0.0147 vs 0.0042) as
+# near-shade checkers already in the drawing became exact ones. Holding dither prompts out took rho to -0.004.
+TWIN = float(os.environ.get("TWIN", "0"))
 # DITHER_HOLD=1: Potts keeps the drawing's 2x2 checkers on prompts that ask for dither. Its smoothness term
 # erases a checker, which disagrees with all four neighbours: deploy on drawn128 draws 0.0016 dither against
 # the reals' 0.0052, and 0.0131 without Potts. Held on tagged prompts only, requested dither tripled with
@@ -556,13 +564,28 @@ def finish(im, dither=False):
     if CHROMA != 1:
         from probes.chroma_scale import scale
         im = scale(im, CHROMA)
-    return im
+    return twins(im, TWIN) if TWIN else im
+
+
+def twins(im, de):
+    """Merge colours within `de` of each other (complete linkage in CIELAB) into the commonest; nothing is invented."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from skimage.color import rgb2lab
+    cols, inv, cnt = np.unique(im.reshape(-1, 3), axis=0, return_inverse=True, return_counts=True)
+    if len(cols) < 2:
+        return im
+    g = fcluster(linkage(rgb2lab(cols[None] / 255.0)[0], "complete"), de, "distance")
+    to = np.arange(len(cols))
+    for k in np.unique(g):
+        m = np.flatnonzero(g == k)
+        to[m] = m[cnt[m].argmax()]
+    return cols[to][inv.ravel()].reshape(im.shape).astype(np.uint8)
 
 
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
+            "CHROMA", "TWIN", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON"),
             **{k: os.environ[k] for k in ("REF_TOKENS", "REF_THRESH") if k in os.environ}}  # iris_refs' own knobs

@@ -844,6 +844,48 @@ not settled: the likeliest reading is that a draw has to look like *its* subject
 corpus SigLIP compares against. The dither-following rho fell 0.273 -> 0.099, about 1.5 standard errors at n = 128
 (rho's SE ~0.09), so it is watched, not acted on. Hours 18-21 follow 17 with every term on (driver12).
 
+**Hour 17 gave back hour 16's gain.** Absolute 0.628 / 0.616, CLIP draw - real -0.0046 and R@1 0.555. Against hour 15,
+SigLIP -0.059 [-0.093, -0.027]; against hour 11, -0.015 [-0.052, +0.024], so it is level with the start of the critic
+run. Pixel has no trend over hours 11-17. Text shows up in 11/128 draws against 20/128 reals, so nothing is gamed
+through lettering.
+
+**Colour twins are merged in `finish()` at dE 3 (TWIN, deployed 2026-11-01).** k-means leaves palette entries closer
+than dE 3 (CIELAB). They draw thin contour networks across flat areas (qual17's zoom sheet). Merging each complete-linkage
+cluster into its commonest member invents no colour. Re-finishing hour 17's draws, paired against the unmerged ones:
+
+| dE | pixel | SigLIP | named | median colours |
+|---|---|---|---|---|
+| 3 | -0.012 [-0.052, +0.027] | **-0.009 [-0.017, -0.002]** | **-0.076 [-0.118, -0.039]** | 48.5 -> 26 |
+| 2 | +0.003 [-0.030, +0.036] | -0.004 [-0.009, +0.002] | **-0.047 [-0.072, -0.023]** | 48.5 -> 28.5 |
+| 2, dither prompts held | +0.013 [-0.025, +0.048] | -0.004 [-0.010, +0.001] | **-0.044 [-0.068, -0.022]** | |
+
+Reals have a median of 34.5 colours. The bench's dither rho fell 0.247 [0.064, 0.411] -> 0.091 [-0.089, 0.273], and
+the cause is not lost dither. Dither the prompt asked for rose (mean 0.0106 -> 0.0190 against the reals' 0.0588). So
+did unasked dither (0.0031 -> 0.0147 against the reals' 0.0042): the drawings' dark backgrounds already carry checkers
+of near-identical shades, and once merged they count as exact checkers. A zoom shows no change by eye. Holding dither
+prompts out of the merge took rho to -0.004, so the hold is not deployed. The excess unasked texture is the drawing's,
+not the merge's.
+
+The merge is the last step of `finish()`, so the hourly draw and `rollout_deploy` (which scores `ps.finish` through
+a straight-through estimator) both see it. Both critics judge the finished image. Draws from hour 18 on are therefore
+compared against `s128_duo_17h_twin3`, not plain hour 17.
+
+### Contradicting short and long prompts: retrieval, not the captioner (2026-11-01)
+
+A bench prompt is a title plus a description, and the description is a retrieved neighbour's florence2 caption
+(`plan_prompts.py retrieve`). On `scene128_retr`, 90/128 descriptions name a noun the title contradicts
+(`caption_conflict.agrees`). Pooled over hours 15-17, R@1 on those prompts is -0.095 [-0.175, -0.013] against the
+agreeing ones. 14 of hour 17's 16 misses are conflicts, and each draws the description: pigeon/penguin, crystal tree/
+rocks, robots/Mario, tennis at night/sunset, dragon/night sky, skeleton/cave. The model follows the long prompt.
+
+Better Qwen3-VL captions would not fix this. The conflict exists because the description belongs to a *different
+image*. A perfect caption of the neighbour still describes the neighbour. Training captions are already gated the
+same way: since DUO hour 5 the plan uses florence2 only where it agrees with the title, else noun tags. Re-captioning
+the corpus with Qwen's long descriptions costs ~4 h of card, and an invention-rate check has to come first. It buys
+nothing against this failure. At deploy the fix is the planner: agree retrieval (`scene128_retr_agree`, AGREE=20,
+which on hour 12's draws scored R@1 0.878 against 0.844 on the 90 conflict prompts), or a title-only or LLM-written
+description. It costs no card, so training continues.
+
 ### A prompt term, and what prompt following already is (2026-10-31)
 
 Neither critic sees the prompt, so MSE was the only term tying a draw to it, and a fully adversarial run (the owner's
