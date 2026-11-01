@@ -28,6 +28,7 @@ TWO = float(os.environ.get("TWO", "0"))
 START, T_START = os.environ.get("START", ""), float(os.environ.get("T_START", "0.6"))
 DG = os.environ.get("DG", "")  # W[:HEAD]: discriminator guidance at weight W (probes/dg.py; HEAD defaults to dg's)
 FINISH = os.environ.get("FINISH") == "1"  # a DUO run's draws end as its rollouts do (student.duo_fake)
+SEED = int(os.environ.get("SEED", 0))  # best_of_n draws N of these per prompt
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")  # pref128 reads the pref anneal on high-pref reals
 
 
@@ -77,14 +78,14 @@ def main():
         t0 = time.time()
         if START:
             f, _, key = START.partition(":")
-            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, guide=gnet, start=list(np.load(f, allow_pickle=True)[key]), t_start=T_START)
+            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, guide=gnet, start=list(np.load(f, allow_pickle=True)[key]), t_start=T_START, seed=SEED)
         elif TWO:
             half = [((s.side(-(-h // 2)), s.side(-(-w // 2))), (-(-h // 2), -(-w // 2)), y, ym) for _, (h, w), y, ym in jobs]
             small = s.generate(net, half, dev, steps=STEPS, cfg=CFG, guide=gnet)
             big = [a.repeat(2, 0).repeat(2, 1)[:h, :w] for a, (_, (h, w), _, _) in zip(small, jobs)]
-            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, start=big, t_start=TWO)
+            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, start=big, t_start=TWO, seed=SEED)
         else:
-            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, dg=dg)
+            ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, dg=dg, seed=SEED)
         if FINISH:
             os.environ.setdefault("PRESET", "deploy")
             from probes import iris_palsample as ps
@@ -92,7 +93,7 @@ def main():
                   .round().byte().permute(1, 2, 0).cpu().numpy() for a, p in zip(ims, prompts)]
             ims = [ps.finish(a, ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in p[0].lower())
                    for a, p in zip(u8, prompts)]
-        cfg = {**cfg, "finish": FINISH, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE, "two": TWO, "start": START, "t_start": T_START if START else None, "dg": DG}
+        cfg = {**cfg, "finish": FINISH, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE, "two": TWO, "start": START, "t_start": T_START if START else None, "dg": DG, "seed": SEED}
         os.makedirs(f"{ROOT}/{name}", exist_ok=True)
         np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),
                  jobs=np.c_[np.arange(len(ims)), np.zeros(len(ims), int)])

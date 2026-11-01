@@ -94,6 +94,11 @@ TEACHER, TEACHER_K = os.environ.get("TEACHER_BIAS", "scratchpad/iris_teacher/bia
 # drawn by student_swap.py's HI+LO@TAU with TAU = T_FLOOR
 T_FLOOR = float(os.environ.get("T_FLOOR", "0"))
 KD, KD_P = os.environ.get("KD", ""), float(os.environ.get("KD_P", "0.3"))  # iris_kd_cache's dir; share of KD batches
+# SYN=npz (layout_gate.py's ids + ims, a DUMP_ROWS list): SYN_P of batches take SANA ft8615's draw of the row's caption
+# as x0, at t >= SYN_T only. The student's coarse layout is Iris's but its objects are not (R@1 0.41 alone against 0.91
+# on SANA's t 0.6 state, layout_metrics), and a teacher's draw is a cleaner caption -> picture pairing than a real
+# (2608.16887 takeaway 3, ARIA): above SYN_T the fine detail SANA renders badly is noise anyway (TODO 184, G2)
+SYN, SYN_P, SYN_T = os.environ.get("SYN", ""), float(os.environ.get("SYN_P", "0.5")), float(os.environ.get("SYN_T", "0.6"))
 # REPA (kill-gate 2 kept it: 4% lower held-out loss at 1500 s on sprites): block REPA_AT's image tokens, through a
 # projector, pulled toward a frozen encoder's patch tokens of the clean canvas (§ 14kd's pick: DINOv3-B,
 # facebook/dinov3-vitb16-pretrain-lvd1689m). The canvas goes in at 16 // PATCH x NEAREST, so the encoder's
@@ -961,6 +966,19 @@ def main():
             kd_w = {t: float(os.environ["KD_W"]) for t in iris_teacher.TS}
         print(f"KD: {sum(map(len, kd.values()))} cached draws, w {kd_w}", flush=True)
 
+    if SYN:  # 32 px canvases as DUO_START groups them: at TRAIN_BUCKET 8, 3k draws would be mostly batches of one
+        zs = np.load(SYN, allow_pickle=True)
+        k_of = {int(r[0]): k for k, r in enumerate(rs)}
+        syn, syn_g = {}, {}
+        for i, a in zip(zs["ids"], zs["ims"]):
+            k = k_of.get(int(i))
+            if k is not None and k >= N_EVAL and a.shape[:2] == rs[k][1].shape[:2]:
+                syn[k] = a[..., :3]
+                syn_g.setdefault((side(a.shape[0], 32), side(a.shape[1], 32)), []).append(k)
+        syn_keys = list(syn_g)
+        syn_pr = np.array([len(syn_g[q]) for q in syn_keys], float) / len(syn)
+        print(f"SYN: {len(syn)} of {len(zs['ids'])} draws matched train rows, {len(syn_keys)} canvases, p {SYN_P}, t >= {SYN_T}", flush=True)
+
     def draw(step):
         if DDO:  # a real batch and a pool batch of the same token budget
             rng = np.random.default_rng(5 * 10 ** 7 + step)
@@ -971,6 +989,10 @@ def main():
 
     def draw_real(step):
         rng = np.random.default_rng(10 ** 7 + step)
+        if SYN and rng.random() < SYN_P:
+            hw = syn_keys[rng.choice(len(syn_keys), p=syn_pr)]
+            ks = rng.choice(syn_g[hw], min(len(syn_g[hw]), per(hw)), replace=False).tolist()
+            return make(ks, hw, [syn[k] for k in ks]), "syn"
         if kd and rng.random() < KD_P:
             hw = kd_keys[rng.choice(len(kd_keys), p=kd_pr)]
             n = per(hw)
@@ -1532,6 +1554,8 @@ def main():
             nxt = ex.submit(draw, state["step"] + 1)
             B = len(x0)
             t, eps, tgt = sample_t(m), torch.randn_like(x0), None
+            if isinstance(tk, str):  # a SYN batch
+                t, tk = SYN_T + (1 - SYN_T) * torch.rand(B, device=dev), None
             if tk is not None:
                 t, eps, tgt = kd_batch(x0, tk)
             # the noise and the teacher's target flip with their image; a caption naming a side keeps it
