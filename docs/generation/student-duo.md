@@ -128,3 +128,46 @@ less crisp, not more, and it is where R@1 goes, because the added detail is not 
 layout survives the t 0.6 renoise almost unchanged in all three hybrid finishers. Next to Iris, the larger gap is
 the layout itself: SANA's are cruder (a cropped giant cap, the skull missing under the helicopter, line art for a
 facade), and Iris's are full, lit scenes. So R@1 parity with Iris understates what the layout stage still lacks.
+
+### Layout measured on its own: the student's is Iris's, its objects are not (`probes/layout_metrics.py`)
+
+Every draw is reduced to Oklab block means on a grid 16 blocks across its long side, so rendering is taken out.
+The scores are SigLIP AUC against each prompt's real (auc8, the earlier pool8; 0.5 = indistinguishable), KID of the
+grid images against 1,024 grid reals from the training pool (the bench's own reals 0.0022), and lr1, R@1 of the grid
+alone against the prompts (reals 0.227). Six model-free composition statistics (comp) read 0.47-0.57 on every arm
+and decide nothing.
+
+| arm | auc8 | layout KID | lr1 |
+|---|---|---|---|
+| retrieved pool reals, unfinished | 0.548 | 0.0032 | 0.227 |
+| Iris h18 (twin3) | 0.701 | 0.0058 | 0.352 |
+| Iris h6 / h3 / h1 | 0.717 / 0.741 / 0.775 | 0.0053 / 0.0087 / 0.0177 | |
+| w3_r (student, 50 steps from noise) | 0.745 | 0.0098 | 0.266 |
+| self_w3 (w3_r renoised to t 0.6, w3 finishes) | 0.696 | 0.0065 | 0.203 |
+| self_sduo4h2 (w3_r renoised to t 0.6, sduo4 h2 finishes) | 0.723 | 0.0059 | 0.203 |
+| hyb_sduo4h2 (SANA ft8615 to t 0.6) | 0.710 | 0.0136 | |
+| ft8615 raw / untuned SANA | 0.787 / 0.904 | 0.0249 / 0.0294 | |
+| retrieved reals renoised to t 0.6 / 0.8 / 0.9, w3 finishes | 0.670 / 0.705 / 0.745 | 0.0278 / 0.0371 / 0.0424 | |
+
+* **Iris's layout stopped improving by hour 6** (h18 against h6 KID -0.0004; h15 against h18 within ±0.005).
+* **The student's layout is Iris's within the bench's noise**: w3_r against h18 is KID +0.0040 [-0.0032, +0.0117],
+  auc8 +0.044 [-0.039, +0.129]. SANA's is the worst measured (ft8615 KID +0.0191 [+0.0086, +0.0329]).
+* The 8-step restart keeps the student's own layout (self_* 0.006) but not a real's: from a retrieved real it
+  flattens block contrast (edge -0.18 to -0.26 of the reals' spread) to KID 0.028-0.042. The student finishes its own
+  t 0.6 states, not the reals'.
+
+**And yet the layout source decides everything** (full-resolution bench, same sduo4 h2 finisher, t 0.6, 8 steps):
+
+| arm | pixel | siglip | kid | R@1 |
+|---|---|---|---|---|
+| hyb_sduo4h2 (SANA's start) | 0.574 | 0.942 | 0.061 | 0.914 |
+| self_sduo4h2 (the student's own start) | 0.823 | 0.994 | 0.144 | 0.508 |
+| self_w3 | 0.740 | 0.998 | 0.176 | 0.500 |
+| retr_w3_0.6 (a prompt-matched real's start) | 0.713 | 0.964 | 0.100 | 0.789 |
+
+self_sduo4h2 against hyb_sduo4h2 is R@1 **-0.406 [-0.500, -0.320]**, KID +0.083 [+0.070, +0.096], pixel +0.249
+[+0.176, +0.328], on starts whose coarse layout is the better of the two. What SANA's t 0.6 state carries and the
+student's does not is finer than 16 blocks: the objects themselves. So the hybrid gate's "layout" was object
+identity, and the remaining gap is that, not composition. Even a real's own t 0.6 state is degraded by the finish
+(R@1 0.953 → 0.789, KID 0.005 → 0.100). The earlier reading above, that the layout survives the renoise "almost
+unchanged", holds at the coarse scale only.

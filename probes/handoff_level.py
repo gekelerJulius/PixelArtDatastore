@@ -46,9 +46,11 @@ LEVELS = {"ident": lambda a: a, "pool2": lambda a: pool(a, 2), "pool4": lambda a
           "pool8": lambda a: pool(a, 8), "km8": lambda a: km(a, 8), "km4": lambda a: km(a, 4)}
 
 
-def main(arm_dir="scratchpad/iris_palsample/s128_ddo_cfg4.5", levels=",".join(LEVELS)):
+def load(arm_dir):
+    """(draws, jobs, name): an arm directory, a samples.npz:key cache (SANA's layouts carry no jobs), or a json of
+    corpus ids, one per prompt (plan_prompts' picks: a real in place of each draw)."""
     from probes import bench
-    if arm_dir.endswith(".json"):  # corpus ids, one per prompt (plan_prompts' picks): a real in place of each draw
+    if arm_dir.endswith(".json"):
         from PIL import Image
 
         from pad import db
@@ -58,16 +60,22 @@ def main(arm_dir="scratchpad/iris_palsample/s128_ddo_cfg4.5", levels=",".join(LE
         # each pick at its target's canvas (aspect crop, NEAREST), as iris_palsample's image plan uses it: at its own
         # size a 512 px pick's pool8 is four times finer than a 128 px target's, and the ladder read the size
         sizes = [p[1:3] for p in json.loads(open(f"{bench.BENCH}/prompts.json").read())]
-        fake, jobs = [fit(np.asarray(Image.open(path[i]).convert("RGBA"))[..., :3], *hw) for i, hw in zip(ids, sizes)], \
-            np.arange(len(ids))
-        arm_dir = os.path.dirname(arm_dir)
-    else:
-        z = np.load(f"{arm_dir}/samples.npz", allow_pickle=True)
-        arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
-        fake, jobs = list(z[arm]), z["jobs"][:, 0]
+        return [fit(np.asarray(Image.open(path[i]).convert("RGBA"))[..., :3], *hw) for i, hw in zip(ids, sizes)], \
+            np.arange(len(ids)), os.path.basename(os.path.dirname(arm_dir))
+    path, _, key = arm_dir.partition(":")
+    path = path if path.endswith(".npz") else f"{path}/samples.npz"
+    z = np.load(path, allow_pickle=True)
+    key = key or next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
+    jobs = z["jobs"][:, 0] if "jobs" in z.files else np.arange(len(z[key]))
+    name = os.path.basename(os.path.dirname(path)) + ("" if key in ("pal", "student", "ims") else f"_{key}")
+    return [a[..., :3] for a in z[key]], jobs, name
+
+
+def main(arm_dir="scratchpad/iris_palsample/s128_ddo_cfg4.5", levels=",".join(LEVELS)):
+    fake, jobs, name = load(arm_dir)
     real = [r[..., :3] for r in reals()[0]]
     real = [real[j] for j in jobs]  # the real drawn from the same prompt, so the pair shares a fold
-    d = f"{OUT}/{os.path.basename(arm_dir)}"
+    d = f"{OUT}/{name}"
     os.makedirs(d, exist_ok=True)
     print(f"{arm_dir}: {len(fake)} draws; AUC of abstract(draw) vs abstract(real), 0.5 = indistinguishable")
     from pad import util
