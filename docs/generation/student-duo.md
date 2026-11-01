@@ -113,3 +113,18 @@ So the layout gap is closed by SANA and the student's job is the finish. Next: *
 path itself (`DUO_START`, `scratchpad/chain_sstart.sh`): 3,000 random train rows (`DUMP_ROWS`) drawn by ft8615
 (`LAYOUT_PROMPTS`), the rollout entering at t 0.6 from those layouts, from sduo4 h2, LR 1e-5, `DUO_FLOOR=1
 DUO_DWARM=100`. Yardstick: siglip and KID toward Iris with R@1 ~0.9 held, benched hourly on the hybrid path.
+
+#### sstart1 hour 1
+
+pixel 0.590, siglip 0.920, kid 0.055, named 0.903, recall 0.480, R@1 0.828. Against hyb_w3: pixel -0.177 [-0.276,
+-0.075], siglip -0.069 [-0.100, -0.042], KID -0.063 [-0.079, -0.049], **R@1 -0.070 [-0.117, -0.023]**, prompt cos
+-0.007 [-0.010, -0.005]. Against Iris h18: siglip +0.313 [+0.245, +0.387], KID +0.046 [+0.036, +0.056], R@1 -0.070
+[-0.141, +0.000]. Of hyb_sduo4h2's 12 R@1 losses against 1 gain, all are on the same layouts.
+
+Side by side (`probes/qual_sheet.py`, 12 prompts: 6 R@1 losses, 6 fixed picks) the numbers are bought with **texture
+in the flat areas**. A plain sky becomes cloud noise, a dark backdrop becomes moss, a blank banner grows creatures,
+and a bare hill grows grass. Every critic reads SANA's flat fills as fake, and noise is the cheapest fill. That is
+less crisp, not more, and it is where R@1 goes, because the added detail is not what the caption asked for. The
+layout survives the t 0.6 renoise almost unchanged in all three hybrid finishers. Next to Iris, the larger gap is
+the layout itself: SANA's are cruder (a cropped giant cap, the skull missing under the helicopter, line art for a
+facade), and Iris's are full, lit scenes. So R@1 parity with Iris understates what the layout stage still lacks.
