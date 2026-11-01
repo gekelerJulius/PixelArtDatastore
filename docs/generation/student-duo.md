@@ -91,3 +91,25 @@ critic-on-the-finish objective reaches it. The pixel half did transfer: the DUO 
 The layout stage that did work is SANA-0.6B with a 4 h corpus LoRA (ft8615: R@1 0.875, KID 0.102 finished by w3 +
 palette). So the next gate keeps the student as the finisher and gives it SANA's layout: first the DUO-tuned
 checkpoints finishing ft8615's scene128 draws as they stand (`scratchpad/hyb_duo.sh`), then DUO trained on that path.
+
+### The hybrid gate: SANA's layout, the DUO student's finish (`hyb_duo.sh`)
+
+ft8615's scene128 draws renoised to t 0.6 and finished in 8 steps + deploy finish (no palette):
+
+| finisher | pixel | siglip | kid | named | R@1 |
+|---|---|---|---|---|---|
+| w3 (`hyb_w3`) | 0.710 | 0.989 | 0.118 | 0.809 | 0.898 |
+| sduo4 hour 2 (`hyb_sduo4h2`) | **0.574** | **0.942** | **0.061** | 0.854 | **0.914** |
+| sduo6 hour 1 (`hyb_sduo6h1`) | 0.582 | 0.949 | 0.063 | 0.847 | 0.898 |
+| Iris DUO h18 | 0.695 | 0.607 | 0.009 | 0.726 | 0.898 |
+
+* The DUO polish transfers to SANA's layouts: sduo4 h2 against hyb_w3 is pixel -0.174 [-0.266, -0.082], siglip -0.047
+  [-0.070, -0.027], KID -0.057 [-0.071, -0.046], R@1 +0.016 [-0.023, +0.055], named +0.044 [+0.004, +0.082].
+* Against Iris h18 sduo4 h2 ties on R@1 (+0.016 [-0.039, +0.070]) and on pixel (-0.086 [-0.170, +0.001]); the gap
+  left is siglip +0.335 [+0.264, +0.407] and KID +0.052 [+0.042, +0.063]. hyb_w3 is siglip +0.382, KID +0.109.
+* sduo6 h1 adds nothing over sduo4 h2 (DUO_TXT already rejected above).
+
+So the layout gap is closed by SANA and the student's job is the finish. Next: **sstart1**, DUO trained on the hybrid
+path itself (`DUO_START`, `scratchpad/chain_sstart.sh`): 3,000 random train rows (`DUMP_ROWS`) drawn by ft8615
+(`LAYOUT_PROMPTS`), the rollout entering at t 0.6 from those layouts, from sduo4 h2, LR 1e-5, `DUO_FLOOR=1
+DUO_DWARM=100`. Yardstick: siglip and KID toward Iris with R@1 ~0.9 held, benched hourly on the hybrid path.
