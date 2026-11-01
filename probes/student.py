@@ -205,6 +205,13 @@ DUO = os.environ.get("DUO") == "1"
 DUO_STEPS, DUO_TOKENS = int(os.environ.get("DUO_STEPS", "8")), int(os.environ.get("DUO_TOKENS", "4096"))
 DUO_W = tuple(float(v) for v in os.environ.get("DUO_W", "1,1").split(","))  # sig, pix: Iris's W_SIG, W_PIX
 DUO_DWARM = int(os.environ.get("DUO_DWARM", "200"))  # critic steps before the generator feels them (ADT_DWARM)
+# critic steps per step even above DUO_ACC's ceiling: sduo1's critics passed it inside 20 steps on w3's raw draws, froze,
+# and the generator spent an hour collapsing every prompt to one picture that fooled the frozen pixel critic
+DUO_FLOOR = int(os.environ.get("DUO_FLOOR", "0"))
+# iris_caption's W_TXT: sduo3's unconditional critics bought KID -0.039 with R@1 0.123 -> 0.039, the caption dropped for
+# "looks real"; this hinge on SigLIP2's title cosine pays only while the fake trails its own real
+DUO_TXT = float(os.environ.get("DUO_TXT", "0"))
+DUO_PEEK = int(os.environ.get("DUO_PEEK", "50"))  # every N steps the first rollout lands in OUT/fakes, to date a collapse
 MIN_SIDE = int(os.environ.get("MIN_SIDE", "0"))  # train buckets whose sides are both at least this: DUO's scenes
 
 
@@ -1095,6 +1102,25 @@ def main():
                                    "lr": PIX_LR}], lr=D_LR, betas=(0.5, 0.999))
         # fp16 on the host: 512 fakes and 512 reals of up to 512^2 are 1.6 GB so; the critic draws from both
         replay, rreplay, finq = [], [], ThreadPoolExecutor(8)  # deploy's finish is 0.03-0.6 s of CPU an image
+        if DUO_TXT:  # the text tower on the CPU, as iris_caption keeps it: one title is ~0.1 s there
+            from functools import lru_cache
+
+            from transformers import AutoModel, AutoTokenizer
+
+            from probes.pix_adv import REPO
+            txt_m = AutoModel.from_pretrained(REPO).text_model.eval().requires_grad_(False)
+            txt_tok = AutoTokenizer.from_pretrained(REPO)
+
+            @lru_cache(4096)
+            def title_vec(title):  # no_grad, not inference_mode: the hinge's backward saves this vector
+                with torch.no_grad():
+                    t = txt_tok([title], padding="max_length", max_length=64, truncation=True, return_tensors="pt")
+                    return F.normalize(txt_m(**t).pooler_output.float(), dim=-1)[0].to(dev)
+
+            def sig_emb(nats, grad):  # SigLIP2's pooled embedding, as emb_image stores it
+                px = torch.cat([sig.prep(q.permute(1, 2, 0)) for q in nats])
+                with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
+                    return F.normalize(sig.m(pixel_values=px).pooler_output.float(), dim=-1)
 
     def sig_logit(nats, grad):
         """[(3, h, w)] -> (b,) logits, positive = real; grad=False keeps SigLIP out of the graph, the heads train."""
@@ -1122,7 +1148,7 @@ def main():
 
     def duo_n(k):
         a = state["duo_acc"][k]
-        return 0 if a > DUO_ACC[1] else 2 * DUO_DSTEPS if a < DUO_ACC[0] else DUO_DSTEPS
+        return DUO_FLOOR if a > DUO_ACC[1] else 2 * DUO_DSTEPS if a < DUO_ACC[0] else DUO_DSTEPS
 
     def duo_gate(k):
         return min(max((state["duo_acc"][k] - 0.5) / (DUO_ACC[0] - 0.5), 0.0), 1.0)
@@ -1565,6 +1591,11 @@ def main():
                 gen = state["duo_d"] >= DUO_DWARM
                 with torch.set_grad_enabled(gen):
                     fakes = duo_fake(x0[:nb], m[:nb], y[:nb], ymf[:nb], b[5][:nb], state["step"])
+                if DUO_PEEK and state["step"] % DUO_PEEK == 0:
+                    from PIL import Image
+                    os.makedirs(f"{OUT}/fakes", exist_ok=True)
+                    Image.fromarray(((fakes[0].detach().float().clamp(-1, 1) + 1) * 127.5).round().byte()
+                                    .permute(1, 2, 0).cpu().numpy()).save(f"{OUT}/fakes/{state['step']}.png")
                 if gen:  # each critic's gradient on a detached leaf, so its graph is gone before the unroll's backward
                     leaf = [f.detach().requires_grad_(True) for f in fakes]
                     for k, w in zip(("sig", "pix"), DUO_W):
@@ -1574,6 +1605,16 @@ def main():
                             gx = torch.autograd.grad(term, leaf)
                             advs[k] = (w * duo_gate(k), sum((f * q).sum() for f, q in zip(fakes, gx)))
                             dlog[f"g_{k}"] = float(term.detach())
+                    if DUO_TXT:
+                        tv = torch.stack([title_vec(rs[int(k)][2].split("\n\n")[0]) for k in b[5][:nb]])
+                        with torch.no_grad():
+                            c_r = (sig_emb(pictures(x0[:nb], m[:nb]), False) * tv).sum(-1)
+                        gap = (c_r - (sig_emb(leaf, True) * tv).sum(-1)).relu()  # level with the real costs nothing
+                        dlog["txt_gap"] = float(gap.mean())
+                        if float(gap.max()) > 0:
+                            gx = torch.autograd.grad(gap.mean(), leaf)
+                            advs["txt"] = (DUO_TXT, sum((f * q).sum() for f, q in zip(fakes, gx)))
+                        tv = c_r = gap = None
                     leaf = gx = lk = term = None
             if ADV or DMD and not warm:
                 tp = [q for q in params if q.requires_grad]

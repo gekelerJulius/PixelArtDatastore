@@ -24,7 +24,7 @@ back towards Iris's choice, one at a time.
 | Critics | SigLIP2 heads (8, 16, 24) + resnet18 Up4 pixel, R1 0.1 | same modules and LRs | n/a |
 | Controller | DUO_ACC (0.6, 0.8), replay 512, adaptive weight | same | n/a |
 | Critic reals | random train rows | replay of the batch's own reals, snapped to 64 colours | n/a |
-| Extra terms | W_TXT 0.3, W_NEAR 0.3 (W_MAT off after h19) | none | W_TXT if text regresses |
+| Extra terms | W_TXT 0.3, W_NEAR 0.3 (W_MAT off after h19) | none | `DUO_TXT` (W_TXT's hinge, batched over the sub-batch) if prompts regress |
 | Critic warm-up | — | 200 critic-only steps (`DUO_DWARM`) | n/a |
 | Data | scene rows | corpus, `MIN_SIDE=128` (~64k rows) | n/a |
 
@@ -36,3 +36,35 @@ with `--diff` against w3 and against `s128_duo_18h_twin3`.
 * Smoke (`duo_smoke`): the first launch died on the compiled backward's
   donated buffers, because each adversarial term backs through with
   `retain_graph` to weigh its own norm. `donated_buffer=False` fixed it.
+* **sduo1** (the moonshot as tabulated, 1 h, 1,442 G steps at 2.2 s/step, card 100%): **collapsed**. Every
+  scene128 prompt drew the same black field with a faint grid and one blue blob; bench pixel 1.000, siglip 1.000,
+  kid 0.588, R@1 0.000. The 8-step sampler is not the cause: w3 drawn the same way (`w3_fin8`) is a set of
+  recognisable scenes. Three readings of the logs:
+  - The flow loss on the reals did not move (eval 0.1353 -> 0.1355). The generator changed only how it behaves on its
+    own 8-step path, which that loss never visits, so it is no anchor for a rollout.
+  - Fresh critics passed DUO_ACC's 0.8 ceiling within ~20 steps on w3's raw draws, and the controller froze them
+    (`n_sig = n_pix = 0` for the whole hour). A frozen critic is a fixed target: SigLIP's climbed to 0.997 while the
+    pixel critic fell to 0.86, fooled by near-black 64 px crops, of which dark reals have plenty.
+  - Its 1,442 full-magnitude Muon steps on the whole net, each with an adversarial pull as large as the flow gradient,
+    are about as many generator updates as Iris made in all 18 hours.
+* **w3_fin8** (the start, scored): pixel 0.881, siglip 0.999, kid 0.266, named 0.822, R@1 0.123, against Iris h18's
+  0.695 / 0.607 / 0.009 / 0.726 / 0.733. Iris's critics polished a draw that was already close; these start on one
+  every critic separates outright, and the gap is the layout (TODO 174: Iris's layout finished by w3 is KID 0.049).
+* **sduo2** (sduo1 + `DUO_FLOOR=1`, the critics never freeze): also collapses, later. The rollouts (`fakes/`) are
+  varied scenes to ~150 G steps; from ~200 they turn into tiled grid textures (bricks, a magenta lattice, white rules)
+  while both critics reach 1.0. Freezing was not the cause. A critic at 1.0 hands the generator an
+  adversarial-example gradient, and the generator follows it into texture.
+* **sduo3** (`DUO_FLOOR=1 DUO_W=0.1,0.1`, 25 min, ~540 G steps): no texture collapse, but against w3_fin8 it trades
+  the prompt for realism: KID -0.039 [-0.071, -0.018], pixel -0.031 [-0.093, +0.033] (a tie), named +0.099
+  [+0.040, +0.157], **R@1 -0.242 [-0.336, -0.148]** (0.123 -> 0.039), prompt cos -0.030 [-0.037, -0.023]. Both
+  critics are unconditional, so "look real" is satisfied by dropping what the caption asked for. Iris kept its
+  prompts because a LoRA on a strong text-conditioned base barely moves; the full student has no such brake.
+* **sduo4** (`DUO_FLOOR=1 DUO_DWARM=100 LR=1e-5`, full `DUO_W=1,1`, 25 min, ~540 G steps): **the first arm to beat w3
+  without losing the prompt.** Bench 0.562 / 0.990 / 0.149 / 0.761 / 0.162; against w3_fin8 pixel **-0.325 [-0.383,
+  -0.269]** (past Iris h18's 0.695), siglip -0.009 [-0.016, -0.003], KID **-0.117 [-0.144, -0.099]**, named -0.060
+  [-0.111, -0.014], R@1 +0.000 [-0.094, +0.094], prompt cos +0.004 [-0.000, +0.009]. Side by side the layouts are
+  w3's, drawn crisper. The brake sduo3 lacked was the step size, not the critic weight: a tenth of the LR keeps the
+  student near the prompt-following flow it was trained into while the critics still polish texture. One draw grew a
+  transparency-style checkerboard; watch for it. Continued hourly as `sduo4c` (chain_sduo.sh, same env).
+* sduo5 (sduo3 + `DUO_TXT=0.3`) was stopped unrun once sduo4 landed: it tests the hinge on the LR that was wrong.
+  `DUO_TXT` stays for when SigLIP's score stalls with the prompt drifting.
