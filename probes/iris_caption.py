@@ -450,8 +450,8 @@ def near_excess(raw, hard, real):
     return (-(-d).topk(max(1, min(d.numel(), int(q * mask.numel())))).values).mean()
 
 
-def Up4(name):
-    """A pretrained timm backbone with one logit, reading [-1, 1] native crops at 4x NEAREST in its own normalisation.
+def Up4(name, scale=4):
+    """A pretrained timm backbone with one logit, reading [-1, 1] native crops at `scale`x NEAREST in its own normalisation.
     BatchNorm stays on its ImageNet statistics: DUO's batches are all fake or all real, and the generator's pull is 4
     crops of one image, so batch statistics would normalise away the whole-batch excess (speckle everywhere) the
     critic is for. No spectral norm: R1 holds the critic smooth."""
@@ -466,6 +466,10 @@ def Up4(name):
             c = self.m.pretrained_cfg
             self.register_buffer("mean", torch.tensor(c["mean"])[:, None, None], persistent=False)
             self.register_buffer("std", torch.tensor(c["std"])[:, None, None], persistent=False)
+            # Nothing calls disc.train(), so without this the override below never ran: Iris h18's crop critic trained
+            # on batch statistics, and the one-image whole-scene critic normalised each image by itself and then died
+            # on a 1x1 layer4 map (TODO 184).
+            self.train()
 
         def train(self, mode=True):
             super().train(mode)
@@ -475,7 +479,7 @@ def Up4(name):
             return self
 
         def forward(self, x):
-            return self.m(((F.interpolate(x, scale_factor=4, mode="nearest") + 1) / 2 - self.mean) / self.std)
+            return self.m(((F.interpolate(x, scale_factor=scale, mode="nearest") + 1) / 2 - self.mean) / self.std)
     return M()
 
 

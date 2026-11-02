@@ -37,15 +37,60 @@ CRIT = os.environ.get("CRIT", "")
 TRAIN_S = float(os.environ.get("TRAIN_S", "inf"))
 W_SIG, W_PIX, W_MAT, W_TXT, W_ORPH, W_NEAR = (float(os.environ.get(k, d)) for k, d in (
     ("W_SIG", "1.0"), ("W_PIX", "1.0"), ("W_MAT", "0.3"), ("W_TXT", "0.3"), ("W_ORPH", "0.3"), ("W_NEAR", "0.3")))
+# a whole-image colour critic: SigLIP is weak on hue and the pixel critic sees 64 px crops, where a flat green field is
+# locally fine, so 8 h of DUO drifted 93 of 128 scene128 draws onto one green hue that 4 of 128 reals have (KID 0.031
+# at 4 h -> 0.120 at 8 h). A linear probe on a 512-bin colour histogram told reals from every checkpoint at AUC
+# 0.89-0.97 against Iris h18's 0.73 (probes/col_auc.py, TODO 184): the tell was there and nothing was reading it.
+W_COL = float(os.environ.get("W_COL", "1.0"))
+# and a whole-image ResNet beside the 64 px crop one: Iris's natives were 64-192 px, where 4 crops cover the drawing,
+# but PixelDiT's scenes run to 512, where a crop is 2% of it and nothing judged composition. At 2x NEAREST, not the
+# crops' 4x (a 512 native would be 2048^2): the stem still reads every pixel and the crop critic keeps the detail.
+W_FULL = float(os.environ.get("W_FULL", "1.0"))
+# the owner's taste model as a hinge up to the paired real's score, never past it, so it is a parity term and not a
+# reward: the bench's frozen pref ridge scored zero-shot 3.83 against the reals' 3.85, and DUO 3.38 after one hour and
+# 2.66 at 8 h, while pixel and siglip improved - landscapes flattened into colour bands and no critic bought the detail
+# back (TODO 184). The adaptive weight scales every term to its W times the MSE gradient, so 0.3 (the title hinge's)
+# is a nudge beside each critic's 1.0, as the owner asked: it must not dominate the flow loss or the critics.
+W_PREF = float(os.environ.get("W_PREF", "0.3"))
+PREF_PKL = "scratchpad/scene128/pref_model.pkl"
 ADT_K, ADT_G = int(os.environ.get("ADT_K", "2")), 2
 # a critic-only spell before the generator hears them: fresh critics have nothing to say (VQGAN's disc_start). Iris's
 # was 500 (ADT_DWARM); here a critic-only step is a ~7 s draw, and duo_gate already mutes a critic at chance, so 200 (~25 min)
 DWARM = int(os.environ.get("DWARM", "200"))
 # Iris's 0.9995 averaged ~2,000 steps, ~17 min of its run; at ~11 s a step the same window here is ~100 steps
 EMA = 0.99
-D_LR, PIX_LR, R1_PIX, NCOL_CAP = 2e-4, 1e-4, 0.1, 64
+# reals are snapped at the fakes' largest budget (iris_palsample DEPLOY RICH 128), not iris_caption's 64: 48 of scene128's
+# 128 prompts say "rich palette" (their reals' median is 213 colours) and draw at 128, so a 64 cap on the reals made
+# "more colours" a fake tell on 38% of rows that no update could remove (TODO 184)
+D_LR, PIX_LR, R1_PIX, NCOL_CAP = 2e-4, 1e-4, 0.1, 128
 DUO_B, DUO_DSTEPS, DUO_REPLAY, DUO_CROP, PIX_CHUNK = 8, 2, 512, 64, 16
 DUO_ACC, SIG_LAYERS = (0.6, 0.8), (8, 16, 24)
+
+
+def col_hist(nat, bins=8):
+    """(3, h, w) in [-1, 1] -> sqrt of its soft bins^3 RGB histogram: triangular weights to the two nearest centres per
+    channel, so it is differentiable and reads only colours the image has (no resize before it)."""
+    import torch
+    c = torch.linspace(-1, 1, bins, device=nat.device)
+    w = (1 - (nat.reshape(3, 1, -1) - c[:, None]).abs() * (bins - 1) / 2).clamp(min=0)  # (3, bins, n)
+    h = torch.einsum("an,bn,cn->abc", w[0], w[1], w[2]).flatten() / w.shape[-1]
+    return (h + 1e-8).sqrt()
+
+
+def lum_hist(nat):
+    """(3, h, w) in [-1, 1] -> sqrt of soft histograms of Oklab L (32 bins) and of |L step| between neighbours (16):
+    value structure with the hue gone. On scene128 it adds to the colour histogram, AUC 0.870 -> 0.901 at 4 h (Iris
+    h18 0.734 -> 0.778), where reject.STATS add <= 0.007 to both together (probes/tell_census.py, TODO 184)."""
+    import torch
+
+    from probes.pixcolor import oklab
+    L = oklab(nat.permute(1, 2, 0), 1e-4)[..., 0]
+    d = torch.cat([(L[1:] - L[:-1]).abs().flatten(), (L[:, 1:] - L[:, :-1]).abs().flatten()])
+
+    def soft(v, hi, bins):
+        c = torch.linspace(0, hi, bins, device=v.device)
+        return (1 - (v[None] - c[:, None]).abs() * (bins - 1) / hi).clamp(min=0).mean(1)
+    return (torch.cat([soft(L.flatten(), 1.0, 32), soft(d, 0.5, 16)]) + 1e-8).sqrt()
 
 
 def solve(sol, x, steps, shift):
@@ -97,15 +142,24 @@ def main(out):
     from probes.pix_adv import REPO, Sig
     sn = torch.nn.utils.parametrizations.spectral_norm
     sig = Sig(dev)
+    if W_PREF:
+        import pickle
+
+        from probes import bench
+        with open(PREF_PKL, "rb") as fh:
+            pref_w, _ = bench.taste_dir(pickle.load(fh))
+        pref_u = F.normalize(torch.from_numpy(pref_w).to(dev), dim=0)  # info's pref_gap x |w| is the score gap
     disc = torch.nn.ModuleDict({"sig": torch.nn.ModuleList(torch.nn.Sequential(
         sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
         sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
-        sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": Up4("resnet18.tv_in1k")}).to(dev)
+        sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": Up4("resnet18.tv_in1k"), "full": Up4("resnet18.tv_in1k", 2),
+        "col": torch.nn.Sequential(sn(torch.nn.Linear(512 + 48, 256)), torch.nn.LeakyReLU(0.2), sn(torch.nn.Linear(256, 1)))}).to(dev)
     mat = torch.nn.ModuleDict({k: torch.nn.Sequential(torch.nn.LayerNorm(d), torch.nn.Linear(d, 512), torch.nn.GELU(),
                                                       torch.nn.Linear(512, 256)) for k, d in (("img", 1152), ("txt", 2304))}).to(dev)
     mat.scale = torch.nn.Parameter(torch.tensor(10.0, device=dev))
-    d_opt = torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith("pix.m.")]},
-                              {"params": [p for k, p in disc.named_parameters() if k.startswith("pix.m.")], "lr": PIX_LR}],
+    pre = ("pix.m.", "full.m.")  # the pretrained backbones' slower rate
+    d_opt = torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith(pre)]},
+                              {"params": [p for k, p in disc.named_parameters() if k.startswith(pre)], "lr": PIX_LR}],
                              lr=D_LR, betas=(0.5, 0.999))
     m_opt = torch.optim.Adam(mat.parameters(), lr=D_LR, betas=(0.5, 0.999))
     from functools import lru_cache
@@ -124,8 +178,10 @@ def main(out):
     if os.path.exists(f"{out}/last.pt"):
         ck = torch.load(f"{out}/last.pt", map_location="cpu", weights_only=False)
         src, st = ck["raw"], ck["state"]
-        disc.load_state_dict(ck["disc"])
-        d_opt.load_state_dict(ck["d_opt"])
+        if disc.load_state_dict(ck["disc"], strict=False).missing_keys:  # a run from before the colour critic
+            print("new critics, fresh critic moments:", sorted({k.split(".")[0] for k in disc.state_dict() if k not in ck["disc"]}), flush=True)
+        else:
+            d_opt.load_state_dict(ck["d_opt"])
         mat.load_state_dict(ck["mat"])
         m_opt.load_state_dict(ck["m_opt"])
         opt.load_state_dict(ck["opt"])
@@ -138,7 +194,7 @@ def main(out):
         st["duo_acc"] = {"sig": 0.5, "pix": 0.5, "mat": 0.5}
         if CRIT:
             c = torch.load(CRIT, map_location="cpu", weights_only=False)
-            disc.load_state_dict(c["disc"])
+            disc.load_state_dict(c["disc"], strict=False)
             mine = mat.state_dict()
             mat.load_state_dict({k: v for k, v in c["mat"].items() if mine[k].shape == v.shape}, strict=False)
             st["duo_acc"].update(sig=c["state"]["duo_acc"]["sig"], pix=c["state"]["duo_acc"]["pix"])
@@ -151,6 +207,8 @@ def main(out):
     ema = [ema_src[k].float().clone() for k in keys]
     del ck, src, ema_src
     duo_acc = st["duo_acc"]
+    duo_acc.setdefault("col", 0.5)
+    duo_acc.setdefault("full", 0.5)
     replay, replay_t, snapped = [], [], {}
 
     def canvas(j, area):
@@ -209,6 +267,15 @@ def main(out):
             return torch.cat([disc["pix"](q[None]) for q in crops]).float()[:, 0] if len({q.shape for q in crops}) > 1 \
                 else disc["pix"](torch.stack(crops)).float()[:, 0]
 
+    def full_logit(nats, rng):
+        """One forward per image (the shapes differ), each flipped at random; no rot90: a scene on its side is not a
+        scene the reals have."""
+        with torch.autocast("cuda", torch.bfloat16):
+            return torch.cat([disc["full"]((n.flip(2) if rng.random() < 0.5 else n)[None]) for n in nats]).float()[:, 0]
+
+    def col_logit(nats):
+        return disc["col"](torch.stack([torch.cat([col_hist(n), lum_hist(n)]) for n in nats]))[:, 0]
+
     def orphans(nat):
         a = F.pad(nat, (1, 1, 1, 1), mode="replicate")
         d = lambda b: (b - nat).abs().amax(1) > 1e-3  # noqa: E731
@@ -258,11 +325,13 @@ def main(out):
 
         sol = DPMS(fn, condition=text([j]), uncondition=text([None]), cfg_scale=pd.CFG, model_type="flow",
                    schedule="FLOW", interval_guidance=[0, 1])
+        t0, l0 = (H - h * k) // 2, (W - w * k) // 2
+        cap = rs[idx[j]][2]
+        if pd.PROJ:  # the deploy draw's projection, straight-through (pixeldit_draw.Project)
+            sol.correcting_x0_fn = pd.Project(k, t0, l0, h, w, ps.budget(cap))
         x = torch.randn(1, 3, H, W, device=dev, generator=torch.Generator(dev).manual_seed(int(rng.integers(2 ** 31))))
         x = solve(sol, x, pd.STEPS, config.scheduler.flow_shift)
-        t0, l0 = (H - h * k) // 2, (W - w * k) // 2
         nat = F.avg_pool2d(x[:, :, t0:t0 + h * k, l0:l0 + w * k].clamp(-1, 1), k)
-        cap = rs[idx[j]][2]
         with torch.no_grad():
             u8 = ((s.snap(nat[0], ps.budget(cap)) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
             hold = ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in cap.lower()
@@ -299,6 +368,19 @@ def main(out):
                 if it == 0:
                     lp_f, lp_r = torch.cat(lf), torch.cat(lr_)
                     duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
+            if it < n["full"] or it == 0:
+                lf, lr_ = [], []
+                for f_, r_ in zip(fs, rr):  # a pair at a time, its graph freed before the next: 512 px natives
+                    qr = r_.detach().requires_grad_(it < n["full"])
+                    a_f, a_r = full_logit([f_], rng), full_logit([qr], rng)
+                    lf.append(a_f.detach())
+                    lr_.append(a_r.detach())
+                    if it < n["full"]:
+                        r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)[0]
+                        ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + R1_PIX / 2 * r1.pow(2).sum()) / len(fs)).backward()
+                if it == 0:
+                    lq_f, lq_r = torch.cat(lf), torch.cat(lr_)
+                    duo_acc["full"] = 0.95 * duo_acc["full"] + 0.05 * float(((lq_r > 0).float().mean() + (lq_f[:1] < 0).float().mean()) / 2)
             if it < n["sig"] or it < n["mat"] or it == 0:
                 (ls_f, p_f), (ls_r, p_r) = sig_logit(fs, False), sig_logit(rr, False)
                 if it == 0:
@@ -316,9 +398,15 @@ def main(out):
                     m_opt.zero_grad(set_to_none=True)
                     (F.softplus(-lm_r).mean() + F.softplus(lm_f).mean()).backward()
                     m_opt.step()
+            if it < n["col"] or it == 0:
+                lc_f, lc_r = col_logit(fs), col_logit(rr)
+                if it == 0:
+                    duo_acc["col"] = 0.95 * duo_acc["col"] + 0.05 * float(((lc_r > 0).float().mean() + (lc_f[:1] < 0).float().mean()) / 2)
+                if it < n["col"]:
+                    terms.append(F.softplus(-lc_r).mean() + F.softplus(lc_f).mean())
             if terms:
                 sum(terms).backward()
-            if terms or it < n["pix"]:
+            if terms or it < n["pix"] or it < n["full"]:
                 d_opt.step()
         o = st["duo_orph"]
         for k, v in (("f", orphans(fake.detach())), ("r", float(np.mean([orphans(r[None]) for r in rr])))):
@@ -335,26 +423,40 @@ def main(out):
             if term is not None:
                 advs[name] = (w, term)
                 info[f"res_{name}"] = float(term.detach())
-        if W_TXT:
-            tv = title_vec(rs[idx[j]][2].split("\n\n")[0])
+        if W_TXT or W_PREF:
             with torch.no_grad():
-                c_r = float(sig_vec(real[0], False) @ tv)
+                v_r = sig_vec(real[0], False)
             leaf = fake[0].detach().requires_grad_(True)
-            c_f = sig_vec(leaf, True) @ tv
-            info["txt_gap"] = c_r - float(c_f)
-            if float(c_f) < c_r:  # the hinge: level with the real costs nothing
-                advs["txt"] = (W_TXT, (fake[0] * torch.autograd.grad(-c_f, leaf)[0]).sum())
+            v_f = sig_vec(leaf, True)
+            dirs = []
+            if W_TXT:
+                dirs.append(("txt", W_TXT, title_vec(rs[idx[j]][2].split("\n\n")[0])))
+            if W_PREF:
+                dirs.append(("pref", W_PREF, pref_u))
+            for name, w, d in dirs:
+                c_r, c_f = float(v_r @ d), v_f @ d
+                info[f"{name}_gap"] = c_r - float(c_f)
+                if float(c_f) < c_r:  # the hinge: level with the real costs nothing
+                    g = torch.autograd.grad(-c_f, leaf, retain_graph=True)[0]
+                    advs[name] = (w, (fake[0] * g).sum())
         leaf = fake[0].detach().requires_grad_(True)
         lg, pooled = sig_logit([leaf], True)
         ks = [("sig", W_SIG, lg)]
         if W_MAT:
             ks.append(("mat", W_MAT, mat_logit(pooled, tvec(j)[None], tvec(int(rng.integers(N_EV, len(idx))))[None])))
         ks.append(("pix", W_PIX, None))
+        if W_COL:
+            ks.append(("col", W_COL, col_logit([leaf])))
+        if W_FULL:
+            ks.append(("full", W_FULL, None))
         for kk, ww, lgt in ks:
             if not ww or duo_gate(kk) == 0:
                 continue
             if lgt is None:
-                lgt = pix_logit(pix_crops([leaf], rng, 4))
+                # the generator's pull reads as many crops as cover a quarter of the image, 4 to 16: Iris's 4 covered its
+                # 64-192 px natives, and on a 512 px scene they are 6% of it, the rest unjudged at pixel scale that step
+                nq = min(16, max(4, round(leaf.shape[1] * leaf.shape[2] / (4 * DUO_CROP ** 2))))
+                lgt = pix_logit(pix_crops([leaf], rng, nq)) if kk == "pix" else full_logit([leaf], rng)
             term = F.softplus(-lgt).mean()
             gx = torch.autograd.grad(term, leaf, retain_graph=kk == "sig")[0]
             advs[kk] = (ww * duo_gate(kk), (fake[0] * gx).sum())
@@ -424,7 +526,9 @@ def main(out):
                 total = 0
                 for name, (w, term) in advs.items():  # VQGAN's adaptive weight on the final layer
                     gn = torch.stack(torch._foreach_norm(torch.autograd.grad(term, last, retain_graph=True)))
-                    lam = float(w * st["n_mse"] / (gn.norm() + 1e-12))
+                    # capped as Iris's ADT weight is: a term with ~0 gradient at the last layer (near, res ~0.01) got lam
+                    # ~1e9 on a quarter of pd-iris's G steps, and under the global clip that one term was the whole update
+                    lam = min(float(w * st["n_mse"] / (gn.norm() + 1e-12)), 1e4)
                     total = total + lam * term
                     info[f"lam_{name}"] = lam
                 if advs:

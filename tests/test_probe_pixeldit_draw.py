@@ -36,3 +36,23 @@ def test_fast_rope_is_the_complex_rotation_in_real_arithmetic():
         M.apply_rotary_emb = T.apply_rotary_emb = orig
     for a, b in zip(got, orig(q, k, freqs)):
         assert torch.allclose(a, b, atol=1e-5)
+
+
+def test_project_puts_the_region_on_the_grid_and_a_palette_and_passes_the_block_mean_gradient():
+    import os
+
+    import torch
+    os.environ.setdefault("PRESET", "deploy")
+    from probes import iris_palsample as ps
+    from probes.pixeldit_draw import Project
+    x0 = torch.rand(1, 3, 40, 48, requires_grad=True) * 2 - 1
+    x0.retain_grad()
+    p = Project(4, 4, 8, 8, 8, 6)  # an 8x8 native at k 4, inside the canvas at (4, 8)
+    early = p(x0, torch.tensor([0.9]))
+    assert p.pal is None and torch.equal(early[:, :, :4], x0[:, :, :4])  # padding as drawn, no palette yet
+    out = p(x0, torch.tensor([ps.T_FIT]))
+    reg = out[0, :, 4:36, 8:40]
+    assert torch.equal(reg, reg[:, ::4, ::4].repeat_interleave(4, 1).repeat_interleave(4, 2))
+    assert len(torch.unique(reg.reshape(3, -1).T.round(decimals=4), dim=0)) <= 6
+    reg.sum().backward()
+    assert torch.allclose(x0.grad[0, :, 4:36, 8:40], torch.ones(3, 32, 32)) and x0.grad[0, :, :4].abs().sum() == 0

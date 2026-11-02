@@ -67,6 +67,32 @@ def cache():
     return c
 
 
+def taste():
+    """The owner's 1-5 taste model (pad.pref's weighted ridge), fitted once and frozen in the bench dir: refitting as
+    cards arrive would move every arm's score, and this is a yardstick across checkpoints. It watches for draws
+    scoring above their reals - the "too good to be real" side the critics would push back on (TODO 184)."""
+    path = f"{BENCH}/pref_model.pkl"
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return pickle.load(fh)
+    from pad import db, medium, pref
+    X, y, _, _ = pref.data(db.connect())
+    t = {"mdl": pref.model().fit(X, y, ridgecv__sample_weight=pref.weights(y)),
+         "text": np.asarray(medium.load(sorted(medium.models())[-1])["text"], dtype=np.float32)}
+    with open(path, "wb") as fh:
+        pickle.dump(t, fh)
+    return t
+
+
+def taste_dir(t):
+    """The frozen taste model as one direction and offset on the unit SigLIP vector: StandardScaler then ridge on
+    [v @ text.T, v] is linear in v, so a training loss can carry it without sklearn."""
+    sc, r = t["mdl"].named_steps["standardscaler"], t["mdl"].named_steps["ridgecv"]
+    a = r.coef_ / sc.scale_
+    k = len(t["text"])
+    return (t["text"].T @ a[:k] + a[k:]).astype(np.float32), float(r.intercept_ - a @ sc.mean_)
+
+
 def fake_vecs(d, arm, imgs):
     # keyed by the pixels as well as the name: plan_prompts' corpus picks were replaced by pool picks under the
     # same directory, and a name-only cache would have scored the new reals with the old reals' vectors
@@ -149,6 +175,10 @@ def score(d, arm=None):
     st = np.array([style(im) for im in fake])
     out["R@1"], out["R@5"] = float(np.mean(fr == 1)), float(np.mean(fr <= 5))
     out["cos_gap"] = [float(np.mean(cf - cr)), *map(float, util.boot(lambda v: v.mean(), cf - cr))]
+    tm = taste()
+    from pad import medium
+    pf, pr = (np.clip(tm["mdl"].predict(medium._x(tm, x)), 1, 5) for x in (F, R))
+    out["pref"] = [float(pf.mean()), float(pr.mean()), *map(float, util.boot(lambda v: v.mean(), pf - pr))]
     out["style_rho"] = {k: float(spearmanr(st[:, j], rs[:, j])[0]) for k, j in prompt_follow.STYLE.items()}
 
     # named stats, as critic_why.py: reals in real_ids order
@@ -181,12 +211,12 @@ def score(d, arm=None):
     return out
 
 
-COLS = ("pixel", "siglip", "kid", "named", "recall", "precision", "R@1", "dither")
+COLS = ("pixel", "siglip", "kid", "named", "recall", "precision", "R@1", "dither", "pref-real")
 
 
 def row(s):
     v = [s["pixel"][0], s["siglip"][0], s.get("kid", float("nan")), s["named"][0], s["prdc"]["recall"], s["prdc"]["precision"], s["R@1"],
-         s["style_rho"]["dither"]]
+         s["style_rho"]["dither"], s["pref"][0] - s["pref"][1] if "pref" in s else float("nan")]
     return f"{os.path.basename(s['dir'].rstrip('/')):28s} " + " ".join(f"{x:9.3f}" for x in v)
 
 

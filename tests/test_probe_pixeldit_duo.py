@@ -22,3 +22,30 @@ def test_solve_is_the_draws_sampler_with_cfg():
                         interval_guidance=[0, 1])
     ref = make().sample(x.clone(), steps=25, order=2, skip_type="time_uniform_flow", method="multistep", flow_shift=3.0)
     assert torch.allclose(solve(make(), x.clone(), 25, 3.0), ref, atol=1e-5)
+
+
+def test_col_hist_puts_each_colour_in_its_bin_and_carries_a_gradient():
+    import torch
+
+    from probes.pixeldit_duo import col_hist
+    red = torch.tensor([1.0, -1.0, -1.0]).view(3, 1, 1).expand(3, 4, 4)
+    h = col_hist(red) ** 2
+    assert abs(float(h.sum()) - 1) < 1e-5 and int(h.argmax()) == 7 * 64  # r at the top centre, g and b at the bottom
+    half = torch.cat([red, -red], 2)  # half red, half cyan
+    assert torch.allclose(col_hist(half) ** 2 * 2, (col_hist(red) ** 2 + col_hist(-red) ** 2), atol=1e-5)
+    x = torch.rand(3, 5, 5, requires_grad=True)
+    col_hist(x * 2 - 1).sum().backward()
+    assert x.grad.abs().sum() > 0
+
+
+def test_lum_hist_sums_to_one_per_part_and_ignores_hue():
+    import torch
+
+    from probes.pixeldit_duo import lum_hist
+    flat = torch.zeros(3, 8, 8)
+    h = lum_hist(flat) ** 2
+    assert torch.allclose(h[:32].sum(), torch.tensor(1.0), atol=1e-4) and torch.allclose(h[32:].sum(), torch.tensor(1.0), atol=1e-4)
+    assert h[32] > 0.99  # a flat image has every step at 0
+    x = torch.rand(3, 8, 8, requires_grad=True)
+    lum_hist(x * 2 - 1).sum().backward()
+    assert x.grad.abs().sum() > 0

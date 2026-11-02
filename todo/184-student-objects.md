@@ -73,6 +73,68 @@
 * **Hour 5 (25 steps, compiled)** - pixel 0.891, siglip 0.894, KID 0.037, R@1 0.883. That gives back some of
   4 h's pixel gain (vs zero-shot pixel +0.018 [-0.034, +0.069]) and keeps siglip -0.065 and KID -0.027. The critics
   still update. If 8 h does not beat 4 h, look at it then.
+* **Hour 8: colour collapse** - pixel 0.970, siglip 0.970, KID 0.120 (4 h: 0.031). 93 of 128 draws share one
+  green hue that 4 reals in 128 have, and mean saturation is 156 against the reals' 116. Cause: no critic reads global
+  colour at this scale. SigLIP is weak on hue, and the pixel critic sees 64 px crops, about 2% of a 512 px scene,
+  where a flat green field looks fine. A 5-fold logistic probe on a sqrt 8^3 RGB histogram (`probes/col_auc.py`)
+  tells reals from draws at AUC: zero-shot 0.911, 4 h 0.885, 5 h 0.913, 8 h 0.974, Iris h18 0.734. The tell was there
+  and no critic was reading it.
+  - **Colour critic** (`W_COL`, an MLP on the same histogram, soft-binned so it is differentiable), 4 -> 5 h: pixel
+    0.879, siglip 0.886, KID 0.034, AUC 0.887, against the control's 0.891 / 0.894 / 0.037 / 0.913. Stopped at 5 h
+    (`scratchpad/pixeldit_duo_col`, resumable) for Iris parity, below.
+  - **Iris parity (owner, 2026-11-02)**: do what h18 did except where the model forces a difference.
+    - Projection: Iris projects every solver x0 onto the grid, and from T_FIT 0.2 onto a palette fitted to that x0
+      (Lloyd refits until 0.1), straight-through in the rollout. PixelDiT drew free and was snapped once at the end.
+      `PD_PROJ=1` ports it as DPM-Solver's `correcting_x0_fn` (`pixeldit_draw.Project`) for both the draw and the
+      rollout. Kill-gate: s4h drawn with it, paired against its snap-after draw.
+    - Whole-image critic (`W_FULL`): a ResNet18 on the full native at 2x NEAREST, beside the 64 px crop critic. Iris's
+      4 crops covered a 64-192 px native; on a 512 px scene they cover 2%, and nothing judged composition.
+    - Projection kill-gate, zero adaptation (s4h, `pdproj_4h_fin` vs `pdduo2_4hc_fin`): pixel +0.021 [+0.001, +0.042],
+      siglip +0.031 [+0.013, +0.051], R@1 -0.002, 5.76 s/image. A third of the 3 -> 4 h gain, the same untrained
+      cost as 15 steps showed, so not a kill: it is trained through (`scratchpad/pd_iris.sh`, from 4 h).
+  - **Tell census (`probes/tell_census.py`, scene128, 5-fold linear / MLP AUC)**. At 4 h: colour 0.870, Oklab L
+    histogram plus L steps 0.846, reject.STATS 0.822, SigLIP pooled 0.920, SigLIP+stats 0.928. Iris h18: 0.734 / 0.634
+    / 0.660 / 0.780 / 0.806. Together: colour+L 0.901, and adding STATS gives 0.903 (Iris 0.778 -> 0.785).
+    - So L goes into the colour critic (`lum_hist`, 560-d). A stats critic would be redundant, and so would SigLIP+stats:
+      +0.008 over SigLIP, which the token critic already reads.
+    - The MLP never beats the linear probe at n=128, so this sample cannot ask for bigger heads. In training every critic
+      sits well above chance (acc 0.75-0.87), so the critics already detect the tells, and the open question is whether
+      the generator closes them.
+  - Scale fixes found by the same review:
+    - Reals are snapped at 128 colours, not 64: 48 of 128 prompts are "rich palette", with reals' median 213 colours
+      and fakes drawn at 128.
+    - The generator's crop pull reads 4-16 crops, covering a quarter of the image, instead of 4.
+    - `Up4` never froze BatchNorm: its `train()` override only runs when something calls `.train()`, and nothing did.
+      So Iris h18's crop critic trained on batch statistics. The one-image whole-scene critic sat at acc exactly 0.5
+      (each image normalised by itself) and then died on a 1x1 layer4 map. It is now frozen at construction, which is
+      a deliberate difference from h18.
+  - **Taste readout** (`bench.taste`: pad.pref's weighted ridge, fitted once on 8,595 cards and frozen in the bench
+    dir). It is a monitor, not a loss: it watches for draws scoring above their reals. Mean pref, with draw-minus-real
+    against the reals' 3.85:
+    - zero-shot 3.83 [-0.14, +0.09], Iris h18 3.80 [-0.15, +0.05].
+    - DUO 1 h 3.38, 2 h 3.36, 3 h 3.32, 4 h 3.42, 5 h 3.26 [-0.69, -0.48], col 5 h 3.32, 8 h 2.66 [-1.29, -1.08].
+    - DUO lost 0.45 of taste in its first hour and never recovered it, while pixel and siglip improved from 1 h to 4 h.
+      That is a parity gap the critics are not closing, below the dataset and not above it.
+    - The readout is right. On the 8 prompts that lost the most from zero-shot to 1 h (score -1.4 to -2.2), the 1 h
+      draws flatten landscapes into horizontal colour bands, drop detail and empty the composition. The zero-shot draws
+      are often richer than their reals. So DUO's first hour traded detail for pixel-art-ness, and the critics never
+      bought the detail back.
+    - **Taste hinge (`W_PREF` 0.3, owner 2026-11-02)**. The ridge is linear, so it folds into one direction on the
+      unit SigLIP vector (`bench.taste_dir`). The training SigLIP's score tracks the stored one at r 0.90, MAE 0.11,
+      and the offset cancels in a draw-vs-real hinge. It pushes up to the paired real's score and never past it, at
+      0.3 of the MSE gradient (the title hinge's size). It is on from the pd-iris run's 5 h checkpoint, so its 5 -> 8 h
+      step carries both the Iris-parity critics and this term.
+  - **PixelDiT DUO collapsed again between 5 h and 8 h** (pdiris_8h: pixel 0.988, siglip 1.000, KID 0.301, R@1 0.578,
+    pref -1.44; every draw is a flat light blue field). That is two runs out of two lost in the same window, so PixelDiT
+    is closed for now and Iris resumes DUO from h18, which was stopped while still improving (owner, 2026-11-02).
+    - pd-iris's EMA eval MSE at sigma 0.3 rose 0.0061 -> 0.0084 -> 0.019 from the step the taste hinge came on. The
+      hinge reads frozen SigLIP, which an adversarial gradient can satisfy without real detail.
+    - pdduo2 had no taste term and flat eval MSE, and collapsed anyway. So some drift goes unseen by the eval, and
+      only a draw shows it.
+    - On a quarter of the G steps the adaptive weights went uncapped to ~1e9 (lam_near: the term's last-layer
+      gradient is ~0). Under the global clip, that term then was the whole update. It is now capped at 1e4, like
+      Iris's.
+    - Cost does not rescue it: PixelDiT is 11.2 s/step against Iris's 8.8, and 5.70 s per 1 MP draw.
 * **Code ready** - partial: `START`/`DUMP_ROWS`/`LAYOUT_PROMPTS` give the synthetic draws; the judge and the
   synthetic-data loader are not written.
 * **Time** - ~1.5 h of card for both gates; the winner is hours (RL, synthetic) or days (conversion).

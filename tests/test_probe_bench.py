@@ -23,3 +23,18 @@ def test_fake_vecs_reembeds_when_the_pixels_change(tmp_path, monkeypatch):
     assert fake_vecs(tmp_path, "x", a)[0, 0] == 1
     assert fake_vecs(tmp_path, "x", a)[0, 0] == 1 and len(calls) == 1  # same pixels: cached
     assert fake_vecs(tmp_path, "x", [a[0] + 1])[0, 0] == 2  # same name, new pixels: not the old vectors
+
+
+def test_taste_dir_is_the_pipeline_as_one_direction():
+    import numpy as np
+    from sklearn.linear_model import RidgeCV
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    from probes import bench
+    rng = np.random.default_rng(0)
+    T, V = rng.normal(size=(5, 12)).astype(np.float32), rng.normal(size=(40, 12)).astype(np.float32)
+    X = np.hstack([V @ T.T, V])
+    t = {"text": T, "mdl": make_pipeline(StandardScaler(), RidgeCV()).fit(X, rng.normal(size=40))}
+    w, b = bench.taste_dir(t)
+    assert np.allclose(V @ w + b, t["mdl"].predict(X), atol=1e-4)

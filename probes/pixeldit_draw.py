@@ -33,6 +33,10 @@ COMPILE = os.environ.get("PD_COMPILE", "1") == "1"
 STEPS, CFG =  int(os.environ.get("PD_STEPS", "25")), float(os.environ.get("PD_CFG", "4.5"))  # the paper's GenEval/DPG setting
 NEG = os.environ.get("PD_NEG", "")
 SEED = int(os.environ.get("SEED", "0"))
+# Iris's in-sampler projection (iris_palsample.make_solver): every x0 onto the k-grid, and from T_FIT onto a palette
+# fitted to that x0, refitted until T_FREEZE. PixelDiT drew free and was snapped once at the end, and 8 h of DUO
+# drifted 93 of 128 draws onto one hue while Iris h18, trained through its projection, read colour AUC 0.73 (TODO 184)
+PROJ = os.environ.get("PD_PROJ", "0") == "1"
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")
 ROOT = "scratchpad/student_bench"
 
@@ -49,6 +53,38 @@ def size(h, w, area=AREA, grid=16):
     while k > 1 and (k * k * h * w > 1.1 * area or k * max(h, w) > 1.5 * math.sqrt(area)):
         k -= 1
     return k, -(-h * k // grid) * grid, -(-w * k // grid) * grid
+
+
+class Project:
+    """iris_palsample's Projected.project as DPM_Solver's correcting_x0_fn, on the image's region of the canvas (the
+    padding is left as drawn). Straight-through: the value is the projected x0, the gradient the block mean's, as
+    Projected.rollout's, so DUO's rollout trains through what the deploy draw does."""
+
+    def __init__(self, k, top, left, h, w, n):
+        self.k, self.box, self.n, self.pal = k, (top, top + h * k, left, left + w * k), n, None
+
+    def __call__(self, x0, t):
+        import torch
+        import torch.nn.functional as F
+        os.environ.setdefault("PRESET", "deploy")  # T_FIT and PALFIT are read on import
+        from probes import iris_palsample as ps
+        from probes.pixcolor import from_oklab, lloyd, nearest, oklab
+        a, b, c, d = self.box
+        soft = F.avg_pool2d(x0[:, :, a:b, c:d].float(), self.k)
+        hard = soft.detach()
+        t = float(t.flatten()[0]) - 1e-6  # solver times are float32: 0.2 reads 0.2000000003 and missed T_FIT 0.2
+        if t <= ps.T_FIT:
+            with torch.no_grad():
+                _, _, h, w = hard.shape
+                lab = oklab(hard.permute(0, 2, 3, 1))
+                if self.pal is None:
+                    self.pal = ps.fit(lab, self.n)
+                elif t > ps.T_FREEZE:
+                    self.pal = lloyd(lab.reshape(1, -1, 3) if ps.PALFIT == "all" else ps.interior(lab), self.pal)
+                hard = from_oklab(nearest(lab.reshape(1, -1, 3), self.pal)).reshape(1, h, w, 3).permute(0, 3, 1, 2)
+        out = x0.clone()
+        out[:, :, a:b, c:d] = F.interpolate(soft + (hard - soft).detach(), scale_factor=self.k, mode="nearest").to(x0.dtype)
+        return out
 
 
 def load(dev, text=True):
@@ -143,14 +179,18 @@ def main(name):
         g = torch.Generator(dev).manual_seed(SEED * 10 ** 4 + j)
         z = torch.randn(1, 3, H, W, device=dev, generator=g)
         hw = torch.tensor([[float(H), float(W)]], device=dev)
-        with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-            x = DPMS(model.forward_with_dpmsolver, condition=e, uncondition=null, guidance_type="classifier-free",
-                     cfg_scale=CFG, model_type="flow", schedule="FLOW", interval_guidance=[0, 1],
-                     model_kwargs=dict(data_info={"img_hw": hw, "aspect_ratio": hw[:, :1] / hw[:, 1:]}, mask=m)
-                     ).sample(z, steps=STEPS, order=2, skip_type="time_uniform_flow", method="multistep",
-                              flow_shift=config.scheduler.flow_shift)
-        a = ((x[0].float().clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
         t, l = (H - h * k) // 2, (W - w * k) // 2
+        with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+            sol = DPMS(model.forward_with_dpmsolver, condition=e, uncondition=null, guidance_type="classifier-free",
+                       cfg_scale=CFG, model_type="flow", schedule="FLOW", interval_guidance=[0, 1],
+                       model_kwargs=dict(data_info={"img_hw": hw, "aspect_ratio": hw[:, :1] / hw[:, 1:]}, mask=m))
+            if PROJ:
+                os.environ.setdefault("PRESET", "deploy")  # T_FIT and PALFIT are read on import
+                from probes import iris_palsample as ps
+                sol.correcting_x0_fn = Project(k, t, l, h, w, ps.budget(cap))
+            x = sol.sample(z, steps=STEPS, order=2, skip_type="time_uniform_flow", method="multistep",
+                           flow_shift=config.scheduler.flow_shift)
+        a = ((x[0].float().clamp(-1, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()
         ims.append(np.asarray(Image.fromarray(a[t:t + h * k, l:l + w * k]).resize((w, h), Image.BOX)))
         if j % 16 == 15:
             print(f"draw {j + 1}/{len(prompts)} {(time.time() - t0) / (j + 1):.2f} s each", flush=True)
@@ -161,7 +201,7 @@ def main(name):
     fin = [ps.finish(((s.snap(torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1, ps.budget(p[0])) + 1) * 127.5)
                      .round().byte().permute(1, 2, 0).cpu().numpy(), ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in p[0].lower())
            for a, p in zip(ims, prompts)]
-    cfg = {"model": "PixelDiT-1300M-1024px", "ft": FT, "area": AREA, "steps": STEPS, "cfg": CFG, "neg": NEG, "seed": SEED, "s_per_image": s_per, "compile": COMPILE}
+    cfg = {"model": "PixelDiT-1300M-1024px", "ft": FT, "area": AREA, "steps": STEPS, "cfg": CFG, "neg": NEG, "seed": SEED, "s_per_image": s_per, "compile": COMPILE, "proj": PROJ}
     for n, arr in ((name, ims), (f"{name}_fin", fin)):
         os.makedirs(f"{ROOT}/{n}", exist_ok=True)
         np.savez(f"{ROOT}/{n}/samples.npz", student=np.array(arr + [None], dtype=object)[:-1], cfg=json.dumps(cfg),
