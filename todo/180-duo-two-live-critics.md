@@ -50,3 +50,26 @@ little (p50 0.0008/0.0011, 5% tagged) but put it where asked (dithered prompts 0
 (0.0067 vs 0.0054 at h20, 1.2x). The critics found "too flat" and the cheapest answer was dither
 on every draw, which the unconditional crop critic cannot object to. Fix if it persists: give a
 critic the prompt's dither tag (projection term), so dither in the wrong place is a tell.
+
+**Hour 21 (first with the critic review), paired on h20:** pixel +0.005 [-0.037, +0.050], siglip -0.020
+[-0.046, +0.006], KID -0.001, named +0.019, R@1 +0.031 (0.906, the best yet), dither rho -0.030. Flat to
+slightly better; training continues.
+
+**No cycling: cross-play of frozen crop critics (`probes/iris_crossplay.py`).** AUC of bench reals vs each
+hour's draws, per-image mean logit over 4 fixed 64-px crops:
+
+| critic \ draws | 10 | 12 | 14 | 16 | 17 | 18 | 19 | 20 | 21 |
+|---|---|---|---|---|---|---|---|---|---|
+| h19 | 0.844 | 0.849 | 0.825 | 0.822 | 0.800 | 0.819 | 0.817 | 0.797 | 0.801 |
+| h20 | 0.829 | 0.820 | 0.819 | 0.797 | 0.818 | 0.807 | 0.826 | 0.809 | 0.831 |
+| h21 | 0.892 | 0.904 | 0.888 | 0.886 | 0.880 | 0.865 | 0.875 | 0.866 | 0.860 |
+
+Every row falls or holds left to right; no old critic regains ground on new draws, so a frozen-critic panel
+(Chekhov GAN) would buy nothing today. Critics up to h18 read ~0.5 or below on everything: they trained on batch
+statistics (the Up4 BN bug), so they are unusable as referees. What the table does say: the live crop critic
+separates deploy draws at **0.86**, far above the bench's own pixel column (~0.6), and 11 hours of training moved
+h21's critic only 0.89 -> 0.86. Each new critic is stronger than the last faster than the generator improves. Its
+surest-fake crops (`scratchpad/h21_crit_surest.png`) are all large warm gradients - skies, fire - drawn as many
+near-identical shades in ragged, wobbling bands; the surest-real are flat-shaded hard-edged architecture and foliage.
+That is the same failure as the dither texture above: a smooth gradient quantised, where an artist uses a few
+clean bands and dithers between them.
