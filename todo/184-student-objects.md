@@ -63,6 +63,16 @@
     - cuDNN attention: ties flash.
     - Fewer solver steps, measured on the deploy: 15 steps loses pixel +0.044 [+0.013, +0.076]; 20 steps loses
       pixel +0.029 [+0.010, +0.051]. So both stay at 25 steps.
+    - That only shows the zero-adaptation cost. The model had trained through a 25-step rollout. So a fork was
+      trained from the 4.0 h state, 4 -> 5 h with a 15-step rollout (`PD_STEPS=15`, `scratchpad/pixeldit_duo_st15`),
+      and benched paired against the 25-step run's own 5 h.
+      - The fork got 1.44x the updates (6.4 vs 9.25 s/step).
+      - It still lost on siglip +0.026 [+0.001, +0.053] and prompt cos -0.006 [-0.010, -0.003].
+      - Pixel +0.014 [-0.019, +0.046] is no tie: its upper bound is 3/4 of the 3 h -> 4 h gain.
+      - Fewer steps is a quality trade-off. Train to the peak at 25; cut steps (distil) only at the end, if at all.
+* **Hour 5 (25 steps, compiled)** - pixel 0.891, siglip 0.894, KID 0.037, R@1 0.883. That gives back some of
+  4 h's pixel gain (vs zero-shot pixel +0.018 [-0.034, +0.069]) and keeps siglip -0.065 and KID -0.027. The critics
+  still update. If 8 h does not beat 4 h, look at it then.
 * **Code ready** - partial: `START`/`DUMP_ROWS`/`LAYOUT_PROMPTS` give the synthetic draws; the judge and the
   synthetic-data loader are not written.
 * **Time** - ~1.5 h of card for both gates; the winner is hours (RL, synthetic) or days (conversion).
