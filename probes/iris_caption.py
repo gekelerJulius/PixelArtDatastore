@@ -193,7 +193,15 @@ DUO_ACC = tuple(float(v) for v in os.environ.get("DUO_ACC", "0.6,0.8").split(","
 # colours and 38% more than 64 (p90 560), so against unsnapped reals a critic wins on colour count, a thing the
 # generator can answer through the straight-through snap only with per-pixel variation - speckle. 64 is deploy's
 # RICH budget (iris_palsample), so the rollout's fakes carry no fewer colours than the bench's.
-NCOL_CAP = 64
+NCOL_CAP = int(os.environ.get("NCOL_CAP", "64"))
+# PixelDiT's critic review (TODO 184), off by default so hours 1-20 read as they ran. NCOL_CAP 128 is deploy's RICH
+# since hour 13, so a 64 cap on the reals made "more colours" a fake tell on rich-palette rows (38% of scene rows use
+# over 64). W_COL: an MLP on a soft colour histogram plus Oklab L structure; colour usage is h19's largest tell left
+# (census 0.69 linear / 0.77 MLP, TODO 180) and no critic read it. W_FULL: a ResNet on the whole native at 2x, since
+# the crop critic's 64 px never judges composition. PULL_CROPS: the pull reads crops covering a quarter of the image
+# (4-16) instead of 4, on the larger natives the 4 left most of the drawing unjudged that step.
+W_COL, W_FULL = float(os.environ.get("W_COL", "0")), float(os.environ.get("W_FULL", "0"))
+PULL_CROPS = os.environ.get("PULL_CROPS") == "1"
 # W_PAL (owner, 2026-10-30): the snap above is straight-through, so nothing asks the model itself for few colours -
 # only the post-hoc k-means makes them, and Potts then draws 1 px contours where the raw drawing had near-duplicate
 # shades. VQ-VAE's commitment term on the rollout: each native pixel's squared distance to its own k-means colour,
@@ -603,10 +611,16 @@ def train():
         disc = torch.nn.ModuleDict({"sig": torch.nn.ModuleList(torch.nn.Sequential(
             sn(torch.nn.Conv1d(1152, 128, 1)), torch.nn.LeakyReLU(0.2),
             sn(torch.nn.Conv1d(128, 128, 9, padding=4)), torch.nn.LeakyReLU(0.2),
-            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep() if PIX_NET == "deep" else Up4(PIX_NET)}).cuda()
+            sn(torch.nn.Conv1d(128, 1, 1))) for _ in SIG_LAYERS), "pix": deep() if PIX_NET == "deep" else Up4(PIX_NET),
+            **({"full": Up4(PIX_NET, 2)} if W_FULL else {}),
+            **({"col": torch.nn.Sequential(sn(torch.nn.Linear(512 + 48, 256)), torch.nn.LeakyReLU(0.2),
+                                           sn(torch.nn.Linear(256, 1)))} if W_COL else {})}).cuda()
         # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
         replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
         replay_t, mat, m_opt = [], None, None
+        for k, w in (("col", W_COL), ("full", W_FULL)):
+            if w:
+                duo_acc.setdefault(k, 0.5)
         if W_MAT:
             duo_acc.setdefault("mat", 0.5)
             mat = torch.nn.ModuleDict({k: torch.nn.Sequential(
@@ -665,8 +679,8 @@ def train():
         disc = torch.nn.ModuleList(torch.nn.Sequential(torch.nn.RMSNorm(hid), sn(torch.nn.Linear(hid, 1)))
                                    for _ in BBC_TAPS).cuda()
     d_opt = (torch.optim.Adam(list(disc.parameters()) + dlora, lr=BBC_DLR, betas=(0, 0.95)) if BBC
-             else torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith("pix.m.")]},
-                                    {"params": [p for k, p in disc.named_parameters() if k.startswith("pix.m.")],
+             else torch.optim.Adam([{"params": [p for k, p in disc.named_parameters() if not k.startswith(("pix.m.", "full.m."))]},
+                                    {"params": [p for k, p in disc.named_parameters() if k.startswith(("pix.m.", "full.m."))],
                                      "lr": PIX_LR}], lr=D_LR, betas=(0.5, 0.999)))
 
     def use(g, d):
@@ -728,6 +742,16 @@ def train():
         with torch.autocast("cuda", torch.bfloat16):
             return torch.cat([disc["pix"](q[None]) for q in crops]).float()[:, 0] if len({q.shape for q in crops}) > 1 \
                 else disc["pix"](torch.stack(crops)).float()[:, 0]
+
+    def full_logit(nats, rng):
+        """One forward per image (the shapes differ), each flipped at random; no rot90: a scene on its side is not one
+        the reals have."""
+        with torch.autocast("cuda", torch.bfloat16):
+            return torch.cat([disc["full"]((n.flip(2) if rng.random() < 0.5 else n)[None]) for n in nats]).float()[:, 0]
+
+    def col_logit(nats):
+        from probes.pixeldit_duo import col_hist, lum_hist
+        return disc["col"](torch.stack([torch.cat([col_hist(n), lum_hist(n)]) for n in nats]))[:, 0]
 
     def orphans(nat):
         """Share of pixels unlike all four neighbours on exact colours (vlm_draw.stats' orphan): speckle, measured."""
@@ -793,6 +817,25 @@ def train():
                     lp_f, lp_r = torch.cat(lf), torch.cat(lr_)
                     a = float(((lp_r > 0).float().mean() + (lp_f[:4] < 0).float().mean()) / 2)
                     duo_acc["pix"] = 0.95 * duo_acc["pix"] + 0.05 * a
+            if W_FULL and (j < n["full"] or j == 0):
+                lf, lr_ = [], []
+                for f_, r_ in zip(fs, rs):  # a pair at a time, its graph freed before the next
+                    qr = r_.detach().requires_grad_(j < n["full"])
+                    a_f, a_r = full_logit([f_], rng), full_logit([qr], rng)
+                    lf.append(a_f.detach())
+                    lr_.append(a_r.detach())
+                    if j < n["full"]:
+                        r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)[0]
+                        ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + R1_PIX / 2 * r1.pow(2).sum()) / len(fs)).backward()
+                if j == 0:
+                    lq_f, lq_r = torch.cat(lf), torch.cat(lr_)
+                    duo_acc["full"] = 0.95 * duo_acc["full"] + 0.05 * float(((lq_r > 0).float().mean() + (lq_f[:1] < 0).float().mean()) / 2)
+            if W_COL and (j < n["col"] or j == 0):
+                lc_f, lc_r = col_logit(fs), col_logit(rs)
+                if j == 0:
+                    duo_acc["col"] = 0.95 * duo_acc["col"] + 0.05 * float(((lc_r > 0).float().mean() + (lc_f[:1] < 0).float().mean()) / 2)
+                if j < n["col"]:
+                    terms.append(F.softplus(-lc_r).mean() + F.softplus(lc_f).mean())
             if j < n["sig"] or j == 0 or (W_MAT and j < n["mat"]):
                 (ls_f, p_f), (ls_r, p_r) = sig_logit(fs, False, True), sig_logit(rs, False, True)
                 if j == 0:  # 1 fresh fake a step, so a slower EMA than a batch reading would need
@@ -814,7 +857,7 @@ def train():
                         m_opt.step()
             if terms:
                 sum(terms).backward()
-            if terms or j < n["pix"]:
+            if terms or j < n["pix"] or (W_FULL and j < n["full"]):
                 d_opt.step()
         torch.cuda.empty_cache()  # the critic step's cached blocks go back before the next rollout needs them
         out.update({f"acc_{k}": v for k, v in duo_acc.items()})
@@ -1009,6 +1052,9 @@ def train():
         if "disc" in ck and disc.state_dict().keys() == ck["disc"].keys():
             disc.load_state_dict(ck["disc"])
             d_opt.load_state_dict(ck["d_opt"])
+        elif "disc" in ck and set(ck["disc"]) < set(disc.state_dict()):  # new critics beside the old: fresh moments
+            disc.load_state_dict(ck["disc"], strict=False)
+            print("new critics:", sorted({k.split(".")[0] for k in disc.state_dict() if k not in ck["disc"]}), flush=True)
         elif "disc" in ck:  # PIX_NET changed under a resume: keep the SigLIP heads, the new pixel critic starts fresh
             disc.load_state_dict({k: v for k, v in ck["disc"].items() if not k.startswith("pix.")}, strict=False)
             if DUO:
@@ -1128,8 +1174,13 @@ def train():
                         # peaked at 11.71 GB and every one after it OOMed. (fake * gx).sum() has the term's gradient
                         leaf = fake[0].detach().requires_grad_(True)
                         mat_on = W_MAT and duo_gate("mat") > 0
+                        nq = min(16, max(4, round(leaf.shape[1] * leaf.shape[2] / (4 * DUO_CROP ** 2)))) if PULL_CROPS else 4
                         for k, w, f in (("sig", W_SIG, lambda q: sig_logit([q], True, True)),
-                                        ("pix", W_PIX, lambda q: (pix_logit(pix_crops([q], rng, 4)), None))):
+                                        ("pix", W_PIX, lambda q: (pix_logit(pix_crops([q], rng, nq)), None)),
+                                        ("col", W_COL, lambda q: (col_logit([q]), None)),
+                                        ("full", W_FULL, lambda q: (full_logit([q], rng), None))):
+                            if k in ("col", "full") and not w:
+                                continue
                             if duo_gate(k) > 0 or (k == "sig" and mat_on):
                                 lg, pooled = f(leaf)
                                 ks = [(k, w, lg)] if duo_gate(k) > 0 else []

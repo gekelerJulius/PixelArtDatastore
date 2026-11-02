@@ -17,6 +17,20 @@
   training's PLAN has dropped those since hour 5; hour 12 on `scene128_retr_agree` measures how much of failure 3
   is the bench's prompts. The fresh qwen3-vl long descriptions (~4 h of card) remain the lever for what is left.
   Details are in past-ddo.md, hours 9-11.
+  Hours 17/18/19 (resumed from h18, 2026-11-02): pixel 0.628/0.636/0.647, SigLIP 0.616/0.617/0.614, KID 0.009
+  flat, named 0.801/0.782/0.733 (h19 vs DDO -0.127 [-0.176, -0.081]): realism flat since ~h15, prompt naming
+  slipping. Tell census on h19 (`probes/tell_census.py`, linear/MLP AUC vs DDO's): colour 0.69/0.77 (0.83), lum
+  0.65 (0.77), stats 0.66 (0.76), SigLIP 0.77 (0.91); unscored DINO 0.934. The colour tell is usage, not hue:
+  reals give their top colour 0.295 of pixels (median) against h19's 0.202 and DDO's 0.144, and top-k shares plus
+  entropy alone are 0.71 where the count alone is 0.59; saturation, luminance and contrast tie. Merging harder
+  after the draw (TWIN 5 / 8 on h19's finished draws) ties both critics paired (pixel +0.007 [-0.029, +0.044] /
+  -0.007 [-0.051, +0.036], SigLIP -0.006 [-0.013, +0.001]) and TWIN 8 halves dither prompt-following (rho 0.111 ->
+  0.068), so the finish is not the lever; deploy keeps TWIN 3.
+  Hour 20 paired against 19: pixel -0.008 [-0.049, +0.033], SigLIP +0.009 [-0.013, +0.031], named +0.002, R@1
+  -0.008: flat within +-0.04 for a second hour (its absolute pixel 0.560 is the bench's resampling, not a gain).
+  Dither prompt-following falls hour on hour, rho 0.247/0.222/0.111/0.011 over 17-20. So from hour 21 the run carries
+  PixelDiT's critic review (`W_COL`, `W_FULL`, `PULL_CROPS`, `NCOL_CAP` 128; `scratchpad/iris_crit.sh`), read
+  against hour 20.
 * **Improvement** - SigLIP and pixel C2ST both inside the floor (bench256: pixel 0.430, SigLIP 0.475, +-0.05), DINO
   and orphan share held out as the gaming check, prompt cos not below deploy. Yardstick per hour: the bench row
   against deploy and against the previous hour. Keep training while it improves; if pixel holds flat through
@@ -28,3 +42,11 @@
 * **Time** - card: an hour per step plus a 38 min bf16 draw; running since 2026-10-30.
 
 Write-up: docs/generation/past-ddo.md, "DUO's first two hours, and Iris's base in int8".
+
+**Why dither-on-request faded (h17 -> h20, `probes/iris_dither_by_hour.py`).** Not lost dither -
+uniform dither. Reals' dither share p50 0.0039 (16% over the 0.02 tag cut). h17/h18 drew too
+little (p50 0.0008/0.0011, 5% tagged) but put it where asked (dithered prompts 0.0036 vs 0.0007,
+5x). h19/h20 drew *more* than reals (p50 0.0056/0.0057, 17-19% tagged) and nearly everywhere
+(0.0067 vs 0.0054 at h20, 1.2x). The critics found "too flat" and the cheapest answer was dither
+on every draw, which the unconditional crop critic cannot object to. Fix if it persists: give a
+critic the prompt's dither tag (projection term), so dither in the wrong place is a tell.
