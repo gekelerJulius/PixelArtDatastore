@@ -103,3 +103,14 @@ palettes of 32 chunk captions anchors it. Each hour is drawn twice on the same p
 palette (`s128_pal_<h>h`) and with the head's (`_head`), so `--diff` between them is the head's paired effect.
 `probes/palette_predict.py` asks the same question offline from the stored caption vectors: how much of
 global palette -> own k-means a caption closes.
+
+**A caption predicts little of its image's palette** (`probes/palette_predict.py`, 59,998 gated images (57,998 train) from
+`emb_text`, 2,000 held out, K = 16, Oklab x100 so ~dE). Cover, the pixel-weighted error of repainting the real image
+in the predicted palette: own k-means 0.46, one global palette 5.73, a set head on the caption 4.94, the nearest
+caption's palette 8.83, and a random image's 10.81. So the head closes **0.150 [0.128, 0.172]** of
+global -> own, and the gain is mostly in foreign colours (6.37 against the global palette's 9.13). Any one real
+artist's palette, the nearest caption's included, is worse than a generic spread. The oracle's 0.866 -> 0.696 used
+the matched real's *exact* palette, which no prompt can supply. What PAL_HEAD can still win is a palette the
+critics accept rather than the real's: a few clean ramps the drawing then adapts to, where k-means fits ragged
+in-between shades to a soft x0. If the `_head` draws lose to the fitted ones, the next design reads the image as
+well: the head proposes, and the projection refits to x0 at T_FIT from that start.
