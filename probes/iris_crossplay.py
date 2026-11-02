@@ -34,7 +34,8 @@ def sets(hours):
     rng = np.random.default_rng(0)  # the same crops for every critic
     out = {"real": [crops(Image.open(paths[i]), rng) for i in want]}
     for h in hours:
-        out[h] = [crops(Image.open(Path(DRAWS.format(h)) / f"pal_{k:03d}.png"), rng) for k in range(len(want))]
+        d = Path(DRAWS.format(h)) if str(h).isdigit() else Path(DRAWS).parent / h  # an hour, or an arm's own name
+        out[h] = [crops(Image.open(d / f"pal_{k:03d}.png"), rng) for k in range(len(want))]
     return out
 
 
@@ -59,5 +60,5 @@ def main(crit_hours, draw_hours):
 
 if __name__ == "__main__":
     ch = sys.argv[1].split(",") if len(sys.argv) > 1 else [f"{h}.0" for h in range(6, 22)]
-    dh = [int(h) for h in sys.argv[2].split(",")] if len(sys.argv) > 2 else list(range(4, 22))
+    dh = sys.argv[2].split(",") if len(sys.argv) > 2 else list(map(str, range(4, 22)))
     main(ch, dh)

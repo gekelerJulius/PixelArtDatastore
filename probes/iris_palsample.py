@@ -225,7 +225,19 @@ ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
 # a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
 BASE = "scratchpad/iris_palsample"
 LAB = os.environ.get("LAB", "1") == "1"  # cluster and assign in Oklab, where a distance is a seen difference
-GIVEN = os.environ.get("GIVEN", "donor")  # "real": the given arm takes the SDEDIT real's palette
+GIVEN = os.environ.get("GIVEN", "donor")  # "real": the given arm takes the SDEDIT real's palette; "head": the LoRA's own
+# PAL_SLOTS = RICH: the largest budget a style line asks for. The head orders its slots, so a k-colour prompt takes the
+# first k; trained on every budget at once (iris_caption PAL_HEAD), the order is the one that serves all of them.
+PAL_SLOTS = 128
+
+
+def pal_head():
+    """(b, 2560) caption vector (token- and layer-mean of Iris's text states) -> (b, PAL_SLOTS, 3) raw; tanh is [-1, 1]
+    sRGB. The palette chosen with the drawing (TODO 180): k-means on a smooth draft cut ragged near-identical bands,
+    the crop critic's surest tell, and nothing upstream of the snap could learn to avoid it."""
+    import torch
+    return torch.nn.Sequential(torch.nn.LayerNorm(2560), torch.nn.Linear(2560, 1024), torch.nn.GELU(),
+                               torch.nn.Linear(1024, PAL_SLOTS * 3), torch.nn.Unflatten(-1, (PAL_SLOTS, 3)))
 
 
 # a soft drawing's edges are mixtures of the colours either side; k-means over them
@@ -472,7 +484,7 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                         self.pal = fit_tol(flat.reshape(b, nh, nw, 3), float(NCOL[4:]))
                     else:
                         self.pal = fit(flat.reshape(b, nh, nw, 3), n) if arm != "given" else \
-                            oklab(given) if LAB else given
+                            oklab(given, 1e-6) if LAB else given
                     if NCOL == "real":  # the oracle run calibrates tol's eps: each k's residual beside the real's k
                         RESID.append([n] + [float(torch.cdist(flat, fit(flat.reshape(b, nh, nw, 3), k)).min(-1).values.mean())
                                             for k in TOL_KS])
@@ -502,9 +514,11 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                 s, t = grid[i - 1], grid[i]
                 x0 = FlowDPMSolver._pred_x0(self, x, s, cond, uncond).float()
                 self.soft = F.avg_pool2d(x0, K)
-                with torch.no_grad():
+                # a given palette that carries a gradient (PAL_HEAD) keeps hard's graph: the value is still the
+                # projection, and each palette colour collects the pull on every pixel painted in it
+                with torch.set_grad_enabled(given is not None and given.requires_grad):
                     hard = F.avg_pool2d(self.project(x0.detach(), s), K)
-                x0 = F.interpolate(self.soft + (hard - self.soft).detach(), scale_factor=K, mode="nearest").to(x.dtype)
+                x0 = F.interpolate(self.soft - self.soft.detach() + hard, scale_factor=K, mode="nearest").to(x.dtype)
                 hist.append((s, x0))
                 if min(i, 2, steps + 1 - i) == 1:
                     x = self._first_order(x, s, t, x0)
@@ -630,6 +644,12 @@ def generate():
     model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model)
     model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
     model = model.to(torch.bfloat16).eval()
+    heads = None
+    if GIVEN == "head":  # each prompt's palette, read off the same pooled text states the trainer gave the head
+        hd = pal_head().cuda()
+        hd.load_state_dict(ck["palhead"])  # raw: under EMA 0.99 the LoRA's average lags it ~100 steps
+        with torch.no_grad():
+            heads = torch.tanh(hd(torch.stack([y[p][ym[p].bool()].float().mean((0, 1)) for p in range(len(PROMPTS))]).cuda()))
     if AG:  # both adapters on the card, swapped per half-batch: a copy of the LoRA weights is noise next to a 3B forward
         main = {k: v.to("cuda", torch.bfloat16) for k, v in ck["lora"].items()}
         weak = {k: v.to("cuda", torch.bfloat16) for k, v in torch.load(AG)["lora"].items()}
@@ -788,7 +808,10 @@ def generate():
         done = {}  # arm -> (solver, x): render and rgrid decode a trajectory pal or grid already drew
         for arm in ARMS:
             given = None
-            if arm in ("given", "match"):
+            if arm == "given" and heads is not None:
+                n = budget(PROMPTS[js[0][0]]) if NCOL == "prompt" else N_COLORS
+                given = heads[[p for p, _ in js], :n]
+            elif arm in ("given", "match"):
                 # GIVEN=real (SDEDIT only): the paired real's whole palette, so a draft is drawn in its target's
                 # colours (T8's training pairs); a batch is one prompt, so every row shares its size
                 own = GIVEN == "real" and SDEDIT is not None

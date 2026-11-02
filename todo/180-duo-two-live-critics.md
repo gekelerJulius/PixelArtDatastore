@@ -73,3 +73,33 @@ surest-fake crops (`scratchpad/h21_crit_surest.png`) are all large warm gradient
 near-identical shades in ragged, wobbling bands; the surest-real are flat-shaded hard-edged architecture and foliage.
 That is the same failure as the dither texture above: a smooth gradient quantised, where an artist uses a few
 clean bands and dithers between them.
+
+**Hour 22, paired on h21:** pixel -0.007 [-0.047, +0.034], siglip +0.009 [-0.012, +0.031], KID -0.000, named
++0.018, R@1 +0.000, cos +0.001 [+0.000, +0.003]; DINO 0.929. Flat: the plateau runs h17 -> h22. Hour 23 on
+(`scratchpad/iris_pix2.sh`) doubles W_PIX, the crop critic that still reads deploy draws at 0.86; lam_pix went
+0.06-0.16 -> 0.44 on its first step.
+
+**W_PIX 2 and TWIN do not move the crop critics.** Cross-play of frozen critics h20-h23 against draws h19-h23
+(`scratchpad/iris_crossplay3.txt`): every row holds within ~0.02 across draws (h21: 0.867 / 0.871 / 0.867 / 0.872 /
+0.872), so hour 23's doubled crop pull did not close the crop tell. Merging near-twin colours at deploy (TWIN 5, 8
+on h19's draws) reads 0.867 / 0.866 / 0.865 to h21's critic: the tell is not near-duplicate shades as such.
+
+**The live critics barely train, and the EMA hides the generator.** DUO_ACC skips a critic's steps above 0.8, and
+the critics sit there most of the time, so the live critics are nearly frozen while their accuracy on fresh draws
+rises: the generator is not out-running a fixed opponent. Separately, EMA 0.999 updated every 4th step is a
+~1,000-step window, ~7 h at DUO's ~151 steps/h, so each hourly draw is mostly the weights of a working day ago
+and a flat bench cannot tell "not learning" from "lagging". Hour 24's raw weights are drawn against its EMA
+readout, and from hour 25 the run uses EMA 0.99 (~100 steps).
+
+**The palette is most of the crop tell.** Re-snapping hour 23's draws onto the matched real's exact palette
+(nearest Oklab colour, `probes/iris_palette_oracle.py`) drops h21's frozen crop critic from **0.866 to 0.696** on
+the same images, even though the real's hues often differ from the draw's (a pink mushroom, a grey whale). So
+from hour 25 (`scratchpad/iris_palhead.sh`, branch dir `iris_scene_k2_duo_pal`) the palette is predicted end to
+end. PAL_HEAD (owner, 2026-11-02) puts a head on the generator's own caption states (token- and layer-mean, the
+vector W_MAT already uses). The head maps it to 128 colours, takes the prompt's colour budget from the front, and
+projects the rollout onto them from T_FIT on, in place of the k-means fit. The critics' gradients reach the head
+through that projection, weighted by the same adaptive lam as the LoRA's. A cover + foreign loss to the real
+palettes of 32 chunk captions anchors it. Each hour is drawn twice on the same prompts and noise, with the fitted
+palette (`s128_pal_<h>h`) and with the head's (`_head`), so `--diff` between them is the head's paired effect.
+`probes/palette_predict.py` asks the same question offline from the stored caption vectors: how much of
+global palette -> own k-means a caption closes.

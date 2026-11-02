@@ -169,6 +169,19 @@ def test_rollout_is_the_deploy_draw_and_carries_gradient():
     assert w.grad.abs().sum() > 0
 
 
+def test_given_palette_takes_the_rollouts_gradient():
+    # PAL_HEAD: the critics reach the palette head only through the given palette the rollout projects onto
+    from probes.iris_palsample import K, make_solver
+    pal = (torch.rand(1, 6, 3, generator=torch.Generator().manual_seed(2)) * 1.6 - 0.8).requires_grad_(True)
+
+    def fn(x, tm, c):
+        return x * (tm.view(-1, 1, 1, 1) / 1000)
+    z = torch.randn(1, 3, 4 * K, 4 * K, generator=torch.Generator().manual_seed(1))
+    out = make_solver(fn, "given", pal, n=6).rollout(z, torch.ones(1), torch.zeros(1), 25, 4.0)
+    out.sum().backward()
+    assert pal.grad is not None and pal.grad.abs().sum() > 0
+
+
 def test_twins_merges_near_colours_into_commonest():
     import numpy as np
     from probes.iris_palsample import twins

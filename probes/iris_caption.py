@@ -202,6 +202,13 @@ NCOL_CAP = int(os.environ.get("NCOL_CAP", "64"))
 # (4-16) instead of 4, on the larger natives the 4 left most of the drawing unjudged that step.
 W_COL, W_FULL = float(os.environ.get("W_COL", "0")), float(os.environ.get("W_FULL", "0"))
 PULL_CROPS = os.environ.get("PULL_CROPS") == "1"
+# PAL_HEAD (owner, 2026-11-02): the deploy rollout's palette comes from a head on the caption vector instead of k-means
+# on the draft (iris_palsample.pal_head), and the projection passes the critics' pull into it, so it learns palettes
+# whose draws read real, not only the real's. PAL_AUX weighs the anchor: cover + foreign (probes/palette_predict.py)
+# against the chunk's own reals, every step on 32 of its captions, so the head sees ~150x the examples the rollout
+# gives it. Frozen crop critics put deploy draws at AUC 0.87 from hour 19 to 23, unmoved by twice W_PIX or a harder
+# TWIN merge, and its surest fakes are k-means's ragged many-shade gradients (TODO 180).
+PAL_HEAD, PAL_AUX = os.environ.get("PAL_HEAD") == "1", float(os.environ.get("PAL_AUX", "1"))
 # W_PAL (owner, 2026-10-30): the snap above is straight-through, so nothing asks the model itself for few colours -
 # only the post-hoc k-means makes them, and Potts then draws 1 px contours where the raw drawing had near-duplicate
 # shades. VQ-VAE's commitment term on the rollout: each native pixel's squared distance to its own k-means colour,
@@ -618,6 +625,11 @@ def train():
         # in state, so the hourly restarts keep the controller's reading instead of reopening at chance with no pull
         replay, duo_acc, snapped = [], state.setdefault("duo_acc", {"sig": 0.5, "pix": 0.5}), {}
         replay_t, mat, m_opt = [], None, None
+        palhead = p_opt = None
+        if PAL_HEAD:
+            from probes import iris_palsample as ps
+            palhead = ps.pal_head().cuda()
+            p_opt = torch.optim.Adam(palhead.parameters(), lr=1e-4)
         for k, w in (("col", W_COL), ("full", W_FULL)):
             if w:
                 duo_acc.setdefault(k, 0.5)
@@ -905,8 +917,9 @@ def train():
             z = z + (t - s) * v  # outside: a sum taken under no_grad cut every earlier kept step (60% of steps got 0)
         return F.avg_pool2d(z.clamp(-1, 1), K), ts
 
-    def rollout_deploy(x, y, g, grad, yn, cap):
-        """ADT_DEPLOY's fake: (finished native image, its pre-palette x0 at the last call), each (1, 3, h, w)."""
+    def rollout_deploy(x, y, g, grad, yn, cap, pal=None):
+        """ADT_DEPLOY's fake: (finished native image, its pre-palette x0 at the last call), each (1, 3, h, w).
+        pal: PAL_HEAD's (1, PAL_SLOTS, 3) palette in [-1, 1], drawn in from T_FIT in place of the fitted one."""
         from probes import iris_palsample as ps
         keep = set(torch.randperm(ps.SAMPLE_STEPS, generator=g, device="cuda")[:ADT_K].tolist()) if grad else set()
         call = [0]
@@ -922,7 +935,8 @@ def train():
             call[0] += 1
             return c if len(tm) == 1 else torch.cat([c, c])
 
-        sol = ps.make_solver(fn, "pal", n=ps.budget(cap))
+        n = ps.budget(cap)
+        sol = ps.make_solver(fn, "pal", n=n) if pal is None else ps.make_solver(fn, "given", pal[:, :n], n=n)
         dummy = torch.zeros(1, 1, device="cuda")  # fn reads its own rows; the solver only stacks these
         with torch.autocast("cuda", torch.bfloat16):  # deploy samples under autocast, palette fit included
             nat = F.avg_pool2d(sol.rollout(torch.randn(x.shape, generator=g, device="cuda"), dummy, dummy,
@@ -995,7 +1009,8 @@ def train():
                     "opt": opt.state_dict(), "state": state,
                     "disc": disc.state_dict(), "d_opt": d_opt.state_dict(),
                     "dlora": [p.detach() for p in dlora],
-                    **({"mat": mat.state_dict(), "m_opt": m_opt.state_dict()} if W_MAT else {})}, f"{OUT}/{name}")
+                    **({"mat": mat.state_dict(), "m_opt": m_opt.state_dict()} if W_MAT else {}),
+                    **({"palhead": palhead.state_dict(), "p_opt": p_opt.state_dict()} if PAL_HEAD else {})}, f"{OUT}/{name}")
 
     def evaluate():
         swap()
@@ -1066,6 +1081,9 @@ def train():
             m_opt.load_state_dict(ck["m_opt"])
         elif W_MAT:  # a fresh matching critic reopens at chance, whatever an earlier run's reading was
             duo_acc["mat"] = 0.5
+        if PAL_HEAD and "palhead" in ck:
+            palhead.load_state_dict(ck["palhead"])
+            p_opt.load_state_dict(ck["p_opt"])
     del ck
     if state["step"] == 0:
         state["evals"].append((0, evaluate()[1]))
@@ -1092,7 +1110,21 @@ def train():
                     else c for c, i in zip(caps, idx)]
         ys = encode(caps + [fakes[j][0] for j in fidx])
         # W_MAT's caption vectors: token- and layer-mean of the generator's own text states, 21 MB for a 2,048 chunk
-        tpool = torch.stack([v.float().mean((0, 1)) for v in ys[:len(idx)]]).cuda() if W_MAT else None
+        tpool = torch.stack([v.float().mean((0, 1)) for v in ys[:len(idx)]]).cuda() if W_MAT or PAL_HEAD else None
+        if PAL_HEAD:  # the chunk's real palettes, Oklab x100 and pixel-weighted, for the head's anchor
+            rpal = []
+            for i in idx:
+                u, cnt = np.unique(tr[i][1].reshape(-1, 3), axis=0, return_counts=True)
+                rpal.append((oklab(torch.from_numpy(u).float().cuda() / 127.5 - 1) * 100,
+                             torch.from_numpy(cnt / cnt.sum()).float().cuda()))
+            if "palhead" not in state:  # fresh: the chunk's own k-means palette, biggest cluster first, in every row
+                lab = torch.cat([c[torch.multinomial(w, 512, replacement=True)] for c, w in rpal[:256]]) / 100
+                cen = kmeans(lab[None], ps.PAL_SLOTS)[0]
+                cen = cen[torch.cdist(lab, cen).argmin(1).bincount(minlength=ps.PAL_SLOTS).argsort(descending=True)]
+                with torch.no_grad():
+                    palhead[-2].weight.mul_(0.01)
+                    palhead[-2].bias.copy_(torch.atanh(from_oklab(cen).clamp(-0.99, 0.99)).reshape(-1))
+                state["palhead"] = 1
         fys = ys[len(idx):]
         if ADT_STYLE or ADT_DEPLOY:
             nys = encode([c.rsplit("\n\n", 1)[0] for c in caps])
@@ -1117,6 +1149,7 @@ def train():
                 v = forward(xt, t, ny if rng.random() < DROP else y)
                 loss = flow_loss(v.float(), eps - x)
                 extra = {}
+                hg = None  # PAL_HEAD: the critics' lam-weighted pull on the head, when this step has critic terms
                 if DDO:
                     fx = up(fakes[fidx[n_in]][1])
                     feps = torch.randn(fx.shape, generator=g, device="cuda")
@@ -1137,7 +1170,12 @@ def train():
                 if ADT:
                     gen = state["step"] % ADT_G == 0 and (DRL or state.get("d_steps", 0) >= ADT_DWARM)
                     if ADT_DEPLOY:
-                        (fake, raw), ts = rollout_deploy(x, y, g, gen, nys[n_in], caps[n_in]), 1.0
+                        pal = None
+                        if PAL_HEAD:
+                            with torch.set_grad_enabled(gen):
+                                pal = torch.tanh(palhead(tpool[n_in][None]))
+                        (fake, raw), ts = rollout_deploy(x, y, g, gen, nys[n_in], caps[n_in], pal), 1.0
+                        pal = None
                     else:
                         fake, ts = rollout(x, y, g, gen, nys[n_in] if ADT_STYLE else None)
                         ncol = int(np.clip(len(np.unique(a.reshape(-1, 3), axis=0)), 4, NCOL_CAP if DUO else 32))
@@ -1260,6 +1298,9 @@ def train():
                     # (counted in G steps: they fall on one step residue mod 4, so state["step"] % 4 could read none)
                     state["g_n"] = state.get("g_n", 0) + 1
                     seen = {"m": [g.to(torch.bfloat16) for g in gm]} if state["g_n"] % 4 == 0 else None
+                    if PAL_HEAD:
+                        palhead.zero_grad(set_to_none=True)
+                        hg = [torch.zeros_like(q) for q in palhead.parameters()]
                     for j, (name, (w, term)) in enumerate(advs.items()):
                         opt.zero_grad(set_to_none=False)  # adapters the rollout's kept steps never reach stay zero, not None
                         term.backward(retain_graph=j < len(advs) - 1)  # DUO's two terms share the rollout's graph
@@ -1273,11 +1314,34 @@ def train():
                             if name == "sig":
                                 seen["s"] = [p.grad.to(torch.bfloat16) for p in lora]
                         torch._foreach_add_(gm, [p.grad for p in lora], alpha=float(lam))
+                        if PAL_HEAD:
+                            for h_, q in zip(hg, palhead.parameters()):
+                                if q.grad is not None:
+                                    h_.add_(q.grad, alpha=float(lam))
+                            palhead.zero_grad(set_to_none=True)
                         extra["lam" if name == "adv" else f"lam_{name}"] = float(lam)
                     seen = None
                     for p, m in zip(lora, gm):
                         p.grad.copy_(m)
                 opt.step()
+                if PAL_HEAD:  # anchor on 32 of the chunk's captions, then the critics' share from this step's rollout
+                    palhead.zero_grad(set_to_none=True)
+                    rows = rng.choice(len(idx), 32)
+                    P = oklab(torch.tanh(palhead(tpool[rows])), 1e-6) * 100
+                    aux = 0
+                    for j, r in enumerate(rows):
+                        c, w = rpal[r]
+                        d = torch.cdist(c, P[j, :ps.budget(caps[r])])
+                        aux = aux + (w * d.min(1).values).sum() + d.min(0).values.mean()
+                    (PAL_AUX * aux / len(rows)).backward()
+                    an = torch.stack([q.grad.norm() for q in palhead.parameters()]).norm()
+                    if hg is not None:
+                        extra["pal_adv_g"] = float(torch.stack([h_.norm() for h_ in hg]).norm() / (an + 1e-12))
+                        for q, h_ in zip(palhead.parameters(), hg):
+                            q.grad.add_(h_)
+                    p_opt.step()
+                    extra["pal_aux"] = float(aux) / len(rows)
+                    hg = P = aux = None
                 if BBC:
                     d_opt.zero_grad(set_to_none=True)  # the surrogate's backward never reached it; be sure
                     lr_, lf = bbc(x, y, g), bbc(fake, fys[n_in], g)
