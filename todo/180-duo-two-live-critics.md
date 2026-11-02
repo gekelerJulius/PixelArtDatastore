@@ -92,8 +92,8 @@ and a flat bench cannot tell "not learning" from "lagging". Hour 24's raw weight
 readout, and from hour 25 the run uses EMA 0.99 (~100 steps).
 
 **The palette is most of the crop tell.** Re-snapping hour 23's draws onto the matched real's exact palette
-(nearest Oklab colour, `probes/iris_palette_oracle.py`) drops h21's frozen crop critic from **0.866 to 0.696** on
-the same images, even though the real's hues often differ from the draw's (a pink mushroom, a grey whale). So
+(nearest Oklab colour, `probes/iris_palette_oracle.py`) drops h21's frozen crop critic from **0.866 to 0.696** and
+h23's from 0.863 to 0.704 on the same images (`scratchpad/iris_crossplay_realpal.txt`), even though the real's hues often differ from the draw's (a pink mushroom, a grey whale). So
 from hour 25 (`scratchpad/iris_palhead.sh`, branch dir `iris_scene_k2_duo_pal`) the palette is predicted end to
 end. PAL_HEAD (owner, 2026-11-02) puts a head on the generator's own caption states (token- and layer-mean, the
 vector W_MAT already uses). The head maps it to 128 colours, takes the prompt's colour budget from the front, and
