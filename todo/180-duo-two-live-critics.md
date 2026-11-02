@@ -125,3 +125,7 @@ crop tell are read off a much worse model than the one benched. Their gradient i
 artefacts, and the EMA gets it only after averaging. Hours 25+ (EMA 0.99) test the owner's question directly: if
 a ~100-step average draws near the raw quality, the next lever is the raw model's noise, either a lower LR (raw
 nearer its mean, so the critics judge what deploys) or critics fed the EMA's rollouts.
+
+**PAL_HEAD hour 25: the anchor drowned the critics.** The critics reached the head scaled by the LoRA's adaptive
+lam, which came out at 0.015-0.28 of the anchor's gradient norm (`pal_adv_g`), so hour 25's head is close to a
+plain caption -> real-palette regressor. From hour 26 PAL_ADV fixes the critics' summed pull at 1x the anchor's.

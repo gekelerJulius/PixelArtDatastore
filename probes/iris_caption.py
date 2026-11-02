@@ -209,6 +209,10 @@ PULL_CROPS = os.environ.get("PULL_CROPS") == "1"
 # gives it. Frozen crop critics put deploy draws at AUC 0.87 from hour 19 to 23, unmoved by twice W_PIX or a harder
 # TWIN merge, and its surest fakes are k-means's ragged many-shade gradients (TODO 180).
 PAL_HEAD, PAL_AUX = os.environ.get("PAL_HEAD") == "1", float(os.environ.get("PAL_AUX", "1"))
+# The critics' summed pull on the head, as a multiple of the anchor's gradient norm. Their LoRA lam was measured on
+# the LoRA, so on the head it came out at 0.015-0.28 of the anchor (hour 25), leaving a caption->real-palette
+# regressor, which closes only 15% of global -> own palette (palette_predict.py). Fixed so the critics shape it.
+PAL_ADV = float(os.environ.get("PAL_ADV", "1"))
 # W_PAL (owner, 2026-10-30): the snap above is straight-through, so nothing asks the model itself for few colours -
 # only the post-hoc k-means makes them, and Potts then draws 1 px contours where the raw drawing had near-duplicate
 # shades. VQ-VAE's commitment term on the rollout: each native pixel's squared distance to its own k-means colour,
@@ -1336,11 +1340,12 @@ def train():
                     (PAL_AUX * aux / len(rows)).backward()
                     an = torch.stack([q.grad.norm() for q in palhead.parameters()]).norm()
                     if hg is not None:
-                        extra["pal_adv_g"] = float(torch.stack([h_.norm() for h_ in hg]).norm() / (an + 1e-12))
+                        hn = torch.stack([h_.norm() for h_ in hg]).norm()
+                        extra["pal_adv_g"] = float(hn / (an + 1e-12))
                         for q, h_ in zip(palhead.parameters(), hg):
-                            q.grad.add_(h_)
+                            q.grad.add_(h_, alpha=float(PAL_ADV * an / (hn + 1e-12)))
                     p_opt.step()
-                    extra["pal_aux"] = float(aux) / len(rows)
+                    extra["pal_aux"] = float(aux.detach()) / len(rows)
                     hg = P = aux = None
                 if BBC:
                     d_opt.zero_grad(set_to_none=True)  # the surrogate's backward never reached it; be sure
