@@ -114,3 +114,14 @@ the matched real's *exact* palette, which no prompt can supply. What PAL_HEAD ca
 critics accept rather than the real's: a few clean ramps the drawing then adapts to, where k-means fits ragged
 in-between shades to a soft x0. If the `_head` draws lose to the fitted ones, the next design reads the image as
 well: the head proposes, and the projection refits to x0 at T_FIT from that start.
+
+**The raw weights are much worse than their EMA: the EMA is not lag, it is the model.** Hour 24's `lora_raw`
+drawn on the same bench (`s128_duo_24h_raw_retr_c3s6`) against its EMA 0.999 readout: pixel 0.766 against 0.614,
+SigLIP **0.963** against 0.631, KID 0.081 against 0.011, R@1 0.688 against 0.906, dither rho -0.61 against +0.02.
+The draws are noisy, washed out and smeared (`scratchpad/ema_vs_raw24.png`, EMA top, raw bottom). LR 1e-4 under
+the adversarial terms keeps the raw LoRA jittering around a good mean that only the average reaches. That changes
+what the critics have been doing. They train on the raw weights' rollouts, so their 0.8-0.95 accuracy and the
+crop tell are read off a much worse model than the one benched. Their gradient is about the raw model's
+artefacts, and the EMA gets it only after averaging. Hours 25+ (EMA 0.99) test the owner's question directly: if
+a ~100-step average draws near the raw quality, the next lever is the raw model's noise, either a lower LR (raw
+nearer its mean, so the critics judge what deploys) or critics fed the EMA's rollouts.
