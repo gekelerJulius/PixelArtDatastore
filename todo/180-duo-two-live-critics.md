@@ -151,21 +151,20 @@ cover only, over all 128, since an unused candidate is spare rather than foreign
 version, but its `_head` draws already pick.
 
 **Hour 26 is the best fitted draw yet; the picked head still loses.** Fitted palette: pixel **0.583** (hour 24's
-EMA 0.614), SigLIP 0.625, KID 0.011, dither 0.017, DINO AUC 0.912 [0.875, 0.946], prompt cos 0.3026 against reals'
+EMA 0.614), SigLIP 0.625, KID 0.011, dither rho 0.017, DINO AUC 0.912 [0.875, 0.946], prompt cos 0.3026 against reals'
 0.3069, with draw - real -0.0043 [-0.0122, +0.0030] now spanning zero. Prompt R@1 is 0.570 (hour 25: 0.492).
 The `_head` arm picked its n colours from the 128 candidates and still scored pixel **+0.218 [+0.140, +0.295]**
-against the fitted palette (paired), SigLIP +0.012 [-0.016, +0.041], named +0.031 [-0.010, +0.072]. Its dither
-column is 0.148 against the fitted palette's 0.017. Picking did not remove the loss (hour 25's prefix lost by
-+0.141). The dither jump suggests the candidates still lack the colours the drawing wants, so the projection
-covers the gap by mixing neighbours, and the pixel critic reads that as a tell. Hour 26's head was trained with the
+against the fitted palette (paired), SigLIP +0.012 [-0.016, +0.041], named +0.031 [-0.010, +0.072]. Picking did not
+remove the loss (hour 25's prefix lost by +0.141). Side by side (`scratchpad/head_vs_fit26.png`) the head's colours
+are muted: the mushroom's red fades, a green ground turns olive, a teal sea turns grey. Hour 26's head was trained with the
 prefix, so it never needed spare hues. Hour 27, the first hour trained with pick, decides it.
 
 **Hour 27, the first hour trained with pick, closes most of the head's gap.** Head against fitted, paired: pixel
 **+0.041 [-0.016, +0.093]** (hour 26: +0.218), SigLIP +0.018 [+0.001, +0.035], named +0.023 [-0.023, +0.070].
 Raw scores: head pixel 0.618, SigLIP 0.645, KID 0.009; fitted pixel 0.604, SigLIP 0.627, KID 0.010, DINO AUC 0.888
 [0.848, 0.926], prompt cos 0.3022 (draw - real -0.0047 [-0.0122, +0.0022]). The fitted arm's pixel moved 0.583 ->
-0.604 from hour 26, inside what the CNN's seed alone moves it (§ 14kk). The head's dither column is still high
-(0.193 against 0.047). The head is still training while the gap closes; the bar is a tie on pixel and SigLIP.
+0.604 from hour 26, inside what the CNN's seed alone moves it (§ 14kk). The head's dither rho is 0.193 against 0.047
+(bench's `dither` is the Spearman rho of the draw's dither against its own real's, higher is better). The head is still training while the gap closes; the bar is a tie on pixel and SigLIP.
 
 **Fallback if the head's gap stops closing (owner, 2026-11-03): refine the palette with the drawing.** The head
 proposes a set, and at each denoising step the palette moves a little toward the current x0, while x0 is projected
@@ -175,6 +174,16 @@ colour it needs. Today the colours are chosen once, at T_FIT. Tried only after t
 **Hour 28: the head ties on SigLIP; its pixel gap has stopped closing.** Head against fitted, paired: pixel
 **+0.057 [+0.007, +0.106]** (hour 27 +0.041, hour 26 +0.218), SigLIP **+0.003 [-0.016, +0.022]** (hour 27 +0.018),
 named -0.015 [-0.061, +0.033]. The single-CNN pixel column has the head ahead (0.578 against 0.605), the opposite
-sign, which is why the paired diff is the number (§ 14kk). The head's dither is still 0.177 against 0.024. Fitted
+sign, which is why the paired diff is the number (§ 14kk). The head's dither rho is 0.177 against 0.024. Fitted
 arm: SigLIP 0.619, KID 0.009, prompt cos 0.3009, R@1 0.531 (head 0.477). If hour 29 does not close pixel either,
 the owner's per-step palette refinement above is next.
+
+**Hour 29: the head ties the fitted palette on both critics.** Paired: pixel **+0.017 [-0.035, +0.067]**, SigLIP
+**+0.003 [-0.016, +0.020]**, named -0.016 [-0.061, +0.026]. Pixel's bound is a third of hour 26's +0.218 gap, and
+SigLIP's is equivalent within +-0.02. The head follows the real's dithering better: dither rho 0.276 against 0.019,
+and it has led on this column every hour since 26 (0.148, 0.193, 0.177). An earlier version of this entry read that
+column as "dithers more" and blamed the pixel gap on it; it is a correlation, higher is better. The head's prompt R@1
+trails (0.492 against 0.531), both on 128 prompts. Fitted arm: pixel **0.544**, SigLIP **0.609**, KID **0.008**, all
+the best yet. Prompt cos has slid every hour since 26 (0.3026, 0.3022, 0.3009, 0.2994), and its draw - real now
+excludes zero (-0.0075 [-0.0150, -0.0003]). The per-step palette refinement is not needed for a tie, so training
+continues to hour 32 as it is.
