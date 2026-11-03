@@ -129,3 +129,12 @@ nearer its mean, so the critics judge what deploys) or critics fed the EMA's rol
 **PAL_HEAD hour 25: the anchor drowned the critics.** The critics reached the head scaled by the LoRA's adaptive
 lam, which came out at 0.015-0.28 of the anchor's gradient norm (`pal_adv_g`), so hour 25's head is close to a
 plain caption -> real-palette regressor. From hour 26 PAL_ADV fixes the critics' summed pull at 1x the anchor's.
+
+**EMA 0.99 is worse: back to 0.999 from hour 26.** Hour 25's fitted-palette draws (`s128_pal_25h_retr_c3s6`, EMA
+0.99, about 100 steps) against hour 24's 0.999 readout: pixel 0.616 against 0.614, SigLIP **0.760** against 0.631,
+KID 0.015 against 0.011, R@1 0.883 against 0.906, DINO 0.953 against 0.910, prompt cos 0.2980 against 0.3014. A short
+average lands between the raw weights and the long one, so the faster EMA buys nothing the critics see (they train on
+the raw rollouts either way) and costs the readout. Hour 26 on (`scratchpad/iris_palhead2.sh`) restarts the EMA from
+hour 24's 0.999 average. The critics' live accuracy dipped mid-hour 25 (pix 0.80 -> 0.68, col 0.76 -> 0.59, about 70
+steps after the head began changing the fakes' palettes) and ended above hour 24 (pix 0.88, mat 0.90, full 0.88).
+SigLIP held at 0.95-0.96 throughout.
