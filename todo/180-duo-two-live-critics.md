@@ -149,3 +149,13 @@ are candidates and the drawing picks its n (`iris_palsample.pick`): k-means on x
 one-to-one with its nearest candidate. The colours stay the head's and keep their gradient. The anchor becomes
 cover only, over all 128, since an unused candidate is spare rather than foreign. Hour 26 trained the prefix
 version, but its `_head` draws already pick.
+
+**Hour 26 is the best fitted draw yet; the picked head still loses.** Fitted palette: pixel **0.583** (hour 24's
+EMA 0.614), SigLIP 0.625, KID 0.011, dither 0.017, DINO AUC 0.912 [0.875, 0.946], prompt cos 0.3026 against reals'
+0.3069, with draw - real -0.0043 [-0.0122, +0.0030] now spanning zero. Prompt R@1 is 0.570 (hour 25: 0.492).
+The `_head` arm picked its n colours from the 128 candidates and still scored pixel **+0.218 [+0.140, +0.295]**
+against the fitted palette (paired), SigLIP +0.012 [-0.016, +0.041], named +0.031 [-0.010, +0.072]. Its dither
+column is 0.148 against the fitted palette's 0.017. Picking did not remove the loss (hour 25's prefix lost by
++0.141). The dither jump suggests the candidates still lack the colours the drawing wants, so the projection
+covers the gap by mixing neighbours, and the pixel critic reads that as a tell. Hour 26's head was trained with the
+prefix, so it never needed spare hues. Hour 27, the first hour trained with pick, decides it.
