@@ -206,13 +206,15 @@ to fitted is +0.050 [−0.011, +0.109], with SigLIP tied at −0.012 [−0.030, 
 (`GIVEN_REFINE=repick`: the drawing re-picks its n colours from the head's 128 each step until T_FREEZE) paired
 against both the frozen head and fitted, from h33.
 
-**Hour 32 (2026-11-03): the recipe has plateaued.** Fitted: pixel 0.548, SigLIP 0.681, prompt cos 0.2983. Paired
+**Hour 32 (2026-11-03): SigLIP has not improved since h25.** Fitted: pixel 0.548, SigLIP 0.681, prompt cos 0.2983. Paired
 against h29, SigLIP is worse by +0.072 [+0.039, +0.105] and KID by +0.004 [+0.002, +0.007], while pixel ties at
 −0.044 [−0.103, +0.014] and cos at +0.002 [−0.001, +0.005]. SigLIP across h25–32 reads 0.760, 0.625, 0.627, 0.619,
-0.609, 0.621, 0.657, 0.681, which is an oscillation in a 0.61–0.68 band, not a descent. The SigLIP critic's own train
-accuracy held at 0.89–0.94 throughout, so nothing in the loss changed. The head's gap to fitted is +0.105
-[+0.037, +0.171]. More hours of this exact recipe are not buying realism, so duo6's levers (PARTS captions, repick)
-are what decides the next step. Only s<h>h.pt and crit_<h>h.pt are kept hourly, without optimizer state, so a
+0.609, 0.621, 0.657, 0.681. That is not a plateau proved: with several critics the generator can spend hours on one
+(acc_pix rose to 0.90 in h32 from ~0.82) and come back to another, and h25–29 was itself a 0.15 descent. The SigLIP
+critic's own train accuracy held at 0.89–0.94 throughout. The head's gap to fitted is +0.105
+[+0.037, +0.171]. duo6 keeps training this recipe as its L arm through h36, so the question answers itself: SigLIP back
+under ~0.61 means the critics were taking turns and training continues; still ≥0.65 with pixel and cos flat makes a
+stall the likelier reading. Only s<h>h.pt and crit_<h>h.pt are kept hourly, without optimizer state, so a
 rollback to h29 is a WARM restart rather than a resume.
 
 **Caption parts (§ 14kp).** CLIP R@1 among 878: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
