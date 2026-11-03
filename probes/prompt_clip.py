@@ -57,7 +57,9 @@ def main(dirs):
     print(f"reals        cos {cr.mean():.4f}  R@1 {np.mean((R @ T.T).argmax(1) == np.arange(len(T))):.3f}")
     got = {}
     for d in dirs:
-        F, _ = vecs([load(f"{d}/pal_{j:03d}.png") for j in range(len(ids))], titles)
+        z = np.load(f"{d}/samples.npz", allow_pickle=True)  # bench.py's rule: the first arm drawn, e.g. given_ for a head draw
+        arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
+        F, _ = vecs([load(f"{d}/{arm}_{j:03d}.png") for j in range(len(ids))], titles)
         got[d] = cf = (F * T).sum(1)
         print(f"{os.path.basename(d.rstrip('/'))}  cos {cf.mean():.4f}  R@1 {np.mean((F @ T.T).argmax(1) == np.arange(len(T))):.3f}"
               "  draw - real %+.4f [%+.4f, %+.4f]" % boot(cf - cr))
