@@ -203,3 +203,21 @@ def test_twins_merges_near_colours_into_commonest():
     out = twins(im, 3)
     assert (out[0, 0] == 100).all() and tuple(out[3, 3]) == (200, 30, 30)
     assert len(np.unique(out.reshape(-1, 3), axis=0)) == 2
+
+
+def test_given_refine_repick_follows_the_drawing_within_the_candidates(monkeypatch):
+    # GIVEN_REFINE=repick: a colour the drawing gains after T_FIT is re-chosen from the head's candidates
+    from probes import iris_palsample as ip
+    monkeypatch.setattr(ip, "GIVEN_REFINE", "repick")
+    cand = torch.rand(1, 32, 3, generator=torch.Generator().manual_seed(3)) * 1.6 - 0.8
+    sol = ip.make_solver(None, "given", cand, n=2)
+    x0 = torch.full((1, 3, 4 * ip.K, 4 * ip.K), -0.5)
+    x0[..., :2 * ip.K, :] = 0.5
+    sol.project(x0, torch.tensor(ip.T_FIT))
+    first = sol.pal.clone()
+    x0[..., :, :2 * ip.K] = cand[0, 7].view(3, 1, 1)  # a new detail in a candidate's colour
+    sol.project(x0, torch.tensor((ip.T_FIT + ip.T_FREEZE) / 2))
+    lab = ip.oklab(cand, 1e-6)[0]
+    assert not torch.allclose(first, sol.pal)
+    assert all(torch.cdist(c[None], lab).min() < 1e-3 for c in sol.pal[0])
+    assert torch.cdist(lab[7][None], sol.pal[0]).min() < 1e-3

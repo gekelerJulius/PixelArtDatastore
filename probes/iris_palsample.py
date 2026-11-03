@@ -225,6 +225,12 @@ ARMS = tuple(os.environ.get("ARMS", "snap,grid,pal,given").split(","))
 # a sweep reruns only its arms; snap comes from gate 5's run, which drew the same noise
 BASE = "scratchpad/iris_palsample"
 LAB = os.environ.get("LAB", "1") == "1"  # cluster and assign in Oklab, where a distance is a seen difference
+# GIVEN_REFINE (owner, 2026-11-03): the given arm's palette keeps moving with the drawing until T_FREEZE, as the
+# fitted arm's does, instead of freezing at T_FIT. "lloyd": one Lloyd step from the head's colours, so they drift to
+# what is drawn; "repick": the n colours are chosen again from PAL_HEAD's candidates, so a detail that needs a new
+# colour can take one and every colour stays a head colour. The head's pixel gap to the fit read +0.218, +0.041,
+# +0.057, +0.017, +0.176 over hours 26-30, a frozen palette the drawing cannot argue with being one reading.
+GIVEN_REFINE = os.environ.get("GIVEN_REFINE", "")
 GIVEN = os.environ.get("GIVEN", "donor")  # "real": the given arm takes the SDEDIT real's palette; "head": the LoRA's own
 # PAL_SLOTS = RICH: the largest budget a style line asks for. The head orders its slots, so a k-colour prompt takes the
 # first k; trained on every budget at once (iris_caption PAL_HEAD), the order is the one that serves all of them.
@@ -472,7 +478,7 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
     from iris3b.flow.solver import FlowDPMSolver
 
     class Projected(FlowDPMSolver):
-        pal = None
+        pal = cand = None
 
         def _pred_x0(self, x, t, cond, uncond):
             return self.project(super()._pred_x0(x, t, cond, uncond).float(), t).to(x.dtype)
@@ -499,11 +505,14 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                         self.pal = fit(flat.reshape(b, nh, nw, 3), n) if arm != "given" else \
                             oklab(given, 1e-6) if LAB else given
                         if arm == "given" and self.pal.shape[1] > n:  # PAL_HEAD's candidates: the drawing picks n
-                            self.pal = pick(fit(flat.reshape(b, nh, nw, 3).detach(), n), self.pal)
+                            self.cand = self.pal
+                            self.pal = pick(fit(flat.reshape(b, nh, nw, 3).detach(), n), self.cand)
                     if NCOL == "real":  # the oracle run calibrates tol's eps: each k's residual beside the real's k
                         RESID.append([n] + [float(torch.cdist(flat, fit(flat.reshape(b, nh, nw, 3), k)).min(-1).values.mean())
                                             for k in TOL_KS])
-                elif arm != "given" and t > T_FREEZE:
+                elif arm == "given" and GIVEN_REFINE == "repick" and self.cand is not None and t > T_FREEZE:
+                    self.pal = pick(fit(flat.reshape(b, nh, nw, 3).detach(), n), self.cand)
+                elif (arm != "given" or GIVEN_REFINE == "lloyd") and t > T_FREEZE:
                     self.pal = lloyd(flat if PALFIT == "all" else interior(flat.reshape(b, nh, nw, 3)), self.pal)
                 if arm == "match":  # assign to the drawing's own clusters, paint them in the given colours
                     idx = torch.cdist(flat, self.pal).argmin(-1)
@@ -614,7 +623,7 @@ def twins(im, de):
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
     keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
-            "CHROMA", "TWIN", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
+            "CHROMA", "TWIN", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "GIVEN_REFINE", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON"),
             **{k: os.environ[k] for k in ("REF_TOKENS", "REF_THRESH") if k in os.environ}}  # iris_refs' own knobs
