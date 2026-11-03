@@ -6,6 +6,7 @@ from probes import pix_render as pr
 
 def test_render_fills_every_pixel_from_the_palette_and_trains():
     rng = np.random.default_rng(0)
+    torch.manual_seed(0)  # an unseeded init failed "loss fell in 15 steps" once in a full-suite run
     imgs = [rng.integers(0, 4, (64, 64, 1)).repeat(3, -1).astype(np.uint8) * 60 for _ in range(4)]
     soft, pal, idx, clean = pr.batch(imgs, rng, n=2)
     assert soft.shape == (2, 3, 64, 64) and pal.shape == (2, pr.NCOL, 3) and idx.max() < pr.NCOL
