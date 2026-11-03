@@ -171,3 +171,10 @@ Raw scores: head pixel 0.618, SigLIP 0.645, KID 0.009; fitted pixel 0.604, SigLI
 proposes a set, and at each denoising step the palette moves a little toward the current x0, while x0 is projected
 onto the current palette. Palette and image then settle together, and a detail added late can bring in the new
 colour it needs. Today the colours are chosen once, at T_FIT. Tried only after the current training stops improving.
+
+**Hour 28: the head ties on SigLIP; its pixel gap has stopped closing.** Head against fitted, paired: pixel
+**+0.057 [+0.007, +0.106]** (hour 27 +0.041, hour 26 +0.218), SigLIP **+0.003 [-0.016, +0.022]** (hour 27 +0.018),
+named -0.015 [-0.061, +0.033]. The single-CNN pixel column has the head ahead (0.578 against 0.605), the opposite
+sign, which is why the paired diff is the number (§ 14kk). The head's dither is still 0.177 against 0.024. Fitted
+arm: SigLIP 0.619, KID 0.009, prompt cos 0.3009, R@1 0.531 (head 0.477). If hour 29 does not close pixel either,
+the owner's per-step palette refinement above is next.
