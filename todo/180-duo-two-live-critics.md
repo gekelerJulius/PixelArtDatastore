@@ -193,3 +193,12 @@ so I asked whether PLAN's florence2 paragraph teaches that. It contradicts its t
 of the pairs it keeps, which is ~4.4% of training visits. That is too small to explain the misses, and a sixth of the
 title's own 0.272 subject error. Cleaning the captions is not the next lever. Raising W_MAT (the image+caption critic,
 0.3 now) is, and it waits for the next launcher after duo5.sh ends at h32.
+
+**Hour 30 (2026-11-03).** Fitted: pixel 0.534, SigLIP 0.621, prompt cos 0.2982. The head's pixel gap to fitted is back
+up to +0.176 [+0.105, +0.245] (h29 +0.017), with SigLIP tied at −0.010 [−0.031, +0.013]. Across h26–30 the head reads
++0.218, +0.041, +0.057, +0.017, +0.176, so one tie was not convergence. If h31–32 do not settle, the owner's per-step
+palette refinement is next.
+
+**Caption parts (§ 14kp).** CLIP R@1 among 1,000: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
+tags alone 0.287, author title 0.180. The next arm captions from labelled parts with random drops (title, author
+title, tags, description), with W_MAT raised, judged on prompt_clip and the paired bench.
