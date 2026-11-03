@@ -220,3 +220,10 @@ rollback to h29 is a WARM restart rather than a resume.
 **Caption parts (§ 14kp).** CLIP R@1 among 878: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
 tags alone 0.287, author title 0.180. The next arm captions from labelled parts with random drops (title, author
 title, tags, description), with W_MAT raised, judged on prompt_clip and the paired bench.
+
+**Cutover to `pad.gen` (2026-11-04).** h33–36 train on `pad gen-train` + `gen-draw` (scratchpad/duo7.sh). Equivalence:
+12 resumed steps' flow loss max |diff| 0.000496 old-vs-new against 0.000245 old-vs-old (step 0 identical); sampler
+byte-identical on 35/35 (`w`) and 38/38 (`headllw`) prompts. From h33 the main draw is T_FIT 0.5 (h32's `w`) and the head
+draw uses lloyd (`headllw`). h32 arms: w pixel 0.498 / SigLIP 0.641 / DINO AUC 0.892; headllw 0.600 / 0.622 / 0.882;
+head75 0.593 / 0.616 / 0.919; head1 0.748 / 0.647 / 0.944 — T_FIT 0.75 ≈ 0.5, 1.0 collapses. Speed: ~19 s/step, card at
+92% / 198 W, same as the old trainer; GPU-bound, the CPU finish is ≤7% of a draw, so no overlap built.

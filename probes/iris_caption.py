@@ -1,4 +1,5 @@
-"""Gate 6: the quality lever. Gate 5 (iris_palsample.py) makes the grid and the
+"""[pad.gen is the live code since 2026-11-04; this file is the measurement that chose its pieces.]
+Gate 6: the quality lever. Gate 5 (iris_palsample.py) makes the grid and the
 palette the sampler's job, so the LoRA under it only has to draw well. The
 `mse` LoRA it ran on saw 8.5k centre crops with the empty prompt. This one
 trains on the target:

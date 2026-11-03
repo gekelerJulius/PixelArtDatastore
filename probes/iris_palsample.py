@@ -1,4 +1,5 @@
-"""Gate 5: the grid and the palette built into the sampler, not snapped on
+"""[pad.gen is the live code since 2026-11-04; this file is the measurement that chose its pieces.]
+Gate 5: the grid and the palette built into the sampler, not snapped on
 after it. Gate 4 (§ 14jv) found the trunk would not read a palette from tokens,
 but the `mse` LoRA already draws pixel art from a prompt. FlowDPM-Solver++ is a
 data-prediction solver: every step is a function of the model's x0 estimate. So
