@@ -151,6 +151,14 @@ DDO = os.environ.get("DDO")
 # (docs/generation/plan-compose-paint.md). The paragraph is caption_conflict.plan: the image's florence2 where its
 # subject agrees with the title, else its noun tags - raw florence2 put another subject under 27% of titles.
 PLAN = float(os.environ.get("PLAN", "0"))
+# PARTS=1 (owner, 2026-11-03) replaces PLAN: each visit builds the caption from labelled parts, each kept at its own
+# rate - qwen3-vl title, its view/colour paragraph, the florence2 that agrees with the title, the noun tags, the
+# author's title - in a shuffled order behind the title, with the style paragraph always last (ADT_STYLE drops it).
+# Every part added to the title raised CLIP retrieval of its own image (+0.051 author title to +0.124 florence2, tags
+# alone 0.287 against the title's 0.491, § 14kp), so the model gets all of them and learns which to trust; dropping
+# each one keeps a terse typed prompt in distribution. The rates are a first guess, not a measurement.
+PARTS = os.environ.get("PARTS") == "1"
+KEEP = {"title": 0.9, "view": 0.7, "desc": 0.5, "tags": 0.4, "author": 0.4}
 # REFS=k (TODO 176, R1): each step draws 0..k of the image's nearest training neighbours (copies excluded) and shows
 # them as clean in-context patch tokens (probes/iris_refs.py), so the composer learns to take parts from a set
 # toward one real target. Eval rows carry their top k, so the held-out flow loss reads what the references buy.
@@ -412,6 +420,16 @@ def tagged(ds):
     return [(r[0], r[1], f"{r[2]}\n\n{tag(got[r[0]], cuts, ecuts)}{size_line(*r[1].shape[:2])}") for r in ds]
 
 
+def compose(p, rng):
+    """One visit's caption from a row's parts (PARTS); at least one content part survives the drops."""
+    while True:
+        got = {k: p[k] for k in KEEP if p[k] and rng.random() < KEEP[k]}
+        if any(k in got for k in ("title", "desc", "tags", "author")):
+            break
+    rest = [got[k] for k in rng.permutation([k for k in got if k != "title"])]
+    return "\n\n".join(([got["title"]] if "title" in got else []) + rest + [p["style"]])
+
+
 def size_line(h, w):
     return f" Drawn at {w}x{h} pixels." if SIZE else ""
 
@@ -555,6 +573,34 @@ def train():
         kept = sum(plans[i] == " ".join(f2[i].split()) for i in plans if i in f2)
         print(f"PLAN {PLAN}: {len(plans)}/{len(tr)} training rows carry a plan - {kept} florence2 that agrees with "
               f"the title, {len(plans) - kept} noun tags ({len(f2)} had a florence2)", flush=True)
+    parts = {}
+    if PARTS:
+        from pad import nouns as nh
+        from pad.suspects import vectors
+
+        from probes import caption_conflict as cc
+        conn = db.connect()
+        ids = [r[0] for r in tr]
+        f2 = dict(conn.execute("SELECT image_id, text FROM captions WHERE model = 'florence2' AND image_id = ANY(?)",
+                               (ids,)).fetchall())
+        au = dict(conn.execute("SELECT image_id, meta->>'title' FROM image_side WHERE image_id = ANY(?)",
+                               (ids,)).fetchall())
+        vec = vectors(conn, ids)
+        conn.close()
+        tags = dict(zip(vec, cc.ranked_tags(np.stack(list(vec.values()))))) if vec else {}
+        vocab = set(nh.head()["vocab"].tolist())
+        for r in tr:
+            ps = r[2].split("\n\n")  # title, qwen3-vl's view/colour paragraph(s), data()'s style line
+            title = ps[0]
+            d = f2.get(r[0])
+            a = (au.get(r[0]) or "").strip()
+            parts[r[0]] = {"title": title, "view": "\n\n".join(ps[1:-1]) or None,
+                           "desc": " ".join(d.split()) if d and cc.agrees(title, d, vocab) else None,
+                           "tags": f"It shows {', '.join(tags[r[0]])}." if tags.get(r[0]) else None,
+                           "author": f'Title: "{a}"' if len(a) > 2 else None, "style": ps[-1]}
+        print("PARTS: " + ", ".join(f"{k} {np.mean([p[k] is not None for p in parts.values()]):.3f}" for k in KEEP),
+              flush=True)
+
     cfg = config()
     enc = TEXT_ENCODERS.build(cfg.text_encoder.name, cfg.text_encoder, device="cpu")
     null = enc.to("cuda").null("")
@@ -1112,6 +1158,9 @@ def train():
             prng = np.random.default_rng(state["pos"])
             caps = [c.replace("\n\n", f"\n\n{plans[tr[i][0]]}\n\n", 1) if tr[i][0] in plans and prng.random() < PLAN
                     else c for c, i in zip(caps, idx)]
+        if PARTS:
+            prng = np.random.default_rng(state["pos"])  # seeded by position, so a resume rebuilds the same captions
+            caps = [compose(parts[tr[i][0]], prng) for i in idx]
         ys = encode(caps + [fakes[j][0] for j in fidx])
         # W_MAT's caption vectors: token- and layer-mean of the generator's own text states, 21 MB for a 2,048 chunk
         tpool = torch.stack([v.float().mean((0, 1)) for v in ys[:len(idx)]]).cuda() if W_MAT or PAL_HEAD else None

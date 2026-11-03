@@ -80,3 +80,18 @@ def test_near_excess_merges_near_shades_and_spares_the_reals_share():
     after = (raw - 0.05 * raw.grad).detach()
     assert near_excess(after, after, real) < float(term)
     assert near_excess(real, real, real) is None
+
+
+def test_compose_keeps_title_first_style_last_and_some_content():
+    import numpy as np
+
+    from probes.iris_caption import compose
+    p = {"title": "A cat.", "view": "Side view.", "desc": "A cat sits.", "tags": "It shows cat.",
+         "author": 'Title: "kitty"', "style": "Crisp."}
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        c = compose(p, rng).split("\n\n")
+        assert c[-1] == "Crisp." and "A cat." not in c[1:]
+        assert set(c) & {"A cat.", "A cat sits.", "It shows cat.", 'Title: "kitty"'}
+    only = dict(p, title=None, desc=None, tags=None, author="Title: \"x\"")
+    assert compose(only, rng).startswith('Title: "x"')
