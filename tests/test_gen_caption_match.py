@@ -1,7 +1,7 @@
 import pytest
 
 pytest.importorskip("nltk")
-from probes import caption_conflict as cc  # noqa: E402
+from pad.gen import caption_match as cc  # noqa: E402
 
 VOCAB = {"dog", "cat", "person", "girl", "pigeon", "bird", "raincoat", "puddle", "fish", "wave"}
 

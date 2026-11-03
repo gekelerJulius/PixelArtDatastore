@@ -40,10 +40,12 @@ import time
 
 import numpy as np
 
+from pad.gen import siglip
+from pad.gen.siglip import REPO  # noqa: F401  (re-exported for the probes that read it here)
+
 PAIRS = os.environ.get("ADV_PAIRS", "scratchpad/sana_pairs/scenes.pkl")
 OUT = os.environ.get("ADV_OUT", "scratchpad/pix_adv")
 INIT = os.environ.get("ADV_INIT", "scratchpad/pix_render_sana2/best.pt")
-REPO = "google/siglip2-so400m-patch14-384"  # emb_image's model, so the critic reads what the bench reads
 LAYERS = (8, 16, 24)  # mean patch tokens at these depths beside the pooled vector: texture, not only the summary
 HOURS = float(os.environ.get("HOURS", "2"))
 EVAL_S = 1800
@@ -79,26 +81,8 @@ def lab_rgb(lab):
     return from_oklab(lab).clamp(-1, 1)
 
 
-class Sig:
-    """Frozen SigLIP2 vision tower on embed's preprocessing, differentiable: caption.prepare's integer NEAREST to at
-    least 384 on the long side, then the processor's bilinear squash to 384x384 (PIL BILINEAR, which antialiases on
-    a downscale, as torch's antialias=True does), then (x - 0.5) / 0.5, which is the [-1, 1] the pixels are in."""
-
-    def __init__(self, dev):
-        import torch
-        from transformers import AutoModel
-        self.m = AutoModel.from_pretrained(REPO, dtype=torch.bfloat16).vision_model.to(dev).eval().requires_grad_(False)
-        self.dev = dev
-
-    @staticmethod
-    def prep(x):
-        """x (h, w, 3) in [-1, 1] -> (1, 3, 384, 384)."""
-        import torch.nn.functional as F
-        from pad.caption import MIN_PX
-        h, w = x.shape[:2]
-        k = max(1, -(-MIN_PX // max(h, w)))
-        x = x.permute(2, 0, 1)[None].repeat_interleave(k, 2).repeat_interleave(k, 3)
-        return F.interpolate(x, (384, 384), mode="bilinear", antialias=True, align_corners=False)
+class Sig(siglip.Sig):
+    """pad.gen.siglip.Sig with the pooled-and-layer features this probe's critic read."""
 
     def feats(self, xs):
         """[(h, w, 3) in [-1, 1]] -> (b, len(LAYERS) + 1, 1152): mean patch tokens per layer, then the pooled vector."""

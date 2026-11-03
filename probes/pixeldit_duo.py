@@ -30,6 +30,7 @@ import traceback
 
 import numpy as np
 
+from pad.gen.critics import col_hist, lum_hist  # noqa: F401 (moved; col_auc and the critic read them here)
 from probes.pixeldit_ft import B, CLIP, DROP, EVAL_S, EVAL_SIG, LR, MIX, N_EV, N_TEXT, SHIFT, enlarge, text_cache, weights
 
 WARM = os.environ.get("WARM", "scratchpad/pixeldit_ft/full/last.pt")
@@ -65,32 +66,6 @@ EMA = 0.99
 D_LR, PIX_LR, R1_PIX, NCOL_CAP = 2e-4, 1e-4, 0.1, 128
 DUO_B, DUO_DSTEPS, DUO_REPLAY, DUO_CROP, PIX_CHUNK = 8, 2, 512, 64, 16
 DUO_ACC, SIG_LAYERS = (0.6, 0.8), (8, 16, 24)
-
-
-def col_hist(nat, bins=8):
-    """(3, h, w) in [-1, 1] -> sqrt of its soft bins^3 RGB histogram: triangular weights to the two nearest centres per
-    channel, so it is differentiable and reads only colours the image has (no resize before it)."""
-    import torch
-    c = torch.linspace(-1, 1, bins, device=nat.device)
-    w = (1 - (nat.reshape(3, 1, -1) - c[:, None]).abs() * (bins - 1) / 2).clamp(min=0)  # (3, bins, n)
-    h = torch.einsum("an,bn,cn->abc", w[0], w[1], w[2]).flatten() / w.shape[-1]
-    return (h + 1e-8).sqrt()
-
-
-def lum_hist(nat):
-    """(3, h, w) in [-1, 1] -> sqrt of soft histograms of Oklab L (32 bins) and of |L step| between neighbours (16):
-    value structure with the hue gone. On scene128 it adds to the colour histogram, AUC 0.870 -> 0.901 at 4 h (Iris
-    h18 0.734 -> 0.778), where reject.STATS add <= 0.007 to both together (probes/tell_census.py, TODO 184)."""
-    import torch
-
-    from probes.pixcolor import oklab
-    L = oklab(nat.permute(1, 2, 0), 1e-4)[..., 0]
-    d = torch.cat([(L[1:] - L[:-1]).abs().flatten(), (L[:, 1:] - L[:, :-1]).abs().flatten()])
-
-    def soft(v, hi, bins):
-        c = torch.linspace(0, hi, bins, device=v.device)
-        return (1 - (v[None] - c[:, None]).abs() * (bins - 1) / hi).clamp(min=0).mean(1)
-    return (torch.cat([soft(L.flatten(), 1.0, 32), soft(d, 0.5, 16)]) + 1e-8).sqrt()
 
 
 def solve(sol, x, steps, shift):

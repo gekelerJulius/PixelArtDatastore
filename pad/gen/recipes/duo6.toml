@@ -1,0 +1,58 @@
+# duo6's arm L (scratchpad/duo6.sh): the scene LoRA under DUO critics, plan captions at 0.5, the palette head, and
+# the deploy sampler for its rollouts. Arm LP is this with --set train.captions='"parts"'.
+[train]
+k = 2
+quant = "int8"
+min_side = 128
+max_side = 512
+pref = 4.0
+tokens = 1792
+captions = "plan"
+plan_share = 0.5
+hold = "scratchpad/scene128/real_ids.json"
+warm = "scratchpad/iris_scene_k2_ddo/last.pt"
+chunk = 1024
+ema = 0.999
+t_mu = 1.0
+rot = false
+max_skip = 1000
+rank = 64
+w_sig = 1.0
+w_pix = 2.0
+w_col = 1.0
+w_full = 1.0
+w_orph = 0.3
+w_near = 0.3
+w_txt = 0.3
+w_mat = 0.3
+pix_net = "resnet18.tv_in1k"
+adt_k = 2
+adt_dwarm = 200
+ncol_cap = 128
+pull_crops = true
+duo_acc = [0.6, 0.8]
+duo_b = 8
+duo_dsteps = 2
+r1_pix = 0.1
+pix_lr = 1e-4
+pal_aux = 1.0
+pal_adv = 1.0
+
+# the rollout draws as deploy.toml does, with the palette Lloyd-moved each step until t_freeze, so the head keeps the
+# critics' pull through the fit
+[train.sampler]
+steps = 25
+shift = 4.0
+cfg = 3.0
+style_cfg = 6.0
+cfg_t = [0.0, 1.0]
+t_fit = 0.5
+t_freeze = 0.1
+refine = "lloyd"
+n_colors = 16
+ncol_scale = 0.8
+rich = 128
+potts = [0.006, 0.0015]
+chroma = 0.8
+twin = 3
+dither_hold = ""

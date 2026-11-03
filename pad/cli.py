@@ -1660,6 +1660,43 @@ def cmd_visreg(db, args):
         visreg.embed(args.ckpt, f"emb_visreg-{args.name}.npz", args.every)
 
 
+def add_gen_train(p):
+    p.add_argument("recipe", help="a TOML file with a [train] table, e.g. pad/gen/recipes/duo6.toml")
+    p.add_argument("--out", required=True, help="checkpoint directory; its last.pt is resumed")
+    p.add_argument("--hours", type=float, required=True, help="cumulative train hours to stop at")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. train.ema=0.99 (TOML syntax, repeatable)")
+
+
+def cmd_gen_train(db, args):
+    """Train the generator LoRA under a recipe (pad/gen/README.md)."""
+    import json
+
+    from .gen import config, train
+    t = config.load(args.recipe, config.Train, args.set)
+    print(json.dumps(config.as_dict(t), indent=1), flush=True)
+    train.train(t, args.out, args.hours)
+
+
+def add_gen_draw(p):
+    p.add_argument("recipe", help="a TOML file with a [draw] table, e.g. pad/gen/recipes/deploy.toml")
+    p.add_argument("--lora", required=True, help="a checkpoint: last.pt, best.pt or s{h}h.pt")
+    p.add_argument("--prompts", required=True, help="prompts.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. draw.sampler.cfg=2 (TOML syntax, repeatable)")
+
+
+def cmd_gen_draw(db, args):
+    """Draw a prompt file with a generator checkpoint under a recipe."""
+    import json
+
+    from .gen import config, draw
+    d = config.load(args.recipe, config.Draw, args.set)
+    print(json.dumps(config.as_dict(d), indent=1), flush=True)
+    draw.generate(d, args.lora, args.prompts, args.out)
+
+
 # subcommand -> (runner, flag declarer or None). The help text is the runner's
 # own first docstring line, so a command cannot describe itself twice.
 COMMANDS = {
@@ -1701,6 +1738,8 @@ COMMANDS = {
     "verify":   (cmd_verify, add_verify),
     "finetune": (cmd_finetune, add_finetune),
     "visreg":   (cmd_visreg, add_visreg),
+    "gen-train": (cmd_gen_train, add_gen_train),
+    "gen-draw": (cmd_gen_draw, add_gen_draw),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),

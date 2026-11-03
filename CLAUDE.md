@@ -239,6 +239,11 @@ what § 14eo measured.
   `add_<name>(parser)` for its flags, wired in the `COMMANDS` dict. Adding a
   command means adding those two functions and one dict entry, nothing else.
   Commands do presentation only; the work lives in the module they import.
+* **The generator is `pad/gen/`, and [its README](pad/gen/README.md) is the map.** It has one file per job and
+  two run paths, `pad gen-train` and `pad gen-draw`. A TOML recipe is the whole configuration, and it is checked on
+  load and on resume. Nothing in it reads an env var: duo6 trained for hours without duo5's recipe because its
+  knobs came from another launcher's shell. `probes/iris_*.py` are the measurements that chose its pieces, not a
+  second trainer to extend.
 * **`browse.py` is the server; the views are `browse_util` -> `browse_views`
   -> `browse_review` -> `browse_dash` -> `browse_label`, in that dependency
   order.** `browse.py` re-exports all of them, so every caller still says
