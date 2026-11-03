@@ -230,6 +230,8 @@ LAB = os.environ.get("LAB", "1") == "1"  # cluster and assign in Oklab, where a 
 # what is drawn; "repick": the n colours are chosen again from PAL_HEAD's candidates, so a detail that needs a new
 # colour can take one and every colour stays a head colour. The head's pixel gap to the fit read +0.218, +0.041,
 # +0.057, +0.017, +0.176 over hours 26-30, a frozen palette the drawing cannot argue with being one reading.
+# Deploy's T_FIT=0.2, T_FREEZE=0.1 holds one solver step at 25 steps (t=0.143, the fit itself), so a refine needs
+# T_FIT=0.5 (five steps) to do anything: at 0.2 repick was byte-identical to the frozen head (hour 32).
 GIVEN_REFINE = os.environ.get("GIVEN_REFINE", "")
 GIVEN = os.environ.get("GIVEN", "donor")  # "real": the given arm takes the SDEDIT real's palette; "head": the LoRA's own
 # PAL_SLOTS = RICH: the largest budget a style line asks for. The head orders its slots, so a k-colour prompt takes the
@@ -513,7 +515,10 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                 elif arm == "given" and GIVEN_REFINE == "repick" and self.cand is not None and t > T_FREEZE:
                     self.pal = pick(fit(flat.reshape(b, nh, nw, 3).detach(), n), self.cand)
                 elif (arm != "given" or GIVEN_REFINE == "lloyd") and t > T_FREEZE:
-                    self.pal = lloyd(flat if PALFIT == "all" else interior(flat.reshape(b, nh, nw, 3)), self.pal)
+                    # straight-through: the rollout projects a detached x0, so a plain Lloyd mean would cut PAL_HEAD
+                    # off from the critics' pull after one step; the value is the Lloyd step, the gradient the head's
+                    moved = lloyd(flat if PALFIT == "all" else interior(flat.reshape(b, nh, nw, 3)), self.pal)
+                    self.pal = self.pal + (moved - self.pal).detach()
                 if arm == "match":  # assign to the drawing's own clusters, paint them in the given colours
                     idx = torch.cdist(flat, self.pal).argmin(-1)
                     to = match(self.pal, oklab(given) if LAB else given)

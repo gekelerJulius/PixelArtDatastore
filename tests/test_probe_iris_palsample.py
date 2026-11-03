@@ -221,3 +221,19 @@ def test_given_refine_repick_follows_the_drawing_within_the_candidates(monkeypat
     assert not torch.allclose(first, sol.pal)
     assert all(torch.cdist(c[None], lab).min() < 1e-3 for c in sol.pal[0])
     assert torch.cdist(lab[7][None], sol.pal[0]).min() < 1e-3
+
+
+def test_given_refine_lloyd_moves_the_palette_and_keeps_the_heads_gradient(monkeypatch):
+    # GIVEN_REFINE=lloyd in a DUO rollout: the colours move to the drawing, and the head still gets the critics' pull
+    from probes import iris_palsample as ip
+    monkeypatch.setattr(ip, "GIVEN_REFINE", "lloyd")
+    head = (torch.rand(1, 2, 3, generator=torch.Generator().manual_seed(3)) * 1.6 - 0.8).requires_grad_()
+    sol = ip.make_solver(None, "given", head, n=2)
+    x0 = torch.full((1, 3, 4 * ip.K, 4 * ip.K), -0.5)
+    x0[..., :2 * ip.K, :] = 0.5
+    sol.project(x0, torch.tensor(ip.T_FIT))
+    first = sol.pal.detach().clone()
+    sol.project(x0 + 0.1, torch.tensor((ip.T_FIT + ip.T_FREEZE) / 2))
+    assert not torch.allclose(first, sol.pal.detach())
+    sol.pal.sum().backward()
+    assert head.grad is not None and head.grad.abs().sum() > 0
