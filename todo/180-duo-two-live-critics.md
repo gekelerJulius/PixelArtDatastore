@@ -166,3 +166,8 @@ Raw scores: head pixel 0.618, SigLIP 0.645, KID 0.009; fitted pixel 0.604, SigLI
 [0.848, 0.926], prompt cos 0.3022 (draw - real -0.0047 [-0.0122, +0.0022]). The fitted arm's pixel moved 0.583 ->
 0.604 from hour 26, inside what the CNN's seed alone moves it (§ 14kk). The head's dither column is still high
 (0.193 against 0.047). The head is still training while the gap closes; the bar is a tie on pixel and SigLIP.
+
+**Fallback if the head's gap stops closing (owner, 2026-11-03): refine the palette with the drawing.** The head
+proposes a set, and at each denoising step the palette moves a little toward the current x0, while x0 is projected
+onto the current palette. Palette and image then settle together, and a detail added late can bring in the new
+colour it needs. Today the colours are chosen once, at T_FIT. Tried only after the current training stops improving.
