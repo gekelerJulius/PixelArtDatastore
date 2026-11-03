@@ -159,3 +159,10 @@ column is 0.148 against the fitted palette's 0.017. Picking did not remove the l
 +0.141). The dither jump suggests the candidates still lack the colours the drawing wants, so the projection
 covers the gap by mixing neighbours, and the pixel critic reads that as a tell. Hour 26's head was trained with the
 prefix, so it never needed spare hues. Hour 27, the first hour trained with pick, decides it.
+
+**Hour 27, the first hour trained with pick, closes most of the head's gap.** Head against fitted, paired: pixel
+**+0.041 [-0.016, +0.093]** (hour 26: +0.218), SigLIP +0.018 [+0.001, +0.035], named +0.023 [-0.023, +0.070].
+Raw scores: head pixel 0.618, SigLIP 0.645, KID 0.009; fitted pixel 0.604, SigLIP 0.627, KID 0.010, DINO AUC 0.888
+[0.848, 0.926], prompt cos 0.3022 (draw - real -0.0047 [-0.0122, +0.0022]). The fitted arm's pixel moved 0.583 ->
+0.604 from hour 26, inside what the CNN's seed alone moves it (§ 14kk). The head's dither column is still high
+(0.193 against 0.047). The head is still training while the gap closes; the bar is a tie on pixel and SigLIP.
