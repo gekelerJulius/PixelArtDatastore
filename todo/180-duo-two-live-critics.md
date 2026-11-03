@@ -187,3 +187,9 @@ trails (0.492 against 0.531), both on 128 prompts. Fitted arm: pixel **0.544**, 
 the best yet. Prompt cos has slid every hour since 26 (0.3026, 0.3022, 0.3009, 0.2994), and its draw - real now
 excludes zero (-0.0075 [-0.0150, -0.0003]). The per-step palette refinement is not needed for a tie, so training
 continues to hour 32 as it is.
+
+**Caption detail check (2026-11-03, docs/measured/captioners.md § 14ko).** Hour 30 misses the prompt on details,
+so I asked whether PLAN's florence2 paragraph teaches that. It contradicts its title on a detail in 0.185 [0.134, 0.246]
+of the pairs it keeps, which is ~4.4% of training visits. That is too small to explain the misses, and a sixth of the
+title's own 0.272 subject error. Cleaning the captions is not the next lever. Raising W_MAT (the image+caption critic,
+0.3 now) is, and it waits for the next launcher after duo5.sh ends at h32.
