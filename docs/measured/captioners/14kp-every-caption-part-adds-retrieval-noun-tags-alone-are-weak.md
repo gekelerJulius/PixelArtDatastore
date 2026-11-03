@@ -1,6 +1,6 @@
 # 14kp — Every caption part adds to retrieval; the noun tags alone are the second weakest part
 
-**Claim.** How often each part of an Iris training caption finds its own image among 1,000 pool images, read by CLIP
+**Claim.** How often each part of an Iris training caption finds its own image among 878 pool images, read by CLIP
 B/32 (R@1, with the interval):
 
 | part | R@1 | R@10 | minus qwen title |
@@ -20,7 +20,7 @@ is what the numbers support. A tags-only condition is not.
 **Why asked.** The owner (2026-11-03) wanted to know whether Iris should always get the noun list, the author title
 where it agrees, or everything. § 14ko had just found florence2 contradicting its title on 18.5% of details.
 
-**Method.** `probes/caption_parts_retrieval.py`. It draws 1,000 rows from Iris' pool (gated, lossless, pref_pred ≥ 4,
+**Method.** `probes/caption_parts_retrieval.py`. It draws up to 1,000 rows (878 had a florence2 caption, an author title and a stored vector) from Iris' pool (gated, lossless, pref_pred ≥ 4,
 sides 128–512, with an author title, `TABLESAMPLE SYSTEM (2) REPEATABLE (0)`, seed 0). The tags are `nouns.tags` on
 the stored vector. Images go in at integer NEAREST, composited on black. CLIP reads both sides because the tags are
 a head on SigLIP2's image vector, and a SigLIP read would score them by construction. Paired differences are a

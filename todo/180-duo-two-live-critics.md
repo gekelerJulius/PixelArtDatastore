@@ -199,6 +199,6 @@ up to +0.176 [+0.105, +0.245] (h29 +0.017), with SigLIP tied at −0.010 [−0.0
 +0.218, +0.041, +0.057, +0.017, +0.176, so one tie was not convergence. If h31–32 do not settle, the owner's per-step
 palette refinement is next.
 
-**Caption parts (§ 14kp).** CLIP R@1 among 1,000: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
+**Caption parts (§ 14kp).** CLIP R@1 among 878: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
 tags alone 0.287, author title 0.180. The next arm captions from labelled parts with random drops (title, author
 title, tags, description), with W_MAT raised, judged on prompt_clip and the paired bench.
