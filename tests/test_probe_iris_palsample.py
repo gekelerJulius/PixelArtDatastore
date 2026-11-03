@@ -182,6 +182,17 @@ def test_given_palette_takes_the_rollouts_gradient():
     assert pal.grad is not None and pal.grad.abs().sum() > 0
 
 
+def test_pick_takes_distinct_nearest_candidates_with_gradient():
+    from probes.iris_palsample import pick
+    given = torch.tensor([[[0.5, 0.0, 0.0], [0.6, 0.2, 0.1], [0.2, 0.0, 0.0], [0.6, -0.1, 0.1]]]).requires_grad_(True)
+    own = torch.tensor([[[0.62, 0.19, 0.1], [0.61, 0.18, 0.1]]])  # both nearest the red: one gets it, one the next
+    out = pick(own, given)
+    assert torch.allclose(out[0, 0], given[0, 1]) or torch.allclose(out[0, 1], given[0, 1])
+    assert len({tuple(r.tolist()) for r in out[0]}) == 2
+    out.sum().backward()
+    assert given.grad[0, 2].abs().sum() == 0 and given.grad[0, 1].abs().sum() > 0
+
+
 def test_twins_merges_near_colours_into_commonest():
     import numpy as np
     from probes.iris_palsample import twins

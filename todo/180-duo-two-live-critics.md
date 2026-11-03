@@ -138,3 +138,14 @@ the raw rollouts either way) and costs the readout. Hour 26 on (`scratchpad/iris
 hour 24's 0.999 average. The critics' live accuracy dipped mid-hour 25 (pix 0.80 -> 0.68, col 0.76 -> 0.59, about 70
 steps after the head began changing the fakes' palettes) and ended above hour 24 (pix 0.88, mat 0.90, full 0.88).
 SigLIP held at 0.95-0.96 throughout.
+
+**Hour 25's head palette loses: it drops the accents.** `_head` against the fitted palette on the same prompts and
+noise: pixel **+0.141 [+0.055, +0.223]**, SigLIP -0.011 [-0.055, +0.030], named +0.057 [+0.012, +0.105], R@1 +0.000.
+The colour counts match (p50 29 each), but the hues do not: the mushroom's red, the penguin's yellow and the
+octopus's green all draw grey (`scratchpad/head_vs_fit25.png`, fit on top). Two causes. The head saw ~5,000
+captions in the hour, against the offline probe's 8 x 58,000. And the budget was cut from the front of 128 slots
+initialised biggest cluster first, so the commonest greys always made the cut. From hour 27 the head's 128 colours
+are candidates and the drawing picks its n (`iris_palsample.pick`): k-means on x0 at T_FIT, each centre paired
+one-to-one with its nearest candidate. The colours stay the head's and keep their gradient. The anchor becomes
+cover only, over all 128, since an unused candidate is spare rather than foreign. Hour 26 trained the prefix
+version, but its `_head` draws already pick.

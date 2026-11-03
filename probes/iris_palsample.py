@@ -359,6 +359,19 @@ def match(own, given):
     return out
 
 
+def pick(own, given):
+    """(b, n, 3) own and (b, m >= n, 3) given Oklab palettes -> (b, n, 3): n distinct given colours, one per own
+    colour, by a one-to-one nearest assignment. PAL_HEAD's 128 candidates: cut from the front to the prompt's budget
+    they kept the commonest greys and dropped the accents, so hour 25's mushrooms, penguins and octopi drew grey
+    (pixel +0.141 [+0.055, +0.223] against the fit). The drawing chooses its hues here; the colours stay the
+    head's, and gather keeps their gradient."""
+    import torch
+    from scipy.optimize import linear_sum_assignment
+    cost = torch.cdist(own.float(), given.float()).detach().cpu().numpy()
+    idx = torch.stack([torch.from_numpy(linear_sum_assignment(c)[1]) for c in cost]).to(given.device)  # rows come back sorted
+    return torch.gather(given, 1, idx[..., None].expand(-1, -1, 3))
+
+
 # Ordered dither as a projection: a pixel whose tone lies between two palette
 # colours of one ramp takes one of the two by a threshold matrix at absolute
 # coordinates, so the phase is shared by the whole image and nothing speckles.
@@ -485,6 +498,8 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
                     else:
                         self.pal = fit(flat.reshape(b, nh, nw, 3), n) if arm != "given" else \
                             oklab(given, 1e-6) if LAB else given
+                        if arm == "given" and self.pal.shape[1] > n:  # PAL_HEAD's candidates: the drawing picks n
+                            self.pal = pick(fit(flat.reshape(b, nh, nw, 3).detach(), n), self.pal)
                     if NCOL == "real":  # the oracle run calibrates tol's eps: each k's residual beside the real's k
                         RESID.append([n] + [float(torch.cdist(flat, fit(flat.reshape(b, nh, nw, 3), k)).min(-1).values.mean())
                                             for k in TOL_KS])
@@ -810,7 +825,7 @@ def generate():
             given = None
             if arm == "given" and heads is not None:
                 n = budget(PROMPTS[js[0][0]]) if NCOL == "prompt" else N_COLORS
-                given = heads[[p for p, _ in js], :n]
+                given = heads[[p for p, _ in js]]  # all PAL_SLOTS; the solver picks n of them
             elif arm in ("given", "match"):
                 # GIVEN=real (SDEDIT only): the paired real's whole palette, so a draft is drawn in its target's
                 # colours (T8's training pairs); a batch is one prompt, so every row shares its size

@@ -940,7 +940,7 @@ def train():
             return c if len(tm) == 1 else torch.cat([c, c])
 
         n = ps.budget(cap)
-        sol = ps.make_solver(fn, "pal", n=n) if pal is None else ps.make_solver(fn, "given", pal[:, :n], n=n)
+        sol = ps.make_solver(fn, "pal", n=n) if pal is None else ps.make_solver(fn, "given", pal, n=n)
         dummy = torch.zeros(1, 1, device="cuda")  # fn reads its own rows; the solver only stacks these
         with torch.autocast("cuda", torch.bfloat16):  # deploy samples under autocast, palette fit included
             nat = F.avg_pool2d(sol.rollout(torch.randn(x.shape, generator=g, device="cuda"), dummy, dummy,
@@ -1335,8 +1335,9 @@ def train():
                     aux = 0
                     for j, r in enumerate(rows):
                         c, w = rpal[r]
-                        d = torch.cdist(c, P[j, :ps.budget(caps[r])])
-                        aux = aux + (w * d.min(1).values).sum() + d.min(0).values.mean()
+                        # cover only, over all the candidates: the drawing picks its n (ps.pick), so a candidate no
+                        # image of this caption uses is spare, not foreign
+                        aux = aux + (w * torch.cdist(c, P[j]).min(1).values).sum()
                     (PAL_AUX * aux / len(rows)).backward()
                     an = torch.stack([q.grad.norm() for q in palhead.parameters()]).norm()
                     if hg is not None:
