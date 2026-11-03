@@ -199,6 +199,13 @@ up to +0.176 [+0.105, +0.245] (h29 +0.017), with SigLIP tied at −0.010 [−0.0
 +0.218, +0.041, +0.057, +0.017, +0.176, so one tie was not convergence. If h31–32 do not settle, the owner's per-step
 palette refinement is next.
 
+**Hour 31 (2026-11-03).** Fitted: pixel 0.597, SigLIP 0.657, prompt cos 0.3000. Both critics read worse than h30
+(0.534, 0.621), and h30 was itself a step back, so one hour is noise until h32 says otherwise. The head's pixel gap
+to fitted is +0.050 [−0.011, +0.109], with SigLIP tied at −0.012 [−0.030, +0.007]. The head series is +0.218, +0.041,
++0.057, +0.017, +0.176, +0.050 and still does not settle. So duo6.sh benches the owner's per-step refinement
+(`GIVEN_REFINE=repick`: the drawing re-picks its n colours from the head's 128 each step until T_FREEZE) paired
+against both the frozen head and fitted, from h33.
+
 **Caption parts (§ 14kp).** CLIP R@1 among 878: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
 tags alone 0.287, author title 0.180. The next arm captions from labelled parts with random drops (title, author
 title, tags, description), with W_MAT raised, judged on prompt_clip and the paired bench.
