@@ -309,3 +309,8 @@ x0, but palette snap, Potts and twins then undo most small changes, so the finis
 (c) the two kept sampler calls (adt_k=2 of ~20) carry too little of the draw. Test: `scratchpad/pull.sh`, the pulls x30
 (flow is ~3% of the gradient) from h38 for two hours, reading g_sig and the held-out critic AUC. If g_sig falls, the weight was
 the limit and the flow loss was in the way; if it still does not, the path (b)/(c) is broken and no weight will fix it.
+
+### Control h39 bench (2026-11-04)
+
+DINO C2ST AUC 0.900 [0.861, 0.935] (h38 0.906, CI about ±0.04, so no change); siglip probe AUC 0.713; R@1 0.484 against 0.539 for the
+reals; prompt_clip draw - real -0.0080 [-0.0157, -0.0010]. One more hour of the control moved nothing outside its CI.
