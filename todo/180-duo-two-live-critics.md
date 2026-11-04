@@ -262,3 +262,9 @@ Trend, same recipe, same 128 prompts: pixel 0.490 (h33) -> 0.554 (h35) -> 0.609 
 
 ### Control h37: `s128_ctl37_retr_c3s6`
 pixel 0.617, SigLIP 0.608, DINO AUC 0.892 [0.854, 0.929], cos 0.2979, R@1 0.484, variety 0.911. Fourth point: pixel 0.490/0.554/0.609/0.617 (h33/35/36/37) worse and flattening, SigLIP 0.635/0.601/0.630/0.608 flat, DINO 0.882/0.889/0.906/0.892 flat, variety 0.951/0.919/0.914/0.911 falling.
+
+### Control h38 (unchanged recipe, 2026-11-04)
+
+Pixel 0.599, SigLIP 0.611, DINO AUC 0.906 [0.872, 0.940], SigLIP-probe AUC 0.743, R@1 0.469 (cos 0.2977 vs reals 0.3069),
+variety 0.917. Six checkpoints h33-h38 on one recipe: DINO 0.88-0.91, pixel 0.49-0.62, R@1 0.45-0.52, variety 0.95 -> 0.91.
+Nothing moves past the noise (DINO CI +-0.04); more hours of this recipe are not buying the goal. h39/h40 are running as the last test.
