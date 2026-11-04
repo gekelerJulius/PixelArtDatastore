@@ -133,6 +133,17 @@ class Critics:
                      for h, i in zip(self.disc["sig"], SIG_LAYERS))
         return (ls, o.pooler_output.float()) if pooled else ls
 
+    @staticmethod
+    def flip(nats, frac):
+        """FRAC of each image's pixels take the colour of a random 4-neighbour: still on the palette and the grid, and the move
+        the generator's own snap makes (3-13% of pixels cross a boundary, todo/180)."""
+        out = []
+        for n in nats:
+            dy, dx = [(0, 1), (0, -1), (1, 0), (-1, 0)][int(torch.randint(4, (1,)))]
+            move = torch.rand(n.shape[1:], device=n.device) < frac
+            out.append(torch.where(move, torch.roll(n, (dy, dx), (1, 2)), n).detach())
+        return out
+
     def sig_adv(self, nats, rms):
         """Each image moved along the sig critic's own gradient by the L2 length of rms-SD noise: the direction the generator
         will be handed, which random noise (sig_cr) never probes. One backbone backward per image."""

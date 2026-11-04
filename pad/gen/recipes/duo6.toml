@@ -38,7 +38,7 @@ r1_pix = 0.1
 # against 50-90% for pix and full (probes/sig_gradient.py, todo/180); a noise-consistency penalty is the one-forward stand-in
 sig_cr = 0.0
 sig_cr_sigma = 0.02
-sig_cr_adv = false
+sig_cr_kind = "noise"
 pix_lr = 1e-4
 pal_aux = 1.0
 pal_adv = 1.0

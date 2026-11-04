@@ -427,3 +427,11 @@ Read at the arm's end (149,400 s): `critic_heldout.py` on `crit_41.5h.pt` (h39: 
 * **C, worse** (flow loss > 0.158 at t=0.1, or bench/DINO worse than h39): set `sig_cr` back to 0, h39 stays the best
   checkpoint, go straight to the best-of-M probe.
 In all three, h39 `last.pt` (`scratchpad/iris_scene_k2_duo_pal`) is the fallback and `./run-all.sh` follows the last card job.
+
+**Third perturbation, owner's idea (2026-11-04): `sig_cr_kind = "flip"`** (replaces the `sig_cr_adv` bool; kinds noise / adv / flip).
+A share of each image's pixels takes a random 4-neighbour's colour: on the palette and the grid, applied to reals and
+fakes alike inside the penalty only (the real/fake loss stays on clean images), and the move the generator's snap makes.
+On the h39 critic, flipping a share 0.03 / 0.1 changes 0.6-1.3% / 2-4% of pixels (most neighbours share the colour) and moves
+the sig logit by -0.1..-0.7: the critic is sensitive to exactly this. Arm: `scratchpad/crflip.sh` (sigma 0.05, lambda 10).
+Not built: palette-colour jitter (a global move, the palette head's action); add it if flip helps.
+Order for scenario B: flip first (cheapest, on-manifold), adv second.

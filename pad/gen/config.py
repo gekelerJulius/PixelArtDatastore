@@ -79,8 +79,8 @@ class Train:
     duo_dsteps: int
     r1_pix: float
     sig_cr: float         # weight of the sig critic's consistency penalty under input noise (0 = off)
-    sig_cr_sigma: float   # that noise's SD, in the [-1, 1] pixel range
-    sig_cr_adv: bool      # perturb along the critic's own gradient (same energy as the noise) instead of at random
+    sig_cr_sigma: float   # the perturbation's size: noise SD in [-1, 1] pixels; the share of pixels flipped for "flip"
+    sig_cr_kind: str      # "noise" (off-palette), "adv" (along the critic's gradient) or "flip" (to a neighbour's colour)
     pix_lr: float
     # palette head
     pal_aux: float
