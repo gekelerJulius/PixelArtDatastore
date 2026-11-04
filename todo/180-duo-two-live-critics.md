@@ -343,3 +343,15 @@ Step size is the largest pixel move, in the [-1, 1] range; the zero-step reconst
 
 Next: a relaxed (softmax over the palette) snap for training only, behind a recipe field, so the pull is a gradient on which
 palette colour a pixel takes.
+
+**Relaxed snap, measured and rejected (2026-11-04).** The same probe, with the step taken along the gradient through a
+softmax-over-the-palette snap (tau 0.0005 / 0.002 / 0.008) instead of the identity. At an equal share of pixels changed it
+realises the same logit: pix +0.082 at 6.5% of pixels (tau 0.0005, step 0.8) against +0.082 at 6.2% (straight-through, step
+0.2); sig +0.10 to +0.15 against +0.06 to +0.08, inside what 24 draws can tell apart. The realised fractions of the
+*predicted* gain look better only because the relaxed Jacobian predicts less. Not built; `solver.relaxed` was removed again.
+
+What the pair of measurements says: the pull can only act on a palette image by flipping pixels, 3-13% of them at the step
+sizes tried, and a flip is worth little. The no-snap gain (87-93% of linear on pix) is a nudge to every pixel, which a
+quantised image cannot express. So the lever is not the snap's gradient. It is how much structural change the generator is
+pushed to make per update, which is the weight on the pull and the number of G steps averaged per update (the 30x arm and the
+accumulation arm), and for sig a critic whose gradient predicts its own logit.

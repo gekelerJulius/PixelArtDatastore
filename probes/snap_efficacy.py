@@ -108,6 +108,11 @@ def test(crit, path):
             l0 = float(lg)
             res.setdefault((name, "recon vs saved draw"), []).append((0.0, l0 - float(logit(fin, name)[0]), float((base != fin).any(-1).mean())))
             for e in EPS:
+                    step = (e * gs / gs.abs().max()).detach()
+                    u8 = recon(step)
+                    res.setdefault((name, f"{e} tau {tau}"), []).append((float((step * g).sum()), float(logit(u8, name)[0]) - l0,
+                                                                         float((u8 != base).any(-1).mean())))
+            for e in EPS:
                 step = (e * g / g.abs().max()).detach()   # the biggest pixel moves e, in the [-1, 1] range
                 u8 = recon(step)
                 xb = (torch.from_numpy(np.ascontiguousarray(base)).permute(2, 0, 1).float() / 127.5 - 1) + step
