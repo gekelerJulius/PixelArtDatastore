@@ -402,3 +402,9 @@ Fix under test: `train.sig_cr` / `sig_cr_sigma`, a noise-consistency penalty on 
 0.98 -> 0.09 in 7 steps, acc_sig 0.92 -> 0.88. Read: rerun sig_gradient.py on the new `crit_41.5h.pt`, held-out AUCs
 (probes/critic_heldout.py), bench. The pure-flow arm was stopped at step ~10900 (1 h in) in favour of this; its last.pt is
 `scratchpad/iris_scene_k2_duo_flow`.
+
+**sig_cr at 30 min (last.pt, 8 draws, same probe).** |grad| 12.2 -> 1.4; realised/predicted at L2 8 1.5% -> 2.7%, at L2 0.5 6% -> 12%;
+every draw now rises at L2 >= 0.5 (75% before). The absolute response fell with it (+1.03 -> +0.40 at L2 8), so this is a
+smoother critic, not yet a more useful one. Penalty reached 0.002 at sigma 0.02: random noise is satisfied while the gradient
+direction is not constrained. Next if the arm's bench does not move: adversarial consistency (perturb along the critic's own
+gradient, FGSM-style, one backbone backward per critic step, chunks of 4 for the card).
