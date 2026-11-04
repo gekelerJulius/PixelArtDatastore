@@ -234,3 +234,7 @@ so the new path trains and draws as the old one did. Eval flow loss flat (0.0426
 last.pt at 1800 s train-time worked; no OOM skips. Chain stops after LP h33 (scratchpad/duo.stop) to make card room for the
 flow-loss / palette-anchor arm (owner 2026-11-04): w_* x2 and x4 with pal_adv 4 (AdamW is scale-invariant, so that is
 flow at 0.5x / 0.25x), new --out from L's h33 last.pt without its config key, watch pixel/SigLIP/DINO and CLIP cos.
+
+### Hour 33 head draw + palette cover (2026-11-04)
+Head draw `s128_pal_33h_retr_c3s6_head`: pixel 0.562, SigLIP 0.617, DINO AUC 0.879 [0.837, 0.917], CLIP cos 0.2974 (draw-real -0.0095), R@1 0.484. Main draw was 0.490 / 0.635 / 0.882 / 0.2968: the head is not better on DINO, worse on pixel.
+Palette head cover (`scratchpad/cover.py`, oklab x100, anchor's own formula): held-out 2.90 (n=64), train 2.90 (n=128). It does not memorise palettes; the anchor pins one palette per caption, not overfitting.
