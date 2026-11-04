@@ -355,3 +355,20 @@ sizes tried, and a flip is worth little. The no-snap gain (87-93% of linear on p
 quantised image cannot express. So the lever is not the snap's gradient. It is how much structural change the generator is
 pushed to make per update, which is the weight on the pull and the number of G steps averaged per update (the 30x arm and the
 accumulation arm), and for sig a critic whose gradient predicts its own logit.
+
+### The 30x pull arm: a heavier pull makes the generator worse (2026-11-04)
+
+h38 weights, flow x 1/30 against the pulls (`scratchpad/pull.sh`), 10617 -> 10923 steps, about 3 h, 57+ G lines. Stopped.
+
+| | step 10618-10701 | step 10871-10923 | control h38 -> h39 |
+|---|---|---|---|
+| held-out flow loss, t 0.1 | 0.1516 | 0.1594 (+5%) | 0.1520 -> 0.1516 |
+| held-out flow loss, t 0.5 | 0.0426 | 0.0445 (+4.5%) | 0.0424 -> 0.0423 |
+| critic acc on draws sig / pix / full | 0.82 / 0.77 / 0.85 | 0.96 / 0.996 / 0.999 | flat near 0.9 |
+
+The pull loss itself (g_sig / g_pix / g_full, 20-line means) did not fall: g_sig 3.4, 2.9, 4.8; g_pix 1.8, 1.6, 2.3; g_full 3.6,
+2.2, 1.6 (single-draw values, SE about 1). So "the weight is too low" is rejected: 30x makes the draws more detectable and the
+model worse at the flow loss. Read with the snap measurement above: the pull's per-update direction is noisy and moves few
+pixels, so more weight is more random drift, not more fooling.
+
+Next: measure transfer directly (one pull step on draw A, logit change on draws B), then average more G steps per update.
