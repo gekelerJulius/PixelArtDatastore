@@ -249,3 +249,9 @@ Flow-loss arm (w_* x4, pal_adv 4) started ~04:30 from L's step 9717.
 Vs h33 main (0.490 / 0.635 / 0.882 / 0.2968 / R@1 0.516): pixel +0.106 [+0.042, +0.167] WORSE on the diff row; SigLIP, DINO, prompt cos unchanged within noise; R@1 down 0.06.
 Variety (`probes/diversity.py`, SigLIP pairwise cos distance of the 128 draws / of their 128 reals): h33 main 0.951, LP 0.955, h33 head 0.943, flow arm **0.917**. The weaker tether did not buy variety here; it lost some.
 Confound: this arm has 2 h more training than h33 and pal_adv 4, so the control is L continued to 126,000 s under the unchanged recipe (running next).
+
+### Control: L continued to 126,000 s under the unchanged recipe (`s128_ctl35_retr_c3s6`)
+pixel 0.554, SigLIP 0.601, DINO AUC 0.889 [0.849, 0.926], CLIP cos 0.2984 (draw-real -0.0085), R@1 0.492, variety ratio 0.919; held-out flow loss flat (t=0.1 0.1529).
+Against the h33 draw the control's pixel is +0.084 [+0.034, +0.133] worse with NO recipe change, so the pixel bench moves ~0.08 between two draws of the same run 2 h apart: that is the noise floor, and the flow arm's +0.106 is inside it.
+Flow arm vs control (same train time): pixel 0.641/0.554, SigLIP 0.666/0.601, DINO 0.911/0.889, R@1 0.453/0.492, variety 0.917/0.919, held-out flow +8%/0%. The weaker tether does not buy variety (equal) and is no better on any critic score; it is slightly worse on three. Rejected at x1/4 flow.
+Variety fell 0.951 -> 0.919 from h33 to h35 with the unchanged recipe, so continued training itself narrows the draws (critic-driven), whatever the flow weight.
