@@ -239,3 +239,7 @@ flow at 0.5x / 0.25x), new --out from L's h33 last.pt without its config key, wa
 Head draw `s128_pal_33h_retr_c3s6_head`: pixel 0.562, SigLIP 0.617, DINO AUC 0.879 [0.837, 0.917], CLIP cos 0.2974 (draw-real -0.0095), R@1 0.484. Main draw was 0.490 / 0.635 / 0.882 / 0.2968: the head is not better on DINO, worse on pixel.
 Palette head cover (`scratchpad/cover.py`, oklab x100, anchor's own formula): held-out 2.90 (n=64), train 2.90 (n=128). It does not memorise palettes; the anchor pins one palette per caption, not overfitting.
 Crispness (first formal number): share of pixels whose four neighbours all differ in colour, h33 main draw 0.0852 vs 128 reals 0.0806 (reals include dither). Speckle share is at the reals' level, so "stray pixels" is not a measurable excess by this count; the DINO gap is something else (the draw's content/structure). Unique colours per draw: median 27.
+
+### Hour 33 LP (parts captions) bench
+`s128_parts_33h_retr_c3s6`: pixel 0.480, SigLIP 0.661, DINO AUC 0.914 [0.877, 0.946], CLIP cos 0.2977 (draw-real -0.0092), R@1 0.531. Vs main h33 draw: pixel/SigLIP differences inside noise on the diff rows except DINO worse (0.914 vs 0.882); prompt following equal (cos diff +0.0008 [-0.0009, +0.0028]). Parts captions do not help the critics' scores at h33.
+Flow-loss arm (w_* x4, pal_adv 4) started ~04:30 from L's step 9717.
