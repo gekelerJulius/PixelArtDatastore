@@ -459,3 +459,23 @@ Not built, with the reason:
 
 Yardstick for 1-2: held-out critic AUC should not rise (they are not tells) and the sig_gradient.py realised/predicted at L2 8
 (1.5% -> 4.8% with the noise penalty) should; bench DINO C2ST 0.900 and R@1 as the verdict. Arm: `--set train.aug_flip=0.05`.
+
+### sig_cr (noise, lambda 10) h39 -> h41.5: the bench and the held-out AUCs (2026-11-05)
+
+128 draws, same prompts as h39. The owner reads the images as more detailed with more faithful dithering (blood drips on the
+serpent are what its caption asks for) and still distinguishable.
+
+| | h39 | cr h41.5 |
+|---|---|---|
+| DINO C2ST AUC | 0.900 | 0.895 [0.857, 0.930] |
+| SigLIP probe AUC | 0.713 | 0.767 |
+| R@1 | 0.484 | 0.453 |
+| held-out critic AUC sig / pix / full / col | 0.920 / 0.876 / 0.893 / 0.700 | **0.899** / 0.947 / 0.923 / 0.734 |
+
+Reading: the penalty did what it was built for on the sig critic (0.920 -> 0.899 held-out, gradient 3x more faithful), and
+nothing else moved in the right direction: the pixel critics are *further* ahead (0.876 -> 0.947, 0.893 -> 0.923) and the
+external probes did not improve (DINO equal within its interval, SigLIP probe worse, R@1 -0.031 which is inside the noise at
+n=128). Critics that train 3 h longer against a generator that is not catching up score higher on their own judge, so the
+pix/full rise is not by itself a regression of the draws; the DINO C2ST, which no critic trains on, is flat. What the arm
+shows is that a smoother sig gradient is not the bottleneck for pix/full. Next: the aug arm (aug_flip 0.05) on top; if pix
+and full stay above 0.9 the question is why their gradient (50-90% faithful) does not pull the generator further.
