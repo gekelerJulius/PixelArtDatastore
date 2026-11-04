@@ -34,6 +34,10 @@ duo_acc = [0.6, 0.8]
 duo_b = 8
 duo_dsteps = 2
 r1_pix = 0.1
+# sig has no R1 (its backbone is out of the graph in a critic step) and its gradient is 1.5% faithful at an L2 step of 8
+# against 50-90% for pix and full (probes/sig_gradient.py, todo/180); a noise-consistency penalty is the one-forward stand-in
+sig_cr = 0.0
+sig_cr_sigma = 0.02
 pix_lr = 1e-4
 pal_aux = 1.0
 pal_adv = 1.0

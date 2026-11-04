@@ -78,6 +78,8 @@ class Train:
     duo_b: int
     duo_dsteps: int
     r1_pix: float
+    sig_cr: float         # weight of the sig critic's consistency penalty under input noise (0 = off)
+    sig_cr_sigma: float   # that noise's SD, in the [-1, 1] pixel range
     pix_lr: float
     # palette head
     pal_aux: float

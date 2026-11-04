@@ -76,6 +76,11 @@ def critic_step(cr, fake, rng, reals, idx, tpool, state, tv=None):
                 _ema(acc, "sig", ls_r, ls_f[:1])
             if j < n["sig"]:
                 terms.append(F.softplus(-ls_r).mean() + F.softplus(ls_f).mean())
+            if t.sig_cr and (j < n["sig"] or j == 0):  # also on a skipped step (acc > hi): a critic held at 0.92 would otherwise never be smoothed
+                noisy = lambda xs: [x + t.sig_cr_sigma * torch.randn_like(x) for x in xs]  # noqa: E731
+                cr_pen = ((cr.sig_logit(noisy(fs), False) - ls_f) ** 2).mean() + ((cr.sig_logit(noisy(rs), False) - ls_r) ** 2).mean()
+                terms.append(t.sig_cr * cr_pen)  # consistency under noise: the head reads what the backbone holds steady
+                out["cr_sig"] = float(cr_pen)
             if t.w_mat:
                 tf = torch.stack([tv] + [cr.replay_t[i] for i in old])
                 lm_f = cr.mat_logit(p_f, tf, tpool[rng.integers(len(idx), size=len(fs))])

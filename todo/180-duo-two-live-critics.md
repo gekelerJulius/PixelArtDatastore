@@ -387,3 +387,18 @@ Next: measure transfer directly (one pull step on draw A, logit change on draws 
   the held-out reals, not a quality tell; do not read it as one.
 * So the text-tower route cannot name the tells. The next view is spatial: the pix critic's per-crop scores against
   where in the image and what kind of pixel structure (edges, flats, dither) they sit on.
+
+## Gradient faithfulness per critic, and why sig's is rough (probes/sig_gradient.py, 8 draws, CPU fp32, 2026-11-04)
+
+Finite-difference check on finished draws: realised logit change of an L2 step along the plain gradient against the linear
+prediction. At L2 8: pix +2.3 realised / +4.9 predicted (all draws rise), full +3.0 / +12.2 (all rise), col +0.05 / +1.9
+(direction right, nearly flat: a histogram critic), **sig +1.0 / +70.7 (1.5%), |grad| 12 against 0.7-2**. A random step of
+the same length lowers sig by 0.6, so the positive response is real. Sig is faithful only below L2 ~0.01.
+Cause: pix and full train under R1 (`r1_pix`); sig has none, because its backbone is out of the graph in a critic step, and
+the controller has held it frozen at acc ~0.92 (> duo_acc hi 0.8), so it also never trained.
+Smoothed-gradient (SmoothGrad) direction is more faithful (16%) but realises less per unit step (+0.55 vs +1.03): not a fix.
+Fix under test: `train.sig_cr` / `sig_cr_sigma`, a noise-consistency penalty on the sig head, applied also on skipped steps
+(`scratchpad/cr.sh`, h39 + 2.5 h, lambda 10, sigma 0.02, out `scratchpad/iris_scene_k2_duo_cr`). First steps: penalty
+0.98 -> 0.09 in 7 steps, acc_sig 0.92 -> 0.88. Read: rerun sig_gradient.py on the new `crit_41.5h.pt`, held-out AUCs
+(probes/critic_heldout.py), bench. The pure-flow arm was stopped at step ~10900 (1 h in) in favour of this; its last.pt is
+`scratchpad/iris_scene_k2_duo_flow`.
