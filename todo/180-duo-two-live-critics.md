@@ -227,3 +227,10 @@ byte-identical on 35/35 (`w`) and 38/38 (`headllw`) prompts. From h33 the main d
 draw uses lloyd (`headllw`). h32 arms: w pixel 0.498 / SigLIP 0.641 / DINO AUC 0.892; headllw 0.600 / 0.622 / 0.882;
 head75 0.593 / 0.616 / 0.919; head1 0.748 / 0.647 / 0.944 — T_FIT 0.75 ≈ 0.5, 1.0 collapses. Speed: ~19 s/step, card at
 92% / 198 W, same as the old trainer; GPU-bound, the CPU finish is ≤7% of a draw, so no overlap built.
+
+**Hour 33, first on pad.gen (2026-11-04).** L main draw (T_FIT 0.5): pixel 0.490, SigLIP 0.635, DINO AUC 0.882, CLIP cos
+0.2968 (draw − real −0.0101 [−0.0180, −0.0029]), R@1 0.516. h32 `w` was 0.498 / 0.641 / 0.892 / 0.2990: no change beyond noise,
+so the new path trains and draws as the old one did. Eval flow loss flat (0.04260 at 9533, 9625, 9717). Held-out eval and
+last.pt at 1800 s train-time worked; no OOM skips. Chain stops after LP h33 (scratchpad/duo.stop) to make card room for the
+flow-loss / palette-anchor arm (owner 2026-11-04): w_* x2 and x4 with pal_adv 4 (AdamW is scale-invariant, so that is
+flow at 0.5x / 0.25x), new --out from L's h33 last.pt without its config key, watch pixel/SigLIP/DINO and CLIP cos.
