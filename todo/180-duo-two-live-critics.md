@@ -268,3 +268,13 @@ pixel 0.617, SigLIP 0.608, DINO AUC 0.892 [0.854, 0.929], cos 0.2979, R@1 0.484,
 Pixel 0.599, SigLIP 0.611, DINO AUC 0.906 [0.872, 0.940], SigLIP-probe AUC 0.743, R@1 0.469 (cos 0.2977 vs reals 0.3069),
 variety 0.917. Six checkpoints h33-h38 on one recipe: DINO 0.88-0.91, pixel 0.49-0.62, R@1 0.45-0.52, variety 0.95 -> 0.91.
 Nothing moves past the noise (DINO CI +-0.04); more hours of this recipe are not buying the goal. h39/h40 are running as the last test.
+
+### Garbled text and prompt following: what was planned, what is next (2026-11-04)
+
+Planned already: W_TXT hinge on SigLIP title cosine (0.3 since h14); caption-detail check (§ 14ko: contradictions are ~4.4% of
+visits, caption cleaning ruled out); `captions="parts"` arm (R@1 -0.06, pixel worse); W_MAT raise (named next at h32, never run);
+TODO 182 OCR loss (not built, owner 2026-10-31: low priority); TODO 168 APG/rescale (saturation, not prompt).
+Nothing targets glyph shape except 182. 16 of the 128 bench prompts (12.5%) quote a string.
+Next, in order of cost: (1) `train.w_txt=1.0` from h38 to h40 (queued, `scratchpad/txt.sh`; CLIP B/32 R@1 is the independent check);
+(2) the same with `train.w_mat=1.0`; (3) 182's kill-gate: RapidOCR CER on the 16 lettered prompts' draws vs reals, on CPU, before
+any recogniser is trained; (4) Flow-GRPO/DPO-style preference updates only if (1)-(2) are flat.
