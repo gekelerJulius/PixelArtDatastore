@@ -36,6 +36,7 @@ def critic_step(cr, fake, rng, reals, idx, tpool, state, tv=None):
             rs = [reals(idx[k]) for k in ri]
         else:
             rs = [reals(i) for i in rng.choice(len(reals.tr), len(fs), replace=False)]
+        fs, rs = cr.aug(fs), cr.aug(rs)
         terms = []
         cr.d_opt.zero_grad(set_to_none=True)
         if j < n["pix"] or j == 0:

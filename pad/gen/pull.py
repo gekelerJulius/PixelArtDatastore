@@ -38,7 +38,7 @@ def terms(cr, fake, raw, real, cap, tpool, n, rng, extra):
         if k in ("col", "full") and not w:
             continue
         if cr.gate(k) > 0 or (k == "sig" and mat_on):
-            lg, pooled = f(leaf)
+            lg, pooled = f(cr.aug([leaf])[0])
             ks = [(k, w, lg)] if cr.gate(k) > 0 else []
             if k == "sig" and mat_on:  # one SigLIP forward serves both, a backward each
                 tw = tpool[int(rng.integers(len(tpool)))]

@@ -144,6 +144,19 @@ class Critics:
             out.append(torch.where(move, torch.roll(n, (dy, dx), (1, 2)), n).detach())
         return out
 
+    def aug(self, nats):
+        """Every critic input, real or fake, through the same two in-medium moves (Train.aug_flip, aug_shift). In the graph,
+        so the generator's pull is the gradient through them; off, it draws nothing and a resume replays exactly."""
+        t, out = self.t, []
+        for n in nats:
+            if t.aug_flip:
+                dy, dx = [(0, 1), (0, -1), (1, 0), (-1, 0)][int(torch.randint(4, (1,)))]
+                n = torch.where(torch.rand(n.shape[1:], device=n.device) < t.aug_flip, torch.roll(n, (dy, dx), (1, 2)), n)
+            if t.aug_shift:
+                n = (n + t.aug_shift * torch.randn(3, 1, 1, device=n.device)).clamp(-1, 1)
+            out.append(n)
+        return out
+
     def sig_adv(self, nats, rms):
         """Each image moved along the sig critic's own gradient by the L2 length of rms-SD noise: the direction the generator
         will be handed, which random noise (sig_cr) never probes. One backbone backward per image."""

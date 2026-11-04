@@ -39,6 +39,10 @@ r1_pix = 0.1
 sig_cr = 0.0
 sig_cr_sigma = 0.02
 sig_cr_kind = "noise"
+# DiffAugment for pixel art (owner, 2026-11-04): both moves keep the grid and the palette's size, and go on reals and fakes
+# alike, so neither is a tell; the critics' gradient is taken through them. Sizes are a first guess, not a measurement.
+aug_flip = 0.0
+aug_shift = 0.0
 pix_lr = 1e-4
 pal_aux = 1.0
 pal_adv = 1.0

@@ -421,7 +421,7 @@ Read at the arm's end (149,400 s): `critic_heldout.py` on `crit_41.5h.pt` (h39: 
   (perturbation along the critic's own gradient, `Critics.sig_adv`); at equal L2 it moves the h39 logit by -0.1..+1.9 where
   random noise moves it -0.3..-1.0, so it probes a different direction. Check `sig_gradient.py` first: realised/predicted
   at L2 8 should pass the 2.7% of random-noise sig_cr. (2) In parallel, `snap_efficacy.py gen LORA OUT 24 4` then
-  `best_of_n.py`: picking the seed one critic likes best, does it raise the others? If cross-critic gain >= +0.5
+  `best_of_m.py`: picking the seed one critic likes best, does it raise the others? If cross-critic gain >= +0.5
   within-prompt SD, build the verdict route (best-of-M / preference loss, nothing through the snap or the jagged slope,
   which also drops pix's 85% snap loss); if <= +0.1 the critics disagree on "better" and that route is dead too.
 * **C, worse** (flow loss > 0.158 at t=0.1, or bench/DINO worse than h39): set `sig_cr` back to 0, h39 stays the best
@@ -435,3 +435,27 @@ On the h39 critic, flipping a share 0.03 / 0.1 changes 0.6-1.3% / 2-4% of pixels
 the sig logit by -0.1..-0.7: the critic is sensitive to exactly this. Arm: `scratchpad/crflip.sh` (sigma 0.05, lambda 10).
 Not built: palette-colour jitter (a global move, the palette head's action); add it if flip helps.
 Order for scenario B: flip first (cheapest, on-manifold), adv second.
+
+### Augmentation plan (owner, 2026-11-04)
+
+Audit of what exists: hflip of the flow target (0.5; `rot90` off), caption dropout 0.1 and `parts` KEEP-rate dropping with
+shuffled order, pix-critic crops (64px, rot90+flip), full-critic flip, reals snapped to `ncol_cap`. Nothing perturbs a
+critic's input on the colour axis, and the sig critic sees one fixed view.
+
+Built, off by default (`Critics.aug`, recipe `aug_flip`, `aug_shift`): applied to reals and fakes alike at the critic
+step and in the generator's pull, in the graph (DiffAugment: the pull is the gradient through the move).
+1. **neighbour flip** (`aug_flip`, share of pixels): on the palette and the grid.
+2. **palette shift** (`aug_shift`, SD in [-1,1]): one per-channel offset for the whole image, so the palette keeps its size
+   and its relations; col critic reads it as a histogram move, so keep it small (~0.02).
+
+Not built, with the reason:
+3. **flip on the flow target**: teaches the generator noisy pixels as truth; the critics are where it pays. Try only if 1-2 help.
+4. **grid-aligned crops / integer shifts for sig and full**: the pix critic has them; sig is a 384px resize of the whole, a shift moves little.
+5. **palette permutation** (swap two colours everywhere): breaks colour words in the caption; only legal with colour words masked.
+6. **cutout on a grid cell**: both sides, cheap; needs a fixed fill and measures as a tell on col. After 1-2.
+7. **captions**: WordNet synonyms on nouns the `parts` vocabulary already holds (`nouns.head()`), and word-level masking
+   inside `desc`/`view`. `parts` already drops whole parts; the open question is whether finer dropping moves R@1
+   (0.484), so it is an arm of its own, bench by `prompt_clip`.
+
+Yardstick for 1-2: held-out critic AUC should not rise (they are not tells) and the sig_gradient.py realised/predicted at L2 8
+(1.5% -> 4.8% with the noise penalty) should; bench DINO C2ST 0.900 and R@1 as the verdict. Arm: `--set train.aug_flip=0.05`.
