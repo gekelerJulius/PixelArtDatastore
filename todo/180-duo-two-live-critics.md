@@ -243,3 +243,9 @@ Crispness (first formal number): share of pixels whose four neighbours all diffe
 ### Hour 33 LP (parts captions) bench
 `s128_parts_33h_retr_c3s6`: pixel 0.480, SigLIP 0.661, DINO AUC 0.914 [0.877, 0.946], CLIP cos 0.2977 (draw-real -0.0092), R@1 0.531. Vs main h33 draw: pixel/SigLIP differences inside noise on the diff rows except DINO worse (0.914 vs 0.882); prompt following equal (cos diff +0.0008 [-0.0009, +0.0028]). Parts captions do not help the critics' scores at h33.
 Flow-loss arm (w_* x4, pal_adv 4) started ~04:30 from L's step 9717.
+
+### Flow-loss arm (w_* x4 = flow x1/4, pal_adv 4), 7,200 s from L's step 9717, drawn at 126,008 s
+`s128_flow4_35h_retr_c3s6`: pixel 0.641, SigLIP 0.666, DINO AUC 0.911 [0.876, 0.945], CLIP cos 0.2980, R@1 0.453. Held-out flow loss at t=0.1 0.1524 -> 0.1651 (+8%), t=0.3 +7%.
+Vs h33 main (0.490 / 0.635 / 0.882 / 0.2968 / R@1 0.516): pixel +0.106 [+0.042, +0.167] WORSE on the diff row; SigLIP, DINO, prompt cos unchanged within noise; R@1 down 0.06.
+Variety (`probes/diversity.py`, SigLIP pairwise cos distance of the 128 draws / of their 128 reals): h33 main 0.951, LP 0.955, h33 head 0.943, flow arm **0.917**. The weaker tether did not buy variety here; it lost some.
+Confound: this arm has 2 h more training than h33 and pal_adv 4, so the control is L continued to 126,000 s under the unchanged recipe (running next).
