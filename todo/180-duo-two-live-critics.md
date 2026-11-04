@@ -238,3 +238,4 @@ flow at 0.5x / 0.25x), new --out from L's h33 last.pt without its config key, wa
 ### Hour 33 head draw + palette cover (2026-11-04)
 Head draw `s128_pal_33h_retr_c3s6_head`: pixel 0.562, SigLIP 0.617, DINO AUC 0.879 [0.837, 0.917], CLIP cos 0.2974 (draw-real -0.0095), R@1 0.484. Main draw was 0.490 / 0.635 / 0.882 / 0.2968: the head is not better on DINO, worse on pixel.
 Palette head cover (`scratchpad/cover.py`, oklab x100, anchor's own formula): held-out 2.90 (n=64), train 2.90 (n=128). It does not memorise palettes; the anchor pins one palette per caption, not overfitting.
+Crispness (first formal number): share of pixels whose four neighbours all differ in colour, h33 main draw 0.0852 vs 128 reals 0.0806 (reals include dither). Speckle share is at the reals' level, so "stray pixels" is not a measurable excess by this count; the DINO gap is something else (the draw's content/structure). Unique colours per draw: median 27.
