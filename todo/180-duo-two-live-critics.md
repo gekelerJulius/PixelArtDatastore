@@ -259,3 +259,6 @@ Variety fell 0.951 -> 0.919 from h33 to h35 with the unchanged recipe, so contin
 ### Control h36 (`s128_ctl36_retr_c3s6`): the unchanged recipe is getting worse after h33
 pixel 0.609, SigLIP 0.630, DINO AUC 0.906 [0.870, 0.938], cos 0.2979, R@1 0.492, variety 0.914.
 Trend, same recipe, same 128 prompts: pixel 0.490 (h33) -> 0.554 (h35) -> 0.609 (h36); DINO 0.882 -> 0.889 -> 0.906; variety 0.951 -> 0.919 -> 0.914; SigLIP 0.635 -> 0.601 -> 0.630 (flat). Each step is inside one bench's noise (pixel ~0.08) but all three move the same way, and h36 vs h33 on the diff row is pixel +0.078 [+0.026, +0.127]. Reading: past h33 more of this recipe is not improving the draws; the critics are still learning (acc_pix ~0.8) and the generator is chasing. h37 is running as the fourth point; duo.stop2 stops the chain after it. If h37 is also worse, the best checkpoint is s33h.pt / s32h.pt and the next gain is not "more hours".
+
+### Control h37: `s128_ctl37_retr_c3s6`
+pixel 0.617, SigLIP 0.608, DINO AUC 0.892 [0.854, 0.929], cos 0.2979, R@1 0.484, variety 0.911. Fourth point: pixel 0.490/0.554/0.609/0.617 (h33/35/36/37) worse and flattening, SigLIP 0.635/0.601/0.630/0.608 flat, DINO 0.882/0.889/0.906/0.892 flat, variety 0.951/0.919/0.914/0.911 falling.
