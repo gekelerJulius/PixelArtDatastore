@@ -278,3 +278,9 @@ Nothing targets glyph shape except 182. 16 of the 128 bench prompts (12.5%) quot
 Next, in order of cost: (1) `train.w_txt=1.0` from h38 to h40 (queued, `scratchpad/txt.sh`; CLIP B/32 R@1 is the independent check);
 (2) the same with `train.w_mat=1.0`; (3) 182's kill-gate: RapidOCR CER on the 16 lettered prompts' draws vs reals, on CPU, before
 any recogniser is trained; (4) Flow-GRPO/DPO-style preference updates only if (1)-(2) are flat.
+
+**182's gate, first read (2026-11-04, `probes/ocr_cer.py`, h38 draws).** On the 16 prompts that quote a string, RapidOCR's best-line
+CER against the quoted text is 0.655 for the draws and 0.959 for the bench's "matched" reals; the reals are not the images the
+retrieved caption came from, so that second number says nothing about OCR on real lettering. No draw reads exactly (<=0.1: 0/16);
+the near ones are "happy lunar new year!" 0.33, "pepper" 0.33, "saving" 0.14. The glyphs are partly right, not noise. Still open: the CER of
+OCR on the *source* image of each retrieved caption, which is what 182's recogniser has to beat. 12.5% of prompts quote text.
