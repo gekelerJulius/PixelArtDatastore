@@ -372,3 +372,18 @@ model worse at the flow loss. Read with the snap measurement above: the pull's p
 pixels, so more weight is more random drift, not more fooling.
 
 Next: measure transfer directly (one pull step on draw A, logit change on draws B), then average more G steps per update.
+
+## Where the critics catch the h39 draws (probes/critic_tells.py, critic_words.py; CPU, 128 draws vs 128 held-out reals)
+
+* **Not size.** Held-out>draw AUC by canvas-area tercile: sig 0.93/0.96/0.91, pix 0.95/0.94/0.93, full 0.93/0.90/0.90.
+  Each tercile CI is about ±0.07; none stands out.
+* **Colour count, somewhat.** Draw logit against its colour count: rho sig -0.41, pix -0.53, full -0.33 (the more colours a
+  draw has, the more fake it reads). Quoted-text prompts are *less* detectable than the rest (sig -0.75 vs -1.07), so
+  garbled text is not what the critics catch.
+* **Not semantic.** A logistic probe on SigLIP's pooled 1152-d vector separates draws from reals at 5-fold AUC **0.533**
+  (n 128+128, CI about ±0.08), and no top-8 PC passes 0.55. The critics reach 0.9 on patch tokens and pixels, so what
+  they see is texture and pixel structure below what the pooled embedding carries. The nearest-word list for the
+  mean-difference direction (stars/nebula draw-ward, river/shore real-ward) is the prompt set's content mix against
+  the held-out reals, not a quality tell; do not read it as one.
+* So the text-tower route cannot name the tells. The next view is spatial: the pix critic's per-crop scores against
+  where in the image and what kind of pixel structure (edges, flats, dither) they sit on.
