@@ -284,3 +284,28 @@ CER against the quoted text is 0.655 for the draws and 0.959 for the bench's "ma
 retrieved caption came from, so that second number says nothing about OCR on real lettering. No draw reads exactly (<=0.1: 0/16);
 the near ones are "happy lunar new year!" 0.33, "pepper" 0.33, "saving" 0.14. The glyphs are partly right, not noise. Still open: the CER of
 OCR on the *source* image of each retrieved caption, which is what 182's recogniser has to beat. 12.5% of prompts quote text.
+
+### Why the run has not improved for hours: the critics are fine, the pull does not move them (2026-11-04)
+
+**1. The bench's SigLIP and pixel columns are blind, and the critics are the valid judge.** `probes/critic_heldout.py` scores
+crit_38h.pt's heads on the 128 held-out reals (`hold` keeps them out of training) against the h38 draws: **sig AUC 0.920, pix
+0.876, full 0.893, col 0.700**. The bench's frozen probes read the same draws at SigLIP ~0.61 and pixel ~0.6. Those are linear
+probes on 128 vs 128 with cross-validation, and they under-read what a trained critic separates by ~0.3 AUC. "Near parity on
+SigLIP and pixel" was never true; the draws are easy to tell from reals by exactly the discriminators we train. Memory is not
+the reason: train-reals vs held-out reals AUC is 0.50 / 0.46 / 0.49 / 0.48, so the critics learned what a real looks like.
+**The metric that matches the goal is the held-out AUC of the live critics (target 0.5), alongside DINO.**
+
+**2. The generator has not moved a critic in 38 hours.** Hourly means of the pull's own loss softplus(-logit), from the training
+log: g_sig 2.6 (h0) -> 2.5 (h12) -> 2.6 (h27) -> 2.5 (h38); g_pix 1.5-2.1 flat; g_full 1.6 -> 3.1 (worse); g_col 0.71-0.75 flat.
+Training critic accuracy: acc_sig 0.85-0.96 since h9, and n_sig is 0 almost every step (the controller stops a critic over 0.8),
+so the SigLIP critic has been effectively frozen for 30 hours and the generator, pulled on it every second step, has not
+fooled it once. A fixed discriminator that a generator cannot fool is not the critic outpacing it; it is a gradient that does
+not turn into a change in the draw. cos(pull, flow) is 0 +- 0.05 and cos(sig, pix) 0 +- 0.1, so the pulls are orthogonal to each
+other and to the data loss, not fighting them. Only ~90 G steps an hour (~3,400 in 38 h), one image each.
+
+Candidate causes, in the order the next test splits them: (a) per-step pull direction is mostly noise at ~90 steps/h, Adam's
+step is the same size either way; (b) the straight-through `fin - nat` in `rollout` hands the critic's gradient to the soft
+x0, but palette snap, Potts and twins then undo most small changes, so the finished image the critic sees does not move;
+(c) the two kept sampler calls (adt_k=2 of ~20) carry too little of the draw. Test: `scratchpad/pull.sh`, the pulls x30
+(flow is ~3% of the gradient) from h38 for two hours, reading g_sig and the held-out critic AUC. If g_sig falls, the weight was
+the limit and the flow loss was in the way; if it still does not, the path (b)/(c) is broken and no weight will fix it.
