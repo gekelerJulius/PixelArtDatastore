@@ -314,3 +314,32 @@ the limit and the flow loss was in the way; if it still does not, the path (b)/(
 
 DINO C2ST AUC 0.900 [0.861, 0.935] (h38 0.906, CI about ±0.04, so no change); siglip probe AUC 0.713; R@1 0.484 against 0.539 for the
 reals; prompt_clip draw - real -0.0080 [-0.0157, -0.0010]. One more hour of the control moved nothing outside its CI.
+
+### Snap efficacy: does the critic's step survive the palette snap and finish? (2026-11-04)
+
+`probes/snap_efficacy.py`, 24 draws of the 30x pull arm's step-10701 weights, h39 critics (CPU, fp32). A step of the critic's
+gradient is added to the pre-palette x0 (`sol.soft`) and re-snapped on the draw's own palette and re-finished; the realised
+logit change is compared with the linear one (|g|^2 step) and with the same step applied to the finished image with no snap.
+Step size is the largest pixel move, in the [-1, 1] range; the zero-step reconstruction matches the saved draw's logit to
+0.013 (sig) and 0.023 (pix).
+
+| critic | step | predicted | no snap | through snap + finish | pixels changed |
+|---|---|---|---|---|---|
+| pix | 0.05 | +0.31 | +0.27 | +0.04 | 3% |
+| pix | 0.20 | +1.26 | +1.16 | +0.08 | 6% |
+| pix | 0.80 | +5.03 | +2.34 | +0.20 | 13% |
+| sig | 0.05 | +3.63 | -0.13 | +0.08 | 4% |
+| sig | 0.20 | +14.5 | +0.19 | +0.06 | 10% |
+| sig | 0.80 | +58.1 | +0.40 | -0.29 | 23% |
+
+* **pix:** the gradient is a good local predictor (87-93% realised, every draw improves, without the snap) and the snap
+  and finish keep 4-14% of it. The straight-through gradient addresses a continuous image, the deploy image is piecewise
+  constant, and only the 3-13% of pixels that cross a palette boundary move at all. This is a cause of the flat pull.
+* **sig:** its gradient does not predict its own logit even with no snap (3.6 predicted, -0.13 realised). The snap is not
+  the main loss there; the critic is non-linear at this scale and its step direction is the problem.
+* n = 24 draws, one critic checkpoint, one step grid; no CIs. "Share of draws that improved" is in the script's output.
+* Retraction: the earlier "flat for 38 hours" is wrong. The bench DINO C2ST AUC fell from 0.953 (h25) to about 0.89 (h27)
+  and has been inside its CI (0.88-0.91) since, about 12 hours. The run improved a great deal on base Iris.
+
+Next: a relaxed (softmax over the palette) snap for training only, behind a recipe field, so the pull is a gradient on which
+palette colour a pixel takes.
