@@ -14,7 +14,7 @@ PROMPTS = "scratchpad/scene128_retr/prompts.json"
 EPS = (0.05, 0.2, 0.8)   # in units of (1 / |g|_inf) x 2 levels: the largest pixel step is EPS x 2/255 x 255 / ... see test()
 
 
-def gen(lora, out, n=24):
+def gen(lora, out, n=24, m=1):
     import torch
     import torch.nn.functional as F
 
@@ -38,9 +38,9 @@ def gen(lora, out, n=24):
     model = iris.add_lora(iris.load(cfg, d.quant), iris.rank_of(ck["lora"]),
                           {a: v.to(torch.bfloat16) for a, v in ck["lora"].items()}).to(torch.bfloat16).eval()
     rec = {"soft": [], "pal": [], "fin": [], "cap": []}
-    for i, p in enumerate(pick):
+    for i, (p, j) in enumerate((p, j) for p in pick for j in range(m)):  # m seeds a prompt, consecutive in the output
         nh, nw = sizes[p]
-        z = torch.randn(1, 3, nh * k, nw * k, generator=torch.Generator("cuda").manual_seed(p), device="cuda")
+        z = torch.randn(1, 3, nh * k, nw * k, generator=torch.Generator("cuda").manual_seed(p + 1000 * j), device="cuda")
         cond, mask = y[[p]].cuda(), ym[[p]].cuda()
 
         def fn(x, tm, yy, mask=mask, p=p):
@@ -60,7 +60,7 @@ def gen(lora, out, n=24):
         rec["pal"].append(sol.pal[0].detach().cpu().numpy())
         rec["fin"].append(finish(raw, s, hold_dither(caps[p], s)))
         rec["cap"].append(caps[p])
-        print(f"{i + 1}/{len(pick)}", flush=True)
+        print(f"{i + 1}/{len(pick) * m}", flush=True)
     o = draw.stack  # ragged canvases: an object array filled by element, np.array(dtype=object) cannot
     np.savez(out, soft=o(rec["soft"]), pal=o(rec["pal"]), fin=o(rec["fin"]), cap=np.array(rec["cap"]))
 
@@ -127,4 +127,4 @@ def test(crit, path):
 
 
 if __name__ == "__main__":
-    {"gen": lambda: gen(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:5])), "test": lambda: test(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
+    {"gen": lambda: gen(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:6])), "test": lambda: test(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

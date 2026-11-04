@@ -133,6 +133,16 @@ class Critics:
                      for h, i in zip(self.disc["sig"], SIG_LAYERS))
         return (ls, o.pooler_output.float()) if pooled else ls
 
+    def sig_adv(self, nats, rms):
+        """Each image moved along the sig critic's own gradient by the L2 length of rms-SD noise: the direction the generator
+        will be handed, which random noise (sig_cr) never probes. One backbone backward per image."""
+        out = []
+        for n in nats:
+            n = n.detach().requires_grad_(True)
+            g, = torch.autograd.grad(self.sig_logit([n], True)[0], n)
+            out.append((n + rms * n.numel() ** 0.5 * g / (g.norm() + 1e-12)).detach())
+        return out
+
     @staticmethod
     def pix_crops(nats, rng, n):
         """N random DUO_CROP native crops per image, each turned and flipped in-medium: [(3, c, c)] * len(nats) * n."""

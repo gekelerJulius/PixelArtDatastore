@@ -80,6 +80,7 @@ class Train:
     r1_pix: float
     sig_cr: float         # weight of the sig critic's consistency penalty under input noise (0 = off)
     sig_cr_sigma: float   # that noise's SD, in the [-1, 1] pixel range
+    sig_cr_adv: bool      # perturb along the critic's own gradient (same energy as the noise) instead of at random
     pix_lr: float
     # palette head
     pal_aux: float

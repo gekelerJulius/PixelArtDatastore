@@ -408,3 +408,22 @@ every draw now rises at L2 >= 0.5 (75% before). The absolute response fell with 
 smoother critic, not yet a more useful one. Penalty reached 0.002 at sigma 0.02: random noise is satisfied while the gradient
 direction is not constrained. Next if the arm's bench does not move: adversarial consistency (perturb along the critic's own
 gradient, FGSM-style, one backbone backward per critic step, chunks of 4 for the card).
+
+## Playbook for the sig_cr arm's result (written before the result, 2026-11-04)
+
+Read at the arm's end (149,400 s): `critic_heldout.py` on `crit_41.5h.pt` (h39: sig 0.920, pix 0.876, full 0.893), draw +
+`bench.py` / `dino_c2st.py` / `prompt_clip.py` against `s128_ctl39_retr_c3s6` (h39: DINO 0.900, siglip probe 0.713, R@1
+0.484), `sig_gradient.py` on the new critic, held-out flow loss (h39 0.1516 at t=0.1), g_sig block means (`gmean.py`).
+
+* **A, it helps** (sig AUC down >= 0.04 or DINO <= 0.88, flow loss <= 0.158): resume the same dir for +5 h with
+  `sig_cr=10` (`scratchpad/cr.sh`, raise --hours), then try lambda 30. Flip `sig_cr` in duo6.toml once two benches agree.
+* **B, smoother critic, nothing moves** (the likely one): (1) `scratchpad/cradv.sh`, same arm with `sig_cr_adv=true`
+  (perturbation along the critic's own gradient, `Critics.sig_adv`); at equal L2 it moves the h39 logit by -0.1..+1.9 where
+  random noise moves it -0.3..-1.0, so it probes a different direction. Check `sig_gradient.py` first: realised/predicted
+  at L2 8 should pass the 2.7% of random-noise sig_cr. (2) In parallel, `snap_efficacy.py gen LORA OUT 24 4` then
+  `best_of_n.py`: picking the seed one critic likes best, does it raise the others? If cross-critic gain >= +0.5
+  within-prompt SD, build the verdict route (best-of-M / preference loss, nothing through the snap or the jagged slope,
+  which also drops pix's 85% snap loss); if <= +0.1 the critics disagree on "better" and that route is dead too.
+* **C, worse** (flow loss > 0.158 at t=0.1, or bench/DINO worse than h39): set `sig_cr` back to 0, h39 stays the best
+  checkpoint, go straight to the best-of-M probe.
+In all three, h39 `last.pt` (`scratchpad/iris_scene_k2_duo_pal`) is the fallback and `./run-all.sh` follows the last card job.
