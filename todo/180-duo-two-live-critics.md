@@ -612,3 +612,24 @@ sig and full. Summed, as `weigh` does, they cancel on the shared directions and 
 alone owns, which a 217-step run could not move (frozen-critic entry above). (3) The single-draw gain is overfit to that seed;
 this does not yet say it carries to another prompt. Next: step on draw A, read draws B (other prompts), and a trainer run at
 a step near 0.3 (lr 3e-5) to see whether a faithful step size accumulates.
+
+### Discrete palette-flip step (probes/discrete_step.py, 24 draws of cr415, frozen crit_50.5h, CPU fp32, 2026-11-05)
+
+Why: snap_efficacy found a continuous step worth +2.3 (pix) with no snap and +0.2 through it, because the snap is an argmin. Here the
+step is the flips themselves: best palette colour per pixel by g.(c - x), top FRAC of pixels, critic reads the result.
+
+| critic | frac | realised (grad) | random flips | predicted |
+|---|---|---|---|---|
+| full | 0.5% | +1.03 +- 0.22 (83% improve) | -0.12 | +20 |
+| full | 2% | +2.20 +- 0.33 | +0.68 | +50 |
+| full | 5% | +2.86 +- 0.37 (96%) | +1.31 | +85 |
+| pix | 5% | -0.32 +- 0.26 | -0.85 | +35 |
+| sig | 5% | -0.05 +- 0.03 | -0.28 | +23 |
+
+* Only full has a gradient that survives discretisation (realised 3-5% of linear, still positive). pix and sig do no better than
+  random. Supports the one-critic arm (scratchpad/fullonly.sh).
+* An 8-round verified search (re-gradient, keep a flip set only if the real logit rose) lifts full by **+7.7 +- 0.6**. Whether that
+  is a real improvement or an exploit is the next read: the same images scored by pix and sig (discrete_step2.log) and looked at
+  (scratchpad/discrete_search.npz).
+* Design if it holds: the critic as a local-search teacher - flow loss toward the verified-improved palette image, no gradient
+  through sampler or snap, no norm matching.

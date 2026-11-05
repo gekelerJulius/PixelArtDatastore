@@ -16,6 +16,9 @@ import numpy as np
 FAKES = os.environ.get("FAKES", "scratchpad/iris_palsample/s128_ddo_retr_c3s6")
 BENCH = os.environ.get("BENCH", "scratchpad/scene128")
 STEPS, B, CHECK, FOLDS = 300, 32, (50, 100, 300), 3
+SCALE = int(os.environ.get("SCALE", "4"))    # NEAREST factor; the whole-image critic is 2 (todo/180, one-critic idea)
+CROP = int(os.environ.get("CROP", "64"))     # native px a side
+FREEZE = float(os.environ.get("FREEZE", "0"))  # share of a timm model's parameters (stem first) held at ImageNet
 ONLY = int(os.environ.get("FOLD", "-1"))  # one fold for a quick shortlist
 
 
@@ -39,7 +42,9 @@ def models():
         if os.environ.get("FREEZE_BN"):  # as DUO runs it: ImageNet statistics, since its batches are one class each
             m.train = lambda mode=True: torch.nn.Module.train(m, mode) and [b.eval() for b in m.modules()
                                                                             if isinstance(b, torch.nn.BatchNorm2d)] and m
-        return lambda x: m(((x.repeat_interleave(4, 2).repeat_interleave(4, 3) + 1) / 2 - mean) / std), m
+        for p in list(m.parameters())[:int(FREEZE * len(list(m.parameters())))]:
+            p.requires_grad_(False)
+        return lambda x: m(((x.repeat_interleave(SCALE, 2).repeat_interleave(SCALE, 3) + 1) / 2 - mean) / std), m
     if os.environ.get("TIMM"):  # comma list of timm names, each pretrained at 4x NEAREST
         return {n: (*tm(n), float(os.environ.get("TIMM_LR", "1e-4"))) for n in os.environ["TIMM"].split(",")}
     d = deep()
@@ -54,7 +59,7 @@ def main():
 
     from probes import c2st
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "8")))
-    c2st.CROP = 64
+    c2st.CROP = CROP
     z = np.load(f"{FAKES}/samples.npz", allow_pickle=True)
     fake = list(z[next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))])
     keep = set(json.load(open(f"{BENCH}/real_ids.json")))
@@ -72,7 +77,7 @@ def main():
         for k in ([ONLY] if ONLY >= 0 else range(FOLDS)):
             torch.manual_seed(k)
             f, m, lr = models()[name]
-            opt = torch.optim.Adam(m.parameters(), lr, betas=(0.5, 0.999))
+            opt = torch.optim.Adam([q for q in m.parameters() if q.requires_grad], lr, betas=(0.5, 0.999))
             tr, te = np.flatnonzero(fold != k), np.flatnonzero(fold == k)
             g = np.random.default_rng(k)
             for s in range(1, STEPS + 1):
