@@ -228,8 +228,12 @@ class Critics:
                 **({"mat": self.mat.state_dict(), "m_opt": self.m_opt.state_dict()} if self.mat is not None else {})}
 
     def load_state_dict(self, ck):
-        self.disc.load_state_dict(ck["disc"])
-        self.d_opt.load_state_dict(ck["d_opt"])
+        have = self.disc.state_dict()  # a head this recipe does not build (w_col = 0) is dropped, not an error: todo/180's one-critic arm
+        self.disc.load_state_dict({k: v for k, v in ck["disc"].items() if k in have})
+        try:
+            self.d_opt.load_state_dict(ck["d_opt"])
+        except ValueError:  # the optimiser's param groups were sized for the dropped heads; it restarts (Adam moments only)
+            pass
         if self.mat is not None:
             self.mat.load_state_dict(ck["mat"])
             self.m_opt.load_state_dict(ck["m_opt"])

@@ -640,3 +640,21 @@ noise**, which it never saw as a fake; so its gradient points at speckle that th
 that does not move the generator. Fix on the critic side: `train.full_adv` (the critic trains on its own greedy palette-flip fake, a
 hard negative in the neighbourhood the generator moves in). fullonly.sh now runs it at 0.03. Check on the finished arm: re-run
 discrete_step.py on its critic; the search gain should fall and sig/pix should stop reading the result lower.
+
+### lr3 and the backbone bench (2026-11-05)
+
+* **lr 3e-5 against the frozen critic, 50.5h** (mean logit of the draw): sig +0.095, pix -0.631, full -1.775, against adv2 before
+  (+0.059 / -0.767 / -2.007) and frozen at lr 1e-4 (+0.154 / -0.645 / -2.353). Within-prompt SDs 0.13 / 0.70 / 1.38, so the three
+  arms are inside each other's noise: a lower LR does not make the pull accumulate.
+* **Critic backbone** (`probes/pixel_critic_init.py`, 128 px native crops at 2x NEAREST, 300 steps, one fold, CPU), held-out AUC:
+
+  | backbone | FREEZE=0 | FREEZE=0.5 |
+  |---|---|---|
+  | convnext_tiny | 0.840 | 0.827 |
+  | resnet50 | 0.827 | 0.807 |
+  | efficientnet_b2 | 0.771 | 0.750 |
+  | resnet18 | 0.564 (unstable) | 0.794 |
+
+  convnext_tiny is the stable best; resnet18 only trains with half of it frozen.
+* **One-critic arm** (`scratchpad/fullonly.sh`): adv2 h48.0, w_pix = w_sig = w_col = 0, `full_adv = 0.03`, 3 h. The first launch died
+  loading adv2's disc (the dropped `col` head's keys); `Critics.load_state_dict` now skips heads the recipe does not build.
