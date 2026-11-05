@@ -35,11 +35,12 @@ def terms(cr, fake, raw, real, cap, tpool, n, rng, extra):
                     ("pix", t.w_pix, lambda q: (cr.pix_logit(cr.pix_crops([q], rng, nq)), None)),
                     ("col", t.w_col, lambda q: (cr.col_logit([q]), None)),
                     ("full", t.w_full, lambda q: (cr.full_logit([q], rng), None))):
-        if k != "sig" and not w:  # w_pix 0 leaves the crop critic training as a monitor with no pull (todo/180)
+        sig_for_mat = k == "sig" and mat_on  # the SigLIP forward mat reads, even with w_sig 0
+        if not w and not sig_for_mat:  # a critic at weight 0 keeps training as a monitor with no pull (todo/180)
             continue
-        if cr.gate(k) > 0 or (k == "sig" and mat_on):
+        if (w and cr.gate(k) > 0) or sig_for_mat:
             lg, pooled = f(cr.aug([leaf])[0])
-            ks = [(k, w, lg)] if cr.gate(k) > 0 else []
+            ks = [(k, w, lg)] if w and cr.gate(k) > 0 else []
             if k == "sig" and mat_on:  # one SigLIP forward serves both, a backward each
                 tw = tpool[int(rng.integers(len(tpool)))]
                 ks.append(("mat", t.w_mat, cr.mat_logit(pooled, tpool[n][None], tw[None])))
