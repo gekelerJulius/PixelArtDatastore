@@ -96,10 +96,10 @@ def main(lora, crit, out, n=6):
             for p, t0 in zip(ps, theta):
                 p.copy_(t0.cuda())
         dirs = None
-    summ = {a: {k: [float(np.mean(v)), float(np.std(v) / np.sqrt(len(v)))] for k, v in b.items()} for a, b in res.items()}
-    with open(out, "w") as f:
-        json.dump(summ, f, indent=1)
-    for a, b in summ.items():
+        summ = {a: {k: [float(np.mean(v)), float(np.std(v) / np.sqrt(len(v)))] for k, v in b.items()} for a, b in res.items()}
+        with open(out, "w") as f:  # per prompt: the largest scene OOMs late and used to take the whole summary with it
+            json.dump(summ, f, indent=1)
+    for a, b in summ.items():  # last prompt's summary
         print(a, {k: f"{m:+.3f}+-{se:.3f}" for k, (m, se) in b.items()})
 
 
