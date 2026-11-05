@@ -492,3 +492,25 @@ and full stay above 0.9 the question is why their gradient (50-90% faithful) doe
 The band is five checkpoints of the same chain, so the cr arm is inside the noise and the aug arm is outside it on the SigLIP
 probe and R@1. Two readings: the augmentation does it, or three more hours of sig_cr compound. The matched control
 (`scratchpad/ctl2.sh`: cr h41.5 -> 44.5, sig_cr 10, no aug) separates them. The aug arm was stopped at ~44.6h.
+
+### Matched control for aug_flip: sig_cr 10 continued h41.5 -> h44.5, no augmentation (2026-11-05)
+
+128 draws, same prompts. Noise band (ctl35-39): DINO 0.889-0.906, siglip probe 0.713-0.791, R@1 0.469-0.492.
+
+| | cr h41.5 | control h44.5 | aug_flip 0.05 h44.5 |
+|---|---|---|---|
+| DINO C2ST AUC | 0.895 | 0.902 | 0.912 |
+| siglip probe AUC | 0.767 | 0.789 | 0.830 |
+| R@1 | 0.453 | 0.422 | 0.398 |
+| held-out AUC sig / pix / full / col | 0.899 / 0.947 / 0.923 / - | 0.901 / 0.966 / 0.950 / 0.702 | 0.925 / 0.938 / 0.964 / 0.765 |
+
+* Read: three more hours of sig_cr alone moved nothing outside the band on DINO and siglip (R@1 -0.03 is inside the n=128 noise),
+  and the critics' held-out AUCs rose with training (pix 0.947 -> 0.966). The flip arm is worse than the control by
+  siglip +0.04, R@1 -0.024, DINO +0.01: small and the CIs overlap, so "flip does not help" and not "flip hurts a lot".
+* The prediction written before the result was wrong in one place: clean-input pix AUC did not rise under the flip
+  (0.938 against the control's 0.966). The flip made the pixel critics weaker on clean inputs, not blind to stray pixels
+  the way I argued; col (0.765 against 0.702) and sig (0.925 against 0.901) are the ones that got easier.
+* Decision (owner, 2026-11-05): drop `aug_flip`; keep only a conservative `aug_shift` (0.02). Branch from the control's last.pt
+  (the h41.5 full state was overwritten; only the EMA and critic files remain), with `sig_cr_kind="adv"`
+  (`scratchpad/cradv2.sh`, out `iris_scene_k2_duo_adv2`, to 47.5 h). Two changes in one arm: read `aug_shift` from the
+  held-out AUCs (should not rise) and adv from `sig_gradient.py` realised/predicted at L2 8 (noise penalty: 4.8%).
