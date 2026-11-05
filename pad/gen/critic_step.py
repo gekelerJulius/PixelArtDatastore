@@ -62,7 +62,8 @@ def critic_step(cr, fake, rng, reals, idx, tpool, state, tv=None):
                 lr.append(a_r.detach())
                 if j < n["full"]:
                     r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)[0]
-                    ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + t.r1_pix / 2 * r1.pow(2).sum()) / len(fs)).backward()
+                    adv = F.softplus(cr.full_logit([cr.full_adv(f_)], rng)).mean() if t.full_adv else 0.0
+                    ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + adv + t.r1_pix / 2 * r1.pow(2).sum()) / len(fs)).backward()
             if j == 0:
                 _ema(acc, "full", torch.cat(lr), torch.cat(lf)[:1])
         if t.w_col and (j < n["col"] or j == 0):

@@ -44,3 +44,15 @@ def test_aug_stays_on_the_palette_and_carries_a_gradient():
     z, = Critics.aug(cr, [x])
     cr.t.aug_shift = 0.0
     assert Critics.aug(cr, [x])[0] is x  # off: no draw, same tensor
+
+
+def test_flip_to_best_moves_only_pixels_the_gradient_wants_and_stays_on_the_palette():
+    import torch
+
+    from pad.gen.critics import flip_to_best
+    x = torch.tensor([[[-1.0, 1.0], [-1.0, 1.0]]] * 3)         # two colours: black and white
+    g = torch.zeros_like(x)
+    g[:, 0, 0] = 1.0                                           # raising the critic wants pixel (0, 0) brighter
+    y = flip_to_best(x, g, 0.25)
+    assert (y != x).any(0).sum() == 1 and (y[:, 0, 0] == 1).all()
+    assert set(y.unique().tolist()) <= {-1.0, 1.0}

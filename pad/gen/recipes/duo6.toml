@@ -42,6 +42,9 @@ sig_cr_kind = "noise"
 # DiffAugment for pixel art (owner, 2026-11-04): both moves keep the grid and the palette's size, and go on reals and fakes
 # alike, so neither is a tell; the critics' gradient is taken through them. Sizes are a first guess, not a measurement.
 aug_flip = 0.0
+# a verified palette-flip search on the full critic gained +7.7 logits by speckling 12-24% of pixels while sig read it -0.27: the
+# critic rewards noise it never saw as a fake, so its gradient points at noise the finish then removes (todo/180, discrete_step.py)
+full_adv = 0.0
 aug_shift = 0.0
 pix_lr = 1e-4
 # the LoRA's AdamW rate; a dose test (todo/180: does a fixed critic's logit move under the pull) raises it, set after the

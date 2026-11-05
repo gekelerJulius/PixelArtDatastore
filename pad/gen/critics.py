@@ -11,6 +11,7 @@
         pull is alignment only (w_mat)
 
 How they learn is critic_step.py; how they pull the generator is pull.py."""
+import numpy as np
 import torch
 
 from pad.gen.colour import oklab
@@ -74,6 +75,19 @@ def lum_hist(nat):
         c = torch.linspace(0, hi, bins, device=v.device)
         return (1 - (v[None] - c[:, None]).abs() * (bins - 1) / hi).clamp(min=0).mean(1)
     return (torch.cat([soft(L.flatten(), 1.0, 32), soft(d, 0.5, 16)]) + 1e-8).sqrt()
+
+
+def flip_to_best(x, g, frac):
+    """(3, h, w) image, its critic gradient G, share FRAC: the top FRAC of pixels by first-order gain g . (c - x) take their best
+    colour among the image's own palette. The step the generator can take on the grid, where a continuous one dies in the snap."""
+    h, w = x.shape[1:]
+    flat, gf = x.permute(1, 2, 0).reshape(-1, 3), g.permute(1, 2, 0).reshape(-1, 3)
+    pal = torch.unique(flat, dim=0)
+    best, j = ((gf @ pal.T) - (gf * flat).sum(1, keepdim=True)).max(1)
+    top = best.topk(max(1, int(frac * len(flat)))).indices
+    y = flat.clone()
+    y[top] = pal[j[top]]
+    return y.reshape(h, w, 3).permute(2, 0, 1)
 
 
 class Critics:
@@ -190,6 +204,14 @@ class Critics:
         the reals have."""
         with torch.autocast("cuda", torch.bfloat16):
             return torch.cat([self.disc["full"]((n.flip(2) if rng.random() < 0.5 else n)[None]) for n in nats]).float()[:, 0]
+
+    def full_adv(self, n):
+        """N moved to the full critic's own best palette flips: a fake for it to train on, so the direction it hands the
+        generator is not noise. Its own rng, so the step's draws are the same with the knob on or off."""
+        self.adv_n = getattr(self, "adv_n", 0) + 1
+        leaf = n.detach().requires_grad_(True)
+        g, = torch.autograd.grad(self.full_logit([leaf], np.random.default_rng(self.adv_n))[0], leaf)
+        return flip_to_best(n.detach(), g, self.t.full_adv)
 
     def col_logit(self, nats):
         return self.disc["col"](torch.stack([torch.cat([col_hist(n), lum_hist(n)]) for n in nats]))[:, 0]

@@ -82,6 +82,7 @@ class Train:
     sig_cr_sigma: float   # the perturbation's size: noise SD in [-1, 1] pixels; the share of pixels flipped for "flip"
     sig_cr_kind: str      # "noise" (off-palette), "adv" (along the critic's gradient) or "flip" (to a neighbour's colour)
     aug_flip: float       # share of pixels each critic input takes a 4-neighbour's colour (reals and fakes alike; 0 = off)
+    full_adv: float       # share of pixels the full critic's own gradient recolours in an extra fake it trains on (0 = off)
     aug_shift: float      # SD of one per-image, per-channel offset on every colour at once, in [-1, 1] units (0 = off)
     pix_lr: float
     lr: float
