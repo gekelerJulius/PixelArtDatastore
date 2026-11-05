@@ -633,3 +633,10 @@ step is the flips themselves: best palette colour per pixel by g.(c - x), top FR
   (scratchpad/discrete_search.npz).
 * Design if it holds: the critic as a local-search teacher - flow loss toward the verified-improved palette image, no gradient
   through sampler or snap, no norm matching.
+
+Cross-critic read of the verified search (12 draws, discrete_step2.log): full +7.1 +- 0.9, pix -0.38 +- 0.45, sig -0.27 +- 0.05, and the
+images (scratchpad/discrete_search.png) are the draw drowned in salt-and-pepper speckle over 12-24% of pixels. **The full critic rewards
+noise**, which it never saw as a fake; so its gradient points at speckle that the finish then removes, which is one root cause of a pull
+that does not move the generator. Fix on the critic side: `train.full_adv` (the critic trains on its own greedy palette-flip fake, a
+hard negative in the neighbourhood the generator moves in). fullonly.sh now runs it at 0.03. Check on the finished arm: re-run
+discrete_step.py on its critic; the search gain should fall and sig/pix should stop reading the result lower.
