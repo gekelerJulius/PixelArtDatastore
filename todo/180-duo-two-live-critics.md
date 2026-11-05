@@ -514,3 +514,27 @@ probe and R@1. Two readings: the augmentation does it, or three more hours of si
   (the h41.5 full state was overwritten; only the EMA and critic files remain), with `sig_cr_kind="adv"`
   (`scratchpad/cradv2.sh`, out `iris_scene_k2_duo_adv2`, to 47.5 h). Two changes in one arm: read `aug_shift` from the
   held-out AUCs (should not rise) and adv from `sig_gradient.py` realised/predicted at L2 8 (noise penalty: 4.8%).
+
+### adv2: adversarial sig consistency + aug_shift 0.02, control h44.5 -> h47.5 (2026-11-05)
+
+`scratchpad/cradv2.sh` (branch of the control's last.pt, `sig_cr_kind="adv"`, `aug_shift=0.02`, no flip), 128 draws, same prompts.
+
+| | cr h41.5 | control h44.5 | adv2 h47.5 |
+|---|---|---|---|
+| DINO C2ST AUC | 0.895 | 0.902 | 0.915 [0.881, 0.947] |
+| siglip probe AUC | 0.767 | 0.789 | 0.813 |
+| R@1 | 0.453 | 0.422 | 0.398 |
+| held-out AUC sig / pix / full / col | 0.899 / 0.947 / 0.923 / - | 0.901 / 0.966 / 0.950 / 0.702 | 0.918 / 0.949 / 0.944 / 0.735 |
+
+* The sig critic moved into the controller's active band (acc_sig 0.65-0.77 where it sat frozen at 0.92), and held-out flow loss
+  at t=0.1 was 0.1510 against the control's 0.1525; neither carried to the external probes.
+* `sig_gradient.py` (scratchpad/snap.npz, 8 draws) on crit_47.5h: realised/predicted at L2 8 is **0.8%** (+0.044 / +5.6), at
+  L2 2 6.7% (+0.094 / +1.4); |grad| 1.2. Noise sig_cr was 4.8% at L2 8. The adversarial penalty did not make the gradient more
+  faithful, and the absolute response (+0.04..+0.09 per step) is tiny. pix is 39% at L2 8 (+2.35 / +6.0), full 36%.
+* Across the three benches the probes drift the same way with time on this chain (siglip 0.767 -> 0.789 -> 0.813, R@1 0.453 ->
+  0.422 -> 0.398) and both arms with a critic augmentation sit at the bad end. n=128 intervals overlap, so the read is "no arm
+  beat cr h41.5, and nothing says augmentation or the adversarial penalty helps", not a ranking.
+* Verdict: sig-gradient smoothing by consistency penalties (noise, adv) and critic augmentation (flip, shift) are exhausted as a
+  route to a usable sig gradient. Next: the verdict route in the playbook, `snap_efficacy.py gen LORA OUT 24 4` then
+  `best_of_m.py` (cross-critic gain >= +0.5 within-prompt SD builds it, <= +0.1 kills it), which needs no gradient through the snap.
+  adv2b keeps training to 52h until the card is needed for that probe.
