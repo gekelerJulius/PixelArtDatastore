@@ -35,7 +35,7 @@ def terms(cr, fake, raw, real, cap, tpool, n, rng, extra):
                     ("pix", t.w_pix, lambda q: (cr.pix_logit(cr.pix_crops([q], rng, nq)), None)),
                     ("col", t.w_col, lambda q: (cr.col_logit([q]), None)),
                     ("full", t.w_full, lambda q: (cr.full_logit([q], rng), None))):
-        if k in ("col", "full") and not w:
+        if k != "sig" and not w:  # w_pix 0 leaves the crop critic training as a monitor with no pull (todo/180)
             continue
         if cr.gate(k) > 0 or (k == "sig" and mat_on):
             lg, pooled = f(cr.aug([leaf])[0])
