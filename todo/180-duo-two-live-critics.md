@@ -479,3 +479,16 @@ n=128). Critics that train 3 h longer against a generator that is not catching u
 pix/full rise is not by itself a regression of the draws; the DINO C2ST, which no critic trains on, is flat. What the arm
 shows is that a smoother sig gradient is not the bottleneck for pix/full. Next: the aug arm (aug_flip 0.05) on top; if pix
 and full stay above 0.9 the question is why their gradient (50-90% faithful) does not pull the generator further.
+
+### aug_flip 0.05 on cr h41.5 -> h44.5 (2026-11-05): worse on the external probes
+
+| | h35-h39 band (ctl35..39) | cr h41.5 | + aug_flip, h44.5 |
+|---|---|---|---|
+| DINO C2ST AUC | 0.889-0.906 | 0.895 | 0.912 [0.876, 0.946] |
+| SigLIP probe AUC | 0.713-0.791 | 0.767 | **0.830** |
+| R@1 | 0.469-0.492 | 0.453 | **0.398** |
+| held-out flow loss t=0.1 | | 0.1527 | 0.1510 (fell steadily) |
+
+The band is five checkpoints of the same chain, so the cr arm is inside the noise and the aug arm is outside it on the SigLIP
+probe and R@1. Two readings: the augmentation does it, or three more hours of sig_cr compound. The matched control
+(`scratchpad/ctl2.sh`: cr h41.5 -> 44.5, sig_cr 10, no aug) separates them. The aug arm was stopped at ~44.6h.
