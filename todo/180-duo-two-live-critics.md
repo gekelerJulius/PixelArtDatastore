@@ -557,3 +557,28 @@ critics rank seeds mostly independently, so best-of-M on one critic buys that cr
 preference loss built from it would teach the generator one critic's tells. No build. n is 24 x 4, so a cell's
 interval is wide; this reads "not clearly alive", not "dead".
 Next: keep adv2c training to 52h (pipeline stays off) and look at the pull itself (why a frozen critic's loss does not fall under it).
+
+## Frozen-critic run: 2.5 h of full-strength pull against critics that never move (`scratchpad/frozen.sh`)
+
+Branch from adv2 h48.0 (`iris_scene_k2_frozen`), `duo_acc = [0.6, 0.0]` and `sig_cr = 0` so no critic takes a step (log: every
+`n_*` 0), gate 1 for every pull term, 12,332 -> 12,766 = 217 G steps / 2.5 h. The question left open since hour 12: with
+the moving target removed, does the pull lower a fixed critic's loss on fresh draws?
+
+Same 24 prompts x 4 seeds, scored by the one frozen critic (`crit_50.5h.pt`), mean logit (within-prompt SD / between):
+| draws | sig | pix | full |
+|---|---|---|---|
+| adv2 h48.0 (before) | +0.059 | -0.767 | -2.007 |
+| frozen run h50.5 (after) | +0.154 | -0.645 | -2.353 |
+| change | +0.095 | +0.12 | **-0.35** |
+Between-prompt SD is 0.27 / 0.93 / 1.68, so on 24 prompts a mean's SE is ~0.06 / 0.19 / 0.34: **none of the three moved**
+beyond noise. Training-time `g_*` (softplus(-logit) on the step's own fake) did not fall either (sig 0.81 -> 0.67,
+pix 1.15 -> 1.2-1.8, full 1.1 -> 2.0-4.4, noisy). The critics' verdict on a draw is strongly "fake" (full -2.0..-2.4), so
+this is not a critic at 0.5 with nothing to give.
+Best-of-M on the frozen critic, same draws: cross-critic gains +0.32..+0.61 (pick by pix -> sig +0.51, full +0.61; pick by
+full -> sig +0.54, pix +0.40), a little higher than adv2's +0.15..+0.62, same ballpark.
+
+Reading: a fixed critic that clearly says "fake" is not lowered by the pull in 217 G steps. That rules out "the critic keeps
+moving" as the reason the generator does not catch up. What it does NOT separate: a gradient that points the wrong way
+(sig 0.8-1.5% faithful at L2 8, pix/full 50-90% but through the snap and finish) from a dose too small to see
+(217 G steps; the whole history is ~6,000). Next: a direct dose test that does not need the whole run - take ONE
+fixed batch of fakes, step the LoRA only on the pull for N steps, and read the critic on the SAME prompts and seeds.

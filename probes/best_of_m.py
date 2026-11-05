@@ -37,7 +37,7 @@ def main(crit, path, m):
     S = {k: np.array(v).reshape(-1, m) for k, v in s.items()}  # (prompt, seed)
     print(f"{S['sig'].shape[0]} prompts x {m} seeds")
     for k, v in S.items():
-        print(f"{k:5s} within-prompt SD {v.std(1, ddof=1).mean():.2f}  between-prompt SD {v.mean(1).std():.2f}")
+        print(f"{k:5s} mean logit {v.mean():+.3f}  within-prompt SD {v.std(1, ddof=1).mean():.2f}  between-prompt SD {v.mean(1).std():.2f}")
     print("picking by column (rows) -> mean logit change on each critic vs a random seed (columns), in that critic's within-prompt SDs:")
     for pick in S:
         best = S[pick].argmax(1)
