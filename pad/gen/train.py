@@ -17,7 +17,6 @@ import numpy as np
 
 N_EVAL = 64     # held-out rows: the first of the data order, never trained on
 DROP = 0.1      # caption dropout, so the null caption stays a usable cfg baseline
-LR = 1e-4
 EVAL_S = 1800   # train seconds between evals and checkpoints (the 30-minute clock)
 ADT_G = 2       # a G step every ADT_G steps
 MAX_BAD = 20    # non-finite losses before the run is called broken
@@ -86,13 +85,15 @@ def train(t, out, hours):
     ev_y = encode([c for _, _, c in ev])
     critics, head, reals = Critics(t, state), PalHead(t), Reals(tr, t.ncol_cap)
     model.cuda()
-    opt = torch.optim.AdamW(lora, lr=LR)
+    opt = torch.optim.AdamW(lora, lr=t.lr)
     # on the host: 0.42 GB of card the rollout needs more (DUO skipped 8% of steps, all big scenes, at 11.8 GB),
     # for a host update every 4th step (below)
     ema = [(ck["lora"][n] if ck is not None and "lora_raw" in ck else p.detach()).float().clone().cpu()
            for n, p in zip(names, lora)]
     if ck is not None:
         opt.load_state_dict(ck["opt"])
+        for g in opt.param_groups:
+            g["lr"] = t.lr
         if "disc" in ck:
             critics.load_state_dict(ck)
         if "palhead" in ck:
