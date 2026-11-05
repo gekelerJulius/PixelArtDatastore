@@ -582,3 +582,33 @@ moving" as the reason the generator does not catch up. What it does NOT separate
 (sig 0.8-1.5% faithful at L2 8, pix/full 50-90% but through the snap and finish) from a dose too small to see
 (217 G steps; the whole history is ~6,000). Next: a direct dose test that does not need the whole run - take ONE
 fixed batch of fakes, step the LoRA only on the pull for N steps, and read the critic on the SAME prompts and seeds.
+
+## 5x LR dose test diverged; weight-space line search (`probes/pull_linesearch.py`)
+
+**Dose test (train.lr 5e-4, critics frozen, from adv2 h48.0): stopped after ~85 steps.** Flow loss went 0.07 -> 0.2-1.2 within
+50 steps and the critics' pull losses rose, not fell (g_sig 0.45 -> 1.0-1.6, g_full 0.03 -> 5-12). A 5x step is not a
+5x dose of the pull, it is damage. (`train.lr` is now a knob; Adam's state carries its own rate, so it is set after the load.)
+
+**Line search along the pull's own LoRA gradient, same draw re-drawn at the same seed.** One rollout with grad per prompt,
+the gradient of softplus(-logit) of sig / pix / full, a step of fixed L2 in LoRA space (Adam at 1e-4 moves ~1.0), the draw
+repeated and ALL three critics read. Mean logit change vs the unstepped draw, 5 prompts (the 6th, a big scene, OOMed),
+random-direction control +-0.1..0.3:
+| direction | size | d sig | d pix | d full |
+|---|---|---|---|---|
+| random | 0.3 / 1 / 3 | -0.01..-0.04 | +0.1..+0.2 | +0.06..+0.10 |
+| sig | 0.3 | **+0.14** | -0.53 | -0.96 |
+| sig | 1.0 | +0.03 | -1.83 | -6.95 |
+| sig | 3.0 | -0.09 | -3.95 | -7.94 |
+| pix | 0.3 | -0.11 | **+0.67** | -0.11 |
+| pix | 1.0 | -0.61 | +0.71 | -5.18 |
+| full | 0.3 | -0.07 | +0.60 | **+0.41** |
+| full | 1.0 | -0.34 | +1.26 | **-3.18** |
+| full | 3.0 | -0.39 | +0.06 | **-4.97** |
+
+Three readings. (1) Each gradient is faithful to its own critic only at a step of ~0.3 (sig +0.14, pix +0.67, full +0.41);
+at ~1.0, the size Adam takes, even full's own direction LOWERS full by 3.2. The loss surface through the sampler, the snap
+and the finish is non-linear past that. (2) The pulls fight: the sig step lowers pix and full (to -7), the pix step lowers
+sig and full. Summed, as `weigh` does, they cancel on the shared directions and what is left is the part each critic
+alone owns, which a 217-step run could not move (frozen-critic entry above). (3) The single-draw gain is overfit to that seed;
+this does not yet say it carries to another prompt. Next: step on draw A, read draws B (other prompts), and a trainer run at
+a step near 0.3 (lr 3e-5) to see whether a faithful step size accumulates.
