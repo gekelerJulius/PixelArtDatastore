@@ -538,3 +538,22 @@ probe and R@1. Two readings: the augmentation does it, or three more hours of si
   route to a usable sig gradient. Next: the verdict route in the playbook, `snap_efficacy.py gen LORA OUT 24 4` then
   `best_of_m.py` (cross-critic gain >= +0.5 within-prompt SD builds it, <= +0.1 kills it), which needs no gradient through the snap.
   adv2b keeps training to 52h until the card is needed for that probe.
+
+## Best-of-M verdict probe on adv2 h47.5 (`probes/best_of_m.py`, 24 prompts x 4 seeds, 96 draws)
+
+Picking the best of 4 seeds by one critic, then reading the other critics on the pick (logit change against a random
+seed, in the *scored* critic's within-prompt SDs; within-prompt SD sig 0.15, pix 0.75, full 0.92, so a seed moves sig
+least):
+
+| picked by | sig | pix | full |
+|---|---|---|---|
+| sig | **+1.11** | +0.29 | +0.62 |
+| pix | +0.28 | **+0.98** | +0.18 |
+| full | +0.24 | +0.15 | **+1.17** |
+
+Diagonal ~1 SD is just selection on its own score. Off-diagonal is the verdict: one cell (sig -> full +0.62) clears
+the playbook's +0.5, the other five sit at +0.15..+0.29, between the +0.1 kill and the +0.5 build line. Read: the
+critics rank seeds mostly independently, so best-of-M on one critic buys that critic and little else, and a
+preference loss built from it would teach the generator one critic's tells. No build. n is 24 x 4, so a cell's
+interval is wide; this reads "not clearly alive", not "dead".
+Next: keep adv2c training to 52h (pipeline stays off) and look at the pull itself (why a frozen critic's loss does not fall under it).
