@@ -79,10 +79,14 @@ class Guide:
         i = int((self.t - t).abs().argmin())
         if self.mu.device != x.device:
             self.mu, self.sd, self.wt, self.b = (q.to(x.device) for q in (self.mu, self.sd, self.wt, self.b))
+        gs, ls = [], []
         with torch.enable_grad():
-            xl = x.detach().float().requires_grad_(True)
-            f = feats(model, xl, tm, y, mask)
-            logit = ((f - self.mu[i]) / self.sd[i]) @ self.wt[i] + self.b[i]
-            g, = torch.autograd.grad(logit.sum(), xl)
-        self.log.append((round(t, 3), float(logit.detach().mean()), float(g.norm() / g.numel() ** 0.5)))
+            for r in range(len(x)):  # one row at a time: four 512px scenes' activations through 8 blocks OOM the card
+                xl = x[r:r + 1].detach().float().requires_grad_(True)
+                f = feats(model, xl, tm[r:r + 1], y[r:r + 1], None if mask is None else mask[r:r + 1])
+                logit = ((f - self.mu[i]) / self.sd[i]) @ self.wt[i] + self.b[i]
+                gs.append(torch.autograd.grad(logit.sum(), xl)[0])
+                ls.append(logit.detach())
+        g, logit = torch.cat(gs), torch.cat(ls)
+        self.log.append((round(t, 3), float(logit.mean()), float(g.norm() / g.numel() ** 0.5)))
         return v - self.w * t / (1 - t) * g
