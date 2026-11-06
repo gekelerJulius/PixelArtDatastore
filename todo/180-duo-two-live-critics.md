@@ -658,3 +658,6 @@ discrete_step.py on its critic; the search gain should fall and sig/pix should s
   convnext_tiny is the stable best; resnet18 only trains with half of it frozen.
 * **One-critic arm** (`scratchpad/fullonly.sh`): adv2 h48.0, w_pix = w_sig = w_col = 0, `full_adv = 0.03`, 3 h. The first launch died
   loading adv2's disc (the dropped `col` head's keys); `Critics.load_state_dict` now skips heads the recipe does not build.
+  **Result at 51.0h (3 h):** DINO C2ST 0.916 [0.881, 0.948] (adv2 h47.5: 0.915), SigLIP 0.815 (0.813), prompt R@1 0.445 (0.398; noise band 0.469-0.492).
+  Indistinguishability did not move; prompt following improved a little. Removing the three pulls neither helped nor hurt in 3 h,
+  so the pulls were not what held the score. It trains on to 56 h.
