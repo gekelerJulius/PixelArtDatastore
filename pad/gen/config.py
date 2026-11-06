@@ -78,6 +78,7 @@ class Train:
     duo_b: int
     duo_dsteps: int
     r1_pix: float
+    r2_pix: float         # R2 on the full critic's fakes, where the generator stands (0 = off); R1 alone smooths only at reals
     sig_cr: float         # weight of the sig critic's consistency penalty under input noise (0 = off)
     sig_cr_sigma: float   # the perturbation's size: noise SD in [-1, 1] pixels; the share of pixels flipped for "flip"
     sig_cr_kind: str      # "noise" (off-palette), "adv" (along the critic's gradient) or "flip" (to a neighbour's colour)

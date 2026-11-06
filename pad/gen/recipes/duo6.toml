@@ -34,6 +34,9 @@ duo_acc = [0.6, 0.8]
 duo_b = 8
 duo_dsteps = 2
 r1_pix = 0.1
+# discrete_step.py on the full-only critic (51h): first-order gain predicted +17..+70 for a pixel flip, realised -0.7..-2.9, no better than random flips;
+# R1 flattens the critic at reals only, so its slope where the draws are is unconstrained. R2 is the same penalty at the fakes (todo/180)
+r2_pix = 0.0
 # sig has no R1 (its backbone is out of the graph in a critic step) and its gradient is 1.5% faithful at an L2 step of 8
 # against 50-90% for pix and full (probes/sig_gradient.py, todo/180); a noise-consistency penalty is the one-forward stand-in
 sig_cr = 0.0

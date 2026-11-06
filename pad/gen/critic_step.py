@@ -57,13 +57,16 @@ def critic_step(cr, fake, rng, reals, idx, tpool, state, tv=None):
             lf, lr = [], []
             for f_, r_ in zip(fs, rs):  # a pair at a time, its graph freed before the next
                 qr = r_.detach().requires_grad_(j < n["full"])
-                a_f, a_r = cr.full_logit([f_], rng), cr.full_logit([qr], rng)
+                qf = f_.detach().requires_grad_(bool(t.r2_pix) and j < n["full"])
+                a_f, a_r = cr.full_logit([qf], rng), cr.full_logit([qr], rng)
                 lf.append(a_f.detach())
                 lr.append(a_r.detach())
                 if j < n["full"]:
                     r1 = torch.autograd.grad(a_r.sum(), qr, create_graph=True)[0]
                     adv = F.softplus(cr.full_logit([cr.full_adv(f_)], rng)).mean() if t.full_adv else 0.0
-                    ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + adv + t.r1_pix / 2 * r1.pow(2).sum()) / len(fs)).backward()
+                    r2 = torch.autograd.grad(a_f.sum(), qf, create_graph=True)[0].pow(2).sum() if t.r2_pix else 0.0
+                    ((F.softplus(-a_r).mean() + F.softplus(a_f).mean() + adv + t.r1_pix / 2 * r1.pow(2).sum()
+                      + t.r2_pix / 2 * r2) / len(fs)).backward()
             if j == 0:
                 _ema(acc, "full", torch.cat(lr), torch.cat(lf)[:1])
         if t.w_col and (j < n["col"] or j == 0):

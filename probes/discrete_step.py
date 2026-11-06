@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-FRACS = ()
+FRACS = (0.005, 0.02, 0.05)
 ROUNDS = 8   # verified-search rounds on the full critic (0 = off)
 
 
@@ -27,7 +27,7 @@ def main(crit, drawdir, n=24):
     t = config.load("pad/gen/recipes/duo6.toml", config.Train)
     ck = torch.load(crit, weights_only=False)
     cr = C.Critics(t, ck["state"])
-    cr.disc.load_state_dict(ck["disc"])
+    cr.disc.load_state_dict(ck["disc"], strict=False)  # a one-critic checkpoint has no col head
     cr.sig.m.float()
     reads = {"sig": lambda x: cr.sig_logit([x], True)[0],
              "pix": lambda x: cr.pix_logit(cr.pix_crops([x], np.random.default_rng(0), 8)).mean(),
