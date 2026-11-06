@@ -87,6 +87,11 @@ class Train:
     aug_shift: float      # SD of one per-image, per-channel offset on every colour at once, in [-1, 1] units (0 = off)
     pix_lr: float
     lr: float
+    # online preference tuning in place of the pull (dpo.py): draws per G step (0 = off, the pull), DPO's beta, and the
+    # reference LoRA the margin is measured against
+    dpo: int
+    dpo_beta: float
+    dpo_ref: str
     # palette head
     pal_aux: float
     pal_adv: float

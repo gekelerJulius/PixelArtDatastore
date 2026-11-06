@@ -33,6 +33,7 @@ def train(t, out, hours):
     from pad.gen.captions import Captions
     from pad.gen.critic_step import critic_step
     from pad.gen.critics import Critics
+    from pad.gen.dpo import DPO, rank
     from pad.gen.evaluate import evaluate
     from pad.gen.palhead_train import PalHead
     from pad.gen.pull import terms, weigh
@@ -85,6 +86,7 @@ def train(t, out, hours):
     ev_y = encode([c for _, _, c in ev])
     critics, head, reals = Critics(t, state), PalHead(t), Reals(tr, t.ncol_cap)
     model.cuda()
+    dpo = DPO(t, names, lora) if t.dpo else None
     opt = torch.optim.AdamW(lora, lr=t.lr)
     # on the host: 0.42 GB of card the rollout needs more (DUO skipped 8% of steps, all big scenes, at 11.8 GB),
     # for a host update every 4th step (below)
@@ -150,11 +152,19 @@ def train(t, out, hours):
                 loss = F.mse_loss(v.float(), eps - x)
                 extra, advs, hg = {}, {}, None
                 gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= t.adt_dwarm
-                with torch.set_grad_enabled(gen):
-                    pal = head(tpool[n][None])
-                fake, raw = rollout(model, t, x, y, ny, nys[n], g, gen, caps[n], pal)
-                pal = None
-                if gen:
+                if dpo is not None:  # deploy's own draw: a fitted palette, no gradient through the sampler (dpo.py)
+                    fakes = [rollout(model, t, x, y, ny, nys[n], g, False, caps[n], None)[0]
+                             for _ in range(t.dpo if gen else 1)]
+                    fake, raw = fakes[0], None
+                    if gen:
+                        iw, il, ls = rank(critics, fakes, rng)
+                        extra.update({f"d_{k}": float(v.mean()) for k, v in ls.items()})
+                else:
+                    with torch.set_grad_enabled(gen):
+                        pal = head(tpool[n][None])
+                    fake, raw = rollout(model, t, x, y, ny, nys[n], g, gen, caps[n], pal)
+                    pal = None
+                if gen and dpo is None:
                     advs = terms(critics, fake, raw, reals(i), caps[n], tpool, n, rng, extra)
                 raw = None
                 if not torch.isfinite(loss):  # one bad step is skipped; a run of them is a broken run
@@ -165,6 +175,10 @@ def train(t, out, hours):
                     continue
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
+                if dpo is not None and gen:
+                    xw, xl = (fakes[j].detach().repeat_interleave(t.k, 2).repeat_interleave(t.k, 3) for j in (iw, il))
+                    extra.update(dpo.backward(model, xw, xl, tt, eps, y))
+                    xw = xl = fakes = None
                 if advs:
                     hg = weigh(lora, advs, head.net, state, extra)
                 opt.step()
@@ -179,7 +193,7 @@ def train(t, out, hours):
                 critics.d_opt.zero_grad(set_to_none=True)
                 # every name that can hold a graph or a LoRA-sized buffer: after DUO's first OOM with term and gm
                 # alive, all 100+ steps after it OOMed, small scenes included
-                v = loss = fake = raw = advs = hg = pal = None
+                v = loss = fake = fakes = raw = advs = hg = pal = xw = xl = None
                 torch.cuda.empty_cache()
                 bad += 1
                 # rank 128 OOMs on ~2.5% of steps, the biggest scenes; a run comparing ranks would rather lose those

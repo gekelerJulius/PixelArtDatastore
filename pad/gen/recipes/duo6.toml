@@ -50,6 +50,12 @@ aug_flip = 0.0
 full_adv = 0.0
 aug_shift = 0.0
 pix_lr = 1e-4
+# todo/180 root cause: the pull's gradient is a surrogate (snap straight-through, trajectory detached, guidance branches cut,
+# 2 of 25 calls) that turns against its own critic at Adam's step size. dpo > 0 replaces it: M finished deploy draws per G
+# step, ranked by the critics, the Diffusion-DPO margin against dpo_ref. beta is a first guess, not a measurement
+dpo = 0
+dpo_beta = 1000.0
+dpo_ref = ""
 # the LoRA's AdamW rate; a dose test (todo/180: does a fixed critic's logit move under the pull) raises it, set after the
 # optimizer state loads because that state carries its own rate
 lr = 1e-4
