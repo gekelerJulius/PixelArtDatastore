@@ -134,6 +134,7 @@ booked pass):
 **The generator, build steps 1-2, first** (2026-10-19): the pipeline has drained, so the critical path is the training sets and the bench, in [build order](docs/generation/build-order.md).
 
 
+* [185. Discriminator guidance on the deploy sampler's noisy state](todo/185-discriminator-guidance-noisy-state.md) — queued behind the 56h baseline draw: a linear head per solver step on Iris's tokens, v - t/(1-t) grad logit; gate real-vs-trajectory AUC, then the critics' held-out AUC
 * [184. Student objects: elicit or teach?](todo/184-student-objects.md) — the coarse layout ties Iris, the objects do not (R@1 -0.41 vs SANA's start); best-of-16 and a synthetic-data gate pick RL, synthetic data or a SANA conversion
 * [183. Student DUO: reach Iris DUO hour 18 with the 97M student](todo/183-student-duo.md) — running: 8 steps from noise, G every step, Iris's two critics and controller; Iris stopped at hour 18 as the target
 * [180. DUO: the scene LoRA against two live critics](todo/180-duo-two-live-critics.md) — stopped at hour 18 (pixel_ens 0.695, siglip 0.607, kid 0.009 with twin 3), now the target for 183

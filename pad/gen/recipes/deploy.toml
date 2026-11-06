@@ -6,6 +6,8 @@ quant = "int8"     # DUO trains on the int8 base, so the benched model is int8
 seeds = 1
 seed_batch = 4
 palette = "fit"    # "head" draws in the palette head's colours
+dg = ""            # discriminator guidance on the noisy state (pad.gen.dg, todo/185)
+dg_w = 1.0
 
 [draw.sampler]
 steps = 25         # 50's equal at half the time on drawn128 (SigLIP 0.813 / pixel 0.579 against 0.827 / 0.603)

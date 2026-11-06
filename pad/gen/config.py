@@ -36,6 +36,8 @@ class Draw:
     seeds: int            # draws per prompt
     seed_batch: int       # draws per forward
     palette: str          # "fit" k-means the prediction, "head" asks the trained palette head
+    dg: str               # discriminator-guidance heads (pad.gen.dg, probes/dg_gate.py); "" is off
+    dg_w: float           # its weight; 1 is DG's theorem
     sampler: Sampler
 
 

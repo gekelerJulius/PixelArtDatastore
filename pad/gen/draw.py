@@ -46,8 +46,9 @@ def _encode(enc, texts):
     return y, torch.cat([F.pad(m, (0, L - m.shape[1])) for _, m in es])
 
 
-def generate(d, lora, prompt_file, out):
-    """D a config.Draw. -> {arm: [image per job]}, jobs."""
+def generate(d, lora, prompt_file, out, hook=None):
+    """D a config.Draw. -> {arm: [image per job]}, jobs. HOOK(model, x, t_model, y, mask, v, prompts) -> v sees the
+    caption rows' state and guided velocity at every call (default: discriminator guidance when d.dg is set)."""
     import torch
     import torch.nn.functional as F
     s, k = d.sampler, d.k
@@ -71,6 +72,9 @@ def generate(d, lora, prompt_file, out):
             heads = torch.tanh(hd(torch.stack([y[p][ym[p].bool()].float().mean((0, 1)) for p in range(len(caps))]).cuda()))
     del ck
     arm = "given" if heads is not None else "pal"
+    if hook is None and d.dg:
+        from pad.gen.dg import Guide
+        hook = Guide(d.dg, d.dg_w)
 
     jobs = [(p, sd) for sd in range(d.seeds) for p in range(len(caps))]
     os.makedirs(out, exist_ok=True)
@@ -94,11 +98,14 @@ def generate(d, lora, prompt_file, out):
             def fwd(x, tm, yy, m):
                 return model(x.to(torch.bfloat16), tm, yy, y_mask=m).x.float()
             if x.shape[0] == b:  # guidance off (t outside cfg_t): the solver sends the caption rows only
-                return fwd(x, tm, yy, mask)
+                v = fwd(x, tm, yy, mask)
+                return v if hook is None else hook(model, x, tm, yy, mask, v, ps)
             # a third row, the caption less its style; the solver still mixes two, so both come back as the mix
             v = fwd(torch.cat([x, x[b:]]), torch.cat([tm, tm[b:]]), torch.cat([yy, ys[ps].cuda()]),
                     torch.cat([nm.expand(b, -1), mask, yms[ps].cuda()]))
             g = guide(*v.chunk(3), s)
+            if hook is not None:
+                g = hook(model, x[b:], tm[b:], yy[b:], mask, g, ps)
             return torch.cat([g, g])
 
         sol = make(fn, s, k, budget(caps[ps[0]], s), None if heads is None else heads[ps])
@@ -107,7 +114,8 @@ def generate(d, lora, prompt_file, out):
         raw = ((F.avg_pool2d(x, k).clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
         for j, r in zip(js, raw):
             got[j] = {arm: finish(r, s, hold_dither(caps[j[0]], s)), f"raw_{arm}": r}
-        print(f"{len(got)}/{len(jobs)} prompts x seeds  smi {util.smi()}", flush=True)
+        dg = getattr(hook, "log", None)  # (t, head logit, rms gradient) of the last call: the head should rise
+        print(f"{len(got)}/{len(jobs)} prompts x seeds  smi {util.smi()}" + (f"  dg {dg[-1]}" if dg else ""), flush=True)
         if time.time() - t_save > SAVE_S:
             done = [j for j in jobs if j in got]
             np.savez(part, **{a: stack([got[j][a] for j in done]) for a in (arm, f"raw_{arm}")}, jobs=np.array(done))

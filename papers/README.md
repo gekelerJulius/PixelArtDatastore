@@ -164,6 +164,9 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2501.06848](https://arxiv.org/abs/2501.06848) | A General Framework for Inference-time Scaling and Steering of Diffusion Models (FK steering) | time-budget.md |
 | [2506.20701](https://arxiv.org/abs/2506.20701) | Diffusion Tree Sampling: Scalable inference-time alignment of diffusion models | time-budget.md |
 | [2405.17880](https://arxiv.org/abs/2405.17880) | Diffusion Rejection Sampling | time-budget.md |
+| [2503.16117](https://arxiv.org/abs/2503.16117) | Improving Discriminator Guidance in Diffusion Models | todo/185 |
+| [2502.02150](https://arxiv.org/abs/2502.02150) | On the Guidance of Flow Matching | todo/185 |
+| [2410.19310](https://arxiv.org/abs/2410.19310) | Flow Generator Matching | todo/185 |
 | [2306.14878](https://arxiv.org/abs/2306.14878) | Restart Sampling for Improving Generative Processes | time-budget.md |
 | [2410.14919](https://arxiv.org/abs/2410.14919) | Adversarial Score identity Distillation: Rapidly Surpassing the Teacher in One Step (SiDA) | time-budget.md |
 | [2211.01324](https://arxiv.org/abs/2211.01324) | eDiff-I: Text-to-Image Diffusion Models with an Ensemble of Expert Denoisers | time-budget.md |

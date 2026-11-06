@@ -711,3 +711,10 @@ cancel on shared directions (line search: the sig step lowers full by 7).
 * **C (endgame if A stalls).** Generate pixel art natively: a palette plus a per-pixel index map, with a categorical loss. Then
   palette, grid and flat regions come from the model rather than from a projection.
 * Retire: further critic-side regularisers as a route to the pull.
+
+**A, built (6e32fbe) and not run.** The owner notes that best-image preference tuning has already failed here, so the route moved to discriminator guidance (todo/185). `train.dpo = M` draws M deploy images per G step (no grad, `palette="fit"` as deploy, not the
+palette head's lloyd palette that the pull's rollouts used, a third train/deploy mismatch), and sig/pix/full each z-score
+them within the group. The summed z picks the winner and the loser. `dpo.backward` adds Wallace et al.'s loss on the step's
+t and noise against `dpo_ref` (the 56h EMA, which is also the policy's start, raw = EMA). The flow loss stays. The pulls are
+off. The critics still train on fakes[0]. Run: `scratchpad/iris_scene_k2_dpo`, M=4, beta=1000, from fullonly 56h.
+Live yardstick: `d_sig`/`d_pix`/`d_full` (mean critic logit of the group) rising while the critics keep training.
