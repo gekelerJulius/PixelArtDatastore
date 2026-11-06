@@ -9,7 +9,12 @@ which the theorem assumes equals traj). Reports 5-fold AUC per step for real/tra
 scoring traj, then fits the heads pad.gen.dg.Guide loads on all N.
 
   GPU:  ./gpu-job.sh dg-gate env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/dg_noisy_gate.py LORA OUT [N]
-  CPU, again from OUT/feats.npz:  python probes/dg_noisy_gate.py --fit OUT"""
+  CPU, again from OUT/feats.npz:  python probes/dg_noisy_gate.py --fit OUT
+
+A refit round draws the same N captions under a guide's heads and fits on the union of every round's fakes, so the
+heads learn that what the last guidance exploited is fake (strength 16 on the round-0 traj head wrecked the images
+and still raised its logit to +8):
+  ... probes/dg_noisy_gate.py LORA OUT1 N --guide OUT0/dg_fwd.pt --w 16 --prev OUT0"""
 import json
 import os
 import sys
@@ -19,7 +24,7 @@ import numpy as np
 RECIPE = "pad/gen/recipes/deploy.toml"
 
 
-def draw(lora, out, n):
+def draw(lora, out, n, guide=None):
     import torch
 
     from pad.gen import config, data, draw, iris, style
@@ -60,7 +65,7 @@ def draw(lora, out, n):
                 x0 = disp(reals[p])
                 xt = (1 - tt) * x0 + tt * torch.randn(x0.shape, generator=g, device="cuda")
                 rec["real"][(p, tt)] = feats(model, xt, tm[:1], y[:1], mask[:1])[0].half().cpu()
-        return v
+        return v if guide is None else guide(model, x, tm, y, mask, v)
 
     res, _ = draw.generate(d, lora, f"{out}/prompts.json", out, hook)
     ts = sorted({k[1] for k in rec["traj"]}, reverse=True)
@@ -77,19 +82,22 @@ def draw(lora, out, n):
     np.savez(f"{out}/feats.npz", t=np.array(ts), **st)
 
 
-def report(out):
+def report(out, prev=()):
     """-> per-step AUCs, and the two head files."""
     import torch
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import roc_auc_score
-    from sklearn.model_selection import KFold
+    from sklearn.model_selection import GroupKFold
 
     from pad import util
     from pad.gen.dg import fit
-    z = np.load(f"{out}/feats.npz")
-    ts, R, T, W = z["t"], z["real"].astype(np.float32), z["traj"].astype(np.float32), z["fwd"].astype(np.float32)
+    zs = [np.load(f"{o}/feats.npz") for o in (*prev, out)]
+    ts = zs[-1]["t"]
+    assert all(np.allclose(z["t"], ts) for z in zs), "rounds drawn on different solver grids"
+    R, T, W = (np.concatenate([z[k] for z in zs], 1).astype(np.float32) for k in ("real", "traj", "fwd"))
     n = R.shape[1]
     lab = np.r_[np.ones(n), np.zeros(n)]
+    grp = np.tile(np.arange(zs[-1]["real"].shape[1]), len(zs))  # every round draws the same captions: fold by caption
 
     def score(h, X):
         mu, sd, w, b = h
@@ -99,7 +107,7 @@ def report(out):
     print("  t     real/traj         real/fwd          fwd-head on traj   (5-fold by image, 95% CI)")
     for i, tt in enumerate(ts):
         cv = {"traj": np.zeros(2 * n), "fwd": np.zeros(2 * n), "x": np.zeros(2 * n)}
-        for tr, te in KFold(5, shuffle=True, random_state=0).split(np.arange(n)):
+        for tr, te in GroupKFold(5).split(np.arange(n), groups=grp):
             for kind, F in (("traj", T), ("fwd", W)):
                 h = fit(np.r_[R[i, tr], F[i, tr]], np.r_[np.ones(len(tr)), np.zeros(len(tr))])
                 s = score(h, np.r_[R[i, te], F[i, te]])
@@ -131,8 +139,20 @@ def report(out):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--fit":
-        report(sys.argv[2])
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("lora")
+    ap.add_argument("out", nargs="?")
+    ap.add_argument("n", nargs="?", type=int, default=128)
+    ap.add_argument("--fit", action="store_true", help="LORA is OUT: refit from its feats.npz on the CPU")
+    ap.add_argument("--guide", help="a head file to draw this round under")
+    ap.add_argument("--w", type=float, default=1.0)
+    ap.add_argument("--prev", default="", help="comma-separated earlier rounds' OUTs, whose fakes join this fit")
+    a = ap.parse_args()
+    prev = [q for q in a.prev.split(",") if q]
+    if a.fit:
+        report(a.lora, prev)
     else:
-        draw(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 128)
-        report(sys.argv[2])
+        from pad.gen.dg import Guide
+        draw(a.lora, a.out, a.n, Guide(a.guide, a.w) if a.guide else None)
+        report(a.out, prev)
