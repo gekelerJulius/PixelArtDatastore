@@ -1,7 +1,7 @@
 # 185. Discriminator guidance on the deploy sampler's noisy state, then distilled into the LoRA
 
 * **Status quo** - the one-critic run's 56h EMA at c3s6 (s128_full56_retr_c3s6) is the baseline. 51h read DINO C2ST
-  0.916, SigLIP 0.815, R@1 0.445, live-critic held-out sig 0.913 / pix 0.965 / full 0.960. Every route that moves the
+  0.916, SigLIP 0.815, R@1 0.445 (todo/180's figure; prompt_clip quoted the reals' line for every bench before a27180b, so treat it as unverified), live-critic held-out sig 0.913 / pix 0.965 / full 0.960. Every route that moves the
   LoRA by a critic has stalled: the pull's gradient is a surrogate (todo/180), and the owner notes that best-image
   preference tuning (DPO-style) already failed, so arm A of 180 was not run.
 * **Improvement** - DG (Kim et al. 2023, arXiv 2211.17091) adds grad logit d_t(x_t) of a real-vs-sampler classifier to
@@ -60,7 +60,8 @@
 
 ## Results
 
-**Baseline, 56h EMA at c3s6** (s128_full56_retr_c3s6): DINO C2ST 0.925 [0.891, 0.954], R@1 0.539, held-out critics
+**Baseline, 56h EMA at c3s6** (s128_full56_retr_c3s6): DINO C2ST 0.925 [0.891, 0.954], R@1 0.375 (cos 0.2932;
+the 0.539 first quoted here was the reals' own line), held-out critics
 sig 0.857 / pix 0.958 / full 0.955 / col 0.496.
 
 **Gate** (`probes/dg_noisy_gate.py`, 128 training captions, 5-fold by image, `logs/pad-job-dg.log`). A linear head on
@@ -80,4 +81,33 @@ finished draws (0.63 at t 0.9). The fwd head scores the sampler's states at 0.76
 finished fake is already present mid-trajectory - the direction DG needs. Platt slopes 0.35-0.85 (traj) and
 0.15-0.70 (fwd): both heads are shrunk most at high t, where t/(1-t) is largest.
 
-(draws pending: `scratchpad/iris_palsample/s128_full56_dg_{traj,fwd}.bench.txt`)
+**w = 1 does nothing.** The logit gain per step is about w dt t/(1-t) |g|^2 with |g|^2 ~ 0.2, under one logit over a
+whole draw against a gap of ~8. The theorem's w = 1 assumes an optimal classifier; a linear head is far from one.
+
+**Strength sweep, 16 prompts** (`scratchpad/dg56/sweep_critics.txt`; held-out critics, held>draws AUC):
+
+| arm | sig | pix | full | images |
+|---|---|---|---|---|
+| none | 0.833 | 0.913 | 0.904 | |
+| traj w4 | 0.731 | 0.965 | 0.913 | speckled |
+| traj w16 | 0.584 | 0.958 | 0.831 | wrecked |
+| traj w64 | 0.652 | 0.958 | 0.935 | wrecked |
+| fwd w16 | 0.653 | 0.928 | 0.893 | coherent |
+
+The traj head is beaten by noise texture: at large w its gradient is an adversarial example against a fixed linear
+map, off the states it was fitted on. **The SigLIP critic is fooled by the wrecked images too** (traj w16 0.584), so
+no arm is judged on SigLIP or the DG head alone.
+
+**fwd w16 on the 128-prompt bench** (s128_full56_dg_fwd_w16): DINO 0.934 [0.903, 0.963] (baseline 0.925), sig 0.720
+(0.857), pix 0.951 (0.958), full 0.940 (0.955), R@1 0.250 (0.375), cos 0.2741, paired cos -0.0191
+[-0.0245, -0.0138] against the baseline. Per draw (`critic_scores.npz`, now written by `probes/critic_heldout.py`)
+the SigLIP critic's logit rose on 88% of prompts (+0.14) and the pixel critic's fell on 55% (-0.17). Looked at
+(real | base | fwd16 for the largest SigLIP gains), the gain is the prompt being dropped: a skeleton on a whale, a
+horned warrior, a house at night and a cave pool all became generic game-screen layouts - letterbox bands, platform
+strips, hard black fields. The head is caption-agnostic, so its gradient points at the reals' commonest look, which
+the SigLIP critic also scores as real. Verdict: DG at this head does not pass - SigLIP fell by buying prompt loss,
+DINO and pix did not move.
+
+**Next: round 1 with matching-aware negatives.** Reals under the next caption join the fwd head's fakes (Reed et al.
+2016, arXiv 1605.05396), so p(real | x, c) has to read the caption; the fakes are the union of round 0's and the
+fwd16-guided round 1's draws (`scratchpad/dg56r1`). The report adds the head's real/mismatched AUC.

@@ -55,6 +55,7 @@ def main(crit, drawdir, n=128):
                          "pix": np.array([float(cr.pix_logit(cr.pix_crops([x], r, 4)).mean()) for x in xs]),
                          "full": np.array([float(cr.full_logit([x], r)) for x in xs]),
                          "col": cr.col_logit(xs).numpy()}
+    np.savez(f"{drawdir}/critic_scores.npz", **out["draws"])  # per draw, to look at what a critic's AUC move is made of
     print(f"n train {len(sets['train'])} held {len(sets['held'])} draws {len(sets['draws'])}")
     for k in ("sig", "pix", "full", "col"):
         o = out

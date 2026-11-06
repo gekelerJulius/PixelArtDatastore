@@ -198,3 +198,4 @@ Read while planning the domain embedder, before this index existed.
 | [1810.13243](https://arxiv.org/abs/1810.13243) | A Closer Look at Deep Learning Heuristics: Learning rate restarts, Warmup and Distillation | student-recipe-review.md |
 | [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
 | [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
+| [1605.05396](https://arxiv.org/abs/1605.05396) | Generative Adversarial Text to Image Synthesis (GAN-CLS, the matching-aware discriminator) | todo/185, probes/dg_noisy_gate.py |

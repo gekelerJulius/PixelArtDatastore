@@ -77,8 +77,19 @@ def draw(lora, out, n, guide=None):
             for tt in ts:
                 xt = (1 - tt) * x0 + tt * torch.randn(x0.shape, generator=g, device="cuda")
                 fwd[(p, tt)] = feats(rec["model"], xt, torch.full((1,), tt * 1000, device="cuda"), y, m)[0].half().cpu()
+        # the caption's real under the next caption: a head with only image fakes is caption-agnostic, and fwd at
+        # strength 16 cost R@1 0.375 -> 0.250. Reed et al.'s matching-aware discriminator (arXiv 1605.05396) calls a
+        # real with the wrong text fake (its loss halves the weight between wrong-text and generated; class_weight here
+        # pools them, so they weigh by count), and the head's gradient also points at the caption.
+        mis = {}
+        for p in range(len(rows)):
+            y, m = rec["cond"][(p + 1) % len(rows)]
+            x0 = disp(reals[p])
+            for tt in ts:
+                xt = (1 - tt) * x0 + tt * torch.randn(x0.shape, generator=g, device="cuda")
+                mis[(p, tt)] = feats(rec["model"], xt, torch.full((1,), tt * 1000, device="cuda"), y, m)[0].half().cpu()
     st = {k: np.stack([np.stack([v[(p, tt)].numpy() for p in range(len(rows))]) for tt in ts])
-          for k, v in (("traj", rec["traj"]), ("real", rec["real"]), ("fwd", fwd))}
+          for k, v in (("traj", rec["traj"]), ("real", rec["real"]), ("fwd", fwd), ("mis", mis))}
     np.savez(f"{out}/feats.npz", t=np.array(ts), **st)
 
 
@@ -95,39 +106,51 @@ def report(out, prev=()):
     ts = zs[-1]["t"]
     assert all(np.allclose(z["t"], ts) for z in zs), "rounds drawn on different solver grids"
     R, T, W = (np.concatenate([z[k] for z in zs], 1).astype(np.float32) for k in ("real", "traj", "fwd"))
+    n0 = zs[-1]["real"].shape[1]
+    grp = np.tile(np.arange(n0), len(zs))  # every round draws the same captions: fold by caption
+    ms = [z["mis"] for z in zs if "mis" in z.files]  # rounds before the mismatched captions have none
+    M = np.concatenate(ms, 1).astype(np.float32) if ms else W[:, :0]
+    gm = np.tile(np.arange(n0), len(ms))
     n = R.shape[1]
-    lab = np.r_[np.ones(n), np.zeros(n)]
-    grp = np.tile(np.arange(zs[-1]["real"].shape[1]), len(zs))  # every round draws the same captions: fold by caption
 
     def score(h, X):
         mu, sd, w, b = h
         return ((X - mu) / sd) @ w + b
 
+    # traj: real vs the sampler's states. fwd: real vs finished fakes re-noised and reals under the wrong caption.
+    kinds = {"traj": (T, grp), "fwd": (np.concatenate([W, M], 1), np.r_[grp, gm])}
     heads = {"traj": [], "fwd": []}
-    print("  t     real/traj         real/fwd          fwd-head on traj   (5-fold by image, 95% CI)")
+    print("  t     real/traj         real/fwd+mis      fwd-head on traj   fwd-head real/mis   (5-fold by caption, 95% CI)")
     for i, tt in enumerate(ts):
-        cv = {"traj": np.zeros(2 * n), "fwd": np.zeros(2 * n), "x": np.zeros(2 * n)}
-        for tr, te in GroupKFold(5).split(np.arange(n), groups=grp):
-            for kind, F in (("traj", T), ("fwd", W)):
-                h = fit(np.r_[R[i, tr], F[i, tr]], np.r_[np.ones(len(tr)), np.zeros(len(tr))])
-                s = score(h, np.r_[R[i, te], F[i, te]])
-                cv[kind][te], cv[kind][n + te] = s[:len(te)], s[len(te):]
+        cv, labs, low, line = {}, {}, {}, f"{tt:.3f}"
+        for kind, (F, gf) in kinds.items():
+            X, lab, g = np.r_[R[i], F[i]], np.r_[np.ones(n), np.zeros(F.shape[1])], np.r_[grp, gf]
+            s, sx = np.zeros(len(X)), np.zeros(n)
+            for tr, te in GroupKFold(5).split(X, groups=g):
+                h = fit(X[tr], lab[tr])
+                s[te] = score(h, X[te])
                 if kind == "fwd":
-                    cv["x"][te], cv["x"][n + te] = s[:len(te)], score(h, T[i, te])
-        line, low = f"{tt:.3f}", {}
-        for kind in ("traj", "fwd", "x"):
-            lo, hi = util.boot(roc_auc_score, lab, cv[kind])
-            low[kind] = lo
-            line += f"  {roc_auc_score(lab, cv[kind]):.3f} [{lo:.3f}, {hi:.3f}]"
-        for kind, F in (("traj", T), ("fwd", W)):
+                    ti = np.isin(grp, np.unique(g[te]))
+                    sx[ti] = score(h, T[i, ti])
+            cv[kind], labs[kind] = s, lab
+            if kind == "fwd":
+                cv["x"], labs["x"] = np.r_[s[:n], sx], np.r_[np.ones(n), np.zeros(n)]
+                if M.shape[1]:
+                    cv["m"], labs["m"] = np.r_[s[:n], s[-M.shape[1]:]], np.r_[np.ones(n), np.zeros(M.shape[1])]
+        for kind in ("traj", "fwd", "x", "m"):
+            if kind in cv:
+                lo, hi = util.boot(roc_auc_score, labs[kind], cv[kind])
+                low[kind] = lo
+                line += f"  {roc_auc_score(labs[kind], cv[kind]):.3f} [{lo:.3f}, {hi:.3f}]"
+        for kind, (F, _) in kinds.items():
             # 128 rows in 10,240 dimensions separate perfectly, so a head's own logit is overconfident at every t and
             # pure noise where nothing differs (t near 1, where Guide multiplies it by t/(1-t) ~ 100). DG's theorem
             # needs the logit to be the log density ratio, so each head is Platt-scaled on its out-of-fold scores: a
-            # step whose folds cannot tell real from fake gets a slope near 0 and moves nothing.
+            # step whose folds cannot tell real from fake gets a slope near 0 and moves nothing,
             # and a head whose out-of-fold AUC interval reaches 0.5 is switched off, not trusted at a small scale.
-            a = LogisticRegression().fit(cv[kind][:, None], lab)
+            a = LogisticRegression().fit(cv[kind][:, None], labs[kind])
             k = a.coef_[0, 0] if low[kind] > 0.5 else 0.0
-            mu, sd, w, b = fit(np.r_[R[i], F[i]], lab)
+            mu, sd, w, b = fit(np.r_[R[i], F[i]], labs[kind])
             heads[kind].append((mu, sd, w * k, b * k))
             line += f"  {kind} slope {k:.3f}"
         print(line, flush=True)
