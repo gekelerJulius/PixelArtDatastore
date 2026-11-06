@@ -667,7 +667,7 @@ discrete_step.py on its critic; the search gain should fall and sig/pix should s
 * **Discrete step on the one-critic arm's critic (51.0h):** verified search on `full` gains +0.022 (adv2: +7.7), so `full_adv` made it robust to palette flips.
   But the first-order gain is no guide at all: predicted +17..+70 for a flip step, realised -0.7..-2.9, no better than random flips (-0.9..-3.7). pix still
   reads the grad flips +2..+4.8 (random +0.1..+2.5), sig +0.00..+0.09. No verified-search teacher then (nothing to find), and the critic's slope
-  where the draws are is not a usable direction. R1 (0.1) flattens it at reals only; arm `scratchpad/fullonly_r2.sh` adds R2 at the fakes (`r2_pix = 0.3`).
+  where the draws are is not a usable direction. R1 (0.1) flattens it at reals only; arm `scratchpad/fullonly_r2.sh` adds R2 at the fakes (`r2_pix = 0.3`). It was never started: the root-cause analysis below retires critic-side regularisers as a route.
 
 ## Root cause of the stall (analysis of h11-h56, 2026-11-06)
 
@@ -690,7 +690,7 @@ and each overstates what a step will do:
 The measurements fit this: the line search's own-direction gain is positive at LoRA step 0.3 and negative at Adam's 1.0. A
 frozen critic is not lowered in 217 steps. 30x weight, 5x LR and 1/3 LR all fail. Removing three pulls changes nothing. The raw
 weights are far worse than their EMA (SigLIP 0.96 vs 0.63), because each step is mostly noise that the average removes. Every
-fix so far (R1, sig_cr noise / adv, aug_flip / shift, full_adv, relaxed snap, one critic, and R2, queued) acts on the critic's
+fix so far (R1, sig_cr noise / adv, aug_flip / shift, full_adv, relaxed snap, one critic, and R2, which was queued and never started) acts on the critic's
 slope. None of them can repair items 1-4, which sit between the critic and the weights.
 
 Two smaller mismatches compound it. The critics train on the raw weights' rollouts, which are much worse than the EMA that
