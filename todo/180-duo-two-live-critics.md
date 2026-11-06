@@ -664,3 +664,7 @@ discrete_step.py on its critic; the search gain should fall and sig/pix should s
   Held-out AUC of its critics at 51.0h (reals held out vs draws): sig 0.913, pix 0.965, full 0.960 (the only critic still pulling; train>held 0.44-0.45,
   so no memorising). The full critic judges well and 3 h of pulling from it alone did not move the draws: the critic is not the limit, the path from its
   gradient to the weights is. Next: discrete_step.py on this critic, then the verified-search teacher (flow loss toward the searched image).
+* **Discrete step on the one-critic arm's critic (51.0h):** verified search on `full` gains +0.022 (adv2: +7.7), so `full_adv` made it robust to palette flips.
+  But the first-order gain is no guide at all: predicted +17..+70 for a flip step, realised -0.7..-2.9, no better than random flips (-0.9..-3.7). pix still
+  reads the grad flips +2..+4.8 (random +0.1..+2.5), sig +0.00..+0.09. No verified-search teacher then (nothing to find), and the critic's slope
+  where the draws are is not a usable direction. R1 (0.1) flattens it at reals only; arm `scratchpad/fullonly_r2.sh` adds R2 at the fakes (`r2_pix = 0.3`).
