@@ -661,3 +661,6 @@ discrete_step.py on its critic; the search gain should fall and sig/pix should s
   **Result at 51.0h (3 h):** DINO C2ST 0.916 [0.881, 0.948] (adv2 h47.5: 0.915), SigLIP 0.815 (0.813), prompt R@1 0.445 (0.398; noise band 0.469-0.492).
   Indistinguishability did not move; prompt following improved a little. Removing the three pulls neither helped nor hurt in 3 h,
   so the pulls were not what held the score. It trains on to 56 h.
+  Held-out AUC of its critics at 51.0h (reals held out vs draws): sig 0.913, pix 0.965, full 0.960 (the only critic still pulling; train>held 0.44-0.45,
+  so no memorising). The full critic judges well and 3 h of pulling from it alone did not move the draws: the critic is not the limit, the path from its
+  gradient to the weights is. Next: discrete_step.py on this critic, then the verified-search teacher (flow loss toward the searched image).

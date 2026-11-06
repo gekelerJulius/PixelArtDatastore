@@ -29,7 +29,7 @@ def main(crit, drawdir, n=128):
     t = config.load("pad/gen/recipes/duo6.toml", config.Train)
     ck = torch.load(crit, weights_only=False)
     cr = C.Critics(t, ck["state"])
-    cr.disc.load_state_dict(ck["disc"])
+    cr.disc.load_state_dict(ck["disc"], strict=False)  # a one-critic run drops the col head (w_col = 0); its AUC here is untrained noise
     hold = set(json.load(open(t.hold)))
     rows = data.load(t.min_side, t.max_side, t.pref)
     held = [r for r in rows if r[0] in hold][:n]
