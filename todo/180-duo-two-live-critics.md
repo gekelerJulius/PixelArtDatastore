@@ -668,3 +668,46 @@ discrete_step.py on its critic; the search gain should fall and sig/pix should s
   But the first-order gain is no guide at all: predicted +17..+70 for a flip step, realised -0.7..-2.9, no better than random flips (-0.9..-3.7). pix still
   reads the grad flips +2..+4.8 (random +0.1..+2.5), sig +0.00..+0.09. No verified-search teacher then (nothing to find), and the critic's slope
   where the draws are is not a usable direction. R1 (0.1) flattens it at reals only; arm `scratchpad/fullonly_r2.sh` adds R2 at the fakes (`r2_pix = 0.3`).
+
+## Root cause of the stall (analysis of h11-h56, 2026-11-06)
+
+**What holds.** The critics are good judges: held-out AUC 0.91-0.97, train vs held-out reals ~0.5, so no memorising. They also
+read texture and pixel structure rather than meaning (pooled SigLIP probe 0.533). The run improved on base Iris up to about h27
+(DINO 0.95 -> 0.89) and has sat in DINO 0.88-0.92 since, through about 15 arms.
+
+**What fails is the step from a critic's verdict to a weight change, and it fails structurally.** The gradient the LoRA receives
+is not the gradient of the critic on the deploy image. It is a surrogate built from four approximations, each chosen for memory,
+and each overstates what a step will do:
+1. **Snap and finish are straight-through.** Only 4-14% of the image-space gain survives (snap_efficacy), and the relaxed snap
+   is no better.
+2. **The trajectory is cut.** `rollout.fn` detaches z at every call, so the gradient assumes that the ~23 later denoising
+   calls do not react to a change made at a kept call. They do: later steps pull z back toward what the model already draws.
+3. **Guidance is cut.** Only the caption branch carries gradient, weighted by style_cfg 6, while the null and style-less
+   branches, which share the same LoRA, are no_grad. Deploy mixes them as -2u - 3n + 6c, so any change the LoRA makes to all
+   three branches alike (palette, flatness, texture: exactly the tells) lands at 1x and the surrogate counts it at 6x.
+4. **Only 2 of 25 calls** carry gradient, and there is one draw per step.
+
+The measurements fit this: the line search's own-direction gain is positive at LoRA step 0.3 and negative at Adam's 1.0. A
+frozen critic is not lowered in 217 steps. 30x weight, 5x LR and 1/3 LR all fail. Removing three pulls changes nothing. The raw
+weights are far worse than their EMA (SigLIP 0.96 vs 0.63), because each step is mostly noise that the average removes. Every
+fix so far (R1, sig_cr noise / adv, aug_flip / shift, full_adv, relaxed snap, one critic, and R2, queued) acts on the critic's
+slope. None of them can repair items 1-4, which sit between the critic and the weights.
+
+Two smaller mismatches compound it. The critics train on the raw weights' rollouts, which are much worse than the EMA that
+deploys. And best-of-M shows the critics rank seeds mostly independently (+0.15..+0.62 SD across critics), so the summed pulls
+cancel on shared directions (line search: the sig step lowers full by 7).
+
+**Fix: stop differentiating the sampler; learn from the critics' verdicts on finished deploy draws.**
+* **A (first). Online preference tuning (Diffusion-DPO).** Per prompt, draw M finished deploy images with no grad. The critics
+  rank them (sum of standardised logits). The DPO loss is the flow loss's winner-minus-loser margin against a frozen reference
+  LoRA, at random t. No gradient passes through the sampler, the snap or the guidance. Ranking within a prompt removes
+  between-prompt variance (full: 1.68 between against 0.92 within). The targets are finished discrete images, so the model
+  learns to draw the snap's output instead of relying on it. Per step, the cost is draws plus four flow forwards, with no
+  rollout graph. The critics keep training on the same draws, so the reward cannot go stale. Yardstick: held-out critic AUC
+  and DINO C2ST against 56h, plus R@1 and variety.
+* **B (cheap gate, alongside). Guidance as a tell.** Live-critic held-out AUC on the same LoRA drawn at c3s6, c2s3 and c1.5s1.5.
+  If AUC falls steeply as guidance drops, much of the tell is the sampler. Then the reference and the DPO draws should use the
+  lower guidance, or guidance should be distilled.
+* **C (endgame if A stalls).** Generate pixel art natively: a palette plus a per-pixel index map, with a categorical loss. Then
+  palette, grid and flat regions come from the model rather than from a projection.
+* Retire: further critic-side regularisers as a route to the pull.
