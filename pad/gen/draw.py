@@ -124,6 +124,8 @@ def generate(d, lora, prompt_file, out, hook=None):
     meta = {**config.as_dict(d), "lora": lora, "prompts": prompt_file}
     np.savez_compressed(f"{out}/samples.npz", **{a: stack(v) for a, v in res.items()}, jobs=np.array(jobs),
                         cfg=json.dumps(meta))
+    if dg := getattr(hook, "log", None):  # every call's (t, logit, grad rms): the guidance strength is tuned on how far the head's logit moves
+        json.dump(dg, open(f"{out}/dg_log.json", "w"))
     if os.path.exists(part):
         os.remove(part)
     return res, jobs
