@@ -23,6 +23,7 @@ class Toy(torch.nn.Module):
         super().__init__()
         torch.manual_seed(0)
         self.blocks = torch.nn.ModuleList(Block(i) for i in range(12))
+        self.activation_checkpointing = "none"
 
     def forward(self, x, tm, y, y_mask=None):
         s = x.float().flatten(2).transpose(1, 2)

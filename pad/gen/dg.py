@@ -37,6 +37,10 @@ def feats(model, x, tm, y, mask):
             raise _Stop
 
     hs = [model.blocks[i - 1].register_forward_hook(functools.partial(hook, i=i)) for i in TAPS]
+    # one 496px scene's activations through 8 blocks OOM'd the card; the DiT reads .training only to pick this
+    # policy. The hooks are gone before the backward recomputes the blocks, so _Stop is not raised again there.
+    was = model.training, model.activation_checkpointing
+    model.training, model.activation_checkpointing = torch.is_grad_enabled(), "full"
     try:
         with torch.autocast("cuda", torch.bfloat16):
             model(x.to(torch.bfloat16), tm, y, y_mask=mask)
@@ -45,6 +49,7 @@ def feats(model, x, tm, y, mask):
     finally:
         for h in hs:
             h.remove()
+        model.training, model.activation_checkpointing = was
     s = [got[i].float() for i in TAPS]
     return torch.cat([q.mean(1) for q in s] + [q.std(1) for q in s], 1)
 
@@ -81,7 +86,7 @@ class Guide:
             self.mu, self.sd, self.wt, self.b = (q.to(x.device) for q in (self.mu, self.sd, self.wt, self.b))
         gs, ls = [], []
         with torch.enable_grad():
-            for r in range(len(x)):  # one row at a time: four 512px scenes' activations through 8 blocks OOM the card
+            for r in range(len(x)):  # one row at a time, with feats' checkpointing: four 496px scenes OOM'd the card
                 xl = x[r:r + 1].detach().float().requires_grad_(True)
                 f = feats(model, xl, tm[r:r + 1], y[r:r + 1], None if mask is None else mask[r:r + 1])
                 logit = ((f - self.mu[i]) / self.sd[i]) @ self.wt[i] + self.b[i]
