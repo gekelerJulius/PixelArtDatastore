@@ -18,8 +18,9 @@ REPO = "openai/clip-vit-base-patch32"
 
 
 def load(path):
+    """PATH a file, or a draw's (h, w, 3) uint8 array from samples.npz."""
     from PIL import Image
-    im = Image.open(path).convert("RGBA")  # a P image's transparency index is not a colour
+    im = (Image.open(path) if isinstance(path, str) else Image.fromarray(path)).convert("RGBA")  # a P image's transparency index is not a colour
     bg = Image.new("RGBA", im.size, (0, 0, 0, 255))  # composited on black, as caption.run does
     im = Image.alpha_composite(bg, im).convert("RGB")
     k = max(1, -(-224 // max(im.size)))  # integer NEAREST to >= 224; the last resize is CLIP's own
@@ -59,7 +60,9 @@ def main(dirs):
     for d in dirs:
         z = np.load(f"{d}/samples.npz", allow_pickle=True)  # bench.py's rule: the first arm drawn, e.g. given_ for a head draw
         arm = next(k for k in z.files if k not in ("jobs", "cfg", "resid") and not k.startswith("raw_"))
-        F, _ = vecs([load(f"{d}/{arm}_{j:03d}.png") for j in range(len(ids))], titles)
+        # gen-draw writes only samples.npz since the pad/gen refactor; this read PNGs and died unseen behind the
+        # bench's grep, so every bench since has quoted the reals' own R@1 line as the draws'
+        F, _ = vecs([np.asarray(z[arm][j]) for j in range(len(ids))], titles)
         got[d] = cf = (F * T).sum(1)
         print(f"{os.path.basename(d.rstrip('/'))}  cos {cf.mean():.4f}  R@1 {np.mean((F @ T.T).argmax(1) == np.arange(len(T))):.3f}"
               "  draw - real %+.4f [%+.4f, %+.4f]" % boot(cf - cr))
