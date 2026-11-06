@@ -60,4 +60,24 @@
 
 ## Results
 
-(pending: `logs/pad-job-dg.log`, `scratchpad/dg56/`, `scratchpad/iris_palsample/s128_full56_{retr_c3s6,dg_traj,dg_fwd}.bench.txt`)
+**Baseline, 56h EMA at c3s6** (s128_full56_retr_c3s6): DINO C2ST 0.925 [0.891, 0.954], R@1 0.539, held-out critics
+sig 0.857 / pix 0.958 / full 0.955 / col 0.496.
+
+**Gate** (`probes/dg_noisy_gate.py`, 128 training captions, 5-fold by image, `logs/pad-job-dg.log`). A linear head on
+trunk features separates reals from the sampler at every one of the 24 guided steps, so no head was zeroed:
+
+| t | real / traj | real / fwd | fwd head on traj |
+|---|---|---|---|
+| 0.989 | 0.832 [0.781, 0.878] | 0.613 [0.545, 0.682] | 0.451 [0.380, 0.522] |
+| 0.894 | 0.910 [0.872, 0.944] | 0.860 [0.813, 0.903] | 0.763 [0.703, 0.817] |
+| 0.692 | 0.939 [0.910, 0.964] | 0.903 [0.864, 0.937] | 0.851 [0.803, 0.895] |
+| 0.500 | 0.963 [0.941, 0.979] | 0.926 [0.892, 0.952] | 0.879 [0.836, 0.915] |
+| 0.143 | 0.950 [0.924, 0.973] | 0.947 [0.919, 0.970] | 0.882 [0.839, 0.920] |
+
+The traj head at t 0.99 is 0.83, which the theorem's fwd construction cannot be (re-noised finished fakes are 0.61
+there): it is reading the sampler's own off-manifold states, the layout gap `probes/dg_gate.py` could not see on
+finished draws (0.63 at t 0.9). The fwd head scores the sampler's states at 0.76-0.88 from t 0.9 down, so what tells a
+finished fake is already present mid-trajectory - the direction DG needs. Platt slopes 0.35-0.85 (traj) and
+0.15-0.70 (fwd): both heads are shrunk most at high t, where t/(1-t) is largest.
+
+(draws pending: `scratchpad/iris_palsample/s128_full56_dg_{traj,fwd}.bench.txt`)
