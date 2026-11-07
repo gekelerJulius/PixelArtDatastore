@@ -1687,6 +1687,22 @@ def add_gen_draw(p):
                    help="override a recipe value, e.g. draw.sampler.cfg=2 (TOML syntax, repeatable)")
 
 
+def add_gen_reward(p):
+    p.add_argument("step", choices=["prompts", "feats", "fit"])
+    p.add_argument("args", nargs="*", help="feats: reals | text | NAME DRAWDIR [ARM]; fit: FAKES [W_MIS]")
+
+
+def cmd_gen_reward(db, args):
+    """EAM's frozen-feature reward (pad.gen.reward), one resumable step at a time."""
+    from .gen import reward
+    if args.step == "prompts":
+        reward.prompts()
+    elif args.step == "feats":
+        reward.feats(*args.args)
+    else:
+        reward.fit(args.args[0], *(float(a) for a in args.args[1:]))
+
+
 def cmd_gen_draw(db, args):
     """Draw a prompt file with a generator checkpoint under a recipe."""
     import json
@@ -1740,6 +1756,7 @@ COMMANDS = {
     "visreg":   (cmd_visreg, add_visreg),
     "gen-train": (cmd_gen_train, add_gen_train),
     "gen-draw": (cmd_gen_draw, add_gen_draw),
+    "gen-reward": (cmd_gen_reward, add_gen_reward),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),

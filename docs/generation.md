@@ -22,6 +22,7 @@ earlier draft leaned on, is retired). Each build step is a TODO entry:
 * [Past DDO: what the critics read, what the literature adds, and the next steps per outcome](generation/past-ddo.md) (2026-10-22)
 * [Why guidance works here: outlier removal on a non-convex medium, what the literature says, and the levers left](generation/why-guidance-works.md) (2026-10-24)
 * [The last results, re-read: what held, what was missed, and the route the literature adds](generation/rereading-the-last-results.md) (2026-11-07)
+* [Prompt-specific draws without CFG: what else pushes off the typical image](generation/beyond-guidance.md) (2026-11-07)
 * [Requirements](generation/requirements.md)
 * [The split](generation/the-split.md)
 * [Why the split falls where it does](generation/why-split-falls-where.md)

@@ -13,8 +13,6 @@ def target(v_base, x1, eps, t, grad_r, lam, c=1.0, eps_scale=0.0, coeff="tilt", 
     The paper's exact (1-s)/s exp(int D) is stable but lands 3x past, because eq. 21's reused x_t biases the other
     terms. "tilt" is the coefficient whose fixed point under those same terms is the tilt on an isotropic Gaussian,
     (2c-1) s^2 (1-s) / (D Q): within 0.05 of lam S w on an anisotropic one too, so lam = 1 means "match the data"."""
-    import torch
-
     s = (1 - t.double()).view(-1, *[1] * (x1.dim() - 1))
     d = 2 * c * s**2 - 2 * s + 1
     sd = s.clamp(min=0.02)

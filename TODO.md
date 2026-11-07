@@ -135,6 +135,7 @@ booked pass):
 
 
 * [186. Efficient adjoint matching on a frozen-feature reward](todo/186-eam-frozen-feature-reward.md) — the one route that fixes both failure classes (surrogate gradient, bad reward shape); SigLIP's gap is a mean offset a linear reward reaches, DINO's half is not; gated on the distillation
+* [188. Contrastive flow matching](todo/188-contrastive-flow-matching.md) — the cheapest way to pay for prompt-specific draws without guidance: the velocity under a row's caption is pushed off the one under a shuffled caption; no reward to game; after the distillation's verdict
 * [187. The finish's colour count and chroma, for the distilled sampler](todo/187-finish-colour-count-and-chroma.md) — the cfg 1 student finishes at 0.72x the reals' chroma and median 23 colours against 34.5; chroma 1.0 first, then twins merged by shape not distance, then the palette head learns the count (and a transparent slot)
 * [185. Discriminator guidance on the deploy sampler's noisy state](todo/185-discriminator-guidance-noisy-state.md) — done as a probe: a caption-agnostic head buys SigLIP by dropping the prompt, the caption-aware one is too weak; 3/6 is the guidance peak both ways; the distillation to cfg 1 is running, then the critics' held-out AUC
 * [184. Student objects: elicit or teach?](todo/184-student-objects.md) — the coarse layout ties Iris, the objects do not (R@1 -0.41 vs SANA's start); best-of-16 and a synthetic-data gate pick RL, synthetic data or a SANA conversion

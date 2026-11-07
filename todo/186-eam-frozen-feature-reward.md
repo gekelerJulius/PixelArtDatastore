@@ -15,8 +15,14 @@
   **Yardstick:** a refit head on the new draws (not the trained one) loses separation, and so do the held-out judges.
   Those judges are RBF/kNN SigLIP, DINOv2-B, pixel_ens and a fresh convnext critic. Each must fall with a CI, and R@1
   must hold within its CI. A linear SigLIP C2ST is no longer a judge once SigLIP is in the reward.
-* **Code ready** - partly: `pad/gen/eam.target` and its toy test. The parts exist: `distill.Teacher`'s park and swap (for the frozen base velocity), bench.py,
-  dino_c2st, prompt_clip and feature_moments. To write: the reward fit (CPU, sklearn), and `pad/gen/eam.py`, which
+* **Code ready** - partly: `pad/gen/eam.target` and its toy test, and the reward fit (`pad/gen/reward.py`, `pad
+  gen-reward`, scratchpad/reward_fit.sh, running 2026-11-07: 2,048 training prompts, the student's 10-step draws of
+  them once the distillation ends). Two changes from DRL's head, both forced by one caption per image: phi(h(x)) with
+  a linear h is one linear map, so it is fitted as one (L-BFGS, L2 picked on val); and the projection term is SigLIP's
+  own cosine reweighted per dimension, not a learned text map that 1,600 pairs cannot fit. Reals under a shuffled
+  caption are a third class (`w_mis`), so the reward pays for fitting *this* caption (docs/generation/beyond-guidance.md).
+  The parts exist: `distill.Teacher`'s park and swap (for the frozen base velocity), bench.py,
+  dino_c2st, prompt_clip and feature_moments. To write: `pad/gen/eam.py`, which
   needs the X1 buffer, the closed-form adjoint in Iris's t convention, and EAM's weighting.
 * **Time** - 1 h for the reward fit, CPU. Its gate is out-of-fold AUC on each term, plus best-of-8 picks moving the
   held-out judges. Then a half-day to write eam.py and the toy. Card time is about 1 h for the NFE bench and the
