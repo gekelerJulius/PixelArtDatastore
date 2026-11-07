@@ -19,7 +19,9 @@
   dino_c2st, prompt_clip and feature_moments. To write: the reward fit (CPU, sklearn), and `pad/gen/eam.py`, which
   needs the X1 buffer, the closed-form adjoint in Iris's t convention, and EAM's weighting.
 * **Time** - 1 h for the reward fit, CPU. Its gate is out-of-fold AUC on each term, plus best-of-8 picks moving the
-  held-out judges. Then a half-day to write eam.py, a 1 h card smoke, and 3-4 h per round. Gated on the distillation
+  held-out judges. Then a half-day to write eam.py and the toy. Card time is about 1 h for the NFE bench and the
+  t-reuse check, and 2 h for the two C / eps smokes. A full run is about 100 steps of 128, which is 4-14 h
+  depending on t reuse (table below). Gated on the distillation
   (scratchpad/distill.sh) reaching the teacher within CI. Otherwise the base is the guided velocity, at three
   forwards per X1 step.
 
