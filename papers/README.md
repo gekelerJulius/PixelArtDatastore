@@ -199,6 +199,6 @@ Read while planning the domain embedder, before this index existed.
 | [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
 | [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
 | [1605.05396](https://arxiv.org/abs/1605.05396) | Generative Adversarial Text to Image Synthesis (GAN-CLS, the matching-aware discriminator) | todo/185, probes/dg_noisy_gate.py |
-| [2605.11480](https://arxiv.org/abs/2605.11480) | Efficient Adjoint Matching (EAM): a linear base drift and a closed-form adjoint, no backward through the sampler | rereading-the-last-results.md, todo/186 |
+| [2605.11480](https://arxiv.org/abs/2605.11480) | Efficient Adjoint Matching (EAM): a linear base drift and a closed-form adjoint, no backward through the sampler; code github.com/swswss/EAM | rereading-the-last-results.md, todo/186 |
 | [2409.08861](https://arxiv.org/abs/2409.08861) | Adjoint Matching: Fine-tuning Flow and Diffusion Generative Models with Memoryless Stochastic Optimal Control | rereading-the-last-results.md |
 | [2605.12650](https://arxiv.org/abs/2605.12650) | CRAFT: reward from a frozen encoder's linear probe, evaluated on a different encoder | rereading-the-last-results.md |
