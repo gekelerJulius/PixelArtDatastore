@@ -79,3 +79,37 @@ setting, which is c = 1 with eps off. c = 0.51 is the second arm, only if the fi
 
 Before any card time, test the target on a 2-D Gaussian toy: a linear-reward tilt of a Gaussian has a closed form,
 and the test asserts that the trained velocity's endpoint mean moves by lambda Sigma w.
+
+## Where the paper and the code disagree, and what we run
+
+The code's own comment says the reported models were trained the code's way (no gradient sync, 128 per adapter
+step), which the paper describes as "effective batch 512". Where the two disagree, the code is therefore the better
+account of what produced the numbers, so it is the default. Each row below says why it is kept, or how the
+difference is tested.
+
+| | paper | code | we run | why |
+|---|---|---|---|---|
+| C and the eps term | C = 0.51, eps term on (Table 4: 0.51 is 23.16, 1.0 is 21.97) | c = 1, `eps_scale 0` ("better, no stochasticity") | **both, as a matched smoke** | It is the largest knob either source reports (1.2 PickScore), and the two settings make different bets. 0.51 is mostly self-flow-matching near noise, the more exploration; c = 1 has the stronger leash to the base. Ours is a density-ratio reward that is easy to over-optimise, so the leash may matter more here than for PickScore. Arms: 500 x1 each (about 1 h of card apiece), the same seeds and prompts. Judge on the refit head's AUC and the held-out judges at matched samples, then on stability (loss spikes, R@1). The winner takes the full run. If they tie within CI, keep c = 1 (the code). |
+| NFE for x1 | 10 | 40 (single-reward script), 10 (multi) | **the smallest of {10, 20, 40} within CI of 40** | Cheap to settle with no training. Draw the bench prompts with the distilled student at 10, 20 and 40 steps (single branch, about 6 to 23 min each), then run bench.py, dino_c2st and prompt_clip. The theory tilts the distribution the solver actually draws, so if 10 steps lose the grid or palette, the tilt is aimed at the solver's error. Their SANA ablation also rises 5 -> 10 -> 20 (23.15 / 23.30 / 23.41). |
+| t distribution | t ~ U[0, 1] (Algorithm 1) | stratified 50/50 over the noisy 60% and clean 40% of the scheduler's shifted 1000-step grid | **code, on Iris's grid (shift 4.0)** | Testing it means two training runs, so it is not cheap. The shifted grid is the t distribution the model was trained under, and stratifying guarantees every batch covers both the reward-heavy clean end and the leash-heavy noisy end. |
+| batch per optimizer step | 512 (synced, as described) | 128 per adapter | **code, 128** | One card makes this the only feasible choice anyway: 512 is about 34 min a step. |
+| run length | 1 epoch (about 49 steps at 512) | 2 epochs (about 98 steps at 128, 12.5k samples), checkpoints every 2 steps from iter 300, picked by eval | **code's length as the plan, our clock as the rule** | CLAUDE.md's 30-minute last.pt / best.pt, with best judged on the refit-head AUC. The run keeps going while the held-out judges improve (owner's rule), so neither number is a stop. |
+| t clamp 0.02, coeff_r <= 100, fp64 coefficients, wd 1e-4, grad clip 1.0 | not stated | as listed | **code** | The paper is silent on these, and they are the code's numerical guards. |
+
+Two choices are ours, because neither source makes them for a model like Iris:
+
+* **x1 at four t values, against one.** The code uses each x1 once. AM's paper found four states per trajectory
+  better, and here x1 is about 70% of a sample's cost. Testing it is cheap, with no training. On 64 x1, compare
+  the LoRA gradient from 1 t per x1 and from 4 against a 16-t reference, as cosine to the reference per second
+  of card. Take 4 if it is at least as good per second.
+* **Raw against projected x1.** The deploy sampler projects onto the grid and palette. The regression's (eps - x1)
+  term teaches the model to land on whatever x1 is, so a projected x1 would distil the projection into the
+  weights. That is attractive, but it moves the tilt off the model's own distribution. The first arms use raw x1.
+  The projected arm runs only after a winner exists, since it is a third training run.
+
+**Order.**
+1. The 2-D Gaussian toy, both C arms, on CPU and for free. It checks both implementations reach the closed-form tilt.
+2. The NFE bench and the t-reuse gradient check, about 1 h of card together, both during the distillation's evals.
+3. The reward fit, on CPU.
+4. The two 500-x1 smokes.
+5. The full run with the winner.
