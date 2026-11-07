@@ -29,6 +29,10 @@ class DPO:
         self.ref = [sd[n].float().cuda() for n in names]
         self.cur = [p.detach().clone() for p in lora]
 
+    def park(self, dev):
+        """To DEV beside the model, as distill.Teacher.park: on the card through a chunk's encode they OOM it."""
+        self.ref, self.cur = [r.to(dev) for r in self.ref], [c.to(dev) for c in self.cur]
+
     def _mse(self, model, x, tt, eps, y):
         import torch.nn.functional as F
 
