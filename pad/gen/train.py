@@ -128,6 +128,8 @@ def train(t, out, hours):
         # the model parked on the host passed the job's 48 GB (scene DDO r1, r2)
         ys = nys = y = None
         model.cpu()
+        if teacher is not None:
+            teacher.park("cpu")
         torch.cuda.empty_cache()
         caps = captions.chunk([tr[i] for i in idx], state["pos"])
         ys = encode(caps)
@@ -138,6 +140,8 @@ def train(t, out, hours):
             state["palhead"] = 1
         nys = encode([c.rsplit("\n\n", 1)[0] for c in caps])
         model.cuda()
+        if teacher is not None:
+            teacher.park("cuda")
         for n, (i, y) in enumerate(zip(idx, ys)):
             t0 = time.time()
             rng = np.random.default_rng(10**7 + state["step"])

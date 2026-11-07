@@ -15,6 +15,10 @@ class Teacher:
         self.ref = [sd[n].float().cuda() for n in names]
         self.cur = [p.detach().clone() for p in lora]
 
+    def park(self, dev):
+        """To DEV beside the model: left on the card through a chunk's encode, these 0.85 GB OOM'd the 8 GB encoder."""
+        self.ref, self.cur = [r.to(dev) for r in self.ref], [c.to(dev) for c in self.cur]
+
     def target(self, model, xt, tt, y, ny, yn):
         """-> the teacher's guided velocity at XT, TT for caption Y, null NY and style-less YN tokens, fp32."""
         import torch
