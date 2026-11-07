@@ -54,7 +54,8 @@ def hold_dither(prompt, s):
 
 def finish(im, s, dither=False):
     """(h, w, 3) uint8 -> the same, finished by Sampler S, with the rounding between steps the offline probes had."""
-    im = potts(im, *s.potts, dither)
+    if any(s.potts):  # potts (0, 0) is off: the finish was most of what the critics read (todo/185), so arms drop it
+        im = potts(im, *s.potts, dither)
     if s.chroma != 1:
         im = chroma(im, s.chroma)
     return twins(im, s.twin) if s.twin else im
