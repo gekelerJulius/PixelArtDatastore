@@ -197,3 +197,27 @@ single-branch 10-step X1 is about 3 s, and the regression about one LoRA step. A
 * Holding the judges out of the reward's feature space, as a rule, before any reward run.
 * Whether the finish's SigLIP benefit is its chroma half alone (CFG's oversaturation, todo/168). A chroma-only arm
   would say whether Potts is helping or hurting. The arm is on CPU, from raw_pal.
+
+## The SigLIP tell, split over the named axes (2026-11-07)
+
+`probes/axes_critic.py`, the bench's SigLIP probe on 128 draws vs the 128 reals.
+Each axis from `STORE/axes/v1.npz` (embedder.md § 14ff) is scored against 20 random bases of the same rank.
+"shift" is the share of the draws-minus-reals mean vector that falls inside the axis. Chance is r/1152.
+
+| arm (probe AUC) | colour r64 shift | bg | flip | perspective | dither | aa | medium | union of 5 clean, removed |
+|---|---|---|---|---|---|---|---|---|
+| c3s6 teacher (0.636) | 0.400 [rnd 0.058] | 0.464 | 0.431 | 0.227 | 0.142 [0.021] | 0.035 [0.022] | 0.013 [0.007] | 0.619, d -0.017 [-0.071, +0.035] |
+| c1.5s1.5 (0.888) | 0.598 | 0.682 | 0.619 | 0.280 | 0.155 | 0.085 | 0.014 | 0.802, d -0.085 [-0.128, -0.044] |
+| c1s1 no-CFG (0.957) | 0.580 | 0.708 | 0.667 | 0.312 | 0.150 | 0.079 | 0.024 | 0.924, d -0.032 [-0.054, -0.013] |
+
+* **Medium carries no tell.** Removing it moves no arm by more than 0.003. SigLIP's medium axis reads the draws as
+  pixel art.
+* **The mean gap is colour.** About 10x chance sits in colour, and bg and flip are mostly inside colour
+  (§ 14ff), so that is one direction, not three. It holds at every guidance level. It is not the 16 transparent
+  bench reals' `convert("RGB")` vectors either: without them, the c3s6 colour shift is 0.357 and no-CFG's is 0.576.
+  This backs the deferred palette work as the next lever on SigLIP.
+* **But the separability is mostly elsewhere.** With all 188 named dims removed, no-CFG still reads 0.924. The tell
+  CFG removes (0.957 to 0.636) is in the remainder: content and structure, and the spread rather than the mean.
+  Dither holds 7x chance of the shift, and removing it changes nothing.
+* At 0.636 the teacher is too close to chance for n=128 to say which axis holds what is left. Removal reads are
+  blind inside about ±0.05.
