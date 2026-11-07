@@ -111,3 +111,18 @@ DINO and pix did not move.
 **Next: round 1 with matching-aware negatives.** Reals under the next caption join the fwd head's fakes (Reed et al.
 2016, arXiv 1605.05396), so p(real | x, c) has to read the caption; the fakes are the union of round 0's and the
 fwd16-guided round 1's draws (`scratchpad/dg56r1`). The report adds the head's real/mismatched AUC.
+
+**Round 1 (GAN-CLS negatives, fakes = round 0 + fwd16 draws, `scratchpad/dg56r1`).** The fwd head now reads the
+caption - real/mismatched AUC 0.53-0.83 from t 0.98 down (0.44 at t 0.99) - and pays for it in separation: real/fwd+mis
+0.48-0.79 against round 0's 0.86-0.93, and it no longer separates the guided round-0 draws (0.44-0.56 on traj). Platt
+slopes fell to 0.00-0.29, so the same w pushes several times less hard.
+
+**fwd w16 under the round-1 head** (s128_full56_dgr1_fwd_w16): DINO 0.899 [0.860, 0.935] (baseline 0.925), sig 0.843
+(0.857), pix 0.962 (0.958), full 0.951 (0.955), R@1 0.352 (0.375), cos 0.2933 (0.2932). A null on every critic; the
+draws are near-copies of the baseline's and keep their prompt content (house, horned warrior, cave pool, skeleton
+island), which fwd16 had swapped for generic game screens.
+
+**Verdict on this entry's route.** Three heads, five strengths: the pixel critic sits at 0.95-0.97 in every arm. A linear
+head on pooled features either buys SigLIP by dropping the prompt (caption-agnostic) or is too weak to move anything
+(caption-aware). What the pixel critic reads is local, and a pooled head's gradient cannot aim at it; the next step is
+to look at where the pixel critic fires before choosing patch-level guidance, a finish fix, or a structural renderer.
