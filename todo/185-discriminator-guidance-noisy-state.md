@@ -164,3 +164,20 @@ fresh finds no pixel difference inside +-0.1 (a fifth of the 0.5-chance-to-1.0 s
 SigLIP. So dropping the finish is not the fix, and the two 3 h DUO arms that trained without it (scratchpad/nofin.sh) were
 held: the pull under them is todo/180's surrogate, which could not lower a frozen critic. Guidance distillation
 (pad/gen/distill.py, scratchpad/distill.sh) replaces the arm that was to "learn not to need guidance".
+
+### Guidance is monotone up to deploy's 3 / 6 (2026-11-07)
+
+The 56h fullonly LoRA, the same 128 prompt x seed jobs, fresh critics (`probes/bench.py`; DINO C2ST; prompt R@1 among 128):
+
+| cfg / style | pixel | siglip | kid | recall | named | DINO | R@1 |
+|---|---|---|---|---|---|---|---|
+| 3 / 6 (deploy) | 0.651 | 0.636 | 0.012 | 0.681 | 0.875 | 0.913* | 0.398* |
+| 2 / 3 | 0.750 | 0.769 | 0.018 | 0.605 | 0.852 | 0.931 | 0.406 |
+| 1.5 / 1.5 | 0.840 | 0.888 | 0.037 | 0.483 | 0.789 | 0.967 | 0.336 |
+| 1 / 1, unfinished | 0.886 | 0.957 | 0.076 | 0.328 | 0.672 | 0.988 | 0.281 |
+
+(* the 3/6 DINO and R@1 are its raw_pal's.) `--diff` against 3/6: 2/3 is pixel_ens +0.129 [+0.072, +0.190] and siglip
++0.133 [+0.073, +0.190] worse; 1.5/1.5 +0.205 and +0.252. Every axis is worse at every lower guidance, recall included,
+so guidance is not trading diversity for fidelity here: an unguided Iris LoRA draws mush. The distilled student
+(scratchpad/distill.sh) is therefore aimed at 3/6, and 4/8 and 3/9 are queued (scratchpad/cfghi.sh) to ask whether the
+curve has turned yet.
