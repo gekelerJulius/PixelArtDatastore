@@ -1,7 +1,7 @@
 """Where does the pixel critic fire? Slide its DUO_CROP crop (stride 16) over baseline draws and held reals, average the
 crop logits per pixel, and relate each crop's logit to simple crop statistics.
 
-    env -u PYTHONPATH PYTHONPATH=. .venv/bin/python scratchpad/pixheat.py CRIT.pt DRAWDIR OUT.png [n]"""
+    env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/finish_tell_pixheat.py CRIT.pt DRAWDIR OUT.png [n]"""
 import json
 import sys
 
