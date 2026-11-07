@@ -92,6 +92,14 @@ def train(t, out, hours):
     dpo = DPO(t, names, lora) if t.dpo else None
     teacher = Teacher(t, names, lora) if t.distill else None
     opt = torch.optim.AdamW(lora, lr=t.lr)
+
+    def park_opt(dev):
+        """AdamW's moments, 0.85 GB at rank 64, beside the 8 GB encoder: distill OOM'd twice at the first in-loop
+        encode (step ~1000, chunk 1024). 'step' stays a host scalar, which non-capturable AdamW requires."""
+        for st in opt.state.values():
+            for k, v in st.items():
+                if k != "step" and torch.is_tensor(v):
+                    st[k] = v.to(dev)
     # on the host: 0.42 GB of card the rollout needs more (DUO skipped 8% of steps, all big scenes, at 11.8 GB),
     # for a host update every 4th step (below)
     ema = [(ck["lora"][n] if ck is not None and "lora_raw" in ck else p.detach()).float().clone().cpu()
@@ -131,6 +139,7 @@ def train(t, out, hours):
         for frozen in (teacher, dpo):
             if frozen is not None:
                 frozen.park("cpu")
+        park_opt("cpu")
         torch.cuda.empty_cache()
         caps = captions.chunk([tr[i] for i in idx], state["pos"])
         ys = encode(caps)
@@ -144,6 +153,7 @@ def train(t, out, hours):
         for frozen in (teacher, dpo):
             if frozen is not None:
                 frozen.park("cuda")
+        park_opt("cuda")
         for n, (i, y) in enumerate(zip(idx, ys)):
             t0 = time.time()
             rng = np.random.default_rng(10**7 + state["step"])
