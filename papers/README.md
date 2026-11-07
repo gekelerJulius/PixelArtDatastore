@@ -84,8 +84,8 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2506.19713](https://arxiv.org/abs/2506.19713) | Guidance in the Frequency Domain Enables High-Fidelity Sampling at Low CFG Scales | iris_palsample.py, why-guidance-works.md |
 | [2408.09000](https://arxiv.org/abs/2408.09000) | Classifier-Free Guidance is a Predictor-Corrector | why-guidance-works.md |
 | [2409.13074](https://arxiv.org/abs/2409.13074) | What does guidance do? A fine-grained analysis in a simple setting | why-guidance-works.md |
-| [2502.12154](https://arxiv.org/abs/2502.12154) | Diffusion Models without Classifier-free Guidance (model-guidance) | why-guidance-works.md |
-| [2501.15420](https://arxiv.org/abs/2501.15420) | Visual Generation Without Guidance (GFT) | why-guidance-works.md |
+| [2502.12154](https://arxiv.org/abs/2502.12154) | Diffusion Models without Classifier-free Guidance (model-guidance) | why-guidance-works.md, rereading-the-last-results.md |
+| [2501.15420](https://arxiv.org/abs/2501.15420) | Visual Generation Without Guidance (GFT) | why-guidance-works.md, rereading-the-last-results.md |
 | [2210.03142](https://arxiv.org/abs/2210.03142) | On Distillation of Guided Diffusion Models | why-guidance-works.md |
 | [2404.13040](https://arxiv.org/abs/2404.13040) | Analysis of Classifier-Free Guidance Weight Schedulers | why-guidance-works.md |
 | [2407.02687](https://arxiv.org/abs/2407.02687) | No Training, No Problem: Rethinking Classifier-Free Guidance for Diffusion Models | why-guidance-works.md |
@@ -122,7 +122,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2605.23902](https://arxiv.org/abs/2605.23902) | PiD: Fast and High-Resolution Latent Decoding with Pixel Diffusion | the-target.md |
 | [2606.08788](https://arxiv.org/abs/2606.08788) | MaskAlign: Token-Subset Representation Alignment for Efficient Diffusion Training | learning-pixel-art.md |
 | [2606.08833](https://arxiv.org/abs/2606.08833) | CSFlow: Aligning Flow Matching with Human Contrast Sensitivity | current-recipe.md |
-| [2606.19162](https://arxiv.org/abs/2606.19162) | The Reward Was in Your Data All Along: Correcting Flow Matching with Discriminator-Guided RL | iris_caption.py |
+| [2606.19162](https://arxiv.org/abs/2606.19162) | The Reward Was in Your Data All Along: Correcting Flow Matching with Discriminator-Guided RL | iris_caption.py, rereading-the-last-results.md, todo/186, probes/feature_moments.py |
 | [2606.27760](https://arxiv.org/abs/2606.27760) | PixelU: A U-Shaped Transformer for Efficient End-to-End Pixel Diffusion | sprite-model.md |
 | [2607.17585](https://arxiv.org/abs/2607.17585) | Pixel-Space Diffusion Transformers | learning-pixel-art.md |
 | [2607.29122](https://arxiv.org/abs/2607.29122) | A Frozen Pixel-Space Diffusion Model Can Guide Itself with Its Own Samples | current-recipe.md |
@@ -199,3 +199,6 @@ Read while planning the domain embedder, before this index existed.
 | [2403.08763](https://arxiv.org/abs/2403.08763) | Simple and Scalable Strategies to Continually Pre-train Large Language Models | student-recipe-review.md |
 | [2410.05192](https://arxiv.org/abs/2410.05192) | Understanding Warmup-Stable-Decay Learning Rates: A River Valley Loss Landscape Perspective | student-recipe-review.md, student.py (REWARM_S) |
 | [1605.05396](https://arxiv.org/abs/1605.05396) | Generative Adversarial Text to Image Synthesis (GAN-CLS, the matching-aware discriminator) | todo/185, probes/dg_noisy_gate.py |
+| [2605.11480](https://arxiv.org/abs/2605.11480) | Efficient Adjoint Matching (EAM): a linear base drift and a closed-form adjoint, no backward through the sampler | rereading-the-last-results.md, todo/186 |
+| [2409.08861](https://arxiv.org/abs/2409.08861) | Adjoint Matching: Fine-tuning Flow and Diffusion Generative Models with Memoryless Stochastic Optimal Control | rereading-the-last-results.md |
+| [2605.12650](https://arxiv.org/abs/2605.12650) | CRAFT: reward from a frozen encoder's linear probe, evaluated on a different encoder | rereading-the-last-results.md |

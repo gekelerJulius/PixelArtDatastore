@@ -175,11 +175,12 @@ The 56h fullonly LoRA, the same 128 prompt x seed jobs, fresh critics (`probes/b
 | 2 / 3 | 0.750 | 0.769 | 0.018 | 0.605 | 0.852 | 0.931 | 0.406 |
 | 1.5 / 1.5 | 0.840 | 0.888 | 0.037 | 0.483 | 0.789 | 0.967 | 0.336 |
 | 1 / 1, unfinished | 0.886 | 0.957 | 0.076 | 0.328 | 0.672 | 0.988 | 0.281 |
+| 4 / 8 | 0.715 | 0.750 | 0.020 | 0.665 | 0.867 | 0.946 | 0.367 |
 
 (the first five columns are bench.py's, `named` its own prompt-match rate; DINO and R@1 are dino_c2st and prompt_clip,
 all on finished draws.) `--diff` against 3/6: 2/3 is pixel_ens +0.129 [+0.072, +0.190] and siglip +0.133 [+0.073,
 +0.190] worse; 1.5/1.5 +0.205 and +0.252. Every realism axis is worse at every lower guidance, recall included, so
 guidance is not trading diversity for fidelity here: an unguided Iris LoRA draws mush. Prompt following is the one
 exception at 2/3 - bench's R@1 -0.023 [-0.086, +0.047], prompt_clip 0.406 against 0.375 - and falls only below it. The distilled student
-(scratchpad/distill.sh) is therefore aimed at 3/6, and 4/8 and 3/9 are queued (scratchpad/cfghi.sh) to ask whether the
-curve has turned yet.
+(scratchpad/distill.sh) is therefore aimed at 3/6. Above it the curve has turned: 4/8 (scratchpad/cfghi.sh) is worse than
+3/6 on every axis, so 3/6 is a peak from both sides. 3/9 is docs/generation/rereading-the-last-results.md's row.
