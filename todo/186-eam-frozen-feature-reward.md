@@ -15,7 +15,7 @@
   **Yardstick:** a refit head on the new draws (not the trained one) loses separation, and so do the held-out judges.
   Those judges are RBF/kNN SigLIP, DINOv2-B, pixel_ens and a fresh convnext critic. Each must fall with a CI, and R@1
   must hold within its CI. A linear SigLIP C2ST is no longer a judge once SigLIP is in the reward.
-* **Code ready** - no. The parts exist: `distill.Teacher`'s park and swap (for the frozen base velocity), bench.py,
+* **Code ready** - partly: `pad/gen/eam.target` and its toy test. The parts exist: `distill.Teacher`'s park and swap (for the frozen base velocity), bench.py,
   dino_c2st, prompt_clip and feature_moments. To write: the reward fit (CPU, sklearn), and `pad/gen/eam.py`, which
   needs the X1 buffer, the closed-form adjoint in Iris's t convention, and EAM's weighting.
 * **Time** - 1 h for the reward fit, CPU. Its gate is out-of-fold AUC on each term, plus best-of-8 picks moving the
@@ -79,8 +79,25 @@ setting, which is c = 1 with eps off. c = 0.51 is the second arm, only if the fi
   than one, and that cuts the sampling share. DRL also buffers (5 epochs per refresh). So the smoke run is 1-2k
   samples at 4 t each, judged on its eval curve.
 
-Before any card time, test the target on a 2-D Gaussian toy: a linear-reward tilt of a Gaussian has a closed form,
-and the test asserts that the trained velocity's endpoint mean moves by lambda Sigma w.
+**The toy (done, `tests/test_gen_eam.py`, `pad/gen/eam.py`): the shipped reward coefficient is not a tilt.** A linear
+reward tilts N(0, S) to N(lam S w, S); the target is regressed on-policy from the exact base velocity, at c = 1:
+
+| reward coefficient | iso target (0.50, -0.30), after 300 / 1000 / 2000 rounds | S = [[1, .5], [.5, 2]], target (0.35, -0.35) |
+|---|---|---|
+| code, (1-s)^0.9 / s^1.5 <= 100 | (3.3, -2.9) / (7.9, -6.4) / (12.0, -9.2), still climbing | (2.7, -3.2) / (6.1, -7.5) / (9.0, -11.1) |
+| paper's exact (1-s)/s exp(int D), with the code's other terms | (1.50, -0.92), stable | (1.18, -1.01), stable |
+| **tilt: (2c-1) s^2 (1-s) / (D Q)** | **(0.49, -0.30) / (0.53, -0.31) / (0.46, -0.31)** | (0.40, -0.34) / (0.44, -0.32) / (0.38, -0.32) |
+
+The paper calls (1-s)^0.9 / s^1.5 a stability rescale (§ 3.3, "practical implementation"). It has no fixed point:
+the drawn mean walks past the tilt in proportion to the rounds, so the code is reward ascent stopped by its short
+schedule, which is what their lambda = 2000 x PickScore already said. On a density-ratio reward that is the
+over-optimisation this plan exists to avoid. The paper's exact coefficient lands 3x past, because eq. 21 reuses x_t
+in the Tweedie score and biases the base / self terms. The tilt coefficient is the one whose fixed point under those
+same terms is lam S w on an isotropic Gaussian (Q = s^2 + (1-s)^2), and it is 0.05-0.08 off on an anisotropic
+one. **So eam.target defaults to it, and lam = 1 keeps its meaning: match the data.** At c = 0.51 (eps off) the
+same coefficient is 0.1 off after 2,000 rounds on both, which is the slower convergence of a weaker leash. That is
+a point for c = 1 before the smoke, and the smoke still runs both. The code's coefficient stays behind
+`coeff="code"` as the third arm, only if the tilt moves too slowly to read at 500 x1.
 
 ## Where the paper and the code disagree, and what we run
 
@@ -110,7 +127,7 @@ Two choices are ours, because neither source makes them for a model like Iris:
   The projected arm runs only after a winner exists, since it is a third training run.
 
 **Order.**
-1. The 2-D Gaussian toy, both C arms, on CPU and for free. It checks both implementations reach the closed-form tilt.
+1. ~~The 2-D Gaussian toy~~: done, above; it changed the reward coefficient.
 2. The NFE bench and the t-reuse gradient check, about 1 h of card together, both during the distillation's evals.
 3. The reward fit, on CPU.
 4. The two 500-x1 smokes.
