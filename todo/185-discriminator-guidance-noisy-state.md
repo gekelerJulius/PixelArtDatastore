@@ -126,3 +126,25 @@ island), which fwd16 had swapped for generic game screens.
 head on pooled features either buys SigLIP by dropping the prompt (caption-agnostic) or is too weak to move anything
 (caption-aware). What the pixel critic reads is local, and a pooled head's gradient cannot aim at it; the next step is
 to look at where the pixel critic fires before choosing patch-level guidance, a finish fix, or a structural renderer.
+
+**What the pixel critic reads: mostly our own finish** (2026-11-07, `probes/finish_tell_*.py`, 56h critic, 128 bench).
+Its sliding-crop heatmap is near-uniform per image - no edge, face or dither lights up alone (`finish_tell_pixheat`).
+Draws use 0.71 of their palette per 64 px crop against the reals' 0.40, but cutting that does not move it: stray pixels
+cleaned 0.951, regional palettes down to 12 and 9 colours/crop (reals 13.7) 0.949 and 0.945. Draws make fewer 1 px runs
+(0.494 of runs against 0.604). Then the finish itself (Potts, chroma 0.8, twins), scored both ways:
+
+| critic AUC held>X | finished draws | held reals, finished | draws, unfinished (`raw_pal`) |
+|---|---|---|---|
+| pix  | 0.958 | 0.801 | 0.317 |
+| full | 0.955 | 0.808 | 0.351 |
+| sig  | 0.857 | 0.591 | 0.704 |
+
+The finish changes 90% of a real's pixels and the critics catch it on reals at 0.80; it also takes reals' 1 px runs from
+0.604 to 0.549, half the draws' deficit. The critics trained only on finished fakes, so the unfinished draws' 0.32 is
+their blind spot, not a pass. **DUO's live critics were largely a detector of a step the generator cannot undo**, which
+fits their freezing above 0.8 and every guidance arm failing to move pix. The fair judge disagrees on scale, though:
+DINO C2ST unfinished 0.913 [0.876, 0.944] against finished 0.925, R@1 0.398 against 0.375 - the composition-level gap
+is the generator's, and the finish neither makes nor hides it.
+
+Next: critics retrained on unfinished fakes (and finished reals as a control), scoring both arms; the guidance-as-tell
+sweep (the chroma 0.8 exists because CFG 3 oversaturates).
