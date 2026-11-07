@@ -148,3 +148,19 @@ is the generator's, and the finish neither makes nor hides it.
 
 Next: critics retrained on unfinished fakes (and finished reals as a control), scoring both arms; the guidance-as-tell
 sweep (the chroma 0.8 exists because CFG 3 oversaturates).
+
+### A fresh critic does not lean on the finish (2026-11-07)
+
+`probes/bench.py` (fresh 5-seed pixel_ens CNN) on the 56h fullonly draws, finished against their own raw_pal:
+
+| | pixel | siglip | kid | named | R@1 |
+|---|---|---|---|---|---|
+| finished c3s6 | 0.651 | 0.636 | 0.012 | 0.804 | 0.875 |
+| raw (no finish) | 0.588 | 0.704 | 0.015 | 0.896 | 0.883 |
+
+`--diff` raw - finished: pixel_ens +0.035 [-0.051, +0.125], siglip **+0.068 [+0.048, +0.091]**, kid +0.005
+[+0.003, +0.007], named +0.093 [+0.042, +0.145]. The live critics' 0.96 was their memory of our finish; a critic trained
+fresh finds no pixel difference inside +-0.1 (a fifth of the 0.5-chance-to-1.0 scale) and the finish is worth 0.07 of
+SigLIP. So dropping the finish is not the fix, and the two 3 h DUO arms that trained without it (scratchpad/nofin.sh) were
+held: the pull under them is todo/180's surrogate, which could not lower a frozen critic. Guidance distillation
+(pad/gen/distill.py, scratchpad/distill.sh) replaces the arm that was to "learn not to need guidance".
