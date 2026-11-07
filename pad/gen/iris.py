@@ -109,12 +109,13 @@ def rank_of(sd):
 
 
 def forward(model, x, t, y):
-    """x (1, 3, H, W) display [-1, 1], t (1,) in [0, 1], y one caption's real tokens (L, 12, 2560) -> velocity, bf16.
-    Only real tokens, so the mask is all ones."""
+    """x (b, 3, H, W) display [-1, 1], t (1,) or (b,) in [0, 1], y one caption's real tokens (L, 12, 2560), shared by
+    the b rows -> velocity, bf16. Only real tokens, so the mask is all ones."""
     import torch
-    ym = torch.ones(1, len(y), dtype=torch.long, device=x.device)
+    b = len(x)
+    ym = torch.ones(b, len(y), dtype=torch.long, device=x.device)
     with torch.autocast("cuda", torch.bfloat16):
-        return model(x, t * 1000, y[None].to(x.device), y_mask=ym).x
+        return model(x, (t * 1000).expand(b), y[None].to(x.device).expand(b, *y.shape), y_mask=ym).x
 
 
 def up(a, k):

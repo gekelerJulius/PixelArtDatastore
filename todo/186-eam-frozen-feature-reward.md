@@ -138,3 +138,16 @@ Two choices are ours, because neither source makes them for a model like Iris:
 3. The reward fit, on CPU.
 4. The two 500-x1 smokes.
 5. The full run with the winner.
+6. **A live critic as round 2's reward**, if round 1 moves the held-out judges (owner, 2026-11-07). The live critics
+   never failed by being gamed for long: each tell was learned within a few hundred steps and the replay buffer closed
+   the rest. What failed was the generator step, a surrogate gradient (todo/180). EAM replaces exactly that step, so a
+   critic trained on EAM's own x1 buffer (128 fakes a step, free) is a fair reward. Three changes come with it:
+   * **The leash re-anchors.** A critic of data against the *current* model estimates log p_data / p_current, and
+     tilting the frozen teacher by that ratio has the wrong fixed point (at parity r = 0 and the target falls back
+     to the teacher). So v_base is a lagging copy of the LoRA (EMA, or rebased each round), which is a GAN whose
+     generator step is an exact regression.
+   * **The reward is the critic's calibrated logit on raw x1.** The finish (Potts, chroma) is not differentiable, and
+     the live critics read it (todo/185's finish tell). A saturated critic (0.96) gives logits whose gradient
+     vanishes or blows up, so coeff_r's clamp and the logit, not the sigmoid.
+   * **The judges move again.** Once a pixel critic is in the reward it is not a judge. A fresh convnext critic and
+     DINOv2-B are, with R@1 within its CI, since a fixed leash no longer holds the prompt.

@@ -12,6 +12,7 @@ def test_the_shipped_recipes_load():
     t = config.load(RECIPE, config.Train)
     assert t.sampler.refine == "lloyd" and t.duo_acc == (0.6, 0.8) and isinstance(t.pix_lr, float)
     assert config.load("pad/gen/recipes/deploy.toml", config.Draw).sampler.refine == ""
+    assert config.load("pad/gen/recipes/eam.toml", config.Eam).sampler.steps == 10
 
 
 def test_set_overrides_and_rejects_what_is_not_there():

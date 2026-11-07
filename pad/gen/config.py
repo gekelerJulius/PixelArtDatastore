@@ -95,10 +95,33 @@ class Train:
     dpo_beta: float
     dpo_ref: str
     distill: bool         # guidance distillation in place of the pull (distill.py): the teacher is warm's EMA at sampler.cfg
+    flow_only: bool       # the flow loss alone: no fake drawn, the critics neither pull nor train
+    accum: int            # rows per LoRA step, distill or flow_only (the pull's terms step per row)
     # palette head
     pal_aux: float
     pal_adv: float
     sampler: Sampler
+
+
+@dataclasses.dataclass(frozen=True)
+class Eam:
+    """Efficient adjoint matching (eam_train.py, todo/186). The policy is the guided LoRA, sampled as deploy samples."""
+    k: int
+    quant: str
+    warm: str             # the teacher: the frozen base velocity (guided at sampler.cfg / style_cfg) and the start
+    head: str             # the reward head (reward.fit's head.pt)
+    prompts: str          # [caption, h, w] json the x1 are drawn for; the reward head's text vectors share its order
+    text: str             # those prompts' SigLIP text vectors (reward.feats text)
+    lam: float            # reward weight; 1 tilts to the data if the head's logit is a calibrated density ratio
+    c: float              # EAM's C; 1 is their shipped setting (eps term off)
+    n_t: int              # t values per x1, half from the clean 40% of the training grid, half from the noisy 60%
+    seeds: int            # x1 per prompt, drawn in one batch
+    samples: int          # x1 per optimizer step
+    chunk: int            # prompts encoded at a time
+    lr: float
+    wd: float
+    clip: float
+    sampler: Sampler      # the x1 sampler: deploy's, at fewer steps
 
 
 def _build(cls, d, where):

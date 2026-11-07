@@ -1,0 +1,34 @@
+# EAM round 1 (todo/186): the 56h teacher tilted by the frozen reward fitted on its own draws.
+[eam]
+k = 2
+quant = "int8"
+warm = "scratchpad/iris_scene_k2_fullonly/last.pt"   # deploy's LoRA; the reward's fakes are its draws at 3 / 6
+head = "scratchpad/eam_reward/head.pt"
+prompts = "scratchpad/eam_reward/prompts.json"
+text = "scratchpad/eam_reward/feats/text.npy"
+lam = 1.0          # DRL's scale: a density-ratio logit at 1 is the tilt to the data (eam.target's "tilt" coefficient)
+c = 1.0            # the code's shipped C, eps term off; 0.51 is the paper's and the second arm
+n_t = 4            # AM found 4 states a trajectory better than 1; x1 is most of a sample's cost
+seeds = 4
+samples = 128      # their samples per adapter step
+chunk = 32
+lr = 1e-4          # theirs, and the distillation's
+wd = 1e-4
+clip = 1.0
+
+[eam.sampler]      # deploy.toml's, at EAM's 10 NFE
+steps = 10
+shift = 4.0
+cfg = 3.0
+style_cfg = 6.0
+cfg_t = [0.0, 1.0]
+t_fit = 0.5
+t_freeze = 0.1
+refine = ""
+n_colors = 16
+ncol_scale = 0.8
+rich = 128
+potts = [0.006, 0.0015]
+chroma = 0.8
+twin = 3
+dither_hold = ""

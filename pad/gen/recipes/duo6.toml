@@ -59,6 +59,11 @@ dpo_ref = ""
 # guidance distillation: the caption velocity learns warm's guided one at sampler.cfg / style_cfg, so deploy draws at cfg 1;
 # an exact one-forward target with no rollout, where the pull was a surrogate (distill.py)
 distill = false
+# the flow loss alone, the pull's control: does the held-out flow loss still rise at 1 row a step without it
+flow_only = false
+# rows per LoRA step under distill or flow_only (1 = every row its own step); distill at 1 row and lr 1e-4 drifted off its
+# held-out target after 30 min
+accum = 1
 # the LoRA's AdamW rate; a dose test (todo/180: does a fixed critic's logit move under the pull) raises it, set after the
 # optimizer state loads because that state carries its own rate
 lr = 1e-4

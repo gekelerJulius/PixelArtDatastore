@@ -1703,6 +1703,24 @@ def cmd_gen_reward(db, args):
         reward.fit(args.args[0], *(float(a) for a in args.args[1:]))
 
 
+def add_gen_eam(p):
+    p.add_argument("recipe", help="a TOML file with an [eam] table, e.g. pad/gen/recipes/eam.toml")
+    p.add_argument("--out", required=True, help="checkpoint directory; its last.pt is resumed")
+    p.add_argument("--hours", type=float, required=True, help="cumulative train hours to stop at")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. eam.lam=2 (TOML syntax, repeatable)")
+
+
+def cmd_gen_eam(db, args):
+    """Tilt the generator by EAM's frozen reward (pad/gen/eam_train.py, todo/186)."""
+    import json
+
+    from .gen import config, eam_train
+    e = config.load(args.recipe, config.Eam, args.set)
+    print(json.dumps(config.as_dict(e), indent=1), flush=True)
+    eam_train.train(e, args.out, args.hours)
+
+
 def cmd_gen_draw(db, args):
     """Draw a prompt file with a generator checkpoint under a recipe."""
     import json
@@ -1757,6 +1775,7 @@ COMMANDS = {
     "gen-train": (cmd_gen_train, add_gen_train),
     "gen-draw": (cmd_gen_draw, add_gen_draw),
     "gen-reward": (cmd_gen_reward, add_gen_reward),
+    "gen-eam": (cmd_gen_eam, add_gen_eam),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),

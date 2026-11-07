@@ -7,7 +7,7 @@ A step, in the order its random draws are made (a resume or an equivalence test 
   2. caption dropout (DROP) for the flow loss
   3. t and the noise, from the step's CUDA generator
   4. on every ADT_G-th step past adt_dwarm critic steps (a G step): the head's palette with grad, the rollout with
-     grad through adt_k of its calls, and the pull terms (pull.terms); a distilled run (distill.py) draws nothing
+     grad through adt_k of its calls, and the pull terms (pull.terms); a distilled (distill.py) or flow_only run draws nothing
      here and its critics never step
   5. flow loss backward, the pull weighed in (pull.weigh), the LoRA step
   6. the palette head's step (palhead_train), then the critics' (critic_step)"""
@@ -43,6 +43,7 @@ def train(t, out, hours):
     from pad.gen.rollout import rollout
 
     target_s = hours * 3600
+    assert t.accum == 1 or t.distill or t.flow_only, "accum steps the LoRA only; the pull and DPO step their heads per row"
     area = t.tokens * 256 // (t.k * t.k)
     ds = style.tagged([r for r in data.load(t.min_side, t.max_side, t.pref) if r[1].shape[0] * r[1].shape[1] <= area])
     os.makedirs(out, exist_ok=True)
@@ -179,7 +180,7 @@ def train(t, out, hours):
                 extra, advs, hg = {}, {}, None
                 gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= t.adt_dwarm
                 fake = None
-                if teacher is not None:  # no fake: the critics neither pull nor train
+                if teacher is not None or t.flow_only:  # no fake: the critics neither pull nor train
                     gen = False
                 elif dpo is not None:  # deploy's own draw: a fitted palette, no gradient through the sampler (dpo.py)
                     fakes = [rollout(model, t, x, y, ny, nys[n], g, False, caps[n], None)[0]
@@ -202,15 +203,17 @@ def train(t, out, hours):
                     state["step"] += 1
                     state["pos"] += 1
                     continue
-                opt.zero_grad(set_to_none=True)
-                loss.backward()
+                if state["step"] % t.accum == 0:
+                    opt.zero_grad(set_to_none=True)
+                (loss / t.accum).backward()
                 if dpo is not None and gen:
                     xw, xl = (fakes[j].detach().repeat_interleave(t.k, 2).repeat_interleave(t.k, 3) for j in (iw, il))
                     extra.update(dpo.backward(model, xw, xl, tt, eps, y))
                     xw = xl = fakes = None
                 if advs:
                     hg = weigh(lora, advs, head.net, state, extra)
-                opt.step()
+                if (state["step"] + 1) % t.accum == 0:
+                    opt.step()
                 head.step(tpool, rpal, rng, hg, extra)
                 hg = None
                 if fake is not None:
