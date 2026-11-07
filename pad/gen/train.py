@@ -7,7 +7,8 @@ A step, in the order its random draws are made (a resume or an equivalence test 
   2. caption dropout (DROP) for the flow loss
   3. t and the noise, from the step's CUDA generator
   4. on every ADT_G-th step past adt_dwarm critic steps (a G step): the head's palette with grad, the rollout with
-     grad through adt_k of its calls, and the pull terms (pull.terms)
+     grad through adt_k of its calls, and the pull terms (pull.terms); a distilled run (distill.py) draws nothing
+     here and its critics never step
   5. flow loss backward, the pull weighed in (pull.weigh), the LoRA step
   6. the palette head's step (palhead_train), then the critics' (critic_step)"""
 import json
@@ -33,6 +34,7 @@ def train(t, out, hours):
     from pad.gen.captions import Captions
     from pad.gen.critic_step import critic_step
     from pad.gen.critics import Critics
+    from pad.gen.distill import Teacher
     from pad.gen.dpo import DPO, rank
     from pad.gen.evaluate import evaluate
     from pad.gen.palhead_train import PalHead
@@ -84,9 +86,11 @@ def train(t, out, hours):
         for k, v in torch.load(t.warm)["lora"].items():
             sd[k].data[tuple(slice(0, n) for n in v.shape)] = v.float()
     ev_y = encode([c for _, _, c in ev])
+    ev_yn = encode([c.rsplit("\n\n", 1)[0] for _, _, c in ev]) if t.distill else None
     critics, head, reals = Critics(t, state), PalHead(t), Reals(tr, t.ncol_cap)
     model.cuda()
     dpo = DPO(t, names, lora) if t.dpo else None
+    teacher = Teacher(t, names, lora) if t.distill else None
     opt = torch.optim.AdamW(lora, lr=t.lr)
     # on the host: 0.42 GB of card the rollout needs more (DUO skipped 8% of steps, all big scenes, at 11.8 GB),
     # for a host update every 4th step (below)
@@ -104,7 +108,8 @@ def train(t, out, hours):
     del ck
 
     def run_eval():
-        score, m = evaluate(model, lora, ema, ev, ev_y, t.k)
+        score, m = evaluate(model, lora, ema, ev, ev_y, t.k,
+                            teacher and (lambda xt, tt, j: teacher.target(model, xt, tt, ev_y[j], ny, ev_yn[j])))
         print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
         return score, m
 
@@ -148,11 +153,19 @@ def train(t, out, hours):
             eps = torch.randn(x.shape, generator=g, device="cuda")
             xt = (1 - tt) * x + tt * eps
             try:
-                v = iris.forward(model, xt, tt, ny if rng.random() < DROP else y)
-                loss = F.mse_loss(v.float(), eps - x)
+                drop = rng.random() < DROP
+                v = iris.forward(model, xt, tt, ny if drop else y)
+                # distilled: the caption row learns the teacher's guided velocity; a dropped row keeps the flow loss,
+                # so the null stays the data's unconditional velocity
+                tgt = eps - x if teacher is None or drop else teacher.target(model, xt, tt, y, ny, nys[n])
+                loss = F.mse_loss(v.float(), tgt)
+                tgt = None
                 extra, advs, hg = {}, {}, None
                 gen = state["step"] % ADT_G == 0 and state.get("d_steps", 0) >= t.adt_dwarm
-                if dpo is not None:  # deploy's own draw: a fitted palette, no gradient through the sampler (dpo.py)
+                fake = None
+                if teacher is not None:  # no fake: the critics neither pull nor train
+                    gen = False
+                elif dpo is not None:  # deploy's own draw: a fitted palette, no gradient through the sampler (dpo.py)
                     fakes = [rollout(model, t, x, y, ny, nys[n], g, False, caps[n], None)[0]
                              for _ in range(t.dpo if gen else 1)]
                     fake, raw = fakes[0], None
@@ -184,9 +197,10 @@ def train(t, out, hours):
                 opt.step()
                 head.step(tpool, rpal, rng, hg, extra)
                 hg = None
-                extra.update(critic_step(critics, fake, rng, reals, idx, tpool, state,
-                                         tpool[n].clone() if t.w_mat else None))
-                state["d_steps"] = state.get("d_steps", 0) + 1
+                if fake is not None:
+                    extra.update(critic_step(critics, fake, rng, reals, idx, tpool, state,
+                                             tpool[n].clone() if t.w_mat else None))
+                    state["d_steps"] = state.get("d_steps", 0) + 1
                 extra["ts"] = 1.0
             except torch.OutOfMemoryError:  # the rollout's kept steps run at 11.77 of the card's 11.86 GB
                 opt.zero_grad(set_to_none=True)

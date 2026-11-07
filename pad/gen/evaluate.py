@@ -19,9 +19,10 @@ def edge_share(nat, win=8):
     return F.avg_pool2d(e[None, None], win, ceil_mode=True)[0, 0].mean()
 
 
-def evaluate(model, lora, ema, ev, ev_y, k):
-    """EV [(id, array, caption)] and their tokens EV_Y; EMA the host copy swapped into LORA for the pass.
-    -> (score, metrics), the score the mean flow loss."""
+def evaluate(model, lora, ema, ev, ev_y, k, target=None):
+    """EV [(id, array, caption)] and their tokens EV_Y; EMA the host copy swapped into LORA for the pass; TARGET
+    (x_t, t, row) -> velocity in place of the flow target (a distilled run's teacher, whose loss is the score).
+    -> (score, metrics), the score the mean loss."""
     import torch
     import torch.nn.functional as F
 
@@ -40,7 +41,8 @@ def evaluate(model, lora, ema, ev, ev_y, k):
             for t in EVAL_T:
                 xt = (1 - t) * x + t * eps
                 v = iris.forward(model, xt, torch.full((1,), t, device="cuda"), y)
-                loss[t].append(float(F.mse_loss(v.float(), eps - x)))
+                tt = torch.full((1,), t, device="cuda")
+                loss[t].append(float(F.mse_loss(v.float(), eps - x if target is None else target(xt, tt, j))))
                 if t == GAP_T:
                     nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), k)
                     gap.append(float(edge_share(nat) - edge_share(F.avg_pool2d(x, k))))

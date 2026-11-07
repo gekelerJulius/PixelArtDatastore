@@ -43,6 +43,7 @@ There are two, and both are CLI commands. A recipe is the whole configuration.
 | `rollout.py` | the training fake: a deploy draw with gradient |
 | `excess.py`, `pull.py` | the generator's extra terms and how they weigh into one gradient |
 | `dpo.py` | online preference tuning on the critics' verdicts, in place of the pull (`train.dpo`) |
+| `distill.py` | guidance distillation: the caption velocity learns the teacher's guided one (`train.distill`) |
 | `palhead_train.py` | the palette head's own update |
 | `evaluate.py` | the held-out score `best.pt` is kept on |
 | `checkpoint.py` | what a run writes, and the resume rule |

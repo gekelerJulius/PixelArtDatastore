@@ -94,6 +94,7 @@ class Train:
     dpo: int
     dpo_beta: float
     dpo_ref: str
+    distill: bool         # guidance distillation in place of the pull (distill.py): the teacher is warm's EMA at sampler.cfg
     # palette head
     pal_aux: float
     pal_adv: float
