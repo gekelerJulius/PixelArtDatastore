@@ -83,9 +83,12 @@ def generate(d, lora, prompt_file, out, hook=None):
         z = np.load(part, allow_pickle=True)
         got = {tuple(map(int, j)): {a: z[a][i] for a in (arm, f"raw_{arm}")} for i, j in enumerate(z["jobs"])}
     todo = [j for j in jobs if j not in got]
-    # one prompt's seeds a batch: they share its canvas and its colour budget
-    groups = [g[i:i + d.seed_batch] for g in ([j for j in todo if j[0] == p] for p in range(len(caps)))
-              for i in range(0, len(g), d.seed_batch)]
+    # a batch's rows share one canvas and one colour budget; prompts that agree on both share a batch too. One
+    # prompt per batch drew a seeds=1 set one image a forward, and eager int8 dispatch left the card ~70% idle
+    by = {}
+    for j in todo:
+        by.setdefault((sizes[j[0]], budget(caps[j[0]], s)), []).append(j)
+    groups = [g[i:i + d.seed_batch] for g in by.values() for i in range(0, len(g), d.seed_batch)]
     t_save = time.time()
     for js in groups:
         b, ps = len(js), [p for p, _ in js]

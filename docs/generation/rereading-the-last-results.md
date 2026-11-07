@@ -13,8 +13,10 @@ here against what each could and could not see, beside a targeted pass over the 
 * **A CPU probe bounds what one such round can buy** (`probes/feature_moments.py`, below). Almost all of the SigLIP gap
   is a mean offset, which a linear reward can reach. About half of the DINO gap is not, and needs a richer reward
   feature map or several rounds.
-* Guidance 3 / 6 is now confirmed as the peak from both sides. The distillation running now is aimed at it, and its
-  result is the CFG-free base that EAM needs.
+* Guidance 3 / 6 is now confirmed as the peak from both sides. The distillation aimed at it **missed its gate**: after
+  3 h the cfg 1 student follows prompts better than the teacher (R@1 0.438 against 0.375) but is 0.15 worse on both
+  realism C2STs (pixel_ens and SigLIP), and it stopped improving after hour 2. So EAM's base is the guided teacher, at 3 forwards a
+  regression (below).
 
 ## The results, one by one
 
@@ -101,7 +103,31 @@ built on SigLIP's own features, and its own bound (0.754) is that reward's selec
 see what training adds over selection, because the tilt it approximates is over the whole base distribution, not 4
 seeds. DRL's own tilt reaches FID 9.38 -> 2.62, where selection could not.
 
-### Guidance distillation (running)
+### Guidance distillation (done: missed its gate, 2026-11-07)
+
+Three hours on duo6's full-only 56h LoRA (`scratchpad/distill.sh`, `train.distill=true`), each hour drawn at cfg 1 /
+style 1 / chroma 1.0 on scene128's 128 prompts (hour 3 re-finished at chroma 1.0 from its 0.8 draw). Lower is better
+on the three C2STs:
+
+| | DINO C2ST | pixel_ens | SigLIP | R@1 |
+|---|---|---|---|---|
+| teacher cfg 3 / style 6 | 0.925 | 0.644 | 0.636 | 0.375 |
+| student hour 1 | 0.964 | 0.807 | 0.766 | 0.453 |
+| student hour 2 | 0.969 | 0.771 | 0.778 | 0.461 |
+| student hour 3 | 0.957 | 0.784 | 0.785 | 0.438 |
+
+Hour 3 against hour 2, paired: pixel_ens -0.005 [-0.030, +0.017], SigLIP +0.007 [-0.023, +0.038], R@1 +0.008
+[-0.047, +0.062] - flat within a seventh of hour 1 -> 2's pixel gain, so more hours were not booked. Against the
+teacher, pixel_ens +0.153 [+0.084, +0.227] and SigLIP +0.149 [+0.094, +0.209]. By eye the student is crisp, clean and
+on-prompt but simpler: bigger flat areas, less texture and shading detail than the teacher's draw of the same prompt.
+That is what a squared-error student of a sampler does - it learns the mean of the guided targets, and the mean of
+several detailed drawings is a plainer one - so a longer run of the same loss is not the fix.
+
+The plan below already named the branch: EAM on the guided velocity. The reward's fakes are therefore the teacher's
+draws at deploy (`scratchpad/reward_fit.sh`, `fakes_t56c3s6`). The student stays useful for its prompt following;
+contrastive flow matching (todo/188) on it is the cheap test of whether that advantage survives.
+
+#### What it was expected to do
 
 It is capped at its teacher, so on its own it cannot reach parity, and that was always so. GFT (arXiv 2501.15420)
 reports fine-tuning a CFG model into a guidance-free one as "almost lossless" in 1-5% of pretraining epochs, so a
@@ -171,7 +197,7 @@ Two failure classes, and the one method that answers both:
 
 The steps, each with its gate, cheapest first:
 
-1. **Distil 3 / 6 into one branch** (running, `scratchpad/distill.sh`). Gate: the student at cfg 1 is within the
+1. **Distil 3 / 6 into one branch** (done, missed: see above; EAM runs on the guided teacher). Gate: the student at cfg 1 is within the
    teacher's CI on pixel, SigLIP, DINO and R@1. If it is, it is EAM's base. If not, EAM can still run on the guided
    velocity at 3 forwards per regression.
 2. **Fit the reward, CPU** (training reals, never the bench's, against base draws). The terms are a linear head on
