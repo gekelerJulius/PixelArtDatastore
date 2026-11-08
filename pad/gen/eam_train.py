@@ -172,13 +172,14 @@ def train(e, out, hours):
                     xt = (1 - tt.view(-1, 1, 1, 1)) * x + tt.view(-1, 1, 1, 1) * eps
                     v_base = teacher.target(model, xt, tt, y, ny, yn)
                     gj = gr[j:j + 1].expand_as(x)
-                    tgt, w = eam.target(v_base, x, eps, tt, gj, e.lam, e.c)
-                    rest = eam.target(v_base, x, eps, tt, gj, 0.0, e.c)[0]
-                    w = w.view(-1, 1, 1, 1)
                     with torch.no_grad():
                         u, m = iris.forward(model, xt, tt, ny).float(), iris.forward(model, xt, tt, yn).float()
                     c = iris.forward(model, xt, tt, y).float()
                     v = guide(u, c, m, s)
+                    own = v.detach() if e.self_v else None
+                    tgt, w = eam.target(v_base, x, eps, tt, gj, e.lam, e.c, self_v=own)
+                    rest = eam.target(v_base, x, eps, tt, gj, 0.0, e.c, self_v=own)[0]
+                    w = w.view(-1, 1, 1, 1)
                     loss = (w * (c - (c.detach() + (tgt - v.detach()) / s.style_cfg)) ** 2).mean() / e.samples
                     loss.backward()
                     # the reward term's size against the rest of the target: todo/186's calibration, per t

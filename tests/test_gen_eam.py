@@ -37,7 +37,7 @@ def draw(b, n, steps=50):
     return x
 
 
-def fit(c, coeff, iters=600):
+def fit(c, coeff, iters=600, rb=False):
     torch.manual_seed(0)
     lam = 1.0
     b = torch.zeros(K, 2, requires_grad=True)
@@ -48,7 +48,8 @@ def fit(c, coeff, iters=600):
         t = torch.rand(256).clamp(1e-3, 1 - 1e-3)
         eps = torch.randn(256, 2)
         xt = (1 - t[:, None]) * x1 + t[:, None] * eps
-        tgt, wt = eam.target(v_base(xt, t), x1, eps, t, W.expand(256, 2), lam, c=c, coeff=coeff)
+        own = (v_base(xt, t) + b_at(b, t)).detach() if rb else None
+        tgt, wt = eam.target(v_base(xt, t), x1, eps, t, W.expand(256, 2), lam, c=c, coeff=coeff, self_v=own)
         loss = (wt * ((v_base(xt, t) + b_at(b, t) - tgt)**2).sum(-1)).mean()
         opt.zero_grad()
         loss.backward()
@@ -57,12 +58,15 @@ def fit(c, coeff, iters=600):
         return draw(b, 20000).mean(0)
 
 
-@pytest.mark.parametrize("cov,atol", [(torch.eye(2), 0.04), (S, 0.1)])
-def test_linear_tilt_reaches_closed_form(monkeypatch, cov, atol):
+@pytest.mark.parametrize("cov,atol,rb", [(torch.eye(2), 0.04, False), (S, 0.1, False), (torch.eye(2), 0.04, True),
+                                         (S, 0.12, True)])
+def test_linear_tilt_reaches_closed_form(monkeypatch, cov, atol, rb):
     """Exact on an isotropic Gaussian; 0.05-0.08 off on S, eq. 21's reused-x_t bias. c = 0.51 is left out: 2,000
-    rounds still land 0.1 off on both, the weaker leash converging slower, which is the smoke's to weigh."""
+    rounds still land 0.1 off on both, the weaker leash converging slower, which is the smoke's to weigh. RB is self_v,
+    the policy's own velocity for (eps - x1): exact on the isotropic one, and on S it settles by 600 rounds at
+    (0.454, -0.31) against (0.35, -0.35), cos 0.98 - the dropped term is what carries the reward through S."""
     monkeypatch.setattr(sys.modules[__name__], "S", cov)
-    m = fit(1.0, "tilt")
+    m = fit(1.0, "tilt", rb=rb)
     assert torch.allclose(m, cov @ W, atol=atol), (m, cov @ W)
 
 

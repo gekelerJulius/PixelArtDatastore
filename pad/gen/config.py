@@ -114,6 +114,7 @@ class Eam:
     text: str             # those prompts' SigLIP text vectors (reward.feats text)
     lam: float            # reward weight; 1 tilts to the data if the head's logit is a calibrated density ratio
     c: float              # EAM's C; 1 is their shipped setting (eps term off)
+    self_v: bool          # eam.target's self_v: the policy's own velocity for (eps - x1)
     n_t: int              # t values per x1, half from the clean 40% of the training grid, half from the noisy 60%
     seeds: int            # x1 per prompt, drawn in one batch
     samples: int          # x1 per optimizer step

@@ -90,7 +90,8 @@ def generate(d, lora, prompt_file, out, hook=None):
         by.setdefault((sizes[j[0]], budget(caps[j[0]], s)), []).append(j)
     groups = [g[i:i + d.seed_batch] for g in by.values() for i in range(0, len(g), d.seed_batch)]
     t_save = time.time()
-    for js in groups:
+    while groups:
+        js = groups.pop(0)
         b, ps = len(js), [p for p, _ in js]
         nh, nw = sizes[ps[0]]
         z = torch.stack([torch.randn(3, nh * k, nw * k, generator=torch.Generator("cuda").manual_seed(1000 * sd + p),
@@ -112,8 +113,20 @@ def generate(d, lora, prompt_file, out, hook=None):
             return torch.cat([g, g])
 
         sol = make(fn, s, k, budget(caps[ps[0]], s), None if heads is None else heads[ps])
-        with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-            x = sol.rollout(z, cond, ny.expand(b, *ny.shape[1:])).float()
+        try:
+            with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+                x = sol.rollout(z, cond, ny.expand(b, *ny.shape[1:])).float()
+        except torch.OutOfMemoryError:
+            # four 496x496 canvases at k 2 ran out by 20 MB beside a desktop and killed a 2h chunk; each image's noise
+            # is seeded by its own (prompt, seed), so the halves draw the same images
+            if b == 1:
+                raise
+            groups[:0] = [js[:b // 2], js[b // 2:]]
+            x = None
+        if x is None:  # out here, so the traceback's tensors are already released
+            torch.cuda.empty_cache()
+            print(f"OOM at {b} x {nw}x{nh}, split", flush=True)
+            continue
         raw = ((F.avg_pool2d(x, k).clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
         for j, r in zip(js, raw):
             got[j] = {arm: finish(r, s, hold_dither(caps[j[0]], s)), f"raw_{arm}": r}

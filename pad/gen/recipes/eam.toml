@@ -8,6 +8,9 @@ prompts = "scratchpad/eam_reward/prompts.json"
 text = "scratchpad/eam_reward/feats/text.npy"
 lam = 1.0          # DRL's scale: a density-ratio logit at 1 is the tilt to the data (eam.target's "tilt" coefficient)
 c = 1.0            # the code's shipped C, eps term off; 0.51 is the paper's and the second arm
+# (eps - x1) was 3,800x the reward term's mean, 14.7M x1 a step to see the reward (probes/eam_snr.py); its stand-in
+# is stable but lands 0.11 off the tilt on an anisotropic Gaussian (tests/test_gen_eam.py)
+self_v = true
 n_t = 4            # AM found 4 states a trajectory better than 1; x1 is most of a sample's cost
 seeds = 4
 samples = 128      # their samples per adapter step
