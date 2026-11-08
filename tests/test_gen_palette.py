@@ -32,3 +32,10 @@ def test_pick_takes_distinct_nearest_candidates_with_gradient():
     assert len({tuple(r.tolist()) for r in out[0]}) == 2
     out.sum().backward()
     assert given.grad[0, 2].abs().sum() == 0 and given.grad[0, 1].abs().sum() > 0
+
+
+def test_fit_returns_the_budget_below_five_colours():
+    # n - 4 edge colours once left kmeans under one centre, and a 3-colour budget fitted 5
+    lab = torch.rand(2, 16, 16, 3)
+    for n in (2, 3, 4, 5, 8):
+        assert fit(lab, n).shape == (2, n, 3)

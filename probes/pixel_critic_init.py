@@ -33,7 +33,8 @@ def models():
         m.fc = torch.nn.Linear(512, 1)
         mean = torch.tensor([0.485, 0.456, 0.406])[:, None, None]
         std = torch.tensor([0.229, 0.224, 0.225])[:, None, None]
-        return lambda x: m(((x.repeat_interleave(4, 2).repeat_interleave(4, 3) + 1) / 2 - mean) / std), m
+        return lambda x: m(((x.repeat_interleave(4, 2).repeat_interleave(4, 3) + 1) / 2 - mean.to(x.device))
+                           / std.to(x.device)), m
     def tm(name):
         import timm
         m = timm.create_model(name, pretrained=True, num_classes=1)
@@ -44,7 +45,8 @@ def models():
                                                                             if isinstance(b, torch.nn.BatchNorm2d)] and m
         for p in list(m.parameters())[:int(FREEZE * len(list(m.parameters())))]:
             p.requires_grad_(False)
-        return lambda x: m(((x.repeat_interleave(SCALE, 2).repeat_interleave(SCALE, 3) + 1) / 2 - mean) / std), m
+        return lambda x: m(((x.repeat_interleave(SCALE, 2).repeat_interleave(SCALE, 3) + 1) / 2 - mean.to(x.device))
+                           / std.to(x.device)), m
     if os.environ.get("TIMM"):  # comma list of timm names, each pretrained at 4x NEAREST
         return {n: (*tm(n), float(os.environ.get("TIMM_LR", "1e-4"))) for n in os.environ["TIMM"].split(",")}
     d = deep()
@@ -57,7 +59,9 @@ def main():
     import torch.nn.functional as F
     from sklearn.metrics import roc_auc_score
 
+    from pad import util
     from probes import c2st
+    dev = util.device()
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "8")))
     c2st.CROP = CROP
     z = np.load(f"{FAKES}/samples.npz", allow_pickle=True)
@@ -77,20 +81,22 @@ def main():
         for k in ([ONLY] if ONLY >= 0 else range(FOLDS)):
             torch.manual_seed(k)
             f, m, lr = models()[name]
+            m.to(dev)
             opt = torch.optim.Adam([q for q in m.parameters() if q.requires_grad], lr, betas=(0.5, 0.999))
             tr, te = np.flatnonzero(fold != k), np.flatnonzero(fold == k)
             g = np.random.default_rng(k)
             for s in range(1, STEPS + 1):
                 m.train()
                 idx = torch.from_numpy(g.choice(tr, B))
-                loss = F.binary_cross_entropy_with_logits(f(X[idx])[:, 0], y[idx])  # fp32: CPU, and BCE refuses autocast
+                # fp32 on the card too: fold 0 of the ConvNeXt runs was fp32 on the CPU, and BCE refuses autocast
+                loss = F.binary_cross_entropy_with_logits(f(X[idx].to(dev))[:, 0], y[idx].to(dev))
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
                 if s in CHECK:
                     m.eval()
                     with torch.no_grad():
-                        sc = torch.cat([f(X[torch.from_numpy(c)])[:, 0] for c in np.array_split(te, 16)]).numpy()
+                        sc = torch.cat([f(X[torch.from_numpy(c)].to(dev))[:, 0] for c in np.array_split(te, 16)]).cpu().numpy()
                     aucs[s].append(roc_auc_score(y[te].numpy(), sc))
             print(f"  {name} fold {k}: " + "  ".join(f"{c}:{aucs[c][-1]:.3f}" for c in CHECK), flush=True)
         print(f"{name:20s} held-out AUC " + "  ".join(f"@{c} {np.mean(v):.3f}" for c, v in aucs.items()), flush=True)

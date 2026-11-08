@@ -99,6 +99,7 @@ def main():
         a = roc_auc_score(lab, X[:, k])
         print(f"{name:12s} {np.median(X[:nf, k]):9.4f} {np.median(X[nf:, k]):9.4f} {a:6.3f}  {spearmanr(X[:, k], score)[0]:+.2f}")
     out = os.path.dirname(path)
+    np.savez(f"{out}/critic_why_{arm}.npz", X=X, score=score, lab=lab, stats=STATS)  # for splits by canvas or prompt
     sheet([fake[i] for i in np.argsort(-score[:nf])[:8]], f"{out}/critic_surest_fake_{arm}.png")
     sheet([real[i] for i in np.argsort(score[nf:])[:8]], f"{out}/critic_surest_real_{arm}.png")
     sheet([real[i] for i in np.argsort(-score[nf:])[:8]], f"{out}/critic_fakest_real_{arm}.png")

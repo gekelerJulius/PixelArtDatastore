@@ -34,12 +34,15 @@ def fit(lab, n):
     them spends centres on in-between shades. Fitting interiors, then adding the four edge colours interiors explain
     worst, recovered blurred real palettes better on all three, paired over 143 held-out images at sigma 0.9:
     true->fit distance -0.0041 [-0.0061, -0.0019] of 0.0426, invented colours -0.0054 [-0.0071, -0.0038] of 0.0355,
-    lightness spread kept 0.939 against 0.862 (probes/palfit.py)."""
+    lightness spread kept 0.939 against 0.862 (probes/palfit.py). Under 5 colours the four edge colours left kmeans
+    n - 4 < 1 centres, which it rounds up to one: every "at most 4 colours" draw had 5 (69% of them over the
+    caption's cap, 2026-11-08), so a small budget keeps one interior colour and n - 1 edge colours."""
     import torch
     flat = lab.reshape(len(lab), -1, 3)
     inner = interior(lab)
-    c = kmeans(inner, n - 4)
-    for _ in range(4):
+    e = min(4, n - 1)
+    c = kmeans(inner, n - e)
+    for _ in range(e):
         far = torch.cdist(flat, c).min(-1).values.argmax(-1)
         c = torch.cat([c, flat[torch.arange(len(flat)), far][:, None]], 1)
     return lloyd(inner, c)
