@@ -17,7 +17,7 @@
   must hold within its CI. A linear SigLIP C2ST is no longer a judge once SigLIP is in the reward.
 * **Code ready** - yes, apart from the full head: `pad gen-eam pad/gen/recipes/eam.toml` (`pad/gen/eam_train.py`) on
   `eam.target` (tilt coefficient, toy below), and the reward head (`pad/gen/reward.py`, `pad gen-reward`,
-  scratchpad/reward_fit.sh, whose 2,048 draws finish ~2026-11-08 04:30). Decisions taken since the plan:
+  scratchpad/reward_fit.sh, whose 2,048 draws finished 2026-11-08 09:48). Decisions taken since the plan:
   * **The base is the teacher at deploy's 3 / 6, not the student.** The distillation missed its gate (+0.15 on both
     realism C2STs, rereading-the-last-results.md). The policy is the guided LoRA, which starts as the teacher.
     v_base is the teacher's guided velocity (`distill.Teacher`'s swap), and the head's fakes are the teacher's draws,
@@ -29,6 +29,14 @@
   * **The mismatched real is a pairwise term**, softplus(l_mis - l_real), not a third BCE class. As a class it taught
     the image terms to mark reals down: on 512 draws the full head was 0.838 fake AUC against 0.889 for SigLIP+DINO
     alone. Pairwise, it is 0.980 fake / 0.829 mismatch, and 205 -> 410 train draws still helped (scratchpad/part_fit.py).
+  * **(eps - x1) is replaced by the policy's own velocity (`eam.target`'s self_v).** `probes/eam_snr.py` (512-draw
+    head, 32 x1 x 4 t, at init) split each sample's LoRA gradient into the reward term's share and the rest. As
+    shipped, the reward's mean gradient was 0.10 against 385 of per-sample noise and a drift of 40: **14.7M x1 a step**
+    to see the reward, and a 128-x1 step would have been noise plus a projection pull 400x the reward. With self_v the
+    noise is 0.97 and the drift ~0, so **N* = 84 x1**: 128 a step puts the reward ~1.2 sigma above the step's noise.
+    The price is the fixed point: the toy settles 0.11 off the tilt on an anisotropic Gaussian (cos 0.98), exact on an
+    isotropic one, because the dropped term is what carries the reward through the data's covariance. The cost-optimal
+    n_t is 7.6, but noise per second at 4 is within 6% of it, so n_t stays 4.
 * **Time** - measured on 16-x1 smokes (2026-11-08): 4 s an x1 at 128^2, 17 s at 288^2, 35 s at 336x496, ~12 s
   mean, ~8 GB peak. Batching the n_t states did not change it. So a 128-x1 step is ~21 min and the 100-step run is
   ~35 h, against the 4-14 h planned. The two 500-x1 smokes are ~1.7 h each. On the teacher's own draws r is about
