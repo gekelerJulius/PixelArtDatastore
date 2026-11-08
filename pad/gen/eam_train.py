@@ -46,13 +46,17 @@ class Reward:
         self.head.requires_grad_(False)
 
     def __call__(self, x1, k, e):
+        """One image at a time: SigLIP's backward at 384 for four seeds at once ran out of memory beside the DiT."""
         import torch
         import torch.nn.functional as F
-        x = x1.detach().float().requires_grad_()
-        s, d = self.feats(list(F.avg_pool2d(x, k).clamp(-1, 1)))
-        r = self.head(s, d, e.expand(len(s), -1))
-        g, = torch.autograd.grad(r.sum(), x)
-        return r.detach(), g, s.detach(), d.detach()
+        out = []
+        for x in x1.detach().float():
+            x = x[None].requires_grad_()
+            s, d = self.feats(list(F.avg_pool2d(x, k).clamp(-1, 1)))
+            r = self.head(s, d, e[None])
+            g, = torch.autograd.grad(r.sum(), x)
+            out.append((r.detach(), g, s.detach(), d.detach()))
+        return (torch.cat(o) for o in zip(*out))
 
 
 def train(e, out, hours):
@@ -101,12 +105,16 @@ def train(e, out, hours):
         torch.save({"lora": {n: p.detach().to(torch.bfloat16 if not full else p.dtype) for n, p in zip(names, lora)},
                     **({"opt": opt.state_dict(), "config": config.as_dict(e)} if full else {}), "state": state}, path)
 
+    def feats_to(dev):
+        for m in (reward.feats.sig, reward.feats.dino):
+            m.to(dev)
+        reward.feats.mean, reward.feats.std = reward.feats.mean.to(dev), reward.feats.std.to(dev)
+        reward.feats.dev = dev
+
     def park(dev):
         """The 8 GB encoder comes onto the card per chunk; everything else steps off it."""
         model.to(dev)
         teacher.park(dev)
-        for m in (reward.feats.sig, reward.feats.dino):
-            m.to(dev)
         for st in opt.state.values():
             for kk, v in st.items():
                 if kk != "step" and torch.is_tensor(v):
@@ -121,6 +129,8 @@ def train(e, out, hours):
         torch.cuda.empty_cache()
         return got
 
+    feats_to("cpu")
+    model.train()  # activation checkpointing applies in train mode only: without it every regress step ran out of memory
     last_ck, t_log, acc = state["train_s"], time.time(), []
     target_s = hours * 3600
     while state["train_s"] < target_s:
@@ -145,34 +155,43 @@ def train(e, out, hours):
                 return c if len(tm) == b else torch.cat([c, c])
             try:
                 dummy = torch.zeros(b, 1, device="cuda")
+                phase = "x1"
                 with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
                     x1 = make(fn, s, k, budget(caps[p], s)).rollout(z, dummy, dummy).float()
+                phase = "reward"
+                feats_to("cuda")
                 r, gr, fs, fd = reward(x1, k, E[p])
+                # off the card for the regression, which ran out of memory at 128x144 with them on (10.2 GB peak)
+                feats_to("cpu")
+                phase = "regress"
                 logs = []
-                for j in range(b):
-                    for tt in t_pairs(e.n_t, g, s.shift):
-                        tt = tt.view(1)
-                        eps = torch.randn(x1[j:j + 1].shape, generator=g, device="cuda")
-                        xt = (1 - tt) * x1[j:j + 1] + tt * eps
-                        v_base = teacher.target(model, xt, tt, y, ny, yn)
-                        tgt, w = eam.target(v_base, x1[j:j + 1], eps, tt, gr[j:j + 1], e.lam, e.c)
-                        with torch.no_grad():
-                            u, m = iris.forward(model, xt, tt, ny).float(), iris.forward(model, xt, tt, yn).float()
-                        c = iris.forward(model, xt, tt, y).float()
-                        v = guide(u, c, m, s)
-                        loss = (w * ((c - (c.detach() + (tgt - v.detach()) / s.style_cfg)) ** 2).mean()
-                                / (e.samples * e.n_t))
-                        loss.backward()
-                        # the reward term's size against the rest of the target: todo/186's calibration, per t
-                        rest = eam.target(v_base, x1[j:j + 1], eps, tt, gr[j:j + 1], 0.0, e.c)[0]
-                        logs.append((tt.item(), (w * (v.detach() - tgt) ** 2).mean().item(),
-                                     (torch.linalg.norm(tgt - rest) / torch.linalg.norm(rest)).item()))
-                        del v_base, tgt, u, m, c, v, loss, rest
+                for j in range(b):  # x1's n_t states in one batch: one at a time was 12.5 s an x1 at 192x288
+                    tt = t_pairs(e.n_t, g, s.shift)
+                    x = x1[j:j + 1].expand(e.n_t, -1, -1, -1)
+                    eps = torch.randn(x.shape, generator=g, device="cuda")
+                    xt = (1 - tt.view(-1, 1, 1, 1)) * x + tt.view(-1, 1, 1, 1) * eps
+                    v_base = teacher.target(model, xt, tt, y, ny, yn)
+                    gj = gr[j:j + 1].expand_as(x)
+                    tgt, w = eam.target(v_base, x, eps, tt, gj, e.lam, e.c)
+                    rest = eam.target(v_base, x, eps, tt, gj, 0.0, e.c)[0]
+                    w = w.view(-1, 1, 1, 1)
+                    with torch.no_grad():
+                        u, m = iris.forward(model, xt, tt, ny).float(), iris.forward(model, xt, tt, yn).float()
+                    c = iris.forward(model, xt, tt, y).float()
+                    v = guide(u, c, m, s)
+                    loss = (w * (c - (c.detach() + (tgt - v.detach()) / s.style_cfg)) ** 2).mean() / e.samples
+                    loss.backward()
+                    # the reward term's size against the rest of the target: todo/186's calibration, per t
+                    rl = (w * (v.detach() - tgt) ** 2).mean((1, 2, 3))
+                    rn = (tgt - rest).flatten(1).norm(dim=1) / rest.flatten(1).norm(dim=1)
+                    logs += list(zip(tt.tolist(), rl.tolist(), rn.tolist()))
+                    del v_base, tgt, rest, u, m, c, v, loss
                 acc.append((r.mean().item(), fs.mean(0), fd.mean(0), logs))
             except torch.OutOfMemoryError:
                 opt.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()
-                print(f"x1 {state['x1']} OOM at {nw}x{nh}, skipped", flush=True)
+                print(f"x1 {state['x1']} OOM in {phase} at {nw}x{nh}, skipped "
+                      f"({torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak)", flush=True)
             state["pos"] += 1
             state["x1"] += b
             state["train_s"] += time.time() - t0

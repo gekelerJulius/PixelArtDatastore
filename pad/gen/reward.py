@@ -191,13 +191,19 @@ def _fit_one(R, F, E, tr, va, mask, w_mis, seed):
     init = {k: v.clone() for k, v in m.state_dict().items()}
 
     def bce(b):
-        return (torch.nn.functional.binary_cross_entropy_with_logits(m(*b[:3]), b[3], reduction="none") * b[4]).mean()
+        """Reals against fakes by BCE, and each real under its own caption against the same real under another's
+        as a pair. As a third BCE class the mismatched real taught the image terms to mark reals down: the full
+        head separated reals from draws at 0.838 against 0.889 for SigLIP alone (512 draws, 2026-11-08). In the
+        pair the image terms cancel, so only the projection term learns from it."""
+        sp = torch.nn.functional.softplus
+        lr, lf, lm = m(*b[:3]).chunk(3)
+        return (sp(-lr).sum() + sp(lf).sum() + b[4][-1] * sp(lm - lr).sum()) / (3 * len(lr))
 
     # Full-batch L-BFGS with an L2 picked on val, not Adam to an early stop: Adam overfit the toy at every step
     # (train 0.03, val 0.85) and crept for 1,500 epochs. The pick reads the val split the AUCs are quoted on,
     # which is four choices' worth of optimism.
     best = (1e9, None, None)
-    for l2 in (1e-3, 1e-2, 1e-1, 1.0):
+    for l2 in (1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2):  # 1e-3, then 1e-5, was the grid's edge on every arm at 512 draws
         m.load_state_dict(init)
         opt = torch.optim.LBFGS(m.parameters(), max_iter=300, line_search_fn="strong_wolfe")
 
