@@ -1,4 +1,4 @@
-# 186. Efficient adjoint matching on a frozen-feature reward, from the distilled LoRA
+# 186. Efficient adjoint matching on a frozen-feature reward, from the guided teacher
 
 * **Status quo** - the 56h EMA at 3 / 6 reads pixel_ens 0.651, SigLIP 0.636, DINO C2ST 0.925, R@1 0.375
   (todo/185). Every route that moved the LoRA by a critic failed, and each failure had one of two causes. Either
@@ -15,21 +15,25 @@
   **Yardstick:** a refit head on the new draws (not the trained one) loses separation, and so do the held-out judges.
   Those judges are RBF/kNN SigLIP, DINOv2-B, pixel_ens and a fresh convnext critic. Each must fall with a CI, and R@1
   must hold within its CI. A linear SigLIP C2ST is no longer a judge once SigLIP is in the reward.
-* **Code ready** - partly: `pad/gen/eam.target` and its toy test, and the reward fit (`pad/gen/reward.py`, `pad
-  gen-reward`, scratchpad/reward_fit.sh, running 2026-11-07: 2,048 training prompts, the student's 10-step draws of
-  them once the distillation ends). Two changes from DRL's head, both forced by one caption per image: phi(h(x)) with
-  a linear h is one linear map, so it is fitted as one (L-BFGS, L2 picked on val); and the projection term is SigLIP's
-  own cosine reweighted per dimension, not a learned text map that 1,600 pairs cannot fit. Reals under a shuffled
-  caption are a third class (`w_mis`), so the reward pays for fitting *this* caption (docs/generation/beyond-guidance.md).
-  The parts exist: `distill.Teacher`'s park and swap (for the frozen base velocity), bench.py,
-  dino_c2st, prompt_clip and feature_moments. To write: `pad/gen/eam.py`, which
-  needs the X1 buffer, the closed-form adjoint in Iris's t convention, and EAM's weighting.
-* **Time** - 1 h for the reward fit, CPU. Its gate is out-of-fold AUC on each term, plus best-of-8 picks moving the
-  held-out judges. Then a half-day to write eam.py and the toy. Card time is about 1 h for the NFE bench and the
-  t-reuse check, and 2 h for the two C / eps smokes. A full run is about 100 steps of 128, which is 4-14 h
-  depending on t reuse (table below). Gated on the distillation
-  (scratchpad/distill.sh) reaching the teacher within CI. Otherwise the base is the guided velocity, at three
-  forwards per X1 step.
+* **Code ready** - yes, apart from the full head: `pad gen-eam pad/gen/recipes/eam.toml` (`pad/gen/eam_train.py`) on
+  `eam.target` (tilt coefficient, toy below), and the reward head (`pad/gen/reward.py`, `pad gen-reward`,
+  scratchpad/reward_fit.sh, whose 2,048 draws finish ~2026-11-08 04:30). Decisions taken since the plan:
+  * **The base is the teacher at deploy's 3 / 6, not the student.** The distillation missed its gate (+0.15 on both
+    realism C2STs, rereading-the-last-results.md). The policy is the guided LoRA, which starts as the teacher.
+    v_base is the teacher's guided velocity (`distill.Teacher`'s swap), and the head's fakes are the teacher's draws,
+    so lam = 1 is still "tilt to the data". Only the caption row carries a gradient; its target is
+    c + (tgt - v) / style_cfg.
+  * **x1 is deploy's projected sampler at 10 steps, not raw.** The head was fitted on finished-grid images and has
+    never seen an off-grid one, so its gradient on raw ODE output answers a question it was never asked. The cost is
+    that (eps - x1) teaches the projection, which is the "projected arm" below, taken first.
+  * **The mismatched real is a pairwise term**, softplus(l_mis - l_real), not a third BCE class. As a class it taught
+    the image terms to mark reals down: on 512 draws the full head was 0.838 fake AUC against 0.889 for SigLIP+DINO
+    alone. Pairwise, it is 0.980 fake / 0.829 mismatch, and 205 -> 410 train draws still helped (scratchpad/part_fit.py).
+* **Time** - measured on 16-x1 smokes (2026-11-08): 4 s an x1 at 128^2, 17 s at 288^2, 35 s at 336x496, ~12 s
+  mean, ~8 GB peak. Batching the n_t states did not change it. So a 128-x1 step is ~21 min and the 100-step run is
+  ~35 h, against the 4-14 h planned. The two 500-x1 smokes are ~1.7 h each. On the teacher's own draws r is about
+  -2.9 to -4.4, and the reward term is 0.6-1% of the target's norm at clean t and 0.2-0.4% at noisy t, so lam = 1 is
+  a gentle tilt and the smoke reads whether it moves anything at 500 x1 before lam is raised.
 
 ## What their code does (github.com/swswss/EAM, `train_eam.py`), and what carries over
 
@@ -58,8 +62,8 @@ setting, which is c = 1 with eps off. c = 0.51 is the second arm, only if the fi
   grid, half from the clean 40%. Use Iris's grid (`iris.SHIFT_TRAIN` 4.0, where theirs is SD3's 3.0).
 * The coefficients in fp64, with t clamped at 0.02 and coeff_r clamped at 100.
 * AdamW at lr 1e-4, betas (0.9, 0.999), weight decay 1e-4, grad clip 1.0, bf16 autocast.
-* LoRA r 32 / alpha 64 on the attention projections only. Ours is a rank-64 LoRA trained from the distilled
-  student, so we keep ours. Their rank ablation (Table 9) improves 16 -> 32 -> 64, so 64 is not a risk.
+* LoRA r 32 / alpha 64 on the attention projections only. Ours is the teacher's rank-64 LoRA, so we keep
+  ours. Their rank ablation (Table 9) improves 16 -> 32 -> 64, so 64 is not a risk.
 * 128 samples per optimizer step (8 x 16 accumulation per GPU). There is no gradient sync, so the saved rank-0
   adapter saw a quarter of the 25k prompts: about 98 optimizer steps, 12.5k samples. Checkpoints come every 2
   steps from iter 300, so the run is chosen by its eval curve, not by a fixed end.
@@ -115,7 +119,7 @@ difference is tested.
 | | paper | code | we run | why |
 |---|---|---|---|---|
 | C and the eps term | C = 0.51, eps term on (Table 4: 0.51 is 23.16, 1.0 is 21.97) | c = 1, `eps_scale 0` ("better, no stochasticity") | **both, as a matched smoke** | It is the largest knob either source reports (1.2 PickScore), and the two settings make different bets. 0.51 is mostly self-flow-matching near noise, the more exploration; c = 1 has the stronger leash to the base. Ours is a density-ratio reward that is easy to over-optimise, so the leash may matter more here than for PickScore. Arms: 500 x1 each (about 1 h of card apiece), the same seeds and prompts. Judge on the refit head's AUC and the held-out judges at matched samples, then on stability (loss spikes, R@1). The winner takes the full run. If they tie within CI, keep c = 1 (the code). |
-| NFE for x1 | 10 | 40 (single-reward script), 10 (multi) | **the smallest of {10, 20, 40} within CI of 40** | Cheap to settle with no training. Draw the bench prompts with the distilled student at 10, 20 and 40 steps (single branch, about 6 to 23 min each), then run bench.py, dino_c2st and prompt_clip. The theory tilts the distribution the solver actually draws, so if 10 steps lose the grid or palette, the tilt is aimed at the solver's error. Their SANA ablation also rises 5 -> 10 -> 20 (23.15 / 23.30 / 23.41). |
+| NFE for x1 | 10 | 40 (single-reward script), 10 (multi) | **the smallest of {10, 20, 40} within CI of 40** | Cheap to settle with no training. Draw the bench prompts with the guided teacher at 10, 20 and 40 steps (deploy's sampler, about 6 to 23 min each), then run bench.py, dino_c2st and prompt_clip. The theory tilts the distribution the solver actually draws, so if 10 steps lose the grid or palette, the tilt is aimed at the solver's error. Their SANA ablation also rises 5 -> 10 -> 20 (23.15 / 23.30 / 23.41). |
 | t distribution | t ~ U[0, 1] (Algorithm 1) | stratified 50/50 over the noisy 60% and clean 40% of the scheduler's shifted 1000-step grid | **code, on Iris's grid (shift 4.0)** | Testing it means two training runs, so it is not cheap. The shifted grid is the t distribution the model was trained under, and stratifying guarantees every batch covers both the reward-heavy clean end and the leash-heavy noisy end. |
 | batch per optimizer step | 512 (synced, as described) | 128 per adapter | **code, 128** | One card makes this the only feasible choice anyway: 512 is about 34 min a step. |
 | run length | 1 epoch (about 49 steps at 512) | 2 epochs (about 98 steps at 128, 12.5k samples), checkpoints every 2 steps from iter 300, picked by eval | **code's length as the plan, our clock as the rule** | CLAUDE.md's 30-minute last.pt / best.pt, with best judged on the refit-head AUC. The run keeps going while the held-out judges improve (owner's rule), so neither number is a stop. |
@@ -129,13 +133,13 @@ Two choices are ours, because neither source makes them for a model like Iris:
   of card. Take 4 if it is at least as good per second.
 * **Raw against projected x1.** The deploy sampler projects onto the grid and palette. The regression's (eps - x1)
   term teaches the model to land on whatever x1 is, so a projected x1 would distil the projection into the
-  weights. That is attractive, but it moves the tilt off the model's own distribution. The first arms use raw x1.
-  The projected arm runs only after a winner exists, since it is a third training run.
+  weights. That is attractive, but it moves the tilt off the model's own distribution. Taken: x1 is projected (see Code ready), because the head
+  never saw an off-grid image. Raw x1 is the third arm, if the projected one moves the judges.
 
 **Order.**
 1. ~~The 2-D Gaussian toy~~: done, above; it changed the reward coefficient.
-2. The NFE bench and the t-reuse gradient check, about 1 h of card together, both during the distillation's evals.
-3. The reward fit, on CPU.
+2. ~~The trainer~~: done. The reward fit is drawing (scratchpad/reward_fit.sh).
+3. The t-reuse gradient check and the NFE bench, ~1 h of card, once the draw ends.
 4. The two 500-x1 smokes.
 5. The full run with the winner.
 6. **A live critic as round 2's reward**, if round 1 moves the held-out judges (owner, 2026-11-07). The live critics
