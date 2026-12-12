@@ -1,4 +1,4 @@
-## 14fx. The uniform taste bins are already bounded to +-2%
+# 14fx. The uniform taste bins are already bounded to +-2%
 
 `probes/pref_bins.py`, entry 68 part (1). Only the uniform `pref` deck is a
 corpus sample, so the count is over its cards alone: every answer with

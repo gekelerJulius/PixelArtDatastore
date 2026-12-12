@@ -15,7 +15,8 @@ here against what each could and could not see, beside a targeted pass over the 
   feature map or several rounds.
 * Guidance 3 / 6 is now confirmed as the peak from both sides. The distillation aimed at it **missed its gate**: after
   3 h the cfg 1 student follows prompts better than the teacher (R@1 0.438 against 0.375) but is 0.15 worse on both
-  realism C2STs (pixel_ens and SigLIP), and it stopped improving after hour 2. So EAM's base is the guided teacher, at 3 forwards a
+  realism C2STs (pixel_ens and SigLIP), and it stopped improving after hour 2. So EAM's base is the guided teacher, at 3
+  forwards a
   regression (below).
 
 ## The results, one by one
@@ -197,7 +198,8 @@ Two failure classes, and the one method that answers both:
 
 The steps, each with its gate, cheapest first:
 
-1. **Distil 3 / 6 into one branch** (done, missed: see above; EAM runs on the guided teacher). Gate: the student at cfg 1 is within the
+1. **Distil 3 / 6 into one branch** (done, missed: see above; EAM runs on the guided teacher). Gate: the student at cfg
+   1 is within the
    teacher's CI on pixel, SigLIP, DINO and R@1. If it is, it is EAM's base. If not, EAM can still run on the guided
    velocity at 3 forwards per regression.
 2. **Fit the reward, CPU** (training reals, never the bench's, against base draws). The terms are a linear head on

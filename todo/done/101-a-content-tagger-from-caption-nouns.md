@@ -1,4 +1,4 @@
-## 101. A content tagger from caption nouns, with a chip deck to score it
+# 101. A content tagger from caption nouns, with a chip deck to score it
 
 * **Status quo** - the subject tags come from wd-tagger, a booru model: its
   vocabulary is anime and game-sprite terms, and single-tag AUC is 0.68-0.76

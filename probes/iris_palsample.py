@@ -84,6 +84,13 @@ T_FIT, T_FREEZE = float(os.environ.get("T_FIT", "0.5")), float(os.environ.get("T
 # "dithered" tag whose reals have 0.090, and 57% of the reals' edge density: an ODE
 # under CFG lands on the mean drawing, and fresh noise is what lets texture survive.
 ETA = float(os.environ.get("ETA", "0"))
+# SIGMAS="1,0.938,0.833,0.625": a few-step distill's own schedule (Iris-3B Turbo's distill.yaml), one forward per
+# level and no CFG, as iris3b.sampling.generate_few_step: x0 is re-noised with the noise it implies, and the last
+# level's x0 is the image. Run with CFG=1 and no STYLE_CFG: guidance is in the weights.
+# K_SIDE=1024: each prompt's K picked so its canvas is ~1024^2. Turbo is distilled at 1024^2 only and draws noise
+# on deploy's K 2 canvases (256-384 px); at K 6 the same prompts are clean (2026-11-09, 4 prompts by eye).
+K_SIDE = int(os.environ.get("K_SIDE", "0"))
+SIGMAS = [float(v) for v in os.environ["SIGMAS"].split(",")] if os.environ.get("SIGMAS") else None
 # Autoguidance (Karras et al. 2024): the guidance direction is the main LoRA against a weaker one on the
 # same caption, not against the null caption. CFG's direction also carries "be more typical of the caption",
 # which is a simplification, and CFG 3 is the suspect for the flat interiors (TODO 160). AG is the weak
@@ -558,6 +565,12 @@ def make_solver(fn, arm, given=None, n=N_COLORS):
             return x
 
         def sample(self, z, cond, uncond=None, steps=50, order=2, shift=1.0):
+            if SIGMAS:
+                x = z
+                for s, t in zip(SIGMAS, SIGMAS[1:] + [0.0]):
+                    x0 = self._pred_x0(x, s, cond, uncond)
+                    x = x0 if t == 0 else (1 - t) * x0 + t * (x - (1 - s) * x0) / s
+                return x
             if arm == "pal" and order == 2 and ETA <= 0 and SDEDIT is None:
                 return self.rollout(z, cond, uncond, steps, shift)
             if ETA <= 0 and SDEDIT is None:
@@ -615,7 +628,8 @@ def twins(im, de):
     """Merge colours within `de` of each other (complete linkage in CIELAB) into the commonest; nothing is invented."""
     from scipy.cluster.hierarchy import fcluster, linkage
     from skimage.color import rgb2lab
-    cols, inv, cnt = np.unique(im.reshape(-1, 3), axis=0, return_inverse=True, return_counts=True)
+    from pad.gen.finish import colours
+    cols, inv, cnt = colours(im)
     if len(cols) < 2:
         return im
     g = fcluster(linkage(rgb2lab(cols[None] / 255.0)[0], "complete"), de, "distance")
@@ -628,7 +642,7 @@ def twins(im, de):
 
 def settings():
     """What drew a run, as resolved here (defaults included), stored in its samples.npz."""
-    keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
+    keys = ("N_COLORS", "NCOL", "CFG", "SAMPLE_STEPS", "SIGMAS", "K_SIDE", "SHIFT", "T_FIT", "T_FREEZE", "ETA", "AG", "CFG_T", "RESCALE",
             "CHROMA", "TWIN", "STYLE_CFG", "POTTS", "DITHER_HOLD", "SDEDIT", "SDEDIT_FROM", "SDEDIT_POOL", "SDEDIT_BLUR", "GIVEN", "GIVEN_REFINE", "LIE", "CADS", "TRIM", "FDG", "APG", "PALFIT", "LAB", "PATTERN", "SPLIT", "REFS", "GUIDE", "GUIDE_T", "GUIDE_HEAD")
     return {**{k: globals()[k] for k in keys}, "LORA": os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"),
             "PROMPTS_JSON": os.environ.get("PROMPTS_JSON"),
@@ -669,10 +683,12 @@ def generate():
     del enc, es, nl
     torch.cuda.empty_cache()
     model = load(cfg).requires_grad_(False)
-    ck = torch.load(os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt"))  # gate 6 points this at its own
-    r = next(v.shape[0] for k, v in ck["lora"].items() if "lora_A" in k)  # a LORA_RANK run is read at its own rank
-    model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model)
-    model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
+    lora = os.environ.get("LORA", f"{LORA_OUT}/mse/last.pt")  # gate 6 points this at its own; "none" is the base
+    ck = {"lora": {}} if lora == "none" else torch.load(lora)
+    if ck["lora"]:
+        r = next(v.shape[0] for k, v in ck["lora"].items() if "lora_A" in k)  # a LORA_RANK run is read at its own rank
+        model = inject_adapter_in_model(LoraConfig(r=r, lora_alpha=r, target_modules=TARGETS), model)
+        model.load_state_dict({k: v.to(torch.bfloat16) for k, v in ck["lora"].items()}, strict=False)
     model = model.to(torch.bfloat16).eval()
     heads = None
     if GIVEN == "head":  # each prompt's palette, read off the same pooled text states the trainer gave the head
@@ -787,6 +803,8 @@ def generate():
         b = len(js)
         cur[:] = refs.get(js[0][0], [])
         nh, nw = SIZES[js[0][0]] if SIZES else (NATIVE, NATIVE)
+        if K_SIDE:  # every function here reads the module's K, and a batch is one canvas
+            globals()["K"] = max(1, round(K_SIDE / (nh * nw) ** 0.5))
         z = torch.stack([torch.randn(3, nh * K, nw * K, generator=torch.Generator("cuda").manual_seed(1000 * s + p),
                                      device="cuda") for p, s in js])
         cond = y[[p for p, _ in js]].cuda()

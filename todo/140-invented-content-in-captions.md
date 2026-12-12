@@ -1,4 +1,4 @@
-## 140. Invented content in captions: a measure, then ways to lower it
+# 140. Invented content in captions: a measure, then ways to lower it
 
 * **Status quo** — no stage measures whether a caption says things the image
   does not show. A first reading by a judge (§ 14hx): the merge `attrs`
@@ -83,7 +83,8 @@
 * **Code ready** — partial: `probes/caption_invented.py` (the judge's
   reading, cached per (image, noun)); the chip card and its tally
   (`probes/content_chips.py`, `/label?q=content`); the four judges' answers
-  on the old chips (`probes/noun_judges.py`). `probes/noun_refit.py` (the head's refits, § 14iq). `deal` / `owner` / `filt` / `held` / `combine` / `cut` there and
+  on the old chips (`probes/noun_judges.py`). `probes/noun_refit.py` (the head's refits, § 14iq). `deal` / `owner` /
+  `filt` / `held` / `combine` / `cut` there and
   `caption_grounded.py`'s arms and `filter`. Not written: the filter as a
   stage, anything past nouns (colour, count, relation).
 * **Time** — the deal ~1h, no card; the owner ~1,500 chips, under an hour at

@@ -1,4 +1,4 @@
-## 134. The generator's prefix reads facets that are on 1,991 images
+# 134. The generator's prefix reads facets that are on 1,991 images
 
 * **Status quo** — `docs/generation/conditioning-text.md` builds the tag
   prefix from `style` and `perspective` in `image_facets` and says "every

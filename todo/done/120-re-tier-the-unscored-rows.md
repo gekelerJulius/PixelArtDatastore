@@ -1,4 +1,4 @@
-## 120. Re-tier the 3.78M rows that passed the gate as `unscored`
+# 120. Re-tier the 3.78M rows that passed the gate as `unscored`
 
 * **Status quo** — `unscored` is the largest tier, **3,783,316 live rows**
   (93% pixilart), and `suspects.PASS` lets it through the gate. 98% of them

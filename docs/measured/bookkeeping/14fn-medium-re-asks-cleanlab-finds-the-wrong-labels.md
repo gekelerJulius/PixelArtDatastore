@@ -1,4 +1,4 @@
-## 14fn. Medium re-asks: 3.7% flip on uniform cards, 92% where cleanlab points, and soft labels tie hard ones
+# 14fn. Medium re-asks: 3.7% flip on uniform cards, 92% where cleanlab points, and soft labels tie hard ones
 
 *2026-09-29, `pad reask` (the flip tally), `probes/soft_medium.py` (the paired
 refit). Entry 100.*

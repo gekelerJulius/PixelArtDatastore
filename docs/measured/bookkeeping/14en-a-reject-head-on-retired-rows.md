@@ -1,4 +1,4 @@
-## 14en. v36's reject tier is 30% bad; a head fit on the retired half ranks it 2.7x
+# 14en. v36's reject tier is 30% bad; a head fit on the retired half ranks it 2.7x
 
 *2026-09-22, `probes/reject_head77.py`, TODO entry 77.*
 

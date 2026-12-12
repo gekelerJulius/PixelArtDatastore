@@ -1,4 +1,4 @@
-## 13. Medium tags: the starved kinds, by the medium deck
+# 13. Medium tags: the starved kinds, by the medium deck
 
 * **Status quo** — `pad/medium.py` (2026-09-14): P(pixel art) at 0.948 on
   r/PixelArt held out against notpix's 0.828 (§ 4f), and a kind head at 0.632

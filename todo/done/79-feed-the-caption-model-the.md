@@ -1,4 +1,4 @@
-## 79. Feed the caption model the content half of the embedding, as a feature
+# 79. Feed the caption model the content half of the embedding, as a feature
 
 * **Status quo** - the captioner sees pixels and nothing else, and its opening
   is generic: "a pixel art ..." fits every image in the corpus, so the words

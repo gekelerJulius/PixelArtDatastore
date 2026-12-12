@@ -1,4 +1,4 @@
-## 130. Nothing watches the disk, and nothing purges on its own
+# 130. Nothing watches the disk, and nothing purges on its own
 
 * **Status quo** — the nvme is 92% full with 302 GB free (2026-10-09), the
   store is 2.2 TB, and pixilart has landed 310-430k images a day since

@@ -1,4 +1,4 @@
-## 14fm. Snow spares a drawing on static and a picture under grain
+# 14fm. Snow spares a drawing on static and a picture under grain
 
 *2026-09-29, `probes/snow_spare.py` (the measure and `--deal`), `pad snow
 --rescore`, `tests/test_snow.py`. Entry 97.*

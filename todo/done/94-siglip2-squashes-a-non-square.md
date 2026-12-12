@@ -1,4 +1,4 @@
-## 94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered
+# 94. SigLIP2 squashes a non-square sprite, and NaFlex was retired untested on the question that mattered
 
 * **Status quo** - `embed._open` upscales nearest-neighbour to >=384px
   (`caption.prepare`) and the patch14-384 processor then resizes to 384x384:

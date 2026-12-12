@@ -1,4 +1,4 @@
-## 144. `artist-focus` without `attrs` behind it, and off the VLM
+# 144. `artist-focus` without `attrs` behind it, and off the VLM
 
 * **Status quo** — `artist-focus` holds 1,885,118 gated rows (562,190
   scene), one qwen3-vl text call per distinct post text (§ 14iy). It reads no
@@ -20,4 +20,7 @@
   llama-swap serves text models.
 * **Time** — 1 is 15 minutes. 2 is ~2 h of work, no card.
 
-**Done 2026-10-16** — not taken off the VLM: with `attrs` retired it is the only other user of the `qwen3-vl` entry, and on the 4B it agrees with the 8B's stored answers on whether a post says anything, 0.947 [0.915, 0.969] of 300 distinct texts, clear of the 0.9 bar (the 8B re-run is 0.993 [0.976, 0.999]); its non-empty extracts are paraphrases, word Jaccard 0.612 against the re-run's 0.934 (`probes/focus_4b.py`, § 14ja). It still waits on `cap_wd_at`, which 143 drops.
+**Done 2026-10-16** — not taken off the VLM: with `attrs` retired it is the only other user of the `qwen3-vl` entry, and
+on the 4B it agrees with the 8B's stored answers on whether a post says anything, 0.947 [0.915, 0.969] of 300 distinct
+texts, clear of the 0.9 bar (the 8B re-run is 0.993 [0.976, 0.999]); its non-empty extracts are paraphrases, word
+Jaccard 0.612 against the re-run's 0.934 (`probes/focus_4b.py`, § 14ja). It still waits on `cap_wd_at`, which 143 drops.

@@ -1,4 +1,4 @@
-## 14gd. No cosine cut makes a "same hand" cluster: 98% precision keeps 0.7% of an artist's pairs together
+# 14gd. No cosine cut makes a "same hand" cluster: 98% precision keeps 0.7% of an artist's pairs together
 
 `probes/author_cluster.py`, entry 109 part 8, 2026-10-02, CPU. The plan was an
 anonymous cluster for the rows with no author - a connected component of

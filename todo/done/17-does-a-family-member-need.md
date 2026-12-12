@@ -1,4 +1,4 @@
-## 17. How does a recolour get its caption? (done)
+# 17. How does a recolour get its caption? (done)
 
 * **Status quo** — a non-representative member gets no `attrs` call; it keeps
   its own `florence2`/`wd-tagger` captions and exact palette, and no `merged`

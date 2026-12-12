@@ -1,4 +1,4 @@
-## 14es. A combined arrival gate ties the label-only head on ranking and wins at the strict end
+# 14es. A combined arrival gate ties the label-only head on ranking and wins at the strict end
 
 *2026-09-23, `probes/gate_combined.py` (fit, report, freeze to
 `.gate_combined.pkl`) and `probes/gate_deck.py` (the decks).*
@@ -39,7 +39,8 @@ Arrivals AUC, paired bootstrap (2,000 resamples), combined minus:
 | medium | +0.180 | [+0.133, +0.228] |
 
 **Against the label-only vec head it is equivalent on ranking within ±0.024 AUC**
-- under half the +0.052 by which the same deck separates it from head77 - so the metadata and scalars add nothing to the *ranking* of arrivals.
+- under half the +0.052 by which the same deck separates it from head77 - so the metadata and scalars add nothing to the
+  *ranking* of arrivals.
 Where it differs is the strict cut: at the same pref>=4 loss it loses
 **2% of arrival keeps against the vec head's 3% and head77's 7%** for as much
 bad. That is ~4 of 220 keeps and cannot be told apart at this n; it is why the

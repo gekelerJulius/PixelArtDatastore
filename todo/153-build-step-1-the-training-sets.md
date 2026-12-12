@@ -1,4 +1,4 @@
-## 153. Build step 1: the four `gen_set_*` tables
+# 153. Build step 1: the four `gen_set_*` tables
 
 * **Status quo** - no training set exists. `gen_set_*` is named in
   [data selection](../docs/generation/data-selection.md) and nowhere in

@@ -1,4 +1,4 @@
-## 112. Blend the noun head with `pixel_nouns`' zero-shot score on the 2,000 nouns
+# 112. Blend the noun head with `pixel_nouns`' zero-shot score on the 2,000 nouns
 
 * **Status quo** - on the deck's train nouns, entry 101's P(yes) head reads
   0.876 and `pixel_nouns` zero-shot reads 0.872, -0.004 [-0.021, +0.016]

@@ -1,4 +1,4 @@
-## 124. Stop a cohort deck when its interval has already decided the question
+# 124. Stop a cohort deck when its interval has already decided the question
 
 * **Status quo** — a cohort in `/label`'s `QUEUE` (target `None`) is served
   until it is dealt out, whatever its answers say. Most cohorts exist to put

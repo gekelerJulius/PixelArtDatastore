@@ -74,6 +74,17 @@ def agrees(title, desc, vocab):
     return bool(g and g[0])
 
 
+def agrees_any(desc, titles, tags, vocab):
+    """florence2 kept when any other source vouches for it (owner, 2026-11-14): a title's subject in its head, or its
+    own subject among the image's noun tags. On 20k of l4d2's rows without v1's qwen3-vl this keeps 0.686 of florence2
+    against the qwen3-vl title's 0.126; where qwen3-vl exists, what the author title admits agrees with it 0.784, the
+    tags 0.577, against 0.434 for florence2 at large (qwen3-vl's test is one-way, so that is a floor, not precision)."""
+    if any(t and agrees(t, desc, vocab) for t in titles):
+        return True
+    h = nouns(re.split(r"(?<=[.!?])\s", desc.strip(), maxsplit=1)[0], vocab) or nouns(desc, vocab)
+    return bool(h and tags) and any(same(h[0], x) for x in tags)
+
+
 def ranked_tags(X, k=12):
     """The noun head's tags (P(yes) >= nouns.CUT) per row of X, likeliest first, containers dropped, at most k"""
     from scipy.special import expit

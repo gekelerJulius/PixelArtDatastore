@@ -2,7 +2,8 @@
 
 Asked 2026-10-25 after the cool branch's first strip drew the knight on magenta. Measured on CPU the same day
 over `student/corpus` (1,117,940 rows of 16-512 px) and `student/corpus_big` (247,104 crops of larger pictures),
-which together are 1,365,044 rows and 101 Gpx (303 GB of uint8). The scripts were scratch reads of those parts and of the store.
+which together are 1,365,044 rows and 101 Gpx (303 GB of uint8). The scripts were scratch reads of those parts and of
+the store.
 
 ## The magenta is ours
 

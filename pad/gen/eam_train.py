@@ -1,18 +1,21 @@
-"""EAM's trainer (todo/186): the guided LoRA regressed onto eam.target, which tilts the frozen teacher by exp(lam r).
+"""EAM's trainer (todo/186): a guided LoRA regressed onto eam.target, which tilts its frozen base by exp(lam r).
 
-The policy is the LoRA *under guidance*, the teacher's own sampler, and it starts as the teacher. The reward head was
-fitted on that teacher's draws, so its logit estimates log p_data / p_teacher, and the tilt it asks for is from where
-the policy starts. The other route, the distilled student at cfg 1, starts 0.15 short of the teacher on both realism
-C2STs (rereading-the-last-results.md) and would spend the run catching up to its own leash.
+The policy is the LoRA *under guidance*, its model's own sampler, and it starts as the base. The reward head is fitted
+on that base's draws, so its logit estimates log p_data / p_base, and the tilt it asks for is from where the policy
+starts. One loop (`run`) serves both generators; a policy is what differs between them, and only that: where x1 comes
+from, the base and policy velocities, and how a snapshot is written. `Iris` is below; the student's is
+probes/student_eam.py, since pad/ imports nothing from probes/. Everything that decides what the run learns - the t
+draw, the reward's gradient, the target, the loss, the step and the save clock - is the code both share, so an
+Iris-vs-student difference is the generator's and not the trainer's.
 
 A sample:
-  1. x1: seeds draws of one prompt, on-policy, through deploy's projected sampler at sampler.steps, no grad. Raw ODE
-     output is off the grid, and the head never saw an off-grid image: its gradient there is about images it was
-     never fitted on. The cost is that (eps - x1) teaches the projection into the weights.
+  1. x1: seeds draws of one prompt, on-policy, through the policy's deploy sampler, no grad. Raw ODE output is off
+     the grid, and the head never saw an off-grid image: its gradient there is about images it was never fitted on.
+     The cost is that (eps - x1) teaches the projection into the weights.
   2. grad r(x1) through avg_pool (the native image the head read) and the frozen features
-  3. n_t states x_t = (1 - t) x1 + t eps; at each, the teacher's guided velocity (distill.Teacher's swap) and the
-     policy's. Only the caption row carries a gradient, as in rollout.py: the guided mix's three rows on one graph
-     ran out of memory there. Its target is the caption row's share of the gap, (tgt - v) / style_cfg.
+  3. n_t states x_t = (1 - t) x1 + t eps; at each, the base's guided velocity and the policy's. Only the caption row
+     carries a gradient, as in rollout.py: Iris's guided mix's three rows on one graph ran out of memory there. Its
+     target is the caption row's share of the gap, (tgt - v) / share, share being the caption row's guidance weight.
 An optimizer step every `samples` x1. No best.pt: nothing cheap is left to judge on that the reward does not already
 read, so each half hour of train time keeps a snapshot, and the bench picks."""
 import os
@@ -24,7 +27,7 @@ SAVE_S = 1800   # the 30-minute clock of train time
 
 
 def t_pairs(n_t, g, shift):
-    """n_t training t: half from the clean 40% of Iris's shifted 1000-step grid, half from the noisy 60% (EAM's code)."""
+    """n_t training t: half from the clean 40% of a shifted 1000-step grid, half from the noisy 60% (EAM's code)."""
     import torch
     u = torch.arange(1, 1001, device="cuda") / 1000
     grid = shift * u / (1 + (shift - 1) * u)
@@ -58,138 +61,229 @@ class Reward:
             out.append((r.detach(), g, s.detach(), d.detach()))
         return (torch.cat(o) for o in zip(*out))
 
-
-def train(e, out, hours):
-    import torch
-
-    from pad import util
-    from pad.gen import checkpoint, config, eam, iris
-    from pad.gen.distill import Teacher
-    from pad.gen.draw import prompts
-    from pad.gen.palette import budget
-    from pad.gen.reward import load
-    from pad.gen.solver import guide, make
-    s, k = e.sampler, e.k
-    assert e.samples % e.seeds == 0
-    caps, sizes = prompts(e.prompts)
-    E = torch.from_numpy(np.load(e.text)).float().cuda()
-    mu_r = [torch.from_numpy(a.mean(0)).cuda() for a in load("reals")]  # the statistics monitor's target
-
-    cfg = iris.config()
-    enc = iris.encoder(cfg, "cpu")
-    null = enc.to("cuda").null("")
-    ny = null.embeddings[0][null.mask[0].bool()].to(torch.bfloat16).cpu()
-    enc.to("cpu")
-    sd = torch.load(e.warm)["lora"]
-    model = iris.add_lora(iris.load(cfg, e.quant).cpu(), iris.rank_of(sd), sd)
-    names = [n for n, p in model.named_parameters() if "lora_" in n]
-    lora = [p for n, p in model.named_parameters() if "lora_" in n]
-    for p in lora:
-        p.data = p.data.float()
-    model.activation_checkpointing = "full"
-    os.makedirs(out, exist_ok=True)
-    state = {"step": 0, "x1": 0, "train_s": 0.0, "pos": 0, "log": []}
-    opt = torch.optim.AdamW(lora, lr=e.lr, weight_decay=e.wd)
-    ck = checkpoint.resume(out, e)
-    if ck is not None:
-        model.load_state_dict(ck["lora"], strict=False)
-        opt.load_state_dict(ck["opt"])
-        state = ck["state"]
-        print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
-    del ck, sd
-    teacher = Teacher(e, names, lora)
-    reward = Reward(e.head)
-    ny = ny.cuda()
-
-    def save(path, full=True):
-        torch.save({"lora": {n: p.detach().to(torch.bfloat16 if not full else p.dtype) for n, p in zip(names, lora)},
-                    **({"opt": opt.state_dict(), "config": config.as_dict(e)} if full else {}), "state": state}, path)
-
-    def feats_to(dev):
-        for m in (reward.feats.sig, reward.feats.dino):
+    def to(self, dev):
+        f = self.feats
+        for m in (f.sig, f.dino):
             m.to(dev)
-        reward.feats.mean, reward.feats.std = reward.feats.mean.to(dev), reward.feats.std.to(dev)
-        reward.feats.dev = dev
+        f.mean, f.std, f.dev = f.mean.to(dev), f.std.to(dev), dev
 
-    def park(dev):
-        """The 8 GB encoder comes onto the card per chunk; everything else steps off it."""
-        model.to(dev)
-        teacher.park(dev)
+
+class Iris:
+    """Iris's LoRA under deploy guidance (u + cfg (n - u) + style_cfg (c - n)); the base is the warm LoRA, swapped in
+    by distill.Teacher. The 8 GB text encoder comes onto the card per chunk, so everything else steps off it then."""
+    tight = True   # the reward's features also leave the card for the regression (10.2 GB peak at 128x144 with them)
+
+    def __init__(self, e):
+        import torch
+
+        from pad.gen import iris
+        self.e, self.s, self.k = e, e.sampler, e.k
+        cfg = iris.config()
+        self.enc = iris.encoder(cfg, "cpu")
+        null = self.enc.to("cuda").null("")
+        self.ny = null.embeddings[0][null.mask[0].bool()].to(torch.bfloat16).cpu()
+        self.enc.to("cpu")
+        sd = torch.load(e.warm)["lora"]
+        self.model = iris.add_lora(iris.load(cfg, e.quant).cpu(), iris.rank_of(sd), sd)
+        self.names = [n for n, p in self.model.named_parameters() if "lora_" in n]
+        self.params = [p for n, p in self.model.named_parameters() if "lora_" in n]
+        for p in self.params:
+            p.data = p.data.float()
+        self.model.activation_checkpointing = "full"
+
+    def ready(self):
+        """After a resume has loaded the adapter: the frozen base, and train mode (activation checkpointing applies
+        in train mode only: without it every regress step ran out of memory)."""
+        from pad.gen.distill import Teacher
+        self.teacher = Teacher(self.e, self.names, self.params)
+        self.ny = self.ny.cuda()
+        self.model.train()
+
+    def park(self, dev, opt):
+        import torch
+        self.model.to(dev)
+        self.teacher.park(dev)
         for st in opt.state.values():
             for kk, v in st.items():
                 if kk != "step" and torch.is_tensor(v):
                     st[kk] = v.to(dev)
         torch.cuda.empty_cache()
 
-    def encode(cs):
-        park("cpu")
-        enc.to("cuda")
-        got = iris.real_tokens(enc, cs)
-        enc.to("cpu")
-        torch.cuda.empty_cache()
-        return got
+    def chunk(self, idx, caps, opt):
+        """-> one condition per prompt: its caption tokens and their style-less form."""
+        import torch
 
-    feats_to("cpu")
-    model.train()  # activation checkpointing applies in train mode only: without it every regress step ran out of memory
+        from pad.gen import iris
+
+        def encode(cs):
+            self.park("cpu", opt)
+            self.enc.to("cuda")
+            got = iris.real_tokens(self.enc, cs)
+            self.enc.to("cpu")
+            torch.cuda.empty_cache()
+            return got
+        cs = [caps[i] for i in idx]
+        ys, yns = encode(cs), encode([c.rsplit("\n\n", 1)[0] for c in cs])
+        self.park("cuda", opt)
+        return [(y.cuda(), yn.cuda()) for y, yn in zip(ys, yns)]
+
+    def shift(self, nh, nw):
+        return self.s.shift
+
+    def draw(self, cond, cap, size, g, seed):
+        """-> (x1 (seeds, 3, H, W) on the display canvas, (h, w) of the picture on it, its mask or None)."""
+        import torch
+
+        from pad.gen import iris
+        from pad.gen.palette import budget
+        from pad.gen.solver import guide, make
+        (y, yn), (nh, nw), b, s = cond, size, self.e.seeds, self.s
+        z = torch.randn(b, 3, nh * self.k, nw * self.k, generator=g, device="cuda")
+
+        def fn(x, tm, _):
+            x, tt = x[:b], tm[:b] / 1000
+            c = iris.forward(self.model, x, tt, y).float()
+            if len(tm) > b:
+                c = guide(iris.forward(self.model, x, tt, self.ny).float(), c, iris.forward(self.model, x, tt, yn).float(), s)
+            return c if len(tm) == b else torch.cat([c, c])
+        dummy = torch.zeros(b, 1, device="cuda")
+        with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+            x1 = make(fn, s, self.k, budget(cap, s)).rollout(z, dummy, dummy).float()
+        return x1, (nh * self.k, nw * self.k), None
+
+    def velocities(self, xt, tt, cond, m):
+        """-> (base's guided v, the policy's guided v, its caption row with grad, that row's guidance weight)."""
+        import torch
+
+        from pad.gen import iris
+        from pad.gen.solver import guide
+        y, yn = cond
+        v_base = self.teacher.target(self.model, xt, tt, y, self.ny, yn)
+        with torch.no_grad():
+            u, n = iris.forward(self.model, xt, tt, self.ny).float(), iris.forward(self.model, xt, tt, yn).float()
+        c = iris.forward(self.model, xt, tt, y).float()
+        return v_base, guide(u, c, n, self.s), c, self.s.style_cfg
+
+    def snapshot(self, state):
+        import torch
+        return {"lora": {n: p.detach().to(torch.bfloat16) for n, p in zip(self.names, self.params)}, "state": state}
+
+
+def train(e, out, hours):
+    run(e, out, hours, Iris(e))
+
+
+def run(e, out, hours, pol):
+    import torch
+
+    from pad import util
+    from pad.gen import checkpoint, config, eam
+    from pad.gen.draw import prompts
+    from pad.gen.reward import load
+    assert e.samples % e.seeds == 0
+    caps, sizes = prompts(e.prompts)
+    E = torch.from_numpy(np.load(e.text)).float().cuda()
+    mu_r = [torch.from_numpy(a.mean(0)).cuda() for a in load("reals")]  # the statistics monitor's target
+    names, lora = pol.names, pol.params
+    os.makedirs(out, exist_ok=True)
+    state = {"step": 0, "x1": 0, "train_s": 0.0, "pos": 0, "log": []}
+    opt = torch.optim.AdamW(lora, lr=e.lr, weight_decay=e.wd)
+    ck = checkpoint.resume(out, e)
+    if ck is not None:
+        with torch.no_grad():
+            for n, p in zip(names, lora):
+                p.copy_(ck["lora"][n])
+        opt.load_state_dict(ck["opt"])
+        state = ck["state"]
+        print(f"resumed at step {state['step']}, {state['train_s']:.0f}s", flush=True)
+    del ck
+    pol.ready()
+    reward = Reward(e.head)
+
+    def save(path):
+        torch.save({"lora": {n: p.detach() for n, p in zip(names, lora)}, "opt": opt.state_dict(),
+                    "config": config.as_dict(e), "state": state}, path)
+
+    def snap():
+        save(f"{out}/last.pt")
+        torch.save(pol.snapshot(state), f"{out}/s{state['train_s'] / 3600:.1f}h.pt")
+
+    def masked(a, m):
+        """Per-state mean over the picture: the whole canvas when there is no mask (Iris draws to its edges)."""
+        return a.mean((1, 2, 3)) if m is None else (a * m).sum((1, 2, 3)) / (a.shape[1] * m.sum((1, 2, 3)))
+
+    def regress(x1j, tt, eps, grj, cond, m):
+        """-> (LoRA grads, logs) for some of one x1's states. autograd.grad, not backward: an OOM part-way leaves
+        p.grad as it was."""
+        x = x1j.expand(len(tt), -1, -1, -1)
+        xt = (1 - tt.view(-1, 1, 1, 1)) * x + tt.view(-1, 1, 1, 1) * eps
+        v_base, v, c, share = pol.velocities(xt, tt, cond, m)
+        gj = grj.expand_as(x)
+        own = v.detach() if e.self_v else None
+        tgt, w = eam.target(v_base, x, eps, tt, gj, e.lam, e.c, self_v=own)
+        rest = eam.target(v_base, x, eps, tt, gj, 0.0, e.c, self_v=own)[0]
+        w = w.view(-1, 1, 1, 1)
+        # the mean over this part's states, weighted to its share of n_t so a split sums to the unsplit loss
+        loss = masked(w * (c - (c.detach() + (tgt - v.detach()) / share)) ** 2, m).mean() * len(tt) / e.n_t / e.samples
+        # allow_unused: a whole student trains, and the weights only the no-grad unconditional branch reads get none
+        gs = torch.autograd.grad(loss, lora, allow_unused=True)
+        # the reward term's size against the rest of the target: todo/186's calibration, per t
+        rl = masked(w * (v.detach() - tgt) ** 2, m)
+        mk = 1 if m is None else m
+        rn = ((tgt - rest) * mk).flatten(1).norm(dim=1) / (rest * mk).flatten(1).norm(dim=1)
+        return gs, list(zip(tt.tolist(), rl.tolist(), rn.tolist()))
+
+    if pol.tight:
+        reward.to("cpu")
     last_ck, t_log, acc = state["train_s"], time.time(), []
     target_s = hours * 3600
     while state["train_s"] < target_s:
         epoch, at = divmod(state["pos"], len(caps))
         idx = np.random.default_rng(epoch).permutation(len(caps))[at:at + e.chunk]
-        cs = [caps[i] for i in idx]
-        ys, yns = encode(cs), encode([c.rsplit("\n\n", 1)[0] for c in cs])
-        park("cuda")
+        conds = pol.chunk(idx, caps, opt)
         for n, p in enumerate(idx):
             t0 = time.time()
-            y, yn = ys[n].cuda(), yns[n].cuda()
             g = torch.Generator("cuda").manual_seed(state["pos"])
             nh, nw = sizes[p]
             b = e.seeds
-            z = torch.randn(b, 3, nh * k, nw * k, generator=g, device="cuda")
-
-            def fn(x, tm, _, b=b, y=y, yn=yn):
-                x, tt = x[:b], tm[:b] / 1000
-                c = iris.forward(model, x, tt, y).float()
-                if len(tm) > b:
-                    c = guide(iris.forward(model, x, tt, ny).float(), c, iris.forward(model, x, tt, yn).float(), s)
-                return c if len(tm) == b else torch.cat([c, c])
             try:
-                dummy = torch.zeros(b, 1, device="cuda")
                 phase = "x1"
-                with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-                    x1 = make(fn, s, k, budget(caps[p], s)).rollout(z, dummy, dummy).float()
+                x1, (h, w), m = pol.draw(conds[n], caps[p], sizes[p], g, state["pos"])
                 phase = "reward"
-                feats_to("cuda")
-                r, gr, fs, fd = reward(x1, k, E[p])
-                # off the card for the regression, which ran out of memory at 128x144 with them on (10.2 GB peak)
-                feats_to("cpu")
+                if pol.tight:
+                    reward.to("cuda")
+                r, gr, fs, fd = reward(x1[..., :h, :w], e.k, E[p])
+                gr = torch.nn.functional.pad(gr, (0, x1.shape[-1] - w, 0, x1.shape[-2] - h))
+                if pol.tight:
+                    reward.to("cpu")
                 phase = "regress"
                 logs = []
-                for j in range(b):  # x1's n_t states in one batch: one at a time was 12.5 s an x1 at 192x288
-                    tt = t_pairs(e.n_t, g, s.shift)
-                    x = x1[j:j + 1].expand(e.n_t, -1, -1, -1)
-                    eps = torch.randn(x.shape, generator=g, device="cuda")
-                    xt = (1 - tt.view(-1, 1, 1, 1)) * x + tt.view(-1, 1, 1, 1) * eps
-                    v_base = teacher.target(model, xt, tt, y, ny, yn)
-                    gj = gr[j:j + 1].expand_as(x)
-                    with torch.no_grad():
-                        u, m = iris.forward(model, xt, tt, ny).float(), iris.forward(model, xt, tt, yn).float()
-                    c = iris.forward(model, xt, tt, y).float()
-                    v = guide(u, c, m, s)
-                    own = v.detach() if e.self_v else None
-                    tgt, w = eam.target(v_base, x, eps, tt, gj, e.lam, e.c, self_v=own)
-                    rest = eam.target(v_base, x, eps, tt, gj, 0.0, e.c, self_v=own)[0]
-                    w = w.view(-1, 1, 1, 1)
-                    loss = (w * (c - (c.detach() + (tgt - v.detach()) / s.style_cfg)) ** 2).mean() / e.samples
-                    loss.backward()
-                    # the reward term's size against the rest of the target: todo/186's calibration, per t
-                    rl = (w * (v.detach() - tgt) ** 2).mean((1, 2, 3))
-                    rn = (tgt - rest).flatten(1).norm(dim=1) / rest.flatten(1).norm(dim=1)
-                    logs += list(zip(tt.tolist(), rl.tolist(), rn.tolist()))
-                    del v_base, tgt, rest, u, m, c, v, loss
+                for j in range(b):
+                    tt = t_pairs(e.n_t, g, pol.shift(nh, nw))
+                    eps = torch.randn((e.n_t, *x1.shape[1:]), generator=g, device="cuda")
+                    # x1's n_t states in one batch (one at a time was 12.5 s an x1 at 192x288), halved on OOM:
+                    # skipping the prompt instead left the large scenes, the priority, out of training
+                    per = e.n_t
+                    while True:
+                        try:
+                            got = [regress(x1[j:j + 1], tt[a:a + per], eps[a:a + per], gr[j:j + 1], conds[n], m)
+                                   for a in range(0, e.n_t, per)]
+                            break
+                        except torch.OutOfMemoryError:
+                            torch.cuda.empty_cache()
+                            if per == 1:
+                                raise
+                            per //= 2
+                            print(f"x1 {state['x1']} OOM in regress at {nw}x{nh}, {per} states a batch", flush=True)
+                    for gs, lg in got:  # added only once all of x1 j's states fit, so a retry never counts one twice
+                        for q, gq in zip(lora, gs):
+                            if gq is not None:
+                                q.grad = gq if q.grad is None else q.grad.add_(gq)
+                        logs += lg
                 acc.append((r.mean().item(), fs.mean(0), fd.mean(0), logs))
             except torch.OutOfMemoryError:
-                opt.zero_grad(set_to_none=True)
+                # no zero_grad: a step's earlier x1 are sound, and this one added nothing (zeroing threw away
+                # 64 x1 of the first smoke's step 1)
                 torch.cuda.empty_cache()
                 print(f"x1 {state['x1']} OOM in {phase} at {nw}x{nh}, skipped "
                       f"({torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak)", flush=True)
@@ -198,6 +292,8 @@ def train(e, out, hours):
             state["train_s"] += time.time() - t0
             if state["x1"] % e.samples < b:
                 torch.nn.utils.clip_grad_norm_(lora, e.clip)
+                for gr_ in opt.param_groups:  # Iris's Eam has no warmup: its adapter resumes warm
+                    gr_["lr"] = e.lr * min(1.0, (state["step"] + 1) / max(getattr(e, "warmup", 0), 1))
                 opt.step()
                 opt.zero_grad(set_to_none=True)
                 state["step"] += 1
@@ -215,13 +311,11 @@ def train(e, out, hours):
                     torch.cuda.reset_peak_memory_stats()
                 acc = []
             if state["train_s"] - last_ck >= SAVE_S:
-                save(f"{out}/last.pt")
-                save(f"{out}/s{state['train_s'] / 3600:.1f}h.pt", full=False)
+                snap()
                 last_ck = state["train_s"]
             if time.time() - t_log > 60:
                 print(f"x1 {state['x1']} {state['train_s']:.0f}s {(time.time() - t0) / b:.1f}s/x1 {nw}x{nh}", flush=True)
                 t_log = time.time()
             if state["train_s"] >= target_s:
                 break
-    save(f"{out}/last.pt")
-    save(f"{out}/s{state['train_s'] / 3600:.1f}h.pt", full=False)
+    snap()

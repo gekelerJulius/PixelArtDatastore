@@ -1,4 +1,4 @@
-## 152. Rebuild the text run's pair cache before the next text fine-tune
+# 152. Rebuild the text run's pair cache before the next text fine-tune
 
 * **Status quo** — `trainpairs.npz` is the 2026-09-06 build: 537,150 of its
   1,081,267 pairs are on retired images, and `finetune.dataset()` refuses it,

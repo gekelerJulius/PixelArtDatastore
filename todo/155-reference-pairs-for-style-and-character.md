@@ -1,4 +1,4 @@
-## 155. Reference pairs for style and character copy: count them, then read them
+# 155. Reference pairs for style and character copy: count them, then read them
 
 * **Status quo** - copying style and copying character from a reference are
   two of the [requirements](../docs/generation/requirements.md)' four musts,

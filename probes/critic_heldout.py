@@ -16,6 +16,10 @@ def auc(a, b):
 
 
 def main(crit, drawdir, n=128):
+    import os
+    # the patches below miss something in the critics that still opened a CUDA context: 266 MiB beside a trainer
+    # at 12.1 of 12.4 GB, which then hit the allocator's OOM path (2026-11-08)
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     import torch
     torch.set_num_threads(12)
     real_autocast = torch.autocast

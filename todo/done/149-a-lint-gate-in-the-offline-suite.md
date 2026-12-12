@@ -1,4 +1,4 @@
-## 149. A lint gate in the offline suite
+# 149. A lint gate in the offline suite
 
 * **Status quo** — nothing checks for dead code. The 2026-10-17 sweep found
   by hand what `ruff --select F` lists in a second: an unused `_caption`

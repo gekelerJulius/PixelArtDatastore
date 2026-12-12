@@ -3,7 +3,8 @@
 Part of the measurement log; [the topic map](README.md) is one level up.
 
 **One section is one file under [throughput/](throughput/); this file is the list.**
-A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a
+wrong number is corrected by a later section, never by editing an old one.
 
 | § | Claim |
 |---|---|

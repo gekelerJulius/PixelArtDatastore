@@ -1,4 +1,4 @@
-## 67. Refit the taste model on the larger deck, and score it per class
+# 67. Refit the taste model on the larger deck, and score it per class
 
 * **Status quo** - `/label?q=pref` writes one discrete score per image to
   `attributes` (`attr='pref'`, value `1`-`5` or `notpix`); a `1` retires the

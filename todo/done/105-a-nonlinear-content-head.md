@@ -1,4 +1,4 @@
-## 105. A nonlinear content head: predict the caption's subject from `emb_image`
+# 105. A nonlinear content head: predict the caption's subject from `emb_image`
 
 * **Status quo** - § 14fd ruled out a *linear* content span. The ridge
   `emb_image -> stripped merged caption vector` reaches held-out cos 0.7277

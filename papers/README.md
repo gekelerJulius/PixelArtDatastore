@@ -1,6 +1,7 @@
 # Papers our ideas rely on
 
-Every paper a generation doc, probe or TODO entry cites (and entry 78's embedder reading), with a local PDF to read from. The PDFs live in
+Every paper a generation doc, probe or TODO entry cites (and entry 78's embedder reading), with a local PDF to read
+from. The PDFs live in
 `papers/pdf/<arXiv id>.pdf`. They are gitignored, because they are re-fetchable and one is 44 MB. The index
 below is the committed half.
 
@@ -10,7 +11,8 @@ below is the committed half.
 An abstract page or a search summary is not a reading. "Cited in" names the file, so a grep for an id
 lands on both the claim and the source.
 
-**Read from the PDF so far** (claims checked against the full text, 2026-10-23): 2301.11093 (Simple Diffusion), 2403.03206 (SD3),
+**Read from the PDF so far** (claims checked against the full text, 2026-10-23): 2301.11093 (Simple Diffusion),
+2403.03206 (SD3),
 2511.13720 (JiT), 2511.18822 (DiP), 2511.20645 (PixelDiT), 2606.08833 (CSFlow), 2607.29122 (SSG),
 2610.09450 (Iris-3B), 2608.16887 (pixel-space T2I study), 2610.23854 (MFlow), 2503.01103 (DDO, App. D),
 2510.02307 (NoiseShift), 2305.08891 (Lin et al.), 2512.19311 (MixFlow, abstract and method only),
@@ -19,6 +21,11 @@ and for why-guidance-works.md (2026-10-24): 2406.02507 (Autoguidance), 2410.0241
 2503.18886 (CFG-Zero*), 2506.19713 (FDG), 2404.07724 (guidance interval), 2408.09000 (CFG as predictor-corrector),
 2409.13074 (what guidance does, theory), 2502.12154 (model-guidance), 2501.15420 (GFT), 2410.03941 (AutoLoRA),
 2411.10257 (M-SWG), 2407.02687 (ICG/TSG, method only).
+and for the-wall.md (2026-11-09): 2603.07700 (TDM-R1, §§ 1-3), 2411.15247 (LaSRO, abstract and intro), 2501.08316 (APT,
+the R1 parts),
+2603.21175 (RSA-FT, abstract and intro), 2605.26108, 2511.20549, 2512.22802, 2609.02036, 2410.06424, 2601.00781,
+2611.05648 (abstracts from the PDF).
+[ledger.md](ledger.md) is what each paper's idea is worth to us, and what happened when we tried it.
 Everything else in the index was cited before this rule, from abstracts or search summaries.
 
 ## Generation
@@ -146,6 +153,7 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2507.01467](https://arxiv.org/abs/2507.01467) | Representation Entanglement for Generation (REG) | student-recipe-review.md |
 | [2504.16064](https://arxiv.org/abs/2504.16064) | Boosting Generative Image Modeling via Joint Image-Feature Synthesis (ReDi) | student-recipe-review.md |
 | [2312.03701](https://arxiv.org/abs/2312.03701) | Return of Unconditional Generation: A Self-supervised Representation Generation Method (RCG) | student-recipe-review.md |
+| [2410.12490](https://arxiv.org/abs/2410.12490) | Stabilize the Latent Space for Image Autoregressive Modeling: A Unified Perspective (DiGIT) | palette-index/coarse-to-fine/8-any-vs-raster/04-review-l4-cannot-plan-objects.md |
 | [2305.15798](https://arxiv.org/abs/2305.15798) | BK-SDM: A Lightweight, Fast, and Cheap Version of Stable Diffusion | student-recipe-review.md |
 | [2502.16982](https://arxiv.org/abs/2502.16982) | Muon is Scalable for LLM Training (Moonlight) | student-recipe-review.md |
 | [2501.00103](https://arxiv.org/abs/2501.00103) | LTX-Video: Realtime Video Latent Diffusion | student-recipe-review.md |
@@ -174,6 +182,23 @@ Everything else in the index was cited before this rule, from abstracts or searc
 | [2402.10210](https://arxiv.org/abs/2402.10210) | Self-Play Fine-Tuning of Diffusion Models for Text-to-Image Generation (SPIN-Diffusion) | time-budget.md |
 
 | [2311.16973](https://arxiv.org/abs/2311.16973) | DemoFusion: Democratising High-Resolution Image Generation With No $$$ | time-budget.md |
+| [2503.06674](https://arxiv.org/abs/2503.06674) | Learning Few-Step Diffusion Models by Trajectory Distribution Matching (TDM, Iris-3B Turbo's distill) | the-wall.md |
+| [2603.07700](https://arxiv.org/abs/2603.07700) | TDM-R1: Reinforcing Few-Step Diffusion Models with Non-Differentiable Reward | the-wall.md |
+| [2605.26108](https://arxiv.org/abs/2605.26108) | Reinforcing Few-step Generators via Reward-Tilted Distribution Matching (RTDMD) | the-wall.md |
+| [2512.22802](https://arxiv.org/abs/2512.22802) | ReDiF: Reinforced Distillation for Few Step Diffusion | the-wall.md |
+| [2411.15247](https://arxiv.org/abs/2411.15247) | Reward Fine-Tuning Two-Step Diffusion Models via Learning Differentiable Latent-Space Surrogate Reward | the-wall.md |
+| [2511.20549](https://arxiv.org/abs/2511.20549) | Flash-DMD: High-Fidelity Few-Step Image Generation with Efficient Distillation and Joint RL | the-wall.md |
+| [2611.05648](https://arxiv.org/abs/2611.05648) | Bringing Adversarial Loss to the Text Stream of Multimodal Diffusion Transformers | the-wall.md |
+| [2512.13006](https://arxiv.org/abs/2512.13006) | Few-Step Distillation for Text-to-Image Generation: A Practical Guide | the-wall.md |
+| [2402.13929](https://arxiv.org/abs/2402.13929) | SDXL-Lightning: Progressive Adversarial Diffusion Distillation | the-wall.md |
+| [2609.02036](https://arxiv.org/abs/2609.02036) | SelfLift: Accelerating Few-Step Diffusion via Self-Recovering Resolution Transition | the-wall.md |
+| [2403.02084](https://arxiv.org/abs/2403.02084) | ResAdapter: Domain Consistent Resolution Adapter for Diffusion Models | the-wall.md |
+| [2309.17400](https://arxiv.org/abs/2309.17400) | Directly Fine-Tuning Diffusion Models on Differentiable Rewards (DRaFT) | the-wall.md |
+| [2603.21175](https://arxiv.org/abs/2603.21175) | Reward Sharpness-Aware Fine-Tuning for Diffusion Models (RSA-FT) | the-wall.md |
+| [2207.11378](https://arxiv.org/abs/2207.11378) | Do Perceptually Aligned Gradients Imply Robustness? | the-wall.md |
+| [2410.06424](https://arxiv.org/abs/2410.06424) | Restructuring Vector Quantization with the Rotation Trick | the-wall.md |
+| [2601.00781](https://arxiv.org/abs/2601.00781) | Categorical Reparameterization with Denoising Diffusion Models | the-wall.md |
+| [2509.02000](https://arxiv.org/abs/2509.02000) | Palette Aligned Image Diffusion | the-wall.md |
 
 ## Embedder (TODO entry 78)
 
@@ -202,3 +227,10 @@ Read while planning the domain embedder, before this index existed.
 | [2605.11480](https://arxiv.org/abs/2605.11480) | Efficient Adjoint Matching (EAM): a linear base drift and a closed-form adjoint, no backward through the sampler; code github.com/swswss/EAM | rereading-the-last-results.md, todo/186 |
 | [2409.08861](https://arxiv.org/abs/2409.08861) | Adjoint Matching: Fine-tuning Flow and Diffusion Generative Models with Memoryless Stochastic Optimal Control | rereading-the-last-results.md |
 | [2605.12650](https://arxiv.org/abs/2605.12650) | CRAFT: reward from a frozen encoder's linear probe, evaluated on a different encoder | rereading-the-last-results.md |
+| [2506.05350](https://arxiv.org/abs/2506.05350) | Contrastive Flow Matching (ΔFM): subtract λ·‖v̂ − ṽ‖² to another row's flow, eq. 6 | todo/188, student.py (CFM_W) |
+| [1709.02974](https://arxiv.org/abs/1709.02974) | Constrained MALIS: the two-pass maximin-edge loss for affinity graphs, O(n log n) | edgecol/malis.py, part 29 |
+| [1706.00120](https://arxiv.org/abs/1706.00120) | Superhuman SNEMI3D: nearest-neighbour affinities with long-range affinities as an auxiliary task | part 29 |
+| [1904.12654](https://arxiv.org/abs/1904.12654) | The Mutex Watershed and its objective: attractive and repulsive long-range affinities, trained with MALIS | part 29 |
+| [2411.03228](https://arxiv.org/abs/2411.03228) | Topograph: a component-graph topology loss with guarantees, 5x faster than persistent homology | part 29 |
+| [2407.04683](https://arxiv.org/abs/2407.04683) | Efficient Betti matching: persistent-homology topology loss for 3D segmentation | part 29 |
+| lsd-sheridan-2022 ([Nat. Methods 2022](https://doi.org/10.1038/s41592-022-01711-z)) | Local Shape Descriptors: affinities plus per-pixel shape statistics as auxiliary targets, against MALIS and FFN | part 29 |

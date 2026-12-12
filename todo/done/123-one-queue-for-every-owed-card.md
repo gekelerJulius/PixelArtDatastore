@@ -1,4 +1,4 @@
-## 123. One queue for every owed card: `/label` deals `/style` and `/pairs` too
+# 123. One queue for every owed card: `/label` deals `/style` and `/pairs` too
 
 * **Status quo** — a card costs 0.7-2.7s at the median (§ 14hg), and the
   owner-blocked entries owe ~6,500 cards, ~3 hours. Entry 99's queue serves

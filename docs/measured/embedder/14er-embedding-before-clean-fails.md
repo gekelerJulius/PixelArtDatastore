@@ -1,4 +1,4 @@
-## 14er. Embedding before `clean` fails its kill-gate: the gates flip on half as many rows as they retire
+# 14er. Embedding before `clean` fails its kill-gate: the gates flip on half as many rows as they retire
 
 *2026-09-23, `probes/raw_embed_gate.py`, option C of the arrival-filter plan.*
 

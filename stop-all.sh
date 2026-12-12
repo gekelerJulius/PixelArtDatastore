@@ -32,9 +32,10 @@ pgrep -u "$USER" -f 'pad (run|scrape)' >/dev/null &&
 # 40 GB local LLM) killed by systemd-oomd on its load (2026-10-07). A stop, not
 # `systemctl freeze`: a frozen cgroup still holds every page. A system unit, so
 # it asks for sudo; run-all.sh starts it again.
-if systemctl is-active --quiet postgresql@17-main; then
+# KEEP_PG=1 (pad-down): the jobs only; pg-down stops Postgres on its own.
+if [ -z "${KEEP_PG:-}" ] && systemctl is-active --quiet postgresql@17-main; then
   echo "stopping postgres..."
   sudo systemctl stop postgresql@17-main
 fi
 
-echo "all stopped - safe to shut down"
+[ -n "${KEEP_PG:-}" ] && echo "pad jobs stopped (Postgres left running)" || echo "all stopped - safe to shut down"

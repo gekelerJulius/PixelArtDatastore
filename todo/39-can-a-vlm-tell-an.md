@@ -1,4 +1,4 @@
-## 39. Can a VLM tell an animation frame from a different sprite?
+# 39. Can a VLM tell an animation frame from a different sprite?
 
 * **Status quo** — the gate passed, weakly (§ 14cg). qwen3-vl shown both images
   of each of 54 labelled pairs (22 frame, 32 different): balanced accuracy

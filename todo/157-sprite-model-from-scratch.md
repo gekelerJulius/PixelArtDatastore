@@ -1,4 +1,4 @@
-## 157. Build step 5: the sprite model, from scratch - if it can beat klein
+# 157. Build step 5: the sprite model, from scratch - if it can beat klein
 
 * **Status quo** - designed, not built: a pixel-space diffusion transformer
   at native resolution, x-prediction, REG from the stored `emb_image` and
@@ -20,7 +20,9 @@
   side-by-side against klein's arm. The REPA target bench (none, REG only,
   DINOv2-S, DINOv3-S, DINOv2-B, NaFlex-64) and the timestep-shift sweep run
   at a fixed step count before the long run.
-* **Code ready** - the kill-gate is (`probes/sprite_gate.py`, `scratchpad/chain_gate.sh`; PixelU only, PixelDiT's pixel level is not built, queued as `chain_gate.sh` behind `chain_scene5.sh` on 2026-10-23, ahead of the sampler-only scene arms). Kill-gate: s/step and memory at the first resolution
+* **Code ready** - the kill-gate is (`probes/sprite_gate.py`, `scratchpad/chain_gate.sh`; PixelU only, PixelDiT's pixel
+  level is not built, queued as `chain_gate.sh` behind `chain_scene5.sh` on 2026-10-23, ahead of the sampler-only scene
+  arms). Kill-gate: s/step and memory at the first resolution
   stage for **both shapes** at two sizes, 200 steps each under bf16 autocast,
   card read beside it, plus the loss at equal wall-clock. The long run is
   booked only if the projected run beats klein's arm on the 200-prompt bench

@@ -7,7 +7,8 @@ the thing it has to win against is the scene model's own route applied to a
 sprite: klein with a LoRA on integer-upscaled sprites, snapped through
 `clean`, background keyed out for alpha. Its VAE keeps the drawing on
 palettes 16+ levels apart and merges close-shade ramps (§ 14jn), so that
-is where this model can win. TODO 156 trains the sprite arm; TODO 157's bar is to beat both on `pad bench gen`'s on-grid rate,
+is where this model can win. TODO 156 trains the sprite arm; TODO 157's bar is to beat both on `pad bench gen`'s on-grid
+rate,
 palette and prompt cosine.
 
 ### Architecture

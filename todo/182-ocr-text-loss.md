@@ -1,4 +1,4 @@
-## 182. OCR loss: draw the caption's quoted text as text
+# 182. OCR loss: draw the caption's quoted text as text
 
 * **Status quo** - DUO hour 11 draws every lettered prompt ("HAPPY ...", title cards, dialogue boxes) as
   letter-shaped noise, and adds glyph soup to some plain prompts (past-ddo.md, hour 11 failure mode 1). The critics

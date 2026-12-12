@@ -1,4 +1,4 @@
-## 148. Re-measure the transparent rows' `aa` on black
+# 148. Re-measure the transparent rows' `aa` on black
 
 * **Status quo** — `measure` reads colour through `features.on_black` since
   2026-10-17 (it was `convert("RGB")`, which scored the junk under alpha=0

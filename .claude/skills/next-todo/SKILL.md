@@ -1,6 +1,7 @@
 ---
 name: next-todo
-description: Pick the highest-ranked TODO.md entry that can be finished without the owner, do it, write it up and commit. Use when asked to "do the next todo", "work the backlog", "/next-todo", or to pick up work autonomously.
+description: Pick the highest-ranked TODO.md entry that can be finished without the owner, do it, write it up and
+commit. Use when asked to "do the next todo", "work the backlog", "/next-todo", or to pick up work autonomously.
 ---
 
 # Do the next doable TODO entry
@@ -65,7 +66,7 @@ Do not start a second entry in the same run.
   its line in the topic's list and the parent. Take the next free `§ 14xx`
   id by grepping the topic indexes.
 * Entry finished: `git mv` it to `todo/done/`, drop its line from
-  `TODO.md`, add its row to the "Where the spent numbers went" table. Entry
+  `TODO.md`, add its row to the table in `todo/spent-numbers.md`. Entry
   partly done: update its file (dated note, new `Left:`) and its one-line
   summary in `TODO.md`; move the line if its worth changed.
 * Touched a `browse*.py`: `./restart-browse.sh`.

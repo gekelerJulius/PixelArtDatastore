@@ -1,4 +1,4 @@
-## 14ge. One handle on two sites inside one proved family is one person: 424 merges without a card
+# 14ge. One handle on two sites inside one proved family is one person: 424 merges without a card
 
 `author.reposts`, `probes/author_merge.py shared`, entry 109 part 6,
 2026-10-02. The owner's rule for a cross-site merge was the same handle plus

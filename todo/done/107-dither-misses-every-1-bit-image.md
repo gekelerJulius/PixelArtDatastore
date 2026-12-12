@@ -1,4 +1,4 @@
-## 107. `stats.dither` scores every 1-bit image 0
+# 107. `stats.dither` scores every 1-bit image 0
 
 * **Status quo** - `dither.of` counts 2x2 checkerboard windows, but only those
   whose two colours are within `dither.NEAR` (120, |dRGB|_1). That limit stops

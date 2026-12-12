@@ -1,4 +1,4 @@
-## 99. `/label`'s default queue serves the most label-starved question, 100 cards at a time
+# 99. `/label`'s default queue serves the most label-starved question, 100 cards at a time
 
 * **Status quo** - the default deck is a fixed tuple,
   `browse_label.DECK = ("prefhi", "gate", "suspects", "medium", "random")`,

@@ -1,4 +1,4 @@
-## 168. CFG 3 oversaturates, and saturation is most of what the pixel critic reads
+# 168. CFG 3 oversaturates, and saturation is most of what the pixel critic reads
 
 * **Status quo** - fakes carry 1.37x (EMA30) to 1.49x (DDO r1) their matched
   real's Oklab chroma, more saturated in 81-88% of pairs. Chroma is the

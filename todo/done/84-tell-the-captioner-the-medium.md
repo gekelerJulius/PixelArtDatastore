@@ -1,4 +1,4 @@
-## 84. Tell the captioner the medium instead of asking it to find one
+# 84. Tell the captioner the medium instead of asking it to find one
 
 **Done 2026-09-25 (§ 14ex).** Shipped in `caption.prompt_for`: the given cuts
 non-pixel images captioned as pixel art 0.805 -> 0.249, at 0.242 on the pixel

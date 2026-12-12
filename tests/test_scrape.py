@@ -12,6 +12,13 @@ from PIL import Image
 from pad import scrape
 
 
+@pytest.fixture(autouse=True)
+def _disk(monkeypatch):
+    # the real store's free space is not this file's input: at 95 GB free (under FLOOR_GB) every harvest test
+    # parked in room() forever. test_nothing_lands_under_the_disk_floor sets its own floor.
+    monkeypatch.setattr(scrape, "FLOOR_GB", 0.0)
+
+
 def png():
     # two colours and 16x16: a flat colour is "blank" to features.reject and
     # anything smaller "too small", so neither ever reaches the images table

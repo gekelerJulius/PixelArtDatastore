@@ -1,4 +1,4 @@
-## 98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours
+# 98. Store the VISReg vector corpus-wide for retrieval: style and author neighbours
 
 * **Status quo** - entry 78's main run finished 2026-09-26 (70,600 steps,
   `visreg/runs/main/step-0070600.pt`). mAP@10 against SigLIP2 on the same rows,

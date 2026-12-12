@@ -1,4 +1,4 @@
-## 14iv. A starved-kind card buys what any kind label does, and less than one of its own kind from elsewhere
+# 14iv. A starved-kind card buys what any kind label does, and less than one of its own kind from elsewhere
 
 `probes/kind_strata.py`, 2026-10-14, CPU (`taskset -c 8-19`, 383 s, pipeline
 up). § 14ez's flat kind curve was uniform subsampling and said so: the medium

@@ -1,4 +1,4 @@
-## 179. Critic guidance in SigLIP's own space, along the trajectory
+# 179. Critic guidance in SigLIP's own space, along the trajectory
 
 * **Result (2026-10-30)** - closed (moonshots.md § SigLIP-critic guidance): step 0.03 is SigLIP -0.017
   [-0.032, -0.004] with DINO flat (0.962); step 0.1 is SigLIP +0.025, named +0.037 [+0.012, +0.063] and DINO

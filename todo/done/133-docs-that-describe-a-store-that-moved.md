@@ -1,4 +1,4 @@
-## 133. Four documents describe a store that has moved
+# 133. Four documents describe a store that has moved
 
 * **Status quo** — (1) `TODO.md`'s "Where this stands" is dated 2026-10-05:
   it says the reject tier "only skips the captioners", which 2026-10-07

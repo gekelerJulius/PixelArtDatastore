@@ -1,4 +1,4 @@
-## 14gr. The gates empty clusters a person would empty: 1.1% of their scored retirements kept, no more than in the clusters they only thin
+# 14gr. The gates empty clusters a person would empty: 1.1% of their scored retirements kept, no more than in the clusters they only thin
 
 `probes/gate_styles.py`, entry 48, 2026-10-03. The owner's neighbourhood
 idea: a good image dropped at random is noise, good images dropped with their

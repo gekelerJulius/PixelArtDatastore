@@ -63,7 +63,8 @@ Neighbour Oklab steps by size, as the share of all 4-neighbour pairs:
 
 The fakes have 4x the reals' small steps and under a third of their big ones. Forcing one statistic at a time
 to the reals' level leaves SigLIP where it was:
-- Potts 0.012 / 0.024 / 0.048 (isolated pixels 0.047 / 0.035 / 0.023 against the reals' 0.031) reads 0.930 / 0.935 / 0.939;
+- Potts 0.012 / 0.024 / 0.048 (isolated pixels 0.047 / 0.035 / 0.023 against the reals' 0.031) reads 0.930 / 0.935 /
+  0.939;
 - a lightness stretch x1.2 (Lrange 0.77 against 0.79) reads 0.924;
 - merging shades within 0.08 / 0.12 / 0.16 Oklab reads 0.919 / 0.929 / 0.939.
 

@@ -1,4 +1,4 @@
-## 46. Push the train tier to its ceiling (parked at v36)
+# 46. Push the train tier to its ceiling (parked at v36)
 
 * **Status quo** — the LightGBM head is in the round loop (§ 14cv, § 14cw), and
   v31's reject tier is retired: 516,479 rows, 40/40 re-read bad (§ 14dc). The

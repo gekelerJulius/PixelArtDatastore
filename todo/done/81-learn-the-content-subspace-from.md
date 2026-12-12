@@ -1,4 +1,4 @@
-## 81. Learn the content subspace from content labels, not by subtraction
+# 81. Learn the content subspace from content labels, not by subtraction
 
 * **Status quo** - "content" is currently defined negatively: `V` minus the
   colour axes (§ 14ed, label-free from recolour families) minus the medium
@@ -34,7 +34,8 @@
 * **Yardstick** - KnownWorld class cat@1 and the § 14ee neighbour material
   (`probes/content_neighbours.py`, which runs unchanged against any projection)
   must *rise* - the second is the one the subtractive version already failed,
-  so it is the discriminating test and not a formality - while the medium head (§ 14ec) and recolour retrieval behave the
+  so it is the discriminating test and not a formality - while the medium head (§ 14ec) and recolour retrieval behave
+  the
   way § 14ed's projection makes them - all at matched rank against both the
   subtractive projection and a random orthonormal control, paired over items.
 * **Code ready** - **partial**. The text tower, the eval sets, the heads, the

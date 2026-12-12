@@ -1,4 +1,4 @@
-## 16. Duplicates are tracked and worked last, never retired on a cutoff
+# 16. Duplicates are tracked and worked last, never retired on a cutoff
 
 * **Status quo** — the mechanism has run end to end (§ 14ce, § 14ci, § 14cj).
   `dupe_edges` holds every retirement by path, and `dupes.last()` is the first

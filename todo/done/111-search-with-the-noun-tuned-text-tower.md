@@ -1,4 +1,4 @@
-## 111. Does `pad search` read better through `emb_pixel_nouns`'s text tower?
+# 111. Does `pad search` read better through `emb_pixel_nouns`'s text tower?
 
 * **Status quo** - `embed.search` on `emb_image` turns the query into a
   vector with stock SigLIP2's text tower (`pad/embed.py` `search`). The text

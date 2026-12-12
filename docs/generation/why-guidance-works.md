@@ -29,7 +29,8 @@ costs anything once the chroma is matched; FDG asks whether the excess sits in t
 
 **Both answered no.** APG at the deploy chroma is the worst arm at the peak (pixel 0.699, its interval clear of
 4.5/9's), so APG is closed. FDG trims chroma only 0.079 -> 0.075 and edges get worse (0.210), with pixel worse
-and SigLIP better, both inside the intervals: a trade, not a fix. APG scored 0.597 with the patch off and 0.699 with it on, which
+and SigLIP better, both inside the intervals: a trade, not a fix. APG scored 0.597 with the patch off and 0.699 with it
+on, which
 suggested the x0.8 scale itself costs pixel. **It does not.** On plain 4.5/9's own samples, undoing it costs
 +0.154 pixel_ens paired, and 0.7 costs +0.121: 0.8 is a sharp optimum, and APG, having already removed some
 chroma, undershoots under it (§ 14kk). The paired re-read also put the remaining knobs (4.5/6, CFG_T, the
@@ -135,7 +136,8 @@ The levers, ranked by expected value per hour:
 **What it changes elsewhere.**
 
 * **The student's KD target is the guided Iris at the deploy setting** (`KD_CFG` / `KD_STYLE_CFG` in
-  `probes/iris_kd_cache.py`, default 1 / 1 so the old cache still reads; three forwards per draw). An unguided teacher hands over the
+  `probes/iris_kd_cache.py`, default 1 / 1 so the old cache still reads; three forwards per draw). An unguided teacher
+  hands over the
   spread-out density that guidance exists to correct. The student itself keeps condition dropout (`DROP 0.1`)
   so that it can be guided too.
 * **Any future DDO needs guided, unsnapped, online fakes** (§ 14kj). Its fakes were CFG 1, which this page says

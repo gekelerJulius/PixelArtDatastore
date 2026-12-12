@@ -1,4 +1,4 @@
-## 177. A vocabulary of artists' patches: solve the seams
+# 177. A vocabulary of artists' patches: solve the seams
 
 * **Status quo** - T1 (multiref-and-tokens.md) rebuilt the bench's reals from other scenes' real 8x8
   patches under each real's own palette and they read SigLIP 0.979 / pixel 0.772 (floor 0.475 / 0.43).

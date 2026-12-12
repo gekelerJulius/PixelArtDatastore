@@ -1,4 +1,4 @@
-## 58. Known-palette match (low priority, likely a small population)
+# 58. Known-palette match (low priority, likely a small population)
 
 * **Status quo** - `true_palette` is stored and never compared to anything.
 * **Improvement** - tag an image with the published palette it uses

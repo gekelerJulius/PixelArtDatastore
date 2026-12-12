@@ -73,7 +73,8 @@ SELECT DISTINCT image_id FROM content_tags WHERE tag = 'robot';               --
 SELECT image_id FROM content_tags WHERE kind = 'object' AND tag = 'robot';    -- what attrs named before it was retired
 ```
 
-`kind` is `tag` (every `image_tags` source: the noun head, and the retired wd-tagger), `source` (the uploader's tags), a scalar facet
+`kind` is `tag` (every `image_tags` source: the noun head, and the retired wd-tagger), `source` (the uploader's tags), a
+scalar facet
 (`style`, `medium`, `perspective`, `setting`, `time_of_day`) or a list facet
 (`object`, `character`, ...). Author, title and url are deliberately not in it
 - `image_author` has one resolved key per image (`pixilart/x`, `reddit/x`,

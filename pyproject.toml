@@ -53,6 +53,7 @@ dependencies = [
     "iris-3b",
     "omegaconf>=2.3.1",
     "prdc>=0.2",
+    "numba>=0.68", # edgecol.malis: union-find over 16k links a window, 4 ms a batch of 32
 ]
 
 [project.scripts]

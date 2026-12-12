@@ -1,4 +1,4 @@
-## 135. `dupe_edges.relation` holds a float inside a category (low priority)
+# 135. `dupe_edges.relation` holds a float inside a category (low priority)
 
 * **Status quo** — beside `copy` (1,429,354) and `different canvas`
   (11,037) the column holds hundreds of distinct strings of the form
@@ -14,4 +14,7 @@
 * **Time** — ~1.5h. No consumer is asking, so it waits for the next
   `dupe_edges` migration.
 
-**Done 2026-10-17** — revision 0022. `relation = 'moved'` and the share of pixels moved in a new `dupe_edges.dpix` column. `score` was not free: it is the cosine on `dedupe` edges, and one column holding two opinions is what `pg.py`'s comment there warns against. `variants.audit` writes both, and `audit_summary` matches `= 'moved'`. The upgrade refuses to commit unless the per-thousandth counts are equal before and after.
+**Done 2026-10-17** — revision 0022. `relation = 'moved'` and the share of pixels moved in a new `dupe_edges.dpix`
+column. `score` was not free: it is the cosine on `dedupe` edges, and one column holding two opinions is what `pg.py`'s
+comment there warns against. `variants.audit` writes both, and `audit_summary` matches `= 'moved'`. The upgrade refuses
+to commit unless the per-thousandth counts are equal before and after.

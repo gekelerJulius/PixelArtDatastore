@@ -1,4 +1,4 @@
-## 85. The dashboard is 3.8s a load, and none of it is per-request
+# 85. The dashboard is 3.8s a load, and none of it is per-request
 
 * **Status quo** - `/` is **3.8s warm** against § 14dx's 1s gate, and warm is
   the only state it has: `dash_rows`, `label_rows`, `totals` and

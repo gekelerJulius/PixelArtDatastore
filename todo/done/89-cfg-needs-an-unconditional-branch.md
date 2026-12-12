@@ -1,4 +1,4 @@
-## 89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets
+# 89. CFG needs an unconditional branch, and the sprite stages have no aspect buckets
 
 * **Status quo** - [conditioning-text.md](../../docs/generation/conditioning-text.md)
   drops each prefix field independently ~20% of the time. With ~6 fields the

@@ -1,4 +1,4 @@
-## 165. A stronger whole-image critic as the final exam
+# 165. A stronger whole-image critic as the final exam
 
 * **Status quo** - the pixel critic sees 32² crops (no composition) and the
   SigLIP critic is linear (§ 14jx). A pass on both could still be

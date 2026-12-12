@@ -1,4 +1,4 @@
-## 164. If no objective moves detail: LoRA rank and the last blocks
+# 164. If no objective moves detail: LoRA rank and the last blocks
 
 * **Status quo** - rank-64 LoRA on frozen Iris-3B, plateaued at eval loss
   0.0408 (§ 14jx). The base prior is photographic and smooth; a low-rank

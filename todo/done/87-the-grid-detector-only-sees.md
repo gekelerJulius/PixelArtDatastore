@@ -1,4 +1,4 @@
-## 87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)
+# 87. The grid detector only sees grids that start at (0,0) and divide gcd(w,h)
 
 * **Status quo** - `features.pixel_scale` (lossless) and `clean.detect_scale`
   (lossy) try only factors of `gcd(w, h)`, with blocks anchored at the

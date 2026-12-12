@@ -1,4 +1,4 @@
-## 118. Objects, the top level: the subject mask's islands
+# 118. Objects, the top level: the subject mask's islands
 
 * **Status quo** — nothing is segmented below "subject vs backdrop":
   `bg:subject` stores a bbox and a fraction for the 5.6M images with

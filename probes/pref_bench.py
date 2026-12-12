@@ -28,7 +28,8 @@ def score():
     X, y, _, _ = pref.data(conn)
     mdl = pref.model().fit(X, y, ridgecv__sample_weight=pref.weights(y))
     text = {"text": np.asarray(medium.load(sorted(medium.models())[-1])["text"], dtype=np.float32)}
-    ids = [r[0] for root in ("corpus", "corpus_big")
+    # corpus_big's crops were deleted 2026-11-10 for disk; its rows.pkl is rebuilt with them
+    ids = [r[0] for root in ("corpus", "corpus_big") if os.path.exists(f"scratchpad/student/{root}/rows.pkl")
            for r in pickle.load(open(f"scratchpad/student/{root}/rows.pkl", "rb"))]
     got, ps = [], []
     for done, part, V, _ in suspects.chunks(conn, ids, 20_000):

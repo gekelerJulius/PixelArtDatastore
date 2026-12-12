@@ -25,6 +25,7 @@ class Sampler:
     rich: int             # palette size for a "rich palette" prompt
     potts: tuple          # (soft, any) smoothness of the finishing relabel
     chroma: float         # chroma scale applied after the relabel
+    lstretch: float       # Oklab L range scale about the mean, with the chroma scale
     twin: int             # colours closer than this CIELAB dE merge at the finish; 0 is off
     dither_hold: str      # "" relabels every pixel; "tagged" / "all" keep its 2x2 checkers on dither prompts / all
 
@@ -109,7 +110,7 @@ class Eam:
     k: int
     quant: str
     warm: str             # the teacher: the frozen base velocity (guided at sampler.cfg / style_cfg) and the start
-    head: str             # the reward head (reward.fit's head.pt)
+    head: str             # the reward head (reward.fit's head_<fakes>.pt)
     prompts: str          # [caption, h, w] json the x1 are drawn for; the reward head's text vectors share its order
     text: str             # those prompts' SigLIP text vectors (reward.feats text)
     lam: float            # reward weight; 1 tilts to the data if the head's logit is a calibrated density ratio
@@ -123,6 +124,16 @@ class Eam:
     wd: float
     clip: float
     sampler: Sampler      # the x1 sampler: deploy's, at fewer steps
+
+
+@dataclasses.dataclass(frozen=True)
+class EamStudent(Eam):
+    """EAM on the pixel student (probes/student_eam.py), its own table so Iris's recipe and checkpoints keep their keys.
+    warm is a student_swap CKPT[:W] spec; k is 1 (it draws native pixels); quant is unused; of the sampler only
+    steps and cfg are read, since the student's x1 are drawn as student_swap draws them (its schedule and finish)."""
+    rank: int             # the student's LoRA rank: Iris's comes from its warm adapter, the student's starts at zero; 0 trains every weight
+    warmup: int           # optimizer steps of linear LR ramp: fresh Adam's first step moves every weight by lr, which on all
+                          # 97M weights at 1e-4 took loss_clean 0.17 -> 14.7 in one step (2026-11-08)
 
 
 def _build(cls, d, where):

@@ -1,4 +1,4 @@
-## 68. How many preference scores are enough, and does the person agree with themselves?
+# 68. How many preference scores are enough, and does the person agree with themselves?
 
 * **Status quo** - the deck is a uniform random draw over live images with a
   cleaned file (rejection sampling on the id space, 7ms a draw), so the scores

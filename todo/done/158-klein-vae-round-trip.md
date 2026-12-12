@@ -1,4 +1,4 @@
-## 158. klein's VAE round trip: which integer scales survive, before any LoRA
+# 158. klein's VAE round trip: which integer scales survive, before any LoRA
 
 * **Status quo** - the scene model and klein's sprite arm (156) both rest on
   "a pixel-art image upscaled by an integer comes back through the VAE, and

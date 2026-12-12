@@ -1,4 +1,4 @@
-## 172. Re-caption the rows whose qwen3-vl input changed, if the A/B says it is worth it
+# 172. Re-caption the rows whose qwen3-vl input changed, if the A/B says it is worth it
 
 * **Status quo** - since 2026-10-22 `caption.run` sends qwen3-vl the image
   composited onto black (`prepare(bg=True)`) and shrinks one over
@@ -24,5 +24,6 @@
   beside the owner's chain-y, and the owner has the card for development
   until further notice. When it is free:
   `./gpu-job.sh caption-input env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/caption_input.py`,
-  with the pipeline's gpu lane still down (both want qwen3-vl's slots). Then ~13 h of card for the over-cap rows and ~21 h
+  with the pipeline's gpu lane still down (both want qwen3-vl's slots). Then ~13 h of card for the over-cap rows and ~21
+  h
   for the transparent ones at 200 img/min.

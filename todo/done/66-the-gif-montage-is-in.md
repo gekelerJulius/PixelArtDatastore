@@ -1,4 +1,4 @@
-## 66. The GIF montage is in `clean`; the pass is running
+# 66. The GIF montage is in `clean`; the pass is running
 
 * **Status quo** - built and running (2026-09-20). `clean.keyframes` /
   `clean.montage` live inside `restore()`: `MIN_CHANGE = 0.01` against the last

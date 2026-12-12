@@ -1,4 +1,4 @@
-## 14fl. v4's retirements read blind, v5 armed, a bulk label kept out of training, and v6 not adopted
+# 14fl. v4's retirements read blind, v5 armed, a bulk label kept out of training, and v6 not adopted
 
 *2026-09-28/29, `probes/gate_read.py` (the read), `probes/gate_five.py --v5 /
 --v6 --freeze` (the fits, `since()` for the comparison), `probes/gate_bulk.py`,

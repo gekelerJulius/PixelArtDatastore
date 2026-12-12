@@ -1,4 +1,4 @@
-## 121. Retire the `embed-text` stage: nothing in the pipeline reads `emb_text`
+# 121. Retire the `embed-text` stage: nothing in the pipeline reads `emb_text`
 
 * **Status quo** — `embed-text` writes Qwen3-Embedding vectors of every
   caption, 4,071,540 pending on 2026-10-05 (~10h of card at ~116 rows/s), in

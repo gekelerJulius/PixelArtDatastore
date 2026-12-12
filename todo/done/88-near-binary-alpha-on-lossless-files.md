@@ -1,4 +1,4 @@
-## 88. Near-binary alpha on lossless files is never binarized - is there any?
+# 88. Near-binary alpha on lossless files is never binarized - is there any?
 
 * **Status quo** - `clean.restore` binarizes alpha only on lossy files
   (`small[..., 3] = np.where(... > 127, 255, 0)`); a lossless PNG keeps its

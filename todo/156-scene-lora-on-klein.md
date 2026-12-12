@@ -1,4 +1,4 @@
-## 156. Build steps 3, 4 and 6: the scene LoRA on klein-4B, its reference conditioning, the handoff
+# 156. Build steps 3, 4 and 6: the scene LoRA on klein-4B, its reference conditioning, the handoff
 
 * **Status quo** - nothing trained. The base is FLUX.2 [klein] 4B
   ([why the split falls where it does](../docs/generation/why-split-falls-where.md)).

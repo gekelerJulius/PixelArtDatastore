@@ -1,6 +1,6 @@
-## 91. The train/eval split leaks through variant families and dupe edges
+# 91. The train/eval split leaks through variant families and dupe edges
 
-* **Status quo** - [data-selection.md](../docs/generation/data-selection.md)
+* **Status quo** - [data-selection.md](../../docs/generation/data-selection.md)
   splits by `group_id` and lets NULL-group rows split per image. A recolour
   family (`membership`) or a suspected duplicate (`dupe_edges`) crosses
   groups freely, so one member in train and its recolour in eval reads as

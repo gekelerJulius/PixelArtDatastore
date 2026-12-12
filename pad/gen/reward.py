@@ -82,20 +82,21 @@ class Feats:
                 torch.cat([hs[j][:, 1:].mean(1) for j in LAYERS], 1).float())
 
 
-def text(caps):
-    """Titles -> SigLIP2 text unit vectors, on the CPU (siglip.Text's 64 tokens; the title is the subject)."""
+def text(caps, dev="cpu"):
+    """Titles -> SigLIP2 text unit vectors (siglip.Text's 64 tokens; the title is the subject). DEV cuda for a caller
+    that holds the card: raft_pick's 3,000 titles on the CPU left it idle 10+ min beside a CPU probe (2026-11-09)."""
     import torch
     import torch.nn.functional as F
     from transformers import AutoModel, AutoTokenizer
 
     from pad.gen.siglip import REPO
-    m, tok = AutoModel.from_pretrained(REPO).text_model.eval(), AutoTokenizer.from_pretrained(REPO)
+    m, tok = AutoModel.from_pretrained(REPO).text_model.to(dev).eval(), AutoTokenizer.from_pretrained(REPO)
     out = []
     with torch.no_grad():
         for i in range(0, len(caps), 64):
             b = tok([c.split("\n\n")[0] for c in caps[i:i + 64]], padding="max_length", max_length=64,
                     truncation=True, return_tensors="pt")
-            out.append(F.normalize(m(**b).pooler_output.float(), dim=-1).numpy())
+            out.append(F.normalize(m(**b.to(dev)).pooler_output.float(), dim=-1).cpu().numpy())
     return np.concatenate(out)
 
 
@@ -228,7 +229,9 @@ def _fit_one(R, F, E, tr, va, mask, w_mis, seed):
 
 
 def fit(fakes, w_mis=0.5, seed=0):
-    """Fits the full head and its ablations, prints each one's val AUCs with CIs, saves the full head.
+    """Fits the full head and its ablations, prints each one's val AUCs with CIs, saves the full head as
+    DIR/head_<fakes>.pt: one per generator, since a head estimates log p_data / p_<its fakes' model> (Iris's,
+    fitted on fakes_t56c3s6 before this naming, is DIR/head.pt).
     fake AUC: reals against the draws (is there a gap to tilt along?); mis AUC: a real under its own caption
     against the same real under another's (does the reward read the prompt?)."""
     import torch
@@ -254,5 +257,5 @@ def fit(fakes, w_mis=0.5, seed=0):
         print(f"{name:14s} " + "   ".join(cells) + f"   l2 {sc['l2']:g}, val loss {sc['val_loss']:.4f}",
               flush=True)
         if name == "all":
-            torch.save({"head": m.state_dict(), "fakes": fakes, "w_mis": w_mis, "n": n}, f"{DIR}/head.pt")
+            torch.save({"head": m.state_dict(), "fakes": fakes, "w_mis": w_mis, "n": n}, f"{DIR}/head_{fakes}.pt")
 

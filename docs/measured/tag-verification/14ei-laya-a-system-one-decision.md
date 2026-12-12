@@ -1,4 +1,4 @@
-## 14ei. Laya, a System One decision model, on the negative control - and Laya Vision on `human_medium`
+# 14ei. Laya, a System One decision model, on the negative control - and Laya Vision on `human_medium`
 
 TODO entry 85's kill-gate, both halves, on the card for about twenty minutes
 and no labels bought. `probes/layaprobe.py` and `probes/layavisionprobe.py`.

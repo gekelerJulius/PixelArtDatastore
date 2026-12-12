@@ -1,4 +1,4 @@
-## 136. Retire the `suspects` stage: the reject model replaced it
+# 136. Retire the `suspects` stage: the reject model replaced it
 
 * **Status quo** — `suspects.tiers` ran in the vec lane on every
   arrival (stage 4c, `BATCH_FLOOR` 512) until 2026-10-09 and wrote

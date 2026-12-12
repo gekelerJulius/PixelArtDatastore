@@ -1,4 +1,4 @@
-## 14gb. A title's credit names the maker 79% of the time, so no name is written from one
+# 14gb. A title's credit names the maker 79% of the time, so no name is written from one
 
 `pad authors --titles` (`author.titles`, `author.credits`), entry 109 part 3a,
 2026-10-02. The owner's bar for writing the credited name as an `author`

@@ -1,0 +1,238 @@
+# 180. DUO: the scene LoRA against two live critics, trained while its hourly benches improve
+
+part 1 of [180. DUO: the scene LoRA against two live critics, trained while its hourly benches
+improve](../180-duo-two-live-critics.md) · next: [180. DUO: the scene LoRA against two live critics, trained while its
+hourly benches improve, part 2](02-180-duo-the-scene-lora-against-two-live-critics-tr.md)
+
+* **Status quo** - hour 11 (2026-10-31, step 6,063): pixel C2ST 0.598 (+0.003 [-0.045, +0.050] against DDO r1),
+  SigLIP 0.632 (-0.136 [-0.184, -0.090]), R@1 0.898, DINO 0.951. Hour 12 on is ADT_DEPLOY: the rollout is deploy's
+  own draw, at ~25 s/step (~145 steps/h against 240), so hours are compared by step. No overfitting: draws are no
+  nearer the training set than held-out reals (+0.005 [-0.003, +0.013], duo_memo), and no critic separates training
+  from held-out reals (AUC <= ~0.63, duo_critfit). The open problem is that **both critics sit above DUO_ACC's 0.8
+  and stay frozen**: SigLIP's heads are bit-identical across 5-7 h and 10-11 h, and the generator does not catch
+  them up. Next: a frozen-critic sample test (~200 G steps; does accuracy on fresh draws fall?) to tell a weak pull
+  from a blocked path. Also queued: NCOL_SCALE 0.8 / RICH 128 against hour 12 (draws fill 60% of budgets exactly).
+  Hour 12 (first ADT_DEPLOY hour): acc_pix 0.829, the lowest segment but mostly in its first 40 steps when the fakes
+  changed, acc_sig 0.871 in range. The frozen-critic test was dropped as the live run's own (no step over 0.8, full
+  pull); the owner reads a flat SigLIP as possibly sequential (pixel tells first), so from hour 13 the log carries the
+  critics' gradient directions (cos_ps, cos_sm, cos_pm) and the three-case rule in past-ddo.md decides between waiting
+  and W_SIG.
+  Prompt term W_TXT from hour 14: a hinge to the real's SigLIP2 image-title cosine (draws already sit level on average:
+  -0.005 SigLIP, -0.003 CLIP B/32, CIs across 0), checked by CLIP B/32 in the hourly bench. Prompt-aware critic W_MAT
+  from hour 15 (projection D on SigLIP pooled x the generator's caption states, relative to a wrong caption; log mat_r /
+  acc_mat).
+  Owner, 2026-10-31: no controller change (a lower ceiling, down-weighted live critics or a forced refresh are
+  all patches); keep training and let the generator learn to beat the critics, with the frozen-critic test as the
+  check that it can. Watch sheets (failure 2) hour to hour before deciding to skip or split them. The bench's
+  neighbour-pairing gives 0.696 of its prompts a description with another subject (pigeon -> penguin), while
+  training's PLAN has dropped those since hour 5; hour 12 on `scene128_retr_agree` measures how much of failure 3
+  is the bench's prompts. The fresh qwen3-vl long descriptions (~4 h of card) remain the lever for what is left.
+  Details are in past-ddo.md, hours 9-11.
+  Hours 17/18/19 (resumed from h18, 2026-11-02): pixel 0.628/0.636/0.647, SigLIP 0.616/0.617/0.614, KID 0.009
+  flat, named 0.801/0.782/0.733 (h19 vs DDO -0.127 [-0.176, -0.081]): realism flat since ~h15, prompt naming
+  slipping. Tell census on h19 (`probes/tell_census.py`, linear/MLP AUC vs DDO's): colour 0.69/0.77 (0.83), lum
+  0.65 (0.77), stats 0.66 (0.76), SigLIP 0.77 (0.91); unscored DINO 0.934. The colour tell is usage, not hue:
+  reals give their top colour 0.295 of pixels (median) against h19's 0.202 and DDO's 0.144, and top-k shares plus
+  entropy alone are 0.71 where the count alone is 0.59; saturation, luminance and contrast tie. Merging harder
+  after the draw (TWIN 5 / 8 on h19's finished draws) ties both critics paired (pixel +0.007 [-0.029, +0.044] /
+  -0.007 [-0.051, +0.036], SigLIP -0.006 [-0.013, +0.001]) and TWIN 8 halves dither prompt-following (rho 0.111 ->
+  0.068), so the finish is not the lever; deploy keeps TWIN 3.
+  Hour 20 paired against 19: pixel -0.008 [-0.049, +0.033], SigLIP +0.009 [-0.013, +0.031], named +0.002, R@1
+  -0.008: flat within +-0.04 for a second hour (its absolute pixel 0.560 is the bench's resampling, not a gain).
+  Dither prompt-following falls hour on hour, rho 0.247/0.222/0.111/0.011 over 17-20. So from hour 21 the run carries
+  PixelDiT's critic review (`W_COL`, `W_FULL`, `PULL_CROPS`, `NCOL_CAP` 128; `scratchpad/iris_crit.sh`), read
+  against hour 20.
+* **Improvement** - SigLIP and pixel C2ST both inside the floor (bench256: pixel 0.430, SigLIP 0.475, +-0.05), DINO
+  and orphan share held out as the gaming check, prompt cos not below deploy. Yardstick per hour: the bench row
+  against deploy and against the previous hour. Keep training while it improves; if pixel holds flat through
+  hours 3-4 with no skips, the pixel term's weight (lam_pix ~0.01-0.06 of MSE's gradient) is the next knob.
+  Parity is read off the bench's fresh C2ST, never the live critics; `probes/duo_cycle.py` after each bench checks
+  for forgotten tells (a later critic > 0.05 under an earlier one on that hour's fakes).
+* **Code ready** - yes: `probes/iris_caption.py` `DUO=1 QUANT=int8`, driver `scratchpad/duo3.sh` (hourly draw +
+  CPU bench, stops on `scratchpad/duo.stop`).
+* **Time** - card: an hour per step plus a 38 min bf16 draw; running since 2026-10-30.
+
+Write-up: docs/generation/past-ddo.md, "DUO's first two hours, and Iris's base in int8".
+
+**Why dither-on-request faded (h17 -> h20, `probes/iris_dither_by_hour.py`).** Not lost dither -
+uniform dither. Reals' dither share p50 0.0039 (16% over the 0.02 tag cut). h17/h18 drew too
+little (p50 0.0008/0.0011, 5% tagged) but put it where asked (dithered prompts 0.0036 vs 0.0007,
+5x). h19/h20 drew *more* than reals (p50 0.0056/0.0057, 17-19% tagged) and nearly everywhere
+(0.0067 vs 0.0054 at h20, 1.2x). The critics found "too flat" and the cheapest answer was dither
+on every draw, which the unconditional crop critic cannot object to. Fix if it persists: give a
+critic the prompt's dither tag (projection term), so dither in the wrong place is a tell.
+
+**Hour 21 (first with the critic review), paired on h20:** pixel +0.005 [-0.037, +0.050], siglip -0.020
+[-0.046, +0.006], KID -0.001, named +0.019, R@1 +0.031 (0.906, the best yet), dither rho -0.030. Flat to
+slightly better; training continues.
+
+**No cycling: cross-play of frozen crop critics (`probes/iris_crossplay.py`).** AUC of bench reals vs each
+hour's draws, per-image mean logit over 4 fixed 64-px crops:
+
+| critic \ draws | 10 | 12 | 14 | 16 | 17 | 18 | 19 | 20 | 21 |
+|---|---|---|---|---|---|---|---|---|---|
+| h19 | 0.844 | 0.849 | 0.825 | 0.822 | 0.800 | 0.819 | 0.817 | 0.797 | 0.801 |
+| h20 | 0.829 | 0.820 | 0.819 | 0.797 | 0.818 | 0.807 | 0.826 | 0.809 | 0.831 |
+| h21 | 0.892 | 0.904 | 0.888 | 0.886 | 0.880 | 0.865 | 0.875 | 0.866 | 0.860 |
+
+Every row falls or holds left to right; no old critic regains ground on new draws, so a frozen-critic panel
+(Chekhov GAN) would buy nothing today. Critics up to h18 read ~0.5 or below on everything: they trained on batch
+statistics (the Up4 BN bug), so they are unusable as referees. What the table does say: the live crop critic
+separates deploy draws at **0.86**, far above the bench's own pixel column (~0.6), and 11 hours of training moved
+h21's critic only 0.89 -> 0.86. Each new critic is stronger than the last faster than the generator improves. Its
+surest-fake crops (`scratchpad/h21_crit_surest.png`) are all large warm gradients - skies, fire - drawn as many
+near-identical shades in ragged, wobbling bands; the surest-real are flat-shaded hard-edged architecture and foliage.
+That is the same failure as the dither texture above: a smooth gradient quantised, where an artist uses a few
+clean bands and dithers between them.
+
+**Hour 22, paired on h21:** pixel -0.007 [-0.047, +0.034], siglip +0.009 [-0.012, +0.031], KID -0.000, named
++0.018, R@1 +0.000, cos +0.001 [+0.000, +0.003]; DINO 0.929. Flat: the plateau runs h17 -> h22. Hour 23 on
+(`scratchpad/iris_pix2.sh`) doubles W_PIX, the crop critic that still reads deploy draws at 0.86; lam_pix went
+0.06-0.16 -> 0.44 on its first step.
+
+**W_PIX 2 and TWIN do not move the crop critics.** Cross-play of frozen critics h20-h23 against draws h19-h23
+(`scratchpad/iris_crossplay3.txt`): every row holds within ~0.02 across draws (h21: 0.867 / 0.871 / 0.867 / 0.872 /
+0.872), so hour 23's doubled crop pull did not close the crop tell. Merging near-twin colours at deploy (TWIN 5, 8
+on h19's draws) reads 0.867 / 0.866 / 0.865 to h21's critic: the tell is not near-duplicate shades as such.
+
+**The live critics barely train, and the EMA hides the generator.** DUO_ACC skips a critic's steps above 0.8, and
+the critics sit there most of the time, so the live critics are nearly frozen while their accuracy on fresh draws
+rises: the generator is not out-running a fixed opponent. Separately, EMA 0.999 updated every 4th step is a
+~1,000-step window, ~7 h at DUO's ~151 steps/h, so each hourly draw is mostly the weights of a working day ago
+and a flat bench cannot tell "not learning" from "lagging". Hour 24's raw weights are drawn against its EMA
+readout, and from hour 25 the run uses EMA 0.99 (~100 steps).
+
+**The palette is most of the crop tell.** Re-snapping hour 23's draws onto the matched real's exact palette
+(nearest Oklab colour, `probes/iris_palette_oracle.py`) drops h21's frozen crop critic from **0.866 to 0.696** and
+h23's from 0.863 to 0.704 on the same images (`scratchpad/iris_crossplay_realpal.txt`), even though the real's hues
+often differ from the draw's (a pink mushroom, a grey whale). So
+from hour 25 (`scratchpad/iris_palhead.sh`, branch dir `iris_scene_k2_duo_pal`) the palette is predicted end to
+end. PAL_HEAD (owner, 2026-11-02) puts a head on the generator's own caption states (token- and layer-mean, the
+vector W_MAT already uses). The head maps it to 128 colours, takes the prompt's colour budget from the front, and
+projects the rollout onto them from T_FIT on, in place of the k-means fit. The critics' gradients reach the head
+through that projection, weighted by the same adaptive lam as the LoRA's. A cover + foreign loss to the real
+palettes of 32 chunk captions anchors it. Each hour is drawn twice on the same prompts and noise, with the fitted
+palette (`s128_pal_<h>h`) and with the head's (`_head`), so `--diff` between them is the head's paired effect.
+`probes/palette_predict.py` asks the same question offline from the stored caption vectors: how much of
+global palette -> own k-means a caption closes.
+
+**A caption predicts little of its image's palette** (`probes/palette_predict.py`, 59,998 gated images (57,998 train)
+from
+`emb_text`, 2,000 held out, K = 16, Oklab x100 so ~dE). Cover, the pixel-weighted error of repainting the real image
+in the predicted palette: own k-means 0.46, one global palette 5.73, a set head on the caption 4.94, the nearest
+caption's palette 8.83, and a random image's 10.81. So the head closes **0.150 [0.128, 0.172]** of
+global -> own, and the gain is mostly in foreign colours (6.37 against the global palette's 9.13). Any one real
+artist's palette, the nearest caption's included, is worse than a generic spread. The oracle's 0.866 -> 0.696 used
+the matched real's *exact* palette, which no prompt can supply. What PAL_HEAD can still win is a palette the
+critics accept rather than the real's: a few clean ramps the drawing then adapts to, where k-means fits ragged
+in-between shades to a soft x0. If the `_head` draws lose to the fitted ones, the next design reads the image as
+well: the head proposes, and the projection refits to x0 at T_FIT from that start.
+
+**The raw weights are much worse than their EMA: the EMA is not lag, it is the model.** Hour 24's `lora_raw`
+drawn on the same bench (`s128_duo_24h_raw_retr_c3s6`) against its EMA 0.999 readout: pixel 0.766 against 0.614,
+SigLIP **0.963** against 0.631, KID 0.081 against 0.011, R@1 0.688 against 0.906, dither rho -0.61 against +0.02.
+The draws are noisy, washed out and smeared (`scratchpad/ema_vs_raw24.png`, EMA top, raw bottom). LR 1e-4 under
+the adversarial terms keeps the raw LoRA jittering around a good mean that only the average reaches. That changes
+what the critics have been doing. They train on the raw weights' rollouts, so their 0.8-0.95 accuracy and the
+crop tell are read off a much worse model than the one benched. Their gradient is about the raw model's
+artefacts, and the EMA gets it only after averaging. Hours 25+ (EMA 0.99) test the owner's question directly: if
+a ~100-step average draws near the raw quality, the next lever is the raw model's noise, either a lower LR (raw
+nearer its mean, so the critics judge what deploys) or critics fed the EMA's rollouts.
+
+**PAL_HEAD hour 25: the anchor drowned the critics.** The critics reached the head scaled by the LoRA's adaptive
+lam, which came out at 0.015-0.28 of the anchor's gradient norm (`pal_adv_g`), so hour 25's head is close to a
+plain caption -> real-palette regressor. From hour 26 PAL_ADV fixes the critics' summed pull at 1x the anchor's.
+
+**EMA 0.99 is worse: back to 0.999 from hour 26.** Hour 25's fitted-palette draws (`s128_pal_25h_retr_c3s6`, EMA
+0.99, about 100 steps) against hour 24's 0.999 readout: pixel 0.616 against 0.614, SigLIP **0.760** against 0.631,
+KID 0.015 against 0.011, R@1 0.883 against 0.906, DINO 0.953 against 0.910, prompt cos 0.2980 against 0.3014. A short
+average lands between the raw weights and the long one, so the faster EMA buys nothing the critics see (they train on
+the raw rollouts either way) and costs the readout. Hour 26 on (`scratchpad/iris_palhead2.sh`) restarts the EMA from
+hour 24's 0.999 average. The critics' live accuracy dipped mid-hour 25 (pix 0.80 -> 0.68, col 0.76 -> 0.59, about 70
+steps after the head began changing the fakes' palettes) and ended above hour 24 (pix 0.88, mat 0.90, full 0.88).
+SigLIP held at 0.95-0.96 throughout.
+
+**Hour 25's head palette loses: it drops the accents.** `_head` against the fitted palette on the same prompts and
+noise: pixel **+0.141 [+0.055, +0.223]**, SigLIP -0.011 [-0.055, +0.030], named +0.057 [+0.012, +0.105], R@1 +0.000.
+The colour counts match (p50 29 each), but the hues do not: the mushroom's red, the penguin's yellow and the
+octopus's green all draw grey (`scratchpad/head_vs_fit25.png`, fit on top). Two causes. The head saw ~5,000
+captions in the hour, against the offline probe's 8 x 58,000. And the budget was cut from the front of 128 slots
+initialised biggest cluster first, so the commonest greys always made the cut. From hour 27 the head's 128 colours
+are candidates and the drawing picks its n (`iris_palsample.pick`): k-means on x0 at T_FIT, each centre paired
+one-to-one with its nearest candidate. The colours stay the head's and keep their gradient. The anchor becomes
+cover only, over all 128, since an unused candidate is spare rather than foreign. Hour 26 trained the prefix
+version, but its `_head` draws already pick.
+
+**Hour 26 is the best fitted draw yet; the picked head still loses.** Fitted palette: pixel **0.583** (hour 24's
+EMA 0.614), SigLIP 0.625, KID 0.011, dither rho 0.017, DINO AUC 0.912 [0.875, 0.946], prompt cos 0.3026 against reals'
+0.3069, with draw - real -0.0043 [-0.0122, +0.0030] now spanning zero. Prompt R@1 is 0.570 (hour 25: 0.492).
+The `_head` arm picked its n colours from the 128 candidates and still scored pixel **+0.218 [+0.140, +0.295]**
+against the fitted palette (paired), SigLIP +0.012 [-0.016, +0.041], named +0.031 [-0.010, +0.072]. Picking did not
+remove the loss (hour 25's prefix lost by +0.141). Side by side (`scratchpad/head_vs_fit26.png`) the head's colours
+are muted: the mushroom's red fades, a green ground turns olive, a teal sea turns grey. Hour 26's head was trained with
+the
+prefix, so it never needed spare hues. Hour 27, the first hour trained with pick, decides it.
+
+**Hour 27, the first hour trained with pick, closes most of the head's gap.** Head against fitted, paired: pixel
+**+0.041 [-0.016, +0.093]** (hour 26: +0.218), SigLIP +0.018 [+0.001, +0.035], named +0.023 [-0.023, +0.070].
+Raw scores: head pixel 0.618, SigLIP 0.645, KID 0.009; fitted pixel 0.604, SigLIP 0.627, KID 0.010, DINO AUC 0.888
+[0.848, 0.926], prompt cos 0.3022 (draw - real -0.0047 [-0.0122, +0.0022]). The fitted arm's pixel moved 0.583 ->
+0.604 from hour 26, inside what the CNN's seed alone moves it (§ 14kk). The head's dither rho is 0.193 against 0.047
+(bench's `dither` is the Spearman rho of the draw's dither against its own real's, higher is better). The head is still
+training while the gap closes; the bar is a tie on pixel and SigLIP.
+
+**Fallback if the head's gap stops closing (owner, 2026-11-03): refine the palette with the drawing.** The head
+proposes a set, and at each denoising step the palette moves a little toward the current x0, while x0 is projected
+onto the current palette. Palette and image then settle together, and a detail added late can bring in the new
+colour it needs. Today the colours are chosen once, at T_FIT. Tried only after the current training stops improving.
+
+**Hour 28: the head ties on SigLIP; its pixel gap has stopped closing.** Head against fitted, paired: pixel
+**+0.057 [+0.007, +0.106]** (hour 27 +0.041, hour 26 +0.218), SigLIP **+0.003 [-0.016, +0.022]** (hour 27 +0.018),
+named -0.015 [-0.061, +0.033]. The single-CNN pixel column has the head ahead (0.578 against 0.605), the opposite
+sign, which is why the paired diff is the number (§ 14kk). The head's dither rho is 0.177 against 0.024. Fitted
+arm: SigLIP 0.619, KID 0.009, prompt cos 0.3009, R@1 0.531 (head 0.477). If hour 29 does not close pixel either,
+the owner's per-step palette refinement above is next.
+
+**Hour 29: the head ties the fitted palette on both critics.** Paired: pixel **+0.017 [-0.035, +0.067]**, SigLIP
+**+0.003 [-0.016, +0.020]**, named -0.016 [-0.061, +0.026]. Pixel's bound is a third of hour 26's +0.218 gap, and
+SigLIP's is equivalent within +-0.02. The head follows the real's dithering better: dither rho 0.276 against 0.019,
+and it has led on this column every hour since 26 (0.148, 0.193, 0.177). An earlier version of this entry read that
+column as "dithers more" and blamed the pixel gap on it; it is a correlation, higher is better. The head's prompt R@1
+trails (0.492 against 0.531), both on 128 prompts. Fitted arm: pixel **0.544**, SigLIP **0.609**, KID **0.008**, all
+the best yet. Prompt cos has slid every hour since 26 (0.3026, 0.3022, 0.3009, 0.2994), and its draw - real now
+excludes zero (-0.0075 [-0.0150, -0.0003]). The per-step palette refinement is not needed for a tie, so training
+continues to hour 32 as it is.
+
+**Caption detail check (2026-11-03, docs/measured/captioners.md § 14ko).** Hour 30 misses the prompt on details,
+so I asked whether PLAN's florence2 paragraph teaches that. It contradicts its title on a detail in 0.185 [0.134, 0.246]
+of the pairs it keeps, which is ~4.4% of training visits. That is too small to explain the misses, and a sixth of the
+title's own 0.272 subject error. Cleaning the captions is not the next lever. Raising W_MAT (the image+caption critic,
+0.3 now) is, and it waits for the next launcher after duo5.sh ends at h32.
+
+**Hour 30 (2026-11-03).** Fitted: pixel 0.534, SigLIP 0.621, prompt cos 0.2982. The head's pixel gap to fitted is back
+up to +0.176 [+0.105, +0.245] (h29 +0.017), with SigLIP tied at −0.010 [−0.031, +0.013]. Across h26–30 the head reads
++0.218, +0.041, +0.057, +0.017, +0.176, so one tie was not convergence. If h31–32 do not settle, the owner's per-step
+palette refinement is next.
+
+**Hour 31 (2026-11-03).** Fitted: pixel 0.597, SigLIP 0.657, prompt cos 0.3000. Both critics read worse than h30
+(0.534, 0.621), and h30 was itself a step back, so one hour is noise until h32 says otherwise. The head's pixel gap
+to fitted is +0.050 [−0.011, +0.109], with SigLIP tied at −0.012 [−0.030, +0.007]. The head series is +0.218, +0.041,
++0.057, +0.017, +0.176, +0.050 and still does not settle. So duo6.sh benches the owner's per-step refinement
+(`GIVEN_REFINE=repick`: the drawing re-picks its n colours from the head's 128 each step until T_FREEZE) paired
+against both the frozen head and fitted, from h33.
+
+**Hour 32 (2026-11-03): SigLIP has not improved since h25.** Fitted: pixel 0.548, SigLIP 0.681, prompt cos 0.2983.
+Paired
+against h29, SigLIP is worse by +0.072 [+0.039, +0.105] and KID by +0.004 [+0.002, +0.007], while pixel ties at
+−0.044 [−0.103, +0.014] and cos at +0.002 [−0.001, +0.005]. SigLIP across h25–32 reads 0.760, 0.625, 0.627, 0.619,
+0.609, 0.621, 0.657, 0.681. That is not a plateau proved: with several critics the generator can spend hours on one
+(acc_pix rose to 0.90 in h32 from ~0.82) and come back to another, and h25–29 was itself a 0.15 descent. The SigLIP
+critic's own train accuracy held at 0.89–0.94 throughout. The head's gap to fitted is +0.105
+[+0.037, +0.171]. duo6 keeps training this recipe as its L arm through h36, so the question answers itself: SigLIP back
+under ~0.61 means the critics were taking turns and training continues; still ≥0.65 with pixel and cos flat makes a
+stall the likelier reading. Only s<h>h.pt and crit_<h>h.pt are kept hourly, without optimizer state, so a
+rollback to h29 is a WARM restart rather than a resume.
+
+**Caption parts (§ 14kp).** CLIP R@1 among 878: florence2 0.615, qwen full 0.613, title + tags 0.579, title 0.491,
+tags alone 0.287, author title 0.180. The next arm captions from labelled parts with random drops (title, author
+title, tags, description), with W_MAT raised, judged on prompt_clip and the paired bench.

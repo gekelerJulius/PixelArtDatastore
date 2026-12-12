@@ -1,4 +1,4 @@
-## 162. Detail by data and by canvas: train on the dense two-thirds, tell the model its native size
+# 162. Detail by data and by canvas: train on the dense two-thirds, tell the model its native size
 
 * **Status quo** - the detail gap is concentrated on canvases >= 144 px
   (fg edge 0.117-0.124 against the reals' 0.264; under 144 px 0.141-0.199

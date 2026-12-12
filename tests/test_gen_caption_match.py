@@ -17,3 +17,10 @@ def test_plan_keeps_florence2_only_when_it_agrees():
     bad = "The image shows a fish. A wave and a puddle."
     assert cc.plan("A dog in a puddle.", bad, ["dog", "puddle"], VOCAB) == "It shows dog, puddle."
     assert cc.plan("A dog.", None, [], VOCAB) is None
+
+
+def test_agrees_any_takes_any_source_but_only_florence2s_subject_against_tags():
+    d = "The image shows a dog. A wave behind it."
+    assert cc.agrees_any(d, ("", "Dog days"), [], VOCAB)  # no qwen3-vl title, the author's vouches
+    assert cc.agrees_any(d, ("", ""), ["cat", "dog"], VOCAB)  # its subject is among the tags
+    assert not cc.agrees_any(d, ("A cat.", ""), ["wave"], VOCAB)  # a side noun in the tags is not enough

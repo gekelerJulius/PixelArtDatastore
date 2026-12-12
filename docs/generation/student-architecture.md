@@ -22,7 +22,8 @@ measurement.*
    per-pixel decisions local, and both papers that set out to fix pixel detail (DeCo, PixelU) land there.
 4. **The teacher is in another space, but the bridge between the spaces is exact.**
    Cross-Space Distillation (2606.32020) needed a learned bridge between a teacher's latent grid and a student's,
-   and named resolution and latent mismatch as the barriers that matter. Architecture mismatch was "comparatively minor".
+   and named resolution and latent mismatch as the barriers that matter. Architecture mismatch was "comparatively
+   minor".
    Ours is deterministic in both directions. Student to Iris is a NEAREST upscale by K. Iris's x0 back to
    the student is avg_pool(K). Iris's noise maps by eps_n = avg_pool(eps)·K and t' = t/(K(1−t)+t),
    which is current-recipe.md's design. SD-πXL (2410.06236) proves the other half: gradients from a big
@@ -54,11 +55,13 @@ found lerp ≈ add ≫ concat in a hierarchy. Each claim holds in its own shape,
 
 ### Resolution: native size, packed (NiT 2506.03131, HDM, PixelFlow 2504.07963)
 
-- **NiT:** pack variable-size images into a fixed token budget with a varlen/document attention mask, and use axial 2D RoPE.
+- **NiT:** pack variable-size images into a fixed token budget with a varlen/document attention mask, and use axial 2D
+  RoPE.
   Zero-shot to unseen sizes and aspects; models with absolute position embeddings fail there. No pad, no crop.
   It replaces the gate's "128 canvas, pad masked", where the pad is pure waste: 41% of the gate's rows don't fit at all.
 - **HDM's position-map crop:** train on crops of a big scene that carry their global coordinates, then sample
-  the whole canvas. That covers scenes past the packing budget, and position-map edits give zoom and camera control as a by-product.
+  the whole canvas. That covers scenes past the packing budget, and position-map edits give zoom and camera control as a
+  by-product.
 - **PixelFlow:** a cascade from coarse to fine with one shared model, where an 8x8-token start ≈ the uncascaded
   baseline at lower cost. Its resampling is bilinear, which is wrong for us. The cascade idea is mostly
   subsumed by B/C, and our native grid already *is* the free low-resolution stage.
@@ -69,7 +72,8 @@ The gate conditions on one pooled Qwen3-Embedding vector, and that is likely its
 - Every T2I paper read here uses per-token LLM states: ImageNet-T2I, DiT-Air (2503.10618), HDM (Qwen3-0.6B final state),
   PixelGen (Qwen3-1.7B), PixelFlow (Flan-T5).
 - DiT-Air: in-context concatenation of text and image tokens with **one shared adaLN** ≈ MMDiT at 34% of
-  the params. The middle layer plus the ~3/4-depth layer beats the last. Validation loss does not measure prompt following.
+  the params. The middle layer plus the ~3/4-depth layer beats the last. Validation loss does not measure prompt
+  following.
 - At our size, in-context text at the coarse level is cheapest: ~64 text tokens beside 1-2.5k image tokens.
   The alternative is cross-attention, which PixelFlow, NiT and SnapGen use (SnapGen from the first stage).
 
@@ -91,7 +95,8 @@ The gate conditions on one pooled Qwen3-Embedding vector, and that is likely its
 - **Palette logits:** per-pixel logits over a per-image palette, decoded by Gumbel-softmax (SD-πXL), which makes the
   palette exact by construction. Our earlier palette fitting measured where a snap after the fact falls short,
   so this is the principled form of what the post-process tries.
-  It needs a palette prediction (a set head at the coarse level) and is the riskiest item here. Ask it only once grid and composition are solved.
+  It needs a palette prediction (a set head at the coarse level) and is the riskiest item here. Ask it only once grid
+  and composition are solved.
 
 ### Training efficiency (each is samples per hour, so each compounds with everything else)
 
@@ -103,7 +108,8 @@ The gate conditions on one pooled Qwen3-Embedding vector, and that is likely its
 - **Muon:** `torch.optim.Muon` is in our torch 2.14. PixelART (2609.22789): +0.91 dB over AdamW on flat-colour
   design content, the closest published domain to ours. One line.
 - **t sampling:**
-  - Terminal-boosted t (PixelART: a 10% mixture near pure noise, which is where discrete choices like which colour and which object get made).
+  - Terminal-boosted t (PixelART: a 10% mixture near pure noise, which is where discrete choices like which colour and
+    which object get made).
   - A logit-normal shift toward noise (DDT, MicroDiT −0.6). Our T_MU sweep already measures this.
 - **Coarse-to-fine targets** (Observation Operators 2608.21885): a low-passed x0 target at high noise, consistent across
   backbones. Ours must be the NEAREST/mode downsample, never a blur. probes/band_t.py already has the
@@ -128,19 +134,26 @@ TREAD, Muon and Iris KD at high t. They differ in where the pixel decisions are 
 
 ## Kill-gates: each is minutes, before its arm is booked
 
-1. **Step price per shape.** s/step and memory for A+, B and C at 128² and 400² in bf16 with compile, 200 steps each, card utilisation beside the rate.
+1. **Step price per shape.** s/step and memory for A+, B and C at 128² and 400² in bf16 with compile, 200 steps each,
+   card utilisation beside the rate.
    Decides whether A+ can do scenes at all.
-   **Measured for C (§ 14kc, throughput.md):** 1.90 Mpx/s at 512², 2.83 at 128², with the card saturated and 5-6 GiB in use.
-2. **Encoder LDS on pixel art.** DINOv2-S, DINOv3-S, SigLIP2-ours, SAM2-S and Iris-LoRA's hidden layers on a few hundred scenes.
+   **Measured for C (§ 14kc, throughput.md):** 1.90 Mpx/s at 512², 2.83 at 128², with the card saturated and 5-6 GiB in
+   use.
+2. **Encoder LDS on pixel art.** DINOv2-S, DINOv3-S, SigLIP2-ours, SAM2-S and Iris-LoRA's hidden layers on a few hundred
+   scenes.
    It chooses REPA's target, or rules REPA out, before any training run.
-   **Measured (§ 14kd, embedder.md):** DINOv3-B 0.128 on scenes and SAM2.1-S 0.127 on sprites, against the pixel floor's 0.008. SigLIP2 is 0.047. REPA stays in, and its scene target is DINOv3-B.
-3. **Iris's bias per t.** The measurement current-recipe.md already specifies, on held-out scenes. It sets w(t), and where it is 0 there is no teacher term to build.
-4. **Text: pooled vs per-token.** The same arm, 25 minutes each, on the loss and on caption-retrieval of the samples. Validation loss alone does not measure this (DiT-Air).
+   **Measured (§ 14kd, embedder.md):** DINOv3-B 0.128 on scenes and SAM2.1-S 0.127 on sprites, against the pixel floor's
+   0.008. SigLIP2 is 0.047. REPA stays in, and its scene target is DINOv3-B.
+3. **Iris's bias per t.** The measurement current-recipe.md already specifies, on held-out scenes. It sets w(t), and
+   where it is 0 there is no teacher term to build.
+4. **Text: pooled vs per-token.** The same arm, 25 minutes each, on the loss and on caption-retrieval of the samples.
+   Validation loss alone does not measure this (DiT-Air).
 
 ## The order I'd run, by value per hour
 
 1. Kill-gates 1-3: an hour of card, and they decide the backbone, REPA and the KD weight.
-2. **C** with per-token text, TREAD and Muon on the gate's data, against today's A at equal wall-clock (the queued chain_gate is A's baseline).
+2. **C** with per-token text, TREAD and Muon on the gate's data, against today's A at equal wall-clock (the queued
+   chain_gate is A's baseline).
 3. Add Iris KD at high t, with w(t) from gate 3.
 4. Pretrain on the gated corpus with packing at native sizes, then finetune on the 4s/5s.
 5. REPA/feature KD if gate 2 finds an encoder with structure on pixel art.
@@ -150,7 +163,8 @@ Palette logits and the coarse-to-fine target stay behind these until grid and co
 
 ## The owner's choice (2026-10-23)
 
-C first: a coarse transformer plus a per-pixel decoder. The order: the four kill-gates, then C with the shared upgrades, then Iris KD at
+C first: a coarse transformer plus a per-pixel decoder. The order: the four kill-gates, then C with the shared upgrades,
+then Iris KD at
 high t, then the corpus pretrain, then REPA and DMD2. The queued chain_gate keeps running as A's from-scratch
 baseline, the one C has to beat at equal wall-clock.
 

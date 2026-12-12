@@ -1,4 +1,4 @@
-## 116. qwen3-vl on the noun head's shortlist, combined on the owner's chips
+# 116. qwen3-vl on the noun head's shortlist, combined on the owner's chips
 
 * **Status quo** - the noun head reads entry 101's deck at 0.873 on the 189
   cards qwen3-vl was asked about, the teacher at 0.889. A logistic combiner

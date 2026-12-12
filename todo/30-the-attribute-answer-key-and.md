@@ -1,4 +1,4 @@
-## 30. The attribute answer key, and the instruments to score against it
+# 30. The attribute answer key, and the instruments to score against it
 
 * **Status quo** — `facets.py` sorts every attribute by who can answer it:
   MEASURED (arithmetic), SEEN (`viewpoint`, `outline`, `dither`, `edges`, a

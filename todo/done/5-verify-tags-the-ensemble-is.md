@@ -1,4 +1,4 @@
-## 5. `verify-tags`: the ensemble is 0.8038 and nothing reads it
+# 5. `verify-tags`: the ensemble is 0.8038 and nothing reads it
 
 * **Status quo** — nothing scores a tag. On the negative control the
   whole-image cosine is 0.9348 on hand-written subjects and 0.6170 on

@@ -1,4 +1,4 @@
-## 103. A style vector: from reference images or an author's name, apart from content
+# 103. A style vector: from reference images or an author's name, apart from content
 
 * **Status quo** - style is a generator conditioning input (the owner's goal:
   a content description, an artist style given as **several reference images
@@ -69,4 +69,5 @@ even on the CPU, which is an OOM on a full card. It pins only on CUDA now.
 Left: the owner answers the 360 cards. Then `--tally`, and part 2 is fit to
 the answers.
 
-**2026-10-17 (§ 14je)** - a model on the 10 answered triplets with files on disk: 7/10 [0.348, 0.933], no reading. The deck stays the owner's.
+**2026-10-17 (§ 14je)** - a model on the 10 answered triplets with files on disk: 7/10 [0.348, 0.933], no reading. The
+deck stays the owner's.

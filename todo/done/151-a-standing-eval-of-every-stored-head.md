@@ -1,4 +1,4 @@
-## 151. A standing eval of every stored head
+# 151. A standing eval of every stored head
 
 * **Status quo** — each head (medium, reject, scene, noun head, taste) is
   scored once, by the probe that fit it, and never again. Drift is found by

@@ -227,16 +227,23 @@ pixie.haus: [config](https://pixie.haus/resources/getting-started-configuring-th
 community workflow: [pixel-perfect output](https://aigaming.nuilab.org/workflows/pixel-perfect-output/),
 [pixel-icon LoRA](https://huggingface.co/lizozom/pixel-icon-lora-sdxl) ·
 SD-πXL: [2410.06236](https://arxiv.org/abs/2410.06236) ·
-PixDiff-PIG: [researchgate](https://www.researchgate.net/publication/398825200_PixDiff-PIG_Palette-Informed_Diffusion_for_Pixel_Art_Generation) ·
+PixDiff-PIG:
+[researchgate](https://www.researchgate.net/publication/398825200_PixDiff-PIG_Palette-Informed_Diffusion_for_Pixel_Art_Generation)
+·
 Palette-Adapter: [CGF 2026](https://diglib.eg.org/handle/10.1111/cgf70384) ·
 palette guidance: [2508.08754](https://arxiv.org/abs/2508.08754) ·
 Iris-3B: [2610.09450](https://huggingface.co/papers/2610.09450), [weights](https://huggingface.co/speridlabs/iris-3b) ·
-HiDream-O1: [weights](https://huggingface.co/HiDream-ai/HiDream-O1-Image), [2605.11061](https://arxiv.org/abs/2605.11061), [FP8](https://huggingface.co/drbaph/HiDream-O1-Image-FP8), [DiffSynth](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/HiDream-O1-Image.html) ·
-PRX Pixel: [blog](https://www.photoroom.com/blog/prx-pixel-photoroom-s-open-source-pixel-space-image-model), [weights](https://huggingface.co/Photoroom/prxpixel-t2i) ·
+HiDream-O1: [weights](https://huggingface.co/HiDream-ai/HiDream-O1-Image),
+[2605.11061](https://arxiv.org/abs/2605.11061), [FP8](https://huggingface.co/drbaph/HiDream-O1-Image-FP8),
+[DiffSynth](https://diffsynth-studio-doc.readthedocs.io/en/latest/Model_Details/HiDream-O1-Image.html) ·
+PRX Pixel: [blog](https://www.photoroom.com/blog/prx-pixel-photoroom-s-open-source-pixel-space-image-model),
+[weights](https://huggingface.co/Photoroom/prxpixel-t2i) ·
 pixel-space T2I training: [2608.16887](https://arxiv.org/abs/2608.16887) ·
 PixelDiT: [2511.20645](https://arxiv.org/abs/2511.20645) ·
-klein LoRA: [HF blog](https://huggingface.co/blog/black-forest-labs/flux-2-klein-lora), [BFL](https://docs.bfl.ml/flux_2/flux2_klein_training) ·
-decoder fine-tunes: [Texture-Fix-VAE](https://comfyui-wiki.com/en/news/2026-09-24-texture-fix-vae-qwen-image-2-1), [UltraFlux](https://www.emergentmind.com/topics/ultraflux) ·
+klein LoRA: [HF blog](https://huggingface.co/blog/black-forest-labs/flux-2-klein-lora),
+[BFL](https://docs.bfl.ml/flux_2/flux2_klein_training) ·
+decoder fine-tunes: [Texture-Fix-VAE](https://comfyui-wiki.com/en/news/2026-09-24-texture-fix-vae-qwen-image-2-1),
+[UltraFlux](https://www.emergentmind.com/topics/ultraflux) ·
 PiD: [2605.23902](https://arxiv.org/abs/2605.23902) ·
 pixel-equivalence: [2512.05198](https://arxiv.org/html/2512.05198) ·
 DyPE: [2510.20766](https://arxiv.org/abs/2510.20766) ·

@@ -1,4 +1,4 @@
-## 160. The Iris LoRA draws half the reals' detail: change the objective, not the step count
+# 160. The Iris LoRA draws half the reals' detail: change the objective, not the step count
 
 * **Status quo** - the projected sampler (§ 14jw) + tagged LoRA draws clean,
   on-grid, prompt-following pixel art at pixel C2ST 0.66 and SigLIP C2ST
@@ -79,7 +79,7 @@ detail when its input is a real's x_t, and the `T_MU` branch is not taken: at
 t 0.2-0.5, not near 0. e15adv benched pixel 0.645 [0.549, 0.744] / SigLIP
 0.637 [0.541, 0.731] / edge p50 0.109, which is e15 within the interval.
 The plan with its literature is
-[detail-without-a-fight](../docs/generation/detail-without-a-fight.md):
+[detail-without-a-fight](../../docs/generation/detail-without-a-fight.md):
 chain-r's snap / CFG / AG pairs, then a sampler sweep (guidance interval,
 later projection, SDEdit from real), then TODO 167 (DDO).
 
@@ -96,10 +96,14 @@ and rerun ahead of DDO.
 
 **Read 2026-10-22 (2): the sampler family is closed.**
 - *Late projection.* T_FIT 0.2 is adopted: edge 0.137, inside both critics' intervals.
-- *SDEdit from the bench's own reals.* From t0 0.5 or lower, the network recovers large-canvas detail (fg edge 0.266 / 0.271 against the reals' 0.264). The deficit is laid down over t 1.0-0.5.
-- *CFG 1 and both guidance intervals.* (0.22, 0.84) and (0, 0.7) are each worse on both critics, 0.83-0.96. Their contrast collapses, Lrange 0.38 against the reals' 0.60, and none of them adds detail.
-- *Colour count.* Every fake has 16 colours whatever its prompt asks. Cutting reals to 16 moves neither critic (`probes/quantreal.py`). So `NCOL` is a palette-following fix for crisp and soft prompts, not a fix for this entry.
-- *Prompt following* (`probes/prompt_follow.py`). Subjects are followed as well as by the reals (R@1 0.95). Detail words follow at rho 0.6. Shading words do not, with the CI spanning 0. Dither arrives at a third of the asked amount.
+- *SDEdit from the bench's own reals.* From t0 0.5 or lower, the network recovers large-canvas detail (fg edge 0.266 /
+  0.271 against the reals' 0.264). The deficit is laid down over t 1.0-0.5.
+- *CFG 1 and both guidance intervals.* (0.22, 0.84) and (0, 0.7) are each worse on both critics, 0.83-0.96. Their
+  contrast collapses, Lrange 0.38 against the reals' 0.60, and none of them adds detail.
+- *Colour count.* Every fake has 16 colours whatever its prompt asks. Cutting reals to 16 moves neither critic
+  (`probes/quantreal.py`). So `NCOL` is a palette-following fix for crisp and soft prompts, not a fix for this entry.
+- *Prompt following* (`probes/prompt_follow.py`). Subjects are followed as well as by the reals (R@1 0.95). Detail words
+  follow at rho 0.6. Shading words do not, with the CI spanning 0. Dither arrives at a third of the asked amount.
 
 What is left is the objective. Next is TODO 167, DDO, in chain-t.
 

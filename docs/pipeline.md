@@ -7,7 +7,8 @@ runs the cheapest one that still has work. There is no queue and no daemon:
 the whole thing is restartable and crash-safe by construction — kill it
 mid-chunk and the next start picks up exactly where it was.
 
-**One stage is one file under [pipeline/](pipeline/).** This file is the order, the lanes and the scheduling; a stage's own page is what it does and why it sits there.
+**One stage is one file under [pipeline/](pipeline/).** This file is the order, the lanes and the scheduling; a stage's
+own page is what it does and why it sits there.
 
 The stage list is a **cost** ordering, not a dependency ordering — three stages
 write columns that stages above them pend on. [architecture.md](architecture.md)
@@ -100,7 +101,8 @@ global sequence: all four lanes run at once. `GATE` (`pg.GATE` plus
 * [9. `align` — does the caption describe the image at all?](pipeline/9-align-caption-describe-image-all.md)
 * [10. `embed-text` — description vectors](pipeline/10-embed-text-description-vectors.md)
 * [11. `artist-focus` — what the artist said *about the picture*](pipeline/11-artist-focus-artist-said-about.md)
-* [12. `neighbours` — what the artists of the *nearest* images called them](pipeline/12-neighbours-artists-nearest-images-called.md)
+* [12. `neighbours` — what the artists of the *nearest* images called
+  them](pipeline/12-neighbours-artists-nearest-images-called.md)
 * [13. `attrs` — reconcile the ensemble into facets](pipeline/13-attrs-reconcile-ensemble-into-facets.md)
 
 ## Stages that left the list
@@ -110,7 +112,8 @@ are `measure` (page 2); `notpix` is folded into `medium` (page 6).
 
 * [2b2. `frames` — one getattr in `features.extract` now](pipeline/2b2-frames-how-many-pictures-actually.md)
 * [5. `embed-naflex` — a pass nothing downstream read](pipeline/5-embed-naflex-pass-nothing-downstream.md)
-* [14. `caption-joycaption` — a sample wearing a stage's clothes](pipeline/14-caption-joycaption-sample-wearing-stage.md)
+* [14. `caption-joycaption` — a sample wearing a stage's
+  clothes](pipeline/14-caption-joycaption-sample-wearing-stage.md)
 
 ## Scheduling details worth knowing
 

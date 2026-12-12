@@ -1,4 +1,4 @@
-## 138. `caption-wd-tagger` leaves 30% of the card idle and nothing explains it
+# 138. `caption-wd-tagger` leaves 30% of the card idle and nothing explains it
 
 * **Status quo** — 41.2 img/s standalone with the card at 69-71% and 155 W,
   against a compiled forward of 58 img/s (§ 14h). 4.4M rows pending is 29.8h
@@ -17,4 +17,6 @@
 * **Code ready** — partial: the probe and the profile exist, the split does not.
 * **Time** — ~1h, 10 minutes of card.
 
-**Done 2026-10-09** — 57.4 img/s at 93% and 191 W. It was not the forward line: the pending select sorted the whole backlog per call, the write sat on the card's thread, and the decode read-ahead was shorter than a batch (docs/measured/throughput.md § 14hq). The cast and the pin are worth <= 1.2% and were not adopted.
+**Done 2026-10-09** — 57.4 img/s at 93% and 191 W. It was not the forward line: the pending select sorted the whole
+backlog per call, the write sat on the card's thread, and the decode read-ahead was shorter than a batch
+(docs/measured/throughput.md § 14hq). The cast and the pin are worth <= 1.2% and were not adopted.

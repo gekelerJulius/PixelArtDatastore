@@ -120,7 +120,8 @@ snap. This is the domain gap the owner named when Iris was chosen as the teacher
 | reals | | | | | 0.031 | 5.32 | 0.79 |
 
 Potts 0.024 takes isolated pixels to the reals' level, the stretch takes Lrange there, and the merge spaces
-the palette the way an artist's ramp is spaced. SigLIP moves with none of them (0.919-0.939). Each statistic can be forced to match, and the critic still sees the same drawing. Speckle
+the palette the way an artist's ramp is spaced. SigLIP moves with none of them (0.919-0.939). Each statistic can be
+forced to match, and the critic still sees the same drawing. Speckle
 is a symptom of where the grain sits, not the thing read. The speckle also grew with training (isolated pixels
 0.106 -> 0.154 mid-size from 1 h to 4 h): the MSE target is the conditional mean, and where an edge's position
 is uncertain the mean is a ramp, which the snap turns into grain.
@@ -173,5 +174,6 @@ grid and no content. That was the expected baseline. Two things follow for the p
 5. **Capacity at high t** (rank 256, a separate high-t LoRA, or the final blocks unfrozen; TODO 164). This is
    for contrast, if items 2 and 3 leave the big scenes flat.
 6. **Student.** kd2 (Iris KD on 24k cached draws) left every column where the no-KD hour had it
-   (student-architecture.md), so the corpus pretrain is next, with REPA to DINOv3-B (§ 14kd). Then DMD2 with a pixel and a SigLIP discriminator on our reals. The
+   (student-architecture.md), so the corpus pretrain is next, with REPA to DINOv3-B (§ 14kd). Then DMD2 with a pixel and
+   a SigLIP discriminator on our reals. The
    student's bar stays Iris tmu1's row above.

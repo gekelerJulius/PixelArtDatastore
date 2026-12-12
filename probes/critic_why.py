@@ -23,39 +23,7 @@ import numpy as np
 
 BENCH = os.environ.get("BENCH", "scratchpad/matched")
 DATA = f"{BENCH}/data.pkl" if "BENCH" in os.environ else "scratchpad/iris_caption/data.pkl"
-STATS = ["dither", "log_colours", "soft", "edge", "isolated", "run_px", "Lrange", "chroma", "pal_gap", "hf"]
-
-
-def stats(a):
-    """Named numbers of a native RGB array; alpha is dropped because the bench's reals and
-    fakes are both composited RGB here."""
-    import torch
-
-    from probes.iris_caption import style
-    from probes.pixcolor import oklab
-    a = a[..., :3]
-    dith, n, soft, edge = style(a)
-    lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
-    q = a.astype(np.int32) @ np.array([65536, 256, 1])
-    p = np.pad(q, 1, mode="edge")
-    # a pixel unlike all four neighbours: the speckle that DDO's CFG 1 samples grew
-    iso = ((q != p[:-2, 1:-1]) & (q != p[2:, 1:-1]) & (q != p[1:-1, :-2]) & (q != p[1:-1, 2:])).mean()
-    runs = (q.shape[1] * q.shape[0]) / max(1, (np.diff(q, axis=1) != 0).sum() + q.shape[0])
-    uniq = np.unique(lab.reshape(-1, 3), axis=0)
-    if len(uniq) > 1:  # palette spacing: median distance from each colour to its nearest other
-        # a tree, not the pairwise matrix: an unquantised student sample has 142,747 colours (228 GiB of matrix)
-        from scipy.spatial import cKDTree
-        gap = float(np.median(cKDTree(uniq).query(uniq, k=2)[0][:, 1]))
-    else:
-        gap = 0.0
-    L = lab[..., 0]
-    f = np.abs(np.fft.fftshift(np.fft.fft2(L - L.mean()))) ** 2
-    h, w = L.shape
-    yy, xx = np.ogrid[-(h // 2):h - h // 2, -(w // 2):w - w // 2]
-    r = np.sqrt((yy / (h / 2)) ** 2 + (xx / (w / 2)) ** 2)
-    hf = float(f[r > 0.5].sum() / max(f.sum(), 1e-9))  # luminance energy above half Nyquist (Ricker et al. 2022)
-    return [dith, np.log(n), soft, edge, iso, runs, float(np.ptp(L)), float(np.linalg.norm(lab[..., 1:], axis=-1).mean()),
-            gap, hf]
+from pad.gen.evaluate import STATS, pixel_stats as stats  # noqa: E402,F401  moved; bench and probes read it here
 
 
 def sheet(imgs, path):

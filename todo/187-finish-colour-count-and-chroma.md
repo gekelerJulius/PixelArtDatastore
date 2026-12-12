@@ -61,6 +61,7 @@ The way out is to stop telling them apart by distance and use what separates the
    has nothing left to merge. The count loss is asymmetric (overshoot costs more than undershoot, e.g. a pinball
    loss at a quantile below the median), and the targets can be weighted by the taste score, so the head learns
    the few-colour end the owner prefers rather than the corpus mean. `ncol_scale` (0.8 of the caption's count) is
-   already a pull below; it stays until the head replaces it. The transparent slot belongs in the same change (a palette index that means alpha 0,
+   already a pull below; it stays until the head replaces it. The transparent slot belongs in the same change (a palette
+   index that means alpha 0,
    offered always or per caption). When the head's draws match the reals' count unfinished, `twins` is retired
    rather than tuned; step 2 is the bridge until then, not a second system to keep.

@@ -1,4 +1,4 @@
-## 161. The matched bench cannot certify a pass: n = 64, and prompt and dither are read by eye
+# 161. The matched bench cannot certify a pass: n = 64, and prompt and dither are read by eye
 
 * **Status quo** - 64 held-out captions, two critics. Real-vs-real reads
   0.429 [0.330, 0.531] pixel / 0.418 [0.322, 0.516] SigLIP (§ 14jx), so the

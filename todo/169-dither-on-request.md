@@ -1,4 +1,4 @@
-## 169. Dither on request: the ordered projection when the prompt asks for it
+# 169. Dither on request: the ordered projection when the prompt asks for it
 
 * **Status quo** - dither follows the prompt weakly: rho +0.24 [-0.01, +0.44]
   between a fake's dither share and its real's (DDO r1 x0.8); "dithered

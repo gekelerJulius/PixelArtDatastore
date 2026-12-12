@@ -1,4 +1,4 @@
-## 95. Do the models read a sheet or a montage as well as they read its cells?
+# 95. Do the models read a sheet or a montage as well as they read its cells?
 
 * **Status quo** - a sheet stays whole since entry 74 (`images.sheet` = cells,
   the grid in `meta.grid`) and a GIF with >= `clean.MIN_KEY` keyframes becomes

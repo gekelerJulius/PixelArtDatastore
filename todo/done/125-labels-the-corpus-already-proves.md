@@ -1,4 +1,4 @@
-## 125. Labels the corpus already proves: GIF frames, sheet cells, proved families
+# 125. Labels the corpus already proves: GIF frames, sheet cells, proved families
 
 * **Status quo** — several decks ask a person what the store can already
   prove. 39 wants ~96 more `/pairs` "frame" verdicts to test whether a VLM

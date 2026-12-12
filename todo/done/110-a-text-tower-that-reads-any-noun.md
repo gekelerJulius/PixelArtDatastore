@@ -1,4 +1,4 @@
-## 110. A text tower that scores any noun, tuned on qwen3-vl's P(yes)
+# 110. A text tower that scores any noun, tuned on qwen3-vl's P(yes)
 
 * **Status quo** - entry 101's heads score only the 2,000 nouns they were
   fit on: 0.849 lin / 0.855 MLP same-noun pair AUC on the chip deck, ceiling

@@ -48,7 +48,8 @@ with `--diff` against w3 and against `s128_duo_18h_twin3`.
   - Its 1,442 full-magnitude Muon steps on the whole net, each with an adversarial pull as large as the flow gradient,
     are about as many generator updates as Iris made in all 18 hours.
 * **w3_fin8** (the start, scored): pixel 0.881, siglip 0.999, kid 0.266, named 0.822, recall 0.123, R@1 0.406,
-  against Iris h18's 0.695 / 0.607 / 0.009 / 0.726 / 0.733 / 0.898. Iris's critics polished a draw that was already close; these start on one
+  against Iris h18's 0.695 / 0.607 / 0.009 / 0.726 / 0.733 / 0.898. Iris's critics polished a draw that was already
+  close; these start on one
   every critic separates outright, and the gap is the layout (TODO 174: Iris's layout finished by w3 is KID 0.049).
 * **sduo2** (sduo1 + `DUO_FLOOR=1`, the critics never freeze): also collapses, later. The rollouts (`fakes/`) are
   varied scenes to ~150 G steps; from ~200 they turn into tiled grid textures (bricks, a magenta lattice, white rules)
@@ -56,11 +57,13 @@ with `--diff` against w3 and against `s128_duo_18h_twin3`.
   adversarial-example gradient, and the generator follows it into texture.
 * **sduo3** (`DUO_FLOOR=1 DUO_W=0.1,0.1`, 25 min, ~540 G steps): no texture collapse, but against w3_fin8 it trades
   the prompt for realism: KID -0.039 [-0.071, -0.018], pixel -0.031 [-0.093, +0.033] (a tie), named +0.099
-  [+0.040, +0.157], **R@1 -0.242 [-0.336, -0.148]** (0.406 -> 0.164; PRDC recall 0.123 -> 0.039), prompt cos -0.030 [-0.037, -0.023]. Both
+  [+0.040, +0.157], **R@1 -0.242 [-0.336, -0.148]** (0.406 -> 0.164; PRDC recall 0.123 -> 0.039), prompt cos -0.030
+  [-0.037, -0.023]. Both
   critics are unconditional, so "look real" is satisfied by dropping what the caption asked for. Iris kept its
   prompts because a LoRA on a strong text-conditioned base barely moves; the full student has no such brake.
 * **sduo4** (`DUO_FLOOR=1 DUO_DWARM=100 LR=1e-5`, full `DUO_W=1,1`, 25 min, ~540 G steps): **the first arm to beat w3
-  without losing the prompt.** Bench pixel 0.562, siglip 0.990, kid 0.149, named 0.761, recall 0.162, R@1 0.406; against w3_fin8 pixel **-0.325 [-0.383,
+  without losing the prompt.** Bench pixel 0.562, siglip 0.990, kid 0.149, named 0.761, recall 0.162, R@1 0.406; against
+  w3_fin8 pixel **-0.325 [-0.383,
   -0.269]** (past Iris h18's 0.695), siglip -0.009 [-0.016, -0.003], KID **-0.117 [-0.144, -0.099]**, named -0.060
   [-0.111, -0.014], R@1 +0.000 [-0.094, +0.094], prompt cos +0.004 [-0.000, +0.009]. Side by side the layouts are
   w3's, drawn crisper. The brake sduo3 lacked was the step size, not the critic weight: a tenth of the LR keeps the
@@ -68,9 +71,11 @@ with `--diff` against w3 and against `s128_duo_18h_twin3`.
   transparency-style checkerboard; watch for it. Continued hourly as `sduo4c` (chain_sduo.sh, same env).
   - hour 1: pixel 0.586, siglip 0.989, kid 0.143, recall 0.209, R@1 0.406. Against Iris h18: pixel -0.085 [-0.164,
     -0.002] (ahead), siglip +0.382 [+0.312, +0.454], kid +0.134 [+0.115, +0.151], **R@1 -0.492 [-0.586, -0.406]**,
-    prompt cos -0.047 [-0.055, -0.039]. Prompt following is as large a gap as SigLIP's, and the critics never ask for it.
+    prompt cos -0.047 [-0.055, -0.039]. Prompt following is as large a gap as SigLIP's, and the critics never ask for
+    it.
   - hour 2: pixel 0.625, siglip 0.979, kid **0.116**, R@1 0.375. Against w3_fin8 KID -0.150 [-0.182, -0.126], siglip
-    -0.019 [-0.034, -0.008], prompt cos -0.003 [-0.009, +0.002]. Against Iris: kid +0.107 [+0.092, +0.119], siglip +0.372
+    -0.019 [-0.034, -0.008], prompt cos -0.003 [-0.009, +0.002]. Against Iris: kid +0.107 [+0.092, +0.119], siglip
+    +0.372
     [+0.303, +0.445], R@1 -0.523 [-0.609, -0.438]. The chain was branched here into sduo6.
 * sduo5 (sduo3 + `DUO_TXT=0.3`) was stopped unrun once sduo4 landed: it tests the hinge on the LR that was wrong.
   `DUO_TXT` stays for when SigLIP's score stalls with the prompt drifting.

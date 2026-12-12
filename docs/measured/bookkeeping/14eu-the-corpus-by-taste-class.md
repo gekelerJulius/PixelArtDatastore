@@ -1,4 +1,4 @@
-## 14eu. The live corpus by taste class, and the prior today's gates leave
+# 14eu. The live corpus by taste class, and the prior today's gates leave
 
 `probes/pref_classes.py 0.003`, 2026-09-25, on the card with the pipeline
 stopped. 6,515 `pref` cards (1: 1,005, 2: 866, 3: 811, 4: 1,697, 5: 1,329,

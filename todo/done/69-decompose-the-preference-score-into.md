@@ -1,4 +1,4 @@
-## 69. Decompose the preference score into what it is made of (low priority)
+# 69. Decompose the preference score into what it is made of (low priority)
 
 * **Status quo** - one number carries style, subject, colour and execution at
   once, which is what makes it cheap to give and opaque to explain. `attrs`

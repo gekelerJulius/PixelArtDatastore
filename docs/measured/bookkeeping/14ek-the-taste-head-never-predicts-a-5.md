@@ -1,4 +1,4 @@
-## 14ek. The taste head never predicts a 5, and is still 3.8x on the top decile
+# 14ek. The taste head never predicts a 5, and is still 3.8x on the top decile
 
 `probes/pref_curve.py`, refit on the deck as it stands (**1,618** scored cards,
 1:560 2:463 3:378 4:174 5:43), 5-fold `GroupKFold` by variant family, ridge

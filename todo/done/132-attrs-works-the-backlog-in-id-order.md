@@ -1,8 +1,9 @@
-## 132. `attrs` works its backlog in id order, and the train tier waits behind it
+# 132. `attrs` works its backlog in id order, and the train tier waits behind it
 
 * **Status quo** — **2026-10-10: `caption-qwen3-vl` now runs ahead of every
   captioner on scene rows, so `attrs` gets no card for ~5.4 days (§ 14hv), and
-  whether it follows on those rows is the owner's caption deck.** `attrs.run` orders by `i.id` after `dupes.last()`. 3,048,017
+  whether it follows on those rows is the owner's caption deck.** `attrs.run` orders by `i.id` after `dupes.last()`.
+  3,048,017
   rows are pending (2026-10-09); at the 0.96 s a call its own comment quotes
   that is ~34 days of card, in a strict-priority lane where it is last (2 of
   the last 400 logged chunks). The generator cuts every prose length from

@@ -1,4 +1,4 @@
-## 43. A rule that may reject without asking, certified on its own fire set
+# 43. A rule that may reject without asking, certified on its own fire set
 
 * **Status quo** — v9 retired its 3,642 live fires on 2026-09-12, the first
   rule here ever to reject without asking. A person walked the `/outliers`

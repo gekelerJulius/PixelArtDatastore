@@ -1,4 +1,4 @@
-## 129. FP8 against bf16 on the 4070: when it can, and when it should, replace the default
+# 129. FP8 against bf16 on the 4070: when it can, and when it should, replace the default
 
 * **Status quo** — bf16 autocast with TF32 is the default on the card
   (CLAUDE.md, 2026-10-06). The 4070 is Ada (sm_89), which has FP8 tensor

@@ -1,4 +1,4 @@
-## 14fu. A taste model reaches MAE 0.576, and the curve is flat by 400 cards
+# 14fu. A taste model reaches MAE 0.576, and the curve is flat by 400 cards
 
 *Was issued as § 14ei, an id the tag-verification log had already used; renumbered 2026-10-02.*
 

@@ -1,4 +1,4 @@
-## 159. Dithered GIFs sit on the wrong grid: the rule is in `clean`, the live rows are not re-cleaned
+# 159. Dithered GIFs sit on the wrong grid: the rule is in `clean`, the live rows are not re-cleaned
 
 * **Status quo** - `clean.restore` now cleans a GIF that the exact grid
   leaves at k = 1, with >= 200 colours, as lossy when `clean.dither_grid`
@@ -18,7 +18,8 @@
   recover the 11 of frame 0's 49 that a frame size off a multiple of k loses.
   It is not booked, since the exact path has the same limit.
 * **Code ready** - yes:
-  `taskset -c 8-19 .venv/bin/python -m pad clean --redo --where "state = 'live' AND path LIKE '%.gif' AND pixel_scale = 1 AND n_colors >= 200"`
+  `taskset -c 8-19 .venv/bin/python -m pad clean --redo --where "state = 'live' AND path LIKE '%.gif' AND pixel_scale =
+  1 AND n_colors >= 200"`
   (blocked in-session by the permission classifier as a shared-store write,
   2026-10-20). It clears `clean_path`, so the GPU stages wait on the pass,
   and a rewritten row drops its vector and re-embeds.

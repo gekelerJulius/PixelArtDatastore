@@ -1,4 +1,4 @@
-## 14jf. A model reads one card at a time better than a contact sheet, and still does not clear the hand or reject bars
+# 14jf. A model reads one card at a time better than a contact sheet, and still does not clear the hand or reject bars
 
 *2026-10-17, `probes/blind_view.py` (draw, then `--score`), labels in
 `probes/blind_view_labels.txt`, each line committed in the conversation

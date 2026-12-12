@@ -1,4 +1,4 @@
-## 100. Blind re-asks in every deck, and a soft label weighted towards the newest answer
+# 100. Blind re-asks in every deck, and a soft label weighted towards the newest answer
 
 * **Status quo** - one deck measures its own label noise: the reject deck's
   `again` cards (entry 47, `suspects.draw_reask`). You agreed with your

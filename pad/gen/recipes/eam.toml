@@ -33,5 +33,6 @@ ncol_scale = 0.8
 rich = 128
 potts = [0.006, 0.0015]
 chroma = 0.8
+lstretch = 1.0
 twin = 3
 dither_hold = ""

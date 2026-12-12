@@ -4,7 +4,8 @@
 does; [dataset.md](dataset.md) lists every table. This file says what depends
 on what — which is a different graph, and the difference is the point: **the
 stage order is a cost ordering, not a dependency ordering**, and a stage
-can re-pend one above it (`artist-focus` does; three did until 2026-10-16). That is why `pipeline._empty` is a TTL and not
+can re-pend one above it (`artist-focus` does; three did until 2026-10-16). That is why `pipeline._empty` is a TTL and
+not
 invalidation-by-dependency, and it is the first thing to know before moving
 anything.
 
@@ -173,7 +174,8 @@ of it. Each rate is dated by the section in `docs/measured/` it came from.
 | ~~`embed-text`~~ | 87-116 rows/s | **out of the pipeline 2026-10-05** (entry 121): only `pad search --on emb_text` and `cap_iso` read it; `pad embed text` fills it on demand (§ 14hh) |
 | `artist-focus` | 1 call / distinct text | the artist's words, cut to what is about the picture |
 
-`caption-florence2`, `caption-wd-tagger`, `neighbours` and `attrs` left on 2026-10-16/17 (todo/done/141-143). Retired stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
+`caption-florence2`, `caption-wd-tagger`, `neighbours` and `attrs` left on 2026-10-16/17 (todo/done/141-143). Retired
+stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
 
 ## 7. Propose, then verify — the half that survived
 

@@ -1,4 +1,4 @@
-## 142. Retire `caption-florence2`: its one real reader is `attrs`
+# 142. Retire `caption-florence2`: its one real reader is `attrs`
 
 * **Status quo** — `caption-florence2` holds 2,402,885 gated rows (490,725
   scene), 65 h at 10.3 rows/s (§ 14ij, § 14iy). It sits first in the GPU
@@ -28,4 +28,5 @@
 * **Time** — ~30 minutes, no card. It saves 65 h. It is behind 141, because
   while `attrs` runs, florence2 is what `attrs` reads on a sprite row.
 
-**Done 2026-10-16** — `caption-florence2` left `pipeline.STAGES` with `attrs`, its one real reader; 2.40M pending rows and ~65 h of card not spent; stored florence2 captions stay (§ 14iy).
+**Done 2026-10-16** — `caption-florence2` left `pipeline.STAGES` with `attrs`, its one real reader; 2.40M pending rows
+and ~65 h of card not spent; stored florence2 captions stay (§ 14iy).

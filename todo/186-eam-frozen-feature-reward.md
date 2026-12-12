@@ -8,7 +8,8 @@
 * **Improvement** - DRL's reward (arXiv 2606.19162) is a linear head on frozen features, fitted on training reals
   against base draws. Its terms are pooled SigLIP, a projection term e(c).phi with e(c) the caption's SigLIP text
   vector, and DINOv2-S layers 3/6/9/12 with random Fourier features. That reward is optimised with EAM (arXiv
-  2605.11480): X1 from a 10-step no-grad ODE of the current LoRA (on-policy), X_t = noised X1, and a closed-form regression target. EAM
+  2605.11480): X1 from a 10-step no-grad ODE of the current LoRA (on-policy), X_t = noised X1, and a closed-form
+  regression target. EAM
   does not differentiate the sampler, needs no VJP through the 3B model, and costs one base forward plus one reward
   gradient per sample. `probes/feature_moments.py` bounds one round. Matching the mean leaves SigLIP at chance (RBF
   0.545 [0.474, 0.618]) and DINO at RBF 0.743, so DINO needs the RFF terms or rounds.
@@ -28,7 +29,8 @@
     that (eps - x1) teaches the projection, which is the "projected arm" below, taken first.
   * **The mismatched real is a pairwise term**, softplus(l_mis - l_real), not a third BCE class. As a class it taught
     the image terms to mark reals down: on 512 draws the full head was 0.838 fake AUC against 0.889 for SigLIP+DINO
-    alone. Pairwise, it is 0.980 fake / 0.829 mismatch, and 205 -> 410 train draws still helped (scratchpad/part_fit.py).
+    alone. Pairwise, it is 0.980 fake / 0.829 mismatch, and 205 -> 410 train draws still helped
+    (scratchpad/part_fit.py).
   * **(eps - x1) is replaced by the policy's own velocity (`eam.target`'s self_v).** `probes/eam_snr.py` (512-draw
     head, 32 x1 x 4 t, at init) split each sample's LoRA gradient into the reward term's share and the rest. As
     shipped, the reward's mean gradient was 0.10 against 385 of per-sample noise and a drift of 40: **14.7M x1 a step**
@@ -42,6 +44,28 @@
   ~35 h, against the 4-14 h planned. The two 500-x1 smokes are ~1.7 h each. On the teacher's own draws r is about
   -2.9 to -4.4, and the reward term is 0.6-1% of the target's norm at clean t and 0.2-0.4% at noisy t, so lam = 1 is
   a gentle tilt and the smoke reads whether it moves anything at 500 x1 before lam is raised.
+
+## Result (2026-11-08): the head's input gradient is adversarial, so EAM on it is dead in pixel space
+
+**The probe** is `probes/head_adversarial.py`, on 8 student draws whose mean r is -7.36. 86% of grad r's energy is
+finer than 4x4 blocks. A step along it at RMS **2/255**, which cannot be seen, raises r by **+10.8**. That is the whole
+gap between the student and the reals. After the finish (snap + Potts) the gain is +1.3 at most. A 4x4 low-pass of the
+gradient (+6.4 raw / +1.3 finished) and an EOT mean over pixel rolls (+8.3 / +1.8) do not fix it. The reward
+can therefore be raised by noise that the finish then erases. Every gradient-of-head run behaved as that predicts:
+* **Student EAM, every weight, 32 x1 a step** (seamf5, 2.5 h): pixel_ens **+0.042** [+0.009, +0.075] worse
+  finished and +0.062 raw. KID +0.011 [+0.004, +0.022] worse. The head's own r on bench draws was -0.19
+  [-0.70, +0.30]. By eye there was more contrast and saturation, and some speckles.
+* **Sign check** (lam +50 against -50, same prompt order): the sign steers r over the first ~15 updates (-8.2 against
+  -12.5), then both fall. The damage outweighs the steering.
+* **Iris EAM PoC** (1 h, 3 updates at ~4 an hour): SigLIP -0.015 [-0.031, -0.002], pixel n.s. At that rate it is
+  not worth booking.
+Not booked: the 35 h Iris run. **Next** is gradient-free use of the same head, which ranks fakes at AUC 1.0. A rank
+cannot be gamed by imperceptible noise. The gate is best-of-n by r on the 16 bench seeds (scratchpad/bon_head.sh),
+then rejection-sampling self-training on the student if it moves pixel/SigLIP/KID.
+
+**Both followed up in todo/189.** Best-of-16 by r passes (SigLIP -0.045, KID -0.043, R@1 +0.172, null flat), and
+RAFT round 1 is running. The gradient taken through a soft palette snap (`probes/head_palette_attack.py`) survives the
+snap and is still adversarial: +48 r from swapping half the pixels into speckle, where random swaps cost -5.
 
 ## What their code does (github.com/swswss/EAM, `train_eam.py`), and what carries over
 
@@ -141,7 +165,8 @@ Two choices are ours, because neither source makes them for a model like Iris:
   of card. Take 4 if it is at least as good per second.
 * **Raw against projected x1.** The deploy sampler projects onto the grid and palette. The regression's (eps - x1)
   term teaches the model to land on whatever x1 is, so a projected x1 would distil the projection into the
-  weights. That is attractive, but it moves the tilt off the model's own distribution. Taken: x1 is projected (see Code ready), because the head
+  weights. That is attractive, but it moves the tilt off the model's own distribution. Taken: x1 is projected (see Code
+  ready), because the head
   never saw an off-grid image. Raw x1 is the third arm, if the projected one moves the judges.
 
 **Order.**

@@ -1,4 +1,4 @@
-## 104. Measured pixel evidence for the medium heads: across sources, and as a label audit
+# 104. Measured pixel evidence for the medium heads: across sources, and as a label audit
 
 * **Status quo** - the pixel-art and kind heads read SigLIP2 and prompt
   cosines only. The file measurements were tried once (§ 4g, 2026-09-14,

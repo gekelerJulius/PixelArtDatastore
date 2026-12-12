@@ -4,7 +4,10 @@ Run: `probes/iris_caption.py` with `DDO=scratchpad/ddo_scene` (512 training scen
 held out, sampled guidance-free from tmu1 with the `snap` arm), `DDO_TAU 1e-3`, `DDO_ALPHA 4`, EMA 0.999, `T_MU 1`,
 3600 s at K 2, warm from `scratchpad/iris_scene_k2_tmu1/last.pt`, which is also the frozen reference. It was
 host-OOM-killed at 2,226 s (`chain_scene8.sh`, 50 GB anon against the scope's 48 GB) and resumed from its 1,800 s
-`last.pt` with `MALLOC_ARENA_MAX=2` (`chain_scene8b.sh`). The resume held 35 GB anon flat to the end. The kill was at step 2,048, `CHUNK`'s boundary, which round 2 hit too (step 2,017, 2,588 s): there the trainer parks the 3B model on the host and encodes the next 4,096 captions while the last chunk's text states were still referenced. `iris_caption` now drops them first (8b3c6f0). Scored by
+`last.pt` with `MALLOC_ARENA_MAX=2` (`chain_scene8b.sh`). The resume held 35 GB anon flat to the end. The kill was at
+step 2,048, `CHUNK`'s boundary, which round 2 hit too (step 2,017, 2,588 s): there the trainer parks the 3B model on the
+host and encodes the next 4,096 captions while the last chunk's text states were still referenced. `iris_caption` now
+drops them first (8b3c6f0). Scored by
 the deploy sampler on `scratchpad/scene128` (`scratchpad/iris_palsample/s128_k2_ddo`). The critic was read with
 `probes/scene_critic.py` and the step and worm shares with `probes/scene_post.steps` and `probes/unworm.shares`
 (medians).

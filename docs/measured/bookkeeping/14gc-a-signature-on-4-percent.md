@@ -1,4 +1,4 @@
-## 14gc. A readable signature is on 4% of unknown-author images, and no uploader's handle on 300 named ones
+# 14gc. A readable signature is on 4% of unknown-author images, and no uploader's handle on 300 named ones
 
 `probes/author_sig.py`, entry 109 part 7, 2026-10-02. The owner's bars: a
 confirmation pass ("is the uploader's name written in the image") on named

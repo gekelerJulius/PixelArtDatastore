@@ -1,4 +1,4 @@
-## 141. Retire the `attrs` stage: the `merged` caption it writes has no reader on a row with a vector
+# 141. Retire the `attrs` stage: the `merged` caption it writes has no reader on a row with a vector
 
 * **Status quo** — `attrs` holds 1,892,370 gated rows (586,732 scene,
   1,305,638 sprite), 10-21 days of card at 62-127 calls/min. That is at least
@@ -38,4 +38,6 @@
   `pg.PENDING["attrs"]` plus its partial index (a revision). It saves 1.31M
   rows, ~7-14 days.
 
-**Done 2026-10-16** — retired with the switch to Qwen3-VL-4B: `attrs` and `neighbours` (which fed only it) left `pipeline.STAGES`; `pg.PENDING`, the gate and the partial indexes are untouched, as with `embed-text`, so no revision; stored `merged` captions stay and `nouns.captions` still falls back to them (§ 14iy, § 14ja).
+**Done 2026-10-16** — retired with the switch to Qwen3-VL-4B: `attrs` and `neighbours` (which fed only it) left
+`pipeline.STAGES`; `pg.PENDING`, the gate and the partial indexes are untouched, as with `embed-text`, so no revision;
+stored `merged` captions stay and `nouns.captions` still falls back to them (§ 14iy, § 14ja).

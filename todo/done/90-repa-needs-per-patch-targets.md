@@ -1,4 +1,4 @@
-## 90. REPA needs per-patch targets; `emb_image` holds one pooled vector
+# 90. REPA needs per-patch targets; `emb_image` holds one pooled vector
 
 * **Status quo** - [sprite-model.md](../../docs/generation/sprite-model.md)
   calls "feed the stored `emb_image` vectors as the REPA target" the

@@ -83,7 +83,8 @@ Four things in it are easy to get wrong:
   takes one image from, and `groups` is every `membership` group, the edges
   the split's components are built on.
 * **The columns are mostly empty today.** Of the 158,627 rows, 29.4% have a
-  `merged` caption (nothing writes more since `attrs` was retired, 2026-10-16), 79.9% a resolved author and 0.7% a `style` or
+  `merged` caption (nothing writes more since `attrs` was retired, 2026-10-16), 79.9% a resolved author and 0.7% a
+  `style` or
   `perspective` (TODO entry 134 is that gap; the caption one is closed for
   the subject by `nouns.captions`, which has a text for every embedded row,
   `docs/measured/captioners.md § 14iu`).

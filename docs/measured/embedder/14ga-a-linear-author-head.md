@@ -1,4 +1,4 @@
-## 14ga. A linear author head: +0.024 mAP@10 on pixilart, +0.057 on reddit, and it does not cross sites
+# 14ga. A linear author head: +0.024 mAP@10 on pixilart, +0.057 on reddit, and it does not cross sites
 
 `probes/author_space.py`, entry 109, 2026-10-02, on CPU. Within-class
 whitening (Sw shrunk by 0.1 of its mean eigenvalue) and then the top

@@ -1,4 +1,4 @@
-## 108. Calibrate the noun head on the human chip answers
+# 108. Calibrate the noun head on the human chip answers
 
 * **Status quo** - entry 101's noun head is fit to qwen3-vl's P(yes) only.
   The owner's chip answers are the gate deck and nothing trains on them:

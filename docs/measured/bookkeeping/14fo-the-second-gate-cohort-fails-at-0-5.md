@@ -1,4 +1,4 @@
-## 14fo. The second `:gate` cohort fails at 0.5 and clears at 0.45, and its pixilart reads 4.7x the first
+# 14fo. The second `:gate` cohort fails at 0.5 and clears at 0.45, and its pixilart reads 4.7x the first
 
 *2026-09-29, `probes/gate_cohorts.py`. Entry 76.*
 

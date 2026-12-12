@@ -305,3 +305,12 @@ def test_snap_leaves_at_most_n_colours_of_the_picture():
     assert out.shape == x.shape and not out.requires_grad
     assert torch.unique(out.flatten(1), dim=1).shape[1] <= 6
     assert out.min() >= -1.01 and out.max() <= 1.01
+
+
+def test_duo_effort_full_at_chance_and_nothing_once_sure():
+    from probes.student import duo_effort
+    assert duo_effort(0.4) == duo_effort(0.5) == 1.0
+    assert duo_effort(0.95) == duo_effort(1.0) == 0.0
+    # steep from chance to 0.6, shallow to 0.85, steep again to 0.95
+    assert (duo_effort(0.5) - duo_effort(0.6)) / 0.1 > 2 * (duo_effort(0.6) - duo_effort(0.85)) / 0.25
+    assert (duo_effort(0.85) - duo_effort(0.95)) / 0.1 > 2 * (duo_effort(0.6) - duo_effort(0.85)) / 0.25

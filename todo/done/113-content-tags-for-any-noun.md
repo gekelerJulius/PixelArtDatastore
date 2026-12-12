@@ -1,4 +1,4 @@
-## 113. Content tags for nouns outside the 2,000, from `pixel_nouns`
+# 113. Content tags for nouns outside the 2,000, from `pixel_nouns`
 
 * **Status quo** - content tags exist for the 2,000 nouns of entry 101's
   vocabulary and nothing else. A noun that is not in that vocabulary, such

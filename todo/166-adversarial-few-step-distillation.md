@@ -1,4 +1,4 @@
-## 166. Last resort before from-scratch: adversarial distillation to a few-step sampler
+# 166. Last resort before from-scratch: adversarial distillation to a few-step sampler
 
 * **Status quo** - the 50-step projected sampler is an ODE over an MSE
   network; stochastic sampling lowers detail (eta 1.0: 0.037, § 14jx).

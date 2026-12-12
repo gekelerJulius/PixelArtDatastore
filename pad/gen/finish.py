@@ -16,15 +16,31 @@ def potts(a, soft, any_, dither=False):
     return ((out.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
 
 
-def chroma(a, f):
+def colours(im):
+    """(h, w, 3) uint8 -> its colours (k, 3), each pixel's index, each colour's count. A packed 24-bit key, not
+    np.unique(axis=0), whose row lexsort plus a per-pixel Oklab pass was 94% of RAFT's finish on the CPU while the
+    card sat at 38% (py-spy, 2026-11-08). Both steps below are per-colour functions, so they run on the k colours."""
+    k = im.reshape(-1, 3).astype(np.int32) @ np.array([65536, 256, 1], np.int32)
+    u, inv, cnt = np.unique(k, return_inverse=True, return_counts=True)
+    return np.stack([u >> 16, u >> 8 & 255, u & 255], 1).astype(np.uint8), inv, cnt
+
+
+def chroma(a, f, l=1.0):
     """Oklab chroma x F. CFG 3 draws 1.4-1.5x its matched real's chroma in 81-88% of pairs, most of what the pixel
-    critic read (probes/critic_why.py); after the palette, so the colour count stays."""
+    critic read (probes/critic_why.py); after the palette, so the colour count stays. L stretches Oklab L about the
+    pixel-weighted mean: DMD (gen33) compressed L range 3-6% under the reals', and x1.07 on its 2.5 h draws was
+    pixel_ens -0.027 [-0.055, -0.001] at SigLIP -0.003 (todo/190)."""
     import torch
 
     from pad.gen import colour
-    lab = colour.oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1))
+    cols, inv, cnt = colours(a)
+    lab = colour.oklab(torch.from_numpy(cols.astype(np.float32) / 127.5 - 1))
     lab[..., 1:] *= f
-    return ((colour.from_oklab(lab).clamp(-1, 1).numpy() + 1) * 127.5).round().astype(np.uint8)
+    if l != 1:
+        m = float((lab[:, 0] * torch.from_numpy(cnt)).sum() / cnt.sum())
+        lab[:, 0] = (m + (lab[:, 0] - m) * l).clamp(0, 1)
+    out = ((colour.from_oklab(lab).clamp(-1, 1).numpy() + 1) * 127.5).round().astype(np.uint8)
+    return out[inv].reshape(a.shape)
 
 
 def twins(im, de):
@@ -34,7 +50,7 @@ def twins(im, de):
     [-0.017, -0.002], named -0.076 [-0.118, -0.039], median colours 48.5 -> 26 (reals 34.5) (past-ddo.md)."""
     from scipy.cluster.hierarchy import fcluster, linkage
     from skimage.color import rgb2lab
-    cols, inv, cnt = np.unique(im.reshape(-1, 3), axis=0, return_inverse=True, return_counts=True)
+    cols, inv, cnt = colours(im)
     if len(cols) < 2:
         return im
     g = fcluster(linkage(rgb2lab(cols[None] / 255.0)[0], "complete"), de, "distance")
@@ -56,6 +72,6 @@ def finish(im, s, dither=False):
     """(h, w, 3) uint8 -> the same, finished by Sampler S, with the rounding between steps the offline probes had."""
     if any(s.potts):  # potts (0, 0) is off: the finish was most of what the critics read (todo/185), so arms drop it
         im = potts(im, *s.potts, dither)
-    if s.chroma != 1:
-        im = chroma(im, s.chroma)
+    if s.chroma != 1 or s.lstretch != 1:
+        im = chroma(im, s.chroma, s.lstretch)
     return twins(im, s.twin) if s.twin else im

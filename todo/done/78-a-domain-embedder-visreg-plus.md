@@ -1,4 +1,4 @@
-## 78. A domain embedder: VISReg plus a SigLIP2 map
+# 78. A domain embedder: VISReg plus a SigLIP2 map
 
 * **Status quo** — one embedder, SigLIP2 so400m, one vector per image in
   `emb_image`, 5,032,125 live on 2026-09-25 after the medium and v4 gates.

@@ -1,7 +1,8 @@
 # 185. Discriminator guidance on the deploy sampler's noisy state, then distilled into the LoRA
 
 * **Status quo** - the one-critic run's 56h EMA at c3s6 (s128_full56_retr_c3s6) is the baseline. 51h read DINO C2ST
-  0.916, SigLIP 0.815, R@1 0.445 (todo/180's figure; prompt_clip quoted the reals' line for every bench before a27180b, so treat it as unverified), live-critic held-out sig 0.913 / pix 0.965 / full 0.960. Every route that moves the
+  0.916, SigLIP 0.815, R@1 0.445 (todo/180's figure; prompt_clip quoted the reals' line for every bench before a27180b,
+  so treat it as unverified), live-critic held-out sig 0.913 / pix 0.965 / full 0.960. Every route that moves the
   LoRA by a critic has stalled: the pull's gradient is a surrogate (todo/180), and the owner notes that best-image
   preference tuning (DPO-style) already failed, so arm A of 180 was not run.
 * **Improvement** - DG (Kim et al. 2023, arXiv 2211.17091) adds grad logit d_t(x_t) of a real-vs-sampler classifier to
@@ -17,16 +18,20 @@
 
 ## Why the theory should hold here, and where it may not
 
-* DG's Theorem 1: d/(1-d) = p_data_t / p_model_t, so grad log p_data_t = s_model + grad logit d. On x_t = (1-t) x0 + t eps,
-  v = -(x + t s)/(1-t), so a score correction c is a velocity correction of -t/(1-t) c. The same mapping is in Feng et al.
+* DG's Theorem 1: d/(1-d) = p_data_t / p_model_t, so grad log p_data_t = s_model + grad logit d. On x_t = (1-t) x0 + t
+  eps,
+  v = -(x + t s)/(1-t), so a score correction c is a velocity correction of -t/(1-t) c. The same mapping is in Feng et
+  al.
   2025 (arXiv 2502.02150), Remark A.2. t = 1 is skipped, because the factor is infinite there and both densities are the
   same Gaussian.
 * **Which fakes.** The theorem's p_model_t is the forward-noised finished fakes (fwd). Our sampler projects x0 onto a
   grid and palette and runs CFG, so its own states (traj) need not share that marginal. The gate fits both kinds and
   scores fwd heads on traj, and the chain draws both.
 * **Gradient quality.** Verine et al. (arXiv 2503.16117) show that an overfit discriminator's value can be right while
-  its gradient is wrong. Here a ridge-penalised linear head sits on smooth trunk features (FGM, arXiv 2410.19310: shallow
-  flow-model tokens discriminate best). Their gradient-matching term is the next lever if the plain head moves logits but
+  its gradient is wrong. Here a ridge-penalised linear head sits on smooth trunk features (FGM, arXiv 2410.19310:
+  shallow
+  flow-model tokens discriminate best). Their gradient-matching term is the next lever if the plain head moves logits
+  but
   not the critics.
 * **Pooling.** Mean and std over tokens may miss local texture, which is the pixel critic's tell. If pix stays at 0.96
   while sig falls, add a local statistic.
@@ -122,7 +127,8 @@ slopes fell to 0.00-0.29, so the same w pushes several times less hard.
 draws are near-copies of the baseline's and keep their prompt content (house, horned warrior, cave pool, skeleton
 island), which fwd16 had swapped for generic game screens.
 
-**Verdict on this entry's route.** Three heads, five strengths: the pixel critic sits at 0.95-0.97 in every arm. A linear
+**Verdict on this entry's route.** Three heads, five strengths: the pixel critic sits at 0.95-0.97 in every arm. A
+linear
 head on pooled features either buys SigLIP by dropping the prompt (caption-agnostic) or is too weak to move anything
 (caption-aware). What the pixel critic reads is local, and a pooled head's gradient cannot aim at it; the next step is
 to look at where the pixel critic fires before choosing patch-level guidance, a finish fix, or a structural renderer.
@@ -161,13 +167,15 @@ sweep (the chroma 0.8 exists because CFG 3 oversaturates).
 `--diff` raw - finished: pixel_ens +0.035 [-0.051, +0.125], siglip **+0.068 [+0.048, +0.091]**, kid +0.005
 [+0.003, +0.007], named +0.093 [+0.042, +0.145]. The live critics' 0.96 was their memory of our finish; a critic trained
 fresh finds no pixel difference inside +-0.1 (a fifth of the 0.5-chance-to-1.0 scale) and the finish is worth 0.07 of
-SigLIP. So dropping the finish is not the fix, and the two 3 h DUO arms that trained without it (scratchpad/nofin.sh) were
+SigLIP. So dropping the finish is not the fix, and the two 3 h DUO arms that trained without it (scratchpad/nofin.sh)
+were
 held: the pull under them is todo/180's surrogate, which could not lower a frozen critic. Guidance distillation
 (pad/gen/distill.py, scratchpad/distill.sh) replaces the arm that was to "learn not to need guidance".
 
 ### Guidance is monotone up to deploy's 3 / 6 (2026-11-07)
 
-The 56h fullonly LoRA, the same 128 prompt x seed jobs, fresh critics (`probes/bench.py`; DINO C2ST; prompt R@1 among 128):
+The 56h fullonly LoRA, the same 128 prompt x seed jobs, fresh critics (`probes/bench.py`; DINO C2ST; prompt R@1 among
+128):
 
 | cfg / style | pixel | siglip | kid | recall | named | DINO | R@1 |
 |---|---|---|---|---|---|---|---|
@@ -181,6 +189,8 @@ The 56h fullonly LoRA, the same 128 prompt x seed jobs, fresh critics (`probes/b
 all on finished draws.) `--diff` against 3/6: 2/3 is pixel_ens +0.129 [+0.072, +0.190] and siglip +0.133 [+0.073,
 +0.190] worse; 1.5/1.5 +0.205 and +0.252. Every realism axis is worse at every lower guidance, recall included, so
 guidance is not trading diversity for fidelity here: an unguided Iris LoRA draws mush. Prompt following is the one
-exception at 2/3 - bench's R@1 -0.023 [-0.086, +0.047], prompt_clip 0.406 against 0.375 - and falls only below it. The distilled student
-(scratchpad/distill.sh) is therefore aimed at 3/6. Above it the curve has turned: 4/8 (scratchpad/cfghi.sh) is worse than
+exception at 2/3 - bench's R@1 -0.023 [-0.086, +0.047], prompt_clip 0.406 against 0.375 - and falls only below it. The
+distilled student
+(scratchpad/distill.sh) is therefore aimed at 3/6. Above it the curve has turned: 4/8 (scratchpad/cfghi.sh) is worse
+than
 3/6 on every axis, so 3/6 is a peak from both sides. 3/9 is docs/generation/rereading-the-last-results.md's row.

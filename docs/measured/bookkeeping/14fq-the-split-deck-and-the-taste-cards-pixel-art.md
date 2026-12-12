@@ -1,4 +1,4 @@
-## 14fq. The split deck: half the old "pixel art" is the edge, a model orders it as the owner does one step lower, and the taste card's 3-5s add no pixel-art signal
+# 14fq. The split deck: half the old "pixel art" is the edge, a model orders it as the owner does one step lower, and the taste card's 3-5s add no pixel-art signal
 
 *2026-09-29, the first 222 answered `--split` re-asks; a blind sample of 60
 in the session scratchpad (the model's calls written before the answers were

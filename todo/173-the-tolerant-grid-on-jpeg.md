@@ -1,4 +1,4 @@
-## 173. Re-clean the live JPEGs whose grid the lattice test changes
+# 173. Re-clean the live JPEGs whose grid the lattice test changes
 
 * **Status quo** - `clean._detect` asks the luma lattice test of every k and
   phase before any flatness test since 2026-10-22 (docs/measured/pixels-and-sheets.md
@@ -18,7 +18,8 @@
   id, ~24k rows, ~35 min on 12 cores):
   `./gpu-job.sh jpeg-phase taskset -c 8-19 env -u PYTHONPATH PYTHONPATH=$PWD .venv/bin/python probes/jpeg_phase.py`;
   then re-clean only those ids:
-  `./gpu-job.sh jpeg-redo taskset -c 8-19 env -u PYTHONPATH .venv/bin/python -m pad clean --redo --ids logs/jpeg_grid_ids.txt`;
+  `./gpu-job.sh jpeg-redo taskset -c 8-19 env -u PYTHONPATH .venv/bin/python -m pad clean --redo --ids
+  logs/jpeg_grid_ids.txt`;
   then replace § 14jz's `RESULT-PENDING` with the scan's final lines (and the
   3 unreadable of the first part, which a resumed run cannot see) and the
   redo's counts.

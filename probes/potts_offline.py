@@ -17,9 +17,12 @@ from probes.pixcolor import from_oklab, oklab, potts
 
 
 def run(a, lam, lam_any, dither=False):
-    lab = oklab(torch.from_numpy(a[..., :3].astype(np.float32) / 127.5 - 1))
+    # on the card when there is one: the (n, h, w, 4) neighbour-penalty gather is 20 s an image on 12 CPU cores at
+    # scene sizes, which made the 2048-draw reward fakes 11 h and every student EAM x1 80 s (2026-11-08)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    lab = oklab(torch.from_numpy(a[..., :3].astype(np.float32) / 127.5 - 1).to(dev))
     out = from_oklab(potts(lab, lam, lam_any, dither=dither))
-    return ((out.clamp(-1, 1) + 1) * 127.5).round().numpy().astype(np.uint8)
+    return ((out.clamp(-1, 1) + 1) * 127.5).round().cpu().numpy().astype(np.uint8)
 
 
 if __name__ == "__main__":

@@ -116,11 +116,19 @@ ROT = int(os.environ.get("ROT", "1"))
 # and edge 0.151 -> 0.096 between its 1 h and 2 h snapshots (§ 14jx). Every bench was one draw of
 # a noisy trajectory. Evals, best.pt and the sampler read an EMA instead (~2,000 steps, ~17 min).
 EMA = float(os.environ.get("EMA", "0.9995"))
+# Cosine decay of LR from DECAY_FROM (train seconds) to LR_END at TRAIN_S, for a run extended to settle into its
+# valley (owner, 2026-11-10: the DMD real score kept getting more data-ward from 2 h to 4 h at constant LR).
+# Unset, LR stays constant as every earlier run trained.
+DECAY_FROM, LR_END = float(os.environ.get("DECAY_FROM", "inf")), float(os.environ.get("LR_END", "1e-5"))
 EVAL_T = (0.1, 0.3, 0.5, 0.8)
 # LADDER=1 evaluates the warm weights once and exits, with the x0's edge gap at every t. MSE's x0
 # is the mean over drawings that fit x_t, so it should be sparser than its real at high t and
 # reach it as t -> 0; a gap still open at t = 0.05 is the network, one that closes is the sampler.
 LADDER = os.environ.get("LADDER") == "1"
+# PULL=<samples.npz of Turbo's scene128 SDEdit renditions>: each eval also asks whether the denoiser moves a rendition
+# towards its real (gen.evaluate.pull), the alignment todo/190 found ranks DMD real scores where the loss does not.
+# With PULL the run evaluates once before training too, so a chunk's first line is its starting point.
+PULL = os.environ.get("PULL", "")
 GAP_T = (0.02, 0.05, 0.1, 0.2, 0.3, 0.5) if LADDER else (0.3,)
 # Training t is sigmoid(randn + T_MU). At 0 the share of steps with t < 0.05 is 0.16%, and that is
 # where a 1-px edge is decided; a negative T_MU moves the steps there with MSE still the only target,
@@ -353,21 +361,7 @@ def data():
     return got
 
 
-def style(a):
-    """-> (dither share, colour count, soft share, edge share) of a native RGB array;
-    soft is the share of neighbour changes smaller than SOFT in Oklab, edge the share
-    of all neighbour pairs that change by more."""
-    import torch
-
-    from pad import dither
-    from probes.pixcolor import oklab
-    lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1)).numpy()
-    d = np.concatenate([np.linalg.norm(np.diff(lab, axis=0), axis=-1).ravel(),
-                        np.linalg.norm(np.diff(lab, axis=1), axis=-1).ravel()])
-    edge = float((d >= SOFT).mean()) if len(d) else 0.0
-    d = d[d > 1e-6]
-    return (dither.of(a.astype(np.int16)), len(np.unique(a.reshape(-1, 3), axis=0)),
-            float((d < SOFT).mean()) if len(d) else 0.0, edge)
+from pad.gen.style import style  # noqa: E402,F401  the bench and probes import it from here
 
 
 def tag(st, cuts, ecuts=None):
@@ -653,6 +647,15 @@ def train():
         ref = {k: v.float().cuda() for k, v in torch.load(WARM)["lora"].items()}
         print(f"DDO: alpha {DDO_ALPHA}, tau {DDO_TAU}", flush=True)
     ev_y = encode([c for _, _, c in ev])
+    pulls = []
+    if PULL:  # (Turbo's rendition, its real, tokens) of every 4th scene128 real, held out by HOLD
+        with open("scratchpad/scene128/data.pkl", "rb") as fh:
+            preals = [r[1][..., :3] for r in pickle.load(fh)]
+        pz = [np.asarray(a)[..., :3] for a in np.load(PULL, allow_pickle=True)["pal"]]
+        with open("scratchpad/scene128_retr/prompts.json") as fh:
+            pcaps = [p[0] if isinstance(p, list) else p for p in json.load(fh)]
+        ids = range(0, len(pz), 4)
+        pulls = list(zip([pz[i] for i in ids], [preals[i] for i in ids], encode([pcaps[i] for i in ids])))
     from probes.pixcolor import from_oklab, kmeans, nearest, oklab
     sn = torch.nn.utils.parametrizations.spectral_norm
     # a PatchGAN on art pixels: ~22 px receptive field sees texture and its edges, not the
@@ -1064,37 +1067,20 @@ def train():
                     **({"palhead": palhead.state_dict(), "p_opt": p_opt.state_dict()} if PAL_HEAD else {})}, f"{OUT}/{name}")
 
     def evaluate():
-        swap()
-        model.eval()
-        loss = {t: [] for t in EVAL_T}
-        gap, gaps = [], {t: [] for t in GAP_T}
-        ongrid = {t: [] for t in EVAL_T}
-        with torch.no_grad():
-            for j, ((i, a, _), y) in enumerate(zip(ev, ev_y)):
-                if REFS:
-                    show(i, REFS)
-                x = up(a)
-                eps = torch.randn(x.shape, generator=torch.Generator("cuda").manual_seed(j), device="cuda")
-                for t in sorted(set(EVAL_T) | set(GAP_T)):
-                    xt = (1 - t) * x + t * eps
-                    v = forward(xt, torch.full((1,), t, device="cuda"), y)
-                    if t in loss:
-                        loss[t].append(float(flow_loss(v.float(), eps - x)))
-                        if LADDER:
-                            on = float(F.mse_loss(F.avg_pool2d(v.float(), K), F.avg_pool2d(eps - x, K)))
-                            ongrid[t].append(on / float(F.mse_loss(v.float(), eps - x)))
-                    if t in gaps:
-                        nat = F.avg_pool2d((xt - t * v.float()).clamp(-1, 1), K)
-                        gaps[t].append(float(edges(nat, True).mean() - edges(F.avg_pool2d(x, K), True).mean()))
-                        if t == 0.3:
-                            gap.append(gaps[t][-1])
-        model.train()
-        swap()
-        m = {str(t): float(np.mean(v)) for t, v in loss.items()}
-        m["edge_gap"] = float(np.mean(gap))  # x0 at t=0.3 minus its real's edge share; 0 is real density
-        if LADDER:
-            m["ladder"] = {str(t): round(float(np.mean(v)), 4) for t, v in gaps.items()}
-            m["ongrid_share"] = {str(t): round(float(np.mean(v)), 4) for t, v in ongrid.items()}
+        from pad.gen import evaluate as ge
+
+        def fwd(xt, t, y, j):
+            if REFS:
+                show(ev[j][0], REFS)
+            return forward(xt, t, y)
+        _, m = ge.evaluate(model, lora, ema, ev, ev_y, K, forward=fwd, loss=flow_loss, gap_t=GAP_T, eval_t=EVAL_T)
+        if pulls:
+            swap()
+            model.eval()
+            m["pull"] = ge.pull(lambda xt, t, y: xt - t * forward(xt, torch.full((1,), t, device="cuda"), y).float(),
+                                pulls, K)
+            model.train()
+            swap()
         print(f"eval step {state['step']} {state['train_s']:.0f}s held-out flow loss {m}", flush=True)
         # under the x0 losses the flow loss is expected to rise a little and is no
         # longer the target; the detail gap is, since it is what MSE alone could not move
@@ -1117,7 +1103,10 @@ def train():
         opt.load_state_dict(ck["opt"])
         if "disc" in ck and disc.state_dict().keys() == ck["disc"].keys():
             disc.load_state_dict(ck["disc"])
-            d_opt.load_state_dict(ck["d_opt"])
+            try:
+                d_opt.load_state_dict(ck["d_opt"])
+            except ValueError:  # a checkpoint from before the pixel critic got its own LR group: fresh moments
+                print("critic optimiser regrouped since this checkpoint: fresh moments", flush=True)
         elif "disc" in ck and set(ck["disc"]) < set(disc.state_dict()):  # new critics beside the old: fresh moments
             disc.load_state_dict(ck["disc"], strict=False)
             print("new critics:", sorted({k.split(".")[0] for k in disc.state_dict() if k not in ck["disc"]}), flush=True)
@@ -1136,8 +1125,8 @@ def train():
             palhead.load_state_dict(ck["palhead"])
             p_opt.load_state_dict(ck["p_opt"])
     del ck
-    if state["step"] == 0:
-        state["evals"].append((0, evaluate()[1]))
+    if state["step"] == 0 or PULL:
+        state["evals"].append((state["step"], evaluate()[1]))
     if LADDER:
         return
     model.train()
@@ -1377,6 +1366,10 @@ def train():
                     seen = None
                     for p, m in zip(lora, gm):
                         p.grad.copy_(m)
+                if state["train_s"] > DECAY_FROM:
+                    u = min(1.0, (state["train_s"] - DECAY_FROM) / max(1.0, TRAIN_S - DECAY_FROM))
+                    for gp in opt.param_groups:
+                        gp["lr"] = LR_END + (LR - LR_END) * 0.5 * (1 + math.cos(math.pi * u))
                 opt.step()
                 if PAL_HEAD:  # anchor on 32 of the chunk's captions, then the critics' share from this step's rollout
                     palhead.zero_grad(set_to_none=True)
@@ -1491,4 +1484,9 @@ def train():
 
 
 if __name__ == "__main__":
+    # the P-cores only: the host EMA lerp on torch's 20-thread pool was 0.784 s beside a CPU side job on cores 8-19,
+    # against 0.018 s on 8 pinned threads, and the scene chunk beside palette_ar ran 0.92 steps/s against 2.2
+    os.sched_setaffinity(0, range(8))
+    import torch
+    torch.set_num_threads(8)
     train()

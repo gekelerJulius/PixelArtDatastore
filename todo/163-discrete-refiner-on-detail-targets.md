@@ -1,4 +1,4 @@
-## 163. Hybrid: Iris composes, the MaskGIT refiner draws the detail
+# 163. Hybrid: Iris composes, the MaskGIT refiner draws the detail
 
 * **Status quo** - `probes/pix_render.py` holds the best pixel C2ST so far,
   0.634 [0.532, 0.731] (§ 14jx, v2 on real Iris x0 pairs). It refines a soft

@@ -1,4 +1,4 @@
-## 119. Parts, named by their neighbours, then a palette-native segmenter
+# 119. Parts, named by their neighbours, then a palette-native segmenter
 
 * **Status quo** — no part (head, hand, weapon) has a location anywhere in
   the store: the taggers and the noun deck say a head *is there*, not where.

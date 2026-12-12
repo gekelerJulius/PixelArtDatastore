@@ -1,4 +1,4 @@
-## 14je. Which of the owner's open decks a model can answer: the hand deck maybe, taste as a pre-screen, the reject card not at all
+# 14je. Which of the owner's open decks a model can answer: the hand deck maybe, taste as a pre-screen, the reject card not at all
 
 *2026-10-17, `probes/blind_owner.py` (draw, then `--score`), labels in
 `probes/blind_owner_labels.txt`, committed in the conversation before the key

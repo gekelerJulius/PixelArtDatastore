@@ -1,4 +1,4 @@
-## 117. A lossy or resampled copy is saved as a frame (low priority)
+# 117. A lossy or resampled copy is saved as a frame (low priority)
 
 * **Status quo** — `variants.relation` proves `copy` only on equal pixels,
   after undoing an integer NEAREST upscale. A JPEG re-save or a non-integer

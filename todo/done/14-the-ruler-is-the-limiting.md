@@ -1,4 +1,4 @@
-## 14. The ruler is the limiting instrument, not the models
+# 14. The ruler is the limiting instrument, not the models
 
 * **Status quo** — 866 `gt-opus` subjects give ±0.035 on a paired difference,
   the size of everything argued about. The verdict half is ~50 rows per

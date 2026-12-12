@@ -108,12 +108,19 @@ def rank_of(sd):
     return next(v.shape[0] for k, v in sd.items() if "lora_A" in k)
 
 
-def forward(model, x, t, y):
+def forward(model, x, t, y, pad=False):
     """x (b, 3, H, W) display [-1, 1], t (1,) or (b,) in [0, 1], y one caption's real tokens (L, 12, 2560), shared by
-    the b rows -> velocity, bf16. Only real tokens, so the mask is all ones."""
+    the b rows -> velocity, bf16. PAD zero-pads y to the model's text_len (300) as the encoder and every deploy
+    sampler do: the trunk's joint attention reads every text slot whatever the mask says, so the padding is input.
+    Real tokens alone move base Iris's v by 16-37% and Turbo's by 24-75%, and plain Turbo draws noise without it.
+    Off by default because the LoRAs trained here so far trained without it."""
     import torch
+    import torch.nn.functional as F
     b = len(x)
     ym = torch.ones(b, len(y), dtype=torch.long, device=x.device)
+    if pad:
+        n = model.cfg.text_len - len(y)
+        y, ym = F.pad(y, (0, 0, 0, 0, 0, n)), F.pad(ym, (0, n))
     with torch.autocast("cuda", torch.bfloat16):
         return model(x, (t * 1000).expand(b), y[None].to(x.device).expand(b, *y.shape), y_mask=ym).x
 

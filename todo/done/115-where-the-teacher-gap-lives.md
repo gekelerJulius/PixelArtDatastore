@@ -1,4 +1,4 @@
-## 115. Where does the 0.035 between the noun head and qwen3-vl live?
+# 115. Where does the 0.035 between the noun head and qwen3-vl live?
 
 * **Status quo** - on the chip deck the student (a head over `emb_image`)
   scores 0.854 and the teacher (qwen3-vl's P(yes)) 0.889. Every lever on the

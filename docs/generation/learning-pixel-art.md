@@ -205,7 +205,8 @@ sprite model (TODO 157) is K2 at small size already.
 
 * Discrete diffusion: [MD4](https://arxiv.org/abs/2406.04329),
   [Discrete Flow Matching](https://arxiv.org/abs/2407.15595),
-  [URSA, uniform discrete diffusion with metric path](https://proceedings.iclr.cc/paper_files/paper/2026/file/daf8364f0715a41a469c677c0adc4754-Paper-Conference.pdf),
+  [URSA, uniform discrete diffusion with metric
+  path](https://proceedings.iclr.cc/paper_files/paper/2026/file/daf8364f0715a41a469c677c0adc4754-Paper-Conference.pdf),
   [ReDDiT](https://arxiv.org/abs/2505.19656),
   [Exact guidance for DFM](https://arxiv.org/abs/2509.21912),
   [MaskGIT](https://arxiv.org/abs/2202.04200),
@@ -238,7 +239,8 @@ sprite model (TODO 157) is K2 at small size already.
 * Palettes and pixelisation:
   [CQFormer](https://arxiv.org/abs/2212.03434),
   [PixDiff-PIG](https://www.researchgate.net/publication/398825200_PixDiff-PIG_Palette-Informed_Diffusion_for_Pixel_Art_Generation),
-  [Make Your Own Sprites](https://researchportal.bath.ac.uk/en/publications/make-your-own-sprites-aliasing-aware-and-cell-controllable-pixeli/)
+  [Make Your Own
+  Sprites](https://researchportal.bath.ac.uk/en/publications/make-your-own-sprites-aliasing-aware-and-cell-controllable-pixeli/)
 * LLM bodies and autoregression:
   [Lumina-DiMOO](https://arxiv.org/abs/2510.06308),
   [Next-pixel prediction scaling](https://arxiv.org/abs/2511.08704),

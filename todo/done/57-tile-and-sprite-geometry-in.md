@@ -1,4 +1,4 @@
-## 57. Tile and sprite geometry in the `pixels` stage (low priority)
+# 57. Tile and sprite geometry in the `pixels` stage (low priority)
 
 * **Status quo** - no column says whether an image tiles, what its tile unit
   is, or where the subject sits. Captions almost never say "seamless".

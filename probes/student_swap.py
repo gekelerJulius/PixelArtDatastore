@@ -50,6 +50,24 @@ def load(spec, dev):
     return net, {"ckpt": path, "w": w, "step": ck["state"]["step"], "train_s": round(ck["state"]["train_s"])}
 
 
+def text_path(bench):
+    """BENCH's prompts' student text cache, shared with probes/student_eam.py's for the same prompts."""
+    return f"{ROOT}/swap_text" + ("" if bench.endswith("scene128") else "_" + os.path.basename(bench))
+
+
+def finish(ims, caps, dev):
+    """uint8 draws -> the same snapped to the caption's colour budget and through deploy's finish. probes/student_eam.py
+    draws its x1 through this too, so the reward head's fakes and EAM's on-policy draws are finished alike."""
+    import torch
+    from probes import student as s
+    os.environ.setdefault("PRESET", "deploy")
+    from probes import iris_palsample as ps
+    u8 = [((s.snap(torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1, ps.budget(c)) + 1) * 127.5)
+          .round().byte().permute(1, 2, 0).cpu().numpy() for a, c in zip(ims, caps)]
+    return [ps.finish(a, ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in c.lower())
+            for a, c in zip(u8, caps)]
+
+
 def main():
     import torch
     torch.set_float32_matmul_precision("high")
@@ -58,7 +76,7 @@ def main():
     dev = util.device(fallback=False)
     with open(f"{BENCH}/prompts.json") as fh:
         prompts = json.load(fh)
-    tv, toff = s.text_cache([p[0] for p in prompts], f"{ROOT}/swap_text" + ("" if BENCH.endswith("scene128") else "_" + os.path.basename(BENCH)))
+    tv, toff = s.text_cache([p[0] for p in prompts], text_path(BENCH))
     jobs = []
     for k, (_, h, w) in enumerate(prompts):
         y = torch.from_numpy(np.asarray(tv[toff[k]:toff[k + 1]], np.float32))[None].to(dev).to(torch.bfloat16)
@@ -87,12 +105,7 @@ def main():
         else:
             ims = s.generate(net, jobs, dev, steps=STEPS, cfg=CFG, lo=lnet, tau=float(tau or 0), guide=gnet, dg=dg, seed=SEED)
         if FINISH:
-            os.environ.setdefault("PRESET", "deploy")
-            from probes import iris_palsample as ps
-            u8 = [((s.snap(torch.from_numpy(a).to(dev).permute(2, 0, 1).float() / 127.5 - 1, ps.budget(p[0])) + 1) * 127.5)
-                  .round().byte().permute(1, 2, 0).cpu().numpy() for a, p in zip(ims, prompts)]
-            ims = [ps.finish(a, ps.DITHER_HOLD == "all" or ps.DITHER_HOLD == "1" and "dither" in p[0].lower())
-                   for a, p in zip(u8, prompts)]
+            ims = finish(ims, [p[0] for p in prompts], dev)
         cfg = {**cfg, "finish": FINISH, "lo": lcfg, "tau": float(tau or 0), "cfg": CFG, "guide": gcfg, "steps": STEPS, "t_size": s.T_SIZE, "two": TWO, "start": START, "t_start": T_START if START else None, "dg": DG, "seed": SEED}
         os.makedirs(f"{ROOT}/{name}", exist_ok=True)
         np.savez(f"{ROOT}/{name}/samples.npz", student=np.array(ims, dtype=object), cfg=json.dumps(cfg),

@@ -1,4 +1,4 @@
-## 82. The axis catalogue: one recipe, several named directions
+# 82. The axis catalogue: one recipe, several named directions
 
 * **Status quo** - two axes of `emb_image` are named and measured, by two
   different methods. Colour came free from an exact equivalence: `groups

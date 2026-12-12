@@ -1,4 +1,4 @@
-## 178. The owner's region plan: per-quadrant text, gated before training
+# 178. The owner's region plan: per-quadrant text, gated before training
 
 * **Status quo** - closed as a realism lever, kept as a prompt-following tool (moonshots.md § region plan).
 * **Improvement** - measured: Iris follows a qwen3-vl quadrant plan written into the prompt with no training

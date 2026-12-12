@@ -1,6 +1,7 @@
 # 14ko — PLAN's florence2 paragraph contradicts its title on a detail 0.185 of the time; that reaches 4.4% of training visits
 
-**Claim.** Among the florence2 paragraphs that `caption_conflict.plan` keeps (the ones that agree with the qwen3-vl title
+**Claim.** Among the florence2 paragraphs that `caption_conflict.plan` keeps (the ones that agree with the qwen3-vl
+title
 on the subject), **37 of 200 contradict the title on a detail: 0.185 [0.134, 0.246]**. A detail here is a count,
 species, action, object or setting. Agreement on the subject held for 200 of 421 rows read, so 0.475. With PLAN=0.5,
 about **0.5 × 0.475 × 0.185 ≈ 4.4%** of training visits get a caption that disagrees with itself on a detail. The

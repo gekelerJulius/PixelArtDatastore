@@ -1,4 +1,4 @@
-## 171. Potts re-assignment: the soft share is the palette's, not the model's
+# 171. Potts re-assignment: the soft share is the palette's, not the model's
 
 * **Status quo** - the named-stats critic reads 0.78-0.83 where the CNN and
   SigLIP sit at their floors, and soft share leads it: fakes 0.24-0.53

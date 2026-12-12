@@ -1,4 +1,4 @@
-## 150. Rejected rows out of the hot table
+# 150. Rejected rows out of the hot table
 
 * **Status quo** — `images` is 14 GB of heap and 27 GB of index (DB 267 GB,
   2026-10-17); 17,885,597 of its 24.2M rows are `rejected` against 6,356,315

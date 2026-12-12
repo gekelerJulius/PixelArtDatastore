@@ -1,4 +1,4 @@
-## 122. Read the captioners' rate on restart: several chunks a call
+# 122. Read the captioners' rate on restart: several chunks a call
 
 * **Status quo** — `caption-wd-tagger` logged 28 rows/s in 256-row chunks
   against a 58 img/s forward pass, and florence2 paid the same ~5s of

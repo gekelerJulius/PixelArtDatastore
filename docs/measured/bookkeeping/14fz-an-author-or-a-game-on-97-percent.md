@@ -1,4 +1,4 @@
-## 14fz. A resolved author or game on 97.4% of live rows; 76,940 uploads are proved reposts
+# 14fz. A resolved author or game on 97.4% of live rows; 76,940 uploads are proved reposts
 
 `pad authors` (`pad/author.py`), entry 109, 2026-10-02. A census of
 `image_author` after the pass, not a sample, so the counts carry no interval.

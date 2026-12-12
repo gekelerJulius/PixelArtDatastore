@@ -1,4 +1,4 @@
-## 56. Animation sequences: ordered frames out of sheets and GIFs
+# 56. Animation sequences: ordered frames out of sheets and GIFs
 
 * **Status quo** - nothing records an animation as an ordered sequence.
   `groups.split` wrote 1,428,930 cells with `meta.cell = [row, col]`, dropping

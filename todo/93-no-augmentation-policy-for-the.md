@@ -1,4 +1,4 @@
-## 93. There is no augmentation policy for the generator
+# 93. There is no augmentation policy for the generator
 
 * **Status quo** - nothing in [docs/generation/](../docs/generation.md) says
   what a training sample may be transformed into. The design's own example

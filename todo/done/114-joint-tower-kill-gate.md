@@ -1,4 +1,4 @@
-## 114. Joint image+text tower training, killed or kept by one alternating step
+# 114. Joint image+text tower training, killed or kept by one alternating step
 
 * **Status quo** - each tower has been tuned with the other frozen, and both
   land at the same deck level: image tower 0.859 MLP, +0.004 [-0.002, +0.011]

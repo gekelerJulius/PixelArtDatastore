@@ -1,4 +1,4 @@
-## 131. `content_tags` reads a table nothing writes
+# 131. `content_tags` reads a table nothing writes
 
 * **Status quo** — the view's `kind = 'tag'` branch is `SELECT ... FROM
   image_tags` (`pad/pg.py`), and no stage has written `image_tags` since

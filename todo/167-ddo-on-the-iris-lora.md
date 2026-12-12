@@ -1,4 +1,4 @@
-## 167. DDO: train the LoRA on its own samples, with MSE as the discriminator
+# 167. DDO: train the LoRA on its own samples, with MSE as the discriminator
 
 * **Status quo** - the LoRA's x0 reaches its real's edge share as t -> 0 on
   real inputs (chain-r's ladder, gap -0.0009 at t = 0.02), yet its samples

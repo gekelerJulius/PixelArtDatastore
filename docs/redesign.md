@@ -5,7 +5,8 @@ pgvector on `/dev/nvme0n1p1`, every module reads it, and § 8's stage changes
 landed in the same pass. It supersedes TODO entries 70, 71, 72 and 41, which
 are the four symptoms it was the treatment for.
 
-**One design section is one file under [redesign/](redesign/).** The numbers are cited from the code and from `docs/measured/`, so they are permanent.
+**One design section is one file under [redesign/](redesign/).** The numbers are cited from the code and from
+`docs/measured/`, so they are permanent.
 
 The SQLite file is untouched at `<store>/library.db` and is the rollback until
 it is deleted deliberately. Nothing writes it. `backup-db.sh` dumps Postgres

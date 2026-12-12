@@ -1,4 +1,4 @@
-## 154. The sprite model's phase 1 has no non-pixel data on disk (decided: dropped)
+# 154. The sprite model's phase 1 has no non-pixel data on disk (decided: dropped)
 
 * **Status quo** - [sprite model](../../docs/generation/sprite-model.md#curriculum-a-quality-anneal-no-phase-1)
   opens its curriculum with 40% of steps on "everything, including smooth

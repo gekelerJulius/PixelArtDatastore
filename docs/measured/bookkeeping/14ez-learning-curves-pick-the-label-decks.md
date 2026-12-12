@@ -1,4 +1,4 @@
-## 14ez. Learning curves pick the label decks: the SEEN four climb, the rest are flat
+# 14ez. Learning curves pick the label decks: the SEEN four climb, the rest are flat
 
 `probes/label_curves.py`, 2026-09-27, CPU (`taskset -c 8-19`, 63 min). Entry
 99 asks which question a card should go to. Each head, as it ships (entry 51's

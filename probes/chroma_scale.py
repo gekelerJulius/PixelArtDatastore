@@ -18,9 +18,11 @@ def scale(a, f):
     import torch
 
     from probes.pixcolor import from_oklab, oklab
-    lab = oklab(torch.from_numpy(a.astype(np.float32) / 127.5 - 1))
+    from pad.gen.finish import colours
+    cols, inv, _ = colours(a)  # per colour, not per pixel: see colours()
+    lab = oklab(torch.from_numpy(cols.astype(np.float32) / 127.5 - 1))
     lab[..., 1:] *= f
-    return ((from_oklab(lab).clamp(-1, 1).numpy() + 1) * 127.5).round().astype(np.uint8)
+    return (((from_oklab(lab).clamp(-1, 1).numpy() + 1) * 127.5).round().astype(np.uint8))[inv].reshape(a.shape)
 
 
 def main():

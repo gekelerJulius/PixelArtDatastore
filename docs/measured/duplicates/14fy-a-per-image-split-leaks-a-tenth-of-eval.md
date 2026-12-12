@@ -1,4 +1,4 @@
-## 14fy. A group-keyed split leaks a tenth of eval; keyed on components it leaks none
+# 14fy. A group-keyed split leaks a tenth of eval; keyed on components it leaks none
 
 `probes/split_leak.py`, entry 91. The set is the single-subject predicate
 (live, cleaned, `sheet = 0`, native <= 128): **3,493,797 rows**. The split is

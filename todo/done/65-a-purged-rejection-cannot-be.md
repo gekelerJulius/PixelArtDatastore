@@ -1,4 +1,4 @@
-## 65. A purged rejection cannot be restored from its url (low priority)
+# 65. A purged rejection cannot be restored from its url (low priority)
 
 * **Status quo** - `pad purge` unlinks the file behind 1.47M rejections
   (§ 14ds). The row, the `meta.url` and the `emb_image` vector all stay, but

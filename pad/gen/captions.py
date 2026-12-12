@@ -55,7 +55,7 @@ def parts(rows):
         ps = r[2].split("\n\n")  # title, qwen3-vl's view/colour paragraph(s), the style line
         title, d, a = ps[0], f2.get(r[0]), (au.get(r[0]) or "").strip()
         out[r[0]] = {"title": title, "view": "\n\n".join(ps[1:-1]) or None,
-                     "desc": " ".join(d.split()) if d and cm.agrees(title, d, vocab) else None,
+                     "desc": " ".join(d.split()) if d and cm.agrees_any(d, (title, a), tags.get(r[0]), vocab) else None,
                      "tags": f"It shows {', '.join(tags[r[0]])}." if tags.get(r[0]) else None,
                      "author": f'Title: "{a}"' if len(a) > 2 else None, "style": ps[-1]}
     print("parts: " + ", ".join(f"{k} {np.mean([p[k] is not None for p in out.values()]):.3f}" for k in KEEP),
@@ -65,6 +65,8 @@ def parts(rows):
 
 def compose(p, rng):
     """One visit's caption from a row's parts; at least one content part survives the drops."""
+    if not any(p[k] for k in ("title", "desc", "tags", "author")):  # an uncaptioned row would spin the loop below
+        return p["style"] or "pixel art"  # forever (3 of s64b's 612k hung queue81); the trainers' no-caption text
     while True:
         got = {k: p[k] for k in KEEP if p[k] and rng.random() < KEEP[k]}
         if any(k in got for k in ("title", "desc", "tags", "author")):

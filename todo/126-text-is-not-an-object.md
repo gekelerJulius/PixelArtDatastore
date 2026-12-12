@@ -1,4 +1,4 @@
-## 126. Text is not an object: a text class in the object model
+# 126. Text is not an object: a text class in the object model
 
 * **Status quo** — the object cut (entry 118) colours lettering as objects:
   titles, labels and signatures on a sheet come back one piece per word or

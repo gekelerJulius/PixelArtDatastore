@@ -1,4 +1,4 @@
-## 184. Student objects: elicit or teach? Best-of-16, then synthetic data, RL or a SANA conversion
+# 184. Student objects: elicit or teach? Best-of-16, then synthetic data, RL or a SANA conversion
 
 * **Status quo** - The student's coarse layout ties Iris's (layout KID 0.0098 vs 0.0058, `probes/layout_metrics.py`),
   but its objects melt: started from its own t 0.6 state, sduo4 h2 benches R@1 0.508 / KID 0.144, against 0.914 /
@@ -35,7 +35,8 @@
   against Iris h18 and zero-shot. **h18's critics as the start, 1 h**: already right about PixelDiT's fakes (accuracy
   0.84 -> 0.91, so not gamed - a gamed critic's accuracy falls and the controller retrains it), flat fills mottled
   (not orphans: the drawn orphan share fell 0.104 -> 0.082): vs zero-shot siglip -0.043 [-0.080, -0.008], KID -0.020,
-  R@1 +0.016 [-0.023, +0.062], but pixel +0.055 [+0.023, +0.087]. Fresh critics, as Iris's were, gave the same deltas at 1 h (pixel +0.054
+  R@1 +0.016 [-0.023, +0.062], but pixel +0.055 [+0.023, +0.087]. Fresh critics, as Iris's were, gave the same deltas at
+  1 h (pixel +0.054
   [+0.027, +0.083]). Both inherit it from the warm start: 1,371 plain-flow steps alone are pixel +0.043 [+0.018,
   +0.069], siglip -0.043, KID -0.022 vs zero-shot, and the fresh run's DUO hour against that start is pixel +0.011
   [-0.003, +0.026] (a tenth of the gap to Iris), siglip +0.002 [-0.023, +0.027], R@1 **+0.055 [+0.016, +0.094]**.
@@ -95,9 +96,11 @@
   - **Tell census (`probes/tell_census.py`, scene128, 5-fold linear / MLP AUC)**. At 4 h: colour 0.870, Oklab L
     histogram plus L steps 0.846, reject.STATS 0.822, SigLIP pooled 0.920, SigLIP+stats 0.928. Iris h18: 0.734 / 0.634
     / 0.660 / 0.780 / 0.806. Together: colour+L 0.901, and adding STATS gives 0.903 (Iris 0.778 -> 0.785).
-    - So L goes into the colour critic (`lum_hist`, 560-d). A stats critic would be redundant, and so would SigLIP+stats:
+    - So L goes into the colour critic (`lum_hist`, 560-d). A stats critic would be redundant, and so would
+      SigLIP+stats:
       +0.008 over SigLIP, which the token critic already reads.
-    - The MLP never beats the linear probe at n=128, so this sample cannot ask for bigger heads. In training every critic
+    - The MLP never beats the linear probe at n=128, so this sample cannot ask for bigger heads. In training every
+      critic
       sits well above chance (acc 0.75-0.87), so the critics already detect the tells, and the open question is whether
       the generator closes them.
   - Scale fixes found by the same review:

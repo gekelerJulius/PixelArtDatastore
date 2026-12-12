@@ -76,7 +76,8 @@ novelty.
 
 One Iris pass over a real scene takes its SigLIP from the bare real's 0.538 to 0.777 at t 0.5, while the draw stays a
 near-copy of the source. So the tell is how Iris renders, and conditioning that hands Iris the answer as a noised
-start cannot hide it. t 0.85 was not redrawn after a save crash: it can only land between t 0.7 and deploy, and the card went to R1. This is what moves
+start cannot hide it. t 0.85 was not redrawn after a save crash: it can only land between t 0.7 and deploy, and the card
+went to R1. This is what moves
 the next card hours to pixel references kept clean in context at every step (R1,
 [multiref-and-tokens.md](multiref-and-tokens.md)) and to M2's capacity question.
 
@@ -89,7 +90,8 @@ skewed to the biggest scenes, would not answer the capacity question even if it 
 ranks at MAX_SIDE 384, 1 h each, about 2 h of card. It is queued behind T7 and does not need the owner; the rented
 half still does.
 
-**The 384 rerun (`scratchpad/rankgate384.sh`, 2026-10-29) answered half.** Rank 64 trained its hour (8,344 steps), and its
+**The 384 rerun (`scratchpad/rankgate384.sh`, 2026-10-29) answered half.** Rank 64 trained its hour (8,344 steps), and
+its
 held-out flow loss did not move from the warm start (t 0.1: 0.1278 -> 0.1313, t 0.5: 0.0410 -> 0.0408). On the
 retrieved-prompt bench at CFG 3 / STYLE 6 it is worse than the same prompts drawn by the 512 control:
 
@@ -105,7 +107,8 @@ uses 8-bit Adam (`OPT8=1`, which takes 1.3 GB of the 3.4 GB rank 128 adds) and i
 
 | rank 128, MAX_SIDE 384, 1 h, 8-bit Adam | 0.653 | 0.797 | 0.893 | 0.671 | 0.797 | 0.867 | 0.341 |
 
-**Capacity does not bind; the data does.** With 8-bit Adam rank 128 fits (10.9 GB, no skipped steps), and it is worse than
+**Capacity does not bind; the data does.** With 8-bit Adam rank 128 fits (10.9 GB, no skipped steps), and it is worse
+than
 rank 64 on every column but named. Its held-out flow loss rises the whole hour (t 0.1: 0.1278 -> 0.1361 at 30 min ->
 0.1408), twice rank 64's drift, and its draws sit nearer their training neighbours (nn cos >= 0.9: 0.422 against
 0.359). That is overfitting. The warm start is already at its best held-out point, so more adapter on the 51k-scene

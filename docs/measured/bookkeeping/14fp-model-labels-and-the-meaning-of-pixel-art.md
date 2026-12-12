@@ -1,4 +1,4 @@
-## 14fp. A model labelling the medium card: right when it says pixel art, and the owner's older "pixel art" meant something looser
+# 14fp. A model labelling the medium card: right when it says pixel art, and the owner's older "pixel art" meant something looser
 
 *2026-09-29, blind samples in the session scratchpad (not a probe: the labels
 are a model's, written in the conversation before the owner's were opened),

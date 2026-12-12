@@ -1,4 +1,4 @@
-## 92. Generator eval has no distribution metric, no memorisation check, no human read
+# 92. Generator eval has no distribution metric, no memorisation check, no human read
 
 * **Status quo** - [evaluation.md](../docs/generation/evaluation.md) checks
   each output alone: grid integrity, palette, prompt cosine, identity,

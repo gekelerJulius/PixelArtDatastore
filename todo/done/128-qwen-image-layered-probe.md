@@ -1,11 +1,11 @@
-## 128. Is Qwen-Image-Layered any use on pixel art: as cut, as occlusion fill, or as augmentation?
+# 128. Is Qwen-Image-Layered any use on pixel art: as cut, as occlusion fill, or as augmentation?
 
 * **Status quo** — every object label here is a visible-pixel mask. Moving a
   cut-out object (the owner's augmentation goal, entry 118) leaves a hole
   where it overlapped another, and nothing fills what an object hid.
   Qwen-Image-Layered (Qwen, 2025-12, a 20B MMDiT on Qwen-Image) decomposes
   an RGB image into RGBA layers and fills in the hidden parts. It is #4 in
-  [object-hierarchy](../docs/model-research/object-hierarchy.md).
+  [object-hierarchy](../../docs/model-research/object-hierarchy.md).
 * **Improvement** — a kill-gate on 50 images, answering three uses
   separately:
   * **(a) as a cut:** layers become an instance map, scored by `objects.match`

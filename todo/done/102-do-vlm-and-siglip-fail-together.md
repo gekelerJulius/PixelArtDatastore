@@ -1,4 +1,4 @@
-## 102. Do the captioners and SigLIP2 fail on the same images?
+# 102. Do the captioners and SigLIP2 fail on the same images?
 
 * **Status quo** - every agreement-based signal here assumes the captioners
   and the image vector make independent mistakes: `align.cos`, the neighbour
