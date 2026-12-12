@@ -99,7 +99,7 @@ spots) → 47.
 - **81.** Settle the palette before the pixels, and read lone1 beside the clear share.
 - **83.** Don't cool a code group whose empty class is its biggest: an unsure cell turns empty.
 - **87.** Don't revise a many-class group by a fixed probability cut: the one empty class absorbs the redraws.
-- **92.** Feed a self-conditioned net only maps like its training's: small steps, no flattening toward uniform.
+- **92.** Read a carried self-conditioning map against carry off at equal steps: here it cost at every count.
 
 ## [Critics and rewards](learnings/5-critics.md)
 

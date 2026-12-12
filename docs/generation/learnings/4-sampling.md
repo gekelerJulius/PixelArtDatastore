@@ -96,8 +96,9 @@
   near-empty draws went from 3 to 61 of 128, CLEAR at 2 x 2 from 0.13 to 0.94. Rule 49's cut came from a group of a
   few classes; cut relative to the top choice or exempt the empty class.
   [39](../palette-index/coarse-to-fine/8-any-vs-raster/39-the-plan-pyramid.md)
-- **92. Feed a self-conditioned net only maps like its training's.** Training shows the net a first pass's map
-  at the same mask. one3_pyr7s carrying the last step's map over 32 draw steps read DINO 38.9 against 32.8 without
-  it; 128 steps brought it to 34.3, and moving the map halfway to uniform made it worse at 32 and 128 steps (43.0,
-  39.5): a uniform share puts mass where no training map does. A's carried map paid (rule 48) on a 512-step chain.
+- **92. A carried self-conditioning map can cost at every step count: read it against carry off at equal steps.**
+  one3_pyr7s at 1140 train-min: carry off 32.8 DINO at 32 steps, 28.3 at 128; carry on 38.9, 34.3 and 33.5 at 32,
+  128 and 512. A map made exactly as training makes it, a fresh first pass at each step's own state, read 35.5;
+  moving the map halfway to uniform read worse (43.0 at 32 steps, 39.5 at 128). More steps help with the map off
+  as much as with it on. A's carried map paid (rule 48) after far longer training; re-read as the run trains.
   [41](../palette-index/coarse-to-fine/8-any-vs-raster/41-captions-and-the-carried-map.md)
