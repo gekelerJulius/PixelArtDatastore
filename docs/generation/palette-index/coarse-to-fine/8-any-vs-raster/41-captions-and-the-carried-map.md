@@ -100,5 +100,18 @@ or SmolVLM2. Score img/s with the card beside it, and the text to image lift on 
 
 The CE probe (`probes/palette/one3_cap_given.py`) shows the caption is used at the top level: shuffling it costs
 1.52 nats at the 1 x 1 frontier. Draws still find their own caption in the top 5 of 256 only 0.02-0.04 of the time
-(reals 0.28), so the loss is at draw time. The follow-draw run with given plan levels
-(`scratchpad/one3_cap_given_draw.log`, CPU) was still running at the pause.
+(reals 0.28), so the loss is at draw time. Giving the draw the real plan levels does not bring it back
+(`one3_cap_given.py scratchpad/one3_pyr6/last.pt --rows 64 --draw 64`, CPU, `scratchpad/one3_cap_given_draw.log`;
+own caption's rank among the 64 rows, chance .016 / .078):
+
+| draw | top-1 | top-5 |
+|---|---|---|
+| reals | .250 | .391 |
+| free | .047 | .156 |
+| real 1 x 1 code given | .047 | .172 |
+| real 1 x 1 and 2 x 2 given | .047 | .125 |
+| the whole real plan given | .047 | .125 |
+
+One row is .016 and top-5's standard error about .045, so a given plan recovers at most about .09 of the .23 gap.
+The caption is lost below the plan, in the palette and pixels, which fits the colour gap above: follow work starts
+there, not at the first commitment.

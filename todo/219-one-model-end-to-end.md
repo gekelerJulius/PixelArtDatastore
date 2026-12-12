@@ -15,7 +15,8 @@ remote `gdrive` on the home machine).
 3. **Captioner bake-off** (needs the image files, so home machine): florence2 large and base, Qwen3-VL-2B (vLLM),
    LFM2-VL-450M or SmolVLM2 on 512 held whole rows without florence2; img/s with the card, and the text to image lift
    (`probes/palette/v3_f2_reject.py`'s scoring). The winner captions the ~0.95M whole-image sources without one.
-4. Read `scratchpad/one3_cap_given_draw.log` (the follow draws with given plan levels, CPU, home machine).
+4. Caption following is lost below the plan: with the whole real plan given, follow top-5 stays .125 against the
+   reals' .391 (part 41). Look at the palette and pixel stages first (what the caption says about colour).
 
 * **Status quo** - Three models in a chain: the AR scene prior (palette, then 16 x 16 plan codes), A (links), B
   (colours). The deploy chain reads DINO 5.56 and caption top5 56% (part 35); on real inputs A + B read 3.72 and
