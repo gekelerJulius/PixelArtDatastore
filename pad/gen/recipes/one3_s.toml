@@ -32,6 +32,11 @@ crop_replay = 0.0
 text = "text"
 pw = []
 self_cond = 0.0    # with arch.soft (one3_pyr7s)
+accum = 0
+sparse = 0.0
+sparse_t = 0.0
+texp = 0.0
+tmix = 0.0
 [train.arch]
 d = 512
 depth = 12
@@ -43,3 +48,5 @@ pyr = []
 pyr_w = []
 pal_w = []
 soft = false        # self-conditioning (one3_pyr7s)
+detail = []
+detail_w = 0

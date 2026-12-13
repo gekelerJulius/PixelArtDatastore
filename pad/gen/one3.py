@@ -14,6 +14,7 @@ import argparse
 import dataclasses
 import math
 import os
+import time
 import zlib
 
 import numpy as np
@@ -45,6 +46,8 @@ class Arch:
                       # plan last: a level is drawn whole before the next starts. The sampler reads them here
     pal_w: tuple = () # the palette's window on phase A's clock
     soft: bool = False  # self-conditioning: the previous pass's probabilities on the hidden tokens as an input (soft())
+    detail: tuple = ()  # capacity where detail is decoded: residual convs at 128 x 128 at these dilations (one3_pyr12)
+    detail_w: int = 0   # their width
 
 
 def _res(w, dil):
@@ -91,6 +94,10 @@ class Net(nn.Module):
             s.spq = nn.ModuleList(nn.Linear(k + 1, d) for k in [*a.pyr, a.pk]) if a.pk else nn.ModuleList()
             for mod in [s.spx, *s.spc, *s.spq]:
                 nn.init.zeros_(mod.weight), nn.init.zeros_(mod.bias)
+        if a.detail:  # made last, dout zero: a fork reads exactly as its parent (probes/palette/one3_grow.py)
+            dw = a.detail_w
+            s.din, s.rdx, s.dout = nn.Conv2d(a.w0, dw, 1), _res(dw, a.detail), nn.Conv2d(dw, a.w0, 1)
+            nn.init.zeros_(s.dout.weight), nn.init.zeros_(s.dout.bias)
 
     def levels(s):
         """-> [(embedding, head, codes)] the plan's levels, coarsest first, the 8 px plan last"""
@@ -145,6 +152,10 @@ class Net(nn.Module):
         zp, zs = z[:, :n], z[:, n:n + K]
         h1 = _run(s.r1b, h1 + s.u1(zp.transpose(1, 2).reshape(b, -1, C // 4, C // 4)))
         h0 = _run(s.r0b, h0 + s.u0(h1))
+        if s.arch.detail:
+            br = lambda h: s.dout(F.gelu(_run(s.rdx, s.din(h))))  # ~3 GB of activations at batch 32: recomputed
+            h0 = h0 + (torch.utils.checkpoint.checkpoint(br, h0, use_reentrant=False) if s.training and s.grad_ckpt
+                       else br(h0))
         keys = torch.cat([s.k(zs), s.clear.expand(b, 1, -1).to(zs.dtype)], 1)
         lg = torch.einsum("bchw,bsc->bhws", s.q(h0), keys).float() / math.sqrt(128)
         pl = None
@@ -190,7 +201,7 @@ def allowed(pal):
 
 
 def hide(m, pal, rng, rp, pe=3.0, plan=None, pp=2.0, pk=0, pyr=(), pyr_w=(), pal_w=(), phase_a=0.0, pal_joint=0.0,
-         front=0.0):
+         front=0.0, sparse=0.0, sparse_t=0.0, texp=0.0, tmix=0.0):
     """-> (x, palx, planx, use): the inputs with each image's t share of its pixels, t^pp of its plan codes (OUT never)
     and t^pe of its channel tokens hidden. With PYR_W (plan a list, coarsest first) the draw's two phases: a PHASE_A
     share of rows hides every pixel, and each plan level and the palette by its window on a uniform clock c
@@ -199,9 +210,24 @@ def hide(m, pal, rng, rp, pe=3.0, plan=None, pp=2.0, pk=0, pyr=(), pyr_w=(), pal
     for pixels, palette and plan: the rows whose hidden tokens the loss reads, the states the draw predicts from (no
     pixels in phase A, which would be 40% of the pixel loss; no palette on phase A's joint path; the plan in phase A
     only, not from a phase B row's pixels under the plan drop). A FRONT share of rows is the draw's first state: phase A
-    with everything hidden, so the 1 x 1 code (hidden in ~5% of rows by the windows alone) learns from more rows"""
+    with everything hidden, so the 1 x 1 code (hidden in ~5% of rows by the windows alone) learns from more rows.
+    A SPARSE share of rows is phase B at t uniform on [SPARSE_T, 1], the plan and palette whole: the draw's first
+    pixels on a near-empty canvas, which decide it (one3_diag, part 41) and which CE otherwise weighs little.
+    TEXP > 0 draws t from the density exp(TEXP t) on [0, 1] instead of U^(1/rp): P(t < 1 - d) = e^(-TEXP d), the rows
+    ever emptier; a TMIX share of those rows takes t uniform on [0, 1] instead (the mid-draw and near-complete
+    states), from the same draw"""
     b, dev = len(m), m.device
-    t = torch.from_numpy(rng.random(b) ** (1 / rp)).float().to(dev)
+    u = rng.random(b)  # one draw either way, so the random stream is as before
+    if texp:
+        v = (u - tmix) / (1 - tmix)  # u < tmix: the uniform rows, u / tmix; the rest rescaled to [0, 1]
+        tn = np.where(v < 0, u / (tmix or 1), np.log1p(np.maximum(v, 0) * np.expm1(texp)) / texp)
+    else:
+        tn = u ** (1 / rp)
+    t = torch.from_numpy(tn).float().to(dev)
+    sp = torch.zeros(b, dtype=torch.bool, device=dev)
+    if sparse:
+        sp = torch.from_numpy(rng.random(b) < sparse).to(dev)
+        t = torch.where(sp, sparse_t + (1 - sparse_t) * torch.from_numpy(rng.random(b)).float().to(dev), t)
     tx, hpal, hq = t, t ** pe, [t ** pp]
     one = torch.ones(b, dtype=torch.bool, device=dev)
     use = (one, one, one)
@@ -212,6 +238,7 @@ def hide(m, pal, rng, rp, pe=3.0, plan=None, pp=2.0, pk=0, pyr=(), pyr_w=(), pal
         if front:
             f = torch.from_numpy(rng.random(b) < front).to(dev)
             a, c = a | f, torch.where(f, 1.0, c)
+        a = a & ~sp
         tx = torch.where(a, 1.0, t)
         hpal = torch.where(a, torch.where(j, 1.0, _hidden(c, pal_w)), torch.where(j, hpal, 0.0))
         hq = [torch.where(a, _hidden(c, w), 0.0) for w in pyr_w]
@@ -632,6 +659,11 @@ class Train:
     crop_replay: float = 0.0  # with crop_text: the share of window rows swapped for an already encoded training window
     self_cond: float = 0.0    # with arch.soft: the share of steps whose trained pass reads a gradient-free first pass's
                               # soft() maps at the same mask (A's recipe, rule 48); the rest read none
+    accum: int = 0            # micro-batches of BATCH a step (0 or 1: one): the effective batch is batch x accum
+    sparse: float = 0.0       # hide's SPARSE: the share of rows on a near-empty canvas (phase B, t on [sparse_t, 1])
+    sparse_t: float = 0.0
+    texp: float = 0.0         # hide's TEXP: t from the density exp(texp t), not U^(1/rp); 23 puts 90% at t >= 0.9
+    tmix: float = 0.0         # hide's TMIX: that share of texp's rows uniform on [0, 1] (mid-draw, near-complete)
 
 
 def bench(D, n=256):
@@ -689,9 +721,19 @@ def held(net, D, rows, phase_a=0.0, pal_joint=0.0):
                       geo[i:i + 32], True, [u[i:i + 32] for u in plan], [u[i:i + 32] for u in qx])[3 + j]
                  for i in range(0, len(rows), 32)]
             fr.append((f"front{q.shape[1]}", float(torch.cat(r).nanmean())))
+        # the draw's first pixels: the plan and palette whole, t uniform on [0.95, 1], every row (one3_pyr9)
+        xs, pxs, qxs, us = hide(m, pal, np.random.default_rng(2), 1.0, plan=plan, pk=a.pk, pyr=a.pyr, pyr_w=a.pyr_w,
+                                pal_w=a.pal_w, sparse=1.0, sparse_t=0.95)
+        sp = []
+        for i in range(0, len(rows), 32):
+            sl = slice(i, i + 32)
+            cut = lambda v: [u[sl] for u in v] if a.pyr else v[sl]
+            q = (None, None) if plan is None else (cut(plan), cut(qxs))
+            sp.append(loss(net, m[sl], pal[sl], xs[sl], pxs[sl], sig[sl], taste[sl], geo[sl], True, *q,
+                           [u[sl] for u in us])[0])
     names = ("pix", "pal", "plan", *(f"plan{2 ** i}" for i in range(len(a.pyr))), "plan16")
     out = {f"held_{k}_ce": float(torch.cat(v).nanmean()) for k, v in zip(names, zip(*gs))}
-    return out | {f"held_{k}_ce": v for k, v in fr}
+    return out | {f"held_{k}_ce": v for k, v in fr} | {"held_sparse_ce": float(torch.cat(sp).nanmean())}
 
 
 def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0, hi=False):
@@ -738,6 +780,31 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
     return met, sheet
 
 
+def fit_batch(eff, trial, budget, grow=1.0):
+    """-> (micro-batch, checkpointing) that trains fastest within BUDGET bytes for an effective batch EFF, or None.
+    trial(mb, ck) -> (peak bytes, s a row), None on OOM. GROW > 1 first tries plain micro-batches above EFF, up to
+    GROW x EFF in steps of half EFF, largest first: the first that fits is the step (the effective batch grows with
+    the card; checkpointing would cost a third more a row for it). Else halves down from EFF; checkpointing is tried
+    only where the plain net does not fit, and the search ends at the first plain fit (a smaller one is not faster)."""
+    for mb in range(int(grow * eff) // (eff // 2) * (eff // 2), eff, -(eff // 2)) if eff > 1 else ():
+        got = trial(mb, False)
+        if got is not None and got[0] <= budget:
+            return mb, False
+    best, mb = None, eff
+    while mb >= 1 and eff % mb == 0:
+        for ck in (False, True):
+            got = trial(mb, ck)
+            ok = got is not None and got[0] <= budget
+            if ok and (best is None or got[1] < best[2]):
+                best = (mb, ck, got[1])
+            if ok:
+                break
+        if best and not best[1]:
+            break
+        mb //= 2
+    return best and best[:2]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("recipe")
@@ -754,6 +821,10 @@ def main():
     ap.add_argument("--tag", default="reread")
     ap.add_argument("--init", default="", help="a checkpoint to fork under this recipe when OUT has none (harness)")
     ap.add_argument("--hi", action="store_true", help="the eval also draws the captions at taste HI (hi_*)")
+    ap.add_argument("--fit", action="store_true", help="the micro-batch and checkpointing measured to fit this card "
+                    "fastest, the effective batch kept (the recipe's batch x accum); not recorded, so a resume is free")
+    ap.add_argument("--grow", type=float, default=1.0, help="with --fit: let the effective batch grow to up to GROW x "
+                    "the recipe's where the card holds it in one plain micro-batch, the LR by its square root")
     args = ap.parse_args()
     from pad.gen import config, harness
     from pad.gen.judges import Judges
@@ -783,37 +854,39 @@ def main():
     rt = TJ.summary(TJ([render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[1]
                         for j in range(len(rows))]))
     print("the store's heads on the bench reals: " + "  ".join(f"{k} {v:.3f}" for k, v in rt.items()), flush=True)
-    print(f"{sum(p.numel() for p in net.parameters()) / 1e6:.1f}M params, {len(D.pool)} train rows, batch {r.batch}",
-          flush=True)
+    print(f"{sum(p.numel() for p in net.parameters()) / 1e6:.1f}M params, {len(D.pool)} train rows, batch {r.batch}"
+          f" x {max(1, r.accum)}", flush=True)
     logs = []
 
-    def step(i):
-        rng = np.random.default_rng(1000003 * i + 13)
-        rows = rng.choice(D.pool, r.batch)
+    # the micro-batch, the accumulation and an LR factor: not the recipe's, so --fit and an OOM can change them
+    B = {"mb": r.batch, "acc": max(1, r.accum), "lrx": 1.0}
+
+    def micro(i, j):
+        """one micro-batch J of step I: forward, backward of its share of the step's loss -> its loss"""
+        rng = np.random.default_rng(1000003 * i + 13 + 7919 * j)
+        n = B["mb"]
+        rows = rng.choice(D.pool, n)
         if r.crop_text and r.crop_replay and D.nc:  # replay: fewer windows through the tower a step
-            sw = D.win[rows] & (rng.random(r.batch) < r.crop_replay)
-            rows = np.where(sw, D.cbuf[rng.integers(D.nc, size=r.batch)], rows)
+            sw = D.win[rows] & (rng.random(n) < r.crop_replay)
+            rows = np.where(sw, D.cbuf[rng.integers(D.nc, size=n)], rows)
         m, pal, sig, taste, geo, plan = D.batch(rows, rng)
         sig = noised(sig, r.sig_noise, rng)
-        capr = torch.zeros(r.batch, dtype=torch.bool, device=dev)
+        capr = torch.zeros(n, dtype=torch.bool, device=dev)
         if D.tx and r.text_share:
             cap = D.caption(rows, rng)
-            capr = torch.from_numpy(rng.random(r.batch) < r.text_share).to(dev) & (cap.abs().sum(1) > 0)
+            capr = torch.from_numpy(rng.random(n) < r.text_share).to(dev) & (cap.abs().sum(1) > 0)
             sig = torch.where(capr[:, None], cap, sig)
-        keep = torch.from_numpy(rng.random(r.batch) >= r.sig_drop).to(dev)
+        keep = torch.from_numpy(rng.random(n) >= r.sig_drop).to(dev)
         sig, capr = sig * keep[:, None], capr & keep
-        taste = torch.where(torch.from_numpy(rng.random(r.batch) < r.taste_drop).to(dev), float("nan"), taste)
+        taste = torch.where(torch.from_numpy(rng.random(n) < r.taste_drop).to(dev), float("nan"), taste)
         a = r.arch
         x, palx, planx, use = hide(m, pal, rng, r.rp, r.pe, plan, r.pp, a.pk, a.pyr, a.pyr_w, a.pal_w, r.phase_a,
-                              r.pal_joint, r.front)
+                                   r.pal_joint, r.front, r.sparse, r.sparse_t, r.texp, r.tmix)
         if plan is not None:  # the plan dropped as a group (every level): draws without one, and plan guidance
-            drop = torch.from_numpy(rng.random(r.batch) < r.plan_drop).to(dev)[:, None, None]
+            drop = torch.from_numpy(rng.random(n) < r.plan_drop).to(dev)[:, None, None]
             planx = [torch.where(drop & (q != k + 1), k + 2, qx)
                      for q, qx, k in zip(_lv(plan), _lv(planx), [*r.arch.pyr, r.arch.pk])]
             planx = planx if r.arch.pyr else planx[0]
-        for pg in opt.param_groups:
-            tail = min(1.0, max(0.0, 1 - harness.FRAC) / r.decay) if r.decay else 1.0
-            pg["lr"] = r.lr * pg.get("mult", 1.0) * min(1.0, (i + 1) / r.warmup) * tail
         neg = None
         if r.contrast and plan is not None:  # each phase A caption row against the next one's caption
             ix = (capr & use[2]).nonzero()[:, 0]
@@ -825,24 +898,43 @@ def main():
                     sc = soft(*fwd(x, palx, sig, taste, geo, planx), x, palx, planx, allowed(pal))
             lo, parts = loss(fwd, m, pal, x, palx, sig, taste, geo, plan=plan, planx=planx, use=use, lvw=r.lvw,
                              neg=neg, sc=sc)
+        scaler.scale(lo / B["acc"]).backward()
+        if r.contrast and neg is None:  # the gap's slot kept, so the parts stack
+            parts = (*parts, torch.full((), float("nan"), device=dev))
+        logs.append(torch.stack(parts).detach())
+        return lo.detach()
+
+    def optstep(i):
+        for pg in opt.param_groups:
+            tail = min(1.0, max(0.0, 1 - harness.FRAC) / r.decay) if r.decay else 1.0
+            pg["lr"] = r.lr * B["lrx"] * pg.get("mult", 1.0) * min(1.0, (i + 1) / r.warmup) * tail
         opt.zero_grad(set_to_none=True)
-        scaler.scale(lo).backward()
+        lo = sum(micro(i, j) for j in range(B["acc"])) / B["acc"]
         scaler.unscale_(opt)
         nn.utils.clip_grad_norm_(net.parameters(), r.clip)
         scaler.step(opt)
         scaler.update()
         ema.update_parameters(net)
-        if r.contrast and neg is None:  # the gap's slot kept, so the parts stack
-            parts = (*parts, torch.full((), float("nan"), device=dev))
-        logs.append(torch.stack(parts))
-        if len(logs) == 500:
+        if len(logs) >= 500:
             v = torch.stack(logs).nanmean(0).tolist()
             names = ("pixel", "palette", "plan", *(f"plan{2 ** i}" for i in range(len(r.arch.pyr))), "plan16",
                      *(("contrast gap",) if r.contrast else ()))
-            print(f"parts step {i}: " + "  ".join(f"{k} ce {a:.4f}" for k, a in zip(names, v)),
-                  flush=True)
+            print(f"parts step {i}: " + "  ".join(f"{k} ce {a:.4f}" for k, a in zip(names, v)), flush=True)
             logs.clear()
         return lo
+
+    def step(i):
+        while True:
+            try:
+                return optstep(i)
+            except torch.OutOfMemoryError:
+                if B["mb"] == 1:
+                    raise
+            opt.zero_grad(set_to_none=True)  # outside the except: its frame no longer pins the step's tensors
+            logs.clear()
+            torch.cuda.empty_cache()
+            B.update(mb=B["mb"] // 2, acc=B["acc"] * 2)
+            print(f"out of memory at step {i}: micro-batch {B['mb']} x {B['acc']} from here", flush=True)
 
     def evaluate(i, t):
         met, sheet = read(ema.module.eval(), D, rows, J, parse_draw(args.draw, pe=r.pe, pp=r.pp), tj=TJ,
@@ -864,6 +956,38 @@ def main():
         print("held " + "  ".join(f"{k[5:-3]} {x:.4f}" for k, x in v.items()), flush=True)
         return sum(x for k, x in v.items() if k in ("held_pix_ce", "held_pal_ce", "held_plan_ce"))
 
+    if args.fit and dev == "cuda":
+        def trial(mb, ck):
+            B.update(mb=mb, acc=max(1, eff // mb))
+            net.grad_ckpt = ck
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
+            try:
+                micro(10 ** 9, 0)
+                torch.cuda.synchronize()
+                t0 = time.time()
+                micro(10 ** 9 + 1, 0)
+                torch.cuda.synchronize()
+                return torch.cuda.max_memory_allocated(), (time.time() - t0) / mb
+            except torch.OutOfMemoryError:
+                return None
+            finally:
+                net.zero_grad(set_to_none=True)
+                logs.clear()
+
+        eff, fwd = B["mb"] * B["acc"], net  # eager: compiled steps take no more memory
+        free, total = torch.cuda.mem_get_info()
+        budget = 0.85 * (free + torch.cuda.memory_reserved())  # what this process can have; the rest is evals' slack
+        got = fit_batch(eff, trial, budget, args.grow)
+        if got is None:
+            raise SystemExit(f"--fit: not even a micro-batch of 1 fits in {budget / 2 ** 30:.1f} GiB")
+        # a grown batch: the LR by its square root (Adam's rule), so the step's noise stays about as it was
+        B.update(mb=got[0], acc=max(1, eff // got[0]), lrx=math.sqrt(max(got[0], eff) / eff))
+        net.grad_ckpt = got[1]
+        print(f"fit: micro-batch {B['mb']} x {B['acc']} (effective {B['mb'] * B['acc']}, the recipe's {eff}; LR x"
+              f"{B['lrx']:.2f}), checkpointing {'on' if got[1] else 'off'} ({budget / 2 ** 30:.1f} GiB of "
+              f"{total / 2 ** 30:.1f})", flush=True)
+        fwd = torch.compile(net) if args.compile else net
     harness.run(args.out, args.hours * 3600, config.as_dict(r), net, ema, opt, step=step, evaluate=evaluate,
                 probe=probe, init=args.init)
 

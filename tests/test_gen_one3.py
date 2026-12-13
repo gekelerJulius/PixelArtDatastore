@@ -1,5 +1,7 @@
 """pad.gen.one3 on random weights: the loss trains both groups; a draw paints only allowed slots or CLEAR inside the
 size, PAD outside, and a palette of byte values or NONE; render gives RGBA with clear pixels transparent."""
+import dataclasses
+
 import numpy as np
 import torch
 
@@ -213,7 +215,7 @@ def test_soft_self_conditioning():
     assert net.spx.weight.grad.abs().sum() > 0 and all(f.weight.grad.abs().sum() > 0 for f in net.spc)
     kept = []
     size = torch.tensor([[40, 30], [128, 7]])
-    x, p = O.draw(net.eval(), sig[:2], taste[:2], geo[:2], size, O.parse_draw(O.EVAL_DRAW + ",cmix=0.5,cpal=0,ctemp=1.5,fresh=1", steps=4), keep=kept)
+    x, p = O.draw(net.eval(), sig[:2], taste[:2], geo[:2], size, O.parse_draw(O.EVAL_DRAW + ",cmix=0.5,cpal=0,ctemp=1.5,fresh=1,asteps=2", steps=4), keep=kept)
     assert (x != O.MASK).all() and (p != O.CMASK).all()
 
 
@@ -261,3 +263,101 @@ def test_recipes_load():
     from pad.gen import config
     for f in sorted(glob.glob("pad/gen/recipes/one3*.toml")):
         config.load(f, O.Train)
+
+
+def test_sparse_rows_texp_and_detail_branch():
+    """sparse rows are phase B on a near-empty canvas with the plan whole; texp leans t to empty and tmix gives a share
+    back to the whole range, both from the same draw as before (the off knobs leave the stream as it was); the detail
+    branch starts at zero, so a grown net reads as its parent, and its output layer gets a gradient"""
+    pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    m, pal, sig, _, geo = _batch(8)
+    taste = torch.full((8,), 3.0)
+    fine = torch.randint(0, pk + 1, (8, O.P, O.P))
+    plan = [torch.randint(0, 4, (8, 1, 1)), torch.randint(0, 6, (8, 2, 2)), fine]
+    hid = lambda x: ((x == O.MASK).flatten(1).sum(1) / (m != O.PAD).flatten(1).sum(1)).float()
+    args = (m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5)
+    torch.manual_seed(1)
+    a = O.hide(*args)
+    for kw in ({"sparse": 0.0}, {"texp": 0.0, "tmix": 0.3}):
+        torch.manual_seed(1)
+        b = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5, **kw)
+        assert (a[0] == b[0]).all() and (a[1] == b[1]).all()  # off: the stream as before
+    x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5,
+                            sparse=1.0, sparse_t=0.95)
+    assert (hid(x) > 0.9).all() and use[0].all() and not use[2].any()  # phase B, nearly empty
+    assert all(not (q == k + 2).any() for q, k in zip(qx, [*pyr, pk])) and not (px == O.CMASK).any()
+    big = torch.randint(0, 5, (512, O.C, O.C))
+    bp = torch.randint(0, 256, (512, O.K, 3))
+    hb = lambda **kw: ((O.hide(big, bp, np.random.default_rng(3), 3.0, **kw)[0] == O.MASK).flatten(1).float()
+                       .mean(1))
+    h = hb(texp=46.0)
+    assert 0.85 < (h >= 0.95).float().mean() < 0.95 and (h < 0.85).float().mean() < 0.01
+    h = hb(texp=15.0, tmix=0.1)
+    assert 0.63 < (h >= 0.9).float().mean() < 0.79 and 0.08 < (h < 0.8).float().mean() < 0.17
+    torch.manual_seed(0)
+    arch = O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW)
+    base = O.Net(arch)
+    grown = O.Net(dataclasses.replace(arch, detail=(1, 2), detail_w=16))
+    missing = grown.load_state_dict(base.state_dict(), strict=False).missing_keys
+    assert missing and all(k.split(".")[0] in ("din", "rdx", "dout") for k in missing)
+    base.eval(), grown.eval()
+    with torch.no_grad():
+        assert torch.allclose(base(x, px, sig, taste, geo, qx)[0], grown(x, px, sig, taste, geo, qx)[0])
+    grown.train()
+    grown.grad_ckpt = True
+    lo, _ = O.loss(grown, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use)
+    lo.backward()
+    assert grown.dout.weight.grad.abs().sum() > 0
+
+
+def test_fit_batch_picks_the_fastest_config_that_fits():
+    # a fake card: memory linear in the micro-batch, halved by checkpointing at +30% time; bigger is faster a row
+    def trial(mb, ck):
+        mem = mb * (1 if ck else 2)
+        return None if mem > 1000 else (mem, (1.3 if ck else 1.0) / mb ** 0.5)
+
+    assert O.fit_batch(64, trial, 200) == (64, False)  # all fits: the whole batch, plain
+    assert O.fit_batch(64, trial, 70) == (64, True)  # 64 checkpointed (0.163 s a row) beats 32 plain (0.177)
+    assert O.fit_batch(64, trial, 40) == (32, True)  # 32 checkpointed (0.230) beats 16 plain (0.250)
+    assert O.fit_batch(64, lambda mb, ck: None, 1e9) is None
+    # growth: the largest plain micro-batch above 64 that fits, in steps of 32 up to 4 x
+    assert O.fit_batch(64, trial, 1e9, grow=4) == (256, False)
+    assert O.fit_batch(64, trial, 400, grow=4) == (192, False)  # 256 plain is 512
+    assert O.fit_batch(64, trial, 200, grow=4) == (96, False)
+    assert O.fit_batch(64, trial, 70, grow=4) == (64, True)  # nothing above 64 fits: as without growth
+
+
+def test_grow_adds_the_detail_branch_and_keeps_the_moments(tmp_path):
+    """probes/palette/one3_grow: pyr11's checkpoint under pyr12's recipe keeps every tensor and moment by name"""
+    import dataclasses as dc
+    import importlib.util
+
+    from pad.gen import config
+    spec = importlib.util.spec_from_file_location("one3_grow", "probes/palette/one3_grow.py")
+    G = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(G)
+    small = dict(d=32, depth=1, heads=2, w0=8, w1=16)
+    r11 = config.load("pad/gen/recipes/one3_pyr11.toml", O.Train)
+    r11 = dc.replace(r11, arch=dc.replace(r11.arch, **small))
+    r12 = config.load("pad/gen/recipes/one3_pyr12.toml", O.Train)
+    r12 = dc.replace(r12, arch=dc.replace(r12.arch, **small, detail_w=16))
+    torch.manual_seed(0)
+    net = O.Net(r11.arch)
+    heads = {id(p) for p in net.pyrhead.parameters()}
+    opt = torch.optim.AdamW([{"params": [p for p in net.parameters() if id(p) not in heads]},
+                             {"params": [p for p in net.parameters() if id(p) in heads], "mult": 5.0}])
+    sum(p.sum() for p in net.parameters()).backward()
+    opt.step()
+    ema = torch.optim.swa_utils.AveragedModel(net)
+    ck = {"net": net.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict()}
+    ck, added, n = G.grow(ck, r11, r12)
+    assert added and n > 0 and all(a.split(".")[0] in ("din", "rdx", "dout") for a in added)
+    new = O.Net(r12.arch)
+    new.load_state_dict(ck["net"])
+    heads = {id(p) for p in new.pyrhead.parameters()}
+    o2 = torch.optim.AdamW([{"params": [p for p in new.parameters() if id(p) not in heads]},
+                            {"params": [p for p in new.parameters() if id(p) in heads], "mult": 5.0}])
+    o2.load_state_dict(ck["opt"])
+    ix = {n: i for i, (n, _) in enumerate(new.named_parameters())}
+    assert torch.equal(o2.state[new.pyrhead[0].weight]["exp_avg"], opt.state[net.pyrhead[0].weight]["exp_avg"])
+    assert new.dout.weight not in o2.state and len(ix) > len(list(net.parameters()))

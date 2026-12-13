@@ -35,6 +35,11 @@ self_cond = 0.0    # with arch.soft (one3_pyr7s)
 decay = 0.25       # the last 90 of 360 train-min: LR linearly to 0 (g1d's anneal: DINO 27.9 -> 24.9, CLIP 8.2 -> 6.7)
 phase_a = 0.0      # no phases
 pal_joint = 0.0
+accum = 0
+sparse = 0.0
+sparse_t = 0.0
+texp = 0.0
+tmix = 0.0
 [train.arch]
 d = 512
 depth = 12
@@ -46,3 +51,5 @@ pyr = []
 pyr_w = []
 pal_w = []
 soft = false        # self-conditioning (one3_pyr7s)
+detail = []
+detail_w = 0

@@ -70,7 +70,7 @@ dev = [
 testpaths = ["tests"]
 # The default run is the offline suite: the 13 `store` tests render views
 # against the live corpus and are 7 min (one label deck alone is 225s) beside
-# the offline suite's 27s. `pytest -m store` runs them - a later -m wins.
+# the offline suite's 50s. `pytest -m store` runs them - a later -m wins.
 addopts = "-m 'not store'"
 markers = ["store: needs the live image store (PAD_PG)"]
 

@@ -8,8 +8,25 @@ Owner's decision (2026-12-10). The design is
 numbers). Notebook: [`colab/one3.ipynb`](../colab/one3.ipynb); data on Drive under `PixelArtDatastore/` (rclone
 remote `gdrive` on the home machine).
 
-1. **Start one3_pyr8**: fork of `scratchpad/one3_pyr7s/step153007.pt` (pyr7s paused there, 1140 train-min) with
-   `text2` captions, `pw`, `crop_text`. Check the step time against pyr7s's ~0.45 s (the window tower is new).
+**Where it stands (2026-12-13, cloud session):** pyr9 to pyr13 ran at home but were never pushed; the home PC went
+offline with them. The code and recipes here are rebuilt from that session's transcript: `accum`, `sparse` rows and
+`held_sparse_ce` (pyr9), `texp` (pyr11), the detail branch (pyr12, `probes/palette/one3_grow.py` adds it to a
+checkpoint), `tmix` (pyr13), `--fit` / `--grow`, and its test cut. torchao fp8 and `vast/` were not rebuilt (fp8 lost
+to bf16 on the 4070). Home's own copies win once the PC is back: compare them with this branch before merging.
+pyr13's weights are only at home; Drive has pyr8's last.pt (1440 train-min).
+
+| run | change | DINO FD | held sparse / pix CE |
+|---|---|---|---|
+| pyr8 | | 28.4 (1896) | |
+| pyr9 | batch 64, 40% rows t on [0.95, 1] | 28.82 (1920) | 0.4742 / 0.1640 |
+| pyr11 | t ~ exp(46 t) | 27.44 (1950) | 0.4716 / 0.1689 |
+| pyr12 | + detail branch, 16 x 4 | 28.43 (1980) | 0.4699 / 0.1717 |
+| pyr13 | texp 15, tmix 0.1 | 27.99 (fork) | 0.4673 / 0.1695 (held read) |
+
+The draws were still blobby, without pixel detail, at pyr13's fork.
+
+1. **Resume pyr13 or rebuild it from pyr8**: with home's `scratchpad/one3_pyr13/last.pt`, resume it; without it, grow
+   pyr8's last.pt (`one3_grow.py --old one3_pyr8.toml --recipe one3_pyr13.toml`) and fork under pyr13.
 2. **The rest of the carry sweep** on the same weights: `s512` (`steps=512`), `s128t15` (`steps=128,ctemp=1.5`),
    `s128f` (`steps=128,carry=0,fresh=1`), `s128cf` (`steps=128,fresh=1`); then carry on / off every few hours.
 3. **Captioner bake-off** (needs the image files, so home machine): florence2 large and base, Qwen3-VL-2B (vLLM),
