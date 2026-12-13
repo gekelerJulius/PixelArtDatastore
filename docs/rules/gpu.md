@@ -54,7 +54,9 @@ a pattern to copy on this card.
 **On a pre-Ampere card the dtype is `util.amp_dtype()`'s fp16, with a `GradScaler`.** A T4 (Colab's free GPU)
 emulates bf16 at 2.1 TFLOP/s against 21.5 fp16 and 3.7 fp32 (`probes/amp_bench.py`), and `is_bf16_supported()` says
 True there because it counts the emulation. `pad.gen.one3` and its judges take the dtype from it: bf16 here, and the
-scaler is a pass-through.
+scaler is a pass-through. On a T4, one3_pyr8's step is 1.47 s eager in fp16 at batch 32 (11.5 GiB, no
+checkpointing), with the loss finite and the scale never cut (`probes/amp_one3_step.py`); the home card does 0.83 s
+compiled.
 
 **FP8 is for inference of a big encoder whose output nothing has stored, and
 only compiled.** torchao float8 with `layer.compile()` is +37% on SigLIP2

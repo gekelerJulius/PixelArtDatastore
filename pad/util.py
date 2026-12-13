@@ -16,7 +16,6 @@ import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from loky import get_reusable_executor
 
 # Workers are processes and each holds a whole image, so the machine-wide cost
 # is WORKERS x WORKER_RSS_GB. Both are hard ceilings, not hopes: RLIMIT_DATA
@@ -59,6 +58,7 @@ def pool():
     # RLIMIT_DATA: when the pool went to 14 on 2026-09-16, 13 workers segfaulted
     # in `import cv2` in the first minute, one of them logging OpenBLAS's
     # `pthread_create failed ... Resource temporarily unavailable`.
+    from loky import get_reusable_executor  # here, not at the top: one3 imports util on Colab, which has no loky
     return get_reusable_executor(max_workers=WORKERS, initializer=_limit_worker,
                                  timeout=IDLE_TIMEOUT,
                                  env={"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
