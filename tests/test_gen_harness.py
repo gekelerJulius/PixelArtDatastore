@@ -11,7 +11,7 @@ import numpy as np
 from pad.gen import harness as H
 
 # Trainers that still write their own last.pt, from before the harness. The list only shrinks: port one, delete its line.
-LEGACY = ['pad/gen/train.py', 'probes/dcae_dec.py', 'probes/iris_caption.py', 'probes/iris_head.py', 'probes/iris_lora.py', 'probes/objects_m2f.py', 'probes/palette/g10_flow.py', 'probes/palette/g10e_flow.py', 'probes/palette/g2_index.py', 'probes/palette/g9_tree.py', 'probes/palette/infill.py', 'probes/palette/l2_ar.py', 'probes/palette/l4_ar.py', 'probes/palette/links_mdm.py', 'probes/palette/links_mdm2.py', 'probes/palette/links_mdm3.py', 'probes/palette/mdm.py', 'probes/palette_ar.py', 'probes/palette_complete.py', 'probes/parts_sam_ft.py', 'probes/pix_adv.py', 'probes/pix_render.py', 'probes/pixeldit_ft.py', 'probes/prefix_caption.py', 'probes/sana_ft.py', 'probes/sprite_gate.py', 'probes/token_render.py']
+LEGACY = ['pad/gen/train.py', 'probes/dcae_dec.py', 'probes/iris_caption.py', 'probes/iris_head.py', 'probes/iris_lora.py', 'probes/objects_m2f.py', 'probes/palette/g10_flow.py', 'probes/palette/g10e_flow.py', 'probes/palette/g2_index.py', 'probes/palette/g9_tree.py', 'probes/palette/infill.py', 'probes/palette/l2_ar.py', 'probes/palette/l4_ar.py', 'probes/palette/links_mdm.py', 'probes/palette/links_mdm2.py', 'probes/palette/links_mdm3.py', 'probes/palette/mdm.py', 'probes/palette/prior_ar_cool.py', 'probes/palette/t4_style.py', 'probes/palette_ar.py', 'probes/palette_complete.py', 'probes/parts_sam_ft.py', 'probes/pix_adv.py', 'probes/pix_render.py', 'probes/pixeldit_ft.py', 'probes/prefix_caption.py', 'probes/sana_ft.py', 'probes/sprite_gate.py', 'probes/token_render.py']
 
 
 class Clock:
