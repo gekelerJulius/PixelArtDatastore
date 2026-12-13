@@ -9,9 +9,11 @@ class Sig:
     downscale, as torch's antialias=True does), then (x - 0.5) / 0.5, which is the [-1, 1] the pixels are in."""
 
     def __init__(self, dev):
-        import torch
         from transformers import AutoModel
-        self.m = AutoModel.from_pretrained(REPO, dtype=torch.bfloat16).vision_model.to(dev).eval().requires_grad_(False)
+
+        from pad.util import amp_dtype
+        self.dt = amp_dtype(dev)  # fp16 on a T4, whose bf16 is emulated
+        self.m = AutoModel.from_pretrained(REPO, dtype=self.dt).vision_model.to(dev).eval().requires_grad_(False)
         self.dev = dev
 
     @staticmethod
@@ -29,7 +31,7 @@ class Sig:
         """(3, h, w) native drawing -> its unit image embedding, as emb_image stores it."""
         import torch
         import torch.nn.functional as F
-        with torch.autocast("cuda", torch.bfloat16), torch.set_grad_enabled(grad):
+        with torch.autocast("cuda", self.dt), torch.set_grad_enabled(grad):
             return F.normalize(self.m(pixel_values=self.prep(nat.permute(1, 2, 0))).pooler_output.float(), dim=-1)[0]
 
 

@@ -57,7 +57,8 @@ in its area.
   you finish. [gpu](docs/rules/gpu.md)
 - **Checkpoint on a 30-minute clock of train time**: an overwritten `last.pt`, plus `best.pt` when an eval improves.
   [gpu](docs/rules/gpu.md)
-- **Train in bf16 autocast, with no `GradScaler`.** fp32 needs a stated reason. [gpu](docs/rules/gpu.md)
+- **Train in bf16 autocast, with no `GradScaler`** (a pre-Ampere card: `util.amp_dtype()`'s fp16 + scaler). fp32
+  needs a stated reason. [gpu](docs/rules/gpu.md)
 - **CPU benches run on cores 8-19**: `taskset -c 8-19 env PAD_DEVICE=cpu`. [gpu](docs/rules/gpu.md)
 
 ## Generators

@@ -22,6 +22,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from pad.gen.one import Block
+from pad.util import amp_dtype
 
 C, K = 128, 64                 # canvas; palette slots
 CLEAR, PAD, MASK = K, K + 1, K + 2   # pixel tokens past the slots
@@ -362,7 +363,7 @@ class Data:
                 rgba = render(a, s.pals[r].astype(np.int64), h, w)[1]
                 rgb = rgba[..., :3] * (rgba[..., 3:] >= 128)  # emb_image's read: alpha dropped, clear pixels black
                 xs.append(s.tower.prep(torch.from_numpy(rgb).float().to(s.dev) / 127.5 - 1))
-            with torch.no_grad(), torch.autocast(s.dev, torch.bfloat16, enabled=s.dev == "cuda"):
+            with torch.no_grad(), torch.autocast(s.dev, amp_dtype(s.dev), enabled=s.dev == "cuda"):
                 v = F.normalize(s.tower.m(pixel_values=torch.cat(xs)).pooler_output.float(), dim=-1)
             u = np.array(list(dict.fromkeys(need)))
             s.csig[u], s.cdone[u] = v.cpu().numpy().astype(np.float16), True
@@ -669,7 +670,7 @@ def held(net, D, rows, phase_a=0.0, pal_joint=0.0):
     (PHASE_A, PAL_JOINT: the training's shares): seconds, so the cheap tier reads it between the draw evals"""
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     a = net.arch
-    with torch.autocast(m.device.type, torch.bfloat16, enabled=m.device.type == "cuda"):
+    with torch.autocast(m.device.type, amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
         x, px, qx, use = hide(m, pal, np.random.default_rng(1), 1.0, plan=plan, pk=a.pk, pyr=a.pyr, pyr_w=a.pyr_w,
                               pal_w=a.pal_w, phase_a=phase_a, pal_joint=pal_joint)
         gs = []
@@ -705,7 +706,7 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
     size = torch.from_numpy(D.ix[rows][:, 2:4]).to(m.device)
     rr = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in size[j])) for j in range(len(rows))]
     reals = [a for a, _ in rr]
-    with torch.autocast(m.device.type, torch.bfloat16, enabled=m.device.type == "cuda"):
+    with torch.autocast(m.device.type, amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
         kept = []
         ims, ims4 = _draws(net, sig, taste, geo, size, spec, seed, kept if D.lv else None)
         cv = D.caption(rows, np.random.default_rng(0)) if D.tx else None
@@ -770,6 +771,8 @@ def main():
     groups += [{"params": [p for p in net.parameters() if id(p) in heads], "mult": r.head_lr}] if heads else []
     opt = torch.optim.AdamW(groups, r.lr, betas=r.betas, weight_decay=r.wd, fused=dev == "cuda")
     fwd = torch.compile(net) if args.compile else net
+    amp = amp_dtype(dev)  # fp16 on a pre-Ampere card (T4), with the scaler; bf16 (scaler off, a pass-through) elsewhere
+    scaler = torch.amp.GradScaler(dev, enabled=dev == "cuda" and amp == torch.float16)
     rows = bench(D)
     m, pal, *_ = D.batch(rows, np.random.default_rng(0), flip=False)
     reals = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[0]
@@ -815,7 +818,7 @@ def main():
         if r.contrast and plan is not None:  # each phase A caption row against the next one's caption
             ix = (capr & use[2]).nonzero()[:, 0]
             neg = (ix, sig[ix].roll(1, 0), r.contrast, r.contrast_m) if len(ix) > 1 else None
-        with torch.autocast(dev, torch.bfloat16, enabled=dev == "cuda"):
+        with torch.autocast(dev, amp, enabled=dev == "cuda"):
             sc = None
             if r.arch.soft and rng.random() < r.self_cond:
                 with torch.no_grad():
@@ -823,9 +826,11 @@ def main():
             lo, parts = loss(fwd, m, pal, x, palx, sig, taste, geo, plan=plan, planx=planx, use=use, lvw=r.lvw,
                              neg=neg, sc=sc)
         opt.zero_grad(set_to_none=True)
-        lo.backward()
+        scaler.scale(lo).backward()
+        scaler.unscale_(opt)
         nn.utils.clip_grad_norm_(net.parameters(), r.clip)
-        opt.step()
+        scaler.step(opt)
+        scaler.update()
         ema.update_parameters(net)
         if r.contrast and neg is None:  # the gap's slot kept, so the parts stack
             parts = (*parts, torch.full((), float("nan"), device=dev))

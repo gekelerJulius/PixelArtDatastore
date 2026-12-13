@@ -160,6 +160,7 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
     init: a checkpoint to fork when OUT has no last.pt: its weights, optimiser, step and train time go on under this recipe
     (a fork is a new run, so the recipe diff is printed, not refused) with a best of its own, read at once"""
     import torch
+    from pad.util import amp_dtype
     global FRAC
     os.makedirs(out, exist_ok=True)
     dev = next(net.parameters()).device
@@ -233,7 +234,7 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
 
     def do_probe():
         net_mode = ema.module.training
-        with torch.no_grad(), torch.autocast(dev.type, torch.bfloat16, enabled=dev.type == "cuda"):
+        with torch.no_grad(), torch.autocast(dev.type, amp_dtype(dev.type), enabled=dev.type == "cuda"):
             v = float(probe())
         ema.module.train(net_mode)
         hist.append((t, v))

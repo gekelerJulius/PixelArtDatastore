@@ -265,9 +265,10 @@ class _Clip:
     def __init__(s, dev):
         import torch
         from transformers import AutoModel, CLIPModel
-        s.dev = dev
-        s.m = CLIPModel.from_pretrained(CLIP, dtype=torch.bfloat16).to(dev).eval().requires_grad_(False)
-        s.d = AutoModel.from_pretrained(DINO3, dtype=torch.bfloat16).to(dev).eval().requires_grad_(False)
+        from pad.util import amp_dtype
+        s.dev, s.dt = dev, amp_dtype(dev)  # fp16 on a T4: its bf16 is emulated, 10x slower
+        s.m = CLIPModel.from_pretrained(CLIP, dtype=s.dt).to(dev).eval().requires_grad_(False)
+        s.d = AutoModel.from_pretrained(DINO3, dtype=s.dt).to(dev).eval().requires_grad_(False)
         s.dsk = 1 + getattr(s.d.config, "num_register_tokens", 0)
         t = lambda v: torch.tensor(v, device=dev)[:, None, None]  # noqa: E731
         s.mean, s.std = t([0.48145466, 0.4578275, 0.40821073]), t([0.26862954, 0.26130258, 0.27577711])
@@ -287,10 +288,10 @@ class _Clip:
                                             mode="bilinear", antialias=True))
                 x = torch.cat(x)
                 if dino:
-                    hs = s.d(pixel_values=((x - s.dmean) / s.dstd).bfloat16()).last_hidden_state.float()
+                    hs = s.d(pixel_values=((x - s.dmean) / s.dstd).to(s.dt)).last_hidden_state.float()
                     out.append(torch.cat([hs[:, 0], hs[:, s.dsk:].mean(1)], 1).cpu().numpy())
                     continue
-                f = s.m.get_image_features(pixel_values=((x - s.mean) / s.std).bfloat16())
+                f = s.m.get_image_features(pixel_values=((x - s.mean) / s.std).to(s.dt))
                 out.append((f if torch.is_tensor(f) else f.pooler_output).float().cpu().numpy())
         return np.concatenate(out)
 

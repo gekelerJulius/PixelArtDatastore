@@ -260,6 +260,19 @@ def device(fallback=True):
         return "cpu"
 
 
+def amp_dtype(dev="cuda"):
+    """The autocast dtype for `dev`: bf16 where the card has it natively (sm80+, and the CPU), fp16 below.
+
+    A pre-Ampere card emulates bf16 at a tenth of its fp16 rate - a T4 does 2.1 TFLOP/s of bf16 matmul against
+    21.5 fp16 and 3.7 fp32 (probes/amp_bench.py) - and `is_bf16_supported()` says True there because it counts
+    the emulation. fp16 needs a GradScaler in training (`torch.amp.GradScaler(enabled=dt == torch.float16)`).
+    """
+    import torch
+    if str(dev).split(":")[0] != "cuda":
+        return torch.bfloat16
+    return torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+
+
 def ci(k, n, conf=0.95):
     """(lo, hi) of the exact (Clopper-Pearson) interval on k/n, as floats, or
     (None, None) for n=0.
