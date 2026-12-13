@@ -3,9 +3,7 @@
 The corpus as numbers rather than as a grid of sprites. `browse.py` is the
 server and the module docstring.
 """
-from functools import lru_cache
 import json
-import time
 import urllib.parse
 
 import numpy as np
@@ -14,10 +12,11 @@ from . import db as dbmod
 from . import pg
 from . import outliers as out
 
-from .browse_util import (_sample, complete_ids, corpus_ref, e, q, scoring, shell,
-                          srcs_list, thumb, touch)
+from .browse_util import (SCORE_SAMPLE, _sample, complete_ids, corpus_ref, e, q,
+                          scoring, shell, thumb, touch)
 
-from .browse_views import REJECT_KIND, reject_kinds
+from .status import BACKUP_STALE, last_backup
+from .browse_views import REJECT_KIND
 
 from .browse_review import cut_png, cut_queue
 
@@ -42,13 +41,10 @@ PAL = ["#d9a443", "#6fb8d9", "#8fd06a", "#e0798f", "#9b7ae0", "#4fc9b0",
 SAMPLE = pg.DASH_SAMPLE  # one row in 20: the shape of the corpus, not its rows
 
 # ...taken by page rather than by `id % SAMPLE = 0`, which has no index and is
-# therefore a full scan of `images` to return a twentieth of it: four of
-# `dash_rows`'s six panels were that scan, 0.73-0.92s each and 4.34s for the
-# call (§ 14eh). One in 20 is 5% of pages, so the estimator's multiplier is
-# unchanged. SYSTEM draws whole pages and its rows are clustered by insertion
-# order, which is why the *unsampled* `caps` stays unsampled: these five are
-# shapes and rankings, and a page cluster moves a ranking far less than it
-# moves a total.
+# therefore a full scan to return a twentieth of it (§ 14ft). SYSTEM draws
+# whole pages and its rows are clustered by insertion order, so it draws
+# shapes and rankings, never a total: those come exact off `dash_sources`.
+# `pg.MATVIEWS['dash_shape']` takes the same sample hourly.
 TABLESAMPLE = f"TABLESAMPLE SYSTEM ({100 / SAMPLE})"
 
 _cid = iter(range(1, 10**6))
@@ -102,8 +98,8 @@ def lines(labels, series, **opts):
                **opts)
 
 
-def kpi(label, value, sub=""):
-    return (f'<div class="kpi"><b>{value}</b><span>{e(label)}'
+def kpi(label, value, sub="", cls=""):
+    return (f'<div class="kpi {cls}"><b>{value}</b><span>{e(label)}'
             + (f' &middot; {sub}' if sub else "") + "</span></div>")
 
 
@@ -131,39 +127,27 @@ def hist(values, bins=28, log=False):
     return [fmt(m) for m in mids], n.tolist()
 
 
-@lru_cache(maxsize=1)
-def sample():
-    """The outlier score matrix over every SAMPLEth image — the distributions.
-
-    out.scores() again rather than a second set of SQL: it already knows how
-    each axis is derived, and on a 5% sample it costs 1.5s instead of 12.
-    """
-    return out.scores(dbmod.connect(), where=f"i.id % {SAMPLE} = 0")
-
-
 def totals():
-    """The headline numbers. One scan of `images` and one of the views.
+    """The headline numbers, all off materialized views.
 
     It was six correlated subqueries over a 1.2M-row table, then one scan of
-    six columns, and it is a read of `dash_sources` plus one pass over the
-    stage stamps - which is why there is no cache on it any more (§ 7).
+    six columns on every load (1.4-3.4s at 7.9M rows, entry 85), and the stage
+    counters now ride on `dash_sources`' own hourly scan: up to an hour stale,
+    like every other number on `/` but `pending_counts`.
     """
-    d = dict(q("SELECT count(*) img, sum(bytes) bytes,"
-               " count(*) FILTER (WHERE clean_path IS NOT NULL) cleaned,"
-               " count(*) FILTER (WHERE clean_path IS NOT NULL"
-               "                  AND clean_path <> path) repaired,"
-               " count(*) FILTER (WHERE measured_at IS NOT NULL) measured,"
-               " count(*) FILTER (WHERE embedded_at IS NOT NULL) emb_image,"
-               " count(*) FILTER (WHERE text_at IS NOT NULL) emb_text,"
-               " count(*) FILTER (WHERE cap_wd_at IS NOT NULL"
-               "                  OR cap_florence2_at IS NOT NULL) capped"
-               " FROM images WHERE state = 'live'")[0])
-    d["srcs"] = q("SELECT count(*) FROM dash_sources")[0][0]
+    d = dict(q("SELECT coalesce(sum(n), 0)::bigint img, sum(bytes)::bigint bytes,"
+               " coalesce(sum(cleaned), 0)::bigint cleaned,"
+               " coalesce(sum(repaired), 0)::bigint repaired,"
+               " coalesce(sum(measured), 0)::bigint measured,"
+               " coalesce(sum(emb_image), 0)::bigint emb_image,"
+               " coalesce(sum(emb_text), 0)::bigint emb_text,"
+               " coalesce(sum(capped), 0)::bigint capped,"
+               " count(*) srcs FROM dash_sources")[0])
     d["rejects"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_states"
                      " WHERE state <> 'live'")[0][0]
     d["faceted"] = q("SELECT coalesce(sum(n), 0)::bigint FROM dash_facts"
                      " WHERE attr = 'style'")[0][0]
-    d.update(dict(q("SELECT (SELECT count(*) FROM captions) caps,"
+    d.update(dict(q("SELECT (SELECT coalesce(sum(n), 0)::bigint FROM dash_captions) caps,"
                     " (SELECT count(*) FROM groups) groups")[0]))
     return d
 
@@ -193,11 +177,11 @@ def clear_caches():
     `reject_kinds` and `palette_top` all come off a materialized view or a
     partial index, and `pending_counts` is fifteen near-empty index lookups
     where it was eleven seconds of anti-joins (§ 7). What stays is the numpy:
-    `scoring`, `corpus_ref` and `sample` are numpy over a sample of the corpus,
+    `scoring` and `corpus_ref` are numpy over a sample of the corpus,
     not queries.
     """
     touch()
-    for f in (scoring, corpus_ref, _sample, sample, complete_ids, cut_queue):
+    for f in (scoring, corpus_ref, _sample, complete_ids, cut_queue):
         f.cache_clear()
     thumb.cache_clear()
     cut_png.cache_clear()
@@ -224,26 +208,18 @@ def palette_top(n=48):
 
 
 def dash_rows():
-    """The dashboard's plain SQL. Every panel is an aggregate over the whole
-    table, and the two that scan it (the source list, the reject reasons) read
-    a materialized view instead; the rest are sampled or grouped on a column
-    the core holds."""
+    """The dashboard's plain SQL, every panel a read of a materialized view:
+    the source list and its captioned share off `dash_sources`, the shapes off
+    `dash_shape`'s sample, the reject reasons off `dash_states`."""
+    def shape(k, limit):
+        return q("SELECT v, n FROM dash_shape WHERE k = ? ORDER BY n DESC LIMIT ?",
+                 (k, limit))
     return {
-        "srcs": q(f"SELECT i.source, count(*) * {SAMPLE} n,"
-                  " avg(i.width*i.height)::float8 area, avg(i.n_colors)::float8 col"
-                  f" FROM images i {TABLESAMPLE}"
-                  " WHERE i.state = 'live'"
-                  " GROUP BY 1 ORDER BY 2 DESC"),
-        "caps": dict(q("SELECT i.source, count(*) FROM images i"
-                       " WHERE i.state = 'live' AND (i.cap_wd_at IS NOT NULL"
-                       " OR i.cap_florence2_at IS NOT NULL) GROUP BY 1")),
-        "sizes": q(f"SELECT width || 'x' || height, count(*) c FROM images {TABLESAMPLE}"
-                   " GROUP BY 1 ORDER BY 2 DESC LIMIT 20"),
-        "fmts": q(f"SELECT format, count(*) FROM images {TABLESAMPLE}"
-                  " GROUP BY 1 ORDER BY 2 DESC LIMIT 7"),
-        "scales": q("SELECT CASE WHEN pixel_scale > 8 THEN '>8'"
-                    f" ELSE pixel_scale::text END, count(*) FROM images {TABLESAMPLE}"
-                    " GROUP BY 1 ORDER BY 2 DESC"),
+        "srcs": q("SELECT source, n, area, col FROM dash_sources ORDER BY n DESC"),
+        "caps": dict(q("SELECT source, capped FROM dash_sources")),
+        "sizes": shape("size", 20),
+        "fmts": shape("format", 7),
+        "scales": shape("scale", 99),
         "reasons": q(f"SELECT {REJECT_KIND}, sum(n)::bigint FROM dash_states"
                      " WHERE state <> 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 8"),
     }
@@ -270,24 +246,35 @@ def label_rows():
         # called "pixelrobot" is not a robot. See SCOPES in search().
         "authors": q("SELECT v, n FROM dash_meta WHERE k = 'author'"
                      " ORDER BY n DESC LIMIT 40"),
-        "models": q("SELECT model, count(*) n, avg(length(text))::float8 len,"
-            " min(length(text)),"
-                    " max(length(text)) FROM captions GROUP BY 1 ORDER BY 2 DESC"),
-        "lens": [r[0] for r in q("SELECT length(text) FROM captions WHERE image_id % 7 = 0")],
+        "models": q("SELECT model, n, len, mn, mx FROM dash_captions ORDER BY n DESC"),
+        # by page, for the reason TABLESAMPLE gives above: `image_id % 7` was
+        # a scan of every caption to draw one histogram. At SCORE_SAMPLE's 1 in
+        # 200, not SAMPLE's 1 in 20: 350k lengths were 2.9s of a 3s page, and
+        # 35k draw the same 24 bars.
+        "lens": [r[0] for r in q("SELECT length(text) FROM captions"
+                                 f" TABLESAMPLE SYSTEM ({SCORE_SAMPLE})")],
     }
 
 
 def dash(args):
     t = totals()
     img = max(t["img"], 1)
-    ids, score, z, names, raw = sample()
+    # `/outliers`' own sample, not a second one: its 1 in 200 is ~40k rows,
+    # and all `/` draws from it is a histogram and a median per axis. Its own
+    # 1 in 20 was 10s on the first hit after every restart (entry 85).
+    ids, score, z, names, raw, _, _ = scoring()
     # per column and guarded, as in scoring(): an axis nothing has been measured
     # on yet (cap_iso before any captions) is all-NaN and warns otherwise.
     med = {n: (np.nanmedian(raw[:, i])
                if len(ids) and not np.isnan(raw[:, i]).all() else np.nan)
            for i, n in enumerate(names)}
 
+    when, size, days = last_backup()
+    stale = days > BACKUP_STALE
     tiles = "".join([
+        kpi("last backup", f"{days:.1f}d ago" if when else "never",
+            "over 3 days: is the Extern disk there?" if stale else f"{when:%b %d}, {size}",
+            "bad" if stale else ""),
         kpi("images", f'{t["img"]:,}'),
         kpi("sources", t["srcs"]),
         kpi("on disk", f'{(t["bytes"] or 0) / 2**30:,.1f} GB'),
@@ -380,7 +367,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 <h3>what the files look like</h3>
 <div class="cards">
 {chart("canvas size (px², log)", bars(*hist(raw[:, names.index("area")], 26, True), PAL[1]),
-       "sampled 1 in " + str(SAMPLE))}
+       f"sampled 1 in {100 / SCORE_SAMPLE:.0f}")}
 {chart("colours per image (log)",
        bars(*hist(raw[:, names.index("n_colors")], 26, True), PAL[2]),
        "after cleaning, where cleaning ran")}
@@ -401,7 +388,7 @@ fetch('/pending.json').then(r => r.json()).then(d => {{
 </div></div></div>
 
 <h3>distributions</h3>
-<p class="hint">Each histogram is the whole corpus sampled 1 in {SAMPLE}, clipped to its
+<p class="hint">Each histogram is the live corpus sampled 1 in {100 / SCORE_SAMPLE:.0f}, clipped to its
 1st-99th percentile. These are the axes <a href="/outliers">outlier review</a> scores
 against, so a long tail here is where the odd images live.</p>
 <div class="cards">{stat_charts}</div>
@@ -440,7 +427,8 @@ return the work of an artist called pixelrobot. Facets exist only where <code>at
 <div class="card"><h4>captioners</h4><div class="scroll"><table class="tbl">
 <tr><th>model</th><th>captions</th><th>coverage</th><th>avg chars</th><th>range</th></tr>
 {modeltab}</table></div></div>
-{chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]), "sampled 1 in 7")}
+{chart("caption length (chars)", bars(*hist(lens, 24), PAL[4]),
+       f"sampled 1 in {100 / SCORE_SAMPLE:.0f}")}
 {chart("perspective", donut([str(r[0]) for r in persp], [r[1] for r in persp]))
  if persp else '<div class="card"><h4>perspective</h4><p class="note">none yet</p></div>'}
 {chart("styles", bars([str(r[0]) for r in styles][:14], [r[1] for r in styles][:14],

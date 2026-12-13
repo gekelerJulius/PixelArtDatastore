@@ -9,6 +9,12 @@ Also reads `edges` inside `reddit:PixelArt`, the bar that entry actually has:
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python -m probes.multitask_compare multitask_dino_s16.json
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python -m probes.multitask_compare --within multitask.json
 
+A second path names the SigLIP2-only run to pair against, in place of
+`multitask.json` - the `--rows` run on the same rows, which is what `--extra`
+now needs:
+
+    ... -m probes.multitask_compare multitask_visreg_gate.json multitask_rows_visreg_gate.json
+
 `--within` pairs arms inside one run instead: `stack` - `lgbm` and `mlp` - `solo`
 are what the other tasks' labels are worth, and `stack` - `rule` is whether a
 learned head beats what dither and edges ship.
@@ -54,7 +60,7 @@ def within(path):
 def main():
     if sys.argv[1] == "--within":
         return within(sys.argv[2])
-    a = json.loads(mt.OUT.read_text())
+    a = json.loads((dbmod.STORE / sys.argv[2] if len(sys.argv) > 2 else mt.OUT).read_text())
     b = json.loads((dbmod.STORE / sys.argv[1]).read_text())
     db = dbmod.connect()
     for t in mt.TASKS:
@@ -81,7 +87,7 @@ def main():
             print(f"  {t:<9} {arm:<6} {sys.argv[1][:-5]} - siglip2 {np.mean(per):+.4f}"
                   f" [{np.mean(lo):+.4f}, {np.mean(hi):+.4f}]", flush=True)
     src = dict(db.execute("SELECT id, source FROM images"))
-    key = dict(db.execute("SELECT image_id, value FROM attributes WHERE attr = 'edges'"))
+    key = dict(db.execute("SELECT image_id, value FROM image_facts WHERE source = 'human' AND attr = 'edges'"))
     for name, r in (("siglip2", a), (sys.argv[1][:-5], b)):
         rep = r["tasks"]["edges"]
         for arm in rep["pred"]:
@@ -112,7 +118,7 @@ def _labels(db, t):
         return dict(zip(map(int, ids), map(float, y)))
     if t in ("pixel", "kind"):
         return {i: (float(p) if t == "pixel" else k) for i, (p, k) in medium.labels(db).items()}
-    return dict(db.execute("SELECT image_id, value FROM attributes WHERE attr = ?", (t,)))
+    return dict(db.execute("SELECT image_id, value FROM image_facts WHERE source = 'human' AND attr = ?", (t,)))
 
 
 if __name__ == "__main__":

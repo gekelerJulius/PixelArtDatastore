@@ -15,7 +15,7 @@ joins the family that already exists for its signature, or forms one with a
 loose partner that was waiting, at ~1ms and no corpus-wide rewrite. That is why
 this is a stage and not a pass someone remembers to run - the scraper keeps
 arriving, and an unsigned recolour is waved straight through to an 0.96s call by
-`variants.not_inherited()`, which reads "no family" off `variant_id IS NULL`.
+`variants.not_inherited()`, which reads "no family" off the absence of a `membership` row.
 
 A flat colour has no shape, so it gets no `shape_sha` at all: rank order over
 one colour is the same for every such image, and it grouped 79 unrelated tiles

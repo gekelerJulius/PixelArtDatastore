@@ -4,7 +4,7 @@ The brute-force comparison here is the specification: faiss replaced a
 hand-rolled banded blocking scheme, and "same pairs as scoring every pair"
 is the only property that mattered about either implementation.
 """
-from _store import add, scratch, vec_table
+from _store import scratch, vec_table
 from pgvector import HalfVector
 import numpy as np
 from PIL import Image
@@ -65,7 +65,6 @@ def test_near_needs_two_rows():
 
 def test_record_stores_groups_not_pairs(tmp):
     """n mutual duplicates must cost n-1 rows, not n(n-1)/2."""
-    from pad.db import connect
 
     db = scratch()
     _images(db, 5)                     # an edge is a foreign key now
@@ -102,7 +101,6 @@ def test_record_pairs_keeps_pairs_apart(tmp):
     """The chain 1-2-3 is three images and two pairs, not one group of three.
     `record` collapses it; on a hash radius that collapse is what swallowed
     61% of the real corpus, so the pair methods must not do it."""
-    from pad.db import connect
 
     db = scratch()
     _images(db, 5)                     # an edge is a foreign key now
@@ -155,7 +153,6 @@ def test_dedupe_retires_proved_copies_and_nothing_a_cosine_says(tmp):
     stays. 3 copies 2's pixels and 2 copies 1's bytes, so 3's edge names 1,
     never the retired 2. `where` limits who goes, not who keeps, and the
     rejects row says `copy` so a `--relation-not copy` restore skips it."""
-    from pad.db import connect
 
     db = scratch()
     _images(db, 8, sha={2: "s1"}, pix={1: "p", 2: None, 3: "q", 4: "r", 5: "t", 6: "",
@@ -191,7 +188,6 @@ def test_a_suspected_duplicate_is_worked_last_until_something_clears_it(tmp):
     is only where. Suspected: a keeper in the corpus, or one nobody can name.
     Not: a keeper that is gone, a pair today's cosine puts under the cut, or a
     pair a person called a different drawing."""
-    from pad.db import connect
 
     db = scratch()
     _images(db, 6)
@@ -241,7 +237,6 @@ def test_a_manual_reject_takes_its_byte_copies_and_undo_brings_them_back(tmp):
     """§ 14cf: 40 of the reject-like top 100 were byte copies of a file a
     person had rejected. A reject retires every live row with its bytes, and
     nothing that only looks like it; undoing it restores that set, not one row."""
-    from pad.db import connect
 
     db = scratch()
     rng = np.random.default_rng(5)
@@ -269,7 +264,6 @@ def test_a_reject_takes_its_recolours_but_not_one_a_person_kept(tmp):
     by `variants.relation` against a `dupes` candidate - except a file a person
     answered keep. Undo brings the family back, not the one file."""
     from pad import variants
-    from pad.db import connect
 
     db = scratch()
     rng = np.random.default_rng(6)
@@ -313,10 +307,6 @@ def _pairs(db, rows):
     db.executemany("INSERT INTO dupe_edges (a_id, b_id, origin, score, cos, at)"
                    " VALUES (?,?,'dhash',0,?,now())", rows)
     db.commit()
-
-
-def _path(db, id_):
-    return db.execute("SELECT path FROM images WHERE id=?", (id_,)).fetchone()[0]
 
 
 # `ps` was a list of paths; a pair verdict is keyed by id now (`pair_verdicts`),
@@ -399,3 +389,37 @@ def test_calibration_counts_only_copies_as_retirable():
 # the reason string was the only place the keeper was named (§ 14ca lost 12,930
 # edges to getting that order wrong). A retired image keeps its id, its row and
 # every edge that names it, so neither is something code can get wrong now.
+
+
+def test_the_restore_button_undoes_the_reject_button(tmp, monkeypatch):
+    """/rejects' restore is /images' reject backwards: the copies come back too."""
+    from _store import URL
+    from pad import browse_util
+
+    db = scratch()
+    a = np.full((16, 16, 4), 255, dtype=np.uint8)
+    a[3:9, 2:7, :3] = 40
+    for name in ("one", "two"):
+        Image.fromarray(a).save(tmp / f"{name}.png")
+    one, two = (ingest.add(db, tmp / f"{n}.png") for n in ("one", "two"))
+    db.commit()
+    monkeypatch.setattr(browse_util.dbmod, "connect", lambda: connect(URL))
+
+    assert browse_util.reject_image(one) == 2
+    assert browse_util.restore_image(one) == 2 and not browse_util.HIDDEN & {one, two}
+    assert browse_util.restore_image(one) == 0
+    assert {r[0] for r in connect(URL).execute(
+        "SELECT state FROM images WHERE id IN (%s, %s)" % (one, two))} == {"live"}
+
+
+def test_topk_sim_query_outside_the_matrix(monkeypatch):
+    """A query that is not a row of `v` (an arrival newer than a cached
+    corpus) gets the same top-k as when it is a row, minus itself. `_iso` used
+    to drop these, which left 3.78M arrivals `unscored` (todo/done/120)."""
+    import torch
+    monkeypatch.setenv("PAD_DEVICE", "cpu")
+    rng = np.random.default_rng(0)
+    v = torch.nn.functional.normalize(torch.from_numpy(rng.normal(size=(300, 16))).float(), dim=1)
+    as_row, _ = dupes.topk_sim(v, [299], 5)
+    as_query, _ = dupes.topk_sim(v[:299], None, 5, q=v[299:])
+    np.testing.assert_allclose(as_row, as_query, atol=1e-6)

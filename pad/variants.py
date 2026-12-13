@@ -42,13 +42,14 @@ retirement is not.
 import functools
 import hashlib
 import os
+import re
 
 import numpy as np
 from PIL import Image
 
 from . import dupes, pg
 from .db import commit_retry
-from .util import tmap
+from .util import imap, tmap
 
 # how many images one pass holds before committing. The signatures are 64 bytes
 # a row, so this is about the transaction, not about memory: four writers share
@@ -63,8 +64,13 @@ def signature(path):
     a palette bijection, i.e. a copy or a recolour.
     """
     with Image.open(path) as im:
-        a = np.asarray(im.convert("RGBA"))
-    flat = a.reshape(-1, 4).view(np.uint32).ravel()
+        return signature_of(np.asarray(im.convert("RGBA")))
+
+
+def signature_of(a):
+    """`signature` of an RGBA uint8 array already in memory - `clean` signs the
+    pixels it just wrote rather than decoding them again (clean.run)."""
+    flat = np.ascontiguousarray(a).reshape(-1, 4).view(np.uint32).ravel()
     vals, first, inv = np.unique(flat, return_index=True, return_inverse=True)
     rank = np.empty(len(vals), np.uint32)
     rank[np.argsort(first)] = np.arange(len(vals), dtype=np.uint32)
@@ -88,7 +94,6 @@ PENDING = ("SELECT id, coalesce(clean_path, path) FROM images i"
 # recolour of another cell at the same time - one column per relation, or the
 # two overwrite each other. `membership` says that without the arbitrary limit
 # of two, and this is the predicate the column was.
-FAMILY_KINDS = ("copy", "variant")
 LOOSE = ("NOT EXISTS (SELECT 1 FROM membership m JOIN groups g"
          " ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
          " WHERE m.image_id = {})")
@@ -111,19 +116,12 @@ def fill(db, limit=None, progress=None):
     corpus, so 694k rows is about 12 minutes and the whole thing fits between
     two chunks of anything else.
     """
-    sql = (PENDING + f" ORDER BY {dupes.last()}"
-           + (f" LIMIT {int(limit)}" if limit else ""))
-    rows = db.execute(sql).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id, coalesce(clean_path, path) FROM images i",
+        pg.pending("sign"), limit)).fetchall()
     done, signed = 0, []
     buf = []
-
-    def one(r):
-        try:
-            return r[0], signature(r[1])
-        except Exception:
-            return r[0], ("", "", 0)
-
-    for id_, (pix, shape, n) in tmap(one, rows, workers=6):
+    for id_, (pix, shape, n) in imap(_sign_one, [tuple(r) for r in rows], chunksize=16):
         buf.append((pix, shape, id_))
         signed.append(id_)
         if len(buf) >= CHUNK:
@@ -137,19 +135,22 @@ def fill(db, limit=None, progress=None):
     return signed
 
 
+def _sign_one(r):
+    """Pool worker for `fill`. The shared process pool, not the six threads
+    this used to run on: they were in the pipeline parent, behind the GIL of
+    three other lanes, and signed 16 rows/s against a 2.1M backlog
+    (2026-09-23)."""
+    try:
+        return r[0], signature(r[1])
+    except Exception:
+        return r[0], ("", "", 0)
+
+
 def _flush(db, buf):
     commit_retry(db, lambda: db.executemany(
         "UPDATE images SET pix_sha=?, shape_sha=? WHERE id=?", buf))
     return len(buf)
 
-
-# The facets a recolour provably shares with its family, and the ones it does
-# not. The split is not a judgement call: these are the columns a palette
-# cannot change. `time_of_day`, `mood` and `setting` are exactly the ones it
-# can - a blue recolour reads as night - so a member is left with NULL there
-# rather than a guess. Read through the `image_facets` view, never copied.
-SHARED = ("style", "medium", "perspective", "objects", "characters",
-          "items", "scenery")
 
 # Which member the expensive stages run on. Ordered by what makes its answer
 # the best one to inherit: the artist's own words are the source `attrs` ranks
@@ -201,6 +202,127 @@ def member(alias="i"):
     return (f"EXISTS (SELECT 1 FROM membership m JOIN groups g"
             f"  ON g.id = m.group_id AND g.kind IN ('copy', 'variant')"
             f"  WHERE m.image_id = {alias}.id AND g.rep <> {alias}.id)")
+
+
+# A family's text, read the way its facets are: one stored `merged` caption on
+# the rep, nothing copied into a member (entry 17). The rep's caption read as
+# the member's own is the other image 87% of the time (§ 14gx), so a recolour
+# family reads it with colour words stripped - colour comes from the palette -
+# and each member puts in front the wd tags its own tagger gave and the rep's
+# did not. Those tags close the whole of what the member's own merge led by on
+# content, +0.072 [+0.033, +0.110] on pixel_nouns, for no card; the rep's
+# extra tags in the same slot buy +0.002, so it is the member's reading
+# (§ 14hb). A tag that names a colour is dropped outright: "green skin" and
+# "colored skin" are colour re-read as content, and the lead holds without
+# them. A copy has the rep's pixels, so it reads the rep's caption as it is.
+#
+# The basic colour terms' words as captioners write them, which is
+# probes/recolour_caption.py's `colour_words` vocabulary - the one § 14ha/b
+# scored - with its shade modifiers ("dark", "light") left in the text.
+COLOUR_WORDS = frozenset((
+    "beige", "black", "blue", "brown", "cream", "cyan", "gold", "golden", "gray",
+    "green", "grey", "lavender", "magenta", "maroon", "navy", "olive", "orange",
+    "peach", "pink", "purple", "red", "silver", "tan", "teal", "violet", "white",
+    "yellow",
+    # hue names the 27 basic terms miss, and nothing else: "rose", "lime",
+    # "amber", "bronze" are as often a flower, a fruit or a metal
+    "aqua", "aquamarine", "auburn", "azure", "blond", "blonde", "burgundy",
+    "cerulean", "chartreuse", "crimson", "fuchsia", "indigo", "khaki", "lilac",
+    "mauve", "ochre", "scarlet", "sepia", "turquoise", "vermilion"))
+_COLOUR = re.compile(r"\b(" + "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
+                     + r")\b", re.I)
+
+
+# A colour is cut out with the phrase built around it, not word by word:
+# deleting the word alone left "wearing a outfit with and accents" in 50 of
+# 500 rep merges. A shade modifier goes with its colour ("light blue"), and
+# alone it stays, as the scored filter keeps it. On § 14hb's sample: broken
+# text 42% -> 3%, content -0.010 [-0.032, +0.012] against the word filter; an
+# LLM rewrite kept a colour in 27% and was no better on content (§ 14hc). A
+# spaCy parse was no better again and cut 6x the content words (§ 14hd).
+_C = "|".join(sorted(COLOUR_WORDS, key=len, reverse=True))
+_SHADE = r"(?:light|dark|pale|bright|deep|muted|vivid|soft|warm|cool|pastel|neon|dull|rich|metallic|dusty|faded|lighter|darker|deeper|brighter|reddish|bluish|greenish|yellowish|pinkish|purplish|brownish|grayish|greyish)"
+_ONE = rf"(?:{_SHADE}[\s-]+)*(?:{_C})(?:s|ish)?(?:-(?:colou?red|toned|tinted|hued))?"
+_LIST = rf"{_ONE}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+and\s+|\s+or\s+|\s*-\s*and\s*-\s*|\s*/\s*|-){_ONE})*"
+# longest first: "color" alone would leave "scheme" behind
+_NOUNS = r"(?:colou?r\s+schemes?|colou?ring|colou?rs?|tones?|hues?|shades?|palettes?|schemes?|accents?|highlights?|hints?|touch(?:es)?|splash(?:es)?|flecks?|specks?)"
+_PHRASES = [(re.compile(p, re.I), r) for p, r in (
+    # "in shades of red and blue", "with accents of gold"
+    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:various\s+|different\s+|several\s+)?{_NOUNS}"
+     rf"\s+of\s+{_LIST}(?:\s+{_NOUNS})?\b", " \0"),
+    # "in red and gold tones", "with a blue palette"
+    (rf"\s*,?\s*\b(?:in|with|using|featuring)\s+(?:a\s+|an\s+)?{_LIST}\s+{_NOUNS}\b", " \0"),
+    # "a blue-haired girl": the compound goes whole
+    (rf"\b{_LIST}-[a-z]+ed\b", "\0"),
+    (rf"\b{_LIST}\b", "\0"),
+    # the article before a cut agrees with the word now after it - and only
+    # there, so "a unicorn" elsewhere is left as the captioner wrote it
+    (r"\b([Aa])n?\s+\0\s*(?=[aeio]|u(?!ni|s[aeu]))", r"\1n "),
+    (r"\b([Aa])n\s+\0\s*(?![aeiou])", r"\1 "),
+    # a colour that was the whole predicate takes its copula with it: "the
+    # body is blue, with fins" -> "the body, with fins", not "the body is, with"
+    (r"\s*\b(?:and\s+)?(?:is|are|was|were)\s+(?:(?:mostly|mainly|primarily|predominantly"
+     r"|entirely|all|also|both|largely)\s+)?\0(?:\s*\0)*(?=\s*(?:[,.;:]|and\b|with\b|$))", ""),
+    # and a participle that only said how it was coloured: "foliage rendered
+    # in green." - after a copula it stays, or the sentence loses its verb
+    (r"(?<!\bis)(?<!\bare)\s*,?\s+(?:rendered|colou?red|painted|tinted|shaded|dyed)\s*(?:(?:in|with)\s+)?\0", "\0"),
+    # a colour phrase the cut emptied: "with tones", "and a color scheme",
+    # "using a palette of to create" - only where a colour was cut, so "using
+    # a limited palette" says what it said (§ 14hd)
+    (r"\s*,?\s*\b(?:with|in|using|featuring|and)\s+(?=[^,.;]*\0)(?:a\s+|an\s+)?(?:(?:[\w-]+|\0)\s*){0,3}?"
+     r"(?:colou?r\s+)?(?:palette|scheme|gradient|tones|hues|shades)"
+     r"(?:\s+(?:of|dominated by)(?:\s+(?:tones|hues|shades|colou?rs))?)?(?:\s*\0)*"
+     r"(?=\s*[,.;]|\s+(?:against|on|to|that)\b)", ""),
+    (r"\0", ""),
+    # what the cut leaves dangling: "with and", "of ,", "and ."
+    (r"\b(?:and|or|with|of|in|featuring)\s+(?=(?:and|or)\b|[,.;])", ""),
+    (r"\s+(?:accented|highlighted|dominated|tinted)\s+by(?=\s*[,.;])", ""),
+    (r"\s+([,.;])", r"\1"),
+    (r",\s*(?=[,.;])", ""),
+    (r"\b(?:a|an)\s+(?=(?:and|or|with)\b|[,.;])", ""),
+)]
+
+
+# quoted text is what the image reads, and a recolour does not change it:
+# 'RED ROCKET' had become ' ROCKET' (§ 14hd)
+_QUOTED = re.compile(r"(?<!\w)['\"\u2018\u201c][^'\"\u2019\u201d\n]{1,80}?['\"\u2019\u201d](?!\w)")
+
+
+def uncoloured(text):
+    quoted = [m.group(0) for m in _QUOTED.finditer(text)]
+    k = iter(range(len(quoted)))
+    text = _QUOTED.sub(lambda m: f"\x01{next(k)}\x01", text)
+    for p, r in _PHRASES:
+        text = p.sub(r, text)
+    text = re.sub("\x01(\\d+)\x01", lambda m: quoted[int(m.group(1))], text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def family_text(rep_merge, own_tags, rep_tags):
+    """`own tags the rep lacks, minus colour ones. uncoloured(rep merge)`."""
+    split = lambda s: [t.strip() for t in (s or "").split(",") if t.strip()]
+    other = set(split(rep_tags))
+    own = [t for t in split(own_tags)
+           if t not in other and not _COLOUR.search(t) and "colo" not in t.lower()]
+    return (", ".join(own) + ". " if own else "") + uncoloured(rep_merge)
+
+
+def captions(db, ids):
+    """{id: text} for the ids in a recolour or copy family whose rep has a
+    `merged` caption. The rep is in it too: its own tags diff to nothing, so
+    in a recolour family it reads its merge uncoloured, like every member.
+    One family per image, the same pick as `image_facets`."""
+    out = {}
+    for i, kind, merge, own, rep in db.execute(
+            "SELECT DISTINCT ON (m.image_id) m.image_id, g.kind, rm.text, mt.text, rt.text"
+            " FROM membership m JOIN groups g ON g.id = m.group_id"
+            "  AND g.kind IN ('copy', 'variant')"
+            " JOIN captions rm ON rm.image_id = g.rep AND rm.model = 'merged'"
+            " LEFT JOIN captions mt ON mt.image_id = m.image_id AND mt.model = 'wd-tagger'"
+            " LEFT JOIN captions rt ON rt.image_id = g.rep AND rt.model = 'wd-tagger'"
+            " WHERE m.image_id = ANY(?) ORDER BY m.image_id, g.kind", (list(ids),)):
+        out[i] = merge if kind == "copy" else family_text(merge, own, rep)
+    return out
 
 
 def group(db, progress=None):
@@ -375,6 +497,31 @@ def parts(paths):
     return sorted(out, key=lambda p: -p["pixels"])
 
 
+def crop(path, colours):
+    """One of `parts`' parts cut out alone, as (RGB image, box), or None when
+    no opaque pixel of `path` wears the colours.
+
+    On black, and that is the choice the rule asks every model-facing cut to
+    state: the vectors a crop is matched against were written through
+    `convert("RGB")`, where a transparent backdrop is whatever sat under
+    alpha=0 - black far more often than not - so black is the backdrop the
+    corpus's own cut-out heads and swords were embedded on.
+    """
+    with Image.open(path) as im:
+        a = np.ascontiguousarray(im.convert("RGBA"))
+    cols = np.array([int.from_bytes(bytes.fromhex(c[1:]), "little") for c in colours],
+                    np.uint32)
+    m = np.isin(a.view(np.uint32)[..., 0], cols) & (a[..., 3] > 0)
+    if not m.any():
+        return None
+    ys, xs = np.nonzero(m)
+    box = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    a, m = a[box[1]:box[3], box[0]:box[2]], m[box[1]:box[3], box[0]:box[2]]
+    # alpha is not a colour: a glow at alpha 80 is shown at 80, not at full
+    rgb = a[..., :3] * (a[..., 3:] / 255.0) * m[..., None]
+    return Image.fromarray(rgb.round().astype(np.uint8)), box
+
+
 def _unscale(A, B):
     """Undo an integer nearest-neighbour upscale, or (None, None).
 
@@ -395,13 +542,12 @@ def _unscale(A, B):
     return small, big[::k, ::k]
 
 
-DUPE_REASON = "duplicate of %"
 # The retirement edge, not a reason string. `dupe_edges` held a *path* and the
 # keeper's id had to be parsed back out of `reason` ("duplicate of 12345")
 # because retirement destroyed the id there was to join on. Both sides are ids
 # now, so this is two primary-key joins.
 AUDIT_PENDING = (
-    "SELECT e.a_id, a.path, k.path FROM dupe_edges e"
+    "SELECT e.a_id, a.path, k.path, e.b_id FROM dupe_edges e"
     " JOIN images a ON a.id = e.a_id JOIN images k ON k.id = e.b_id"
     " WHERE e.origin IN ('dedupe', 'apply') AND e.relation IS NULL")
 
@@ -411,15 +557,23 @@ def audit(db, limit=None, progress=None):
 
     `pad dupes --apply` decided this with a cosine that cannot tell a copy from
     a recolour from a different sprite (see the module docstring), so the only
-    way to know what the rule took is to look at the files - which are all
-    still on disk, because nothing here is ever deleted. Resumable on
+    way to know what the rule took is to look at the files. Resumable on
     `dupe_edges.relation`, and pure CPU.
+
+    Equal `sha256` is answered from the rows first: `pad purge` took the
+    retired files, and 40,035 byte-identical pairs were being stamped
+    "unreadable now" for want of a file nobody needed to open.
 
     A keeper that has itself been retired is still auditable now: its row and
     its file are both still there. That is the whole of what `state` bought
     here - it used to leave the edge unjoinable, and 87,714 retirements could
     never be audited at all.
     """
+    commit_retry(db, lambda: db.execute(
+        "UPDATE dupe_edges e SET relation = 'copy' FROM images a, images k"
+        " WHERE a.id = e.a_id AND k.id = e.b_id AND a.sha256 = k.sha256"
+        " AND a.sha256 <> ''"       # a missing hash is not an equal one
+        " AND e.origin IN ('dedupe', 'apply') AND e.relation IS NULL"))
     sql = AUDIT_PENDING + (f" LIMIT {int(limit)}" if limit else "")
     rows = db.execute(sql).fetchall()
     buf, done = [], 0
@@ -427,11 +581,15 @@ def audit(db, limit=None, progress=None):
     def one(r):
         kind, dpix, _ = relation(r[2], r[1])
         # the undecided half is recorded as what it is - a pair no test can
-        # name - with the number /pairs orders it by, rather than as a guess
-        return r[0], kind or (f"moved {dpix:.3f}" if dpix is not None else "")
+        # name - with the number /pairs orders it by, rather than as a guess.
+        # The number is its own column: inside the string it was 940 distinct
+        # relations and a parse for "moved less than x" (todo/done/135)
+        if kind:
+            return (r[0], r[3]), kind, None
+        return (r[0], r[3]), ("moved" if dpix is not None else ""), dpix
 
-    for id_, kind in tmap(one, rows, workers=6):
-        buf.append((kind, id_))
+    for id_, kind, dpix in tmap(one, rows, workers=6):
+        buf.append((kind, dpix, *id_))
         if len(buf) >= CHUNK:
             done += _flush_relations(db, buf)
             buf = []
@@ -445,7 +603,10 @@ def audit(db, limit=None, progress=None):
 
 def _flush_relations(db, buf):
     commit_retry(db, lambda: db.executemany(
-        "UPDATE dupe_edges SET relation=? WHERE a_id=?"
+        # by both ids: an image can hold a `dedupe` and an `apply` edge to two
+        # different keepers, and keyed on a_id alone the last one's relation
+        # was written over both
+        "UPDATE dupe_edges SET relation=?, dpix=? WHERE a_id=? AND b_id=?"
         " AND origin IN ('dedupe', 'apply')", buf))
     return len(buf)
 
@@ -458,7 +619,7 @@ def audit_summary(db):
     """
     rows = [(r[0], r[1]) for r in db.execute(
         "SELECT CASE WHEN relation = '' THEN 'unreadable now'"
-        "            WHEN relation LIKE 'moved%' THEN 'no exact answer'"
+        "            WHEN relation = 'moved' THEN 'no exact answer'"
         "            ELSE relation END k, count(*)"
         " FROM dupe_edges WHERE origin IN ('dedupe', 'apply')"
         " AND relation IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")]

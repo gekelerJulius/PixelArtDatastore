@@ -23,7 +23,7 @@ import queue
 import threading
 import time
 
-from . import dupes, groups, medium, pg, suspects, variants
+from . import db as db_mod, dupes, groups, medium, pg, util, variants
 
 CHUNK = 256
 # Enough pending work to be worth the stage's fixed cost (a pool of spawned
@@ -39,10 +39,11 @@ MIN_BATCH = 64
 # probes/lane_rates.py, docs/measured/bookkeeping.md § 14dw). It is flat in LIMIT - 4.92s at 2048
 # rows against 5.42s at 64 - so the only lever that costs nothing is a longer
 # chunk. Each multiplier below is set so the select is under ~6% of the stage at
-# today's measured rate; they are not arbitrary and re-tuning one means
-# re-measuring that rate. The real fix is a marker column with a partial index,
-# the shape `idx_unclean` already has for `clean` (0.00s probe at the same
-# corpus size) - TODO entry 70.
+# that day's measured rate. The real fix has since landed: every pending set
+# is a stamp column with a partial index over exactly it (`pg.PENDING`, the
+# yardstick under 0.1s a probe), so the multipliers are sized for a select
+# that no longer costs this. What still scales with the backlog is
+# `dupes.last`'s ORDER BY - re-measure a stage's rate before re-tuning one.
 
 
 def _count(db, sql, *args):
@@ -59,12 +60,15 @@ def _count(db, sql, *args):
 # or the stage would never reach zero.
 # Stages that never touch the card themselves: one http request per row to
 # llama-swap, which is the process holding it.
-LLM_ONLY = {"artist-focus", "attrs"}
+LLM_ONLY = {"artist-focus", "caption-qwen3-vl"}
 
-# `arrival` rebuilds a faiss index over every phash per call (~1s) and
-# `suspects` re-reads the round, the refs and the cosine cache, so neither is
-# worth waking for a trickle of four.
-BATCH_FLOOR = {"align": 2048, "arrival": 256, "suspects": 512}
+# `arrival` reads every live phash and rebuilds a faiss index over them per
+# call, so it is not worth waking for a trickle of four.
+# `embed-image` sits above an LLM stage, so waking it is two model swaps: fed
+# by the scrapers' ~350 images/min it took the card back after every
+# `caption-qwen3-vl` chunk, which ran at 130 img/min against 193 standalone
+# (§ 14hv). 8192 is one wake every ~23 minutes.
+BATCH_FLOOR = {"align": 2048, "arrival": 256, "embed-image": 8192}
 
 # Stages known to have had a full chunk of work left. The probe below is not
 # free: `id NOT IN (SELECT image_id FROM emb_image)` has to materialise 400k ids
@@ -97,7 +101,7 @@ def _at_least(db, sql, n, name=None):
     """Does this stage have at least n rows pending? Stops looking once it does.
 
     The counts are for humans. The scheduler only ever needs a yes/no, and
-    LIMIT lets sqlite stop at n rows instead of walking a 500k-row backlog to
+    LIMIT lets Postgres stop at n rows instead of walking a 500k-row backlog to
     the end - every stage, every chunk.
     """
     if name in _has_work:
@@ -121,14 +125,24 @@ def _at_least(db, sql, n, name=None):
     return got >= n
 
 
+def _rows(gen):
+    """How many rows a stage generator yielded - one yield per row."""
+    return sum(1 for _ in gen)
+
+
+def _reached(gen):
+    """How far a stage generator's (done, total, ...) progress got."""
+    return max((done for done, *_ in gen), default=0)
+
+
 # Every runner takes several chunks a call: its own pending SELECT is paid per
 # call whatever the LIMIT (see the note at the top), and with each lane holding
-# nothing else a longer call delays no stage above it. `clean` keeps 8 - it is
-# the one CPU stage with an index for its pending set (`idx_unclean`, 0.00s),
-# so all it amortises is `dupes.last`'s 1.2s ordering over 1.1M pending rows.
+# nothing else a longer call delays no stage above it. `clean` keeps 8 - it
+# was the one CPU stage with an index for its pending set before they all had
+# one, so all it amortises is `dupes.last`'s 1.2s ordering over 1.1M rows.
 def _clean(db, n):
     from . import clean
-    return sum(1 for _ in clean.run(db, limit=n * 8))
+    return _rows(clean.run(db, limit=n * 8))
 
 
 # split's own precondition, and the one the runner is handed: `groups.run`
@@ -140,17 +154,16 @@ SPLIT_READY = "embedded_at IS NOT NULL"
 
 
 def _split(db, n):
-    from . import groups
     # 8 chunks: 23.2 rows/s measured standalone, so the scheduler's 256 was 11s
     # of cutting behind a 4.2s select - 27% of the stage.
-    return sum(1 for _ in groups.run(db, limit=n * 8, where=SPLIT_READY))
+    return _rows(groups.run(db, limit=n * 8, where=SPLIT_READY))
 
 
 def _measure(db, n):
     from . import pixels
     # 32 chunks. The two stages this replaces were 64.8 and 185.7 rows/s
     # standalone against 4.9s and 3.5s of select - 13% and 24% of each at 8.
-    return sum(1 for _ in pixels.run(db, limit=n * 32))
+    return _rows(pixels.run(db, limit=n * 32))
 
 
 def _sign(db, n):
@@ -169,27 +182,35 @@ CLEANED = "clean_path IS NOT NULL"
 # What the captioners are spent on (owner, 2026-09-15). Everything below them
 # reads a caption - align, embed-text, artist-focus, neighbours, attrs - so
 # holding an image back here holds it back from all of them. It waits for the
-# three checks, and passes all of them:
+# two checks, and passes both:
 #  * medium says pixel art at P >= medium.GATE, or a person said so;
-#  * the latest suspects round put it in its train tier, or a person kept it,
-#    or it could not be scored (suspects.tier_of);
 #  * `dupes.arrive` has looked, and it is not a suspected duplicate.
+# The suspects tier was a third until 2026-10-07 (see pg.GATE): a row the
+# `reject` stage left live is what stands in for it.
 # A skip, never a retirement: a new round rewrites the probe rows this reads,
 # and a /pairs answer lifts `last()`, so an image re-pends by SQL alone.
-# The three checks are columns on the core now (`pix_conf`, `tier`,
+# The checks are columns on the core now (`pix_conf`,
 # `arrival_at`), where each was a correlated EXISTS over `image_probes` - the
 # gate three GPU stages share, 3.2-8.3s a call each (§ 14dw). The fourth is
 # still an ORDER BY clause used as a WHERE, which is what `last()` is not
 # allowed to be anywhere else: for a *new* row the owner's rule is skip, and a
 # person's `different`/`frame` in /pairs releases it by SQL alone.
-GATE = (pg.GATE.format(conf=medium.GATE,
-                       tiers=", ".join(repr(t) for t in suspects.PASS))
-        + f" AND NOT {dupes.last()}")
+GATE = pg.gate_sql(medium.GATE) + f" AND NOT {dupes.last()}"
 # ...and the likeliest pixel art first, after the originals (`dupes.last`).
 # `pix_conf` is a column on the core now rather than a correlated subquery
 # over `image_probes`: the gate three GPU stages share was an anti-join per
-# stage per call, 3.2-8.3s each (redesign § 14dw).
+# stage per call, 3.2-8.3s each (redesign § 14dw). No runner orders by it
+# since florence2 and the tagger were retired (2026-10-16/17); the wd probes
+# still do.
 BY_PIXEL = "-i.pix_conf"
+# The two LLM stages work likeliest scene first: only the scene model reads a
+# paragraph, the stored vector's nouns name the subject more often than the
+# merge these rows got (+0.087 [+0.050, +0.122], § 14hu), and scenes were
+# 28.5% of the backlog. A
+# row `scene` has not scored yet sorts last, and is still reached. `reject_p`
+# as a key behind it was entry 132's last step and orders nothing: 1.14
+# pending rows per distinct `scene_p` (§ 14ip).
+BY_SCENE = "-i.scene_p, i.id"
 
 
 def _pending(stage):
@@ -202,10 +223,9 @@ def _pending(stage):
     if stage in pg.GATED:
         w += " AND " + GATE
     # `pg.PENDING` is only the indexable half: an EXISTS cannot go in a partial
-    # index's predicate. What the runner adds on top has to be here too, or the
-    # stage pends rows it will not run and never stamps - the starvation rule.
-    if stage in EXTRA:
-        w += " AND " + EXTRA[stage]
+    # index's predicate. A runner that filters on more than this has to say so
+    # here too, or the stage pends rows it will not run and never stamps - the
+    # starvation rule (`neighbors.FLAGGED` was the last one, retired with it).
     return f"SELECT i.id FROM images i WHERE {w}"
 
 
@@ -214,33 +234,44 @@ def _arrival(db, n):
     return dupes.arrive(db, limit=n * 16)
 
 
-def _tiers(db, n):
-    # 64 chunks a call: the fixed half (corpus medians, the refs, the round) is
-    # seconds, the per-row half is not
-    return suspects.tiers(db, limit=n * 64)
-
-
 def _embed(kind):
     def run(db, n):
         from . import embed
         if kind == "text":
-            return max((done for done, _ in embed.run_texts(db, limit=n)), default=0)
+            return _reached(embed.run_texts(db, limit=n))
         # 32 chunks at a time. The runner's pending SELECT is flat in LIMIT and
         # was 2.15s over 1.37M vectors (2026-09-16); at 6.60M images and 8.3s
-        # (2026-09-18) a chunk of 8 x 256 was 33s of card behind 8s of sqlite,
+        # (2026-09-18) a chunk of 8 x 256 was 33s of card behind 8s of select,
         # and at 256 the card was idle ~2s of every ~6s - nvidia-smi read
         # 100% / 0% in step with the chunks. It is the GPU lane's first stage,
         # so a longer chunk delays nothing above it.
-        return max((done for done, *_ in embed.run_images(
-            db, limit=n * 32, where=CLEANED, model_name=kind)), default=0)
+        return _reached(embed.run_images(db, limit=n * 32, where=CLEANED, model_name=kind))
     return run
 
 
+def _reject(db, n):
+    from . import reject
+    # one 20k chunk a call, like medium's 8 x 256 at a bigger bite: the model
+    # half is ~1s of 20k, the rest is the vector and feature reads
+    return _reached(reject.run(db, limit=max(n, 20_000)))
+
+
+def _scene(db, n):
+    # a matmul over stored vectors: one 20k chunk a call, as `reject`
+    from . import bg
+    return _reached(bg.scene_run(db, limit=max(n, 20_000)))
+
+
+def _noun_tags(db, n):
+    # a matmul over stored vectors: one 20k chunk a call, as `scene`
+    from . import nouns
+    return _reached(nouns.tag_run(db, limit=max(n, 20_000)))
+
+
 def _medium(db, n):
-    from . import medium
     # 8 chunks, for embed-image's reason: 2.25s of SELECT against ~2.8s of
     # scoring at 256 rows, 2.12s at 2048
-    return max((done for done, _ in medium.run(db, limit=n * 8)), default=0)
+    return _reached(medium.run(db, limit=n * 8))
 
 
 # an image whose source gave it a title already has the one description that
@@ -250,12 +281,11 @@ UNTITLED_FIRST = ("EXISTS (SELECT 1 FROM image_side s WHERE s.image_id = i.id"
                   ", i.id")
 
 
-def _caption(backend, order="i.id", where=CLEANED):
-    def run(db, n):
-        from . import caption
-        return sum(1 for _ in caption.run(db, backend, limit=n, where=where,
-                                          order=order))
-    return run
+def _qwen(db, n):
+    from . import caption
+    _take_card_for_llm()
+    return _rows(caption.run(db, "qwen3-vl", limit=n, order=BY_SCENE,
+                             where=pg.pending("caption-qwen3-vl") + " AND " + GATE))
 
 
 # `neighbours_pending`, `align_unscored` and `pixels_pending` were here. Each
@@ -267,13 +297,12 @@ def _caption(backend, order="i.id", where=CLEANED):
 
 def _align(db, n):
     from . import align
-    # 8 chunks at a time, as _neighbours does: 26% of this stage was its own
+    # 8 chunks at a time: 26% of this stage was its own
     # pending query at the scheduler's chunk of 256 (0.37s against ~1.03s of
     # work), and 4% at 2048. `batch` moves with `limit` because align.run's
     # 2048 default is the 2.6GiB activation cli.add_align warns about, and
     # limit=256 was the only reason it never materialised.
-    return max((done for done, _ in align.run(db, limit=n * 8, batch=512)),
-               default=0)
+    return _reached(align.run(db, limit=n * 8, batch=512))
 
 
 # True while llama-swap holds the ~9GB qwen3-vl the LLM stages share. They no
@@ -282,6 +311,14 @@ def _align(db, n):
 # stage that just paid to load it again. Evict once, when the stage about to run
 # is one that wants the card for itself.
 _llm_resident = False
+
+
+def _take_card_for_llm():
+    """Drop our own torch weights; llama-swap is about to load the LLM."""
+    from . import embed
+    global _llm_resident
+    embed.free_vram()
+    _llm_resident = True
 
 
 def _evict_llm(st_lane, name):
@@ -324,52 +361,19 @@ def _drain(gen, tolerate=8):
     return done
 
 
-# Same for focus, and here the drift had teeth: `attrs.focus` selects on
-# `artist_text IS NULL` alone, so once the backlog thins it would spend LLM
-# calls distilling rows that have no caption yet - rows `attrs` will not read -
-# while the pending count this stage is scheduled on stayed where it was.
-#
-# "attrs has not answered this row" is the merged caption, not `style`. It was
-# `style IS NULL` until attrs' facet half was paused (attrs.FIELDS_CAPTION):
-# the stage stopped writing that column outside `--facets`, so the gate went
-# from excluding every answered row to excluding **3,245 of 404,763** of them
-# (2026-09-09) and focus was distilling text for rows the merge had already
-# read. Exactly the drift the paragraph above describes, and the same fix the
-# `attrs` pending clause took - both stages now test the column attrs writes.
-FOCUS_READY = ("NOT EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id"
-               "             AND c.model = 'merged')"
-               " AND EXISTS (SELECT 1 FROM captions c WHERE c.image_id = i.id)")
-
-
-EXTRA = {"artist-focus": FOCUS_READY}
+# `FOCUS_READY` was here: "has a caption and no `merged` yet", so focus
+# distilled only rows `attrs` was about to read. `attrs` is retired (todo/141)
+# and the readers left (`align`'s artist source, finetune's pairs, the detail
+# page) need no caption; with the tagger gone too (todo/143) it would have
+# held every row without a scene caption pending here and unreachable.
 
 
 def _focus(db, n):
-    from . import attrs, embed
-    embed.free_vram()
-    global _llm_resident
-    _llm_resident = True
-    return _drain(attrs.focus(db, limit=n, where=FOCUS_READY))
-
-
-def _neighbours(db, n):
-    from . import neighbors
-    # 8 chunks' worth at a time. Reading 694k stored vectors out of sqlite to
-    # build the kNN matrix costs 23s however many images are then compared
-    # against it, so at the scheduler's chunk of 256 that fixed cost is 6% of
-    # the stage and at 2048 it is under 1%.
-    n *= 8
-    # the kNN matmul wants 1.9GB of the card and the LLM behind it wants all of
-    # it, so the matrix is built and dropped inside run() before the first ask.
-    return _drain(neighbors.run(db, limit=n))
-
-
-def _attrs(db, n):
-    from . import attrs, embed
-    embed.free_vram()
-    global _llm_resident
-    _llm_resident = True
-    return _drain(attrs.run(db, limit=n, unload_after=False, order=BY_PIXEL.format("images.id")))
+    from . import attrs
+    _take_card_for_llm()
+    # gated in the runner too: by scene, the likeliest scenes are photographs
+    # (`-pix_conf` put the gated rows first on its own, and `-scene_p` does not)
+    return _drain(attrs.focus(db, limit=n, where=GATE, order=BY_SCENE))
 
 
 # (name, lane, pending-work query, runner). Order is the priority order within
@@ -406,6 +410,8 @@ def _rotate(stages, lane):
     names = [st[0] for st in stages]
     i = names.index(_turn[lane]) + 1 if _turn.get(lane) in names else 0
     return stages[i:] + stages[:i]
+
+
 STAGES = [
     ("clean", CPU, _pending("clean"), _clean),
     ("sign", MEASURE, variants.PENDING, _sign),
@@ -432,9 +438,15 @@ STAGES = [
     ("split", VEC, _pending("split"), _split),
     # the gate's two CPU checks, behind embed-image because both read the
     # vector: a proved copy retired and a near one marked before anything is
-    # spent on it, then the latest suspects round's tier (see GATE)
+    # spent on it.
     ("arrival", VEC, _pending("arrival"), _arrival),
-    ("suspects", VEC, _pending("suspects"), _tiers),
+    # `suspects` was here. Its tier has gated nothing since 2026-10-07
+    # (pg.GATE) and the owner retired it on 2026-10-09 (todo/136); what it cost
+    # the scheduler was `_iso`'s whole-corpus matrix - 18 GB of this process's
+    # anon, loaded by a COPY that was 20 minutes into a cold cache when the
+    # lane was stopped, with `arrival`, `medium` and `reject` parked behind it
+    # (§ 14hp). Its pending predicate and index went with revision 0020; the
+    # column and the decks stay as history (todo/done/136).
     # `embed-naflex` was here, and it is retired rather than reordered. NaFlex
     # does retrieve better (pad/bench.py) but nothing downstream reads it:
     # notpix, dupes, split, align, neighbours, the outlier scores and every
@@ -448,7 +460,7 @@ STAGES = [
     # 647,895 of them, 5.5 GB, 14% of library.db and of every nightly backup
     # (the drop itself took 2.7s; the pages come back to the file, and the
     # backup shrinks on its next `VACUUM INTO`), read by
-    # nothing, and `pad embed --on naflex` rebuilds them in ~6h if a consumer
+    # nothing, and `pad embed naflex` rebuilds them in ~6h if a consumer
     # ever appears. `IMAGE_MODELS["naflex"]` stays, so a bench can still score
     # the model. Re-add this entry if a consumer does appear.
     # `notpix` was here, a GPU stage of its own, and it is retired into the one
@@ -478,23 +490,49 @@ STAGES = [
     # every 3s from 18:14 to 23:39 on 2026-09-12, while 310k caption rows
     # waited below.
     # On no lane's card: `medium.predict` is `V @ prompts.T`, a LightGBM booster
-    # and a logistic head, all numpy over vectors read out of sqlite - the text
+    # and a logistic head, all numpy over vectors read out of the store - the text
     # tower it needs was paid for when the round was frozen. It sat on the GPU
     # lane behind `embed-image` anyway, so with the scrapers arriving it never
     # ran (167,680 pending, 2026-09-16) and it is the gate's third check: nothing
     # can be captioned until it has answered. Here it is one of `vec`'s turns.
     ("medium", VEC, _pending("medium"), _medium),
-    ("caption-florence2", GPU, _pending("caption-florence2"),
-     _caption("florence2", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-florence2") + " AND " + GATE)),
-    # 16ms an image (60/s, compiled), so by cost this belongs ahead of
-    # florence2's 145ms - it is behind it because of a dependency, not a price.
-    # `attrs` and `artist-focus` pend on "has any caption", and a row holding
-    # nothing but a comma list of tags is not a row either of them should read.
-    # Listing the tagger second means no row ever reaches that state.
-    ("caption-wd-tagger", GPU, _pending("caption-wd-tagger"),
-     _caption("wd-tagger", order=BY_PIXEL + ", i.id",
-              where=pg.pending("caption-wd-tagger") + " AND " + GATE)),
+    # the arrival reject gate (TODO entry 96): numpy and a booster over stored
+    # vectors, so `vec`'s. Behind medium because it is the costlier of the two
+    # and neither feeds the other - it replays medium's frozen round itself.
+    ("reject", VEC, _pending("reject"), _reject),
+    # P(scene) on the frozen head (bg.scene_head), which is what makes a new
+    # row pending for `caption-qwen3-vl` and orders `attrs` and `artist-focus`.
+    # It was a manual pass, and 1.69M gated rows had no score (§ 14hw).
+    ("scene", VEC, _pending("scene"), _scene),
+    # `content_tags`' tag arm: the noun head's P(yes) >= 0.35 over the stored
+    # vector, 12.1 tags a row; beats wd-tagger at its cut on both precision
+    # and recall on the owner's chips (§ 14jd). Every live row, not the gate's
+    # half: it costs a vector read.
+    ("noun-tags", VEC, _pending("noun-tags"), _noun_tags),
+    # Both captioners take several chunks a call, for embed-image's reason: the
+    # tagger's 256-row chunks logged 9.2s apiece on 2026-10-05, 28 rows/s,
+    # where its forward pass is 58 img/s (§ 14h) - 4.4s of card behind ~4.8s
+    # of select and lane probing per chunk. florence2's 26.5s chunk paid the
+    # same ~5s (§ 14hh). Read since: the tagger 57.4 img/s at 93% of the card
+    # (§ 14hq), florence2 10.3 rows/s at 95% - the model, not the picking (§ 14ij).
+    # Ahead of the two captioners it does not need: the scene model's text is
+    # this stage's, ~0.9M rows, and behind florence2 and the tagger it waited
+    # out ~100 h of backlog for inputs that add nothing beside it (merge with
+    # qwen3-vl 0.693 with them, 0.690 without, § 14hu). Strict priority, so the
+    # lane is this stage until it is dealt out (§ 14hv has the days).
+    ("caption-qwen3-vl", GPU, _pending("caption-qwen3-vl"), _qwen),
+    # `caption-florence2` was here, and is retired as a stage (todo/done/142,
+    # 2026-10-16): 2.4M rows, 65 h of card, and its one reader that mattered was
+    # `attrs`' prompt, retired with it. Its subject is 0.21-0.23 under
+    # qwen3-vl's and the noun head beats it on the chip deck (§ 14gv, § 14iy).
+    # The 694k stored captions stay and `verify`, `align` and the decks still
+    # read them; `pad caption florence2 --limit n` writes a sample.
+    # `caption-wd-tagger` was here, retired as a stage (todo/done/143,
+    # 2026-10-17): 3.39M gated rows, ~16 h of card, for `content_tags`' tag
+    # arm, which the noun head writes better off the stored vector on `vec`
+    # (`noun-tags`, § 14jd). Its 3.93M stored lists stay, and `verify`, the
+    # scene head's labels and the tag decks still read them;
+    # `pad caption wd-tagger --limit n` writes a sample.
     # grounding: every source's subject against the image, in the space
     # embed-image already filled. Same cost profile as notpix - one text
     # forward per distinct phrase, then a dot product - and it is what decides
@@ -502,32 +540,24 @@ STAGES = [
     # it scores whatever it finds and does not come back for a source that
     # arrived later.
     ("align", GPU, _pending("align"), _align),
-    ("embed-text", GPU, _pending("embed-text"), _embed("text")),
-    # ahead of attrs and gated the same way, so it is only ever run on rows
-    # attrs is about to read: it writes the one prompt slot attrs trusts above
-    # every captioner, and a row focus has not reached would put the raw devlog
-    # back into it. Same model on the same llama-swap, so no swap between them.
+    # `embed-text` is not a stage any more: no stage, head or gate read
+    # `emb_text`, and its 4.06M backlog was ~10h of card ahead of the LLM
+    # lanes, most of it captions of rejected rows (§ 14hh, todo/done/121).
+    # `pad embed text` fills the table on demand for its manual readers.
+    # the artist's own words, distilled: `align`'s `artist` source and the
+    # embedder fine-tune's pairs read it. On the shared qwen3-vl entry, the 4B
+    # since 2026-10-16: on 300 distinct post texts it says NONE where the 8B
+    # did 0.947 [0.915, 0.969] of the time (the 8B re-run 0.993), and its
+    # extracts are paraphrases, word Jaccard 0.61 (probes/focus_4b.py, § 14ja).
     ("artist-focus", GPU, _pending("artist-focus"), _focus),
-    # only the images align says nothing describes - 1.7% of the corpus. It is
-    # ahead of attrs for the same reason artist-focus is: it writes a source
-    # attrs reads, and a row attrs has already merged would need redoing.
-    ("neighbours", GPU, _pending("neighbours"), _neighbours),
-    # ...and only once per variant family. `attrs` is the stage that decides
-    # whether this corpus is describable at all - 0.96s a call, 5.4 days for
-    # the 484,753 rows that pend on it (docs/measured/throughput.md § 14g; it was 8.4s and
-    # 68 days on the 35B) - and 26.6% of the signed corpus is a
-    # recolour of another row, whose facets it would answer identically. The
-    # other members read them through `image_facets`; see variants.SHARED for
-    # what a palette can and cannot change.
-    # pending is "has captions but no merged one". It was `style IS NULL` until
-    # the facet half of this stage was paused (attrs.FIELDS_CAPTION): the stage
-    # no longer writes `style`, and a pending set keyed on a column the stage
-    # does not write is a stage that never finishes and starves everything
-    # cheaper than it. Both correlated subqueries take
-    # sqlite_autoindex_captions_1 as a covering index; 2.3s for the count over
-    # 845,330 rows, the same shape the old clause had.
-    ("attrs", GPU, _pending("attrs") + " AND " + variants.not_inherited(),
-     _attrs),
+    # `neighbours` and `attrs` were here, and are retired as stages
+    # (todo/done/141, 2026-10-16). `attrs` held 1.89M rows, 10-21 days of card,
+    # writing a `merged` caption with no reader on a row with a vector:
+    # `nouns.captions` reaches it only on a row with none, the noun text beats
+    # it on the subject by +0.087, and on the owner's cards qwen3-vl alone beat
+    # the merge, 0.71 [0.51, 0.87] of the decided (§ 14iy). `neighbours`' one
+    # reader was `attrs`. Every stored `merged` row stays; `pad attrs --limit n`
+    # and `neighbors.run` write a teacher sample.
     # `caption-joycaption` was here, last, and it is retired as a *stage*. At
     # ~5s an image it held 1,036,009 rows it was never going to finish (68
     # days), so it was a sampled pass wearing a stage's clothes - and being the
@@ -542,7 +572,6 @@ STAGES = [
     #   pad caption joycaption --limit 5000 --untitled-first
 ]
 LANES = (CPU, MEASURE, VEC, GPU)
-
 
 
 def pending_iter(db):
@@ -579,24 +608,40 @@ def pending(db):
         return [(st[0], n) for st, n in zip(STAGES, ex.map(one, STAGES))]
 
 
-def gpu_busy(reserve_mb=2500):
-    """True when someone else is using the GPU we would need.
+# What a stage has to be able to get before it is worth starting, measured
+# standalone as the peak beside it (probes/throughput_matrix.py, § 14hp). A
+# stage that does not fit is skipped and the lane runs the next one that does:
+# the old test was one number for the whole lane, 2.5 GB free or sleep, so a
+# stranger's 4 GB parked `caption-wd-tagger` (2.4 GB) and a stranger's 9 GB
+# let `caption-florence2` (8.4 GB) start and die of CUDA OOM once a minute.
+# qwen3-vl at -ngl 99, the two LLM stages' model: the 4B since 2026-10-16,
+# 7,107 MiB peak over its 20,000-row soak (§ 14ja); the 8B was 9000
+LLM_MB = 7200
+VRAM_MB = {"embed-image": 3600, "align": 3600, "artist-focus": LLM_MB,
+           "caption-qwen3-vl": LLM_MB}
+# A RAM_GB twin went with `neighbours`, its one entry (20 GB: `neighbors.topk`
+# read the whole live corpus to the CPU); bring it back with the next stage
+# that loads the corpus.
 
-    Lets the pipeline run in the background while the machine is in use: it
-    gives way rather than fighting for VRAM, and picks up again when free.
-    """
+
+def fits(name):
+    """Is there card for this stage right now?"""
+    need = VRAM_MB.get(name, 0)
+    if not need:
+        return True
+    if name in LLM_ONLY:
+        from . import attrs
+        if _llm_resident or attrs.resident():
+            return True
     try:
-        import torch
-        if not torch.cuda.is_available():
-            return False
-        free, _ = torch.cuda.mem_get_info()
-        # our own caching allocator holds VRAM between stages and would look
-        # like a third party hogging the card - i.e. the pipeline would wait
-        # forever for itself. Only memory we cannot reclaim counts as busy.
-        free += torch.cuda.memory_reserved()
-        return free / 1e6 < reserve_mb
+        # the LLM our own stages loaded is ours to take back: `_evict_llm`
+        # does that the moment a card-hungry stage is picked. Counted as a
+        # stranger's, nothing card-hungry was ever picked and nothing evicted:
+        # embed-image sat from 10:10 until a restart at 23:17 on 2026-09-15
+        # with ~102k pending (TODO entry 62).
+        return need <= util.vram_mb() + (LLM_MB if _llm_resident else 0)
     except Exception:
-        return False
+        return True
 
 
 def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
@@ -608,30 +653,17 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     Returns (stage_name, items_done) or None when everything is complete.
     """
     stages = [st for st in STAGES if lane in (None, st[1])]
-    # ...unless what holds the card is the model our own LLM stages loaded. Then
-    # the busy card is ours to take back, and `_evict_llm` below does that the
-    # moment a card-hungry stage is picked. Without this clause nothing
-    # card-hungry was ever picked, so nothing evicted: on 2026-09-15 embed-image,
-    # and behind it split, arrival, suspects and so the captioners' gate, sat
-    # from 10:10 until a restart at 23:17 with ~102k pending (TODO entry 62).
-    if skip_if_busy and not _llm_resident and any(st[1] == GPU for st in stages) \
-            and gpu_busy():
-        try:                          # give back what we can while we wait
-            import torch; torch.cuda.empty_cache()
-        except Exception:
-            pass
-        # loaded weights stay resident here on purpose: this branch expects to
-        # get the card back shortly. The LLM stages, which do not, call
-        # embed.free_vram() instead.
-        #
-        # ...but those same stages must not be *blocked* here, because what is
-        # holding the card is llama-swap holding the 9GB model they are about to
-        # talk to. Gating them on it deadlocks against ourselves: focus finishes
-        # a chunk, the card reads as busy, the lane sleeps 60s waiting for the
-        # model it needs to be unloaded, and then pays to load it again.
-        # `neighbours` is not on this list - its kNN matmul does want the card.
-        stages = [st for st in stages if st[0] in LLM_ONLY]
+    # Only what fits runs (`fits`). A lane left with nothing because the card
+    # is someone else's says so and sleeps; with `lane=None` (`--serial`,
+    # `--once`) the CPU stages are in this list too and carry on.
+    held = [st for st in stages if not fits(st[0])]
+    if skip_if_busy and held:
+        stages = [st for st in stages if st not in held]
         if not stages:
+            try:                          # give back what we can while we wait
+                import torch; torch.cuda.empty_cache()
+            except Exception:
+                pass
             return ("waiting-for-gpu", 0)
     # first pass: the cheapest stage with a batch worth starting. Second pass:
     # nothing has a full batch, so the cheapest stage with anything at all -
@@ -650,7 +682,17 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
                 _turn[st_lane] = name
                 _evict_llm(st_lane, name)
                 try:
-                    done = runner(db, chunk)
+                    try:
+                        done = runner(db, chunk)
+                    except Exception as e:
+                        if "out of memory" not in str(e):
+                            raise
+                        # it fit the card but not beside the weights the last
+                        # stages left loaded: drop those and go once more
+                        db.rollback()
+                        from . import embed
+                        embed.free_vram()
+                        done = runner(db, chunk)
                     # a full chunk proves the backlog outlives this one; anything
                     # less means re-ask next time, so the tail still reaches idle
                     _has_work.add(name) if done >= chunk else _has_work.discard(name)
@@ -678,12 +720,42 @@ def step(db, chunk=CHUNK, skip_if_busy=True, min_batch=MIN_BATCH, lane=None):
     return (err, 0) if err else None
 
 
+PURGED = db_mod.STORE / ".purged"
+
+
+def _mtime(p):
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def loop(db, chunk=CHUNK, idle_sleep=60, once=False, skip_if_busy=True,
          min_batch=MIN_BATCH, lane=None):
     """Keep stepping until there is nothing left to do."""
     while True:
+        # The deterministic tier's files go once a day on the cpu lane, which
+        # is purge.GRACE, so nothing is ever due sooner. It was a command
+        # someone had to remember, and on 2026-10-11 the disk reached 57 MB
+        # free with 57.8 GB of it waiting: the scrapers had failed 25,756
+        # writes by then. The clock is a file's mtime: a lane's process ends
+        # when it idles and is started again, and with the clock in memory it
+        # purged three times in eight minutes, a minute of query each.
+        if lane in (CPU, None) and not once and time.time() - _mtime(PURGED) > 86400:
+            PURGED.touch()
+            try:
+                from . import purge
+                yield "purge", purge.files(db, "deterministic", apply=True)[0]
+            except Exception as e:
+                yield f"error purge: {e.__class__.__name__}: {e}"[:200], 0
+            db.rollback()
         got = step(db, chunk, skip_if_busy=skip_if_busy, min_batch=min_batch,
                    lane=lane)
+        # a probe is a SELECT, and a SELECT opens a transaction nothing below
+        # closes when no stage ran: the cpu and measure lanes sat `idle in
+        # transaction` for 4h02m and 1h33m on 2026-10-02, pinning autovacuum
+        # and every CREATE INDEX CONCURRENTLY behind a lane that was asleep
+        db.rollback()
         if got is None:
             yield "idle", 0
             if once:
@@ -701,10 +773,9 @@ def lanes(chunk=CHUNK, idle_sleep=60, skip_if_busy=True, min_batch=MIN_BATCH,
           names=LANES):
     """One `loop` per lane, run concurrently. Yields (lane, stage, n).
 
-    Each lane gets its own connection: sqlite3 objects belong to the thread that
-    opened them, and WAL plus busy_timeout already makes two writers safe as long
-    as both keep their transactions short - every stage here commits per row or
-    per small batch, which is the same property the scraper already relies on.
+    Each lane gets its own connection, because a connection is one transaction
+    at a time. Lanes and scraper writing at once is safe only while every stage
+    keeps its transactions short - each commits per row or per small batch.
 
     Ends when every lane is idle at once. A lane that dies takes only itself
     down; the yield says which, and the others keep working.

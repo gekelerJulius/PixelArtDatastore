@@ -1,0 +1,25 @@
+# I14 (idea-survey 04, pad.gen.edgecol.grpo): GRPO on hold1's own draws, coloured by bmshare1, rewarded by a refitted
+# RGB critic started on pick7's draws. LR 2e-5, not the survey's 1e-5: a 64-draw update takes about a minute, so a
+# night holds ~300 updates; the KL and the share band are the brakes.
+[grpo]
+init = "scratchpad/hold1/best.pt"
+b = "scratchpad/bmshare1/best.pt"
+data = "scratchpad/s64b"
+plan_k = "scratchpad/plan_k1024_s64.npy"
+pool = "scratchpad/pick7"
+groups = 8
+size = 8
+k = 16
+lr = 2e-5
+betas = [0.9, 0.99]
+wd = 0.0
+clip = 1.0
+ema = 0.95         # ~20 updates: a run is a few hundred, so 0.999 would read init
+kl = 0.1
+w_share = 20.0     # 0.05 off the real's share costs one critic logit
+w_reg = 1.0
+crit_init = 3000
+crit_steps = 16
+crit_buf = 1024
+crit_lr = 1e-4
+band = 0.01

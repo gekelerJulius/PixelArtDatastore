@@ -28,7 +28,7 @@ def main():
     ids, paths, truth, _, _ = bench.evalset(db, 10_000, source="opus")
     q = ",".join(map(str, ids))
     rows = {r["id"]: r for r in db.execute(
-        "SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text, human_medium"
+        "SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text, human_medium, alpha_ratio"
         f" FROM images WHERE id IN ({q})")}
     stored = dict(db.execute(f"SELECT image_id, text FROM captions WHERE model = 'florence2' AND image_id IN ({q})"))
     keep = [k for k, i in enumerate(ids) if i in rows and i in stored and bench.subject_words(truth[k])]

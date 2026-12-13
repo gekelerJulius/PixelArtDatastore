@@ -15,29 +15,32 @@ moved between ids or deleted. A number that turns out wrong is corrected by a
 **One section is one file.** `<topic>/<id>-<slug>.md` holds the measurement;
 `<topic>.md` is the list of them with a one-line claim apiece, and this file
 is the list of topics. A new section is a new file under the next free id:
-**`14ei`**. That split is what lets two of us write up different measurements
+**`14kq`**. That split is what lets two of us write up different measurements
 without either losing the other's words, and it is why a grep for an id lands
 on one short file rather than in the middle of two thousand lines. There is no
 generated id->path map to go stale: `ls docs/measured/*/14ee*` is the lookup.
 
-Two renumberings exist and are the only ones. `14bd` was issued twice on
+Three renumberings exist and are the only ones. `14bd` was issued twice on
 2026-09-08, and the second (the image tower's kill-gate) became **`14bi`**;
 `14dy` and `14dz` were each issued twice on 2026-09-20, and the second of each
 - the dedupe apply and the caption-cosine gate - became **`14ef`** and
-**`14eg`**. In every case the earlier write-up keeps the id.
+**`14eg`**. `14eb`, `14eh` and `14ei` were each issued twice across two topics on
+2026-09-21/22, and the later bookkeeping write-ups (the medium gate's recall,
+entry 73's misses, the taste model) became **`14fs`**, **`14ft`** and
+**`14fu`** on 2026-10-02. In every case the earlier write-up keeps the id.
 
-| File | The question | § |
-|---|---|---|
-| [method.md](method.md) | How to measure here, and how to run a measurement (§ 5, § 6) | 2 |
-| [captioners.md](captioners.md) | Which captioner, which merge, and the ruler they are scored on | 27 |
-| [embedder.md](embedder.md) | The image and text embedders, the fine-tune, `emb_image` itself | 27 |
-| [duplicates.md](duplicates.md) | Copies, recolours, frames, families, and the duplicate retirements | 18 |
-| [tag-verification.md](tag-verification.md) | Is this tag true of this image | 10 |
-| [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it | 22 |
-| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged | 33 |
-| [throughput.md](throughput.md) | Rates, serving flags, and the card | 20 |
-| [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite | 15 |
-| [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library | 1 |
+| File | The question |
+|---|---|
+| [method.md](method.md) | How to measure here, and how to run a measurement (§ 5, § 6) |
+| [captioners.md](captioners.md) | Which captioner, which merge, and the ruler they are scored on |
+| [embedder.md](embedder.md) | The image and text embedders, the fine-tune, `emb_image` itself |
+| [duplicates.md](duplicates.md) | Copies, recolours, frames, families, and the duplicate retirements |
+| [tag-verification.md](tag-verification.md) | Is this tag true of this image |
+| [attributes.md](attributes.md) | The SEEN attributes: the answer key and the instruments scored on it |
+| [pixels-and-sheets.md](pixels-and-sheets.md) | The pixels on disk: the cleaner, noise, sheets, and what they damaged |
+| [throughput.md](throughput.md) | Rates, serving flags, and the card |
+| [bookkeeping.md](bookkeeping.md) | The scheduler's own costs, the schema, the test suite |
+| [dependencies.md](dependencies.md) | A closed record: where hand-rolled code was benchmarked against a library |
 
 **A standing caveat, checked and cleared.** Every cosine AUC before
 2026-09-05 (§ 4c, § 14n, § 14p, § 14r, § 14x) was read off the two-encoder

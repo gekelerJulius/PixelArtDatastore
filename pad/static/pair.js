@@ -19,8 +19,18 @@ function render() {
     + 'Every pair near the boundary has a verdict. Widen PAIR_N in browse.py '
     + 'for more.</p>'; return; }
   $('#ia').src = cur.srca; $('#ib').src = cur.srcb;
+  // more of the same author under each side: a merge card asks about two
+  // accounts, and one drawing apiece is a thin sample of either
+  for (const [el, more] of [['#ma', cur.more_a], ['#mb', cur.more_b]])
+    $(el).innerHTML = (more || []).map(u => '<img src="' + u + '">').join('');
+  if (cur.note !== undefined) {
+    $('#meta').innerHTML = '#' + cur.a + ' vs #' + cur.b;
+    $('#auto').innerHTML = esc(cur.note);
+    if (Q[1]) { pre[0].src = Q[1].srca; pre[1].src = Q[1].srcb; }
+    return;
+  }
   const side = cur.side === 'kept'
-    ? '<b>both kept</b> &middot; cos ' + cur.cos.toFixed(6)
+    ? '<b>both kept</b>' + (cur.cos != null ? ' &middot; cos ' + cur.cos.toFixed(6) : '')
     : '<b>right one was retired</b> as a duplicate of the left';
   $('#meta').innerHTML = side + ' &middot; ' + (cur.a ? '#' + cur.a : 'no id')
     + ' vs ' + (cur.b ? '#' + cur.b : 'no id');
@@ -40,7 +50,7 @@ function render() {
 
 async function commit(kind) {
   if (!cur) return;
-  const body = { key: cur.key, kind: kind, auto: cur.auto };
+  const body = { key: cur.key, kind: kind, auto: cur.auto, draw: DRAW };
   Q.shift(); sess++; t0 = t0 || Date.now();
   render();
   await fetch('/pairs/save', { method: 'POST', body: JSON.stringify(body) });
@@ -48,7 +58,7 @@ async function commit(kind) {
 }
 
 async function tally() {
-  const s = await (await fetch('/pairs/stats.json')).json();
+  const s = await (await fetch('/pairs/stats.json?draw=' + DRAW)).json();
   const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
   $('#bar').textContent = sess + ' this session · ' + rate + '/min · '
     + s.n.toLocaleString() + ' pairs judged';
@@ -111,7 +121,71 @@ async function rejectBoth() {
   fill();
 }
 
-const KEYS = { c: 'copy', r: 'recolour', f: 'frame', d: 'different' };
+// Entry 16 part 2: one star a card. A tap marks a member as a different image;
+// everything left untapped is the seed's drawing, so the common answer - all
+// of them are - is one key press.
+function renderGroup() {
+  cur = Q[0];
+  if (!cur) { $('#pairwrap').innerHTML = '<h3>queue empty</h3>'; return; }
+  $('#meta').innerHTML = '<b>#' + cur.seed + '</b> (first, outlined) and '
+    + cur.members.length + ' suspected of copying it';
+  const cell = (m, i) => '<figure data-i="' + i + '"><img src="' + m.src + '">'
+    + '<figcaption class="sub">#' + m.id + (m.cos != null ? ' · ' + m.cos.toFixed(4) : '')
+    + (m.auto ? ' · <b>' + esc(m.auto) + '</b>' : '') + '</figcaption></figure>';
+  $('#grid').innerHTML = '<figure class="seed"><img src="' + cur.src + '">'
+    + '<figcaption class="sub">#' + cur.seed + '</figcaption></figure>'
+    + cur.members.map(cell).join('');
+}
+
+async function saveGroup() {
+  if (!cur) return;
+  const odd = new Set([...document.querySelectorAll('#grid .odd')].map(f => +f.dataset.i));
+  const body = { draw: 'groups', seed: cur.seed,
+    members: cur.members.map((m, i) => ({ id: m.id, auto: m.auto, odd: odd.has(i) })) };
+  Q.shift(); sess++; t0 = t0 || Date.now(); renderGroup();
+  await fetch('/pairs/save', { method: 'POST', body: JSON.stringify(body) });
+  fill(); tallyGroup();
+}
+
+async function tallyGroup() {
+  const s = await (await fetch('/pairs/stats.json?draw=groups')).json();
+  const rate = t0 ? (sess / ((Date.now() - t0) / 60000)).toFixed(1) : '–';
+  $('#bar').textContent = sess + ' groups this session · ' + rate + '/min · '
+    + s.groups.toLocaleString() + ' frame groups · cut ' + s.cut;
+  $('#ladder').innerHTML = '<tr><th>cut</th><th>edges held</th><th>judged</th>'
+    + '<th>same</th><th>95%</th><th></th></tr>' + s.ladder.map(r =>
+    '<tr><td>' + r.cut + '</td><td class="n">' + r.edges.toLocaleString() + '</td>'
+    + '<td class="n">' + r.n + '</td><td class="n">' + r.same + '</td>'
+    + '<td class="n">' + (r.lo === null ? '–' : r.lo.toFixed(3) + '–' + r.hi.toFixed(3))
+    + '</td><td>' + (Math.abs(r.cut - s.cut) < 1e-9 ? '<b>in force</b>'
+      : '<button data-cut="' + r.cut + '">set</button>') + '</td></tr>').join('');
+}
+
+if (DRAW === 'groups') {
+  document.addEventListener('click', async e => {
+    const f = e.target.closest('#grid figure[data-i]');
+    if (f) return f.classList.toggle('odd');
+    if (e.target.closest('[data-act="save"]')) return saveGroup();
+    if (e.target.closest('[data-act="skip"]') && cur) {
+      skipped.push(cur.key); Q.shift(); renderGroup(); return fill(); }
+    const c = e.target.closest('[data-cut]');
+    if (c) {
+      await fetch('/pairs/save', { method: 'POST',
+        body: JSON.stringify({ draw: 'groups', kind: 'cut', cut: +c.dataset.cut }) });
+      toast('cut set to ' + c.dataset.cut + ' - no row moved');
+      Q = []; await fill(); renderGroup(); tallyGroup();
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Enter') { e.preventDefault(); return saveGroup(); }
+    if (e.key === 's' && cur) { skipped.push(cur.key); Q.shift(); renderGroup(); fill(); }
+  });
+  fill().then(() => { renderGroup(); tallyGroup(); });
+} else {
+
+const KEYS = {};      // each button names its own key, so a draw brings its own
+document.querySelectorAll('[data-kind]').forEach(b => KEYS[b.dataset.k] = b.dataset.kind);
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-kind]');
   if (b) { e.preventDefault(); return commit(b.dataset.kind); }
@@ -129,3 +203,4 @@ document.addEventListener('keydown', e => {
   if (e.key === 'X') { e.preventDefault(); return rejectBoth(); }
 });
 fill().then(() => { render(); tally(); });
+}

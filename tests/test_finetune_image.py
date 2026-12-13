@@ -6,10 +6,8 @@ reports a fixed model.
 """
 
 from _store import add, scratch
-import numpy as np
 import torch
 
-from pad import db as dbmod
 from pad.finetune import FAM_CAP, MARGIN_MOD, families, violating
 
 

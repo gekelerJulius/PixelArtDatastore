@@ -9,7 +9,7 @@
   the bands underneath both exclude zero: **+0.114 [+0.023, +0.205] below 32px
   (0.341 against 0.227, and florence2's 0.170)** and -0.119 [-0.208, -0.030]
   at or above. That is § 2d's condition on a fifth model, and below 32px is
-  where `attrs.rank()` still hands the answer to florence2. **Both yardsticks
+  where `attrs.rank()` handed the answer to florence2 until both were retired (2026-10-16). **Both yardsticks
   are in (§ 14ch):** at 500 rows the split holds (+0.103 [+0.037, +0.168]
   below 32px, n=214), and in the merge it shrinks to **+0.037 [-0.005,
   +0.079]**, inside the ±0.042 that sample resolves. 113 img/min at 90% util,
@@ -49,6 +49,39 @@
   time — +0.026 [-0.019, +0.071] on assets, -0.020 [-0.048, +0.008] on
   pixelgpt — so not a second pass either.
 
+### Measured on this corpus and ruled out (2026-10-19, § 14jm)
+
+- **`openbmb/MiniCPM-V-4.7-1B`** — slot 4, measured and lost. As a GGUF at
+  production's `-np 6` it runs at 1.48x the 4B's rate, but it is -0.061
+  [-0.101, -0.020] on the judged subject, the Qwen3-VL-2B's trade again. Its
+  native video input was the GIF hope. On GIFs it ties the montage
+  (+0.000 [-0.094, +0.094], n=96), and its motion sentences are
+  boilerplate. Apache-2.0, transformers ≥ 5.18 (`.venv-mcpv`).
+- **`openbmb/MiniCPM-V-4.7-35B-A3B`** (GGUF Q4_K_M) — slot 4, measured and
+  lost. It fits the 4070 only with `--n-cpu-moe 24`, which gives 41 img/min
+  at 50% card. On the judged subject it is -0.042 [-0.083, -0.004] against
+  the 8B. Opus's +0.057 lexical "win" was generic nouns scoring.
+
+### Read off the 2026-10-19 trending list and not measured
+
+- **`LiquidAI/d1-3B`, `Cloudflare/clef-flash`**: decision models. They return
+  a probability per schema option and no free text, so they could only serve
+  slot 8, whose ceiling is the labels.
+- **`openbmb/Trident-Qwen3VL-2B`, `ATH-MaaS/Ovis-Omni-Embedding-3B`**: slot 1
+  VLM-embedders. WeMM-Embedding-2B is the prior against this class (§ 14cd),
+  and a new embedder means a re-embed of the corpus. `facebook/meta-encoder`
+  is 29.8B and gated.
+- **`google/embeddinggemma-2`**: slot 3 has never been the bottleneck.
+- **`pixai-labs/pixai-tagger-v1.0`**: an anime tagger. Slot 6 is now the
+  noun head, which beat wd-tagger outright (§ 14jd).
+- **`MCG-NJU/OneStreamer-4B`, `ZhuYuhan/VideoJev-4B`**: streaming-video QA
+  and temporal grounding, not captioning.
+- **Qwen3.8-Flash-Next, DeepSeek-V4.1-Flash, Nemotron-3.5 VL 74B/120B,
+  Muse-Spark**: past one 4070. The 35B-A3B above shows what CPU-offloaded
+  experts cost.
+- **MOSS-Image, Qwen-Image-2.1-Turbo, flux-3-image-klein**: generators. They
+  are consumers of this dataset, not stages (docs/generation.md).
+
 ### Ruled out, with the reason
 
 - **`sentence-transformers/all-MiniLM-L6-v2`** — slot 3, strictly worse than
@@ -73,6 +106,13 @@
   no longer a reason not to *measure* it (the sidecar recipe above is five
   minutes, § 14cd); it is still a reason it could not become a stage, and the
   licence is the older half of this rejection anyway.
+- **`Qwen/Qwen-Image-Layered`** — object-hierarchy arm 4, measured and lost
+  (§ 14ik). It fits the 4070 only as GGUF Q3_K_M with CPU offload: 528 s/img
+  with the card at 98%, 43 years for 2.6M images. As a cut it matched 0 of 4
+  of cards5's wrongs [0.000, 0.602] against a bar of 0.80, because it layers
+  by scene depth, not by object. Its layers keep the native grid and repaint
+  the colours (a median 33% of opaque pixels off the source palette, bar 2%),
+  so it is not an augmentation source either.
 - **`baidu/Unlimited-OCR`** — 3B/image for a capability no stage consumes.
 - **`perplexity-ai/pplx-pii-masking`** (600M, MIT) — not a pipeline stage; it
   belongs to a corpus *release* checklist. Hours of CPU on the day that matters.

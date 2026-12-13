@@ -2,9 +2,7 @@
 
 from _store import NOW, URL, add, scratch
 import contextlib
-import sqlite3
 
-import pytest
 
 from pad import facets
 
@@ -24,6 +22,9 @@ def test_the_bands_land_where_the_corpus_does():
     assert facets.measured(row(width=300, height=200))["size"] == "scene"
     # an upscale is not a bigger drawing: 256px at 8x is a 32px sprite
     assert facets.measured(row(width=256, height=256, pixel_scale=8))["size"] == "tiny"
+    # ...and once `clean` has restored the grid it is not divided twice
+    assert facets.measured(row(width=1200, height=1200, native_w=100, native_h=100,
+                               pixel_scale=12))["size"] == "medium"
     assert facets.measured(row(true_colors=16))["colours"] == "16-colour"
     assert facets.measured(row(true_colors=17))["colours"] == "64-colour"
     assert facets.measured(row(true_colors=2))["colours"] == "1-bit"
@@ -114,7 +115,6 @@ def test_probe_abstains_below_the_operating_point():
     a threshold read off 89 labelled images wrote a different set (§ 14ai).
     """
     import numpy as np
-    from pad import facets
 
     conf = np.random.default_rng(0).beta(5, 2, 10_000)
     for cov in (0.25, 0.5, 0.6, 1.0):

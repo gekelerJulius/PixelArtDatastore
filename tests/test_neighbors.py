@@ -5,7 +5,6 @@ from pgvector import HalfVector
 import pytest
 
 from pad import neighbors
-from pad.db import connect
 
 
 @pytest.fixture

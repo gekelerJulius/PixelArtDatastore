@@ -10,7 +10,6 @@ question is whether a purpose-built feature beats them. Two footprints:
   `tail`   - AA needs one blend colour per edge slope per colour pair, so the
              palette grows a long tail of colours holding a few pixels each.
 """
-import sys
 import numpy as np
 from PIL import Image
 

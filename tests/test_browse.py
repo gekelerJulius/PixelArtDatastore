@@ -9,7 +9,7 @@ from _store import add, fact, scratch
 from pad import browse, browse_views
 
 
-def test_views_render(db):
+def test_views_render(db, tmp):
     rows, n, _, _ = browse.search({})
     assert n and rows, "no images in the store"
     id_ = rows[0]["id"]
@@ -22,8 +22,10 @@ def test_views_render(db):
     assert "rejected" in browse.rejects({}) and "rejected" in browse.rejects(
         {"reason": ["blank"]})
 
-    path = browse.q("SELECT path FROM images WHERE id=?", (id_,))[0][0]
-    assert browse.thumb(path, browse.THUMB)[:4] == b"\x89PNG"
+    # not the newest live row's file: the scraper is writing it while we read
+    from PIL import Image
+    Image.new("P", (16, 16)).save(tmp / "t.png")
+    assert browse.thumb(tmp / "t.png", browse.THUMB)[:4] == b"\x89PNG"
 
 
 def test_outlier_views_render(db):
@@ -77,6 +79,9 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
             n_colors=4, palette="[]", meta=meta)
         fact(con, id_, "style", "flat")
         fact(con, id_, "objects", objects)
+    # `?author=` filters on the resolved key, which `pad authors` writes
+    con.execute("INSERT INTO image_author VALUES (2, 's/pixelrobot', 's/pixelrobot',"
+                " 'person', 'scrape'), (3, 's/pixelrobot', 's/pixelrobot', 'person', 'scrape')")
     con.commit()
     monkeypatch.setattr(browse_views, "q",
                         lambda sql, p=(): con.execute(sql, p).fetchall())
@@ -84,8 +89,8 @@ def test_scoped_filters_do_not_match_other_fields(tmp_path, monkeypatch):
     ids = lambda a: {r["id"] for r in browse.search(a)[0]}   # noqa: E731
     assert ids({"obj": ["robot"]}) == {1}
     assert ids({"tag": ["robot"]}) == {2}
-    assert ids({"author": ["pixelrobot"]}) == {2, 3}
-    assert ids({"q": ["robot"]}) == {1, 3}      # objects + title, not the author
+    assert ids({"author": ["s/pixelrobot"]}) == {2, 3}
+    assert ids({"q": ["robot"], "match": ["text"]}) == {1, 3}   # objects + title, not the author
 
 
 def test_static_serves_only_the_named_files():
@@ -107,7 +112,7 @@ def test_every_tab_reaches_a_route_that_renders(db):
               "labels": browse.labels_view, "groups": browse.groups_view,
               "dupes": browse.dupes_view, "outliers": browse.outlier_view,
               "rejects": browse.rejects, "pairs": browse.pairs_view,
-              "cuts": browse.cuts_view}
+              "cuts": browse.cuts_view, "ab": browse.ab_view}
     for url, name in browse.VIEWS:
         u = urllib.parse.urlparse(url)
         part = u.path.strip("/")
@@ -129,10 +134,9 @@ def test_the_pager_is_dead_rather_than_missing_at_the_ends():
 def test_reject_reasons_group_by_kind_not_by_keeper(db):
     """`duplicate of 167919` names its keeper, not a kind: 30,617 of the 39,254
     groups were one keeper each, and the filter they built was a 9.7 MB page."""
-    rows = browse.q(f"SELECT {browse.REJECT_KIND} k, count(*) FROM rejects"
-                    " GROUP BY 1 ORDER BY 2 DESC")
+    rows = browse.reject_kinds()
     assert len(rows) < 40, f"{len(rows)} reason groups"
-    assert not any(r["k"].startswith("duplicate of ") for r in rows)
+    assert not any(k.startswith("duplicate of ") for k, _ in rows)
 
 
 def test_scoped_links_land_on_a_real_filter():
@@ -171,7 +175,7 @@ def test_thumb_bounds(tmp_path):
 
     from PIL import Image
 
-    from pad import browse, browse_views
+    from pad import browse
 
     def served(w, h):
         p = tmp_path / f"{w}x{h}.png"

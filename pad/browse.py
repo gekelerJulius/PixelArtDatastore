@@ -61,7 +61,7 @@ from .browse_review import *        # noqa: E402
 from .browse_dash import *          # noqa: E402
 from .browse_label import *         # noqa: E402
 from .browse_util import (          # noqa: E402  - what `H` itself reaches for
-    THUMB, THUMB_MIN, outlier_view, q, reject_image, static, thumb)
+    THUMB, THUMB_MIN, outlier_view, q, reject_image, restore_image, static, thumb)
 
 
 
@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
         try:
             # every id-taking route validates its id here: /i, /t and /i/abc
             # used to raise out of the handler and be reported as a 500
-            if parts[0] in ("t", "f", "i", "similar", "cut") and not (
+            if parts[0] in ("t", "f", "i", "similar", "cut", "bg", "fg", "obj", "objb", "objj", "objp", "part") and not (
                     len(parts) > 1 and parts[1].split(".")[0].isdigit()):
                 return self.send_error(404)
             if args.get("refresh"):
@@ -86,7 +86,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(avg_png(), "image/png")
             if parts[0] == "label" and len(parts) > 1:
                 only = (args.get("only") or [""])[0]
-                skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                # a multi-image card is known by its key (`hand:1|2`), the rest by id
+                skip = {int(i) if i.isdigit() else i
+                        for i in (args.get("skip") or [""])[0].split(",") if i}
                 focus, _ = label_focus((args.get("focus") or [""])[0],
                                        (args.get("until") or [""])[0])
                 items = (label_details([int(only)]) if only.isdigit() else
@@ -100,15 +102,19 @@ class H(BaseHTTPRequestHandler):
             if parts[0] == "pairs" and len(parts) > 1:
                 if parts[1] == "queue.json":
                     skip = set((args.get("skip") or [""])[0].split("~")) - {""}
-                    draw = ("uniform" if (args.get("draw") or [""])[0] == "uniform"
-                            else "boundary")
-                    items = pair_items(int((args.get("n") or ["8"])[0]), skip, draw)
+                    draw, n = pair_draw(args), int((args.get("n") or ["8"])[0])
+                    if draw == "groups":
+                        return self._send(json.dumps(group_items(min(n, 2), skip)).encode(),
+                                          "application/json")
+                    items = pair_items(n, skip, draw)
                     for it in items:      # the urls, so the page never builds one
                         it["srca"] = pair_src(it, "a")
                         it["srcb"] = pair_src(it, "b")
                     return self._send(json.dumps(items).encode(), "application/json")
-                return self._send(json.dumps(pair_stats()).encode(),
-                                  "application/json")
+                return self._send(json.dumps(
+                    {"groups": group_stats}.get(
+                        pair_draw(args), pair_stats)()).encode(),
+                    "application/json")
             if parts[0] == "cuts" and len(parts) > 1:
                 mode = "regrid" if (args.get("q") or [""])[0] == "regrid" else "new"
                 if parts[1] == "queue.json":
@@ -119,11 +125,34 @@ class H(BaseHTTPRequestHandler):
                 return self._send(json.dumps(
                     cut_stats() if mode == "new" else regrid_stats()).encode(),
                     "application/json")
+            if parts[0] == "ab" and len(parts) > 1:
+                skip = {int(i) for i in (args.get("skip") or [""])[0].split(",") if i}
+                return self._send(json.dumps(
+                    ab_items(int((args.get("n") or ["4"])[0]), skip, ab_name(args))
+                    if parts[1] == "queue.json" else ab_stats(ab_name(args))).encode(),
+                    "application/json")
+            # these two decks are /label cards now; an old bookmark lands there
+            if parts[0] == "style" or (parts[0] == "pairs" and pair_draw(args) == "hand"):
+                self.send_response(302)
+                self.send_header("Location", "/label?q=" + ("style" if parts[0] == "style"
+                                                             else "hand"))
+                self.end_headers()
+                return
             if parts[0] in ("cut", "cutdisk") and parts[1].split(".")[0].isdigit():
                 blob = (cut_png if parts[0] == "cut" else cutdisk_png)(
                     int(parts[1].split(".")[0]))
                 return (self._send(blob, "image/png") if blob
                         else self.send_error(404))
+            if parts[0] in ("objp", "objj"):
+                blob = len(parts) > 2 and (pair_png if parts[0] == "objp" else lambda i, k: bg_png(i, "objj", k))(
+                    int(parts[1]), parts[2].rsplit(".", 1)[0])
+                return self._send(blob, "image/png") if blob else self.send_error(404)
+            if parts[0] in ("bg", "fg", "obj", "objb"):
+                blob = bg_png(int(parts[1].split(".")[0]), parts[0])
+                return self._send(blob, "image/png") if blob else self.send_error(404)
+            if parts[0] == "part":
+                blob = part_png(int(parts[1].split(".")[0]))
+                return self._send(blob, "image/png") if blob else self.send_error(404)
             if parts[:2] == ["dupes", "calibration.json"]:
                 return self._send(json.dumps(dupe_calibration()).encode(),
                                   "application/json")
@@ -135,14 +164,17 @@ class H(BaseHTTPRequestHandler):
                                   "text/html; charset=utf-8")
             if parts[0] in ("t", "f"):
                 col = "clean_path" if (args.get("clean") or parts[0] == "t") else "path"
-                row = q(f"SELECT coalesce({col}, path) FROM images WHERE id=?",
+                row = q(f"SELECT coalesce({col}, path), path FROM images WHERE id=?",
                         (int(parts[1]),))
-                # the fallback this used to need - a re-dealt card whose
-                # image row `retire` had destroyed, served by the snapshot
-                # path inside its own fact - is gone with the destruction.
-                # A retired image keeps its id and its row.
-                blob = (thumb(row[0][0], THUMB, THUMB_MIN) if parts[0] == "t"
-                        else thumb(row[0][0], 1024)) if row else None
+                # A retired image keeps its id and its row, but `pad purge`
+                # takes its derived file: the original is then the only
+                # picture of it, and a re-ask (entry 100) draws retired images
+                # too. The draw itself skips purged ones, so a blind card never
+                # lands here; the fallback is for a grid or a link.
+                shot = ((lambda p: thumb(p, THUMB, THUMB_MIN)) if parts[0] == "t"
+                        else (lambda p: thumb(p, 1024)))
+                blob = (shot(row[0][0]) or (row[0][1] != row[0][0] and shot(row[0][1]))
+                        if row else None)
                 if not blob:
                     return self.send_error(404)
                 return self._send(blob, "image/png")
@@ -159,7 +191,7 @@ class H(BaseHTTPRequestHandler):
             # an unknown path is a 404, not the index: /nope/x used to render
             # the image grid, so a mistyped or renamed url looked like it worked
             if parts[0] not in ("", "images", "label", "labels", "groups", "outliers",
-                                "rejects", "dupes", "pairs", "cuts", "i", "static"):
+                                "rejects", "dupes", "pairs", "cuts", "ab", "i", "static"):
                 return self.send_error(404)
             body = (label_view(mode_of((args.get("q") or [""])[0]),
                                (args.get("focus") or [""])[0],
@@ -167,6 +199,7 @@ class H(BaseHTTPRequestHandler):
                     if parts[0] == "label" else
                     pairs_view(args) if parts[0] == "pairs" else
                     cuts_view(args) if parts[0] == "cuts" else
+                    ab_view(args) if parts[0] == "ab" else
                     outlier_view(args) if parts[0] == "outliers" else
                     dupes_view(args) if parts[0] == "dupes" else
                     rejects(args) if parts[0] == "rejects" else
@@ -185,6 +218,7 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
                 got = (label_save(body) if u.path.endswith("save")
+                       else multi_undo(body) if body.get("mode") in ("hand", "style", "pair", "ab")
                        else label_undo(int(body["id"]), body.get("models"),
                                        body.get("path")))
             except Exception as ex:
@@ -192,6 +226,13 @@ class H(BaseHTTPRequestHandler):
             # an undo that brought an image back names the id it came back as
             return self._send(str(got).encode() if type(got) is int else b"ok",
                               "text/plain")
+        if u.path == "/ab/save":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            try:
+                ab_save(body)
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok", "text/plain")
         if u.path == "/cuts/save":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
@@ -199,6 +240,13 @@ class H(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
+        if u.path == "/obj/join":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            try:
+                done = obj_join(body)
+            except Exception as ex:
+                return self.send_error(500, str(ex))
+            return self._send(b"ok" if done else b"none", "text/plain")
         if u.path == "/pairs/save":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:
@@ -206,10 +254,10 @@ class H(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self.send_error(500, str(ex))
             return self._send(b"ok", "text/plain")
-        if u.path != "/reject" or not (args.get("id") or [""])[0].isdigit():
+        if u.path not in ("/reject", "/restore") or not (args.get("id") or [""])[0].isdigit():
             return self.send_error(404)
         try:
-            n = reject_image(int(args["id"][0]))
+            n = (reject_image if u.path == "/reject" else restore_image)(int(args["id"][0]))
         except Exception as ex:
             return self.send_error(500, str(ex))
         self._send(str(n).encode(), "text/plain") if n else self.send_error(404)
@@ -247,4 +295,17 @@ def serve(port=8800, host="127.0.0.1"):
     """Localhost by default: this serves files named by the db and has no auth,
     so `--host 0.0.0.0` hands file-by-path to anyone on the LAN."""
     print(f"http://{'localhost' if host == '127.0.0.1' else host}:{port}")
+    # The default deck's sub-decks, filled in priority order so the first card
+    # of each is a cache hit instead of a stalled page: the dealt-out ones
+    # ahead of the live one were ~1s each before idx_facts_attr_only, and the
+    # first fetch pays all of them. The priority-0 decks follow, last: a
+    # focused attrs draw was 150s (edges) to 270s (viewpoint) cold, and opened
+    # by name unwarmed that is the page's first load.
+    import threading
+    threading.Thread(target=lambda: [queue_ids(m, f or None) for _, d, *_ in QUEUE
+                                     for m, _, f in [d.partition(":")]],
+                     daemon=True).start()
+    # `/`'s and `/outliers`' sample, on its own thread so it is not queued
+    # behind the attrs draws: ~1.5s, which a first `/` otherwise waits on.
+    threading.Thread(target=scoring, daemon=True).start()
     ThreadingHTTPServer((host, port), H).serve_forever()

@@ -20,8 +20,11 @@ failure of latent models on pixel art is well documented — output is
 *pixel-styled*, grid alignment breaks, a 16-colour sprite comes back with 200+
 colours and gradients. We do not fight it. We generate at scale and snap back:
 
-1. Train on `clean_path` upscaled **nearest-neighbour** to 512 px. A 64×64
-   sprite at 8× is 512×512 of hard 8 px blocks, which a VAE reconstructs fine.
+1. Train on `clean_path` upscaled **nearest-neighbour by an integer**. A 64×64
+   sprite at 8× is 512×512 of hard 8 px blocks, one per latent cell, which a
+   VAE reconstructs as drawn when the palette's shades are 16+ levels apart.
+   It merges finer ramps, because colours drift 2-4 levels. Below 6× `clean`
+   often misses the grid (`docs/measured/pixels-and-sheets.md § 14jn`).
 2. Condition on `native_w`/`native_h`, `pixel_scale`, `n_colors`.
 3. Generate at 512, then run **`pad/clean.py` on the output**.
 

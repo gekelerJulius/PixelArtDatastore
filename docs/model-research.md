@@ -18,4 +18,5 @@ compared to anything.
 * [The slots](model-research/the-slots.md)
 * [How a challenger is measured](model-research/how-challenger-measured.md)
 * [The ledger](model-research/the-ledger.md)
+* [Object hierarchy: six architectures and the add-ons](model-research/object-hierarchy.md)
 * [Appendix — the outside survey (August 2026)](model-research/appendix-outside-survey-august-2026.md)

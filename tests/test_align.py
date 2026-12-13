@@ -4,7 +4,7 @@ from _store import NOW, add, scratch, vec_table
 import numpy as np
 import pytest
 
-from pad import align, db as dbmod, embed
+from pad import align, embed
 
 
 def test_phrase_takes_the_subject_sentence():

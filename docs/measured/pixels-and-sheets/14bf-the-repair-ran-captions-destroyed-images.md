@@ -34,7 +34,8 @@ write again. Their pending sets are queries over `captions`, so the captioners
 simply see 222,804 images with work to do.
 
 **What is still stale on those rows, in numbers** (measured on the 208,214
-known after the first half). `attrs` had reached only **48** of them, so the facet columns are almost untouched. **167,888** are in a
+known after the first half). `attrs` had reached only **48** of them, so the facet columns are almost untouched.
+**167,888** are in a
 variant family and their `pix_sha`/`shape_sha` are now NULL (clean.run drops
 them), so `pad variants` + `pad variants --group` re-signs and re-groups.
 **All 208,214** carry a `sheet` score computed from the damaged pixels, of

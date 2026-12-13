@@ -36,7 +36,7 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import median_filter
 
-from pad import db, outliers
+from pad import db
 
 Image.MAX_IMAGE_PIXELS = None
 

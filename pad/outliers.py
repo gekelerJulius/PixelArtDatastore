@@ -132,6 +132,12 @@ def measure(path, im=None) -> dict:
     hue_conc = float(np.hypot((w * rg).sum(), (w * yb).sum()) / max(w.sum(), 1e-6))
 
     # edges over the whole grid including alpha, so a hard cutout counts as edge
+    # This and `noise` below also read the RGB under alpha=0, junk on 5.5% of
+    # live files, and are left that way: zeroing it changes either input on
+    # 56 of 1,500 live transparent rows, moves the frozen reject v5 booster by
+    # at most 0.045 and carries none across its source's cut (0 [0, 0.0025];
+    # probes/reject_alpha.py, docs/measured/bookkeeping.md § 14ka). Masking
+    # here would move a frozen model's inputs for nothing.
     s = a.astype(np.int16)
     d = []
     for ax in (0, 1):
@@ -199,35 +205,22 @@ COLS = ["brightness", "contrast", "luma_range", "sat_mean", "sat_std", "cast_rg"
 # (redesign § 8). The z-score machinery below is unchanged and is not a stage.
 
 
-def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=1024):
+def isolation(db, table="emb_image", column="emb_iso", k=8, chunk=8192):
     """Fill the embedding-isolation axis: 1 - mean cosine to the k nearest others.
 
     Not a pipeline stage. It is a property of the whole corpus, so it is only
     meaningful once embedding has caught up, and it is recomputed wholesale.
     An all-pairs matmul in chunks, exactly as dupes.semantic does it.
     """
-    import torch
+    from .dupes import topk_sim, vectors
 
-    from .dupes import chunk_sim, sim_rows, vectors
-
-    ids, v = vectors(db, table)
+    ids, v = vectors(db, table, device="cpu")
     if len(ids) <= k:
         return 0
-    # sized from a byte budget: 1024 was 1.4 GB of fp16 matrix at the 690k rows
-    # this was written against and 6.1 GB at 2.99M, which is past what the card
-    # *or* the fallback has spare.
-    chunk = min(chunk, sim_rows(len(ids)))
+    # `topk_sim` streams the corpus through the card per call, so a query chunk
+    # is one corpus pass: large, and bounded by its budget, not by the corpus
     for i in range(0, len(ids), chunk):
-        def mean_of_top(sim, i=i):
-            # the k values, not the matrix: the matmul already ran in fp16, so
-            # an up-cast of the whole chunk buys no precision and doubles it
-            sim[torch.arange(sim.shape[0]), torch.arange(i, i + sim.shape[0])] = -2  # self
-            return sim.topk(k, dim=1).values.float().mean(1).cpu().numpy()
-
-        # inside chunk_sim's guard, not after it: the .float() doubles the
-        # matrix and the topk allocates again, and a full card there aborted
-        # the pass that the matmul's own fallback had just saved
-        near, v = chunk_sim(v, i, chunk, mean_of_top)
+        near = topk_sim(v, np.arange(i, min(i + chunk, len(ids))), k)[0].mean(1)
         # UPDATE, never INSERT: a stats row is what marks an image as measured,
         # and conjuring one here would make the stats pass skip that image forever.
         db.executemany(f"UPDATE image_stats SET {column}=? WHERE image_id=?",
@@ -267,7 +260,7 @@ def matrix(db, where, sample=None):
     wants the corpus's *shape* rather than its rows. It is the only sampling
     here that is not itself a full scan: `i.id % 200 = 0` has no index it can
     use and never will, so it read all 10.5M rows to return 33,791 - 0.92s
-    against 0.28s for the same number of rows by page (§ 14eh). SYSTEM samples
+    against 0.28s for the same number of rows by page (§ 14ft). SYSTEM samples
     whole pages, so its rows are clustered by insertion order; at 0.5% that is
     ~2,900 pages, which is far more independent draws than a median needs.
     """
@@ -305,20 +298,14 @@ def corpus(db, where="true", mat=None):   # "true", not "1": Postgres wants a bo
     return ref, med, names
 
 
-def robust(db, where="true"):
-    """{axis: (median, scale) or None} over every image with stats. A few new
-    rows z-scored among themselves would sit at their own median, so a stage
-    scoring arrivals passes this to `scores` instead. 6.6s on 689,528 rows."""
-    return corpus(db, where)[0]
-
-
 def scores(db, where="true", ref=None, mat=None):
     """(ids, score, z-matrix, axis names, raw values) over every image with stats.
 
     z is signed, so the viewer can say "far below the median" rather than just
     "unusual". Score counts only the part of each |z| past MILD, added in
     quadrature: extreme on one axis and mildly odd on many both surface.
-    `ref` is `robust(db)`: z against the corpus rather than against `where`.
+    `ref` is `corpus(db)[0]`: z against the corpus rather than against `where`.
+    A few new rows z-scored among themselves would sit at their own median.
     """
     ids, x, raw, names = mat if mat is not None else matrix(db, where)
     if not len(ids):

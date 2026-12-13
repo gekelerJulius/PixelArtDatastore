@@ -12,6 +12,6 @@
   UPDATE is exactly the workload that bloats if it is left at defaults.
 * **Backups to the 3.6 TB Toshiba**: `pg_basebackup` + WAL archiving, so
   backups stop living on the disk they protect against. `backup-db.sh` is
-  rewritten, not ported.
+  rewritten, not ported. (As built: `pg_dump -Fc -Z3` nightly, no WAL archiving.)
 * **Alembic** replaces `pad migrate` / `db.StaleSchema` / the hand-rolled
   `ADDED_COLUMNS` list and its schema hash.

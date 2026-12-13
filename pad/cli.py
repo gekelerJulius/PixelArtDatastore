@@ -13,6 +13,7 @@ loading torch, and torch is 4 seconds.
 import argparse
 import collections
 import time
+from pathlib import Path
 
 from .db import connect
 
@@ -53,16 +54,17 @@ def cmd_filter(db, args):
     """Re-apply the ingest filter to rows already in the db.
 
     The same rule as ingest, over the columns already stored: no file is
-    reopened, so a 400k-row corpus is rechecked in seconds.
+    reopened. Streamed through a named cursor, and only the columns the rule
+    reads: `SELECT *` fetched whole was every live row in memory at once.
     """
-    from collections import Counter
-
     from . import features, ingest
 
-    hits = [(r, w) for r in db.execute(
-                "SELECT * FROM images WHERE state='live'").fetchall()
-            if (w := features.reject(r))]
-    print(Counter(w for _, w in hits) or "nothing to filter")
+    cur = db.cursor("filter")
+    cur.execute("SELECT id, sha256, width, height, alpha_ratio, n_colors"
+                " FROM images WHERE state='live'")
+    hits = [(r, w) for r in cur if (w := features.reject(r))]
+    cur.close()
+    print(collections.Counter(w for _, w in hits) or "nothing to filter")
     if not args.apply:
         print(f"{len(hits)} rows; --apply to retire them")
         return
@@ -92,8 +94,18 @@ def cmd_reject(db, args):
 
 
 def add_purge(p):
-    p.add_argument("--tier", choices=("deterministic", "review"), nargs="+",
-                   help="unlink the image files behind rejects of this tier")
+    p.add_argument("--tier", choices=("deterministic", "review", "gate"), nargs="+",
+                   help="unlink the image files behind rejects of this tier"
+                        " retired over purge.GRACE (1 day) ago")
+    p.add_argument("--labelled", action="store_true",
+                   help="with --tier: also unlink the files of images a person"
+                        " has labelled (purge.LABELLED), which are kept otherwise")
+    p.add_argument("--grace", default=None,
+                   help="with --tier: the age a retirement must have, as a"
+                        " Postgres interval (default purge.GRACE)")
+    p.add_argument("--gb", type=float,
+                   help="with --tier: stop once this much is freed, taking the"
+                        " rows in random order (the gate tier is ~880 GB)")
     p.add_argument("--derived", action="store_true",
                    help="also drop derived/*.png no live clean_path names")
     p.add_argument("--copies", action="store_true",
@@ -113,42 +125,48 @@ def add_purge(p):
 
 
 def cmd_purge(db, args):
-    """Free the disk a rejection no longer needs. Rows are never touched."""
+    """Free the disk a rejection no longer needs. No row is deleted; a purged
+    derived file takes its `clean_path` to NULL."""
     from . import purge
 
     total = 0
-    for tier in args.tier or ():
-        n, b = purge.files(db, tier, args.apply)
+    passes = [(tier, lambda db, apply, t=tier: purge.files(db, t, apply, labelled=args.labelled, gb=args.gb,
+                                                              grace=args.grace or purge.GRACE))
+              for tier in args.tier or ()]
+    passes += [(flag, getattr(purge, fn)) for flag, fn in
+               [("derived", "derived"), ("copies", "copies"),
+                ("recompress", "recompress"), ("link", "links"), ("meta", "meta")]
+               if getattr(args, flag)]
+    for name, run in passes:
+        n, b = run(db, args.apply)
         total += b
-        print(f"{tier:14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.derived:
-        n, b = purge.derived(db, args.apply)
-        total += b
-        print(f"{'derived':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.copies:
-        n, b = purge.copies(db, args.apply)
-        total += b
-        print(f"{'copies':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.recompress:
-        n, b = purge.recompress(db, args.apply)
-        total += b
-        print(f"{'recompress':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.link:
-        n, b = purge.links(db, args.apply)
-        total += b
-        print(f"{'link':14} {n:>9,} files  {b / 2**30:>7.1f} GB")
-    if args.meta:
-        n, b = purge.meta(db, args.apply)
-        total += b
-        print(f"{'meta':14} {n:>9,} rows   {b / 2**30:>7.1f} GB of json")
+        unit, of = ("rows ", " of json") if name == "meta" else ("files", "")
+        print(f"{name:14} {n:>9,} {unit}  {b / 2**30:>7.1f} GB{of}")
     print(f"{'freed' if args.apply else 'would free'} {total / 2**30:.1f} GB")
+
+
+def add_refetch(p):
+    p.add_argument("--workers", type=int, default=8, help="parallel downloads")
+
+
+def cmd_refetch(db, args):
+    """Download the purged files of labelled images back, verified by sha256."""
+    from . import purge
+
+    n, b = purge.refetch(db, args.workers)
+    print(f"refetched {n:,} files, {b / 2**20:.0f} MB")
+
+
+def _ticker(label):
+    """A `progress=` callback that rewrites one line with the running count."""
+    return lambda k: print(f"\r  {label} {k:,}   ", end="", flush=True)
 
 
 def add_restore(p):
     p.add_argument("--reason", default="unreadable:%", help="SQL LIKE over the reason")
-    p.add_argument("--relation", help="SQL LIKE over rejects.relation, what"
-                                      " `pad variants --audit` decided the file"
-                                      " actually was (e.g. 'recolour%%')")
+    p.add_argument("--relation", help="SQL LIKE over the retirement edge's relation,"
+                                      " what `pad variants --audit` decided the"
+                                      " file actually was (e.g. 'recolour%%')")
     p.add_argument("--relation-not", help="...or every relation but this LIKE,"
                                           " NULLs included: `--reason 'duplicate"
                                           " of %%' --relation-not copy`")
@@ -205,18 +223,14 @@ def cmd_variants(db, args):
             print(f"  {sum(r == reason for _, r, _ in got):9,} of {len(paths):7,} rejects  {reason}")
         return
     if args.audit:
-        n = variants.audit(db, args.limit,
-                           progress=lambda k: print(f"\r  audited {k:,}   ",
-                                                    end="", flush=True))
+        n = variants.audit(db, args.limit, progress=_ticker("audited"))
         print(f"\r{n:,} retirements audited        ")
         total = sum(r[1] for r in variants.audit_summary(db))
         for kind, k in variants.audit_summary(db):
             print(f"   {k:7,} {k / max(total, 1):6.1%}  {kind}")
         return
     if not args.group:
-        n = len(variants.fill(db, args.limit,
-                              progress=lambda k: print(f"\r  signed {k:,}   ", end="",
-                                                       flush=True)))
+        n = len(variants.fill(db, args.limit, progress=_ticker("signed")))
         print(f"\r{n:,} images signed        ")
     left = db.execute(f"SELECT count(*) FROM ({variants.PENDING}) _q").fetchone()[0]
     if left:
@@ -237,7 +251,6 @@ def cmd_variants(db, args):
 
 
 def add_dupes(p):
-    from . import dupes
 
     p.add_argument("--threshold", type=int, default=8, help="max phash Hamming distance")
     p.add_argument("--similarity", type=float, default=0.95, help="min embedding cosine")
@@ -262,8 +275,7 @@ def add_dupes(p):
 def _edges(db, dupes):
     """The edge half of a veto: today's cosine on the recorded edges, then the
     live pairs as new ones, so `dupes.last` reads the pixels on disk."""
-    n = dupes.rescore(db, progress=lambda k: print(f"\r  edges re-scored {k:,}",
-                                                   end="", flush=True))
+    n = dupes.rescore(db, progress=_ticker("edges re-scored"))
     print(f"\r{n:,} edges re-scored; {dupes.propose(db):,} live pairs proposed")
 
 
@@ -274,7 +286,7 @@ def cmd_dupes(db, args):
     if args.snapshot:
         return print(f"{dupes.snapshot(db, args.backup):,} edges in dupe_edges")
     if args.veto:
-        n = dupes.veto(db, progress=lambda k: print(f"\r  scored {k:,}", end="", flush=True))
+        n = dupes.veto(db, progress=_ticker("scored"))
         print(f"\r{n} pairs scored")
         return _edges(db, dupes)
 
@@ -289,9 +301,8 @@ def cmd_dupes(db, args):
         methods.append((col, dupes.near(db, col, args.threshold, args.k),
                         dupes.record_pairs))
     for table, name in [("emb_image", "clip"), ("emb_text", "text")]:
-        if _has_table(db, table):
-            methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
-                            dupes.record_pairs))
+        methods.append((name, dupes.semantic(db, table, args.similarity, args.k),
+                        dupes.record_pairs))
     for method, pairs, store in methods:
         # streamed, never listed: the pair count is the thing that does not fit
         print(f"{method}: {store(db, pairs, method)} duplicates")
@@ -305,7 +316,7 @@ def cmd_dupes(db, args):
 def _dedupe(db, dupes, args):
     """Report, or apply, the retirement of every proved copy."""
     n = dupes.dedupe(db, args.apply, args.where,
-                     progress=lambda k: print(f"\r  {k:,}", end="", flush=True))
+                     progress=_ticker(""))
     if args.apply:
         print(f"\r{n:,} copies moved to `rejects` (files untouched)")
     else:
@@ -321,18 +332,26 @@ def add_clean(p):
     p.add_argument("--redo", action="store_true",
                    help="re-clean rows already cleaned (after a detector change);"
                         " pair it with --where, e.g. 'native_w < width'")
+    p.add_argument("--ids", metavar="FILE",
+                   help="only the ids in the first column of FILE: a probe that"
+                        " found which rows a detector change moves hands them over"
+                        " here, where 60k of them in --where pass argv's 128 KB")
 
 
 def cmd_clean(db, args):
     """Restore native resolution and palette."""
     from . import clean
 
-    if args.redo and args.where.strip() == "true" and not args.limit:
+    if args.redo and args.where.strip() == "true" and not args.limit and not args.ids:
         # --redo drops the stored vectors of every row it touches, so the
         # corpus-wide form of it is days of CPU and a re-embed of 1M images.
-        raise SystemExit("--redo needs a --where (or a --limit) to scope it")
+        raise SystemExit("--redo needs a --where, --ids or --limit to scope it")
+    where = args.where
+    if args.ids:
+        ids = sorted({int(line.split()[0]) for line in open(args.ids) if line.strip()})
+        where = f"({where}) AND id IN ({','.join(map(str, ids or [0]))})"
     changed = failed = seen = 0
-    for _, info, err in clean.run(db, args.limit, args.where, redo=args.redo):
+    for _, info, err in clean.run(db, args.limit, where, redo=args.redo):
         failed += err is not None
         changed += err is None and info["rewrote"]
         seen += 1
@@ -392,7 +411,7 @@ def cmd_embed(db, args):
     """Compute image and/or description vectors."""
     from . import embed
 
-    kinds = ["siglip2", "naflex", "text"] if args.kind == "both" else [args.kind]
+    kinds = ["siglip2", "text"] if args.kind == "both" else [args.kind]
     for kind in kinds:
         if kind == "text":
             if args.redo is not None:
@@ -498,27 +517,6 @@ def cmd_focus(db, args):
         print(f"{id_}: {err or (text or '(nothing about the image)')}", flush=True)
 
 
-def add_group(p):
-    p.add_argument("--lo", type=float, default=0.80)
-    p.add_argument("--hi", type=float, default=0.97)
-
-
-def cmd_group(db, args):
-    """Find variant clusters.
-
-    Sheets are `pad split`'s job, and it groups what it cuts. Animations are
-    `images.n_frames`, filled by the `frames` stage: this wrote them as a
-    one-member `animation` group per image, keyed on `group_id IS NULL` - a
-    single slot copy/variant grouping had already spent - and so had written 0
-    rows in the corpus's life.
-    """
-    from . import groups
-
-    clusters = groups.cluster_variants(db, args.lo, args.hi)
-    n = groups.record(db, clusters, "variant")
-    print(f"{n} variant groups ({sum(len(v) for v in clusters.values())} images)")
-
-
 # --- review and quality -----------------------------------------------------
 
 def add_notpix(p):
@@ -595,6 +593,28 @@ def cmd_neighbours(db, args):
           " answer and is stored as \"\"")
 
 
+def add_snow(p):
+    p.add_argument("--apply", action="store_true",
+                   help="retire the live rows over the cut (default: measure and count)")
+    p.add_argument("--rescore", action="store_true",
+                   help="re-measure every flagged row and restore the snow rejects now spared")
+
+
+def cmd_snow(db, args):
+    """Backfill image_stats.snow and retire canvases of random noise."""
+    from . import snow
+    if args.rescore:
+        for done, total, back in snow.rescore(db):
+            print(f"  {done:,}/{total:,}  restored {back:,}", flush=True)
+    for done, total, hit in snow.backfill(db):
+        print(f"  {done:,}/{total:,}  static {hit:,}", flush=True)
+    if args.apply:
+        print(f"retired {snow.retire_all(db):,} ({snow.REASON};"
+              " nothing deleted, `pad restore` reverses it)")
+    else:
+        print(f"{len(snow.live(db)):,} live rows over {snow.CUT}; --apply to retire them")
+
+
 def add_outliers(p):
     p.add_argument("--limit", type=int)
     p.add_argument("--where", default="true")
@@ -618,8 +638,7 @@ def cmd_outliers(db, args):
     print(f"measured {n}, {failed} unreadable")
     if args.iso:
         for table, col in [("emb_image", "emb_iso"), ("emb_text", "cap_iso")]:
-            if _has_table(db, table):
-                print(f"{col}: {outliers.isolation(db, table, col)} images")
+            print(f"{col}: {outliers.isolation(db, table, col)} images")
     if args.top:
         ids, score, z, names, _ = outliers.scores(db)
         for i in np.argsort(-score)[:args.top]:
@@ -630,7 +649,9 @@ def cmd_outliers(db, args):
 
 def add_finetune(p):
     p.add_argument("--build", action="store_true",
-                   help="score the candidate pairs and cache them, then stop")
+                   help="score the candidate pairs and cache them, then stop. Needed"
+                        " before any text run: the cache goes stale as the corpus"
+                        " moves, and ~80 min of card at 4.22M texts (TODO 152)")
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--batch", type=int, default=48)
     p.add_argument("--lr", type=float, default=1e-4)
@@ -647,14 +668,29 @@ def add_finetune(p):
                    help="weight of the anchor to the frozen base embedding"
                         " (--image only); 0 disables it, which is the run that"
                         " cost fine grain 0.6247 -> 0.6110")
-    p.add_argument("--val-every", type=int, default=250,
-                   help="steps between held-out validations; 0 disables")
+    p.add_argument("--no-val", action="store_true",
+                   help="skip held-out validation (a CPU smoke: it is cuda-only);"
+                        " last.pt is still written on the clock")
+    p.add_argument("--eval-min", type=float, default=30,
+                   help="minutes of train time between validations and checkpoints")
+    p.add_argument("--resume", action="store_true",
+                   help="continue from this run's last.pt under emb_pixel-ckpt/")
+    p.add_argument("--content", metavar="NPZ", default=None,
+                   help="adapt the image tower on captions + noun P(yes) from"
+                        " this label file (probes/content_distill.py labels)."
+                        " Writes emb_pixel_content")
+    p.add_argument("--steps", type=int, default=2700,
+                   help="--content only: ~4s each, so 2700 is the 3h gate")
+    p.add_argument("--noun-text", metavar="VOCAB_JSON", default=None,
+                   help="--content only: also train P(yes) through the frozen text"
+                        " tower (probes/content_vocab.json). Writes emb_pixel_content2")
 
 
 def cmd_finetune(db, args):
     """Adapt SigLIP2 to this corpus with a LoRA over both towers."""
     from . import finetune
 
+    fit = {"val": not args.no_val, "eval_s": args.eval_min * 60, "resume": args.resume}
     if args.build:
         rows = finetune.candidates(db)
         print(f"  {len(rows)} candidate pairs")
@@ -664,6 +700,22 @@ def cmd_finetune(db, args):
         print(f"  {len(pairs)} pairs survive rank>={finetune.RANK_MIN}"
               f" and the cap of {finetune.TEXT_CAP}")
         return
+    if args.content:
+        run = finetune.train_content(
+            db, args.content, args.steps, lr=args.lr if args.lr != 1e-4 else 2e-5,
+            drift=4.0 if args.drift is None else args.drift,
+            limit=args.limit or None, noun_text=args.noun_text, **fit)
+        for done, total, loss, metrics in run:
+            if metrics:
+                print(f"  step {done}/{total}  capAUC {metrics[0]:.4f}  tagAUC {metrics[1]:.4f}"
+                      f"  held noun BCE {metrics[2]:.5f}", flush=True)
+            elif done % 20 == 0 or args.limit:
+                print(f"  step {done}/{total}  caption {loss[0]:.3f}  noun {loss[1]:.3f}"
+                      f"  drift {loss[2]:.5f}  noun-text {loss[3]:.3f}", flush=True)
+        name = "pixel_content" + ("2" if args.noun_text else "")
+        print(f"  merged model written to emb_{name}{'-smoke' if args.limit else ''}"
+              f"\n  now: probes/content_distill.py tower {name} - the chip-deck gate")
+        return
     if args.image:
         pairs = finetune.families(db)
         print(f"  {len(pairs)} pairs from variant families above"
@@ -672,11 +724,11 @@ def cmd_finetune(db, args):
             db, args.epochs, args.batch if args.batch != 48 else 24,
             args.lr if args.lr != 1e-4 else 2e-5, limit=args.limit or None,
             drift=finetune.DRIFT if args.drift is None else args.drift,
-            val_every=args.val_every)
+            **fit)
     else:
         run = finetune.train(
             db, args.epochs, args.batch, args.lr, limit=args.limit or None,
-            freeze_image=args.freeze_image, val_every=args.val_every)
+            freeze_image=args.freeze_image, **fit)
     out = None
     for done, total, loss, metrics in run:
         if metrics:
@@ -731,6 +783,12 @@ def add_bench(p):
                    help="subj@12 broken down by images.source - entry 0's"
                         " yardstick. Reads stored captions only, so check the"
                         " per-source coverage column before trusting a row")
+    p.add_argument("--judge", action="store_true",
+                   help="the comparison table: an LLM judge of 'names the"
+                        " subject' with the lexical hit, a shuffled-pair floor"
+                        " and a paired interval against the first model. Reads"
+                        " stored captions only and needs the card for the judge"
+                        " (--set corpus is the corpus-representative set)")
     p.add_argument("--cosine", action="store_true",
                    help="also report R@1/family judged by Qwen3-Embedding."
                         " Off by default: it costs ~1GB of VRAM, so it OOMs"
@@ -754,6 +812,15 @@ def cmd_bench(db, args):
             print(f"{src:24}{n:>5}" + "".join(
                 f"{x:>12.3f}" if i % 2 == 0 else f"{x:>7.2f}"
                 for i, x in enumerate(sc)), flush=True)
+        return
+
+    if args.judge:
+        models = args.models.split(",")
+        print(bench.JUDGED_HEAD)
+        with bench.card() as smi:
+            for r in bench.compare(db, models, args.n, args.evalset, ref=models[0]):
+                print(bench.judged_line(r), flush=True)
+        print(bench.judge_rate(smi))
         return
 
     kw = {} if args.kind == "embed" else {"cosine": args.cosine}
@@ -856,6 +923,32 @@ def cmd_search(db, args):
         print(f"{1 - dist:.3f}  {row['path']}  {row['objects'] or ''}")
 
 
+def add_authors(p):
+    p.add_argument("--titles", action="store_true",
+                   help="first read the flagged reddit titles with the LLM (text only)")
+    p.add_argument("--names", action="store_true",
+                   help="write a title's credited name as the author, not only"
+                        " that the uploader is not the artist")
+    p.add_argument("--limit", type=int, help="with --titles: read this many")
+
+
+def cmd_authors(db, args):
+    """Rebuild `image_author`: one resolved author (or game) per image."""
+    from . import author
+
+    if args.titles:
+        print(f"{author.titles(db, args.limit):,} titles read")
+    author.resolve(db)
+    print("{:,} copy families under two names, {:,} rows flagged, {:,} keys merged on one"
+          " handle in one copy or recolour family".format(*author.reposts(db)))
+    print("{:,} rows a title credits to someone else, {:,} with a name".format(
+        *author.credits(db, args.names)))
+    author.resolve(db)      # again: the claims above changed who is whose
+    for fam, n, person, game, distinct in author.coverage(db):
+        print(f"{fam:>16} {n:>9,} live  {person:>9,} person  {game:>9,} game"
+              f"  {distinct:>8,} distinct")
+
+
 # --- scraping ---------------------------------------------------------------
 
 def add_scrape(p):
@@ -883,12 +976,13 @@ SCRAPERS = {
     "pixeljoint":   lambda s, a, db: (s.pixeljoint(db), "pixeljoint", None),
     "spriters":     lambda s, a, db: (s.spriters(db), "spriters", None),
     "pixeljoint-recheck": lambda s, a, db: (s.pixeljoint_recheck(db), "pixeljoint", None),
+    "pixeljoint-authors": lambda s, a, db: (s.pixeljoint_authors(db), "pixeljoint", None),
     "spriters-recheck":   lambda s, a, db: (s.spriters_recheck(db), "spriters", None),
     "itch":         lambda s, a, db: (s.itch(pages=a.pages), "itch", None),
     "reddit":       lambda s, a, db: (s.reddit(a.sub, proxy=a.proxy, headless=not a.headed),
                                       f"reddit:{a.sub}", None),
     "reddit-dump":  lambda s, a, db: (s.reddit_dump(a.dump, a.sub), f"reddit:{a.sub}", None),
-    # --sub all: scrape.ARCTIC_SUBS in order; fanart: scrape.FANART_SUBS
+    # --sub all: scrape.ARCTIC_SUBS in order
     "arctic":       lambda s, a, db: (s.arctic(db, a.sub), f"reddit:{a.sub}", None),
     "reddit-authors": lambda s, a, db: (s.reddit_authors(db), "reddit-authors", None),
     "oga":          None,   # hf_oga: its own path into ingest
@@ -910,8 +1004,8 @@ def _scrape_jobs(scrape, db, args):
                 yield f"reddit-dump:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.reddit_dump(args.dump, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
-        elif name == "arctic" and args.sub in ("all", "fanart"):
-            for sub in scrape.ARCTIC_SUBS if args.sub == "all" else scrape.FANART_SUBS:
+        elif name == "arctic" and args.sub == "all":
+            for sub in scrape.ARCTIC_SUBS:
                 yield f"arctic:{sub}", lambda sub=sub: scrape.harvest(
                     db, scrape.arctic(db, sub), f"reddit:{sub}",
                     limit=args.limit, workers=args.workers)
@@ -952,9 +1046,9 @@ def add_run(p):
                    help="use the GPU even while something else is on it")
     p.add_argument("--serial", action="store_true",
                    help="one stage at a time, instead of the lanes concurrently")
-    # for the hours when an ad-hoc job holds the card: `gpu_busy` makes the GPU
-    # lane wait, but the LLM stages are deliberately exempt from it (they talk
-    # to llama-swap, which is what holds the card), so they would swap a 9GB
+    # for the hours when an ad-hoc job holds the card: `pipeline.fits` holds a card
+    # stage that has no room, but the LLM stages pass it whenever their model is
+    # resident (they talk to llama-swap, which is what holds the card), so they would swap a 9GB
     # model in and out under a running caption pass. --lane cpu keeps the cheap
     # stages draining without that fight.
     # (pipeline.LANES, spelled out: importing pipeline here would load it for
@@ -1009,6 +1103,21 @@ def add_status(p):
                    help="sample rates over this many seconds")
 
 
+def cmd_evals(db, args):
+    """Every stored head against the owner's key; flags a move past the last run."""
+    from . import evals
+
+    rows = [(r, None, False) for r in evals.measure(db)] if args.dry else evals.run(db)
+    for (head, metric, v, lo, hi, n), prev, flag in rows:
+        was = f"  was {prev['value']:.4f} ({prev['at']:%Y-%m-%d})" if prev else ""
+        print(f"{'DRIFT ' if flag else '      '}{head:7s} {metric:9s} {v:.4f}"
+              f" [{lo:.4f}, {hi:.4f}]  n={n:,}{was}")
+
+
+def add_evals(p):
+    p.add_argument("--dry", action="store_true", help="measure and print, store nothing")
+
+
 def cmd_stats(db, args):
     """Corpus totals."""
     row = db.execute(
@@ -1031,8 +1140,8 @@ def cmd_dashviews(db, args):
     Its own command and its own job in run-all.sh, not a pipeline stage: the
     stage list is driven by pending-set SQL over columns a stage writes, and
     "an hour has passed" is not that. It is also why these four views were
-    *empty* from the day they were created - `refresh_matviews` had no caller
-    at all, so the dashboard read 0 sources, 0 rejects and an empty facet
+    *empty* from the day they were created - the refresh had no caller at
+    all, so the dashboard read 0 sources, 0 rejects and an empty facet
     cloud, and every panel behind them was a blank chart nobody could tell
     from a quiet corpus (2026-09-19). Fifteen seconds an hour, CONCURRENTLY,
     so readers never block.
@@ -1047,32 +1156,6 @@ def cmd_dashviews(db, args):
 
 # --- wiring -----------------------------------------------------------------
 
-def _has_table(db, name):
-    return db.execute("SELECT to_regclass(?)", (name,)).fetchone()[0] is not None
-
-
-def add_etl(p):
-    p.add_argument("--stage", default="core",
-                   choices=("schema", "core", "vectors", "verify", "all"))
-    p.add_argument("--pg", help="override PAD_PG")
-    p.add_argument("--sample", type=int, default=10_000)
-
-
-def cmd_etl(db, args):
-    """Load the SQLite store into Postgres (docs/redesign.md, days 1-2).
-
-    `db` is unused: the ETL opens the sqlite file read-only itself, because the
-    one thing it must not do is write to the rollback.
-    """
-    from . import etl, pg
-    bad = etl.run(args.stage, url=args.pg or pg.URL)
-    for row in bad[:40]:
-        print("  ", *row)
-    if bad:
-        print(f"{len(bad)} difference(s)")
-    return 1 if bad else 0
-
-
 def cmd_migrate(db, args):
     """Show the schema revision. Alembic is what moves it.
 
@@ -1086,8 +1169,6 @@ def cmd_migrate(db, args):
     print(f"schema {v[0] if v else 'unstamped'}; `alembic upgrade head` to move it")
 
 
-# subcommand -> (runner, flag declarer or None). The help text is the runner's
-# own first docstring line, so a command cannot describe itself twice.
 def add_rejectlike(p):
     p.add_argument("--reason", default="manual_review",
                    help="which rejects to search from, as a SQL LIKE")
@@ -1114,8 +1195,6 @@ def cmd_rejectlike(db, args):
 
 
 def add_suspects(p):
-    p.add_argument("--tiers", action="store_true",
-                   help="write every pending image's tier under the latest round (the pipeline's stage)")
     p.add_argument("--seed", type=int, default=0, help="the draw's random seed")
     p.add_argument("--certify", metavar="RULE",
                    help="instead of the pilot, a uniform draw from where rule"
@@ -1123,9 +1202,6 @@ def add_suspects(p):
     p.add_argument("--n", type=int, default=100,
                    help="cards for --certify (72 certifies a clean sweep at"
                         " two-sided lb 0.95, ~93 one with one miss)")
-    p.add_argument("--round", action="store_true",
-                   help="fit on every answer so far and deal the next deck;"
-                        " /label?q=suspects runs this itself when it empties")
     p.add_argument("--uniform", type=int, metavar="N",
                    help="instead: deal N cards drawn uniformly over the whole"
                         " scored population - entry 45's unbiased stratum,"
@@ -1150,11 +1226,8 @@ def add_suspects(p):
 
 
 def cmd_suspects(db, args):
-    """Deal the next round, draw the pilot deck, or one rule's certify cohort."""
+    """Draw the pilot deck, or one rule's certify cohort."""
     from . import suspects
-    if args.tiers:
-        return print(f"{suspects.tiers(db):,} tiers written")
-
     if args.uniform:
         return suspects.draw_uniform(db, args.uniform)
     if args.keep:
@@ -1169,9 +1242,7 @@ def cmd_suspects(db, args):
         return suspects.draw_holdout(db, args.holdout, args.seed)
     if args.retire:
         return suspects.retire_fires(db, args.retire, args.apply)
-    if args.round:
-        suspects.next_round(db)
-    elif args.certify:
+    if args.certify:
         fires, added = suspects.certify(db, args.certify, args.n, args.seed)
         print(f"{args.certify} fires on {fires:,} images; {added:,} cards added")
     else:
@@ -1187,8 +1258,140 @@ def cmd_suspects(db, args):
         print(f"  {s:<22} {neg}/{n} rejected [{lo:.2f}, {hi:.2f}]")
 
 
-def add_pref_deck(p):
-    pass
+def add_bg(p):
+    p.add_argument("--deal", type=int, default=0, metavar="PER",
+                   help="deal PER random images of each background kind to /label?q=bg")
+    p.add_argument("--deal-fg", type=int, default=0, metavar="PER",
+                   help="deal PER pixel-art images of each FG_KINDS to /label?q=fg,"
+                        " with the student's mask (GPU: stop the pipeline)")
+    p.add_argument("--mask", action="store_true",
+                   help="store the student's subject bbox and fraction as bg:subject on every"
+                        " image with P(scene) < 0.5 (GPU: stop the pipeline)")
+    p.add_argument("--scene", action="store_true",
+                   help="refit the scene head and rescore every live image (CPU); the `scene` stage scores new rows")
+
+
+def add_objects(p):
+    p.add_argument("--deal", type=int, default=100, metavar="PER",
+                   help="deal PER pixel-art images of each mask source (alpha, student) to"
+                        " /label?q=obj with their pieces (student: GPU, or PAD_DEVICE=cpu)")
+    p.add_argument("--train", type=int, metavar="N",
+                   help="deal N student cards marked as training labels, outside the yardstick")
+    p.add_argument("--recut", action="store_true",
+                   help="cut the dealt cards again with the current code; a card whose"
+                        " pieces moved goes back in the deck")
+    p.add_argument("--store", action="store_true",
+                   help="store every alpha image's pieces as obj:pieces and a label PNG (CPU)")
+    p.add_argument("--taps", action="store_true",
+                   help="deal the dropped join deck's proposals to /label?q=objj as tap cards, one"
+                        " object each, with SAM 3's features stored beside them (GPU)")
+    p.add_argument("--pairs", action="store_true",
+                   help="deal the joined pieces of every fixed card to /label?q=objp as pair cards")
+    p.add_argument("--merged", metavar="KEY",
+                   help="deal the cards graded merged to /label?q=objp as pairs of neighbouring"
+                        " sprites cut by the backdrop, their masks under KEY (CPU)")
+
+
+def cmd_objects(db, args):
+    """The object-pieces judging deck."""
+    from . import objects
+    if args.recut:
+        n, moved = objects.recut(db)
+        print(f"{n:,} cards recut, {moved:,} moved and back in /label?q=obj")
+        return
+    if args.taps:
+        print(f"{objects.deal_taps(db):,} tap cards dealt to /label?q=objj")
+        return
+    if args.pairs:
+        print(f"{objects.deal_joins(db):,} pair cards dealt to /label?q=objp")
+        return
+    if args.merged:
+        print("pairs dealt to /label?q=objp, merged cards read, cards with a pair:", objects.deal_merged(db, key=args.merged))
+        return
+    if args.store:
+        t0 = time.time()
+        for done, n in objects.store(db):
+            print(f"  {done:,}/{n:,} stored, {done / (time.time() - t0):.0f} img/s", flush=True)
+        return
+    if args.train:
+        n = objects.deal(db, args.train, sources=("student",), deck="train")
+    else:
+        n = objects.deal(db, args.deal)
+    print(f"{n:,} cards dealt to /label?q=obj")
+
+
+def cmd_bg(db, args):
+    """The background detector's judging deck."""
+    from . import bg
+    if args.deal:
+        print(f"{bg.deal(db, args.deal):,} cards dealt to /label?q=bg")
+    if args.deal_fg:
+        print(f"{bg.deal_fg(db, args.deal_fg):,} cards dealt to /label?q=fg")
+    if args.mask:
+        t0 = time.time()
+        for done, n in bg.mask_pass(db):
+            if done % 51_200 < 1024 or done == n:
+                print(f"  {done:,}/{n:,} boxed, {done / (time.time() - t0):.0f} img/s", flush=True)
+    if args.scene:
+        for done, n in bg.scene_score(db):
+            if done % 200_000 < 20_000 or done == n:
+                print(f"  {done:,}/{n:,} scored", flush=True)
+
+
+def add_reask(p):
+    p.add_argument("--deal", metavar="TASK",
+                   help="deal re-ask cards for TASK (an answers.task, e.g. medium)"
+                        " to /label?q=again; with --uniform or --ranked")
+    p.add_argument("--uniform", type=int, metavar="N", help="N keys uniform over the eligible")
+    p.add_argument("--ranked", type=int, metavar="N",
+                   help="medium only: the N labels cleanlab rates least likely right")
+    p.add_argument("--audit", action="store_true",
+                   help="medium only: the labels the file's measurements contradict,"
+                        " ahead of every card already dealt (entry 104.3)")
+    p.add_argument("--split", action="store_true",
+                   help="medium only: every plain 'pixel art' from before the true-pixel-art"
+                        " button, ahead of every card already dealt")
+    p.add_argument("--reconcile", action="store_true",
+                   help="list store rows that disagree with what the log resolves to")
+    p.add_argument("--apply", action="store_true", help="with --reconcile: write and act on them")
+    p.add_argument("--readgate", action="store_true",
+                   help="move v4's unanswered read cards to /label?q=readgate (entry 96)")
+
+
+def cmd_reask(db, args):
+    """The answer log (TODO entry 100): deal re-asks, reconcile, flip rates."""
+    from . import answers, reject
+    if args.readgate:
+        print(f"{reject.readgate(db):,} cards moved to /label?q=readgate")
+    if args.deal:
+        if args.split:
+            from . import medium
+            n = answers.deal(db, args.deal, medium.split_ids(db), band="split", first=True)
+            print(f"{n:,} split cards dealt to the front of /label?q=again")
+        elif args.audit:
+            n = answers.deal(db, args.deal, answers.audit(db), band="audit", first=True)
+            print(f"{n:,} audit cards dealt to the front of /label?q=again")
+        else:
+            ids = (answers.ranked(db, args.ranked) if args.ranked
+                   else answers.uniform(db, args.deal, args.uniform or 200))
+            print(f"{answers.deal(db, args.deal, ids, band='ranked' if args.ranked else 'uniform'):,}"
+                  f" {args.deal} cards dealt to /label?q=again")
+    if args.reconcile:
+        n, tally = 0, collections.Counter()
+        for task, i, store, now, act, ids in answers.reconcile(db, args.apply):
+            n += 1
+            tally[(task, act)] += 1
+            if n % 500 == 0:
+                print(f"  {n:,} rows...", flush=True)
+            if act and (args.apply and ids or not args.apply):
+                print(f"  {task:<24} {i:>9} {store!s:>12} -> {now!s:<12} {act} {len(ids) or ''}")
+        for (task, act), k in sorted(tally.items(), key=str):
+            print(f"  {task:<24} {act or '-':<16} {k:,}")
+        print(f"{n:,} store rows {'rewritten' if args.apply else 'disagree (dry run)'}")
+    for t, n, k, lo, hi, dirs in answers.flips(db):
+        print(f"  {t:<28} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]  {dirs}")
+    for band, n, k, lo, hi in answers.band_flips(db, "medium"):
+        print(f"  medium, dealt {band:<16} {k}/{n} flipped [{lo:.3f}, {hi:.3f}]")
 
 
 def cmd_pref_deck(db, args):
@@ -1202,6 +1405,52 @@ def cmd_pref_deck(db, args):
     print(f"scored {total:,} pending cards; label them in pad browse at /label?q=prefhi")
 
 
+def add_reject_gate(p):
+    p.add_argument("--apply", action="store_true",
+                   help="retire them (with byte copies and recolours); the undo is"
+                        " pad restore --reason on the printed reason")
+    # the vec lane runs this stage last and arrivals keep it busy, so a
+    # corpus-wide backlog got one 20k chunk per ~10 min there: 6.17M rows was
+    # ~2 days, and a standalone loop is ~40s a chunk (2026-09-23)
+    p.add_argument("--backlog", action="store_true",
+                   help="score (and, armed, retire) every pending row now, newest first")
+    # a timestamp and not "all": a re-run with the same one skips what the
+    # killed run already re-stamped
+    p.add_argument("--rescore", metavar="BEFORE",
+                   help="re-score (and, armed, retire) live rows last scored before this"
+                        " UTC timestamp: a new model or cut reaching rows already stamped")
+    # one process is one core (63% python + 27% its backend at 316 rows/s,
+    # 2026-10-13), so 10M rows was 9 hours beside 19 idle cores
+    p.add_argument("--shard", metavar="K/N", default="0/1",
+                   help="with --rescore: only ids with id %% N = K, one process per K")
+
+
+def cmd_reject_gate(db, args):
+    """The arrival reject gate: what its cut takes of the rows it has scored."""
+    from . import reject
+    if args.backlog or args.rescore:
+        t = time.time()
+        k, n = map(int, args.shard.split("/"))
+        ids = args.rescore and [r[0] for r in db.execute(
+            "SELECT id FROM images WHERE state = 'live' AND reject_at < ? AND id % ? = ?"
+            " ORDER BY id DESC", (args.rescore, n, k)).fetchall()]
+        db.rollback()
+        for done, total in reject.run(db, ids=ids or None):
+            print(f"\n{time.strftime('%H:%M:%S')} scored {done:,}/{total:,}"
+                  f" ({done / (time.time() - t):.0f} rows/s)", flush=True)
+    ids = reject.over(db)
+    scored, = db.execute("SELECT count(*) FROM images WHERE state = 'live'"
+                         " AND reject_at IS NOT NULL").fetchone()
+    print(f"{len(ids):,} of {scored:,} scored live rows over p >= {reject.DEFAULT}"
+          f" ({', '.join(f'{s} p >= {v}' for s, v in reject.CUT.items())}) and no person's answer"
+          f" ({'armed' if reject.ARMED else 'shadow: the stage retires nothing'})")
+    if args.apply:
+        n = reject.retire(db)
+        print(f"\n{n:,} retired as '{reject.REASON}' or its recolours\n"
+              f"undo: pad restore --reason '{reject.REASON}',"
+              f" then --reason '{reject.REASON}: recolour of %'")
+
+
 def add_medium(p):
     p.add_argument("--gate-deck", type=int, metavar="N",
                    help="deal N uniform cards over what medium.GATE holds back")
@@ -1212,6 +1461,9 @@ def add_medium(p):
                    help="with --gate-deck: deal a band [P, --gate-cut) rather"
                         " than a prefix, which is how a cut above the current"
                         " one gets answers at all")
+    p.add_argument("--random-deck", type=int, metavar="N",
+                   help="deal N uniform cards over unanswered live images (the"
+                        " :random stratum the loss share divides by)")
     p.add_argument("--retire-gate", action="store_true",
                    help="report the gate cards' bound; retires the held-back images with --apply")
     p.add_argument("--apply", action="store_true", help="with --retire-gate")
@@ -1228,6 +1480,8 @@ def cmd_medium(db, args):
     if args.gate_deck:
         return medium.deal_gate(db, args.gate_deck, cut=args.gate_cut,
                                 floor=args.gate_floor)
+    if args.random_deck:
+        return medium.deal_random(db, args.random_deck)
     if args.retire_gate:
         bands, lost_hi, share, done = medium.retire_gate(db, args.apply,
                                                          args.gate_cut or medium.RETIRE)
@@ -1262,6 +1516,51 @@ def cmd_medium(db, args):
         print(f"  {s:<32} {n} answered, {other} not pixel art, round's kind right {right}/{n}")
 
 
+def add_palette(p):
+    p.add_argument("--limit", type=int, help="tag at most N images this run")
+    p.add_argument("--where", default="true", help="extra SQL filter on images")
+    p.add_argument("--batch", type=int, default=2000,
+                   help="rows per commit; the pass prints every batch")
+    p.add_argument("--redo", action="store_true", help="re-tag images already tagged")
+    p.add_argument("--top", type=int, default=13, help="print the N most common tags")
+
+
+def cmd_palette(db, args):
+    """Tag each image with the published palette its colours sit inside."""
+    from . import palette
+
+    for done, total in palette.run(db, args.limit, args.where, args.batch, args.redo):
+        print(f"  scanned {done}/{total}", flush=True)
+    for r in db.execute(
+            "SELECT value, count(*) FROM image_facts WHERE attr = 'palette'"
+            " GROUP BY value ORDER BY count(*) DESC LIMIT ?", (args.top,)):
+        print(f"  {r[1]:>9,}  {r[0]}")
+    print("browse them at /images?palette=<name>")
+
+
+def add_geom(p):
+    p.add_argument("--limit", type=int, help="fill at most N images this run")
+    p.add_argument("--edges", action="store_true",
+                   help="write the edge fact (flat | wraps) on opaque seam-0 rows instead")
+
+
+def cmd_geom(db, args):
+    """Fill seam / tile_unit / bbox / fill on rows measured before the columns existed."""
+    import time
+
+    from . import geom
+
+    t = time.time()
+    if args.edges:
+        for flat, wraps, bad, last in geom.edges(db, args.limit):
+            print(f"  flat {flat:,}  wraps {wraps:,}  unreadable {bad:,}  at id {last:,}"
+                  f"  {(flat + wraps + bad) / (time.time() - t):,.0f} rows/s", flush=True)
+        return
+    for done, bad, last in geom.backfill(db, args.limit):
+        print(f"  filled {done:,}  unreadable {bad:,}  at id {last:,}"
+              f"  {(done + bad) / (time.time() - t):,.0f} rows/s", flush=True)
+
+
 def add_retire_captions(p):
     p.add_argument("--ids", required=True,
                    help="file of image ids, one per line - the images whose"
@@ -1273,7 +1572,7 @@ def cmd_retire_captions(db, args):
     """Move captions written from pixels that no longer exist out of the way."""
     from . import ingest
 
-    ids = [int(x) for x in open(args.ids) if x.strip()]
+    ids = [int(x) for x in Path(args.ids).read_text().split()]
     n = db.execute("SELECT count(*) FROM captions WHERE image_id = ANY(?)"
                    " AND model NOT LIKE 'gt-%' AND model <> 'dataset'",
                    (ids,)).fetchone()[0]
@@ -1288,16 +1587,160 @@ def cmd_retire_captions(db, args):
                   flush=True)
     print(f"moved {moved:,} captions to `captions_retired`\n"
           "  restore with: INSERT INTO captions SELECT * FROM captions_retired"
-          " ON CONFLICT DO NOTHING;")
+          " ON CONFLICT DO NOTHING;  then `pad sync-tags`")
 
 
+def add_sync_tags(p):
+    p.add_argument("--window", type=int, default=20000, help="ids per transaction")
+
+
+def cmd_sync_tags(db, args):
+    """Rebuild `image_tags` from the wd-tagger captions, a window of ids at a time."""
+    import time
+
+    from . import ingest
+    from .db import commit_retry
+
+    top = db.execute("SELECT max(id) FROM images").fetchone()[0] or 0
+    db.commit()
+    rows, t = 0, time.time()
+    # by id window and not by caption: a tag whose caption was retired has no
+    # caption row to find it by, and has to go as well
+    for lo in range(0, top + 1, args.window):
+        ids = range(lo, lo + args.window)
+        rows += commit_retry(db, lambda ids=ids: ingest.sync_tags(db, ids)) or 0
+        if (lo // args.window) % 50 == 0:
+            print(f"  id {lo:,}/{top:,}, {rows:,} tags, {time.time() - t:.0f}s",
+                  flush=True)
+    print(f"{rows:,} tags in {time.time() - t:.0f}s")
+
+
+def add_visreg(p):
+    p.add_argument("action", choices=["build", "train", "embed"],
+                   help="build: the palette cache (resumable, ~2.2h on 12 cores),"
+                        " then the SigLIP2 targets and the held-out authors."
+                        " train: a run, resumed if its last.pt exists."
+                        " embed: a checkpoint's vectors to an npz for"
+                        " probes/multitask.py --extra")
+    p.add_argument("--name", default="main", help="the run's directory under visreg/runs")
+    p.add_argument("--steps", type=int, help="train: the schedule's length")
+    p.add_argument("--batch", type=int, default=256, help="per view; VISReg wants >= 256")
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--lam", type=float, default=0.6)
+    p.add_argument("--map", type=float, default=1.0,
+                   help="the map's starting weight; 0 is the plain-VISReg arm of the ablation")
+    p.add_argument("--keep", type=float, default=0.75, help="locals' token keep rate")
+    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--minutes", type=float, help="train: stop after this long (calibration)")
+    p.add_argument("--ckpt-blocks", type=int, default=12,
+                   help="blocks under activation checkpointing: 12 is 5.9 GiB and 209 img/s at batch 256; 9, 6 and 0 OOM in the locals' forward, a global-view block holding over a GiB")
+    p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--limit", type=int, help="build: the first N rows only")
+    p.add_argument("--ckpt", help="embed: the checkpoint")
+    p.add_argument("--every", type=int, default=1, help="embed: every Nth cached row")
+
+
+def cmd_visreg(db, args):
+    """Entry 78's domain embedder: the palette cache, VISReg training, vectors."""
+    from . import viscache, visreg
+
+    if args.action == "build":
+        viscache.build(db, args.limit)
+        cache = viscache.Cache()
+        print(f"  {len(cache):,} cached; targets and held-out authors next", flush=True)
+        viscache.targets(db, cache)
+        print(f"  held out: {viscache.held_out(db, cache).sum():,} rows", flush=True)
+    elif args.action == "train":
+        assert args.steps, "--steps: the schedule is a length, set from the calibration's rate"
+        visreg.train(db, args.name, args.steps, batch=args.batch, lr=args.lr, lam=args.lam,
+                     map_w=args.map, keep=args.keep, workers=args.workers, ckpt=args.ckpt_blocks,
+                     compile=not args.no_compile,
+                     limit_s=args.minutes * 60 if args.minutes else None)
+    else:
+        visreg.embed(args.ckpt, f"emb_visreg-{args.name}.npz", args.every)
+
+
+def add_gen_train(p):
+    p.add_argument("recipe", help="a TOML file with a [train] table, e.g. pad/gen/recipes/duo6.toml")
+    p.add_argument("--out", required=True, help="checkpoint directory; its last.pt is resumed")
+    p.add_argument("--hours", type=float, required=True, help="cumulative train hours to stop at")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. train.ema=0.99 (TOML syntax, repeatable)")
+
+
+def cmd_gen_train(db, args):
+    """Train the generator LoRA under a recipe (pad/gen/README.md)."""
+    import json
+
+    from .gen import config, train
+    t = config.load(args.recipe, config.Train, args.set)
+    print(json.dumps(config.as_dict(t), indent=1), flush=True)
+    train.train(t, args.out, args.hours)
+
+
+def add_gen_draw(p):
+    p.add_argument("recipe", help="a TOML file with a [draw] table, e.g. pad/gen/recipes/deploy.toml")
+    p.add_argument("--lora", required=True, help="a checkpoint: last.pt, best.pt or s{h}h.pt")
+    p.add_argument("--prompts", required=True, help="prompts.json")
+    p.add_argument("--out", required=True)
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. draw.sampler.cfg=2 (TOML syntax, repeatable)")
+
+
+def add_gen_reward(p):
+    p.add_argument("step", choices=["prompts", "feats", "fit"])
+    p.add_argument("args", nargs="*", help="feats: reals | text | NAME DRAWDIR [ARM]; fit: FAKES [W_MIS]")
+
+
+def cmd_gen_reward(db, args):
+    """EAM's frozen-feature reward (pad.gen.reward), one resumable step at a time."""
+    from .gen import reward
+    if args.step == "prompts":
+        reward.prompts()
+    elif args.step == "feats":
+        reward.feats(*args.args)
+    else:
+        reward.fit(args.args[0], *(float(a) for a in args.args[1:]))
+
+
+def add_gen_eam(p):
+    p.add_argument("recipe", help="a TOML file with an [eam] table, e.g. pad/gen/recipes/eam.toml")
+    p.add_argument("--out", required=True, help="checkpoint directory; its last.pt is resumed")
+    p.add_argument("--hours", type=float, required=True, help="cumulative train hours to stop at")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a recipe value, e.g. eam.lam=2 (TOML syntax, repeatable)")
+
+
+def cmd_gen_eam(db, args):
+    """Tilt the generator by EAM's frozen reward (pad/gen/eam_train.py, todo/186)."""
+    import json
+
+    from .gen import config, eam_train
+    e = config.load(args.recipe, config.Eam, args.set)
+    print(json.dumps(config.as_dict(e), indent=1), flush=True)
+    eam_train.train(e, args.out, args.hours)
+
+
+def cmd_gen_draw(db, args):
+    """Draw a prompt file with a generator checkpoint under a recipe."""
+    import json
+
+    from .gen import config, draw
+    d = config.load(args.recipe, config.Draw, args.set)
+    print(json.dumps(config.as_dict(d), indent=1), flush=True)
+    draw.generate(d, args.lora, args.prompts, args.out)
+
+
+# subcommand -> (runner, flag declarer or None). The help text is the runner's
+# own first docstring line, so a command cannot describe itself twice.
 COMMANDS = {
     "migrate":  (cmd_migrate, None),
-    "etl":      (cmd_etl, add_etl),
+    "authors":  (cmd_authors, add_authors),
     "ingest":   (cmd_ingest, add_ingest),
     "filter":   (cmd_filter, add_filter),
     "reject":   (cmd_reject, add_reject),
     "restore":  (cmd_restore, add_restore),
+    "refetch":  (cmd_refetch, add_refetch),
     "purge":    (cmd_purge, add_purge),
     "dupes":    (cmd_dupes, add_dupes),
     "variants": (cmd_variants, add_variants),
@@ -1307,24 +1750,37 @@ COMMANDS = {
     "caption":  (cmd_caption, add_caption),
     "attrs":    (cmd_attrs, add_attrs),
     "focus":    (cmd_focus, add_focus),
-    "group":    (cmd_group, add_group),
     "notpix":   (cmd_notpix, add_notpix),
     "reject-like": (cmd_rejectlike, add_rejectlike),
     "suspects": (cmd_suspects, add_suspects),
+    "reask":    (cmd_reask, add_reask),
+    "bg":       (cmd_bg, add_bg),
+    "objects":  (cmd_objects, add_objects),
     "medium":   (cmd_medium, add_medium),
-    "pref-deck": (cmd_pref_deck, add_pref_deck),
+    "palette":  (cmd_palette, add_palette),
+    "geom":     (cmd_geom, add_geom),
+    "reject-gate": (cmd_reject_gate, add_reject_gate),
+    "pref-deck": (cmd_pref_deck, None),
     "retire-captions": (cmd_retire_captions, add_retire_captions),
+    "sync-tags": (cmd_sync_tags, add_sync_tags),
     "align":    (cmd_align, add_align),
     "neighbours": (cmd_neighbours, add_neighbours),
     "outliers": (cmd_outliers, add_outliers),
+    "snow": (cmd_snow, add_snow),
     "bench":    (cmd_bench, add_bench),
     "probe":    (cmd_probe, add_probe),
     "verify":   (cmd_verify, add_verify),
     "finetune": (cmd_finetune, add_finetune),
+    "visreg":   (cmd_visreg, add_visreg),
+    "gen-train": (cmd_gen_train, add_gen_train),
+    "gen-draw": (cmd_gen_draw, add_gen_draw),
+    "gen-reward": (cmd_gen_reward, add_gen_reward),
+    "gen-eam": (cmd_gen_eam, add_gen_eam),
     "search":   (cmd_search, add_search),
     "scrape":   (cmd_scrape, add_scrape),
     "run":      (cmd_run, add_run),
     "browse":   (cmd_browse, add_browse),
+    "evals":    (cmd_evals, add_evals),
     "status":   (cmd_status, add_status),
     "stats":    (cmd_stats, None),
     "dashviews": (cmd_dashviews, None),

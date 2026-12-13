@@ -19,7 +19,7 @@ describe the model in production and not a variant of it.
 import numpy as np
 
 from pad import db as dbmod, suspects
-from probes.pref_curve import data, model
+from pad.pref import data, model, weights
 
 # the single `pref.score` pass that created the deck; every `pref` answer older
 # than it came off a deck with no knowledge of the head.
@@ -37,9 +37,7 @@ def split(db, ids):
 def oof(X, y, g):
     """Out-of-fold prediction from the weighted ridge `pref.score` deploys."""
     from sklearn.model_selection import GroupKFold
-    t = y.astype(int)
-    cnt = np.array([(t == c).sum() for c in (1, 2, 3, 4, 5)], dtype=np.float32)
-    w = np.array([1.0 / cnt[c - 1] for c in t])
+    w = weights(y)
     pred = np.zeros(len(y))
     for tr, te in GroupKFold(n_splits=5).split(X, y, g):
         mdl = model("ridge").fit(X[tr], y[tr], ridgecv__sample_weight=w[tr])

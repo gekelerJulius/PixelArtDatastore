@@ -1,4 +1,4 @@
-## 73. The Postgres redesign: the three yardsticks that missed
+# 73. The Postgres redesign: the three yardsticks that missed
 
 * **Status quo** - the re-measure is **done** (`docs/measured/bookkeeping.md`
   § 14dz, 2026-09-19): five yardsticks, **two pass, three miss**, and running

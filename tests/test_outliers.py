@@ -5,7 +5,6 @@ from _store import scratch
 import numpy as np
 from PIL import Image
 
-from pad import db as dbmod
 from pad.outliers import COLS, MILD, Z_MAX, measure, scores
 
 

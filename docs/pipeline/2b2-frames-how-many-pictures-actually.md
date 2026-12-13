@@ -1,5 +1,9 @@
 # 2b2. `frames` — how many pictures are actually in the file
 
+**Retired as a stage 2026-09-19 (redesign § 8).** `n_frames` is one getattr in
+`features.extract` now and NOT NULL on every row: +0.49ms on a GIF, 0.027ms an
+image corpus-wide, against a stage whose ordering SELECT alone was ~6.5s a
+call. What follows is the stage as it was, kept for why the column exists.
 
 One container-header read per row into `images.n_frames`: 1 for a still, n for
 an animation, and the read is from `path`, never `clean_path` - `clean` writes

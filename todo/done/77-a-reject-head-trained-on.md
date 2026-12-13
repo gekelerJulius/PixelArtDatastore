@@ -1,4 +1,4 @@
-## 77. A reject head trained on every retired row, not on 5k cards
+# 77. A reject head trained on every retired row, not on 5k cards
 
 *Done 2026-09-22 (docs/measured/bookkeeping.md § 14en, `probes/reject_head77.py`,
 `probes/reject_head77_deck.py`, `probes/reject_head77_retire.py`).*

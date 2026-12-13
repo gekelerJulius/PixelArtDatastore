@@ -24,9 +24,9 @@ from . import ingest
 from . import outliers as out
 
 PAGE = 60
-# The gallery justifies its rows to --row (app.css), so what is served has to
-# cover what a row can stretch a cell to - at 96 the sprites were being blown
-# up past their own pixels by the layout itself.
+# The gallery's cells are --cell wide (app.css), so what is served has to cover
+# what a cell can stretch to - at 96 the sprites were being blown up past their
+# own pixels by the layout itself.
 THUMB = 384         # gallery ceiling: a 1600px sheet is served at 384
 THUMB_MIN = 160     # gallery floor: a 24px sprite is served at 168 (7x)
 MANUAL = "manual_review"   # the reason a human click writes to `rejects`
@@ -47,17 +47,17 @@ META_FIRST = ["title", "description", "caption_normalized", "tags", "category",
 # canvases offline, and a layout that does the same would make the tool
 # unusable rather than plainer.
 STATIC = ("pico.min.css", "app.css",
-          "label.js", "pair.js", "cut.js", "dupe.js")
+          "label.js", "pair.js", "cut.js", "dupe.js", "ab.js")
 
 
 def static(name):
-    """One of the six static files, by exact name, with its content type.
+    """One of the eight static files, by exact name, with its content type.
 
     A membership test, not a path join: this process already serves files the
     database names, and a second file server whose argument comes from the url
     is how the first one becomes a directory traversal.
 
-    The four `.js` were 880 lines of javascript inside python string literals,
+    The first four `.js` were 880 lines of javascript inside python string literals,
     which no tool could read as javascript; they are read per request rather
     than at import, so editing one needs a browser reload and not
     ./restart-browse.sh (the html around them still does).
@@ -85,10 +85,11 @@ def pagerbar(path, args, page, more):
 
 # Every view, in the order they are worked. `/label` carries its own queue
 # switch rather than a second tab, so this list is the whole app.
+# /pairs, /cuts and /ab have no tab: what is still owed of them is dealt as
+# /label cards, and their tables are linked from its "stats & help"
 VIEWS = (("/", "overview"), ("/images", "images"), ("/label", "label"),
-         ("/pairs", "pairs"), ("/labels", "labels"), ("/groups", "sheets"),
-         ("/cuts", "cuts"), ("/dupes", "dupes"), ("/outliers", "outliers"),
-         ("/rejects", "rejects"))
+         ("/labels", "labels"), ("/groups", "sheets"), ("/dupes", "dupes"),
+         ("/outliers", "outliers"), ("/rejects", "rejects"))
 
 
 def nav(here="", args=None):
@@ -194,6 +195,19 @@ SCRIPT = """<script>
   if (on) on.scrollIntoView({inline: 'center', block: 'nearest'});
 
   document.addEventListener('click', e => {
+    const u = e.target.closest('.rst');
+    if (u) {
+      e.preventDefault();
+      u.disabled = true;
+      fetch('/restore?id=' + u.dataset.id, {method: 'POST'}).then(r => {
+        if (!r.ok) { u.disabled = false; u.textContent = 'failed'; return; }
+        r.text().then(n => toast('#' + u.dataset.id + ' restored'
+          + (n > 1 ? ' with ' + (n - 1) + ' cop' + (n > 2 ? 'ies' : 'y') : '')));
+        const cell = u.closest('.cell');
+        if (cell) cell.remove(); else u.textContent = 'restored \u2713';
+      });
+      return;
+    }
     const b = e.target.closest('.rej');
     if (!b) return;
     e.preventDefault();
@@ -215,23 +229,8 @@ def rej_button(id_):
     return f'<button class="rej" data-id="{int(id_)}">reject</button>'
 
 
-def ar(w, h):
-    """A cell's aspect ratio, which is what justifies the gallery's rows
-    (app.css `--ar`). Clamped, because one 4000x8 strip on the page would
-    otherwise take a whole row to itself and shrink everything else.
-    """
-    return f' style="--ar:{min(max(w / h, .3), 3.5):.3f}"' if w and h else ""
-
-
-@lru_cache(maxsize=8192)
-def imgsize(path):
-    """`rejects` stores no dimensions and the rows are justified by ratio.
-    PIL stops at the header, so 60 of these per page is a few milliseconds."""
-    try:
-        with Image.open(path) as im:
-            return im.size
-    except Exception:
-        return (0, 0)
+def rst_button(id_):
+    return f'<button class="rej rst" data-id="{int(id_)}">restore</button>'
 
 
 # Every write this server does, on a connection that cannot outlive the
@@ -256,6 +255,20 @@ def reject_image(id_):
             return 0
         ids = ingest.retire_family(db, row, MANUAL)
     HIDDEN.update(ids)
+    return len(ids)
+
+
+def restore_image(id_):
+    """`reject_image` backwards: this row, and the byte copies and recolours
+    retired with it, back to live. Returns how many came back."""
+    with writer() as db:
+        row = db.execute("SELECT * FROM images WHERE id=? AND state <> 'live'",
+                         (id_,)).fetchone()
+        if not row:
+            return 0
+        ids = [i for _, i in ingest.restore(db, row["reason"], path=row["path"],
+                                            copies=True) if i]
+    HIDDEN.difference_update(ids)
     return len(ids)
 
 
@@ -316,7 +329,7 @@ def _sample():
     `scoring` and `corpus_ref` are the same rows, and the fetch is the whole
     cost of both, so reading it twice was 9.8s where one read is 0.3s.
     """
-    return out.matrix(dbmod.connect(), "true", sample=SCORE_SAMPLE)
+    return out.matrix(dbmod.connect(), "i.state = 'live'", sample=SCORE_SAMPLE)
 
 
 @lru_cache(maxsize=1)
@@ -367,22 +380,17 @@ def outlier_view(args):
     page = int((args.get("p") or ["0"])[0])
     chunk = order[page * PAGE:(page + 1) * PAGE]
 
-    dims = {r[0]: (r[1], r[2]) for r in (q(
-        "SELECT id, width, height FROM images WHERE id IN"
-        f" ({','.join('?' * len(chunk))})", [int(ids[i]) for i in chunk])
-        if len(chunk) else [])}
     cells = []
     for i in chunk:
         top = hot_axes(z[i], names, 3)
         tip = "; ".join(f"{n} z={v:+.1f}" for n, v in top)
         cells.append(
-            f'<div class="cell"{ar(*dims.get(int(ids[i]), (0, 0)))}>'
-            f'<a href="/i/{ids[i]}" target="_blank">'
-            f'<img loading="lazy" src="/t/{ids[i]}"></a><div class="ov">'
-            f'<div class="meta"><span class="z">{rank[i]:.1f}</span>'
-            f'{rej_button(ids[i])}</div>'
+            f'<div class="cell"><a href="/i/{ids[i]}" target="_blank">'
+            f'<img loading="lazy" src="/t/{ids[i]}"><div class="ov">'
+            f'<div class="meta"><span class="z">{rank[i]:.1f}</span></div>'
             f'<div class="meta" title="{e(tip)}"><span>'
-            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div></div>')
+            f'{e(", ".join(n for n, _ in top)) or "-"}</span></div></div></a>'
+            f'{rej_button(ids[i])}</div>')
 
     more = (page + 1) * PAGE < keep.sum()
     legend = "".join(
@@ -429,8 +437,8 @@ SCOPES = {
                         " WHERE style = ?)"),
     "fam":    ("family", "id IN (SELECT image_id FROM image_side"
                          " WHERE meta->>'family' = ?)"),
-    "author": ("author", "id IN (SELECT image_id FROM image_side"
-                         " WHERE meta->>'author' = ?)"),
+    "author": ("author", "id IN (SELECT image_id FROM image_author"
+                         " WHERE author = ?)"),
 }
 
 
@@ -487,7 +495,9 @@ SORTS = {"": "id DESC", "old": "id ASC", "big": "width * height DESC",
          "small": "width * height ASC", "colours": "n_colors DESC"}
 SORT_LABELS = [("", "newest first"), ("old", "oldest first"),
                ("big", "largest canvas"), ("small", "smallest canvas"),
-               ("colours", "most colours"), ("grounded", "worst grounded")]
+               ("colours", "most colours")]
+# `sort=grounded` still works for the urls cli.py and docs print; the bar asks
+# it as "Caption mismatch" under More filters, since it filters as well as sorts.
 
 
 def sel(name, options, current, label=None):

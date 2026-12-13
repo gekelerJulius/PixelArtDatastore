@@ -5,7 +5,6 @@ import json
 import numpy as np
 
 from pad import embed, medium
-from pad.db import connect
 
 DIM = 1152
 
@@ -28,11 +27,11 @@ def test_labels_take_the_strongest_answer():
         (4, "is_pixel_art", False),          # the old 'unclear' folds to not-pixel-art
         (5, "reject_suspect", False)])                                  # a reject says nothing
     # the nine-value answer stays the kind head's label; only the binary half
-    # is folded (medium.fold), and the new boundary value is what abstains
+    # is folded (medium.fold), and borderline is a negative like any other
     assert medium.labels(db) == {1: (1, None), 2: (0, None), 3: (0, "3d render"),
                                  4: (0, "unclear")}
     db.execute("UPDATE images SET human_medium = ? WHERE id = 4", (medium.BORDER,))
-    assert 4 not in medium.labels(db)
+    assert medium.labels(db)[4] == (0, medium.BORDER)
 
 
 def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatch):
@@ -57,6 +56,10 @@ def test_a_round_fits_scores_deals_and_the_pipeline_resumes(tmp_path, monkeypatc
     kinds = ["pixel art"] * 3 + ["photograph", "3d render"]
     for i in range(1, 401):
         deal_one(i, kinds[i % 5], label=i <= 250)
+    # MIN_KIND borderline answers: a negative for the pixel head and never a
+    # kind, or `caption` would open with the word
+    db.execute("UPDATE images SET human_medium = ? WHERE id = ANY(?)",
+               (medium.BORDER, [5, 55, 105, 155, 205]))
     db.commit()
 
     name, cards = medium.next_round(db)
@@ -129,10 +132,17 @@ def _gate_store(pix_per_band):
 def test_the_gate_retires_on_recall_and_borderline_is_not_a_cost():
     # clean bands: the loss is a rounding error against LOSS, so it fires
     db = _gate_store({})
+    medium.deal_gate(db, n=5, cut=0.05)             # the daily pass's fresh cards
     bands, lost_hi, share, done = medium.retire_gate(db, apply=True, cut=0.05)
     assert [b[0] for b in bands] == [0.0, 0.01, 0.02, 0.03]
-    assert share < medium.LOSS and done == 40      # only the unanswered images
-    assert not medium._gated(db, cut=0.05)
+    assert share < medium.LOSS and done == 35      # unanswered and not waiting on a card
+    assert len(medium._gated(db, cut=0.05)) == 5
+    assert medium.deal_gate(db, n=5, cut=0.05) == 0     # a day with no arrivals
+
+    # the daily pass must not undo `pad restore`: a row brought back stays live
+    db.execute("UPDATE images SET state='live', reason=NULL, retired_at=NULL")
+    db.commit()
+    assert medium.retire_gate(db, apply=True, cut=0.05)[3] == 0
 
     # borderline is retirable, so it must not count against the budget
     db = _gate_store({})
@@ -146,3 +156,13 @@ def test_the_gate_retires_on_recall_and_borderline_is_not_a_cost():
     _, _, over, done = medium.retire_gate(db, apply=True, cut=0.05)
     assert over > medium.LOSS and done == 0
     assert len(medium._gated(db, cut=0.05)) == 40
+
+
+def test_a_row_stamped_embedded_with_no_vector_goes_back_to_embed():
+    """medium pends on embedded rows, so one with no stored vector would be
+    asked for it forever and stall every stage cheaper than this one."""
+    db = scratch()
+    i = add(db, "/x/1.png", embedded_at=NOW)
+    db.commit()
+    list(medium.score(db, {"kinds": ["photo"]}, "m", [i]))
+    assert db.execute("SELECT embedded_at FROM images WHERE id = ?", (i,)).fetchone()[0] is None

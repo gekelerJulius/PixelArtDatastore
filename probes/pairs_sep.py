@@ -18,11 +18,12 @@ an AUC with a very wide interval and is the point: the interval is what says
 how many more cards a usable answer costs. `copy` and `recolour` ride along as
 an anchor, free, because they are in the same table.
 
-Note the join. A verdict is keyed by the path /pairs displayed, which is
-`coalesce(clean_path, path)` for a live image and the original file for a
-retired one, so matching `images.path` alone finds 3 of 166 and matching both
-columns finds 82. The smaller number is what
-§ 14bg concluded these labels were unusable from; § 14bj corrects it.
+Note the join. Under SQLite a verdict was keyed by the path /pairs displayed,
+which is `coalesce(clean_path, path)` for a live image and the original file for
+a retired one, so matching `images.path` alone found 3 of 166 and matching both
+columns found 82 - the smaller number is what § 14bg concluded these labels
+were unusable from; § 14bj corrects it. Postgres keys them by id, so the trap
+is gone.
 
 Instruments are `dupes_sep`'s - same `stored`, `fresh` and bootstrapped `auc`,
 so the two probes' numbers can be read against each other. Its `auc` docstring
@@ -44,14 +45,12 @@ from probes.dupes_sep import auc, cosines, fresh, report, stored
 
 def labelled(db):
     """{kind: [(id_a, id_b)]} for every judged pair with both sides live."""
-    db.execute("CREATE TEMP TABLE p(path TEXT PRIMARY KEY, id INT)")
-    for col in ("coalesce(clean_path, path)", "path"):
-        db.execute(f"INSERT OR IGNORE INTO p SELECT {col}, id FROM images"
-                   " WHERE clean_path IS NOT NULL")
     out = {}
-    for r in db.execute("SELECT v.kind, pa.id a, pb.id b FROM pair_verdicts v"
-                        " JOIN p pa ON pa.path = v.a JOIN p pb ON pb.path = v.b"):
-        out.setdefault(r["kind"], []).append((r["a"], r["b"]))
+    for r in db.execute("SELECT v.kind, v.a_id, v.b_id FROM pair_verdicts v"
+                        " JOIN images a ON a.id = v.a_id JOIN images b ON b.id = v.b_id"
+                        " WHERE a.state = 'live' AND b.state = 'live'"
+                        " AND a.clean_path IS NOT NULL AND b.clean_path IS NOT NULL"):
+        out.setdefault(r[0], []).append((r[1], r[2]))
     return out
 
 

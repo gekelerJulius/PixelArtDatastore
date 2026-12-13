@@ -13,7 +13,6 @@ import pytest
 from PIL import Image
 
 from pad import variants
-from pad.db import connect
 
 PAL = np.array([[20, 30, 40, 255], [200, 10, 10, 255],
                 [10, 200, 10, 255], [0, 0, 0, 0]], np.uint8)
@@ -272,6 +271,11 @@ def test_parts_recovers_which_pixels_move_together(tmp_path):
     assert by[()]["pixels"] == int((art == 0).sum()), "the constant part"
     assert len(by[(0,)]["colours"]) == 2, "two colours that change as a set"
     assert len(by[(1,)]["colours"]) == 1
+    # the part cut out alone: its own pixels at their colour, the rest black
+    im, box = variants.crop(save("r", base), by[(1,)]["colours"])
+    assert box == (1, 1, 4, 3)
+    assert (np.asarray(im) == np.where((art == 2)[1:3, 1:4, None], [0, 200, 0], 0)).all()
+    assert variants.crop(save("r", base), ["#01020304"]) is None
 
 
 def test_attach_finds_the_family_a_row_arrives_into(draw, tmp_path):
@@ -370,3 +374,37 @@ def test_relation_sees_a_rewritten_file(tmp_path, draw):
     Image.fromarray(PAL[draw.art], "RGBA").save(b)          # b is now a copy of a
     os.utime(b, (0, 0))
     assert variants.relation(a, b)[0] == "copy"
+
+
+def test_a_member_reads_its_own_tags_and_its_reps_merge_without_colour():
+    t = variants.family_text("A red slime on a grey stone floor.",
+                             "slime, robot, green skin, colored skin, lance",
+                             "slime, knight")
+    assert t == "robot, lance. A slime on a stone floor."
+    assert variants.family_text("A blue knight.", None, None) == "A knight."
+
+
+def test_a_colour_goes_with_the_phrase_built_around_it():
+    u = variants.uncoloured
+    assert u("Wearing a blue outfit with red and gold accents and boots.") \
+        == "Wearing an outfit and boots."
+    assert u("A slime in shades of green and light blue, on a floor.") == "A slime, on a floor."
+    assert u("A blue-haired girl in a light pink dress.") == "A girl in a dress."
+    assert u("A unicorn on a dark background.") == "A unicorn on a dark background."
+    assert u("A sword rendered in red and gold tones.") == "A sword."
+    assert u("A garden with a vibrant color palette dominated by reds, greens, and whites.") \
+        == "A garden."
+    # § 14hd's residue: a predicate, a scheme, hints, a quote, a palette with no colour
+    assert u("Its body is green with purple accents, featuring horns.") \
+        == "Its body, featuring horns."
+    assert u("Squares in a gray and white color scheme with hints of orange, and a head.") \
+        == "Squares, and a head."
+    assert u("A rocket with 'RED ROCKET' in yellow text.") == "A rocket with 'RED ROCKET' in text."
+    assert u("A flat style using a limited palette.") == "A flat style using a limited palette."
+    assert u("A girl with blonde hair.") == "A girl with hair."
+
+
+def test_the_colour_vocabulary_is_the_one_14hd_scored():
+    from probes import recolour_caption as probe
+    probe.colour_words("")
+    assert variants.COLOUR_WORDS == probe.COLOUR_WORDS | set(probe.HUES)

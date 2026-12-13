@@ -1,0 +1,48 @@
+# one3_s plus the plan group (part 37's third group, owner 2026-12-11: jointly predicted, never a separate stage):
+# one DINOv3 code an 8 px block (probes/palette/v3_plan.py), hidden t^pp between the palette and the pixels.
+# The rest as one3_s, so the pair reads the plan's effect.
+# The one model on data v3 (part 37, todo/219), G2-small: about 40M, whole images <= 128 px and windows of larger
+# ones, text from a composed caption through SigLIP2's text tower on half the rows and the image's own vector (LAFITE
+# noise) on the rest (probes/palette/v3_side.py), exact R, G, B palette, a CLEAR pixel. No plan yet.
+[train]
+data = "scratchpad/v3"
+batch = 32
+lr = 3e-4
+betas = [0.9, 0.95]
+wd = 0.05
+clip = 1.0
+ema = 0.999
+warmup = 1000
+rp = 3.0           # t = U^(1/rp): mostly hidden, where a draw starts (A's rp 3)
+pe = 3.0           # the palette hides t^3: known before the pixels
+sig_drop = 0.1     # text guidance
+sig_noise = 0.5    # LAFITE's perturbation of the image vector, |noise| / |vector|
+taste_drop = 0.1
+text_share = 0.5   # the deploy input; image-vector rows keep the stand-in's coverage
+rej = 0.5          # reject_p cut (the store's 'a person would throw this away' head)
+pp = 2.0           # the plan hides t^2: after the palette, before the pixels
+plan_drop = 0.1    # the whole plan hidden: draws without one, and plan guidance
+front = 0.0        # rows in the draw's first state (one3_pyr3)
+lvw = []
+head_lr = 0.0
+contrast = 0.0     # the contrastive caption term (one3_pyr7c)
+contrast_m = 0.0
+crop_text = 0.0
+crop_replay = 0.0
+text = "text"
+pw = []
+self_cond = 0.0    # with arch.soft (one3_pyr7s)
+decay = 0.25       # the last 90 of 360 train-min: LR linearly to 0 (g1d's anneal: DINO 27.9 -> 24.9, CLIP 8.2 -> 6.7)
+phase_a = 0.0      # no phases
+pal_joint = 0.0
+[train.arch]
+d = 512
+depth = 12
+heads = 8
+w0 = 64
+w1 = 128
+pk = 1024
+pyr = []
+pyr_w = []
+pal_w = []
+soft = false        # self-conditioning (one3_pyr7s)

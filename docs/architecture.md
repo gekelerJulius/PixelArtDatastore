@@ -1,261 +1,181 @@
 # The shape of the thing
 
 [pipeline.md](pipeline.md) says what each stage does and why it sits where it
-does. This file says what depends on what — which is a different graph, and the
-difference is the point: **the stage order is a cost ordering, not a dependency
-ordering**, and three stages write columns that stages above them pend on. That
-is why `pipeline._empty` is a TTL and not invalidation-by-dependency, and it is
-the first thing to know before moving anything.
+does; [dataset.md](dataset.md) lists every table. This file says what depends
+on what — which is a different graph, and the difference is the point: **the
+stage order is a cost ordering, not a dependency ordering**, and a stage
+can re-pend one above it (`artist-focus` does; three did until 2026-10-16). That is why `pipeline._empty` is a TTL and
+not
+invalidation-by-dependency, and it is the first thing to know before moving
+anything.
 
 ## 1. The data flow
 
-Boxes are tables and columns; edges are "written by" / "read by". Dashed edges
-are the ones that point *backwards* up the stage list.
+Boxes are stages, cylinders are tables, `[[ ]]` are columns of `images`. Dashed
+edges point *backwards* up the stage list.
 
 ```mermaid
 flowchart TD
-    subgraph src[" "]
-      SCRAPE[scrape.py<br/>~10 sources] --> SEEN[(seen)]
-      SCRAPE --> INGEST
-      LOCAL[pad ingest DIR] --> INGEST
-    end
+    SCRAPE[scrape.py] --> SEEN[(seen)]
+    SCRAPE --> INGEST[ingest.add<br/>features.extract]
+    LOCAL[pad ingest DIR] --> INGEST
+    INGEST --> IMG[("images + image_side<br/>path, sha256, source, meta,<br/>size, n_colors, phash, n_frames")]
 
-    INGEST[ingest.add<br/>features.py] --> IMG[("images<br/>path, sha256, source, meta<br/>width/height, pixel_scale,<br/>n_colors, palette, phash, dhash")]
-    INGEST -.rejected.-> REJ[(rejects)]
+    IMG --> CLEAN[1 clean] --> CP[["clean_path, native_w/h,<br/>true_colors, was_lossy"]]
+    CP --> SIGN[2b sign] --> SIG[["pix_sha, shape_sha"]]
+    SIGN --> FAM[(groups + membership)]
+    CP --> MEAS[2 measure] --> ST[(image_stats)]
+    CP --> EI[3 embed-image] --> EMBI[(emb_image<br/>halfvec 1152, HNSW)]
 
-    IMG --> CLEAN[1 clean]
-    CLEAN --> CP[["images.clean_path<br/>native_w/h, true_colors,<br/>true_palette, was_lossy"]]
-
-    CP --> STATS[2 stats]  --> ST[(stats<br/>13 columns)]
-    CP --> SIGN[2b sign]   --> SIG[["images.pix_sha, shape_sha<br/>variant_id -> groups"]]
-    CP --> PIX[2c pixels<br/>dither + aa, one decode] --> ST
-    CP --> EI[3 embed-image] --> EMBI[(emb_image<br/>vec0 1152)]
-
-    EMBI --> SPLIT[4 split<br/>groups.sheetness]
-    CP   --> SPLIT
-    SPLIT --> SH[["images.sheet<br/>meta.grid"]]
-
-    EMBI --> MED[6 medium] --> PRB[(image_probes<br/>medium:pixel, medium:kind)]
+    EMBI --> SPLIT[4 split] --> SH[["sheet, meta.grid"]]
+    EMBI --> ARR[4b arrival] --> EDGE[(dupe_edges)]
+    SIG --> ARR
+    EMBI --> MED[6 medium] --> PIX[["pix_conf"]]
+    MED --> FACTS[(image_facts)]
     MED --> ST
-    CP --> F2[7 caption-florence2] --> CAP[(captions<br/>image_id, model, text)]
-    CP --> WD[8 caption-wd-tagger] --> CAP
+    EMBI --> REJ[6b reject] --> RP[["reject_p,<br/>state = rejected"]]
+    ST --> REJ
+
+    PIX --> GATE{{GATE}}
+    TIER --> GATE
+    EDGE --> GATE
+    EMBI --> SCENE[6s scene] --> SP[["scene_p"]]
+    EMBI --> NT[6n noun-tags] --> TAGS[(image_tags)]
+    GATE --> QW[6c caption-qwen3-vl] --> CAP[(captions)]
+    SP --> QW
 
     EMBI --> ALIGN[9 align]
-    CAP --> ALIGN
-    AT[["images.artist_text"]] --> ALIGN
-    ALIGN --> AL[(align<br/>image_id, source, cos)]
+    CAP --> ALIGN --> AL[(align)]
+    CAP -.-> ET[10 embed-text<br/>on demand, retired] -.-> EMBT[(emb_text<br/>halfvec 1024)]
+    GATE --> FOCUS[11 artist-focus] --> AT[["image_side.artist_text"]]
 
-    CAP --> ET[10 embed-text] --> EMBT[(emb_text<br/>vec0 1024)]
+    FOCUS -.clears aligned_at.-> ALIGN
 
-    IMG --> FOCUS[11 artist-focus]
-    CAP --> FOCUS
-    FOCUS --> AT
-    AT -.re-pends.-> ALIGN
-
-    AL --> NB[12 neighbours]
-    EMBI --> NB
-    NB --> CAP
-    CAP -.re-pends.-> ALIGN
-    CAP -.re-pends.-> ET
-
-    CAP --> ATTRS[13 attrs]
-    AL --> ATTRS
-    AT --> ATTRS
-    SIG --> ATTRS
-    ATTRS --> CAPM[["captions('merged')"]]
-    ATTRS -.paused.-> FACETS[["images.style, medium,<br/>perspective, time_of_day,<br/>setting, mood, objects,<br/>characters, items, scenery"]]
-
-    classDef cpu fill:#e8f0e8,stroke:#5a7
-    classDef gpu fill:#f0e8e8,stroke:#a57
-    class CLEAN,STATS,SIGN,PIX,SPLIT cpu
-    class EI,MED,F2,WD,ALIGN,ET,FOCUS,NB,ATTRS gpu
+    PEOPLE[/label/] --> ANS[(answers, verdicts,<br/>pair_verdicts, image_facts)]
+    ANS -.human_medium,<br/>frame / different.-> GATE
 ```
 
 **The backward edges are the whole scheduling problem:**
 
 | Edge | Why it exists | What it costs |
 |---|---|---|
-| `split` → new `images` rows | a sheet's cells are first-class images | entry 38 cut 150,664 sprites and re-pended every stage from `clean` down |
-| `artist-focus` (11) → `align` (9) | `artist` is a source `align` scores, written three stages later | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
-| `neighbours` (12) → `align` (9), `embed-text` (10) | it writes a `captions` row | small: 1.7% of the corpus |
-| ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | was the worst of them — the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock, and the TTL stays for the three above |
+| `artist-focus` (11) → `align` (9) | it writes a source `align` scores, and clears `aligned_at` to say so (`neighbours` and `attrs` did too until 2026-10-16) | `BATCH_FLOOR["align"] = 2048`, or align preempts every focus chunk and pays a 9 GB model swap each time |
+| a medium **round**, or a person's answer → `GATE` | a medium round rewrites every `pix_conf` | nothing to schedule: the gate is SQL over those scalars, so the image simply pends on the captioners |
+| ~~`split` → new `images` rows~~ | a sheet's cells were images | **gone with the cut** (entry 74): a detection is one UPDATE |
+| ~~`caption-joycaption` (14) → `align`, `embed-text`, `attrs`~~ | the *last* stage feeding three above it | **retired 2026-09-09**; it is why `EMPTY_TTL` is a clock |
 
-The only true precondition written down as such is `CLEANED`
-(`clean_path IS NOT NULL`), stated on every GPU stage because the lanes run
-concurrently. Everything else is enforced by ordering alone.
+The preconditions are written into each predicate in `pg.PENDING`
+(`clean_path IS NOT NULL`, `embedded_at IS NOT NULL`, ...), not left to
+ordering: the lanes run concurrently, and that is what stops an image being
+embedded from the JPEG-damaged original.
 
-## 2. Module dependencies
+## 2. Module layers
 
-```mermaid
-flowchart LR
-    db[db.py<br/>schema]
-    util[util.py<br/>tmap]
-    feat[features.py]
-    fac[facets.py]
+Top-level imports only; anything heavier (torch, another stage) is imported
+inside the function that needs it. README.md's table says what each module is
+for.
 
-    ing[ingest.py] --> db & feat
-    scr[scrape.py] --> ing & feat & util & db
-    cl[clean.py] --> db & dup & feat & util & emb
-    emb[embed.py] --> db & dup & ing & util & cap
-    cap[caption.py] --> db & dup & ing & util
-    var[variants.py] --> db & dup & util
-    dup[dupes.py] -.lazy.-> ing
-    grp[groups.py] --> db & dup & emb & feat & ing
-    out[outliers.py] --> dup & feat & util
-    px[pixels.py] --> dith[dither.py] & aaa[aa.py] & dup & feat & util
-    med[medium.py] --> dup & np[notpix.py] & sus[suspects.py]
-    np --> dup & emb
-    al[align.py] --> dup & emb
-    at[attrs.py] --> al & db & dup & util & var
-    nb[neighbors.py] --> al & at & dup & emb & util
-    ft[finetune.py] --> cap & db & emb & util
-    ver[verify.py] --> al & bench & emb & nb
-    bench[bench.py] --> at & cap & emb & ing
-
-    pipe[pipeline.py] --> cl & emb & cap & al & at & nb & med & px & grp & out & var & db
-    cli[cli.py] --> pipe & browse & bench & ver & ft & fac
-    br[browse.py<br/>+ browse_util/_views/<br/>_review/_dash/_label] --> pipe & at & al & dup & fac & grp & ing & np & out & var & bench
-    st[status.py] --> pipe & db
-
-    style pipe fill:#ffe,stroke:#a90
-    style br fill:#eef,stroke:#559
-    style cli fill:#eef,stroke:#559
-```
-
-Three layers, and they are clean:
-
-* **Leaves** — `db`, `util`, `features`, `facets` import nothing of ours, and
-  neither does `dupes` at import time: every stage module imports it for
-  `dupes.last()`, so its own imports stay inside the functions that need them.
-* **Stage modules** — each owns one stage, exports its own `PENDING` /
-  `UNSCORED` SQL so `pipeline.py` cannot drift from it, and imports only what
-  it reads.
-* **Drivers** — `pipeline`, `cli`, `browse`, `status`. `browse` is itself five
+* **Leaves** — `pg` (schema, predicates), `util`, `features` import nothing of
+  ours; `db` imports `pg` lazily. `dupes` (`db`, `util`) is imported by every
+  stage module for `dupes.last()`, so its own heavier imports stay lazy.
+* **Stage modules** — one per stage (`clean`, `variants`, `pixels`, `embed`,
+  `groups`, `medium`, `reject`, `caption`, `align`, `attrs`,
+  `neighbors`), each reading its predicate from `pg.PENDING` so the scheduler
+  cannot drift from the runner. `ingest` is the only writer of `state`.
+* **Scorers** — `outliers`, `dither`, `aa`, `snow`, `bg`, `notpix`, `facets`,
+  `pref`: functions a stage or a deck calls, no stage of their own.
+* **Drivers** — `pipeline`, `cli`, `status`, and `browse`, which is five
   modules in dependency order (`browse_util` -> `browse_views` ->
-  `browse_review` -> `browse_dash` -> `browse_label`) behind a star re-export,
-  split on 2026-09-14 out of one 3,353-line file; the yardstick was every view
-  rendering byte-for-byte the same HTML against the live store.
+  `browse_review` -> `browse_dash` -> `browse_label`) behind a star re-export.
+* **Offline** — `bench`, `verify`, `finetune`, `visreg` + `viscache`, `purge`;
+  and `probes/`, which imports `pad` and is never imported by it.
 
-There is no longer an edge the wrong way. There was one - `neighbors.py` →
-`pipeline.py`, for `_free_vram()` - and it is gone since 2026-09-14: the
-function drops the weights `embed.py` loads, so it lives there as
-`embed.free_vram()` and both the scheduler and the one stage that needs it
-mid-run call it from the leaf. `attrs.unload()` is the same concern reached the
-other way round and is still the scheduler's (`pipeline._evict_llm`), which is
-where it belongs - it asks *llama-swap* to drop a model this process never
-loaded.
+No edge points the wrong way: `embed.free_vram()` is in the leaf so both the
+scheduler and `neighbors` call it, and `pipeline._evict_llm` (asking
+*llama-swap* to drop a model this process never loaded) stays the scheduler's.
 
 ## 3. Where "what is true about this image" is stored
 
-Four different shapes for one idea, and the schema does not know they are one
-idea:
+| Shape | Holds | Written by |
+|---|---|---|
+| `images` scalars | what a filter or the gate reads per row: size, colours, `sheet`, `state`, `human_medium`, `pix_conf`, `reject_p` (`tier` is history: suspects' last round, unwritten since 2026-10-09), and one `*_at` stamp per stage | `ingest`, each stage |
+| `image_side` | the wide, rarely-read half: `palette`, `true_palette`, `meta` (JSONB), `artist_text` | `ingest`, `clean`, `attrs.focus` |
+| `image_stats` | one float per axis: the outlier axes, `noise`, `dither`, `aa`, `snow`, `notpix`, `emb_iso`, `cap_iso` | `pixels.run`, `medium.score`, `pad outliers` |
+| `image_facts` `(image_id, attr, source, value, conf)` | every categorical claim, with whose it is: `human` (the `/label` answer key), `probe:<model>` (an instrument, with the confidence that lets it abstain), `attrs` (the paused facets) | `pg.FACT` — `/label`, `facets.probe`, `medium`, `suspects`, `attrs` |
+| `image_tags` `(image_id, tag, source)` | wd-tagger's tags, one row each | the 2026-09 load only — see dataset.md |
+| `captions` `(image_id, model, text)` | every model's free text, `merged`, `dataset`, `gt-opus` | `pg.CAPTION` |
+| computed, stored nowhere | `facets.measured()` — size, colours, sheet role, cutout, aspect | — |
 
-| Shape | Holds | Written by | Read by |
-|---|---|---|---|
-| Wide columns on `images` | `style`, `medium`, `perspective`, `time_of_day`, `setting`, `mood`, `objects`, `characters`, `items`, `scenery` | `attrs.run` — **currently paused** (`attrs.FIELDS_CAPTION`) | `image_facets` view → `image_tags` view → `browse`, search |
-| Wide columns on `stats` | `dither`, `aa`, `notpix`, `noise`, `emb_iso`, `cap_iso` + 12 measurement axes | `outliers.run`, `pixels.run`, `medium.score` | `/outliers`, `/label` deck ordering |
-| Tall `(image_id, attr, value)` | `attributes` — the human answer key<br/>`image_probes` — what an instrument claims | `/label`, `facets.probe` | `facets._fit`, scoring |
-| Computed, stored nowhere | `facets.measured()` — size, colours, sheet_role, cutout, aspect | — | generator conditioning, `/label` draw |
-
-`facets.py`'s docstring is the design that reconciles them (MEASURED /
-SEEN / SAID, sorted by *instrument*), and § 12d is the measurement that
-condemned the first row: `time_of_day` answered "not applicable" 98% of the
-time, `setting` "no setting" 97%, `medium` "digital painting" 99.1%. The
-columns, the two views built on them and `variants.SHARED` are all still shaped
-around that first row. Its partial index is not: `idx_unfaceted` was dropped on
-2026-09-14 because `style IS NULL` had become true of all but 3,209 rows, so the
-index covered the whole table under the name of a pending set nothing reads.
-`db.DROPPED` is the mechanism that removal needed - `CREATE IF NOT EXISTS` has
-no inverse, so deleting a line from `SCHEMA` reaches new stores only.
-
-`stats` has the problem `captions` and `align` were explicitly built to avoid.
-Those two are tall — "the sources are data", so a new captioner needs no
-migration. `stats` is wide, so a new axis is an `ALTER TABLE`, a hand-edited
-pending predicate (`s.noise IS NOT NULL OR s.brightness IS NULL`, which names
-the newest column by hand), and a corpus-wide refill.
+Tall tables on purpose: the sources are data, so a new captioner, probe or
+question needs no migration. `image_stats` is the exception and a new axis is a
+revision plus a refill of `measured_at`. Facets are read through the
+`image_facets` view (a family member inherits its `rep`'s colour-independent
+ones) and searched through `content_tags`. § 12d is why the `attrs` facets are
+paused: `time_of_day` answered "not applicable" 98% of the time, `setting` "no
+setting" 97%, `medium` "digital painting" 99.1%.
 
 ## 4. Where "these two images are related" is stored
 
-Six encodings of overlapping relations:
-
 | Encoding | Relation | Exact? |
 |---|---|---|
-| `images.pix_sha` / `shape_sha` equality | copy / recolour | yes — an equivalence relation, so families are a `GROUP BY` |
-| `groups(kind, size, rep)` + `images.variant_id` | copy, variant | yes, derived from the above |
-| `groups(kind)` + `images.group_id` | animation | from a cosine band. `sheet` groups ended with the cut (entry 74) |
+| `images.pix_sha` / `shape_sha` equality | copy / recolour | yes — an equivalence relation |
+| `groups(kind, rep)` + `membership(image_id, group_id)` | `copy`, `variant` (recolour), `animation` families; `rep` is the member expensive stages run on | derived from the above |
 | `images.sheet` (NULL / 0 / −1 / n) + `meta.grid` | sheet role and its grid | geometry + `groups.sheetness`; nothing is cut |
-| `meta.sheet_of` (JSONB, GIN) | cell → parent, on the retired cells only | the parent link, in a blob |
-| `dupes(a, b, method, score, cos)` | near-duplicate | no — § 13: the cosine cannot tell a copy from a recolour from a frame, all at p50 0.98980 |
-| `dupe_edges(path, keeper, relation, cos)` — **keyed by path** | suspected duplicate: every 2026-08-31 retirement, plus the live pairs at the veto | no — a suspicion every runner works last (`dupes.last`), until today's cosine or a person clears it |
-| `pair_verdicts(a, b, kind)` — **keyed by path** | human verdict | the ground truth for the above |
+| `dupe_edges(a_id, b_id, origin, relation, score, cos)` | a *suspected* duplicate, and the hash / embedding pairs that propose one | no — § 13: the cosine cannot tell a copy from a recolour from a frame. Every runner works it last (`dupes.last`) until today's cosine or a person clears it |
+| `pair_verdicts(a_id, b_id, kind)` | a person's verdict: copy, recolour, frame, different | the ground truth for the above |
 
-`variants` is the newer and provably-correct half; `dupes` is the older
-threshold-based half that § 13 retired as a classifier but that still holds
-10.2M pair rows and three indexes, now read only to propose edges. `pair_verdicts` is keyed by path rather than id on
-purpose (a verdict must survive a retirement and a `pad restore`) — which means
-the corpus has two identifier conventions for the same object.
+Everything is keyed by image id. Ids are immutable and survive retirement
+(redesign § 1), which is what let the path-keyed tables of the SQLite era go.
 
 ## 5. The invariants
 
 These are the properties that make the whole thing restartable. Breaking any
 one of them is how the incidents in `docs/measured/` happened.
 
-1. **Pending is a query, never a queue.** Every stage's "what's left" is SQL
-   over the columns that stage writes, exported from the module that writes
-   them.
+1. **Pending is a query, never a queue.** A predicate in `pg.PENDING` over a
+   stamp the stage writes in the same statement as its result.
 2. **A row that can never succeed must leave the pending set.** `clean_path =
-   path` on an unreadable file, `""` for `artist_text`, `source='none'` in
-   `align`, an all-NULL `stats` row, `""` for `shape_sha`. Every one of these
-   is a "failed, and done" sentinel, and each was added after a stall.
-3. **Nothing is deleted.** `ingest.retire` → `rejects`, reversible by
-   `pad restore`. `retire-captions` for captions written from pixels that no
-   longer exist.
-4. **Transactions are per row or per small batch.** Six writers share one
-   SQLite file (scraper, the four lanes, browser).
+   path` on an unreadable file, `""` for `artist_text` and `shape_sha`,
+   `source='none'` in `align`, a stamp over NULL stats, `ingest.unusable`.
+   Each was added after a stall.
+3. **Nothing is deleted.** `ingest.retire` sets `state`; `pad restore` sets it
+   back. `captions_retired` holds captions written from pixels that no longer
+   exist. Only bytes go, through `pad purge`.
+4. **Transactions are per row or per small batch.**
 5. **A facet is never copied onto a family member.** Inheritance is the
-   `image_facets` view, so `images.style` keeps meaning "what attrs computed
+   `image_facets` view, so a fact with source `attrs` keeps meaning "computed
    for *this* image" and a family split is a no-op.
-6. **DDL is a separate step.** `connect()` refuses a stale store
-   (`db.StaleSchema`) rather than migrating it, because `CREATE INDEX` over
-   694k rows is minutes of exclusive lock and it killed two long passes. A
-   *removal* needs `db.DROPPED`, since `CREATE IF NOT EXISTS` has no inverse
-   and a line deleted from `SCHEMA` stays in every store that already has it.
-7. **Nothing is retired on a threshold.** A suspected duplicate is an edge
-   worked last, never a row removed; only a proved copy - equal bytes or equal
-   pixels - is retired. A cosine cut retired 417,268 images and a third were
-   wrong (§ 14by).
+6. **DDL is a separate step**: an Alembic revision, never `connect()`.
+7. **A pass that rewrites a stored input clears every stamp computed from it.**
+8. **Nothing is retired on a threshold.** A suspected duplicate is an edge
+   worked last; only a proved copy - equal bytes or equal pixels - is retired.
+   A cosine cut retired 417,268 images and a third were wrong (§ 14by). The
+   two learned retirements (`suspects`' reject tier until that stage was
+   retired, and `reject`) were each bounded by a human deck before they were
+   armed.
 
-## 6. What each stage costs, corpus-wide
+## 6. What each stage costs
 
-At 689,529 live images (2026-09-14 - the count halved when v31's reject tier
-was retired, § 14dc, so an older figure in a rate below is the corpus that rate
-was measured on, not today's), a full pass being rate times corpus; the rates
-are in `docs/measured/`, and what actually pends is `./status.py`.
+Per image; a full pass is the rate times `./status.py`'s live count (7,866,274 on
+2026-10-05), and the gate means the captioners and below see only a fraction
+of it. Each rate is dated by the section in `docs/measured/` it came from.
 
-| Stage | Rate | One full pass | Necessary because |
-|---|---|---|---|
-| `clean` | ~50% of wall | continuous | everything downstream would measure the JPEG damage |
-| `sign` | 1.0ms | ~22 min | one `attrs` call saved per recolour |
-| `pixels` | 13.2ms, one decode for both | ~2.5 h | ships as the `dither` and `edges` SEEN answers |
-| `embed-image` | 61.5 img/s | ~6.1 h | `notpix`, `dupes`, `split`, `align`, `neighbours`, outliers, every probe |
-| `split` | — | — | a sheet is provenance, a cell is a training unit |
-| `medium` | dot products on stored vectors, no tower | ~45 min | P(pixel art) at 0.948 held out, the `attrs.MEDIA` kind, and `stats.notpix` |
-| `caption-florence2` | 145ms | ~54 h | the only describer most of the corpus has |
-| `caption-wd-tagger` | 16ms | ~6.0 h | the opinion that can say nothing |
-| `align` | 248 img/s | ~1.5 h | the only referee for confident invention |
-| `embed-text` | 87 rows/s | ~4.3 h | text search, `stats.cap_iso` |
-| `artist-focus` | 1 call / distinct text | ~1 day | writes the slot `attrs` trusts most |
-| `neighbours` | 1.7% of rows | small | +0.078 subject accuracy where nothing else is grounded |
-| `attrs` | 127 calls/min (§ 14ai) | once per family, on what pends | the reconciled description |
+| Stage | Rate | Necessary because |
+|---|---|---|
+| `clean` | ~50% of wall while scraping | everything downstream would measure the JPEG damage |
+| `sign` | 1.0ms | copies and recolours proved exactly, and a family's members inherit its facets |
+| `measure` | ~22ms, one decode | the outlier axes, `dither` / `aa`, and a third of `reject`'s input |
+| `embed-image` | 61.5 img/s | the whole `vec` lane, `align`, every probe |
+| `split` | 32.8 rows/s | a sheet's grid, without cutting it |
+| `arrival`, `medium`, `reject` | numpy over stored vectors; `reject` ~1,000 rows/s | the gate: the card is spent only on what is probably good pixel art |
+| `scene`, `noun-tags` | numpy over stored vectors; `scene` 745 rows/s (§ 14hw) | which rows get a caption, and `content_tags`' tag arm, for no card (§ 14jd) |
+| `caption-qwen3-vl` | 318.5 img/min on the 4B, card 89% (§ 14ja) | the one describer, on scene rows |
+| `align` | 248 img/s | the only referee for confident invention |
+| ~~`embed-text`~~ | 87-116 rows/s | **out of the pipeline 2026-10-05** (entry 121): only `pad search --on emb_text` and `cap_iso` read it; `pad embed text` fills it on demand (§ 14hh) |
+| `artist-focus` | 1 call / distinct text | the artist's words, cut to what is about the picture |
 
-Retired, for having no consumer proportionate to their cost (the first two on
-2026-09-09, `notpix` on 2026-09-14):
-
-| Stage | Rate | One full pass | Why it went |
-|---|---|---|---|
-| `notpix` | ~250/s | ~45 min a pass | **retired 2026-09-14**: `medium._x`'s first 24 columns are its own prompt lists, so it recomputed a number the stage below it had, 1.2e-07 apart (§ 14de). `pad notpix` stays |
-| `embed-naflex` | ~61 img/s | ~6.1 h a pass | nothing downstream read it; `/similar` repointed to `emb_image`. Its table went too on 2026-09-14 — 647,895 vectors, 5.5 GB, 14% of the file and of every backup; `pad embed --on naflex` rebuilds it |
-| `caption-joycaption` | ~5s | ~78 days | never finished; now `pad caption joycaption --untitled-first` |
+`caption-florence2`, `caption-wd-tagger`, `neighbours` and `attrs` left on 2026-10-16/17 (todo/done/141-143). Retired
+stages and why: [pipeline.md](pipeline.md) "Stages that left the list".
 
 ## 7. Propose, then verify — the half that survived
 
@@ -265,17 +185,19 @@ is not evidence.** The rest of that design was outside advice written before
 anything was measured (the transcript is in git at `8911501`); what became of
 it:
 
-* **Several cheap opinions, each scored against the image.** florence2 and
+* **Several cheap opinions, each scored against the image** - as built until
+  2026-10-16; since then qwen3-vl on scene rows, the noun head's tags and the
+  artist's words are what is left (todo/done/141-143). florence2 and
   wd-tagger on everything, qwen3-vl on the slices entry 0 reached (§ 14t),
   joycaption on a sample, and the artist's words through `artist-focus`.
   `align` scores every source separately in SigLIP2 space, so "which of these
   describes the picture" is a rank, not a belief.
 * **A gate, and an abstention behind it.** Below `align.GATE` (0.109) on every
-  source, `neighbours` asks what the artists of the nearest images called
-  theirs, and needs a `QUORUM` to write anything. An image with no
+  source, `neighbours` asked (until 2026-10-16) what the artists of the nearest images called
+  theirs, and needed a `QUORUM` to write anything. An image with no
   determinable subject gets none.
 * **The artist's text raises recall and never overrides the image**: it
-  outranks the models in `attrs` only above `ARTIST_GATE` (§ 2f), and pasted
+  outranked the models in `attrs` only above `ARTIST_GATE` (§ 2f), and pasted
   into a single sighted call with nothing checking it, it is worth nothing
   (§ 14bv).
 
@@ -292,10 +214,14 @@ And what was measured and is dead:
 ## 8. Reading order for a change
 
 * Changing a **stage's position** → this file § 1, then pipeline.md.
-* Adding a **column** → db.py's `SCHEMA` *and* `ADDED_COLUMNS`, then
-  `pad migrate` with the pipeline stopped, then `EXPLAIN QUERY PLAN` over every
+* Adding a **stage** → a predicate in `pg.PENDING` (its partial index comes
+  with it), a `*_at` stamp, an Alembic revision, a runner whose first `ORDER
+  BY` key is `dupes.last()`, one `STAGES` entry, a page under `docs/pipeline/`.
+* Adding a **column** → `pg.py` and a revision, then `EXPLAIN` over every
   query the column introduces.
-* Adding an **attribute** → `facets.ASKED`, and § 3 above for which of the four
-  surfaces it belongs on.
-* Adding a **captioner** → `captions` needs no migration; `attrs.DESCRIBERS`,
-  `SMALL_FIRST`/`BIG_FIRST` and `align.UNSCORED` do.
+* Adding an **attribute** → `facets.ASKED`; the answer is an `image_facts` row.
+* Adding a **captioner** → `captions` needs no migration; a reader of it
+  does - `nouns.captions` is the one that picks a row's text.
+* Adding a **`/label` deck or a view** → a row in `browse_label.QUEUE`, whose
+  priority number is the only thing that places it in the default deck / the owning
+  `browse_*` module, a control for every parameter, `./restart-browse.sh`.

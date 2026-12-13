@@ -1,4 +1,4 @@
-## 14el. Inverse-frequency weighting buys the 5s back, at ridge's expense elsewhere
+# 14el. Inverse-frequency weighting buys the 5s back, at ridge's expense elsewhere
 
 `probes/pref_curve.py` (`classes(..., weighted=True)`), same 5-fold
 `GroupKFold` by variant family as § 14ek, now on 1,632 scored cards (the deck

@@ -5,13 +5,18 @@
 child dies with the session's process group and `nohup` does not help. See
 CLAUDE.md.
 
-**Validate in-loop, checkpoint, early-stop.** `finetune.train` now scores
-held-out caption AUC and single-word AUC every `--val-every` steps, saves the
-adapter (32MB, not the 2.2GB merge), early-stops on patience and merges the
-best step *by fine grain* — selection on loss or on caption AUC would have
+**Validate in-loop, checkpoint, early-stop.** Every `finetune` run scores
+held-out caption AUC and single-word AUC every `--eval-min` (30) minutes of
+train time and at the end, overwrites `last.pt` (the adapter, 32MB not the
+2.2GB merge, with the optimiser state `--resume` picks up) and `best.pt`
+when the eval improves, early-stops on patience and merges the best one - for
+`train`, *by fine grain* - selection on loss or on caption AUC would have
 picked the worst model in run 1, since both agreed with each other and with
 nothing that mattered. Run 1 had none of this and cannot say at which step it
-went wrong.
+went wrong. The text run's pairs come from `trainpairs.npz`, which goes
+stale as the corpus moves: `train` refuses one that names a retired image,
+and rebuilding it is `pad finetune --build`, ~80 min of card (§ 14jl,
+TODO entry 152).
 
 Fine grain in validation uses content words from the human `dataset` captions,
 not wd-tagger: 800 held-out images, ~119 words after banding and a stopword

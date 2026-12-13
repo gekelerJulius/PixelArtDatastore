@@ -31,7 +31,8 @@ crash never lands mid-generation.
 
 **The rebuild is worth 231-233 img/min against § 14g's 184.3** on the same
 `caption.llamaswap` path, 400 images, `-ngl 99 -np 6 --kv-unified -c 12288`
-unchanged, with the card at 94% and 187W of a 200W cap while it ran. That is 1.26x raw and 1.50x against the 154.6 img/min the aborts
+unchanged, with the card at 94% and 187W of a 200W cap while it ran. That is 1.26x raw and 1.50x against the 154.6
+img/min the aborts
 were actually delivering (§ 14q). The wrapper
 (`locag/scripts/llama-server-logged.sh`) points at
 `/home/juli/llama.cpp-head/build/bin/llama-server`; `LLAMA_BIN` reverts it.

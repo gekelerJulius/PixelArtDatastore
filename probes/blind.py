@@ -7,7 +7,7 @@ and `edges` at all), and 30 dither-only rows balanced 15/15 by the human's
 answer. Selection knows the human labels; the *answerers* never see them, and
 every rate below is reported per class so the stratification cannot flatter one.
 """
-import json, os, random, sys
+import json, os, random
 from PIL import Image
 from pad import db as dbmod, facets
 
