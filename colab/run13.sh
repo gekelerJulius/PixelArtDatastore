@@ -49,6 +49,7 @@ for a in ("x1", "x04"):
 print(min(r, key=r.get))
 PY
 )
+[ -n "$W" ] || { ph "LR test gave no winner"; exit 1; }  # both arms failed: don't start the main run
 LR=$([ "$W" = x04 ] && echo 1.2e-4 || echo 3e-4)
 ph "LR test winner $W (lr $LR)"
 # 4. the main run: the winner's folder resumed with draw evals at cfg 2, compiled if the card takes it

@@ -17,7 +17,7 @@ ls -S $D/v3 | xargs -P4 -I{} sh -c "cp -n '$D/v3/{}' /content/v3/ && echo \"\$(d
 ph "v3 copied $(du -sh /content/v3 | cut -f1)"
 wait
 zstd -dq --rm -f /content/v3/crop_sig.npy.zst -o /content/v3/crop_sig.npy && ph "crop_sig unpacked"
-ln -sfn /content/v3 scratchpad/v3
+mkdir -p scratchpad && ln -sfn /content/v3 scratchpad/v3  # scratchpad/ is untracked, so not in the tarball
 cp -n $D/runs/one3_pyr8/last.pt /content/pyr8_last.pt
 cp -n $D/scratchpad/pref_head.pkl scratchpad/
 cp -rn $D/store/. /content/store/
