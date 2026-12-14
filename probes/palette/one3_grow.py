@@ -13,8 +13,8 @@ import sys
 import torch
 
 sys.path[:0] = ["."]
-from pad.gen import config  # noqa: E402
-from pad.gen import one3 as O  # noqa: E402
+from pad.gen import config
+from pad.gen import one3 as O
 
 
 def groups(net, head_lr):
@@ -53,9 +53,10 @@ def main():
     ap.add_argument("new")
     ap.add_argument("--old-recipe", "--old", dest="old_recipe", required=True)
     ap.add_argument("--recipe", required=True)
+    ap.add_argument("--set", action="append", default=[], help="as one3's, applied to both recipes")
     a = ap.parse_args()
     ck = torch.load(a.old, map_location="cpu", weights_only=False)
-    ck, added, n = grow(ck, config.load(a.old_recipe, O.Train, []), config.load(a.recipe, O.Train, []))
+    ck, added, n = grow(ck, config.load(a.old_recipe, O.Train, a.set), config.load(a.recipe, O.Train, a.set))
     print(f"added {len(added)} tensors, {n / 1e6:.2f}M params: {', '.join(added)}")
     torch.save(ck, a.new)
 

@@ -1,0 +1,63 @@
+#!/bin/bash
+# On the Colab VM, detached after stage.sh: pyr13 grown from pyr8, fork evals at cfg 1 and 2, a 30 train-min LR test
+# (x1 against x0.4, held CE on the raw weights), then the winner resumed as the main run (constant LR, evals at cfg 2).
+# Each phase leaves a line in /content/run.log; every run folder is on Drive, so a cut session loses at most 30 min.
+set -uo pipefail
+B=${B:-/content}  # the VM's root; a local dry run points it elsewhere
+D=${D:-$B/drive/MyDrive/PixelArtDatastore}
+O=$D/runs/one3_pyr13_colab
+L=$B/run.log
+R=pad/gen/recipes/one3_pyr13.toml
+DRAW="ps=2,tend=0.6,pclock=1,asteps=16,carry=0"
+ph(){ echo "[$(date -Is)] $*" >> $L; }
+until grep -q DONE $B/stage.log; do sleep 10; done
+cd ${REPO:-$B/PixelArtDatastore}
+export HF_HUB_CACHE=$B/hf HF_HUB_OFFLINE=1 PAD_STORE=$B/store
+PY=${PY:-python}
+X=(${X:-})  # extra --set flags for a dry run
+mkdir -p $O
+nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \
+    > $B/gpu.csv 2>/dev/null &
+T="$PY -m pad.gen.one3 $R --set train.decay=0.0 ${X[*]}"
+# 1. grow
+[ -f $O/grown.pt ] || { $PY probes/palette/one3_grow.py $B/pyr8_last.pt $B/grown.pt \
+    --old pad/gen/recipes/one3_pyr8.toml --recipe $R ${X[*]} >> $L 2>&1 && cp $B/grown.pt $O/grown.pt; } || \
+    { ph "grow failed"; exit 1; }
+[ -f $B/grown.pt ] || cp $O/grown.pt $B/grown.pt
+H0=$($PY -c "import torch; print(torch.load('$B/grown.pt', map_location='cpu', weights_only=False)['t'] / 3600)")
+ph "grown, t0 ${H0} h"
+# 2. fork evals: what guidance does on the same weights (cfg 1 links back to pyr8's history)
+for c in ${CFGS-1 2}; do
+    grep -q "\"tag\": \"cfg$c\"" $O/evals/metrics.jsonl 2>/dev/null && continue
+    $T --out $O/evals --eval-only $B/grown.pt --tag cfg$c --draw "$DRAW,cfg=$c" >> $B/evals.log 2>&1
+    ph "eval cfg$c rc=$?"
+done
+# 3. the LR test: same batches (seeded by step), eager, 30 train-min each
+HL=$($PY -c "print($H0 + ${LRH:-0.5})")
+for a in "x1 3e-4" "x04 1.2e-4"; do
+    set -- $a
+    $T --out $O/lr_$1 --init $B/grown.pt --hours $HL --held-only --fit --set train.lr=$2 >> $B/lr_$1.log 2>&1
+    ph "lr_$1 rc=$?"
+done
+W=$($PY - $O <<'PY'
+import json, sys
+r = {}
+for a in ("x1", "x04"):
+    rows = [json.loads(l) for l in open(f"{sys.argv[1]}/lr_{a}/metrics.jsonl")]
+    m = rows[-1]["metrics"]
+    r[a] = m["raw_held_pix_ce"] + m["raw_held_sparse_ce"]
+print(min(r, key=r.get))
+PY
+)
+LR=$([ "$W" = x04 ] && echo 1.2e-4 || echo 3e-4)
+ph "LR test winner $W (lr $LR)"
+# 4. the main run: the winner's folder resumed with draw evals at cfg 2, compiled if the card takes it
+C=--compile
+for k in 1 2; do
+    $T --out $O/lr_$W --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" ${MAINX:-} >> $B/main.log 2>&1
+    rc=$?; ph "main rc=$rc ($C)"
+    [ $rc = 0 ] && break
+    grep -qiE "triton|inductor|compile" $B/main.log && C="" || break  # a card torch.compile refuses: eager
+done
+cp $B/*.log $B/gpu.csv $O/ 2>/dev/null
+ph END

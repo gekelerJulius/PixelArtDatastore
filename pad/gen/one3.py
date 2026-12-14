@@ -821,6 +821,8 @@ def main():
     ap.add_argument("--tag", default="reread")
     ap.add_argument("--init", default="", help="a checkpoint to fork under this recipe when OUT has none (harness)")
     ap.add_argument("--hi", action="store_true", help="the eval also draws the captions at taste HI (hi_*)")
+    ap.add_argument("--held-only", action="store_true", help="no draws or judges: every 10 train-min the held CE of "
+                    "the raw and the EMA weights (an LR test reads the raw ones, which the EMA lags by ~1/(1-ema) steps)")
     ap.add_argument("--fit", action="store_true", help="the micro-batch and checkpointing measured to fit this card "
                     "fastest, the effective batch kept (the recipe's batch x accum); not recorded, so a resume is free")
     ap.add_argument("--grow", type=float, default=1.0, help="with --fit: let the effective batch grow to up to GROW x "
@@ -846,14 +848,16 @@ def main():
     scaler = torch.amp.GradScaler(dev, enabled=dev == "cuda" and amp == torch.float16)
     rows = bench(D)
     m, pal, *_ = D.batch(rows, np.random.default_rng(0), flip=False)
-    reals = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[0]
-             for j in range(len(rows))]
-    J = Judges(reals, dev, pixel=args.pixel)
-    from pad.gen.judges import Heads
-    TJ = Heads(dev)
-    rt = TJ.summary(TJ([render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[1]
-                        for j in range(len(rows))]))
-    print("the store's heads on the bench reals: " + "  ".join(f"{k} {v:.3f}" for k, v in rt.items()), flush=True)
+    J = TJ = None
+    if not args.held_only:  # the judges load CLIP, DINOv3 and the store's heads: the draw evals' alone
+        reals = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[0]
+                 for j in range(len(rows))]
+        J = Judges(reals, dev, pixel=args.pixel)
+        from pad.gen.judges import Heads
+        TJ = Heads(dev)
+        rt = TJ.summary(TJ([render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in D.ix[rows[j]][2:4]))[1]
+                            for j in range(len(rows))]))
+        print("the store's heads on the bench reals: " + "  ".join(f"{k} {v:.3f}" for k, v in rt.items()), flush=True)
     print(f"{sum(p.numel() for p in net.parameters()) / 1e6:.1f}M params, {len(D.pool)} train rows, batch {r.batch}"
           f" x {max(1, r.accum)}", flush=True)
     logs = []
@@ -937,6 +941,12 @@ def main():
             print(f"out of memory at step {i}: micro-batch {B['mb']} x {B['acc']} from here", flush=True)
 
     def evaluate(i, t):
+        if args.held_only:  # held CE on the raw weights beside the EMA's: an LR's effect before the EMA catches up
+            raw = held(net.eval(), D, rows, r.phase_a, r.pal_joint)
+            v = {f"raw_{k}": x for k, x in raw.items()} | held(ema.module.eval(), D, rows, r.phase_a, r.pal_joint)
+            print(f"held-only step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()),
+                  flush=True)
+            return harness.Eval(v, "raw_held_sparse_ce", {"none": [np.zeros((8, 8, 3), np.uint8)]})
         met, sheet = read(ema.module.eval(), D, rows, J, parse_draw(args.draw, pe=r.pe, pp=r.pp), tj=TJ,
                           phase_a=r.phase_a, pal_joint=r.pal_joint, hi=args.hi)
         print(f"eval step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {v:.4f}" for k, v in met.items()
@@ -988,8 +998,10 @@ def main():
               f"{B['lrx']:.2f}), checkpointing {'on' if got[1] else 'off'} ({budget / 2 ** 30:.1f} GiB of "
               f"{total / 2 ** 30:.1f})", flush=True)
         fwd = torch.compile(net) if args.compile else net
+    if args.held_only:
+        harness.EVAL_EVERY = 600  # cheap: every 10 train-min
     harness.run(args.out, args.hours * 3600, config.as_dict(r), net, ema, opt, step=step, evaluate=evaluate,
-                probe=probe, init=args.init)
+                probe=None if args.held_only else probe, init=args.init)
 
 
 if __name__ == "__main__":
