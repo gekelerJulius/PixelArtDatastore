@@ -820,6 +820,8 @@ def main():
     ap.add_argument("--eval-only", metavar="CKPT", help="one tagged eval of CKPT's EMA weights into OUT, no training")
     ap.add_argument("--tag", default="reread")
     ap.add_argument("--init", default="", help="a checkpoint to fork under this recipe when OUT has none (harness)")
+    ap.add_argument("--no-fork-eval", action="store_true",
+                    help="a fork evals on its parent's schedule, not at once (an eval on a T4 costs ~30 min a restart)")
     ap.add_argument("--hi", action="store_true", help="the eval also draws the captions at taste HI (hi_*)")
     ap.add_argument("--eval-every", type=float, default=0, help="train-min between draw evals (default the harness's "
                     "hour); a short Colab session spaces them out, since one cfg 2 eval costs ~30 min of a T4")
@@ -1005,7 +1007,8 @@ def main():
     elif args.eval_every:
         harness.EVAL_EVERY = int(args.eval_every * 60)
     harness.run(args.out, args.hours * 3600, config.as_dict(r), net, ema, opt, step=step, evaluate=evaluate,
-                probe=None if args.held_only else probe, init=args.init)
+                probe=None if args.held_only else probe, init=args.init,
+                fork_eval=not args.no_fork_eval)
 
 
 if __name__ == "__main__":

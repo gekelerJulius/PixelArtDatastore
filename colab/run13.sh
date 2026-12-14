@@ -61,7 +61,7 @@ ph "LR test winner $W (lr $LR)"
 # The decay tail is a fork, since a resume refuses a recipe change: lr_W_tail starts from lr_W's last.pt (step and
 # train time carried, so the anneal still begins at 3/4 of --hours) and resumes in its own folder after that
 M=$O/lr_$W; INIT=()
-if [ "${DECAY:-0.25}" != 0.0 ]; then M=${M}_tail; [ -f $M/last.pt ] || INIT=(--init $O/lr_$W/last.pt); fi
+if [ "${DECAY:-0.25}" != 0.0 ]; then M=${M}_tail; INIT=(--init $O/lr_$W/last.pt --no-fork-eval); fi
 C=--compile
 for k in 1 2; do
     $T --out $M ${INIT[*]} --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" \

@@ -146,7 +146,8 @@ def load_opt(opt, sd, net):
         opt.state[ps[int(j)]] = {k: v.to(ps[int(j)].device) if hasattr(v, "to") else v for k, v in st.items()}
 
 
-def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, patience=2, probe=None, flat=0.0, init=""):
+def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, patience=2, probe=None, flat=0.0, init="",
+        fork_eval=True):
     """step(i) -> loss tensor, one optimiser step (it calls ema.update_parameters itself); evaluate(step, train_seconds) -> Eval.
     Resumes OUT/last.pt, or starts fresh. Returns when stopped or `train_s` of train time is reached.
     plateau > 0: after `patience` evals without a new best (the stall rule) every LR is multiplied by it and the count
@@ -158,7 +159,9 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
     the last PROBE_SPAN gives its fall an hour, and under flat of its value the LR steps by plateau. The draw evals then
     only pick best.pt. The fit restarts after a step and on a resume. Each read is a line of OUT/probe.jsonl.
     init: a checkpoint to fork when OUT has no last.pt: its weights, optimiser, step and train time go on under this recipe
-    (a fork is a new run, so the recipe diff is printed, not refused) with a best of its own, read at once"""
+    (a fork is a new run, so the recipe diff is printed, not refused) with a best of its own, read at once.
+    fork_eval=False: until OUT logs its first scheduled eval, the parent's last scheduled point counts as read, so a
+    fork that only changes the schedule (a decay tail) evals on the parent's clock, not at once on every new VM"""
     import torch
     from pad.util import amp_dtype
     global FRAC
@@ -259,6 +262,8 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
         do_eval()
     next_probe = t + PROBE_EVERY
     done = min(last_eval_s(out), t)  # from the log, not t: a kill between an eval's save and its line would skip that eval
+    if not fork_eval and init and done < 0:
+        done = t // EVAL_EVERY * EVAL_EVERY
     next_ev = EVAL_FIRST if done < EVAL_FIRST else (done // EVAL_EVERY + 1) * EVAL_EVERY
     last_save, run_loss = t, 0.0
     net.train()

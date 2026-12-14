@@ -189,6 +189,22 @@ def test_init_forks_under_another_recipe_with_its_own_best_and_a_read_at_once(tm
         run(tmp_path / "b", recipe={"a": 1})
 
 
+def test_a_fork_without_its_read_evals_on_the_parents_clock_also_after_a_resume(tmp_path):
+    run(tmp_path / "a", train_s=7)
+    parent = torch.load(tmp_path / "a" / "last.pt")
+    kw = dict(init=str(tmp_path / "a" / "last.pt"), fork_eval=False)
+    net, ema, opt, step, evaluate, log = toy(tmp_path / "b")
+    H.run(str(tmp_path / "b"), 9.5, {"a": 1, "decay": 5}, net, ema, opt, step=step, evaluate=evaluate, **kw)
+    first = torch.load(tmp_path / "b" / "last.pt")
+    assert log[0][0] - parent["step"] >= 4  # 2 train-s on, at the parent's next point (10), not its first step
+    net, ema, opt, step, evaluate, log2 = toy(tmp_path / "c")
+    os.makedirs(tmp_path / "c")  # c: the fork's own last.pt before it logged an eval (a VM lost mid-way)
+    ck = dict(parent, recipe={"a": 1, "decay": 5}); torch.save(ck, tmp_path / "c" / "last.pt")
+    H.run(str(tmp_path / "c"), 9.5, {"a": 1, "decay": 5}, net, ema, opt, step=step, evaluate=evaluate, **kw)
+    assert log2[0][0] - parent["step"] >= 4  # a resume with no eval logged yet keeps the parent's clock
+    assert first["step"] > parent["step"]
+
+
 def test_a_fork_splits_one_optimiser_group_and_keeps_each_parameters_moments():
     net = torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.Linear(4, 2))
     a = torch.optim.AdamW(net.parameters(), 1e-3)
