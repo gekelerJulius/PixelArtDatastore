@@ -1,6 +1,7 @@
 #!/bin/bash
 # On the Colab VM, detached after stage.sh: pyr13 grown from pyr8, fork evals at cfg 1 and 2, a 30 train-min LR test
-# (x1 against x0.4, held CE on the raw weights), then the winner resumed as the main run (constant LR, evals at cfg 2).
+# (x1 against x0.4, held CE on the raw weights), then the winner resumed as the main run (constant LR, then the last
+# quarter of --hours annealed linearly to 0 by rule 50; evals at cfg 2).
 # Each phase leaves a line in /content/run.log; every run folder is on Drive, so a cut session loses at most 30 min.
 set -uo pipefail
 B=${B:-/content}  # the VM's root; a local dry run points it elsewhere
@@ -19,7 +20,7 @@ mkdir -p $O
 (while sleep 300; do mkdir -p $O/logs; cp $B/*.log $B/gpu.csv $O/logs/ 2>/dev/null; done) &  # a reclaimed VM keeps its logs
 nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \
     > $B/gpu.csv 2>/dev/null &
-T="$PY -m pad.gen.one3 $R --set train.decay=0.0 ${X[*]}"
+T="$PY -m pad.gen.one3 $R --set train.decay=${DECAY:-0.25} ${X[*]}"
 # 1. grow
 [ -f $O/grown.pt ] || { $PY probes/palette/one3_grow.py $B/pyr8_last.pt $B/grown.pt \
     --old pad/gen/recipes/one3_pyr8.toml --recipe $R ${X[*]} >> $L 2>&1 && cp $B/grown.pt $O/grown.pt; } || \
@@ -57,9 +58,13 @@ echo $W > $O/lr_winner; fi
 LR=$([ "$W" = x04 ] && echo 1.2e-4 || echo 3e-4)
 ph "LR test winner $W (lr $LR)"
 # 4. the main run: the winner's folder resumed with draw evals at cfg 2, compiled if the card takes it
+# The decay tail is a fork, since a resume refuses a recipe change: lr_W_tail starts from lr_W's last.pt (step and
+# train time carried, so the anneal still begins at 3/4 of --hours) and resumes in its own folder after that
+M=$O/lr_$W; INIT=()
+if [ "${DECAY:-0.25}" != 0.0 ]; then M=${M}_tail; [ -f $M/last.pt ] || INIT=(--init $O/lr_$W/last.pt); fi
 C=--compile
 for k in 1 2; do
-    $T --out $O/lr_$W --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" \
+    $T --out $M ${INIT[*]} --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" \
         --eval-every ${EVERY:-180} ${MAINX:-} >> $B/main.log 2>&1
     rc=$?; ph "main rc=$rc ($C)"
     [ $rc = 0 ] && break
