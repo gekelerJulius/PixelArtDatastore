@@ -821,6 +821,8 @@ def main():
     ap.add_argument("--tag", default="reread")
     ap.add_argument("--init", default="", help="a checkpoint to fork under this recipe when OUT has none (harness)")
     ap.add_argument("--hi", action="store_true", help="the eval also draws the captions at taste HI (hi_*)")
+    ap.add_argument("--eval-every", type=float, default=0, help="train-min between draw evals (default the harness's "
+                    "hour); a short Colab session spaces them out, since one cfg 2 eval costs ~30 min of a T4")
     ap.add_argument("--held-only", action="store_true", help="no draws or judges: every 10 train-min the held CE of "
                     "the raw and the EMA weights (an LR test reads the raw ones, which the EMA lags by ~1/(1-ema) steps)")
     ap.add_argument("--fit", action="store_true", help="the micro-batch and checkpointing measured to fit this card "
@@ -1000,6 +1002,8 @@ def main():
         fwd = torch.compile(net) if args.compile else net
     if args.held_only:
         harness.EVAL_EVERY = 600  # cheap: every 10 train-min
+    elif args.eval_every:
+        harness.EVAL_EVERY = int(args.eval_every * 60)
     harness.run(args.out, args.hours * 3600, config.as_dict(r), net, ema, opt, step=step, evaluate=evaluate,
                 probe=None if args.held_only else probe, init=args.init)
 

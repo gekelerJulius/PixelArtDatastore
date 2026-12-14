@@ -16,6 +16,7 @@ export HF_HUB_CACHE=$B/hf HF_HUB_OFFLINE=1 PAD_STORE=$B/store
 PY=${PY:-python}
 X=(${X:-})  # extra --set flags for a dry run
 mkdir -p $O
+(while sleep 300; do mkdir -p $O/logs; cp $B/*.log $B/gpu.csv $O/logs/ 2>/dev/null; done) &  # a reclaimed VM keeps its logs
 nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \
     > $B/gpu.csv 2>/dev/null &
 T="$PY -m pad.gen.one3 $R --set train.decay=0.0 ${X[*]}"
@@ -32,7 +33,9 @@ for c in ${CFGS-1 2}; do
     $T --out $O/evals --eval-only $B/grown.pt --tag cfg$c --draw "$DRAW,cfg=$c" >> $B/evals.log 2>&1
     ph "eval cfg$c rc=$?"
 done
-# 3. the LR test: same batches (seeded by step), eager, 30 train-min each
+# 3. the LR test: same batches (seeded by step), eager, 30 train-min each. Its winner is kept in OUT/lr_winner: the
+# main run resumes in the winner's folder, so its metrics no longer show the test's end on a later session
+if [ -s $O/lr_winner ]; then W=$(cat $O/lr_winner); else
 HL=$($PY -c "print($H0 + ${LRH:-0.5})")
 for a in "x1 3e-4" "x04 1.2e-4"; do
     set -- $a
@@ -50,15 +53,17 @@ print(min(r, key=r.get))
 PY
 )
 [ -n "$W" ] || { ph "LR test gave no winner"; exit 1; }  # both arms failed: don't start the main run
+echo $W > $O/lr_winner; fi
 LR=$([ "$W" = x04 ] && echo 1.2e-4 || echo 3e-4)
 ph "LR test winner $W (lr $LR)"
 # 4. the main run: the winner's folder resumed with draw evals at cfg 2, compiled if the card takes it
 C=--compile
 for k in 1 2; do
-    $T --out $O/lr_$W --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" ${MAINX:-} >> $B/main.log 2>&1
+    $T --out $O/lr_$W --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" \
+        --eval-every ${EVERY:-180} ${MAINX:-} >> $B/main.log 2>&1
     rc=$?; ph "main rc=$rc ($C)"
     [ $rc = 0 ] && break
     grep -qiE "triton|inductor|compile" $B/main.log && C="" || break  # a card torch.compile refuses: eager
 done
-cp $B/*.log $B/gpu.csv $O/ 2>/dev/null
+mkdir -p $O/logs; cp $B/*.log $B/gpu.csv $O/logs/ 2>/dev/null
 ph END
