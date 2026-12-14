@@ -42,7 +42,8 @@ spots) → 47.
 - **34.** A repair or a finish hides an error: score with and without it, and track the rate it fixes.
 - **7.** Check that a condition is read (and paired right) before you tune anything that relies on it.
 - **8.** Count each stage's card share and steps before you blame its design.
-- **10.** More capacity, data or text encoder is not the lever while the samples do not move.
+- **10.** A short run's tie does not rule out capacity, data or a text encoder: objects and caption following come
+  last.
 - **33.** Bin a generator's error by the content's detail before you blame capacity.
 - **39.** Read the oracle gap, and ladder against an oracle stage, before choosing a fix.
 - **51.** Matching a statistic is not matching the image: run an input as an oracle first, and a tie ends it.

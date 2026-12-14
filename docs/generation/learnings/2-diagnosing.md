@@ -22,8 +22,14 @@
 - **8. Count each stage's card share and steps before you blame its design.** L2 had 7k steps against L4's 33.5k,
   and evaluation took 20% of the card against a budget of 10%.
   [6](../palette-index/coarse-to-fine/6-chain-review.md)
-- **10. More capacity, data or text encoder is not the lever while the samples do not move.** A bigger student, 1.6x
-  the data and a 4B text encoder all tied. A at twice the width (59.5M, a function-preserving fork) tied too.
+- **10. A short run's tie does not rule out capacity, data or a text encoder.** A bigger student, 1.6x the data and a
+  4B text encoder all tied, and A at twice the width (59.5M, a function-preserving fork) tied at 73 train-min. Each
+  was a fine-tune or a fork read within hours. Image generators are widely reported to learn colour and texture
+  first and coherent objects and caption following last, and a larger net learns faster per step, so an early tie
+  understates it. (Owner 2026-12-14: the earlier wording, "not the lever", over-read these ties.)
+  - While the draws still move, train on (88) and judge these levers once they stop. one3_pyr13 moved over 5k
+    steps near 1620 train-min: cap DINO 33.6 to 30.1, cap_follow_top5 0.048 to 0.071 (real 0.43).
+  - A tie at length is still a verdict. Caption following also needs a condition that is read (7).
   [time-budget](../time-budget.md), [moonshots](../moonshots.md)
 - **33. Bin a generator's error by the content's detail before you blame capacity.** Links drawn from a 4x4 plan
   track each window's detail at only +0.35. The flattest windows get 2.4x their regions and the densest 0.42x.
