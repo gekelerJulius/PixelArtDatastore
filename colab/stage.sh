@@ -8,8 +8,11 @@ t0=$(date +%s); ph(){ echo "[$(( $(date +%s)-t0 ))s] $*" >> $L; }
 ph start
 mkdir -p /content/PixelArtDatastore && tar -xzf /content/code.tgz -C /content/PixelArtDatastore && ph code unpacked
 cd /content/PixelArtDatastore
+# the pins, then the rest of pyproject that pad imports (colab/imports.py checks it)
 (pip install -q "transformers==5.17.0" "scikit-learn==1.9.0" "lightgbm==4.7.0" "joblib==1.6.0" pytest \
-   pgvector "psycopg[binary]" sqlalchemy alembic >> /content/pip.log 2>&1; ph "pip done rc=$?") &
+   pgvector "psycopg[binary]" sqlalchemy alembic \
+   imagehash einops timm open-clip-torch kornia scikit-image prdc zstandard faiss-cpu loky psutil numba \
+   opencv-python-headless omegaconf >> /content/pip.log 2>&1; ph "pip done rc=$?") &
 (apt-get -qq install -y zstd >/dev/null 2>&1; ph "zstd rc=$?") &
 mkdir -p /content/v3 /content/store /content/hf
 # big files first, 4 at a time: one drivefs stream is latency-bound
