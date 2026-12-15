@@ -28,7 +28,9 @@ import traceback
 
 import numpy as np
 
-SAVE_S = 1800      # train seconds between last.pt saves (the 30-minute clock)
+# train seconds between last.pt saves (the 30-minute clock). PAD_SAVE_S shortens it on a card that is often reclaimed:
+# a Colab T4 lasted 45 min to 2 h, and each reclaim costs the train time since the last save
+SAVE_S = int(os.environ.get("PAD_SAVE_S", 1800))
 EVAL_FIRST = 1800  # the first eval, then one each EVAL_EVERY
 EVAL_EVERY = 3600
 FRAC = 0.0         # the running run's train time over its train_s, for a step() that anneals on it
