@@ -819,6 +819,9 @@ def main():
     ap.add_argument("--draw", default=EVAL_DRAW, help="the eval's Draw fields, e.g. 'ps=2,tend=0.6'; '' the plain draw")
     ap.add_argument("--eval-only", metavar="CKPT", help="one tagged eval of CKPT's EMA weights into OUT, no training")
     ap.add_argument("--tag", default="reread")
+    ap.add_argument("--seeds", default="0", help="with --eval-only: the draw seeds, comma-separated, one tagged eval "
+                    "each (TAG_s<seed> past the first 0): a single draw's FD varies by seed, so a step's change needs "
+                    "several")
     ap.add_argument("--init", default="", help="a checkpoint to fork under this recipe when OUT has none (harness)")
     ap.add_argument("--no-fork-eval", action="store_true",
                     help="a fork evals on its parent's schedule, not at once (an eval on a T4 costs ~30 min a restart)")
@@ -944,14 +947,14 @@ def main():
             B.update(mb=B["mb"] // 2, acc=B["acc"] * 2)
             print(f"out of memory at step {i}: micro-batch {B['mb']} x {B['acc']} from here", flush=True)
 
-    def evaluate(i, t):
+    def evaluate(i, t, seed=0):
         if args.held_only:  # held CE on the raw weights beside the EMA's: an LR's effect before the EMA catches up
             raw = held(net.eval(), D, rows, r.phase_a, r.pal_joint)
             v = {f"raw_{k}": x for k, x in raw.items()} | held(ema.module.eval(), D, rows, r.phase_a, r.pal_joint)
             print(f"held-only step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()),
                   flush=True)
             return harness.Eval(v, "raw_held_sparse_ce", {"none": [np.zeros((8, 8, 3), np.uint8)]})
-        met, sheet = read(ema.module.eval(), D, rows, J, parse_draw(args.draw, pe=r.pe, pp=r.pp), tj=TJ,
+        met, sheet = read(ema.module.eval(), D, rows, J, parse_draw(args.draw, pe=r.pe, pp=r.pp), seed=seed, tj=TJ,
                           phase_a=r.phase_a, pal_joint=r.pal_joint, hi=args.hi)
         print(f"eval step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {v:.4f}" for k, v in met.items()
                                                                        if isinstance(v, float)), flush=True)
@@ -963,7 +966,9 @@ def main():
         ema.load_state_dict(ck["ema"])
         os.makedirs(args.out, exist_ok=True)
         print(f"eval only: {args.eval_only} with draw '{args.draw}'", flush=True)
-        harness.eval_once(args.out, evaluate, ck["step"], ck["t"], args.tag)
+        for sd in map(int, args.seeds.split(",")):
+            harness.eval_once(args.out, lambda i, t: evaluate(i, t, sd), ck["step"], ck["t"],
+                              args.tag if sd == 0 else f"{args.tag}_s{sd}")
         return
     def probe():  # the cheap tier: every group's held CE every 10 train-min, seconds; the draw evals stay hourly
         v = held(ema.module.eval(), D, rows, r.phase_a, r.pal_joint)
