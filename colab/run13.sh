@@ -2,7 +2,8 @@
 # On the Colab VM, detached after stage.sh: pyr13 grown from pyr8, fork evals at cfg 1 and 2, a 30 train-min LR test
 # (x1 against x0.4, held CE on the raw weights), then the winner resumed as the main run (constant LR, then the last
 # quarter of --hours annealed linearly to 0 by rule 50; evals at cfg 2).
-# Each phase leaves a line in /content/run.log; every run folder is on Drive, so a cut session loses at most 30 min.
+# Each phase leaves a line in /content/run.log. Every run folder is on Drive, or with D=/content/mirror under
+# colab/hf_ctl.py, which syncs it to Hugging Face, so a cut session loses at most one save interval (PAD_SAVE_S).
 set -uo pipefail
 B=${B:-/content}  # the VM's root; a local dry run points it elsewhere
 D=${D:-$B/drive/MyDrive/PixelArtDatastore}
