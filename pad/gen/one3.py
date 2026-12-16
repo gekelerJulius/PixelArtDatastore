@@ -254,6 +254,12 @@ def hide(m, pal, rng, rp, pe=3.0, plan=None, pp=2.0, pk=0, pyr=(), pyr_w=(), pal
     return x, palx, out if pyr else out[0], use
 
 
+def first_state(planx, ks):
+    """(b,) the rows at the draw's first state: every plan code hidden (MASK k + 2, or OUT k + 1, which is never
+    hidden), on every level (KS each level's code count)"""
+    return torch.stack([((q == k + 2) | (q == k + 1)).flatten(1).all(1) for q, k in zip(_lv(planx), ks)]).all(0)
+
+
 def pyramid(plan, cen, lvls, pk):
     """(b, P, P) plan codes -> [(b, s, s)] coarser codes, s = 1, 2, 4, ... one per level centres in LVLS ((K_l, D)
     unit rows, coarsest first): a cell's code is the level centre nearest the mean of its blocks' plan centres (CEN,
@@ -676,6 +682,9 @@ class Train:
     head_lr: float = 0.0      # with arch.pyr: an LR multiplier on the coarse levels' heads; 0 off (one3_front_feat.py)
     contrast: float = 0.0     # with arch.pk: the contrastive term's weight on phase A caption rows (loss NEG); 0 off
     contrast_m: float = 0.0   # its margin, nats of plan CE: a caption more than this ahead of another's adds nothing
+    contrast_front: float = 0.0  # 1: the term on the draw's first state only (every plan code hidden, phase A), where
+                                 # the caption is all the model has; a coarse level drawn, the finer ones should follow
+                                 # it, not the caption (owner 2026-12-16; one3_front_gap.py reads the gap it pushes)
     text: str = "text"        # the caption segments: text (v3_side) or text2 (v3_text2.py: rejected florence2, idf tags)
     pw: tuple = ()            # a kept part's weight, title, view, desc, tags, author; () all 1 (v3_cap_mix.py)
     crop_text: float = 0.0    # 1: a window's image vector and caption come from its own pixels (Data.crops); 0 its source's
@@ -951,6 +960,9 @@ def main():
         a = r.arch
         x, palx, planx, use = hide(m, pal, rng, r.rp, r.pe, plan, r.pp, a.pk, a.pyr, a.pyr_w, a.pal_w, r.phase_a,
                                    r.pal_joint, r.front, r.sparse, r.sparse_t, r.texp, r.tmix)
+        first = None
+        if r.contrast_front and plan is not None:  # before the plan drop, which hides every level at any clock
+            first = first_state(planx, [*a.pyr, a.pk])
         if plan is not None:  # the plan dropped as a group (every level): draws without one, and plan guidance
             drop = torch.from_numpy(rng.random(n) < r.plan_drop).to(dev)[:, None, None]
             planx = [torch.where(drop & (q != k + 1), k + 2, qx)
@@ -958,7 +970,7 @@ def main():
             planx = planx if r.arch.pyr else planx[0]
         neg = None
         if r.contrast and plan is not None:  # each phase A caption row against the next one's caption
-            ix = (capr & use[2]).nonzero()[:, 0]
+            ix = (capr & use[2] & (True if first is None else first)).nonzero()[:, 0]
             neg = (ix, sig[ix].roll(1, 0), r.contrast, r.contrast_m) if len(ix) > 1 else None
         with torch.autocast(dev, amp, enabled=dev == "cuda"):
             sc = None

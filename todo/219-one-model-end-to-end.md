@@ -124,7 +124,12 @@ In order:
 3. **Contrastive likelihood** (owner: test it, tune carefully). Built: `contrast`, `contrast_m` (loss NEG): each
    phase A caption row's plan CE again under the next row's caption, weight * relu(margin - gap). Tune the margin
    from the probe's own-vs-shuffled gaps; read cap_follow, and the FDs for exaggeration. One extra forward on about a
-   quarter of the rows. A fork after the soft-map one.
+   quarter of the rows. A fork after the soft-map one. **Front-only** (owner 2026-12-16): `contrast_front` limits it
+   to the draw's first state, where the caption is all the model has; with a coarse level drawn the finer ones should
+   follow it. At 2355 train-min that gap reads 1.99 nats [1.81, 2.19] over 256 bench rows (levels 2.49 at 1 x 1 to
+   1.67 at 16 x 16), 31% of rows below a 1.0 margin (`probes/palette/one3_front_gap.py`). Queued as step 6 of
+   `colab/run13.sh` (OUT/ab_front "0.5 1.0 1.5 3e-5"): two 1.5 h forks of the finished run, base and front, each
+   annealed from 3e-5 to 0, then cfg 2 draws at three seeds. Read cap_follow, cap_dino_fd32, and the probe again.
 4. **Reward on draws**: CLIP(draw, caption) as a reward, a policy gradient or DPO over drawn tokens. The only
    full-image "must match" signal; not differentiable, so RL, and it can be hacked. Last; days.
 

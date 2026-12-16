@@ -45,6 +45,7 @@ lvw = []
 head_lr = 0.0
 contrast = 0.0     # the contrastive caption term (one3_pyr7c)
 contrast_m = 0.0
+contrast_front = 0.0  # 1: the contrastive term on the first state only (Train.contrast_front)
 crop_text = 0.0
 crop_replay = 0.0
 text = "text"

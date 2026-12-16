@@ -81,5 +81,26 @@ for k in 1 2; do
     [ $rc = 0 ] && break
     grep -qiE "triton|inductor|compile" $B/main.log && C="" || break  # a card torch.compile refuses: eager
 done
+# 6. the front-only contrastive A/B (owner 2026-12-16), OUT/ab_front holding "WEIGHT MARGIN [HOURS LR]": two forks of
+# the finished run's last.pt on the same batches (seeded by step), each annealed again from LR to 0 over HOURS of train
+# time: ab_base as the run ended, ab_front with the contrastive term on the draw's first state only (Train.
+# contrast_front; probes/palette/one3_front_gap.py read the gap it pushes). Then each arm's draws at seeds 0, 1 and 2
+if [ -s $O/ab_front ]; then
+    read AW AM AH ALR < $O/ab_front; AH=${AH:-1.5}; ALR=${ALR:-3e-5}
+    H1=$($PY -c "import torch; print(torch.load('$M/last.pt', map_location='cpu', weights_only=False)['t'] / 3600)")
+    HN=$($PY -c "print($H1 + $AH)"); DEC=$($PY -c "print($AH / ($H1 + $AH))")  # the decay spans the fork alone
+    ph "ab_front: weight $AW margin $AM, $AH h each from ${H1} h at lr $ALR"
+    for arm in base front; do
+        AX=""; [ $arm = front ] && AX="--set train.contrast=$AW --set train.contrast_m=$AM --set train.contrast_front=1"
+        $PY -m pad.gen.one3 $R ${X[*]} --out $O/ab_$arm --init $M/last.pt --no-fork-eval --hours $HN --fit $C \
+            --set train.lr=$ALR --set train.decay=$DEC --draw "$DRAW,cfg=2" --eval-every 1000 ${MAINX:-} $AX \
+            >> $B/ab.log 2>&1
+        ph "ab_$arm rc=$?"
+        grep -q "\"tag\": \"ab_${arm}_s2\"" $O/ab_evals/metrics.jsonl 2>/dev/null && continue
+        $PY -m pad.gen.one3 $R ${X[*]} --out $O/ab_evals --eval-only $O/ab_$arm/last.pt --seeds 0,1,2 \
+            --tag ab_$arm --draw "$DRAW,cfg=2" ${MAINX:-} $AX >> $B/ab.log 2>&1
+        ph "ab_$arm evals rc=$?"
+    done
+fi
 mkdir -p $O/logs; cp $B/*.log $B/gpu.csv $O/logs/ 2>/dev/null
 ph END

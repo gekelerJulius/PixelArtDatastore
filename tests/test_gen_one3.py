@@ -387,3 +387,23 @@ def test_taste_tilt_scores_each_rows_own_vector(tmp_path):
     hi = D.tilt(3.5, str(tmp_path / "head.pkl"))
     assert sorted(hi.tolist()) == [0, 4]
     assert D.tilt(3.5, "no-such-head.pkl").tolist() == hi.tolist()  # read from the cache
+
+
+def test_contrast_front_reads_only_the_first_state():
+    """first_state: the rows with every plan code hidden on every level (OUT, never hidden, counts as hidden): all the
+    front rows, no phase B row, and a phase A row only before its clock commits a code"""
+    pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    m, pal, *_ = _batch(64)
+    fine = torch.randint(0, pk + 1, (64, O.P, O.P))
+    fine[:, :, 13:] = pk + 1
+    plan = [torch.randint(0, 4, (64, 1, 1)), torch.randint(0, 6, (64, 2, 2)), fine]
+    hid = lambda **k: O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, **k)
+    ks = [*pyr, pk]
+    assert O.first_state(hid(front=1.0)[2], ks).all()
+    assert not O.first_state(hid(phase_a=0.0)[2], ks).any()
+    _, _, qx, use = hid(phase_a=0.5, front=0.25)
+    f = O.first_state(qx, ks)
+    assert 0 < f.sum() < use[2].sum() and not (f & ~use[2]).any()
+    assert all(((q[f] == k + 2) | (q[f] == k + 1)).all() for q, k in zip(qx, ks))
+    given = torch.stack([(q < k + 1).flatten(1).any(1) for q, k in zip(qx, ks)]).any(0)  # a code committed
+    assert given[use[2] & ~f].all()
