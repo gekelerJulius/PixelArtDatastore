@@ -100,6 +100,8 @@ sparse = 0.0       # (pyr9: 0.4 on [0.95, 1]; texp takes its place)
 sparse_t = 0.0
 texp = 46.0        # phase B t from the density exp(46 t): 90% of rows at t >= 0.95, 1% below 0.9
 tmix = 0.0
+taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
+taste_cut = 0.0
 [train.arch]
 d = 512
 depth = 12

@@ -80,6 +80,8 @@ sparse = 0.0
 sparse_t = 0.0
 texp = 0.0
 tmix = 0.0
+taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
+taste_cut = 0.0
 [train.arch]
 d = 512
 depth = 12

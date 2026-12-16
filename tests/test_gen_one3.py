@@ -366,3 +366,24 @@ def test_grow_adds_the_detail_branch_and_keeps_the_moments(tmp_path):
     ix = {n: i for i, (n, _) in enumerate(new.named_parameters())}
     assert torch.equal(o2.state[new.pyrhead[0].weight]["exp_avg"], opt.state[net.pyrhead[0].weight]["exp_avg"])
     assert new.dout.weight not in o2.state and len(ix) > len(list(net.parameters()))
+
+
+def test_taste_tilt_scores_each_rows_own_vector(tmp_path):
+    """Data.tilt: a whole row is scored on its stored vector, an encoded window on its own crop_sig vector (not the
+    source's), an unencoded window not at all, and the set is cached beside the data"""
+    import pickle
+
+    from sklearn.linear_model import LinearRegression
+    D = object.__new__(O.Data)
+    D.sig, D.csig = np.zeros((6, O.SIG), np.float16), np.zeros((6, O.SIG), np.float16)
+    D.sig[:, 0] = [5, 1, 5, 5, 5, 5]  # a window's stored vector is its source's
+    D.csig[:, 0] = [0, 0, 1, 5, 5, 0]
+    D.root, D.pool, D.win = str(tmp_path), np.arange(5), np.array([0, 0, 1, 1, 1, 1], bool)
+    D.cbuf, D.nc = np.array([4, 2, 0, 0, 0, 0]), 2  # windows 4 and 2 encoded, 3 not
+    head = LinearRegression()
+    head.coef_, head.intercept_ = np.eye(O.SIG + 1)[1], 0.0  # the score is the vector's axis 0 (after one text column)
+    with open(tmp_path / "head.pkl", "wb") as f:
+        pickle.dump((head, np.zeros((1, O.SIG), np.float32)), f)
+    hi = D.tilt(3.5, str(tmp_path / "head.pkl"))
+    assert sorted(hi.tolist()) == [0, 4]
+    assert D.tilt(3.5, "no-such-head.pkl").tolist() == hi.tolist()  # read from the cache

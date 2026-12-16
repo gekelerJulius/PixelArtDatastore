@@ -1,3 +1,7 @@
+# Its decay tail forked at 2700 train-min (lr_x04_taste, colab/run13.sh's taste_fork; owner 2026-12-16: anneal on clean
+# pixel art): half of each batch from training rows whose own image scores taste >= 3.0 (Data.tilt). By own score,
+# >= 3.0 keeps ~553k rows, ~0.9 passes over the 900 train-min tail; >= 3.5 keeps ~74k, ~7 passes
+# (probes/palette/v3_taste_own.py: a window's stored taste is its source's, and 12.4% of windows read >= 3.5 by it).
 # one3_pyr13: one3_pyr12 resumed with a gentler t (owner 2026-12-13: "we overdid it. a good amount more train rows in
 # the middle and even some few (1% maybe) at nearly complete levels. But still most at near everything hidden").
 # texp 15 with a 10% uniform share (tmix): 71% of phase B rows at t >= 0.9, 48% at >= 0.95, 12.5% below 0.8, 1% below
@@ -104,6 +108,8 @@ sparse = 0.0       # (pyr9: 0.4 on [0.95, 1]; texp takes its place)
 sparse_t = 0.0
 texp = 15.0        # pyr13 (pyr12: 46): with tmix 71% of phase B rows at t >= 0.9, 12.5% below 0.8
 tmix = 0.1         # pyr13: 10% of phase B rows t uniform on [0, 1], so 1% below 0.1
+taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
+taste_cut = 0.0
 [train.arch]
 d = 512
 depth = 12

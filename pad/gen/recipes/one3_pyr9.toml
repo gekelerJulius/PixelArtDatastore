@@ -88,6 +88,8 @@ sparse = 0.4       # pyr9: 40% of rows on a near-empty canvas (t uniform on [spa
 sparse_t = 0.95
 texp = 0.0
 tmix = 0.0
+taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
+taste_cut = 0.0
 [train.arch]
 d = 512
 depth = 12

@@ -377,6 +377,29 @@ class Data:
         s.nok = torch.tensor([str(w) not in CONTAINERS for w in h["vocab"]], device=s.dev)
         s.nvec = torch.from_numpy(np.load(f"{r}/noun_vecs.npy")).float().to(s.dev)
 
+    def tilt(s, cut, path="scratchpad/pref_head.pkl"):
+        """-> the training rows whose OWN image vector the store's taste head (judges.Heads' ridge) scores >= CUT:
+        a whole image by its stored vector, a window by crop_sig, the encoded ones only (the set the crop replay
+        draws from; an unencoded window's score is unknown). A window inherits its source's taste.npy score, and a
+        patch of sky cut from a 4.5 scene is not a 4.5, hence its own. Cached beside the data by cut and count"""
+        import pickle
+        whole = s.pool[~s.win[s.pool]] if s.csig is not None else s.pool
+        wins = np.sort(s.cbuf[:s.nc]) if s.csig is not None else np.zeros(0, np.int64)
+        f = f"{s.root}/taste_hi_{cut}_{len(whole)}_{len(wins)}.npy"
+        if os.path.exists(f):
+            return np.load(f)
+        with open(path, "rb") as fh:
+            mdl, text = pickle.load(fh)
+        hi = []
+        for src, rows in ((s.sig, whole), (s.csig, wins)):
+            for i in range(0, len(rows), 1 << 16):  # sorted chunks: the memmap reads forward
+                r = rows[i:i + (1 << 16)]
+                V = np.asarray(src[r], np.float32)
+                hi.append(r[np.clip(mdl.predict(np.hstack([V @ text.T, V])), 1, 5) >= cut])
+        hi = np.concatenate(hi)
+        np.save(f, hi)
+        return hi
+
     def crop_vecs(s, rows):
         """-> (b, SIG) each window row's own SigLIP2 vector (the tower on the ones not yet in crop_sig.npy); the
         stored source vector for a whole image, which is already its own"""
@@ -664,6 +687,9 @@ class Train:
     sparse_t: float = 0.0
     texp: float = 0.0         # hide's TEXP: t from the density exp(texp t), not U^(1/rp); 23 puts 90% at t >= 0.9
     tmix: float = 0.0         # hide's TMIX: that share of texp's rows uniform on [0, 1] (mid-draw, near-complete)
+    taste_tilt: float = 0.0   # the share of a micro-batch's rows swapped for rows whose own image scores taste >=
+    taste_cut: float = 0.0    # taste_cut (Data.tilt): the quality anneal in the decay tail (owner 2026-12-16: 3.5);
+                              # both 0 off, so a checkpoint from before them resumes
 
 
 def bench(D, n=256):
@@ -868,6 +894,11 @@ def main():
     D = Data(r.data, dev, r.rej, plan=bool(r.arch.pk), pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
     if r.crop_text:
         D.crops()
+    if r.taste_tilt:
+        assert r.taste_cut > 0, "taste_tilt needs a taste_cut"
+        D.hi = D.tilt(r.taste_cut)
+        print(f"taste tilt: {len(D.hi)} training rows at own taste >= {r.taste_cut}, {r.taste_tilt:.0%} of each batch",
+              flush=True)
     net = Net(r.arch).to(dev)
     net.grad_ckpt = args.grad_ckpt
     ema = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(r.ema))
@@ -905,6 +936,8 @@ def main():
         if r.crop_text and r.crop_replay and D.nc:  # replay: fewer windows through the tower a step
             sw = D.win[rows] & (rng.random(n) < r.crop_replay)
             rows = np.where(sw, D.cbuf[rng.integers(D.nc, size=n)], rows)
+        if r.taste_tilt:  # after the replay, so a tilted window stays the encoded one its score was read from
+            rows = np.where(rng.random(n) < r.taste_tilt, D.hi[rng.integers(len(D.hi), size=n)], rows)
         m, pal, sig, taste, geo, plan = D.batch(rows, rng)
         sig = noised(sig, r.sig_noise, rng)
         capr = torch.zeros(n, dtype=torch.bool, device=dev)
