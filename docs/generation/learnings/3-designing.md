@@ -23,7 +23,10 @@
 - **15. Train a condition on what deploy can give; an own-vector condition is a read-back.** L4 given its own image
   vector collapsed into one cluster. Trained on its own vector and drawn with a retrieved one, it tied no
   condition on FD32 and lost variety. Deploy has words, not an image, so an image vector needs a prior that
-  samples it. [status 2026-11-15](../palette-index/status-2026-11-15.md)
+  samples it. A caption read off the image is a read-back too: one3's window rows (80% of rows) get a noun bag off
+  their own vector, pairwise cos .957 against the composed captions' .675, and top-1 retrieval .19 against .49; the
+  kinds separate at AUC .87. [status 2026-11-15](../palette-index/status-2026-11-15.md),
+  [42](../palette-index/coarse-to-fine/8-any-vs-raster/42-what-could-still-stop-pyr13.md)
 - **41. Draw jointly what a later stage reads together.** A plan drawn without the window's palette and count cost B
   2.6-4.2 DINO FD, and a real plan of another window cost as much (10.9 against 8.2). The loss was the pairing,
   not the plan's statistics. Test a stage's input with a retrieval control before you tune its sampler.

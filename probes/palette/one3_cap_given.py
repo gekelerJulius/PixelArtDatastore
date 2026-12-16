@@ -15,6 +15,8 @@
 
   --first N: the first N caption rows of the 256-row bench instead of a bench of --rows (todo/221 read 64 of them on
   one3_pyr13 at 2355 train-min with --recipe pad/gen/recipes/one3_pyr13.toml --first 64)
+  --kind whole|window: one kind of row only (weakness review 2026-12-16: a window's caption is a noun bag off its own
+  vector, a whole image's the composed caption deploy gives); --rowfile NPZ reads the union of its row arrays
 """
 import argparse
 import sys
@@ -97,10 +99,14 @@ def main():
     ap.add_argument("--spec", default=O.EVAL_DRAW + ",asteps=16")
     ap.add_argument("--first", type=int, default=0, help="the first N caption rows of bench(D) (overrides --rows)")
     ap.add_argument("--threads", type=int, default=12)
+    ap.add_argument("--rowfile", default="", help="an npz of row arrays: their union instead of bench(D)")
+    ap.add_argument("--kind", choices=["", "whole", "window"], default="",
+                    help="only whole images (composed captions) or only windows (noun-bag captions)")
+    ap.add_argument("--data", default="", help="the data root instead of the recipe's")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     r = config.load(a.recipe, O.Train, [])
-    D = O.Data(r.data, "cpu", r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
+    D = O.Data(a.data or r.data, "cpu", r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
     if r.crop_text:  # a window row's vector is the tower on the window, as training reads it
         D.crops()
     ema = torch.optim.swa_utils.AveragedModel(O.Net(r.arch))
@@ -108,7 +114,13 @@ def main():
     ema.load_state_dict(ck["ema"])
     net = ema.module.eval()
     print(f"{a.ckpt} step {ck['step']} ({ck['t'] / 60:.0f} train-min)", flush=True)
-    rows = O.bench(D, 256 if a.first else a.rows)
+    if a.rowfile:
+        z = np.load(a.rowfile)
+        rows = np.unique(np.concatenate([z[k] for k in z]))
+    else:
+        rows = O.bench(D, 256 if a.first else a.rows)
+    if a.kind:
+        rows = rows[D.win[rows] == (a.kind == "window")]
     rows = rows[np.diff(D.tx["off"])[D.row_img[rows]] > 0][:a.first or None]
     print(f"{len(rows)} bench rows with a caption", flush=True)
     ce_table(net, D, rows, r)
