@@ -523,6 +523,10 @@ class Draw:
                            # the map's shape kept, unlike cmix's uniform share on slots no map of training put mass on)
     fresh: float = 0.0     # with arch.soft: 1 makes each step's map in a first pass at its own state, as training does
                            # (carry 0: training's input exactly, at twice the passes; carry 1: that pass reads the carry)
+    nplan: float = 1.0     # phases: above 1 phase A (plan and palette) is drawn this many times and the candidate whose
+                           # codes the caption explains best is kept for phase B (plan search, todo/221): each code's
+                           # log p(code | text) - log p(code | none) as committed, summed. A carried map does not
+                           # cross into phase B
 
 
 # the eval's sampler (probes/palette/one3_sched): a slow pixel start under a palette on the plain clock (it settles the
@@ -538,12 +542,29 @@ def parse_draw(s, **kw):
 
 
 @torch.no_grad()
-def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, given=()):
+def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, given=(), phases="AB", score=None):
     """-> (m (b, C, C) slot / CLEAR / PAD, pal (b, K, 3)): everything hidden, both groups unmasked on their
     training curves in one random order each; size (b, 2) the h, w to draw; KEEP, a list, gets the drawn plan;
-    GIVEN, plan levels coarsest first (the data's codes, None to draw a level), fixed from the start"""
+    GIVEN, plan levels coarsest first (the data's codes, None to draw a level), fixed from the start. With a pyramid,
+    PHASES "A" draws the plan and palette only, "B" the pixels only (the plan given, the palette in START unless
+    pjoint); SCORE, a (b,) tensor, gains each committed code's log p(code | sig) - log p(code | none)"""
     spec = spec or Draw()
     b, dev = len(sig), sig.device
+    if spec.nplan > 1 and net.arch.pyr_w and phases == "AB":  # plan search: the best of nplan phase A draws
+        best = None
+        for c in range(int(spec.nplan)):
+            kp, sc = [], torch.zeros(b, device=dev)
+            _, pc = draw(net, sig, taste, geo, size, spec, seed + 7919 * (c + 1), start, kp, given, "A", sc)
+            if best is None:
+                best, bpal, bs = kp[0], pc, sc
+                continue
+            w = (sc > bs)[:, None, None]
+            best = [torch.where(w, q, p) for q, p in zip(kp[0], best)]
+            bpal, bs = torch.where(w, pc, bpal), torch.maximum(sc, bs)
+        if score is not None:
+            score += bs
+        x0 = torch.full((b, C, C), MASK, device=dev) if start is None else start[0]
+        return draw(net, sig, taste, geo, size, spec, seed, (x0, bpal), keep, best, "B")
     g = torch.Generator(dev).manual_seed(seed)
     yy, xx = torch.meshgrid(torch.arange(C, device=dev), torch.arange(C, device=dev), indexing="ij")
     ins = (yy[None] < size[:, :1, None]) & (xx[None] < size[:, 1:, None])
@@ -574,13 +595,13 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
     if ph:  # phase A: each plan level over its window in ceil(cells / atok) steps, the palette on its window (or, with
         # pjoint, none of it), no pixel; phase B: the pixels on their schedule with the plan whole, and the palette whole
         # (or, with pjoint, drawn with them as one3_s draws it)
-        for i, w in enumerate(net.arch.pyr_w):
+        for i, w in enumerate(net.arch.pyr_w if phases != "B" else ()):
             cells = (2 ** i if i < len(net.arch.pyr) else P) ** 2
             n = int(min(cells, spec.asteps)) if spec.asteps else math.ceil(cells / spec.atok)
             for j in range(n):
                 c = 1 - w[0] - (w[1] - w[0]) * (j + 1) / n
                 sched.append((c, 1.0 if spec.pjoint else _hidden(c, net.arch.pal_w), 1.0, None))
-        for k in range(spec.steps):
+        for k in range(spec.steps if phases != "A" else 0):
             t = 1 - ((k + 1) / spec.steps) ** spec.ps
             sched.append((0.0, clock(k, t) ** spec.pe if spec.pjoint else 0.0, t, k))
     else:  # the pixels' hidden share after each step; the palette and plan follow it on their curves, as hide() ties
@@ -596,14 +617,16 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
         if spec.fresh and net.arch.soft:  # a first pass at this step's own state, as training makes its map (rule 48)
             sc = soft(*net(x, pal, sig, taste, geo, plan, sc), x, pal, plan, allowed(pal))
         lg, cl, pl = net(x, pal, sig, taste, geo, plan, sc)
-        if spec.cfg != 1:
+        pc = pu = pl
+        if spec.cfg != 1 or (score is not None and k is None):
             lu, cu, pu = net(x, pal, sig * 0, taste, geo, plan, sc)
+        if spec.cfg != 1:
             lg, cl = lu + spec.cfg * (lg - lu), cu + spec.cfg * (cl - cu)
             if pl is not None:
                 pl = [u + spec.cfg * (c - u) for c, u in zip(_lv(pl), _lv(pu))]
                 pl = pl if net.arch.pyr else pl[0]
         last = (lg, cl, pl) if net.arch.soft and spec.carry else None
-        for lev, lp in zip(lq, _lv(pl)):
+        for lev, lp, lc, lu_ in zip(lq, _lv(pl), _lv(pc), _lv(pu)):
             q, rq, nq, kq, hid = lev
             pq = (lp / spec.pltemp).softmax(-1)
             qs = torch.multinomial(pq.flatten(0, 2), 1, generator=g).view(q.shape)
@@ -612,6 +635,9 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
                 q = torch.where((q <= kq) & (own < spec.previse), qs, q)
             newq = (rq < (nq * (1 - hid(tp))).round().long()[:, None, None]) & (q == kq + 2)
             lev[0] = torch.where(newq, qs, q)
+            if score is not None and k is None:  # the caption's log-likelihood ratio of what was just committed
+                lr = lc.float().log_softmax(-1) - lu_.float().log_softmax(-1)
+                score += (lr.gather(-1, qs[..., None])[..., 0] * newq).flatten(1).sum(1)
         if pk:
             plan = [q[0] for q in lq] if net.arch.pyr else lq[0][0]
         # the data's unused slots are a suffix (slot >= npal), and a used slot has three values: a slot with a value

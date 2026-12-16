@@ -7,7 +7,8 @@
   `cap_follow_top5` and its mean reciprocal rank, paired by row against the plain caption draw, with
   `cap_dino_fd32` as the guard.
 * **Code ready** — yes: `probes/palette/one3_ladder.py`, `Draw.nplan` (plan search) and run13.sh steps 5a / 5b.
-* **Time** — about 1 h of T4 (~1.3 CU) at the 2700 switch, then ~0.5 h of reading. No training is lost.
+* **Time** — at the 2700 switch, before the fork trains: ~50 min of T4 (~1.1 CU) for the four base rungs, ~1 h
+  more (~1.3 CU) when the real plan wins and L2, L3 and plan search run. Then ~0.5 h of reading.
 
 The owner (2026-12-16): the model fills in detail well once a few percent of the pixels are drawn; its problem is
 the global layout and following the caption in the first commits. Is there a more direct way than training longer?
@@ -51,7 +52,12 @@ carry=0,cfg=2`), on the checkpoint the 2700 fork starts from.
 | L4 | own caption | every plan level (to 16 x 16) |
 | L5 | own caption | every plan level and the palette |
 | real | — | the image itself (the ceiling) |
-| P | own caption | nothing; best of 4 drawn plans (plan search), only if L4 beats L0 |
+| P | own caption | nothing; best of 4 drawn plans (plan search) |
+
+**Order:** L0, L1, L4 and L5 always run (about 12 min each on the T4, from its training throughput).
+L2, L3 and P run only if L4 beats L0 materially:
+- With the whole real plan no better than none, the levels between cannot place the loss.
+- No plan pick can buy what the real plan does not.
 
 **Plan search (P):**
 - Phase A (plan and palette) is drawn 4 times per row. Each candidate is scored by the caption's log-likelihood ratio
@@ -59,7 +65,6 @@ carry=0,cfg=2`), on the checkpoint the 2700 fork starts from.
   implicit classifier, read from the two passes guidance already makes.
 - The best candidate's plan and palette are kept, and phase B draws the pixels once.
 - Picking candidates by a verdict has worked here before; training on the picks has not (rule 17).
-- The real plan (L4) bounds what any plan pick can buy, so P runs only when L4 beats L0.
 
 **Readouts per rung:**
 - `follow` (`cap_follow_top1` / `top5` / cos) plus the mean reciprocal rank, from the rank of each row's own caption

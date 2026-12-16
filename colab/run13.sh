@@ -73,6 +73,23 @@ if [ -s $O/taste_fork ]; then
     MAINX="${MAINX:-} --set train.taste_tilt=$TILT --set train.taste_cut=${CUT:-3.0}"
     [ -n "${TS:-}" ] && MAINX="$MAINX --set train.text_share=$TS"
 fi
+# 5a. the oracle ladder (todo/221, owner 2026-12-16), asked for by OUT/ladder_go: before the fork trains, on the
+# tail's last.pt (the checkpoint the fork starts from). A rung already in OUT/ladder/rungs.jsonl is skipped, so a cut VM
+# resumes it; two tries at most, so a ladder that fails never holds the run
+LCK=$O/lr_${W}_tail/last.pt; LT=$(cat $O/ladder/tries 2>/dev/null || echo 0)
+if [ -e $O/ladder_go ] && [ ! -e $O/ladder/done ] && [ -s $LCK ] && [ $LT -lt 2 ]; then
+    mkdir -p $O/ladder; echo $((LT + 1)) > $O/ladder/tries
+    ph "ladder on $LCK (try $((LT + 1)))"
+    $PY probes/palette/one3_ladder.py $LCK --out $O/ladder --recipe $R ${X[*]} --spec "$DRAW,cfg=2" >> $B/ladder.log 2>&1
+    ph "ladder rc=$?"
+fi
+# 5b. the refork (todo/221): OUT/fork2 holds extra --set flags for the rest of the run, chosen by the ladder. The
+# fork's last.pt forks into its own folder (a resume refuses a recipe change), and a VM brought up after a reclaim
+# resumes that folder, since --init only acts while the folder has no last.pt
+if [ -s $O/fork2 ]; then
+    INIT=(--init $M/last.pt --no-fork-eval); M=${M}2
+    MAINX="${MAINX:-} $(cat $O/fork2)"
+fi
 C=--compile
 for k in 1 2; do
     $T --out $M ${INIT[*]} --hours ${MAINH:-60} --fit $C --set train.lr=$LR --draw "$DRAW,cfg=2" \

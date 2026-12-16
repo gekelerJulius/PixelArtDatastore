@@ -186,6 +186,22 @@ def test_plan_pyramid_trains_and_draws():
     g = [torch.zeros(2, 1, 1, dtype=torch.long), None, None]
     O.draw(net.eval(), sig[:2], taste[:2], geo[:2], size, O.Draw(steps=2, asteps=2), keep=kept, given=g)
     assert (kept[0][0] == 0).all()  # a given level is kept as given
+    a2 = (net.eval(), sig[:2], taste[:2], geo[:2], size)
+    for spec in (O.Draw(steps=2, asteps=2, cfg=2.0, nplan=3), O.Draw(steps=2, asteps=2, nplan=2)):  # plan search
+        kept, sc = [], torch.zeros(2)
+        x, p = O.draw(*a2, spec, keep=kept, score=sc)
+        assert (x[0, 40:] == O.PAD).all() and (x != O.MASK).all() and (p != O.CMASK).all() and sc.isfinite().all()
+        assert all((q < k + 2).all() for q, k in zip(kept[0], [*pyr, pk]))
+    kp, sc = [], torch.zeros(2)  # phase A alone: the plan and palette, no pixel, and the score the search compares
+    xa, pa_ = O.draw(*a2, O.Draw(steps=2, asteps=2), keep=kp, phases="A", score=sc)
+    assert (xa[0, :40, :30] == O.MASK).all() and (pa_ != O.CMASK).all() and (sc != 0).all()
+    assert all((q < k + 2).all() for q, k in zip(kp[0], [*pyr, pk]))
+    kb = []  # phase B alone from them: the plan and palette kept, every pixel drawn
+    xb, pb = O.draw(*a2, O.Draw(steps=2, asteps=2), start=(xa, pa_), keep=kb, given=kp[0], phases="B")
+    assert torch.equal(pb, pa_) and all(torch.equal(u, v) for u, v in zip(kb[0], kp[0])) and (xb != O.MASK).all()
+    s0 = torch.zeros(2)  # no text: the two passes agree, so the caption explains nothing
+    O.draw(net.eval(), sig[:2] * 0, taste[:2], geo[:2], size, O.Draw(steps=2, asteps=2), phases="A", score=s0)
+    assert (s0 == 0).all()
     x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5)
     lo, parts = O.loss(net.train(), m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use)
     ix = use[2].nonzero()[:, 0]
