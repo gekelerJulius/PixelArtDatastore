@@ -96,6 +96,7 @@ def test_data_side_caption_reject_and_group_held(tmp_path):
              off=np.array([0, 3, 3, 3]))
     D = O.Data(str(tmp_path), "cpu")
     assert D.pool.tolist() == [0, 1] and D.held.tolist() == [3] and D.taste.tolist() == [2.0, 2.0, 3.0, 4.0]
+    assert O.train_bench(D, 2).tolist() == [0, 1]  # the eval's training rows come from the pool alone
     c = D.caption(np.array([0, 2, 3]), np.random.default_rng(0))
     assert torch.allclose(c[0].norm(), torch.tensor(1.0)) and (c[0, 3:] == 0).all() and (c[1:] == 0).all()
     assert D.batch(np.array([0, 3]), np.random.default_rng(0))[0].shape == (2, O.C, O.C)
@@ -170,6 +171,10 @@ def test_plan_pyramid_trains_and_draws():
     fake = type("D", (), {"batch": lambda s, rows, rng, flip=True: (m, pal, sig, taste, geo, plan)})()
     hv = O.held(net.eval(), fake, np.arange(8), 0.5)
     assert all(np.isfinite(hv[f"held_front{s}_ce"]) for s in (1, 2, O.P))  # every level read at its frontier
+    torch.rand(3)  # the masks are fixed whatever state torch's RNG is in, and held() leaves that state as it was
+    st = torch.random.get_rng_state()
+    assert O.train_ce(net.eval(), fake, np.arange(8), 0.5) == {f"train_{k[5:]}": v for k, v in hv.items()}
+    assert torch.equal(st, torch.random.get_rng_state())
     size = torch.tensor([[40, 30], [128, 7]])
     for spec in (O.Draw(steps=3, cfg=2.0), O.parse_draw(O.EVAL_DRAW, steps=4), O.Draw(steps=2, atok=1), O.Draw(steps=2, asteps=2, previse=0.3),
                  O.parse_draw(O.EVAL_DRAW + ",pjoint=1", steps=4)):

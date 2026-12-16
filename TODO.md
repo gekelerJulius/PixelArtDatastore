@@ -227,6 +227,7 @@ sets and the bench, in [build order](docs/generation/build-order.md).
 * [194. Palette vocabulary, picked slot by slot](todo/194-palette-vocabulary.md) — G1 passed (DINO 0.578 / SigLIP 0.456
   without the oracle), so it waits; only for G1's remaining pixel gap, 0.583 vs 0.505, once a drawn map is near parity;
   10-min CPU snap gate first
+* [220. Do the one model's draws copy training images?](todo/220-do-draws-copy-training-images.md) — not booked yet
 * [195. The index model on verdicts of refitted critics](todo/195-index-model-critic-policy-gradient.md) — six variants
   (G10m-G10r: group, batch and positive-only advantages, KL to the EMA) either speckled or held the EMA at G10j within
   noise. The review (2026-11-13) found the sampler's last steps untrained: G10s (queue26, `CLEAN=2`) trains on them, and
@@ -267,7 +268,6 @@ sets and the bench, in [build order](docs/generation/build-order.md).
 * [146. Distil Qwen3-VL-2B on the 4B's captions](todo/146-distil-the-2b-on-the-4b.md) — not booked on its own eta gate
   (2026-10-17): the 4B clears the 351k backlog in ~26 h, before the student would exist, and has 2x the heaviest day of
   scene arrivals; re-open if the pending set holds above ~450k for a week
-
 * [98. Store the VISReg vector corpus-wide for retrieval: style and author
   neighbours](todo/98-store-the-visreg-vector-corpus-wide.md) — heads gate closed (§ 14ey), and the stacking weight
   stays 1/2 (§ 14ho: no w in [0.3, 0.7] beats it, authors +.0370 replicated); store + stage a day, ~1h15 of card, booked

@@ -671,6 +671,20 @@ def bench(D, n=256):
     return np.sort(np.random.default_rng(0).choice(D.held, n, replace=False))
 
 
+def train_bench(D, n=256):
+    """n training rows, the same every run. held()'s CE on them beside the held rows' is the train-held gap, the eval's
+    only overfitting read: held CE alone cannot tell a model that memorises its rows from one that learns. The pool and
+    the held split need not mix alike (arlink_train_held_gap.py read a gap from the mix), so read its trend, not its
+    level. A window row's vector joins the crop replay once encoded; 256 of ~9.8M training rows leave the pool's
+    draw as it was"""
+    return np.sort(np.random.default_rng(0).choice(D.pool, n, replace=False))
+
+
+def train_ce(net, D, rows, phase_a=0.0, pal_joint=0.0):
+    """-> {train_<group>_ce}: held() on training rows (train_bench())"""
+    return {f"train_{k[5:]}": v for k, v in held(net, D, rows, phase_a, pal_joint).items()}
+
+
 HI = 4.5  # the taste a deploy asks for: the owner's 4s and 5s (docs/generation/the-target.md)
 
 
@@ -696,10 +710,19 @@ def follow(V, T, pre):
             f"{pre}top5": float((rank < 5).mean())}
 
 
-@torch.no_grad()
 def held(net, D, rows, phase_a=0.0, pal_joint=0.0):
     """-> {held_<group>_ce}: the held rows' CE per group (and pyramid level) under fixed masks, as training hides them
-    (PHASE_A, PAL_JOINT: the training's shares): seconds, so the cheap tier reads it between the draw evals"""
+    (PHASE_A, PAL_JOINT: the training's shares): seconds, so the cheap tier reads it between the draw evals. hide()
+    draws its masks from torch's RNG and only t from the numpy one, so the masks are fixed by seeding torch here
+    (until 2026-12-16 they moved every call); the fork leaves the training's RNG where it was"""
+    dev = next(net.parameters()).device
+    with torch.random.fork_rng(devices=[dev] if dev.type == "cuda" else []):
+        torch.manual_seed(0)
+        return _held(net, D, rows, phase_a, pal_joint)
+
+
+@torch.no_grad()
+def _held(net, D, rows, phase_a, pal_joint):
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     a = net.arch
     with torch.autocast(m.device.type, amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
@@ -736,14 +759,14 @@ def held(net, D, rows, phase_a=0.0, pal_joint=0.0):
     return out | {f"held_{k}_ce": v for k, v in fr} | {"held_sparse_ce": float(torch.cat(sp).nanmean())}
 
 
-def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0, hi=False):
+def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0, hi=False, train_rows=None):
     """-> (metrics, sheet): the held rows drawn from their own image vector, size and place, judged against them;
     with captions also drawn from a composed caption (cap_*, the deploy input); with TJ (judges.Heads) the store's
     taste, reject and pixel-art heads on each set's draws, cap_follow_* (does a draw answer its own caption; real_follow_*
     the reals on the same captions), and with HI the captions drawn again at taste HI (hi_*: does the
     knob move the score; off by default since one3_pyr's read it equal to the plain draw, a third of the eval). With a pyramid, plan_agree{s}: the share of a level's drawn codes that its drawn 8 px plan
     gives back through pyramid() (the reals: 1 by construction), so a draw that leaves its own coarse plan shows.
-    PHASE_A: the training's share, for the held CE"""
+    PHASE_A: the training's share, for the held CE. TRAIN_ROWS: train_<group>_ce, the same CE on training rows"""
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     size = torch.from_numpy(D.ix[rows][:, 2:4]).to(m.device)
     rr = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in size[j])) for j in range(len(rows))]
@@ -757,6 +780,8 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
         hi, hi4 = hi
     a = net.arch
     met = held(net, D, rows, phase_a, pal_joint)
+    if train_rows is not None:
+        met.update(train_ce(net, D, train_rows, phase_a, pal_joint))
     met.update(judges(ims))
     if kept:
         lv = [torch.cat(v) for v in zip(*kept)]
@@ -853,7 +878,7 @@ def main():
     fwd = torch.compile(net) if args.compile else net
     amp = amp_dtype(dev)  # fp16 on a pre-Ampere card (T4), with the scaler; bf16 (scaler off, a pass-through) elsewhere
     scaler = torch.amp.GradScaler(dev, enabled=dev == "cuda" and amp == torch.float16)
-    rows = bench(D)
+    rows, trows = bench(D), train_bench(D)
     m, pal, *_ = D.batch(rows, np.random.default_rng(0), flip=False)
     J = TJ = None
     if not args.held_only:  # the judges load CLIP, DINOv3 and the store's heads: the draw evals' alone
@@ -951,11 +976,12 @@ def main():
         if args.held_only:  # held CE on the raw weights beside the EMA's: an LR's effect before the EMA catches up
             raw = held(net.eval(), D, rows, r.phase_a, r.pal_joint)
             v = {f"raw_{k}": x for k, x in raw.items()} | held(ema.module.eval(), D, rows, r.phase_a, r.pal_joint)
+            v |= train_ce(ema.module.eval(), D, trows, r.phase_a, r.pal_joint)
             print(f"held-only step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()),
                   flush=True)
             return harness.Eval(v, "raw_held_sparse_ce", {"none": [np.zeros((8, 8, 3), np.uint8)]})
         met, sheet = read(ema.module.eval(), D, rows, J, parse_draw(args.draw, pe=r.pe, pp=r.pp), seed=seed, tj=TJ,
-                          phase_a=r.phase_a, pal_joint=r.pal_joint, hi=args.hi)
+                          phase_a=r.phase_a, pal_joint=r.pal_joint, hi=args.hi, train_rows=trows)
         print(f"eval step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {v:.4f}" for k, v in met.items()
                                                                        if isinstance(v, float)), flush=True)
         key = "cap_dino_fd32" if D.tx else "dino_fd32"  # deploy has only text: best.pt follows the caption read
