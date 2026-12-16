@@ -2,6 +2,8 @@
 # pixel art): half of each batch from training rows whose own image scores taste >= 3.0 (Data.tilt). By own score,
 # >= 3.0 keeps ~553k rows, ~0.9 passes over the 900 train-min tail; >= 3.5 keeps ~74k, ~7 passes
 # (probes/palette/v3_taste_own.py: a window's stored taste is its source's, and 12.4% of windows read >= 3.5 by it).
+# The fork also moves text_share 0.5 -> 0.75 (owner 2026-12-16): the deploy input is a caption, the image vector
+# a stand-in; caption use was still rising at front2 / front4 at 2355 (shuffled-caption gap +15% / +25% since 1410).
 # one3_pyr13: one3_pyr12 resumed with a gentler t (owner 2026-12-13: "we overdid it. a good amount more train rows in
 # the middle and even some few (1% maybe) at nearly complete levels. But still most at near everything hidden").
 # texp 15 with a 10% uniform share (tmix): 71% of phase B rows at t >= 0.9, 48% at >= 0.95, 12.5% below 0.8, 1% below

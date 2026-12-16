@@ -63,13 +63,15 @@ ph "LR test winner $W (lr $LR)"
 # train time carried, so the anneal still begins at 3/4 of --hours) and resumes in its own folder after that
 M=$O/lr_$W; INIT=()
 if [ "${DECAY:-0.25}" != 0.0 ]; then M=${M}_tail; INIT=(--init $O/lr_$W/last.pt --no-fork-eval); fi
-# 5. the quality anneal (owner 2026-12-16): the tail forked at its decay start, OUT/taste_fork holding "TILT CUT": the
-# share of each batch drawn from rows whose own image scores taste >= CUT (Train.taste_tilt, Data.tilt). The marker
+# 5. the quality anneal (owner 2026-12-16): the tail forked at its decay start, OUT/taste_fork holding "TILT CUT [TS]":
+# the share of each batch drawn from rows whose own image scores taste >= CUT (Train.taste_tilt, Data.tilt), and TS the
+# caption share (Train.text_share; owner: 0.75, captions are the deploy input, the image vector a stand-in). The marker
 # sits in the run folder, so a VM brought up after a reclaim resumes the fork, not the tail
 if [ -s $O/taste_fork ]; then
-    read TILT CUT < $O/taste_fork
+    read TILT CUT TS < $O/taste_fork
     INIT=(--init $M/last.pt --no-fork-eval); M=$O/lr_${W}_taste
     MAINX="${MAINX:-} --set train.taste_tilt=$TILT --set train.taste_cut=${CUT:-3.0}"
+    [ -n "${TS:-}" ] && MAINX="$MAINX --set train.text_share=$TS"
 fi
 C=--compile
 for k in 1 2; do
