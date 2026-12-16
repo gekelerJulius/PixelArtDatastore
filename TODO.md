@@ -198,6 +198,8 @@ sets and the bench, in [build order](docs/generation/build-order.md).
 # Needs the GPU
 
 * [219. One model, end to end](todo/219-one-model-end-to-end.md) — paused for Colab: start one3_pyr8 (better captions)
+* [221. Where the caption is lost](todo/221-where-the-caption-is-lost.md) — the oracle ladder at the 2700 switch, then
+  plan search or a refork by its result; caption top 5: draws 8%, reals 44%
 * [218. A keeps the subject](todo/218-a-keeps-the-subject.md) — caption top5: reals 94.5%, A on real inputs 64%
 * [208. The scene prior draws on-model](todo/208-scene-prior-on-model.md) — deploys at guidance 2: 56%, DINO 5.56
 * [216. B's colours cooled](todo/216-b-s-colours-cooled.md) — B T 0.3: -1.80 DINO; min-p, share bias, B revises

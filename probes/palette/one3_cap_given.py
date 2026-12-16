@@ -12,6 +12,9 @@
                                below drift from it. CPU: about 10 minutes per 32 rows and setting.
 
     taskset -c 8-19 env -u PYTHONPATH HF_HUB_OFFLINE=1 .venv/bin/python probes/palette/one3_cap_given.py CKPT [--draw 128]
+
+  --first N: the first N caption rows of the 256-row bench instead of a bench of --rows (todo/221 read 64 of them on
+  one3_pyr13 at 2355 train-min with --recipe pad/gen/recipes/one3_pyr13.toml --first 64)
 """
 import argparse
 import sys
@@ -92,17 +95,21 @@ def main():
     ap.add_argument("--rows", type=int, default=256)
     ap.add_argument("--draw", type=int, default=0, help="also the follow draws on this many bench rows")
     ap.add_argument("--spec", default=O.EVAL_DRAW + ",asteps=16")
+    ap.add_argument("--first", type=int, default=0, help="the first N caption rows of bench(D) (overrides --rows)")
+    ap.add_argument("--threads", type=int, default=12)
     a = ap.parse_args()
-    torch.set_num_threads(12)
+    torch.set_num_threads(a.threads)
     r = config.load(a.recipe, O.Train, [])
-    D = O.Data(r.data, "cpu", r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk)
+    D = O.Data(r.data, "cpu", r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
+    if r.crop_text:  # a window row's vector is the tower on the window, as training reads it
+        D.crops()
     ema = torch.optim.swa_utils.AveragedModel(O.Net(r.arch))
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     ema.load_state_dict(ck["ema"])
     net = ema.module.eval()
     print(f"{a.ckpt} step {ck['step']} ({ck['t'] / 60:.0f} train-min)", flush=True)
-    rows = O.bench(D, a.rows)
-    rows = rows[np.diff(D.tx["off"])[D.row_img[rows]] > 0]
+    rows = O.bench(D, 256 if a.first else a.rows)
+    rows = rows[np.diff(D.tx["off"])[D.row_img[rows]] > 0][:a.first or None]
     print(f"{len(rows)} bench rows with a caption", flush=True)
     ce_table(net, D, rows, r)
     if a.draw:
