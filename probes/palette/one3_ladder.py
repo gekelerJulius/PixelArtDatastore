@@ -120,7 +120,8 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     r = config.load(a.recipe, O.Train, a.set)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    torch.set_float32_matmul_precision("high")
+    if dev == "cuda":  # on the CPU "high" took SigLIP's pass from 2.7 to 10 GB and ran the box out (2026-12-17)
+        torch.set_float32_matmul_precision("high")
     D = O.Data(r.data, dev, r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
     if r.crop_text:
         D.crops()
@@ -129,6 +130,8 @@ def main():
     ema.load_state_dict(ck["ema"])
     net = ema.module.eval()
     print(f"{a.ckpt}: step {ck['step']}, {ck['t'] / 60:.1f} train-min; draw '{a.spec}' on {dev}", flush=True)
+    step, tmin = ck["step"], ck["t"] / 60
+    del ck  # its optimiser state and raw weights are a GB the CPU run needs for the judges
     rows = O.bench(D, a.rows)[:a.first or None]
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     size = torch.from_numpy(D.ix[rows][:, 2:4]).to(m.device)
@@ -224,7 +227,7 @@ def main():
         f = lambda t: f"{t[0]:+.3f} [{t[1]:+.3f}, {t[2]:+.3f}]"
         print(f"{k:>4} {v['top5']:6.3f} {v['mrr']:6.3f} " + (f"{f(c['d_top5']):>24} {f(c['d_mrr']):>24} {c['material']}"
                                                             if c else ""))
-    json.dump({"ckpt": a.ckpt, "step": ck["step"], "train_min": ck["t"] / 60, "spec": a.spec, "real": real,
+    json.dump({"ckpt": a.ckpt, "step": step, "train_min": tmin, "spec": a.spec, "real": real,
                "rungs": {k: {x: y for x, y in v.items() if x != "ranks"} for k, v in res.items()}, "vs_L0": cmp},
               open(f"{a.out}/summary.json", "w"), indent=1)
     if all(k in res for k in done):
