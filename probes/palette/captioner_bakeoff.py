@@ -304,7 +304,8 @@ def _not_content():
     src = (Path(__file__).parent.parent / "content_chips.py").read_text()
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.Assign)
                 and getattr(n.targets[0], "id", "") == "NOT_CONTENT")
-    return set(ast.literal_eval(node.value.args[0].func.value).split())
+    # set("""...""".split()) | set(...): string literals and set() only, so nothing else is in scope
+    return eval(compile(ast.Expression(node.value), "content_chips", "eval"), {"__builtins__": {}, "set": set})
 
 
 def judge(a):
@@ -368,14 +369,16 @@ def score(a):
     jd = json.load(open(d / "judged.json")) if (d / "judged.json").exists() else {}
     clip = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").eval()
     proc = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+    def emb(o):  # transformers 5 returns the output object, its pooler_output projected; 4 returned the tensor
+        return o if isinstance(o, torch.Tensor) else o.pooler_output
     with torch.no_grad():
-        iv = torch.cat([clip.get_image_features(**proc(images=[Image.open(d / "img" / f"{r}.png").convert("RGB")
-                                                                 for r in rows[i:i + 64]], return_tensors="pt"))
+        iv = torch.cat([emb(clip.get_image_features(**proc(images=[Image.open(d / "img" / f"{r}.png").convert("RGB")
+                                                                     for r in rows[i:i + 64]], return_tensors="pt")))
                         for i in range(0, len(rows), 64)])
         iv = torch.nn.functional.normalize(iv, dim=-1)
-        tv = {k: torch.nn.functional.normalize(torch.cat([clip.get_text_features(**proc(
+        tv = {k: torch.nn.functional.normalize(torch.cat([emb(clip.get_text_features(**proc(
             text=[caps[k][r] for r in rows[i:i + 64]], return_tensors="pt", padding=True, truncation=True,
-            max_length=77)) for i in range(0, len(rows), 64)]), dim=-1) for k in arms}
+            max_length=77))) for i in range(0, len(rows), 64)]), dim=-1) for k in arms}
     kinds = np.array([m["kind"] for m in meta])
     hit = {}
     for k in arms:
