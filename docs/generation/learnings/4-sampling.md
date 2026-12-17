@@ -126,4 +126,6 @@
   committed pixels again at random, about twice each and at no extra passes (`Draw.remask` 2), raised own over the
   same fixed schedule by +.014 [+.002, +.025] on the L5 ladder (32 rows), and tied the slow start s128p4 within ±.019.
   It cut the finished draws' rescored CE over H from 1.09 to 1.05 (log −.041 [−.056, −.026]), about a third of the way
-  to real's .97. [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
+  to real's .97. Adding the slow start on top (remask 2 on s128p4) moved own by no more than ±.017 and lost mrr to
+  remask 2 alone (−.102 [−.205, −.009]): once early commits can be taken back, committing fewer of them early buys
+  nothing more. [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)

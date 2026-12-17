@@ -154,3 +154,9 @@ says a short run's tie does not rule a lever out.
 3. Captioning, on the chosen card.
 4. The fork, read at its evals on the whole-image caption bench (part 42's finding 6), paired by row against
    one3_pyr13's best.
+5. The front-only contrastive term (`Train.contrast_front`) as one more arm of the fork, moved here from after
+   one3_pyr13's tail (owner, 2026-12-17): the term acts on how much the first state reads the caption, and this
+   fork replaces the path the caption enters by, so a read on the old path would not carry over. Kill-gate it
+   first: 30 min, then `probes/palette/one3_front_gap.py` must show the own-against-shuffled gap widening past
+   its CI before the control and the draw evals are paid for. The old marker (`0.5 1.0 1.5 3e-5`) is kept at
+   `scratchpad/abbak/one3_pyr13_colab/ab_front`.

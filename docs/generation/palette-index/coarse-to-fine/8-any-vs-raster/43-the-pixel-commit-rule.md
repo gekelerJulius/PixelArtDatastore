@@ -239,3 +239,15 @@ The finished draws hold fewer pixels the whole image disowns: CE over H closes a
 has not smoothed them past the data. The doubt along the path barely moves, which is expected: remasking corrects
 what was committed, it does not make the early context any richer. Redrawing more (rm4) is the next read on the
 remaining two thirds.
+
+**The slow start and the remask do not stack.** rm2p4 (s128p4's spec with remask 2, 3,233 s) read top5 .500, mrr
+.341, own .817 and lone .0172 (`one3_ladder.py --pair`):
+
+| rm2p4 minus | top5 | mrr | own | lone |
+|---|---|---|---|---|
+| rm2 | −.06 [−.22, +.09] | −.102 [−.205, −.009] | −.010 [−.021, +.002] | −.001 [−.013, +.018] |
+| s128p4 | −.03 [−.25, +.16] | +.049 [−.026, +.131] | −.003 [−.017, +.010] | +.008 [−.002, +.025] |
+| s128p2 | +.03 [−.16, +.22] | −.005 [−.098, +.088] | +.004 [−.009, +.016] | −.010 [−.023, +.004] |
+
+Adding remask 2 to s128p4 moves nothing past ±.017 on own, and the combination loses mrr to rm2. Once the image
+can take back its early commits, committing fewer of them early buys nothing more, so rm2's ps 2 stays the leader.
