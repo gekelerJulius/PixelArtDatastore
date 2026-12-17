@@ -1,13 +1,15 @@
 """The captioner bake-off of todo 222: which captioner writes the ~25-35-word caption every v3 row gets from its own
-pixels. 500 held windows and 200 held whole images without a description, captioned by Qwen3-VL-2B and -4B with and
-without the noun head's tags in the prompt, and by florence2-large on two task tokens. Three readings:
+pixels. 500 held windows and 200 held whole images without a description, captioned by Qwen3.5-2B with and without
+the noun head's tags in the prompt, then Qwen3-VL-4B, the bar (todo 222's cut lineup; the older Qwen3-VL-2B and
+florence2 arms stay runnable). Three readings:
 - CLIP B/32 retrieval of the own image within its kind (§ 14kp's ruler; not SigLIP, whose head wrote the tags);
 - nouns a caption names that the image does not show, by § 14fr's question to Qwen3-VL-8B (no arm's author);
 - img/min on the card, with its utilisation beside it.
 
     # CPU: pick the rows, fill their bytes from HF, render, tag (HF_TOKEN may be the proxy's placeholder)
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/palette/captioner_bakeoff.py prep --data V3 --out DIR
-    # card (vLLM for Qwen, transformers for florence2), one arm a process; --first 50 is the kill-gate
+    # card (vLLM for Qwen on compute capability 8+, --engine hf on a T4 such as Kaggle's), one arm a process;
+    # --first 50 is the kill-gate
     PYTHONPATH=. python probes/palette/captioner_bakeoff.py caption --dir DIR --arm q2n [--first 50]
     env -u PYTHONPATH PYTHONPATH=. .venv/bin/python probes/palette/captioner_bakeoff.py claims --dir DIR   # spaCy nouns
     PYTHONPATH=. python probes/palette/captioner_bakeoff.py judge --dir DIR                                  # card
@@ -27,7 +29,11 @@ import numpy as np
 REPO, PART = "slasher366/pad-data", 471859200  # v3's big files sit on HF in 450 MiB parts
 N_WIN, N_WHOLE, SEED = 500, 200, 0
 MAX_WORDS = 35
-ARMS = {  # name -> (model, tags in the prompt)
+ARMS = {  # name -> (model, tags in the prompt); todo 222's lineup is q35, q35n, then q4 or q4n, then q354* if needed
+    "q35": ("Qwen/Qwen3.5-2B", False),
+    "q35n": ("Qwen/Qwen3.5-2B", True),
+    "q354": ("Qwen/Qwen3.5-4B", False),
+    "q354n": ("Qwen/Qwen3.5-4B", True),
     "q2": ("Qwen/Qwen3-VL-2B-Instruct", False),
     "q2n": ("Qwen/Qwen3-VL-2B-Instruct", True),
     "q4": ("Qwen/Qwen3-VL-4B-Instruct", False),
@@ -36,6 +42,7 @@ ARMS = {  # name -> (model, tags in the prompt)
     "f2m": ("<MORE_DETAILED_CAPTION>", False),  # the stage's task token (pad.caption.florence)
 }
 JUDGE = "Qwen/Qwen3-VL-8B-Instruct"
+NOTHINK = {"enable_thinking": False}
 
 
 # ---- prep (CPU)
@@ -192,7 +199,9 @@ def hf_chat(repo, imgs, prompts, batch=16):
     for i in range(0, len(imgs), batch):
         msgs = [[{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": t}]}]
                 for t in prompts[i:i + batch]]
-        text = [proc.apply_chat_template(x, add_generation_prompt=True, tokenize=False) for x in msgs]
+        # Qwen3.5 thinks by default; a caption wants the answer only (Qwen3-VL's template ignores the flag)
+        text = [proc.apply_chat_template(x, add_generation_prompt=True, tokenize=False, enable_thinking=False)
+                for x in msgs]
         x = proc(text=text, images=imgs[i:i + batch], return_tensors="pt", padding=True).to("cuda")
         with torch.inference_mode():
             out = m.generate(**x, max_new_tokens=96, do_sample=False)
@@ -228,9 +237,9 @@ def caption(a):
         conv = [[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url(im)}},
                                               {"type": "text", "text": prompt(m, tags)}]}] for m, im in zip(meta, imgs)]
         sp = SamplingParams(temperature=0, max_tokens=96)
-        llm.chat(conv[:8], sp, use_tqdm=False)  # compile and warm outside the clock
+        llm.chat(conv[:8], sp, use_tqdm=False, chat_template_kwargs=NOTHINK)  # compile and warm outside the clock
         with Util() as u:
-            caps = [o.outputs[0].text.strip() for o in llm.chat(conv, sp, use_tqdm=False)]
+            caps = [o.outputs[0].text.strip() for o in llm.chat(conv, sp, use_tqdm=False, chat_template_kwargs=NOTHINK)]
     sfx = f"_first{a.first}" if a.first else ""
     json.dump({str(m["row"]): c for m, c in zip(meta, caps)}, open(d / f"cap_{a.arm}{sfx}.json", "w"), indent=0)
     words = [len(c.split()) for c in caps]

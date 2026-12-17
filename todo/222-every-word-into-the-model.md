@@ -12,9 +12,9 @@
 * **Code ready** — the bake-off: `probes/palette/captioner_bakeoff.py`, its 700 rows rendered and tagged
   (2026-12-17; 9.1 tags a row). The rest no. The window-vector cache (`Data.crops`, `crop_sig.npy`) is the
   pattern for the caption cache.
-* **Time** — about a day of code and CPU checks, the captioner bake-off on CPU overnight (no card), then an
-  estimated 10-19 L4 hours of captioning (17-32 CU, the binding cost, measured in its first 10 minutes), then a
-  warm-started fork of a few hundred train-min.
+* **Time** — about a day of code and CPU checks. The captioner bake-off runs on Kaggle's free T4s. Then captioning:
+  an estimated 10-19 L4 hours (17-32 CU, the binding cost, measured in its first 10 minutes), or Kaggle's free weekly
+  T4 hours if a T4-capable engine is fast enough there. Then a warm-started fork of a few hundred train-min.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
@@ -59,11 +59,12 @@ measure it. The tags stay a part of their own in the caption either way.
   is speed, which a batched 2B decoder matches. SmolVLM2 and Moondream caption worse in public comparisons, and
   InternVL3.5-2B and LFM2-VL have no captioning result that beats Qwen at this size.
 
-**Quality on this container's CPU, rate on the card.** A caption does not depend on the hardware, and § 14ja's
-table was measured on llama.cpp Q8 already. So the arms and the judge run on CPU (`llama-server`, Q8_0 GGUF, the
-judge's nouns deduplicated across arms with each image's prefix cached), about 8 h overnight and off the critical
-path, since part B's code takes a day. The rate is read in the captioning job's first 10 minutes. That leaves no
-card hour for the bake-off.
+**On Kaggle's free T4s, at no CU** (owner's account, 2026-12-17). A caption does not depend on the hardware, so
+the arms run on the probe's transformers engine (`--engine hf`, fp16), two at a time, one per T4, and the judge
+in 4 bit. The 700 rows are the private Kaggle dataset `pad-bake`. The CLI goes through `scratchpad/kgx/kg`,
+which skips the CLI's own login check: that check sends the token in a request body, where the network proxy
+cannot put it. This container's CPU, running llama.cpp, is the fallback. It took 75-120 s a caption while the
+ladder ran beside it. The rate on the captioning card is read in that job's first 10 minutes.
 
 **The bake-off**: 500 windows and 200 whole images. Read three things:
 - CLIP retrieval of the own image (§ 14kp's method; not SigLIP, since the nouns come from SigLIP);
@@ -149,8 +150,8 @@ says a short run's tie does not rule a lever out.
 
 1. CPU: the caption-cache reader, the online composer, the encoder wrapper, the joint-attention tokens, adaLN and
    the warm start, each with a test. The fork must read as its parent (held CE within noise) before a step.
-2. The bake-off on this container's CPU (llama.cpp, Q8_0), beside step 1. It needs no card, so it no longer waits
-   on the decay tail or on Colab's refusal of a second runtime (twice on 2026-12-17).
+2. The bake-off on Kaggle's free T4s, beside step 1. It uses no CU, so it no longer waits on the decay tail or on
+   Colab's refusal of a second runtime (twice on 2026-12-17).
 3. Captioning, on the chosen card.
 4. The fork, read at its evals on the whole-image caption bench (part 42's finding 6), paired by row against
    one3_pyr13's best.
