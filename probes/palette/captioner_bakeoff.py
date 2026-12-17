@@ -140,7 +140,8 @@ def prompt(m, tags):
          "doing and where, with the main colours of each thing. Add the viewing angle only if it is obvious. Do not "
          "mention pixel art, the style or the mood.")
     if m["kind"] == "window":
-        s = f"{bg}A window cut from a larger pixel art scene, shown enlarged. {n}"
+        # "A window cut from ..." had Qwen3.5-2B caption a window frame on 10-20% of windows (gate 3)
+        s = f"{bg}A region cropped from a larger pixel art scene, shown enlarged. {n}"
     else:
         s = f"{bg}Pixel art, shown enlarged. {n} If it is an object, a tile, an icon or a symbol, say so."
     s += " Describe only what is visible, in plain prose."
