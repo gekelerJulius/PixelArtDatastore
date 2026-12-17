@@ -208,5 +208,19 @@ read is untrained (`Draw.revise` uses it). A hidden pixel redrawn is a Gibbs ste
 no cut for CLEAR to absorb (rule 87). Given pixels (`start`) are never hidden. `one3_own_h.py --remask R` draws the
 own path the same way.
 
-Queued on the CPU: rm2 (s128p2's spec with remask 2) on the L5 ladder, paired against s128p2, then the own-draw
-probe with remask 2. The probe asks whether the rescore's CE over H falls from 1.10 back to real's .96.
+rm2 (s128p2's spec with remask 2, 3,207 s) read top5 .562, mrr .443, own .826 and lone .0185, the best top5, mrr
+and own of any arm so far:
+
+| rm2 minus | top5 | mrr | own | lone |
+|---|---|---|---|---|
+| s128p2 | +.09 [−.13, +.28] | +.096 [+.002, +.191] | +.014 [+.002, +.025] | −.009 [−.020, +.002] |
+| s128p4 | +.03 [−.13, +.19] | +.150 [+.058, +.252] | +.007 [−.006, +.019] | +.009 [+.005, +.013] |
+| eb32t | +.16 [+.00, +.31] | +.134 [+.012, +.256] | +.037 [+.021, +.054] | −.040 [−.063, −.024] |
+
+Against its own schedule, s128p2, remasking raises own and the caption match at no extra passes. Against s128p4's
+slow start, own ties within ±.019, and the caption match is higher, but lone pixels come back (.0095 to .0185).
+mrr on 32 rows is the noisiest read here, so its lead wants the 252-row bench before it is quoted as a gain. The
+slow start and the remask fix different things: one commits fewer pixels while the context is thin, the other lets
+the image take back what it committed then. So the next arms combine them: rm2p4 (remask 2 on s128p4) and rm4
+(remask 4 on s128p2), queued after the own-draw probe with remask 2. The probe asks whether the rescore's CE over H
+falls from 1.10 back to real's .96.
