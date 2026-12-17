@@ -12,8 +12,9 @@
 * **Code ready** — the bake-off: `probes/palette/captioner_bakeoff.py`, its 700 rows rendered and tagged
   (2026-12-17; 9.1 tags a row). The rest no. The window-vector cache (`Data.crops`, `crop_sig.npy`) is the
   pattern for the caption cache.
-* **Time** — about a day of code and CPU checks, an hour of card for the captioner bake-off, then 30-60 card hours
-  of captioning (the binding cost), then a warm-started fork of a few hundred train-min.
+* **Time** — about a day of code and CPU checks, the captioner bake-off on CPU overnight (no card), then an
+  estimated 10-19 L4 hours of captioning (17-32 CU, the binding cost, measured in its first 10 minutes), then a
+  warm-started fork of a few hundred train-min.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
@@ -46,8 +47,25 @@ could make the subject more reliable. Extra inputs have hurt before, though: a m
 and neighbour keywords lost 0.164 (§ 14di). The risk is that the captioner repeats the ~12% of wrong tags. So
 measure it. The tags stay a part of their own in the caption either way.
 
-**The bake-off** (about an hour of card, the batched rate under vLLM): 500 windows and 200 whole images. Arms:
-Qwen3-VL-2B with and without the nouns, Qwen3-VL-4B with the nouns, and florence2-large. Read three things:
+**The lineup, cut to the arms that can win** (2026-12-17, from what is measured here and from public numbers):
+- **Qwen3.5-2B, with and without the nouns**: the cheap candidate. It replaces Qwen3-VL-2B, which is the same size
+  and cost, lost 0.070 on the subject here (§ 14ja) and trails it on the vendor's own table: HallusionBench 58.0
+  against 54.9, VLMsAreBlind (low-level shapes and lines) 75.8 against 50.0, MMMU 64.2 against 61.4
+  ([model card](https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/README.md)). Two prompts on one model load.
+- **Qwen3-VL-4B, with the better prompt**: the bar, being level with the 8B here (§ 14ja).
+- **Qwen3.5-4B only if the 2B falls short of the bar**: the same cost as the bar, so it can only matter then.
+- **Dropped:** florence2 takes no prompt, so it cannot be held to the encoder's window, told the medium (§ 14ex) or
+  the clear background (§ 14ew), or primed, and it contradicts its own title in 18.5% of pairs (§ 14ko). Its edge
+  is speed, which a batched 2B decoder matches. SmolVLM2 and Moondream caption worse in public comparisons, and
+  InternVL3.5-2B and LFM2-VL have no captioning result that beats Qwen at this size.
+
+**Quality on this container's CPU, rate on the card.** A caption does not depend on the hardware, and § 14ja's
+table was measured on llama.cpp Q8 already. So the arms and the judge run on CPU (`llama-server`, Q8_0 GGUF, the
+judge's nouns deduplicated across arms with each image's prefix cached), about 8 h overnight and off the critical
+path, since part B's code takes a day. The rate is read in the captioning job's first 10 minutes. That leaves no
+card hour for the bake-off.
+
+**The bake-off**: 500 windows and 200 whole images. Read three things:
 - CLIP retrieval of the own image (§ 14kp's method; not SigLIP, since the nouns come from SigLIP);
 - invented nouns per caption, by § 14fr's Qwen yes/no;
 - img/min at the card's utilisation.
@@ -59,8 +77,30 @@ on 50 rows before the 700.
 whole images' new descriptions. Images go in at an integer NEAREST upscale on black, with the medium named (§ 14ex)
 and the background called clear (§ 14ew).
 
-**Where:** the home card costs nothing, if it is back (todo 219: it went offline on 2026-12-13). On Colab T4s,
-1.7M at 500-1,000 img/min is 30-60 h, roughly 40-80 CU. Measure the T4 rate in the bake-off before budgeting.
+**Where:** the home card costs nothing, if it is back (todo 219: it went offline on 2026-12-13). On Colab, an
+**L4, not a T4**:
+- vLLM's Qwen3-VL vision path refuses compute capability 7.5 ("Min capability: 80",
+  [vllm#26297](https://github.com/vllm-project/vllm/issues/26297),
+  [#29743](https://github.com/vllm-project/vllm/issues/29743)), and Qwen3.5 hangs on a T4
+  ([#36589](https://github.com/vllm-project/vllm/issues/36589)). A T4 means transformers in fp16, unbatched in
+  effect, and Qwen's fp16 overflow risk.
+- An L4 costs about 1.7 CU an hour against the T4's 1.2-1.3 (measured here: ~1.1 CU for 50 min;
+  [third-party table](https://mccormickml.com/2024/04/23/colab-gpus-features-and-pricing/)). It brings bf16,
+  FlashAttention 2 and about twice the T4's tensor throughput.
+
+**Expected rate, to be measured:** no public img/min figure exists for a 2B VLM on vLLM. By arithmetic, a batch of
+256 at ~140 tokens a row (prompt, up to 64 image tokens, ~45 out) is about 40 ms a decode step on an L4. Weights,
+KV reads and compute each take ~13-15 ms. That makes 1,500-3,000 img/min, so 1.7M is 10-19 h, or 17-32 CU, against
+the 40-80 CU budgeted from llama.cpp's 483 img/min.
+
+The levers, in order:
+1. Batch wide (`max_num_seqs` 256), with automatic prefix caching for the shared instruction.
+2. The smallest integer NEAREST scale that keeps the medium legible, with the image tokens capped. The CPU
+   bake-off fixes this.
+3. `max_tokens` about 60.
+
+If the first 10 minutes read under 1,000 img/min, stop and rethink before spending the rest. Kaggle's free tier
+(about 30 h a week of two T4s) is a zero-cost fallback for a T4-capable path, and needs the owner's account.
 
 ## B. Every word into the model
 
@@ -109,8 +149,8 @@ says a short run's tie does not rule a lever out.
 
 1. CPU: the caption-cache reader, the online composer, the encoder wrapper, the joint-attention tokens, adaLN and
    the warm start, each with a test. The fork must read as its parent (held CE within noise) before a step.
-2. The bake-off (after the decay tail; one card job at a time). Colab refused a second T4 beside the training
-   one twice on 2026-12-17, as it has refused every second runtime before.
+2. The bake-off on this container's CPU (llama.cpp, Q8_0), beside step 1. It needs no card, so it no longer waits
+   on the decay tail or on Colab's refusal of a second runtime (twice on 2026-12-17).
 3. Captioning, on the chosen card.
 4. The fork, read at its evals on the whole-image caption bench (part 42's finding 6), paired by row against
    one3_pyr13's best.
