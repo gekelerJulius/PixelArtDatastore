@@ -175,7 +175,8 @@ def main():
                     rgb, rgba = O.render(x[j].cpu().numpy(), p[j].cpu().numpy(), *(int(v) for v in size[i + j]))
                     ims.append(rgb)
                     ims4.append(rgba)
-        return ims, ims4, st.get("passes", 0) / math.ceil(len(rows) / a.batch)
+        nb = math.ceil(len(rows) / a.batch)
+        return ims, ims4, {"passes": st.get("passes", 0) / nb, "forced": st.get("forced", 0.0) / len(rows)}
 
     want = [k for k in a.rungs.split(",") if k]
     sheet = {"real": [x for x, _ in rr[:16]]}
@@ -192,10 +193,11 @@ def main():
             print(f"{name}: already in {path}", flush=True)
             continue
         t0 = time.time()
-        ims, ims4, passes = rung(name)
+        ims, ims4, ps_ = rung(name)
+        passes = ps_["passes"]
         h = TJ(ims4)
         rk = ranks(h["vec"], T)
-        v = {"rung": name, "n": int((~np.isnan(rk)).sum()), "secs": round(time.time() - t0), "passes": passes,
+        v = {"rung": name, "n": int((~np.isnan(rk)).sum()), "secs": round(time.time() - t0), **ps_,
              "top1": float(np.nanmean(rk == 0)), "top5": float(np.nanmean(rk < 5)), "mrr": float(np.nanmean(1 / (rk + 1)))}
         v |= O.follow(h["vec"], T, "")
         v |= {k: x for k, x in J(ims).items() if isinstance(x, float)} | TJ.summary(h)
@@ -208,7 +210,8 @@ def main():
         res[name] = v
         with open(path, "a") as f:
             f.write(json.dumps(v) + "\n")
-        print(f"{name} ({v['secs']} s, {passes:.0f} pixel passes a batch): top5 {v['top5']:.3f}  top1 {v['top1']:.3f}"
+        print(f"{name} ({v['secs']} s, {passes:.0f} pixel passes a batch, {ps_['forced']:.1%} forced by the cap):"
+              f" top5 {v['top5']:.3f}  top1 {v['top1']:.3f}"
               f"  mrr {v['mrr']:.3f}  cos {v['cos']:.4f}"
               f"  dino_fd32 {v.get('dino_fd32', float('nan')):.2f}  taste {v['taste_mean']:.2f}", flush=True)
         os.makedirs(f"{a.out}/ims", exist_ok=True)

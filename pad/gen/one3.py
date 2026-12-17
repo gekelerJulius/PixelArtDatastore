@@ -528,12 +528,16 @@ class Draw:
                            # log p(code | text) - log p(code | none) as committed, summed. A carried map does not
                            # cross into phase B
     eb: float = 0.0        # phases, palette in phase A: above 0 a pixel step commits, in the draw's random order, as
-                           # many pixels as fit this many nats of summed entropy (at least one), and steps is a cap
-                           # whose last pass commits the rest. Pixels committed together are drawn from their marginals;
-                           # the joint's distance from that product (their total correlation) is at most the summed
-                           # entropy, so the budget bounds each step's error and the schedule follows the image: few
-                           # commits while it is open, many once it is settled (EB-sampler, Ben-Hamu et al. 2025). The
-                           # order stays random, as trained (rule 76); tend slides by the share committed, not the step
+                           # many pixels as fit its budget of summed entropy (at least one). Pixels committed together
+                           # are drawn from their marginals; the joint's distance from that product (their total
+                           # correlation) is at most the summed entropy, so the budget bounds each step's error and the
+                           # schedule follows the image: few commits while it is open, many once it is settled
+                           # (EB-sampler, Ben-Hamu et al. 2025). steps is the pass budget: a step's budget is eb or the
+                           # hidden pixels' entropy over the steps left, whichever is more, so the passes spread the
+                           # image's entropy evenly and the last one never dumps the rest (a fixed eb at a cap did:
+                           # 8 nats on one3's own draws left most pixels to pass 512). eb is then the tolerance below
+                           # which a settled image finishes early. The order stays random, as trained (rule 76); tend
+                           # slides by the share committed, not the step
 
 
 # the eval's sampler (probes/palette/one3_sched): a slow pixel start under a palette on the plain clock (it settles the
@@ -683,8 +687,12 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
             pf = pr.float()
             h = -(pf * pf.clamp_min(1e-12).log()).sum(-1).flatten(1).gather(1, order)
             rank = torch.arange(h.shape[1], device=dev)[None]
-            h = h.masked_fill(rank < mc[:, None], 0)
-            fit = ((h.cumsum(1) <= spec.eb) & (rank >= mc[:, None]) & (rank < nx[:, None])).sum(1)
+            open_ = (rank >= mc[:, None]) & (rank < nx[:, None])
+            h = h.masked_fill(~open_, 0)
+            budget = torch.maximum(h.sum(1) / (spec.steps - k), torch.full_like(h[:, 0], spec.eb))
+            fit = ((h.cumsum(1) <= budget[:, None] * (1 + 1e-5)) & open_).sum(1)
+            if stats is not None and k == spec.steps - 1:  # what the cap forced past the budget: zero by design
+                stats["forced"] = stats.get("forced", 0.0) + float(((nx - mc - fit) / nx).sum())
             mc = torch.minimum(nx, mc + fit.clamp(min=1)) if k < spec.steps - 1 else nx
             newx = (rx < mc[:, None, None]) & (x == MASK)
         else:

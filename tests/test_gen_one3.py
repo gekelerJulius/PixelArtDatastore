@@ -207,6 +207,7 @@ def test_plan_pyramid_trains_and_draws():
         assert torch.equal(pe_, pa_) and (xe[0, 40:] == O.PAD).all() and (xe != O.MASK).all()
         # a budget past any step's entropy takes one pass, a small one several, and the cap ends it
         assert st["passes"] == 1 if eb > 1 else st["passes"] == 3 if cap == 3 else st["passes"] > 3
+        assert st.get("forced", 0.0) < 1e-6  # the budget paced to the cap: its last pass commits only what fits
     with pytest.raises(ValueError):
         O.draw(*a2, O.Draw(steps=4, asteps=2, eb=0.5, pjoint=1))
     s0 = torch.zeros(2)  # no text: the two passes agree, so the caption explains nothing
