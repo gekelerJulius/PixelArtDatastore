@@ -204,16 +204,21 @@ def hf_chat(repo, imgs, prompts, batch=16):
         hf_chat.p, hf_chat.repo = AutoProcessor.from_pretrained(repo), repo
         hf_chat.p.tokenizer.padding_side = "left"
     m, proc = hf_chat.m, hf_chat.p
+    hf_chat.prep = hf_chat.gen = 0.0  # where the time goes: the processor on the host's CPUs, or the card
     for i in range(0, len(imgs), batch):
+        t0 = time.time()
         msgs = [[{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": t}]}]
                 for t in prompts[i:i + batch]]
         # Qwen3.5 thinks by default; a caption wants the answer only (Qwen3-VL's template ignores the flag)
         text = [proc.apply_chat_template(x, add_generation_prompt=True, tokenize=False, enable_thinking=False)
                 for x in msgs]
         x = proc(text=text, images=imgs[i:i + batch], return_tensors="pt", padding=True).to("cuda")
+        t1 = time.time()
         with torch.inference_mode():
             out = m.generate(**x, max_new_tokens=MAX_NEW, do_sample=False)
-        yield from (t.strip() for t in proc.batch_decode(out[:, x["input_ids"].shape[1]:], skip_special_tokens=True))
+        caps = proc.batch_decode(out[:, x["input_ids"].shape[1]:], skip_special_tokens=True)  # syncs the card
+        hf_chat.prep, hf_chat.gen = hf_chat.prep + t1 - t0, hf_chat.gen + time.time() - t1
+        yield from (t.strip() for t in caps)
 
 
 def caption(a):
@@ -222,6 +227,10 @@ def caption(a):
     meta = json.load(open(d / "meta.json"))[:a.first or None]
     model, tags = ARMS[a.arm]
     imgs = [Image.open(d / "img" / f"{m['row']}.png").convert("RGB") for m in meta]
+    if a.px:  # redraw at the integer factor that reaches PX; NEAREST from k x to k2 x keeps each art pixel a block
+        ks = [max(1, -(-a.px // max(m["h"], m["w"]))) for m in meta]
+        imgs = [im.resize((m["w"] * k, m["h"] * k), Image.NEAREST) for im, m, k in zip(imgs, meta, ks)]
+    arm = a.arm + (f"_px{a.px}" if a.px else "")
     if model.startswith("<"):
         list(florence(imgs[:16], model))  # load and warm outside the clock
         with Util() as u:
@@ -249,17 +258,19 @@ def caption(a):
         with Util() as u:
             caps = [o.outputs[0].text.strip() for o in llm.chat(conv, sp, use_tqdm=False, chat_template_kwargs=NOTHINK)]
     sfx = f"_first{a.first}" if a.first else ""
-    json.dump({str(m["row"]): c for m, c in zip(meta, caps)}, open(d / f"cap_{a.arm}{sfx}.json", "w"), indent=0)
+    json.dump({str(m["row"]): c for m, c in zip(meta, caps)}, open(d / f"cap_{arm}{sfx}.json", "w"), indent=0)
     words = [len(c.split()) for c in caps]
     cut = np.mean([not c.rstrip().endswith((".", "!", "?", '"')) for c in caps])  # stopped by MAX_NEW mid-sentence
     r = dict(n=len(caps), secs=round(u.secs, 1), img_min=round(60 * len(caps) / u.secs, 1), util=round(u.util),
              mem_mb=round(u.mem), words=round(float(np.mean(words)), 1), words_p90=int(np.percentile(words, 90)),
-             cut=round(float(cut), 3))
+             cut=round(float(cut), 3), px=imgs[0].size[0])
+    if a.engine == "hf" and not model.startswith("<"):
+        r["prep_share"] = round(hf_chat.prep / (hf_chat.prep + hf_chat.gen), 3)
     rf = d / f"rates{sfx}.json"
     rates = json.load(open(rf)) if rf.exists() else {}
-    rates[a.arm] = r
+    rates[arm] = r
     json.dump(rates, open(rf, "w"), indent=1)
-    print(a.arm, r)
+    print(arm, r)
     for m, c in list(zip(meta, caps))[:4]:
         print(f"  {m['kind']} {m['row']} tags={m['tags'][:6]}\n    {c}")
 
@@ -392,7 +403,7 @@ def score(a):
         print(f"| {k} | {f(w)} | {f(wh)} | {f(dlt)} | {f(iv_)} | {f(one)} | {nn:.1f} | {rt.get('words', '')} | "
               f"{rt.get('img_min', '')} ({rt.get('util', '')}%) |")
     for k in arms:  # does a primed arm repeat the head's wrong tags?
-        if not ARMS[k][1] or not jd:
+        if not ARMS[k.split("_px")[0]][1] or not jd:
             continue
         said = [(r, t) for m in meta for r in [str(m["row"])] for t in m["tags"] if t in cl[k].get(r, [])]
         bad = [jd[f"{r}|{t}"] < 0.5 for r, t in said if f"{r}|{t}" in jd]
@@ -412,5 +423,6 @@ if __name__ == "__main__":
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--engine", choices=["vllm", "hf"], default="vllm")
+    p.add_argument("--px", type=int, default=0, help="redraw to this long side (0: as prep saved it, MIN_PX)")
     a = p.parse_args()
     globals()[a.cmd](a)
