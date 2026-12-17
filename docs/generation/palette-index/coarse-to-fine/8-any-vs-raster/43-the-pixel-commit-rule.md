@@ -148,6 +148,20 @@ against .80, eb hotter all draw, and lone pixels track temperature (eb8 at T 1 d
 slide reads c^(1/ps) under eb, the fixed schedule's own curve, so the two rules differ only in which pixels a pass
 takes. eb32t re-runs it. If eb32t still loses, the budget's gain on dependence is too small to show on the bench.
 
+eb32t (3,571 s) against eb32 halved the lone pixels, .109 to .059 (−.050 [−.070, −.035]), and raised own by +.017
+[+.003, +.034]. So the hot slide was a real part of eb32's loss. At matched temperature the budget still loses to
+the fixed curves:
+
+| eb32t minus | top5 | mrr | own | lone |
+|---|---|---|---|---|
+| s128p2 | −.06 [−.25, +.13] | −.037 [−.146, +.071] | −.023 [−.042, −.005] | +.032 [+.021, +.047] |
+| s128p4 | −.13 [−.28, +.03] | +.017 [−.080, +.118] | −.030 [−.048, −.013] | +.049 [+.033, +.071] |
+| s32p2 | +.06 [−.06, +.19] | +.018 [−.087, +.122] | −.004 [−.020, +.013] | +.017 [+.003, +.033] |
+
+At 128 passes, choosing each pass's set by entropy does worse on own and lone than a fixed slow start. Its
+tenfold lower dependence on real contexts (rule 94) does not carry to the bench. The budget leaves the sampler
+sweep, and s128p4 (lone .0095, own .819) stays the fixed schedule to beat.
+
 ## Is the model less sure of its own partial images?
 
 `probes/palette/one3_own_h.py` runs three pixel paths on the same rows, order and schedule (s32p2): teacher-forced
