@@ -9,7 +9,9 @@
   a small frozen LLM into the trunk's joint attention. Yardstick: cap_follow_top5 on a whole-image caption bench (at
   least 256 rows, a second judge from another family), paired against one3_pyr13's best checkpoint, with
   cap_dino_fd32 as the guard (no more than 1.0 worse).
-* **Code ready** — no. The window-vector cache (`Data.crops`, `crop_sig.npy`) is the pattern for the caption cache.
+* **Code ready** — the bake-off: `probes/palette/captioner_bakeoff.py`, its 700 rows rendered and tagged
+  (2026-12-17; 9.1 tags a row). The rest no. The window-vector cache (`Data.crops`, `crop_sig.npy`) is the
+  pattern for the caption cache.
 * **Time** — about a day of code and CPU checks, an hour of card for the captioner bake-off, then 30-60 card hours
   of captioning (the binding cost), then a warm-started fork of a few hundred train-min.
 
@@ -107,7 +109,8 @@ says a short run's tie does not rule a lever out.
 
 1. CPU: the caption-cache reader, the online composer, the encoder wrapper, the joint-attention tokens, adaLN and
    the warm start, each with a test. The fork must read as its parent (held CE within noise) before a step.
-2. The bake-off (after the decay tail; one card job at a time).
+2. The bake-off (after the decay tail; one card job at a time). Colab refused a second T4 beside the training
+   one twice on 2026-12-17, as it has refused every second runtime before.
 3. Captioning, on the chosen card.
 4. The fork, read at its evals on the whole-image caption bench (part 42's finding 6), paired by row against
    one3_pyr13's best.
