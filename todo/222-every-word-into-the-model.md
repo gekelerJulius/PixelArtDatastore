@@ -58,6 +58,9 @@ measure it. The tags stay a part of their own in the caption either way.
   the clear background (§ 14ew), or primed, and it contradicts its own title in 18.5% of pairs (§ 14ko). Its edge
   is speed, which a batched 2B decoder matches. SmolVLM2 and Moondream caption worse in public comparisons, and
   InternVL3.5-2B and LFM2-VL have no captioning result that beats Qwen at this size.
+- **Not Eagle2.5, despite its small-art lead.** It beat qwen3-vl by +0.103 [+0.037, +0.168] below 32 px drawn
+  size and lost about 0.10 above (§ 2d, § 14ch). In v3 every window is 128 px, and 1.2% of whole images are under
+  32 px, so 0.24% of the rows (`probes/palette/v3_sizes.py`, 2026-12-17). The flip cannot pay for a model.
 
 **On Kaggle's free T4s, at no CU** (owner's account, 2026-12-17). A caption does not depend on the hardware, so
 the arms run on the probe's transformers engine (`--engine hf`, fp16), two at a time, one per T4, and the judge

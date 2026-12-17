@@ -25,6 +25,7 @@ here first.
 | `one_data.py` | G0 of the one model: data v3, whole images <= 128 px and windows, exact palettes (part 37) |
 | `data_look.py` | what s64b's training windows are: kinds, crops, key colours, captions (part 37) |
 | `v3_side.py` | the store's side data on v3: caption segments through SigLIP2's text tower, reject_p, group held (part 37) |
+| `v3_sizes.py` | v3 rows by drawn size: the share under 32 and 48 px (todo 222, the captioner lineup) |
 | `v3_roundtrip.py` | G0's gate: v3 rows decode back to their source exactly, opaque pixel for opaque pixel (part 37) |
 | `deploy_chain.sh` | the deploy chain and its settings (`e2e_read.py`); read by `chain_paired.py`, `subject_match.py` |
 
