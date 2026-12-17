@@ -12,7 +12,9 @@ schedule (steps, ps, as one3.Draw) per row, three pixel paths:
   and their CE (the real value's -log p): CE against entropy is the model's calibration on real contexts.
 - own: the model's draw, sampled at the eval's temperature (sliding to tend), its entropy read at T 1.
 - rescore: the own draw's finished image teacher-forced in a fresh order, as real is: how likely the model finds what
-  it drew (a flat, over-smooth image scores a low CE).
+  it drew (a flat, over-smooth image scores a low CE). CE over H above real's marks pixels the finished image rejects.
+
+--remask R draws own with one3.Draw's remask (part 43): does the rescore's CE over H return to real's?
 
 Each path reports nats an image, split by tenth of the order, so the split says where a gap opens. own minus real
 is paired by row, with a 95% bootstrap interval over rows. A null is bounded by that interval.
@@ -45,6 +47,10 @@ def path(net, ctx, ins, rank, nx, a, g, real):
     tenth = (rank.float() / nx[:, None, None] * 10).long().clamp(max=9)
     H, CE = torch.zeros(len(x), 10), torch.zeros(len(x), 10)
     for k in range(a.steps):
+        rm = torch.zeros_like(ins)
+        if real is None and a.remask:  # one3.Draw's remask: hidden again at random, redrawn below in this step
+            rm = (torch.rand(ins.shape, generator=g) < a.remask / a.steps) & ins & (x != O.MASK)
+            x = x.masked_fill(rm, O.MASK)
         p = probs(net, x, pal, *ctx[1:], a.cfg)
         h = -(p * p.clamp_min(1e-12).log()).sum(-1)
         new = ins & (x == O.MASK) & (rank < torch.ceil(nx * ((k + 1) / a.steps) ** a.ps).long()[:, None, None])
@@ -56,8 +62,8 @@ def path(net, ctx, ins, rank, nx, a, g, real):
         else:
             v = real
         ce = -p.gather(-1, v.clamp(max=O.K)[..., None])[..., 0].clamp_min(1e-12).log()
-        for j in range(10):
-            w = (new & (tenth == j)).float()
+        for j in range(10):  # a pixel's first commit: a redraw would count its entropy twice
+            w = (new & ~rm & (tenth == j)).float()
             H[:, j] += (h * w).sum((1, 2))
             CE[:, j] += (ce * w).sum((1, 2))
         x = torch.where(new, v, x)
@@ -82,6 +88,7 @@ def main():
     ap.add_argument("--ps", type=float, default=2.0)
     ap.add_argument("--tend", type=float, default=0.6)
     ap.add_argument("--cfg", type=float, default=2.0)
+    ap.add_argument("--remask", type=float, default=0.0, help="the own draw remasks as one3.Draw's remask")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--out", default="")
     a = ap.parse_args()
@@ -94,7 +101,7 @@ def main():
     ema.load_state_dict(ck["ema"])
     net = ema.module.eval()
     print(f"{a.ckpt}: step {ck['step']}, {ck['t'] / 60:.1f} train-min; cfg {a.cfg}, {a.steps} steps ps {a.ps}, "
-          f"own sampled to T {a.tend or 1}", flush=True)
+          f"own sampled to T {a.tend or 1}, remask {a.remask}", flush=True)
     del ck
     rows = O.bench(D, 256)[:a.first]
     g = torch.Generator().manual_seed(0)

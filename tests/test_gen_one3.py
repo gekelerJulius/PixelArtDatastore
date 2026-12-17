@@ -211,6 +211,13 @@ def test_plan_pyramid_trains_and_draws():
         assert st["passes"] == 1 if eb > 1e3 else st["passes"] == 3 if cap == 3 else st["passes"] > 3
         assert st.get("forced", 0.0) < 1e-6  # the budget paced to the cap: its last pass commits only what fits
     assert 3 < npass[50, 400, 0] < npass[50, 400, 0.5] < 400  # the warm-up's halved budget takes more passes
+    xg = torch.where(torch.rand(xa.shape, generator=torch.Generator().manual_seed(0)) < 0.3, xb, xa)  # some given
+    hold = (xg != O.MASK) & (xg != O.PAD)
+    for spec in (O.Draw(steps=8, asteps=2, remask=4.0), O.Draw(steps=50, asteps=2, eb=50, remask=4.0, tend=0.6)):
+        st = {}  # remasking: committed pixels hidden again and redrawn, every pixel still drawn, the given ones kept
+        xr, _ = O.draw(*a2, spec, start=(xg, pa_), given=kp[0], phases="B", stats=st)
+        assert st["remasked"] > 0 and (xr != O.MASK).all() and (xr[0, 40:] == O.PAD).all()
+        assert torch.equal(xr[hold], xg[hold])
     with pytest.raises(ValueError):
         O.draw(*a2, O.Draw(steps=4, asteps=2, eb=0.5, pjoint=1))
     s0 = torch.zeros(2)  # no text: the two passes agree, so the caption explains nothing

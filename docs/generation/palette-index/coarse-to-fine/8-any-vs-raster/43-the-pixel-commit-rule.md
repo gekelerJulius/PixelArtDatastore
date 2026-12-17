@@ -183,3 +183,16 @@ persist, and the model can see them once the image is filled. That is what remas
 2025) hides committed tokens again and redraws them with the context drawn since. Rule 49 keeps revision a
 draw-time rule, and rule 87 says how to choose what to hide without CLEAR absorbing the redraws. Training on its
 own guesses lost (rule 26).
+
+## Remasking at draw time
+
+`one3.Draw.remask` (R): each pixel step hides each committed pixel again with chance R / steps, and the same step
+redraws it from the context drawn since, so a pixel committed at the start is redrawn about R times. The redraw
+costs no pass. A re-hidden pixel's rank is inside the step's count, so that step's commit takes it again. Pixels
+are chosen at random, not by the net's read of their committed value. The loss reads only hidden pixels, so that
+read is untrained (`Draw.revise` uses it). A hidden pixel redrawn is a Gibbs step on what was learned, and there is
+no cut for CLEAR to absorb (rule 87). Given pixels (`start`) are never hidden. `one3_own_h.py --remask R` draws the
+own path the same way.
+
+Queued on the CPU: rm2 (s128p2's spec with remask 2) on the L5 ladder, paired against s128p2, then the own-draw
+probe with remask 2. The probe asks whether the rescore's CE over H falls from 1.10 back to real's .96.

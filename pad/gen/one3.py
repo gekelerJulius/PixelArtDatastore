@@ -503,6 +503,13 @@ class Draw:
     pp: float = 2.0        # the plan's curve, as trained
     pltemp: float = 1.0    # plan codes
     revise: float = 0.0    # a committed pixel whose own value the step gives below this is redrawn (rule 49)
+    remask: float = 0.0    # above 0 a pixel step hides each committed pixel again with chance remask / steps, and the
+                           # same step redraws it from the context drawn since (ReMDM, Wang et al. 2025): a pixel
+                           # committed at the start is redrawn about remask times. An early commit the later context
+                           # rejects otherwise stays (rule 95). Chosen at random, not by the net's read of the committed
+                           # value: the loss reads hidden pixels only, so that read is untrained, while a hidden pixel
+                           # redrawn is a Gibbs step on what was learned, with no cut for CLEAR to absorb (rule 87).
+                           # Under eb the budget counts first commits only
     ps: float = 1.0        # pixels committed by step k: (k / steps)^ps; above 1 a slow start (A's sq, rule 40)
     tend: float = 0.0      # above 0: the pixel temperature slides from temp to this over the draw (rule 74)
     pclock: float = 0.0    # above 0: the palette and plan on their own clock, all of them by step pclock * steps
@@ -596,6 +603,7 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
     rp = torch.rand(pal.shape, device=dev, generator=g).masked_fill(pal != CMASK, -1).flatten(1).argsort(1).argsort(1).view(pal.shape)
     nx, npl = ins.flatten(1).sum(1), K * 3
     mc = (ins & (x != MASK)).flatten(1).sum(1)  # with eb: pixels committed so far, the first mc in the order
+    given_x = ins & (x != MASK)  # start's pixels: never hidden again
     pk, plan, lq, ph = net.arch.pk, None, [], bool(net.arch.pyr_w)
     if pk:  # a block mostly outside the image is OUT, as v3_plan codes it; a pyramid cell when all its blocks are
         pin = F.avg_pool2d(ins[:, None].float(), C // P)[:, 0] >= 0.5
@@ -635,6 +643,13 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
             break
         if k is not None and stats is not None:
             stats["passes"] = stats.get("passes", 0) + 1
+        if spec.remask and k is not None:  # hidden again: a committed pixel's rank is inside the count, so this step's
+            # commit below redraws it
+            rm = torch.rand(x.shape, device=dev, generator=g) < spec.remask / spec.steps
+            rm = rm & (x != MASK) & ins & ~given_x
+            x = x.masked_fill(rm, MASK)
+            if stats is not None:
+                stats["remasked"] = stats.get("remasked", 0.0) + float((rm.flatten(1).sum(1) / nx).sum())
         sc = soft(*last, x, pal, plan, allowed(pal), spec.cmix, spec.ctemp) if last is not None else None
         if sc is not None and not (spec.cpal and spec.cplan):  # carry only some maps: which one costs the colours
             sc = (sc[0], sc[1] * spec.cpal, [q * spec.cplan for q in sc[2]])
