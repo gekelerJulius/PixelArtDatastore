@@ -101,6 +101,7 @@ spots) → 47.
 - **83.** Don't cool a code group whose empty class is its biggest: an unsure cell turns empty.
 - **87.** Don't revise a many-class group by a fixed probability cut: the one empty class absorbs the redraws.
 - **92.** Read a carried self-conditioning map against carry off at equal steps: here it cost at every count.
+- **94.** Commit by an entropy budget paced to the pass cap; what parallel commits still share is too small for a head.
 
 ## [Critics and rewards](learnings/5-critics.md)
 

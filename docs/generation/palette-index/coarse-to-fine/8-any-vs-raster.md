@@ -65,3 +65,5 @@ Read the part you need; one file per part:
     (2026-12-12)](8-any-vs-raster/41-captions-and-the-carried-map.md)
 42. [What could still stop one3_pyr13 following its caption
     (review, 2026-12-16)](8-any-vs-raster/42-what-could-still-stop-pyr13.md)
+43. [The pixel commit rule: steps, an entropy budget, and how much parallel commits depend
+    (2026-12-17)](8-any-vs-raster/43-the-pixel-commit-rule.md)

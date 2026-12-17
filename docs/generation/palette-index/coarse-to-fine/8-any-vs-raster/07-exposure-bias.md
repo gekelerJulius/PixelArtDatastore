@@ -6,7 +6,7 @@ sees](08-the-head-s-view.md)
 ## More data moved the loss and not the draws (queue81)
 
 The pixel model had stalled at about 35 epochs of 94k scenes, so queue81 resumed it on s64b
-([s64b_data.py](../../../../../scratchpad/s64b_data.py), untracked): every gated whole image of at most 64 px, sprites
+(`scratchpad/s64b_data.py`, untracked): every gated whole image of at most 64 px, sprites
 too, plus 2.0M bigger images as 64 px crops whose nouns come from the crop. Held-out CE fell from 0.5075 to 0.4958.
 At its 805 train-min full eval the draws were where they had been:
 

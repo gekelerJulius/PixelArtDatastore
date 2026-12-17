@@ -1,0 +1,111 @@
+# The pixel commit rule: steps, an entropy budget, and how much parallel commits depend (2026-12-17)
+
+previous: [what could still stop one3_pyr13](42-what-could-still-stop-pyr13.md) · [index](../8-any-vs-raster.md)
+
+The 2026-12-16 review put the remaining gap in the draw's first pixel commits: L5 (the real plan and palette given)
+still falls far short of the reals. The owner asked three things. Test more steps and slower starts, as model A
+ended up with. Try an entropy-budget step that commits as many pixels as the image allows, ahead of the other arms.
+Then say whether that cheap rule already takes the gain, or whether a learned head that predicts which pixels depend
+on each other would add to it.
+
+Every read here is one3_pyr13 `lr_x04_taste/last.pt` at about 3200 train-min. The bench is the ladder's L5 on its
+first 32 caption rows, run on the container's CPU with `probes/palette/one3_ladder.py` (`--first 32 --rungs L5`),
+and samplers are compared with `--pair` on the same rows. The base spec is `pclock=1,asteps=16,carry=0,cfg=2`.
+
+## Steps and start (fixed schedules)
+
+Pixels committed by step k are (k/steps)^ps of the image, in the trained random order. The temperature slides from 1
+to 0.6 (tend 0.6).
+
+| arm | passes | top5 | mrr | dino_fd32 | taste | CPU s |
+|---|---|---|---|---|---|---|
+| s32p2 (the eval's sampler) | 32 | .344 | .292 | 36.3 | 2.01 | 837 |
+| s128p2 | 128 | .469 | .346 | 35.3 | 1.91 | 3315 |
+| s128p4 | 128 | .531 | .292 | 38.0 | 1.81 | 3126 |
+
+The reals read top5 .938 and mrr .769 on these rows. Paired by row, with bootstrap 95% CIs:
+
+- **s128p2 minus s32p2**: top5 +.125 [.000, +.281], own +.019 [+.003, +.037], lone −.015 [−.023, −.007].
+  Four times the passes renders each draw closer to its own real (own: the DINO cosine of a draw to its real) and
+  with fewer lone pixels.
+- **s128p4 minus s32p2**: top5 +.19 [+.03, +.34]. Its sheet is flat and textureless, though.
+- **s128p4 minus s128p2**: top5 +.06 [−.13, +.22], own +.007 [−.004, +.018], lone −.017 [−.029, −.008].
+  A steeper start only empties texture further. At n 32 the test cannot see a top-5 change smaller than about
+  ±.2, about a third of the gap to the reals.
+
+## The entropy budget at a fixed per-step size, and why it failed
+
+`one3.Draw.eb` (EB-sampler, Ben-Hamu et al. 2025): each pass commits the next pixels in the random order until their
+summed entropy reaches eb nats, and at least one. The error of sampling a set from its marginals is its total
+correlation, which is at most its summed entropy, so the budget bounds each pass's error.
+
+On teacher-forced real contexts, eb8 needs about 70 passes. On the model's own draws it hit the 512-pass cap in
+every batch. Its last pass then committed every pixel still open, in one go:
+
+| eb8 (T 1, cap 512) minus | top5 | own | lone |
+|---|---|---|---|
+| s32p2 | +.09 [−.06, +.25] | −.005 [−.024, +.012] | +.099 [+.052, +.164] |
+| s128p2 | −.03 [−.22, +.19] | −.025 [−.042, −.009] | +.114 [+.066, +.179] |
+| s128p4 | −.09 [−.28, +.09] | −.031 [−.053, −.012] | +.131 [+.078, +.204] |
+
+The lone-pixel share is .141, against .01 to .04 for the fixed schedules, and the sheet is visibly speckled. It
+also took 12,575 s of CPU. Two things confound it: the dump at the cap, and T 1 throughout (tend 0), against the
+fixed arms' cooled tail.
+
+The fix, `87e8ff2`: a step's budget is eb or the hidden pixels' summed entropy over the steps left, whichever is
+more. The passes then spread the image's entropy evenly, and the last pass never dumps. `steps` becomes the pass
+budget, and eb the tolerance under which a settled image finishes early. The ladder reports the share the cap
+forced (0 by construction now). eb32 runs at s128p2's spec otherwise (128 passes, tend 0.6), so the pair against
+s128p2 isolates the commit rule: picking each pass's set by entropy against by count on a curve.
+
+The cap also shows something larger. The budget's pass count is the draw's summed entropy over eb. That is about
+560 nats an image on real contexts (eb8 at ~70 passes), and over 4,000 on the model's own draws (eb8 past 512).
+The model is at least seven times less sure of each pixel in its own partial images than in real ones. Its own
+contexts lie off what it was trained on (exposure bias, [07](07-exposure-bias.md)), and no commit rule fixes that.
+
+## How much do pixels committed together depend on each other?
+
+`probes/palette/one3_eb_dep.py` takes the real image's first c of a random order as the context, at 10 shares c from
+0 to 0.95. This is the context a dependence head would train on. It forms one step's set S by each rule, samples it
+from the marginals, and splits it at random into halves A and B. Revealing A, it re-runs the model and sums each B
+pixel's KL(p(i | ctx, A) ‖ p(i | ctx)). That is one sample's estimate of the cross-half mutual information a
+parallel pass ignores, read beside B's summed entropy, the budget's bound. Each read is split by how close i is to
+A. eb8sp is the budget's count with no two pixels of S adjacent, the plainest dependence-aware pick, with no
+training.
+
+On 32 rows of 15,844 pixels, integrated over the draw:
+
+| rule | dependence, nats an image | passes | realised share of the bound | adjacent / within 2 / further |
+|---|---|---|---|---|
+| s32p2 | 73.7 | 62 | .021 | .34 / .19 / .47 |
+| s128p4 | 17.0 | 732 | .005 | .63 / .16 / .21 |
+| eb8 | 7.7 | 70 | .017 | .34 / .12 / .53 |
+| eb8sp | 7.0 | 82 | .015 | .00 / .38 / .62 |
+| eb2 | 0.8 | 241 | .003 | .13 / .10 / .77 |
+
+- **The budget takes nearly all of it.** At a similar pass count to s32p2, eb8 commits with a tenth of the
+  dependence (7.7 nats against 73.7), and beats s128p4 with far fewer passes. The passes column is the probe's
+  estimate from its grid of shares, and it is rough: it reads s32p2 at 62 for its true 32, and s128p4 at 732 for
+  128. Where the commits go matters more than how many passes there are.
+- **What is left is too small for a head to matter.** 7.7 nats an image is 0.0005 nats a pixel, 0.3% of the held
+  pixel CE (.167). That bounds what a perfect dependence head could take away. Only 34% of it is between adjacent
+  pixels: forbidding adjacency moved it to within two pixels and saved 9% (7.7 to 7.0). The 53% further away is the
+  part only a learned head could aim at, at most about 4 nats an image.
+- **The bound is loose.** Real dependence is 1.5% to 2% of summed entropy, so a budget sized as an error bound is
+  about fifty times stricter than it needs to be.
+- **The dependence sits at the start.** Per committed pixel, it is highest at c 0, at .014 nats for eb8 and .096 for
+  s32p2, and it falls seven to eight times by c 0.1. That matches the review's finding that the first commits decide.
+
+Caveats:
+- The contexts are teacher-forced. On its own draws the model's entropy is at least 7x higher, so the dependence
+  there can be larger in nats, though the comparison between rules should hold.
+- The cross-half split counts only dependence between the halves, so it undercounts S's total correlation by up to
+  about 2x. One sample of A gives a noisy but unbiased estimate.
+
+## What this means
+
+Version 1, the budget, takes most of the gain; on these reads a learned dependence head would add at most about 4
+nats an image, and is not worth building. Parallel-commit error is small even for s32p2, 3% of the pixel CE. The
+larger problem the budget exposed is the 7x entropy gap between real and own contexts. That is a training problem
+(rule 13: train on what the sampler sees), not a sampler one. eb32 at 128 passes, against s128p2, reads whether
+allocating by entropy pays on the bench as well.
