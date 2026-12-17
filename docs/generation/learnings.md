@@ -101,7 +101,8 @@ spots) → 47.
 - **83.** Don't cool a code group whose empty class is its biggest: an unsure cell turns empty.
 - **87.** Don't revise a many-class group by a fixed probability cut: the one empty class absorbs the redraws.
 - **92.** Read a carried self-conditioning map against carry off at equal steps: here it cost at every count.
-- **94.** Commit by an entropy budget paced to the pass cap; what parallel commits still share is too small for a head.
+- **94.** An entropy budget commits with a tenth of the dependence but has not yet won on the bench; no head needed.
+- **95.** A masked model's own draw compounds its doubt over the first half and keeps pixels it later rejects.
 
 ## [Critics and rewards](learnings/5-critics.md)
 

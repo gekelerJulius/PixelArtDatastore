@@ -18,6 +18,7 @@ Each path reports nats an image, split by tenth of the order, so the split says 
 is paired by row, with a 95% bootstrap interval over rows. A null is bounded by that interval.
 
     python probes/palette/one3_own_h.py CKPT [--first 16] [--steps 32] [--ps 2] [--tend 0.6] [--out F.json]
+    python probes/palette/one3_own_h.py --report F.json   # the report again from a saved run
 CPU: about 15 s a forward of 8 rows (cfg 2), three paths of steps forwards a batch.
 """
 import argparse
@@ -122,8 +123,17 @@ def main():
         print(f"rows {i + len(sl)}: nats an image real H {hr.sum(1).mean():.0f} CE {cr.sum(1).mean():.0f}  "
               f"own H {ho.sum(1).mean():.0f}  rescored H {he.sum(1).mean():.0f} CE {ce.sum(1).mean():.0f}",
               flush=True)
-    A = {k: np.array(v) for k, v in out.items()}
-    print(f"\n{len(rows)} rows, {A['pixels'].mean():.0f} pixels an image. Nats an image, mean [95% CI over rows]:")
+    report(out)
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump({"ckpt": a.ckpt, "args": vars(a), **{k: v for k, v in out.items()}}, f)
+
+
+def report(out):
+    """print the paths' totals and tenths, the own-real gap, its growth over the order and each path's calibration"""
+    A = {k: np.array(v) for k, v in out.items() if k in ("real_h", "real_ce", "own_h", "re_h", "re_ce", "pixels")}
+    print(f"\n{len(A['pixels'])} rows, {A['pixels'].mean():.0f} pixels an image. Nats an image, mean [95% CI over "
+          f"rows]:")
     for k in ("real_h", "real_ce", "own_h", "re_h", "re_ce"):
         t = A[k].sum(1)
         print(f"  {k:8s} {t.mean():7.0f} [{boot(t)[0]:.0f}, {boot(t)[1]:.0f}]   by tenth of the order: " +
@@ -132,10 +142,22 @@ def main():
     q = A["own_h"].sum(1) / A["real_h"].sum(1)
     print(f"  own minus real H {d.mean():+.0f} [{boot(d)[0]:+.0f}, {boot(d)[1]:+.0f}]; own over real, per row: median "
           f"{np.median(q):.2f}, mean {q.mean():.2f} [{boot(q)[0]:.2f}, {boot(q)[1]:.2f}]")
-    if a.out:
-        with open(a.out, "w") as f:
-            json.dump({"ckpt": a.ckpt, "args": vars(a), **{k: v for k, v in out.items()}}, f)
+    # pooled tenths are set by the busy rows, whose entropy is large and ratio small: growth is read per row
+    lr = np.log(A["own_h"] / A["real_h"])
+    print("  own over real by tenth, geometric mean over rows: " + " ".join(f"{v:.2f}" for v in np.exp(lr.mean(0))))
+    for name, d in (("last fifth over first", lr[:, 8:].mean(1) - lr[:, :2].mean(1)),
+                    ("last fifth over tenths 3-5", lr[:, 8:].mean(1) - lr[:, 2:5].mean(1))):
+        print(f"  log ratio, {name}: {d.mean():+.2f} [{boot(d)[0]:+.2f}, {boot(d)[1]:+.2f}]")
+    for name, c, h in (("real", "real_ce", "real_h"), ("rescore", "re_ce", "re_h")):  # 1 when calibrated at T 1
+        r = A[c].sum(1) / A[h].sum(1)
+        print(f"  {name} CE over H {r.mean():.2f} [{boot(r)[0]:.2f}, {boot(r)[1]:.2f}]")
+    r = A["re_h"].sum(1) / A["own_h"].sum(1)
+    print(f"  rescore H over own H {r.mean():.2f} [{boot(r)[0]:.2f}, {boot(r)[1]:.2f}]")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--report"]:
+        with open(sys.argv[2]) as f:
+            report(json.load(f))
+    else:
+        main()

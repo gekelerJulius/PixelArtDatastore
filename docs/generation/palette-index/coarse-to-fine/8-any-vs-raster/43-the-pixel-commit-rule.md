@@ -154,4 +154,32 @@ takes. eb32t re-runs it. If eb32t still loses, the budget's gain on dependence i
 on the real image, the model's own draw, and the own draw's finished image re-scored teacher-forced. Each gives the
 summed entropy at T 1 (and the CE of the committed value where there is one), by tenth of the order. Own against
 real says whether there is an exposure gap, and the tenths say whether it grows as the draw goes on, which is the
-mark of errors compounding. Pending.
+mark of errors compounding.
+
+On 16 rows (s32p2, tend 0.6, cfg 2, the real plan and palette given, last.pt at 2970 train-min), in nats an image:
+
+| path | H | CE | by tenth of the order (H) |
+|---|---|---|---|
+| real | 4,895 [2,748, 7,549] | 4,841 | 1084 658 533 463 419 389 363 345 328 313 |
+| own | 8,113 [5,509, 11,007] | | 1641 1189 960 821 742 659 591 551 498 460 |
+| rescore | 7,083 [4,730, 9,738] | 7,557 | 1430 974 808 714 637 583 528 504 470 436 |
+
+- **The model is less sure on its own partial images.** Own minus real is +3,218 nats [+817, +6,084]. Per row the
+  ratio's median is 1.69, and its mean 2.96 [1.75, 4.37].
+- **The gap compounds over the first half of the draw, then holds.** Pooled sums hide it, because busy rows, with
+  large entropy and small ratios, dominate them. Per row (geometric mean of own over real), the ratio by tenth is
+  1.56, 2.19, 2.51, 2.69, 2.95, 2.84, 2.82, 3.06, 2.94, 3.06. The last fifth against the first, in log ratio, is
+  +.48 [+.04, +.97]; the last fifth against tenths three to five is +.10 [−.13, +.36]. So the gap is already open
+  in the first tenth, doubles by the middle, and then stops growing.
+- **The finished draws hold pixels the model itself rejects.** On reals, CE over H is .96 [.91, 1.01]: calibrated.
+  On the rescored own draws it is 1.10 [1.04, 1.18], although they were sampled cooler than T 1, which alone would
+  put CE below H. Some committed pixels are unlikely given the whole image around them. These are early commits
+  that the context drawn later did not agree with.
+- Rescored, a finished draw reads .87 [.85, .89] of its in-draw entropy, and still about 2.6 times a real image's
+  per row.
+
+A stronger model narrows the gap, but the shape argues for a fix at draw time as well. Errors made in the first half
+persist, and the model can see them once the image is filled. That is what remasking corrects: ReMDM (Wang et al.
+2025) hides committed tokens again and redraws them with the context drawn since. Rule 49 keeps revision a
+draw-time rule, and rule 87 says how to choose what to hide without CLEAR absorbing the redraws. Training on its
+own guesses lost (rule 26).

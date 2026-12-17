@@ -113,3 +113,12 @@
   keyed to the bare share ran eb32 hotter than s128p2 (.80 against .73 on average), and it lost there with four times
   the lone pixels.
   [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
+- **95. A masked model's own draw compounds its doubt over the first half, and keeps pixels it later rejects.** On
+  one3_pyr13 (2970 train-min, real plan and palette given, s32p2), the pixel model's summed entropy on its own
+  partial images was 1.7 times that on the real image's (+3,218 nats an image [+817, +6,084]). Per row the ratio grew
+  from 1.56 in the first tenth of the order to about 2.9 by the middle, and held there (log ratio of the last fifth
+  over the first +.48 [+.04, +.97]). Pooled sums hide the growth, because busy rows with small ratios dominate them.
+  The finished draw, re-scored in a fresh order, reads CE over H 1.10 [1.04, 1.18] against .96 on reals: some
+  committed pixels are unlikely given the whole image. Training on its own guesses lost (rule 26), so correct at
+  draw time: hide such pixels again and redraw them with the context drawn since (ReMDM), choosing them as rule 87
+  says. [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
