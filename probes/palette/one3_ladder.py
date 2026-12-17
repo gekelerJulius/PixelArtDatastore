@@ -19,7 +19,12 @@ difference is material (the CI excludes 0 and it closes at least 20% of the L0-t
 OUT/rungs.jsonl gets a line a rung (its per-row ranks too); a rung already there is skipped, so a cut run resumes.
 OUT/sheet.png: the reals and each rung's first 16 draws. OUT/summary.json and OUT/done at the end.
 
+Each rung also keeps two per-row reads, for comparing samplers on the same rows (--pair): own, the DINO cosine of a
+draw to its own real (with the real plan and palette given, L5, how far the rendering strays from the real's), and
+lone, the draw's lone-pixel share. FD on 32 rows is noise; a per-row difference against the same rows is not.
+
     python probes/palette/one3_ladder.py CKPT --out DIR [--recipe R] [--spec S] [--set k=v ...]
+    python probes/palette/one3_ladder.py --pair DIR_A DIR_B   # B minus A per rung, paired by row, bootstrap CIs
 GPU: about 12 min a rung on a T4 (P about 3x); CPU about 47 s a row and rung.
 """
 import argparse
@@ -75,8 +80,27 @@ def compare(res, real_top5):
     return out
 
 
+def pair(da, db):
+    """print B minus A for every rung both ran, paired by row: top 5, MRR, own and lone with 95% CIs"""
+    load = lambda d: {v["rung"]: v for v in map(json.loads, open(f"{d}/rungs.jsonl"))}
+    A, B = load(da), load(db)
+    f = lambda t: f"{t[0]:+.4f} [{t[1]:+.4f}, {t[2]:+.4f}]"
+    for k in A.keys() & B.keys():
+        ra, rb = (np.array(X[k]["ranks"], float) for X in (A, B))
+        print(f"{k}: n {len(ra)}  {B[k].get('spec', db)} minus {A[k].get('spec', da)}")
+        no = np.isnan(ra) | np.isnan(rb)  # rows without a caption stay out of both
+        d5 = np.where(no, np.nan, (rb < 5).astype(float) - (ra < 5))
+        print(f"  top5 {f(boot(d5))}  mrr {f(boot(1 / (rb + 1) - 1 / (ra + 1)))}")
+        for m in ("own", "lone"):
+            if m in A[k] and m in B[k]:
+                print(f"  {m} {np.mean(A[k][m]):.4f} -> {np.mean(B[k][m]):.4f}: {f(boot(np.array(B[k][m]) - A[k][m]))}")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    if "--pair" in sys.argv:
+        i = sys.argv.index("--pair")
+        return pair(sys.argv[i + 1], sys.argv[i + 2])
     ap.add_argument("ckpt")
     ap.add_argument("--out", required=True)
     ap.add_argument("--recipe", default="pad/gen/recipes/one3_pyr13.toml")
@@ -171,6 +195,11 @@ def main():
              "top1": float(np.nanmean(rk == 0)), "top5": float(np.nanmean(rk < 5)), "mrr": float(np.nanmean(1 / (rk + 1)))}
         v |= O.follow(h["vec"], T, "")
         v |= {k: x for k, x in J(ims).items() if isinstance(x, float)} | TJ.summary(h)
+        Dn = J._dino(ims)
+        own = (Dn * J.D).sum(1) / (np.linalg.norm(Dn, axis=1) * np.linalg.norm(J.D, axis=1))
+        from pad.gen.judges import lone1
+        v |= {"spec": a.spec, "own_mean": float(own.mean()), "own": [float(x) for x in own],
+              "lone": [lone1([x]) for x in ims4]}
         v["ranks"] = [None if np.isnan(x) else int(x) for x in rk]
         res[name] = v
         with open(path, "a") as f:
