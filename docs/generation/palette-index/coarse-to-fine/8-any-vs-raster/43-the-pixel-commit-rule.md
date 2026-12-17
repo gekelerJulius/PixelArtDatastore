@@ -222,5 +222,20 @@ slow start, own ties within ±.019, and the caption match is higher, but lone pi
 mrr on 32 rows is the noisiest read here, so its lead wants the 252-row bench before it is quoted as a gain. The
 slow start and the remask fix different things: one commits fewer pixels while the context is thin, the other lets
 the image take back what it committed then. So the next arms combine them: rm2p4 (remask 2 on s128p4) and rm4
-(remask 4 on s128p2), queued after the own-draw probe with remask 2. The probe asks whether the rescore's CE over H
-falls from 1.10 back to real's .96.
+(remask 4 on s128p2), queued after the own-draw probe with remask 2.
+
+The own-draw probe with remask 2 (same 16 rows, 32 steps; `one3_own_h.py --vs ownh.json ownh_rm2.json`, per-row
+geometric means, the change as a log ratio):
+
+| read | no remask | remask 2 | change |
+|---|---|---|---|
+| rescore CE over H | 1.092 | 1.048 | −.041 [−.056, −.026] |
+| rescore H over real H | 1.81 | 1.50 | −.186 [−.340, −.035] |
+| rescore H over own H | .868 | .777 | −.111 [−.137, −.085] |
+| own H over real H (the path) | 2.08 | 1.93 | −.075 [−.224, +.068] |
+
+The finished draws hold fewer pixels the whole image disowns: CE over H closes about a third of its gap to real's
+.97. They are also surer of themselves in a fresh order, but still 1.5 times as unsure as the reals, so the redraw
+has not smoothed them past the data. The doubt along the path barely moves, which is expected: remasking corrects
+what was committed, it does not make the early context any richer. Redrawing more (rm4) is the next read on the
+remaining two thirds.

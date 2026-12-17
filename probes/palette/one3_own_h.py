@@ -21,6 +21,7 @@ is paired by row, with a 95% bootstrap interval over rows. A null is bounded by 
 
     python probes/palette/one3_own_h.py CKPT [--first 16] [--steps 32] [--ps 2] [--tend 0.6] [--out F.json]
     python probes/palette/one3_own_h.py --report F.json   # the report again from a saved run
+    python probes/palette/one3_own_h.py --vs BASE.json F.json   # F minus BASE, per row, on the same rows
 CPU: about 15 s a forward of 8 rows (cfg 2), three paths of steps forwards a batch.
 """
 import argparse
@@ -162,9 +163,26 @@ def report(out):
     print(f"  rescore H over own H {r.mean():.2f} [{boot(r)[0]:.2f}, {boot(r)[1]:.2f}]")
 
 
+def vs(base, out):
+    """F minus BASE, paired by row: each run draws its own orders, so only per-row ratios compare, not tenths"""
+    A, B = ({k: np.array(v).sum(1) for k, v in o.items() if k in ("real_h", "own_h", "re_h", "re_ce")}
+            for o in (base, out))
+    print(f"{len(A['re_h'])} rows, {out['args'].get('remask', 0)} remask minus {base['args'].get('remask', 0)}, "
+          "per-row log ratio, mean [95% CI]:")
+    for name, c, h in (("rescore CE over H", "re_ce", "re_h"), ("rescore CE over real H", "re_ce", "real_h"),
+                       ("rescore H over real H", "re_h", "real_h"), ("rescore H over own H", "re_h", "own_h"),
+                       ("own H over real H", "own_h", "real_h")):
+        d = np.log(B[c] / B[h]) - np.log(A[c] / A[h])
+        print(f"  {name:24s} {np.exp(np.log(A[c] / A[h]).mean()):.3f} -> {np.exp(np.log(B[c] / B[h]).mean()):.3f}"
+              f"  {d.mean():+.3f} [{boot(d)[0]:+.3f}, {boot(d)[1]:+.3f}]")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--report"]:
         with open(sys.argv[2]) as f:
             report(json.load(f))
+    elif sys.argv[1:2] == ["--vs"]:
+        with open(sys.argv[2]) as f, open(sys.argv[3]) as g:
+            vs(json.load(f), json.load(g))
     else:
         main()
