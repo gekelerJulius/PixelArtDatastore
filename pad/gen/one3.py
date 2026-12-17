@@ -538,6 +538,9 @@ class Draw:
                            # 8 nats on one3's own draws left most pixels to pass 512). eb is then the tolerance below
                            # which a settled image finishes early. The order stays random, as trained (rule 76); tend
                            # slides by the share committed, not the step
+    ebw: float = 0.0       # with eb: above 0 a step's budget ramps from half to full over the first ebw of the pixels.
+                           # The first commits share the unknown layout, so a nat committed together there costs more
+                           # dependence than later (part 43); the steps after the ramp take up what it saved
 
 
 # the eval's sampler (probes/palette/one3_sched): a slow pixel start under a palette on the plain clock (it settles the
@@ -690,6 +693,8 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
             open_ = (rank >= mc[:, None]) & (rank < nx[:, None])
             h = h.masked_fill(~open_, 0)
             budget = torch.maximum(h.sum(1) / (spec.steps - k), torch.full_like(h[:, 0], spec.eb))
+            if spec.ebw and k < spec.steps - 1:
+                budget = budget * (0.5 + 0.5 * (mc / nx / spec.ebw).clamp(max=1))
             fit = ((h.cumsum(1) <= budget[:, None] * (1 + 1e-5)) & open_).sum(1)
             if stats is not None and k == spec.steps - 1:  # what the cap forced past the budget: zero by design
                 stats["forced"] = stats.get("forced", 0.0) + float(((nx - mc - fit) / nx).sum())

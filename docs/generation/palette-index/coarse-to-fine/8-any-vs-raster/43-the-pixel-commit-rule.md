@@ -58,10 +58,11 @@ budget, and eb the tolerance under which a settled image finishes early. The lad
 forced (0 by construction now). eb32 runs at s128p2's spec otherwise (128 passes, tend 0.6), so the pair against
 s128p2 isolates the commit rule: picking each pass's set by entropy against by count on a curve.
 
-The cap also shows something larger. The budget's pass count is the draw's summed entropy over eb. That is about
-560 nats an image on real contexts (eb8 at ~70 passes), and over 4,000 on the model's own draws (eb8 past 512).
-The model is at least seven times less sure of each pixel in its own partial images than in real ones. Its own
-contexts lie off what it was trained on (exposure bias, [07](07-exposure-bias.md)), and no commit rule fixes that.
+The cap seemed to show something larger, and did not. The budget's pass count is the draw's summed entropy over
+eb, and the dependence probe below put eb8 at about 70 passes on real contexts, so about 560 nats an image, against
+over 4,000 on the model's own draws: a sevenfold gap. That 70 was wrong (see the correction below). On real
+contexts the summed entropy is about 4,400 nats an image, the same order as the 4,100 the cap implies on own draws.
+Whether the model is less sure in its own partial images is measured directly by `probes/palette/one3_own_h.py`.
 
 ## How much do pixels committed together depend on each other?
 
@@ -83,10 +84,9 @@ On 32 rows of 15,844 pixels, integrated over the draw:
 | eb8sp | 7.0 | 82 | .015 | .00 / .38 / .62 |
 | eb2 | 0.8 | 241 | .003 | .13 / .10 / .77 |
 
-- **The budget takes nearly all of it.** At a similar pass count to s32p2, eb8 commits with a tenth of the
-  dependence (7.7 nats against 73.7), and beats s128p4 with far fewer passes. The passes column is the probe's
-  estimate from its grid of shares, and it is rough: it reads s32p2 at 62 for its true 32, and s128p4 at 732 for
-  128. Where the commits go matters more than how many passes there are.
+- **The budget takes nearly all of it.** eb8 commits with a tenth of s32p2's dependence (7.7 nats against 73.7).
+  It does not do so at a similar pass count: the eb rows' passes are wrong (see the correction below). The fixed
+  rows' passes are rough too, from the grid of shares: s32p2 reads 62 for its true 32, s128p4 732 for 128.
 - **What is left is too small for a head to matter.** 7.7 nats an image is 0.0005 nats a pixel, 0.3% of the held
   pixel CE (.167). That bounds what a perfect dependence head could take away. Only 34% of it is between adjacent
   pixels: forbidding adjacency moved it to within two pixels and saved 9% (7.7 to 7.0). The 53% further away is the
@@ -97,15 +97,43 @@ On 32 rows of 15,844 pixels, integrated over the draw:
   s32p2, and it falls seven to eight times by c 0.1. That matches the review's finding that the first commits decide.
 
 Caveats:
-- The contexts are teacher-forced. On its own draws the model's entropy is at least 7x higher, so the dependence
-  there can be larger in nats, though the comparison between rules should hold.
+- The contexts are teacher-forced. On the model's own draws the dependence can differ in nats, though the
+  comparison between rules should hold.
 - The cross-half split counts only dependence between the halves, so it undercounts S's total correlation by up to
   about 2x. One sample of A gives a noisy but unbiased estimate.
 
 ## What this means
 
 Version 1, the budget, takes most of the gain; on these reads a learned dependence head would add at most about 4
-nats an image, and is not worth building. Parallel-commit error is small even for s32p2, 3% of the pixel CE. The
-larger problem the budget exposed is the 7x entropy gap between real and own contexts. That is a training problem
-(rule 13: train on what the sampler sees), not a sampler one. eb32 at 128 passes, against s128p2, reads whether
-allocating by entropy pays on the bench as well.
+nats an image, and is not worth building. Parallel-commit error is small even for s32p2, 3% of the pixel CE. eb32 at
+128 passes, against s128p2, reads whether allocating by entropy pays on the bench as well.
+
+## A correction: the budget's passes, and the gap that was not
+
+The probe pooled each rule's step size over rows before inverting it. A budget's step varies by row: an image of
+flat background takes thousands of pixels a step, a busy one tens, and the pooled mean is set by the flat ones. So
+the eb rows' passes were far too few, and the entropy beside them was the easy rows' entropy. On two rows, counted
+per row, eb8 takes about 184 passes, not 70. The fixed rows, whose sets are random pixels of a fixed count, give
+the unbiased summed entropy on real contexts: 4,419 nats an image (s32p2) and 4,472 (s128p4). The "sevenfold gap"
+compared that pooled 560 with the 4,100 the cap implied on own draws, and is withdrawn.
+
+`one3_eb_dep.py` now counts passes, dependence and the hidden entropy per row. It re-runs on 32 rows with eb8,
+eb32, s32p2 and s128p2 (the bench's schedules), and the warm-up below. The dependence totals above are pixel
+weighted, and the per-row ones replace them when it lands.
+
+## A warm-up for the budget
+
+The dependence per nat is highest at the first commits (realised share .05 at c 0 for eb8, .01 to .03 after), and
+a wrong early commit also spreads into what is drawn after it, which this probe does not count. `Draw.ebw` halves a
+step's budget at the start and ramps it to full by the share ebw of the pixels; the steps after take up what it
+saved. A modelled linear ramp over the whole draw lost (it starves the middle, where dependence per nat is still
+.02 to .03), so the ramp is short: eb8w0.01 is in the re-run. It needs the 252-row GPU bench to be seen on the
+judges: a 32-row ladder resolves top5 to about ±.2.
+
+## Is the model less sure of its own partial images?
+
+`probes/palette/one3_own_h.py` runs three pixel paths on the same rows, order and schedule (s32p2): teacher-forced
+on the real image, the model's own draw, and the own draw's finished image re-scored teacher-forced. Each gives the
+summed entropy at T 1 (and the CE of the committed value where there is one), by tenth of the order. Own against
+real says whether there is an exposure gap, and the tenths say whether it grows as the draw goes on, which is the
+mark of errors compounding. Pending.

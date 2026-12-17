@@ -12,10 +12,12 @@ halves A and B. A is revealed and the model run again; each pixel i of B gains K
 one sample's estimate of I(x_i; x_A | ctx). Summed over B, that is the cross-half dependence a parallel step
 ignores, in nats, beside B's summed entropy (the budget's bound on it).
 
-The rules: eb<g> (the budget's set at g nats, random order, as Draw.eb), the fixed schedules s32p2 and s128p4 (their
+The rules: eb<g> (the budget's set at g nats, random order, as Draw.eb), the fixed schedules s<steps>p<ps> (their
 step at share c), and eb<g>sp, the budget's count with no two pixels of S adjacent (8-neighbourhood): the plainest
 dependence-aware pick, no training. Each read is split by how close i is to A (an A pixel adjacent, within 2, or
 further), since a head can only beat a spread rule on dependence that is not local.
+
+eb<g>w<share> is the budget with Draw.ebw's warm-up: half at c 0, full by that share.
 
 Per rule: the realised dependence per committed pixel along c, the draw's total (nats an image, integrated over c),
 its pixel passes, and the realised share of the bound.
@@ -26,6 +28,7 @@ CPU: about 15 s a forward of 8 rows; the default grid is about 4 forwards a rule
 import argparse
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -52,13 +55,14 @@ def probs(net, x, pal, sig, taste, geo, plan, cfg):
 def pick(rule, h, rank, mc, nx, ins):
     """-> (b, C, C) bool, the step's set at MC committed: H the pixels' entropies (b, C, C), RANK the random order"""
     b = len(h)
-    if rule.startswith("eb"):
-        g = float(rule[2:].removesuffix("sp"))
+    if rule.startswith("eb"):  # eb<g>[w<share>][sp]: w the warm-up, the budget half at c 0 and full by that share
+        g_, w_, sp = re.fullmatch(r"eb([\d.]+)(?:w([\d.]+))?(sp)?", rule).groups()
+        g = float(g_) * (0.5 + 0.5 * (mc.float() / nx / float(w_)).clamp(max=1))[:, None] if w_ else float(g_)
         hs = torch.zeros(b, rank[0].numel()).scatter_(1, rank.flatten(1), h.flatten(1))  # entropy in rank order
         r = torch.arange(hs.shape[1])[None]
         hs = hs.masked_fill(r < mc[:, None], 0)
         n = ((hs.cumsum(1) <= g) & (r >= mc[:, None]) & (r < nx[:, None])).sum(1).clamp(min=1)
-        if not rule.endswith("sp"):
+        if not sp:
             return (rank >= mc[:, None, None]) & (rank < (mc + n)[:, None, None])
         out = torch.zeros_like(ins)  # the same count, walking the order, skipping a pixel next to one taken
         for j in range(b):
@@ -71,7 +75,8 @@ def pick(rule, h, rank, mc, nx, ins):
                     if not todo:
                         break
         return out
-    steps, ps = {"s32p2": (32, 2.0), "s128p4": (128, 4.0)}[rule]
+    steps, ps = re.fullmatch(r"s(\d+)p([\d.]+)", rule).groups()  # s<steps>p<ps>: the fixed schedule
+    steps, ps = int(steps), float(ps)
     k = torch.floor((mc / nx) ** (1 / ps) * steps)  # the step whose start is at share c
     end = torch.minimum(nx, torch.ceil(nx * ((k + 1) / steps) ** ps).long()).clamp(min=mc + 1)
     return (rank >= mc[:, None, None]) & (rank < end[:, None, None])
@@ -101,7 +106,10 @@ def main():
     del ck
     rows = O.bench(D, 256)[:a.first]
     rules = a.rules.split(",")
-    acc = {u: {c: np.zeros(8) for c in GRID} for u in rules}  # |S|, |B|, dep, bound, dep at d1, d2, far, rows
+    # |S|, |B|, dep, bound, dep at d1, d2, far, rows; then summed over rows, each in nats or passes an image: the
+    # passes a step's size gives (N / |S|), the step's dependence (N x dep per pixel of B), the hidden entropy (N x
+    # its mean). Per row, because a budget's step size varies by row: pooling sizes first undercounted its passes
+    acc = {u: {c: np.zeros(11) for c in GRID} for u in rules}
     g = torch.Generator().manual_seed(0)
     for i in range(0, len(rows), a.batch):
         sl = rows[i:i + a.batch]
@@ -128,8 +136,13 @@ def main():
                     kl = (p2 * (p2.clamp_min(1e-12).log() - p.clamp_min(1e-12).log())).sum(-1) * B
                     d1 = F.max_pool2d(A[:, None].float(), 3, 1, 1)[:, 0] > 0
                     d2 = F.max_pool2d(A[:, None].float(), 5, 1, 2)[:, 0] > 0
+                    hid = ins & (x == O.MASK)
+                    nb_ = B.flatten(1).sum(1).clamp(min=1)
                     acc[u][c] += [s.sum().item(), B.sum().item(), kl.sum().item(), (h * B).sum().item(),
-                                  (kl * d1).sum().item(), (kl * (d2 & ~d1)).sum().item(), (kl * ~d2).sum().item(), b]
+                                  (kl * d1).sum().item(), (kl * (d2 & ~d1)).sum().item(), (kl * ~d2).sum().item(), b,
+                                  (nx / s.flatten(1).sum(1).clamp(min=1)).sum().item(),
+                                  (nx * kl.flatten(1).sum(1) / nb_).sum().item(),
+                                  (nx * (h * hid).flatten(1).sum(1) / hid.flatten(1).sum(1).clamp(min=1)).sum().item()]
                 q = {u: acc[u][c] for u in rules}
                 print(f"rows {i + b}: c {c}: " + "  ".join(
                     f"{u} {v[2] / max(v[1], 1):.4f}/{v[3] / max(v[1], 1):.3f}" for u, v in q.items()), flush=True)
@@ -143,13 +156,15 @@ def main():
         dep, bound = A_[:, 2] / nb, A_[:, 3] / nb
         size = A_[:, 0] / np.maximum(A_[:, 7], 1)  # pixels a step
         cs = np.array(GRID)
-        total = nxm * np.trapezoid(dep, cs)  # nats an image: a committed pixel's dependence on half its step
-        passes = nxm * np.trapezoid(1 / np.maximum(size, 1), cs)
+        nr = np.maximum(A_[:, 7], 1)
+        total = np.trapezoid(A_[:, 9] / nr, cs)  # nats an image: a committed pixel's dependence on half its step
+        passes = np.trapezoid(A_[:, 8] / nr, cs)
+        hsum = np.trapezoid(A_[:, 10] / nr, cs)  # the image's summed entropy along a teacher-forced draw
         far = A_[:, 4:7].sum(0) / max(A_[:, 2].sum(), 1e-9)
         out["rules"][u] = {"dep": dep.tolist(), "bound": bound.tolist(), "step": size.tolist(), "total": total,
-                           "passes": passes, "share_d1_d2_far": far.tolist(),
+                           "passes": passes, "hsum": hsum, "share_d1_d2_far": far.tolist(),
                            "realised": float(A_[:, 2].sum() / max(A_[:, 3].sum(), 1e-9))}
-        print(f"{u:8s} total {total:7.1f} nats  passes ~{passes:5.0f}  realised {out['rules'][u]['realised']:.3f} of "
+        print(f"{u:8s} total {total:7.1f} nats  passes ~{passes:5.0f}  summed entropy {hsum:5.0f}  realised {out['rules'][u]['realised']:.3f} of "
               f"the bound  adjacent / within 2 / further {far[0]:.2f} / {far[1]:.2f} / {far[2]:.2f}")
         print("         dep  " + " ".join(f"{v:.4f}" for v in dep))
         print("         step " + " ".join(f"{v:.0f}" for v in size))

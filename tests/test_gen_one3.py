@@ -200,14 +200,17 @@ def test_plan_pyramid_trains_and_draws():
     kb = []  # phase B alone from them: the plan and palette kept, every pixel drawn
     xb, pb = O.draw(*a2, O.Draw(steps=2, asteps=2), start=(xa, pa_), keep=kb, given=kp[0], phases="B")
     assert torch.equal(pb, pa_) and all(torch.equal(u, v) for u, v in zip(kb[0], kp[0])) and (xb != O.MASK).all()
-    for eb, cap in ((0.5, 400), (1e9, 400), (0.5, 3)):  # entropy budget: every pixel drawn, the plan and palette kept
-        st = {}
-        xe, pe_ = O.draw(*a2, O.Draw(steps=cap, asteps=2, eb=eb, tend=0.6), start=(xa, pa_), given=kp[0],
+    npass = {}
+    for eb, cap, w in ((0.5, 400, 0), (50, 400, 0), (50, 400, 0.5), (1e9, 400, 0), (0.5, 3, 0)):  # entropy budget: every pixel
+        st = {}  # drawn, the plan and palette kept; w the warm-up
+        xe, pe_ = O.draw(*a2, O.Draw(steps=cap, asteps=2, eb=eb, ebw=w, tend=0.6), start=(xa, pa_), given=kp[0],
                          phases="B", stats=st)
+        npass[eb, cap, w] = st["passes"]
         assert torch.equal(pe_, pa_) and (xe[0, 40:] == O.PAD).all() and (xe != O.MASK).all()
         # a budget past any step's entropy takes one pass, a small one several, and the cap ends it
-        assert st["passes"] == 1 if eb > 1 else st["passes"] == 3 if cap == 3 else st["passes"] > 3
+        assert st["passes"] == 1 if eb > 1e3 else st["passes"] == 3 if cap == 3 else st["passes"] > 3
         assert st.get("forced", 0.0) < 1e-6  # the budget paced to the cap: its last pass commits only what fits
+    assert 3 < npass[50, 400, 0] < npass[50, 400, 0.5] < 400  # the warm-up's halved budget takes more passes
     with pytest.raises(ValueError):
         O.draw(*a2, O.Draw(steps=4, asteps=2, eb=0.5, pjoint=1))
     s0 = torch.zeros(2)  # no text: the two passes agree, so the caption explains nothing
