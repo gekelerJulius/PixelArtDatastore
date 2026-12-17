@@ -155,3 +155,17 @@ Against L0, paired: L1 -.016 [-.040, +.004] top 5; L4 +.008 [-.028, +.044]; L5 +
   thousands of pixels in 32 steps are a known source of masked-diffusion speckle.
 - **For todo 222**: a better caption can at best reach L4/L5's follow while phase B renders like this. 222's
   yardstick needs phase B fixed first, or a follow ruler that reads layout rather than SigLIP's identity.
+
+**Steps (CPU, 2026-12-17).** L5 on the first 32 bench rows, the 2355 checkpoint, the eval's sampler at 32 and at 128
+steps (`one3_ladder.py --first 32 --rungs L5 --spec ...,steps=N`; follow ranks among the 32 captions):
+
+| steps | top 5 of 32 | MRR | lone1 | stat_gap | colour_auc | secs |
+|---|---|---|---|---|---|---|
+| 32 | .438 | .299 | .021 | .514 | .538 | 1092 |
+| 128 | .531 | .334 | .009 | .404 | .689 | 4218 |
+
+Paired, 128 minus 32: top 5 +.094 [-.062, +.250], MRR +.035 [-.058, +.126], a null at n 32 (the MDE is ~.2). Lone
+pixels halve, and the sheet agrees: flat regions come out flat and the speckle mostly goes. The shapes stay
+fragments, though: steps clean the texture, not the drawing. So part of L5's speckle is the 32-step draw, and the
+rest is phase B itself. Next: the final multi-seed eval at 128 steps beside 32 (the in-run evals keep 32, so the
+curve stays comparable), and a phase B entry on why a given plan renders as fragments.
