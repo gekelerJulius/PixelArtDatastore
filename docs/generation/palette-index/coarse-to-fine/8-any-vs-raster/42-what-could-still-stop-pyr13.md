@@ -59,6 +59,18 @@ change since 2160 (.083 → .079 → .083), so the follow trend needs the multi-
   no colour, pose, layout or style. Its errors are the image vector's own, so it is rule 15's read-back in miniature.
   Deploy-type captions reach 10% of all rows at text_share 0.5, and 15% in the taste fork. The bench is 84% windows,
   so cap_follow mostly grades noun-bag following too.
+- **What the model makes of each kind** (`probes/palette/one3_cap_given.py --kind`, 2355 checkpoint, 128 bench rows a
+  kind, nats at the 1 x 1 code; no interval):
+
+  | | windows (noun bag) | whole images (composed) |
+  |---|---|---|
+  | none minus own (what the caption gives) | 1.43 | 0.96 |
+  | own minus image (what it still lacks) | 0.63 | 0.67 |
+
+  The noun bag gives the coarse code *more* than the composed caption, and both stop about as far short of the image
+  vector. Its weakness is what it cannot say (colour, pose, style, layout) and that deploy never sends it, not a
+  weaker hold on the top code. The tags come off the window's own SigLIP2 vector, so part of that 1.43 is rule 15's
+  read-back of the image.
 - **Fix (structural)**: caption windows from their pixels with a real captioner, the florence2 detailed caption that
   already gives the whole images their `desc`. That keeps the owner's own-pixels rule. Give the window its source's
   composed caption as a separate context token (finding 2); the geo token already says where the window sits.
