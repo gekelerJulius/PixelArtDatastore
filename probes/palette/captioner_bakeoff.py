@@ -131,13 +131,14 @@ TRANSPARENT = "Its background is transparent (it may show as black), so do not d
 
 def prompt(m, tags):
     bg = f"{TRANSPARENT} " if m["clear"] else ""
+    n = f"In one or two sentences, {MAX_WORDS} words at most in all,"  # the gate read ~50 words to "at most 35"
     if m["kind"] == "window":
-        s = (f"{bg}A window cut from a larger pixel art scene, shown enlarged. In at most {MAX_WORDS} words, say what it "
-             "shows as concretely as you can, then the viewing perspective, the style and the dominant colours.")
+        s = (f"{bg}A window cut from a larger pixel art scene, shown enlarged. {n} say what it shows as concretely as "
+             "you can, then the viewing perspective, the style and the dominant colours.")
     else:
-        s = (f"{bg}Pixel art, shown enlarged. In at most {MAX_WORDS} words, first name what it depicts as concretely "
-             "as you can, then give the viewing perspective, the style and the dominant colours. If it is an object, "
-             "a tile, an icon or a symbol, say so.")
+        s = (f"{bg}Pixel art, shown enlarged. {n} first name what it depicts as concretely as you can, then give the "
+             "viewing perspective, the style and the dominant colours. If it is an object, a tile, an icon or a symbol, "
+             "say so.")
     s += " Describe only what is visible, in plain prose."
     if tags and m["tags"]:
         s += (f" A tagger that is usually right suggests: {', '.join(m['tags'])}. Mention those you can see and "
@@ -154,7 +155,9 @@ class Util:
 
         def run():
             while s.go:
-                q = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used",
+                # nvidia-smi lists every card whatever CUDA_VISIBLE_DEVICES says, so name ours
+                gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+                q = subprocess.run(["nvidia-smi", "-i", gpu, "--query-gpu=utilization.gpu,memory.used",
                                     "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout
                 s.u.append([float(x) for x in q.split(",")[:2]])
                 time.sleep(1)
@@ -219,9 +222,9 @@ def caption(a):
         with Util() as u:
             caps = list(florence(imgs, model))
     elif a.engine == "hf":  # the fallback where vLLM will not run on the card; its rate is a lower bound
-        caps = list(hf_chat(model, imgs[:8], [prompt(m, tags) for m in meta[:8]]))
+        caps = list(hf_chat(model, imgs[:8], [prompt(m, tags) for m in meta[:8]], a.batch))
         with Util() as u:
-            caps = list(hf_chat(model, imgs, [prompt(m, tags) for m in meta]))
+            caps = list(hf_chat(model, imgs, [prompt(m, tags) for m in meta], a.batch))
     else:
         import base64
         import io
