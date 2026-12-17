@@ -125,3 +125,33 @@ Read in this order. More than one branch can hold; their changes combine.
   stage could buy, not what one will.
 - One seed. Rungs are paired by row, not by noise.
 - SigLIP retrieval at small sizes saturates, and the reals reach 44%, not 100%.
+
+## Result (2026-12-17): branch 1, the pixel stage
+
+The four base rungs on `lr_x04_tail/last.pt` (2700 train-min), 252 bench rows, the T4, 01:13 UTC; the second try after
+a reclaim. `OUT/ladder/summary.json` on pad-runs; the sheet is reals, L0, L1, L4, L5 by column.
+
+| rung | top 5 | MRR | top 1 | dino_fd32 | clip_fd32 | stat_gap | struct_auc |
+|---|---|---|---|---|---|---|---|
+| L0 own caption | .079 | .063 | .016 | 27.6 | 10.7 | .640 | .753 |
+| L1 image vector | .063 | .061 | .020 | 27.6 | 10.5 | .472 | .727 |
+| L4 + every real plan level | .087 | .070 | .024 | 21.7 | 8.2 | .358 | .718 |
+| L5 + the real palette | .087 | .088 | .040 | 20.1 | 6.8 | .338 | .685 |
+| real | .438 | .241 | | | | | |
+
+Against L0, paired: L1 -.016 [-.040, +.004] top 5; L4 +.008 [-.028, +.044]; L5 +.008 [-.020, +.040], MRR +.025
+[+.010, +.043]. None is material: the MDE is ~.07, 20% of the .359 gap.
+
+- **Branch 1 holds.** L5 is .087 against a bar of .259 (real minus half the gap). Given the real plan and palette,
+  the draws find their caption no better than the free draw. The sheet shows why: L5 has the real layout and colours
+  (the trees, the clouds, the ship, the figures), and its pixels are speckle and fragments where the real has clean
+  shapes. SigLIP cannot read the content.
+- **The plan and palette do carry realism**: DINO FD 27.6 to 20.1, CLIP 10.7 to 6.8, stat_gap .64 to .34. The
+  coarse stages are worth more than follow can show.
+- **L1 is no better than L0**: the image vector buys no follow either, which fits a loss below the condition.
+- **So:** no refork. The taste fork goes on as planned; the contrastive A/B stays queued. Plan search is not run.
+- **The next question** is phase B's rendering of a given plan. A CPU check on 32 rows (the 2355 checkpoint) draws
+  L5 at 32 and at 128 steps: rule 92 found more steps help (32.8 to 28.3 DINO at 128), and parallel commits of
+  thousands of pixels in 32 steps are a known source of masked-diffusion speckle.
+- **For todo 222**: a better caption can at best reach L4/L5's follow while phase B renders like this. 222's
+  yardstick needs phase B fixed first, or a follow ruler that reads layout rather than SigLIP's identity.
