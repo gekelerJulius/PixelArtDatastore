@@ -537,7 +537,7 @@ class Draw:
                            # image's entropy evenly and the last one never dumps the rest (a fixed eb at a cap did:
                            # 8 nats on one3's own draws left most pixels to pass 512). eb is then the tolerance below
                            # which a settled image finishes early. The order stays random, as trained (rule 76); tend
-                           # slides by the share committed, not the step
+                           # slides by the share committed, not the step, along ps's curve
     ebw: float = 0.0       # with eb: above 0 a step's budget ramps from half to full over the first ebw of the pixels.
                            # The first commits share the unknown layout, so a nat committed together there costs more
                            # dependence than later (part 43); the steps after the ramp take up what it saved
@@ -679,7 +679,10 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
         if k is None:
             continue
         lg = lg.masked_fill(~torch.cat([~(pal == NONE).any(-1).cummax(1).values, allowed(pal)[:, K:]], 1)[:, None, None], -1e4)
-        f = (mc / nx).view(-1, 1, 1, 1) if spec.eb else k / max(spec.steps - 1, 1)
+        # the slide reads the share committed c through the fixed schedule's curve, c^(1/ps): so a pixel committed at
+        # a given share is drawn at the same temperature under either rule (a bare c ran eb hotter: 0.80 average
+        # against 0.73 at ps 2 and tend 0.6, with 4x the lone pixels, part 43)
+        f = (mc / nx).view(-1, 1, 1, 1) ** (1 / spec.ps) if spec.eb else k / max(spec.steps - 1, 1)
         pr = (lg / (spec.temp + (spec.tend - spec.temp) * f if spec.tend else spec.temp)).softmax(-1)
         xs = torch.multinomial(pr.flatten(0, 2), 1, generator=g).view(ins.shape)
         if spec.revise:

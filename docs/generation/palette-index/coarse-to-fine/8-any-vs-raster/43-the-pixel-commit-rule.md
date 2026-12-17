@@ -106,7 +106,7 @@ Caveats:
 
 Version 1, the budget, takes most of the gain; on these reads a learned dependence head would add at most about 4
 nats an image, and is not worth building. Parallel-commit error is small even for s32p2, 3% of the pixel CE. eb32 at
-128 passes, against s128p2, reads whether allocating by entropy pays on the bench as well.
+128 passes, against s128p2, reads whether allocating by entropy pays on the bench as well: not as first run (below).
 
 ## A correction: the budget's passes, and the gap that was not
 
@@ -129,6 +129,24 @@ step's budget at the start and ramps it to full by the share ebw of the pixels; 
 saved. A modelled linear ramp over the whole draw lost (it starves the middle, where dependence per nat is still
 .02 to .03), so the ramp is short: eb8w0.01 is in the re-run. It needs the 252-row GPU bench to be seen on the
 judges: a 32-row ladder resolves top5 to about ±.2.
+
+## eb32 on the bench, and a slide that ran hot
+
+eb32, paced to 128 passes at s128p2's spec, forced nothing at the cap and took 4,012 s. It lost on the bench
+(L5, 32 rows, paired by row):
+
+| eb32 minus | top5 | mrr | own | lone |
+|---|---|---|---|---|
+| s128p2 | −.09 [−.28, +.09] | −.075 [−.171, +.013] | −.040 [−.060, −.022] | +.082 [+.062, +.105] |
+| s128p4 | −.16 [−.31, .00] | −.021 [−.103, +.054] | −.047 [−.066, −.031] | +.099 [+.073, +.131] |
+| s32p2 | +.03 [−.09, +.16] | −.020 [−.119, +.061] | −.021 [−.043, −.001] | +.067 [+.045, +.092] |
+
+Its lone share is .109, four times s128p2's .027, and the sheet's flat grounds are speckled. The arms were not
+matched on temperature. tend slides with f, and a fixed schedule's f is the step's share, so at ps 2 a pixel
+committed at share c is drawn at 1 − .4·c^½. eb's f was the bare share c. Averaged over the pixels that is .73
+against .80, eb hotter all draw, and lone pixels track temperature (eb8 at T 1 drew .141). Since this commit the
+slide reads c^(1/ps) under eb, the fixed schedule's own curve, so the two rules differ only in which pixels a pass
+takes. eb32t re-runs it. If eb32t still loses, the budget's gain on dependence is too small to show on the bench.
 
 ## Is the model less sure of its own partial images?
 
