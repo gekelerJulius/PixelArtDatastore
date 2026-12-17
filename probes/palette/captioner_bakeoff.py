@@ -29,6 +29,8 @@ import numpy as np
 REPO, PART = "slasher366/pad-data", 471859200  # v3's big files sit on HF in 450 MiB parts
 N_WIN, N_WHOLE, SEED = 500, 200, 0
 MAX_WORDS = 35
+# A static batch decodes as long as its longest caption, so the cap bounds the cost; ~1.3 tokens a word
+MAX_NEW = 64
 ARMS = {  # name -> (model, tags in the prompt); todo 222's lineup is q35, q35n, then q4 or q4n, then q354* if needed
     "q35": ("Qwen/Qwen3.5-2B", False),
     "q35n": ("Qwen/Qwen3.5-2B", True),
@@ -131,14 +133,16 @@ TRANSPARENT = "Its background is transparent (it may show as black), so do not d
 
 def prompt(m, tags):
     bg = f"{TRANSPARENT} " if m["clear"] else ""
-    n = f"In one or two sentences, {MAX_WORDS} words at most in all,"  # the gate read ~50 words to "at most 35"
+    # Every item in a list became a sentence of its own (3.5 sentences against "one or two", gate 2), so the
+    # content is one sentence's parts. Style and mood are dropped: they were filler ("retro, limited palette"), and
+    # the medium is known (§ 14ex frees the opening the same way).
+    n = (f"In one sentence of at most {MAX_WORDS} words, say what it depicts as concretely as you can, what it is "
+         "doing and where, with the main colours of each thing. Add the viewing angle only if it is obvious. Do not "
+         "mention pixel art, the style or the mood.")
     if m["kind"] == "window":
-        s = (f"{bg}A window cut from a larger pixel art scene, shown enlarged. {n} say what it shows as concretely as "
-             "you can, then the viewing perspective, the style and the dominant colours.")
+        s = f"{bg}A window cut from a larger pixel art scene, shown enlarged. {n}"
     else:
-        s = (f"{bg}Pixel art, shown enlarged. {n} first name what it depicts as concretely as you can, then give the "
-             "viewing perspective, the style and the dominant colours. If it is an object, a tile, an icon or a symbol, "
-             "say so.")
+        s = f"{bg}Pixel art, shown enlarged. {n} If it is an object, a tile, an icon or a symbol, say so."
     s += " Describe only what is visible, in plain prose."
     if tags and m["tags"]:
         s += (f" A tagger that is usually right suggests: {', '.join(m['tags'])}. Mention those you can see and "
@@ -207,7 +211,7 @@ def hf_chat(repo, imgs, prompts, batch=16):
                 for x in msgs]
         x = proc(text=text, images=imgs[i:i + batch], return_tensors="pt", padding=True).to("cuda")
         with torch.inference_mode():
-            out = m.generate(**x, max_new_tokens=96, do_sample=False)
+            out = m.generate(**x, max_new_tokens=MAX_NEW, do_sample=False)
         yield from (t.strip() for t in proc.batch_decode(out[:, x["input_ids"].shape[1]:], skip_special_tokens=True))
 
 
@@ -239,15 +243,17 @@ def caption(a):
                   gpu_memory_utilization=0.88, max_num_seqs=64)
         conv = [[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url(im)}},
                                               {"type": "text", "text": prompt(m, tags)}]}] for m, im in zip(meta, imgs)]
-        sp = SamplingParams(temperature=0, max_tokens=96)
+        sp = SamplingParams(temperature=0, max_tokens=MAX_NEW)
         llm.chat(conv[:8], sp, use_tqdm=False, chat_template_kwargs=NOTHINK)  # compile and warm outside the clock
         with Util() as u:
             caps = [o.outputs[0].text.strip() for o in llm.chat(conv, sp, use_tqdm=False, chat_template_kwargs=NOTHINK)]
     sfx = f"_first{a.first}" if a.first else ""
     json.dump({str(m["row"]): c for m, c in zip(meta, caps)}, open(d / f"cap_{a.arm}{sfx}.json", "w"), indent=0)
     words = [len(c.split()) for c in caps]
+    cut = np.mean([not c.rstrip().endswith((".", "!", "?", '"')) for c in caps])  # stopped by MAX_NEW mid-sentence
     r = dict(n=len(caps), secs=round(u.secs, 1), img_min=round(60 * len(caps) / u.secs, 1), util=round(u.util),
-             mem_mb=round(u.mem), words=round(float(np.mean(words)), 1), words_p90=int(np.percentile(words, 90)))
+             mem_mb=round(u.mem), words=round(float(np.mean(words)), 1), words_p90=int(np.percentile(words, 90)),
+             cut=round(float(cut), 3))
     rf = d / f"rates{sfx}.json"
     rates = json.load(open(rf)) if rf.exists() else {}
     rates[a.arm] = r
