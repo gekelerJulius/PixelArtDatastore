@@ -3,6 +3,7 @@ size, PAD outside, and a palette of byte values or NONE; render gives RGBA with 
 import dataclasses
 
 import numpy as np
+import pytest
 import torch
 
 from pad.gen import one3 as O
@@ -199,6 +200,15 @@ def test_plan_pyramid_trains_and_draws():
     kb = []  # phase B alone from them: the plan and palette kept, every pixel drawn
     xb, pb = O.draw(*a2, O.Draw(steps=2, asteps=2), start=(xa, pa_), keep=kb, given=kp[0], phases="B")
     assert torch.equal(pb, pa_) and all(torch.equal(u, v) for u, v in zip(kb[0], kp[0])) and (xb != O.MASK).all()
+    for eb, cap in ((0.5, 400), (1e9, 400), (0.5, 3)):  # entropy budget: every pixel drawn, the plan and palette kept
+        st = {}
+        xe, pe_ = O.draw(*a2, O.Draw(steps=cap, asteps=2, eb=eb, tend=0.6), start=(xa, pa_), given=kp[0],
+                         phases="B", stats=st)
+        assert torch.equal(pe_, pa_) and (xe[0, 40:] == O.PAD).all() and (xe != O.MASK).all()
+        # a budget past any step's entropy takes one pass, a small one several, and the cap ends it
+        assert st["passes"] == 1 if eb > 1 else st["passes"] == 3 if cap == 3 else st["passes"] > 3
+    with pytest.raises(ValueError):
+        O.draw(*a2, O.Draw(steps=4, asteps=2, eb=0.5, pjoint=1))
     s0 = torch.zeros(2)  # no text: the two passes agree, so the caption explains nothing
     O.draw(net.eval(), sig[:2] * 0, taste[:2], geo[:2], size, O.Draw(steps=2, asteps=2), phases="A", score=s0)
     assert (s0 == 0).all()

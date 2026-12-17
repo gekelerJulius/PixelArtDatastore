@@ -527,6 +527,13 @@ class Draw:
                            # codes the caption explains best is kept for phase B (plan search, todo/221): each code's
                            # log p(code | text) - log p(code | none) as committed, summed. A carried map does not
                            # cross into phase B
+    eb: float = 0.0        # phases, palette in phase A: above 0 a pixel step commits, in the draw's random order, as
+                           # many pixels as fit this many nats of summed entropy (at least one), and steps is a cap
+                           # whose last pass commits the rest. Pixels committed together are drawn from their marginals;
+                           # the joint's distance from that product (their total correlation) is at most the summed
+                           # entropy, so the budget bounds each step's error and the schedule follows the image: few
+                           # commits while it is open, many once it is settled (EB-sampler, Ben-Hamu et al. 2025). The
+                           # order stays random, as trained (rule 76); tend slides by the share committed, not the step
 
 
 # the eval's sampler (probes/palette/one3_sched): a slow pixel start under a palette on the plain clock (it settles the
@@ -542,14 +549,18 @@ def parse_draw(s, **kw):
 
 
 @torch.no_grad()
-def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, given=(), phases="AB", score=None):
+def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, given=(), phases="AB", score=None,
+         stats=None):
     """-> (m (b, C, C) slot / CLEAR / PAD, pal (b, K, 3)): everything hidden, both groups unmasked on their
     training curves in one random order each; size (b, 2) the h, w to draw; KEEP, a list, gets the drawn plan;
     GIVEN, plan levels coarsest first (the data's codes, None to draw a level), fixed from the start. With a pyramid,
     PHASES "A" draws the plan and palette only, "B" the pixels only (the plan given, the palette in START unless
-    pjoint); SCORE, a (b,) tensor, gains each committed code's log p(code | sig) - log p(code | none)"""
+    pjoint); SCORE, a (b,) tensor, gains each committed code's log p(code | sig) - log p(code | none); STATS, a
+    dict, gains "passes", the pixel steps taken"""
     spec = spec or Draw()
     b, dev = len(sig), sig.device
+    if spec.eb and not (net.arch.pyr_w and not spec.pjoint):  # elsewhere the palette and plan clocks read the
+        raise ValueError("eb needs the phased draw with the palette in phase A")  # pixels' share before it is known
     if spec.nplan > 1 and net.arch.pyr_w and phases == "AB":  # plan search: the best of nplan phase A draws
         best = None
         for c in range(int(spec.nplan)):
@@ -573,9 +584,11 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
     if start is not None:  # (x, pal) with some tokens given: they rank first in the order, so the schedule counts them
         x, pal = torch.where(ins, start[0], PAD), start[1].clone()
     rx = torch.rand(ins.shape, device=dev, generator=g).masked_fill(~ins, 2).masked_fill(ins & (x != MASK), -1)
-    rx = rx.flatten(1).argsort(1).argsort(1).view(ins.shape)
+    order = rx.flatten(1).argsort(1)  # the pixels' positions, first committed first
+    rx = order.argsort(1).view(ins.shape)
     rp = torch.rand(pal.shape, device=dev, generator=g).masked_fill(pal != CMASK, -1).flatten(1).argsort(1).argsort(1).view(pal.shape)
     nx, npl = ins.flatten(1).sum(1), K * 3
+    mc = (ins & (x != MASK)).flatten(1).sum(1)  # with eb: pixels committed so far, the first mc in the order
     pk, plan, lq, ph = net.arch.pk, None, [], bool(net.arch.pyr_w)
     if pk:  # a block mostly outside the image is OUT, as v3_plan codes it; a pyramid cell when all its blocks are
         pin = F.avg_pool2d(ins[:, None].float(), C // P)[:, 0] >= 0.5
@@ -611,6 +624,10 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
     last = None  # arch.soft: the last step's logits, read as soft() maps on what is still hidden now (A's carried map,
     # rule 48: overwritten each step, a token committed since reads zero)
     for tp, hpal, t, k in sched:
+        if k is not None and spec.eb and bool((mc >= nx).all()):
+            break
+        if k is not None and stats is not None:
+            stats["passes"] = stats.get("passes", 0) + 1
         sc = soft(*last, x, pal, plan, allowed(pal), spec.cmix, spec.ctemp) if last is not None else None
         if sc is not None and not (spec.cpal and spec.cplan):  # carry only some maps: which one costs the colours
             sc = (sc[0], sc[1] * spec.cpal, [q * spec.cplan for q in sc[2]])
@@ -655,13 +672,23 @@ def draw(net, sig, taste, geo, size, spec=None, seed=0, start=None, keep=None, g
         if k is None:
             continue
         lg = lg.masked_fill(~torch.cat([~(pal == NONE).any(-1).cummax(1).values, allowed(pal)[:, K:]], 1)[:, None, None], -1e4)
-        pr = (lg / (spec.temp + (spec.tend - spec.temp) * k / max(spec.steps - 1, 1) if spec.tend else spec.temp)).softmax(-1)
+        f = (mc / nx).view(-1, 1, 1, 1) if spec.eb else k / max(spec.steps - 1, 1)
+        pr = (lg / (spec.temp + (spec.tend - spec.temp) * f if spec.tend else spec.temp)).softmax(-1)
         xs = torch.multinomial(pr.flatten(0, 2), 1, generator=g).view(ins.shape)
         if spec.revise:
             own = pr.gather(-1, x.clamp(max=K)[..., None])[..., 0]
             x = torch.where((x < CLEAR + 1) & (own < spec.revise), torch.where(xs == K, CLEAR, xs), x)
         xs = torch.where(xs == K, CLEAR, xs)
-        newx = (rx < (nx * (1 - t)).ceil().long()[:, None, None]) & (x == MASK)
+        if spec.eb:  # the next pixels in the order while their summed entropy fits the budget
+            pf = pr.float()
+            h = -(pf * pf.clamp_min(1e-12).log()).sum(-1).flatten(1).gather(1, order)
+            rank = torch.arange(h.shape[1], device=dev)[None]
+            h = h.masked_fill(rank < mc[:, None], 0)
+            fit = ((h.cumsum(1) <= spec.eb) & (rank >= mc[:, None]) & (rank < nx[:, None])).sum(1)
+            mc = torch.minimum(nx, mc + fit.clamp(min=1)) if k < spec.steps - 1 else nx
+            newx = (rx < mc[:, None, None]) & (x == MASK)
+        else:
+            newx = (rx < (nx * (1 - t)).ceil().long()[:, None, None]) & (x == MASK)
         x = torch.where(newx, xs, x)
     if keep is not None:
         keep.append(plan)

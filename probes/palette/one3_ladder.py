@@ -29,6 +29,7 @@ GPU: about 12 min a rung on a T4 (P about 3x); CPU about 47 s a row and rung.
 """
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -163,18 +164,18 @@ def main():
                 start, phases = (mask, pal), "B"
         elif name == "P":
             spec = O.parse_draw(a.spec + f",nplan={a.search}", pe=r.pe, pp=r.pp)
-        ims, ims4 = [], []
+        ims, ims4, st = [], [], {}
         with torch.autocast(m.device.type, O.amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
             for i in range(0, len(rows), a.batch):
                 sl = slice(i, i + a.batch)
                 x, p = O.draw(net, cond[sl], taste[sl], geo[sl], size[sl], spec, seed=i,
                               start=None if start is None else (start[0][sl], start[1][sl]),
-                              given=[None if g is None else g[sl] for g in given], phases=phases)
+                              given=[None if g is None else g[sl] for g in given], phases=phases, stats=st)
                 for j in range(len(x)):
                     rgb, rgba = O.render(x[j].cpu().numpy(), p[j].cpu().numpy(), *(int(v) for v in size[i + j]))
                     ims.append(rgb)
                     ims4.append(rgba)
-        return ims, ims4
+        return ims, ims4, st.get("passes", 0) / math.ceil(len(rows) / a.batch)
 
     want = [k for k in a.rungs.split(",") if k]
     sheet = {"real": [x for x, _ in rr[:16]]}
@@ -191,10 +192,10 @@ def main():
             print(f"{name}: already in {path}", flush=True)
             continue
         t0 = time.time()
-        ims, ims4 = rung(name)
+        ims, ims4, passes = rung(name)
         h = TJ(ims4)
         rk = ranks(h["vec"], T)
-        v = {"rung": name, "n": int((~np.isnan(rk)).sum()), "secs": round(time.time() - t0),
+        v = {"rung": name, "n": int((~np.isnan(rk)).sum()), "secs": round(time.time() - t0), "passes": passes,
              "top1": float(np.nanmean(rk == 0)), "top5": float(np.nanmean(rk < 5)), "mrr": float(np.nanmean(1 / (rk + 1)))}
         v |= O.follow(h["vec"], T, "")
         v |= {k: x for k, x in J(ims).items() if isinstance(x, float)} | TJ.summary(h)
@@ -207,7 +208,8 @@ def main():
         res[name] = v
         with open(path, "a") as f:
             f.write(json.dumps(v) + "\n")
-        print(f"{name} ({v['secs']} s): top5 {v['top5']:.3f}  top1 {v['top1']:.3f}  mrr {v['mrr']:.3f}  cos {v['cos']:.4f}"
+        print(f"{name} ({v['secs']} s, {passes:.0f} pixel passes a batch): top5 {v['top5']:.3f}  top1 {v['top1']:.3f}"
+              f"  mrr {v['mrr']:.3f}  cos {v['cos']:.4f}"
               f"  dino_fd32 {v.get('dino_fd32', float('nan')):.2f}  taste {v['taste_mean']:.2f}", flush=True)
         os.makedirs(f"{a.out}/ims", exist_ok=True)
         np.savez_compressed(f"{a.out}/ims/{name}.npz", *ims4[:64])  # the first 64 draws, for a later look
