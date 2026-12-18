@@ -179,3 +179,28 @@ the owner named. Plan search and the contrastive A/B are its cheap probes, alrea
 structural step if they pay. Findings 4-6 come after.
 
 Nothing was changed on the card by this review. The ladder's result at 2700 still decides the refork (todo 221).
+
+## How the decay tail ended (3600 train-min, 2026-12-18)
+
+lr_x04_taste ran the decay from 2700 to 3600 train-min (step 196,275 to 210,424). Its LR fell linearly from 1.2e-4
+to 0 on the taste fork's data: tilt 0.5 to taste 3.0, caption share 0.75. The final `last.pt` is on HF
+(`pad-runs`, `one3_pyr13_colab/lr_x04_taste/`). The suite drew 252 bench rows, with cfg 2 on the deploy draw:
+
+| metric | 2700 | 3060 | 3420 | 3600 |
+|---|---|---|---|---|
+| held_pix_ce / pal / plan | .1672 / 1.071 / .830 | .1669 / 1.071 / .828 | .1667 / 1.066 / .823 | .1665 / 1.065 / .822 |
+| dino_fd32 / clip_fd32 (no caption) | 27.6 / 10.5 | 25.7 / 9.4 | 27.1 / 10.0 | 24.5 / 9.2 |
+| cap_dino_fd32 / cap_clip_fd32 | 27.6 / 10.7 | 26.1 / 9.6 | 27.6 / 9.7 | 27.4 / 10.0 |
+| cap_struct_auc / cap_stat_gap | .753 / .640 | .776 / .701 | .774 / .721 | .765 / .731 |
+| cap_follow_top5 (chance .02) | .079 | .056 | .079 | .079 |
+| cap_taste_mean | 1.81 | 1.86 | 1.88 | 1.86 |
+
+Held CE fell 0.4% (pixels), 0.6% (palette) and 1.0% (plan) over the tail. The uncaptioned draws gained the anneal's
+usual size at the last eval only: DINO 27.6 to 24.5, against g1d's 27.9 to 24.9. Single evals wander by about ±1.5
+(3060 read 25.7), so the drop is about two of those spreads. The captioned draws did not move: cap_dino 27.6 to 27.4.
+Caption following stayed at four times chance, inside the suite's ±.07 noise at every eval. The taste tilt moved the
+draws' taste by +.05 (captioned) to +.12 (uncaptioned, 1.75 to 1.87), far short of the 3.0 it tilts toward.
+
+Rule 50 holds: the tail paid where the model already knew the target. It did not touch caption following, so the
+caption gap is not an LR artefact. The tail's end leaves finding 1-2's structural fix as the next run: every row's
+caption from its own pixels, every word into the model (todo 222, `one3_words`).

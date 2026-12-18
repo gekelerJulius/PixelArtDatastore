@@ -61,6 +61,10 @@
   [23](../palette-index/coarse-to-fine/8-any-vs-raster/23-width-and-revision.md) The one model G1 showed it again:
   a 12,000-step linear decay after 360 flat minutes moved DINO from 27.9 to 24.9 and CLIP from 8.2 to 6.7, so flat
   runs now end with a tail. [38](../palette-index/coarse-to-fine/8-any-vs-raster/38-one3-draws-and-its-start.md)
+  one3_pyr13's 900-min tail from 2700 to 3600 train-min did the same for its uncaptioned draws (DINO 27.6 to
+  24.5), but left the captioned draws and caption following where they were: a tail sharpens what the model knows,
+  and it does not teach what the condition never told it.
+  [42](../palette-index/coarse-to-fine/8-any-vs-raster/42-what-could-still-stop-pyr13.md)
 - **61. A loss weight that depends on the true label moves a sampler's rates, so measure its push before training.**
   MALIS with equal join and cut halves cut half of A's links within 30 min (link share 0.503, DINO 27.6). The sum
   of w(p - y) over hidden links on the calibrated net reads the push in a minute on the CPU
