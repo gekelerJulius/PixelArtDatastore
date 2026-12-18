@@ -70,9 +70,25 @@ of the training rows captioned and all of the bench. Two things followed:
   - sentence and tags against tags: front1 +0.07 [−0.07, +0.21], level within about a sixth of the tags' own gain.
 
   The path works, and a sentence it has not trained on misleads the plan, less with each step of exposure. So run2 forks
-  run's last.pt (step 211916,
-  10:31) with `train.cap_share` 0.5: half of each draw, and of the taste tilt's, from the captioned rows. Its first
-  eval is at 3840.
+  the first leg's last.pt (step 211916, 10:31) with `train.cap_share` 0.5: half of each draw, and of the taste
+  tilt's, from the captioned rows.
+
+**run2 (2026-12-18, 10:31 to 16:35).** One reclaim at 3923 train-min cost about 100 steps. It ended at step 214085,
+3960 train-min. Its evals, beside the first leg at 3720 and the parent at 3600:
+
+| metric | parent 3600 | 3720 | 3840 | 3960 |
+|---|---|---|---|---|
+| captioned DINO FD32 | 27.43 | 34.30 | 29.16 | 28.82 |
+| captioned CLIP FD32 | 9.96 | 12.88 | 10.73 | 9.63 |
+| stat_gap | 0.731 | 0.904 | 0.723 | 0.751 |
+| struct AUC | 0.765 | 0.739 | 0.740 | 0.736 |
+| named AUC | 0.700 | 0.746 | 0.699 | 0.696 |
+| follow top5 (reals 0.859) | 0.079 | 0.027 | 0.070 | 0.070 |
+| held plan1 / front1 | – | 2.24 / 2.21 | 1.64 / 1.58 | 1.56 / 1.43 |
+
+Oversampling the captioned rows undid the first leg's loss within 120 train-min, and CLIP FD32 ends below the
+parent's. The draws do not follow their captions any better: follow top5 stays at the parent's level, far from the
+reals'. Most training rows still carry only tags, so the full test of the path waits for the remaining captions.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
