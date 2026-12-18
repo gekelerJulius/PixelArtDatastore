@@ -124,9 +124,23 @@ follow on the sentence, paired by row:
 - **This overturns 221's branch 1 for the words model.** On one3_pyr13's vector ruler (reals .438) L5 bought
   nothing. The sentence ruler (reals .859) resolves the palette's share. On one3_pyr13, rm2 at L5 read .091 at 252
   rows (CPU, `scratchpad/sched/b252`), so the remasking sampler was dropped from this run for the L4 rung.
-- **Next:** before run3 trains on, the palette has to read the caption. A CPU probe reads the palette CE per slot
-  with and without the sentence. The dominant colour, which a "peach background" names, should drop the most. If it
-  barely moves, the palette's path to the word tokens is the fix (rule 7), not more steps.
+
+**The palette probe (2026-12-18, CPU; owner: hold run3 until it reads).** `probes/palette/words_pal.py`, 64 bench rows,
+the palette wholly hidden. Slot 0 (the commonest colour) reads 4.5 to 4.7 nats a channel (uniform 5.55), its expected
+colour 113 to 134 RGB from the real one. The sentence's gain, front state (everything hidden), raw weights:
+
+| slot, caption − none | 211916 (first leg's end) | 214085 (run2's best) |
+|---|---|---|
+| s0 | −0.137 [−0.246, −0.048] | −0.227 [−0.351, −0.116] |
+| s1 | −0.096 [−0.181, −0.023] | −0.248 [−0.355, −0.142] |
+
+- **It learns, at the plan's pace and from a low base.** Over the same ~2,200 steps plan1's gain grew 60% (−0.83 to
+  −1.32), slot 0's 65% and slot 1's 160%. Not blind: no structural block.
+- **The headroom is large.** 98% of bench sentences name a colour. The nearest named one (a 45-word lexicon) sits 101
+  RGB from slot 0, against 137 for the training mean and 128 for the net; on 4,000 training rows 84 against 148. A
+  ridge from the mean Qwen3 state reads 126: the net matches a linear read, a sixth of the named colours' headroom.
+- **Why slowly** (unmeasured): slot 0 is 3 of the palette's 192 averaged tokens, ~0.5% of a phase A row's loss
+  (each plan level has its own mean), and a 256-way channel token shares nothing between neighbouring values.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
