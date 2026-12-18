@@ -2,8 +2,9 @@
 PAD_GPUS in order (default "L4 T4": an L4 once, a T4 if none) and keeps the one it gets until the run ends or the
 card is reclaimed: Colab has never granted a second runtime beside a held T4, so asking for an L4 upgrade only
 spent calls. It syncs the run folder to slasher366/pad-runs every few minutes, and on a reclaim it brings up a new
-runtime that resumes from the synced last.pt. PAD_RUN names the VM's run script (default run13.sh). Every runtime
-stops at the run's END, when the run dies, or when this controller exits.
+runtime that resumes from the synced last.pt. PAD_RUN names the VM's run script (default run13.sh), and PAD_KEEP
+the files it keeps current on the VM. Every runtime stops at the run's END, when the run dies, or when this
+controller exits.
 Usage: hf_ctl.py BASE  |  hf_ctl.py --adopt SESSION GPU  (take over a runtime already staging or running)"""
 import os, re, subprocess, sys, time
 from huggingface_hub import HfApi, CommitOperationAdd
@@ -12,6 +13,9 @@ WORK = os.environ.get("PAD_HF_WORK", "/tmp/pad_hf")  # code.tgz goes here; signe
 REPO, RUN = "slasher366/pad-runs", "one3_pyr13_colab"; M = f"/content/mirror/runs/{RUN}"
 STAGE_S, GPUS, RS = 4200, os.environ.get("PAD_GPUS", "L4 T4").split(), os.environ.get("PAD_RUN", "run13.sh")
 TRAIN = "pad.gen.one3|one3_ladder"  # a run script's trainers: what counts as the run being alive
+# LOCAL=REMOTE pairs kept current on the VM: each newer local copy is uploaded aside and renamed into place, and the
+# run reads it again on its own (one3's caption cache, which grows under a words run as the captioner goes on)
+KEEP, kept = [kv.split("=", 1) for kv in os.environ.get("PAD_KEEP", "").split()], {}
 api = HfApi(token="proxy-injected"); env = dict(os.environ, PYTHON_KEYRING_BACKEND="keyrings.alt.file.PlaintextKeyring")
 cur, gpu, k = None, None, 0
 def log(*a): print(time.strftime("%m-%d %T"), *a, flush=True)
@@ -101,6 +105,16 @@ def provision(s):
                   (f"{WORK}/sig/urls.txt", "urls.txt"), (f"{WORK}/sig/small.tar", "small.tar")]:
         sh(f"timeout 600 colab upload -s {s} {f} /content/{to}", 700)
     ex("chmod +x /content/*.sh; setsid nohup /content/stage.sh > /content/stage.out 2>&1 < /dev/null &", s=s)
+def keep(s, fresh=False):
+    """uploads each PAD_KEEP file the VM holds no copy of (FRESH: a new VM) or an older one of"""
+    for loc, rem in KEEP:
+        if not os.path.exists(loc): continue
+        m = os.path.getmtime(loc)
+        if not fresh and kept.get(loc) == m: continue
+        r = sh(f"timeout 900 colab upload -s {s} '{loc}' '{rem}.part'", 1000)
+        if r.returncode == 0 and "OK" in ex(f"mv '{rem}.part' '{rem}' && echo OK", s=s):
+            kept[loc] = m; log("kept", loc, "->", rem)
+        else: log("keep failed", loc, (r.stdout + r.stderr)[-200:])
 def stage_state(s):
     if not alive(s): return "GONE"
     o = ex("tail -1 /content/stage.log", s=s)
@@ -132,7 +146,7 @@ def bringup():
         log("stage failed on", s); stop(s); cur = None; fails += 1
         if fails >= 3: raise SystemExit("STAGE_FAILED 3 times: needs a look")
         time.sleep(60)
-    base = listing(); log("staged on", cur, gpu, ";", len(base), "run files"); launch(cur); return base
+    base = listing(); log("staged on", cur, gpu, ";", len(base), "run files"); keep(cur, True); launch(cur); return base
 def main():
     global cur, gpu, BASE
     if "--adopt" in sys.argv:
@@ -140,8 +154,8 @@ def main():
         log("adopt", cur, gpu)
         if not running():
             if not wait_stage(cur): raise SystemExit("adopted runtime did not stage")
-            base = listing(); launch(cur)
-        else: base = listing()
+            base = listing(); keep(cur, True); launch(cur)
+        else: base = listing(); keep(cur, True)
     else: BASE = sys.argv[1]; base = bringup()
     dead = 0
     while True:
@@ -149,7 +163,7 @@ def main():
         if not alive():
             log("GONE:", cur, "reclaimed")
             base = bringup(); dead = 0; continue
-        base, _ = sync(base)
+        base, _ = sync(base); keep(cur)
         st = ex(f"grep -q END /content/run.log && echo RUN_END_SEEN; pgrep -f '{TRAIN}' >/dev/null && echo RUNNING; "
                 "grep -o 'step [0-9]* ([0-9.]* train-min)' /content/main.log | tail -1")
         if "RUN_END_SEEN" in st: sync(base); log("RUN_END"); break

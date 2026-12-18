@@ -36,6 +36,12 @@ def test_compose_keeps_at_least_one_part():
     assert W.compose("", [], rng) == "" and W.compose("", ["cat"], rng) == "cat."
 
 
+def test_a_missing_cache_has_no_captions_yet(tmp_path):
+    c = W.Captions(str(tmp_path / "caps.npz"))
+    assert len(c) == 0 and not c.has(np.array([0, 7])).any() and c.get(np.array([3])) == [""]
+    assert not c.reload()
+
+
 def test_caption_cache_round_trip(tmp_path):
     W.build({7: "A pixelated cat.", 2: "A dog."}, tmp_path / "caps.npz")
     c = W.Captions(tmp_path / "caps.npz")
@@ -142,7 +148,7 @@ def _data(tmp_path, n=12):
     W.build({0: "A cat.", 3: "A tree.", 4: "A sky.", 11: "A held row."}, tmp_path / "caps.npz")
 
 
-def test_data_draws_captioned_rows_at_the_pools_window_share(tmp_path, monkeypatch):
+def test_data_trains_whole_and_encoded_rows_with_or_without_a_caption(tmp_path, monkeypatch):
     from pad import nouns
     _data(tmp_path)
     Wn = np.zeros((O.SIG, 3), np.float32)
@@ -150,13 +156,21 @@ def test_data_draws_captioned_rows_at_the_pools_window_share(tmp_path, monkeypat
     monkeypatch.setattr(nouns, "head", lambda: {"W": Wn, "b": np.full(3, -2.0, np.float32),
                                                 "vocab": np.array(["image", "tree", "cat"])})
     D = O.Data(str(tmp_path), "cpu", words="caps.npz")
-    assert D.pool.tolist() == [0, 3, 4] and D.held.tolist() == [11]  # the bench keeps its rows
-    assert abs(D.win_share - 8 / 11) < 1e-9
+    D.win, D.csig, D.tower = np.load(tmp_path / "kind.npy").astype(bool), np.load(tmp_path / "sig.npy"), None
+    D.cdone = np.isin(np.arange(12), [3, 4, 5])  # crops()'s state: three windows already encoded
+    D.words_pool()
+    assert D.pool.tolist() == [0, 1, 2, 3, 4, 5] and D.held.tolist() == [11]  # the bench keeps its rows
+    assert abs(D.win_share - 8 / 11) < 1e-9  # the parent's mix, read before the unencoded windows left
     r = D.draw(np.random.default_rng(0), 4000)
-    assert set(r.tolist()) == {0, 3, 4} and abs(np.isin(r, [3, 4]).mean() - 8 / 11) < 0.03
+    assert set(r.tolist()) == set(range(6)) and abs(np.isin(r, [3, 4, 5]).mean() - 8 / 11) < 0.03
     assert D.tags(np.array([0, 3])) == [["tree"], ["tree"]]
     txt = D.caption_text(np.array([0, 3, 1]), np.random.default_rng(1))
-    assert txt[0] in ("A cat.", "tree.", "A cat. tree.") and txt[2] == "tree."  # no caption: its tags alone
+    assert txt[0] in ("A cat.", "tree.", "A cat. tree.") and txt[2] == "tree."  # no caption yet: its tags alone
+    W.build({0: "A cat.", 1: "A rock.", 3: "A tree.", 4: "A sky.", 11: "A held row."}, tmp_path / "next.npz")
+    os.replace(tmp_path / "next.npz", tmp_path / "caps.npz")  # the controller's swap of a new merge
+    os.utime(tmp_path / "caps.npz", (D.caps.mtime + 5, D.caps.mtime + 5))
+    assert D.caps.reload() and not D.caps.reload() and D.caps.has(D.pool).tolist() == [1, 1, 0, 1, 1, 0]
+    assert D.caption_text(np.array([1]), np.random.default_rng(1))[0].startswith("A rock.")
 
     class Enc:
         def __init__(s, dev):

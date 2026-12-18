@@ -6,8 +6,11 @@
 # composed afresh each visit and read by a frozen Qwen3-0.6B, its layer-averaged per-token states joining the
 # trunk's joint attention as tokens (Net.word_tokens), with adaLN-single from their mean, the taste and the place.
 # The word keys start at a -8 logit bias and adaLN at zero, so the fork reads as its parent's no-caption path and
-# learns to open the words (probes/palette/one3_grow.py makes the fork). Only captioned rows train, at the parent's
-# share of windows (Data.draw). The vector token stays, as the no-caption token the parent drew from.
+# learns to open the words (probes/palette/one3_grow.py makes the fork). Every whole image and encoded window trains,
+# at the parent's share of windows (Data.words_pool, Data.draw). The run starts before the captioner has reached
+# most rows (owner 2026-12-18): such a row trains on its tags alone, as the parent's noun bags did, so the first
+# evals compare the architectures, and each merge of new captions is swapped in under the run. The vector token
+# stays, as the no-caption token the parent drew from.
 [train]
 data = "scratchpad/v3"
 batch = 16         # pyr12: micro-batches of 16 (32 with the detail branch ran out of 12 GB in the backward)
@@ -42,9 +45,9 @@ contrast = 0.0     # the contrastive caption term (one3_pyr7c)
 contrast_m = 0.0
 contrast_front = 0.0  # 1: the contrastive term on the first state only (Train.contrast_front)
 crop_text = 1.0
-crop_replay = 0.0  # every captioned window is an encoded one: the pool is the caption cache's rows (Data.draw)
+crop_replay = 0.0  # the pool's windows are the encoded ones (Data.words_pool): nothing to replay
 text = "text2"
-words = "caps.npz"  # the caption cache (probes/palette/v3_captions.py): only its rows train
+words = "caps.npz"  # the caption cache (probes/palette/v3_captions.py), which grows under the run
 pw = [1.0, 0.3, 1.5, 1.0, 0.5]
 self_cond = 0.5    # A's recipe: half the steps read a gradient-free first pass's maps (rule 48)
 decay = 0.25       # the last 90 of 360 train-min: LR linearly to 0 (g1d's anneal: DINO 27.9 -> 24.9, CLIP 8.2 -> 6.7)

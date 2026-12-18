@@ -405,13 +405,10 @@ class Data:
         s.pw = np.asarray(pw or (1.0,) * len(KEEP), np.float32)  # a kept part's weight in the sum (Train.pw)
         s.pool, s.held, s.dev = np.flatnonzero(~held & keep), np.flatnonzero(held & keep), dev
         s.caps = s.enc = s.nW = None
-        if words:  # every row its own caption, as words (pad.gen.words): only captioned rows train, kinds as before
+        if words:  # every row its own caption, as words (pad.gen.words), each visit's text composed of its parts
             from pad.gen.words import Captions
-            s.caps, kind = Captions(f"{root}/{words}"), np.load(f"{root}/kind.npy").astype(bool)
-            s.win_share = float(kind[s.pool].mean())  # the parent's mix of windows and whole images, kept
-            s.pool = s.pool[s.caps.has(s.pool)]
-            s.pool_k = (s.pool[~kind[s.pool]], s.pool[kind[s.pool]])
-            assert all(len(k) for k in s.pool_k), "the caption cache has no rows of one kind"
+            s.caps, s.kind = Captions(f"{root}/{words}"), np.load(f"{root}/kind.npy").astype(bool)
+            s.win_share = float(s.kind[s.pool].mean())  # the parent's mix of windows and whole images, kept
         s.plan = np.load(f"{root}/plan.npy", mmap_mode="r") if plan else None
         s.pk, s.lv, s.root, s.csig = pk, None, root, None
         if pyr:  # the levels come from the plan's codes per batch (pyramid(), probes/palette/v3_pyramid.py's centres)
@@ -485,6 +482,13 @@ class Data:
             new = u[s.inpool[u]]
             s.cbuf[s.nc:s.nc + len(new)], s.nc = new, s.nc + len(new)
         return np.where(s.win[rows][:, None], s.csig[rows], s.sig[rows]).astype(np.float32)
+
+    def words_pool(s):
+        """the words path's training rows: every whole image, and the windows whose own vector is already in
+        crop_sig.npy, so a window's tags cost no tower on the card (753k of them, the set tilt() scores). A row the
+        captioner has not reached yet trains on its tags alone (compose), as the parent's noun-bag caption did"""
+        s.pool = s.pool[~s.win[s.pool] | s.cdone[s.pool]]
+        s.pool_k = (s.pool[~s.win[s.pool]], s.pool[s.win[s.pool]])
 
     def draw(s, rng, n):
         """-> N training rows; with captions as words, a window at the pool's own share of windows (the captioned rows
@@ -1007,6 +1011,8 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
         hi, hi4 = hi
     a = net.arch
     met = held(net, D, rows, phase_a, pal_joint)
+    if words:  # the bench's text is its tags alone until the captioner reaches it: evals either side differ in that
+        met["cap_have"] = float(D.caps.has(np.asarray(rows)).mean())
     if train_rows is not None:
         met.update(train_ce(net, D, train_rows, phase_a, pal_joint))
     if ims:
@@ -1104,9 +1110,12 @@ def main():
         D.crops()
     if D.caps is not None:  # the encoder on the card before --fit measures what is left of it
         from pad.gen.words import Encoder
+        assert D.csig is not None, "train.words needs crop_text: a window's tags come off its own encoded vector"
+        D.words_pool()
         D.enc = Encoder(dev)
-        print(f"words: {len(D.pool)} captioned training rows ({len(D.pool_k[1])} windows, drawn at {D.win_share:.3f}),"
-              f" {D.caps.has(bench(D)).mean():.3f} of the bench captioned; {D.enc.width}-wide states", flush=True)
+        print(f"words: {len(D.pool)} training rows ({len(D.pool_k[1])} windows, drawn at {D.win_share:.3f}), "
+              f"{D.caps.has(D.pool).mean():.3f} of them and {D.caps.has(bench(D)).mean():.3f} of the bench captioned; "
+              f"{D.enc.width}-wide states", flush=True)
     if r.taste_tilt:
         assert r.taste_cut > 0, "taste_tilt needs a taste_cut"
         D.hi = D.tilt(r.taste_cut)
@@ -1212,7 +1221,14 @@ def main():
             logs.clear()
         return lo
 
+    recheck = [0.0]
+
     def step(i):
+        if D.caps is not None and time.time() > recheck[0]:  # each merge of new captions is swapped in under the run
+            recheck[0] = time.time() + 120
+            if D.caps.reload() and i:
+                print(f"captions at step {i}: {len(D.caps)} rows, {D.caps.has(D.pool).mean():.3f} of the training "
+                      f"rows and {D.caps.has(rows).mean():.3f} of the bench", flush=True)
         while True:
             try:
                 return optstep(i)

@@ -23,7 +23,8 @@ mkdir -p $W
 (while sleep 300; do mkdir -p $W/logs; cp $B/*.log $B/gpu.csv $W/logs/ 2>/dev/null; done) &  # a reclaimed VM keeps its logs
 nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \
     > $B/gpu.csv 2>/dev/null &
-[ -s scratchpad/v3/caps.npz ] || { ph "no caption cache (scratchpad/v3/caps.npz): v3_captions.py merge first"; exit 1; }
+# the caption cache (scratchpad/v3/caps.npz) need not be here yet: hf_ctl.py's PAD_KEEP swaps in each merge, which
+# the run reads again, and a row the captioner has not reached trains on its tags alone (Data.words_pool)
 # 1. grow, once: the parent's end with the word tensors added
 P=$O/lr_x04_taste/last.pt
 [ -f $W/grown.pt ] || { $PY probes/palette/one3_grow.py $P $B/wgrown.pt --old pad/gen/recipes/one3_pyr13.toml \

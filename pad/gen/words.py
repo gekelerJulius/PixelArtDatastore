@@ -12,6 +12,7 @@ would be ~300 GB.
 A row's parts: its own caption (probes/palette/v3_captions.py, written from its own pixels) and its tags (the noun
 head on its own SigLIP2 vector, as one3.Data.caption read them). Each is kept at KEEP, at least one, so a terse
 typed prompt stays in distribution; guidance drops the whole caption elsewhere (Train.sig_drop)."""
+import os
 import re
 
 import numpy as np
@@ -95,23 +96,42 @@ class Encoder:
 
 class Captions:
     """v3_captions.py's cache: each captioned row's caption, medium words stripped. caps.npz: rows (n,) sorted,
-    off (n + 1,), blob (utf-8 bytes); a row's text is blob[off[i]:off[i + 1]]"""
+    off (n + 1,), blob (utf-8 bytes); a row's text is blob[off[i]:off[i + 1]]. The captioner runs for days and a run
+    starts before it ends, so the cache grows under the run: whoever merges new captions swaps the file in whole
+    (a rename), and reload() reads it again. A missing file is a cache with no captions yet"""
 
     def __init__(s, path):
-        z = np.load(path)
-        s.rows, s.off, s.blob = z["rows"], z["off"], z["blob"].tobytes()
+        s.path, s.mtime = path, None
+        s.rows, s.off, s.blob = np.zeros(0, np.int64), np.zeros(1, np.int64), b""
+        s.reload()
+
+    def reload(s):
+        """-> whether the file changed since it was last read, reading it again if so"""
+        m = os.path.getmtime(s.path) if os.path.exists(s.path) else None
+        if m == s.mtime:
+            return False
+        if m is not None:
+            z = np.load(s.path)
+            s.rows, s.off, s.blob = z["rows"], z["off"], z["blob"].tobytes()
+        s.mtime = m
+        return True
 
     def __len__(s):
         return len(s.rows)
 
-    def has(s, rows):
+    def _find(s, rows):
+        rows = np.asarray(rows)
+        if not len(s.rows):
+            return np.zeros(rows.shape, np.int64), np.zeros(rows.shape, bool)
         i = np.searchsorted(s.rows, rows).clip(max=len(s.rows) - 1)
-        return s.rows[i] == rows
+        return i, s.rows[i] == rows
+
+    def has(s, rows):
+        return s._find(rows)[1]
 
     def get(s, rows):
         """-> [text], '' for a row without one"""
-        i = np.searchsorted(s.rows, rows).clip(max=len(s.rows) - 1)
-        ok = s.rows[i] == rows
+        i, ok = s._find(rows)
         return [s.blob[s.off[j]:s.off[j + 1]].decode() if k else "" for j, k in zip(i, ok)]
 
 
@@ -120,7 +140,10 @@ def build(caps, out):
     rows = np.array(sorted(caps), np.int64)
     enc = [strip_medium(caps[r]).encode() for r in rows]
     off = np.concatenate([[0], np.cumsum([len(e) for e in enc])]).astype(np.int64)
-    np.savez(out, rows=rows, off=off, blob=np.frombuffer(b"".join(enc), np.uint8))
+    tmp = f"{out}.part"
+    with open(tmp, "wb") as fh:  # written aside and renamed: a run or an upload reading OUT sees either file whole
+        np.savez_compressed(fh, rows=rows, off=off, blob=np.frombuffer(b"".join(enc), np.uint8))
+    os.replace(tmp, out)
 
 
 def siglip_text(texts, batch=64):
